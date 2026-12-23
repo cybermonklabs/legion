@@ -490,7 +490,7 @@ func readEventRows(ctx context.Context, pgURL string, ids []int64) (map[int64]ef
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
 	rows, err := conn.Query(ctx, `
-		select e.id, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.type, e.payload,
+		select e.id, coalesce(e.project_key, i.project_key, ar.project_key, ''),
 		       e.published_at, e.published_destinations, coalesce(e.publish_error, '')
 		from events e
 		left join issues i on i.key = e.issue_key
@@ -503,19 +503,11 @@ func readEventRows(ctx context.Context, pgURL string, ids []int64) (map[int64]ef
 	out := make(map[int64]effectsEventRow, len(ids))
 	for rows.Next() {
 		var id int64
-		var typ string
-		var payload []byte
 		var publishedAt *time.Time
 		var row effectsEventRow
-		if err := rows.Scan(&id, &row.Project, &typ, &payload, &publishedAt, &row.OutboxDestinations, &row.OutboxPublishError); err != nil {
+		if err := rows.Scan(&id, &row.Project, &publishedAt, &row.OutboxDestinations, &row.OutboxPublishError); err != nil {
 			return nil, fmt.Errorf("read the missed events' rows of events: %w", err)
 		}
-		// Quiet is asked of the payload as the outbox decodes it from this row (outbox/batch_read.go).
-		var decoded any
-		if err := json.Unmarshal(payload, &decoded); err != nil {
-			return nil, fmt.Errorf("decode event %d's payload: %w", id, err)
-		}
-		row.Quiet = quietEvent(typ, decoded)
 		if publishedAt != nil {
 			row.OutboxPublishedAt = new(publishedAt.UTC().Format(effectsFaultsTimeLayout))
 		}

@@ -101,15 +101,15 @@ type effectsMissedEvent struct {
 }
 
 // effectsEventRow is what a missed event's row of the copy's events table says: its project, as
-// the event feed's reads resolve it (api's eventSelect), whether it is quiet (events.Quiet), and the
-// outbox's record of its publish, which holds no stream sequence: when it was published, null while
-// it is not, the subjects it reached, and why its last attempt failed. The events view, which the
-// replay's sockets subscribe, forwards every committed event whatever its project, quiet flag or
+// the event feed's reads resolve it (api's eventSelect), and the outbox's record of its publish,
+// which holds no stream sequence: when it was published, null while it is not, the subjects it
+// reached, and why its last attempt failed. The events view, which the replay's sockets subscribe,
+// forwards every committed event above a socket's cursor whatever its project, quiet flag or
 // publish (api's feedEvents reads the log, not the outbox), so a row that is there tells a loss on
-// the way to the socket from one Dispatch never committed.
+// the way to the socket from one Dispatch never committed. The row holds no quiet flag for that
+// reason: a quiet event is forwarded too, so being quiet explains no missed frame.
 type effectsEventRow struct {
 	Project            string   `json:"project"`
-	Quiet              bool     `json:"quiet"`
 	OutboxPublishedAt  *string  `json:"outbox_published_at"`
 	OutboxDestinations []string `json:"outbox_destinations"`
 	OutboxPublishError string   `json:"outbox_publish_error,omitempty"`

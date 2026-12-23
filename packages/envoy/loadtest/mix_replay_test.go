@@ -638,9 +638,9 @@ func TestReadCommitsWithTrackingOffCountsRowsWithNoTime(t *testing.T) {
 }
 
 // TestReadMissedEventRowsReadsTheCopysEventsTable: after the window the run reads each missed
-// event's row of the copy's events table: that it is there, its project, whether it is quiet, and
-// the outbox's record of its publish. An id the table holds no row of is not there, and a read
-// that fails names its error and leaves in_events_table null, not false.
+// event's row of the copy's events table: that it is there, its project and the outbox's record of
+// its publish. An id the table holds no row of is not there, and a read that fails names its error
+// and leaves in_events_table null, not false.
 func TestReadMissedEventRowsReadsTheCopysEventsTable(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -648,35 +648,35 @@ func TestReadMissedEventRowsReadsTheCopysEventsTable(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('ACME', 'Acme', 'alice')`); err != nil {
 		t.Fatal(err)
 	}
-	var quiet, loud int64
+	var published, failed int64
 	if err := database.Pool.QueryRow(ctx, `
 		insert into events (project_key, seq, type, actor, payload, notify, published_at, published_destinations)
 		values ('ACME', 1, 'project.created', '{"kind":"user","id":"alice"}', '{"key":"ACME","name":"Acme"}', false,
 			'2026-12-01T12:29:00Z', '{notifications.dispatch.project.ACME}')
-		returning id`).Scan(&quiet); err != nil {
+		returning id`).Scan(&published); err != nil {
 		t.Fatal(err)
 	}
 	if err := database.Pool.QueryRow(ctx, `
 		insert into events (project_key, seq, type, actor, payload, notify, publish_error)
 		values ('ACME', 2, 'comment.created', '{"kind":"user","id":"alice"}', '{"body":"a comment"}', true, 'nats: timeout')
-		returning id`).Scan(&loud); err != nil {
+		returning id`).Scan(&failed); err != nil {
 		t.Fatal(err)
 	}
-	in := effectsInput{MissedEvents: []effectsMissedEvent{{EventID: quiet}, {EventID: loud}, {EventID: loud + 1000}}}
+	in := effectsInput{MissedEvents: []effectsMissedEvent{{EventID: published}, {EventID: failed}, {EventID: failed + 1000}}}
 	in.readMissedEventRows(ctx, isolatedTestDatabaseURL(t, ctx, database))
-	published := "2026-12-01T12:29:00.000000000Z"
+	publishedAt := "2026-12-01T12:29:00.000000000Z"
 	want := effectsInput{MissedEvents: []effectsMissedEvent{
-		{EventID: quiet, InEventsTable: new(true), EventsRow: &effectsEventRow{Project: "ACME", Quiet: true, OutboxPublishedAt: &published,
+		{EventID: published, InEventsTable: new(true), EventsRow: &effectsEventRow{Project: "ACME", OutboxPublishedAt: &publishedAt,
 			OutboxDestinations: []string{"notifications.dispatch.project.ACME"}}},
-		{EventID: loud, InEventsTable: new(true), EventsRow: &effectsEventRow{Project: "ACME", OutboxDestinations: []string{}, OutboxPublishError: "nats: timeout"}},
-		{EventID: loud + 1000, InEventsTable: new(false)},
+		{EventID: failed, InEventsTable: new(true), EventsRow: &effectsEventRow{Project: "ACME", OutboxDestinations: []string{}, OutboxPublishError: "nats: timeout"}},
+		{EventID: failed + 1000, InEventsTable: new(false)},
 	}}
 	if !reflect.DeepEqual(in, want) {
 		got, _ := json.Marshal(in)
 		t.Errorf("read %s, want %+v", got, want)
 	}
 
-	unread := effectsInput{MissedEvents: []effectsMissedEvent{{EventID: quiet}}}
+	unread := effectsInput{MissedEvents: []effectsMissedEvent{{EventID: published}}}
 	unread.readMissedEventRows(ctx, "postgres://loadtest@127.0.0.1:1/none?connect_timeout=5")
 	if unread.MissedEventsReadError == "" || unread.MissedEvents[0].InEventsTable != nil || unread.MissedEvents[0].EventsRow != nil {
 		t.Errorf("a read of a server that is not there gave %+v, want its error named and in_events_table null", unread)

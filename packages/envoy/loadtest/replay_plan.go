@@ -30,7 +30,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheroauth"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -1454,11 +1453,4 @@ With -source mix it counts requests, sessions, polls and live sockets over
 func (o replayOptions) inputsRecord(b *replayBundle) replayInputs {
 	return replayInputs{RateFactor: o.rate, ReadsPerWrite: o.reads, ReadMix: o.mix.asMap(), UploadShare: o.uploads, RNGSeed: o.rngSeed,
 		FromS: o.from.Seconds(), ToS: o.to.Seconds(), BundleSHA256: b.MetaSHA256}
-}
-
-// quietEvent is whether the outbox puts an event of type typ with that decoded payload on the wire
-// as quiet. The package's import of model is an exemption of cmd/dispatch-modules/baseline.txt that
-// no further file may take, so the event that events.Quiet reads is built in a file that holds it.
-func quietEvent(typ string, payload any) bool {
-	return events.Quiet(model.Event{Type: typ, Payload: payload})
 }
