@@ -278,6 +278,22 @@ theorem alternatingTemporal (merge : OpaqueMerge.State) :
   (alternatingPrefix merge).temporalJoin (alternatingSettledTail merge) rfl rfl rfl
     (alternatingPrefixCarriesRelease merge) (alternatingTailTemporal merge)
 
+/-- Separate fair reconnect and drain recovery do not imply joint launch
+availability, even from configured boot on an exact causal input tape. -/
+theorem fairAlternationCanLackJointAvailability (merge : OpaqueMerge.State) :
+    ∃ (r : Runner Original) (input : InputTrace), Boots r ∧ CausalInputs r input ∧ Temporal r ∧
+      ¬ JointLaunchAvailability r (project r input) (.architect ⟨0, 0⟩) := by
+  have causal := alternatingCausalInputs merge
+  have missing := alternatingRecoveryRefutesJointAvailability merge
+  refine ⟨_, _, ?_, causal, alternatingTemporal merge, missing⟩
+  refine ⟨⟨1, 1, 1, rfl⟩, ⟨.a2, rfl⟩, ?_, ?_, rfl, rfl⟩
+  · intro cursor tracked
+    exact (Option.some.inj tracked).symm
+  · intro cursor impossible
+    cases impossible
+
+#print axioms fairAlternationCanLackJointAvailability
+
 #print axioms alternatingTailTemporal
 #print axioms alternatingTemporal
 
