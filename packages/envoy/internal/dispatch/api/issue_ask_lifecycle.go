@@ -69,7 +69,10 @@ func WithdrawnReason(issueKey string) string {
 // whether or not the client waits for the close, as the settlement it stands in for would. On a
 // keyed request it still ends at the keyed run's bound (keyedRunLimit). issueSettleBudget
 // (docs.SettleIssueDocuments) bounds only the waits for the rooms' durable appends and whether a
-// retry starts, not a settlement already running.
+// retry starts, not a settlement already running. The settlement is no part of the close's write,
+// so none of its transactions takes a commit step ctx carries (store.WithoutBeforeCommit): a keyed
+// close's mark of its key would commit with a settlement that wrote, and a repeat of a close that
+// then failed would be answered 409 KEY_COMMITTED with the close never made.
 func (s *server) settleIssueBeforeClose(ctx context.Context, issueKey string) {
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return
@@ -77,7 +80,7 @@ func (s *server) settleIssueBeforeClose(ctx context.Context, issueKey string) {
 	if _, open, err := issueStatus(ctx, issueKey, pooledOwnerRead(s.deps.Store.Pool)); err != nil || !open {
 		return
 	}
-	if err := s.deps.Docs.SettleIssueDocuments(ctx, issueKey); err != nil {
+	if err := s.deps.Docs.SettleIssueDocuments(store.WithoutBeforeCommit(ctx), issueKey); err != nil {
 		slog.Warn("dispatch: close an issue whose documents did not all settle first", "issue", issueKey, "error", docs.LoggedError(err))
 	}
 }

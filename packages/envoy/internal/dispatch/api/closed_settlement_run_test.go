@@ -230,3 +230,61 @@ func TestACloseMadeForARunSettlesTheIssuesDocumentsForNoRun(t *testing.T) {
 		t.Errorf("alice's ?to= of run %s lists %v, want %v, the close's own write of the issue alone", run.ID, read, want)
 	}
 }
+
+// A keyed close's settlement (settleIssueBeforeClose) is no part of the close's write, so it marks
+// no key: alice's browser rewords the spec's first paragraph, which the room stores and which owes
+// the settlement that saves it, and alice closes the issue under a key. The close's settlement saves
+// the update, and then the close's own write of the issue's status fails (a trigger the test
+// installs refuses it). The repeat under the same key, the trigger gone, makes the close, rather
+// than being told 409 KEY_COMMITTED for a close that was never made.
+func TestAKeyedCloseThatFailsAfterItsSettlementIsMadeByItsRepeat(t *testing.T) {
+	t.Parallel()
+	// An hour, so the only settlement of the browser's update is the one the close runs.
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, browserPeers: true})
+	documentService := deps.Docs.(*docs.Service)
+	ctx := context.Background()
+	issue := createInteractionIssue(t, handler, "KCL", "A keyed close", runCloseSpec)
+	spec := readDecisionDocument(t, database, issue.Key, "spec")
+	settleIssue(t, documentService, issue.Key)
+	awaitSettled(t, database, spec.id)
+
+	const reworded = "Context, reworded in the browser"
+	peer := connectBrowserPeer(t, documentService, spec.id)
+	testcleanup.Add(t, peer.close)
+	stored := storedUpdateCount(t, database, spec.id)
+	peer.edit(t, replaceFirstParagraph("Context", reworded))
+	peer.barrier(t)
+	awaitStoredUpdates(t, database, spec.id, stored+1)
+	awaitOwedSettlement(t, database, spec.id)
+
+	if _, err := database.Pool.Exec(ctx, `
+		create function keyed_close_refused() returns trigger language plpgsql as $$
+		begin
+			raise exception 'the test refuses the close';
+		end $$;
+		create trigger keyed_close_refused before update on issues for each row
+			when (new.status = 'done' and old.status is distinct from 'done') execute function keyed_close_refused()`); err != nil {
+		t.Fatalf("install the trigger that refuses the close: %v", err)
+	}
+	const key = "close-after-settlement"
+	target, closing := "/api/v1/issues/"+issue.Key, map[string]any{"status": "done"}
+	first := keyedRequest(t, handler, http.MethodPatch, target, closing, "alice", key)
+	if first.Code < http.StatusInternalServerError {
+		t.Fatalf("the close whose write the trigger refuses: status=%d body=%s, want a 5xx", first.Code, first.Body.String())
+	}
+	if _, version := documentTexts(t, handler, spec.id); !strings.Contains(version, reworded) {
+		t.Fatalf("the spec's latest version reads:\n%s\nwant the browser's update, which the close's settlement saves", version)
+	}
+	if _, err := database.Pool.Exec(ctx, `drop trigger keyed_close_refused on issues`); err != nil {
+		t.Fatalf("drop the trigger: %v", err)
+	}
+
+	again := keyedRequest(t, handler, http.MethodPatch, target, closing, "alice", key)
+	if again.Code != http.StatusOK {
+		t.Fatalf("the close again under key %s: status=%d body=%s, want 200: the settlement's commit marked the key of a close that was never made",
+			key, again.Code, again.Body.String())
+	}
+	if status := decodeBody[model.Issue](t, again).Status; status != "done" {
+		t.Fatalf("the close again under key %s left %s %s, want done", key, issue.Key, status)
+	}
+}
