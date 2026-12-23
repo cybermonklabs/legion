@@ -56,7 +56,8 @@ var originTransport = http.DefaultTransport.(*http.Transport).Clone()
 // redirect is not followed: it is a status other than 200, so the read fails rather than send the
 // token on. When origin advertises notes, a fetch in a daemon-owned scratch repository reads
 // their ancestry (readOriginNotes), without relying on configuration or objects from the pod.
-func NewOriginTips(origin GitOrigin, ca []byte, token func(ctx context.Context, repository ghrepo.Repository) (string, error)) (OriginTips, error) {
+// The caller supplies the process starter for those commands, as it does for other workspace commands.
+func NewOriginTips(start procgroup.Starter, origin GitOrigin, ca []byte, token func(ctx context.Context, repository ghrepo.Repository) (string, error)) (OriginTips, error) {
 	transport := originTransport.Clone()
 	if len(ca) > 0 {
 		roots := x509.NewCertPool()
@@ -79,7 +80,7 @@ func NewOriginTips(origin GitOrigin, ca []byte, token func(ctx context.Context, 
 			return nil, fmt.Errorf("read origin's refs of %s: %w", repository, err)
 		}
 		if refs.hasNotes {
-			if err := readOriginNotes(ctx, url, secret, ca, refs.tips); err != nil {
+			if err := readOriginNotes(ctx, start, url, secret, ca, refs.tips); err != nil {
 				return refs.tips, fmt.Errorf("read origin's notes of %s: %w", repository, err)
 			}
 		}
@@ -89,7 +90,7 @@ func NewOriginTips(origin GitOrigin, ca []byte, token func(ctx context.Context, 
 
 // readOriginNotes adds the commits reached by origin's notes refs to held. The scratch repository
 // contains no pod data. Fetch only notes, not tags or branch history, and request no trees.
-func readOriginNotes(ctx context.Context, url, token string, ca []byte, held map[string]bool) error {
+func readOriginNotes(ctx context.Context, start procgroup.Starter, url, token string, ca []byte, held map[string]bool) error {
 	dir, err := os.MkdirTemp("", "legion-origin-notes-")
 	if err != nil {
 		return err
@@ -101,7 +102,7 @@ func readOriginNotes(ctx context.Context, url, token string, ca []byte, held map
 	deadline, _ := ctx.Deadline()
 	budget := deadline.Sub(started)
 	run := func(env []string, args ...string) (string, error) {
-		return RunCommand(ctx, procgroup.NoReaper, budget, started, env, dir, nil, args)
+		return RunCommand(ctx, start, budget, started, env, dir, nil, args)
 	}
 	if _, err := run(env, "git", "init", "--bare", "--quiet", "--template="); err != nil {
 		return err

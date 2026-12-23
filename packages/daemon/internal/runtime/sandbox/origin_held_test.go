@@ -378,7 +378,7 @@ func TestAReadOfOriginThatFailsLeavesTheWorkAsThePodRead(t *testing.T) {
 	preserved := f.commit("preserved")
 	f.git(f.clone, "push", "--quiet", "origin", preserved+":refs/tags/preserve/"+testTree+"/keep")
 	g := newRig(t, nil, withOptions(func(o *Options) {
-		read, err := workspace.NewOriginTips(workspace.GitOrigin{Base: f.origin.Base}, f.origin.CA, func(context.Context, ghrepo.Repository) (string, error) {
+		read, err := workspace.NewOriginTips(procgroup.NoReaper, workspace.GitOrigin{Base: f.origin.Base}, f.origin.CA, func(context.Context, ghrepo.Repository) (string, error) {
 			return "ghs_refused", nil
 		})
 		if err != nil {
@@ -532,7 +532,7 @@ var testRepository = ghrepo.MustParse("sjawhar/legion-smoke")
 // tokens and trusting the origin's certificate.
 func withOriginTips(f *originFixture) rigOption {
 	return withOptions(func(o *Options) {
-		read, err := workspace.NewOriginTips(workspace.GitOrigin{Base: f.origin.Base}, f.origin.CA, o.Tokens.Token)
+		read, err := workspace.NewOriginTips(procgroup.NoReaper, workspace.GitOrigin{Base: f.origin.Base}, f.origin.CA, o.Tokens.Token)
 		if err != nil {
 			f.t.Fatal(err)
 		}
