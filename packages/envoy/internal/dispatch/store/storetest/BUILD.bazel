@@ -41,6 +41,7 @@ go_library(
         "//packages/envoy/internal/dispatch/store/internal/txrecord",
         "//packages/envoy/internal/dispatch/store/internal/txsample",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
