@@ -75,6 +75,7 @@ func TestAFailedClaimHoldsNoTaskThatRunsAnotherRolesStep(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 // A root that leaves the workflow while the operator runs a tree under its key ends its task as
 // every other leave does (leaveState): left where the status is not done, at the place it stood,
 // so the phase done its record takes is the phase its task stands in.

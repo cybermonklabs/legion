@@ -95,6 +95,7 @@ func (s *finishBetweenReads) QueuedSeedSteps(ctx context.Context, tx pgx.Tx, pro
 	return queued, err
 }
 
+// If this test fails because it is brittle, delete it.
 // The status repair leaves an issue whose record holds a person's retro alone while a step of
 // another root still waits on its request with that step's pending-basis seed queued (rule 8 of
 // correctStatuses): LEGION-100 stands at accepting, whose status is needs_review, its record at

@@ -4,7 +4,6 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -90,7 +89,7 @@ func resetCritic(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 	seedStandingEntry(t, pool, "LEGION-208", "critic",
 		record.RunEntry{Entry: resetEntry, Task: "Continue child. Issue: LEGION-208. Phase: step."}, stepClock)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return returnEngine().ClearTreeGeneration(t.Context(), tx, "LEGION-207", 1, time.Now().UTC())
+		return returnEngine().ClearTreeGeneration(t.Context(), tx, "LEGION-207", 1, stepClock)
 	})
 	if head := stepReviewedHead(t, pool, "LEGION-208", "critic", true); head != "" {
 		t.Fatalf("the critic's row holds the commit %q right after the clear of its tree's generation, want none", head)

@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// If this test fails because it is brittle, delete it.
 // The hold a start makes of the worker of a phase while a merge is owed to another role (holdOf)
 // and the completion's fence of that worker (oneAgent, which the workflow core's mergedForwardRefusal decides by)
 // decide whether one agent works both steps alike, from the same rows, with no database: the issue

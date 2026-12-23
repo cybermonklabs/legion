@@ -207,6 +207,7 @@ func TestTheStatusRepairLogsEachRepairAndEveryRun(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A sign_off holds its issue's lock as an acceptance from its read of Dispatch until its fact
 // commits, and between its retro write and that commit the record holds the issue in accepting
 // with Dispatch at retro: a status the repair would correct to needs_review, over the write the
