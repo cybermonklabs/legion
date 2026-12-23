@@ -115,6 +115,7 @@ load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "deadline_test", "docker_images_check", "service_deadline_test", "step_test", "test_tags", "without_docker")
 load("//bazel/tools:defs.bzl", "image_attributes", "merge_data", "race_memory_attributes", "tool_attributes", "with_tools_test")
 load("//packages/envoy:source_checks.bzl", "envoy_source_checks")
+load("//packages/envoy/internal/lint/testsleep:defs.bzl", "go_sleep_test")
 
 # The services a go_test may name (bazel/go/services.bzl, which harness_test and deadline_test
 # read too).
@@ -217,7 +218,8 @@ TEST_EXCLUDED = ["BUILD", "BUILD.bazel", "*.md"]
 def all_files():
     """The package's `all_files`, `context_files`, `test_files` and `go_files`, each unless an
     earlier rule of the package declared it, its aggregates `tree`, `context_tree` and `go_tree`,
-    and its sleep_rule test where it holds a TypeScript test file in the rule's scope, once."""
+    its `go_sleep_test` where it holds a Go file, and its sleep_rule test where it holds a
+    TypeScript test file in the rule's scope, once."""
     if not native.existing_rule("all_files"):
         native.filegroup(
             name = "all_files",
@@ -237,6 +239,9 @@ def all_files():
             srcs = native.glob(["**"], exclude = TEST_EXCLUDED, allow_empty = True),
             visibility = ["//visibility:public"],
         )
+    # The package's Go sleep test (packages/envoy/internal/lint/testsleep/defs.bzl).
+    if not native.existing_rule("go_sleep_test"):
+        go_sleep_test()
     if not native.existing_rule("go_files"):
         # Empty where the package holds only tests, or no Go at all.
         native.filegroup(
