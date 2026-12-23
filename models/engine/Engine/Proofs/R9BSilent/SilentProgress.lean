@@ -3,6 +3,8 @@ import Engine.Proofs.R9.SilentService
 import Engine.Proofs.R9BSilent.WorkDrainResolution
 import Engine.Proofs.FairContinuation.ClockFrame
 import Engine.Proofs.R9BSilent.DrainProgress
+import Engine.Proofs.R9BSilent.TypedConclusion
+import Engine.Proofs.R9BSilent.RetainedSilence
 
 namespace Engine.V7.Contracts.Proofs.R9BSilent
 
@@ -63,7 +65,7 @@ private theorem replacementFrame {rules : Rules} {s t : RuleRunner.State} {p id 
   cases step with
   | replaceSilent _ _ d _ nudge _ stored _ _ _ nudged _ _ _ _ =>
     refine ⟨rfl, d, nudge, stored, stored, nudged, nudged, rfl, ?_⟩
-    change put _ attempt (some ⟨d.key, .architect, .ended⟩) attempt = _
+    change put _ attempt (some (⟨d.key, .architect, .ended⟩ : Attempt)) attempt = _
     simp [put]
 
 /-- Once both clocks exist, replacement service waits for the later clock
