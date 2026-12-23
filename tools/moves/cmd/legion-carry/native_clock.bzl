@@ -104,10 +104,11 @@ native_clock_inputs = repository_rule(
 )
 
 def _native_clock_carry_resources(_os, _inputs):
-    # The runner's whole memory in use while the action ran in sizing run 51283349030 on an arm64
-    # CI runner, 3,817 MB at most (the nested Bazel server leaves the action's process tree), and
-    # a tenth more; and the four CPUs that the carry's nested build, Gazelle and go commands use.
-    return {"cpu": 4, "memory": 4199}
+    # The runner's whole memory in use while the action ran in sizing runs 51283349030 and
+    # 51293273822 on an arm64 CI runner, 3,872 MB at most (the nested Bazel server leaves the
+    # action's process tree), and a tenth more; and the four CPUs that the carry's nested build,
+    # Gazelle and go commands use.
+    return {"cpu": 4, "memory": 4259}
 
 def _native_clock_carried_impl(ctx):
     out = ctx.actions.declare_file(ctx.label.name + ".tar")

@@ -187,7 +187,7 @@ native_clock_carried(
     )
     for shard, memory in [
         ("cipher", 6762),
-        ("dispatch", 11421),
+        ("dispatch", 11759),
         ("infra", 13681),
         ("other", 5922),
     ]
