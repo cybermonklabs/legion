@@ -30,35 +30,49 @@ private theorem arrives (n : Nat) (entry : Input) (known : script n = some entry
 local macro "trace_index " n:Lean.Parser.Tactic.elimTarget : tactic =>
   `(tactic| rcases $n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | tail)
 
-attribute [local simp] run eventAt ownerAt senderEventAt grantLaunchEvent grantLaunchOwner
-attribute [local simp] timedEvent RuleRunner.Event.capturedFleet nativeInputAt Input.isNativeIntake DispatchCommand
-attribute [local simp] script
+@[simp] private theorem launchCreate :
+    grantLaunchEvent 0 = .fleet (.base (.engine (.engine (.create 0)))) := rfl
+@[simp] private theorem launchEligibility :
+    grantLaunchEvent 1 = .eligibility grantLaunchVerdict := rfl
+@[simp] private theorem launchReserve :
+    grantLaunchEvent 2 = .fleet (.base (.admission (.reserve 3))) := rfl
+@[simp] private theorem launchGrant :
+    grantLaunchEvent 3 = .fleet (.base (.admission (.reply 3))) := rfl
+@[simp] private theorem launchIntent :
+    grantLaunchEvent 4 = .fleet (.start startKey 3) := rfl
+@[simp] private theorem launchSend :
+    grantLaunchEvent 5 = .fleet (.send 3) := rfl
+
+attribute [local simp] run eventAt ownerAt senderEventAt grantLaunchOwner grantRef terminalRef
+attribute [local simp] timedEvent RuleRunner.Event.capturedFleet RuleRunner.EligibilityVerdict.event
+attribute [local simp] nativeInputAt Input.isNativeIntake DispatchCommand script
 
 private theorem fitScript (reads : Bool) : FitsInputs (run reads) sharedInput := by
   unfold FitsInputs NativeInputsFit
   refine ⟨⟨?_, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, rfl⟩
   · intro n entry
-    trace_index n <;> simp_all
+    trace_index n <;> simp_all (disch := omega)
   · intro n entry
-    trace_index n <;> simp_all
+    trace_index n <;> simp_all (disch := omega) <;>
+      (intro _ equal; cases equal <;> simp_all)
   · intro n id
-    trace_index n <;> simp_all
+    trace_index n <;> simp_all (disch := omega)
   · intro n stop
-    trace_index n <;> simp_all
+    trace_index n <;> simp_all (disch := omega)
   · intro n id
-    trace_index n <;> simp_all [Seen]
+    trace_index n <;> simp_all (disch := omega) [Seen]
   · intro n ask
-    trace_index n <;> simp_all [Seen]
+    trace_index n <;> simp_all (disch := omega) [Seen]
   · intro n episode
-    trace_index n <;> simp_all [Seen]
+    trace_index n <;> simp_all (disch := omega) [Seen]
   · intro n episode
-    trace_index n <;> simp_all
+    trace_index n <;> simp_all (disch := omega)
   · intro n id
-    trace_index n <;> simp_all
+    trace_index n <;> simp_all (disch := omega)
   · intro n
-    trace_index n <;> simp_all
+    trace_index n <;> simp_all (disch := omega)
   · intro n e
-    trace_index n <;> simp_all
+    trace_index n <;> simp_all (disch := omega)
   · intro n req
     trace_index n <;> simp_all
   · intro n req
@@ -68,7 +82,8 @@ private theorem fitScript (reads : Bool) : FitsInputs (run reads) sharedInput :=
   · intro n e
     trace_index n <;> simp_all
   · intro n e
-    trace_index n <;> simp_all [Seen]
+    trace_index n <;> simp_all (disch := omega) [Seen] <;>
+      (intro equal; cases equal; trivial)
   · intro index command entered _
     exact ⟨index, arrives index command entered⟩
   · intro n index observed
@@ -84,9 +99,9 @@ private theorem committedStop (reads : Bool) : NewStop (run reads) 7 stopReceipt
 theorem runCausal (reads : Bool) : CausalInputs (run reads) sharedInput := by
   refine ⟨fitScript reads, ?_, ?_, ?_⟩
   · intro n id
-    trace_index n <;> simp_all
+    trace_index n <;> simp_all (disch := omega)
   · intro n stop
-    trace_index n <;> simp_all
+    trace_index n <;> simp_all (disch := omega)
     intro same
     subst stop
     exact ⟨7, by decide, committedStop reads⟩
