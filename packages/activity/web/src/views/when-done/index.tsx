@@ -5,6 +5,7 @@ import type { OpenIssueDuration } from "../../../../server/views/when-done-model
 import type { ViewProps } from "../../routes";
 import {
   ActivityTable,
+  dateTime,
   dispatchHref,
   displayDate,
   duration,
@@ -14,6 +15,7 @@ import {
   useActivityView,
   ViewState,
 } from "../status-since/presentation";
+import { BurnUp } from "./burn-up";
 
 function HistoryRange({ range, ceiling }: { range: [number, number] | null; ceiling: number }) {
   if (!range)
@@ -73,10 +75,12 @@ function historyColumns(ceiling: number): ColumnDef<OpenIssueDuration>[] {
 export function WhenDoneView(props: ViewProps) {
   const query = useActivityView<WhenDoneResponse>("when-done", props);
   const data = query.data;
-  const range = data?.treeRangeMs;
+  const throughput = data?.throughput;
+  const throughputRange = throughput?.rangeMs;
+  const modelRange = data?.treeRangeMs;
+  const pace = throughput?.basis === "project" ? "Project pace" : "Tree pace";
   const ceiling = Math.max(1, ...(data?.issues.map((r) => r.rangeMs?.[1] ?? 0) ?? []));
-  const tooFewToEstimate =
-    data?.issues.filter((r) => r.remainingSampleCount < data.minimumSamples).length ?? 0;
+  const periodFormat = throughput?.periodMs === 3_600_000 ? dateTime : displayDate;
   return (
     <section
       className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto sm:gap-4"
@@ -91,27 +95,35 @@ export function WhenDoneView(props: ViewProps) {
             <p className="text-2xl leading-tight font-semibold tabular-nums sm:text-3xl">
               {data.issues.length === 0 ? (
                 "No open issues"
-              ) : range ? (
+              ) : throughputRange ? (
                 <>
-                  Estimate:{" "}
-                  {Math.floor(range[0] / 86_400_000) === Math.floor(range[1] / 86_400_000)
-                    ? `during ${displayDate.format(range[0])}`
-                    : displayDate.formatRange(range[0], range[1])}
+                  {periodFormat.formatRange(throughputRange[0], throughputRange[1])}{" "}
+                  <span className="text-xs font-medium text-text-muted">50th–85th percentile</span>
                 </>
+              ) : modelRange ? (
+                <>Estimate: {displayDate.formatRange(modelRange[0], modelRange[1])}</>
+              ) : throughput && !throughput.matchesScope ? (
+                "Issue history is incomplete"
               ) : (
-                "Too few similar issues to estimate"
+                "Too few completions to estimate"
               )}
             </p>
             {data.issues.length > 0 && (
               <p className="mt-1 text-sm text-text-muted">
                 {data.issues.length} open {data.issues.length === 1 ? "issue" : "issues"}
-                {tooFewToEstimate > 0 && (
-                  <> · {tooFewToEstimate} without enough history for a date</>
-                )}
+                {" · "}
+                {throughputRange
+                  ? `${pace} from ${throughput?.completions} completions`
+                  : modelRange
+                    ? "Based on similar issues"
+                    : throughput?.matchesScope
+                      ? `${throughput.completions} past completions`
+                      : "Some issue states are missing from the recorded history"}
               </p>
             )}
           </div>
           <SourcesRead at={data.readAt} />
+          {throughput?.matchesScope && <BurnUp points={throughput.chart} />}
           {data.issues.length > 0 && (
             <div className="flex min-h-0 flex-col border-t border-border pt-3">
               <div className="mb-2 flex flex-wrap items-center justify-between gap-x-2">
@@ -124,15 +136,23 @@ export function WhenDoneView(props: ViewProps) {
                   />
                   <PopoverPopup className="max-w-80 text-sm">
                     <p>
+                      We redraw the number of issues finished per period until the current open
+                      issues are done. The first date is when half the trials finished; the second
+                      is when 85% did. The pace comes from this tree, or up to 14 days of project
+                      records if the tree has fewer than {data.minimumSamples} completions. We count
+                      only complete periods after records begin. The estimate assumes the pace holds
+                      and no new issues are added.
+                    </p>
+                    <p className="mt-2">
                       We use done issues of the same project and type with a recorded first claim.
                       The range is the 25th to the 75th percentile. A dash means fewer than{" "}
                       {data.minimumSamples} cases.
                     </p>
                     <p className="mt-2">
-                      For the tree date, we draw a past duration for each open issue and take the
-                      last finish. For claimed issues, we use cases that lasted longer than the
-                      issue has been open since its claim. The estimate does not include waits
-                      before claim or model dependencies between issues.
+                      The similar-issue estimate draws a duration for each open issue and takes the
+                      last finish. For claimed issues it uses cases that lasted longer than the time
+                      since first claim. It does not include waits before claim or dependencies
+                      between issues.
                     </p>
                   </PopoverPopup>
                 </Popover>
@@ -145,6 +165,7 @@ export function WhenDoneView(props: ViewProps) {
                 empty="No open issues."
                 initialSorting={[{ id: "issue", desc: false }]}
                 numeric={["sampleCount"]}
+                pageSize={4}
               />
             </div>
           )}
