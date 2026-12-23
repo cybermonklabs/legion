@@ -228,13 +228,6 @@ func markHeadNotStored(err error) error {
 // judged by this build's rule. A test that needs a row of an older rule sets attribution_rule
 // itself, with one update.
 //
-// ci_read_sha is the head commit the CI reconcile last took up for the row (cireconcile's Pass,
-// migration 20261130021129), and no write here touches it: every write that moves head_sha leaves
-// the row's head unread for CI, since the two then differ, and a write that keeps the head keeps
-// the head the reconcile took up. An unread head is one way the CI reconcile takes a head up; it
-// also takes up a head whose CI record's deadline has passed (ci_record_expires_at), and never a
-// head it gave up for good (ci_gave_up_sha), and no write here names those two columns either.
-//
 // Every write, applied or refused by the event-time guard, ends the holds of its head commit:
 // right after the row's advisory lock, in its own transaction, it deletes the commit_pull_reads
 // rows of head.HeadSHA in head.Repo, the repository compared without case (endCommitPullReads).
@@ -754,6 +747,8 @@ var upsertHeadRules, upsertHeadGuard = headLaidRules("$13::boolean", "excluded.m
 
 var upsertHeadReplaced = headCopyOfReplaced("$17::boolean", "stored.head_before_sha", "head_sha")
 
+const upsertHeadPush = `($17::boolean and excluded.head_before_sha is not null)`
+
 const insertHeadForAttribution = `
 	insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state,
 		event_at, checked_at, attribution_rule, issue_key, attribution_source)
@@ -792,6 +787,10 @@ var upsertHeadQuery = `
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $14, $15, $16, nullif($18::text, ''), $13, nullif($19::text, ''))
 	on conflict (repo, number) do update set
 		(` + headLaidColumns + `) = (` + strings.Join(upsertHeadRules, ", ") + `),
+		ci_head_version = case when ` + upsertHeadPush + `
+			then coalesce(stored.ci_head_version, 0) + 1 else stored.ci_head_version end,
+		ci_read_sha = case when ` + upsertHeadPush + ` then null else stored.ci_read_sha end,
+		ci_read_version = case when ` + upsertHeadPush + ` then null else stored.ci_read_version end,
 		attribution_source = case when $13::boolean
 			then excluded.attribution_source else stored.attribution_source end,
 		title = excluded.title,

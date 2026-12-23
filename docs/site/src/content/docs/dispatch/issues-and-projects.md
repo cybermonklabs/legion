@@ -17,6 +17,9 @@ create takes you, and an agent's `dispatch project --default-assignee <email>` n
 it is for.
 A key that is already taken is refused, whoever asks.
 
+A limited member can work in a project they can see but cannot change its settings, even
+through a personal agent token.
+
 A project page has up to three tabs:
 
 - **Issues**: the project's issues, as a List or a Board.
@@ -273,8 +276,11 @@ A move or a clear that makes no issue P0 needs no scope. A move to no parent nev
 An ask waits on its explicitly named recipient, if it has one. Otherwise it waits on the issue's
 assignee, or on the project's default assignee while nobody holds the issue. Every project names a
 default, so every ask reaches somebody.
-Change the issue's assignee from its header. The choices are **Unassigned** and every login allowed
-to sign in. An issue created without an assignee takes the person its token acts for, else its
+Change the issue's assignee from its header. A full member can pick **Unassigned** or someone
+who has signed in. For a limited member, the API accepts themselves, the project owner, or
+someone who has written or acted in that project. The web picker does not list people for
+limited members. An invitation alone does not make someone assignable.
+An issue created without an assignee takes the person its token acts for, else its
 parent's assignee in the same project, else its project's default. An API create with
 `unassigned: true` leaves the issue unassigned. A person moves a project's default in
 **Settings → Projects**.

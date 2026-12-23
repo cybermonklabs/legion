@@ -24,11 +24,10 @@ const eventuallySpare = time.Second
 
 func Eventually(t testing.TB, what string, holds func() bool) {
 	t.Helper()
-	waits := currentClock()
-	began := waits.Now()
+	began := time.Now()
 	end, when, description := eventuallyEnd(t, began)
-	if !askedBy(waits, end, holds) {
-		shared.Fail(t, announce(t.Name(), what, when, nil), shared.Wait{What: what, Began: began, End: end, GaveUp: waits.Now(), EndDescription: description})
+	if !askedBy(end, holds) {
+		shared.Fail(t, announce(t.Name(), what, when, nil), shared.Wait{What: what, Began: began, End: end, GaveUp: time.Now(), EndDescription: description})
 	}
 }
 
@@ -79,14 +78,14 @@ func UntilChanged[T any](t testing.TB, what string, read func() (T, bool, <-chan
 		if holds {
 			return value
 		}
-		if over || bounded && !currentClock().Now().Before(end) {
+		if over || bounded && !time.Now().Before(end) {
 			gaveUp(t, what, began, end, func() string { return shared.Describe(value) })
 			return value
 		}
 		if bounded && expired == nil {
-			var stop func() bool
-			expired, stop = currentClock().Timer(end)
-			defer stop()
+			timer := time.NewTimer(time.Until(end))
+			expired = timer.C
+			defer timer.Stop()
 		}
 		if _, woke := received(changed, expired); !woke {
 			over = true
@@ -307,7 +306,7 @@ func poll(t testing.TB, what string, holds func() bool, reading func() string) {
 
 func asked(end time.Time, bounded bool, holds func() bool) bool {
 	for !holds() {
-		if bounded && !currentClock().Now().Before(end) {
+		if bounded && !time.Now().Before(end) {
 			return false
 		}
 		time.Sleep(pace)
@@ -315,26 +314,26 @@ func asked(end time.Time, bounded bool, holds func() bool) bool {
 	return true
 }
 
-func askedBy(waits waitsClock, end time.Time, holds func() bool) bool {
+func askedBy(end time.Time, holds func() bool) bool {
 	if holds() {
 		return true
 	}
-	if !waits.Now().Before(end) {
+	if !time.Now().Before(end) {
 		return false
 	}
-	expired, stop := waits.Timer(end)
-	defer stop()
+	expired := time.NewTimer(time.Until(end))
+	defer expired.Stop()
 	pacer := time.NewTimer(pace)
 	defer pacer.Stop()
 	for {
 		select {
 		case <-pacer.C:
-		case <-expired:
+		case <-expired.C:
 		}
 		if holds() {
 			return true
 		}
-		if !waits.Now().Before(end) {
+		if !time.Now().Before(end) {
 			return false
 		}
 		pacer.Reset(pace)
@@ -345,14 +344,15 @@ func beganAt(bounded bool) time.Time {
 	if !bounded {
 		return time.Time{}
 	}
-	return currentClock().Now()
+	return time.Now()
 }
 
 func expiryAt(end time.Time, bounded bool) (<-chan time.Time, func() bool) {
 	if !bounded {
 		return nil, func() bool { return false }
 	}
-	return currentClock().Timer(end)
+	timer := time.NewTimer(time.Until(end))
+	return timer.C, timer.Stop
 }
 
 func MainGiveUpAt() (time.Time, bool) {
@@ -420,5 +420,5 @@ func announce(name, what, when string, reading func() string) string {
 func gaveUp(t testing.TB, what string, began, end time.Time, reading func() string) {
 	t.Helper()
 	text := announce(t.Name(), what, beforeTheDeadline, reading)
-	shared.Fail(t, text, shared.Wait{What: what, Began: began, End: end, GaveUp: currentClock().Now(), EndDescription: shared.DeadlineLess(margin)})
+	shared.Fail(t, text, shared.Wait{What: what, Began: began, End: end, GaveUp: time.Now(), EndDescription: shared.DeadlineLess(margin)})
 }
