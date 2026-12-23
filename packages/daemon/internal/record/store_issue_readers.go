@@ -44,7 +44,7 @@ func (s *Postgres) ProjectIssues(ctx context.Context, tx pgx.Tx, project string)
 	}
 	issues, err := queryIssues(ctx, tx, string(projectIssuesSQL), project)
 	if err != nil {
-		return nil, fmt.Errorf("list the issues of project %s: %w", project, err)
+		return nil, fmt.Errorf("list issues: %w", err)
 	}
 	return issues, nil
 }
