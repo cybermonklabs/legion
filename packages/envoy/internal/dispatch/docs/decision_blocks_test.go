@@ -14,6 +14,8 @@ import (
 // installed since is read again, and answers the same attributes while it declares the same
 // decision type.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest).
 func TestTheDecisionTypesServerAttributesAreReadOnceForEachManifest(t *testing.T) {
 	want := func(t *testing.T) []string {

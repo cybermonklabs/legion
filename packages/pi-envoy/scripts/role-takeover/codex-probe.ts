@@ -1,33 +1,8 @@
 #!/usr/bin/env bun
-/**
- * codex-probe.ts — natsprobe in the environment a Codex plugin's MCP server was started with, for
- * the Codex rows of `scripts/e2e/nats-callout-sessions.sh`'s probe check.
- *
- * It reads that environment from `--environ`, a copy of the server's `/proc/<pid>/environ` the
- * script took while the server waited for its session record (`codex_keep_server_env`,
- * scripts/e2e/lib/codex-host.sh): what Codex (or the stand-in `codex`,
- * role-takeover/codex-client.ts) handed it, which the plugin manifest's `env_vars` filtered. It
- * resolves which NATS credential the plugin's own settings give that environment, by the calls the
- * server makes (`sessionSettings` over `sessionConfigFile("codex", …)`,
- * packages/claude-envoy/src/codex/codex-server.ts), so the session's envoy.json and `NATS_AUTH`
- * decide as they decide for the server. Then it runs natsprobe in that environment, naming
- * `--session` as the session it trades under (`AGENT_SECRETS_SESSION`, natsprobe's name for what the
- * server reads from its session record), with `--no-credential` where the settings resolve none.
- * Its first line says which credential; it prints no value.
- *
- * Usage:
- *   bun codex-probe.ts --environ <file> --session <id> --cwd <dir> -- <natsprobe> <args...>
- *
- * It exits with natsprobe's status, or 2 where the environment cannot be read or the settings
- * resolve no NATS connection there.
- */
 import { readFileSync } from "node:fs";
-// Each exit comes once what this process printed has reached the pipe (`exitProcess`): the proof
-// reads the whole output (nats-callout-sessions.sh's `probe`), under its own guard.
 import { exitProcess } from "@legion/envoy-client/process-exit";
 import { sessionConfigFile, sessionSettings } from "@legion/envoy-client/session-settings";
 
-/** Writes why the probe cannot run, then exits 2. */
 function usage(why: string): Promise<never> {
   process.stderr.write(`codex-probe: ${why}\n`);
   return exitProcess(2);
