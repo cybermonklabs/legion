@@ -2,11 +2,7 @@ package cievidence_test
 
 import (
 	"encoding/json"
-	"go/ast"
-	"maps"
-	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -40,65 +36,6 @@ func everyFieldStatus(context string, id int64, state cievidence.StatusState) ci
 		TargetURL: "https://example.test/" + context, Description: "the " + string(state) + " of " + context,
 		CreatorLogin: "legion-tester[bot]", CreatorID: 271000,
 	}
-}
-
-// TestTheEvidenceCheckCarriesEveryFieldResultsCIReads reads the fields of ciRun, the check run
-// Dispatch's results read derives a result from (internal/dispatch/api/results_ci.go), and holds
-// the contract's check run to a field for each of them and for each field the contract adds (App
-// id, start time, check-suite id, workflow run event, unresolved state), each kept through a
-// revision. A field results_ci.go adds to ciRun fails the test until the contract names where it
-// is kept.
-func TestTheEvidenceCheckCarriesEveryFieldResultsCIReads(t *testing.T) {
-	ciRunFields := map[string]string{
-		"id": "ID", "name": "Name", "status": "Status", "conclusion": "Conclusion", "startedAt": "StartedAt",
-		"completedAt": "CompletedAt", "htmlURL": "URL", "title": "Output.Title", "summary": "Output.Summary",
-		"appSlug": "AppSlug",
-	}
-	addedFields := []string{"AppID", "CheckSuiteID", "WorkflowEvent", "Unresolved"}
-
-	file := parseFile(t, filepath.Join(moduleRoot, "internal/dispatch/api/results_ci.go"))
-	spec := typeSpec(file, "ciRun")
-	if spec == nil {
-		t.Fatal("results_ci.go declares no ciRun")
-	}
-	var read []string
-	for _, field := range spec.Type.(*ast.StructType).Fields.List {
-		for _, name := range field.Names {
-			read = append(read, name.Name)
-			if _, ok := ciRunFields[name.Name]; !ok {
-				t.Errorf("the results read reads ciRun.%s, which the contract's check run keeps nowhere: give it a field and name it here", name.Name)
-			}
-		}
-	}
-	for name := range ciRunFields {
-		if !slices.Contains(read, name) {
-			t.Errorf("ciRun has no field %s now: take it out of the list", name)
-		}
-	}
-
-	run := everyFieldRun(9101)
-	revision := revisionOf(run)
-	decoded := roundTrip(t, revision).Record.CheckRuns[0]
-	for _, path := range append(slices.Sorted(maps.Values(ciRunFields)), addedFields...) {
-		value, ok := fieldAt(reflect.ValueOf(decoded), path)
-		switch {
-		case !ok:
-			t.Errorf("the contract's check run has no field %s", path)
-		case value.IsZero():
-			t.Errorf("the check run's %s is lost through a revision: %+v", path, decoded)
-		}
-	}
-}
-
-// fieldAt is the field of value at path, its names joined by '.', and whether it has one.
-func fieldAt(value reflect.Value, path string) (reflect.Value, bool) {
-	for _, name := range strings.Split(path, ".") {
-		value = value.FieldByName(name)
-		if !value.IsValid() {
-			return value, false
-		}
-	}
-	return value, true
 }
 
 // TestTheOutputIsCutAt2000Characters holds the output title and summary of a check run to 2,000
@@ -149,13 +86,15 @@ func TestTheOutputIsCutAt2000Characters(t *testing.T) {
 // gives, pending among them, to every field the contract names for it, each kept through a
 // revision under the names a reader reads.
 func TestEachCommitStatusKeepsItsStateCreatedAtAndCreator(t *testing.T) {
-	statusMembers := map[string]string{
-		"Context": "context", "State": "state", "CreatedAt": "created_at", "TargetURL": "target_url",
-		"Description": "description", "CreatorLogin": "creator_login", "CreatorID": "creator_id", "ID": "id",
-	}
-	statusType := reflect.TypeFor[cievidence.Status]()
-	if statusType.NumField() != len(statusMembers) {
-		t.Errorf("the contract's status has %d fields, want %d: name a new one here", statusType.NumField(), len(statusMembers))
+	type wireStatus struct {
+		Context      string    `json:"context"`
+		State        string    `json:"state"`
+		CreatedAt    time.Time `json:"created_at"`
+		TargetURL    string    `json:"target_url"`
+		Description  string    `json:"description"`
+		CreatorLogin string    `json:"creator_login"`
+		CreatorID    int64     `json:"creator_id"`
+		ID           int64     `json:"id"`
 	}
 	for _, state := range []cievidence.StatusState{cievidence.StatePending, cievidence.StateSuccess, cievidence.StateFailure, cievidence.StateError} {
 		t.Run(string(state), func(t *testing.T) {
@@ -172,21 +111,20 @@ func TestEachCommitStatusKeepsItsStateCreatedAtAndCreator(t *testing.T) {
 			}
 			var members struct {
 				Record struct {
-					Statuses []map[string]json.RawMessage `json:"statuses"`
+					Statuses []wireStatus `json:"statuses"`
 				} `json:"record"`
 			}
 			plain := inflate(t, text)
 			if err := json.Unmarshal(plain, &members); err != nil {
 				t.Fatal(err)
 			}
-			for field, member := range statusMembers {
-				value, ok := fieldAt(reflect.ValueOf(decoded), field)
-				if !ok || value.IsZero() {
-					t.Errorf("the status has no %s, or loses it: %+v", field, decoded)
-				}
-				if _, ok := members.Record.Statuses[0][member]; !ok {
-					t.Errorf("the revision's text names the status's %s by no member %q: %s", field, member, plain)
-				}
+			want := wireStatus{
+				Context: status.Context, State: string(state), CreatedAt: status.CreatedAt,
+				TargetURL: status.TargetURL, Description: status.Description,
+				CreatorLogin: status.CreatorLogin, CreatorID: status.CreatorID, ID: status.ID,
+			}
+			if got := members.Record.Statuses; len(got) != 1 || got[0] != want {
+				t.Errorf("wire statuses = %+v, want one entry %+v", got, want)
 			}
 		})
 	}

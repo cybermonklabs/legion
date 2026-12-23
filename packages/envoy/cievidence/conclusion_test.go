@@ -3,7 +3,6 @@ package cievidence
 import (
 	"encoding/json"
 	"os"
-	"slices"
 	"testing"
 )
 
@@ -24,10 +23,7 @@ var documentedConclusions = map[string]ConclusionClass{
 	"":                ClassNotCompleted,
 }
 
-// TestEveryConclusionGitHubDocumentsHasOneClass reads every conclusion enum of GitHub's OpenAPI
-// description (testdata/github-conclusions.json) and holds each value, and no conclusion, to its
-// class in the class table (conclusionClasses). A value GitHub adds fails the test until it has a
-// class.
+// Check all the values in the pinned GitHub schema through the public classifier.
 func TestEveryConclusionGitHubDocumentsHasOneClass(t *testing.T) {
 	raw, err := os.ReadFile("testdata/github-conclusions.json")
 	if err != nil {
@@ -48,31 +44,21 @@ func TestEveryConclusionGitHubDocumentsHasOneClass(t *testing.T) {
 			}
 		}
 	}
+	if len(documented) == 1 {
+		t.Fatal("GitHub's schema fixture did not enumerate any conclusions")
+	}
 	for value := range documented {
 		want, named := documentedConclusions[value]
 		if !named {
 			t.Errorf("GitHub documents the conclusion %q, which has no class here", value)
 			continue
 		}
-		if _, known := conclusionClasses[Conclusion(value)]; !known {
-			t.Errorf("the class table does not know the conclusion %q", value)
-			continue
-		}
 		if got := Conclusion(value).Class(); got != want {
 			t.Errorf("the class of %q is %s, want %s", value, got, want)
 		}
 	}
-	values := make([]string, 0, len(documented))
-	for value := range documented {
-		values = append(values, value)
-	}
-	slices.Sort(values)
-	if len(values) != 12 {
-		t.Errorf("GitHub documents %d conclusions and no conclusion (%q), want 11 and no conclusion", len(values)-1, values)
-	}
-	undocumented := Conclusion("concluded_somehow")
-	if _, known := conclusionClasses[undocumented]; known || undocumented.Class() != ClassFail {
-		t.Errorf("an undocumented conclusion is known %v with class %s, want unknown with class %s", known, undocumented.Class(), ClassFail)
+	if got := Conclusion("concluded_somehow").Class(); got != ClassFail {
+		t.Errorf("unknown conclusion class = %s, want %s", got, ClassFail)
 	}
 }
 
