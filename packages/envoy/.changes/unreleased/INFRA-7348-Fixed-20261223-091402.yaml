@@ -3,8 +3,9 @@ body: |-
   A role effect that states `holder_epochs` is fenced in the cases the holder epoch left open.
   While the list of private projects cannot be read, `POST /v1/interests/subscribe` and `POST
   /v1/interests/unsubscribe` answer a request that states an epoch for a role of a project its
-  broker token does not name with `503 private_projects_unknown` and `Retry-After: 1`, and write
-  nothing, where they used to drop the epoch and renew or release the claim unfenced. A stated
+  broker token does not name with `503 private_projects_unknown` and `Retry-After: 1`, where they
+  used to drop the epoch and renew or release the claim unfenced: the unsubscribe removes and
+  releases nothing, and the registration renews the session's entry alone and no role claim. A stated
   epoch asks whether the request may see the claim's holder before it is compared with the claim's
   epoch, once for each holder in a request and within its own bound, so a lower and a higher
   stated epoch cost the same read and get the same answer when the session bucket's leader stalls.
