@@ -280,6 +280,7 @@ func TestAnUnknownSubscriptionWithTwoInstallationsIsRefusedByName(t *testing.T) 
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAnUnknownSubscriptionWithOneInstallationGoesToIt(t *testing.T) {
 	rr := newRoutedRig(t, routedStand(), appGrant(routedApp, "acme"))
 	held := rr.holder(routedApp, "acme")
