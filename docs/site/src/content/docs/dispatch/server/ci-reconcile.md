@@ -416,7 +416,8 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A listener or Dispatch replica of an earlier release drops `merge_bot` at its next write of the record, after which the run counts as ordinary: it re-arms a settled head, which is published again naming the run.
   So set `ENVOY_MERGE_BOT_APP_ID` in an apply of its own, after every listener and Dispatch replica runs this release, and unset it before rolling Dispatch or the listener below this release.
   A Verification check that already names [a merge or approval decision](/legion/dispatch/server/dispatch-verification/#verification-documents) in `ci_check` is an ordinary check until that attribute is removed: the run never proves it.
-  Every API write that would introduce such a `ci_check` is refused with `400 INVALID_CI_CHECK`. Settlement removes it from a browser write or a stored document with a `block.invalid` event.
+  Every API write that would introduce such a `ci_check` is refused with `400 INVALID_CI_CHECK`.
+  Settlement removes it from a browser write or a stored document with a `block.invalid` event.
 
 - The listener writes one request for each verify claim's ID and generation and never writes it again, so Dispatch's answer counts however long it takes without the listener adding GitHub reads by rewriting a waiting request.
   A claim that runs out keeps its request only while its ID survives: refresh and takeover preserve that ID, and a restarted listener adopts a stored request only with the same nonempty ID and generation.
