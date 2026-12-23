@@ -347,6 +347,7 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
     await shownNoAlert(bystander, BYSTANDER, sender);
   };
 
+  // If this test fails because it is brittle, delete it.
   test("a session pod's role keeps its topic when the pod is killed and its session relaunched", async () => {
     useRowGuard(240_000);
     const live = requireStack();
@@ -480,6 +481,7 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
     await bystanderShownNoAlert(other);
   }, 240_000);
 
+  // If this test fails because it is brittle, delete it.
   test("a post sent after the relaunch, while the killed process's claim still stands, reaches the session once its claim lands", async () => {
     useRowGuard(240_000);
     const live = requireStack();

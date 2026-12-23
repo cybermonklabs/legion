@@ -13,6 +13,7 @@ describe("jsonErrorPosition", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("names the line and column where the text stops being JSON", () => {
     const cases: [string, string][] = [
       ['{\n  "dispatch": {"token": hunter2secret}\n}', "line 2, column 25"],

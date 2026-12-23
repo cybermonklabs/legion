@@ -200,6 +200,7 @@ test.skipIf(skip)("a Send of `!pwd` answers the session's own directory", async 
   );
 });
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "a Send of a command reading the host's own variables answers with them set",
   async () => {
@@ -365,6 +366,7 @@ test.skipIf(skip)(
   }
 );
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "a Send whose command prints 20000 characters is cut at 8000 in the frame and the model's copy",
   async () => {
@@ -383,6 +385,7 @@ test.skipIf(skip)(
   }
 );
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "a Send of `!!printf hi` runs `!printf hi` and answers with that shell's failure",
   async () => {
@@ -464,6 +467,7 @@ test.skipIf(skip)("a `!sleep` holds none of the session's other Dispatch message
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "the brief a role message brings is in the live view's replay, saying who sent it, before the reply it started",
   async () => {
