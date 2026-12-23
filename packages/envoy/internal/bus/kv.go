@@ -941,9 +941,6 @@ func boundedBeside[T any](ctx context.Context, log func() *slog.Logger, owner *C
 	}
 	// before stays nil, and so never ready, when no client serves with conn or nothing follows it.
 	var before <-chan struct{}
-	if owner != nil && conn != nil {
-		before = followedLife(conn)
-	}
 	watches := make(chan connWatch, 1)
 	go func() { watches <- watch() }()
 	// pending is where the watch is taken from, and nil once it has been: a select on it is then
