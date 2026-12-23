@@ -92,7 +92,7 @@ func givenUpRegistryOptions(t testing.TB) []SessionRegistryOption {
 	return []SessionRegistryOption{
 		WithSessionReplicas(1),
 		WithSessionRequestWait(untilGiveUp(t)),
-		WithSessionTTL(0),
+		WithSessionTTL(time.Minute),
 		WithSessionClock(held.Now),
 		withSessionTimerClock(clocktest.New(held.Now())),
 	}
