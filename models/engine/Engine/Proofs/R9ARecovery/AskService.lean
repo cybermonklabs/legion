@@ -17,7 +17,9 @@ private theorem askRoute {event : RuleRunner.Event} {id : Nat}
   case acceptReady => cases seen
   case recoverReady => cases seen
   case dutyInput duty _ => cases duty <;> cases seen
-  case duties event => cases event <;> try cases seen; cases ‹NativeDuties.Duty› <;> cases seen
+  case duties event =>
+    cases event <;> try cases seen
+    cases ‹NativeDuties.Duty› <;> cases seen
   case eligibility => simp [timedEvent, RuleRunner.Event.capturedFleet, RuleRunner.EligibilityVerdict.event, askCommit] at seen
 
 private theorem selectedTimedAsk {s t : RuleRunner.State} {p event id}
@@ -51,8 +53,8 @@ private theorem timedAskWrite {s t : TimedFleet.State} {p id}
     ∃ ask, (NativeDuties.world s).agents.personAskIntents id = some ask ∧
       (NativeDuties.world s).dispatch.personAsks id = none ∧
       (NativeDuties.world t).dispatch.personAsks id = some ask := by
-  have fleetStep := TimedFleet.projectsFleet step
-  cases fleetStep
+  cases step
+  cases ‹Fleet.Step _ _ _ _›
   cases ‹Engine.V7.Step _ _ _ _›
   exact askWriteCore (‹Move _ _ _ _›)
 
@@ -88,5 +90,46 @@ theorem recurringAskPublicationIsServiced (r : Runner Original) (input : InputTr
 
 #print axioms selectedAskServiceRecordsExactPublication
 #print axioms recurringAskPublicationIsServiced
+
+private theorem bufferedHandlingClears {s t : RuleRunner.State} {p event item}
+    (move : RuleRunner.Step Original s p event t) (handled : RuleRunner.NativeUrgency.handles item event) :
+    t.native.pendingInput = none := by
+  cases item with
+  | ready id =>
+    rcases handled with rfl | rfl | rfl <;> cases move <;> rfl
+  | stopFeed stop =>
+    change event = .applyStop stop at handled
+    subst event
+    cases move
+    rfl
+
+private theorem handlingIsNotSender {e : RuleRunner.Event} {item : RuleRunner.Ingress}
+    (handled : RuleRunner.NativeUrgency.handles item e) :
+    ∀ action, e ≠ .sender action := by
+  intro action label
+  subst e
+  cases item with
+  | ready _ => rcases handled with impossible | impossible | impossible <;> cases impossible
+  | stopFeed _ => cases handled
+
+/-- In configured original runs an incoming microstep cannot mask all
+ordinary service opportunities: at most one more edge empties its buffer. -/
+theorem ordinaryServiceCutWithinOneEdge (r : Runner Original) (n : Nat) (limits : Limits)
+    (configured : (r.state 0).native.limits = some limits) :
+    ∃ m, n ≤ m ∧ m ≤ n+1 ∧ (r.state m).native.pendingInput = none := by
+  cases pending : (r.state n).native.pendingInput with
+  | none => exact ⟨n, Nat.le_refl _, by omega, pending⟩
+  | some item =>
+    have valid := r.valid n
+    have policy : r.policy n = Original := by simp [Runner.policy]
+    have urgent : RuleRunner.NativeUrgency.permits Original (r.state n) (r.event n) := by
+      cases tag : r.senderEvent n <;> rw [tag, policy] at valid <;> exact valid.2.2
+    have localConfig := (r.configurationIsImmutable n).trans configured
+    have handling := (RuleRunner.NativeUrgency.originalSelectsBuffered localConfig pending).mp urgent
+    have move := r.nativeStepAt n _ rfl (handlingIsNotSender handling)
+    rw [policy] at move
+    exact ⟨n+1, by omega, Nat.le_refl _, bufferedHandlingClears move handling⟩
+
+#print axioms ordinaryServiceCutWithinOneEdge
 
 end Engine.V7.Contracts.Proofs.R9ARecovery
