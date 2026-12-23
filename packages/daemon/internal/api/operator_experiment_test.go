@@ -29,6 +29,7 @@ import (
 // its spawn reads no random source and writes no answer, so a source that fails refuses nothing;
 // the tree's lifecycle is opened as any other tree's is, and no issue record is invented.
 func TestTheOperatorsSpawnDrawsATreeOnlyWhenTheDaemonHoldsItsRootsRecord(t *testing.T) {
+	t.Parallel()
 	drawnAt := time.Date(2026, 10, 25, 10, 0, 0, 0, time.UTC)
 	refused := errors.New("the random source is closed")
 	// The two experiments the project declares: the `memory` block's own, at random, and an

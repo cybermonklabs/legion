@@ -52,6 +52,10 @@ parts among them, a bun_test (bazel/bun/defs.bzl) and a tool_harness_test (bazel
 take images; a service owner among them runs in the runner's network namespace too, not under
 block-network (bazel/go/services.bzl's service_test_tags). docker_refusal says what such a test
 cannot also be.
+
+requires-docker and requires-userns tests run where the CI job itself runs, never on a remote
+executor, which has no Docker and gives no unprivileged user namespace: test_tags adds
+no-remote-exec to each, so a new one cannot forget it, and to no other test.
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
@@ -60,18 +64,13 @@ load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "go_program_inherit", "service_data", "service_env", "service_test_tags", "with_job_urls", "without")
 load("//bazel/images:tags.bzl", "BUILT_IMAGE_LOADERS", "BUILT_IMAGE_REPOSITORY", "IMAGE_TAGS", "built_image_tag")
 
-# How long and how a test runs, which the service_test takes from the inner test.
 _RUN_ATTRS = ["size", "timeout", "shard_count", "flaky"]
 
-# The tag of a test that starts containers (the module docstring), the tags it cannot take beside
-# it, and the variables it inherits: DOCKER_HOST where a developer's Docker is not the default, and
-# the two CI's runner sets (.github/actions/setup-bazel/test-docker.sh), LEGION_TEST_DOCKER_HOST,
-# the address of the Docker it gives such tests, which with-tools.sh makes DOCKER_HOST, and
-# LEGION_TEST_NET_CGROUP, the cgroup whose egress the runner closes, which with-tools.sh joins.
-# Being inherited, both values are in the test's key; each is the same on every runner of one
-# image. IMAGE_TAG + <label> names each image such a test loads, so a part of it starts the same
-# images (bazel/go/defs.bzl).
 REQUIRES_DOCKER = "requires-docker"
+
+REQUIRES_USERNS = "requires-userns"
+
+NO_REMOTE_EXEC = "no-remote-exec"
 _DOCKER_REFUSED = ["block-network", "local", "no-sandbox"]
 DOCKER_ENV = ["DOCKER_HOST", "LEGION_TEST_DOCKER_HOST", "LEGION_TEST_NET_CGROUP"]
 IMAGE_TAG = "image="
@@ -126,33 +125,34 @@ def docker_images_check(target, tags, images, env = {}):
         fail("%s: %s" % (target, reason))
 
 def without_docker(tags):
-    """Remove the Docker contract from a part that starts none of its base's images."""
+    """Remove the Docker contract from a part that starts none of its base's images: requires-docker,
+    and the requires-network and no-remote-exec it brought (test_tags); a part that still needs user
+    namespaces gets no-remote-exec back from test_tags."""
     if REQUIRES_DOCKER not in tags:
         return tags
-    return without(tags, [REQUIRES_DOCKER, "requires-network"])
+    return without(tags, [REQUIRES_DOCKER, "requires-network", NO_REMOTE_EXEC])
 
 def test_tags(tags, cacheable = False):
-    """tags, with external added to a target that reads the network or runs outside the sandbox.
+    """tags, with external added to a target that reads the network or runs outside the sandbox,
+    and no-remote-exec to a requires-docker or requires-userns target and to no other.
 
     requires-docker keeps requires-network for the runner's Docker ports and is never made
     external; its loaders are inputs of its key. Other requires-network tests stay external;
     cacheable lifts only the external added for no-sandbox or local.
     """
-    tags = list(tags or [])
+    tags = without(list(tags or []), [NO_REMOTE_EXEC])
+    local_only = [NO_REMOTE_EXEC] if REQUIRES_DOCKER in tags or REQUIRES_USERNS in tags else []
     if REQUIRES_DOCKER in tags:
         reason = _docker_tags_refusal(tags)
         if reason:
             fail("tags %r: %s" % (tags, reason))
-        tags = without(tags, ["requires-network"]) + ["requires-network"]
-        return tags
+        return without(tags, ["requires-network"]) + ["requires-network"] + local_only
     if "external" in tags:
-        return tags
+        return tags + local_only
     if "requires-network" in tags or (("no-sandbox" in tags or "local" in tags) and not cacheable):
-        return tags + ["external"]
-    return tags
+        return tags + ["external"] + local_only
+    return tags + local_only
 
-# Bazel's four timeout categories with their seconds (--test_timeout's defaults), shortest first,
-# and the category each size implies when a test gives no timeout.
 _TIMEOUTS = [("short", 60), ("moderate", 300), ("long", 900), ("eternal", 3600)]
 _SIZE_TIMEOUTS = {"small": "short", "medium": "moderate", "large": "long", "enormous": "eternal"}
 
@@ -261,8 +261,6 @@ def _deadline_service_test(name, src, deadline, data, args, tags, timeout, size,
         tags = ["manual", "ci-service-inner"],
         **kwargs
     )
-    # test_tags first: a target tagged with a sandbox exit stays external unless it is cacheable,
-    # and service_test_tags then drops only the exits (bazel/go/services.bzl says why).
     public_tags = service_test_tags(test_tags([tag for tag in tags or [] if not tag.startswith(_DEADLINE_TAG)], cacheable = cacheable))
     service_name = name + "_service" if deadline != None else name
     service_test(

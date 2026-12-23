@@ -2,12 +2,6 @@
 
 package main
 
-// The edge listener under its rendered grant, on the pinned hub release: every user of these servers
-// is an nkey user held to a grant of natsgrant's, as a hub renders its static users (natsgrant.Edge
-// for the edge listener; infra/core.EdgePermissions wraps the same lists, and
-// TestEdgePermissionsAreTheEdgeGrant there holds the two equal), and no client is admitted without
-// a credential.
-
 import (
 	"encoding/json"
 	"errors"
@@ -39,25 +33,16 @@ import (
 )
 
 const (
-	// edgeLiveMachine is the edge listener's machine id, the one its user's grant is rendered for.
-	edgeLiveMachine = "example-edge-a"
-	// edgeLiveSession is the edge session every row registers.
-	edgeLiveSession = "ses_edge_a"
-	// edgeLiveOtherSession is a second session of the edge's person, which holds a role the edge
-	// session then takes, or which holds a role a message on the edge session's subject is of.
+	edgeLiveMachine      = "example-edge-a"
+	edgeLiveSession      = "ses_edge_a"
 	edgeLiveOtherSession = "ses_edge_b"
-	// edgeLiveRole is the role the edge session claims: a Legion role of the edge's project, in
-	// the new form, which the claim route takes (contracts.RoleProject).
-	edgeLiveRole = "PRIV.legion-priv-reviewer"
+	edgeLiveRole         = "PRIV.legion-priv-reviewer"
 )
 
-// edgeServerViolation matches a permissions violation nats-server logs, capturing its kind and
-// the subject it names.
 var edgeServerViolation = regexp.MustCompile(`(Publish|Subscription) Violation - .*?Subject "([^"]*)"`)
 
 var edgeServerAddress = regexp.MustCompile(`Listening for client connections on (127\.0\.0\.1:\d+)`)
 
-// edgeLiveGrant is the edge listener's grant for edgeLiveMachine and edgeProject (natsgrant.Edge).
 func edgeLiveGrant(t *testing.T) natsgrant.Permissions {
 	t.Helper()
 	grant, err := natsgrant.Edge(edgeLiveMachine, []string{edgeProject})
@@ -67,8 +52,6 @@ func edgeLiveGrant(t *testing.T) natsgrant.Permissions {
 	return grant
 }
 
-// edgeLiveHub holds the server, the seeds of its granted nkey users and Dispatch's client,
-// which provisions the stream before the edge starts.
 type edgeLiveHub struct {
 	server   *cmdtest.Process
 	uri      string
@@ -76,13 +59,6 @@ type edgeLiveHub struct {
 	dispatch *bus.Client
 }
 
-// startEdgeLiveHub starts a server whose users are grants, by name. The user dispatch names
-// provisions the stream for the test and makes buckets: the edge's grant creates and
-// raises no bucket's stream, so an edge listener finds each bucket made before it starts: a
-// deployment's copied buckets by the operator's `envoy-infra buckets`, the others by the shared
-// listeners at their start. Dispatch's user, whose grant holds each one's create, makes them here
-// before any listener starts, so a shared listener starts on the server as the rig left it
-// (startShared).
 func startEdgeLiveHub(t *testing.T, grants map[string]natsgrant.Permissions, dispatch string, buckets []string) edgeLiveHub {
 	t.Helper()
 	hub := edgeLiveHub{seeds: map[string]string{}}
@@ -133,7 +109,6 @@ func startEdgeLiveHub(t *testing.T, grants map[string]natsgrant.Permissions, dis
 	return hub
 }
 
-// violations is every permissions violation the server has logged, as kind and subject.
 func (h edgeLiveHub) violations(t *testing.T) [][]string {
 	t.Helper()
 	var found [][]string
@@ -143,30 +118,20 @@ func (h edgeLiveHub) violations(t *testing.T) [][]string {
 	return found
 }
 
-// edgeLiveRig is one hub of the users a row names (edgeLiveHub) and the broker the edge listener
-// asks about its callers' tokens.
 type edgeLiveRig struct {
 	edgeLiveHub
-	broker *ciphertokentest.StubBroker
-	caller *ciphertokentest.Caller
-	token  string
-	// otherToken is edgeLiveOtherSession's broker token, as token is edgeLiveSession's.
+	broker     *ciphertokentest.StubBroker
+	caller     *ciphertokentest.Caller
+	token      string
 	otherToken string
 	binary     string
 }
 
-// newEdgeLiveRig starts a server whose users are the edge listener's, holding edge (natsgrant.Edge
-// unless a row changes it), Dispatch's, a shared listener's (natsgrant.ListenerHost) and the edge
-// session's observer, which reads the session's relay subject and answers its frames as the
-// relay socket would. Dispatch's user provisions the stream for the test, and every listener
-// bucket. The broker says the edge session's token is a named token of the edge's project.
 func newEdgeLiveRig(t *testing.T, edge natsgrant.Permissions) *edgeLiveRig {
 	t.Helper()
 	return newEdgeLiveRigWithBuckets(t, edge, bus.ListenerBuckets())
 }
 
-// newEdgeLiveRigWithBuckets is newEdgeLiveRig with Dispatch's user making buckets alone of the
-// listener buckets, so a row can leave one for a shared listener's start to make.
 func newEdgeLiveRigWithBuckets(t *testing.T, edge natsgrant.Permissions, buckets []string) *edgeLiveRig {
 	t.Helper()
 	rig := &edgeLiveRig{binary: cmdtest.Build(t, "envoy-listener")}
@@ -174,11 +139,7 @@ func newEdgeLiveRigWithBuckets(t *testing.T, edge natsgrant.Permissions, buckets
 		"edge":             edge,
 		"example-dispatch": natsgrant.Dispatch("example-dispatch"),
 		"shared":           natsgrant.ListenerHost("example-shared"),
-		// The observer stands in for the relay socket's serving replica: it reads the session's
-		// relay subject and answers on whatever reply subject a frame names. An edge listener's
-		// frames name a relay receipt (bus.RelayReplyPrefix), which the serving replica's grant
-		// publishes, and its connection probe names the edge's own inbox.
-		"observer": {Publish: []string{natsgo.InboxPrefix + ">", natsgrant.EdgeInboxPrefix(edgeLiveMachine) + ".>", bus.RelayReplyPrefix + ">"}, Subscribe: []string{bus.DeliverSubjectPrefix + "*"}},
+		"observer":         {Publish: []string{natsgo.InboxPrefix + ">", natsgrant.EdgeInboxPrefix(edgeLiveMachine) + ".>", bus.RelayReplyPrefix + ">"}, Subscribe: []string{bus.DeliverSubjectPrefix + "*"}},
 	}, "example-dispatch", buckets)
 
 	rig.broker = ciphertokentest.NewStubBroker(t)
@@ -200,21 +161,16 @@ func newEdgeLiveRigWithBuckets(t *testing.T, edge natsgrant.Permissions, buckets
 	return rig
 }
 
-// startEdge starts the edge listener as its user, an edge listener of edgeProject.
 func (r *edgeLiveRig) startEdge(t *testing.T) *listenerProcess {
 	t.Helper()
 	return startEdgeListenerProcess(t, r.binary, r.uri, edgeLiveMachine, edgeProject, r.broker.Server.URL, edgeAccountToken, bus.NkeySeedEnvVar+"="+r.seeds["edge"])
 }
 
-// startShared starts a shared listener as its own user, one no session shares, on the server as
-// the rig left it (startListenerProcessAsIs): the rig made every bucket the listener copies, and
-// the shared listener's grant does not let the harness mark the server as a fixture's.
 func (r *edgeLiveRig) startShared(t *testing.T) *listenerProcess {
 	t.Helper()
 	return startListenerProcessAsIs(t, r.binary, r.uri, "example-shared", bus.NkeySeedEnvVar+"="+r.seeds["shared"])
 }
 
-// connect connects to the server as the user name names.
 func (r *edgeLiveRig) connect(t *testing.T, name string) *natsgo.Conn {
 	t.Helper()
 	conn, err := testnats.ConnectSeed(t, r.uri, r.seeds[name])
@@ -225,14 +181,11 @@ func (r *edgeLiveRig) connect(t *testing.T, name string) *natsgo.Conn {
 	return conn
 }
 
-// call sends a /v1 request to the edge listener under the edge session's broker token, signed as
-// its real client signs one, and returns the status and body it answered.
 func (r *edgeLiveRig) call(t *testing.T, edge *listenerProcess, method, path, body string) (int, string) {
 	t.Helper()
 	return r.callAs(t, edge, r.token, method, path, body)
 }
 
-// callAs is call under the broker token token.
 func (r *edgeLiveRig) callAs(t *testing.T, edge *listenerProcess, token, method, path, body string) (int, string) {
 	t.Helper()
 	origin := "http://127.0.0.1:" + strconv.Itoa(edge.port)
@@ -256,13 +209,11 @@ func (r *edgeLiveRig) callAs(t *testing.T, edge *listenerProcess, token, method,
 	return response.StatusCode, string(answer)
 }
 
-// mustCall is call, requiring a 2xx.
 func (r *edgeLiveRig) mustCall(t *testing.T, edge *listenerProcess, method, path, body string) string {
 	t.Helper()
 	return r.mustCallAs(t, edge, r.token, method, path, body)
 }
 
-// mustCallAs is callAs, requiring a 2xx.
 func (r *edgeLiveRig) mustCallAs(t *testing.T, edge *listenerProcess, token, method, path, body string) string {
 	t.Helper()
 	status, answer := r.callAs(t, edge, token, method, path, body)
@@ -272,14 +223,11 @@ func (r *edgeLiveRig) mustCallAs(t *testing.T, edge *listenerProcess, token, met
 	return answer
 }
 
-// register registers the edge session through the edge listener with consumer delivery, and
-// requires the answer to be consumer delivery on the session's relay subject.
 func (r *edgeLiveRig) register(t *testing.T, edge *listenerProcess) {
 	t.Helper()
 	r.registerAs(t, edge, edgeLiveSession, r.token)
 }
 
-// registerAs is register for session, under its broker token token.
 func (r *edgeLiveRig) registerAs(t *testing.T, edge *listenerProcess, session, token string) {
 	t.Helper()
 	answer := r.mustCallAs(t, edge, token, http.MethodPost, "/v1/interests/subscribe",
@@ -289,8 +237,6 @@ func (r *edgeLiveRig) registerAs(t *testing.T, edge *listenerProcess, session, t
 	}
 }
 
-// requireRoleHolder requires the edge listener's role lookup to name holder as edgeLiveRole's live
-// holder.
 func (r *edgeLiveRig) requireRoleHolder(t *testing.T, edge *listenerProcess, holder string) {
 	t.Helper()
 	answer := r.mustCall(t, edge, http.MethodGet, "/v1/roles/"+edgeLiveRole, "")
@@ -305,9 +251,6 @@ func (r *edgeLiveRig) requireRoleHolder(t *testing.T, edge *listenerProcess, hol
 	}
 }
 
-// nextRelayFrame is the next relay frame sub receives within within, answered done, with its
-// envelope: the connection probe is answered done and passed over, as a session answers it. ok is
-// false when no frame came.
 func nextRelayFrame(t *testing.T, sub *natsgo.Subscription, within time.Duration) (contracts.Envelope, bool) {
 	t.Helper()
 	deadline := time.Now().Add(within)
@@ -332,15 +275,7 @@ func nextRelayFrame(t *testing.T, sub *natsgo.Subscription, within time.Duration
 	}
 }
 
-// The edge listener connects as its user, rendered from natsgrant.Edge, starts, registers a
-// session under a broker token of its project, gives it a consumer and relays a send to it on the
-// session's relay subject, whose frame the observer answers on the reply subject the frame names.
-// The session sends to itself and names itself the sender (source_session), as a send made under
-// its token names it.
-// The server refuses the edge nothing: a publish the edge's own user is refused, made last, is the
-// one violation the server logs, which shows the log is read. Without the edge's own inbox prefix
-// in its grant the start ends, naming the prefix, since every reply the listener asks for comes
-// under it.
+// If this test fails because it is brittle, delete it.
 func TestTheEdgeStartsAndServesUnderItsRenderedGrant(t *testing.T) {
 	t.Parallel()
 	t.Run("under its grant", func(t *testing.T) {
@@ -361,8 +296,6 @@ func TestTheEdgeStartsAndServesUnderItsRenderedGrant(t *testing.T) {
 			t.Fatalf("the relay frame carries %q on %s, want the send on the session's agent subject", envelope.PayloadSummary, envelope.Topic)
 		}
 
-		// The violation provoked last, by the edge's own user: the server logs it, so a reading that
-		// finds it and nothing else saw the server refuse the edge listener nothing.
 		const provoked = "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"
 		probe := rig.connect(t, "edge")
 		if err := probe.Publish(provoked, nil); err != nil {
@@ -400,8 +333,6 @@ func TestTheEdgeStartsAndServesUnderItsRenderedGrant(t *testing.T) {
 		if code := edge.Cmd.ProcessState.ExitCode(); code != 1 {
 			t.Fatalf("the edge listener exited %d under a grant without its inbox prefix, want 1:\n%s", code, output)
 		}
-		// The start's own refusal, wherever it falls in the output: a closing client can log its
-		// recovery's end after it.
 		refusal := "connect to NATS and reconcile the " + bus.Stream + " stream: "
 		var line string
 		for candidate := range strings.SplitSeq(output, "\n") {
@@ -416,7 +347,6 @@ func TestTheEdgeStartsAndServesUnderItsRenderedGrant(t *testing.T) {
 	})
 }
 
-// edgeRoleEnvelope is a role message on topic, as a publisher sends one.
 func edgeRoleEnvelope(topic, summary string) contracts.Envelope {
 	eventID := id.New()
 	return contracts.Envelope{
@@ -432,13 +362,6 @@ func edgeRoleEnvelope(topic, summary string) contracts.Envelope {
 	}
 }
 
-// A shared listener that takes no broker tokens makes the spent-proof bucket at its start, so an
-// edge listener, whose grant creates no bucket, starts against it. The rig's Dispatch user makes
-// every listener bucket but that one; the shared listener starts first, with no broker URL, and
-// leaves bus.DPoPProofBucket in place at the configuration a broker-token listener makes
-// (ensureSpentProofBucket): file storage, one copy at this rig's count, one value per key and
-// spentProofRetention as its age. The edge then starts, and registers its session under a broker
-// token, which records the token's proof in that bucket.
 func TestASharedListenerMakesTheSpentProofBucketAnEdgeListenerStartsAgainst(t *testing.T) {
 	t.Parallel()
 	buckets := slices.DeleteFunc(bus.ListenerBuckets(), func(bucket string) bool { return bucket == bus.DPoPProofBucket })
@@ -460,13 +383,6 @@ func TestASharedListenerMakesTheSpentProofBucketAnEdgeListenerStartsAgainst(t *t
 	rig.register(t, edge)
 }
 
-// An edge session claims a role of its project. A message published on the role's subject while
-// no shared listener runs is taken by no one: the edge listener subscribes no role lane, so it
-// takes no share of any role's messages. Once a shared listener runs, as its own user, the next
-// message is taken from the role lane by it, which resolves the edge session as the holder and
-// forwards the message to the session's agent subject, and the edge listener relays it to the
-// session. So the first frame the session is relayed is that second message: had the edge taken
-// the first, the first frame would be the first message.
 func TestARoleHeldAtTheEdgeIsReachedThroughASharedListener(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeLiveRig(t, edgeLiveGrant(t))
@@ -499,17 +415,10 @@ func TestARoleHeldAtTheEdgeIsReachedThroughASharedListener(t *testing.T) {
 	}
 }
 
-// edgeRoleClaim is the body of a hard claim of edgeLiveRole by session.
 func edgeRoleClaim(session string) string {
 	return `{"session_id":"` + session + `","role":"` + edgeLiveRole + `"}`
 }
 
-// An edge session takes a role another session of the edge holds. A claim that takes a role from
-// another session writes a takeover record on the takeover lane first (publishTakeover), and the
-// edge's grant publishes no takeover lane (natsgrant.Edge), so an edge listener writes none: the
-// claim lands, answered 200, and the role lookup names the claimant. A record the edge had tried to
-// write would be refused by the server, and the claim answered 503 with nothing written
-// (errTakeoverUnrecorded).
 func TestAnEdgeSessionTakesARoleAnotherSessionHolds(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeLiveRig(t, edgeLiveGrant(t))
@@ -527,15 +436,6 @@ func TestAnEdgeSessionTakesARoleAnotherSessionHolds(t *testing.T) {
 	rig.requireRoleHolder(t, edge, edgeLiveSession)
 }
 
-// A role message on an edge session's own subject whose role another session holds reaches the
-// edge session. A shared listener's session relay copies such a frame to the role's kept lane and
-// acknowledges it rather than sending it (sessionRelays.takeOverFrame), and the edge's grant
-// publishes no kept role lane (natsgrant.Edge), so an edge listener takes no frame: the frame goes
-// to the session as every frame does. A copy the edge had tried to make would be refused by the
-// server, and the frame given back to it at every delivery, never sent. Dispatch's user stands in
-// for the shared listener that forwarded the message to the session's subject while the session
-// held the role (TestARoleHeldAtTheEdgeIsReachedThroughASharedListener), on the subject and with
-// the role topic that forward carries.
 func TestAnEdgeSessionIsRelayedARoleMessageWhoseRoleAnotherSessionHolds(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeLiveRig(t, edgeLiveGrant(t))
