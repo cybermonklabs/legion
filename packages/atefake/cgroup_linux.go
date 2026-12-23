@@ -1,12 +1,14 @@
 package atefake
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -119,4 +121,91 @@ func (g cgroup) wait(ctx context.Context, event string) error {
 		case <-tick.C:
 		}
 	}
+}
+
+func processGroupMembers(ctx context.Context, pgid int) ([]groupMember, error) {
+	proc, err := os.Open("/proc")
+	if err != nil {
+		return nil, err
+	}
+	defer proc.Close()
+	names, err := proc.Readdirnames(-1)
+	if err != nil {
+		return nil, err
+	}
+	var members []groupMember
+	for _, name := range names {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		pid, err := strconv.Atoi(name)
+		if err != nil {
+			continue
+		}
+		group, err := syscall.Getpgid(pid)
+		if errors.Is(err, syscall.ESRCH) || errors.Is(err, syscall.EPERM) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if group != pgid {
+			continue
+		}
+		dir := "/proc/" + name
+		state, parent, err := readTaskStat(dir + "/stat")
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		stopped := stoppedTask(state)
+		if stopped {
+			tasks, err := os.ReadDir(dir + "/task")
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			for _, task := range tasks {
+				if task.Name() == name {
+					continue
+				}
+				state, _, err := readTaskStat(dir + "/task/" + task.Name() + "/stat")
+				if errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+				if err != nil {
+					return nil, err
+				}
+				if !stoppedTask(state) {
+					stopped = false
+					break
+				}
+			}
+		}
+		members = append(members, groupMember{pid: pid, parent: parent, stopped: stopped})
+	}
+	return members, nil
+}
+
+func readTaskStat(path string) (byte, int, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0, 0, err
+	}
+	// The command field can itself contain parentheses; state and parent
+	// PID follow the last right parenthesis and one space.
+	end := bytes.LastIndexByte(data, ')')
+	if end < 0 || end+3 >= len(data) || data[end+1] != ' ' || data[end+3] != ' ' {
+		return 0, 0, fmt.Errorf("invalid process stat: %s", path)
+	}
+	parent, _, ok := bytes.Cut(data[end+4:], []byte{' '})
+	if !ok {
+		return 0, 0, fmt.Errorf("missing parent in process stat: %s", path)
+	}
+	pid, err := strconv.Atoi(string(parent))
+	return data[end+2], pid, err
 }

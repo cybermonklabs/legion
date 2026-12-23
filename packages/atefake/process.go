@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"time"
 )
@@ -13,9 +14,10 @@ import (
 const processDeadline = 3 * time.Second
 
 type process struct {
-	cmd   *exec.Cmd
-	group cgroup
-	done  chan struct{}
+	cmd    *exec.Cmd
+	group  cgroup
+	done   chan struct{}
+	frozen bool
 }
 
 func (a *localActor) writeMetadata(activation string) error {
@@ -47,16 +49,86 @@ func startProcess(root, activation string, command []string, paths Paths) (*proc
 }
 
 func (p *process) freeze(ctx context.Context, stop bool) error {
-	if p.group != "" {
-		ctx, cancel := context.WithTimeout(ctx, processDeadline)
-		defer cancel()
-		return p.group.freeze(ctx, stop)
+	ctx, cancel := context.WithTimeout(ctx, processDeadline)
+	defer cancel()
+	var err error
+	switch {
+	case p.group != "":
+		err = p.group.freeze(ctx, stop)
+	case stop:
+		err = stopProcessGroup(ctx, p.cmd.Process.Pid)
+	default:
+		err = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGCONT)
 	}
-	signal := syscall.SIGCONT
-	if stop {
-		signal = syscall.SIGSTOP
+	if err == nil {
+		p.frozen = stop
 	}
-	return syscall.Kill(-p.cmd.Process.Pid, signal)
+	return err
+}
+
+type groupMember struct {
+	pid, parent int
+	stopped     bool
+}
+
+func stopProcessGroup(ctx context.Context, pgid int) error {
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	var previous []groupMember
+	for {
+		members, err := processGroupMembers(ctx, pgid)
+		if err != nil {
+			return err
+		}
+		slices.SortFunc(members, func(a, b groupMember) int { return a.pid - b.pid })
+		stopped := len(members) > 0
+		for _, member := range members {
+			if member.stopped {
+				continue
+			}
+			stopped = false
+			// Stopping a pre-exec vfork child can strand its parent in the
+			// kernel. Stop each parent before signaling its group children.
+			i, found := slices.BinarySearchFunc(members, member.parent, func(a groupMember, pid int) int { return a.pid - pid })
+			if found && !members[i].stopped {
+				continue
+			}
+			if !found && member.parent > 0 {
+				if parentGroup, err := syscall.Getpgid(member.parent); err == nil && parentGroup == pgid {
+					continue
+				}
+			}
+			group, err := syscall.Getpgid(member.pid)
+			if errors.Is(err, syscall.ESRCH) || err == nil && group != pgid {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if err := syscall.Kill(member.pid, syscall.SIGSTOP); err != nil && !errors.Is(err, syscall.ESRCH) {
+				return err
+			}
+		}
+		// A fork can land during the first scan. Require the same fully
+		// stopped group on two successive observations.
+		if stopped && slices.Equal(previous, members) {
+			return nil
+		}
+		if stopped {
+			previous = members
+		} else {
+			previous = nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+		}
+	}
+}
+
+func stoppedTask(state byte) bool {
+	return state == 'T' || state == 't' || state == 'Z' || state == 'X'
 }
 
 func (p *process) signalLeader(sig syscall.Signal) error {
@@ -97,8 +169,7 @@ func (a *localActor) stop() error {
 }
 
 func (a *localActor) hasLiveExecution() bool {
-	st := a.record.Status
-	return a.proc != nil && (st.WorkerAssignment != nil || st.Crash != nil)
+	return a.proc != nil && !a.proc.frozen
 }
 
 func (s *Server) orphanActor(a *localActor) {

@@ -688,6 +688,12 @@ func TestDeleteUnreachableActorKeepsRecordAndWriter(t *testing.T) {
 	}
 	waitWriters(t, paths.Volume, 1, old)
 	must(t, s.SetNodeGone("a"))
+	_, err = c.DeleteWorker(t.Context(), &ateapi.DeleteWorkerRequest{Worker: &ateapi.ObjectRef{Name: "a"}})
+	must(t, err)
+	if st := readActor(t, c, ref).GetStatus(); st.GetState() != deleting || st.GetAssignedNode() != "a" || st.GetWorkerAssignment() != nil {
+		t.Fatalf("worker deletion did not leave the actor deleting and unassigned: %s", st)
+	}
+	waitWriters(t, paths.Volume, 1, old)
 	_, err = c.DeleteActor(t.Context(), req)
 	must(t, err)
 	_, err = c.GetActor(t.Context(), &ateapi.GetActorRequest{Actor: ref})
