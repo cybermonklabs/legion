@@ -2398,7 +2398,9 @@ async function expectNarrowingsListed(
     spot?.ran("the line holds no chip");
     await expect(more, `${at}: the compact bar draws no +N more`).toHaveCount(0);
     spot?.ran("the line holds no +N more");
-    await expect(bar.getByRole("button", { name: "Clear filters", exact: true }), at).toHaveCount(0);
+    await expect(bar.getByRole("button", { name: "Clear filters", exact: true }), at).toHaveCount(
+      0
+    );
     spot?.ran("the line draws no Clear filters");
     const panel = await openFilterPanel(page, root);
     await expect(panel.getByText(`${count} filters applied`, { exact: true }), at).toBeVisible();
