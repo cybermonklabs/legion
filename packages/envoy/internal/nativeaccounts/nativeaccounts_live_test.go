@@ -121,6 +121,33 @@ func TestTheFanoutUserMayWriteTheRegistrationConfirmation(t *testing.T) {
 	}
 }
 
+// The test writer stores a writer's message on the broker's wake lane and on the notice lane in
+// the rig's ENVOY_NOTIFICATIONS, which captures both lanes (NotificationsSubjects) and lets the
+// serving account cross into each.
+func TestAWritersPublishOnEachLaneIsStoredInTheRig(t *testing.T) {
+	rig := fanouttest.StartRig(t, fanouttest.RigConfig{})
+	fanouttest.Stores(t, rig.ConnectOperators(t, 0), fanouttest.Options{})
+	js, err := rig.Connect(t, 0, rig.Writer).JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open the writer's JetStream: %v", err)
+	}
+	const sid = "ses_lane_writer"
+	wake, err := native.BrokerWakeSubject(sid)
+	if err != nil {
+		t.Fatalf("the broker's wake lane: %v", err)
+	}
+	notice, err := native.NoticeSubject("INFRA", sid)
+	if err != nil {
+		t.Fatalf("the notice lane: %v", err)
+	}
+	for _, lane := range []string{wake, notice} {
+		ack, err := js.Publish(lane, []byte("{}"), natsgo.MsgId("writer-"+lane), natsgo.Context(testnats.Context(t)))
+		if err != nil || ack.Stream != bus.Stream {
+			t.Fatalf("store the writer's publish on %s: %+v, %v; want it stored in %s", lane, ack, err, bus.Stream)
+		}
+	}
+}
+
 func TestOnlyFanoutMayReadTheLivenessMessageAtItsLeader(t *testing.T) {
 	const request = "$JS.API.STREAM.MSG.GET.KV_envoy_fanout_liveness"
 	bucketName := "envoy_fanout_liveness"
