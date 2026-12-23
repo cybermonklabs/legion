@@ -33,13 +33,13 @@ private def reopened (merge : OpaqueMerge.State) :=
 private def repaused (merge : OpaqueMerge.State) :=
   let s := reopened merge
   capture s (.beginRelease 2) (setRelease s.fleet (.active 2) (some actor))
-private def sent (merge : OpaqueMerge.State) : RuleRunner.State :=
-  let s := reopened merge
+private def sendTicket (s : RuleRunner.State) : RuleRunner.State :=
   let f := s.fleet
   let w := f.fleet.engine.world
   let w := { w with daemon := { w.daemon with runtimeOutbox := put w.daemon.runtimeOutbox 3 (some key) } }
   let next := { f.fleet with engine := { f.fleet.engine with world := w } }
   capture s (.send 3) { f with fleet := next, sent := put f.sent 3 (some ()) }
+private def sent (merge : OpaqueMerge.State) : RuleRunner.State := sendTicket (reopened merge)
 
 private theorem releaseFrame {s : RuleRunner.State} {e : TimedFleet.Event} {t : TimedFleet.State}
     (releaseOnly : (∃ episode, e = .beginRelease episode) ∨ (∃ episode, e = .finishRelease episode))
@@ -168,29 +168,30 @@ theorem configuredSecondPauseAfterSend (merge : OpaqueMerge.State) :
     ⟨drainedPause merge, queuedPauseAfterSend merge, rfl, rfl⟩,
     beginSecond merge, rfl, ⟨rfl, rfl, rfl, rfl⟩⟩
 
-private def readyAtPause (merge : OpaqueMerge.State) : RuleRunner.State :=
-  let s := drainedPause merge
+private def bufferReady (s : RuleRunner.State) : RuleRunner.State :=
   { s with native := s.native.ingest s.fleet.now (.ready 3) }
 
-private def runningAtPause (merge : OpaqueMerge.State) : World :=
-  let w := world (readyAtPause merge)
+private def runningWorld (s : RuleRunner.State) : World :=
+  let w := world s
   { w with daemon := { w.daemon with
     attempts := put w.daemon.attempts 3 (some { pending with phase := .running })
     architectAuthority := put w.daemon.architectAuthority key (some 3) } }
 
-private def readyFleet (merge : OpaqueMerge.State) : TimedFleet.State :=
-  NativeTiming.acceptReady (readyAtPause merge).fleet 3 ticket (runningAtPause merge)
+private def readyFleet (s : RuleRunner.State) : TimedFleet.State :=
+  NativeTiming.acceptReady s.fleet 3 ticket (runningWorld s)
 
-private def connectedAtPause (merge : OpaqueMerge.State) : RuleRunner.State :=
-  let s := readyAtPause merge
-  let t := readyFleet merge
+private def connected (s : RuleRunner.State) : RuleRunner.State :=
+  let t := readyFleet s
   { s with fleet := t, native := { s.native.captureFleet s.fleet (.connected 3) t with pendingInput := none } }
+
+private def readyAtPause (merge : OpaqueMerge.State) : RuleRunner.State := bufferReady (drainedPause merge)
+private def connectedAtPause (merge : OpaqueMerge.State) : RuleRunner.State := connected (readyAtPause merge)
 
 private theorem connectInSecondPause (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (readyAtPause merge) .daemon (.acceptReady 3) (connectedAtPause merge) := by
   let s := readyAtPause merge
-  let f := readyFleet merge
-  have run : Move (world s) .daemon (.receiveRunning 3) (runningAtPause merge) :=
+  let f := readyFleet s
+  have run : Move (world s) .daemon (.receiveRunning 3) (runningWorld s) :=
     .receiveRunning _ 3 pending issue rfl rfl rfl rfl rfl
   refine .acceptReady _ _ ticket _ rfl ⟨rfl, rfl, rfl⟩ rfl
     ⟨.inl ⟨issue, rfl, rfl, .inl rfl⟩, .inr (Rules.permitsEpochZero _ _ _ rfl)⟩
@@ -283,6 +284,74 @@ theorem configuredSecondEndIsShared (merge : OpaqueMerge.State) :
     rfl, ⟨rfl, rfl, rfl, rfl⟩⟩
 
 #print axioms configuredSecondEndIsShared
+
+private theorem fleetDrainOf {rules : Rules} {s t : RuleRunner.State} {part e}
+    (move : RuleRunner.Step rules s part (.fleet e) t) : rules.permitsDrainFleet s e t.fleet := by
+  cases move <;> assumption
+
+private theorem sendAfterSecond (merge : OpaqueMerge.State) :
+    RuleRunner.Step skipsDrain (completeSecond (repaused merge)) .daemon (.fleet (.send 3))
+      (sendTicket (completeSecond (repaused merge))) := by
+  let s := completeSecond (repaused merge)
+  let t := (sendTicket s).fleet
+  have move : TimedFleet.Step s.fleet .daemon (.send 3) t :=
+    .send _ _ ticket _ ⟨rfl, rfl, rfl⟩ (.engine _ _ _ _ (.engine _ _ _ _
+      (.sendStart _ 3 pending issue rfl rfl rfl rfl) rfl) trivial ⟨2, rfl⟩)
+  refine .fleet _ (.native move) (by intro _ impossible; cases impossible) rfl (.inl rfl) (.inl rfl)
+    ⟨trivial, rfl, ?_⟩ ?_
+  · intro a found
+    have same : pending = a := Option.some.inj found
+    subst a
+    exact ⟨Or.inl ⟨issue, rfl, rfl, Or.inl rfl⟩, Rules.permitsEpochZero _ _ _ rfl⟩
+  · have before := fleetDrainOf (sendOriginal merge)
+    exact before
+
+theorem configuredUndrainedCanSendInNextGap (merge : OpaqueMerge.State) :
+    ∃ later : RuleRunner.State,
+      RuleRunner.Step skipsDrain (completeSecond (repaused merge)) .daemon (.fleet (.send 3)) later ∧
+      (timed later).sent 3 = some () ∧ (timed later).now = 0 ∧ (fleet later).release = .ready 2 :=
+  ⟨_, sendAfterSecond merge, rfl, rfl, rfl⟩
+
+#print axioms configuredUndrainedCanSendInNextGap
+
+private theorem readyDrainOf {rules : Rules} {s t : RuleRunner.State} {part id}
+    (move : RuleRunner.Step rules s part (.acceptReady id) t) :
+    rules.permitsDrainFleet s (.connected id) t.fleet := by
+  cases move
+  assumption
+
+private def secondLive (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  connected (bufferReady (if bad then sendTicket (completeSecond (repaused merge))
+    else completeSecond (drainedPause merge)))
+
+private theorem acceptReadyAfterSecond (merge : OpaqueMerge.State) (bad : Bool) :
+    let rules := if bad then skipsDrain else Original
+    let sentState := if bad then sendTicket (completeSecond (repaused merge)) else completeSecond (drainedPause merge)
+    RuleRunner.Step rules sentState .daemon (.ingress (.ready 3)) (bufferReady sentState) ∧
+    RuleRunner.Step rules (bufferReady sentState) .daemon (.acceptReady 3) (secondLive merge bad) := by
+  cases bad <;>
+    refine ⟨.ingress _ _, .acceptReady _ _ ticket _ rfl ⟨rfl, rfl, rfl⟩ rfl
+      ⟨.inl ⟨issue, rfl, rfl, .inl rfl⟩, .inr (Rules.permitsEpochZero _ _ _ rfl)⟩
+      (Nat.zero_lt_succ 0) (.receiveRunning _ 3 pending issue rfl rfl rfl rfl rfl)
+      (by intro _ impossible; cases impossible) ?_⟩ <;>
+    exact readyDrainOf (connectInSecondPause merge)
+
+/-- Both executions accept the same raw ready input after their different
+send edges: the original sent before the second pause; the mutant sent in
+the next gap. Neither continued by planting a running architect. -/
+theorem configuredUndrainedConvergesAtReady (merge : OpaqueMerge.State) :
+    ∃ goodSent badSent goodRaw badRaw liveGood liveBad : RuleRunner.State,
+      RuleRunner.Step Original goodSent .daemon (.ingress (.ready 3)) goodRaw ∧
+      RuleRunner.Step skipsDrain badSent .daemon (.ingress (.ready 3)) badRaw ∧
+      RuleRunner.Step Original goodRaw .daemon (.acceptReady 3) liveGood ∧
+      RuleRunner.Step skipsDrain badRaw .daemon (.acceptReady 3) liveBad ∧
+      (world liveGood).currentArchitect key 3 ∧ (world liveBad).currentArchitect key 3 ∧
+      liveGood.fleet = liveBad.fleet := by
+  have a := acceptReadyAfterSecond merge false
+  have b := acceptReadyAfterSecond merge true
+  exact ⟨_, _, _, _, _, _, a.1, b.1, a.2, b.2, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, rfl⟩
+
+#print axioms configuredUndrainedConvergesAtReady
 
 /-- A real admitted ticket survives a release and the matching raw end.
 The original sends in the gap; removing drain order starts the queued pause
