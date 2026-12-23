@@ -1,18 +1,4 @@
 #!/usr/bin/env bash
-# Runs the selection-cost and block-place timings of two Dispatch builds in Kubernetes Jobs and
-# prints their medians and verdicts. scripts/e2e/docs/dispatch-browser-timing.md says what it
-# measures, what it needs and how to read its answer.
-#
-#   drive.sh --site <site.json> --out <directory> --fixed <commit> --base <commit> [--specs <commit>]
-#
-# --fixed and --base name the two builds compared; --specs names the commit whose browser rows,
-# harness and server binaries run the cases (default: --fixed). Each must be a full commit id that
-# this checkout holds or can fetch from origin. KUBECONFIG must reach the cluster the site file's
-# namespace is in, where each Job is created.
-#
-# Exit 0 when every verdict passes, 3 when a verdict that has its readings fails, 1 when a Job or a
-# step after staging failed, so no verdict was read, or when no verdict fails but a reading is
-# missing, and 2 for a refused argument, site file, checkout or manifest, before anything is staged.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=/dev/null # gcs.sh beside this file, the one bucket client
@@ -47,8 +33,6 @@ for tool in git jq kubectl curl tar sha256sum node python3; do
 done
 [ -n "${KUBECONFIG:-}" ] || refuse "KUBECONFIG must name the kubeconfig of the cluster the Jobs run in"
 [ -f "$site" ] || refuse "no site file $site"
-# A prefix's characters stay inside one word of SOURCES and BUILDS, hold no `:`, which separates
-# the fields of every entry, and stay inside an object URL.
 jq -e '
   (.namespace | type == "string" and length > 0) and
   (.bucket | type == "string" and length > 0) and
@@ -82,9 +66,6 @@ for path in packages/dispatch/e2e/selection-in-view-cost.e2e.ts packages/dispatc
 done
 image=$(git -C "$repo" show "$specs:.github/workflows/dispatch-browser.yaml" |
   awk '/^  alone:$/ {on = 1; next} on && /^  [a-z][a-z0-9-]*:$/ {exit} on && $1 == "image:" {print $2; exit}')
-# A commit from #9777 on writes ghcr.io:443, so the runner pulls it with no login
-# (.github/scripts/check-ci-images.sh rule 4); the Jobs name the same image by its host alone,
-# through the one normalization every reader of the package's name shares.
 image=$(PYTHONDONTWRITEBYTECODE=1 python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from ci_images import canonical_reference; print(canonical_reference(sys.argv[2]))' \
   "$here/../../../.github/scripts" "$image")
 [[ "$image" =~ ^ghcr\.io/cybermonklabs/legion/ci@sha256:[0-9a-f]{64}$ ]] ||
@@ -94,10 +75,6 @@ declare -A commits=([fixed]="$fixed" [base]="$base")
 bins_from=specs
 for name in fixed base; do [ "${commits[$name]}" = "$specs" ] && bins_from=$name && break; done
 
-# An entry is "<object>:<generation>:<sha256>", the form common.sh's unpack takes.
-# manifest <template> <site key> <generateName> <tools entry> <output prefix> <script...>: the
-# template, merged with the site file's object for that Job, with the namespace, the name, the
-# image, the script (gcs.sh, common.sh and the Job's own), the bucket, the tools and the prefix set.
 manifest() {
   local template=$1 key=$2 name=$3 tools=$4 prefix=$5
   shift 5
@@ -114,7 +91,6 @@ manifest() {
     ]
   ' "$here/$template"
 }
-# build_manifest <tools entry> <sources> <output prefix>
 build_manifest() {
   manifest job-build.json build_job "${name_prefix}build-" "$1" "$3" "$here/job-build.sh" |
     jq --arg sources "$2" --arg bins "$bins_from" '
@@ -122,7 +98,6 @@ build_manifest() {
         {name: "SOURCES", value: $sources}, {name: "BINS_FROM", value: $bins}
       ]'
 }
-# browser_manifest <tools entry> <specs entry> <builds> <output prefix>
 browser_manifest() {
   manifest job-browser.json browser_job "${name_prefix}browser-" "$1" "$4" "$here/job-browser.sh" |
     jq --arg specs "$2" --arg builds "$3" '
@@ -130,8 +105,6 @@ browser_manifest() {
         {name: "SPECS", value: $specs}, {name: "BUILDS", value: $builds}
       ]'
 }
-# The server's dry run of both Jobs, with placeholder inputs, so that a manifest the cluster
-# refuses stops the run before it stages or creates anything.
 placeholder=dry-run:0:dry-run
 if ! answer=$(build_manifest "$placeholder" "" dry-run/ |
   kubectl -n "$namespace" create --dry-run=server -o name -f - 2>&1); then
@@ -142,7 +115,6 @@ if ! answer=$(browser_manifest "$placeholder" "$placeholder" "" dry-run/ |
   refuse "the cluster refuses the browser Job: $answer"
 fi
 
-# From here on objects are staged, so every failure that is not a verdict exits 1, not 2.
 set -E
 trap 'exit 1' ERR
 mkdir -p "$out/stage" "$out/cases"
@@ -150,8 +122,6 @@ out=$(cd "$out" && pwd)
 run=$(date -u +%Y%m%dT%H%M%SZ)
 in_prefix="$(jq -r .input_prefix "$site")$run/"
 out_prefix="$(jq -r .output_prefix "$site")$run/"
-# stage <file> <object>: puts the file and answers its entry, from the generation the upload
-# answered and the file's own digest.
 stage() {
   local generation
   generation=$(gcs_put "$1" "$2" | awk '{print $2}')
@@ -168,16 +138,12 @@ for name in "${!commits[@]}"; do
   [ "${commits[$name]}" = "$specs" ] && specs_entry=$entry
 done
 sources=${sources# }
-# The driver's own directory at the commit run.json records.
 git -C "$repo" archive --format=tar.gz -o "$out/stage/tools.tar.gz" "$driver:scripts/e2e/dispatch-browser-timing"
 tools_entry=$(stage "$out/stage/tools.tar.gz" "${in_prefix}tools.tar.gz")
 
-# create <manifest file>: creates the Job and answers its name.
 create() {
   kubectl -n "$namespace" create -o name -f "$1" | sed 's,^job.batch/,,'
 }
-# wait_job <job> <seconds>: answers 0 once the Job is Complete and 1 once it Failed. When the time
-# runs out first, it deletes the Job, so that nothing runs on unwatched, and answers 1.
 wait_job() {
   local deadline=$(($(date +%s) + $2)) types
   while :; do
@@ -194,10 +160,6 @@ wait_job() {
     sleep 30
   done
 }
-# pod_of <objects file>: from a listing of one Job's output prefix, sets pod to the pod directory
-# whose result.txt starts with exit=0, else the last pod directory by name that wrote one, and
-# passed to whether it passed. Each result.txt is read at the generation the list gave. It runs in the
-# driver's own shell, not in a command substitution, so a failed read reaches the ERR trap.
 pod_of() {
   local object generation
   pod="" passed=no
@@ -207,7 +169,6 @@ pod_of() {
     if [ "$(cut -d' ' -f1 < "$out/result.txt")" = exit=0 ]; then passed=yes && break; fi
   done < <(awk '$1 ~ /\/result\.txt$/' "$1" | sort)
 }
-# generation_of <objects file> <object>: the generation the list gave for the object, or nothing.
 generation_of() { awk -v o="$2" '$1 == o {print $2}' "$1"; }
 
 log "build Job in $image: sources $sources, server binaries from $bins_from"

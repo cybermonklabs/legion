@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 )
 
-// specifiersFixture is the fixture of the specifier pass (its README.md says what each row
-// covers), and specifiersExpected what legion-carry specifiers prints for it.
 const (
 	specifiersFixture  = "../../internal/transform/testdata/specifiers"
 	specifiersExpected = specifiersFixture + "/expected.jsonl"

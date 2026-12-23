@@ -2,14 +2,8 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { placeArming } from "@legion/test-fixtures/timer-record";
 
-/** The root of nats.js's own code, as the frames of its stacks name it. */
 export const NATS_ROOT = dirname(Bun.resolveSync("nats", import.meta.dir));
 
-/**
- * Where nats.js's `util.js` arms the timer of its function `name`, as the timer record names an
- * arming (`file:line`): `timeout`, a dial's handshake timer, or `delay`, the sleep of its redial
- * loop between two asks of the redial handler.
- */
 export function natsUtilTimer(name: "timeout" | "delay"): string {
   const file = join(NATS_ROOT, "lib/nats-base-client/util.js");
   const lines = readFileSync(file, "utf8").split("\n");
@@ -21,23 +15,11 @@ export function natsUtilTimer(name: "timeout" | "delay"): string {
   return `${file}:${at + 1}`;
 }
 
-/** nats.js's own timers, held (`holdNatsTimers`). */
 export interface HeldNatsTimers {
-  /** Runs the oldest timer held. */
   runOldest(): void;
-  /** Puts the process's `setTimeout` and `clearTimeout` back; a timer still held never runs. */
   release(): void;
 }
 
-/**
- * Holds nats.js's own timers until `release`: each timer nats.js's code arms (a handshake's, a
- * reconnect wait, a ping) runs only when the row runs it (`runOldest`), and is dropped when
- * nats.js clears it, so no real time decides what nats.js does: a handshake the row lets a server
- * answer completes before its timer, and a dial the row abandons is still on the address it was
- * on. Every other timer is the process's. A timer is nats.js's by the timer record's own rule
- * (`placeArming`), and a hold set before the record (`recordTimers`) leaves the record reading
- * each arming and each run.
- */
 export function holdNatsTimers(): HeldNatsTimers {
   const real = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout };
   const held = new Map<object, () => void>();
