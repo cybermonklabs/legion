@@ -93,7 +93,7 @@ private theorem capturesSend : unsolicitedRules.permitsDrainFleet workerStaged (
         exact ⟨rfl, rfl, activeIssue, rfl, ⟨by decide, rfl, rfl, rfl, rfl⟩⟩
       · have pending : (NativeDrain.world workerStaged.fleet).daemon.attempts 9 =
             some ⟨startKey, .worker, .pending⟩ := rfl
-        simp only [NativeDrain.captureQueue, workerId, ite_eq_left rfl, pending] at queued
+        simp only [NativeDrain.captureQueue, workerId, pending] at queued
         cases old : (workerStaged.native.drain.rows i).effects (.start, 9) <;>
           simp [old, startKey, Ne.symm atIssue] at queued
     · simp [NativeDrain.captureQueue, workerId, atId] at queued
