@@ -14,6 +14,7 @@ A boot with `DISPATCH_MIGRATE_STEP` off, and a database subcommand that migrates
 A database that records no version starts from the baseline and then applies the files it does not name in version order (below, "An empty database starts from the baseline").
 A release's migrate run must fit in what is left of its Job's deadline after the pod's start and any earlier attempt, and data work that could outlast it runs outside a migration, in committed batches that a later attempt resumes: the paragraph below that begins "Under `DISPATCH_MIGRATE_STEP=on`" gives the bound and where that work runs.
 Dispatch creates the table under its advisory lock so that any two runs at once, of one kind or of two (`envoy-dispatch migrate`, a step-off boot, or a database subcommand that migrates), do not race to create it.
+Two processes that boot at once on an empty database and each ran `create table if not exists` outside that lock would race on the catalog, and the loser would fail on `pg_type`'s unique index.
 It records each version once even if that version merges below one already applied (`TestMigrateAppliesAMigrationThatArrivedBelowOneAlreadyApplied`).
 If T2 deploys before T1 merges, that database applies T2 then T1, but a fresh database applies T1 then T2.
 Do not depend on a migration in a concurrent pull request; write a migration that needs another's effect after that migration merges.
@@ -24,6 +25,9 @@ The timestamp format exceeds PostgreSQL's `integer` range, so new `schema_migrat
 `prepareVersionTable` widens an existing `integer` column only when the embedded set contains a version greater than `math.MaxInt32`.
 It widens the column in the locked preparation transaction, using the same `ALTER TABLE` that adds any missing identity columns, if both changes are due.
 The widening rewrites the version table.
+The identity columns are nullable text with no default, so adding the ones a table lacks changes only the catalog, and an older runner, which names its columns in its insert, still records its rows.
+They are added in one `ALTER TABLE` under the migration lock timeout, and its ACCESS EXCLUSIVE lock on the table is short, since widening `version` to `bigint` rewrites a table of at most one row per migration.
+That `ALTER TABLE` waits for ACCESS EXCLUSIVE on the table, so a session that holds a lock on it, such as a running `pg_dump`, makes the runner time out and try again within the retry budget.
 `/healthz` reports `schema_version` as the highest applied version from `readSchemaVersion` (`max(version)`), not proof that every lower version has applied.
 The auto-deployer's `schema_applied` and `schema_changed` compare the recorded set rather than just its maximum when deciding whether to roll back.
 
@@ -32,6 +36,9 @@ It reads the base the run's tree lands onto, the migrations of the change base `
 Its key holds the two sets of migrations and no commit, so a new base with the same migrations leaves its result cached.
 `DISPATCH_MIGRATION_BASE` and `DISPATCH_MIGRATION_HEAD` are for a person's run by hand: each, only where it is set, names a commit whose migrations the test reads with git in place of the base's or the head's.
 CI never sets them, and the Bazel target inherits neither.
+Where either names a commit, the test reads that commit's migrations from git (`gitfs.Read`).
+In a partial clone, such as CI's checkout, git fetches each missing blob with a request of its own when a read reaches it, so `gitfs.Read` first runs `git diff-tree --stat` from the empty tree to the directory, which makes git fetch every missing blob of that directory in one batch.
+It runs the plumbing `git diff-tree` because, unlike the porcelain `git diff`, it reads no `diff.orderFile`, a setting that fails a diff when git cannot read its file.
 Where a pair exists, it seeds every table of a database migrated through the migrations both orders share (`seedEveryTable`), applies the base's set and then the tree's to two clones of it, the order of a deployed database, and the tree's set in version order to a third, the order of a fresh one, and compares the schemas (`pg_dump --schema-only`) and the rows of every table.
 A column whose values differ between the two clones of the deployed order, as one a migration fills with `now()` does, is compared only on whether each value is null, and the test logs it.
 `schema_migrations` is compared on each version, name and checksum; in each clone, each `applied_checksum` must be the checksum of the file that clone applied, or, for a file that a baseline among the migrations both orders share covers, the applied text that baseline pins, since the seeded database started from that baseline.
@@ -62,7 +69,7 @@ A pull request that leaves a table empty must add its entry to `applyOrderSeedVa
 The entry identifies the constraint, trigger or unsupported column type it handles.
 
 `TestEveryMigrationFileIsEmbedded` checks the files on disk against the `all:` embedding, and `TestTheEmbeddedMigrationsPassEveryCheckLoadMakes` runs `pgmigrate.Load` on the embedded set.
-The [package documentation of `internal/pgmigrate`](../../pgmigrate/doc.go) describes the loaders, baselines, version identities and refusal messages, edit checks, retry and lock rules, and migration execution modes.
+[`internal/pgmigrate`](../../pgmigrate) holds the loaders, baselines, version identities and refusal messages, edit checks, retry and lock rules, and migration execution modes.
 The two-build rollout harness (`cmd/dispatch/twobuild_harness_test.go`) and the browser harness (`packages/dispatch/e2e/harness-listeners.ts`) use a starting schema the earlier executable migrated from empty.
 Before the later executable migrates forward, the two-build harness seeds through the earlier executable's own API (`seedThroughTheEarlierBuild`).
 The seed logs growth in logical tables as `seeded rows: <table> <count>` and requires growth in each of the twelve tables its writes must fill.
@@ -119,7 +126,12 @@ A finding fails CI.
 The root [`.squawk.toml`](../../../../../.squawk.toml) holds Squawk's configuration: the PostgreSQL version and the rules it turns off.
 A reviewed statement-local exception uses Squawk's `-- squawk-ignore <rule>` comment beside that statement.
 
-What the pre-merge check refuses in a landed Dispatch migration is in [`pgmigrate`'s documentation](../../pgmigrate/doc.go), "Checking edits before merge".
+`TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation` (`migration_locks_test.go`) keeps a list of the relations that long reads hold and refuses a migration that takes ACCESS EXCLUSIVE on one of them.
+The three `graph_edges` restatement migrations, `20261126050002_graph_edges_asks_and_store_class`, `20261126050007_graph_edges_store_class_last` and `20261218043224_graph_edges_block_ref_probe_by_source`, each take ACCESS EXCLUSIVE on the `graph_edges` view.
+A sample of production's locks found no holder on `graph_edges` in 66.5% of samples, with gaps of up to 9.2 seconds, so the check leaves `graph_edges` off that list.
+
+The pre-merge check [`edited-migrations`](../../pgmigrate/cmd/edited-migrations/main.go) holds a landed Dispatch migration to `pgmigrate.StatementRule` (`edits.go`), which decides what an edit of it may change.
+`go run` exits 1 whenever the program it runs fails, so under `go run` the pre-merge check `edited-migrations` reports its exit 2, a check it could not make, as 1.
 
 Each `<version>_<name>.down.sql` is a script an operator runs by hand, and no runner applies it.
 `TestEveryDownFileRestoresTheSchemaBeforeItsUp` (`down_files_test.go`) applies each one right after its up file on a fresh database and requires the schema that stood before the up file; it holds the scripts it ran to the `*.down.sql` files of `migrations/`, so a new down file is tested with no change to the test.
@@ -162,8 +174,8 @@ The next cut covers every file through its own cut, the earlier baseline's among
 The next cut is due before a cold migration of the whole set passes `coldMigrationBound`.
 An empty database runs the newest baseline's statements in place of the files it covers, then each file it does not cover, so every file merged after a cut adds to the shared-buffer blocks that `coldmigration_test` counts (above), and the test's log gives that count beside the bound.
 
-See [Lock waits and retries](../../pgmigrate/doc.go) for the shared runner mechanism: transactional per-statement bounds, a migration's `SET LOCAL statement_timeout` override, and a non-transactional session's `statement_timeout`, which `PinSession` and a concurrent drop leave as they find it, and which a concurrent build sets to 0 with `transaction_timeout` and gives back on return.
-That section also owns the shared retry budget and selective lock-watch semantics, including why the budget is not a whole-boot deadline.
+[`pgmigrate/lock.go`](../../pgmigrate/lock.go) holds the shared runner mechanism: transactional per-statement bounds, a migration's `SET LOCAL statement_timeout` override, and a non-transactional session's `statement_timeout`, which `PinSession` and a concurrent drop leave as they find it, and which a concurrent build sets to 0 with `transaction_timeout` and gives back on return.
+It also holds the shared retry budget (`pgmigrate.LockTimeoutRetryBudget`) and the lock watch; [Migrations](https://cybermonklabs.github.io/legion/dispatch/running-dispatch/#migrations) says what an operator sees of the lock waits.
 The vacuum after a baseline sets `statement_timeout`, and `transaction_timeout` on a server that has it, to 0 on a session that the key's release resets (`vacuumRewritten` in `store.go`).
 The [operating-limits reference](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) owns registered values; [`pgmigrate/lock.go`](../../pgmigrate/lock.go) owns other bounds, including `MigrationStatementTimeout`.
 
@@ -215,7 +227,8 @@ Use [the narrow Inbox index retirement procedure](#retire-the-narrow-inbox-index
 
 **A unique index on a large table is built concurrently too.**
 `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS`, in a migration of its own with the same first line, takes `SHARE UPDATE EXCLUSIVE` on the table, which no ordinary read or write waits on, where a build inside a transaction takes `SHARE` and holds off every write for the whole build.
-How a unique build fails where two rows share its key, and the INVALID index it leaves, are in [`pgmigrate`'s documentation](../../pgmigrate/doc.go), "Non-transactional migrations".
+Beyond what any build can fail on, a unique build checks the rows against its key: where two rows share a key, Postgres fails the build with a unique violation (SQLSTATE 23505, `could not create unique index` where the rows were there before the build), the runner's error adds the key from Postgres's detail, and the migration's version is not recorded.
+The failed build leaves an INVALID index of the migration's name, which no read uses and which the next attempt drops before it builds again, so each later run fails the same way until the rows no longer share the key.
 In Dispatch that failure fails the migrate run, or a step-off boot.
 Postgres can go on refusing a write that repeats a key through that INVALID index (the `CREATE INDEX` documentation, "Building Indexes Concurrently"), so such a migration ships a `.down.sql` that drops its index with `DROP INDEX CONCURRENTLY IF EXISTS`, and when a release that failed so is rolled back, an operator runs it.
 
@@ -554,6 +567,9 @@ After the migrations, a step-off boot that finds every index valid builds nothin
 Otherwise it reads `pg_total_relation_size('search_items')`.
 At most 64 MiB (`searchIndexSyncLimit`, `cmd/dispatch/startup_search_indexes.go`), it builds them before it serves, logging `dispatch: built the search indexes before serving`:
 the ten builds of the `bm25` and GIN indexes took 1.0 s on a test's table of 16 kB, and 6.3 s on a synthetic table of 63 MB at the limit.
+`pg_total_relation_size` counts the table's TOAST data and its indexes with it.
+Those measurements ran with the runner's build settings on PostgreSQL 18.6 and pg_textsearch 1.5.1, and the synthetic table held 22,000 items with 23 MB of text.
+The databases that tests, developers and the browser harness boot hold far less than the limit, so each of them serves with search ready from its first request.
 Past it, it logs `dispatch: search_items is too large to build the search indexes before serving; building them in the background while this process serves`, serves at once, and builds them in a background task (`api.RunSearchIndexBuild`).
 A read or a build that fails before serving leaves them to that task too, logged at ERROR, rather than stop the boot.
 Under `DISPATCH_MIGRATE_STEP=on` a serving process builds none before it is ready: `envoy-dispatch migrate` makes the same reads and the same build after its release passes, logging `dispatch: built the search indexes in the migrate step` or, past the limit, `dispatch: search_items is too large to build the search indexes in the migrate step; the serving processes build them in the background once they are ready`, and never fails for them, and a step-on process that finds any index missing or not valid once its readiness opens logs `dispatch: the search indexes are missing; this process builds them in the background now that it is ready` and starts that task, whatever the table's size.

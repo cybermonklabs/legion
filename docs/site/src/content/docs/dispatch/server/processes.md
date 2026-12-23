@@ -115,6 +115,11 @@ What the two processes share, and what each keeps to itself:
   A holder that dies between NATS's acknowledgement and the write that records it leaves the batch to be sent again by the next holder:
   JetStream drops the repeat by its MsgId inside its 72-hour duplicate window, and a role's holder, to which the outbox forwards a role-routed event itself, drops a repeat forward by its dedupe key.
   Dispatch publishes nothing on `notifications.role.*`.
+  A session can claim a role after the outbox resolved the role and before the outbox's keep of an event's copy lands on the role's kept lane.
+  That claim's drain can read the lane before the copy is on it, and a claim made at an edge listener starts no drain, so no listener walks the lane again until a shared listener's sweep, while the owner's next event goes to the new holder at once.
+  So once the stream acknowledges a keep, the outbox resolves the role again, and where a live session other than the event's actor holds it and the copy is the next one a drain of the lane would hand over, the outbox forwards the copy to that holder itself, under the message id that the listener's drain gives such a forward.
+  The stream's duplicate window and the holder's dedupe key collapse that forward and a drain's forward of the same copy into one.
+  A handover whose read or forward fails is followed by a probe of the outbox's NATS connection, because a connection that has gone silent fails a read only at the read's bound and raises no connection event.
 
 - A reader's events subscription on its live socket carries the other process's events.
   It is re-sourced from Postgres through a per-process relay on `listen dispatch_events` (migration `0107_events_notify`), so an event committed on either process reaches every open subscription with no reconnect.
@@ -234,11 +239,13 @@ What the two processes share, and what each keeps to itself:
 
 - Held duties use a renewable hold, not a lease for each pass or delivery.
   Loops without a lease do work local to their process, run steps that are safe to repeat, or use another way to claim or serialize shared work, such as the search items worker's transaction lock.
-  [Background loops](/legion/dispatch/server/background-loops/) locates the loop classes and their code owners.
+  The keyword fill (`textversions.Run`) is a held duty: one process holds `search-text-versions-fill` for as long as it serves, and every other process stands by for it.
+  Before each batch, the fill pauses while the answer reads that its own process serves are slow (`sessionanswers.Pause`), so the fill must stay on that process rather than move between processes from pass to pass, as a lease taken for each pass would let it.
+  [Background loops](/legion/dispatch/server/background-loops/) defines the loop classes and names their code owners.
   Every caller of the [lease pool](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) reserves a connection by name at boot, including callers that renew holds.
   `store.LeaseCallers.Complete` refuses startup unless the number of reservations matches the pool size.
   `store.LeasePoolSize` in `internal/dispatch/store/pool.go` declares the pool's size, and its comment names each caller and why it holds a connection.
-  The [`reserveLeases` comment](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/startup_leases.go) describes how those callers reserve their connections by name at boot.
+  [`reserveLeases`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/startup_leases.go) reserves each caller's connection by name at boot, whether or not the configuration runs that caller's loop, and a name reserved twice ends the process.
 
 - <a id="parent-status-repair"></a>The parent status repair runs before any process of a release serves, with projects in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`.
   Dispatch refuses to start, and `envoy-dispatch migrate` refuses its run, if a listed key does not name an existing project.
@@ -264,7 +271,7 @@ What the two processes share, and what each keeps to itself:
 
 - The delivery live hub, the event-stream relay and the events outbox run in every process (without NATS the outbox only relays delivery intents), each on a `LISTEN` connection of its own (`api/delivery_live_hub.go`, `api/event_stream_relay.go`, `outbox/lease.go`), and the [document rooms' room sync](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/docs/room_sync.go) shares the process's listener hub with the [woken loops](/legion/dispatch/server/background-loops/).
   Each process serves its own browser sockets - each page's `GET /ws/live` socket, every SSE stream, every live document - so each needs the notifications and the recomputed views for them, and sharing them would need a cache across the processes.
-  The [Postgres listener connection limit](/legion/dispatch/reference/limits/) bounds the connections one process can hold at once outside the shared pool in production, the shared listener hub and the room sync's NOTIFY sender among them (`store.listenerConnections` names each).
+  The [Postgres listener connection limit](/legion/dispatch/reference/limits/) bounds the connections one process can hold at once outside the shared pool in production, the shared listener hub and the room sync's NOTIFY sender among them (`store.listenerConnections` counts all five).
   The delivery hub and the event-stream relay hold theirs only while something subscribes to them.
 
 - A Delivery page configuration warning is logged once across the processes.
@@ -667,11 +674,20 @@ So for each surface the two builds share, this is what build N+1 may change whil
   the close frame goes out once the frame the server has in flight on that socket is out, which it waits at most a second for, so a peer too slow to take it in that second gets no close frame at all and reads the end as `1006`;
   from the revoke on, that frame's remaining payload and the close frame are all the socket carries, and the room takes no message the page completes after it, whenever that message began: the revoke holds back the socket's connection in both directions before it returns, so no room update made after it reaches the page and no edit whose last byte the page sends after it reaches the room, however late the process gets to the close (`internal/dispatch/docs/socket_end.go`);
   the provider reconnects on either `4412` or `1006`, the new socket is admitted again, and the reconnect's sync restores what was in flight and every update made since, so the one-second wait bounds only which close code a page reads.
+  The revoke ends the socket by cancelling its context with a cause whose `CloseCode` names `4412` and `DOC_ADMISSION_REVOKED`; ygo reads that code off the cause and sends it as the close frame before it closes the connection.
   The same close ends a document socket whose upgrade's [IAP assertion has expired](/legion/dispatch/server/identity/), with the same reconnect.
   A schema switch, which closes with `4409`, and the end of a caller who no longer resolves, which sends no close frame, and whose reconnect is judged afresh, hold the socket back in the same way.
+  A socket whose stored tree is outside the Proof schema closes with `4409` before any sync, because the browser editor would normalize such a tree and write the normalized tree back.
+  After a `4425` close (above), the dashboard's Hocuspocus provider reconnects with its backoff, so a later connection can reach a build that reads the element.
   If the socket's read filter (`internal/dispatch/docs/awareness_limit.go`) read a message's first frame before an end that sends a close frame, but ygo requests that message's last byte after the end, the filter abandons the message and discards everything the page sends, its close reply included.
   This can happen even before the filter hands any payload to ygo; the socket then waits for ygo's five-second closing handshake, unless EOF, a transport error or server shutdown ends the read first.
   A whole message first read after the end is instead refused while the close reply remains readable.
+
+- **Stored documents: the test of a revoked slow page.**
+  The test (`TestARevokedSlowPageEndsOnACodeItReconnectsOnAndSyncsWhole`) reads the bytes that the server wrote to the socket, not the page's reads of them.
+  After the closing handshake runs out, the server's kernel goes on sending what it had queued, into the receive window that the page's small receive buffer fixed when it connected, a few kilobytes for each zero-window probe.
+  So the time that the page takes to read to the end measures the host's TCP pacing, not the revoke.
+  TCP delivers the server's bytes in order and then its FIN, so the bytes that the server wrote are the bytes that the page reads.
 
 - **Stored documents: ygo's encoding.**
   A change of ygo's own update encoding is the one stored-document change no build can answer and no test here proves: a build that meets history written with an encoding it does not know cannot decode it, and the build that cannot is already serving when the new encoding arrives, so the reader-first rule above has nothing to act on.
@@ -797,6 +813,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
 - **An earlier build in the fleet.**
   The keyword table's spec-vector pass and the Legion state intake count an earlier build while its `server_processes` row has heartbeated within the last 10 minutes (`store.OwnerLockLegacyWindow`, the same duration as `processes.PruneAge`), unless it is deregistered first.
   A heartbeat outside that window stops counting without waiting for the prune to delete its row.
+  While an earlier build counts in the fleet, the Legion state intake takes no starting point, because a build of that kind still samples daemons and can write over the events applied after a starting snapshot.
 
 - **Operator commands.**
   A subcommand that an operator runs beside the serving builds does not register, and `migrate` is the one that publishes the dashboard assets, in its last release pass (`runReleaseDashboard`).
@@ -861,7 +878,8 @@ That commit is a constant of the BUILD file, `1111111111111111111111111111111111
 A declared component's receipt names the runfile and the commit the target declares, and holds no tree status (`declared` is true): it reads no checkout, and the sources it was built from are the target's inputs, which Bazel's key for the target holds.
 The same pairing there reads `dispatch_current_build`, this tree's build in `build-dispatch-build.sh`'s layout, stamped with the same commit, so this tree's server again runs unstamped beside it as the same-source control.
 Only those targets write declared receipts.
-The release route uses `dispatch_twobuild_previous_test`. It reads the declared release build selected by `TWO_BUILDS_PREVIOUS`; without that override it uses the checked-in pin.
+The release route uses `dispatch_twobuild_previous_test`.
+It reads the declared release build selected by `TWO_BUILDS_PREVIOUS`; without that override it uses the checked-in pin.
 Release N+1, which the two next-release rows boot (`nextRelease`), is declared there too: `DISPATCH_NEXT_RELEASE_BUILDS` names `dispatch_next_release_builds`, this tree's `envoy-dispatch` built offline with each set's migrations edited and each baseline that covers an edited file left out, beside the edited files and the list of those baselines, which the row compares with its own edit and its own list before it boots the binary.
 With no such variable, a native Go test run builds N+1 itself with `go build -overlay` in the checkout, leaving out the same baselines.
 The two rows that plant a migration of their own (`candidateWithLaneMigration`) are declared the same way: `DISPATCH_PLANTED_MIGRATION_BUILDS` names `dispatch_planted_migration_builds`, this tree's `envoy-dispatch` built offline with each planted file added to the store's migrations, beside the file, which the row compares with its own SQL before it runs the binary, and with no such variable the row builds it with `go build -overlay` in the checkout.

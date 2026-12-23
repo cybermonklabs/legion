@@ -251,6 +251,11 @@ A local harness embeds without a model service:
 Each vector records its embedder's identity in `embeddings.model`, `us.cohere.embed-v4:0` on Bedrock and `azure:<endpoint host>/<deployment>` on Azure, and search compares a query vector only with stored vectors of its own identity.
 An issue's embedding text joins its title with its latest primary document version, or uses its title alone while the document is blank.
 A trigger enqueues that text in the transaction of the write that changes it: `issues_embeddings_enqueue` for a new issue or a new title, and `artifact_versions_issue_embeddings_enqueue` for a new version of its primary document; the [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/embedqueue) embeds what they leave pending.
+The queue waits 200 ms after each full batch before it reads the next, since batches sent back to back can trip a provider's rate limit even from a client that keeps to its quota.
+Its claim locks each row it picks with `FOR UPDATE`, so it judges and settles a row with nothing to embed on the same text.
+Postgres reads again a row that a concurrent write changed after the statement began, and a write that comes after the pick waits for the statement and then makes the row pending again with its new text.
+Azure AI Foundry answers `500` to an embedding request whose input is empty, so a row whose text has nothing to embed is settled with no vector and is never sent to the model.
+pgvector refuses a vector that holds NaN or an infinite value, so the queue writes no such vector and counts it as a failure of the row's own text.
 Other embedded content uses windows of its blocks.
 A document's version write and a comment's, a message's or an ask's own write record the blocks and mark their owner owed its windows in the same transaction, and the block-index tick's window arm writes the windows within a tick, in a transaction of its own.
 So a write holds its owner's lock for its own rows alone, and a comment's and a document's windows appear one reconciliation tick after the write rather than within it.
@@ -263,7 +268,7 @@ The [block-index tick](https://github.com/cybermonklabs/legion/blob/main/package
 A new spec version schedules embedding work again.
 This lets meaning search and the related-item check below find an issue with a terse title by what its spec says.
 With an embedder configured, Dispatch repairs embedding coverage automatically, so a deployment needs no manual backfill.
-The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/embedqueue) defines repair timing, identity checks and coordination.
+Repair's coverage pass (`runCoverage` in [`embedqueue/coverage.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/embedqueue/coverage.go)) runs at boot; after a pass that succeeds, its identity checks run again every 10 minutes, with up to a tenth more at random (`identityRecheckInterval`), and a pass that fails runs again whole after the same wait.
 Only the block index decides which windows exist.
 A repair that invented a window could embed text no reader can reach.
 A server with no embedder runs no pass.
@@ -272,17 +277,19 @@ an embedding this process's queue made has succeeded, or, when none has yet and 
 Until then the pass leaves those vectors and dead rows as they are and logs one WARN naming the identity, the canary's error and how many of each it left, so a misnamed Azure deployment (which answers `404 DeploymentNotFound`) or a refused credential drops nothing, and a throttled canary waits too;
 a pass with no such rows calls the embedder not at all.
 Repair continues to check for identity changes while the process runs.
-The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/embedqueue) defines the retry schedule and how repairs coordinate with live writes and other processes.
+It keeps checking for vectors of another identity because during a rolling deploy a process of the earlier configuration keeps embedding until it stops, and nothing else drops the vectors it commits: the scan does not select them, and search never compares them with a query vector of this identity.
+Repair also records each issue's embedding inputs on every run, because until a run records them, each write of those inputs makes the refresh of the issue's coverage row build and hash the issue's text again.
+The rest of the coverage pass runs only at boot, because writes reach the queue through their own triggers and the block-index tick, so an issue written with its triggers off while the process runs, as a restore or a replication apply writes it, waits for the next boot or the next write of its title or spec.
 The search coverage report describes embedding freshness, failures and the oldest wait for work.
 It distinguishes kinds that search does not index from covered kinds with nothing left to embed.
 The report counts the items of every project, so it answers only a caller that may read every project, and `404 NOT_FOUND` to any other, before reading any count.
 This includes a restricted member or a login with no `people` row that cannot see every public project, even while no project is private.
 The coverage report includes a session count from `route_roster`.
 The [HTTP API reference](/legion/dispatch/reference/api/) defines the report and its retryable refusals.
-The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/embedqueue) defines coverage storage, readiness and read bounds.
+`embedqueue.RunCounts` ([`embedqueue/counts.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/embedqueue/counts.go)) keeps the counts the report reads: the report answers `503 SEARCH_COVERAGE_NOT_FILLED` before the server's first fill of them has ended, and `503 SEARCH_COVERAGE_FOLD_BEHIND` while more writes wait to be folded into them than the read reads (`embedqueue.CoverageDeltaBound`).
 
 Coverage reconciliation checks source rows, including writes made with triggers disabled or under `session_replication_role = replica`.
-The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/embedqueue) documents the reconciliation schedule, bounds and diagnostics.
+[`embedqueue/counts.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/embedqueue/counts.go) documents the reconciliation's schedule and bounds, and `RunCounts` logs each failed fold or recount at ERROR.
 
 The report's statement runs in a read-only transaction under a `statement_timeout` of 10 s:
 past it the statement does not finish, so its counts are unknown, not zero, and the route answers `503 SEARCH_COVERAGE_TIMEOUT` in words that say so, to be asked again later.
@@ -291,7 +298,7 @@ and it holds where the caller's own cancel cannot arrive: pgx answers a caller's
 Embedding repair logs coverage when the report is available.
 Unfilled counts are logged at INFO, and other report failures at WARN.
 A report failure alone does not repeat completed repair work.
-The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/embedqueue) defines repair reporting.
+`coverPass` in [`embedqueue/coverage.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/embedqueue/coverage.go) writes those lines.
 The `backfill-embeddings` subcommand, which did the pass's first job by hand, is gone, with its checkpoint table (0119).
 
 One embedder identity is active at a time, the one row of `embedder_active` (migration `20261101030538_embedder_active`, `internal/dispatch/embedqueue/active.go`).
@@ -306,7 +313,7 @@ Background embedding and identity repair act only for the active embedder identi
 A process with another identity defers that background work, but still embeds search queries with its own identity.
 It finds only vectors of that identity, so it can answer by keyword alone with no degradation for the identity mismatch; missing keyword indexes can still mark it `indexes_building` (`runSearch`).
 Its coverage report also uses its own identity.
-The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/embedqueue) defines identity handover.
+`activeIdentity` in [`embedqueue/active.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/embedqueue/active.go) holds the rule above that picks the active identity, with its compare-and-set.
 Two processes reserving with different token ceilings take no more than one process with the larger ceiling would.
 
 Moving a deployment to another place or Azure deployment is a release like any other.

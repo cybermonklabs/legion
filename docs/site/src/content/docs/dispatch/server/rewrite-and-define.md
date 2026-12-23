@@ -73,6 +73,7 @@ The boot is refused, naming the setting, its value and that least charge (`refus
 The card's calls have a least charge too: every call of a run sends at least the card's rules, its system prompt (`going.LeastCallChars`), and is charged no reply bound, so the boot is refused the same way when `DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE`, or the quota `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` names for the card's deployment, is not more than that charge.
 A quota for a deployment that no set group and no test model names is not held to one.
 Set well more, since each call also carries its text: a full ceiling starts about ceiling / (bound + prompt) of the group's calls at once, and later calls start as it refills and as calls that end give back what they did not use.
+Beside a refused setting, config check and `migrate` refuse a model group's ceiling or its deployment's quota only where it is too small whatever value fixes the refused setting, since the operator may change either setting.
 
 ### The stand-in model
 

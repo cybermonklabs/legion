@@ -592,6 +592,9 @@ fields below; `/readyz` says why. After that, `/healthz` answers `200` when Post
 A check that needs the notification stream asserts both `nats: true` and `missing_streams: []`.
 A check that needs the bucket or sign-in asserts `files: true` or `signin: true` itself.
 
+`/healthz` probes Postgres and the file store at the same time, each within two seconds, so it answers within the three-second timeout of the Compose health check (`packages/envoy/deploy/compose/dispatch.compose.yml`) and of the auto-deployer's probe (`packages/envoy/deploy/scripts/autodeploy.sh`).
+It also answers within the five-second health check timeout that an AWS Application Load Balancer uses by default for instance and IP targets.
+
 ### GitHub reads
 
 Four of the background loops that read GitHub have an entry in `github`; others, such as the
@@ -636,6 +639,8 @@ nothing and waits on nothing.
 A cause can name a repository, because a GitHub error carries the address it asked. `/healthz`
 needs no credential, so whoever reaches the server's HTTP port can read the cause. Serve Dispatch
 on a private network.
+A cause never carries the body of a `2xx` answer, because that body is the data the request asked for, such as an installation token or a private repository's pull requests and checks, and `/healthz` serves the cause to anyone who reaches the port.
+For a `2xx` answer the cause names the status alone, or, for a GraphQL rate limit, only GitHub's limit wording or its rate-limit headers.
 
 The delivery intakes also read GitHub, for each webhook event, and have no entry of their own.
 They report through `delivery_reconcile`: the reconcile reads the same pull requests and runs with
@@ -746,6 +751,8 @@ holder`), and one that met any other failure at ERROR (`dispatch outbox: publish
 expired copy held in these states logs at INFO (`dispatch outbox: an expired copy waits for its
 role's holder`); a mention's fallback copy held in them counts with the failures above, as
 `holder`. An event that reaches the dead-letter threshold logs at ERROR however it was held.
+The outbox keeps no copy for a holder that is `unresponsive` or `undated`: a copy kept then would wait its hour, and its end would spend one of the event's three keeps on a session that may still be alive.
+A holder that nothing dates is held rather than read as `gone`, because a session bucket's maximum age can be shorter than the gone horizon: a record the bucket no longer holds says that the bucket forgot the session, not that the session ended.
 
 A copy of a comment's mention waits until every earlier event of the comment's owner, its issue or
 its document, that its recipient may take first has been published, so the recipient takes them in
@@ -771,8 +778,11 @@ every client names one, and `envoy_dispatch_file_replacements_unguarded_total` c
 files and pictures. `envoy_dispatch_result_roles_named_total` counts the result writes whose body
 named a role, labelled `held`: `yes` where that role is the one Dispatch recorded, `no` where it is
 not. `envoy_dispatch_search_record_failures_total` counts the search records that could not be
-stored; each of those searches still answered. What each of the four logs is in
-[`cmd/dispatch/doc.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/doc.go).
+stored; each of those searches still answered.
+`envoy_dispatch_document_repairs_total` counts the uploads that repaired a document outside the Proof schema, which name no version.
+Each unguarded replacement and each repair logs one INFO line that names the artifact and the document or file, not the caller.
+To find who made one, match the upload's path and time to the access log, whose line names the caller and its User-Agent.
+`envoy_dispatch_document_replacements_unguarded_total` and `envoy_dispatch_document_repairs_total` are served at 0 from the process's start, so a Prometheus `increase` or `rate` over a window that holds a restart counts each process's first replacement and first repair.
 
 The other three series count this server's calls to GitHub, from every part of Dispatch but the
 account link (`githuboauth`), the calls signed with the App's own credential included.
@@ -793,6 +803,7 @@ none for an answer with none before it, such as the first of an hour. GitHub's u
 the whole installation, so a rise can include points another server or program spent. An answer
 of `304 Not Modified` and a call to `GET /rate_limit` cost nothing and are in none of the three.
 No label holds a repository, a path or a token.
+Each `github_api_rate_limit_*` gauge's `window_slot` label is local to the process that serves it: pair a slot with its `reset_timestamp_seconds` value and its scrape target, never with a slot of another process.
 
 `envoy_dispatch_auth_duration_seconds` is a histogram, labelled `credential` (`cookie`, `iap`,
 `header`, `personal_token`, `broker_token`, `shared_token`, `service_token` or `none`), of the time
@@ -1407,12 +1418,23 @@ With the step off or unset, a server runs migrations and release passes before i
 Concurrent migration runners take turns so a migration applies once.
 Each transactional migration waits for each lock up to the [default migration lock timeout](/legion/dispatch/reference/limits/), unless it sets its own `lock_timeout`.
 A shorter bound applies to the lock Dispatch takes first, before the migration's statements, on a table that an autovacuum could hold, and a longer one to each wait of a concurrent index build or drop, but for the build of an optional index (below).
+The first lock is SHARE UPDATE EXCLUSIVE, which conflicts with vacuum, `ANALYZE`, index builds and some DDL, and with no plain read or write.
+Every form of `ALTER INDEX` takes it on the index's table, since each can wait for a vacuum of that table.
+Its bound, `pgmigrate.FirstLockTimeout`, is longer than PostgreSQL's default `deadlock_timeout` of 1 s, so PostgreSQL cancels a routine autovacuum that holds the table; an anti-wraparound autovacuum is not cancelled, and the first lock times out if one outlasts the bound.
+Once the first lock is held, a routine autovacuum skips the table, and PostgreSQL grants the migration's stronger lock on it ahead of a waiter that the first lock holds back.
+A migration's own `SET LOCAL lock_timeout` sets the bound of its statements, not of the first lock.
+A concurrent index build waits for every transaction whose snapshot is older than its own, and a concurrent drop for every transaction that holds a lock on its table; the bound applies to each such wait, not to the whole build.
+Neither blocks a plain read or write of the table, but vacuum, `ANALYZE`, another index build and DDL on that table wait for it.
+A concurrent index build runs with `statement_timeout` and, on a server that has it, `transaction_timeout` at 0; PostgreSQL 16 has no `transaction_timeout`.
 A migration whose lock wait times out is tried again after pauses, within a retry budget (`pgmigrate.LockTimeoutRetryBudget`).
 When something holds the table past that budget, the run fails and names the migration and, where it saw them, the lock and its holders; end the holder, or let it finish, and try again.
 A failed release pass fails `migrate` or that start in the same way, and during a roll the earlier version keeps serving.
+The holders a migration's lock timeout names come from `pg_stat_activity`, which lists no prepared transaction, so a prepared transaction that holds the lock goes unnamed.
+A lock watch reads what a migration's statement waits for and then cancels that wait, so a lock granted between the two can let the cancel stop the statement's work instead; a transactional migration then rolls back.
 
 With the step off or unset, a server starts serving before six optional indexes are built, for unread threads, dismissed threads, the Legion facts tree walk, the build announcer's unpublished announcements and heartbeats, and the task progress loop's stamps by rule, and builds them after it starts serving.
 `envoy-dispatch migrate` builds them with the other migrations, each waiting for its locks with no lock timeout; a step-on server's readiness waits for them, and a step-on server builds none.
+An optional index build has no lock timeout because a build that gave up would start again and wait for a new set of older snapshots.
 A step-off server's `/readyz` names each one's migration until it is built.
 While one of those builds waits, Dispatch logs the blocking process, its redacted query and its transaction age.
 A failed build in a step-off server leaves its migration pending and does not prevent the other builds.

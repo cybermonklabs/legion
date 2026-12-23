@@ -1,14 +1,3 @@
-// Package apicode is the declared list of the codes Dispatch's API refuses a request with.
-// Each code that needs more than its name carries a doc comment that defines its meaning.
-//
-// A Code is a struct with unexported fields, so no package but this one makes a code, and a string
-// literal does not convert to one: the API's error writers take a Code.
-// Each code carries the name and status it answers under /api/v2
-// and the name and status it answers under /api/v1, which is the literal and the status that site
-// wrote before this list existed, but for the four v1 pairs new with it: API_V1_ENDED,
-// ORIGIN_REFUSED, QUERY_KEY_UNKNOWN and STATE_INVALID (TestV1CodesAreTheCodesOfC8a44f97 holds the
-// v1 pairs to the codes of c8a44f97, to those later merges on main added, and to the exceptions it
-// names, v1CodeExceptions). Most codes answer alike in both versions.
 package apicode
 
 import (
@@ -47,8 +36,7 @@ var (
 	AgentTokenInput                    = both("AGENT_TOKEN_INPUT", http.StatusBadRequest)
 	AlreadyActioned                    = both("ALREADY_ACTIONED", http.StatusConflict)
 	AmbiguousIssueRef                  = both("AMBIGUOUS_ISSUE_REF", http.StatusBadRequest)
-	// AnchorMissing refuses a browser's mark_id that docs.Service.VerifyMark cannot find.
-	// See docs.Service.sweepUnrecordedMarks for when settlement removes unrecorded marks.
+	// AnchorMissing refuses a browser's mark_id that the document does not hold.
 	AnchorMissing = both("ANCHOR_MISSING", http.StatusConflict)
 	// AnchorOrphaned means the operation needs a mark whose anchored text has been deleted.
 	AnchorOrphaned = both("ANCHOR_ORPHANED", http.StatusConflict)
@@ -59,21 +47,13 @@ var (
 	ApproverMeOnly       = both("APPROVER_ME_ONLY", http.StatusBadRequest)
 	ArtifactAgentOwned   = both("ARTIFACT_AGENT_OWNED", http.StatusBadRequest)
 	// ArtifactDeleted refuses a read or a write of a document an earlier build's delete marked, and
-	// an upload under its name or its slug. Which routes that reach the document answer it, and what
-	// each of the others answers, is deletedDocumentAnswers (api's deleted_document_routes_test.go),
-	// which TestEveryRouteKeyedByADocumentHasItsDeletedAnswer holds to the mounted routes. Its body
-	// names who deleted the document and when (deleted_at, deleted_by) beside the code and the
-	// message, which names the document, who deleted it and when, and says that this Dispatch does
-	// not restore documents yet. The answer carries Cache-Control: no-store, since a browser may keep
-	// a 410 that carries no cache header. The document websocket's counterpart is
-	// DOCUMENT_DELETED_CLOSE_CODE (4410).
+	// an upload under its name or its slug. Its body carries deleted_at and deleted_by beside code
+	// and error. The answer carries Cache-Control: no-store.
 	ArtifactDeleted = both("ARTIFACT_DELETED", http.StatusGone)
 	// ArtifactInput refuses malformed multipart syntax in an artifact upload, such as a part header
-	// with a control character, with the parser's reason (api's artifacts.go and body_drain.go
-	// handle body-read failures). A size refusal is [CapExceededTooLarge] (CAP_EXCEEDED in v1,
-	// REQUEST_TOO_LARGE in v2); a file part's failed spool to the temporary directory is logged as
-	// [InternalError]. It also refuses a Markdown document uploaded to an agent conversation:
-	// conversations hold files and images, while a document belongs to an issue or project.
+	// with a control character, with the parser's reason. A size refusal is [CapExceededTooLarge].
+	// It also refuses a Markdown document uploaded to an agent conversation: conversations hold
+	// files and images, while a document belongs to an issue or project.
 	ArtifactInput        = both("ARTIFACT_INPUT", http.StatusBadRequest)
 	ArtifactKindMismatch = both("ARTIFACT_KIND_MISMATCH", http.StatusBadRequest)
 	ArtifactLinked       = both("ARTIFACT_LINKED", http.StatusBadRequest)
@@ -120,27 +100,11 @@ var (
 	AuthorSessionOrProjectConflict = both("AUTHOR_SESSION_OR_PROJECT_CONFLICT", http.StatusBadRequest)
 	AuthorSessionOrProjectRequired = both("AUTHOR_SESSION_OR_PROJECT_REQUIRED", http.StatusBadRequest)
 	// BlockIndexOwed means a route named a block of a document whose newest version has no
-	// recorded block index and whose document_block_versions rows hold no version.
-	// A rebuild-refs mark alone does not refuse a current version already recorded in
-	// document_indexed_versions. Reconciliation indexes the owed version; no request does.
-	//
-	// A visible decision or reading can resolve through its non-gone store node while the
-	// index is owed (api.owedBlock, refs.OwedBlockNode). A write with no typed-node pass can
-	// leave an earlier node standing or a newly added block unstated; a references read also
-	// requires that the owed version hold the block's text (api.blockWithText). Every other
-	// block refuses, naming the document and owed version, with the reconciliation's period
-	// as Retry-After (api.blockIndexOwedRetryAfter), not an indexing deadline.
-	//
-	// A version pin reads its historical block records, so a pin to an unrecorded owed
-	// version is missing until that version is indexed. An invisible document gets the
-	// route's missing-block answer. An invisible block of a visible owed document gets
-	// this same refusal as an unknown block id, and the route's missing answer once indexed.
-	// A block in another issue is missing only where the caller holds it to the route's
-	// issue (api.FindNodeUnderIssue and api.owedBlock); references and other cross-issue
-	// targets can return this refusal for it.
-	//
-	// refs.KeepUnchangedVersion owns the last-change rule for text read from the owed
-	// version; refs.VersionTexts owns the bounded per-process parse cache. Neither indexes.
+	// recorded block index yet. Reconciliation indexes the owed version; no request does. The
+	// refusal names the document and the owed version, and carries the reconciliation's period as
+	// Retry-After, not an indexing deadline. A visible decision or reading can still resolve while
+	// the index is owed, and a pin to an owed version answers as missing until that version is
+	// indexed.
 	BlockIndexOwed    = both("BLOCK_INDEX_OWED", http.StatusConflict)
 	BlockedByInput    = both("BLOCKED_BY_INPUT", http.StatusBadRequest)
 	BroadcastEmpty    = both("BROADCAST_EMPTY", http.StatusBadRequest)
@@ -157,8 +121,9 @@ var (
 	// BrokerTokenRateLimited means too many access tokens were checked from the caller's address.
 	// Retry-After tells the caller when to try again.
 	BrokerTokenRateLimited = both("BROKER_TOKEN_RATE_LIMITED", http.StatusTooManyRequests)
-	// BrokerUnavailable means the broker supplied no token judgment. brokerTokenActor carries
-	// a broker-provided wait in Retry-After, rounded up to whole seconds; otherwise none.
+	// BrokerUnavailable means the broker supplied no token judgment. It carries the broker's wait
+	// in Retry-After, rounded up to whole seconds, where the broker named one, and no Retry-After
+	// otherwise.
 	BrokerUnavailable   = both("BROKER_UNAVAILABLE", http.StatusServiceUnavailable)
 	CheckAmbiguous      = both("CHECK_AMBIGUOUS", http.StatusConflict)
 	CheckContended      = both("CHECK_CONTENDED", http.StatusConflict)
@@ -185,35 +150,28 @@ var (
 	// mark or typed block that the schema does not name, an undeclared typed-block attribute
 	// or a value its enum does not list. A newer build may have written it during a release.
 	// This refusal takes precedence over [DocSchema] when the tree also holds a known element
-	// in a broken shape.
-	// Every operation that starts from the tree gets the same message. It names the unknown
-	// element, asks the caller to try again in one minute and warns against replacing or
-	// rebuilding the document, which would lose the element. An upload or replacement over it
-	// is refused without changing the document, and settlement writes no version.
-	// The document websocket upgrades and closes with contracts.DocumentNewerContentCloseCode
-	// and DocumentNewerContentCloseReason before sync. Hocuspocus reconnects with backoff, so
-	// the next connection may reach a build that understands the tree.
+	// in a broken shape. Retry in one minute, and do not replace or rebuild the document, which
+	// would lose the element. An upload or replacement over it is refused without changing the
+	// document.
 	DocNewerContent = both("DOC_NEWER_CONTENT", http.StatusConflict)
 	// DocServiceUnavailable means a room or store could not serve the document. Retry it;
 	// this is not [DocumentUnloadable] and does not call for a rebuild.
 	DocServiceUnavailable = both("DOC_SERVICE_UNAVAILABLE", http.StatusServiceUnavailable)
 	// DocumentLive refuses a rebuild without deleting anything when a room still holds the
-	// document, another rebuild is running, or the head moved. See docs.Service.holdRoomForRebuild
-	// for room checks and docs.liveRebuildRefusal for the refusal text and advice. A rebuild
-	// already in progress is reported without a saved version or repair advice.
+	// document, another rebuild is running, or the head moved. A rebuild already in progress is
+	// reported without a saved version or repair advice.
 	DocumentLive = both("DOCUMENT_LIVE", http.StatusConflict)
-	// DocumentLoads refuses a rebuild because the durable history loads. Nothing is deleted.
-	// The message names the latest saved version, says Dispatch only rebuilds a history that
-	// cannot load, and tells the caller to stop and ask a person what to do. It offers no repair.
+	// DocumentLoads refuses a rebuild because the durable history loads. Nothing is deleted, and
+	// no repair is offered: stop and ask a person what to do.
 	DocumentLoads = both("DOCUMENT_LOADS", http.StatusConflict)
 	// DocumentRetired refuses a write of new text to a retired document that is no decisions
 	// document (api's documentRetiredRefusal).
 	DocumentRetired = both("DOCUMENT_RETIRED", http.StatusConflict)
 	// DocumentUnloadable means a document's stored history cannot load, so Dispatch cannot
 	// read or open it. Rebuilding from the latest saved version discards every edit after that
-	// version (POST /api/v1/artifacts/{id}/rebuild or POST /api/v2/artifacts/{id}/rebuilds).
-	// A person decides whether to do it; this is the only refusal for which the dashboard offers
-	// a rebuild. A room or store failure remains [DocServiceUnavailable] and can be retried.
+	// version (POST /api/v1/artifacts/{id}/rebuild or POST /api/v2/artifacts/{id}/rebuilds), and
+	// a person decides whether to do it. A room or store failure remains [DocServiceUnavailable]
+	// and can be retried.
 	DocumentUnloadable = both("DOCUMENT_UNLOADABLE", http.StatusConflict)
 	// DueDateInput refuses a due_date that is neither JSON null nor a calendar date in
 	// YYYY-MM-DD form, from 0001-01-01 to 9999-12-31, that formats back to the original string
@@ -234,7 +192,6 @@ var (
 	// FindCrossesSpan refuses a replace or delete whose find would lose a marked span's
 	// formatting or remove a link under a different URL or title. It also refuses cutting
 	// a link written as its own text, and splits that leave bold or italic markup on a space.
-	// docs.ErrFindCrossesSpan defines the accepted replacement find and the refusal's advice.
 	FindCrossesSpan       = both("FIND_CROSSES_SPAN", http.StatusBadRequest)
 	FollowerForbidden     = both("FOLLOWER_FORBIDDEN", http.StatusForbidden)
 	FollowerInput         = both("FOLLOWER_INPUT", http.StatusBadRequest)
@@ -261,7 +218,7 @@ var (
 	HandoffInput         = both("HANDOFF_INPUT", http.StatusBadRequest)
 	HandoffNotFound      = both("HANDOFF_NOT_FOUND", http.StatusNotFound)
 	// InsertDoesNotFit refuses an insert or move whose destination cannot hold its content
-	// at the chosen anchor. docs.ErrInsertDoesNotFit defines the parent rule and alternative anchor.
+	// at the chosen anchor.
 	InsertDoesNotFit = both("INSERT_DOES_NOT_FIT", http.StatusBadRequest)
 	// InternalError is INTERNAL. It is not named after the code alone: the leak guard's
 	// private-host rule (.github/private-names.toml, private_host_rule) reads a selector of that
@@ -282,27 +239,15 @@ var (
 	InvalidAuthor    = both("INVALID_AUTHOR", http.StatusBadRequest)
 	InvalidBody      = both("INVALID_BODY", http.StatusBadRequest)
 	// InvalidCheckBranches refuses a document write that adds or changes a check's branches
-	// attribute to an empty list or one with an invalid entry: a literal Git branch name or
-	// <owner>/<repo>:<branch> with a valid GitHub owner and repository name, the repository's
-	// name not ending in .git in any letter case, entries separated by whitespace. The error names
-	// the block and, if present, the invalid name. This build creates branches, so a write may add
-	// or change it in any document. A build at version 18
-	// reads branches and creates none: there a write that adds branches to a document that does
-	// not already hold it is refused earlier as INVALID_MARKDOWN (an element that build cannot
-	// create yet). A markdown round trip without new_document is judged as a replacement over a
-	// document that already holds what the text holds.
+	// attribute to an empty list or one with an invalid entry. An entry is a literal Git branch
+	// name, or <owner>/<repo>:<branch> with a valid GitHub owner and repository name whose name
+	// does not end in .git in any letter case; entries are separated by whitespace. The error
+	// names the block and, if present, the invalid name.
 	InvalidCheckBranches = both("INVALID_CHECK_BRANCHES", http.StatusBadRequest)
-	// InvalidCICheck names the block and the first rule its ci_check or ci_repo breaks
-	// (docs.CICheckRuleIn, docs.ciRepoRule and docs.introducedCIChecks). To make a check with a
-	// recorded result CI-proved, use a new block ID and delete the old block. A check's ci_repo
-	// names the repository at whose pull request heads Dispatch reads the check (for a CI-derived
-	// check, the repository whose CI runs ci_check) and needs no ci_check, so it derives no CI
-	// result on its own. Edits return this code directly, not [InvalidOp]. Browser writes repair
-	// CI derivation and repository scope independently (docs.reconcileCICheckBlocks). A write
-	// may not give a block a ci_check naming ci-ok (ci-ok, or ci-ok (<why>), contracts.NamesCIOK)
-	// that the document before the write did not hold on it (docs.ciCheckRuleCIOK); settlement
-	// removes each such ci_check that the document's newest version written before
-	// contracts.CIOKEvidenceEnd did not hold, whoever wrote it.
+	// InvalidCICheck names the block and the first rule its ci_check or ci_repo breaks. To make a
+	// check with a recorded result CI-proved, use a new block ID and delete the old block. Edits
+	// return this code directly, not [InvalidOp]. A write may not give a block a ci_check naming
+	// ci-ok that the document before the write did not hold on it.
 	InvalidCICheck      = both("INVALID_CI_CHECK", http.StatusBadRequest)
 	InvalidClosedBefore = both("INVALID_CLOSED_BEFORE", http.StatusBadRequest)
 	InvalidClosedSince  = both("INVALID_CLOSED_SINCE", http.StatusBadRequest)
@@ -321,36 +266,33 @@ var (
 	InvalidKeep         = both("INVALID_KEEP", http.StatusBadRequest)
 	InvalidKeywordsOnly = both("INVALID_KEYWORDS_ONLY", http.StatusBadRequest)
 	// InvalidKind refuses a mark whose kind the route does not accept, listing the allowed
-	// kinds. The decoder takes kind from the path when declared there, otherwise from
-	// the body. See apiRoute.decoded.
+	// kinds. The kind is read from the path where the path declares it, and otherwise from the
+	// body.
 	InvalidKind = both("INVALID_KIND", http.StatusBadRequest)
-	// InvalidLimit refuses a query limit that is not one integer within the route's bounds
-	// and names the bound (apiRoute.decoded).
+	// InvalidLimit refuses a query limit that is not one integer within the route's bounds, and
+	// names the bound.
 	InvalidLimit = both("INVALID_LIMIT", http.StatusBadRequest)
 	// InvalidMarkdown refuses caller Markdown that Proof cannot represent, such as a table row
 	// with text outside its delimiter row's width (an unescaped pipe in code or a link can
-	// split a cell). pmdoc.maxNesting counts quotes, lists and list items, typed blocks and
-	// footnote definitions; maxTypedNesting also limits typed blocks independently of any
-	// intervening blocks; maxInlineNesting limits a textblock's marks. A nesting refusal
-	// names the line. A suggestion that fits by itself but makes the resulting document too
-	// deeply nested is [InvalidOp] on replace_with, naming the resulting depth. Malformed
-	// edit replacements also answer [InvalidOp].
+	// split a cell), or nesting past the bounds on quotes, lists and list items, typed blocks and
+	// footnote definitions, typed blocks alone, or a textblock's marks; a nesting refusal names
+	// the line. A suggestion that fits by itself but makes the resulting document too deeply
+	// nested is [InvalidOp] on replace_with, naming the resulting depth.
 	//
-	// Invalid typed-block attributes are refused with their name and value. A block[] value
-	// uses canonical block references separated by one space. A new pointer to an existing
-	// block of a type its targets do not allow names the source block, attribute, reference,
-	// target type and permitted types. POST /edits instead answers [InvalidOp] on attributes
-	// for that pointer. A browser edit is not refused for a pointer.
+	// Invalid typed-block attributes are refused with their name and value; a block[] value uses
+	// canonical block references separated by one space. A new pointer to an existing block of a
+	// type its targets do not allow names the source block, attribute, reference, target type and
+	// permitted types; POST /edits answers [InvalidOp] on attributes for that pointer instead, and
+	// a browser edit is not refused for it.
 	//
-	// An upload is refused when it leaves an open anchor's quote only where its mark cannot
-	// go: an ask in a code block, or an open ask, comment or suggestion in the front matter.
-	// The message names the anchor, quote and place: move the text or resolve the anchor.
-	// A copy in such a place beside the original is accepted and the anchor stays on the
-	// original.
+	// An upload is refused when it leaves an open anchor's quote only where its mark cannot go:
+	// an ask in a code block, or an open ask, comment or suggestion in the front matter; the
+	// message names the anchor, quote and place, and a copy in such a place beside the original
+	// is accepted.
 	InvalidMarkdown      = both("INVALID_MARKDOWN", http.StatusBadRequest)
 	InvalidMessage       = both("INVALID_MESSAGE", http.StatusBadRequest)
 	InvalidNumberProject = both("INVALID_NUMBER_PROJECT", http.StatusBadRequest)
-	// InvalidOffset refuses a query offset that is not one nonnegative integer (apiRoute.decoded).
+	// InvalidOffset refuses a query offset that is not one nonnegative integer.
 	InvalidOffset = both("INVALID_OFFSET", http.StatusBadRequest)
 	// InvalidOp refuses a malformed document edit operation, including an invalid replacement
 	// or a pointer with a disallowed target type (on attributes). It also refuses accepting
@@ -363,10 +305,8 @@ var (
 	// key and what it accepts: an allowed enum member or sort field, true or false, an
 	// RFC 3339 time, an integer in range, or one value for a key that may not repeat.
 	// Decoded routes use [InvalidLimit] and [InvalidOffset] for their pagination bounds.
-	// See apiRoute.decoded for which routes use the decoder. Delivery reads in both versions
-	// can instead report this code in their handlers:
-	// an invalid RFC 3339 from, to or at, or a window that is empty or exceeds
-	// api.maxDeliveryWindow, gets this code.
+	// Delivery reads in both versions answer it for an invalid RFC 3339 from, to or at, and for
+	// a window that is empty or exceeds api.maxDeliveryWindow.
 	InvalidQuery       = both("INVALID_QUERY", http.StatusBadRequest)
 	InvalidReference   = both("INVALID_REFERENCE", http.StatusBadRequest)
 	InvalidRepository  = both("INVALID_REPOSITORY", http.StatusBadRequest)
@@ -425,9 +365,8 @@ var (
 	// DISPATCH_ISSUE_CREATE_SCOPE is on, to a credential that holds neither the person scope nor
 	// issue-create, or that holds issue-create without person and names a project other than the
 	// create's, whatever actor the body names, and the opening of a project's outage issue that
-	// DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS does not grant (refuseIssueCreateWithoutScope); its
-	// challenge names issue-create. Nothing is written, so the request key is released
-	// (storedAnswer).
+	// DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS does not grant. Its challenge names issue-create.
+	// Nothing is written, so the request key is released.
 	IssueCreateScopeRequired = both("ISSUE_CREATE_SCOPE_REQUIRED", http.StatusForbidden)
 	JSONContentType          = both("JSON_CONTENT_TYPE", http.StatusUnsupportedMediaType)
 	LabelsInput              = both("LABELS_INPUT", http.StatusBadRequest)
@@ -489,9 +428,8 @@ var (
 	StatusWriteInput        = both("STATUS_WRITE_INPUT", http.StatusBadRequest)
 	StatusWriteNotPermitted = both("STATUS_WRITE_NOT_PERMITTED", http.StatusForbidden)
 	// BrowserSignInRequired refuses a token on an operation restricted to a person signed in at a
-	// browser: a confirmed box sign-in's token on any route whose declaration carries
-	// CreatesCredential or CreatesCredentialStates (so only a human browser caller looks up or
-	// decides a credential request or mints or changes a personal token).
+	// browser: a confirmed box sign-in's token on a route that looks up or decides a credential
+	// request or mints or changes a personal token.
 	BrowserSignInRequired = both("BROWSER_SIGN_IN_REQUIRED", http.StatusForbidden)
 	PauseArmed            = both("PAUSE_ARMED", http.StatusConflict)
 	PauseNotArmed         = both("PAUSE_NOT_ARMED", http.StatusNotFound)
@@ -501,8 +439,8 @@ var (
 	PostDeleted           = both("POST_DELETED", http.StatusConflict)
 	// PreconditionFailed means a write's precondition no longer holds. For
 	// PUT /api/v2/comments/{id}/body, another save or block-index pass changed the body ETag
-	// after the caller read it. Nothing is written; the message names the current ETag and
-	// directs the caller to GET /api/v2/comments/{id}/body again (api.commentBodyMovedRefusal).
+	// after the caller read it; nothing is written, and the message names the current ETag and
+	// directs the caller to GET /api/v2/comments/{id}/body again.
 	PreconditionFailed = both("PRECONDITION_FAILED", http.StatusConflict)
 	// WriteIDTaken refuses a marked status write (POST /api/v2/issues/{key}/status-writes) whose
 	// write_id an event already carries, on that issue or another: Dispatch stores a given UUID on
@@ -569,14 +507,16 @@ var (
 	// alike, with nothing written, while the restore is withheld: a page of the release before the
 	// delete mark still holding edits typed before a delete would send them into the restored
 	// document (restoreArtifact).
-	RestoreNotAvailable      = both("RESTORE_NOT_AVAILABLE", http.StatusConflict)
-	ResultCommitUnknown      = both("RESULT_COMMIT_UNKNOWN", http.StatusBadRequest)
-	ResultContradicts        = both("RESULT_CONTRADICTS", http.StatusBadRequest)
-	ResultIDInput            = both("RESULT_ID_INPUT", http.StatusBadRequest)
-	ResultInput              = both("RESULT_INPUT", http.StatusBadRequest)
-	ResultNotFound           = both("RESULT_NOT_FOUND", http.StatusNotFound)
-	ResultRetracted          = both("RESULT_RETRACTED", http.StatusConflict)
-	ResultsOnlyToken         = both("RESULTS_ONLY_TOKEN", http.StatusForbidden) // a results token's call of a route that states neither ResultsScope nor CallerIntrospection (refuseLimitedToken)
+	RestoreNotAvailable = both("RESTORE_NOT_AVAILABLE", http.StatusConflict)
+	ResultCommitUnknown = both("RESULT_COMMIT_UNKNOWN", http.StatusBadRequest)
+	ResultContradicts   = both("RESULT_CONTRADICTS", http.StatusBadRequest)
+	ResultIDInput       = both("RESULT_ID_INPUT", http.StatusBadRequest)
+	ResultInput         = both("RESULT_INPUT", http.StatusBadRequest)
+	ResultNotFound      = both("RESULT_NOT_FOUND", http.StatusNotFound)
+	ResultRetracted     = both("RESULT_RETRACTED", http.StatusConflict)
+	// ResultsOnlyToken is a results token's call of a route outside the results list and the
+	// caller-introspection routes.
+	ResultsOnlyToken         = both("RESULTS_ONLY_TOKEN", http.StatusForbidden)
 	RetractionForbidden      = both("RETRACTION_FORBIDDEN", http.StatusForbidden)
 	RetractionInput          = both("RETRACTION_INPUT", http.StatusBadRequest)
 	ReviewVersionMoved       = both("REVIEW_VERSION_MOVED", http.StatusConflict)
@@ -589,10 +529,9 @@ var (
 	SearchCoverageNotFilled  = both("SEARCH_COVERAGE_NOT_FILLED", http.StatusServiceUnavailable)
 	SearchCoverageTimeout    = both("SEARCH_COVERAGE_TIMEOUT", http.StatusServiceUnavailable)
 	SearchBusy               = both("SEARCH_BUSY", http.StatusServiceUnavailable)
-	// SearchItemsNotFilled refuses a search of the present before its search statements when
-	// searchItemsReady finds the search_items fill unfinished or its record missing. The search
-	// reads around indexes still being built (prepareSearchOfThePresent). A search at a past
-	// time reads none of this table and is never refused with it.
+	// SearchItemsNotFilled refuses a search of the present while the search_items fill is
+	// unfinished or its record missing. A search at a past time reads none of this table and is
+	// never refused with it.
 	SearchItemsNotFilled           = both("SEARCH_ITEMS_NOT_FILLED", http.StatusServiceUnavailable)
 	SearchTimeout                  = both("SEARCH_TIMEOUT", http.StatusServiceUnavailable)
 	SessionGroupIDInput            = both("SESSION_GROUP_ID_INPUT", http.StatusBadRequest)
@@ -674,26 +613,23 @@ var (
 	// counts or scans more than one day of records.
 	SearchRecordsWindowOver24Hours = both("SEARCH_RECORDS_WINDOW_OVER_24_HOURS", http.StatusBadRequest)
 
-	// The refusals writeHandlerError answers from graphstore's write checks: both versions'
-	// write paths reach writeHandlerError, so both answer each code alike.
-	// AuthorNamesNobody refuses author-only visibility when graphstore.ProvesAuthor cannot
-	// distinguish the credential's author, as with the deployment's shared bearer.
+	// AuthorNamesNobody refuses author-only visibility on a credential that names no author, as
+	// with the deployment's shared bearer.
 	AuthorNamesNobody = both("AUTHOR_NAMES_NOBODY", http.StatusForbidden)
 	// InvalidAttributeValue refuses a node state or visibility outside the values the
-	// attribute takes. graphstore.InvalidAttributeValueError names the attribute and values.
+	// attribute takes, naming the attribute and its values.
 	InvalidAttributeValue = both("INVALID_ATTRIBUTE_VALUE", http.StatusBadRequest)
-	// InvalidPointer refuses a tuple whose ends or target violate graphstore.pointerRules.
-	// graphstore.InvalidPointerError names the tuple and its admitted targets.
+	// InvalidPointer refuses a tuple whose ends or target the pointer rules do not admit, naming
+	// the tuple and its admitted targets.
 	InvalidPointer = both("INVALID_POINTER", http.StatusBadRequest)
 	// PointerAlreadyAsserted refuses a second lens kind or a move away from pre-mortem.
-	// graphstore.PointerAlreadyAssertedError reveals nothing beneath the lens.
 	PointerAlreadyAsserted = both("POINTER_ALREADY_ASSERTED", http.StatusConflict)
 	SupertagNotHeld        = both("SUPERTAG_NOT_HELD", http.StatusConflict)
 	// VisibilityNotAdmitted refuses author-only visibility for a kind whose readers do not
-	// all bind the author predicate (graphstore.AdmitAuthorOnly and refs.nodeRegistry).
+	// all bind the author predicate.
 	VisibilityNotAdmitted = both("VISIBILITY_NOT_ADMITTED", http.StatusBadRequest)
 	// VisibilityWiderThanParent refuses a project-visible node under or on an author-only
-	// node. graphstore.VisibilityWiderThanParentError names both nodes; nothing is written.
+	// node, naming both nodes; nothing is written.
 	VisibilityWiderThanParent = both("VISIBILITY_WIDER_THAN_PARENT", http.StatusBadRequest)
 )
 
@@ -704,11 +640,10 @@ var (
 	KeyInFlight  = both(contracts.IdempotencyKeyInFlight, http.StatusConflict)
 	KeyCommitted = both(contracts.IdempotencyKeyCommitted, http.StatusConflict)
 	KeyInvalid   = both(contracts.IdempotencyKeyInvalid, http.StatusBadRequest)
-	// IDAmbiguous means an ID prefix has several matches and no exact match wins (refs.ResolvePrefix).
-	// The caller can supply more of the ID. The response lists matches as refs.Candidate,
-	// with first_line omitted for direct messages the caller cannot read (refs.Viewer).
-	// See api.server.resolveIDPrefixes for path values and api.server.wholeID for reference queries.
-	// Path resolution does not rewrite body IDs or artifact query filters.
+	// IDAmbiguous means an ID prefix has several matches and no exact match wins. The caller can
+	// supply more of the ID. The response lists the matches, with first_line omitted for direct
+	// messages the caller cannot read. Path resolution does not rewrite body IDs or artifact
+	// query filters.
 	IDAmbiguous    = both(contracts.IDAmbiguous, http.StatusConflict)
 	SignInRequired = both(contracts.DispatchSignInRequired, http.StatusForbidden)
 	LoginChanged   = both(contracts.DispatchLoginChanged, http.StatusConflict)
@@ -873,22 +808,16 @@ var (
 	// read, which /api/v1 answered under the failing store's code at 503.
 	FileStoreUnconfigured = renamed("FILE_STORE_UNAVAILABLE", http.StatusServiceUnavailable, "FILE_STORE_UNCONFIGURED")
 
-	// DocSchema means the stored tree is outside the Proof schema, for example past
-	// pmdoc.MaxTreeDepth or the node or mark attribute nesting limits (maxNodeAttrNesting and
-	// maxMarkAttrNesting). Settlement writes no version. Operations starting from the stored
-	// tree, including text and block reads, edits and named versions, get the same refusal;
-	// a tree the request itself made is a server fault ([DocSchemaInternal]).
-	// The message explains that replacing the document with Markdown under the same name
-	// discards everything the Markdown omits and a person decides whether to do it. The
-	// upload must preserve every open ask block and satisfy the same ask-content rules as a
-	// new document ([InvalidAskBlock]).
-	// The document websocket upgrades and closes with contracts.DocumentSchemaCloseCode
-	// and DocumentSchemaCloseReason before sync, so the editor never receives a tree it
-	// might normalize and write back.
+	// DocSchema means the stored tree is outside the Proof schema. Settlement writes no version.
+	// Operations starting from the stored tree, including text and block reads, edits and named
+	// versions, get the same refusal; a tree the request itself made is a server fault
+	// ([DocSchemaInternal]). Replacing the document with Markdown under the same name discards
+	// everything the Markdown omits, and a person decides whether to do it; the upload must
+	// preserve every open ask block and satisfy the same ask-content rules as a new document
+	// ([InvalidAskBlock]).
 	DocSchema = both("DOC_SCHEMA", http.StatusConflict)
 	// DocSchemaInternal is a tree outside the Proof schema that the request itself produced,
-	// not a stored tree ([DocSchema]). This is a server fault: /api/v1 answers DOC_SCHEMA
-	// at 500 and /api/v2 answers INTERNAL.
+	// not a stored tree ([DocSchema]). This is a server fault.
 	DocSchemaInternal = renamed("DOC_SCHEMA", http.StatusInternalServerError, "INTERNAL")
 
 	// ParentInput is a parent the request names that cannot be the issue's parent: a value that is
@@ -906,9 +835,7 @@ var (
 	DependencyCycle = renamed("DEPENDENCY_CYCLE", http.StatusConflict, "ISSUE_CYCLE")
 
 	// BlockNotFound is a {block_id} the path's document does not hold, including on
-	// GET /api/v1/artifacts/{id}/blocks/{block_id} and its /api/v2 counterpart. The route's
-	// ID declaration names this refusal. /api/v1 uses the same name as [TargetNotFound];
-	// /api/v2 names the object in the path.
+	// GET /api/v1/artifacts/{id}/blocks/{block_id} and its /api/v2 counterpart.
 	BlockNotFound = renamed("TARGET_NOT_FOUND", http.StatusNotFound, "BLOCK_NOT_FOUND")
 
 	// SessionGroupNotFound is a session group's {id} that names no group, and a group gone before
@@ -937,10 +864,10 @@ var (
 var (
 	// QueryKeyUnknown refuses a query key a decoded route does not declare, before its
 	// handler reads or writes anything. The body has code, error, key (the offending key)
-	// and declared (every accepted key, including session, sorted). See apiRoute.decoded.
+	// and declared (every accepted key, including session, sorted).
 	QueryKeyUnknown = both("QUERY_KEY_UNKNOWN", http.StatusBadRequest)
-	// StateInvalid refuses an absent or unrecognized state in a body keyed by state,
-	// such as PUT to a /state route. The decoder lists the accepted states. See apiRoute.decoded.
+	// StateInvalid refuses an absent or unrecognized state in a body keyed by state, such as
+	// PUT to a /state route, listing the accepted states.
 	StateInvalid = both("STATE_INVALID", http.StatusBadRequest)
 )
 
@@ -968,8 +895,8 @@ var (
 	// "GET /api/v2 lists every route". /api/v1 answers [NotFound] in this case.
 	NoRoute = v2Only("NO_ROUTE", http.StatusNotFound)
 	// PositionInvalid refuses a log's after beyond its last written position, or an after or
-	// before that does not match the format of the log's position field. /api/v2 alone uses
-	// this code and the message names the parameter and position field.
+	// before that does not match the format of the log's position field. The message names the
+	// parameter and the position field.
 	PositionInvalid = v2Only("POSITION_INVALID", http.StatusBadRequest)
 	// PreconditionRequired is a write that takes effect only over the state its caller read, and
 	// whose If-Match names no ETag of that state: PUT /api/v2/comments/{id}/body sent with none, or
@@ -1130,7 +1057,7 @@ var (
 
 // The codes only /api/v1 answers.
 var (
-	// APIV1Ended refuses a path under /api/v1 once DISPATCH_API_V1_END takes effect (R3.4).
+	// APIV1Ended refuses a path under /api/v1 once DISPATCH_API_V1_END takes effect.
 	// The response's hint is "GET /api/v2".
 	APIV1Ended = v1Only("API_V1_ENDED", http.StatusGone)
 
@@ -1150,12 +1077,10 @@ var (
 	AsOfSearchNotFilled = v1Only(contracts.DispatchAsOfSearchNotFilled, http.StatusConflict)
 
 	// The refusals of POST /api/v1/projects/{key}/results, a CI job's write of the result of a
-	// check of the spec files (spec_results.go): a route a merge on main added after /api/v2's
-	// freeze, which awaits its /api/v2 route (testdata/v1-awaiting-v2-routes.txt), so only
-	// /api/v1 answers them until that route lands. Its body's refusal is the issue results
-	// write's own RESULT_INPUT (ResultInput).
+	// check of the spec files. Its body's refusal is the issue results write's own RESULT_INPUT
+	// (ResultInput).
 	//
-	// ResultsScopeRequired refuses a credential but a CI job's results token.
+	// ResultsScopeRequired refuses any credential but a CI job's results token.
 	ResultsScopeRequired = v1Only("RESULTS_SCOPE_REQUIRED", http.StatusForbidden)
 	// CommitNotTheRuns refuses a result for another commit than the one the token's run tested.
 	CommitNotTheRuns = v1Only("COMMIT_NOT_THE_RUNS", http.StatusForbidden)
@@ -1184,19 +1109,13 @@ var (
 	FilesUnreadable    = v1Only("FILES_UNREADABLE", http.StatusServiceUnavailable)
 	WorkflowUnreadable = v1Only("WORKFLOW_UNREADABLE", http.StatusServiceUnavailable)
 
-	// The refusals Dispatch's own read of a CI-results run records (delivery.CIResults.Read, which
-	// keeps the code in spec_check_run_reads.reason_code with words that name what GitHub's record
-	// of the run showed), beside the codes above whose condition the read holds a run to as the
-	// results route holds a token's run: REPOSITORY_NOT_THE_PROJECTS, CHECK_RUN_NOT_THE_RUNS,
-	// SPEC_FILES_REFUSED, CHECK_NOT_IN_FILES and CHECK_NOT_THIS_JOBS. No route answers these: a
-	// refused run is a record, and the read answers no request. Each is declared as a /api/v1 code
-	// beside its kin, at the status the results route answers a refusal of that kind with: 403 for
-	// a run whose results Dispatch does not take, as COMMIT_NOT_THE_RUNS is, and 409 for a job's
-	// artifact that is not the report the job uploaded, as CHECK_NOT_IN_FILES is.
+	// The refusals Dispatch's own read of a CI-results run records, with words that name what
+	// GitHub's record of the run showed; no route answers them, since a refused run is a record
+	// and the read answers no request.
 	//
-	// RunNotThePairs refuses a run whose path, event and branch are neither of the two pairs whose
-	// runs Dispatch records: a push run of .github/workflows/ci-results-push.yaml, and a scheduled
-	// run of .github/workflows/ci-results.yaml on main.
+	// RunNotThePairs refuses a run whose path, event and branch are neither a push run of
+	// .github/workflows/ci-results-push.yaml nor a scheduled run of
+	// .github/workflows/ci-results.yaml on main.
 	RunNotThePairs = v1Only("RUN_NOT_THE_PAIRS", http.StatusForbidden)
 	// CallNotMains refuses a push run whose referenced workflows name no call of its repository's
 	// .github/workflows/ci-results.yaml at refs/heads/main, at a commit.
@@ -1220,11 +1139,6 @@ var (
 	// file report.jsonl within the bound, a go test -json report.
 	ArtifactShapeRefused = v1Only("ARTIFACT_SHAPE_REFUSED", http.StatusConflict)
 
-	// The refusals of a comment thread's followers routes (thread_followers.go): the follow and
-	// the leave, PUT and DELETE /api/v1/comments/{id}/followers/{session_id}, which await their
-	// /api/v2 routes (testdata/v1-awaiting-v2-routes.txt), and the list, GET
-	// /comments/{id}/followers, which both versions serve.
-	//
 	// AskThread refuses a comment in an ask's thread, which is the ask's to follow and whose
 	// followers the ask's routes list.
 	AskThread = both("ASK_THREAD", http.StatusConflict)
@@ -1258,11 +1172,6 @@ var (
 	SettleNotPermitted   = v1Only("SETTLE_NOT_PERMITTED", http.StatusForbidden)
 	StateNotPermitted    = v1Only("STATE_NOT_PERMITTED", http.StatusForbidden)
 
-	// The refusals of PUT /api/v1/asks/{id}/agreement, a person's agree mark on one answer
-	// (answer_agreements.go): a route a merge on main added after /api/v2's freeze, which awaits
-	// its /api/v2 route (testdata/v1-awaiting-v2-routes.txt), so only /api/v1 answers them until
-	// that route lands.
-	//
 	// AnswerNotFound refuses an answer_event_id that names none of the ask's answers.
 	AnswerNotFound = v1Only("ANSWER_NOT_FOUND", http.StatusConflict)
 	// AnswerNotCurrent refuses a mark on an answer the ask no longer holds: a person agrees with

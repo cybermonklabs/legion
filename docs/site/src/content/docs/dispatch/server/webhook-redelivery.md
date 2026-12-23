@@ -121,7 +121,11 @@ It reads the same App credentials and NATS configuration as the server, and open
 it migrates nothing, so it runs against a database the server of its release has already migrated.
 Like the server, it neither creates nor updates `ENVOY_NOTIFICATIONS`.
 It refuses a NATS server that is not the machine it runs on unless `ENVOY_ALLOW_REMOTE_NATS=1`, naming the URL by its position in the list it read: `NATS_URLS` where that is set, and otherwise `envoy.natsUrls` in `envoy.json`.
-The [`redeliverWebhooks` comment](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/redeliver.go) says how it opens the redelivery bucket, `--dry-run` included: any replica setting that open reads, the value to give it and the values it accepts, and what the command prints when the open fails.
+The operator command opens the redelivery bucket as the server's sweep opens it, `--dry-run` included, at the copies `ENVOY_NATS_REPLICAS` names: a whole number from 1 to 5, or 1 where it is unset or blank.
+Any other value ends the command with exit 1 before it connects to NATS, and the error names the setting and the value.
+Run the command with the server's value: no open lowers a bucket's copies, so a bucket the command raises above that value stays there, and a bucket it creates below that value stays below until the server's sweep opens it.
+Where the NATS grant does not allow `$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery`, a raise ends at once, and the command prints `raise KV_envoy_webhook_redelivery: ENVOY_NATS_REPLICAS=<n>: ` followed by the server's refusal, `Permissions Violation for Publish to "$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery"`.
+A raise that the server does not answer is sent again until the open's hang guard passes after 36 seconds, and the command then prints `raise KV_envoy_webhook_redelivery: the update drew no answer when the wait ended`, which names no setting.
 Run inside the Dispatch container it reaches that deployment's NATS with `ENVOY_ALLOW_REMOTE_NATS=1 envoy-dispatch redeliver-webhooks …`.
 It connects with the NATS credential its environment names, as `bus.Connect` reads it (`natscred.FromEnvironment`): the service token `NATS_SERVICE_TOKEN_FILE` names, a token minted for the audience `NATS_SERVICE_GOOGLE_AUDIENCE` names, or the nkey user `NATS_NKEY_SEED_FILE` (or `NATS_NKEY_SEED`) names.
 A service variable set beside any other of these is an error before any dial.

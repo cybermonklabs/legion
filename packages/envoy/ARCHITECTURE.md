@@ -44,6 +44,8 @@ The three share one module, which pins their dependency versions, and one image;
 - Only required migrations gate readiness.
   Deferred index builds run after the server starts serving, without holding the advisory lock another server needs to prepare its schema.
 
+- A migration runner reads its embedded set with `pgmigrate.LoadBuilt`, which does not parse a non-transactional migration's statement with libpg_query: compiling libpg_query's WebAssembly module costs about 1.7 s of CPU and 220 MiB of heap in a process, and about ten times that time under `-race`.
+
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 
 - A route is a file of its own, named by `internal/dispatch/routefile`: changes that add different routes share no file, and two that add one route conflict in git.
@@ -62,6 +64,8 @@ The three share one module, which pins their dependency versions, and one image;
 - A table derived from other rows is kept from a change source that already carries each change - an owed table its writers' triggers fill in their own transactions, a NOTIFY, a cursor - by a loop that source wakes, which also runs a pass at boot and after each LISTEN of the process's listener hub, since Postgres replays no notification sent while nothing listened.
   Each such loop's wake is registered on that hub in `cmd/dispatch`'s `configureWakes`, before the hub runs, and passed to the loop, so the wiring of every loop is in one place and a test hands a loop wakes of its own.
   A timer stays only to check liveness at constant cost, never to rescan or rebuild what a change source can name.
+  A loop that reads the event log up to its safe horizon and leaves an event above it unread reads again on a short timer that doubles up to a bound (the Legion facts consumer's `horizonRetry`, the keyword fill's `rereadFirst`): the event write that holds the horizon back can roll back, and Postgres sends a transaction's notifications only when it commits, so a rollback wakes no loop.
+  A deadline passing and a process dying write nothing that a change source carries, so the maintenance sweep (`api.RunMaintenanceSweep`) finds on a timer the request keys and DPoP proofs past their windows, the answer runs past their deadline and the deliveries a dead process left owed.
 
 - Dispatch reads the result of a check carrying `ci_check` from CI, and refuses an agent's (`CHECK_PROVED_BY_CI`); it refuses a `ci_check` naming `merge-bot` or `merge-window`, which prove no check (`INVALID_CI_CHECK`).
   A ci-ok run that started at or after 2026-12-19T02:00:00Z proves no check, since ci-ok is a roll-up of every job and a check names the job or target that proves it, and the newest ci-ok run from before then still decides a check whatever later ci-ok runs its head holds (`CIOKEvidenceEnd`, `internal/contracts/ci_ok.go`; the CI record keeps that run for the check states settler, `cistore.Check.BeforeCIOKEnd`).
@@ -71,6 +75,8 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch's CI intake writes a Postgres CI record from copies on the GitHub lane, using the `dispatch-ci` durable on the notification stream.
   The intake binds an existing durable without deleting or changing it, because an interest-retention stream can remove unread copies when a consumer is deleted.
+
+- Dispatch's outbox writes a role's kept lane but runs no drain of it: the lane's cursor, its walk claims and the order of its copies stay the listener's, because two owners of them would drift apart.
 
 - Which `before_merge` checks of an issue apply to a pull request is one function, `internal/dispatch/checkapply`'s `ChecksForPR`, which the results read, the check states settler and the merge bot's gate call.
   A check that names branches applies to the pull requests on them, and one that names none to the pull requests on branches no check names.
@@ -158,6 +164,20 @@ The three share one module, which pins their dependency versions, and one image;
   Where the change from the run's base, other than a move, changes one of the inputs that `.github/scripts/dispatch-modules-mode.sh` lists, CI runs `check --exact`, which fails where the markers or the baseline differ from write's.
   A build constraint that empties or fills a package while its directory keeps a non-test Go file gets plain `check`, which passes; the next pull request that gets `check --exact` fails on that marker.
   `internal/dispatch/text` is a leaf: it imports no other package of the server.
+
+- `internal/pgmigrate` is the migration runner that Dispatch's store and the secrets broker's share.
+  A runner waits for its advisory key by polling `pg_try_advisory_lock`, with no statement and no transaction open between tries, never with a blocking `pg_advisory_lock`: a backend blocked on a lock keeps its statement's snapshot, and `CREATE INDEX CONCURRENTLY` and `DROP INDEX CONCURRENTLY` wait for every older snapshot, so a runner blocked on the key while the key's holder builds a concurrent index would deadlock with it.
+  A secrets broker runner that builds an index outside a transaction holds a session key of its own across its run and takes the older brokers' transaction key only inside each transaction, so an older broker's runner, which waits on that key in a transaction, finishes while the build runs instead of holding a snapshot the build waits for.
+  Each migration runs with `standard_conforming_strings` on, `backslash_quote` at `safe_encoding` and `client_encoding` UTF8, whatever the session, the connection options or the database defaults hold, so PostgreSQL reads a migration's text as the runner's own scanner reads it.
+  Otherwise a backslash can escape a quote in a plain string, an escaped quote in an E string can be refused, or another client encoding can take a backslash into a multibyte character.
+  PostgreSQL converts that UTF8 text to the database encoding and can refuse a character the database encoding cannot hold.
+  Each migration starts with `session_authorization`, `role` and `search_path` at their RESET values, which come from the connection options and the role and database defaults, so it resolves unqualified names as a new connection of the same sign-in does.
+  The runner resets them in that order because setting `session_authorization` ends a `SET ROLE` and changes the user that `"$user"` in the search path names.
+  Nothing resets those settings between the statements of one migration, so a `SET`, or stored code that calls `set_config` from a column default, a constraint, a domain, a cast or a function, changes how a later statement of the same migration resolves a name.
+  `DISCARD ALL`, which resets a migration's connection before it goes back to the pool, also releases session advisory locks, so a runner releases its advisory key before it; pgx's `DeallocateAll` follows it, because pgx would otherwise send statements from its cache that the server no longer holds (SQLSTATE 26000).
+
+- A `-- replaces:` line makes a runner accept a database that ran an earlier text of a migration and changes none of that database's schema.
+  So an edit that changes a statement of a landed migration, which only the secrets broker's pre-merge check lets through (`pgmigrate.ReplacesRule`), is safe only where every later release reads and writes both schemas, the one the earlier text made and the one the edit makes, such as through a separate forward migration that adds the edit's schema and keeps the earlier one; otherwise each database that ran the earlier text must be reset.
 
 ## Delegated credentials
 

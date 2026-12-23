@@ -11,8 +11,18 @@ time=2026-10-25T05:55:15.446Z level=INFO msg="dispatch: request" method=POST rou
 
 The log covers API, WebSocket, sign-in and GitHub proxy requests, not dashboard page loads or routine probes.
 It records the caller and request timing without logging token or cookie values, bodies or raw query strings.
-See “Field names in the order write emits them” in [`accesslog.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/accesslog/accesslog.go) for the meaning of each field.
-From `packages/envoy`, run `go doc ./internal/dispatch/accesslog` for the full coverage rules.
+[`accesslog.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/accesslog/accesslog.go) lists the fields in the order `write` emits them.
+
+Dispatch writes each line synchronously to its standard error as the request ends, so a log pipe that stops reading stalls every request.
+A `307` redirect that Go's request router answers itself, for a path that is not clean or that lacks its trailing slash, writes no line, since no route runs.
+The priorities production check (`packages/dispatch/e2e/acceptance/priorities-production.sh`) reads `user_agent`, `status`, `elapsed_ms` and `bytes` as adjacent fields, so no field may go between them.
+`user_agent` and `address` together tell apart callers that share one credential, such as the shared agent token.
+`github_calls` counts each hop of a redirect that a GitHub client follows, since Go's HTTP client sends each hop through the counting transport (`accesslog.GitHubTransport`).
+
+A request whose handler panicked before it wrote a status reads `500` with `aborted=true`, though the client gets no status: net/http closes the connection (HTTP/1) or resets the stream (HTTP/2).
+A `499` says the client closed the request before its answer: a page that navigated away, a page or proxy that timed out, or a client that left during a write and so does not know whether it committed.
+A client that closed only its own side of the connection still reads the status the handler wrote.
+Compare `elapsed_ms` with the web app's request deadline, `REQUEST_DEADLINE_MS` (30 s), to tell a slow request from a caller that gave up.
 
 A member of a read of several records (`GET /api/v1/reference-reads`, `GET /api/v2/reference-reads`) whose single read answers a server fault (`5xx`) writes a line of its own beside that request's line; the doc comment of `accesslog.Member` says which fields it carries and when it writes none.
 A member whose single read panics ends the read of several as a panicking handler ends its request: that request's line reads `500`, marked `aborted=true`.

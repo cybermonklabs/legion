@@ -1208,6 +1208,15 @@ subject. `packages/daemon/internal/daemon/nats_permissions_test.go` in the repos
 proof against the server images the hub runs, and `docs/kubernetes/configuration.md` says how the daemon's
 credential is configured.
 
+The event store reader, Redpanda Connect, has a grant of its own (`natsgrant.ClickHouse`).
+NATS takes a grant that names a consumer that does not exist, and a pull of a missing consumer delivers no message, so the event store reader's grant names `clickhouse-ci` whether or not the hub holds it.
+The reader binds each of its two durables by name, and a bind reads the durable's info, so its grant holds `CONSUMER.INFO` for each.
+Its grant holds no consumer create, since a create carries its filter subject in its body, where a grant cannot limit it, so a holder could read every message of the stream.
+It subscribes to every reply inbox, `_INBOX.>`, since Redpanda Connect's `nats_jetstream` input sets no inbox prefix of its own.
+In the hub account that other clients share, that subscription receives every reply any client gets on the default inbox prefix: the messages the stream keeps, the bucket values clients read and the agent transcripts Dispatch replays, none of which carries a credential.
+A client that may publish under `_INBOX.`, such as a session's host user, can put a message on the reader's reply subject, and the reader would store it as a message its durable delivered.
+Like every grant that holds a JetStream API request, it can have the server publish the API's answer on a reply subject the holder chooses.
+
 ## Running the listener
 
 The listener is `envoy-listener` in the `ghcr.io/cybermonklabs/legion/envoy` image. Pin it by digest and

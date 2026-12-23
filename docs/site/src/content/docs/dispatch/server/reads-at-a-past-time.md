@@ -90,6 +90,10 @@ A member whose payload key an older event does not have, because its column held
 ## Fields left out at a cut
 
 [`asof.AbsentFields`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/asof/absent.go) lists the JSON pointers each route can omit at a cut, and the `reason*` constants in the same file explain why the records cannot supply them.
+Code comments, test descriptions and the reasons in `asof.MachineryTables` name a reason of `asof.AbsentFields` by one letter.
+L is `reasonLiveness`, G is `reasonGraph`, M is `reasonComponents`, P is `reasonParts`, D is `reasonProjectDefault`, B is `reasonMigrationFill` and T is `reasonBody`.
+H is `reasonGitHub` and `reasonCurrentDeploy`.
+E is `reasonNoEvent`, `reasonPullRequest`, `reasonDeliveryState`, `reasonSessionPublication`, `reasonReplyBlock`, `reasonAnchorBlock`, `reasonNoToken`, `reasonUntypedBlockID`, `reasonUndatedBlockIndex`, `reasonAnchorOrphaned`, `reasonAnchorBlockID`, `reasonAskWording`, `reasonReviewHashFill` and `reasonRewrite`.
 
 ## Read-only tokens with a cut
 
@@ -151,6 +155,7 @@ Before the fill of the keyword table reaches the cut, a search at that cut is `4
 Where the fill has reached a time, its message names that time, and so does the `Dispatch-As-Of-Filled-Through` header (`contracts.DispatchAsOfFilledThroughHeader`).
 Where the fill has reached no time yet, its message says so, and the answer carries no such header.
 While the fill's cursor row records rules older than `store.TextVersionsRules` (2), the fill has reached no time: the fill first reads again the `message.edited`, `comment.deleted` and `message.deleted` events that the first rules passed.
+Each batch of the keyword fill sets `idle_in_transaction_session_timeout` to 10 s, so Postgres ends the session of a fill that stalls inside a batch's transaction and frees its lock on the fill's cursor row.
 
 **Windows count from the cut.**
 At a cut, `GET /api/v1/agents/{session_id}/answers` takes `since` as 72 hours before the cut when the request sends none.
