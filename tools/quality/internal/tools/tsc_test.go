@@ -584,11 +584,11 @@ func TestIntegrationTscUntouchedErrorIsUnchangedUnderRootsOfUnequalLength(t *tes
 	}
 	repo := prepareJSFixture(t, map[string]string{
 		"packages/app/tsconfig.json": `{
-  "compilerOptions": { "target": "ES2022", "lib": ["ES2022"], "module": "ESNext", "moduleResolution": "bundler", "noEmit": true, "types": [] },
+  "compilerOptions": { "target": "ES2022", "module": "ESNext", "moduleResolution": "bundler", "noEmit": true, "types": [] },
   "include": ["src"]
 }
 `,
-		"packages/app/tsconfig.app.json": tscCompositeProgramWithLib("app", "src", "ES2022"),
+		"packages/app/tsconfig.app.json": tscCompositeProgram("app", "src"),
 		"packages/app/src/values.ts":     values("mine"),
 		"packages/app/src/third.ts":      values("mine"),
 		"packages/app/src/other.ts":      values("theirs"),
@@ -641,7 +641,7 @@ func TestIntegrationTscUntouchedErrorIsUnchangedUnderRootsOfUnequalLength(t *tes
 func TestIntegrationTscSingleQuotedFileErrorsAreUnchangedUnderRootsOfUnequalLength(t *testing.T) {
 	requireTools(t, "bun", "git")
 	repo := prepareJSFixture(t, map[string]string{
-		"tsconfig.json": `{"compilerOptions": {"lib": ["ES5"], "strict": true, "noEmit": true, "module": "ESNext", "moduleResolution": "bundler", "types": []}, "files": ["use.ts", "local.ts"]}
+		"tsconfig.json": `{"compilerOptions": {"strict": true, "noEmit": true, "module": "ESNext", "moduleResolution": "bundler", "types": []}, "files": ["use.ts", "local.ts"]}
 `,
 		"use.ts":     "import { absent } from \"./local\";\nimport { value } from \"./untyped\";\nexport const got = [absent, value];\n",
 		"local.ts":   "const hidden = 1;\n",
@@ -694,8 +694,8 @@ func TestIntegrationTscSingleQuotedFileErrorsAreUnchangedUnderRootsOfUnequalLeng
 func TestIntegrationTscErrorInAProgramBuiltWithNoCheckIsFound(t *testing.T) {
 	requireTools(t, "bun", "git")
 	repo := prepareJSFixture(t, map[string]string{
-		"packages/app/tsconfig.app.json":   tscCompositeProgramWithLib("app", "src", "ES2022"),
-		"packages/app/tsconfig.test.json":  tscCompositeProgramWithLib("test", "test", "ES2022", "./tsconfig.app.json"),
+		"packages/app/tsconfig.app.json":   tscCompositeProgram("app", "src"),
+		"packages/app/tsconfig.test.json":  tscCompositeProgram("test", "test", "./tsconfig.app.json"),
 		"packages/app/src/values.ts":       tscAppValues,
 		"packages/app/test/values.test.ts": tscTestValues,
 	})
@@ -846,14 +846,14 @@ func TestIntegrationTscBuildReadsNoOutputAnEarlierRunLeft(t *testing.T) {
 func TestIntegrationTscBuildThatCannotStartIsUnreadable(t *testing.T) {
 	requireTools(t, "bun", "git")
 	repo := prepareJSFixture(t, map[string]string{
-		"packages/app/tsconfig.app.json":   tscCompositeProgramWithLib("app", "src", "ES2022"),
-		"packages/app/tsconfig.test.json":  tscCompositeProgramWithLib("test", "test", "ES2022", "./tsconfig.app.json"),
+		"packages/app/tsconfig.app.json":   tscCompositeProgram("app", "src"),
+		"packages/app/tsconfig.test.json":  tscCompositeProgram("test", "test", "./tsconfig.app.json"),
 		"packages/app/src/values.ts":       tscAppValues,
 		"packages/app/test/values.test.ts": tscTestValues,
 	})
 	base := testgit.Git(t, repo, "rev-parse", "HEAD")
 	testgit.Commit(t, repo, map[string]string{
-		"packages/app/tsconfig.app.json": tscCompositeProgramWithLib("app", "src", "ES2022", "./tsconfig.test.json"),
+		"packages/app/tsconfig.app.json": tscCompositeProgram("app", "src", "./tsconfig.test.json"),
 	}, nil, "a reference cycle")
 	env := prepareJSEnv(t, repo, base)
 	tool := NewTsc()
@@ -880,8 +880,8 @@ func TestIntegrationTscSolutionIsSkippedAndSelectionFollowsReferences(t *testing
 	requireTools(t, "bun", "git")
 	repo := prepareJSFixture(t, map[string]string{
 		"packages/app/tsconfig.json":       `{ "files": [], "references": [{ "path": "./tsconfig.app.json" }, { "path": "./tsconfig.test.json" }] }` + "\n",
-		"packages/app/tsconfig.app.json":   tscCompositeProgramWithLib("app", "src", "ES2022"),
-		"packages/app/tsconfig.test.json":  tscCompositeProgramWithLib("test", "test", "ES2022", "./tsconfig.app.json"),
+		"packages/app/tsconfig.app.json":   tscCompositeProgram("app", "src"),
+		"packages/app/tsconfig.test.json":  tscCompositeProgram("test", "test", "./tsconfig.app.json"),
 		"packages/app/src/values.ts":       tscAppValues,
 		"packages/app/test/values.test.ts": tscTestValues,
 	})
