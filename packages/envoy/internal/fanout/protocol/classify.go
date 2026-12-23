@@ -27,8 +27,8 @@ const (
 	// routed.
 	ClassOwnRecord Class = "own_record"
 	// ClassServiceRecord is another service's record that is no session's mail: a role mailbox's
-	// copy, a dead letter, a transfer key, the sync record of envoy_context_records, a role lane, and
-	// the listener's own lanes. It is never routed.
+	// copy, a dead letter, a transfer key, the sync record of envoy_context_records, catch-up's
+	// visibility and witness records, a role lane, and the listener's own lanes. It is never routed.
 	ClassServiceRecord Class = "service_record"
 	// ClassCILane is the dedicated CI lane, never copied.
 	ClassCILane Class = "ci_lane"
@@ -138,6 +138,8 @@ var classRows = []classRow{
 	{native.CopyFencePrefix + ">", classOnly(ClassOwnRecord)},
 	// A partition owner's retirement requests, which catch-up reads and fan-out never copies.
 	{native.RetirePrefix + ">", classOnly(ClassOwnRecord)},
+	{native.CatchupVisibilitySubject, classOnly(ClassServiceRecord)},
+	{native.CatchupWitnessSubject, classOnly(ClassServiceRecord)},
 	{native.DeadLetterPrefix + ">", classOnly(ClassServiceRecord)},
 	{native.AgentInputCutSubject, classOnly(ClassCutBarrier)},
 	// The keys of fan-out's state and liveness buckets, and the move tool's transfer keys, which

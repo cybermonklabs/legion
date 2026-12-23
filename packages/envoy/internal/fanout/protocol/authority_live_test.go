@@ -457,7 +457,9 @@ func TestAGivenFreshnessWindowDecidesFreshness(t *testing.T) {
 // "__proto__", which the plugin's envelope read takes as the payload's own, is withheld
 // prototype_key, and one that names repo under two keys ambiguous_key. None owes a marker, in A's
 // contexts or in B's, which is outside every event's projects. Each is so decided at once, held
-// for the first pass after it, and backfilled.
+// for the first pass after it, and backfilled. And acme/a.b, of A, and acme/a_b, of B, whose names
+// give one subject's tokens and so one key, each reach only their own project's contexts, by a push
+// and by a CI-kind copy and its marker as the listener stores them.
 func TestAGitHubSourceIsDecidedByTheRepositoryItsEventNames(t *testing.T) {
 	const subject, topic = "notifications.github.acme.site_io.pr", "notifications.github.acme.site_io.>"
 	events := []struct{ name, payload string }{
@@ -631,6 +633,65 @@ func TestAGitHubSourceIsDecidedByTheRepositoryItsEventNames(t *testing.T) {
 				note(got, result, bySeq, map[string]string{ctxID(i + 1): name})
 			}
 			requireWanted(t, got)
+		})
+	})
+
+	t.Run("acme/a.b and acme/a_b on one subject", func(t *testing.T) {
+		// A follow takes the CI kind only where it names it, so each context follows both.
+		const pushSubject, ciTopic = "notifications.github.acme.a_b.pr", "notifications.github.acme.a_b.ci.>"
+		dotSubject, dotCopy, dotMarker := fanouttest.GitHubCICopy(t, "acme", "a.b", contracts.GithubWorkflowJob)
+		underSubject, underCopy, underMarker := fanouttest.GitHubCICopy(t, "acme", "a_b", contracts.GithubWorkflowJob)
+		if dotSubject != underSubject {
+			t.Fatalf("acme/a.b's CI copy is on %s and acme/a_b's on %s, want one subject", dotSubject, underSubject)
+		}
+		inA := map[string]string{"cA": "copied", "cB": string(protocol.WithheldOutsideProjects)}
+		inB := map[string]string{"cA": string(protocol.WithheldOutsideProjects), "cB": "copied"}
+		rows := []struct {
+			name, subject string
+			data          []byte
+			want          map[string]string
+		}{
+			{"acme/a.b's push", pushSubject, fanouttest.GitHubEvent(t, pushSubject, fanouttest.RepositoryPayload("acme/a.b")), inA},
+			{"acme/a_b's push", pushSubject, fanouttest.GitHubEvent(t, pushSubject, fanouttest.RepositoryPayload("acme/a_b")), inB},
+			{"acme/a.b's CI copy", dotSubject, dotCopy, inA},
+			{"acme/a.b's CI marker", dotSubject, dotMarker, inA},
+			{"acme/a_b's CI copy", underSubject, underCopy, inB},
+			{"acme/a_b's CI marker", underSubject, underMarker, inB},
+		}
+		shared := map[string]protocol.Scope{"cA": scope(publicProject), "cB": scope(privateProject)}
+		sharedNames := slices.Sorted(maps.Keys(shared))
+		synctest.Test(t, func(t *testing.T) {
+			p := onePartition(t, protocol.Config{})
+			contexts := map[string]string{}
+			for i, name := range sharedNames {
+				contexts[ctxID(i+1)] = name
+				step(t, p, newContext(t, "ses_"+name, ctxID(i+1), shared[name]).registerAt(uint64(i+1), t0.Add(-time.Hour), nil, pushSubject, ciTopic))
+			}
+			log := newAuthorityLog(t)
+			step(t, p, log.changeShared(3, at(0), "acme", map[string]string{"a.b": publicProject, "a_b": privateProject}))
+			for _, rec := range log.pass(4, at(0), []string{publicProject, privateProject}, nil) {
+				step(t, p, rec)
+			}
+			for i, row := range rows {
+				src := source(uint64(6+i), row.subject, at(10+i))
+				src.Data = row.data
+				result := step(t, p, src)
+				if result.Pending != nil {
+					t.Fatalf("%s on %s is held for %+v, want it decided at once", row.name, row.subject, *result.Pending)
+				}
+				got := map[string]string{}
+				for _, w := range result.Withheld {
+					got[contexts[w.Context]] += string(w.Reason)
+				}
+				for _, w := range result.Writes {
+					if w.Kind == protocol.WriteCopy {
+						got[contexts[w.Context]] += "copied"
+					}
+				}
+				if !maps.Equal(got, row.want) {
+					t.Errorf("%s on %s made %v, want %v", row.name, row.subject, got, row.want)
+				}
+			}
 		})
 	})
 }

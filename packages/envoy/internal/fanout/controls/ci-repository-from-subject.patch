@@ -1,0 +1,23 @@
+Control ci-repository-from-subject of fanout-v-eligibility: fan-out takes a CI-kind GitHub source's
+repository from its subject's tokens, through its key, so the CI events of acme/a.b and acme/a_b,
+whose names give one subject, name one repository, acme/a_b, and acme/a.b's copy and marker reach
+acme/a_b's project's contexts and not their own.
+It must fail TestAGitHubSourceIsDecidedByTheRepositoryItsEventNames, its CI rows of acme/a.b and
+acme/a_b on one subject:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestAGitHubSourceIsDecidedByTheRepositoryItsEventNames$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/authority.go
++++ b/packages/envoy/internal/fanout/protocol/authority.go
+@@ -121,6 +121,12 @@ func (r eventRepo) namedBy(repository string) bool {
+ // subject's, so that no record of the subject's key can list it; ambiguous_key or prototype_key
+ // for one that names its payload or repository under keys its readers disagree on.
+ func eventRepository(src Source, cls Classification) (eventRepo, WithheldReason) {
++	// Control ci-repository-from-subject: a CI-kind source's repository is its subject's tokens,
++	// read from its key, so acme/a.b's and acme/a_b's CI events, on one subject, name one repository.
++	if strings.Contains(src.Subject, ".ci.") {
++		owner, name, _ := strings.Cut(cls.Key, ".")
++		return eventRepo{owner: owner, name: name}, ""
++	}
+ 	owner, name, named, err := githubevent.Repository(src.Subject, src.Data)
+ 	switch {
+ 	case errors.Is(err, githubevent.ErrPrototypeKey):

@@ -83,6 +83,8 @@ func TestEachClassificationRowDecidesItsSubjects(t *testing.T) {
 			{"private.INFRA.notifications.legion.infra.wake", protocol.Classification{Class: protocol.ClassOwnRecord}},
 			{mustSubject(native.RoleMailboxSubject("INFRA", "reviewer")), protocol.Classification{Class: protocol.ClassServiceRecord}},
 			{mustSubject(native.DeadLetterSubject(sid, ctx)), protocol.Classification{Class: protocol.ClassServiceRecord}},
+			{native.CatchupVisibilitySubject, protocol.Classification{Class: protocol.ClassServiceRecord}},
+			{native.CatchupWitnessSubject, protocol.Classification{Class: protocol.ClassServiceRecord}},
 			{"$KV." + native.TransfersBucket + "." + sid, protocol.Classification{Class: protocol.ClassServiceRecord}},
 			{"notifications.envoy.kept.role.INFRA.reviewer", protocol.Classification{Class: protocol.ClassServiceRecord}},
 			{"notifications.envoy.resume.ses_a", protocol.Classification{Class: protocol.ClassServiceRecord}},
