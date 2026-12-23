@@ -2596,6 +2596,149 @@ test("a Stop the bridge answers for a message whose one unsettled attempt is a r
   }
 })
 
+/** The turn state a pane's server restarts from where the process before it saved the record
+ *  `record` of attempt `attempt` of message `id`, a reservation or a handed Send, and died. */
+function restoredRecord(
+  id: string,
+  attempt: number,
+  record: Omit<NonNullable<UserTurnStateFile["attempts"]>[number], "key">,
+): UserTurnStateFile {
+  const key = `${id}#${attempt}`
+  return {
+    handled: [key],
+    commands: [],
+    rows: [],
+    receipt_states: [[key, "reserved"]],
+    attempts: [{ key, ...record }],
+  }
+}
+
+// The process before this one accepted a Send, saved its reservation and died before its frame
+// acted on it, and the restarted process's read of Claude Code's transcript failed. A reservation
+// this release saved with no write of it went out (`rv` 1, no `wrote`) was never handed over, so a
+// Stop whose bridge withdrew no line withdraws and names it at once, also while the read is
+// pending, and its frame after the pass hands the bridge nothing. One an earlier release saved
+// (no `rv`) shows nothing of its writes, so it waits for the read: the Stop names nothing of it,
+// and once the read finds no row of it, its frame hands it over. Controls: the pending read keeps
+// every reservation from a Stop (`pending-read-blocks-reserved`); it keeps no reservation an earlier
+// release saved from one (`pending-read-withdraws-earlier-release`).
+for (const saved of ["this release", "an earlier release"] as const) {
+  test(`a Stop while a restored read is pending ${saved === "this release" ? "withdraws and names at once a reservation this release saved, whose frame then hands nothing over" : "names nothing of a reservation an earlier release saved, whose frame hands it over once the read finds no row of it"}`, async () => {
+    const sequence = saved === "this release" ? 470 : 471
+    const id = messageId(sequence)
+    const key = `${id}#7`
+    const rig = await bridge(undefined, undefined, {
+      receipts: true,
+      restored: restoredRecord(
+        id,
+        7,
+        saved === "this release" ? { state: "reserved", rv: 1 } : { state: "reserved" },
+      ),
+      nativeRows: unreadTranscript([]),
+    })
+    try {
+      expect(rig.state.transcriptUnread(key)).toBe(true)
+      const stopped = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
+      ;(await rig.next(0)).answer({ ok: true, outcome: "stopped", withdrawn: [] })
+      if (saved === "this release") {
+        expect(await stopped).toEqual({
+          outcome: "stopped",
+          withdrawn: [id],
+          withdrawn_attempts: [7],
+        })
+        expect((await readUserTurnState(rig.stateFile)).withdrawn).toEqual([[key, ""]])
+        await rig.router.recover()
+        expect(await rig.delivery.enqueue(send(sequence, { attempt: 7 }), openDelivery)).toBe(
+          "withdrawn",
+        )
+        expect(rig.requests).toHaveLength(1)
+      } else {
+        expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [], withdrawn_attempts: [] })
+        expect(rig.state.withdrawal(key)).toBeUndefined()
+        await rig.router.recover()
+        const sent = rig.delivery.enqueue(send(sequence, { attempt: 7 }), openDelivery)
+        ;(await rig.next(1)).answer({ ok: true })
+        expect(await sent).toBe(true)
+        expect(rig.requests).toHaveLength(2)
+      }
+      expect(rig.replies).toEqual([])
+    } finally {
+      rig.close()
+    }
+  })
+}
+
+// The same restored reservation, which this release saved reserved again after a refusal, where an
+// earlier write of it may have written unseen (`wrote` unknown): `rv` 1 alone does not show that
+// no write of it ran, so it waits for the read, and the Stop names nothing of it. Control: a Stop
+// that reads `rv` alone (`rv-alone`).
+test("a Stop while a restored read is pending names nothing of a reservation an earlier write of which may have written unseen", async () => {
+  const id = messageId(472)
+  const key = `${id}#7`
+  const rig = await bridge(undefined, undefined, {
+    receipts: true,
+    restored: restoredRecord(id, 7, { state: "reserved", rv: 1, wrote: "unknown" }),
+    nativeRows: unreadTranscript([]),
+  })
+  try {
+    expect(rig.state.transcriptUnread(key)).toBe(true)
+    const stopped = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
+    ;(await rig.next(0)).answer({ ok: true, outcome: "stopped", withdrawn: [] })
+    expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [], withdrawn_attempts: [] })
+    expect(rig.state.withdrawal(key)).toBeUndefined()
+    expect((await readUserTurnState(rig.stateFile)).withdrawn).toBeUndefined()
+  } finally {
+    rig.close()
+  }
+})
+
+// The process before this one saved a Send handed and died, and the restarted process's read of
+// Claude Code's transcript failed. The bridge may still hold the Send's line, so a Stop whose
+// bridge withdrew no line withdraws nothing of it by its record and leaves it unknown instead: no
+// frame hands it over after the Stop, no pass inside its bound posts its cannot-tell reply, and
+// the first pass past it posts one. Controls: a Stop that withdraws a handed record while the read
+// is pending (`pending-read-withdraws-handed`); a Stop that leaves alone a handed Send whose read
+// is pending (`cover-skips-pending-read`).
+test("a Stop while a restored read is pending leaves a handed Send unknown, which no frame hands over after it and whose cannot-tell reply comes at its bound", async () => {
+  const id = messageId(473)
+  const key = `${id}#7`
+  let clock = Date.now()
+  const since = clock
+  const rig = await bridge(undefined, undefined, {
+    receipts: true,
+    now: () => clock,
+    restored: restoredRecord(id, 7, { state: "handed", rv: 1, since, wrote: "open" }),
+    nativeRows: unreadTranscript([]),
+  })
+  const cannotTell = () =>
+    rig.replies.filter((reply) => reply.error === NATIVE_WRITE_UNKNOWN_REPLY).length
+  try {
+    expect(rig.state.transcriptUnread(key)).toBe(true)
+    const stopped = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
+    ;(await rig.next(0)).answer({ ok: true, outcome: "stopped", withdrawn: [] })
+    expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [], withdrawn_attempts: [] })
+    expect(rig.state.withdrawal(key)).toBeUndefined()
+    expect((await readUserTurnState(rig.stateFile)).attempts).toEqual([
+      expect.objectContaining({ key, state: "cannot-tell", cause: "unknown", since }),
+    ])
+    clock = since + UNKNOWN_SEND_BOUND_MS - 1_000
+    await rig.router.recover()
+    await rig.router.idle()
+    expect(cannotTell()).toBe(0)
+    await sendAgain(rig.requests, () =>
+      rig.delivery.enqueue(send(473, { attempt: 7 }), openDelivery),
+    )
+    expect(rig.requests).toHaveLength(1)
+    clock = since + UNKNOWN_SEND_BOUND_MS + 1
+    await rig.router.recover()
+    await rig.router.idle()
+    expect(cannotTell()).toBe(1)
+    expect(rig.requests).toHaveLength(1)
+  } finally {
+    rig.close()
+  }
+})
+
 // The restarted process's read of Claude Code's transcript failed, so whether Claude Code has the
 // restored Z/7 is unknown. The person's retry, Z/8, is accepted and handed to the bridge, and the
 // inbox socket closes before the bridge answers: Z/8's frame rejects and leaves its slot, while the

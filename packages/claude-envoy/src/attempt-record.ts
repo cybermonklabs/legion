@@ -337,7 +337,7 @@ export function decide(input: DecideInput | ReceiptDecideInput): Decision | Rece
     input.record !== undefined &&
     ownRowDecides(input.record)
   ) {
-    return answer("wait", "nothing")
+    return answer("wait", "nothing", { canWithdraw: stopMayWithdraw(standing(input), live) })
   }
   return decideAttempt(input, standing(input))
 }
@@ -416,14 +416,31 @@ function inForce(attempt: AttemptRecord | undefined, live: Live): boolean {
  *  reply is posted. Any other handed record is not: its host, a pane's bridge or a terminal's
  *  mod, may still hold the Send, handed by this process or an earlier one, and its cancel can end
  *  with Claude Code starting it, so only the host's own answer that it removed the Send untaken
- *  withdraws it (the bridge's withdrawn lines, the mod's withdrawn rows). */
+ *  withdraws it (the bridge's withdrawn lines, the mod's withdrawn rows). While the restore's read
+ *  of the transcript is pending, only a reservation whose record shows no write of its Send may
+ *  have run is (`noOfferMayHaveWritten`): no host holds a Send never written, and no read can find
+ *  a row of it. Every other record waits for that read, which may find the Send's row. */
 function stopMayWithdraw(attempt: AttemptRecord | undefined, live: Live): boolean {
-  if (live.holds || live.restoreReadPending) return false
+  if (live.holds) return false
+  if (live.restoreReadPending) {
+    return attempt?.state === "reserved" && noOfferMayHaveWritten(attempt)
+  }
   if (attempt === undefined || attempt.state === "reserved") return true
   if (attempt.state === "handed") {
     return live.handing && (attempt.links?.length ?? 0) === 0
   }
   return attempt.state === "withdrawn" && attempt.posted !== true && idle(live)
+}
+
+/** Whether the record shows that no write of its Send may have run: this release saved it, and
+ *  no write went out (`wrote` absent) or the latest was refused having written nothing with none
+ *  before it that may have written (`refused`). An earlier release's record shows nothing of its
+ *  writes (`earlierRelease`), and a record saved reserved again after a refusal can carry an
+ *  earlier write that may have written (`unknown`, `failed`). */
+function noOfferMayHaveWritten(record: AttemptRecord): boolean {
+  return (
+    record.earlierRelease !== true && (record.wrote === undefined || record.wrote === "refused")
+  )
 }
 
 /** The cannot-tell answer for `cause`. */

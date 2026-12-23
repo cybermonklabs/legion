@@ -69,8 +69,28 @@ const stopUnknown: AttemptRecord = { state: "cannot-tell", posted: false, cause:
 // it, live input, command and card.
 const CELLS: readonly (readonly [string, DecideInput, Decision])[] = [
   [
-    "a restored reservation while the restore's transcript read is pending",
+    "a restored reservation this release saved with no write while the restore's transcript read is pending: a Stop may withdraw it",
     input({ state: "reserved" }, { live: READ_PENDING }),
+    cell("wait", "nothing", { canWithdraw: true }),
+  ],
+  [
+    "a restored reservation whose every write was refused having written nothing while the restore's transcript read is pending: a Stop may withdraw it",
+    input({ state: "reserved", wrote: "refused" }, { live: READ_PENDING }),
+    cell("wait", "nothing", { canWithdraw: true }),
+  ],
+  [
+    "a restored reservation an earlier release saved while the restore's transcript read is pending",
+    input({ state: "reserved", earlierRelease: true }, { live: READ_PENDING }),
+    cell("wait", "nothing"),
+  ],
+  [
+    "a restored reservation an earlier write of which may have written unseen while the restore's transcript read is pending",
+    input({ state: "reserved", wrote: "unknown" }, { live: READ_PENDING }),
+    cell("wait", "nothing"),
+  ],
+  [
+    "a restored reservation an earlier write of which the mod failed after it may have written while the restore's transcript read is pending",
+    input({ state: "reserved", wrote: "failed" }, { live: READ_PENDING }),
     cell("wait", "nothing"),
   ],
   [

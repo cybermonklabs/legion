@@ -2666,6 +2666,48 @@ test("a frame of a restored Send whose write the restore's failed read leaves un
   }
 })
 
+// The same restored Send, and a Stop whose bridge withdrew no line comes while the read is pending.
+// That bridge journals its lines, so it may hold the Send's line: the Stop withdraws nothing of it
+// by this session's own record, and leaves it unknown instead. Its frame meanwhile hands the
+// bridge nothing; once a read finds no row of it, a recovery pass posts its cannot-tell reply once,
+// and its frame then settles with no line. Control: a Stop that leaves alone a restored Send whose
+// read is pending (`cover-skips-pending-read`).
+test("in a pane whose bridge takes receipts, a Stop while a restored read is pending leaves the restored Send unknown, whose frame then hands the bridge no line, and its cannot-tell reply comes once", async () => {
+  const directory = scratch()
+  const file = userTurnStateFile(directory, SESSION)
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(file, JSON.stringify({ handled: [KEY], receipt_states: [[KEY, "reserved"]] }))
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok")
+  let readable = false
+  const session = await pane(
+    directory,
+    async () => {
+      if (!readable) throw new Error("the transcript cannot be read")
+      return new Set()
+    },
+    { stops: true },
+  )
+  try {
+    await until("the restore's failed read", () => session.state().transcriptUnread(KEY))
+    expect(await session.turnStop().stopTurn("bridge-turn")).toEqual({
+      outcome: "stopped",
+      withdrawn: [],
+      withdrawn_attempts: [],
+    })
+    expect(session.state().withdrawal(KEY)).toBeUndefined()
+    expect((await readUserTurnState(file)).unknown_writes).toEqual([KEY])
+    expect(await session.deliver(1)).toBe("nak")
+    readable = true
+    await session.router().recover()
+    expect(session.state().transcriptUnread(KEY)).toBe(false)
+    expect(session.replies).toEqual([CANNOT_TELL])
+    expect(await session.deliver(2)).toBe("done")
+    expect(inbox.sends()).toEqual([])
+  } finally {
+    await session.close()
+  }
+})
+
 // A Send a release before write receipts recorded handled and never accepted, of which this
 // session holds no reservation, stays undecided while Dispatch's thread of it cannot be read: each
 // redelivery reads again, and the first read that succeeds decides it. Its frames meanwhile hand

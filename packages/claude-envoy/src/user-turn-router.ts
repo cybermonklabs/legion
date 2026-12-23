@@ -1840,13 +1840,18 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     keptAsCard(key) ? "kept" : state.cardReply(key) === undefined ? "none" : "answer-owed"
 
   /** The answer every caller in a session that keeps records reads for the attempt `key` names
-   *  (`decide`). Read inside an action on the attempt (`actOnAttempt`). */
-  const decisionOf = (records: RecordTurnState, key: string): Decision => {
+   *  (`decide`), with what this process holds of it (`live`, `liveOf` where not given). Read inside
+   *  an action on the attempt (`actOnAttempt`). */
+  const decisionOf = (
+    records: RecordTurnState,
+    key: string,
+    live: Live = liveOf(records, key),
+  ): Decision => {
     const card = cardOf(key)
     const messageId = parseAttemptKey(key)?.messageId
     return decide({
       ...records.attemptFacts(key),
-      live: liveOf(records, key),
+      live,
       command: commandOf(key),
       card,
       cardRow:
@@ -3574,8 +3579,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   /** Covers the handed Sends a Stop named nothing of (`UserTurnRouter.coverHanded`): in a session
    *  that keeps records, each record still handed that a frame would hand over again, or that this
    *  process's write still holds; beside a bridge that takes receipts, each reservation whose line
-   *  this process's write holds or the bridge may hold (`bridgeMayHold`). A Send already unknown
-   *  (`UserTurnState.nativeUnknown`) is never handed over again, so it needs no cover. One this
+   *  this process's write holds or the bridge may hold (`bridgeMayHold`). A Send whose write is
+   *  already unknown (`UserTurnState.writeUnknown`) is never handed over again, so it needs no
+   *  cover. One whose restore read is still pending is covered as a frame would answer it once
+   *  that read finds no row of it, so that no frame hands it over after the Stop then. One this
    *  process's write holds is covered with its person's wait start; any other is left unknown,
    *  resting on its line's own row where the bridge writes it under the attempt's id, and a
    *  terminal Send whose write the mod answered late awaits a row of its words from now on
@@ -3590,13 +3597,14 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     }[] = []
     const covered: { readonly key: string; readonly since: number; readonly words?: string }[] = []
     for (const key of state.receiptAttempts()) {
-      if (state.withdrawal(key) !== undefined || state.nativeUnknown(key)) continue
+      if (state.withdrawal(key) !== undefined || state.writeUnknown(key)) continue
       const writing = awaited.find((row) => row.key === key)
       const words = writing !== undefined && awaitedByWords(writing) ? writing.words : undefined
       if (state.kind === "record") {
         const record = state.record(key)
         if (record?.state !== "handed") continue
-        if (liveOf(state, key).holds) {
+        const live = liveOf(state, key)
+        if (live.holds) {
           covered.push({
             key,
             since: writing?.since ?? record.since ?? state.now(),
@@ -3604,7 +3612,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           })
           continue
         }
-        if (decisionOf(state, key).frame !== "hand-over") continue
+        if (decisionOf(state, key, { ...live, restoreReadPending: false }).frame !== "hand-over") {
+          continue
+        }
         const parsed = parseAttemptKey(key)
         const late = lateAnswered.get(key)?.words
         unknown.push({

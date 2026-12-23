@@ -2166,15 +2166,15 @@ test("in a Legion pane beside a released bridge, a Stop's line says it left a me
 })
 
 // In a Legion pane beside a released bridge, the bridge refuses a Send's line having written
-// nothing, so its record goes back to reserved, keeping the person's wait start, and the process
-// ends. The restore's read of the transcript fails. The person's retry, attempt 2, has its line at
-// the bridge when a Stop comes, and the bridge answers that it withdrew a line of the message, which
-// may be either attempt's: the Stop withdraws and names the retry alone, and leaves the restored
-// Send unknown. As far as the Stop can tell the bridge may still hold a line of that Send, so its
-// cannot-tell reply waits for its bound from the wait start its record kept, rather than coming at
-// the first pass. Control: an unhand that drops the wait start, after which the reply comes at once
-// (`P2f-refused-mark-at-once`).
-test("in a Legion pane beside a released bridge, a Send its bridge refused, restored with a failed transcript read and left unknown by a Stop beside its retry, gets its cannot-tell reply at its bound, not at once", async () => {
+// nothing, so its record goes back to reserved with its write refused, and the process ends. The
+// restore's read of the transcript fails. The person's retry, attempt 2, has its line at the
+// bridge when a Stop comes, and the bridge answers that it withdrew a line of the message. The
+// restored record shows that no write of attempt 1 ran, so no host holds it: the Stop withdraws it
+// by its record while the read is pending and names it beside the retry, and no cannot-tell reply
+// comes for it. Controls: the pending read keeps every record from a Stop
+// (`pending-read-blocks-reserved`); a refusal that wrote nothing counts as a write that may have
+// run (`refused-counts-as-written`).
+test("in a Legion pane beside a released bridge, a Send its bridge refused, restored with a failed transcript read, is withdrawn and named by a Stop beside its retry, and gets no cannot-tell reply", async () => {
   let clock = 1_000_000
   const key = `${MESSAGE}#1`
   const directory = turnDirectory()
@@ -2221,6 +2221,99 @@ test("in a Legion pane beside a released bridge, a Send its bridge refused, rest
       .catch(() => undefined)
     await waitFor(async () => again.length === 1, "the retry's line to the bridge")
     const stop = stopChannel(restarted, true).markWaitingPersonMessages()
+    expect(await stop.ids?.()).toEqual([{ id: MESSAGE, attempt: 1 }])
+    const named = await stop.finish([MESSAGE])
+    expect([...named].sort((a, b) => (a.attempt ?? 0) - (b.attempt ?? 0))).toEqual([
+      { id: MESSAGE, attempt: 1 },
+      { id: MESSAGE, attempt: 2 },
+    ])
+    expect(restarted.state.record(key)).toMatchObject({ state: "withdrawn" })
+    await restarted.recover()
+    clock = 1_000_000 + UNKNOWN_SEND_BOUND_MS
+    await restarted.recover()
+    expect(restarted.replies.filter((reply) => reply.error === NATIVE_WRITE_UNKNOWN_REPLY)).toEqual(
+      [],
+    )
+  } finally {
+    await restarted.close()
+  }
+})
+
+// In a Legion pane whose bridge writes each line under the attempt's own id, a Send's line goes out
+// and the process ends before the bridge answers it, so the restart reads that write as cut short:
+// it may have written unseen. The restarted process offers the Send again, and the bridge refuses
+// that offer having written nothing, so the record goes back to reserved, keeping the person's
+// wait start and the earlier write that may have written. A third process's read of the
+// transcript fails, and a Stop comes while the person's retry has its line at the bridge, whose
+// answer names a line of the message, which may be either attempt's. The record shows that a write
+// of attempt 1 may have run, so the Stop withdraws and names only the retry and leaves attempt 1
+// unknown, and its cannot-tell reply waits for the Send's bound from the start its record kept.
+// Control: an unhand that drops the wait start, after which the reply comes at once
+// (`P2f-refused-mark-at-once`).
+test("in a Legion pane, a Send whose write a restart cut and whose next offer the bridge refused, restored with a failed transcript read and left unknown by a Stop beside its retry, gets its cannot-tell reply at its bound from the start its record kept", async () => {
+  let clock = 1_000_000
+  const key = `${MESSAGE}#1`
+  const directory = turnDirectory()
+  const first = await harness({
+    link: fakeMod({}).link,
+    directory,
+    dispatch: pendingReceiptDispatch(),
+    inbox: () => new Promise(() => undefined),
+    inboxRows: "attempt",
+    now: () => clock,
+  })
+  void first.router.route(frame(personSends("ship it"))).catch(() => undefined)
+  await waitFor(async () => first.state.record(key)?.state === "handed", "the Send's handed save")
+  await first.close()
+  resetUserTurnAcceptsForTests()
+  clock += 1_000
+  const second = await harness({
+    link: fakeMod({}).link,
+    directory,
+    dispatch: pendingReceiptDispatch(),
+    inbox: async () => {
+      throw new Error("the bridge refused the line")
+    },
+    inboxRows: "attempt",
+    nativeRows: new Set<string>(),
+    now: () => clock,
+  })
+  await expect(
+    second.router.route(frame(personSends("ship it", { eventId: "evt-again" }))),
+  ).rejects.toThrow("the bridge refused the line")
+  await second.close()
+  resetUserTurnAcceptsForTests()
+  const saved = await readUserTurnState(userTurnStateFile(directory, SESSION))
+  expect(saved.attempts?.find((attempt) => attempt.key === key)).toMatchObject({
+    state: "reserved",
+    wrote: "unknown",
+    since: 1_000_000,
+  })
+  clock += 1_000
+  const again: Parameters<ChannelNotifier["notification"]>[0][] = []
+  const restarted = await harness({
+    link: fakeMod({}).link,
+    directory,
+    dispatch: pendingReceiptDispatch(),
+    inbox: async (line) => {
+      again.push(line)
+      return new Promise(() => undefined)
+    },
+    inboxRows: "attempt",
+    nativeRows: { read: async () => new Set<string>() },
+    now: () => clock,
+  })
+  const cannotTell = () =>
+    restarted.replies.filter((reply) => reply.error === NATIVE_WRITE_UNKNOWN_REPLY)
+  try {
+    expect(restarted.state.transcriptUnread(key)).toBe(true)
+    void restarted.router
+      .route(
+        frame(personSends("ship it", { messageId: MESSAGE, attempt: 2, eventId: "evt-retry" })),
+      )
+      .catch(() => undefined)
+    await waitFor(async () => again.length === 1, "the retry's line to the bridge")
+    const stop = stopChannel(restarted, true).markWaitingPersonMessages()
     expect(await stop.ids?.()).toEqual([])
     expect(await stop.finish([MESSAGE])).toEqual([{ id: MESSAGE, attempt: 2 }])
     expect(restarted.state.record(key)).toMatchObject({
@@ -2229,15 +2322,13 @@ test("in a Legion pane beside a released bridge, a Send its bridge refused, rest
       posted: false,
     })
     await restarted.recover()
-    expect(restarted.replies).toEqual([])
+    expect(cannotTell()).toEqual([])
     clock = 1_000_000 + UNKNOWN_SEND_BOUND_MS - 1
     await restarted.recover()
-    expect(restarted.replies).toEqual([])
+    expect(cannotTell()).toEqual([])
     clock += 1
     await restarted.recover()
-    expect(restarted.replies).toMatchObject([
-      { delivery: { id: MESSAGE, attempt: 1 }, error: NATIVE_WRITE_UNKNOWN_REPLY },
-    ])
+    expect(cannotTell()).toMatchObject([{ delivery: { id: MESSAGE, attempt: 1 } }])
   } finally {
     await restarted.close()
   }
