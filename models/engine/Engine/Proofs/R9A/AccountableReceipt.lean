@@ -4,6 +4,16 @@ namespace Engine.V7.Contracts.Proofs.R9A
 
 open Engine.V6 TimedFleet
 
+private theorem enabledIntakeRecords {s next : NativeDuties.State} {f t : TimedFleet.State}
+    {z z' : NativeFinalization.State} {p : Part} {duty : NativeDuties.Duty} {id : Nat}
+    (intake : NativeDuties.DutyIntake false s f z p duty id next t z')
+    (enabled : ∃ d u o, NativeDuties.Step s f z .daemon (.delivery duty id) d u o) :
+    NativeDuties.Step s f z p (.delivery duty id) next t z' := by
+  cases intake
+  · assumption
+  · exact (‹¬ ∃ d u o, NativeDuties.Step _ _ _ _ _ d u o› enabled).elim
+  · contradiction
+
 private theorem actualReceipt {rules : Rules} {s t : RuleRunner.State} {duty : NativeDuties.Duty} {id : Nat}
     (actual : RuleRunner.Step rules s .daemon (.dutyInput duty id) t)
     (enabled : ∃ next fleet z, NativeDuties.Step s.native.duties s.fleet s.native.finalization
@@ -11,11 +21,7 @@ private theorem actualReceipt {rules : Rules} {s t : RuleRunner.State} {duty : N
     NativeDuties.Step s.native.duties s.fleet s.native.finalization .daemon (.delivery duty id)
       t.native.duties t.fleet t.native.finalization := by
   subst rules
-  have intake := actual.dutyInputEffect
-  cases intake
-  · assumption
-  · exact (‹¬ ∃ d u o, NativeDuties.Step _ _ _ _ _ d u o› enabled).elim
-  · contradiction
+  exact enabledIntakeRecords actual.dutyInputEffect enabled
 
 private theorem oneOpenKey (s : RuleRunner.State) (duty : DutyId) (left right : EscalationKey)
     (first : DutyOpen s left duty) (second : DutyOpen s right duty) : left = right := by
