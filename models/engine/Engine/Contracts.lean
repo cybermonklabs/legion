@@ -903,7 +903,7 @@ def DepartedDutyAt {rules : Rules} (r : Runner rules) (b : Boundary) (n m : Nat)
     DutyOpen (r.state (m + 1)) key duty ∧ DutyClock (r.state (m + 1)) duty = DutyClock (r.state n) duty ∧
     (ArchitectOwed (r.state (m + 1)) key ∨
       (∃ fresh, fresh ≠ attempt ∧ (world (r.state (m + 1))).currentArchitect key fresh) ∨
-      ∃ ask, CurrentWait (r.state (m + 1)) key ask ∧ (world (r.state (m + 1))).dispatch.personAnswers ask = none ∧
+      ∃ ask, RegisteredWait (r.state (m + 1)) key ask ∧ (world (r.state (m + 1))).dispatch.personAnswers ask = none ∧
         (fleet (r.state (m + 1))).hasAdmittedSlot key ∧ WaitDeliveryDebt r b (m + 1) key duty)
 
 def DepartedDuty {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
@@ -1456,7 +1456,7 @@ def ResumedNativeDelivery {rules : Rules} (r : Runner rules) (b : Boundary) (ins
     ((∃ attempt, AccountableReadDuty r b n duty key attempt) ∨
      ∃ attempt, ActiveDeliveryReader (r.state n) key attempt ∧ DepartedDutyAt r b installed n key duty attempt)) ∨
     ArchitectOwed (r.state n) key ∨
-    ∃ ask, CurrentWait (r.state n) key ask ∧ (world (r.state n)).dispatch.personAnswers ask = none ∧
+    ∃ ask, RegisteredWait (r.state n) key ask ∧ (world (r.state n)).dispatch.personAnswers ask = none ∧
       (fleet (r.state n)).hasAdmittedSlot key ∧ WaitDeliveryDebt r b n key duty)
 
 /-- After A2 installs, the exact open debt stays on the installed run and
