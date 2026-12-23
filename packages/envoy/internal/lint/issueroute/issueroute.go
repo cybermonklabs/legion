@@ -67,7 +67,6 @@ func ColumnWrites(columns string) []*regexp.Regexp {
 	}
 }
 
-// routeWrite matches a statement that writes the route column of Dispatch's issues table.
 var routeWrite = ColumnWrites("route")
 
 func run(pass *analysis.Pass) (any, error) {
@@ -87,8 +86,6 @@ func run(pass *analysis.Pass) (any, error) {
 		if site.Path == SeedWriter {
 			seedFile = file.Syntax
 		}
-		// names is whether a statement of the file holds "route": the first argument of each
-		// set("route", ...) call is a statement of its own, so a file with none holds no such call.
 		names := false
 		for _, statement := range file.Statements() {
 			names = names || strings.Contains(statement.Text, "route")
@@ -142,7 +139,6 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// appendTheEvent is what a second writer of the route does.
 const appendTheEvent = "Append an event of the issue in the same transaction, as the PATCH appends issue.updated, and make the writer this rule's: " +
 	"a route written with no event lets a later mention's copy pass an earlier event whose record names the old route"
 
@@ -155,8 +151,6 @@ func writesRoute(statement string) bool {
 	return false
 }
 
-// routeSetCalls is each call in file of a function named set whose first argument is the string
-// literal "route": the way the PATCH names the column in the update it builds.
 func routeSetCalls(file *ast.File) []*ast.CallExpr {
 	var calls []*ast.CallExpr
 	ast.Inspect(file, func(node ast.Node) bool {
