@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -1237,5 +1238,55 @@ func TestFlowRenameKeepsHistoryWhileALiveWorkspaceKeepsTheOldName(t *testing.T) 
 				t.Fatalf("after workspace release: got reasons %v, want merges-before-record for %s", reasons, renameTo)
 			}
 		})
+	}
+}
+
+func TestFlowReadingCountsKeptRunsUnderConfirmedRepositoryName(t *testing.T) {
+	t.Parallel()
+	idle := newIdleRig(t)
+	r := &flowDeliveryRig{t: t, pool: idle.pool, records: record.NewStore(), issue: idle.issue,
+		now: time.Now().UTC().Truncate(time.Microsecond)}
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `update issues set repo=$2, github_repo=$2 where key=$1`, r.issue.Key, renameFrom); err != nil {
+			return err
+		}
+		waiting := runningRoot("LEGION-209", phase.Admitted)
+		waiting.Status, waiting.DispatchStatus = "todo", "todo"
+		waiting.Repo, waiting.GitHubRepo = renameTo, renameTo
+		if err := recordtest.WriteIssue(ctx, tx, r.records, waiting); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `insert into flow_runs (project, issue, began_at, began_by, delivered_at, delivery_repo, delivery_pr_repo, delivery_pr_number)
+			values ($1,$2,$3,'admission',$3,$4,$4,91)`, r.issue.Project, r.issue.Key, r.now, renameFrom)
+		return err
+	})
+	read := func() []record.FlowReading {
+		t.Helper()
+		var readings []record.FlowReading
+		r.write(func(ctx context.Context, tx pgx.Tx) error {
+			runs, err := r.records.FlowRunsTx(ctx, tx, r.issue.Project, r.now)
+			if err != nil {
+				return err
+			}
+			readings, err = r.records.FlowReadingsTx(ctx, tx, r.issue.Project, r.now, runs, nil)
+			return err
+		})
+		return readings
+	}
+	wantOld := record.FlowReading{Repo: renameFrom, InFlight: 1, Delivered: 1, Reasons: []string{}}
+	wantCurrent := record.FlowReading{Repo: renameTo, Reasons: []string{}}
+	if got := read(); !reflect.DeepEqual(got, []record.FlowReading{wantCurrent, wantOld}) {
+		t.Fatalf("before confirmation: got readings %+v, want separate readings on both spellings", got)
+	}
+	idle.podBuiltFrom(renameFrom)
+	idle.w.repositories = transferredRepositories()
+	idle.w.launched = map[string]ghbranch.Repository{strings.ToLower(r.issue.Key): {Name: ghrepo.MustParse(renameFrom), DefaultBranch: "main"}}
+	idle.w.renameAtBoot(t.Context(), renamePodRuntime{idle.rt})
+	if names := storedRepositoryNames(t, r.pool, r.issue.Key); !namedAll(names, renameFrom) {
+		t.Fatalf("live workspace: got stored names %v, want names on %s", names, renameFrom)
+	}
+	wantCurrent.InFlight, wantCurrent.Delivered = 1, 1
+	if got := read(); !reflect.DeepEqual(got, []record.FlowReading{wantCurrent}) {
+		t.Fatalf("after confirmation: got readings %+v, want %+v only", got, wantCurrent)
 	}
 }
