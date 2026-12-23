@@ -49,5 +49,6 @@ CODE_RULES = [
     "storewriters",
     "testsleep",
     "threadwrites",
+    "trackedtx",
     "v2rawquery",
 ]

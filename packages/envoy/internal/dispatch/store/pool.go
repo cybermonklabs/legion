@@ -1944,7 +1944,8 @@ type trackedTx struct {
 
 // newTrackedTx is the one constructor of a trackedTx: it reads every commit step ctx carries, in
 // each slot (beforeCommitOf), so a begin, a held begin and each attempt of a held run take the same
-// steps, and a slot added later reaches all of them.
+// steps, and a slot added later reaches all of them. The code rule trackedtx
+// (internal/lint/trackedtx) refuses a trackedTx built anywhere else.
 func newTrackedTx(ctx context.Context, tx pgx.Tx, conn *pgxpool.Conn, release func()) *trackedTx {
 	return &trackedTx{Tx: tx, conn: conn, release: release, beforeCommit: beforeCommitOf(ctx)}
 }
