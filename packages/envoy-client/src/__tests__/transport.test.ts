@@ -439,19 +439,23 @@ describe("EnvoyClient", () => {
 
   test("a registration sends its current proof without exposing an echoed refusal", async () => {
     const proof = "P".repeat(43);
-    const recorded = recordFetch([Response.json({ error: `invalid proof ${proof}` }, { status: 403 })]);
+    const recorded = recordFetch([
+      Response.json({ error: `invalid proof ${proof}` }, { status: 403 }),
+    ]);
     const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
-    const error = await client.subscribe({
-      sessionID: "ses_sender",
-      directory: "/work",
-      topics: [],
-      port: 0,
-      title: "",
-      driving: true,
-      delivery: DELIVERY_REQUEST,
-      plugin: PLUGIN,
-      registrationProof: proof,
-    }).catch((thrown: unknown) => thrown);
+    const error = await client
+      .subscribe({
+        sessionID: "ses_sender",
+        directory: "/work",
+        topics: [],
+        port: 0,
+        title: "",
+        driving: true,
+        delivery: DELIVERY_REQUEST,
+        plugin: PLUGIN,
+        registrationProof: proof,
+      })
+      .catch((thrown: unknown) => thrown);
     expect(await recorded.requests[0]?.json()).toMatchObject({ registration_proof: proof });
     expect(error).toBeInstanceOf(EnvoyApiError);
     if (error instanceof EnvoyApiError) {

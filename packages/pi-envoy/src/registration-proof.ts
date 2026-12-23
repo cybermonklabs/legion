@@ -1,4 +1,3 @@
-import type { RegistrationProofOrder } from "@legion/envoy-client/transport";
 import { dlopen, FFIType } from "bun:ffi";
 import { randomUUID } from "node:crypto";
 import {
@@ -15,6 +14,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import type { RegistrationProofOrder } from "@legion/envoy-client/transport";
 
 function proofPath(sessionID: string): string {
   if (!/^[A-Za-z0-9_-]+$/.test(sessionID)) throw new Error("invalid session id for a proof file");

@@ -916,7 +916,9 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
   const subscribeBody = (input: SubscribeInput) => ({
     session_id: input.sessionID,
     dir: input.directory,
-    ...(input.registrationProof === undefined ? {} : { registration_proof: input.registrationProof }),
+    ...(input.registrationProof === undefined
+      ? {}
+      : { registration_proof: input.registrationProof }),
     topics: input.exactTopics ? input.topics : expandSubscriptionTopics(input.topics),
     port: input.port,
     title: input.title,
@@ -965,16 +967,11 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
   const client: EnvoyClient = {
     subscribe: async (input) => {
       const body = answerJson(
-        await post(
-          "subscribe",
-          "/v1/interests/subscribe",
-          subscribeBody(input),
-          {
-            actingSession: input.sessionID,
-            busUnansweredStands: true,
-            registrationProof: input.registrationProof,
-          }
-        ),
+        await post("subscribe", "/v1/interests/subscribe", subscribeBody(input), {
+          actingSession: input.sessionID,
+          busUnansweredStands: true,
+          registrationProof: input.registrationProof,
+        }),
         "POST",
         "/v1/interests/subscribe",
         true

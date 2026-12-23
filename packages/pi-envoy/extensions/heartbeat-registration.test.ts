@@ -1,3 +1,4 @@
+import { describe, expect, setSystemTime, test } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -9,7 +10,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, setSystemTime, test } from "bun:test";
 import type { ExecFn } from "@legion/envoy-client/dispatch-cwd";
 import type { TmuxPlace, TmuxPlaceReading } from "@legion/envoy-client/tmux-place";
 import { onEnvoyRoleRegained } from "@legion/pi-shared/role-claim-bridge";
@@ -55,7 +55,14 @@ describe("envoy OMP extension", () => {
       const file = join(directory, id);
       mkdirSync(directory, { recursive: true, mode: 0o700 });
       writeFileSync(file, "orphaned-proof", { mode: 0o600 });
-      const proofs = [undefined, "A".repeat(43), `${"B".repeat(42)}A`, undefined, "C".repeat(43), "D".repeat(43)];
+      const proofs = [
+        undefined,
+        "A".repeat(43),
+        `${"B".repeat(42)}A`,
+        undefined,
+        "C".repeat(43),
+        "D".repeat(43),
+      ];
       let registrations = 0;
       const presented: unknown[] = [];
       globalThis.fetch = standInFetch(async (input, init) => {
@@ -89,13 +96,19 @@ describe("envoy OMP extension", () => {
         await fixture.handlers.get("session_start")?.({}, context);
         expect(existsSync(file)).toBe(false);
         intervals[0]?.();
-        await until("the first proof is installed", rowProbe(() => existsSync(file)));
+        await until(
+          "the first proof is installed",
+          rowProbe(() => existsSync(file))
+        );
         expect(statSync(directory).mode & 0o777).toBe(0o700);
         const initial = statSync(file);
         expect(initial.mode & 0o777).toBe(0o600);
         expect(readFileSync(file, "utf8")).toBe(proofs[1]);
         intervals[0]?.();
-        await until("the heartbeat sends the installed proof", rowProbe(() => presented.length >= 3));
+        await until(
+          "the heartbeat sends the installed proof",
+          rowProbe(() => presented.length >= 3)
+        );
         expect(presented[2]).toBe(proofs[1]);
         expect(readFileSync(file, "utf8")).toBe(proofs[1]);
         expect(statSync(file).ino).toBe(initial.ino);
@@ -108,9 +121,15 @@ describe("envoy OMP extension", () => {
         expect(statSync(file).mode & 0o777).toBe(0o600);
         expect(statSync(file).ino).not.toBe(initial.ino);
         intervals[0]?.();
-        await until("a proofless registration removes the old file", rowProbe(() => !existsSync(file)));
+        await until(
+          "a proofless registration removes the old file",
+          rowProbe(() => !existsSync(file))
+        );
         intervals[0]?.();
-        await until("proof delivery recovers", rowProbe(() => existsSync(file)));
+        await until(
+          "proof delivery recovers",
+          rowProbe(() => existsSync(file))
+        );
         expect(readFileSync(file, "utf8")).toBe(proofs[4]);
         await rowSessionShutdown(fixture, context)();
         expect(readFileSync(file, "utf8")).toBe(proofs[4]);
@@ -263,7 +282,10 @@ describe("envoy OMP extension", () => {
 
           expect(await ticks.refreshed()).toBeGreaterThan(second);
 
-          await until("the newer proof is installed", rowProbe(() => readFileSync(file, "utf8") === newer));
+          await until(
+            "the newer proof is installed",
+            rowProbe(() => readFileSync(file, "utf8") === newer)
+          );
           answered.resolve();
           for (let step = 0; step < 20; step += 1) await new Promise((r) => setImmediate(r));
           expect(readFileSync(file, "utf8")).toBe(newer);
