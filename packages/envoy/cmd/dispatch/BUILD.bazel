@@ -93,8 +93,8 @@ EVENT_STORE = [
 # the tests ask with and the commit they stamp, natsDownCommit (nats_unreachable_test.go,
 # native_receipts_test.go), groupCancelCommit (merge_group_cancel_harness_test.go), fleetBuildC1
 # and fleetBuildC2 (multiprocess_test.go), factsReleaseC1 and factsReleaseC2
-# (legion_facts_build_multiprocess_test.go), and the non-commit stamp decisions-build-b
-# (step_boot_test.go).
+# (legion_facts_build_multiprocess_test.go), workerAloneBuild (roles_multiprocess_test.go), and the
+# non-commit stamp decisions-build-b (step_boot_test.go).
 # keep
 _STAMPED = {
     "dispatch_test_c1": ("envoy-dispatch-c1", "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"),
@@ -104,6 +104,7 @@ _STAMPED = {
     "dispatch_test_facts_c2": ("envoy-dispatch-facts-c2", "f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2"),
     "dispatch_test_merge_group_cancel": ("envoy-dispatch-merge-group-cancel", "6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c"),
     "dispatch_test_nats_down": ("envoy-dispatch-nats-down", "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"),
+    "dispatch_test_worker_alone": ("envoy-dispatch-worker-alone", "a10ea10ea10ea10ea10ea10ea10ea10ea10ea10e"),
 }
 
 # The build tag serverTag (main_test.go) gives cmdtest.
@@ -245,6 +246,7 @@ go_library(
         "//packages/envoy/internal/dispatch/redeliver",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/reviewer",
+        "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/routes",
         "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/startup",
@@ -375,6 +377,15 @@ go_binary(
     x_defs = {"main.buildCommit": _STAMPED["dispatch_test_nats_down"][1]},
 )
 
+# keep
+go_binary(
+    name = "dispatch_test_worker_alone",
+    embed = [":dispatch_lib"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
+    x_defs = {"main.buildCommit": _STAMPED["dispatch_test_worker_alone"][1]},
+)
+
 # The sources of the server's package and of every package of this repository it imports
 # (bazel/go:srcs.bzl), which :checkout_builds and :dispatch_go_sources build from.
 # keep
@@ -402,16 +413,9 @@ dispatch_checkout_builds(
     schema = "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
 )
 
-# The data shared by dispatch_test and event_store_containers_test.
-_DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
-    ":dispatch_test_c1",
-    ":dispatch_test_c2",
-    ":dispatch_test_decisions_b",
-    ":dispatch_test_facts_c1",
-    ":dispatch_test_facts_c2",
-    ":dispatch_test_merge_group_cancel",
-    ":dispatch_test_nats_down",
-    ":dispatch_test_plain",
+# The data shared by dispatch_test and event_store_containers_test. Each binary _TEST_BINARIES
+# names is in it, the stamped ones read from _STAMPED.
+_DISPATCH_TEST_DATA = glob(["testdata/**"]) + [":dispatch_test_plain"] + [":" + binary for binary in _STAMPED] + [
     # The merge bot runtime's GitHub stand-in admits the dispatch inputs it declares
     # (merge_bot_runtime_inputs_test.go), and a staging control mutates it
     # (merge_bot_runtime_control_anchors_test.go).
@@ -534,6 +538,7 @@ go_test(
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
+        "//packages/envoy/internal/dispatch/hnswfreeze",
         "//packages/envoy/internal/dispatch/hnswfreeze/freezetest",
         "//packages/envoy/internal/dispatch/horizontest",
         "//packages/envoy/internal/dispatch/identity",
@@ -567,6 +572,7 @@ go_test(
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
+        "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/routes",
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/startup",

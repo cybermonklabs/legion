@@ -355,8 +355,8 @@ func TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnce(t *test
 	}
 }
 
-// A rolling update (gcp:Dispatch with more than one replica rolls with maxSurge 1 and
-// maxUnavailable 0) starts the successor and waits for it to be ready before it stops the old
+// A rolling update (gcp:Dispatch with more than one replica rolls with maxUnavailable 0 and maxSurge
+// 1, or a roles entry's own) starts the successor and waits for it to be ready before it stops the old
 // process. The old process gets SIGTERM with a mention's send in flight - its session's listener
 // still answering - a second comment's send to that session waiting behind it in the relay's
 // lane for that session, and a third comment waiting on another writer's lock on the issue. Each

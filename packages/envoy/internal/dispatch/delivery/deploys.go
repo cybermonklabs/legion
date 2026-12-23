@@ -83,8 +83,8 @@ func lockDeployProgram(ctx context.Context, tx pgx.Tx, repo, program string) err
 }
 
 // DeployFanOutChannel is the Postgres notification channel a deploy that owes its deploy.recorded
-// events announces itself on, at the commit of the write that recorded it. Each process's fan-out
-// worker listens on it (RunDeployFanOut).
+// events announces itself on, at the commit of the write that recorded it. RunDeployFanOut listens
+// on it.
 const DeployFanOutChannel = "dispatch_deploy_fan_out"
 
 func notifyDeployFanOut(ctx context.Context, tx pgx.Tx) error {

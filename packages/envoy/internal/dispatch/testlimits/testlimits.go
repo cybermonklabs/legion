@@ -24,7 +24,7 @@ import (
 // since FewestProcesses is this number.
 //
 // The server cost is connections: 8 x store.ConnectionsPerTestProcess + SuiteHeadroom + 3
-// reserved = 1063 at this writing (FullSizeServerConnections plus the reserve), below the ceiling
+// reserved = 1079 at this writing (FullSizeServerConnections plus the reserve), below the ceiling
 // of 1255 every CI Postgres service allows (.github/scripts/postgres-service-settings.sh).
 //
 // A test that comes to need more than MaxProcessesAtOnce is refused by name, and
@@ -45,9 +45,9 @@ const MaxProcessesAtOnce = 8
 // is free, is refused by name (processSlots.poolSlot).
 const FewestProcesses = MaxProcessesAtOnce
 
-// RequiredConnections is what MaxProcessesAtOnce Dispatch processes would open together at
-// production's pool sizes as a deployment runs them, store.ConnectionsPerProcess each: without the
-// test hooks' listener a process started with DISPATCH_TEST_HOOKS=1 holds besides
+// RequiredConnections is what MaxProcessesAtOnce Dispatch processes running all roles would open
+// together at the default pool sizes, store.ConnectionsPerProcess each: without the test hooks'
+// listener a process started with DISPATCH_TEST_HOOKS=1 holds besides
 // (store.ConnectionsPerTestProcess).
 const RequiredConnections = MaxProcessesAtOnce * store.ConnectionsPerProcess
 

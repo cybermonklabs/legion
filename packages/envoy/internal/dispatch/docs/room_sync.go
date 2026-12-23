@@ -35,8 +35,8 @@ const (
 // ("dispatch-sender ...") is never counted as a member. Postgres truncates an application_name
 // past 63 bytes; the listener's, a 36-byte uuid included, is 54, and the sender's 52.
 const (
-	ListenerApplicationPrefix       = "dispatch-listener "
-	roomSyncSenderApplicationPrefix = "dispatch-sender "
+	ListenerApplicationPrefix       = store.ListenerApplicationPrefix
+	roomSyncSenderApplicationPrefix = store.RoomSyncSenderApplicationPrefix
 )
 
 const roomSyncMembership = `from pg_stat_activity

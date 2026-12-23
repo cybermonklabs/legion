@@ -107,10 +107,10 @@ func dispatchEventStorePassword(value pulumi.StringInput, dispatch string) pulum
 	return pulumi.ToSecret(refuseDispatchSeed(value, dispatch, "eventStore.schemaPassword")).(pulumi.StringOutput)
 }
 
-// dispatchEventStoreEnv is what eventStore adds to the app's envoy-dispatch container, in the
-// order Dispatch's settings table lists the three: the URL and the user as values, judged once
-// they resolve, and the password from the key dispatchEventStorePasswordKey of the Secret
-// secretName.
+// dispatchEventStoreEnv is what eventStore adds to the envoy-dispatch container of a Deployment
+// whose roles include worker, in the order Dispatch's settings table lists the three: the URL and
+// the user as values, judged once they resolve, and the password from the key
+// dispatchEventStorePasswordKey of the Secret secretName.
 func dispatchEventStoreEnv(store *DispatchEventStoreArgs, dispatch, secretName string) corev1.EnvVarArray {
 	return corev1.EnvVarArray{
 		corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_CLICKHOUSE_URL"), Value: dispatchEventStoreURL(store.Url, dispatch)},

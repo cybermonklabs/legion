@@ -126,7 +126,7 @@ func TestAStaleExcerptLeftByABuildThatStoresNoneIsMarkedAndCutAgain(t *testing.T
 	}
 	service := newExcerptService(t, database, nil)
 	leases := excerptLeases(t, database)
-	runExcerpts(t, func(ctx context.Context) { service.RunReferenceExcerptReconciliation(ctx, leases, nil) })
+	runExcerpts(t, func(ctx context.Context) { service.RunReferenceExcerptReconciliation(ctx, leases, nil, 0) })
 
 	for name, document := range map[string]string{
 		"no freshness row": withoutFreshness,

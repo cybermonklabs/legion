@@ -79,7 +79,7 @@ func TestEditNoticeSweepMakesNoStatementWithNothingDue(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	sweeper := newEditNoticeSweeper(t, database, nil, fake)
 	leases := excerptLeases(t, database)
-	runEditNoticeLoop(t, func(ctx context.Context) { sweeper.RunEditNotices(ctx, leases, nil) })
+	runEditNoticeLoop(t, func(ctx context.Context) { sweeper.RunEditNotices(ctx, leases, nil, 0) })
 
 	armed := fake.AwaitArmed(t, "the sweep's timer after its boot pass", 1)
 	if until := armed[0].Sub(fake.Now()); len(armed) != 1 || until < 59*time.Minute || until > time.Hour {

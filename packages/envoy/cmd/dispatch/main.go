@@ -39,8 +39,6 @@ func runDispatch(startup *startupState) {
 	// for, so an attempt one of its installation-token clients makes after the close is refused
 	// by the counter rather than sent without a receipt.
 	defer startup.gitHubCalls.ReceiptStream().Close()
-	startup.openLeasePool()
-	startup.reserveLeases()
 	closeWatch, ok := startup.buildAppContext()
 	if !ok {
 		return
@@ -65,7 +63,7 @@ func runDispatch(startup *startupState) {
 		startup.stopGitHubRate()
 	}()
 	waitIntakes := startup.startDelivery()
-	if startup.natsClient != nil {
+	if startup.startsIntakes() {
 		// A stop before serving (the admission wait in serve, below) returns without shutdown, and
 		// a panic before serving unwinds past it, so the intakes are stopped here too; after
 		// shutdown has waited for them, this returns at once.

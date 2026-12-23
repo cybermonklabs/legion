@@ -1,15 +1,23 @@
 package main
 
 import (
+	"context"
 	"log/slog"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/roles"
 )
 
-// Open the pools before starting the intakes, so a pool failure takes no intake hold.
+// Open the pools before starting the intakes, so a pool failure takes no intake hold. A process
+// whose roles do not run the outbox (jobOutboxPublisher, a worker job) opens neither, and answers
+// nil.
 func (startup *startupState) openOutboxPools() *store.Pool {
+	if !startup.runner.allows(jobOutboxPublisher) {
+		return nil
+	}
 	database := startup.database
 	// The delivery relay's own pool, opened with every one of its connections at once and before
 	// the outbox that drives the relay: on the shared pool the relay's statements queue behind
@@ -27,11 +35,16 @@ func (startup *startupState) openOutboxPools() *store.Pool {
 	return outboxPool
 }
 
+// startOutbox runs the outbox on the pool openOutboxPools opened, and nothing where it opened
+// none. The relay runs with or without NATS: a write commits its delivery intent but does not
+// send it. With no NATS, the outbox only relays intents and /healthz reports outbox_publisher
+// false.
 func (startup *startupState) startOutbox(outboxPool *store.Pool) {
+	if outboxPool == nil {
+		return
+	}
 	ctx, natsClient, database := startup.ctx, startup.natsClient, startup.database
-	broker, met := startup.broker, startup.met
-	// The relay runs with or without NATS: a write commits its delivery intent but does not send
-	// it. With no NATS, the outbox only relays intents and /healthz reports outbox_publisher false.
+	broker, met, runner := startup.broker, startup.met, &startup.runner
 	outboxPublishFailures := met.NewCounter(
 		"envoy_dispatch_outbox_publish_failures_total",
 		"Destinations of an outbox publish attempt that were not reached, by reason: denied (the server refused the send under the connection's own publish permissions), refused (NATS refuses it however often it is retried), unanswered (NATS took the forward and the stream did not acknowledge the copy it stored, which is the whole of a forward's answer) or failed (every other failure)",
@@ -47,7 +60,10 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	// pool, where the relay writes (store.OnRelayPool): the outbox's own holds two connections,
 	// the publisher hold's renewal and the scan's one statement at a time (store outboxPoolSize).
 	deps := startup.roleHolderDeps(&store.Store{Pool: outboxPool})
-	deps.Broker, deps.Listen = broker, database.Pool.Listener
+	deps.Broker = broker
+	deps.Listen = func(ctx context.Context) (*pgx.Conn, error) {
+		return database.Pool.Dedicated(ctx, store.OutboxListenerApplicationName)
+	}
 	deps.Intents, deps.IntentStore = startup.background.RelayIntent, database
 	if natsClient != nil {
 		deps.Publisher = natsClient
@@ -61,20 +77,17 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	if natsClient != nil {
 		startup.outboxPublisher = running
 	}
-	stopped := make(chan struct{})
-	startup.outboxStopped = stopped
 	serving := startup.serving
 	// Held duty. Wait for admission before taking the publisher hold or trying a send. Run scans
 	// pending work on its first pass, so no event committed while waiting needs another wake.
-	go func() {
-		defer close(stopped)
+	startup.outboxStopped = runner.startTrackedJob(jobOutboxPublisher, func() {
 		select {
 		case <-ctx.Done():
 			return
 		case <-serving:
 		}
 		running.Run(ctx)
-	}()
+	})
 }
 
 // roleHolderDeps uses the supplied store and, with NATS, the listeners' holder windows.

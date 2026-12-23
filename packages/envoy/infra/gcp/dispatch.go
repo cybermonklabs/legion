@@ -37,10 +37,9 @@ const dispatchType = "envoy-infra:gcp:Dispatch"
 const (
 	defaultDispatchDatabaseVersion = "POSTGRES_18"
 	// defaultDispatchDatabaseTier is the Cloud SQL tier when databaseTier is unset: 4 vCPU and
-	// 15 GB. During a roll, every app pod that holds connections (the replicas, the surge pod and
-	// pods still terminating, for up to their grace period) times dispatchConnectionsPerPod must
-	// fit in the instance's max_connections less PostgreSQL's 3 superuser-reserved slots, so a
-	// consumer sets databaseTier for its replica count; connectionBudget checks it at preview.
+	// 15 GB. Set databaseTier to fit all workloads within max_connections less PostgreSQL's
+	// three superuser-reserved slots. When connectionBudget is set, preview checks the budgets
+	// against the declared maxConnections.
 	defaultDispatchDatabaseTier = "db-custom-4-15360"
 	defaultDispatchNamespace    = "dispatch"
 	// defaultDispatchDatabase is the database and the login of the component's own instance, which
@@ -63,6 +62,10 @@ const (
 	// runs a workload above this count runs such builds. It is what an unset replicas happens to
 	// default to, not the same rule.
 	minDispatchReplicas = 1
+
+	// dispatchDefaultMaxSurge is the surge of every rolling Deployment but a roles entry that sets
+	// its own maxSurge.
+	dispatchDefaultMaxSurge = 1
 
 	// dispatchStrategyRecreate stops every running pod before starting the new one;
 	// dispatchStrategyRollingUpdate starts new pods beside the old ones. dispatchStrategyFor picks
@@ -94,8 +97,8 @@ const (
 
 	// defaultDispatchProxyCPU and defaultDispatchProxyMemory size the app pod's cloud-sql-proxy
 	// sidecar when proxyCpu and proxyMemory are unset; Autopilot counts it in the pod's request
-	// beside envoy-dispatch. Every database call of the pod passes through the proxy's TLS: up
-	// to dispatchConnectionsPerPod connections at once. The proxy's own
+	// beside envoy-dispatch. Every database call of the pod passes through the proxy's TLS:
+	// dispatchConnectionsPerPod connections at the default sizes with all roles. The proxy's own
 	// Kubernetes sidecar example requests 1 CPU, since its CPU use scales linearly with the IO
 	// between the database and the application, and 2Gi, since its memory scales linearly with
 	// the active connections
@@ -134,16 +137,6 @@ const (
 	// this (newDispatchDrain).
 	dispatchStopGraceSeconds = 30
 )
-
-// dispatchConnectionsPerPod is the most connections one app pod opens to Postgres: envoy-dispatch's
-// store.ConnectionsPerProcess (packages/envoy/internal/dispatch/store/pool.go), the sum of its
-// counted pools, its health retirement allowance (one backend of a failed health connection still
-// closing while the health pool's replacement connects), its permanent listeners and the direct
-// HNSW freeze connection.
-// The listener's and the front door's pods open none.
-// TestDispatchConnectionsPerPodIsTheServers fails when a counted pool's size changes and this
-// does not.
-const dispatchConnectionsPerPod = 130
 
 // Autopilot's bounds for the app pod's total request, the general-purpose compute class's for a pod
 // with pod anti-affinity, which every Dispatch pod carries, or with the safe-to-evict annotation,
@@ -334,8 +327,9 @@ type DispatchArgs struct {
 	OutsideOrigin *string `pulumi:"outsideOrigin,optional"`
 	SignInOutside *bool   `pulumi:"signInOutside,optional"`
 	SignInPasskey *bool   `pulumi:"signInPasskey,optional"`
-	// MigrateStep runs this build's migrations and release passes in a Job before updating
-	// the app Deployment. Unset or false, the app runs them at boot.
+	// MigrateStep runs this build's migrations and release passes in a Job, made from the pod of
+	// the entry that runs api (the app's without roles), before updating any app Deployment.
+	// Unset or false, the app runs them at boot.
 	MigrateStep bool `pulumi:"migrateStep,optional"`
 	// ParentStatusRuleProjects renders DISPATCH_PARENT_STATUS_RULE_PROJECTS, the keys joined by
 	// commas: the projects that Dispatch's parent-status rule holds in. In such a project a closed
@@ -708,6 +702,9 @@ type DispatchArgs struct {
 	// Replicas is the app Deployment's replica count, 1 by default. Above 1 the Deployment rolls
 	// its pods instead of being recreated.
 	Replicas *int `pulumi:"replicas,optional"`
+	// Roles replaces the single app Deployment with one per entry. Unset keeps the single
+	// Deployment and the server's default roles. Refused with clusterOnly.
+	Roles []DispatchRoleArgs `pulumi:"roles,optional"`
 	// FrontDoorReplicas is the front door's (<hostname>-tailnet) replica count, 2 by default, and
 	// ListenerReplicas the listener's (<hostname>-listener), 1 by default; each at least 1. Each
 	// Deployment is recreated at one replica and rolls above one, by its own count.
@@ -735,22 +732,17 @@ type DispatchArgs struct {
 	MigrateDeadlineSeconds *int `pulumi:"migrateDeadlineSeconds,optional"`
 
 	// ConnectionBudget turns on the check of the connections Dispatch's processes hold to the
-	// database: the instance's maxConnections, the otherDatabases connections it keeps for its
-	// other databases, each role's budget (roles, whose key server, the app Deployment's pods, is
-	// required), and otherProcesses, every other Dispatch process the deployment runs against the
-	// database, such as the migration runner's lock watch and the census and backfill Jobs. The
-	// app's envoy-dispatch container gets DISPATCH_CONNECTION_BUDGET, roles.server, and
-	// DISPATCH_CONNECTION_PROCESSES, the most of the server's processes that hold connections at one
-	// time: with a rolling update the replicas new pods, the maxSurge pods above them and as many
-	// old pods, still in their grace period, as the replicas; recreated (one replica, or
-	// replaceUnderHold), the replicas; and with migrateStep the migrate Job beside them. The server
-	// checks the two before it opens a pool. The preview is refused when
-	// those pods, at dispatchConnectionsPerPod connections each, pass roles.server, and when every
-	// role's budget and every other process's count times its connections pass the instance's
-	// budget, maxConnections less otherDatabases less PostgreSQL's 3 reserved connections; the
-	// refusal names every term (newDispatchConnectionBudget). A role the component runs no
-	// Deployment for counts in the instance's check alone. Unset, neither variable renders and
-	// nothing is checked.
+	// database: the instance's maxConnections, the connections it keeps for other databases,
+	// each Deployment's budget, and any other processes, such as the migration lock watch.
+	// Each Deployment gets DISPATCH_CONNECTION_BUDGET from connectionBudget.roles and
+	// DISPATCH_CONNECTION_PROCESSES from its peak pod count during an update, using the
+	// autoscaler's maximum when set; with migrateStep the Deployment of the entry that runs api
+	// (the app's without roles) counts the migrate Job beside its pods as one more process, at
+	// dispatchConnectionsPerPod connections. The preview refuses if any Deployment's peak count
+	// times its per-pod demand, with that Job's connections, exceeds its budget, or if all role
+	// budgets and other processes exceed maxConnections less otherDatabases less PostgreSQL's 3
+	// reserved connections. A budget with no matching Deployment counts only against the
+	// instance. When unset, neither variable renders and nothing is checked.
 	ConnectionBudget *DispatchConnectionBudgetArgs `pulumi:"connectionBudget,optional"`
 
 	// NatsInCluster: the app and the listener dial natsUrl directly, at an address their own
@@ -850,9 +842,11 @@ type DispatchArgs struct {
 	ApiV1End string `pulumi:"apiV1End,optional"`
 
 	// EventStore is the ClickHouse of Legion's event store, whose event schema Dispatch applies:
-	// the app's envoy-dispatch container gets DISPATCH_CLICKHOUSE_URL and
-	// DISPATCH_CLICKHOUSE_SCHEMA_USER as values, and DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD from the
-	// key of that name of the Secret <hostname>-dispatch. Dispatch applies the schema in the
+	// the envoy-dispatch container of the app, or of each roles entry whose roles include worker,
+	// gets DISPATCH_CLICKHOUSE_URL and DISPATCH_CLICKHOUSE_SCHEMA_USER as values, and
+	// DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD from the key of that name of the Secret
+	// <hostname>-dispatch; an entry without worker gets none of the three, since only the worker
+	// role applies the schema. Dispatch applies the schema in the
 	// background once its Postgres migrations have run, and runs it again every 5 minutes until
 	// it has all applied, so the app starts and serves whether the store answers or not. Its url,
 	// schemaUser and schemaPassword are all required, schemaPassword the empty string for a user
@@ -1005,8 +999,8 @@ type DispatchConnectionBudgetArgs struct {
 	// OtherDatabases is the connections the instance keeps for its databases other than
 	// Dispatch's, 0 for none.
 	OtherDatabases int `pulumi:"otherDatabases"`
-	// Roles maps each Dispatch role to its budget, at least 1: the most connections all the
-	// role's processes may hold together. The key server, the app Deployment's pods, is required.
+	// Roles maps each Deployment to its budget, at least 1, using its role entry name.
+	// The API entry (or the single Deployment when roles are unset) uses the key server.
 	Roles map[string]int `pulumi:"roles"`
 	// OtherProcesses are the other Dispatch processes that open connections to the database, one
 	// entry for each kind.
@@ -1293,8 +1287,24 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return "existingCluster.location", true
 		}
 	}
+	for i, entry := range args.Roles {
+		if bus.HoldsSeed(entry.Name) {
+			return fmt.Sprintf("roles[%d].name", i), true
+		}
+		for j, word := range entry.Roles {
+			if bus.HoldsSeed(word) {
+				return fmt.Sprintf("roles[%d].roles[%d]", i, j), true
+			}
+		}
+		if entry.Cpu != nil && bus.HoldsSeed(*entry.Cpu) {
+			return fmt.Sprintf("roles[%d].cpu", i), true
+		}
+		if entry.Memory != nil && bus.HoldsSeed(*entry.Memory) {
+			return fmt.Sprintf("roles[%d].memory", i), true
+		}
+	}
 	if b := args.ConnectionBudget; b != nil {
-		// A role's name is refused by roles alone: a path naming the role would quote the seed.
+		// A path naming the role would quote the seed.
 		for role := range b.Roles {
 			if bus.HoldsSeed(role) {
 				return "connectionBudget.roles", true
@@ -1391,9 +1401,8 @@ type Dispatch struct {
 // newDispatchFrameOrigins), and each of the four lists is empty where nothing renders.
 // preStopSeconds and graceSeconds are the app pod's preStop wait and
 // terminationGracePeriodSeconds, with their defaults applied (newDispatchDrain).
-// connectionBudget is what DISPATCH_CONNECTION_BUDGET and DISPATCH_CONNECTION_PROCESSES render,
-// checked against the app's replicas and update rule, and the zero value when its input is unset,
-// where neither renders (newDispatchConnectionBudget).
+// connectionBudgets holds what DISPATCH_CONNECTION_BUDGET and DISPATCH_CONNECTION_PROCESSES
+// render per Deployment. It is nil when the input is unset (newDispatchConnectionBudget).
 // With neither group and no publicOrigin the component is the sandbox: Dispatch is reached in the
 // cluster alone, by readers the app's NetworkPolicy admits, and tailnetDNSName, tags, the
 // tailscale and tools images, signIn and signInWorkspaceDomains are empty, since nothing reads
@@ -1465,6 +1474,7 @@ type dispatchSettings struct {
 	mergeGroupCancel                            dispatchMergeGroupCancel
 	deletionProtection, existingNamespace       bool
 	replicas                                    int
+	roles                                       []dispatchRole
 	frontDoorReplicas, listenerReplicas         int
 	natsInCluster                               bool
 	natsReplicas, streamMaxBytes                int
@@ -1477,7 +1487,7 @@ type dispatchSettings struct {
 	pprofPort                                   int
 	apiV1End                                    string
 	preStopSeconds, graceSeconds                int
-	connectionBudget                            dispatchConnectionBudget
+	connectionBudgets                           map[string]dispatchConnectionBudget
 	disruption                                  dispatchDisruption
 	azure                                       dispatchAzure
 	eventStore                                  bool
@@ -1725,20 +1735,21 @@ type dispatchStrategy struct {
 	rollingUpdate *dispatchRollingUpdate
 }
 
-// dispatchStrategyFor turns a workload's replica count into its Deployment's update strategy; each
-// Deployment takes it from its own count. At minDispatchReplicas the Deployment is recreated,
-// stopping the old pod before starting the new one: a roll would run the outgoing and the incoming
-// builds together, which is safe only once the outgoing build follows the rules for two builds
-// running side by side and keeps its assets in the shared store, and a one-pod release cannot know
-// that of the build it replaces. Above that count the operator runs such builds and wants no gap in
-// service, so the Deployment rolls: one new pod comes up before any old one goes down.
-func dispatchStrategyFor(replicas int) dispatchStrategy {
+// dispatchStrategyFor turns a workload's replica count and surge into its Deployment's update
+// strategy; each Deployment takes it from its own count. At minDispatchReplicas the Deployment is
+// recreated, stopping the old pod before starting the new one, whatever its surge: a roll would run
+// the outgoing and the incoming builds together, which is safe only once the outgoing build follows
+// the rules for two builds running side by side and keeps its assets in the shared store, and a
+// one-pod release cannot know that of the build it replaces. Above that count the operator runs
+// such builds and wants no gap in service, so the Deployment rolls: maxSurge new pods come up
+// before any old one goes down.
+func dispatchStrategyFor(replicas, maxSurge int) dispatchStrategy {
 	if replicas <= minDispatchReplicas {
 		return dispatchStrategy{strategyType: dispatchStrategyRecreate}
 	}
 	return dispatchStrategy{
 		strategyType:  dispatchStrategyRollingUpdate,
-		rollingUpdate: &dispatchRollingUpdate{maxUnavailable: 0, maxSurge: 1},
+		rollingUpdate: &dispatchRollingUpdate{maxUnavailable: 0, maxSurge: maxSurge},
 	}
 }
 
@@ -1882,6 +1893,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"existingDatabaseInstance", args.ExistingDatabaseInstance != nil},
 		{"existingNetwork", args.ExistingNetwork != nil},
 		{"replicas", args.Replicas != nil},
+		{"roles", args.Roles != nil},
 		{"frontDoorReplicas", args.FrontDoorReplicas != nil},
 		{"listenerReplicas", args.ListenerReplicas != nil},
 		{"preStopSeconds", args.PreStopSeconds != nil},
@@ -3142,6 +3154,16 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		}
 	}
 	s.deletionProtection = dispatchDeletionProtection(args.DeletionProtection)
+	if args.Roles != nil {
+		switch {
+		case len(args.Roles) == 0:
+			return dispatchSettings{}, core.InputErrorf("roles", "roles must contain at least one entry. Omit roles for a single Deployment with the server's default roles")
+		case args.Replicas != nil:
+			return dispatchSettings{}, core.InputErrorf("roles", "roles cannot be set with top-level replicas. Set replicas or autoscaler on each entry instead")
+		case args.AppPdbMinAvailable != nil:
+			return dispatchSettings{}, core.InputErrorf("roles", "roles cannot be set with top-level appPdbMinAvailable. Set pdbMinAvailable on each entry that needs a budget")
+		}
+	}
 	if s.replicas, err = dispatchReplicas("replicas", args.Replicas, defaultDispatchReplicas); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -3188,6 +3210,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if s.appResources, err = newDispatchAppResources(args); err != nil {
 		return dispatchSettings{}, err
 	}
+	if s.roles, err = newDispatchRoles(args.Roles, s); err != nil {
+		return dispatchSettings{}, err
+	}
 	if s.pprofPort, err = newDispatchPprofPort(args); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -3197,10 +3222,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if s.preStopSeconds, s.graceSeconds, err = newDispatchDrain(args); err != nil {
 		return dispatchSettings{}, err
 	}
-	// The budget counts the app's pods by the replicas and the update rule resolved above, the
-	// ones its Deployment renders with (dispatchStrategyFor, heldReplacement), and the migrate Job
-	// beside them (migrateJobConnections, resolved above).
-	if s.connectionBudget, err = newDispatchConnectionBudget(args, s.replicas, s.replaceUnderHold, s.migrateJobConnections); err != nil {
+	if s.connectionBudgets, err = newDispatchConnectionBudget(args.ConnectionBudget, s); err != nil {
 		return dispatchSettings{}, err
 	}
 	if s.disruption, err = newDispatchDisruption(args, s.replicas, s.frontDoorReplicas, s.listenerReplicas); err != nil {
@@ -3547,41 +3569,54 @@ type dispatchAppResources struct {
 // refusal's message names the inputs whose sum it judges, and its core.InputError the one to
 // correct (podSizeInput).
 func newDispatchAppResources(args *DispatchArgs) (dispatchAppResources, error) {
-	cpu, appCPU, err := appQuantity("appCpu", args.AppCpu, defaultDispatchAppCPU, "1, 1500m or 2")
+	resources, err := newDispatchCPUAndMemory("appCpu", "appMemory", args.AppCpu, args.AppMemory, args.ProxyCpu, args.ProxyMemory)
 	if err != nil {
 		return dispatchAppResources{}, err
 	}
-	memory, appMemory, err := appQuantity("appMemory", args.AppMemory, defaultDispatchAppMemory, "4Gi or 6144Mi")
+	resources.appEphemeralStorage, resources.proxyEphemeralStorage, err = newDispatchEphemeralStorage(args)
 	if err != nil {
 		return dispatchAppResources{}, err
 	}
-	proxyCPU, proxyCPUValue, err := appQuantity("proxyCpu", args.ProxyCpu, defaultDispatchProxyCPU, "1, 1500m or 2")
+	return resources, nil
+}
+
+// newDispatchCPUAndMemory checks the app and proxy requests together for each app workload.
+func newDispatchCPUAndMemory(appCPUName, appMemoryName string, appCPUInput, appMemoryInput, proxyCPUInput, proxyMemoryInput *string) (dispatchAppResources, error) {
+	cpu, appCPU, err := appQuantity(appCPUName, appCPUInput, defaultDispatchAppCPU, "1, 1500m or 2")
 	if err != nil {
 		return dispatchAppResources{}, err
 	}
-	proxyMemory, proxyMemoryValue, err := appQuantity("proxyMemory", args.ProxyMemory, defaultDispatchProxyMemory, "2Gi or 1536Mi")
+	memory, appMemory, err := appQuantity(appMemoryName, appMemoryInput, defaultDispatchAppMemory, "4Gi or 6144Mi")
+	if err != nil {
+		return dispatchAppResources{}, err
+	}
+	proxyCPU, proxyCPUValue, err := appQuantity("proxyCpu", proxyCPUInput, defaultDispatchProxyCPU, "1, 1500m or 2")
+	if err != nil {
+		return dispatchAppResources{}, err
+	}
+	proxyMemory, proxyMemoryValue, err := appQuantity("proxyMemory", proxyMemoryInput, defaultDispatchProxyMemory, "2Gi or 1536Mi")
 	if err != nil {
 		return dispatchAppResources{}, err
 	}
 	podCPU := new(big.Rat).Add(appCPU, proxyCPUValue)
 	podMemory := new(big.Rat).Add(appMemory, proxyMemoryValue)
-	cpuInput := podSizeInput("appCpu", "proxyCpu", args.AppCpu != nil, args.ProxyCpu != nil)
-	memoryInput := podSizeInput("appMemory", "proxyMemory", args.AppMemory != nil, args.ProxyMemory != nil)
+	cpuInput := podSizeInput(appCPUName, "proxyCpu", appCPUInput != nil, proxyCPUInput != nil)
+	memoryInput := podSizeInput(appMemoryName, "proxyMemory", appMemoryInput != nil, proxyMemoryInput != nil)
 	if podCPU.Cmp(autopilotPodMinCPU) < 0 {
-		return dispatchAppResources{}, core.InputErrorf(cpuInput, "appCpu %q and proxyCpu %q must make at least %s together: below it Autopilot raises the app pod's request, since the pod carries pod anti-affinity (and safe-to-evict when no budget covers it)",
-			cpu, proxyCPU, milliCPU(autopilotPodMinCPU))
+		return dispatchAppResources{}, core.InputErrorf(cpuInput, "%s %q and proxyCpu %q must make at least %s together: below it Autopilot raises the app pod's request, since the pod carries pod anti-affinity (and safe-to-evict when no budget covers it)",
+			appCPUName, cpu, proxyCPU, milliCPU(autopilotPodMinCPU))
 	}
 	if podCPU.Cmp(autopilotPodMaxCPU) > 0 {
-		return dispatchAppResources{}, core.InputErrorf(cpuInput, "appCpu %q and proxyCpu %q must make at most %s CPU together: Autopilot rejects an app pod that requests more",
-			cpu, proxyCPU, autopilotPodMaxCPU.RatString())
+		return dispatchAppResources{}, core.InputErrorf(cpuInput, "%s %q and proxyCpu %q must make at most %s CPU together: Autopilot rejects an app pod that requests more",
+			appCPUName, cpu, proxyCPU, autopilotPodMaxCPU.RatString())
 	}
 	if podMemory.Cmp(autopilotPodMinMemory) < 0 {
-		return dispatchAppResources{}, core.InputErrorf(memoryInput, "appMemory %q and proxyMemory %q must make at least %s together: below it Autopilot raises the app pod's request, since the pod carries pod anti-affinity (and safe-to-evict when no budget covers it)",
-			memory, proxyMemory, mebibytes(autopilotPodMinMemory))
+		return dispatchAppResources{}, core.InputErrorf(memoryInput, "%s %q and proxyMemory %q must make at least %s together: below it Autopilot raises the app pod's request, since the pod carries pod anti-affinity (and safe-to-evict when no budget covers it)",
+			appMemoryName, memory, proxyMemory, mebibytes(autopilotPodMinMemory))
 	}
 	if podMemory.Cmp(autopilotPodMaxMemory) > 0 {
-		return dispatchAppResources{}, core.InputErrorf(memoryInput, "appMemory %q and proxyMemory %q must make at most 110Gi together: Autopilot rejects an app pod that requests more",
-			memory, proxyMemory)
+		return dispatchAppResources{}, core.InputErrorf(memoryInput, "%s %q and proxyMemory %q must make at most 110Gi together: Autopilot rejects an app pod that requests more",
+			appMemoryName, memory, proxyMemory)
 	}
 	gibPerCPU := new(big.Rat).Quo(podMemory, podCPU)
 	gibPerCPU.Quo(gibPerCPU, new(big.Rat).SetInt64(1<<30))
@@ -3592,15 +3627,10 @@ func newDispatchAppResources(args *DispatchArgs) (dispatchAppResources, error) {
 		if gibPerCPU.Cmp(autopilotMinGiBPerCPU) < 0 {
 			smaller = memoryInput
 		}
-		return dispatchAppResources{}, core.InputErrorf(smaller, "appCpu %q, appMemory %q, proxyCpu %q and proxyMemory %q: the app pod must hold between 1 and 6.5 GiB of memory per CPU, or Autopilot raises the smaller of the two",
-			cpu, memory, proxyCPU, proxyMemory)
+		return dispatchAppResources{}, core.InputErrorf(smaller, "%s %q, %s %q, proxyCpu %q and proxyMemory %q: the app pod must hold between 1 and 6.5 GiB of memory per CPU, or Autopilot raises the smaller of the two",
+			appCPUName, cpu, appMemoryName, memory, proxyCPU, proxyMemory)
 	}
-	appEphemeral, proxyEphemeral, err := newDispatchEphemeralStorage(args)
-	if err != nil {
-		return dispatchAppResources{}, err
-	}
-	return dispatchAppResources{appCPU: cpu, appMemory: memory, proxyCPU: proxyCPU, proxyMemory: proxyMemory,
-		appEphemeralStorage: appEphemeral, proxyEphemeralStorage: proxyEphemeral}, nil
+	return dispatchAppResources{appCPU: cpu, appMemory: memory, proxyCPU: proxyCPU, proxyMemory: proxyMemory}, nil
 }
 
 // podSizeInput is the input a refusal of the app pod's summed size names as the one to correct:
@@ -3749,22 +3779,25 @@ func mebibytes(bytes *big.Rat) string {
 // component registers its network, unless existingNetwork names the network both run on, for which
 // it registers nothing (newDispatchNetwork).
 //
-// An apply that creates or updates the app's Deployment waits for its rollout up to that
-// Deployment's Create and Update timeouts: terminationGracePeriodSeconds, 300 seconds of
-// cloud-sql-proxy startup, envoy-dispatch's startup bound (1,800 seconds, or 60 with migrateStep)
-// and a 600-second margin, 2,735 seconds with the default grace period, 995 with migrateStep, and
-// longer with a longer grace period. With migrateStep the app's Deployment depends on the migrate
-// Job, so the apply first waits for the Job, up to its own Create and Update timeouts, which equal
-// its activeDeadlineSeconds (migrateDeadlineSeconds, 1,800 seconds by default), and the two waits
-// add up: 2,795 seconds with the default grace period and deadline. With replaceUnderHold true,
-// heldReplacement gives the app's Deployment pulumi.com/skipAwait: the timeouts stay registered,
-// but the apply does not wait for its readiness. The margin covers scheduling, image pulls,
-// readiness and any minReadySeconds, and in a roll above one replica the pods after the first,
-// which run no migration; it does not grow with the replica count. A consumer's job deadline must
-// budget for these waits plus its Preview, its other work and the reserves it keeps after the
-// apply. Nothing bounds the rest of an apply, so a job with a finite deadline can still stop
-// Pulumi in the middle of another operation and leave the stack's lock held. A delete of the app's
-// Deployment, and every other Deployment, keeps the provider's default timeout.
+// An apply that creates or updates the app's Deployment, or with roles each entry's Deployment,
+// waits for its rollout up to that Deployment's Create and Update timeouts:
+// terminationGracePeriodSeconds, 300 seconds of cloud-sql-proxy startup, envoy-dispatch's startup
+// bound (1,800 seconds, or 60 with migrateStep) and a 600-second margin, 2,735 seconds with the
+// default grace period, 995 with migrateStep, and longer with a longer grace period. With
+// migrateStep every app Deployment depends on the migrate Job, so the apply first waits for the
+// Job, up to its own Create and Update timeouts, which equal its activeDeadlineSeconds
+// (migrateDeadlineSeconds, 1,800 seconds by default), and the two waits add up: 2,795 seconds with
+// the default grace period and deadline. With replaceUnderHold true, heldReplacement gives each
+// app Deployment pulumi.com/skipAwait: the timeouts stay registered, but the apply does not wait
+// for its readiness. The margin covers scheduling, image pulls, readiness and any
+// minReadySeconds, and in a roll above one replica the pods after the first, which run no
+// migration; it does not grow with the replica count. With roles, the Deployment of the entry that
+// runs api waits for each other entry's (newDispatchKubernetes), so its wait starts once theirs
+// end, and an apply can wait two of these waits in turn, after the Job's. A consumer's job
+// deadline must budget for those waits plus its Preview, its other work and the reserves it keeps
+// after the apply. Nothing bounds the rest of an apply, so a job with a finite deadline can still
+// stop Pulumi in the middle of another operation and leave the stack's lock held. A delete of the
+// app's Deployment, and every other Deployment, keeps the provider's default timeout.
 func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...pulumi.ResourceOption) (*Dispatch, error) {
 	// The name is quoted in every refusal below and the component registers under it, so a seed
 	// there is refused first, as NewNatsHub refuses one in its own name.

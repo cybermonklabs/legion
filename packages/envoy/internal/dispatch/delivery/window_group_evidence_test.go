@@ -31,7 +31,7 @@ func TestWindowMergeGroupEventsPromoteOnlyQueueFallbackEvidence(t *testing.T) {
 			}
 			readQueue := func() {
 				t.Helper()
-				if _, err := r.readQueue(t.Context(), repo, &windowPassCost{}); err != nil {
+				if _, _, err := r.readQueue(t.Context(), repo, &windowPassCost{}); err != nil {
 					t.Fatal(err)
 				}
 			}
