@@ -319,8 +319,6 @@ describe("config setting shapes through the CLI", () => {
     }
   });
 
-  // Each project setting's set sends the one route Dispatch writes it on, with this session as
-  // the writer in the body and, where Dispatch records the caller there, in the query.
   test.each([
     [
       ["default-assignee", "new@example.com"],
@@ -446,9 +444,6 @@ describe("config setting shapes through the CLI", () => {
     }
   );
 
-  // encoding/json matches a field name whatever its case and keeps the last duplicate, so a key
-  // spelled Actor after actor would name the writer the server records. A key on Object's
-  // prototype and the read's own write_recipients are no field either.
   test.each([
     "actor",
     "Actor",

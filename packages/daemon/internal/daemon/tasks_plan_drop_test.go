@@ -59,7 +59,6 @@ func TestRegisterPlanKeepsWaitingTaskWithWork(t *testing.T) {
 		reviewer.endTurn()
 	}
 
-	// The next version restarts b, but b must wait because a has not passed.
 	p.needs["b"] = []string{"a"}
 	if status, body := give(2); status != http.StatusOK {
 		t.Fatalf("give b an unfinished prerequisite: %d %s", status, body)

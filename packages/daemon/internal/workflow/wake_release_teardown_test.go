@@ -13,33 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// R3 and R4 (dispatch://INFRA-3589): a wake report that comes during a release and is applied
-// again after the release records the claim as released can land before the release's teardown.
-// A teardown that read the wake's start as the pod being used again would cancel the release, so
-// the pod would never go away. Whatever the daemon does in that window, the role ends up in one
-// true state: either its pod was released and the wake brings it back, or its pod never went and
-// the role comes back in it once, told nothing about a release that did not happen and with no
-// resume recorded for one.
-//
-// The wake is of a role the release recorded, so the teardown passes over the wake's own start
-// and acts (store.Store.IssueRelease): the role's one start is the wake's, in the release's
-// words, and the wake's resume stands. A cancel can still follow such a wake for another cause.
-// In the second row, another role of the pod, the architect, works in it when the teardown reads
-// the claims, so the teardown cancels the release (store's releaseOvertaken), and the test carries
-// the cancel out as the outbox does (cancelRelease). The cancel deletes the wake's start and its
-// resume, and its own resume is the role's one start (store.Store.CancelIssueRelease). The first
-// row is the control of the second: there the release's words and the resume are present.
-//
-// The idle rig's held-stop row (internal/daemon, AWakeDuringAHeldStopBringsThePodBackOnce) lands
-// in this window by its own timing: its 40-second held stop ends when its listener report's first
-// 30-second retry comes, and on a loaded pod the retry comes after the release records the claim
-// and before the teardown.
 func TestAWakeTakenBeforeTheTeardownLeavesTheRoleInOneTrueState(t *testing.T) {
 	t.Parallel()
-	// wakeBeforeTheTeardown marks the release, stops the implementer and records its claim as
-	// released. The role stop is done, so its row is gone from the outbox, as a delivered row is.
-	// The teardown row is still queued, and the answer is its id. Then the wake report's retry
-	// comes, between the record and the teardown, and the wake takes the released claim.
 	wakeBeforeTheTeardown := func(t *testing.T, rig wakeRig, st *store.Store) int64 {
 		t.Helper()
 		ctx := context.Background()
@@ -113,7 +88,6 @@ func TestAWakeTakenBeforeTheTeardownLeavesTheRoleInOneTrueState(t *testing.T) {
 			t.Fatalf("cancel the release as the outbox does: %v", err)
 		}
 
-		// The cancel's resume carries no task here, as the builder above writes it.
 		if starts := wakeStarts(t, rig.pool); len(starts) != 1 || starts[0].Role != claim.RoleImplementer || starts[0].Task != "" {
 			t.Errorf("supervise start rows = %+v, want the cancel's one start of the implementer, with no task and none that begins %q: the release was cancelled (cause %s), so its pod never went away",
 				starts, wakePreamble, decision.Cause)

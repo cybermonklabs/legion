@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// windowAppsRecord is the listener's CI record of acme/widgets#7 at sha as this release writes it,
-// in the bucket's JSON: ci-ok's newest run, 200, is App 5341240's and failed, and GitHub Actions'
-// run of ci-ok, 100, which passed, is kept beside it as the newest run of ci-ok by App 15368
-// (checks_by_app). edit, where given, changes the record's JSON first.
 func windowAppsRecord(t *testing.T, sha string, edit func(map[string]any)) cistore.State {
 	t.Helper()
 	wire := map[string]any{
@@ -39,7 +35,6 @@ func windowAppsRecord(t *testing.T, sha string, edit func(map[string]any)) cisto
 	return st
 }
 
-// windowAppsFacts is #7's facts at head as ReadWindow answers them.
 func windowAppsFacts(t *testing.T, ctx context.Context, pool *store.Pool, head string) *WindowFacts {
 	t.Helper()
 	read, err := ReadWindow(ctx, pool, "acme/widgets")
@@ -55,23 +50,11 @@ func windowAppsFacts(t *testing.T, ctx context.Context, pool *store.Pool, head s
 	return nil
 }
 
-// windowAppsCheckRuns is #7's check runs at head as ReadWindow answers its facts.
 func windowAppsCheckRuns(t *testing.T, ctx context.Context, pool *store.Pool, head string) []mergewindow.CheckRun {
 	t.Helper()
 	return windowAppsFacts(t, ctx, pool, head).CheckRuns
 }
 
-// The window takes a required check that the rules pin to an App from that App's run beside a
-// newer run of the same name by another App (spec, "Producers"): the listener's CI record keeps
-// the newest run of each check name per App, and the window reads them from the settlement's
-// check_runs_by_app, on a settlement and on the reconcile's read of the record, so the window's
-// facts hold GitHub Actions' run of ci-ok, which passed, beside App 5341240's newer run, which
-// failed. Each run is failed by its own conclusion, not by the group of its name, which the newer
-// run puts in failed: the Actions run is not. With ci-ok pinned to Actions, the Actions run passes
-// it (mergewindow.FirstUnsuccessfulCheck). The view of a head carries each App's runs across
-// observations, the highest id of each name and App kept, so two settlements of a listener of the
-// release before, each naming one App's run in check_runs alone, give the window both, in either
-// order.
 func TestTheWindowReadsTheNamedAppsRunBesideANewerRunOfAnotherApp(t *testing.T) {
 	t.Parallel()
 	want := []mergewindow.CheckRun{
@@ -105,8 +88,6 @@ func TestTheWindowReadsTheNamedAppsRunBesideANewerRunOfAnotherApp(t *testing.T) 
 		}
 		judge(t, t.Context(), r.pool, "head-7")
 	})
-	// Each settlement is of a listener of the release before, whose record keeps one run per name:
-	// the first holds Actions' run alone, the second the other App's run alone.
 	actions := windowAppsRecord(t, "h1", func(wire map[string]any) {
 		delete(wire, "checks_by_app")
 		wire["generation"] = 1
@@ -132,12 +113,6 @@ func TestTheWindowReadsTheNamedAppsRunBesideANewerRunOfAnotherApp(t *testing.T) 
 	}
 }
 
-// A check that no rule pins to an App counts from every producer of its name, and each must
-// succeed: an older run of the name by another App that failed fails the check beside a newer run
-// that passed, though only check_runs_by_app names that run, its name's group being the newer
-// run's. ci-ok's newest run, App 5341240's run 200, passed here, and Actions' run 100 beside it
-// failed, so the window reads ci-ok failed, and neither passed nor a strict success, and with no
-// rule pinning ci-ok the bot's rule reads it unsuccessful (mergewindow.FirstUnsuccessfulCheck).
 func TestTheWindowFailsAnUnpinnedCheckByAnotherAppsFailedRun(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -157,12 +132,6 @@ func TestTheWindowFailsAnUnpinnedCheckByAnotherAppsFailedRun(t *testing.T) {
 	}
 }
 
-// A run the window saw named by no App is one of the runs it saw named by their Apps, or none: the
-// window keeps a run once, under its App, and a run named by no App counts for no App beside the
-// name's newest run. A listener of an earlier release named no App for a run of ci-ok. In each
-// order below, Actions' run 150 passed and is ci-ok's newest; its run 100, which failed, the window
-// saw named by no App and by Actions, in any order, so the window holds Actions' run 150 alone and
-// does not read ci-ok failed.
 func TestTheWindowKeepsARunOnceWhenItsAppIsRestored(t *testing.T) {
 	t.Parallel()
 	run := func(generation, id int, app, conclusion string) cistore.State {
@@ -197,10 +166,6 @@ func TestTheWindowKeepsARunOnceWhenItsAppIsRestored(t *testing.T) {
 	}
 }
 
-// A newer report of a run the window holds under its App counts under that App, also where the
-// report names no App: the window held Actions' run 100 of ci-ok still running, and a newer
-// settlement, of a record whose writer dropped the run's App, says run 100 passed, so Actions' run
-// of ci-ok passed and a check pinned to Actions passes.
 func TestTheWindowTakesTheNewerReportOfARunNamedByNoApp(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -225,10 +190,6 @@ func TestTheWindowTakesTheNewerReportOfARunNamedByNoApp(t *testing.T) {
 	}
 }
 
-// An older report that names a run's App keeps the window's newer copy of that run: the window
-// holds ci-ok's newest run, 200, which passed, named by no App, beside Actions' run 100, which
-// failed; an older settlement then names Actions for run 200, still running. Run 200 is Actions'
-// newest run, and the window keeps its newer copy, which passed, under Actions.
 func TestTheWindowKeepsItsNewerCopyOfARunAnOlderReportNamesTheAppOf(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

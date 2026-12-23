@@ -23,18 +23,6 @@ import (
 
 const baseCommit = "c0ffee0123456789abcdef0123456789abcdef01"
 
-// github is a repository's REST and GraphQL API as Create, Reset and DefaultBranch call it: the
-// repository itself, naming defaultBranch and its node id, each branch of refs by its exact name, a
-// create of a ref answered with create's status and body, the GraphQL mutation updateRefs, which
-// moves a ref only while it points at the update's beforeOid and answers refuse's message as an
-// error where refuse is set, or, where empty is set, moves nothing and answers a 200 with no errors
-// and no update (and where emptyDeletes is set too, the branch is gone by the next read), and a
-// compare of two commits answered with the status compared names
-// for "base...head". pushAfterRead, where set, is another process's push that lands on the branch
-// it names just after the first read of that branch's ref is answered. It records each read, each
-// create, each move and each compare; any other request fails the test, so a Create that reads the
-// base's tree, or posts a tree or a commit of its own, is caught by name. answer, where set, answers
-// first: a request it answers (ok) gets its status and body and nothing else.
 type github struct {
 	refs          map[string]string
 	defaultBranch string
@@ -54,11 +42,8 @@ type github struct {
 	authorized    []string
 }
 
-// widgetsNodeID is acme/widgets's GraphQL node id, which the fake names beside its full name.
 const widgetsNodeID = "R_kgDOwidgets"
 
-// patched is one move of a ref the fake made: the branch it named, and the commit it pointed at
-// before (before), the one it points at now (sha) and whether the move was forced (force).
 type patched struct {
 	branch string
 	body   map[string]any
@@ -134,11 +119,6 @@ func (g *github) serve(t *testing.T) string {
 	}})
 }
 
-// updateRefs answers GitHub's GraphQL mutation updateRefs over the one ref update Reset sends, as
-// GitHub's reference documents it: the ref moves to afterOid only while it points at beforeOid.
-// Otherwise it moves nothing and answers as GitHub answered a stale beforeOid when it was tried on
-// a scratch branch: a 200 with no data and one error, with no type and a generic message. A
-// refusal the test scripts (refuse) is answered the same way, whatever the ref points at.
 func (g *github) updateRefs(t *testing.T, w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Query     string         `json:"query"`
@@ -184,15 +164,12 @@ func (g *github) reading(path string) {
 	g.read = append(g.read, path)
 }
 
-// reads is every path the fake answered a GET for, in order.
 func (g *github) reads() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return slices.Clone(g.read)
 }
 
-// The branch starts at the base branch the caller names, whatever its name: a default branch with a
-// slash reads as one ref path, and the create names its commit.
 func TestCreateMakesTheBranchAtTheNamedBase(t *testing.T) {
 	for _, base := range []string{"develop", "release/v7.1"} {
 		t.Run(base, func(t *testing.T) {
@@ -212,10 +189,6 @@ func TestCreateMakesTheBranchAtTheNamedBase(t *testing.T) {
 
 const decoyCommit = "dec0de0123456789abcdef0123456789abcdef02"
 
-// A branch name git accepts (`git check-ref-format --branch`) may hold characters a URL reads as
-// its own syntax: `#` starts a fragment and `%` an escape. The base is read as that one ref and no
-// other, so a ref those characters would turn it into, at another commit (decoy), is never where
-// the branch starts, and a base the URL cannot carry unescaped is read all the same.
 func TestCreateReadsABaseWhoseNameHoldsURLSyntaxAsItself(t *testing.T) {
 	for _, tc := range []struct{ base, decoy string }{
 		{"release#stable", "release"},
@@ -238,7 +211,6 @@ func TestCreateReadsABaseWhoseNameHoldsURLSyntaxAsItself(t *testing.T) {
 	}
 }
 
-// DefaultBranch is GitHub's default_branch for the repository, and an answer naming none is refused.
 func TestDefaultBranchReadsTheRepository(t *testing.T) {
 	g := &github{defaultBranch: "release/v7.1"}
 	got, err := DefaultBranch(context.Background(), widgets(g.serve(t)), ghrepo.MustParse("acme/widgets"))
@@ -251,9 +223,6 @@ func TestDefaultBranchReadsTheRepository(t *testing.T) {
 	}
 }
 
-// Read is the repository as GitHub names it, its own spelling of owner and name (`full_name`) and
-// its default branch: Dispatch may hand a name lowercased, and GitHub's events, and the subjects
-// Envoy publishes them on, carry GitHub's spelling.
 func TestReadIsTheRepositoryAsGitHubNamesIt(t *testing.T) {
 	g := &github{defaultBranch: "release/v7.1", fullName: "Acme/Widgets"}
 	got, err := Read(context.Background(), widgets(g.serve(t)), ghrepo.MustParse("acme/widgets"))
@@ -266,7 +235,6 @@ func TestReadIsTheRepositoryAsGitHubNamesIt(t *testing.T) {
 	}
 }
 
-// A repository GitHub does not show is refused naming it and GitHub's answer.
 func TestDefaultBranchRefusesARepositoryItCannotRead(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
@@ -279,11 +247,7 @@ func TestDefaultBranchRefusesARepositoryItCannotRead(t *testing.T) {
 	}
 }
 
-// A default-branch read GitHub refuses for its rate limit carries GitHub's answer through Read's
-// wrap: a caller tells the limit, and how long GitHub asks it to wait, from a refusal of the
-// repository such as the 404 above, and reads the limit's headers as GitHub sent them.
 func TestADefaultBranchReadGitHubRateLimitsCarriesTheLimit(t *testing.T) {
-	// Ten minutes out, so no scheduling delay can carry the clock past it before the answer is read.
 	reset := strconv.FormatInt(time.Now().Add(10*time.Minute).Unix(), 10)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-RateLimit-Limit", "15000")
@@ -309,14 +273,6 @@ func TestADefaultBranchReadGitHubRateLimitsCarriesTheLimit(t *testing.T) {
 	}
 }
 
-// The branch starts at the base's own commit, whatever the base's tree holds: no role of the issue
-// has run yet, and nothing a role reads comes from the branch's tree, since every phase's handoff
-// is a record on the issue's Dispatch issue rather than a file on the branch (sjawhar/legion#2354).
-// Create reads the base's ref and creates the branch there, and reads, posts or commits no tree:
-// the fake answers nothing else. CreateAt creates the branch at the commit it is handed and reads
-// nothing, so the commit the base stands at now (a decoy) is never where it starts. A branch GitHub
-// already has is left where it is and reported with no error; a create GitHub refused is reported
-// as its error.
 func TestCreateMakesTheBranchAtTheBaseOrLeavesTheOneGitHubHas(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -337,11 +293,9 @@ func TestCreateMakesTheBranchAtTheBaseOrLeavesTheOneGitHubHas(t *testing.T) {
 				`: GitHub answered POST /git/refs with 422: {"message":"Reference update failed","status":"422"}`},
 	} {
 		for _, form := range []struct {
-			name string
-			// main is the commit the fake's main stands at.
-			main  string
-			reads []string
-			// create creates legion/WIDGETS-12 through api.
+			name   string
+			main   string
+			reads  []string
 			create func(api string) error
 		}{
 			{name: "Create from main", main: baseCommit, reads: []string{"/repos/acme/widgets/git/ref/heads/main"}, create: func(api string) error {
@@ -377,7 +331,6 @@ func TestCreateMakesTheBranchAtTheBaseOrLeavesTheOneGitHubHas(t *testing.T) {
 	}
 }
 
-// A base GitHub does not show is refused before anything is created, naming its answer.
 func TestCreateRefusesARepositoryWhoseBaseItCannotRead(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -395,7 +348,6 @@ func TestCreateRefusesARepositoryWhoseBaseItCannotRead(t *testing.T) {
 	}
 }
 
-// widgets is acme/widgets's REST API under api, called with the installation token.
 func widgets(api string) githubrest.Client {
 	return githubrest.Client{Token: "installation-token", API: githubrest.RepositoryAPI(api, ghrepo.MustParse("acme/widgets"))}
 }
@@ -407,13 +359,6 @@ func errorText(err error) string {
 	return err.Error()
 }
 
-// The ref name passes the rules the caller hands Create, and no others. With the fixture's rules
-// (leakguardtest), a branch naming the fixture's invented host is refused before anything is
-// sent: GitHub is asked for nothing, no ref is created, and the refusal shows the ref name the
-// rule matched. A clean name of the same shape is created. With no rules, a deployment that names
-// no rule file, the same branch is created, even where the process's environment points
-// LEGION_PRIVATE_NAME_RULES_FILE at the fixture's file: the rules are what the daemon compiled at
-// boot, never a file the environment the create runs in names.
 func TestCreateRunsTheDeploymentsRules(t *testing.T) {
 	rules, err := leakguard.LoadRules([]byte(leakguardtest.Rules))
 	if err != nil {

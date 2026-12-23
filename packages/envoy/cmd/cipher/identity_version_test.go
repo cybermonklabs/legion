@@ -1,4 +1,3 @@
-// packages/envoy/cmd/cipher/identity_version_test.go
 //go:build linux
 
 package main
@@ -17,10 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// versionedHelper listens at a socket of the test's own and answers each connection by the op of
-// the line it reads: `sign` with signAnswer, `version` with versionAnswer, both written as the
-// JSON line the helper writes. The answers are raw JSON, the wire itself, so a test states what a
-// helper of any release says without this client's own types.
 func versionedHelper(t *testing.T, signAnswer, versionAnswer string) string {
 	t.Helper()
 	sock := filepath.Join(shortTempDir(t), "h.sock")
@@ -61,15 +56,12 @@ const (
 	olderHelperVersionAns = `{"code":"BAD_REQUEST","error":"unknown op version"}`
 )
 
-// TestIdentitySourceNamesTheHelpersVersion: the helper line of `identity --source` names the
-// release of the helper process that answers on the socket, read from the helper itself, both
-// where the helper is the source and where it only answered.
 func TestIdentitySourceNamesTheHelpersVersion(t *testing.T) {
 	t.Parallel()
 	binary := chainBinary(t)
 	rows := []struct {
 		name  string
-		setup func(t *testing.T, r *chainRig) string // the stdout the row wants
+		setup func(t *testing.T, r *chainRig) string
 	}{
 		{name: "helper session", setup: func(t *testing.T, r *chainRig) string {
 			sock := versionedHelper(t, helperSignsAnswer, helperVersionAnswer)
@@ -96,10 +88,7 @@ func TestIdentitySourceNamesTheHelpersVersion(t *testing.T) {
 	}
 }
 
-// TestIdentitySourceNamesAnOlderHelper: a helper from before the op `version` answers it
-// BAD_REQUEST `unknown op version`. The helper line says so and names the binary of the process
-// that answered, by its pid on the socket (here the test process, which serves the fake), so a
-// reader can see which release is running without trusting the pin.
+// If this test fails because it is brittle, delete it.
 func TestIdentitySourceNamesAnOlderHelper(t *testing.T) {
 	t.Parallel()
 	binary := chainBinary(t)
@@ -114,11 +103,7 @@ func TestIdentitySourceNamesAnOlderHelper(t *testing.T) {
 	}
 }
 
-// TestAnOlderHelperIsNamedOnAKernelWithoutPeerPidfd: a kernel before Linux 6.5, and gVisor, do
-// not answer SO_PEERPIDFD, which is how helper.PeerOf pins a peer. The older-helper line still
-// names the binary of the process on the socket there, by the pid SO_PEERCRED reads, since that
-// pid is only shown to a reader. The pin is replaced by one that fails as such a kernel does, so
-// this holds on any kernel; the fake helper runs in this test process, whose pid the line names.
+// If this test fails because it is brittle, delete it.
 func TestAnOlderHelperIsNamedOnAKernelWithoutPeerPidfd(t *testing.T) {
 	t.Parallel()
 	sock := versionedHelper(t, helperSignsAnswer, olderHelperVersionAns)

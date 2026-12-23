@@ -18,11 +18,8 @@ var _ = declareRoute(routeDecl{
 	Handler:   (*server).getIssueReferences,
 	Successor: successorIs(http.MethodGet, "/issues/{key}/references"),
 	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	// An issue's references read answers issueReferencesRead, whose rows carry their names'
-	// trees, so the row names that read for the reason the architecture row above gives.
 	Shape: routeShape{
 		Status: http.StatusOK, Response: issueReferencesRead{}, Params: issueReferencesQuery{},
-		// An If-None-Match that matches the answer's ETag is answered 304 and no body.
 		Also: []routeAnswer{{Status: http.StatusNotModified}},
 	},
 })

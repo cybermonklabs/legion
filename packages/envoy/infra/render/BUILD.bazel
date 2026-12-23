@@ -15,8 +15,9 @@ go_library(
 
 go_test(
     name = "render_test",
+    size = "small",  # keep
     srcs = ["render_test.go"],
-    deadline = 1800,  # keep
+    deadline = 60,  # keep
     deps = [
         ":render",
         "//packages/envoy/infra/aws",

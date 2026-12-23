@@ -39,7 +39,6 @@ codes: 0 printed; 1 stdout refused the rendering, as "<command>: could not print
 
 `
 
-// stringList is a flag given once per value, kept in the order given.
 type stringList []string
 
 func (l *stringList) String() string { return strings.Join(*l, " ") }
@@ -49,19 +48,15 @@ func (l *stringList) Set(value string) error {
 	return nil
 }
 
-// subcommand is one subcommand's flag set and the problems it reports.
 type subcommand struct {
 	fs         *flag.FlagSet
 	stderr     io.Writer
-	flags      map[string]string // the flag that sets each component input
-	printUsage func()            // writes the subcommand's synopsis and flags to stderr
+	flags      map[string]string
+	printUsage func()
 }
 
 func newSubcommand(name, synopsis string, stderr io.Writer, flags map[string]string) *subcommand {
 	fs := flag.NewFlagSet("envoy-infra render "+name, flag.ContinueOnError)
-	// The flag package's own messages quote an undefined flag word whole and a value it cannot
-	// parse, and a seed pasted there would be that word or value, so Parse writes nowhere and parse
-	// reports each problem itself, as `envoy-infra seed` does.
 	fs.SetOutput(io.Discard)
 	fs.Usage = func() {}
 	s := &subcommand{fs: fs, stderr: stderr, flags: flags}
@@ -74,19 +69,12 @@ func newSubcommand(name, synopsis string, stderr io.Writer, flags map[string]str
 	return s
 }
 
-// usage reports a usage error, then the subcommand's usage, and returns its exit code.
 func (s *subcommand) usage(problem string) int {
 	stderrf(s.stderr, "%s: %s\n", s.fs.Name(), problem)
 	s.printUsage()
 	return 2
 }
 
-// parse parses args and checks that each of required was given. It returns the flags given, and
-// the exit code when the command must stop: 0 after --help, 2 on a usage error or a refusal.
-//
-// Every flag's value reaches the rendering this command prints, and the refusals of core and
-// rendering quote values, so a value that holds an nkey seed (bus.HoldsSeed), whole or
-// inside it, is refused before anything reads it, naming the flags and never the value.
 func (s *subcommand) parse(args []string, required ...string) (map[string]bool, int, bool) {
 	if err := s.fs.Parse(args); err != nil {
 		switch {
@@ -94,7 +82,6 @@ func (s *subcommand) parse(args []string, required ...string) (map[string]bool, 
 			s.printUsage()
 			return nil, 0, true
 		case strings.HasPrefix(err.Error(), "flag needs an argument: -"):
-			// The flag package says this only of a flag it defines, so the name is one of ours.
 			return nil, s.usage(err.Error()), true
 		}
 		if name := flagerr.Malformed(s.fs, err); name != "" {
@@ -125,13 +112,11 @@ func (s *subcommand) parse(args []string, required ...string) (map[string]bool, 
 	return given, 0, false
 }
 
-// refused reports a refusal of the value the flag name sets and returns its exit code.
 func (s *subcommand) refused(name string, err error) int {
 	stderrf(s.stderr, "refused: --%s: %v\n", name, err)
 	return 2
 }
 
-// print exits 1 when stdout refuses the rendering: a rendering the caller did not receive is none.
 func (s *subcommand) print(stdout io.Writer, text string) int {
 	_, err := io.WriteString(stdout, text)
 	return s.printResult(err)
@@ -145,15 +130,10 @@ func (s *subcommand) printResult(err error) int {
 	return 0
 }
 
-// stderrf drops a failed write: stderr is where a failure is reported, so it has nowhere else to
-// go, and the exit code still carries the outcome.
 func stderrf(stderr io.Writer, format string, args ...any) {
 	_, _ = fmt.Fprintf(stderr, format, args...)
 }
 
-// refusedInput reports the component's refusal of one of its inputs, naming the flag that set it,
-// and returns its exit code. Every refusal the component shares with this command is a
-// core.InputError naming an input one of the subcommand's flags sets.
 func (s *subcommand) refusedInput(err error) int {
 	var refused *core.InputError
 	if !errors.As(err, &refused) {
@@ -215,14 +195,9 @@ func natsStartScript(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return s.refused("authorization-file", err)
 	}
-	// The file's names, subjects and keys reach the script and the refusals below, which quote
-	// them, so a seed anywhere in it is refused first, naming where it is and never the value.
 	if err := fileSeed(text); err != nil {
 		return s.refused("authorization-file", err)
 	}
-	// encoding/json matches each key to the core.Authorization field whose JSON key, the schema's
-	// property name of the aws:Authorization input, it equals in any letter case, and refuses a key
-	// no field has; spelledAsSchema then refuses a key in another case.
 	var authorization core.Authorization
 	decoder := json.NewDecoder(bytes.NewReader(text))
 	decoder.DisallowUnknownFields()
@@ -310,10 +285,6 @@ func webhookListenerEnv(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return s.refusedInput(err)
 	}
-	// The component writes each value into its JSON, where a line break is escaped; a line of
-	// this output would end there. machineId, natsUrls and listenHost are refused any control
-	// character above, as the component refuses them (core.ListenerConfig's Check and Env),
-	// so only the values core does not check are checked here.
 	for _, value := range []struct{ flag, value string }{
 		{"mention-trigger", mentionTrigger},
 		{"reviewer-app-id", reviewerAppID},
@@ -362,14 +333,11 @@ func metricFilters(args []string, stdout, stderr io.Writer) int {
 	encoder.SetEscapeHTML(false)
 	encoder.SetIndent("", "  ")
 	if err := encoder.Encode(filters); err != nil {
-		panic(fmt.Sprintf("%s: encoding the filters: %v", s.fs.Name(), err)) // a []rendering.MetricFilter always encodes
+		panic(fmt.Sprintf("%s: encoding the filters: %v", s.fs.Name(), err))
 	}
 	return s.print(stdout, out.String())
 }
 
-// spelledAsSchema refuses a key of the JSON value text, which decoded was decoded from, that is
-// spelled otherwise than its field's JSON key. decoded encodes with every field's key, so each key
-// of text must be one of the keys at its place there.
 func spelledAsSchema(text []byte, decoded any) error {
 	canonical, err := json.Marshal(decoded)
 	if err != nil {
@@ -385,8 +353,6 @@ func spelledAsSchema(text []byte, decoded any) error {
 	return sameKeys("", given, want)
 }
 
-// sameKeys refuses the first key of given, a JSON value at path, that want has no key of that
-// spelling for at the same place.
 func sameKeys(path string, given, want any) error {
 	switch g := given.(type) {
 	case map[string]any:
@@ -423,9 +389,6 @@ func sameKeys(path string, given, want any) error {
 	return nil
 }
 
-// fileSeed refuses a JSON file text that holds an nkey seed (bus.HoldsSeed), naming the field
-// it is in: a key's path ends at its object, so the refusal never quotes the key. A seed the file
-// holds outside any string or key, or in a file that is no JSON value, is refused naming no field.
 func fileSeed(text []byte) error {
 	var value any
 	if json.Unmarshal(text, &value) == nil {
@@ -446,8 +409,6 @@ func fileSeed(text []byte) error {
 	return nil
 }
 
-// seedAt returns where in value, a decoded JSON value at path, a key or a string holds a seed, and
-// whether it is a key. It reads an object's keys in sorted order.
 func seedAt(path string, value any) (string, bool, bool) {
 	switch v := value.(type) {
 	case string:

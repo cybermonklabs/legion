@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-// Projected prose replaces lone CRs with LF but preserves CRLF pairs. Rows, fact digests and
-// display-tree keys must agree on that text. CR-free and CRLF-only notes keep the digests of the
-// original parsed components. Snapshots retain the committed bytes, projection leaves the caller's
-// model unchanged, and repeated imports leave component facts unchanged.
 func TestAnImportProjectsProseWithItsLoneCRsAsLineFeeds(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -24,8 +20,6 @@ func TestAnImportProjectsProseWithItsLoneCRsAsLineFeeds(t *testing.T) {
 		"crlf.md":  "---\r\ntitle: Windows\r\n---\r\nThe Windows note.\r\nIts second line.\r\n",
 		"mixed.md": "---\ntitle: Mixed\n---\nThe mixed note.\rIts second line.\r\nIts last.\r",
 	}
-	// The prose each component's row holds: the controls' as notes.Parse reads it, and mixed's with
-	// each lone CR, the last one included, a line feed and its CR LF kept.
 	want := map[string]string{
 		"plain": "The plain note.\nIts second line.\n",
 		"crlf":  "The Windows note.\r\nIts second line.\r\n",
@@ -92,8 +86,6 @@ func TestAnImportProjectsProseWithItsLoneCRsAsLineFeeds(t *testing.T) {
 	if stored := storedProse(); !reflect.DeepEqual(stored, want) {
 		t.Errorf("the components' rows hold the prose %q, want %q", stored, want)
 	}
-	// Reproject the same commit through the boundary that takes a caller-owned model. The snapshot
-	// is reused and the model must retain the prose notes.Parse read, including mixed's lone CRs.
 	source, err := importer.loadSourceByRepo(ctx, "CORE", archRepo)
 	if err != nil {
 		t.Fatalf("load the source for a repeated projection: %v", err)
@@ -148,7 +140,6 @@ func TestAnImportProjectsProseWithItsLoneCRsAsLineFeeds(t *testing.T) {
 		t.Errorf("the table holds a display tree of mixed's prose as committed, %q, which no row holds", mixedAsRead)
 	}
 
-	// The same files at another commit, projected again in full: every row and fact as it was.
 	importAt(commitTwo)
 	if stored := storedProse(); !reflect.DeepEqual(stored, want) {
 		t.Errorf("the components' rows hold the prose %q after the import again, want %q", stored, want)

@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# Run in the builds Job as the evaluation account, against the copy that corpus-copy.sh
-# restores there. Compare search latency between a base checkout (usually main) and this one
-# on the same copy. Compile internal/dispatch/api's tests in each and run TestSearchLatencyOnCorpus
-# alternately so both see the same machine load. Print every run's p50 and p95. Exit 1 when this
-# checkout's median p95 is more than 10% above the base's.
 set -euo pipefail
 
 if (($# < 1 || $# > 2)); then
@@ -23,8 +18,6 @@ trap 'rm -rf "$workdir"' EXIT
 (cd "$base_envoy" && go test -c -o "${workdir}/base.test" ./internal/dispatch/api)
 (cd "$head_envoy" && go test -c -o "${workdir}/head.test" ./internal/dispatch/api)
 
-# Appends one run's "p50=<duration> p95=<duration>" line to runs.txt, read whether or not the test
-# passed: an older checkout's test also fails on an absolute bound after logging it.
 measure() {
   local round="$1" name="$2" envoy="$3" measured
   (cd "${envoy}/internal/dispatch/api" && "${workdir}/${name}.test" -test.run '^TestSearchLatencyOnCorpus$' -test.count=1 -test.v) \

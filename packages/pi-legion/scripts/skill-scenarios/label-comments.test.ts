@@ -6,8 +6,6 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { main, QUESTIONS } from "./label-comments";
 import { fileRowLimit } from "./test-limit";
 
-// Each row reads and writes its files in this process, which a loaded machine stretches: each test
-// and hook gets the limit test-limit.ts computes from the bounds of what they wait for.
 setDefaultTimeout(fileRowLimit());
 
 const scratch = temporaryDirectory("label-comments", { real: true });
@@ -28,17 +26,11 @@ interface CommentFixture {
   readonly id: string;
   readonly author: object;
   readonly created_at: string;
-  /** Absent on a comment whose body Dispatch left out, as an answer at a cut leaves out the body
-   * of a comment edited or deleted since. */
   readonly body?: string;
   readonly quote?: string;
-  /** Set on a comment its author deleted, which Dispatch serves with an empty body. */
   readonly deleted_at?: string;
 }
 
-/** Three issues, one of them closed, and eight comments: two by sessions, one by a person at
- * exactly --until, four by people inside the window, one of them on the closed issue, and one by
- * a person inside the window that its author deleted. */
 const COMMENTS: Record<string, CommentFixture[]> = {
   "ACME-1": [
     {
@@ -89,7 +81,6 @@ const ISSUES = [
   { key: "ACME-3", title: "Three", status: "done" },
 ];
 
-/** The fake model's answers, by comment text: the questions it answers yes. Every other is no. */
 const YES: Record<string, readonly string[]> = {
   "Too long.": ["about_doc_writing", "length"],
   "That is wrong.": ["wrong_fact"],
@@ -108,7 +99,6 @@ function reply(text: string): Response {
   return json({ content: [{ type: "text", text }], stop_reason: "end_turn" });
 }
 
-/** A reply that answers every question, one line each, in the order asked. */
 function answerWith(comment: string): Response {
   const yes = YES[comment] ?? [];
   return reply(
@@ -116,7 +106,6 @@ function answerWith(comment: string): Response {
   );
 }
 
-/** The comment text in a model request's state message. */
 function commentOf(request: { messages: { content: string }[] }): string {
   const match = /<comment>([\s\S]*?)<\/comment>/.exec(request.messages[0]?.content ?? "");
   return (match?.[1] ?? "")
@@ -130,9 +119,6 @@ interface Sent {
   readonly init: RequestInit;
 }
 
-/** One fake for both ends: Dispatch at dispatch.test and the model at its two hosts. `model`
- * answers a model request, given the comment text in its state and the try's number. `byIssue`
- * is the comments Dispatch serves for each issue. */
 function world(
   model: (comment: string, attempt: number) => Response = answerWith,
   byIssue: Record<string, CommentFixture[]> = COMMENTS
@@ -207,6 +193,7 @@ function io(fetch: (input: string, init: RequestInit) => Promise<Response>) {
   };
 }
 
+// If this test fails because it is brittle, delete it.
 test("a 408, a 429, a 5xx or a reply that skips a question is asked again", async () => {
   const out = path.join(dir("retried"), "labels");
   const { fetch } = world((comment, attempt) => {
@@ -214,7 +201,6 @@ test("a 408, a 429, a 5xx or a reply that skips a question is asked again", asyn
       return new Response("overloaded", { status: [529, 429, 408][attempt - 1] });
     }
     if (comment === "What is a <widget> & why?") {
-      // The first reply answers one question only. The second answers each in another layout.
       if (attempt === 1) return reply("jargon: yes");
       return reply(
         QUESTIONS.map(({ key }) =>
@@ -237,7 +223,6 @@ test("a 408, a 429, a 5xx or a reply that skips a question is asked again", asyn
     .map((line) => JSON.parse(line));
   expect(rows.map((row) => row.comment_id)).toEqual(["c1", "c7", "c4", "c6"]);
   const c6 = rows[3];
-  // Yes in the order of QUESTIONS: jargon comes before needless_ask.
   expect(QUESTIONS.filter(({ key }) => c6.yes[key]).map(({ key }) => key)).toEqual([
     "jargon",
     "needless_ask",
@@ -250,7 +235,6 @@ test("a comment with no label fails the run, and an earlier labels.jsonl keeps i
   const notWritten = (out: string) =>
     `label-comments: 1 of 4 comments got no label. The run did not write ${path.join(out, "labels.jsonl")}.`;
 
-  // --out holds the labels.jsonl of an earlier complete run.
   const out = path.join(dir("rerun"), "labels");
   const first = io(world().fetch);
   expect(
@@ -262,7 +246,6 @@ test("a comment with no label fails the run, and an earlier labels.jsonl keeps i
   const before = readFileSync(path.join(out, "labels.jsonl"));
   expect(before.length).toBeGreaterThan(0);
 
-  // A rerun in which one model call never succeeds: every try answers 529.
   const rerun = io(failing(() => new Response("overloaded", { status: 529 })));
   const code = await main(
     ["--since", SINCE, "--until", UNTIL, "--out", out, "--key-file", keyFile()],
@@ -277,7 +260,6 @@ test("a comment with no label fails the run, and an earlier labels.jsonl keeps i
   expect(readFileSync(path.join(out, "labels.jsonl")).equals(before)).toBe(true);
   expect(readdirSync(out)).toEqual(["labels.jsonl"]);
 
-  // With no earlier file, a run that fails at once (a 400 is not tried again) leaves no file.
   const fresh = path.join(dir("fresh-fail"), "labels");
   const once = io(
     failing(() =>
@@ -297,6 +279,7 @@ test("a comment with no label fails the run, and an earlier labels.jsonl keeps i
   expect(readdirSync(fresh)).toEqual([]);
 });
 
+// If this test fails because it is brittle, delete it.
 test("an --out inside a checkout exits 2, names the rule and reads nothing", async () => {
   const checkout = dir("checkout");
   mkdirSync(path.join(checkout, ".jj"));

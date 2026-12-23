@@ -20,10 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// BenchmarkReap times one interest reaper pass over n live sessions, each with an interest and a
-// session entry, with the liveness check the listener's reaper passes (main.go's StartReaper call).
-// One case also has 20,000 stopped rows with ten topics each. The live sessions and the stopped
-// rows still within their retention are kept, so a pass changes nothing and each op is the same pass.
 func BenchmarkReap(b *testing.B) {
 	for _, n := range []int{400, 1000, 3000} {
 		b.Run(fmt.Sprintf("n=%d", n), func(b *testing.B) {
@@ -33,8 +29,6 @@ func BenchmarkReap(b *testing.B) {
 	b.Run("n=3000/stopped=20000", func(b *testing.B) { benchmarkReap(b, 3000, 20000) })
 }
 
-// benchmarkReap seeds n live sessions and stopped rows past the grace allowance but within their
-// retention. It checks the copy has all rows before timing the pass and requires an empty sweep.
 func benchmarkReap(b *testing.B, n, stopped int) {
 	client, err := bus.ConnectOwningStream([]string{testnats.URL(b)}, bus.WithReplicas(1))
 	if err != nil {
@@ -48,8 +42,6 @@ func benchmarkReap(b *testing.B, n, stopped int) {
 		b.Fatalf("open registry: %v", err)
 	}
 	b.Cleanup(registry.StopWatch)
-	// Every session stays live through every pass on a clock that stands still, however long the
-	// benchmark runs, so each pass reaps nothing.
 	sessions, err := session.OpenSessionRegistry(b.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionLogger(quiet),
 		session.WithSessionClock(clocktest.New(time.Now()).Now))
 	if err != nil {
@@ -75,8 +67,6 @@ func benchmarkReap(b *testing.B, n, stopped int) {
 	}
 	stoppedAt := time.Now().Add(-time.Hour).UnixMilli()
 
-	// Register the sessions from a few goroutines, so setup does not wait out 2n round trips one
-	// after another. A worker that fails keeps draining ids, so the feed below never blocks.
 	const workers = 16
 	ids := make(chan string)
 	errs := make(chan error, workers)
@@ -131,7 +121,6 @@ func benchmarkReap(b *testing.B, n, stopped int) {
 	if got := sessions.CacheSize(); got != n {
 		b.Fatalf("session cache holds %d sessions, want %d", got, n)
 	}
-	// Complete a scan so the benchmark does not measure a pass over only a fraction of the rows.
 	if stopped != 0 {
 		observer, err := store.Open(b.Context(), client.Conn, store.WithReplicas(1), store.WithLogger(quiet))
 		if err != nil {

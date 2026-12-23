@@ -17,7 +17,6 @@ afterEach(cleanup);
 
 const ASK_ID = "ask-1";
 
-/** An `ask.opened` event of CORE-1 whose question is `question`. */
 function opened(question: string): DispatchEvent {
   return {
     actor: { id: "planner", kind: "session" },
@@ -47,10 +46,6 @@ function opened(question: string): DispatchEvent {
   } as unknown as DispatchEvent;
 }
 
-// An event's line is in no link or button, so the question it quotes is drawn by the renderer
-// as the ask's own record: a `#id` in it names the question of the ask's document and is a link
-// reading as that question, as it is on the ask's card. Drawn as the projection with no record,
-// the line would keep `#q2` as plain words.
 test("a #id in the question an event's line quotes is a link reading as the question it names", async () => {
   const answers = answerQuestionOf("ask", ASK_ID);
   const view = render(

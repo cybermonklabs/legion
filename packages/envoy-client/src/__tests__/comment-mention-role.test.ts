@@ -118,6 +118,7 @@ describe("dispatch comment --mention-role", () => {
     }
   );
 
+  // If this test fails because it is brittle, delete it.
   test.each([
     ["an empty value", ["--mention-role", ""]],
     ["an empty inline value", ["--mention-role="]],

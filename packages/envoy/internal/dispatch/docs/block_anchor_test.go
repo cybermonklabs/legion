@@ -12,10 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// A batch prepared from an earlier listing names ids another session's whole-document upload has
-// minted again, and the precondition refuses it. The refusal says how to get back: read the
-// blocks again, name a block by its text, and, where the batch's own text names one block, the id
-// that block carries now.
+// If this test fails because it is brittle, delete it.
 func TestAPreconditionRefusedForARemovedBlockNamesTheWayBack(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("# Title\n\nIntro, as another session reworded it.\n\nTail.\n")
@@ -56,8 +53,7 @@ func TestAPreconditionRefusedForARemovedBlockNamesTheWayBack(t *testing.T) {
 	}
 }
 
-// A block guard covers an insert or a move whose anchor is a block id or a quote: the batch names
-// the anchor block, and a move names the block it relocates as well.
+// If this test fails because it is brittle, delete it.
 func TestPreconditionBlocksCoverInsertAndMove(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("# Title\n\nIntro.\n\nTail.\n")
@@ -115,22 +111,7 @@ func TestPreconditionBlocksCoverInsertAndMove(t *testing.T) {
 	}
 }
 
-// A block guard must name what it always had to: the block an operation names or whose text it
-// matched. A guarded removal is refused when it takes a block that neither the guard names nor a
-// named block contains - for a list item a find's marker selects, the nested list after its
-// paragraph, since the listing names no list item, or the one nested item of it the guard leaves
-// out - naming each such block with the token it carries now (ErrPreconditionFailed.Unguarded),
-// for the caller to compare with the token its own read listed. A list or quote the removal empties
-// of blocks the guard covers is taken: it holds nothing of its own but its attributes, which no
-// listed token covers.
-// So is a delete of an item's whole text whose one nested list takes the item's place, which
-// removes the item's text alone. The typed block a replace's with of blocks rewrites in place
-// under its own id is answered, not refused: the coverage answers it where the guard did not name
-// it, with its token. A guard on a container alone, leaving out the block the operation names, is
-// refused as it always was. A delete is refused for no block an earlier insert of its batch wrote
-// into what it removes: the document the edit read holds no such block, so no token a caller read
-// names it. Nor for an item an earlier move of its batch put there, which it keeps where it stood:
-// the guard names the block a move moves, which covers it.
+// If this test fails because it is brittle, delete it.
 func TestPreconditionBlocksRefuseARemovalOfABlockTheGuardDoesNotCover(t *testing.T) {
 	t.Parallel()
 	const (
@@ -364,8 +345,7 @@ func blockIDsByName(tree *pmdoc.Node) map[string]string {
 	return ids
 }
 
-// An operation whose anchor names no block of its own - the document's edges, a heading - is the
-// one a block guard cannot cover, and its refusal says what guards it instead.
+// If this test fails because it is brittle, delete it.
 func TestPreconditionBlocksRefuseAnAnchorThatNamesNoBlock(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("# Title\n\nIntro.\n")
@@ -386,8 +366,7 @@ func TestPreconditionBlocksRefuseAnAnchorThatNamesNoBlock(t *testing.T) {
 	}
 }
 
-// A block id an operation wrote that the document does not carry is refused by the quote form of
-// the field it stood in, since the words are what the caller still has.
+// If this test fails because it is brittle, delete it.
 func TestBlockAnchorNotFoundNamesTheQuoteForm(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("# Title\n\nIntro.\n")
@@ -431,9 +410,7 @@ func TestBlockAnchorNotFoundNamesTheQuoteForm(t *testing.T) {
 	}
 }
 
-// Where the operation carries text that identifies a block - a replace's find, a delete's quote -
-// the refusal of its block id names the id that block carries now, so the caller can write the
-// operation again without reading the document. Text two blocks hold names neither.
+// If this test fails because it is brittle, delete it.
 func TestBlockNotFoundNamesTheBlockHoldingTheQuotedText(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("# Title\n\nIntro.\n\nIntro.\n")

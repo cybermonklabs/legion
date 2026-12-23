@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// heldSessionLock takes a connection of leases and the session-level advisory lock key on it.
 func heldSessionLock(t *testing.T, leases duty.Leases, key int64) *pgxpool.Conn {
 	t.Helper()
 	conn, err := leases.Acquire(context.Background())
@@ -30,8 +29,6 @@ func heldSessionLock(t *testing.T, leases duty.Leases, key int64) *pgxpool.Conn 
 	return conn
 }
 
-// requireLockFree waits until a session of the shared pool can take key, which it can once the
-// session that held it unlocked it or ended, and gives it back.
 func requireLockFree(t *testing.T, pool *store.Pool, key int64) {
 	t.Helper()
 	ctx := context.Background()
@@ -52,8 +49,6 @@ func requireLockFree(t *testing.T, pool *store.Pool, key int64) {
 	}
 }
 
-// requireConnections waits for the pool to hold total connections, idle of them idle: a
-// connection released closed is destroyed by the pool on a goroutine of its own.
 func requireConnections(t *testing.T, leases interface{ Stat() *pgxpool.Stat }, total, idle int32, why string) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the pool after FreeSessionLock to hold total %d, idle %d: %s", total, idle, why), func() (string, bool) {
@@ -62,7 +57,6 @@ func requireConnections(t *testing.T, leases interface{ Stat() *pgxpool.Stat }, 
 	})
 }
 
-// An unlock Postgres confirms gives the lock back and the connection back to its pool.
 func TestFreeSessionLockReturnsTheConnectionOnceItsUnlockAnsweredTrue(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -76,8 +70,6 @@ func TestFreeSessionLockReturnsTheConnectionOnceItsUnlockAnsweredTrue(t *testing
 	requireLockFree(t, database.Pool, 7001)
 }
 
-// An unlock that answers false leaves what the session holds unknown, so the connection is closed
-// rather than returned, and the lock it did hold goes with the session.
 func TestFreeSessionLockClosesTheConnectionWhenItsUnlockAnsweredFalse(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -92,11 +84,6 @@ func TestFreeSessionLockClosesTheConnectionWhenItsUnlockAnsweredFalse(t *testing
 	requireLockFree(t, database.Pool, 7002)
 }
 
-// An unlock that does not answer fails when the caller's clock reaches LeaseCallTimeout. The
-// failed connection is destroyed rather than returned to the pool, and its lock is freed.
-// Before advancing the fake clock, the test reads that the backend is in pg_sleep for the unlock.
-// A cancel that reaches the backend while it is idle is ignored, so the backend would keep the
-// lock for the full sleep.
 func TestFreeSessionLockBoundsAnUnlockThatDoesNotAnswer(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -134,9 +121,6 @@ func TestFreeSessionLockBoundsAnUnlockThatDoesNotAnswer(t *testing.T) {
 	requireLockFree(t, database.Pool, 7003)
 }
 
-// A connection closed before the unlock - by a statement whose context ended - has nothing to
-// unlock: its locks go with its session. FreeSessionLock gives it back, which destroys it, and
-// says so with ErrSessionClosed, so a caller whose own statement ended it can stay quiet.
 func TestFreeSessionLockAnswersErrSessionClosedForAConnectionAlreadyClosed(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

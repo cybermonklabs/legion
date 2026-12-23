@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// decodedWhoamiOrigins parses response as a JSON object and returns its origins array (nil when
-// absent) and whether the "origins" key appeared at all.
 func decodedWhoamiOrigins(t *testing.T, what string, response *httptest.ResponseRecorder) ([]string, bool) {
 	t.Helper()
 	if response.Code != http.StatusOK {
@@ -33,11 +31,6 @@ func decodedWhoamiOrigins(t *testing.T, what string, response *httptest.Response
 	return origins, true
 }
 
-// TestTheAPIWhoamiNamesTheOriginsAuthWhoamiNames (R10, D14): GET /api/v1/whoami writes the list
-// DepsInput.WhoamiOrigins holds (wired from the router's origin table in routes; held against GET
-// /auth/whoami by routes' TestTheAPIWhoamiMatchesAuthWhoamiThroughTheRouter) at every Host on both
-// its user and its agent forms, and no "origins" key where it is unset, as the router leaves it
-// with neither list set, so a server at one address answers as it always did.
 func TestTheAPIWhoamiNamesTheOriginsAuthWhoamiNames(t *testing.T) {
 	t.Parallel()
 	const (

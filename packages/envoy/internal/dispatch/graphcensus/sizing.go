@@ -13,44 +13,23 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// sizingWindowDays is how far back the sizing reads a rate. Four weeks covers every weekly
-// rhythm a working week has, and is short enough that a database's distant past does not hold
-// its current rate down.
 const sizingWindowDays = 28
 
-// sizingYearDays is how far ahead the sizing projects: one year.
 const sizingYearDays = 365
 
-// measurableRows is the fewest rows a table may hold for its own bytes-a-row to be worth
-// reading. Below it a table is mostly its indexes' empty pages and its own catalog overhead,
-// and the figure that comes out of dividing its size by its rows is tens of times the real one.
 const measurableRows = 10_000
 
-// measuredBytesARow is the bytes a row measured for this change on this pod's
-// PostgreSQL 18.6, used where a store table is too small to measure its own. measuredFrom is
-// where it came from, printed beside every figure that uses it so nobody reads it as this
-// database's own measurement.
 const (
 	measuredBytesARow int64 = 783
 	measuredFrom            = "1,050,010 tuples at pg_total_relation_size 822,673,408 bytes" +
 		" on PostgreSQL 18.6, table, seven indexes and TOAST"
 )
 
-// sizingWindow is the window every rate is read over, spliced into each statement from
-// sizingWindowDays so the SQL and the divisor the Go side applies cannot read two windows.
 var sizingWindow = fmt.Sprintf("now() - interval '%d days'", sizingWindowDays)
 
 var eventRateQuery = fmt.Sprintf(`select type, count(*) / %d.0 as per_day
 	from events where created_at > %s group by type order by 2 desc`, sizingWindowDays, sizingWindow)
 
-// branchTables are the tables the migrations of this branch touch, each with whether the
-// migration alters a relation that already held rows. graph_nodes and graph_tuples are created
-// by 20261109013400 and written by 20261109051232, and block_index_event_cursors and
-// graph_backfill_horizon are created by 20261118115645 and altered by 20261120122600 in the same
-// release, before any build writes a row of them, so no existing row is rewritten for them;
-// document_blocks, block_refs and comments are altered by 20261109022248,
-// server_build_announcements by 20261115051200 and document_block_versions by 20261116221539 and
-// 20261120122600.
 var branchTables = []struct {
 	name    string
 	altered bool
@@ -76,14 +55,9 @@ type TableSize struct {
 	Altered bool
 	Rows    int64
 	Bytes   int64
-	// Held is false for a table the database does not have, which is a database older than
-	// this branch's migrations.
-	Held bool
+	Held    bool
 }
 
-// StoreTableGrowth is one of the two store tables projected forward: what it holds now, how
-// many rows a day the kinds above put in it, the bytes a row it is measured at and where that
-// figure came from, and the size it reaches in a year.
 type StoreTableGrowth struct {
 	Name            string
 	Bytes, Rows     int64
@@ -93,9 +67,6 @@ type StoreTableGrowth struct {
 	YearBytes       int64
 }
 
-// SizingReport is what the sizing pass read. Every figure in it comes from a count or from a
-// timestamp the database already holds, so two runs over one unchanged database print the same
-// report. It refuses nothing.
 type SizingReport struct {
 	Events  []EventRate
 	Tables  []TableSize
@@ -104,17 +75,6 @@ type SizingReport struct {
 	Backlog BlockIndexBacklog
 }
 
-// readSizing reads the growth pass in the census's own snapshot: the write rate by kind over
-// the last 28 days of events, the size of every table this branch's migrations touch, the
-// tuples and nodes a write of each kind states, where graph_tuples and graph_nodes reach in a
-// year at the rate the database has been written at, and what the block-index reconciliation
-// still owes documents.
-//
-// The sizing migrates nothing (`census --store --sizing`), so it can read a database this build's
-// migrations have not reached, as the release before left it. So the form its document versions
-// are stored in is read once from the catalogue (versions.ReadForm), and each read of a version's
-// text, the replay of the moved parents and the backlog's dates, is written for that form: on a
-// database without the version form's table it is the release before's own SQL.
 func readSizing(ctx context.Context, tx pgx.Tx) (*SizingReport, error) {
 	report := &SizingReport{}
 	form, err := versions.ReadForm(ctx, tx)
@@ -126,11 +86,6 @@ func readSizing(ctx context.Context, tx pgx.Tx) (*SizingReport, error) {
 		return nil, err
 	}
 	report.Events = events
-	// Each branch table is measured once, and the growth projection below reads the two store
-	// tables out of this map rather than measuring them again: readTableSize is a
-	// pg_total_relation_size and a full count(*), and the two it would repeat are the largest
-	// tables of the branch. The snapshot is the one repeatable-read transaction's, so the
-	// figures the two passes print are the same figures.
 	sizes := make(map[string]TableSize, len(branchTables))
 	for _, table := range branchTables {
 		size, err := readTableSize(ctx, tx, table.name)
@@ -179,10 +134,6 @@ func readSizing(ctx context.Context, tx pgx.Tx) (*SizingReport, error) {
 	return report, nil
 }
 
-// bytesARow is the bytes one row of a store table costs, table, indexes and TOAST: measured
-// from the table itself where it holds enough rows for that to mean anything, and otherwise the
-// figure measured for this work, which the report names as borrowed. graph_nodes carries two
-// indexes where graph_tuples carries seven, so the borrowed figure over-states a node.
 func bytesARow(size TableSize) (int64, string) {
 	if size.Held && size.Rows >= measurableRows {
 		return size.Bytes / size.Rows, "measured from this database"
@@ -208,9 +159,6 @@ func readEventRates(ctx context.Context, tx pgx.Tx) ([]EventRate, error) {
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the write rate by kind: %w", err)
 	}
-	// The statement orders by rate alone, so two types written the same number of times come
-	// back in whatever order the plan produced them. The report orders the ties by name, so
-	// two runs over one unchanged database print one output.
 	sort.SliceStable(rates, func(i, j int) bool {
 		if rates[i].PerDay != rates[j].PerDay {
 			return rates[i].PerDay > rates[j].PerDay
@@ -220,9 +168,6 @@ func readEventRates(ctx context.Context, tx pgx.Tx) ([]EventRate, error) {
 	return rates, nil
 }
 
-// readTableSize reads one table's rows and its total relation size. A table the database does
-// not have answers nothing held rather than failing: a census of a database older than this
-// branch's migrations says which tables are missing.
 func readTableSize(ctx context.Context, tx pgx.Tx, name string) (TableSize, error) {
 	size := TableSize{Name: name}
 	var oid *uint32
@@ -242,9 +187,6 @@ func readTableSize(ctx context.Context, tx pgx.Tx, name string) (TableSize, erro
 	return size, nil
 }
 
-// Write prints the sizing, one `census: sizing ` line per fact, so a driver can look for the
-// line it wants by its leading fields. It refuses nothing, so its last line is always
-// `census: sizing ok`.
 func (s *SizingReport) Write(w io.Writer) {
 	fmt.Fprintf(w, "census: sizing window_days=%d year_days=%d\n", sizingWindowDays, sizingYearDays)
 	for _, rate := range s.Events {
@@ -265,8 +207,6 @@ func (s *SizingReport) Write(w io.Writer) {
 		fmt.Fprintf(w, "census: sizing tuples-a-write kind=%s tuples=%d nodes=%d rows_a_day=%.2f"+
 			" tuples_a_day=%.2f nodes_a_day=%.2f driver=%s\n",
 			kind.Name, kind.Tuples, kind.Nodes, kind.RowsADay, kind.TuplesADay, kind.NodeRowsADay, kind.Driver)
-		// The share has a line of its own, so the line above keeps the fields a driver reads it by.
-		// An assumed term says so on it, so nobody reads its writes as the window's own.
 		note := ""
 		switch {
 		case kind.Name == movedParents:
@@ -284,9 +224,6 @@ func (s *SizingReport) Write(w io.Writer) {
 		fmt.Fprintf(w, "census: sizing year table=%s bytes_now=%d bytes_at_a_year=%d\n",
 			growth.Name, growth.Bytes, growth.YearBytes)
 	}
-	// The backlog of the reconciliation that defers a large document's block index: a loop
-	// that falls behind owes more documents and owes them for longer, and nothing else in this
-	// report would say so. Two lines, so a driver can read the count without parsing the age.
 	fmt.Fprintf(w, "census: sizing backlog owed_documents=%d dated_by=%s\n",
 		s.Backlog.Documents, backlogDatedBy)
 	fmt.Fprintf(w, "census: sizing backlog oldest_owed_at=%s oldest_owed_age_seconds=%.2f against=%s\n",

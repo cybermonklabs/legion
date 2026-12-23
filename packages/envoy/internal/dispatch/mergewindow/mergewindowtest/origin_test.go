@@ -12,14 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
-// TestMain runs the tests through Main.
 func TestMain(m *testing.M) { os.Exit(mergewindowtest.Main(m)) }
 
-// Each origin is a test's own copy of the binary's one origin: what one origin's test pushes,
-// serves or moves aside reaches no other origin, made before the change or after it, and the copy
-// keeps the configuration origin.sh gives the repository. Neither the origin's repository nor a
-// clone holds a description file, which only git's template directory writes: the fixture's git
-// reads no template directory, a host path outside the inputs a test target declares.
 func TestEachOriginIsItsTestsOwnCopy(t *testing.T) {
 	t.Parallel()
 	a, b := mergewindowtest.NewOrigin(t), mergewindowtest.NewOrigin(t)
@@ -73,8 +67,6 @@ func TestEachOriginIsItsTestsOwnCopy(t *testing.T) {
 	b.Clone(t)
 }
 
-// git runs git in dir, a directory of the test's, under o's whole environment, and answers its
-// trimmed output and its error: a refusal is an answer here, where Origin.Git fails the test.
 func git(o *mergewindowtest.Origin, dir string, args ...string) (string, error) {
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir

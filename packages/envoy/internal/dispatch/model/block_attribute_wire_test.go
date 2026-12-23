@@ -5,12 +5,6 @@ import (
 	"testing"
 )
 
-// A minutes attribute's value travels as the JSON number of the count its producer read (Minutes,
-// which pmdoc gives as plain digits), whatever spelling its opening line holds (Value), and every
-// other value as a JSON string, a string that spells a number among them; a Go reader reads either
-// back as text. MarshalJSON reads no spelling itself: a value whose producer gave no count travels
-// as Value's string, whatever its kind. A reader holds an absent value or a null as "" and refuses
-// a value that is neither a string nor a number.
 func TestBlockAttributeValueWire(t *testing.T) {
 	for _, tc := range []struct {
 		value BlockAttributeValue

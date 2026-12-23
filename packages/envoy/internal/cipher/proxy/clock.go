@@ -1,9 +1,3 @@
-// packages/envoy/internal/cipher/proxy/clock.go
-// The clock the proxy's certificate authority signs leaves and renews its intermediate by: the
-// system's in every deployment, and on the local stack the system's moved by an offset a file
-// holds (BROKER_PROXY_TEST_CLOCK_OFFSET_FILE), so a check drives days of one running broker's
-// life - its renewal at 5 days, a leaf at 6 days and 12 hours - without waiting them out, and
-// without a restart, which would make the pod a new key and so a new intermediate.
 package proxy
 
 import (

@@ -229,15 +229,6 @@ func versionAnchorRefreshTrips(t *testing.T, changed int) int {
 	return trips
 }
 
-// A version write refreshes every open anchor of its document against the version's tree, and
-// each anchor whose quote changed is written back with an event of its own, all while the
-// transaction holds its owner's row lock, which every event writer of that issue waits for
-// (events/broker.go). One after another, each changed anchor costs an update, a reload of its row
-// and an event append: about seven round trips under that lock for each. Written together, one
-// update per table and one batch of events, the round trips the lock is held for do not grow with
-// the number of anchors that changed: two changed anchors, the ask and a comment, so both tables
-// are written, cost what twenty do. And what the version leaves - the rows, the events, their
-// order among the issue's events - is what it was.
 func TestAVersionWritesChangedAnchorsInRoundTripsThatDoNotGrowWithTheirCount(t *testing.T) {
 	t.Parallel()
 	two := versionAnchorRefreshTrips(t, 2)

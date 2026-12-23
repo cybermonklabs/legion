@@ -21,8 +21,6 @@ const PACKAGE_ROOT = path.resolve(import.meta.dir, "..");
 const REPO_ROOT = path.resolve(PACKAGE_ROOT, "../..");
 const work = temporaryDirectory("pi-legion-role-skills");
 
-/** compound-engineering's ce-dogfood as this plugin bundles it: a skill of the tester's row whose
- *  release keeps it for a person's command. */
 const DOGFOOD = path.join(
   PACKAGE_ROOT,
   "node_modules",
@@ -31,6 +29,7 @@ const DOGFOOD = path.join(
   "ce-dogfood"
 );
 
+// If this test fails because it is brittle, delete it.
 test("each kind of session takes its role's row, and a session that is no role takes Legion's own skills alone", () => {
   expect(sessionSkills({ kind: "controller" })).toEqual({
     key: "controller",
@@ -40,7 +39,6 @@ test("each kind of session takes its role's row, and a session that is no role t
     key: "architect",
     skills: roleSkills("architect"),
   });
-  // A sub-architect is a phase worker on the architect role.
   expect(
     sessionSkills({ kind: "phase-worker", role: "architect", tree: "ACME-1", issue: "ACME-2" })
   ).toEqual({ key: "architect", skills: roleSkills("architect") });
@@ -71,7 +69,6 @@ test("a role's skill collection always contains its rebuilt row and is reused", 
 test("in a checkout, Legion's skills come from the repository's skills/ and each package's from its installed release", () => {
   expect(legionSkillsRoot(PACKAGE_ROOT)).toBe(path.join(REPO_ROOT, "skills"));
   const found = skillDirectories(PACKAGE_ROOT, everyRowSkills());
-  // Not vacuous: one directory for each skill some row names.
   const named = Object.values(everyRowSkills()).flat();
   expect(found.map(({ name }) => name).sort()).toEqual([...named].sort());
   for (const { name, source, dir } of found) {
@@ -84,12 +81,14 @@ test("in a checkout, Legion's skills come from the repository's skills/ and each
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("a packed plugin's Legion skills are the ones its prepack staged into dist/skills", () => {
   const root = path.join(work, "packed");
   mkdirSync(path.join(root, "dist", "skills"), { recursive: true });
   expect(legionSkillsRoot(root)).toBe(path.join(root, "dist", "skills"));
 });
 
+// If this test fails because it is brittle, delete it.
 test("a skill of a row its plugin does not hold is refused, naming the skill and where it looked", () => {
   const root = path.join(work, "missing");
   mkdirSync(path.join(root, "dist", "skills", "legion-fast-feedback"), { recursive: true });
@@ -107,6 +106,7 @@ test("a skill of a row its plugin does not hold is refused, naming the skill and
   );
 });
 
+// If this test fails because it is brittle, delete it.
 test("a same-named skill from another source keeps model invocation disabled", () => {
   const root = path.join(work, "provider");
   const legion = path.join(root, "dist", "skills", "ce-dogfood");
@@ -144,7 +144,6 @@ test("a release whose skill the model may invoke holds no disable-model-invocati
   const collections = new SkillCollections(root, path.join(work, "unmarked-collections"));
   try {
     const row = { legion: [], superpowers: [], "compound-engineering": ["ce-dogfood"] };
-    // The second ask is refused for the same reason: the first made nothing half-way.
     for (const ask of ["first", "second"]) {
       expect(() => collections.collection("tester", row), ask).toThrow(path.join(dir, "SKILL.md"));
     }
@@ -168,6 +167,7 @@ test("disposing removes every collection, its views among them, and leaves each 
   expect(existsSync(path.join(DOGFOOD, "references", "phases.md"))).toBe(true);
 });
 
+// If this test fails because it is brittle, delete it.
 test("two sources naming one skill in a row are refused, since one directory can hold one link of a name", () => {
   const collections = new SkillCollections(PACKAGE_ROOT, path.join(work, "clash"));
   try {

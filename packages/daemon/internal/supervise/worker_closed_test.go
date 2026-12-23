@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// The shim forwards the first frame and holds a second send of the same delivery until its answer.
 func TestClosedSendCanBeConfirmedOrRefused(t *testing.T) {
 	for _, scenario := range []string{"held send times out", "held send accepted", "replayed refusal"} {
 		t.Run(scenario, func(t *testing.T) {

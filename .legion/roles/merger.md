@@ -17,13 +17,12 @@
   An answer that names a holder last seen within the hour, live or unresponsive, means this case, and the answer `no holder for role infra-7964-train` with the reason `unclaimed` means the next case.
   On a gone holder (last seen over an hour ago), or on any other failed read, take no queue step and tell the architect once, with the read.
   Take step 1's cases with this case in place of steps 2 and 3.
-  Once the issue's architect has accepted the pull request at the head that you read, recorded in Dispatch as the issue's checks require, send the holder this line alone with `envoy_send`, once for each head and again only when the role names another holder: `#<number> at <full head>: YES by <issue>'s architect, record <Dispatch link of the acceptance>`.
-  Where no Dispatch record accepts the head that you read, such as after your base merge, ask the architect once to accept that head and record it in Dispatch, and send the holder nothing until it does.
-  After the line or the request, call the `legion` tool's `declare_wait` once, with a `waiting_on` that names the train and the head and a `wake_at` at which to read the issue's comments again, and end the turn.
+  Once the issue's architect has accepted the pull request, recorded in Dispatch as the issue's checks require, send the holder this line alone with `envoy_send`, once for each head and again only when the role names another holder: `#<number> at <full head>: YES by <issue>'s architect, record <Dispatch link of the acceptance>`.
+  After the line, call the `legion` tool's `declare_wait` once, with a `waiting_on` that names the train and the head and a `wake_at` at which to read the issue's comments again, and end the turn.
   The train posts the merge commit on the issue when it merges the pull request: at each end of the wait, read the comments again for it, and while the pull request is not merged, declare a new wait.
   Before it merges, the train can push its own merge of `main` onto the head that you sent, a commit whose first parent is that head and whose message starts `Merge main into`: that new head needs no new acceptance and no new line, and step 8 passes on it as on the head that you sent.
   After you send a head, push nothing to it, not even a merge of `main` for step 1's conflict case, until the train or a comment names a conflict or a failed check of it: the train merges each member as its group's run tested it, and takes out of the group a member whose head you move.
-  Then take step 4 for a conflict or step 6 for a failed check, and send the new head once the architect accepts it; the run that the train names is the train's, so rerun none of its jobs.
+  Then take step 4 for a conflict or step 6 for a failed check, and send the new head; the run that the train names is the train's, so rerun none of its jobs.
   Where step 6 shows that the change is not the cause, tell the architect once, with the train's comment or message, then declare the wait above.
   When step 1 reads the pull request merged, go to step 8, then call `handoff_complete` with the merged head.
 
@@ -50,8 +49,8 @@
   When step 1 reads the pull request merged, go to step 8, then call `handoff_complete` with the merged head.
   The wait ends with the merge, not with a run of the `merge-bot` check: the end of each declared wait, at its `wake_at` or sooner at news, is the wake that reads the comments again, and while the pull request is not merged, declare a new one.
 
-- **Heavy runs outside the pod and CI** use the deployment repository's `legion/remote-test/legion-remote-test.sh` at a pushed commit.
-  Read `legion-remote-test.md` beside it, and write no Job runner of your own.
+- **Heavy runs outside the pod and CI:** Run `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` with the full pushed commit ID and test label.
+  Use `"$LEGION_REMOTE_TEST" --help` for other modes instead of writing a Job runner.
 
 - **After a merge of `main` that touched `bun.lock`**, take one side whole.
   Commit what `bun install` writes only when it holds just the lines that the change explains, `lockfileVersion` has not moved, and no entry names a registry other than npm's.

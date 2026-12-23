@@ -8,8 +8,6 @@ import (
 	"time"
 )
 
-// launched renders a walk's renewals the way the rows below write them: the instant each went
-// out and how long it took to fail, and the one that got through.
 func launched(attempts []Attempt) string {
 	parts := make([]string, len(attempts))
 	for i, a := range attempts {
@@ -22,17 +20,6 @@ func launched(attempts []Attempt) string {
 	return strings.Join(parts, ", ")
 }
 
-// TestSurvivesWalksEachRenewersOwnRetrySchedule pins the worst outage of each renewer at its own
-// boundary: when the gap begins, the instants it launches a renewal at, how long each of those
-// took to fail, the renewal that succeeds, and whether that one came in before the lease ran
-// out. Every figure is arithmetic on the renewer's own code, so a change to either loop's waits
-// that this package does not follow fails here.
-//
-// A renewal the outage refuses fails at any instant from the one it went out at to ClientTimeout
-// after it, not only at one of those two. That is what the rows at a 10-second and a 60-second
-// sweep turn on: two renewals refused at once, one that fails part of the way through its
-// timeout and so goes out again at the last instant inside the gap, and that one held for the
-// whole timeout, which is what pushes the renewal that gets through past the lease.
 func TestSurvivesWalksEachRenewersOwnRetrySchedule(t *testing.T) {
 	const ns = time.Nanosecond
 	for _, c := range []struct {
@@ -116,16 +103,6 @@ func TestSurvivesWalksEachRenewersOwnRetrySchedule(t *testing.T) {
 	}
 }
 
-// TestNoOutageRenewsLaterThanWorstForFound checks the forward pass against searches written
-// another way, which try failure instants the pass does not reason about at all.
-//
-// A short sweep is searched whole: at one second the gap is three seconds, so an outage
-// refuses two or three renewals and a grid of one second over each one's failure instant
-// walks every combination of those instants. A grid can only miss a worse instant, never
-// invent one, so it checks the pass from one side, the side that matters: no walk it finds
-// renews later than WorstFor. The longer sweeps let an outage refuse twenty renewals, where a
-// whole search is nothing any test can run, so they are sampled: ten thousand walks per lease,
-// their delays drawn from a seed this row fixes, beside the two walks at the ends of the range.
 func TestNoOutageRenewsLaterThanWorstForFound(t *testing.T) {
 	m := Production()
 	for _, sweep := range []time.Duration{time.Second, 5 * time.Second, 10 * time.Second, 30 * time.Second, time.Minute} {
@@ -149,9 +126,6 @@ func TestNoOutageRenewsLaterThanWorstForFound(t *testing.T) {
 	}
 }
 
-// scanFailures answers the latest renewal it can find by trying, for every renewal the outage
-// refuses, each failure instant on a grid of step. It is the plain recursion the forward pass
-// replaces, kept here to check that pass rather than to be used by anything.
 func (m Model) scanFailures(r Renewer, lease, gapEnd, at, wait, step time.Duration) time.Duration {
 	if at >= gapEnd {
 		return at
@@ -166,10 +140,6 @@ func (m Model) scanFailures(r Renewer, lease, gapEnd, at, wait, step time.Durati
 	return worst
 }
 
-// sampleFailures walks the outage walks times, each renewal it refuses failing at an instant
-// drawn from a fixed seed, and answers the latest renewal any of them reached. The two walks
-// at the ends of the range — every renewal refused at once, and every one held for the whole
-// timeout — are walked as well, since a draw is unlikely to land on either.
 func (m Model) sampleFailures(r Renewer, lease, gapEnd time.Duration, walks int) time.Duration {
 	draw := rand.New(rand.NewPCG(uint64(lease), uint64(gapEnd)))
 	worst := time.Duration(0)
@@ -191,12 +161,6 @@ func (m Model) sampleFailures(r Renewer, lease, gapEnd time.Duration, walks int)
 	return worst
 }
 
-// TestShortestIsTheWorseOfTheTwoRenewers pins the shortest lease the broker can accept at the
-// sweeps the documents and the tests name, and that it is the worse of the two renewers' own
-// floors at every sweep the broker takes. Which renewer sets it changes with the sweep:
-// agent-secrets renew's floor grows steadily with the sweep, while the helper's stays at 91 s
-// up to a 10-second sweep, where its gap can refuse only its first renewal, and rises faster
-// after that. So agent-secrets renew is the stricter only at sweeps of 7 to 10 seconds.
 func TestShortestIsTheWorseOfTheTwoRenewers(t *testing.T) {
 	m := Production()
 	for _, c := range []struct {
@@ -231,10 +195,6 @@ func TestShortestIsTheWorseOfTheTwoRenewers(t *testing.T) {
 	}
 }
 
-// TestShortestLeavesEveryDeploymentBooting is the other half of the refusal: a bound that
-// refused a lease someone is running would stop a broker from starting at all. The default
-// lease passes at every sweep the broker takes, and above each sweep's floor nothing up to
-// BROKER_LEASE_SECONDS' maximum is refused, which is also what lets Load name one floor.
 func TestShortestLeavesEveryDeploymentBooting(t *testing.T) {
 	m := Production()
 	for seconds := 1; seconds <= 60; seconds++ {
@@ -251,8 +211,6 @@ func TestShortestLeavesEveryDeploymentBooting(t *testing.T) {
 	}
 }
 
-// TestScaleDoesNotOverflowAndPreservesUnit pins Model.Scale across units up to a full second,
-// where multiplying 30 s by unit in nanoseconds overflows int64 if divided after.
 func TestScaleDoesNotOverflowAndPreservesUnit(t *testing.T) {
 	prod := Production()
 	if got := prod.Scale(time.Second); got != prod {

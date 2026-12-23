@@ -16,19 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// While the merged issue verifies, nothing re-attests or returns, as the core's guard of the rejoin
-// (rejoinAttester) holds for an attester: a passed task whose own head's read lacks an input stays
-// passed, and the issue stays in verifying. The control, m's pull request still open, shows the
-// same read returning a to its implementer's step.
-//
-// m walks through real moves into merging, where the retro opens beside the merge
-// (walkedMergeBesideTasks, as TestRetroMergedWithPassedInputAndStaleAttester walks it). Seeded
-// through the store after that walk: version 2 of the plan, adding b, done, and a, passed and needing
-// b, both implementing, and k, done, which attests a, with m needing k; their branches and runs at
-// step 1; a's open pull request #44 at head-a; k's join of a@head-a and its pass of a at head-a; and
-// a's base ancestry seeded empty. Every later step is a fact the engine applies: the merge of m's
-// own pull request, the retro's report, a settle, and the answer to the queued read of a's own head,
-// which compared b@head-b and found a's own head alone.
 func TestVerifyingKeepsAPassedTaskWhoseReadLacksAnInput(t *testing.T) {
 	t.Parallel()
 	for _, merged := range []bool{true, false} {
@@ -38,7 +25,6 @@ func TestVerifyingKeepsAPassedTaskWhoseReadLacksAnInput(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			// Seeded after the walk.
 			rig, retroClaim, gen := walkedMergeBesideTasks(t, []planTask{
 				{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"impl-b"}, state: record.TaskDone, place: stepPlace(1)},
 				{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, needs: []string{"b"}, state: record.TaskPassed,
@@ -46,7 +32,6 @@ func TestVerifyingKeepsAPassedTaskWhoseReadLacksAnInput(t *testing.T) {
 				{id: "k", steps: []string{"tester"}, agents: []claim.Agent{"test-k"}, needs: []string{"a"}, state: record.TaskDone, place: stepPlace(1)},
 			}, []string{"k"}, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: 44,
 				Branch: claim.IssueBranch(waitRoot) + ".a", Base: "main", HeadSHA: "head-a", Failing: []string{}})
-			// Seeded.
 			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 				ctx, store := t.Context(), record.NewStore()
 				if err := store.SetJoinedHeads(ctx, tx, waitRoot, gen, "k", "head-k", map[string]string{"a": "head-a"}); err != nil {
@@ -87,7 +72,6 @@ func TestVerifyingKeepsAPassedTaskWhoseReadLacksAnInput(t *testing.T) {
 			if loaded["b"].State != coreworkflow.TaskDone || loaded["k"].State != coreworkflow.TaskDone || loaded["m"].State != wantM {
 				t.Fatalf("after the retro b = %+v, k = %+v, m = %+v; want b and k done and m %s", loaded["b"], loaded["k"], loaded["m"], wantM)
 			}
-			// A fact that writes only the issue's record runs the settle (held_release_test.go).
 			applyInTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
 				return rig.engine.store.DeleteHandover(ctx, tx, waitRoot)
 			})

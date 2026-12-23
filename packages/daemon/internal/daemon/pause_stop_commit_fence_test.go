@@ -14,37 +14,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A release's teardown reads the claims' machines on their published views under the runtime's pod
-// lock, and then the store's stopped rows in the transaction that commits the release
-// (store.Store.CommitIssueRelease's PauseStopFence). A stop whose record commits between the two
-// reads is read by the commit, which cancels the release; a stop after the commit finds the release
-// committed. A machine in a decision at the views' reading keeps the pod for that attempt, since the
-// decision can be a stop it has not published yet. The rig is stopReadRig's, the idle release of
-// P, which no stop covered when the pass marked it, so its check is the implementer's ordinary read.
-
-// The idle release of P over the implementer's ordinary read. The teardown reads the claims' views
-// under the runtime's pod lock and finds no stop and no machine in a decision; then, after that
-// reading and just before the transaction that commits the release (commitWatch.before), the stop
-// of a pause of LEGION lands, recorded as the stop transaction records it (stopRowIn):
-//
-// a_stop_row_names_P: the commit reads the row and cancels the release with the hold
-// pause_stopped_after_check: the runtime asked once and refused, so it took nothing, no read
-// committed the release, the mark goes, no release is recorded, and one line names the issue, P,
-// the ordinary read and that hold. The next pass reads every head of P.
-//
-// a_stop_row_that_names_no_pod: a row written with no pod known covers whatever pod the issue has,
-// so the commit cancels the release the same way.
-//
-// control:_a_stop_row_names_another_pod and control:_no_stop: the commit reads no stop of P, and
-// the teardown takes P over the ordinary read, once, with one commit.
-//
-// Where the stops are read only before the commit's transaction, a stop row naming P that lands
-// there is in neither read, and the release commits and takes P.
 func TestAPauseStopCommittedBetweenTheTeardownsViewsAndItsCommitCancelsTheRelease(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
-		name string
-		// stop is whether a stop row lands before the commit, and pod the pod it names, "" for none.
+		name  string
 		stop  bool
 		pod   string
 		keeps bool
@@ -105,11 +78,6 @@ func TestAPauseStopCommittedBetweenTheTeardownsViewsAndItsCommitCancelsTheReleas
 	}
 }
 
-// The idle release of P over the launcher's clean read of every head of its disk, since a stop of
-// a pause that stopped the implementer covered P when the pass marked it (stoppedInReleasePod).
-// Another stop row naming P lands after the teardown's views and before its commit. A clean read of
-// every head counts whatever a stopped role left, so the commit reads no stop at all and the
-// teardown takes P, with one commit, and its lines name the read of every head.
 func TestAPauseStopCommittedBeforeTheCommitLetsAReleaseOverACleanReadOfEveryHeadGo(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -138,10 +106,6 @@ func TestAPauseStopCommittedBeforeTheCommitLetsAReleaseOverACleanReadOfEveryHead
 	}
 }
 
-// The idle release's teardown commits the release and takes P, and a later step of the runtime
-// fails, so its row runs again (failsAfterAuthorize). A stop row naming P lands between the two
-// attempts. The release was committed before the stop, which cannot undo it: the next attempt reads
-// the release committed, asks the runtime again, records the release once and cancels nothing.
 func TestAPauseStopAfterTheCommitFindsTheReleaseCommitted(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -171,10 +135,6 @@ func TestAPauseStopAfterTheCommitFindsTheReleaseCommitted(t *testing.T) {
 	}
 }
 
-// gatedBrokenStop is a project pause's stop transaction (supervise.Deps.PauseStopped) that holds
-// the machine that runs it in its decision: it signals entered, without waiting, as it begins,
-// waits until gate is closed, and then fails with a connection failure (brokenConnection), as the
-// store failed the stop in the reproduction, so the machine owes the stop.
 func gatedBrokenStop() (stop func(context.Context, supervise.Claim, supervise.PauseStop) error, entered <-chan struct{}, gate chan struct{}) {
 	began := make(chan struct{}, 1)
 	gate = make(chan struct{})
@@ -189,15 +149,6 @@ func gatedBrokenStop() (stop func(context.Context, supervise.Claim, supervise.Pa
 	return stop, began, gate
 }
 
-// decidingStop stages the tester's machine running in P beside the implementer, whose pause stop
-// is held inside the machine's decision: the stop's transaction waits until it is let go, and then
-// fails with a connection failure (brokenConnection), as the store failed it in the reproduction,
-// so the machine owes the stop, naming P. The tester's machine writes its claim to a store of its
-// own (outboxClaimStore), as owedStopDuringCheck's does, so the rig's store holds no row of the
-// tester. start opens a pause of LEGION, has its stop reach the tester on a goroutine of its own,
-// waits until the stop's transaction holds the decision open, and ends the pause: the machine is
-// in that decision, owes nothing yet and the store holds no row of the stop. finish lets the
-// transaction fail and waits for the decision to end with the stop owed.
 func decidingStop(t *testing.T, rig *idleRig) (start, finish func()) {
 	t.Helper()
 	flag := &orderPause{}
@@ -230,22 +181,6 @@ func decidingStop(t *testing.T, rig *idleRig) (start, finish func()) {
 	return start, finish
 }
 
-// A machine of the issue's claims in a decision at the teardown's reading of the claims' views
-// keeps P for that attempt, whatever the release's check read: the decision here is the pause's
-// stop of the tester, whose transaction has not answered, so the machine owes nothing yet, its view
-// does not show the stop, and the store holds no row of it. The teardown takes nothing, commits
-// nothing, records no hold and leaves the mark, and its row waits (wait.ErrWaiting), logged as such
-// with why. The machine's decision then ends with the stop owed, naming P, and the row's next
-// attempt reads it on the views:
-//
-// over_the_ordinary_read: the owed stop covers P, so the teardown cancels the release with the hold
-// pause_stopped_after_check and takes nothing.
-//
-// over_a_clean_read_of_every_head: the read counted whatever a stopped role left, so the owed stop
-// keeps nothing and the teardown takes P; the decision kept P all the same at the first attempt.
-//
-// Where the teardown reads no machine's decision, the first attempt commits the release and takes
-// P while the tester's stop is in flight.
 func TestAMachineInADecisionAtTheTeardownsViewsKeepsThePod(t *testing.T) {
 	t.Parallel()
 	for _, everyHead := range []bool{false, true} {
@@ -326,22 +261,6 @@ func TestAMachineInADecisionAtTheTeardownsViewsKeepsThePod(t *testing.T) {
 	}
 }
 
-// A release's teardown row that binds no pod (record.IssueRelease.PodUID ""), as a release a daemon
-// before the row's pod field wrote, or a pass whose runtime could not name the pod, still fences
-// the pod: the teardown hands the commit's stop fence the pod the runtime holds now (livePod). A
-// row older than its scope field names no scope either, and the idle release reads it as its
-// ordinary read (teardownScope). The pass marks the idle release of P over the implementer's
-// ordinary read, and the rig rewrites the queued teardown row as such a row; a stop row naming P
-// lands after the release's check and before its teardown (stopRowIn):
-//
-// a_row_that_binds_no_pod and a_row_older_than_its_scope_field: the commit reads the stop over P
-// and cancels the release with the hold pause_stopped_after_check, and the teardown takes nothing
-// (wantCancelledAfterCheck).
-//
-// control:_no_stop: the teardown commits the release and takes P once.
-//
-// Where the teardown hands the fence the row's own pod, "", the fence reads no stop, and the
-// teardown takes P over an ordinary read that a stopped role's work on another head escapes.
 func TestATeardownRowThatBindsNoPodFencesThePodTheRuntimeHolds(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {

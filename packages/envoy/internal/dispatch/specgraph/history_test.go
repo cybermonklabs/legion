@@ -12,13 +12,6 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// runTestGit runs git -C dir with args for the setup of a test, and gives its output with no blank
-// at its ends; the test fails when git exits with an error. No setting of the machine reaches it:
-// no system and no global configuration, no variable GIT_* of the process (GIT_CONFIG_COUNT and
-// its keys give configuration too, and GIT_DIR names another clone), and no hook: core.hooksPath
-// is /dev/null on the command line, which no configuration file and no variable overrides, and with
-// it a wrapper of git on PATH that gives each commit hooks of its own gives none. Author A writes
-// each commit.
 func runTestGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "core.hooksPath=/dev/null"}, args...)...)
@@ -33,13 +26,6 @@ func runTestGit(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// GitHistory lists both paths of a moved file: git detects the move in this repository as a
-// rename (the control: plain git diff --name-only names only the new path), and a history that
-// gave git's rename view would miss the path that left a tie. A commit that the clone does not
-// hold gives ok false and no error, and so does a commit id that git would read as an option, or
-// that holds a line feed, which names no object. A clone that holds both commits and cannot read
-// the tree of one gives an error that names the directory and git's own reason: it has not read
-// two trees.
 func TestGitHistoryListsBothPathsOfAMove(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -101,10 +87,6 @@ func TestGitHistoryListsBothPathsOfAMove(t *testing.T) {
 	}
 }
 
-// GitHistory names each commit to git as a revision, never as a path: a branch whose name is also a
-// path of the work tree reads as the branch, since Changed ends the two ids with "--". Without it
-// git refuses the name as both a revision and a file name, and a clone that holds both commits
-// would give an error, so the derivation would give no state.
 func TestGitHistoryReadsACommitWhoseNameIsAlsoAPath(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -133,14 +115,6 @@ func TestGitHistoryReadsACommitWhoseNameIsAlsoAPath(t *testing.T) {
 	}
 }
 
-// GitHistory's answer is a fact of the two trees alone: no setting of the repository or of the
-// machine changes it. A changed path that the list does not hold would let a failing example count
-// across a change of its tie (deriveChecks, step 7), and R48 names the case: "a check whose test did
-// not run although code that the check runs changed". Each row: a clone at dir with commits A and
-// B, the row's setting, and the paths that differ between the trees of A and B, or ok false where
-// the clone does not hold
-// A. The git commands of the test read no setting of the machine (runTestGit), and a row sets its
-// own in the clone.
 func TestGitHistoryIsTheSameUnderEachSetting(t *testing.T) {
 	type clone struct {
 		dir string
@@ -166,8 +140,6 @@ func TestGitHistoryIsTheSameUnderEachSetting(t *testing.T) {
 		return git(c, "rev-parse", "HEAD")
 	}
 	const sub1, sub2 = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
-	// submodule commits A with the submodule sub at sub1 and .gitmodules with ignore, then B with sub
-	// at sub2: a gitlink names a commit of the submodule, which this clone does not need to hold.
 	submodule := func(c clone, ignore string) (string, string) {
 		c.t.Helper()
 		modules := "[submodule \"sub\"]\n\tpath = sub\n\turl = ./sub.git\n"
@@ -185,7 +157,7 @@ func TestGitHistoryIsTheSameUnderEachSetting(t *testing.T) {
 	}
 	for _, row := range []struct {
 		name string
-		make func(c clone) (a, b string, h GitHistory) // the commits, after the row's setting
+		make func(c clone) (a, b string, h GitHistory)
 		want []string
 		ok   bool
 	}{
@@ -264,11 +236,6 @@ func TestGitHistoryIsTheSameUnderEachSetting(t *testing.T) {
 			write(c, "a.go", "1\n")
 			return a, commit(c, "B"), GitHistory{Dir: c.dir}
 		}, []string{"a.go"}, true},
-		// For a list of names git runs no diff.external, applies no textconv and colours no name, so
-		// Changed passes no flag for them (a probe with git 2.43.0 gave the same bytes with and
-		// without --no-ext-diff, --no-textconv and --no-color, and ran no external program); this row
-		// holds that on the git that runs the test. Its control: a patch of A and B, with the same
-		// settings, is the external program's output, so the settings are live.
 		{"diff.external, a textconv of each file and color always, set together", func(c clone) (string, string, GitHistory) {
 			external := filepath.Join(c.t.TempDir(), "external.sh")
 			if err := testexec.WriteFile(external, []byte("#!/bin/sh\necho EXTERNAL\n"), 0o700); err != nil {
@@ -320,13 +287,6 @@ func TestGitHistoryIsTheSameUnderEachSetting(t *testing.T) {
 	}
 }
 
-// H2: a GitHistory whose Dir is no clone, or a directory that does not exist, lists no path, and
-// it has not read two equal trees: Changed gives an error that names Dir and git's own reason, and
-// the derivation gives no state, where the same input with a history that holds the two trees
-// reads its state: deriveChecks gives no check state, and Derive, which the command calls, gives
-// the zero State, no check and no statement. The case: TestCheckState's base, a pass and a caught
-// failing example at c2 too, and the subject c2, so the check reads true there with the
-// FixtureHistory (the control).
 func TestAGitHistoryThatCannotReadItsCloneGivesNoState(t *testing.T) {
 	t.Parallel()
 	s := newCheckCase(t)

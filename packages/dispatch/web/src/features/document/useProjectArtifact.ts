@@ -4,11 +4,6 @@ import { api } from "../../api/client";
 import type { Artifact } from "../../api/types";
 import type { ProjectDocumentRoute } from "../refs/page-routes";
 
-/**
- * The project document a route names, by `project/slug`. The `["artifact-ref", …]` key is the
- * one the live socket's event feed invalidates when a document changes, so every caller shares
- * one cache entry.
- */
 export const projectArtifactQuery = (route: ProjectDocumentRoute | undefined) =>
   queryOptions({
     enabled: route !== undefined,
@@ -21,7 +16,6 @@ export const projectArtifactQuery = (route: ProjectDocumentRoute | undefined) =>
     },
   });
 
-/** The project document a route names (`projectArtifactQuery`). */
 export function useProjectArtifact(
   route: ProjectDocumentRoute | undefined
 ): UseQueryResult<Artifact> {

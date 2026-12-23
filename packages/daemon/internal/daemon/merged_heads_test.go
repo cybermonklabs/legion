@@ -1,14 +1,5 @@
 package daemon
 
-// A squash merge leaves a pull request's final head on no branch of origin once GitHub deletes the
-// branch, while the pod's clone keeps it visible, so the daemon sends every read of an issue's
-// workspace the merged heads the issue's record names (store.Store.MergedHeads), which the read
-// leaves out with their ancestors. These are the daemon's callers of that read — the idle
-// release's check through a role, the read of a pod no claim owns, the read of every head of a
-// disk a pause held, a pod update round's read and a launch's spec — each sending what the record
-// names, and the decline's and the keep's lines naming the commits the read found and the heads it
-// was sent. The fake runtime records what each read was sent (fake.Call.MergedHeads).
-
 import (
 	"context"
 	"errors"
@@ -33,9 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The heads the tests' records name: the merge snapshot's (snapshotHead), the one only a start
-// was written with (startHead), a task's merged pull request's (taskHead) and the head of a pull
-// request of the issue open now (openHead), which is no merged head.
 var (
 	snapshotHead = strings.Repeat("9", 40)
 	startHead    = strings.Repeat("1", 40)
@@ -64,10 +52,6 @@ func recordPullRequest(t *testing.T, pool *store.Pool, records record.Store, iss
 	}
 }
 
-// queueSlotWaitingStart queues a start of issue's implementer on a next change that waits for the
-// issue's admission slot (record.SuperviseRequest.NeedsSlot), written with head as the merged head
-// it starts the working copy past: a start that stays queued, and that holds neither the pod nor its
-// release while it waits (store's idleWaitingRow), so the release reads the workspace beside it.
 func queueSlotWaitingStart(t *testing.T, pool *store.Pool, records record.Store, issue, tree, head string) {
 	t.Helper()
 	row, err := record.NewOutboxRow(issue, record.SuperviseRequest{Op: "start", Tree: tree, Role: claim.RoleImplementer, Generation: 1,
@@ -83,9 +67,6 @@ func queueSlotWaitingStart(t *testing.T, pool *store.Pool, records record.Store,
 	}
 }
 
-// startsAt rewrites the pending task of the rig's implementer as the task of a next change that
-// starts the working copy at the issue's branch past head (supervise.Delivery.StartAt), which the
-// delivery keeps until the task ends.
 func (r *idleRig) startsAt(t *testing.T, head string) {
 	t.Helper()
 	pending := supervise.Delivery{ID: "outbox:7", Task: "implement it", Phase: phase.Implementing, Generation: r.issue.Generation,
@@ -104,13 +85,6 @@ func mergedHeadsSent(rt *releaseRuntime, method string) [][]string {
 	return sent
 }
 
-// The idle release's check reads the workspace through the open phase's worker, and sends that
-// read every merged head the issue's record names, sorted: the merge snapshot's head; the same
-// while a new pull request of the issue stands open on its branch, whose head is none; a head only
-// a queued start was written with, beside the snapshot's; a head only the implementer's pending task
-// delivery keeps, beside the snapshot's; and a task's merged pull request's head. A record that
-// names none sends none. Each case fails where the daemon sends no head, or drops the source the
-// case names.
 func TestTheIdleReleaseCheckSendsTheMergedHeadsTheRecordNames(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -160,10 +134,6 @@ func TestTheIdleReleaseCheckSendsTheMergedHeadsTheRecordNames(t *testing.T) {
 	}
 }
 
-// The release of a pod no claim owns reads the disk through the pod's launcher, and the read of
-// every head of a disk a pause held unused (record.IssueWorkspaceCheck.AllHeads) too: each sends the
-// merged heads the record names, the merge snapshot's head here, and none where the record names
-// none.
 func TestALaunchersReadOfAPodSendsTheMergedHeadsTheRecordNames(t *testing.T) {
 	t.Parallel()
 	for _, read := range []struct {
@@ -201,7 +171,6 @@ func TestALaunchersReadOfAPodSendsTheMergedHeadsTheRecordNames(t *testing.T) {
 	}
 }
 
-// mergedHeadsRefused is the store as the outbox runs it, whose read of the merged heads fails.
 type mergedHeadsRefused struct {
 	outboxTrees
 }
@@ -210,10 +179,6 @@ func (mergedHeadsRefused) MergedHeads(context.Context, string, string) ([]string
 	return nil, errors.New("the store refused the read")
 }
 
-// A check whose read of the merged heads fails makes no read of the workspace — one without them
-// could count a merged pull request's final head as work — and declines the release as a read
-// that could not be made: the pod stays, held under workspace_unread, and the hold record says the
-// merged heads could not be read.
 func TestAFailedReadOfTheMergedHeadsKeepsThePodAsAnUnreadDecline(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -238,10 +203,6 @@ func TestAFailedReadOfTheMergedHeadsKeepsThePodAsAnUnreadDecline(t *testing.T) {
 	}
 }
 
-// The log line of a declined release and its hold record (pod_holds.detail) name the work
-// commits the read answered, the listed ones and the whole count, which is more than the read
-// lists, and the merged heads its frame carried, so a reader can tell which commits held the pod
-// and against which heads. The control is a record that names no merged head, whose line says so.
 func TestADeclinedReleaseNamesItsCommitsAndTheMergedHeadsItsReadWasSent(t *testing.T) {
 	t.Parallel()
 	first, second, head := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
@@ -279,12 +240,6 @@ func TestADeclinedReleaseNamesItsCommitsAndTheMergedHeadsItsReadWasSent(t *testi
 	}
 }
 
-// A pod update round reads the workspace before its replacement and sends that read the merged
-// heads the record names: the merge snapshot's head, and none where the record names none. A round
-// that does not break the pod, the one the project's controller asks for, keeps a pod whose read
-// found work, and the keep's line names the work commits, their whole count and the heads the read
-// was sent (workspaceRead.attrs), so a reader can tell which commits kept the pod and against which
-// heads.
 func TestAPodUpdateRoundSendsTheMergedHeadsAndItsKeepNamesThem(t *testing.T) {
 	t.Parallel()
 	first, second := strings.Repeat("a", 40), strings.Repeat("b", 40)
@@ -326,12 +281,6 @@ func TestAPodUpdateRoundSendsTheMergedHeadsAndItsKeepNamesThem(t *testing.T) {
 	}
 }
 
-// A pod update round whose read goes through the pod's launcher sends that read the merged heads
-// the record names too: here the round over a pod a project's pause held, whose one role the pause
-// stopped, which once the pause has ended reads every head of the disk through the launcher
-// (runtime.PodWorkspaceReader, AllHeads) before it replaces the pod by issue. Each such read is sent
-// the merge snapshot's head, and none where the record names none. The round is the one of
-// TestAPostPauseUpdateRoundReadsAnArchitectOnlyPodBeforeItReplacesIt over a clean disk.
 func TestAPodUpdateRoundsLauncherReadSendsTheMergedHeads(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -375,18 +324,8 @@ func TestAPodUpdateRoundsLauncherReadSendsTheMergedHeads(t *testing.T) {
 	}
 }
 
-// podlessRuntime is a runtime whose processes run in no pod, as tmux's do: it has runtime.Runtime's
-// methods alone, so it is no runtime.PodWorkspaceReader, whatever runtime it wraps.
 type podlessRuntime struct{ runtime.Runtime }
 
-// A worker's launch carries the merged heads its issue's record names
-// (runtime.SpawnSpec.MergedHeads), read from the daemon's store by the reader boot wires
-// (launchMergedHeads) under a runtime that sends them with the read before the launch's own
-// replacement of the issue's pod (runtime.PodWorkspaceReader, the Sandbox runtime's launchTaken;
-// here the fake runtime): the merge snapshot's head, and none where the record names none. Under a
-// runtime that is no runtime.PodWorkspaceReader, tmux's among them, boot wires no reader, so the
-// launch of an issue whose record names a merged head reads no store and carries none. A read of
-// them that fails fails the launch, naming the claim, as a failed read of the repository does.
 func TestAWorkerLaunchCarriesTheMergedHeadsItsRecordNames(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

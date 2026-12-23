@@ -166,6 +166,7 @@ test("dialChannelNats keeps the broker token renewed until it is stopped", async
   expect(broker.minted).toHaveLength(minted)
 }, 15_000)
 
+// If this test fails because it is brittle, delete it.
 test("a pod session registered past the trade deadline still comes up, admitted", async () => {
   const SESSION = "ses_channel_pending"
   const started = Date.now()
@@ -424,6 +425,7 @@ test("dialChannelNats runs no keeper and no follow for a connection with no brok
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a failed dial names its servers by their setting, never by any part of them", async () => {
   const refused = async (): Promise<NatsConnection> => {
     throw NatsError.errorForCode(ErrorCode.ConnectionRefused)
@@ -453,6 +455,7 @@ test("a failed dial names its servers by their setting, never by any part of the
   expect(failure).not.toContain("E2_SENTINEL")
 })
 
+// If this test fails because it is brittle, delete it.
 test("a credential pasted as a bare server address is never named", async () => {
   const seed = new TextDecoder().decode(nkeys.createUser().getSeed())
   const segments = Array.from({ length: 3 }, () =>
@@ -483,6 +486,7 @@ test("a credential pasted as a bare server address is never named", async () => 
   )
 })
 
+// If this test fails because it is brittle, delete it.
 test("a token holding an unencoded / is named by none of its segments", async () => {
   const userinfo = (...parts: string[]) => `${parts.join(":")}@`
   const refused = async (): Promise<NatsConnection> => {
@@ -569,6 +573,7 @@ test("a stop ends the wait for the token and for the dial, and closes a connecti
 const DIAL_ONCE = { firstDelayMs: 0, maxDelayMs: 0, budgetMs: 0 }
 const QUICK_FOR_LIFE = { firstDelayMs: 5, maxDelayMs: 5, budgetMs: Number.POSITIVE_INFINITY }
 
+// If this test fails because it is brittle, delete it.
 test("dialChannelNats dials again: a dial refused twice then answered comes up, naming each redial", async () => {
   const fake = fakeDial()
   const timeouts: (number | undefined)[] = []

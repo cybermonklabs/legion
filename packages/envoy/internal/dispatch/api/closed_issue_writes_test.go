@@ -12,13 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// A closed issue still takes a conversation: comments and messages, from a person or an agent,
-// with their mention deliveries, retries and the agent's replies. Every other write a closed
-// issue refused - an ask, a suggestion, a document edit, an upload, a claim, an answer, a
-// resolve - it still refuses, until the issue is reopened.
-
-// closedIssueListener is an Envoy listener with one live session, s1, that takes every send
-// and counts them.
 func closedIssueListener(t *testing.T) (*httptest.Server, *atomic.Int32) {
 	t.Helper()
 	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["aside","btw","steer"]}]`
@@ -41,7 +34,6 @@ func closedIssueListener(t *testing.T) (*httptest.Server, *atomic.Int32) {
 	return listener, &sends
 }
 
-// closeIssue moves the issue to done through the route a person uses.
 func closeIssue(t *testing.T, handler http.Handler, key string) {
 	t.Helper()
 	closed := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]string{"status": "done"}, "alice")
@@ -55,7 +47,6 @@ func assertCreatedOnClosedIssue(t *testing.T, name string, response *httptest.Re
 	if response.Code != http.StatusCreated {
 		t.Fatalf("%s on a closed issue: status=%d body=%s", name, response.Code, response.Body.String())
 	}
-	// The write's advice still reports the issue as it is: closed, by its done status.
 	if !strings.Contains(response.Body.String(), `"issue_status":"done"`) {
 		t.Fatalf("%s on a closed issue: advice does not report the done status: %s", name, response.Body.String())
 	}
@@ -112,8 +103,6 @@ func TestClosedIssueTakesCommentsAndMessagesFromPeopleAndAgents(t *testing.T) {
 func TestClosedIssueDeliversACommentMentionItsRetryAndTheAgentsReply(t *testing.T) {
 	t.Parallel()
 	listener, sends := closedIssueListener(t)
-	// This tests delivery on a closed issue, not the lookup timeout. The listener must answer
-	// the creation lookup even when the scheduler takes longer than that timeout's wall span.
 	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 	issue := createInteractionIssue(t, handler, "TEST", "Closed mention", "before")
 	closeIssue(t, handler, issue.Key)
@@ -123,9 +112,6 @@ func TestClosedIssueDeliversACommentMentionItsRetryAndTheAgentsReply(t *testing.
 	})
 	assertCreatedOnClosedIssue(t, "a mentioning comment", created)
 	comment := decodeMentionedComment(t, created)
-	// The comment answers as soon as it commits, its attempt pending and naming no session: this
-	// build's write commits the mention's delivery intent and resolves nothing, and the relay
-	// names the session when it sends it (dispatch://INFRA-7343).
 	if len(comment.Deliveries) != 1 || comment.Deliveries[0].State != "pending" || comment.Deliveries[0].Attempt != 1 ||
 		comment.Deliveries[0].SessionID != nil {
 		t.Fatalf("closed issue's mention delivery = %#v, want attempt 1 pending, naming no session yet", comment.Deliveries)
@@ -142,9 +128,6 @@ func TestClosedIssueDeliversACommentMentionItsRetryAndTheAgentsReply(t *testing.
 	if retry.Code != http.StatusCreated {
 		t.Fatalf("retry a mention on a closed issue: status=%d body=%s", retry.Code, retry.Body.String())
 	}
-	// The Retry answers the attempt the relay settled, or that attempt pending where the relay
-	// had not settled it within the request's second (spec R5), so the settled row is what this
-	// reads (dispatch://INFRA-7343).
 	if attempt := decodeBody[commentDeliveryRead](t, retry); attempt.Attempt != 2 {
 		t.Fatalf("closed issue's mention retry = %#v, want its own attempt 2", attempt)
 	}
@@ -242,7 +225,6 @@ func TestClosedIssueTakesAnAnchoredCommentAndItsThread(t *testing.T) {
 		t.Fatalf("anchored thread reply = %#v, want it under the anchored comment", reply)
 	}
 
-	// A reply to a resolved root reopens it, on a closed issue as on an open one.
 	reopening := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
 		"body": "Not settled after all.", "reply_to": resolvedRoot.ID,
 	}, "alice")

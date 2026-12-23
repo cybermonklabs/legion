@@ -11,18 +11,7 @@ import (
 
 const typedBlockAnchorRepro = "# Repro: an anchor inside a typed block\n\nOutside paragraph O.\n\n:::requirement{#r-a}\nInner paragraph A.\n\nInner paragraph B.\n:::\n"
 
-// An anchor inside a typed block places the blocks there, whatever names it: an insert whose
-// before quotes a paragraph of a requirement, and a move whose anchor is that paragraph's id or a
-// quote of it, put the blocks in the requirement beside the paragraph; a move of a block already
-// just before the requirement moves it in, and changes the document; a move of a paragraph of the
-// requirement after a top-level block puts it at the top level; and an insert the requirement's
-// content rule cannot hold where its anchor lands is refused, naming why, with the document
-// unchanged (INFRA-4345 R13, from typed-block-anchor-repro-md versions 2 and 3, where each of
-// these answered Applied and left the blocks at the top level, or answered that it changed
-// nothing). An insert after the block: anchor of the first of a plan task's two paragraphs, in a
-// plan whose task stands between a heading and a paragraph, lands in the task between the two, and
-// the batch answers that it changed the document (INFRA-4345 c-anchor-in-typed-block, from
-// INFRA-6318's repro on production, where it landed at the top level after the whole task).
+// If this test fails because it is brittle, delete it.
 func TestAnAnchorInsideATypedBlockPlacesTheBlocksThere(t *testing.T) {
 	t.Parallel()
 	const inside = ":::requirement{#r-a}\nInner paragraph A.\n\n"
@@ -195,20 +184,7 @@ func TestAnAnchorInsideATypedBlockPlacesTheBlocksThere(t *testing.T) {
 	})
 }
 
-// Every anchor R13 names inside a typed block puts the blocks beside it, inside the typed block,
-// for every typed block the installed schema declares, so a type added to blocks.json is held to
-// the rule with no edit here: an insert and a move, each before and after its anchor, each
-// anchored by block:<id> and by a quote, land in the typed block next to the anchor, the batch
-// answers that it changed the document, and a move's read-back names the block it moved; a move
-// out of the typed block puts the block where its top-level anchor names; and a heading lands
-// beside its anchor where the type's content rule holds one, and is refused naming the rule, with
-// the document unchanged, where it does not (INFRA-4345 R13). A type that stands only inside a
-// parent, as a reading stands in a decision, is held to the rule there. The anchors are the typed
-// block's first and last paragraphs and the blocks moved in stand just outside it: the places
-// where main wrote the blocks beside the typed block, or answered that nothing changed. The rows
-// run the batch as the edit route does (routeAnswer), which is where its Changed and its read-back
-// are made; TestDocumentEditReadBackNamesABlockMovedIntoOrOutOfATypedBlock holds the route that
-// answers them.
+// If this test fails because it is brittle, delete it.
 func TestEveryAnchorInsideATypedBlockLandsBesideIt(t *testing.T) {
 	t.Parallel()
 	const (

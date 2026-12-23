@@ -1,6 +1,7 @@
 package mergewindow
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -222,7 +223,9 @@ func (p *CheckPublisher) Publish(ctx context.Context, lease *pgxpool.Conn, repo 
 		}
 		return falseFirst(a.verdict.Conclusion != "success", b.verdict.Conclusion != "success")
 	})
-	slices.SortStableFunc(pass.patches, failureFirst)
+	slices.SortStableFunc(pass.patches, func(a, b change) int {
+		return cmp.Or(writeOrder(a, b, true), failureFirst(a, b))
+	})
 	pass.left = len(pass.patches) + len(pass.creates)
 	firstOrdinary := slices.IndexFunc(pass.creates, func(c change) bool { return !c.group })
 	if firstOrdinary < 0 {

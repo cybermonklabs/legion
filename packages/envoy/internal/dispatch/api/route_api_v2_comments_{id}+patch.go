@@ -27,7 +27,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope: scopeProject, ProjectOf: projectPathComment,
 		IDs:    v2CommentIDs(),
 		Reread: (*server).rereadComment,
-		// The thread's margin record is projected again (projectThreadMark), held to its size bound.
 		Refusals: documentRefusals(
 			undeclaredKeyRefusal, commentMissingRefusal, notAuthorRefusal, commentInvalidRefusal, valuePastBoundRefusal,
 			bodyDecisionBlockRefusal, postDeletedRefusal, documentPastSizeBoundRefusal,

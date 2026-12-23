@@ -29,16 +29,6 @@ type longRow struct {
 	manifest bool
 }
 
-// Each line of tree, compare and state that names a value of the input prints a value of 262,144
-// bytes as its first and its last 50 bytes with … between them, so the line stays under lineBound
-// and names the start and the end of the value. The table has a row for each kind of problem that
-// specgraph gives (ProblemKinds: the reader's, Validate's, Compare's and bad-approved-document), so
-// a new kind fails the test until it has a row; a row writes its files and its approved spec, and
-// runs each of the three subcommands over them in a parallel subtest of its own, since each run only
-// reads them; each run requires each of its lines under the bound, and the kind's line where the row
-// says, holding each part of shows. The rows of no-node and of a value that JSON cannot hold name no
-// value of the input: they hold only the bound. Then a valid id longer than the bound: state and
-// print match it whole, and each line shows it cut.
 // If this test fails because it is brittle, delete it.
 func TestEachLineCutsALongValueOfTheInput(t *testing.T) {
 	t.Parallel()

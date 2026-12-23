@@ -419,6 +419,10 @@ func onePasses(t *testing.T, change func(t *testing.T, run *consumer)) []passTab
 // The controls run only when the test compares. Control (a) deletes a row of issue_sessions, which
 // main's schema does not hold, so it fails with that error until this change's table exists.
 func TestAPassWritesMainsFactsAndFilings(t *testing.T) {
+	record := os.Getenv(recordMainPass) == "1"
+	if !record {
+		t.Parallel()
+	}
 	got := onePasses(t, nil)
 	for _, tables := range got {
 		if len(tables.Facts) == 0 || len(tables.Filings) == 0 {
@@ -427,7 +431,7 @@ func TestAPassWritesMainsFactsAndFilings(t *testing.T) {
 		}
 		t.Logf("after the %s pass: %d issue_facts rows, %d issue_filings rows", tables.Pass, len(tables.Facts), len(tables.Filings))
 	}
-	if os.Getenv(recordMainPass) == "1" {
+	if record {
 		recordMainPassPart(t, func(pass *mainPass) { pass.Passes = got })
 		return
 	}
@@ -465,6 +469,7 @@ func TestAPassWritesMainsFactsAndFilings(t *testing.T) {
 		}},
 	} {
 		t.Run(control.name, func(t *testing.T) {
+			t.Parallel()
 			difference := passesDifference(onePasses(t, control.change), want)
 			if difference == "" {
 				t.Fatalf("after the control's change the passes still write main's rows, so the comparison cannot see that change")
@@ -506,6 +511,10 @@ func requireOneRow(t *testing.T, run *consumer, what, statement string, args ...
 // statements changed, for each rewritten read the pass's statements with one more of it, and for
 // each narrowed read the pass's statements with main's text of it.
 func TestAPassKeepsMainsOtherStatements(t *testing.T) {
+	record := os.Getenv(recordMainPass) == "1"
+	if !record {
+		t.Parallel()
+	}
 	mains := map[string]string{}
 	for _, read := range rewrittenReads {
 		text, err := os.ReadFile(filepath.Join(mainStatementsDir, read.mainFile))
@@ -525,7 +534,7 @@ func TestAPassKeepsMainsOtherStatements(t *testing.T) {
 		normalized[index] = normalizedSQL(statement)
 	}
 
-	if os.Getenv(recordMainPass) == "1" {
+	if record {
 		for _, read := range rewrittenReads {
 			if !slices.Contains(sent, mains[read.mainFile]) {
 				t.Fatalf("main's narrow pass sent no statement exactly as %s holds it, so the file is not main's text of %s", read.mainFile, read.read)

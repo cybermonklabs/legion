@@ -11,18 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// slogsOwnHandler is the handler slog's default logger has until something sets one, which writes
-// each record through the log package. It is read as the test binary starts, and no package it
-// imports sets the default logger as it is initialized.
 var slogsOwnHandler = slog.Default().Handler()
 
-// logLockHeld is whether a row left the log package's lock held for good: every later row would
-// wait on it too, so each says so and stops.
 var logLockHeld bool
 
-// keepTheDefaults puts back the default logger and the log package's output and flags when t
-// ends, unless a row left the log package's lock held for good (logLockHeld), when setting its
-// output would wait on that lock too.
 func keepTheDefaults(t *testing.T) {
 	if logLockHeld {
 		t.Fatal("an earlier row left the log package's lock held for good, so this row cannot run")
@@ -37,14 +29,6 @@ func keepTheDefaults(t *testing.T) {
 	})
 }
 
-// TestSetDefaultLeavesTheLogPackageAloneForSlogsOwnHandler: given slog's own handler, which writes
-// through the log package, or a copy of it from WithAttrs or WithGroup, SetDefault leaves the log
-// package's output as it is, as slog.SetDefault does. Pointed at that handler, the log package
-// would write each line into a handler that writes it back through the log package, whose output
-// holds its lock while it writes: log.Print would wait on its own lock and never return. Here both
-// a log.Print and a line of slog return, and each is written once, where the log package writes.
-// A guard that knew slog's own handler by its identity would miss each copy, which is a handler of
-// its own; SetDefault reads what slog.SetDefault did to the log package instead.
 func TestSetDefaultLeavesTheLogPackageAloneForSlogsOwnHandler(t *testing.T) {
 	for _, c := range []struct {
 		name    string

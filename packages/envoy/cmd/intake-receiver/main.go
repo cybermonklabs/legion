@@ -1,5 +1,3 @@
-// Command intake-receiver verifies and stores webhook deliveries, separately from
-// the session listener and the private processor.
 package main
 
 import (

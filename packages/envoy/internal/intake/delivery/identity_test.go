@@ -110,8 +110,6 @@ func TestDeliveryIdentityWriterAndReaderAgree(t *testing.T) {
 	_, err = (delivery.Delivery{Route: "gitlab", SenderID: "sender", Digest: digest}).Identity()
 	require.Error(t, err)
 
-	// The writer derives inline tokens, so conflicting token tuples can only be
-	// supplied through an object name. Neither writer nor reader may accept them.
 	for _, row := range []struct {
 		name          string
 		route         delivery.Route

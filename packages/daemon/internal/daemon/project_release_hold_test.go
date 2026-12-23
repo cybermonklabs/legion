@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A pod the release deletes leaves no standing hold behind: the idle pass, which ends a pod's
-// hold streaks when it finds the pod gone, is held while the release's mark stands, so without the
-// release's own end of them the state would name a hold of the deleted pod until the next boot
-// (store.StandingPodHoldsTx, the state's `podHold`).
 func TestAProjectReleaseEndsTheHoldOfThePodItDeletes(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())

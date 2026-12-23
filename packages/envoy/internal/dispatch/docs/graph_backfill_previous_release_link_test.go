@@ -13,33 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A link the release before this one adds, and a block it drops, after the backfill marked their
-// document reach the store when this build's reconciliation drains the mark, and the census
-// reaches zero.
-//
-// This is the order after a rollback, when the backfill is safe to run (see
-// docs/site/src/content/docs/dispatch/server/backfills.md, "Backfilling the node and tuple store").
-// The previous release serves, the backfill marks each document whose nodes it wrote
-// (store_owed_at), and a person then edits one of those documents through that release.
-// The edit drops the innermost callout, whose paragraph holds the document's mention of CORE-2, and
-// gives the mention to the middle paragraph instead. That release's index pass inserts the
-// block_refs row of the link the version adds naming no node, deletes the rows of the blocks the
-// version drops and of the dropped paragraph's link, and states nothing in the store. Once this
-// build serves again, its reconciliation indexes the marked document, states every block's parent
-// and clears the mark. The added link's row must then name its block's node and the store must
-// assert that link, or the census refuses with `the row names no node`; and the dropped paragraph
-// must read gone and its link must be retracted, or the census refuses a live node and an asserted
-// link no row projects. Either lasts until someone runs the backfill again, which nothing tells
-// anyone to do.
-//
-// The tester drove exactly that on 2026-11-18 at 696a9727c4fe with legion-envoy-v30.45.0 and
-// this build on one database: after this build drained the mark, `census --store` refused with
-// one difference, `block_ref CORE-4/drive-md#<block> mentions -> issue CORE-3: the row names no
-// node`, and the block's tuples held its part_of and no mentions.
-//
-// The stand-in for that release is indexAsThePreviousRelease, as in
-// TestTheBlockAndTheLinkThePreviousReleaseDroppedAreGoneAfterTheBackfill, run here after the
-// backfill rather than before it.
 func TestALinkThePreviousReleaseAddsAfterTheBackfillReachesTheStore(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)

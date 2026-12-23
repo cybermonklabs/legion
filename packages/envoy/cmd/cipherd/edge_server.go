@@ -1,5 +1,3 @@
-// edge_server.go is the broker's edge server: its handler chain, its access log and its idle
-// timeout, which main serves on the socket BROKER_EDGE_LISTEN_ADDR binds.
 package main
 
 import (

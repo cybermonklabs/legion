@@ -47,7 +47,6 @@ func TestAMintFailureEchoingTheRefreshTokenReachesNeitherTheSessionNorTheLog(t *
 		}
 	}()
 	logged := policytest.CaptureLog(t)
-	// retry waits no real time: the row is about what the failure quotes, not the backoff.
 	retry := &secrets.Retry{Sleep: func(context.Context, time.Duration) error { return nil }}
 	ts := newTestServerWith(t, func(d *api.Deps) {
 		d.Machine.Minters = map[string]requests.Minter{

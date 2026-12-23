@@ -51,8 +51,6 @@ func capturedUnmergedHeads(t *testing.T, handler *outboxFactHandler) []unmergedH
 	return answer.Unmerged
 }
 
-// The close read compares passed heads with all merges of the issue, including linked pull requests,
-// and names each unmerged commit once, under the first task in plan order that passed at it.
 func TestTheCloseReadNamesEachPassedHeadNoMergedHeadHolds(t *testing.T) {
 	t.Parallel()
 	repo := githubtest.GitRepository(t, "acme", "widgets", "main")
@@ -127,7 +125,6 @@ func TestTheCloseReadNamesEachPassedHeadNoMergedHeadHolds(t *testing.T) {
 	})
 }
 
-// Finishing a held completion against the merged head must not hide its original commit.
 func TestTheCloseReadNamesAHeldCommitNoMergedHeadHolds(t *testing.T) {
 	t.Parallel()
 	repo := githubtest.GitRepository(t, "acme", "widgets", "main")
@@ -173,7 +170,6 @@ func TestTheCloseReadNamesAHeldCommitNoMergedHeadHolds(t *testing.T) {
 			if err := records.ReplacePullRequestLinks(ctx, tx, issue.Key, []record.PullRequestLink{{Repo: "acme/widgets", Number: 14}}); err != nil {
 				return err
 			}
-			// An earlier numbered pull request on the same branch is not the task's own merge.
 			if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.Key, Repo: "acme/widgets", Number: 13, Branch: branch,
 				Base: "release", HeadSHA: hm, State: record.PullRequestOpen, Failing: []string{}}); err != nil {
 				return err
@@ -209,7 +205,6 @@ func TestTheCloseReadNamesAHeldCommitNoMergedHeadHolds(t *testing.T) {
 	})
 }
 
-// reversedTaskPulls answers the task pull requests in the reverse of the store's order.
 type reversedTaskPulls struct{ record.Store }
 
 func (s reversedTaskPulls) TaskPullRequestRows(ctx context.Context, tx pgx.Tx, issue string) ([]record.PullRequest, error) {
@@ -218,9 +213,6 @@ func (s reversedTaskPulls) TaskPullRequestRows(ctx context.Context, tx pgx.Tx, i
 	return rows, err
 }
 
-// The plan's tasks come in the database's collation and their pull requests in byte order, and the
-// two disagree on a0 and a-b. Whatever the orders, each task's held commit is compared, so a-b's,
-// which no merge holds, is named.
 func TestTheCloseReadJoinsEachTaskToItsOwnPullRequestByID(t *testing.T) {
 	t.Parallel()
 	repo := githubtest.GitRepository(t, "acme", "widgets", "main")

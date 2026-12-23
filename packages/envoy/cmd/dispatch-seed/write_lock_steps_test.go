@@ -32,23 +32,6 @@ const (
 	seedProjectionStatement = "insert into comments"
 )
 
-// TestTheSeedsCommentWriteTakesTheStoreLockOrder holds one batch of the seed's comment write
-// (writeComments) to the lock order written on api/inbox_read.go's markInboxReadThreads, against
-// a real Postgres. The batch takes no owner row and appends no event: it writes the comments'
-// nodes and their author's person node in one graphstore.Write, which appends the tuples those
-// nodes carry right after them, and only then writes the comments rows whose foreign key names
-// the nodes. It takes fewer steps than the order lists, as the publisher's record does, and the
-// steps it takes come in the order's order.
-//
-// Each step is proven by holding the row it takes in a second transaction and reading where the
-// batch's own backend waits: the statement it is stopped on names the step, and the tables it
-// holds locks on name every step it has already run, since Postgres keeps a table lock until the
-// transaction ends. Holding the issue's row does not stop the batch, so it takes no owner row.
-// Holding its three nodes stops it at each in ascending (kind, id), whatever order the batch
-// lists them in, and before it has touched graph_tuples or comments. Its tuples carry the
-// sentinel, which no repeat key covers, so a held copy of one does not stop it either. Holding
-// the id of its first comments row stops it at that insert, by which time it holds graph_nodes
-// and graph_tuples, the two steps before it.
 // If this test fails because it is brittle, delete it.
 func TestTheSeedsCommentWriteTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()

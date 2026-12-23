@@ -85,6 +85,7 @@ describe("codexRuntime", () => {
     expect(readdirSync(codexRuntimesDirectory(state))).toEqual([basename(one)])
   })
 
+  // If this test fails because it is brittle, delete it.
   test("records the process that holds a copy, and renews its lease", async () => {
     const { root, state } = scratch()
     const copy = await codexRuntime(install(root, "10.4.0", DIST), state)
@@ -125,6 +126,7 @@ describe("codexRuntime", () => {
     )
   })
 
+  // If this test fails because it is brittle, delete it.
   test("refuses a build whose dist or manifest cannot be read, and leaves no copy", async () => {
     const { root, state } = scratch()
     await expect(codexRuntime(join(root, "10.4.0"), state)).rejects.toThrow("ENOENT")

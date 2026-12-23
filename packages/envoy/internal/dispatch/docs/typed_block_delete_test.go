@@ -7,18 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// A delete op's stored text must read back as its tree.
-// The blocks of a typed block in a tight list item are written on consecutive
-// lines, which merges pairs:
-// a paragraph after a quote the quote's lazy line takes, a list that
-// interrupts no paragraph read as its text, an empty item's marker read as a setext underline, a
-// quote after a quote the one marker opens, and a table after a list read as the paragraph the
-// list ends in. One blank line keeps each apart (itemBlocks), and the item then reads back
-// spread, which the edit's tree takes before the stored text is judged.
-// The item's own blocks are written the same way, so the last pair merges there too.
-//
-// Each row deletes the fenced code block between the pair and reads the version the settlement
-// stored, so what is checked is the bytes a person's next read gives back.
 func TestDeletingABlockOfATypedBlockInATightItemKeepsTheBlocksApart(t *testing.T) {
 	t.Parallel()
 	const callout = ":::callout{#c1 kind=\"note\" title=\"T\"}"

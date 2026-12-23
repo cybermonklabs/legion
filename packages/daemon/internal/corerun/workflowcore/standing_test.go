@@ -7,9 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// A move into another phase writes the issue there with that phase's Dispatch status and queues
-// the status's write, as a move of the engine wrote it: a tester's pass into reviewing reads
-// needs_review.
 func TestAMoveWritesTheStatusOfThePhaseItEnters(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Testing, nil)
@@ -22,8 +19,6 @@ func TestAMoveWritesTheStatusOfThePhaseItEnters(t *testing.T) {
 	}
 }
 
-// A move's phase-finished notice reaches the outbox after the next worker's start, which comes after
-// the end of the run the move left, as the engine queued the three.
 func TestAMovesNoticeFollowsItsStart(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)

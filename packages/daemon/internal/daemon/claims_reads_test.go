@@ -14,12 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
-// stateClaimsSeed writes 2,500 claims of project legion on issues no issue row of the observed
-// seed names, the retired claims of closed trees among them, beside 153,000 claims of 30 other
-// projects, 5,100 each, whose tokens sort before and after legion's, spread as
-// pgplan.ProjectFixture spreads its 30,000. It is written after the fixture's history
-// (seedHistory), whose 1,000 claims of project other carry the tokens of the first 1,000 this
-// writes of that project: those stay as the history wrote them.
 const stateClaimsSeed = `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 	launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 select format('legion-legion-legion-%s-%s', 20001 + n / 5, r.role), 'legion',
@@ -36,7 +30,6 @@ from generate_series(1, 5100) as n, (select case when k = 0 then 'other' when k 
 on conflict (token) do nothing;
 analyze`
 
-// Each whole-state view uses one shown-claims statement, not a project history read.
 func TestTheStateReadsShownClaimsInOneStatement(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

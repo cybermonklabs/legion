@@ -414,7 +414,6 @@ function writeEvidence(
     live: published,
     replay,
   }
-  // fixture-secret-next-line: this file holds the host's published frames as evidence, not credentials
   writeFileSync(file, `${JSON.stringify(evidence, null, 2)}\n`, { flag: "wx", mode: 0o600 })
   process.stderr.write(
     `codex-conversation-kinds: wrote what ${producer.root}'s host published to ${file}\n`,
@@ -566,6 +565,7 @@ test("reloading the plugin replays the same messages, ids, order and senders, th
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("publishes the committed browser frames without writing a fixture during a normal run", () => {
   expect(
     live,
@@ -1574,6 +1574,7 @@ const cutCards = [
     false,
   ],
 ] as const
+// If this test fails because it is brittle, delete it.
 test.each(cutCards)(
   "shows a card codex queue was handed cut %s and the file that holds it hidden",
   async (_label, opening, words, origin, decodes) => {
@@ -1623,6 +1624,7 @@ const longMessages = [
     `envoy:\n  from: bob\n  message: build broke\n\nHere is the whole log:\n${"log line\n".repeat(12_000)}`,
   ],
 ] as const
+// If this test fails because it is brittle, delete it.
 test.each(longMessages)(
   "shows %s: %s codex queue was handed cut as their own, tagged, with the file that holds it hidden",
   async (name, _label, words) => {

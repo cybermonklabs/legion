@@ -11,6 +11,7 @@ type Projected = { readonly origin?: unknown; readonly content?: unknown } | und
 
 const GENERIC = "Oh My Pi plug-in or hook context";
 
+// If this test fails because it is brittle, delete it.
 test("a message another agent sends over IRC names that agent and carries its words", () => {
   const words = "Use a dedicated Chromium context and report the timings.";
   const projected = transcriptMessage({
@@ -58,6 +59,7 @@ for (const [customType, origin] of [
   ["todo-error-reminder", "Oh My Pi todo error reminder"],
   ["legion-cyber-policy-retry", "Legion cyber policy retry"],
 ] as const) {
+  // If this test fails because it is brittle, delete it.
   test(`a ${customType} row names its known sender, not a plug-in or hook`, () => {
     const projected = transcriptMessage({
       content: `Fixture words for ${customType}.`,

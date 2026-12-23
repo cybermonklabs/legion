@@ -1,28 +1,3 @@
-// Package rolegenerationtest is a small fake of the two Cloud Storage JSON API calls that package
-// rolegeneration makes: a media read of one object, and a multipart upload of one object under
-// ifGenerationMatch. It holds no generation logic: it keeps each object's bytes and Cloud Storage
-// generation number, applies ifGenerationMatch as Cloud Storage does, and logs every request, so
-// a test of rolegeneration, or of a command built on it, sees each call the code made and what
-// Cloud Storage would have answered.
-//
-// What it answers, in the fields and headers the Go client reads:
-//
-//   - GET /storage/v1/b/{bucket}/o/{object}?alt=media, the object path-escaped: 200 with the bytes
-//     and Content-Type, Content-Length, X-Goog-Generation, X-Goog-Metageneration (always 1) and
-//     X-Goog-Hash (crc32c and md5); 404 with Cloud Storage's JSON error where no object exists.
-//   - POST /upload/storage/v1/b/{bucket}/o?uploadType=multipart: the object resource, then the
-//     object's bytes. ifGenerationMatch=0 creates only, ifGenerationMatch=N writes only while the
-//     object's generation is N, and none replaces whatever is there. A condition that does not
-//     hold answers 412 with Cloud Storage's JSON error and changes nothing. A write that lands
-//     takes the next generation (SetGeneration) and answers 200 with the object resource, whose
-//     crc32c the client checks against the bytes it sent.
-//   - Anything else answers 400 and is logged as "unexpected": another route, a parameter the
-//     client did not send for these two calls (a resumable upload, ifGenerationNotMatch,
-//     ifMetagenerationMatch, ifMetagenerationNotMatch, a read of one generation), or a body it
-//     cannot read. So a test sees a call it did not expect.
-//
-// The check of a write's condition and its store happen under one lock, so concurrent writers see
-// one order, as Cloud Storage's are.
 package rolegenerationtest
 
 import (
@@ -50,28 +25,20 @@ import (
 	"google.golang.org/api/option"
 )
 
-// The kinds of request the server logs.
 const (
 	KindRead       = "read"
 	KindUpload     = "upload"
 	KindUnexpected = "unexpected"
 )
 
-// DefaultGeneration is the generation the first write takes unless SetGeneration names another: a
-// value shaped like Cloud Storage's, which counts microseconds.
 const DefaultGeneration int64 = 1765000000000000
 
-// maxPartBytes bounds each part of an upload; a generation body is a few hundred bytes at most.
 const maxPartBytes = 1 << 20
 
-// defaultContentType is the content type Cloud Storage gives an object whose upload names none.
 const defaultContentType = "application/octet-stream"
 
 var crc32cTable = crc32.MakeTable(crc32.Castagnoli)
 
-// Request is one request the server answered: its method, its kind (KindRead, KindUpload or
-// KindUnexpected), the object it named, its ifGenerationMatch as the query held it ("" where it
-// held none), and the status the server answered.
 type Request struct {
 	Method            string
 	Kind              string
@@ -81,14 +48,11 @@ type Request struct {
 	Status            int
 }
 
-// Version is one write of an object that landed, an upload or a Put: the generation it took and
-// the bytes it stored.
 type Version struct {
 	Generation int64
 	Raw        []byte
 }
 
-// Server is the fake. NewServer starts one.
 type Server struct {
 	t      testing.TB
 	server *httptest.Server
@@ -103,15 +67,12 @@ type Server struct {
 
 type objectKey struct{ bucket, name string }
 
-// object is one live object: its bytes, its generation and its content type. An object never
-// changes; a later write replaces it whole.
 type object struct {
 	raw         []byte
 	generation  int64
 	contentType string
 }
 
-// NewServer starts a fake on a loopback address and closes it when the test ends.
 func NewServer(t testing.TB) *Server {
 	t.Helper()
 	s := &Server{
@@ -125,8 +86,6 @@ func NewServer(t testing.TB) *Server {
 	return s
 }
 
-// Client is a Cloud Storage client of the server, reading through the JSON API with no
-// credentials, closed when t ends.
 func (s *Server) Client(t testing.TB) *storage.Client {
 	t.Helper()
 	client, err := storage.NewClient(context.Background(),
@@ -140,36 +99,26 @@ func (s *Server) Client(t testing.TB) *storage.Client {
 	return client
 }
 
-// Host is the server's host:port, what STORAGE_EMULATOR_HOST names to point a client at it.
 func (s *Server) Host() string { return s.server.Listener.Addr().String() }
 
-// SetGeneration makes next the generation the next write takes; each write after it takes one
-// more.
 func (s *Server) SetGeneration(next int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.next = next
 }
 
-// BeforeUpload makes the server call hook for each upload it read whole, before it checks the
-// upload's condition and outside its lock, so a test can land a conflicting Put between a
-// writer's read and its update. A nil hook removes it.
 func (s *Server) BeforeUpload(hook func(bucket, name string)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.beforeUpload = hook
 }
 
-// Put makes bucket/name hold raw, with content type application/json, as an upload with no
-// condition would, and answers the generation it took. It is no request, so Requests does not
-// list it; Versions does.
 func (s *Server) Put(bucket, name string, raw []byte) int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.storeLocked(objectKey{bucket, name}, raw, "application/json").generation
 }
 
-// Get answers bucket/name's bytes and generation, ok false where no object exists.
 func (s *Server) Get(bucket, name string) (raw []byte, generation int64, ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -180,7 +129,6 @@ func (s *Server) Get(bucket, name string) (raw []byte, generation int64, ok bool
 	return slices.Clone(o.raw), o.generation, true
 }
 
-// Versions answers every write of bucket/name that landed, in the order they landed.
 func (s *Server) Versions(bucket, name string) []Version {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -191,15 +139,12 @@ func (s *Server) Versions(bucket, name string) []Version {
 	return versions
 }
 
-// Requests answers every request the server answered so far, in the order it decided them.
 func (s *Server) Requests() []Request {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.requests)
 }
 
-// storeLocked makes raw the live object of key under the next generation and records the
-// version. The caller holds s.mu.
 func (s *Server) storeLocked(key objectKey, raw []byte, contentType string) *object {
 	o := &object{raw: slices.Clone(raw), generation: s.next, contentType: contentType}
 	s.next++
@@ -208,8 +153,6 @@ func (s *Server) storeLocked(key objectKey, raw []byte, contentType string) *obj
 	return o
 }
 
-// readParameters and uploadParameters are the query parameters the Go client sends for a media
-// read and a multipart upload of these calls; any other makes the request unexpected.
 var (
 	readParameters   = []string{"alt", "prettyPrint", "projection"}
 	uploadParameters = []string{"alt", "ifGenerationMatch", "name", "prettyPrint", "projection", "uploadType"}
@@ -245,7 +188,6 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	s.unexpected(w, r, "", "", fmt.Sprintf("the fake serves a media read and a multipart upload, not %s %s", r.Method, r.URL.RequestURI()))
 }
 
-// read answers bucket/name's bytes, or 404.
 func (s *Server) read(w http.ResponseWriter, bucket, name string) {
 	s.mu.Lock()
 	o := s.objects[objectKey{bucket, name}]
@@ -270,14 +212,11 @@ func (s *Server) read(w http.ResponseWriter, bucket, name string) {
 	_, _ = w.Write(o.raw)
 }
 
-// resource is the part of an upload's JSON object resource the server reads.
 type resource struct {
 	Name        string `json:"name"`
 	ContentType string `json:"contentType"`
 }
 
-// upload reads a multipart upload whole, calls the BeforeUpload hook, then under the lock checks
-// its ifGenerationMatch against the live object and stores it, or answers 412.
 func (s *Server) upload(w http.ResponseWriter, r *http.Request, bucket string, query url.Values) {
 	condition := query.Get("ifGenerationMatch")
 	var match int64 = -1
@@ -349,8 +288,6 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, bucket string, q
 	})
 }
 
-// readMultipart reads a multipart/related upload body whole: the JSON object resource, then the
-// object's bytes and their part's content type, and nothing after them.
 func readMultipart(r *http.Request) (resource, []byte, string, error) {
 	mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mediaType != "multipart/related" || params["boundary"] == "" {
@@ -382,7 +319,6 @@ func readMultipart(r *http.Request) (resource, []byte, string, error) {
 	return res, raw, media.Header.Get("Content-Type"), nil
 }
 
-// unexpected logs and answers 400 for a request the fake does not serve.
 func (s *Server) unexpected(w http.ResponseWriter, r *http.Request, bucket, name, why string) {
 	s.mu.Lock()
 	s.requests = append(s.requests, Request{Method: r.Method, Kind: KindUnexpected, Bucket: bucket, Name: name, IfGenerationMatch: r.URL.Query().Get("ifGenerationMatch"), Status: http.StatusBadRequest})
@@ -391,7 +327,6 @@ func (s *Server) unexpected(w http.ResponseWriter, r *http.Request, bucket, name
 	writeError(w, http.StatusBadRequest, errorItem{Message: why, Domain: "global", Reason: "invalid"})
 }
 
-// unescapeObject reads a JSON API path's bucket and object segments, each path-escaped.
 func unescapeObject(escapedBucket, escapedName string) (bucket, name string, ok bool) {
 	bucket, err := url.PathUnescape(escapedBucket)
 	if err != nil || bucket == "" {
@@ -404,7 +339,6 @@ func unescapeObject(escapedBucket, escapedName string) (bucket, name string, ok 
 	return bucket, name, true
 }
 
-// onlyParameters reports whether query names no parameter but those in allowed.
 func onlyParameters(query url.Values, allowed []string) bool {
 	for key := range query {
 		if !slices.Contains(allowed, key) {
@@ -414,8 +348,6 @@ func onlyParameters(query url.Values, allowed []string) bool {
 	return true
 }
 
-// objectResource is the part of Cloud Storage's JSON object resource the Go client reads after an
-// upload, its numbers as decimal strings as Cloud Storage writes them.
 type objectResource struct {
 	Kind           string `json:"kind"`
 	Bucket         string `json:"bucket"`
@@ -428,7 +360,6 @@ type objectResource struct {
 	MD5Hash        string `json:"md5Hash"`
 }
 
-// errorItem is the one item of Cloud Storage's JSON error.
 type errorItem struct {
 	Message      string `json:"message"`
 	Domain       string `json:"domain"`
@@ -437,8 +368,6 @@ type errorItem struct {
 	Location     string `json:"location,omitempty"`
 }
 
-// writeError answers status with Cloud Storage's JSON error holding item, whose message is the
-// error's message too.
 func writeError(w http.ResponseWriter, status int, item errorItem) {
 	type body struct {
 		Code    int         `json:"code"`
@@ -462,13 +391,10 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_, _ = w.Write(raw)
 }
 
-// encodeCRC32C is raw's CRC32C as Cloud Storage writes it: Castagnoli, four bytes big-endian, in
-// base64.
 func encodeCRC32C(raw []byte) string {
 	return base64.StdEncoding.EncodeToString(binary.BigEndian.AppendUint32(nil, crc32.Checksum(raw, crc32cTable)))
 }
 
-// encodeMD5 is raw's MD5 in base64, as Cloud Storage writes it.
 func encodeMD5(raw []byte) string {
 	sum := md5.Sum(raw)
 	return base64.StdEncoding.EncodeToString(sum[:])

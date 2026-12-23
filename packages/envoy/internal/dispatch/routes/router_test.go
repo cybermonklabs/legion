@@ -2644,7 +2644,7 @@ func TestIAPAuthenticatedUnsafeRequestsRequireSameOrigin(t *testing.T) {
 		People:     people,
 		Sessions:   &memorySessionStore{generations: map[string]int64{}},
 		Identity: identity.IAPIdentity{
-			Verifier: oidc.NewIAPVerifierOn(audience, oidc.NewKeysAt(keys.URL()+"/keys"), fake),
+			Verifier: oidc.NewIAPVerifierOn(audience, oidc.NewKeysAt(keys.URL()+"/keys", oidc.WithWaitArm(testwait.BoundArm(t))), fake),
 			Rule:     identity.DomainRule{Domain: "d.example"},
 			People:   people,
 		},

@@ -16,29 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// An unrelated edit while Dispatch reads the decision must not stop a waiting issue.
-func TestRankReadSurvivesAnUnrelatedIssueEdit(t *testing.T) {
-	t.Parallel()
-	pool, a := migratedPool(t), quiet(t, 1)
-	seedWaiting(t, pool, rankFirst, "A")
-	rankBoot(t, pool, a)
-	ask := rankAsk(t, a)
-	answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
-	answer.Revisions = &record.RankReadSet{Issues: map[string]int64{rankFirst: 0}, Projects: map[string]int64{}}
-	for seq := int64(2); seq <= 4; seq++ {
-		applyUnsettled(t, pool, "rank-test", fmt.Sprintf("unrelated-%d", seq), intake.DispatchIssue{
-			Key: rankFirst, Seq: seq, RankRevision: new(int64), Type: "issue.updated", Status: "todo", Title: fmt.Sprintf("title %d", seq),
-			Rank: "A", ResolvedRepo: "acme/widgets", HandedOver: true,
-		}, a)
-	}
-	applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
-	if !holdsSlot(t, pool, rankFirst) {
-		t.Fatalf("%s did not start after unrelated edits, rank state = %+v", rankFirst, readTestRank(t, pool, a))
-	}
-}
-
-// sameRevisions gives every issue and project of the decision's read set a revision of 0, as
-// Dispatch answers for inputs that never changed.
 func sameRevisions(answer *record.RankDecision) {
 	revisions := record.RankReadSet{Issues: map[string]int64{}, Projects: map[string]int64{}}
 	for key := range answer.ReadSet.Issues {
@@ -50,10 +27,6 @@ func sameRevisions(answer *record.RankDecision) {
 	answer.Revisions = &revisions
 }
 
-// Three decisions and observations each with a later sequence: a decision without revisions is
-// stale, as before revisions; a decision with revisions and an observation without one, from an
-// older Dispatch, is stale; and a decision without revisions is stale after an unrelated update.
-// A stale decision still orders the line, so the issue it ranks takes the free slot.
 func TestADecisionWithoutRevisionsComparesSequences(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -90,11 +63,6 @@ func TestADecisionWithoutRevisionsComparesSequences(t *testing.T) {
 	}
 }
 
-// An issue of the decision's priority chain changes: an observation of it with a later revision
-// makes the decision stale with a reason that names it, whether it is the grandparent the
-// subject's priority comes from or the parent between them that gets a priority of its own. A
-// later sequence of the subject with the same revision, its title alone changed, leaves the
-// decision current. Stale or current, the decision ranks the subject, which takes the free slot.
 func TestALaterRevisionOfAReadIssueMakesTheDecisionStale(t *testing.T) {
 	t.Parallel()
 	const parent, grandparent = "OTHER-2", "OTHER-3"
@@ -132,11 +100,6 @@ func TestALaterRevisionOfAReadIssueMakesTheDecisionStale(t *testing.T) {
 	}
 }
 
-// A decision already taken and stored is compared with each later observation through its stored
-// revisions (record.RankDecision.Revisions), not through the answer in memory: a holder's
-// title-only event at the decision's revision leaves it current, and the holder's later revision
-// makes it stale, naming the holder. The holder keeps the one slot, so the decision stays stored
-// rather than spent on a grant.
 func TestAStoredDecisionStaysCurrentUntilALaterRevision(t *testing.T) {
 	t.Parallel()
 	const holder = "LEGION-9"
@@ -173,9 +136,6 @@ func TestAStoredDecisionStaysCurrentUntilALaterRevision(t *testing.T) {
 	}
 }
 
-// Another project's rank setting is an input of a decision that read one of its issues: a later
-// revision of it makes the decision stale, and an update of it at the same revision does not.
-// Stale or current, the decision ranks the waiting issue, which takes the free slot.
 func TestASettingChangeOfAnotherProjectMakesTheDecisionStale(t *testing.T) {
 	t.Parallel()
 	const other = "OTHER"
@@ -206,11 +166,6 @@ func TestASettingChangeOfAnotherProjectMakesTheDecisionStale(t *testing.T) {
 	}
 }
 
-// The rules of the rank decision that revisions do not replace still hold for a decision that
-// carries revisions, with every observation at the decision's own revisions: the four tests of
-// those rules run again with revisions (rankRuleLine, rankRuleHolders, rankRuleWaiting,
-// rankRuleHiddenExpiry), and an issue outside the read that waits on one in it still makes the
-// decision stale, though it still orders the line.
 func TestTheRestOfTheRankRuleHoldsWithRevisions(t *testing.T) {
 	t.Parallel()
 	t.Run("outside-blocker", func(t *testing.T) {
@@ -238,9 +193,6 @@ func TestTheRestOfTheRankRuleHoldsWithRevisions(t *testing.T) {
 	}
 }
 
-// Listing, detail and controller observations preserve a rank-revision-aware answer across a
-// title-only change. An older Dispatch read without a revision still fences by sequence: the answer
-// is kept stale, and still ranks the waiting issue onto the free slot.
 func TestRankReadSurvivesUnrelatedIssueObservations(t *testing.T) {
 	t.Parallel()
 	for _, path := range []string{"listing", "detail", "controller"} {

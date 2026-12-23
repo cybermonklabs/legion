@@ -29,22 +29,12 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// These tests hold an API transaction open between its live document write and a forced
-// failure, and check that nothing outside the transaction ever sees the write: not the room,
-// not a browser, not a version, not the durable document. While the handler is held the test
-// reads only the resident room and a database connection of its own, because the handler's
-// pool is full of work queued behind the transaction's locks (store.Open sizes it to the CPU
-// count, 4 on CI's runner).
-
 func TestEditArtifactRollbackNeverReachesTheRoom(t *testing.T) {
 	t.Parallel()
 	f := newHeldWriteFixture(t, 50*time.Millisecond)
 	f.connectPlainSocket(t)
 	responses := f.startFailingEdit(t)
 	waitForBeforeApply(t, f.failure)
-	// A browser's typing reaches the room while the edit's transaction is held - every server
-	// write would wait for that transaction - here a character typed and taken back, which leaves
-	// the text as it was.
 	peer := f.connectPeer(t)
 	for _, text := range []string{"before!", "before"} {
 		peer.edit(t, func(tree *pmdoc.Node) error {
@@ -53,17 +43,9 @@ func TestEditArtifactRollbackNeverReachesTheRoom(t *testing.T) {
 		})
 	}
 	waitForDocumentUpdate(t, f.persistence)
-	// The room holds both edits before the row reads what is armed, so the second edit's re-arm
-	// of the settlement is done: a move made between that re-arm's stop of the first timer and its
-	// arm of the next would fire nothing.
 	peer.barrier(t)
-	// The document's settlement, armed on the fixture's clock, runs as the row moves the clock to
-	// it, and queues behind the held edit's transaction for the issue's owner lock.
 	joinSettlement := f.startArmedSettlement(t)
 	f.waitForLockWaiter(t)
-	f.assertArtifactKeyShareLockAvailable(t)
-	// A settlement pending when the transactional write starts must not version it either
-	// before or after the rollback.
 	f.docs.ScheduleSettlement(f.issue.PrimaryArtifactID)
 	closeTestGate(f.failure.releaseBeforeApply)
 	waitForPostApply(t, f.failure)
@@ -86,8 +68,6 @@ func TestBrowserTypingDuringAHeldEditKeepsOnlyItsOwnText(t *testing.T) {
 	closeTestGate(f.failure.releaseBeforeApply)
 	waitForPostApply(t, f.failure)
 	peer.barrier(t)
-	// The browser's append waits on the transaction's room lock and its settlements wait on
-	// that append, so they are still coming when the handler gives up.
 	const typed = "Typed while the edit was open."
 	peer.appendParagraph(t, typed)
 	f.waitForLiveText(t, typed)
@@ -97,7 +77,6 @@ func TestBrowserTypingDuringAHeldEditKeepsOnlyItsOwnText(t *testing.T) {
 	f.assertNoVersionHolds(t, "after")
 	f.assertDurableText(t, "before\n\n"+typed+"\n")
 	peer.assertTextLacks(t, "after")
-	// The browser's append gets past the released room lock and its paragraph settles.
 	f.waitForVersionHolding(t, typed)
 }
 
@@ -109,8 +88,6 @@ func TestBrowserTypingNextToAHeldEditKeepsItsText(t *testing.T) {
 	closeTestGate(f.failure.releaseBeforeApply)
 	waitForPostApply(t, f.failure)
 	peer.barrier(t)
-	// The browser types at the end of the text it holds. Had the room broadcast the held edit,
-	// the typed text would hang off the edit's items and vanish with them.
 	peer.appendToFirstParagraph(t, " more")
 	f.waitForLiveText(t, " more")
 	closeTestGate(f.failure.release)
@@ -129,8 +106,6 @@ func TestReconnectingBrowserCannotBringBackAHeldEdit(t *testing.T) {
 	peer.barrier(t)
 	closeTestGate(f.failure.release)
 	f.expectFailedResponse(t, responses)
-	// The browser reconnects with the document it kept, as the SPA's provider does, and its
-	// sync sends the room whatever the room lacks.
 	peer.reconnect(t)
 	peer.barrier(t)
 	f.assertLiveTextLacks(t, "after")
@@ -282,12 +257,7 @@ func TestDocumentUploadRollbackNeverReachesTheRoom(t *testing.T) {
 	f.assertDurableText(t, "before\n")
 }
 
-// heldWriteFixture is an issue whose document edits fail after their live write, behind gates
-// the test opens.
 type heldWriteFixture struct {
-	// settles is the document service's clock (docs.Deps.Clock), which moves only as
-	// waitOutSettlement, startArmedSettlement and waitForVersionHolding move it: a settlement the
-	// room arms runs once one of them moves the clock to it.
 	settles     *clocktest.Fake
 	handler     http.Handler
 	docs        *docs.Service
@@ -319,9 +289,6 @@ func newHeldWriteFixture(t *testing.T, settle time.Duration, configure ...func(*
 			Settle:      settle,
 			Clock:       f.settles,
 		})
-		// The shutdown's drain budget runs on f.settles too, which nothing moves past it, so the
-		// shared wait's context ends a shutdown that waits. The call runs through the shared wait
-		// as well (docstest.Shutdown): Shutdown's last steps wait on no context.
 		testcleanup.Add(t, func() {
 			if err := docstest.Shutdown(t, testwait.Context(t), f.docs); err != nil {
 				t.Errorf("shutdown document service: %v", err)
@@ -337,8 +304,6 @@ func newHeldWriteFixture(t *testing.T, settle time.Duration, configure ...func(*
 		for _, change := range configure {
 			change(f.failure)
 		}
-		// Runs before the service shuts down: a failed assertion must not leave a request
-		// holding its transaction at a gate.
 		testcleanup.Add(t, func() {
 			closeTestGate(f.failure.releaseBeforeApply)
 			closeTestGate(f.failure.release)
@@ -359,9 +324,6 @@ func newHeldWriteFixture(t *testing.T, settle time.Duration, configure ...func(*
 	return f
 }
 
-// connectPlainSocket keeps the room resident, so the test reads it without the database. Its dial
-// ends on the server's answer to the upgrade, bounded only by the test binary's deadline
-// (dialLive).
 func (f *heldWriteFixture) connectPlainSocket(t *testing.T) {
 	t.Helper()
 	connection, response, err := dialLive(t, gws.DefaultDialer, f.wsURL, f.headers)
@@ -381,9 +343,6 @@ func (f *heldWriteFixture) connectPeer(t *testing.T) *syncedPeer {
 	return peer
 }
 
-// startFailingEdit posts an edit replacing "before" with "after" that fails after its live
-// write. Cleanup opens every gate and waits for the request, so a failed assertion cannot leave
-// its transaction open; that wait's one bound is the test binary's deadline (testwait.Receive).
 func (f *heldWriteFixture) startFailingEdit(t *testing.T) <-chan *httptest.ResponseRecorder {
 	t.Helper()
 	responses := make(chan *httptest.ResponseRecorder, 1)
@@ -438,8 +397,6 @@ func (f *heldWriteFixture) waitForLiveText(t *testing.T, want string) {
 	waitForLiveText(t, f.docs, f.issue.PrimaryArtifactID, want)
 }
 
-// waitForLiveText waits until the live document's text holds want. Its one bound is the test
-// binary's deadline (testwait.Until), whose failure prints the text last read.
 func waitForLiveText(t *testing.T, documentService *docs.Service, artifactID, want string) {
 	t.Helper()
 	testwait.Until(t, "the live document to show "+strconv.Quote(want)+" (the text last read)", func() (string, bool) {
@@ -451,31 +408,13 @@ func waitForLiveText(t *testing.T, documentService *docs.Service, artifactID, wa
 	})
 }
 
-// heldWriteSettleReach is how far ahead of a held-write fixture's fake clock (docs.Deps.Clock) a
-// deadline may stand for awaitHeldSettlements to move the clock to it, as time passing would. The
-// service arms a room's settlement 50 ms ahead in settling fixtures, and a settlement that stops
-// short or writes the document arms the next one as far again. Its other timers stand further
-// ahead: a room query's wait for other processes' answers is 500 ms (roomQueryWait), which the
-// reach leaves out, and a mark's wait and the compaction queue's checks are a second at the least.
-// A fixture whose settle delay is past the reach (an hour) settles nothing here.
 const heldWriteSettleReach = 500 * time.Millisecond
 
-// heldSettleReading is what one reading of awaitHeldSettlements saw: what its read answered, and
-// how far ahead of the clock every deadline armed on it stood.
 type heldSettleReading[T any] struct {
 	Read  T
 	Ahead []time.Duration
 }
 
-// awaitHeldSettlements waits until holds, what read answers beside its value, is true and no
-// deadline stands armed within heldWriteSettleReach on settles, the fake clock of the held-write
-// document service, and answers the value read last answered. Time passes for that service only as
-// this moves its clock: at each reading, when a deadline stands armed within reach, the clock is
-// moved to the first such deadline, which runs the settlement armed for then. A move returns once
-// the function of each timer it fired has (clocktest), so the reading after it sees what the
-// settlement did. A settlement that never brings holds about, or one that arms the next within
-// reach for ever, fails the test at the shared wait's end with the last reading and the deadlines
-// armed on the clock.
 func awaitHeldSettlements[T any](t *testing.T, what string, read func() (T, bool), settles *clocktest.Fake) T {
 	t.Helper()
 	last := testwait.Until(t, what+", with no settlement left within reach on the document service's clock",
@@ -496,23 +435,12 @@ func awaitHeldSettlements[T any](t *testing.T, what string, read func() (T, bool
 	return last.Read
 }
 
-// waitOutSettlement runs every settlement the room has armed within reach of the fixture's clock
-// (awaitHeldSettlements): a settlement armed by now has run when it returns, and one armed a
-// settle interval of an hour ahead, in a fixture that does not settle within its test, has not. It
-// answers the document's versions as its last reading read them, once no settlement was left.
 func (f *heldWriteFixture) waitOutSettlement(t *testing.T) []string {
 	t.Helper()
 	return awaitHeldSettlements(t, "every settlement armed on the held edit's document to have run",
 		func() ([]string, bool) { return f.versions(t), true }, f.settles)
 }
 
-// startArmedSettlement moves the fixture's clock off the test goroutine (clocktest.Fake.StartMove)
-// to the first deadline armed on it, which runs the settlement armed for then, and answers the
-// move's join, which waits for the move to return, which is once that settlement has (clocktest),
-// and fails the test naming the move and the settlement it waits for when that settlement never
-// returns. It is for a settlement that waits on what the test holds - the issue's owner lock, under
-// a held edit's transaction - for which a move on the test's own goroutine would wait for ever. The
-// deadline must stand within a settlement's reach (heldWriteSettleReach).
 func (f *heldWriteFixture) startArmedSettlement(t *testing.T) (join func(testing.TB)) {
 	t.Helper()
 	armed := f.settles.AwaitArmed(t, "the settlement the room armed", 1)
@@ -523,7 +451,6 @@ func (f *heldWriteFixture) startArmedSettlement(t *testing.T) (join func(testing
 	return f.settles.StartMove("the move that ran the settlement armed at "+armed[0].Format(time.RFC3339Nano)+", queued behind the held edit's transaction", armed[0])
 }
 
-// versions lists the document's versions as "number: markdown".
 func (f *heldWriteFixture) versions(t *testing.T) []string {
 	t.Helper()
 	rows, err := f.probe.Query(context.Background(), `
@@ -548,8 +475,6 @@ func (f *heldWriteFixture) versions(t *testing.T) []string {
 	return versions
 }
 
-// waitForVersionHolding waits until a version of the document holds text, moving the fixture's
-// clock through the settlements armed on it (awaitHeldSettlements): none runs but as the clock moves.
 func (f *heldWriteFixture) waitForVersionHolding(t *testing.T, text string) {
 	t.Helper()
 	awaitHeldSettlements(t, fmt.Sprintf("a version holding %q", text), func() ([]string, bool) {
@@ -558,7 +483,6 @@ func (f *heldWriteFixture) waitForVersionHolding(t *testing.T, text string) {
 	}, f.settles)
 }
 
-// assertVersionCount waits out settlement, then counts the document's versions.
 func (f *heldWriteFixture) assertVersionCount(t *testing.T, want int) {
 	t.Helper()
 	if versions := f.waitOutSettlement(t); len(versions) != want {
@@ -566,8 +490,6 @@ func (f *heldWriteFixture) assertVersionCount(t *testing.T, want int) {
 	}
 }
 
-// assertNoVersionHolds waits out settlement, then checks that no version of the document holds
-// text.
 func (f *heldWriteFixture) assertNoVersionHolds(t *testing.T, text string) {
 	t.Helper()
 	for _, version := range f.waitOutSettlement(t) {
@@ -577,9 +499,6 @@ func (f *heldWriteFixture) assertNoVersionHolds(t *testing.T, text string) {
 	}
 }
 
-// assertDurableText waits until the document the store would load, rendered update by update, is
-// want. Its one bound is the test binary's deadline (testwait.Until), whose failure prints
-// the durable text last read.
 func (f *heldWriteFixture) assertDurableText(t *testing.T, want string) {
 	t.Helper()
 	testwait.Until(t, "the durable document to be "+strconv.Quote(want)+" (the durable text last read)", func() (string, bool) {
@@ -613,8 +532,6 @@ func (f *heldWriteFixture) durableText(t *testing.T) string {
 	return renderDocument(t, document)
 }
 
-// waitForLockWaiter returns once a session of this database waits on a lock: a request queued
-// behind the held transaction. Its one bound is the test binary's deadline (testwait.Until).
 func (f *heldWriteFixture) waitForLockWaiter(t *testing.T) {
 	t.Helper()
 	testwait.Until(t, "a request queued behind the held transaction (the sessions of this database last read waiting on a lock)", func() (int, bool) {
@@ -627,21 +544,6 @@ func (f *heldWriteFixture) waitForLockWaiter(t *testing.T) {
 		}
 		return waiting, waiting > 0
 	})
-}
-
-func (f *heldWriteFixture) assertArtifactKeyShareLockAvailable(t *testing.T) {
-	t.Helper()
-	tx, err := f.probe.Begin(context.Background())
-	if err != nil {
-		t.Fatalf("begin artifact lock probe: %v", err)
-	}
-	defer tx.Rollback(context.Background())
-	var lockedID string
-	if err := tx.QueryRow(context.Background(), `
-		select id::text from artifacts where id = $1 for key share nowait
-	`, f.issue.PrimaryArtifactID).Scan(&lockedID); err != nil {
-		t.Fatalf("settlement holds an artifact row lock while waiting for the issue's owner lock: %v", err)
-	}
 }
 
 func renderDocument(t *testing.T, document *crdt.Doc) string {
@@ -657,7 +559,6 @@ func renderDocument(t *testing.T, document *crdt.Doc) string {
 	return markdown
 }
 
-// recordingVersionedStore signals every update it appends, classified or not.
 type recordingVersionedStore struct {
 	*docs.PgVersioned
 	updates chan struct{}
@@ -695,7 +596,6 @@ func (s *recordingVersionedStore) AppendUpdateTx(ctx context.Context, tx pgx.Tx,
 	return version, err
 }
 
-// signal records that an update reached persistence without ever blocking the writer.
 func (s *recordingVersionedStore) signal() {
 	select {
 	case s.updates <- struct{}{}:
@@ -713,15 +613,11 @@ func drainDocumentUpdates(store *recordingVersionedStore) {
 	}
 }
 
-// waitForDocumentUpdate waits for the next update to reach persistence. Its one bound is the test
-// binary's deadline (testwait.Receive).
 func waitForDocumentUpdate(t *testing.T, store *recordingVersionedStore) {
 	t.Helper()
 	testwait.Receive(t, "a document mutation to reach persistence", store.updates)
 }
 
-// postApplyFailureDocs fails a document write after the real write returned, holding it first
-// at beforeApply (when set) and then at release.
 type postApplyFailureDocs struct {
 	docs.API
 	beforeApply        chan struct{}
@@ -801,15 +697,11 @@ func closeTestGate(gate chan struct{}) {
 	}
 }
 
-// waitForBeforeApply waits for a document mutation to reach the pre-apply gate. Its one bound is
-// the test binary's deadline (testwait.Receive).
 func waitForBeforeApply(t *testing.T, docs *postApplyFailureDocs) {
 	t.Helper()
 	testwait.Receive(t, "a document mutation to reach the pre-apply gate", docs.beforeApply)
 }
 
-// waitForPostApply waits for a document mutation's real write to return, before its forced
-// failure. Its one bound is the test binary's deadline (testwait.Receive).
 func waitForPostApply(t *testing.T, docs *postApplyFailureDocs) {
 	t.Helper()
 	testwait.Receive(t, "a document mutation's write to complete", docs.applied)

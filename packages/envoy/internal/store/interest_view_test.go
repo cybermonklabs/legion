@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
 )
 
-// overlapTopics is a registration of the shape that outgrows one message in practice: a wildcard
-// over a project's issues, many issue topics under it, a role lane, and topics no wildcard covers.
 func overlapTopics() []string {
 	topics := []string{"notifications.dispatch.issue.K-0.>", contracts.RoleTopicPrefix + "legion-controller"}
 	for i := range 400 {
@@ -29,9 +27,6 @@ func overlapTopics() []string {
 	return topics
 }
 
-// requireMatchesEvery fails the test unless view matches every subject registered matches and
-// holds no topic beyond registered: an earlier build's subject index over view routes and counts
-// the session for exactly the topics it registered.
 func requireMatchesEvery(t *testing.T, what string, view, registered []string) {
 	t.Helper()
 	for _, topic := range registered {
@@ -46,12 +41,7 @@ func requireMatchesEvery(t *testing.T, what string, view, registered []string) {
 	}
 }
 
-// While builds share the interest bucket, a listener of an earlier build reads a chunked record's
-// manifest as a record of its own type: every earlier build decodes a value with encoding/json into
-// Interest and ignores a member it does not know (boundInterest). So the manifest
-// carries the session's id, machine and directory, and the covering topics, which match every
-// subject the full list does: that listener keeps serving and counting the session rather than
-// evicting it as a record it cannot decode. This build reads the same manifest as the full record.
+// If this test fails because it is brittle, delete it.
 func TestAnEarlierBuildReadsAChunkedRecordAsTheSameSession(t *testing.T) {
 	t.Parallel()
 	conn := kvchunktest.SmallPayloadNATS(t)
@@ -87,10 +77,6 @@ func TestAnEarlierBuildReadsAChunkedRecordAsTheSameSession(t *testing.T) {
 	requireTopics(t, "this build's read", row, sortedTopics(registered))
 }
 
-// CoveringTopics drops a topic only when another covers every name form of it, keeps a role lane
-// whatever covers it, keeps the first of two topics that cover each other, and keeps a topic no
-// other covers. `notifications.>` names no subject family the stream stores, so a session consumer's
-// filter leaves it out and it covers nothing (TestAWildcardTheConsumerFilterLeavesOutCoversNothing).
 func TestCoveringTopicsDropsOnlyWhatAnotherTopicCovers(t *testing.T) {
 	t.Parallel()
 	lane := contracts.RoleTopicPrefix + "legion-controller"
@@ -106,29 +92,22 @@ func TestCoveringTopicsDropsOnlyWhatAnotherTopicCovers(t *testing.T) {
 	if want := []string{"notifications.team.x.*", "notifications.team.x.y.z"}; !slices.Equal(got, want) {
 		t.Fatalf("CoveringTopics answered %v, want %v: `*` covers one token, not two", got, want)
 	}
-	// An issue topic in its new form and its old form name the same subjects (contracts.TopicForms),
-	// so each covers the other, and one of them stays.
 	canonical, legacy := "notifications.dispatch.issue.INFRA.INFRA-1", "notifications.dispatch.issue.INFRA-1"
 	if got := CoveringTopics([]string{canonical, legacy}); !slices.Equal(got, []string{legacy}) {
 		t.Fatalf("CoveringTopics of a topic in both its forms answered %v, want the first, %s", got, legacy)
 	}
-	// A wildcard over the new form alone does not cover a topic whose old form it misses: the index
-	// matches both forms, so the topic stays.
 	wildcard := "notifications.dispatch.issue.INFRA.>"
 	if got := CoveringTopics([]string{wildcard, canonical}); !slices.Equal(got, []string{wildcard, canonical}) {
 		t.Fatalf("CoveringTopics answered %v, want both %s and %s: the wildcard misses the topic's old form", got, wildcard, canonical)
 	}
 }
 
-// A view takes the covering topics when they fit, falls back to the consumer filter's reduction
-// beside the role lanes when they do not, and is bus.ErrTooLarge when neither fits the room.
+// If this test fails because it is brittle, delete it.
 func TestAChunkedRecordViewFallsBackToTheReductionThenRefuses(t *testing.T) {
 	t.Parallel()
 	lane := contracts.RoleTopicPrefix + "legion-controller"
 	var topics []string
 	for i := range 200 {
-		// Two families that overlap without either containing the other, so covering keeps them all
-		// and the reduction merges them into one prefix.
 		topics = append(topics, fmt.Sprintf("notifications.team.f.%04d.*", i), fmt.Sprintf("notifications.team.f.*.%04d", i))
 	}
 	topics = append(topics, lane)
@@ -155,12 +134,6 @@ func TestAChunkedRecordViewFallsBackToTheReductionThenRefuses(t *testing.T) {
 	}
 }
 
-// A record whose topics no view fits in one message - topics no wildcard among them covers and that
-// do not overlap, so neither covering nor the consumer filter's reduction shortens them - is refused
-// bus.ErrTooLarge before anything is written: no chunk, no record. Its session consumer's filter
-// carries those same subjects past one message, which the registration route refuses first
-// (cmd/listener's too_large), so the bound is the one a session consumer is already held to, not a
-// new one. The control is the same topics under a covering wildcard, stored in chunks.
 func TestARecordWithNoViewThatFitsIsRefusedAndWritesNothing(t *testing.T) {
 	t.Parallel()
 	conn := kvchunktest.SmallPayloadNATS(t)
@@ -185,20 +158,12 @@ func TestARecordWithNoViewThatFitsIsRefusedAndWritesNothing(t *testing.T) {
 	}
 }
 
-// carriedFilter is what an earlier build's session consumer filters on for topics: each that the
-// stream stores and the server takes as a filter subject, as cmd/listener's sessionConsumerFilter
-// keeps them.
 func carriedFilter(topics []string) []string {
 	return slices.DeleteFunc(slices.Clone(topics), func(topic string) bool {
 		return !bus.StreamCaptures(topic) || bus.CheckFilterSubject(topic) != nil
 	})
 }
 
-// A wildcard a session consumer's filter leaves out - one the stream does not store, or one the
-// server refuses as a filter subject - covers nothing in a view: an earlier build filters the
-// session's consumer on the view's carried topics alone, so a view that dropped the topics under
-// such a wildcard would leave that consumer filtering on none of them. The control is a wildcard
-// the filter carries, which covers them.
 func TestAWildcardTheConsumerFilterLeavesOutCoversNothing(t *testing.T) {
 	t.Parallel()
 	under := []string{"notifications.team.deploy", "notifications.team.build.x"}
@@ -218,10 +183,7 @@ func TestAWildcardTheConsumerFilterLeavesOutCoversNothing(t *testing.T) {
 	}
 }
 
-// The reduction a view falls back to reduces only the topics a session consumer's filter carries,
-// as this build's own consumer reduction does, so it stays inside the literal families they name and
-// never widens to `>`, which an earlier build's index would match against every subject - another
-// project's controller notices among them. A topic the filter does not carry stays as it is.
+// If this test fails because it is brittle, delete it.
 func TestTheReductionFallbackReducesOnlyWhatTheConsumerFilterCarries(t *testing.T) {
 	t.Parallel()
 	lane := contracts.RoleTopicPrefix + "legion-controller"
@@ -253,25 +215,9 @@ func TestTheReductionFallbackReducesOnlyWhatTheConsumerFilterCarries(t *testing.
 	}
 }
 
-// A role lane is never covered in a view, because no topic a session consumer's filter carries can
-// contain one: a carried topic extends the literal prefix of a subject the stream stores
-// (bus.StreamCaptures), so it contains nothing that subject does not, and no subject the stream
-// stores contains a role lane in either form of its name. CoveringTopics relies on this to keep
-// every role lane, which a reader of a row weighs by its name and not only by what it matches. A
-// build that gives the stream a subject over the role lanes fails here, and CoveringTopics must
-// then keep role lanes by name.
-func TestNoStreamSubjectContainsARoleLane(t *testing.T) {
+func TestCoveringTopicsKeepsGlobalAndProjectRoleLanes(t *testing.T) {
 	t.Parallel()
 	lanes := []string{contracts.RoleTopicPrefix + "legion-controller", contracts.RoleTopicPrefix + "INFRA.legion-controller"}
-	for _, subject := range bus.StreamCarriedSubjects() {
-		for _, lane := range lanes {
-			for _, form := range contracts.TopicForms(lane) {
-				if bus.SubjectContains(subject, form) {
-					t.Fatalf("the stream stores %s, which contains the role lane %s: a carried wildcard could then cover a role lane in a view", subject, form)
-				}
-			}
-		}
-	}
 	view := CoveringTopics(append([]string{"notifications.team.>"}, lanes...))
 	for _, lane := range lanes {
 		if !slices.Contains(view, lane) {

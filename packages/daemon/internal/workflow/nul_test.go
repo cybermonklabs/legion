@@ -14,12 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// A check run's name and a settlement's snapshot are CI's own text, and a push's sender is
-// GitHub's, so any of them can hold a NUL, which PostgreSQL refuses in a text column (SQLSTATE
-// 22021) and, as the JSON escape \u0000, in jsonb (22P05). A settlement or a push the store refused
-// would be delivered again for as long as the daemon runs, and the pull request's record would
-// never move past it. Each applies instead, and the pull request's row holds U+FFFD where each NUL
-// was: in its check runs, its failing checks and its snapshot, and in the push it holds.
 func TestAPullRequestsChecksAndPushHoldingNULAreStoredWithReplacementCharacters(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -86,11 +80,6 @@ func TestAPullRequestsChecksAndPushHoldingNULAreStoredWithReplacementCharacters(
 	}
 }
 
-// A person's note on a decline is their own text, and the words beside it are Dispatch's, so
-// either can hold a NUL, which PostgreSQL refuses in a text column (SQLSTATE 22021). A decline the
-// store refused would be delivered again for as long as the daemon runs, and the root whose
-// architect asked would never hear it. The decline applies instead, and the ask's mirror row holds
-// U+FFFD where each NUL was, in the note and in the words.
 func TestAPersonsDeclineHoldingNULIsMirroredWithReplacementCharacters(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

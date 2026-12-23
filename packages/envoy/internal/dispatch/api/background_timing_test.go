@@ -17,11 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// lineCarriers is a pool tracer that, once its request's line has been written (lineWritten), keeps
-// each statement and batch whose context still carries a request's access-log timing
-// (accesslog.TimingOf): work handed to the background that would add to a request's db_ms,
-// db_calls and db_wait_ms. It counts every statement it sees after the line too, so a test knows
-// the background work ran.
 type lineCarriers struct {
 	lineWritten atomic.Bool
 	after       atomic.Int64
@@ -107,7 +102,6 @@ func TestABroadcastsDeliveryAddsNothingToItsRequestsLine(t *testing.T) {
 	})
 	carriers := &lineCarriers{}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, tracer: carriers, relay: true})
-	// The observer's queries must not be counted as delivery work in carriers.
 	observer := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.ConnConfig.Tracer = nil
 	})
@@ -122,9 +116,6 @@ func TestABroadcastsDeliveryAddsNothingToItsRequestsLine(t *testing.T) {
 		t.Fatalf("create broadcast: status=%d body=%s", response.Code, response.Body.String())
 	}
 	close(release)
-	// The listener's arrival precedes the relay's settlement. Wait for each copy's intent to
-	// settle before ending the measurement, using the untraced observer so the wait itself
-	// cannot satisfy the check that background statements ran.
 	testwait.Receive(t, "a copy of the broadcast to reach the listener", reached)
 	created := decodeBody[broadcastResponse](t, response)
 	if len(created.Recipients) != 2 {

@@ -108,8 +108,6 @@ func TestDirectCurlReadsKeepTheirProcessOwnerAndSession(t *testing.T) {
 				_, wait := ghShim(t, t.TempDir(), "", env, forkRequest("outside-author/sample-project.git"), "auth", "git-credential", "get")
 				run = wait()
 			case "direct credential helper":
-				// A git child of gh runs its !legion helper itself, in the environment gh hands that
-				// git (ghChildEnviron), so the helper's fork read has no enclosing call's record.
 				environ := make([]string, 0, len(env))
 				for name, value := range env {
 					environ = append(environ, name+"="+value)

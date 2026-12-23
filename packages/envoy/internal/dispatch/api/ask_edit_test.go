@@ -127,7 +127,6 @@ func TestEditOpenAskByAuthorPersistsUpdatedAskAndEditEvent(t *testing.T) {
 		t.Fatalf("persisted ask.edited payload=%#v unpublished=%t", persisted, unpublished)
 	}
 
-	// Every rewording is readable back as a version, not only the latest one.
 	again := sessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+ask.ID, map[string]any{
 		"question": "Which transport, REST or gRPC?", "actor": sessionActor(),
 	})

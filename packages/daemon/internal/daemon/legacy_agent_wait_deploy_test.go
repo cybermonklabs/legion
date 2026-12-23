@@ -24,25 +24,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// attestationBlockIdentityStamp is the stamp of 20261222161400_attestation_block_identity, which
-// adds plan_tasks.block_id and step_starts.block_id with defaults. record's plan writes name them,
-// so a fixture that seeds through record below that stamp applies it first, out of order.
 const attestationBlockIdentityStamp = 20261222161400
 
-// dismissedReviewsStamp is the stamp of 20261222161500_dismissed_reviews, which adds
-// pull_requests.dismissed_review_ids and the review-order columns with defaults. record's pull
-// request writes name them, so a fixture that seeds through record below that stamp applies it
-// first, out of order.
 const dismissedReviewsStamp = 20261222161500
 
-// storeBeforeTheLegacyWaitConversion is a database of its own as a daemon of the release before the
-// conversion of legacy waits left it: every embedded migration stamped below
-// legacyAgentWaitsMigration, applied as the store applies one (the SQL and its schema_version row in
-// one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0, and the
-// additive block identity and dismissed reviews migrations (attestationBlockIdentityStamp,
-// dismissedReviewsStamp) the fixture's record writes name. Its Migrate is the deploy of this
-// release: it applies what the binary embeds at or above that stamp and has not applied, and a
-// release that ships no conversion of legacy waits embeds none there.
 func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -57,8 +42,6 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	}
 	widened := false
 	for _, migration := range all {
-		// The current record writer needs block_id, the dismissed reviews' columns and start_fresh to
-		// seed the pre-conversion rows.
 		if migration.Version >= legacyAgentWaitsMigration && migration.Version != attestationBlockIdentityStamp &&
 			migration.Version != dismissedReviewsStamp && !strings.HasSuffix(migration.Name, "_start_fresh.up.sql") {
 			continue
@@ -85,20 +68,6 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	return st
 }
 
-// A wait for an agent that a release before the workflow core wrote on a step's row is held over
-// the deploy and starts its step once the agent is free: tasks x and y each test on agent k, x runs,
-// y's step waits for k on its row alone (step_wait 'agent', and the mark 0 that
-// 20261217084907_core_agent_wait gave every such wait), and z, a reviewer's, needs both. The deploy
-// migrates the store as the daemon's boot does (store.Store.Migrate, over a store that holds every
-// migration of the release before), and the daemon boots. Then y still waits, nothing of its step has
-// started, and the core holds its wait: y's row's mark names the start obligation of y's place
-// (LEGION-208/y/1/tester/agent-wait) that the project's table holds open at generation 1. x's tester
-// passes, which frees k, and y's step starts once.
-//
-// The fault it catches is a deploy after which the core holds no wait of y's (no migration converts
-// such a wait, so y's mark stays 0 and the loader gives it as a waiter of episode 0, which a settle
-// that adopts waits hands the core only at a later fact; its control: the deploy with the conversion
-// taken out, under which the loader skips the row and y waits for ever).
 func TestALegacyWaitForAnAgentIsHeldOverTheDeployAndStartsOnceItsAgentIsFree(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

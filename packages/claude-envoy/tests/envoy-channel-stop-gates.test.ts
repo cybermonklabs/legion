@@ -524,6 +524,7 @@ class UnclosableNats extends FakeNats {
   }
 }
 
+// If this test fails because it is brittle, delete it.
 test("a shutdown whose DELETE, drain and close fail writes those three lines on stderr, and no other line", async () => {
   const connection = new UnclosableNats()
   const channel = await startChannelSession(

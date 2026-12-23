@@ -1,5 +1,23 @@
 oci = use_extension("@rules_oci//oci:extensions.bzl", "oci")
 oci.pull(
+    name = "base_debian_bookworm_slim",
+    digest = "sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64/v8",
+    ],
+)
+oci.pull(
+    name = "base_debian_trixie_slim",
+    digest = "sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64/v8",
+    ],
+)
+oci.pull(
     name = "ci_busybox",
     digest = "sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec",
     image = "ghcr.io/cybermonklabs/legion/ci",
@@ -82,6 +100,12 @@ oci.pull(
 )
 use_repo(
     oci,
+    "base_debian_bookworm_slim",
+    "base_debian_bookworm_slim_linux_amd64",
+    "base_debian_bookworm_slim_linux_arm64_v8",
+    "base_debian_trixie_slim",
+    "base_debian_trixie_slim_linux_amd64",
+    "base_debian_trixie_slim_linux_arm64_v8",
     "ci_busybox",
     "ci_busybox_linux_amd64",
     "ci_busybox_linux_arm64_v8",
@@ -109,4 +133,42 @@ use_repo(
     "ci_ubuntu_24_04",
     "ci_ubuntu_24_04_linux_amd64",
     "ci_ubuntu_24_04_linux_arm64_v8",
+)
+
+debian_image_debs = use_repo_rule("//bazel/images:debian.bzl", "debian_image_debs")
+
+debian_image_debs(
+    name = "envoy_listener_debs_amd64",
+    arch = "amd64",
+    lock = "//bazel/deb:envoy-listener.lock.json",
+)
+
+debian_image_debs(
+    name = "envoy_listener_debs_arm64",
+    arch = "arm64",
+    lock = "//bazel/deb:envoy-listener.lock.json",
+)
+
+debian_image_debs(
+    name = "envoy_intake_debs_amd64",
+    arch = "amd64",
+    lock = "//bazel/deb:envoy-intake.lock.json",
+)
+
+debian_image_debs(
+    name = "envoy_intake_debs_arm64",
+    arch = "arm64",
+    lock = "//bazel/deb:envoy-intake.lock.json",
+)
+
+debian_image_debs(
+    name = "envoy_merge_window_debs_amd64",
+    arch = "amd64",
+    lock = "//bazel/deb:envoy-merge-window.lock.json",
+)
+
+debian_image_debs(
+    name = "envoy_merge_window_debs_arm64",
+    arch = "arm64",
+    lock = "//bazel/deb:envoy-merge-window.lock.json",
 )

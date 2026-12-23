@@ -17,13 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The launcher's part of the guard's end of a role's grown agent: which process is each role's
-// agent (podClassifier, memoryguard.Class.Agent), how each role's acknowledgement reaches the guard
-// (Guard.Apply), and which connection a report of an agent the guard ended goes on
-// (sendMemoryKills).
-
-// The pids of TestPodClassifierMarksTheAgentOfEachRoleAndNothingElse's pod, besides the launcher,
-// which is the test process.
 const (
 	inventoryHeldScript = 2500 + iota
 	inventoryHeldChild
@@ -55,24 +48,8 @@ const (
 	inventoryReviewerFakeMCP
 )
 
-// plannerNamespace is the PID namespace of TestPodClassifierMarksTheAgentOfEachRoleAndNothingElse's
-// planner role.
 const plannerNamespace = "pid:[4026532300]"
 
-// The pod's classifier marks as the agent one process of each role, by the session peer's rule,
-// the oldest direct child of the role's shim that runs the executable recorded for that generation.
-// The table is every kind of process the classifier classifies, each with whether it is protected and whether
-// it is the agent: the launcher, a process it holds and that process's child, the test database
-// and a backend, the tester's role-init and shim, its agent once its start wrapper has exec'd it,
-// the planner's start wrapper that has not exec'd yet, the reviewer's Claude Code bridge, its
-// claude and its MCP server, each protected and none the agent, and a lookalike of that MCP server
-// under a command, neither; both forms of the CodeGraph warm-up, the detached build of a task's
-// working copy's index that the role-init took over, the secrets renewer, the jj of a workspace
-// read, an Oh My Pi helper and the daemon broker, the JavaScript eval kernel, a command, a command
-// that runs the agent's executable but is no child of the shim, and an orphan the role-init
-// adopted that runs it too. The tester's start names its agent by a link, which the
-// manager resolves at the start (resolveAgentExecutable), and the Claude Code start names one too,
-// the launcher's own binary that the bridge runs, which the manager takes for none.
 func TestPodClassifierMarksTheAgentOfEachRoleAndNothingElse(t *testing.T) {
 	t.Parallel()
 	exe := launcherExe(t)
@@ -199,9 +176,6 @@ func TestPodClassifierMarksTheAgentOfEachRoleAndNothingElse(t *testing.T) {
 	}
 }
 
-// The end of a role's agent holds in an issue pod alone: the controller pod's classifier marks no
-// process as the agent, though its manager's generation names the controller's Oh My Pi as its
-// agent executable, and Oh My Pi stays protected.
 func TestControllerClassifierMarksNoAgent(t *testing.T) {
 	t.Parallel()
 	pod := controllerTree(t, nil)
@@ -217,33 +191,24 @@ func TestControllerClassifierMarksNoAgent(t *testing.T) {
 	}
 }
 
-// agentKillReport is a report of the agent the guard ended, pid, as sequence of the guard's kills.
 func agentKillReport(sequence uint64, pid int) shimwire.LauncherMemoryKill {
 	r := guardKillReport(sequence, pid)
 	r.Cause = shimwire.MemoryKillCauseGuardAgent
 	return r
 }
 
-// guardKillReport is a report of a command the guard ended, pid, as sequence of the guard's kills.
 func guardKillReport(sequence uint64, pid int) shimwire.LauncherMemoryKill {
 	return shimwire.LauncherMemoryKill{Guard: "0123456789abcdef", Sequence: sequence, PID: pid, Executable: "omp",
 		SizeBytes: 1500 * guardMiB, ReadingBytes: 3200 * guardMiB, CounterBytes: 3900 * guardMiB, LimitBytes: guardLimit,
 		At: time.Date(2026, 12, 3, 6, 0, 0, 0, time.UTC)}
 }
 
-// agentKillsAck is the issue pod's default acknowledgement, with AgentKills as agentKills says.
 func agentKillsAck(agentKills bool) shimwire.LauncherHelloAck {
 	ack := defaultsAck()
 	ack.AgentKills = agentKills
 	return ack
 }
 
-// A report of a role's agent goes only on a connection whose own acknowledgement carried
-// agentKills. On one that did not, it is dropped with the line every report dropped for its
-// connection's acknowledgement has, and the guard's report of a command behind it is still sent. A
-// report queued across a reconnect is checked against the connection that sends it: one queued
-// after a connection without agentKills goes on a next one with it, and one queued after a
-// connection with it is dropped on a next one without.
 func TestMemoryGuardSendsAnAgentKillReportOnlyOnAConnectionWhoseAcknowledgementCarriesAgentKills(t *testing.T) {
 	t.Parallel()
 	const noAgentKills = "reason=this connection's acknowledgement carries no agentKills, so the daemon behind it may not know the report"
@@ -262,8 +227,6 @@ func TestMemoryGuardSendsAnAgentKillReportOnlyOnAConnectionWhoseAcknowledgementC
 		t.Fatalf("the launcher logged %s, want the line %q", stderr.String(), dropped(1, 901))
 	}
 
-	// reconnect ends conn from the daemon's end, waits until the launcher has seen it end, queues
-	// report while no connection is up, and answers the next connection, acknowledged with ack.
 	reconnect := func(conn *roleConn, report shimwire.LauncherMemoryKill, ack shimwire.LauncherHelloAck) *roleConn {
 		t.Helper()
 		ended := func() int { return strings.Count(stderr.String(), "tester: launcher: daemon connection: ") }
@@ -292,7 +255,6 @@ func TestMemoryGuardSendsAnAgentKillReportOnlyOnAConnectionWhoseAcknowledgementC
 	}
 }
 
-// The pids of agentRoles' pod.
 const (
 	agentTesterInit = 2600 + iota
 	agentTesterShim
@@ -304,14 +266,6 @@ const (
 	agentReviewerCommand
 )
 
-// agentRoles is an issue pod of two Oh My Pi roles, tester and reviewer, served as Run's roles-dir
-// branch serves them, in the guard's pod (useGuardPod) as rig runs it: the launcher, which is the
-// test process, each role's role-init, shim and agent, each agent at 1 GiB, and under it a command
-// of command bytes, the tester's, and of 100 MiB, the reviewer's. Each role's manager runs its
-// generation 7, the role-init, whose agent executable is the agents' (child.agent), and serves one
-// connection to the test's daemon end (serve, not serveUntil, so its end stops no generation: this
-// one is no process of the test's, and a stop of noMemoryKill's, of generation 1, finds no
-// generation of its), which it answers with the connections, by role, and the launcher's log.
 func agentRoles(t *testing.T, command uint64) (*guardPod, *guardRig, map[string]*roleConn, *lockedBuffer) {
 	t.Helper()
 	exe := launcherExe(t)
@@ -374,8 +328,6 @@ func agentRoles(t *testing.T, command uint64) (*guardPod, *guardRig, map[string]
 	return pod, rig, conns, stderr
 }
 
-// baseStay takes readings in the band, 2800 MiB at an issue pod's defaults, until the guard has
-// taken the stay's band scan, whose line it writes as it keeps each agent's base from it.
 func (r *guardRig) baseStay() {
 	r.t.Helper()
 	r.pod.setAnon(2800 * guardMiB)
@@ -387,13 +339,6 @@ func (r *guardRig) baseStay() {
 	}
 }
 
-// The guard ends a role's agent only where that role's own newest acknowledgement carried
-// agentKills. The tester's acknowledgement lacks it and the reviewer's later one carries it; the
-// tester's agent grew the most, by 1 GiB, and the commands hold less than the floor. Where the
-// reviewer's agent grew by the floor or more, 500 MiB, the guard ends it and its report goes on the
-// reviewer's connection with the guard-agent cause; where it grew by less, 300 MiB, the guard ends
-// none and gives the rise up. It never ends the tester's.
-//
 //nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestMemoryGuardEndsOnlyTheAgentOfARoleWhoseOwnAcknowledgementCarriesAgentKills(t *testing.T) {
 	for _, tc := range []struct {
@@ -443,13 +388,6 @@ func TestMemoryGuardEndsOnlyTheAgentOfARoleWhoseOwnAcknowledgementCarriesAgentKi
 	}
 }
 
-// The releases meet: a launcher of this release that meets a daemon of the release before it,
-// whose acknowledgement carries the guard's settings and no agentKills, the bytes that daemon
-// writes, ends no agent, and its other kills go on. The tester's command, above the floor, is ended
-// at the mark and its report goes on the tester's connection with the guard's own cause; the kill
-// frees nothing, and once the wait has passed with the reading not fallen the guard gives the rise
-// up, though the tester's agent grew by 1 GiB since the stay's base scan, and drops no report.
-//
 //nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestANewLauncherMeetingAnOlderDaemonEndsNoAgentAndKeepsItsOtherKills(t *testing.T) {
 	older := defaultsAck()

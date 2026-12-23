@@ -27,11 +27,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// keepingListener is a listener stand-in for a role nobody holds whose project states no
-// answering: a role read gets the no-holder 404 with no answering field, and a role publish is kept
-// for the role's first holder as the listener's publish route keeps Dispatch's delivery of a post
-// (bus.KeptCopyDispatchDelivery): the copy is stored on the role's kept lane on the real bus, under
-// the message id the listener keeps it under (bus.KeptMsgID), and answered 202 with its envelope.
 type keepingListener struct {
 	*httptest.Server
 	mu   sync.Mutex
@@ -92,7 +87,6 @@ func newKeepingListener(t *testing.T, client *bus.Client) *keepingListener {
 	return listener
 }
 
-// copies is every copy the stand-in kept, in order.
 func (l *keepingListener) copies() []bus.StoredMessage {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -121,11 +115,6 @@ func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T)
 	}
 	testcleanup.Add(t, func() { bustest.Close(t, client) })
 	listener := newKeepingListener(t, client)
-	// The one outbox of the test's database is the test's own, started before the comment: it
-	// relays the mention's delivery intent through the server (dispatch://INFRA-7343) and, holding
-	// the publisher hold, reads the kept lanes' expiry notices. A relay beside the server
-	// (testServerOptions.relay) would hold that hold itself, and this outbox would stand by and
-	// read no notice.
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
 	notices, err := envoybus.ConnectKeptExpiries("first-message-mention-test", []string{url}, func(string) (string, bool) { return "", false }, "")
 	if err != nil {
@@ -153,7 +142,6 @@ func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T)
 		"body": "Review this change.", "mentions": []map[string]any{{"target": "role:" + role}},
 	}))
 
-	// The mention's attempt settles once its send reports, so the copy the send kept is read after.
 	deliveries := settledCommentDeliveries(t, database, comment.ID)
 	copies := listener.copies()
 	if len(copies) != 1 {
@@ -174,7 +162,6 @@ func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T)
 			deliveries, item.EventID)
 	}
 
-	// The keep ends with no holder: the listener's walk stores the copy's expiry notice.
 	stored := copies[0]
 	if err := client.PublishKeptCopyExpiry(testwait.Context(t), bus.KeptCopyExpiry{
 		EventID: item.EventID, SourceEventID: item.SourceEventID, Role: role,

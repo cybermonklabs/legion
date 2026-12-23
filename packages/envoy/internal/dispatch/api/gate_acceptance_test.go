@@ -387,21 +387,20 @@ func TestTheMergeBotCarriesAcceptanceAcrossOnlyAMergeOfTheBase(t *testing.T) {
 // TestTheMergeBotCarriesAcceptanceAcrossAMergeOfTheBaseWhateverItRecords carries the owner's
 // acceptance at the accepted head, p11, to a two-parent merge of the base into it whose tree no
 // clean re-merge of its parents writes: one that resolves a conflict at s5, which p11 and the base
-// both edit, and one that adds a file neither parent has. The worker lists each such merge as a
-// conflict merge and does not answer it forward-merge-only.
+// both edit, one that adds a file neither parent has, and one that drops a non-conflicting
+// addition from the base. The worker lists each as a conflict merge, not forward-merge-only.
 func TestTheMergeBotCarriesAcceptanceAcrossAMergeOfTheBaseWhateverItRecords(t *testing.T) {
 	t.Parallel()
-	// s.txt as testdata/origin.sh writes it, with line 5 replaced: p11 sets it to "s5 priority".
 	s5 := func(line string) string { return "s1\ns2\ns3\ns4\n" + line + "\ns6\ns7\ns8\ns9\n" }
 	for _, row := range []struct {
-		name string
-		// base is what the base's new commit writes over main. The merge writes merged over the
-		// accepted head or, with overClean, over the clean merge of the base into it.
+		name         string
 		base, merged map[string]string
 		overClean    bool
+		drop         string
 	}{
-		{"a merge that resolves a conflict", map[string]string{"s.txt": s5("s5 base")}, map[string]string{"s.txt": s5("s5 base and priority")}, false},
-		{"a merge that adds a file neither parent has", map[string]string{"base.txt": "a base change\n"}, map[string]string{"edit.txt": "an edit the merge adds\n"}, true},
+		{"a merge that resolves a conflict", map[string]string{"s.txt": s5("s5 base")}, map[string]string{"s.txt": s5("s5 base and priority")}, false, ""},
+		{"a merge that adds a file neither parent has", map[string]string{"base.txt": "a base change\n"}, map[string]string{"edit.txt": "an edit the merge adds\n"}, true, ""},
+		{"a merge that drops a non-conflicting base edit", map[string]string{"base.txt": "keep this base change\n", "drop.txt": "omit this base change\n"}, nil, true, "drop.txt"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -413,6 +412,9 @@ func TestTheMergeBotCarriesAcceptanceAcrossAMergeOfTheBaseWhateverItRecords(t *t
 			h.Origin.Git(t, work, "checkout", "--quiet", "--detach", accepted)
 			if row.overClean {
 				h.Origin.Git(t, work, "merge", "--quiet", "--no-ff", "--no-edit", base)
+			}
+			if row.drop != "" {
+				h.Origin.Git(t, work, "rm", "--quiet", "--", row.drop)
 			}
 			for name, content := range row.merged {
 				if err := os.WriteFile(filepath.Join(work, name), []byte(content), 0o600); err != nil {
@@ -433,6 +435,22 @@ func TestTheMergeBotCarriesAcceptanceAcrossAMergeOfTheBaseWhateverItRecords(t *t
 			requireAcceptanceReadiness(t, r, head, true)
 		})
 	}
+}
+
+func TestTheMergeBotDoesNotCarryAcceptanceAcrossAMergeOfAnotherTask(t *testing.T) {
+	t.Parallel()
+	r, h := newAcceptanceGateRig(t, true)
+	accepted := h.Origin.SHA("p11")
+	passOwnerAcceptance(t, r, accepted)
+	requireAcceptanceReadiness(t, r, accepted, true)
+	work := h.Origin.Clone(t)
+	h.Origin.Git(t, work, "checkout", "--quiet", "--detach", accepted)
+	// p14 is another pull request's head, not a commit of main.
+	h.Origin.Git(t, work, "merge", "--quiet", "--no-ff", "--no-edit", h.Origin.SHA("p14"))
+	head := h.Origin.Git(t, work, "rev-parse", "HEAD")
+	h.Origin.Push(t, work, head)
+	writeHead(t, r.served.deps.Store, mergewindowtest.Repo, 70, head, "open", r.issue)
+	requireAcceptanceReadiness(t, r, head, false)
 }
 
 // TestTheMergeBotDoesNotCarryAcceptanceAcrossAMergeOfACommitTheHeadHolds makes a two-parent
@@ -559,8 +577,6 @@ func TestTheMergeBotLeavesOutAHeadWhenItsAcceptanceReadFails(t *testing.T) {
 	id := passOwnerAcceptance(t, r, head)
 	requireAcceptanceReadiness(t, r, head, true)
 
-	// Make this issue's acceptance record unreadable by the actual step decoder, leaving the
-	// plan and its passed result/end commit intact. No production read hook is replaced.
 	pool := r.served.deps.Store.Pool
 	tag, err := pool.Exec(t.Context(), `
 		update workflow_nodes set attributes = jsonb_set(attributes, '{role}', '17'::jsonb)
@@ -590,7 +606,6 @@ func TestTheMergeBotLeavesOutAHeadWhenItsAcceptanceReadFails(t *testing.T) {
 	bot.OnEvaluation(t.Context(), r.repo, mergewindow.Snapshot{Repo: r.repo, DefaultBranch: "main", BaseSHA: r.base,
 		PullRequests: []mergewindow.PullRequest{pr}}, mergewindow.Evaluation{PassAt: passAt, Judgement: storetest.Judgement(t, pool, passAt),
 		Admissions: []mergewindow.Admission{{Number: 70, Head: head, Kind: mergewindow.Free}}})
-	// Process the pending judgement without starting the unrelated outcome-read work.
 	now = now.Add(mergebot.ActiveFor + time.Second)
 	bot.Step(t.Context())
 	group, held, err := records.LastGroup(t.Context(), r.repo)
@@ -635,7 +650,6 @@ func (m *acceptanceMintTransport) RoundTrip(r *http.Request) (*http.Response, er
 	if err != nil || !scoped || response.StatusCode != http.StatusCreated || m.scopedMints.Add(1) != 1 {
 		return response, err
 	}
-	// The first scoped token is live but inside GateReader's one-minute renewal margin.
 	body, err := io.ReadAll(response.Body)
 	_ = response.Body.Close()
 	if err != nil {

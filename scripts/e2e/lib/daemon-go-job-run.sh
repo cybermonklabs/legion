@@ -4,7 +4,9 @@ set -euo pipefail
 
 daemon_go_results() {
   local log=$1 names=$2 module=$3 package=${4:-} count_skips=${5:-true}
+  local ci_only=${6:-'{}'}
   jq -nr --slurpfile names <(printf '%s' "$names") --arg module "$module" --arg package "$package" \
+    --slurpfile ci_only <(printf '%s' "$ci_only") \
     --argjson count_skips "$count_skips" '
     $names[0] as $names |
     INDEX($names[]; .) as $wanted |
@@ -33,9 +35,11 @@ daemon_go_results() {
       end)) as $out |
     $names[] as $name |
     ($out.results[$name] // {}) as $packages |
-    ([$packages[]] | max // 0) as $rank |
-    ($packages | keys | map(package_name) | sort | if length == 0 then "none" else join(",") end) as $where |
-    [$name, (["MISSING", "PASS", "SKIP", "FAIL"][$rank]), $where, ($out.skipped[$name] // 0)] | @tsv
+    ($ci_only[0][$name] // [] | map(.package)) as $blocked |
+    ([$packages[]] | max // (if $blocked == [] then 0 else 4 end)) as $rank |
+    ($packages | keys | map(package_name)) as $ran |
+    (if $rank == 4 then $blocked elif $ran == [] then ["none"] else $ran end | sort | join(",")) as $where |
+    [$name, (["MISSING", "PASS", "SKIP", "FAIL", "NOT_RUN"][$rank]), $where, ($out.skipped[$name] // 0)] | @tsv
   ' "$log"
 }
 
@@ -56,6 +60,17 @@ daemon_go_shared_executable() {
   IFS=$'\t' read -r object generation sha256 <<<"$fields"
   bash "$(dirname "${BASH_SOURCE[0]}")/daemon-go-job-shared.sh" "$object" "$generation" "$sha256" "$path.part" &&
     chmod 0555 "$path.part" && mv -f "$path.part" "$path"
+}
+
+daemon_go_prepush_strace() {
+  local config=$1 path=$2 strace
+  strace=$(jq -c '.prepush_strace // empty' "$config") || return 1
+  [ -n "$strace" ] || return 0
+  if ! daemon_go_shared_executable "$strace" "$path"; then
+    echo "could not stage the prepush strace recorder of sha256 $(jq -r '.sha256' <<<"$strace") that the client read" >&2
+    return 1
+  fi
+  export LEGION_PREPUSH_STRACE="$path"
 }
 
 daemon_go_nats_server() {
@@ -168,15 +183,16 @@ daemon_go_jj() {
 
 daemon_go_postgres() {
   local config=$1 key=$2 dsn=$3 setting shown identity rolsuper datcollate datctype datlocprovider problems='' i
+  local endpoint=${dsn##*@}
   local -a settings=() shows=() values=()
   mapfile -t settings < <(jq -r --arg key "$key" '.[$key] // [] | .[]' "$config")
   [ "${#settings[@]}" -gt 0 ] || { echo "invalid PostgreSQL settings: the configuration names no PostgreSQL settings in $key to hold the server to" >&2; return 1; }
   for setting in "${settings[@]}"; do shows+=(-c "show ${setting%%=*}"); done
-  shown=$(psql "$dsn" -XAtq -v ON_ERROR_STOP=1 "${shows[@]}") || { echo "invalid PostgreSQL settings: the server at $dsn did not answer them" >&2; return 1; }
+  shown=$(psql "$dsn" -XAtq -v ON_ERROR_STOP=1 "${shows[@]}") || { echo "invalid PostgreSQL settings: the server at $endpoint did not answer them" >&2; return 1; }
   mapfile -t values <<<"$shown"
   identity=$(psql "$dsn" -XAtq -v ON_ERROR_STOP=1 \
     -c 'select rolsuper, datcollate, datctype, datlocprovider from pg_roles, pg_database where rolname = current_user and datname = current_database()') ||
-    { echo "invalid PostgreSQL settings: the server at $dsn did not say who it serves" >&2; return 1; }
+    { echo "invalid PostgreSQL settings: the server at $endpoint did not say who it serves" >&2; return 1; }
   IFS='|' read -r rolsuper datcollate datctype datlocprovider <<<"$identity"
   [ "$rolsuper" = t ] || problems+=" rolsuper=$rolsuper, not t;"
   server=$(jq -cn --arg rolsuper "$rolsuper" --arg datcollate "$datcollate" --arg datctype "$datctype" --arg datlocprovider "$datlocprovider" \
@@ -186,8 +202,9 @@ daemon_go_postgres() {
     [ "${values[$i]-}" = "${setting#*=}" ] || problems+=" ${setting%%=*}=${values[$i]-}, not ${setting#*=};"
     server=$(jq -c --arg name "${setting%%=*}" --arg value "${values[$i]-}" '.settings[$name] = $value' <<<"$server")
   done
-  [ "${#problems}" -eq 0 ] || { echo "invalid PostgreSQL settings at $dsn:${problems%;}" >&2; return 1; }
-  printf 'PostgreSQL at %s: rolsuper=%s %s datcollate=%s datctype=%s datlocprovider=%s\n' "${dsn##*@}" "$rolsuper" "${settings[*]}" "$datcollate" "$datctype" "$datlocprovider"
+  [ "${#problems}" -eq 0 ] || { echo "invalid PostgreSQL settings at $endpoint:${problems%;}" >&2; return 1; }
+  LEGION_PG_AUTH_DSN="$dsn" daemon-go-job-auth || return 1
+  printf 'PostgreSQL at %s: rolsuper=%s %s datcollate=%s datctype=%s datlocprovider=%s\n' "$endpoint" "$rolsuper" "${settings[*]}" "$datcollate" "$datctype" "$datlocprovider"
 }
 
 daemon_go_module_downloads() {
@@ -196,9 +213,58 @@ daemon_go_module_downloads() {
     LC_ALL=C sort
 }
 
+daemon_go_database_env() {
+  local kind=$1 bun_dsn=$2
+  local -n assignments=$3
+  # shellcheck disable=SC2034
+  case "$kind" in
+    postgres) assignments=() ;;
+    pg_stat) assignments=(DISPATCH_TEST_DATABASE_URL_FROM=DISPATCH_PG_STAT_DATABASE_URL) ;;
+    postgres_bun) assignments=(LEGION_TEST_PG_DSN="$bun_dsn" DISPATCH_TEST_DATABASE_URL="$bun_dsn" BROKER_TEST_DATABASE_URL="$bun_dsn") ;;
+    *) echo "database the Job does not run: $kind" >&2; return 3 ;;
+  esac
+}
+
+daemon_go_fixtures() {
+  local directory=$1 config=$2 daemon_helper=${3:-}
+  mkdir -p "$directory" || return
+  if ! env -u OUTPUT -u INPUT python3 "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-fixtures.py" \
+    "$directory" "$config" "$daemon_helper" >"$directory/stderr" 2>&1; then
+    printf '%s\n' 'The Job could not prepare the test fixtures. It still runs the tests.' >"$directory/notice"
+    : >"$directory/setup_failed"
+  fi
+  cat "$directory/notice" >>"$directory/stderr"
+}
+
+daemon_go_select_tests() {
+  local routes=$1 names=$2 step=$3 errors=$4 notice=$5 n=$6
+  if [ -f "$routes" ]; then
+    if env -u OUTPUT -u INPUT python3 "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-fixtures.py" \
+      --select "$routes" <<<"$names" 2>>"$errors"; then
+      return 0
+    fi
+    printf 'CI-only test selection failed for step %s. The Job runs every requested test in that step instead.\n' "$n" >>"$notice" || return 3
+  fi
+  jq -c --slurpfile names <(printf '%s' "$names") \
+    '{groups: [{packages: .packages, tests: $names[0]}], ci_only: {}}' <<<"$step"
+}
+
+daemon_go_selected_runs() {
+  jq -c --argjson selection "$2" '
+    (.runs // [.])[] as $run |
+    $selection.groups[] |
+    {database: ($run.database // "postgres"),
+     packages: [.packages[] | select(. as $p | $run.packages | index($p) != null)],
+     tests: [.tests[] | select(. as $t | $run.tests | index($t) != null)]} |
+    select((.packages | length) > 0 and (.tests | length) > 0)
+  ' <<<"$1"
+}
+
 daemon_go_main() {
-  local config=$1 out=$2 destination=$3 scratch=${4:-/scratch} n=0 step dir packages tests status name result where row port nats_pid='' server postgresql
+  local config=$1 out=$2 destination=$3 scratch=${4:-/scratch} n=0 step dir packages status name result where row port nats_pid='' server postgresql
   local -a verdict_rows=() step_codes=() race=() database=() go_flags=() go_test=()
+  local fixtures_dir=$scratch/fixtures
+  local -a fixture_env=()
   local database_checks=$scratch/database-skip-checks.ndjson
   # shellcheck disable=SC1091
   source "$(dirname "$0")/report-port.sh"
@@ -208,20 +274,11 @@ daemon_go_main() {
   daemon_go_module_downloads "$download_cache" > "$cache_baseline" || cache_baseline=''
   local dsn='postgres://postgres:ci@localhost:5432/postgres?sslmode=disable'
   local pg_stat_dsn='postgres://postgres:ci@localhost:5433/postgres?sslmode=disable'
+  local bun_dsn="postgres://postgres_bun:ci@${dsn##*@}"
   export DISPATCH_TEST_DATABASE_URL="$dsn" BROKER_TEST_DATABASE_URL="$dsn" LEGION_TEST_PG_DSN="$dsn" LEGION_E2E_PG_DSN="$dsn"
   export DISPATCH_PG_STAT_DATABASE_URL="$pg_stat_dsn"
   export LEGION_GO_JOB_ARTIFACTS="$out/artifacts"
-  local strace
-  strace=$(jq -c '.prepush_strace // empty' "$config")
-  if [ -n "$strace" ]; then
-    gcloud storage cp "$(jq -r '.object + "#" + .generation' <<<"$strace")" "$scratch/bin/prepush-strace"
-    if ! printf '%s  %s\n' "$(jq -r '.sha256' <<<"$strace")" "$scratch/bin/prepush-strace" | sha256sum --check --status; then
-      echo "the prepush strace recorder is not the build of sha256 $(jq -r '.sha256' <<<"$strace") that the client read" >&2
-      return 3
-    fi
-    chmod 0555 "$scratch/bin/prepush-strace"
-    export LEGION_PREPUSH_STRACE="$scratch/bin/prepush-strace"
-  fi
+  daemon_go_prepush_strace "$config" "$scratch/bin/prepush-strace" || return 3
   local jj
   jj=$(jq -c '.jj // empty' "$config")
   if [ -n "$jj" ]; then
@@ -233,6 +290,13 @@ daemon_go_main() {
   postgresql=$(jq -c '{postgres: .}' <<<"$server")
   daemon_go_postgres "$config" postgres_pg_stat_settings "$pg_stat_dsn" || return 3
   postgresql=$(jq -c --argjson server "$server" '.postgres_pg_stat = $server' <<<"$postgresql")
+  if jq -e 'any(.steps[] | (.runs // [.])[]; .database == "postgres_bun")' "$config" >/dev/null; then
+    if ! psql "$dsn" -Xqw -v ON_ERROR_STOP=1 \
+      -c "SET password_encryption = 'scram-sha-256'; SET scram_iterations = 4096; CREATE ROLE postgres_bun WITH LOGIN SUPERUSER PASSWORD 'ci'"; then
+      echo "could not create the PostgreSQL login for Bun's SQL client" >&2
+      return 3
+    fi
+  fi
   if ! command -v cc >/dev/null; then
     if [ "$(jq -r '.race' "$config")" = true ]; then echo 'no cc for --race' >&2; else echo 'no cc for cgo' >&2; fi
     return 3
@@ -244,9 +308,9 @@ daemon_go_main() {
     package_parallel=(-p 1)
     daemon_go_nats_server "$scratch/bin" "$config" || return 3
     if jq -e 'any(.steps[]; .dir == "packages/daemon")' "$config" >/dev/null; then
-      install -m 0755 "$(dirname "$0")/daemon-go-nats-image.py" "$scratch/bin/natsimage" || return 3
+      daemon_helper="$scratch/bin/natsimage"
+      install -m 0755 "$(dirname "$0")/daemon-go-nats-image.py" "$daemon_helper" || return 3
       export JOB_NATS_SERVER="$scratch/bin/nats-server"
-      daemon_helper=natsimage
     fi
     : >"$out/nats.log"
     "$scratch/bin/nats-server" -js -a 127.0.0.1 -p -1 -m -1 -sd "$scratch/nats" >>"$out/nats.log" 2>&1 &
@@ -275,17 +339,20 @@ daemon_go_main() {
     fi
   fi
   local whole actual_steps=$scratch/executed-steps.ndjson actual_skips=$scratch/subtest-skips.tsv subtest_count
+  local actual_ci_only=$scratch/ci-only.ndjson
   [ "$(jq -r '.race' "$config")" != true ] || race=(-race)
   go_flags=(-count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}")
   : >"$actual_steps"
   : >"$actual_skips"
   : >"$database_checks"
+  : >"$actual_ci_only"
+  daemon_go_fixtures "$fixtures_dir" "$config" "$daemon_helper" || true
   while IFS= read -r step; do
     n=$((n + 1))
     dir=$(jq -r '.dir' <<<"$step")
     runfiles=()
     if [ "$dir" = packages/daemon ] && [ -n "$daemon_helper" ]; then
-      runfiles=("RUNFILES_DIR=$scratch/bin" "LEGION_TEST_NATS_IMAGE_HELPER=$daemon_helper")
+      runfiles=("RUNFILES_DIR=${daemon_helper%/*}" "LEGION_TEST_NATS_IMAGE_HELPER=${daemon_helper##*/}")
     elif [ "$dir" != packages/daemon ] && [ -n "$go_helper" ]; then
       runfiles=("LEGION_TEST_NATS_IMAGE_HELPER=$go_helper")
     fi
@@ -295,13 +362,23 @@ daemon_go_main() {
     go_test=(go -C "$dir" test)
     logged=$out/step-$n.log errors=$out/step-$n.stderr.log
     : >"$logged"
+    local selection ci_only runnable_names skip_pattern
+    local -a group_packages=()
     : >"$errors"
+    if [ -f "$fixtures_dir/$n.env" ]; then
+      mapfile -d '' -t fixture_env <"$fixtures_dir/$n.env"
+      runfiles+=("${fixture_env[@]}")
+      cat "$fixtures_dir/stderr" >>"$errors"
+    elif [ -f "$fixtures_dir/setup_failed" ]; then
+      cat "$fixtures_dir/stderr" >>"$errors"
+    fi
     names=$(jq -c '.tests' <<<"$step")
+    daemon_go_database_env "$(jq -r '.database // "postgres"' <<<"$step")" "$bun_dsn" database || return 3
     whole=$(jq -r '.whole_package // false' <<<"$step")
     step_status=0
     if [ "$whole" = true ]; then
       if ! listing=$(env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM \
-        "${runfiles[@]}" "${go_test[@]}" -json -list . "${go_flags[@]}" "${packages[@]}" 2>>"$errors"); then
+        "${database[@]}" "${runfiles[@]}" "${go_test[@]}" -json -list . "${go_flags[@]}" "${packages[@]}" 2>>"$errors"); then
         printf 'step %s: Go could not list %s tests\n%s\n' "$n" "${packages[0]}" "$listing" >&2
         cat "$errors" >&2
         return 3
@@ -322,14 +399,22 @@ daemon_go_main() {
       fi
       import_path=$(jq -r '.package' <<<"$inventory")
       names=$(jq -c '.names' <<<"$inventory")
-      pg_names=$(jq -c --slurpfile names <(printf '%s' "$names") '
+    fi
+    selection=$(daemon_go_select_tests "$fixtures_dir/$n.routes" "$names" "$step" "$errors" \
+      "$fixtures_dir/notice" "$n") || return 3
+    ci_only=$(jq -c '.ci_only' <<<"$selection")
+    printf '%s\n' "$ci_only" >>"$actual_ci_only"
+    runnable_names=$(jq -c '[.groups[].tests[]] | unique' <<<"$selection")
+    if [ "$whole" = true ]; then
+      pg_names=$(jq -c --slurpfile names <(printf '%s' "$runnable_names") '
         [.pg_stat_tests[] | select(. as $name | $names[0] | index($name) != null)] | unique' <<<"$step")
       pg_pattern=$(jq -r 'join("|")' <<<"$pg_names")
-      if [ "$(jq length <<<"$pg_names")" -lt "$(jq length <<<"$names")" ]; then
+      if [ "$(jq length <<<"$pg_names")" -lt "$(jq length <<<"$runnable_names")" ]; then
         local -a skip=()
-        [ -z "$pg_pattern" ] || skip=(-skip "^($pg_pattern)\$")
+        skip_pattern=$(jq -r --slurpfile ci_only <(printf '%s' "$ci_only") '. + ($ci_only[0] | keys) | join("|")' <<<"$pg_names")
+        [ -z "$skip_pattern" ] || skip=(-skip "^($skip_pattern)\$")
         daemon_go_run_tests "$logged" "$errors" env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM \
-          "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" "${skip[@]}" "${packages[@]}" || return 3
+          "${database[@]}" "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" "${skip[@]}" "${packages[@]}" || return 3
         step_status=$status
       fi
       if [ -n "$pg_pattern" ]; then
@@ -339,24 +424,24 @@ daemon_go_main() {
         [ "$status" -eq 0 ] || step_status=$status
       fi
     else
-      mapfile -t tests < <(jq -r '.tests[]' <<<"$step")
-      pattern=$(IFS='|'; echo "${tests[*]}")
-      database=()
-      case $(jq -r '.database // "postgres"' <<<"$step") in
-        postgres) ;;
-        pg_stat) database=(DISPATCH_TEST_DATABASE_URL_FROM=DISPATCH_PG_STAT_DATABASE_URL) ;;
-        *) echo "step $n names a database the Job does not run: $(jq -c '.database' <<<"$step")" >&2; return 3 ;;
-      esac
-      daemon_go_run_tests "$logged" "$errors" env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM \
-        "${database[@]}" "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" -run "^($pattern)\$" "${packages[@]}" || return 3
-      step_status=$status
+      local invocation invocations
+      invocations=$(daemon_go_selected_runs "$step" "$selection") || return 3
+      while IFS= read -r invocation; do
+        [ -n "$invocation" ] || continue
+        pattern=$(jq -r '.tests | join("|")' <<<"$invocation")
+        mapfile -t group_packages < <(jq -r '.packages[]' <<<"$invocation")
+        daemon_go_database_env "$(jq -r '.database' <<<"$invocation")" "$bun_dsn" database || return 3
+        daemon_go_run_tests "$logged" "$errors" env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM \
+          "${database[@]}" "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" -run "^($pattern)\$" "${group_packages[@]}" || return 3
+        [ "$status" -eq 0 ] || step_status=$status
+      done <<<"$invocations"
     fi
     if [[ $dir == packages/envoy &&
       ( -e packages/envoy/scripts/database-skips.sh || -L packages/envoy/scripts/database-skips.sh ) ]]; then
       count_skips=false
       if [ "$whole" = true ]; then check_mode=whole; fi
       python3 "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-envoy.py" "$logged" "$module" "$check_mode" \
-        <<<"$names" >>"$database_checks" 2>>"$errors" || { cat "$errors" >&2; return 3; }
+        <<<"$runnable_names" >>"$database_checks" 2>>"$errors" || { cat "$errors" >&2; return 3; }
     else
       echo null >>"$database_checks"
     fi
@@ -364,7 +449,7 @@ daemon_go_main() {
     step_codes+=("$step_status")
     gcloud storage cp "$logged" "$destination/step-$n.log"
     gcloud storage cp "$errors" "$destination/step-$n.stderr.log"
-    daemon_go_results "$logged" "$names" "$module" "$import_path" "$count_skips" > "$out/step-$n.verdict" || return 3
+    daemon_go_results "$logged" "$names" "$module" "$import_path" "$count_skips" "$ci_only" > "$out/step-$n.verdict" || return 3
     while IFS=$'\t' read -r name result where subtest_count; do
       printf -v row '%s\t%s\t%s\t%s' "$n" "$name" "$result" "$where"
       verdict_rows+=("$row")
@@ -374,14 +459,20 @@ daemon_go_main() {
     done < "$out/step-$n.verdict"
   done < <(jq -c '.steps[]' "$config")
   [ -z "$nats_pid" ] || kill "$nats_pid" 2>/dev/null || true
-  local status_json
+  local status_json fixture_notice=''
   status_json=$(printf '%s\n' "${step_codes[@]}" | jq -s '.')
+  [ ! -f "$fixtures_dir/notice" ] || fixture_notice=$(<"$fixtures_dir/notice")
   jq --arg job "${JOB_NAME:-}" --argjson postgresql "$postgresql" --argjson statuses "$status_json" \
+    --arg fixture_notice "$fixture_notice" \
     --slurpfile checks "$database_checks" \
-    --slurpfile steps "$actual_steps" --rawfile skips "$actual_skips" '
+    --slurpfile steps "$actual_steps" --rawfile skips "$actual_skips" \
+    --slurpfile ci_only "$actual_ci_only" '
       del(.go_module_cache_misses, .go_module_cache_miss_count) |
       .job = $job | .steps = $steps | .step_exit_codes = $statuses | .postgresql = $postgresql |
       .database_skip_checks = $checks |
+      .ci_only = [$ci_only | to_entries[] | .key as $index | .value | to_entries[] | .key as $test | .value[] |
+        {step:($index + 1), test:$test, package, targets}] |
+      (if $fixture_notice == "" then . else .fixture_notice = $fixture_notice end) |
       .skipped_subtests = (
         [$skips | splits("\n") | select(length > 0) | split("\t") |
           {step:(.[0] | tonumber), test:.[1], count:(.[2] | tonumber)}] +

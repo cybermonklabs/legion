@@ -11,11 +11,6 @@ import (
 	"testing"
 )
 
-// GetPage sends one GET and never another. A list of two pages answers its first page with the
-// second's URL as Next, which a later GetPage reads. A redirect is the page's Redirect, its target
-// not asked. A next page, a redirect or a continuation on another origin is refused before any
-// request goes there. GetPages, built on it, still reads every page, a deferred redirect's
-// included, and ends a redirect loop where Go's own client ends one.
 func TestGetPageReturnsOnlyOnePage(t *testing.T) {
 	var elsewhere atomic.Int32
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

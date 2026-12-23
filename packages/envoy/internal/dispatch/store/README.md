@@ -111,7 +111,7 @@ A failed catalog read logs a warning and does not stop startup.
 
 There is no pre-deploy migration census, and the loader refuses migration-census companions.
 CI lints only added `.up.sql` files under `packages/envoy` migration directories outside `testdata`, not existing edits or `.down.sql` files.
-The selector, [`.github/scripts/squawk-migrations.sh`](../../../../../.github/scripts/squawk-migrations.sh), uses the edited-migrations base and the first-line non-transactional marker, and refuses control characters in added file names before invoking Squawk.
+The selector, [`squawk-migrations.sh`](../../../scripts/squawk-migrations.sh), uses the edited-migrations base and the first-line non-transactional marker, and refuses control characters in added file names before invoking Squawk.
 A finding fails CI.
 The root [`.squawk.toml`](../../../../../.squawk.toml) owns the rules and disabled-rule reasons.
 A reviewed statement-local exception uses Squawk's `-- squawk-ignore <rule>` comment beside that statement.

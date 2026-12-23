@@ -1,9 +1,5 @@
 package main
 
-// private_copy_test.go holds what the listener's copy of the private projects (privateProjects)
-// makes of an absent bucket, a missing bucket and a refused read, before and after it has listed
-// the bucket.
-
 import (
 	"slices"
 	"strings"
@@ -20,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// Missing and unsynced buckets are absent until a synced listing has been seen.
-// A refused read is unknown even before that listing, and a missing or refused read after it is
-// unknown without waiting for the stale bound.
 func TestAMissingOrRefusedBucketAfterAListingIsAFailedRead(t *testing.T) {
 	t.Parallel()
 	writerSeed, writerPublic := testnats.User(t)
@@ -57,7 +50,6 @@ func TestAMissingOrRefusedBucketAfterAListingIsAFailedRead(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// newCopy is a copy reading on whichever connection *on names, on a clock the row moves.
 	newCopy := func(on **natsgo.Conn, clock *time.Time) *privateProjects {
 		copied := newPrivateProjects(func() *natsgo.Conn { return *on }, logging.New("test"))
 		copied.now = func() time.Time { return *clock }
@@ -87,7 +79,6 @@ func TestAMissingOrRefusedBucketAfterAListingIsAFailedRead(t *testing.T) {
 	}
 
 	t.Run("a copy that never listed the bucket", func(t *testing.T) {
-		// The hub holds no bucket yet: no program has created it.
 		clock := time.Now()
 		on := writer
 		logs := &logtest.Buffer{}
@@ -115,7 +106,6 @@ func TestAMissingOrRefusedBucketAfterAListingIsAFailedRead(t *testing.T) {
 		if got := strings.Count(logs.String(), privateProjectsAbsentLine); got != 2 {
 			t.Errorf("the change back into the absent state logged the absent line %d times in all, want twice", got)
 		}
-		// The provisioned bucket has no completion marker.
 		if _, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.PrivateProjectsBucket, Storage: natsgo.MemoryStorage}); err != nil {
 			t.Fatalf("create %s: %v", bus.PrivateProjectsBucket, err)
 		}
@@ -186,7 +176,6 @@ func (w *blockedPrivateLog) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// A failed read must make the synced list unusable before its warning can block on logging.
 func TestAFailedSyncedReadInvalidatesBeforeLogging(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)

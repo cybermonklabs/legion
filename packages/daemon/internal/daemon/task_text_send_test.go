@@ -20,20 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The send of a held task of a plan of two tasks gives it the text of its own task, by the plan task
-// its start named. LEGION-208's plan holds task a, which needs b and waits, and task b, whose
-// implementer's step runs. The start of b's implementer is queued as the engine writes a start
-// (workflow.StartOrOwe), naming the plan task b, with the task its step was composed with, which
-// holds the text b started with; the plan in force gives b another text, as a version that changes
-// b's text alone while b runs leaves it. The outbox runs the start, the implementer's ready claim
-// takes its task with the plan task the start named (supervise.Delivery.PlanTask), and the
-// send-time read of that task (taskText, supervise's Deps.TaskText) gives it b's text as the plan
-// gives it now, and no text of a.
-//
-// The fault it catches is a start whose plan task does not reach the claim's pending task: the send
-// then reads the task as the plan's one task, which a plan of two does not have, and sends it with
-// the text it was composed with (its control: the outbox's start without the plan task on the task
-// it hands the claim, supervise.RequestDeliver.PlanTask).
 func TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed(t *testing.T) {
 	t.Parallel()
 	const aText, bWas, bNow = "Write the output.", "Read the input first.", "Read the input, then check it."
@@ -50,8 +36,6 @@ func TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed(t *testing
 	token := mustClaimToken(t, issue.Key, claim.RoleImplementer)
 	clock := time.Now()
 
-	// The task b's step was composed with: the daemon's lines of the step, then the owner's text of
-	// b inside a fence after the label ` Task text: `, the part of a task the send rewrites.
 	held := "Continue Workflow. Issue: LEGION-208. Phase: implementing. Task text: the text of the task's block, " +
 		"which the owner of the issue wrote in its plan, between the two fence lines below.\n```\n" + bWas + "\n```\n"
 	if !workflow.HoldsTaskText(held) {
@@ -74,9 +58,6 @@ func TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed(t *testing
 		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}
-		// b's implementer's step runs: the run the seed opened on the default plan ends, as a start
-		// settles the run before it, and the start of b's step raises the entry on the run it opens,
-		// with the task its step was composed with (record.RunStart.Entry, workflow's enter).
 		open, err := records.OpenRuns(ctx, tx, []string{issue.Key})
 		if err != nil {
 			return err

@@ -11,23 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// No path of the Dispatch server writes expects_reply as the JSON literal false. A listener built
-// before #2903 reads the field only as a string: a targeted send carrying false is answered 400,
-// and a bus envelope carrying it fails that listener's decode and is acknowledged and dropped. So
-// a server rolled ahead of the listeners of its deployment must say nothing about a reply rather
-// than say false, until every listener of a deployment is at or after #2903.
-//
-// This test reads every event type the outbox can build an envelope for, taken from the
-// contract's own DispatchEvent union (packages/contracts/src/dispatch-api-events.ts), so a type
-// added there is covered here without an edit. Each is built as an issue's event and as a
-// document's, the two owners envelope() has, marshalled as the bus marshals it, and refused if the
-// field is present as anything but "optional" or "required".
-//
-// The server's own source is the code-rule analyzer expectsreply's (internal/lint/expectsreply):
-// no non-test file under internal/dispatch names ExpectsReplyNone, the one value that marshals to
-// false, under either package that declares it. That covers the paths no envelope of this package
-// builds: the comment and message deliveries' HTTP body (internal/dispatch/api,
-// internal/dispatch/envoy), whatever their delivery mode.
 func TestNoDispatchServerPathWritesExpectsReplyFalse(t *testing.T) {
 	t.Parallel()
 	t.Run("no envelope the outbox builds carries false", func(t *testing.T) {
@@ -82,14 +65,6 @@ func TestNoDispatchServerPathWritesExpectsReplyFalse(t *testing.T) {
 	})
 }
 
-// dispatchEventTypes are the event types of the contract's DispatchEvent union, the one list of
-// what an event's type may be. Reading the TypeScript is reading the source of truth: Go holds no
-// enumeration of its own, and a type added to the union is one the outbox will be handed.
-//
-// The union is looked for in every module of the contract rather than in `dispatch-api.ts`, which
-// is the re-export barrel over the modules the contract is split into: the union lives in
-// `dispatch-api-events.ts` today, and a later split that moves it again must not make this test
-// read an empty list and pass.
 func dispatchEventTypes(t *testing.T) []string {
 	t.Helper()
 	const contractDir = "../../../../contracts/src"
@@ -126,7 +101,6 @@ func dispatchEventTypes(t *testing.T) []string {
 	seen := map[string]bool{}
 	var types []string
 	for _, line := range lines[start:] {
-		// The next top-level declaration ends the union.
 		if strings.HasPrefix(line, "export ") {
 			break
 		}
@@ -140,8 +114,6 @@ func dispatchEventTypes(t *testing.T) []string {
 		seen[match[1]] = true
 		types = append(types, match[1])
 	}
-	// The two types this workaround is about, so a union this stopped reading fails here rather
-	// than passing over an empty list.
 	for _, required := range []string{"ask.answered", "artifact.approved"} {
 		if !seen[required] {
 			t.Fatalf("read %d event types from %s, none of them %s", len(types), contract, required)

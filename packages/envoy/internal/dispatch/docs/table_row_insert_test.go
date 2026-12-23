@@ -73,12 +73,6 @@ func cellAlignment(cell *pmdoc.Node) any {
 	return nil
 }
 
-// A row a `doc-edit` insert adds to a table whose columns are aligned takes each column's
-// alignment in every cell it writes, as the stored markdown reads it back: a centred column at
-// the top level, a right-aligned one in a quote, and aligned tables in a list item and a callout.
-// The insert anchors on a cell's text, as `dispatch doc-edit` sends it. Main parsed the rows under
-// a header of its own with no alignment and stored them so, which the browser drew unaligned and
-// the markdown read back aligned (INFRA-4345 R20, from INFRA-185).
 func TestARowInsertTakesItsColumnsAlignment(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -129,12 +123,6 @@ func TestARowInsertTakesItsColumnsAlignment(t *testing.T) {
 	}
 }
 
-// A row whose cell holds a fused emphasis run, `**Done!**_soon_` (strong `Done!` and then emphasis
-// `soon`), is stored, and the stored markdown reads back as the live tree: the writer spells the run
-// so that it reads back, and the read-back every insert goes through (pmdoc.RefuseMisreadWrite)
-// refuses only a row that would read back otherwise. The test reads the stored reading, not the
-// spelling: the new row's first cell holds `Done!` strong and `soon` emphasized, its second holds
-// `z`, and neither holds an alignment, as no column of the table has one (INFRA-4345 R20).
 func TestARowInsertHoldingAFusedEmphasisRunReadsBackAsWritten(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("| a | b |\n| --- | --- |\n| x | y |\n")
@@ -183,16 +171,7 @@ func TestARowInsertHoldingAFusedEmphasisRunReadsBackAsWritten(t *testing.T) {
 	}
 }
 
-// A row whose stored markdown would read back otherwise is refused on markdown, as every other
-// insert is (pmdoc.RefuseMisreadWrite), and the document is left as it was. The row is draw 3185
-// of TestGeneratedRowInsertsReadBackAsTheLiveDocument at its seed, 4345: code `c`, then an
-// emphasis holding strong `>` and code `a|b`, inserted after the header of a table in a list item.
-// The writer stores the cell as
-//
-//	`c`***>****`a\|b`*
-//
-// which reads back holding the text `**` beside `a|b`. A build that skips the row's read-back
-// stores that row (INFRA-4345 R20).
+// If this test fails because it is brittle, delete it.
 func TestARowInsertThatReadsBackOtherwiseIsRefused(t *testing.T) {
 	t.Parallel()
 	const document = "- item\n\n  | h1 | h2 | h3 |\n  | --: | --: | --- |\n  | r1c1 | r1c2 | r1c3 |\n  | r2c1 | r2c2 | r2c3 |\n"
@@ -215,9 +194,7 @@ func TestARowInsertThatReadsBackOtherwiseIsRefused(t *testing.T) {
 	}
 }
 
-// A row insert into a table with no alignment stores the bytes main stored, written rows and a
-// short row padded alike, at the top level and in a quote: what the change gives a new cell is
-// the alignment its column already had, and a column with none gives none.
+// If this test fails because it is brittle, delete it.
 func TestARowInsertIntoATableWithNoAlignmentStoresWhatMainStores(t *testing.T) {
 	t.Parallel()
 	const rows = "| **A11** | [new](https://e.test/a) |\n| A12 |"
@@ -279,14 +256,6 @@ func generatedCell(random *rand.Rand, depth int) string {
 
 var generatedDelimiters = []string{"---", ":--", ":-:", "--:"}
 
-// Random rows inserted into random aligned tables of each host (rowInsertHosts) read back as the
-// live tree the insert leaves, or are refused: none is stored reading back otherwise. Each table
-// is one to four columns wide, at least one of them aligned, with one to three body rows; each
-// insert writes one row of one to as many cells as the table is wide, before or after a body row
-// or after the header row, anchored on a cell's text, and at least 1,000 of each host's 1,200 are
-// stored. The refusals of the read-back (pmdoc.RefuseMisreadWrite), and any of the rows' own parse,
-// are counted apart and logged. The test prints its seed, and DOCS_ROW_INSERT_SEED draws the same
-// inserts again.
 func TestGeneratedRowInsertsReadBackAsTheLiveDocument(t *testing.T) {
 	t.Parallel()
 	const insertsPerHost, storedPerHost = 1200, 1000

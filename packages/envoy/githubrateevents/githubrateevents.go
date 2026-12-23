@@ -383,8 +383,13 @@ func (p *Pass) stop(ctx context.Context) {
 // Run publishes at each whole minute of the Pass's clock (Once) until ctx ends, then stops
 // (stop) within ShutdownGrace, or by Config.StopBy where that comes first.
 func (p *Pass) Run(ctx context.Context) {
+	p.RunEvery(ctx, Interval)
+}
+
+// RunEvery publishes on each boundary of a positive period, then flushes on shutdown.
+func (p *Pass) RunEvery(ctx context.Context, period time.Duration) {
 	for {
-		next := p.cfg.Clock.Now().Truncate(Interval).Add(Interval)
+		next := p.cfg.Clock.Now().Truncate(period).Add(period)
 		timer := p.cfg.Clock.NewTimerAt(next)
 		select {
 		case <-ctx.Done():

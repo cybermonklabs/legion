@@ -1,4 +1,3 @@
-// packages/envoy/cmd/cipher/hostmode_linux_test.go
 //go:build linux
 
 // fakeHelperWithPids and TestRegisterExecStillPinsTheReplacedProcess need helper.PeerOf
@@ -166,7 +165,6 @@ func TestRegisterExecNamesTheReplacedProcessAsServiceRequester(t *testing.T) {
 // itself.
 func TestRegisterExecJoiningASessionNamesItsRoot(t *testing.T) {
 	t.Parallel()
-	// The test binary's comm holds no space, so field 22 of its stat is its start ticks.
 	stat, err := os.ReadFile("/proc/self/stat")
 	if err != nil {
 		t.Fatal(err)
@@ -177,7 +175,6 @@ func TestRegisterExecJoiningASessionNamesItsRoot(t *testing.T) {
 		t.Fatalf("the command started with OMP_SERVICE_REQUESTER=%s; want %s, naming the session's root", value, want)
 	}
 
-	// The binary is built before the stranger starts, so a slow build cannot outlast it.
 	buildAgentSecrets(t)
 	stranger := exec.Command("sleep", "30")
 	if err := stranger.Start(); err != nil {
@@ -237,7 +234,6 @@ func TestWithServiceRequesterNamesThisProcessAsANewRoot(t *testing.T) {
 // process whose parent is 0 (one that entered the pid namespace from outside) has no init above it.
 func TestWalkAncestorsMatchesInitAndStopsPastIt(t *testing.T) {
 	t.Parallel()
-	// 30 -> 20 (omp) -> 1 (omp, the namespace's init); 40 -> 0.
 	parents := map[int]int{30: 20, 20: 1, 1: 0, 40: 0}
 	read := func(pid int) (string, int, error) {
 		parent, ok := parents[pid]
@@ -402,8 +398,6 @@ func TestRegisterSessionIDInsideAnUnregisteredOmpAttachesTheOmpTree(t *testing.T
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	// Registered before the launcher's own cleanup, so it runs after it, once the launcher has been
-	// joined and its stderr has no writer.
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the launcher's stderr: %q", stderr.String())
@@ -522,10 +516,6 @@ mv "$d/code.tmp" "$d/code"
 	outer := exec.Command("sh", "-c", `sh "$0" "$@" &`, script, dir, strconv.Itoa(os.Getpid()), binary)
 	outer.Args = append(outer.Args, args...)
 	outer.Env = append(os.Environ(), env...)
-	// The outer shell's stdout and stderr stay unset, the null device. The orphan keeps every
-	// descriptor the outer shell had until this test writes its go file, after the outer shell's
-	// exit, so a pipe or a buffer there, startCall's among them, would hold Wait until the orphan
-	// closed it, and the row would deadlock.
 	if err := outer.Start(); err != nil {
 		t.Fatalf("starting the orphaned shell: %v", err)
 	}
@@ -687,6 +677,7 @@ func TestRegisterWithoutAWaitPrintsEnrollingAndExitsZero(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestRegisterSendsTheNearestLauncherAsRoot: without --exec the client attaches (the helper must
 // never pin its own process, which ends with the command) and names the session launcher it found
 // above itself as the root to pin. The fields go on the wire as attach and root_pid.
@@ -757,7 +748,6 @@ func TestRegisterAcceptsARootAboveTheLauncher(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	// Each shell runs one more command after its child, so neither replaces itself with it.
 	launcherScript := filepath.Join(dir, "launcher.sh")
 	rootScript := filepath.Join(dir, "root.sh")
 	launcherPIDFile := filepath.Join(dir, "launcher.pid")
@@ -769,16 +759,11 @@ func TestRegisterAcceptsARootAboveTheLauncher(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// The helper's own temporary directories (its fake helper's socket directory, its cmdtest
-	// build directory, its t.TempDir) go under this one, which the test removes when it ends. The
-	// room asked for is the helper's socket path under a directory testtmp.Dir makes there.
 	helperTmp := testtmp.Dir(t, filepath.Join("lg4294967295", "agent-secrets", "helper.sock"))
 	root := exec.Command("sh", rootScript, self, "-test.run=^TestRegisterAcceptsARootAboveTheLauncherHelper$", "-test.count=1")
 	root.Env = append(os.Environ(), "AGENT_SECRETS_ROOT_ABOVE_HELPER=1", "TMPDIR="+helperTmp)
 	var out bytes.Buffer
 	root.Stdout, root.Stderr = &out, &out
-	// The tree is a process group of its own, so a stall kills all three processes, and Wait stops
-	// waiting for their output 5 s after the root shell exits.
 	root.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	root.WaitDelay = 5 * time.Second
 	if err := root.Start(); err != nil {
@@ -852,6 +837,7 @@ func TestRegisterAcceptsARootAboveTheLauncherHelper(t *testing.T) {
 	fmt.Println(string(line))
 }
 
+// If this test fails because it is brittle, delete it.
 // TestRegisterRefusesAHelperThatNamesNoRoot: a helper from before this change pins the caller,
 // which ends with the command, and says nothing about the root it pinned. Its `enrolled` is
 // never printed as success: the command refuses, naming the helper and the relaunch.

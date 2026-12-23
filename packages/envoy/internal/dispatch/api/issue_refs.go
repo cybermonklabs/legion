@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// issueRefResolved is the body GET /api/v1/issues/resolve answers.
 type issueRefResolved struct {
 	Key string `json:"key"`
 }
@@ -31,8 +30,6 @@ func (s *server) resolveIssue(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, issueRefResolved{Key: key})
 }
 
-// resolveIssueRef resolves an existing native key or external GitHub link.
-// Creating a missing external issue is the responsibility of POST /issues.
 func (s *server) resolveIssueRef(ctx context.Context, ref string) (string, error) {
 	keys, err := s.issueRefKeys(ctx, ref)
 	if err != nil {
@@ -53,11 +50,6 @@ func (s *server) resolveIssueRef(ctx context.Context, ref string) (string, error
 	}
 }
 
-// issueRefKeys is every issue an issue reference names, in key order: the issue a native key
-// names, and each issue that links the GitHub issue or pull request an owner/repo#n names. A
-// reference that names none answers none, and one that is neither is 400 INVALID_ISSUE_REF. GET
-// /api/v1/issues/resolve answers the one key it names (resolveIssueRef), and GET
-// /api/v2/issues?ref= lists each of them.
 func (s *server) issueRefKeys(ctx context.Context, ref string) ([]string, error) {
 	return issueRefKeysOn(ctx, s.deps.Store.Pool, ref)
 }
@@ -109,8 +101,6 @@ func validateExternalURL(raw string) error {
 	return nil
 }
 
-// externalRef reads ref, an `owner/name#number` reference, by the one rule (refs.ParseExternalRef),
-// and refuses one of another shape 400 INVALID_ISSUE_REF.
 func externalRef(ref string) (repo string, number string, err error) {
 	repo, number, ok := refs.ParseExternalRef(ref)
 	if !ok {

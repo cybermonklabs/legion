@@ -46,7 +46,7 @@ const headWaitMs = 30_000;
 const intakeBindWaitMs = 60_000;
 const pollMs = 250;
 
-const attributionRuleVersion = 14;
+const attributionRuleVersion = 16;
 
 const person = "alice";
 const session = "verification-results-e2e";

@@ -69,20 +69,12 @@ func (r *rankProject) legionSetting(base string) {
 	dispatchCallAs(r.t, r.baseURL, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/legion/daemon", map[string]string{"state_url": base}, nil, asPerson)
 }
 
-// stateOnlyOnce attributes later changes to state messages: after the whole read establishes
-// the state cursor, the proxy refuses any more whole reads, but leaves the daemon's API alone.
 func (r *rankProject) stateOnlyOnce() (*atomic.Bool, *atomic.Int64) {
 	blocked, reads := &atomic.Bool{}, &atomic.Int64{}
 	r.legionSetting(r.stateProxy(blocked, reads))
 	return blocked, reads
 }
 
-// stateProxy starts a proxy of r's daemon for Dispatch's whole reads, and answers its URL, which
-// r's Legion setting names in place of the daemon's own. It refuses each state read while blocked
-// holds, counts each it forwards in reads, and presents that daemon's read-only state bearer
-// (state_token_file). In production, Dispatch binds each project's bearer to a daemon URL at
-// startup, before this fixture creates its projects or knows their daemon URLs. The pre-reader
-// base daemon serves its state without requiring the bearer.
 func (r *rankProject) stateProxy(blocked *atomic.Bool, reads *atomic.Int64) string {
 	endpoint, err := url.Parse(r.d.base)
 	if err != nil {
@@ -109,8 +101,6 @@ func (r *rankProject) stateProxy(blocked *atomic.Bool, reads *atomic.Int64) stri
 	return server.URL
 }
 
-// stateListener runs the real listener for the steps that need the daemon's state
-// outbox on JetStream. It inherits no credentials or endpoints from the caller.
 func (p *deliveryRankProof) stateListener() string {
 	for _, value := range os.Environ() {
 		name, _, _ := strings.Cut(value, "=")
@@ -173,8 +163,6 @@ func (p *deliveryRankProof) firstRead() {
 	}
 	b.stored("whole-state read before B's first decision", func(block rankStoredBlock) bool { return reads.Load() > 0 && isFirst(block) })
 	deny.Store(true)
-	// A new todo changes B's waiting line while the first answer is still held.
-	// The changed block also proves the state-message path kept the unread rank object.
 	first := b.file("First start", 2, nil)
 	second := b.file("Second start", 2, nil)
 	b.todo(first)

@@ -15,12 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// pullDroppedLine is the line a pull writes for a message on its inbox whose reply is not its
-// consumer's acknowledgement subject (SessionPull.receive).
 const pullDroppedLine = "session consumer pull dropped a message its consumer did not deliver: its reply is not the consumer's acknowledgement subject"
 
-// forger is a client of the test's account that publishes into a pull's inbox as any connection
-// whose grant publishes every _INBOX. subject can.
 type forger struct{ conn *nats.Conn }
 
 func newForger(t *testing.T) *forger {
@@ -33,9 +29,6 @@ func newForger(t *testing.T) *forger {
 	return &forger{conn: conn}
 }
 
-// publish publishes data into inbox with reply as its reply subject and returns once the server
-// has read it. A publish the server refuses for its reply subject is the forger's LastError by
-// then: nats.go records the server's -ERR as it reads it, before the PONG that ends the flush.
 func (f *forger) publish(t *testing.T, ctx context.Context, inbox, reply, data string) {
 	t.Helper()
 	if err := f.conn.PublishMsg(&nats.Msg{Subject: inbox, Reply: reply, Data: []byte(data)}); err != nil {
@@ -46,16 +39,8 @@ func (f *forger) publish(t *testing.T, ctx context.Context, inbox, reply, data s
 	}
 }
 
-// rowWaitMargin is what rowWait leaves of the test binary's deadline for a failed test's cleanups
-// and the package's later tests to report.
 const rowWaitMargin = 30 * time.Second
 
-// rowWait is a context that ends rowWaitMargin before the test binary's deadline: the bound of a
-// row's wait for something that comes, so a loaded machine only makes it come later, and one that
-// never comes fails the row by name. With no deadline (-timeout 0) it ends a day from now, which
-// stands for none: nats.go's FlushWithContext refuses a context without a deadline ("nats: context
-// requires a deadline"), and its jetstream package gives one without a deadline its own five
-// seconds.
 func rowWait(t *testing.T) context.Context {
 	t.Helper()
 	deadline, bounded := t.Deadline()
@@ -73,12 +58,6 @@ func rowWait(t *testing.T) context.Context {
 	return ctx
 }
 
-// requireSubscribed returns once the server holds the pull's inbox subscription. The pull sends
-// it on its own connection (Pull), and nats.go writes it to the server from a goroutine of its
-// own, so a message another connection publishes into the inbox before the server has taken it
-// has no subscriber, and the server drops it: the pull never sees it. A flush of the pull's
-// connection ends with the server's PONG, which the server sends only once it has taken
-// everything the connection sent before the PING, the subscription among it.
 func requireSubscribed(t *testing.T, ctx context.Context, pull *SessionPull) {
 	t.Helper()
 	if err := pull.watch.conn.FlushWithContext(ctx); err != nil {
@@ -86,7 +65,6 @@ func requireSubscribed(t *testing.T, ctx context.Context, pull *SessionPull) {
 	}
 }
 
-// nextWithin returns the next message pull holds, waiting for it until ctx ends.
 func nextWithin(t *testing.T, ctx context.Context, pull *SessionPull) SessionMessage {
 	t.Helper()
 	msg, err := pull.Next(ctx)
@@ -96,25 +74,9 @@ func nextWithin(t *testing.T, ctx context.Context, pull *SessionPull) SessionMes
 	return msg
 }
 
-// A message another client publishes into a pull's inbox is not one its consumer delivered: its
-// reply is not the consumer's acknowledgement subject ($JS.ACK.<stream>.<consumer>.…), and the
-// pull drops it there, so Next hands its caller the consumer's own message after it, and writes
-// one WARN line for it, then at most one a minute, each counting the drops held back before it.
-//
-// Before the pull checked the reply, Next handed the forged message to sessionMessageOf, whose
-// read of the delivery from the reply (nats.Msg.Metadata) failed, and Next returned that error:
-// a relay restarts its run at the ack floor on it, so any connection that can publish into the
-// inbox could restart a session's relay as often as it liked.
-//
-// The minute runs on the pull's own clock (SessionConsumers.pullClock), a fake only the row
-// moves: drop reads it, so which drop falls inside the minute is the row's to set, not the
-// machine's pace. The row ends on a marker the pull hands over next (requireMarkerNext): no
-// forged message was handed over after all.
 func TestAPullDropsAMessageItsConsumerDidNotDeliver(t *testing.T) {
 	t.Parallel()
 	owner, consumers, logs := sessionConsumersLogging(t)
-	// The pull's clock, set before the pull starts: drop reads its minute on it and take its stall,
-	// and nothing but the row moves it.
 	pullClock := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
 	consumers.pullClock = pullClock
 	ctx := testwait.Context(t)
@@ -127,19 +89,6 @@ func TestAPullDropsAMessageItsConsumerDidNotDeliver(t *testing.T) {
 	pull := pullSession(t, consumers, session)
 	requireSubscribed(t, wait, pull)
 	forger := newForger(t)
-	// forgeThenStore publishes a forged message into the pull's inbox and then a stored one, and
-	// returns once the pull has handed the stored one over. The server has read the forged message
-	// before the stored one is published, and writes both to the pull's connection in that order;
-	// the pull's one subscription takes them in that order. So once Next hands the stored one
-	// over, the pull has taken the forged one, and what it logged and counted for it is read at
-	// once, with no wait of its own.
-	//
-	// moved says the row has just moved the pull's clock a minute on: the pull last heard the
-	// server a minute before the clock's present, past its stall (take, twice
-	// sessionPullHeartbeat), so a Next that found its queue empty would end ErrSessionPullStalled.
-	// The row then waits until the pull holds the stored message (waitForQueued) before it calls
-	// Next, so take returns it from the queue; its arrival marks the pull heard at the clock's
-	// present again.
 	forgeThenStore := func(reply, body string, moved bool) {
 		t.Helper()
 		forger.publish(t, wait, pull.inbox, reply, "forged")
@@ -166,10 +115,6 @@ func TestAPullDropsAMessageItsConsumerDidNotDeliver(t *testing.T) {
 		"consumer": "s-" + session, "reply": "_INBOX.forged", "held": uint64(0),
 	})
 
-	// A second within the minute is dropped and held back; the next one after the minute is
-	// logged and counts it. The pull's clock has not moved since the first line, so the second
-	// drop falls inside the minute however long the machine takes to get there; the row then
-	// moves the clock the minute on (sessionPullDroppedLogEvery) for the third.
 	forgeThenStore("_INBOX.forged.again", "stored again", false)
 	if held := droppedHeld(); held != 1 {
 		t.Fatalf("after a second drop within the minute the pull holds %d back from its line, want 1", held)
@@ -186,40 +131,7 @@ func TestAPullDropsAMessageItsConsumerDidNotDeliver(t *testing.T) {
 	requireMarkerNext(t, owner, pull, agent)
 }
 
-// A message in session one's pull inbox whose reply is session two's acknowledgement subject for
-// a message session two holds unanswered is not delivered, and so acknowledges nothing: the
-// relay of session one never sends it as a frame, and session one's done on that frame cannot
-// acknowledge session two's message away.
-//
-// Over the wire the server refuses it before it reaches the inbox: nats-server refuses a client's
-// publish whose reply subject begins $JS.ACK. (server/client.go processInboundClientMsg,
-// isReservedReply, in each release read from v2.10.22 to v2.15.3, which spans every one the
-// listener runs on), which the first half requires. The second half hands the same message to the
-// pull's subscription callback, receive, as a server route that did not refuse it would, and is
-// the half the pull's own check stands for: without it, Next returned the message and its Ack
-// acknowledged session two's.
-//
-// Neither absence is held as a quiet span. That session one's pull handed nothing over is shown by
-// a marker stored on session one's agent subject, which the pull must hand over next. Over the
-// wire, the forger's publish was flushed, so the server had read it, before the marker is
-// published, and the server writes to the pull's connection in the order it routes; handed to
-// receive, the message is queued, if at all, before the marker is even published. Either way a
-// forged message handed over comes ahead of the marker, and the row then fails naming it,
-// acknowledges it as session one's relay would, and requires the marker after it.
-//
-// That nothing acknowledged session two's message is shown by a marker of session two's own,
-// which its pull takes and acknowledges with AckSync, and one read of session two's consumer once
-// that answer is in. Both pulls run on the consumers' one connection (SessionConsumers.Pull takes
-// s.client.Connection()), so their acks reach the server in the order they were sent, and
-// nats-server takes a consumer's acks one after another in the order they arrive (v2.15.1
-// server/consumer.go: pushAck queues each, 2833-2836; processInboundAcks takes them in that
-// order, 5326-5330; processAckMsgLocked drops an acked message from pending and moves the ack
-// floor, 3790-3800, before updateAcks or processAck answers an AckSync, 3141-3146 and 2878-2881).
-// So an ack of session two's message that session one's pull sent before the marker's ack was
-// taken before AckSync returned. The marker itself is acked, so session two still holds exactly
-// its unanswered message. Both consumers carry an ack wait past the test binary's deadline
-// (pastTheDeadline), so neither delivers a message again on it ahead of a marker however
-// long the machine takes.
+// If this test fails because it is brittle, delete it.
 func TestAMessageInAPullsInboxNamingAnotherConsumersAckIsNotDeliveredAndAcksNothing(t *testing.T) {
 	t.Parallel()
 	owner, consumers, logs := sessionConsumersLogging(t)
@@ -239,9 +151,6 @@ func TestAMessageInAPullsInboxNamingAnotherConsumersAckIsNotDeliveredAndAcksNoth
 	}
 	ack := held.SessionAcker.(sessionAck).msg.Reply
 	waitForAckPending(t, consumers, two, 1)
-	// requireHeld requires session two's consumer to go on holding its message for an ack once a
-	// marker of session two's, acknowledged with AckSync after anything session one's pull sent,
-	// has been answered (above).
 	requireHeld := func(when string) {
 		t.Helper()
 		marker := requireMarkerNext(t, owner, twoPull, agentTwo)
@@ -254,15 +163,8 @@ func TestAMessageInAPullsInboxNamingAnotherConsumersAckIsNotDeliveredAndAcksNoth
 		}
 	}
 	pull := pullSession(t, consumers, one)
-	// The server holds the pull's inbox subscription before the forger publishes, so a publish it
-	// let through would reach the pull, and the over-the-wire half below reads a pull that could
-	// have received it.
 	wait := rowWait(t)
 	requireSubscribed(t, wait, pull)
-	// requireMarkerFirst requires session one's pull to hand over a marker stored on session one's
-	// agent subject next (above). A message it hands over ahead of the marker fails the row by
-	// name and is acknowledged, as session one's relay does on session one's done, and the marker
-	// is then required after it.
 	requireMarkerFirst := func(when string) {
 		t.Helper()
 		marker := publishStored(t, owner, agentOne, "one's marker")
@@ -290,20 +192,12 @@ func TestAMessageInAPullsInboxNamingAnotherConsumersAckIsNotDeliveredAndAcksNoth
 	requireMarkerFirst("over the wire")
 	requireHeld("over the wire")
 
-	// The subscription hands its callback each message bound to it, which is what an ack
-	// publishes through.
 	pull.receive(&nats.Msg{Subject: pull.inbox, Reply: ack, Data: []byte("forged"), Sub: pull.sub})
 	requireMarkerFirst("handed to the pull's inbox")
 	requireHeld("handed to the pull's inbox")
 	requireOneLine(t, logs, "WARN", pullDroppedLine, one, map[string]any{"consumer": "s-" + one, "reply": ack})
 }
 
-// HeardServer tells a pull that has heard the server from one that has not by whether receive took
-// anything of the server's, not by the moment it took it at: a clock may read any moment, the zero
-// time among them, and a heartbeat taken at that moment is heard all the same. Each row starts a
-// pull on a fake at its origin, asks before the server sent anything, hands receive a heartbeat as
-// nats.go decodes the server's (a status with no reply, Status 100), asks again at once, and asks
-// once more after the fake has moved, for the span on the pull's clock since that heartbeat.
 func TestAPullThatHeardAHeartbeatAtTheZeroTimeHasHeardTheServer(t *testing.T) {
 	t.Parallel()
 	const moved = 7 * time.Second
@@ -333,12 +227,6 @@ func TestAPullThatHeardAHeartbeatAtTheZeroTimeHasHeardTheServer(t *testing.T) {
 	}
 }
 
-// A pull whose caller's context has already ended sends no pull request: Pull answers that
-// context's error, and the consumer still holds its message for the next pull, as its first
-// delivery. Before, Pull sent its request whatever its context said (connForRequest reads only
-// whether the connection is up), so a relay whose run lost its session during its restart
-// (cmd/listener's sessionRelays.restart) still pulled every message the consumer held, into a pull
-// its hand-over then gave back, each as a further delivery.
 func TestAPullWhoseContextEndedSendsNoPullRequest(t *testing.T) {
 	t.Parallel()
 	owner, consumers, _ := sessionConsumersLogging(t)

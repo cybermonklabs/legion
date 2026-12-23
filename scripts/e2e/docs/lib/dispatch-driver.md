@@ -17,7 +17,8 @@ A dirty checkout or mismatched driver hash is refused unless `allow_dirty` is no
 `PATH` is the driver's own path, not this helper's.
 It derives the driver's error prefix from `PATH` and passes it explicitly to `dispatch_driver_refuse PREFIX MESSAGE...`, which prints it and exits `2`.
 
-`dispatch_driver_isolate_work` sets `work` to `$out/work` and puts `HOME`, `TMPDIR`, the XDG directories, Go and Bun caches and `PLAYWRIGHT_BROWSERS_PATH` under it.
+`dispatch_driver_isolate_work` sets `work` to `$out/work` and puts `HOME`, `TMPDIR`, the XDG directories, the Bun cache and `PLAYWRIGHT_BROWSERS_PATH` under it.
+Go uses the caller's `GOCACHE` and `GOMODCACHE`, falling back to paths under `$out/work` for pods without those settings.
 Before it moves `HOME` it puts links to the real `bun`, `bunx` and `python3` first on `PATH` ([`lib/host-tools.sh`](./host-tools.md#libhost-toolssh)), which it sources there, since every later step starts them by name under that `HOME`.
 It preserves supplied `GOMAXPROCS`, `GOGC` and `GOFLAGS`, defaulting to `6`, `60` and `-p=6`.
 It unsets inherited database URLs, deployed-server selection and alternate-process builds.

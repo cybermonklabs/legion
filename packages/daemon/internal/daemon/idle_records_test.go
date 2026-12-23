@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// podReleaseRecords is every release, resume and hold the rig's project has recorded.
 func (r *idleRig) records(t *testing.T) store.PodReleaseRecords {
 	t.Helper()
 	records, err := r.st.PodReleaseRecords(context.Background(), "legion", time.Time{})
@@ -25,15 +24,12 @@ func (r *idleRig) records(t *testing.T) store.PodReleaseRecords {
 	return records
 }
 
-// A completed release is recorded with the run it released and the roles whose claims it
-// suspended, so a deployment can count what release did without reading the daemon's log.
 func TestAReleaseRecordsItsRunAndItsRoles(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
 	ctx := context.Background()
 
 	rig.w.releaseIdlePod(ctx, rig.issue.Key)
-	// Nothing is recorded until the release completes: the record is the teardown's to write.
 	if records := rig.records(t); len(records.Releases) != 0 {
 		t.Fatalf("releases recorded before the teardown = %+v, want none", records.Releases)
 	}
@@ -50,8 +46,6 @@ func TestAReleaseRecordsItsRunAndItsRoles(t *testing.T) {
 	if len(recorded.Roles) != 1 || recorded.Roles[0] != "implementer" {
 		t.Errorf("release roles = %v, want the one role whose claim it suspended", recorded.Roles)
 	}
-	// No release saves the workspace's unpushed work: the check found none, and the record's
-	// bundle bytes, which an earlier release filled, stay zero.
 	if recorded.BundleBytes != 0 {
 		t.Errorf("release bundle = %d bytes, want none: no release saves a bundle", recorded.BundleBytes)
 	}
@@ -63,10 +57,6 @@ func TestAReleaseRecordsItsRunAndItsRoles(t *testing.T) {
 	}
 }
 
-// A release records the roles its own stops suspended and no others. A pod can hold a claim an
-// earlier release left `released` and no wake has brought back, and counting that claim here
-// would charge this release with a role it never touched — and charge a reader of the records
-// for the hours that role's pod was gone twice over.
 func TestAReleaseRecordsNoRoleAnEarlierReleaseSuspended(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
@@ -85,17 +75,12 @@ func TestAReleaseRecordsNoRoleAnEarlierReleaseSuspended(t *testing.T) {
 	}
 }
 
-// A pod the rule read as idle and still did not release is a hold, recorded with the rule's own
-// name for the reason and the detail that word leaves out. A pod that is simply not idle yet is
-// not: the idle rule reports a hold for every working pod on every tick, and recording those
-// would drown the ones that mean something.
 func TestAHeldPodRecordsTheRulesOwnReason(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
 	t.Run("quiet and held", func(t *testing.T) {
 		rig := newIdleRig(t)
-		// The session reported background work of its own: the pod is quiet, and the rule keeps it.
 		if _, err := rig.pool.Exec(ctx, `update claims set activity_background = true, activity_kinds = 'async-job'
 			where issue = $1`, rig.issue.Key); err != nil {
 			t.Fatalf("report background work: %v", err)
@@ -120,8 +105,6 @@ func TestAHeldPodRecordsTheRulesOwnReason(t *testing.T) {
 			t.Errorf("releases = %+v, want none", records.Releases)
 		}
 
-		// A pod held again for the same reason is the same streak with another pass counted, not
-		// another row: a pod can be held for days, and the tick runs every minute.
 		rig.w.releaseIdlePod(ctx, rig.issue.Key)
 		records = rig.records(t)
 		if len(records.Holds) != 1 || records.Holds[0].Passes != 2 {
@@ -148,8 +131,6 @@ func TestAHeldPodRecordsTheRulesOwnReason(t *testing.T) {
 	})
 }
 
-// A release the check could not finish keeps the pod, and the reason it read is recorded as a hold
-// in the same vocabulary the tick uses.
 func TestAReleaseThatCouldNotFinishRecordsItsHold(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
@@ -168,8 +149,6 @@ func TestAReleaseThatCouldNotFinishRecordsItsHold(t *testing.T) {
 	}
 }
 
-// An idle release publishes the worker lane's release event of the session it suspended, with the
-// pod it took, and the drain leaves no release event queued.
 func TestAnIdleReleasePublishesTheReleasedPodAndSession(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
@@ -183,15 +162,12 @@ func TestAnIdleReleasePublishesTheReleasedPodAndSession(t *testing.T) {
 	rig.wantOneReleaseEvent(t, published)
 }
 
-// publishWorkerEvents turns the worker lane on for the rig, its issue's pod named releasedPodUID.
 func (r *idleRig) publishWorkerEvents() {
 	r.w.stateRun = stateTestRun
 	r.rt.ScriptIssuePod(r.issue.Key, releasedPodUID)
 	r.st.PublishWorkerEvents(r.w.queueWorkerEvent)
 }
 
-// releaseEvents is the release events of the worker lane that the rig's outbox published, and
-// those it still holds queued.
 func (r *idleRig) releaseEvents(t *testing.T) (published, queued []workerevent.Event) {
 	t.Helper()
 	releases := func(payload any) []workerevent.Event {
@@ -226,8 +202,6 @@ func (r *idleRig) releaseEvents(t *testing.T) (published, queued []workerevent.E
 	return published, queued
 }
 
-// wantOneReleaseEvent fails t unless releases is one release event: the rig's implementer session,
-// released from the pod named releasedPodUID.
 func (r *idleRig) wantOneReleaseEvent(t *testing.T, releases []workerevent.Event) {
 	t.Helper()
 	if len(releases) != 1 || releases[0].Issue != r.issue.Key || releases[0].Role != "implementer" ||

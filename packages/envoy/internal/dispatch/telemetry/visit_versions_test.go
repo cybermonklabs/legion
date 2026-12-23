@@ -1,7 +1,6 @@
 package telemetry_test
 
 import (
-	"slices"
 	"strings"
 	"testing"
 
@@ -9,26 +8,24 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// visitVersionsMigration is the migration that makes events.stage_visit_versions.
-const visitVersionsMigration = "schema/20261222063453_stage_visit_versions.up.sql"
+const visitVersionsMigration = "20261222063453_stage_visit_versions.up.sql"
 
-// versionsQuery reads the workflow version of each visit of one issue of project TL.
 const versionsQuery = "SELECT stage, visit, start_record, workflow_version, base, version_source, missing_reason " +
 	"FROM events.stage_visit_versions WHERE project = 'TL' AND issue_key = '%s' ORDER BY started_at, vid"
 
-// Each stage visit's workflow version, against a hand count: TL-71, a farm-run spec-change, has
-// five `Stage started` comments: the first with a Role files and a Base line, the second with an
-// empty Base line, the third with neither line, the fourth (still open) with an empty Role files
-// line and the fifth with a Role files line and no Base line; TL-72, a proof with a Legion step
-// record, has a visit no record of which names the role files. A visit whose comment gives both
-// commits reads role_files; each other reads missing, with a reason naming each line absent or
-// empty, and keeps whichever commit its comment names. The controls: the view made again reading
-// the Base line as the version, and the view made again that takes a visit with no Base commit as
-// complete, each give another answer; and legion_reader reads no row of TL until a stream event
-// marks TL public, then each of them.
-func TestEachVisitNamesItsWorkflowVersion(t *testing.T) {
+func TestTelemetryVisibilityAndDeliveryReads(t *testing.T) {
 	store := migratedStore(t)
 	holdTimelineRefreshes(t, store)
+	runStoreCases(t, store,
+		storeCase{"TestEachVisitNamesItsWorkflowVersion", eachVisitNamesItsWorkflowVersion},
+		storeCase{"TestGitHubCIReceiptsStayOutOfDeliveryAndCIFacts", githubCIReceiptsStayOutOfDeliveryAndCIFacts},
+		storeCase{"TestGithubRefusedHourlyGivesTheRowsOfOneInstantWhicheverViewReadsTheClockFirst", githubRefusedHourlyUsesOneInstant},
+		storeCase{"TestIssueFactsKeepARepairCommentWhole", issueFactsKeepARepairCommentWhole},
+		storeCase{"TestTwoRepositoriesOfOneNameReadAsTwo", twoRepositoriesOfOneNameReadAsTwo},
+	)
+}
+
+func eachVisitNamesItsWorkflowVersion(t *testing.T, store *telemetrytest.Store) {
 	f := newTimelineFixture(t)
 	d := func(hm string) string { return "2026-12-14T" + hm + ":00Z" }
 	spec, proof := []string{"type:spec-change"}, []string{"type:proof"}
@@ -64,16 +61,13 @@ func TestEachVisitNamesItsWorkflowVersion(t *testing.T) {
 		t.Errorf("events.stage_visit_versions of TL-72: got %q, want %q", got, wantStep)
 	}
 
-	restore := changedVersionsView(t, store, `extract(body, '(?m)^Role files:[ \\t]*(\\S*)')`, `extract(body, '(?m)^Base:[ \\t]*(\\S*)')`)
-	if got := timelineRows(t, store, on(versionsQuery, "TL-71")); got == wantFarm {
+	visits := on(versionsQuery, "TL-71")
+	if got := changedVersionsRows(t, store, visits, `extract(body, '(?m)^Role files:[ \\t]*(\\S*)')`, `extract(body, '(?m)^Base:[ \\t]*(\\S*)')`); got == wantFarm {
 		t.Errorf("control: events.stage_visit_versions that reads the Base line as the version still gives TL-71's versions")
 	}
-	restore()
-	restore = changedVersionsView(t, store, "s.vid != '' AND role_gap = '' AND base_gap = ''", "s.vid != '' AND role_gap = ''")
-	if got := timelineRows(t, store, on(versionsQuery, "TL-71")); got == wantFarm {
+	if got := changedVersionsRows(t, store, visits, "s.vid != '' AND role_gap = '' AND base_gap = ''", "s.vid != '' AND role_gap = ''"); got == wantFarm {
 		t.Errorf("control: events.stage_visit_versions that takes a visit with no Base commit as complete still gives TL-71's versions")
 	}
-	restore()
 
 	const public = "SELECT count() FROM events.stage_visit_versions_public WHERE project = 'TL'"
 	if got := store.Query(t, telemetrytest.Reader, public); got != "0" {
@@ -91,37 +85,9 @@ func TestEachVisitNamesItsWorkflowVersion(t *testing.T) {
 	}
 }
 
-// changedVersionsView makes events.stage_visit_versions again with old replaced by new, as the
-// schema login; the replacement must change the text, so a control cannot pass because its rule
-// moved. restore makes the view as the migration writes it.
-func changedVersionsView(t *testing.T, store *telemetrytest.Store, old, new string) (restore func()) {
+func changedVersionsRows(t *testing.T, store *telemetrytest.Store, query, old, new string) string {
 	t.Helper()
-	text, err := telemetry.SchemaFiles.ReadFile(visitVersionsMigration)
-	if err != nil {
-		t.Fatal(err)
-	}
-	statements, err := telemetry.Statements(string(text))
-	if err != nil {
-		t.Fatal(err)
-	}
-	index := slices.IndexFunc(statements, func(s string) bool {
-		return strings.Contains(s, "CREATE OR REPLACE VIEW events.stage_visit_versions\n")
-	})
-	if index < 0 {
-		t.Fatalf("%s holds no statement making events.stage_visit_versions", visitVersionsMigration)
-	}
-	original := statements[index]
-	if !strings.Contains(original, old) {
-		t.Fatalf("control: events.stage_visit_versions' statement holds no %q", old)
-	}
-	schema := store.Client(telemetrytest.Schema)
-	if err := schema.Exec(t.Context(), strings.ReplaceAll(original, old, new)); err != nil {
-		t.Fatalf("control: make events.stage_visit_versions with %q: %v", new, err)
-	}
-	return func() {
-		t.Helper()
-		if err := schema.Exec(t.Context(), original); err != nil {
-			t.Fatalf("restore events.stage_visit_versions: %v", err)
-		}
-	}
+	restore := changedViewOf(t, store, visitVersionsMigration, "stage_visit_versions", old, new)
+	defer restore()
+	return timelineRows(t, store, query)
 }

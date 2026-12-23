@@ -1,14 +1,3 @@
-// caller_kind_checks_test.go holds the checks the spec's "Checks that read the caller's kind"
-// names, each proven for a person's own credential: a credential holding the person scope acts
-// on them as the person at a browser does, because it is that person's own credential acting for
-// them (INFRA-1017, R1). The route table's own rows are proven in routes_table_test.go and
-// acting_agent_test.go; these are the checks inside handlers, which no route gate decides:
-// taking a claim away from its holder and releasing anyone's claim (issue_claim.go,
-// claimBlockedBy), following or unfollowing an ask for any session (ask_followers.go), rewording
-// any ask (asks.go), and reading any direct conversation (messages.go).
-//
-// Each row drives the browser's own call first, so a failure says the person's credential was
-// refused what the person was allowed, rather than that the action is refused everyone.
 package api
 
 import (
@@ -18,8 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// personalTokenActorBody is the body a person's own token sends on a route that takes an actor:
-// the acting session, which the credential proves nowhere else.
 func personalTokenActorBody(fields map[string]any) map[string]any {
 	body := map[string]any{"actor": map[string]any{"kind": "session", "id": actingSession}}
 	for name, value := range fields {
@@ -28,11 +15,6 @@ func personalTokenActorBody(fields map[string]any) map[string]any {
 	return body
 }
 
-// Taking a live holder's claim and releasing anyone's claim are the person's to make, so the
-// person's own credential makes them: the claim route's `force` field already reads the person
-// scope (requireCallerScope), and the rule the field feeds (claimBlockedBy) must read the same
-// credential rather than the kind of the actor the write records, which for a bearer is always
-// the session it acts for.
 func TestAPersonsTokenForcesAndReleasesAClaimAsThePersonDoes(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
@@ -50,8 +32,6 @@ func TestAPersonsTokenForcesAndReleasesAClaimAsThePersonDoes(t *testing.T) {
 			forced.Key, took.Code, took.Body.String())
 	}
 
-	// A project of its own: createInteractionIssue creates the project it names and fails on one
-	// that already exists, so the second issue of a test cannot share the first's key.
 	released := createInteractionIssue(t, handler, "KNR", "Releasing a claim", "A spec")
 	if claimed := dispatchRequest(t, handler, http.MethodPost,
 		"/api/v1/issues/"+released.Key+"/claim", map[string]any{}, "bob"); claimed.Code != http.StatusOK {
@@ -65,9 +45,6 @@ func TestAPersonsTokenForcesAndReleasesAClaimAsThePersonDoes(t *testing.T) {
 	}
 }
 
-// Following an ask for another session is a person's act - they put a session on an ask so its
-// answer reaches it - so the person's own credential makes it, where a session that is nobody's
-// person may still follow only itself.
 func TestAPersonsTokenFollowsAnAskForAnotherSession(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
@@ -87,8 +64,6 @@ func TestAPersonsTokenFollowsAnAskForAnotherSession(t *testing.T) {
 	}
 }
 
-// Rewording an ask somebody else asked is a person's act, so the person's own credential makes
-// it: a session that is nobody's person still rewords only its own ask (NOT_AUTHOR).
 func TestAPersonsTokenRewordsAnAskItDidNotAsk(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
@@ -108,9 +83,6 @@ func TestAPersonsTokenRewordsAnAskItDidNotAsk(t *testing.T) {
 	}
 }
 
-// A direct conversation is the person's own, so the person's own credential reads it as they do:
-// whole, without naming a session in it. The session rule stands for a credential that is
-// nobody's person, which names its session and reads only a conversation it is in.
 func TestAPersonsTokenReadsTheirOwnDirectConversation(t *testing.T) {
 	t.Parallel()
 	live := true

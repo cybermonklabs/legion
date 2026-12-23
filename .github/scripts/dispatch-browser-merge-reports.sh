@@ -29,12 +29,8 @@ fi
 export PLAYWRIGHT_HTML_OUTPUT_DIR="$RUNNER_TEMP/report-html"
 export PLAYWRIGHT_HTML_OPEN=never
 export PLAYWRIGHT_JSON_OUTPUT_NAME="$RUNNER_TEMP/report.json"
-# Bazel-sandbox and checkout reports record different roots; resolve both in this checkout.
-merge_config=$(mktemp -d "$RUNNER_TEMP/playwright-merge.XXXXXXXX")/playwright.config.cjs
-test_dir=$(jq -cn --arg path "$PWD/e2e" '$path')
-printf 'module.exports = { testDir: %s };\n' "$test_dir" > "$merge_config"
 status=0
-bunx playwright merge-reports --config "$merge_config" --reporter=html,json,list "$blobs" || status=$?
+bunx playwright merge-reports --config e2e/playwright.merge.config.cjs --reporter=html,json,list "$blobs" || status=$?
 # `merge-reports` exits 1 on a report holding a failed row as much as on a blob it
 # could not read, so the exit alone does not say which happened. A failed row is the
 # readings' and the verdict step's to report, by leg and by name, so this step fails

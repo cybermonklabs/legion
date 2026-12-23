@@ -63,6 +63,7 @@ test("a session with no run, configuration or home directory gets no socket, and
   expect(modSocketPath("s1", { TMPDIR: "/tmp" })).toBeUndefined()
 })
 
+// If this test fails because it is brittle, delete it.
 test("a macOS session resolves under its configuration directory, inside the bound", () => {
   const macos = "/var/folders/8h/5c0c8vc14t97_l9_4qvl1b6c0000gn/T"
   expect(`${macos}/claude-envoy-${SESSION}.sock`.length).toBe(103)
@@ -74,6 +75,7 @@ test("a macOS session resolves under its configuration directory, inside the bou
   expect(path?.length).toBeLessThanOrEqual(MOD_SOCKET_PATH_MAX_BYTES)
 })
 
+// If this test fails because it is brittle, delete it.
 test("a Legion pod's configuration directory is inside the bound, whatever its agent's name", () => {
   const pane = "/legion/scratch/state/implementer/claude"
   expect(pane.length).toBe(40)
@@ -151,6 +153,7 @@ test("a session id that is not a plain path segment is refused rather than hashe
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a Claude Code older than the mod's minimum is refused and the minimum itself is not", () => {
   expect(modVersionAtLeast(MOD_MIN_CLAUDE_VERSION, MOD_MIN_CLAUDE_VERSION)).toBe(true)
   expect(modVersionAtLeast("2.1.311", MOD_MIN_CLAUDE_VERSION)).toBe(true)

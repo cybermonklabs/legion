@@ -17,27 +17,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// A publish whose budget ends while nats.go reconnects to a server that takes the connection and
-// does not answer its handshake is answered its named 503 at that end, inside the client's attempt
-// (contracts.ListenerCallTimeout), as the comment on sendRequestBudget says. The tester found the
-// defect on the real binary: under a nats-server frozen with SIGSTOP, publishes in flight when the
-// client found its connection stale were answered 6.5 to 8.5 s after they started. nats.go v1.55.0
-// takes its connection lock at the end of a request's context to drop the request's reply entry
-// (context.go:76), and a reconnect holds that lock while it dials and waits for the server's
-// handshake (doReconnect, processConnectInit), up to the client's connect timeout. So the route's
-// deadline fires at its budget and the request cannot return until the reconnect attempt lets the
-// lock go.
-//
-// The row decides by events, never by how long a call took. The publish's bus traffic is swallowed
-// by the listener's relay, so its stream request is in flight and unanswered (relay.swallowed). The
-// link is then cut, and the client's reconnect is held by a handshake hold whose answer to the
-// CONNECT never comes, under a connect timeout of the test's own (HoldReconnectUntilEnded), so the
-// held attempt ends only when the row ends it. The route's budget then ends on its fake clock, and
-// the route must answer within that held attempt (HandshakeHold.AnswersWithinAttempt): its named
-// 503, with Retry-After: 1, while nats.go still holds its lock. The control: the same publish
-// answers 200 before the freeze and, once the hold is released, again, so the 503 is the hold's.
-// The negative control is the code at main, where the answer waits for the lock and the wait for it
-// gives up, naming it.
 func TestAPublishWhoseBudgetEndsDuringAHeldReconnectHandshakeIsAnsweredAtItsBudget(t *testing.T) {
 	t.Parallel()
 	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
@@ -50,8 +29,6 @@ func TestAPublishWhoseBudgetEndsDuringAHeldReconnectHandshakeIsAnsweredAtItsBudg
 	t.Cleanup(client.Close)
 	bustest.Fixture(client.Conn)
 	deps := budgetRouteDeps(t, client, fake)
-	// nats.go's Close and the stores' cleanups wait for the connection lock a held handshake holds,
-	// so the hold ends before them (cleanups run last registered, first run).
 	t.Cleanup(hold.Restore)
 	t.Cleanup(hold.Release)
 	handler := publishHandler(deps, logging.New("test"))
@@ -67,7 +44,6 @@ func TestAPublishWhoseBudgetEndsDuringAHeldReconnectHandshakeIsAnsweredAtItsBudg
 	answered := routeAnswer(t, handler, request())
 	fake.AwaitArmedAt(t, "the publish's request budget", budgetEnd)
 	testwait.Receive(t, "the relay to swallow the publish's stream request", relay.swallowed)
-	// The relay forwards every connection made from now on, so the reconnect reaches the hold.
 	relay.arm("\r\n", 0)
 	conn := client.Connection()
 	hold.HoldReconnectUntilEnded(t, conn)

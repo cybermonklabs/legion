@@ -355,6 +355,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
     namesNoToken(argv, dispatchRefused.stdout, dispatchRefused.stderr);
   }, 30_000);
 
+  // If this test fails because it is brittle, delete it.
   test("an empty --project, --check or --commit is refused before any request, naming the flag", async () => {
     for (const [flag, noun] of [
       ["--project", "project"],

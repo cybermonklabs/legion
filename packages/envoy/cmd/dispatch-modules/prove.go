@@ -45,8 +45,6 @@ type proofRow struct {
 	Refused, Dropped map[string][]string
 }
 
-// Expected gives the refusals that the report must hold for imp in the row's file: Refused but
-// Dropped, sorted.
 func (r *proofRow) Expected(imp string) []string {
 	var expected []string
 	for _, rule := range r.Refused[imp] {

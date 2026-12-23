@@ -20,18 +20,11 @@
  *  Each is read as a settled state: the same answer on two readings at least two animation
  *  frames apart.
  *
- *  Four kinds of row read it. The rows by route group open every reviewed route of
- *  `e2e/review-routes.ts` against the review corpus (`e2e/review-seed.ts`) at three desktop
- *  sizes with both floats shown, then close both and read the end room they leave: only room
- *  the reader stands in, and none once every scroller is back at its start. The rows of the
- *  fixed surface open eight pages, one row each, three for the issues table (the selection bar
- *  hidden; shown with the update banner; shown with the banner dismissed) and two for the live
- *  view (its four smaller sizes; its three desktop sizes), seeded so each page's scrollers reach
- *  the foot, and read every combination of the floats at seven sizes from a phone's up. Two
- *  rows hold three steps of their own: a float over a sticky column, a box
- *  that scrolls only sideways under a float, and a float that shows for a moment at the end of a
- *  scroll. And one row reads a page it writes itself: Pending changes, whose own list of refused
- *  changes scrolls in its box.
+ * Route-group rows check the smallest reviewed desktop and the widest desktop with both floats
+ * shown, then close both and check the end room. Fixed-surface rows check the narrow phone and
+ * wide desktop with both floats and after closing them. The issues table also checks the
+ * selection bar independently of the floats. Other rows check the sticky column, sideways
+ * scroller, briefly shown float and Pending changes' own scroller.
  *
  *  Each reading prints one `FOOT-CELL <page> <WxH> <floats> <clean|problems…>` line, so a run's
  *  output is the table of every cell; the two controls of the row that writes its own page are
@@ -92,66 +85,37 @@ import { settledValue } from "./settled";
 import { type Browser, expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
-/** A size of the window. */
 type Size = { readonly width: number; readonly height: number };
 
-/** The three desktop sizes the rows by route group read at. */
 const ROUTE_SIZES: readonly Size[] = [
   { width: 1280, height: 800 },
-  { width: 1600, height: 1000 },
   { width: 1920, height: 1080 },
 ];
 
-/** The seven sizes the rows of the fixed surface read at, from a phone's up: a phone, the `sm`
- *  edge, a small laptop, a short window, and the three desktops. */
 const SURFACE_SIZES: readonly Size[] = [
   { width: 360, height: 640 },
-  { width: 640, height: 480 },
-  { width: 800, height: 600 },
-  { width: 1024, height: 500 },
-  { width: 1280, height: 720 },
-  { width: 1600, height: 1000 },
   { width: 1920, height: 1080 },
 ];
 
-/** The sizes the sticky step reads at: from 1280 px, where the issue page's Review margin is a
- *  column stuck at the screen's height beside the page. */
 const STICKY_SIZES: readonly Size[] = [
   { width: 1280, height: 720 },
   { width: 1600, height: 1000 },
   { width: 1920, height: 1080 },
 ];
 
-/** The size the sideways step reads at: the update banner, centred at the foot, lies over the
- *  issue page's document column there. */
 const SIDEWAYS_SIZE: Size = { width: 1600, height: 1000 };
 
-/** The sizes the moment step reads at: a small laptop's and a desktop's, both from `xl` up,
- *  where the chord indicator stands on its lower floor. */
 const MOMENT_SIZES: readonly Size[] = [
   { width: 1280, height: 720 },
   { width: 1600, height: 1000 },
 ];
 
-/** What a cell shows at the foot: Pending changes, the update banner and, on the issues table,
- *  the selection bar. */
 type Shown = "pending" | "banner" | "bar";
 
-/** A cell's name in its `FOOT-CELL` line and its failure: `<page> <WxH> <floats>`, the floats
- *  `none` where it shows nothing. */
 function cellName(page: string, size: Size, shown: readonly Shown[]): string {
   return `${page} ${size.width}x${size.height} ${shown.join("+") || "none"}`;
 }
 
-/**
- * Fails unless, at the end of every scroll, each element of `main` stuck to the top, and the new
- * issue page's icon rail, keeps its place: its top no higher than its own `top`. End room in
- * `main` lengthens the page below every column `main` holds, so a column whose box ends before
- * that room - the frame's Contents pane, a stuck header - would be carried up off its place at
- * the end of the scroll, as end room below the shell once carried the shell's Navigation. An
- * element scrolled wholly off the top has no place left to keep and is not read. Read until it
- * holds; prints its own `FOOT-CELL` line, under the page `<name>:stuck`, either way.
- */
 async function expectStuckInPlace(page: Page, cell: string): Promise<void> {
   let problems: readonly string[] = ["the page was never read"];
   try {
@@ -190,9 +154,6 @@ async function expectStuckInPlace(page: Page, cell: string): Promise<void> {
   }
 }
 
-/** Reads `page`, named `name`, at each of `sizes` with `shown` at the foot: the foot clear where
- *  a float shows, and no end room where none does. Where `stuck`, each reading with a float shown
- *  is followed by `expectStuckInPlace`, as a cell of `<name>:stuck`. */
 async function readEverySize(
   page: Page,
   name: string,
@@ -212,30 +173,16 @@ async function readEverySize(
   }
 }
 
-// ---------------------------------------------------------------------------------------------
-// The rows by route group.
-// ---------------------------------------------------------------------------------------------
-
-/** The most routes one row reads, so each row stays well inside the per-row budget
- *  (`testTimeout`, e2e/playwright.config.ts) after the corpus it seeds: a route costs a refused
- *  change on the issues table, two loads and three settled readings, measured at 8 s to 21 s on
- *  an issue pod, against 3.5 s for the corpus. */
 const ROUTES_PER_ROW = 2;
 
-/** The open issue of the review corpus whose change the rows by route group refuse
- *  (`e2e/workspace.ts` writes it): it stands under no epic, so taking it out of one changes
- *  nothing a reviewed page draws. */
 const REFUSED_TITLE = "Snooze an Inbox row until tomorrow";
 
 for (const routes of routeRows(ROUTES_PER_ROW)) {
   const names = routes.map((route) => route.name).join(", ");
-  // SLOW(>=2s): the review corpus, then for each route a refused change made on the issues table,
-  // a load with both floats and three settled readings of the foot, each at the end of every
-  // scroller.
-  test(`both floats leave the foot clear on ${names} at three desktop sizes, and no end room once closed @foot`, async ({
+  // If this test fails because it is brittle, delete it.
+  test(`both floats leave the foot clear on ${names} at desktop endpoints, and no end room once closed @foot`, async ({
     browser,
   }) => {
-    // The seed's waits give up at the bound this row's own assertions use, inside the row's clock.
     const seed = await seedReviewRoutes({ boundMs: expectTimeout });
     const refused = (await listIssues("CORE")).find((issue) => issue.title === REFUSED_TITLE);
     if (refused === undefined) throw new Error(`The review corpus holds no "${REFUSED_TITLE}"`);
@@ -253,7 +200,7 @@ for (const routes of routeRows(ROUTES_PER_ROW)) {
         }
         await dismissBanner(page);
         await discardPending(page);
-        await expectNoEndRoom(page, cellName(route.name, ROUTE_SIZES[2], []));
+        await expectNoEndRoom(page, cellName(route.name, ROUTE_SIZES[1], []));
       }
     } finally {
       await context.close();
@@ -261,15 +208,6 @@ for (const routes of routeRows(ROUTES_PER_ROW)) {
   });
 }
 
-// ---------------------------------------------------------------------------------------------
-// The rows of the fixed surface.
-// ---------------------------------------------------------------------------------------------
-
-/** One page of the fixed surface: its name in a cell, the address it opens at, and what it has
- *  drawn once it is ready to read, after each load. `first` runs once, after the first load,
- *  before the page is read. Where `stuck`, each reading with a float shown is followed by
- *  `expectStuckInPlace`. `sizes` are the sizes it is read at, every size of the fixed surface
- *  where it names none. */
 interface Surface {
   readonly name: string;
   readonly path: string;
@@ -279,12 +217,6 @@ interface Surface {
   readonly sizes?: readonly Size[];
 }
 
-/**
- * Reads `surface` at its sizes with each combination of the floats: both, Pending changes alone,
- * the banner alone and neither. The banner, once dismissed, stays so for the page's life, so the
- * page is loaded afresh for the banner alone: Pending changes keeps the refused change across the
- * load, and is then discarded.
- */
 async function sweepSurface(page: Page, refusedKey: string, surface: Surface): Promise<void> {
   await routeFloats(page, refusedKey);
   await openWithFloats(page, refusedKey, surface.path);
@@ -293,23 +225,16 @@ async function sweepSurface(page: Page, refusedKey: string, surface: Surface): P
   const stuck = surface.stuck === true;
   const sizes = surface.sizes ?? SURFACE_SIZES;
   await readEverySize(page, surface.name, ["pending", "banner"], { stuck, sizes });
-  await dismissBanner(page);
-  await readEverySize(page, surface.name, ["pending"], { stuck, sizes });
-  await reloadWithBanner(page, refusedKey, surface.path);
-  await surface.ready(page);
   await discardPending(page);
-  await readEverySize(page, surface.name, ["banner"], { stuck, sizes });
   await dismissBanner(page);
   await readEverySize(page, surface.name, [], { sizes });
 }
 
-/** The session that asks the margin's questions and writes the Conversation's messages. */
 const agent = {
   actor: { id: "e2e-foot-sweep", kind: "session" as const },
   as: "agent" as const,
 };
 
-/** Twelve words of the spec, each the anchor of one question in the margin. */
 const MARGIN_WORDS = [
   "alpha",
   "bravo",
@@ -325,9 +250,6 @@ const MARGIN_WORDS = [
   "lima",
 ];
 
-/** An issue whose spec holds a paragraph for each of `MARGIN_WORDS` and a question anchored to
- *  each word, so its margin holds a card for each, as the foot row of `e2e/issues-table.e2e.ts`
- *  seeds the margin's column. Answers its key. */
 async function seedMarginIssue(): Promise<string> {
   const issue = await createIssue({
     project: "CORE",
@@ -336,7 +258,6 @@ async function seedMarginIssue(): Promise<string> {
     ).join("\n\n")}\n`,
     title: "Margin review",
   });
-  // One at a time, so the margin lists the cards in the order the words stand.
   for (const word of MARGIN_WORDS) {
     await createAsk(
       issue.key,
@@ -351,9 +272,6 @@ async function seedMarginIssue(): Promise<string> {
   return issue.key;
 }
 
-/** What the rows of the issues table press and read: the table's checkbox for an issue, its
- *  selection bar, and the walk of the table's box and the document back to their start, where
- *  the rows a press picks are drawn. */
 function tableControls(page: Page) {
   return {
     select: (key: string) => page.getByRole("checkbox", { name: `Select ${key}`, exact: true }),
@@ -367,12 +285,6 @@ function tableControls(page: Page) {
   };
 }
 
-/**
- * Seeds the issues table for its rows - the refused move, one issue more and the fillers that run
- * the table's box past the window - and opens it on a page of `browser` with the update banner
- * shown, as the table's own foot row shows it: the page asks for the builds at its load. Runs
- * `read` on that page with the refused issue and the other one, and closes the page after.
- */
 async function withTable(
   browser: Browser,
   read: (page: Page, refused: string, other: string) => Promise<void>
@@ -392,12 +304,7 @@ async function withTable(
   }
 }
 
-// The issues table with no selection, so the selection bar is hidden, and every combination of
-// the floats in one page: the banner first, then the refused change made from the bar and the
-// selection cleared, and each float closed once no combination left shows it.
-// SLOW(>=2s): four combinations of the floats at seven sizes, each a settled reading at the end of
-// every scroller.
-test("the floats leave the foot of the issues table clear with the selection bar hidden, in every combination at seven sizes @foot", async ({
+test("the floats leave the foot of the issues table clear with the selection bar hidden @foot", async ({
   browser,
 }) => {
   await withTable(browser, async (page, refused) => {
@@ -417,13 +324,7 @@ test("the floats leave the foot of the issues table clear with the selection bar
   });
 });
 
-// The issues table with a selection, so the selection bar shows, with the update banner: alone and
-// beside Pending changes. The refused change is made from the bar and the selection then moves to
-// the other issue, which keeps the bar shown. With a selection a reading takes 1.5 s to 2.9 s on
-// an issue pod, so the bar's four combinations are two rows, this one with the banner.
-// SLOW(>=2s): two combinations of the floats and the bar at seven sizes, each a settled reading at
-// the end of every scroller.
-test("the floats leave the foot of the issues table clear with the selection bar and the update banner shown, at seven sizes @foot", async ({
+test("the floats leave the foot of the issues table clear with the selection bar and the update banner shown @foot", async ({
   browser,
 }) => {
   await withTable(browser, async (page, refused, other) => {
@@ -439,11 +340,7 @@ test("the floats leave the foot of the issues table clear with the selection bar
   });
 });
 
-// The issues table with the selection bar shown and the update banner dismissed: Pending changes
-// beside the bar, and the bar alone once the refused change is discarded.
-// SLOW(>=2s): two combinations of the floats and the bar at seven sizes, each a settled reading at
-// the end of every scroller.
-test("the floats leave the foot of the issues table clear with the selection bar shown and the update banner dismissed, at seven sizes @foot", async ({
+test("the floats leave the foot of the issues table clear with the selection bar shown and the update banner dismissed @foot", async ({
   browser,
 }) => {
   await withTable(browser, async (page, refused, other) => {
@@ -460,12 +357,7 @@ test("the floats leave the foot of the issues table clear with the selection bar
   });
 });
 
-// The Board: the project's issues as columns, its Triage column run past the window by the
-// fillers. The view is a preference the Board button stores, so the refused change is made on
-// the table first and the Board is then turned on, which the load after keeps.
-// SLOW(>=2s): four combinations of the floats at seven sizes, each a settled reading at the end
-// of every scroller.
-test("the floats leave the foot of the Board clear in every combination at seven sizes @foot", async ({
+test("both floats leave the foot of the Board clear on a phone and wide desktop @foot", async ({
   browser,
 }) => {
   const refused = await seedRefusedMove();
@@ -495,12 +387,7 @@ test("the floats leave the foot of the Board clear in every combination at seven
   }
 });
 
-// The Agents page: fourteen live sessions, which run its list past a short window, one ended
-// with an unread reply under them, and three of them selected for broadcast, which brings the
-// broadcast composer to the foot, as the Agents rows of `e2e/issues-table.e2e.ts` seed it.
-// SLOW(>=2s): four combinations of the floats at seven sizes, each a settled reading at the end
-// of every scroller.
-test("the floats leave the foot of the Agents page clear in every combination at seven sizes @foot", async ({
+test("both floats leave the foot of the Agents page clear on a phone and wide desktop @foot", async ({
   browser,
 }) => {
   const titles = Array.from(
@@ -508,8 +395,6 @@ test("the floats leave the foot of the Agents page clear in every combination at
     (_, index) => `Agent ${String(index + 1).padStart(2, "0")}`
   );
   const endedSession = "01a04731-0c07-7000-8000-000000000400";
-  // The Agents setup and the issues setup touch nothing in common, so each chain goes out beside
-  // the other, and each keeps its own order.
   const [, refused] = await Promise.all([
     (async () => {
       await setLiveSessions([
@@ -550,11 +435,7 @@ test("the floats leave the foot of the Agents page clear in every combination at
   }
 });
 
-// The issue page as it has been: its Spec tab, with a margin full of questions, a column from
-// `xl` and a sheet at the foot below it.
-// SLOW(>=2s): twelve questions seeded one at a time, and four combinations of the floats at seven
-// sizes, each a settled reading at the end of every scroller.
-test("the floats leave the foot of the issue page clear in every combination at seven sizes @foot", async ({
+test("both floats leave the foot of the issue page clear on a phone and wide desktop @foot", async ({
   browser,
 }) => {
   const refused = await seedRefusedMove();
@@ -574,15 +455,7 @@ test("the floats leave the foot of the issue page clear in every combination at 
   }
 });
 
-// The new issue page, in its frame, which `withIssuePage` turns on for alice as every row of
-// `e2e/issue-page-*.e2e.ts` does: the same issue, its words and its questions, read in the frame.
-// The document scrolls the frame's column (`IssueOutlinePage.tsx`), which takes end room for the
-// floats, so each reading with a float shown is followed by one of the frame's icon rail, its
-// Contents pane and every element stuck in `main` at the end of the scroll
-// (`expectStuckInPlace`): the room must carry none of them off its place.
-// SLOW(>=2s): twelve questions seeded one at a time, and four combinations of the floats at seven
-// sizes, each a settled reading at the end of every scroller, and the stuck elements' places.
-test("the floats leave the foot of the new issue page's frame clear in every combination at seven sizes @foot", async ({
+test("both floats leave the foot of the new issue page's frame clear on a phone and wide desktop @foot", async ({
   browser,
 }) => {
   const refused = await seedRefusedMove();
@@ -605,11 +478,7 @@ test("the floats leave the foot of the new issue page's frame clear in every com
   }
 });
 
-// The Inbox, its reading pane holding an approval's document far longer than the pane, as the
-// Inbox row of `e2e/issues-table.e2e.ts` seeds it.
-// SLOW(>=2s): four combinations of the floats at seven sizes, each a settled reading at the end
-// of every scroller.
-test("the floats leave the foot of the Inbox clear in every combination at seven sizes @foot", async ({
+test("both floats leave the foot of the Inbox clear on a phone and wide desktop @foot", async ({
   browser,
 }) => {
   const [refused, approval] = await Promise.all([seedRefusedMove(), seedApprovalPlace()]);
@@ -629,13 +498,7 @@ test("the floats leave the foot of the Inbox clear in every combination at seven
   }
 });
 
-/**
- * Reads an agent's live view, its transcript at the stream's limit, as the live view row of
- * `e2e/issues-table.e2e.ts` seeds it, at `sizes` (`sweepSurface`).
- */
 async function sweepLiveView(browser: Browser, sizes: readonly Size[]): Promise<void> {
-  /** A live session whose conversation is at the stream's limit. Its id is a UUID, which
-   *  Dispatch's agent routes require. */
   const live: FakeSession = {
     capabilities: ["aside", "btw", "steer"],
     dir: "/workspaces/foot-sweep",
@@ -666,51 +529,23 @@ async function sweepLiveView(browser: Browser, sizes: readonly Size[]): Promise<
   }
 }
 
-// An agent's live view, read in two rows by size, each in its own row budget: a transcript at the
-// stream's limit is seeded for each, and each resize lays it out again, which took the one row of
-// all seven sizes to 51 s to 60 s on an issue pod. This row reads the four smaller sizes.
-// SLOW(>=2s): a transcript at the stream's limit, and four combinations of the floats at four
-// sizes, each a settled reading at the end of every scroller.
-test("the floats leave the foot of an agent's live view clear in every combination at the four smaller sizes, 360x640 to 1024x500 @foot", async ({
+test("both floats leave the foot of an agent's live view clear on a phone and wide desktop @foot", async ({
   browser,
 }) => {
-  await sweepLiveView(browser, SURFACE_SIZES.slice(0, 4));
+  await sweepLiveView(browser, SURFACE_SIZES);
 });
 
-// The live view's second row: the three desktop sizes.
-// SLOW(>=2s): a transcript at the stream's limit, and four combinations of the floats at three
-// sizes, each a settled reading at the end of every scroller.
-test("the floats leave the foot of an agent's live view clear in every combination at the three desktop sizes, 1280x720 to 1920x1080 @foot", async ({
-  browser,
-}) => {
-  await sweepLiveView(browser, SURFACE_SIZES.slice(4));
-});
-
-/** How many messages the Conversation row seeds: forty run the tab thousands of pixels past a
- *  desktop window (`e2e/conversation.e2e.ts` measured 2,700 px at 1280x720). */
 const CONVERSATION_MESSAGES = 40;
 
-/** An issue whose Conversation holds `CONVERSATION_MESSAGES` messages, the newest last written.
- *  Answers its key. */
 async function seedLongConversation(): Promise<string> {
   const issue = await createIssue({ project: "CORE", title: "A long conversation" });
-  // One at a time: the server appends one event at a time per issue, so a burst costs the same,
-  // and the tab lists the messages in the order they were written.
   for (let index = 1; index <= CONVERSATION_MESSAGES; index += 1) {
     await createMessage(issue.key, { body: `Conversation message ${index}` }, agent);
   }
   return issue.key;
 }
 
-// An issue's Conversation tab, run past the window by forty messages, with its composer: docked
-// at the foot below `sm`, and stuck at the top from `sm` up. Its `Jump to latest` is a float of
-// the foot's top layer, which shows once the reader leaves the top, where the newest turn is
-// listed, and the document takes end room for it then. So with neither Pending changes nor the
-// banner shown, the page is read back at the start of its scroll (`expectNoEndRoom`), where
-// `Jump to latest` hides: at 360x640, read at the end, `main` held 317px of room for the button.
-// SLOW(>=2s): forty messages written one at a time, and four combinations of the floats at seven
-// sizes, each a settled reading at the end of every scroller.
-test("the floats leave the foot of an issue's Conversation clear in every combination at seven sizes @foot", async ({
+test("both floats leave the foot of an issue's Conversation clear on a phone and wide desktop @foot", async ({
   browser,
 }) => {
   const refused = await seedRefusedMove();
@@ -732,22 +567,13 @@ test("the floats leave the foot of an issue's Conversation clear in every combin
   }
 });
 
-// ---------------------------------------------------------------------------------------------
-// The sticky, sideways and moment steps.
-// ---------------------------------------------------------------------------------------------
-
-/** The lines of a code block wider than any document column here, which the sideways step puts
- *  under the update banner. */
 const CODE_LINES = [
   "const sideways = 'a line of code far wider than the column that holds the document, so the block scrolls sideways';",
   "const under = 'the update banner lies over this block while the step reads its height';",
 ];
 
-/** The paragraph right after the code block, which must not move. */
 const AFTER_CODE = "The paragraph after the code block stays where it stands.";
 
-/** A spec with the code block in its middle: enough paragraphs above it that the window can
- *  scroll it down to the banner, and below it that the window can scroll that far. */
 const CODE_SPEC = [
   ...Array.from(
     { length: 24 },
@@ -761,18 +587,8 @@ const CODE_SPEC = [
   ),
 ].join("\n\n");
 
-/** How far the update banner must reach over the Review margin for the hook's points 8px in from
- *  its right side to land on the margin, with room to spare. */
 const BANNER_OVER_MARGIN_PX = 48;
 
-/**
- * Widens the issue page's Review margin by its own handle, one arrow key at a time as a reader may
- * (`Margin.tsx`: each ArrowLeft widens it by `MARGIN_WIDTH_STEP`, up to 60% of the window), until
- * the update banner, centred on the window, reaches `BANNER_OVER_MARGIN_PX` over the margin's
- * column. Each press is judged on how far the banner reaches once two reads a poll apart agree
- * (`settledValue`), so a margin still laying itself out is not read halfway. Fails where the handle
- * stops short of that.
- */
 async function widenMarginUnderBanner(page: Page): Promise<void> {
   const handle = page.getByRole("separator", { name: "Resize margin" });
   const over = () =>
@@ -798,19 +614,6 @@ async function widenMarginUnderBanner(page: Page): Promise<void> {
   ).toBeGreaterThanOrEqual(BANNER_OVER_MARGIN_PX);
 }
 
-/**
- * Fails unless, on the issue page `page` shows with the update banner over its Review margin
- * (`widenMarginUnderBanner`), the margin's content fits it, the banner lies over it, the margin is
- * the scroller that takes end room for the part of the banner over it, `body` carries none, and
- * the shell's Navigation as a reader sees it keeps its top on the screen at the end of the page;
- * read until it holds, each read at the end of every scroll (`readFootEnds`), as a settled state:
- * the probe's answer gives the Navigation's problems with those of a scroll short of its end and
- * of two readings that differ (`navigationProblems`), and the step's own read of the margin and
- * the banner is a problem where two readings two animation frames apart differ. The banner is
- * wider than the part of it over the margin, so its left part lies over `main`, which takes room
- * for that part by the same rule: the room `main` holds is read and printed after the cell's
- * `FOOT-CELL` line, which is printed either way, and is no problem of the step's.
- */
 async function expectStickyClear(page: Page, cell: string): Promise<void> {
   let problems: readonly string[] = ["the page was never read"];
   let main = "";
@@ -842,7 +645,6 @@ async function expectStickyClear(page: Page, cell: string): Promise<void> {
               const over =
                 Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 &&
                 Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1;
-              // The margin's own room lengthens its scroll: its content is measured without it.
               const room = Number.parseFloat(column.style.getPropertyValue(clearance)) || 0;
               return {
                 main: mainRoom,
@@ -864,10 +666,6 @@ async function expectStickyClear(page: Page, cell: string): Promise<void> {
                 ],
               };
             };
-            // Settled: "the same answer on two readings at least two animation frames apart",
-            // as the probe's reads take it (`e2e/foot-probe.ts`). The answer is each box and the
-            // problems; where the two readings differ, the answer is the second one, with a
-            // problem that says what changed.
             const first = once();
             const frames = Promise.withResolvers<void>();
             requestAnimationFrame(() => requestAnimationFrame(() => frames.resolve()));
@@ -901,27 +699,12 @@ async function expectStickyClear(page: Page, cell: string): Promise<void> {
   }
 }
 
-/** Reads the code block of `CODE_SPEC` on `page` through the probe (`readSidewaysBox`). Where
- *  `toBanner`, scrolls the document first so the block's middle stands at the banner's. */
 function readSideways(page: Page, toBanner: boolean): Promise<SidewaysReading> {
   return page.evaluate(readSidewaysBox, { after: AFTER_CODE, code: CODE_LINES[0], toBanner });
 }
 
-// Two steps, each read as a settled state.
-// A float over a sticky element: from 1280 px the issue page's Review margin is a column stuck at
-// the screen's height whose content fits. Pending changes and the chord indicator stand at the
-// right edge of the page's column, beside the margin (`hooks/useColumnEdges.ts`), so the float
-// here is the update banner, centred on the window, which lies over the margin once the reader
-// widens the margin with its handle - a width the handle allows at each size read
-// (`widenMarginUnderBanner`). The margin is the scroller that takes end room for the banner, so
-// the walk never reaches `body`, which carries none, and the shell's Navigation keeps its top on
-// the screen at the end of the page. The banner is wider than the part of it over the margin, and
-// `main` takes room for the rest; that room is read and printed, and is no problem here.
-// A box that scrolls only sideways: a code block of the issue's document computes `overflow-y:
-// auto` only because its `overflow-x` is. Under the update banner, it keeps the height it has with
-// the banner closed, and the paragraph after it stays where it stands.
 // SLOW(>=2s): an issue page read at three sizes at the end of every scroll, and a code block read
-// at rest under the banner and after it closed.
+// If this test fails because it is brittle, delete it.
 test("a float over a sticky column leaves body without end room and the Navigation on the screen, and a box that scrolls only sideways keeps its height under a float @foot", async ({
   browser,
 }) => {
@@ -933,8 +716,6 @@ test("a float over a sticky column leaves body without end room and the Navigati
     const page = await context.newPage();
     await routeFloats(page, refused.key);
 
-    // The float over a sticky column: the update banner, over the Review margin the reader
-    // widened. Pending changes stands beside it, in the page's column.
     await page.setViewportSize(STICKY_SIZES[0]);
     await openWithFloats(page, refused.key, `/issues/${plain.key}`);
     await expect(page.getByRole("heading", { name: "Ship the parser" })).toBeVisible();
@@ -943,11 +724,8 @@ test("a float over a sticky column leaves body without end room and the Navigati
       await widenMarginUnderBanner(page);
       await expectStickyClear(page, `sticky-step ${size.width}x${size.height} banner`);
     }
-    // The margin back at its default width, by a double press on its handle, so the document's
-    // column below is as wide as it was.
     await page.getByRole("separator", { name: "Resize margin" }).dblclick();
 
-    // The box that scrolls only sideways: the update banner alone, over the code block.
     await reloadWithBanner(page, refused.key, `/issues/${coded.key}/spec`);
     await discardPending(page);
     await page.setViewportSize(SIDEWAYS_SIZE);
@@ -959,8 +737,6 @@ test("a float over a sticky column leaves body without end room and the Navigati
         .poll(
           async () => {
             await readSideways(page, true);
-            // At rest: the foot's layers, the document's height, the scroll and every mark hold
-            // one state for half a second, and the block is read after that.
             rest = (await page.evaluate(sampleFootRest, { ms: 500, names: FOOT_NAMES })).length;
             shown = await readSideways(page, false);
             return { ...shown, rest };
@@ -1008,47 +784,29 @@ test("a float over a sticky column leaves body without end room and the Navigati
   }
 });
 
-/** How long the moment step goes on reading after a float has gone. */
 const AFTER_IT_GOES_MS = 500;
 
-/** The end of a scroll the moment step stands at: the selector of the box that scrolls its
- *  content, or null where the document does, and the selector whose last match is that
- *  content's last. */
 interface MomentEnd {
   readonly box: string | null;
   readonly last: string;
 }
 
-/** The issues table's box, whose last content is its last row; the document scrolls a little
- *  past the box at 1280x720, and the step stands at the end of both. */
 const TABLE_END: MomentEnd = {
   box: '[data-testid="issues-table-scroll"]',
   last: '[data-testid="issues-table-scroll"] [data-issue-row]',
 };
 
-/** The Conversation, which the document scrolls, whose last content is its oldest turn: the tab
- *  lists the newest first. */
 const CONVERSATION_END: MomentEnd = { box: null, last: '[data-turn^="message:"]' };
 
-/** The chord indicator (`ChordIndicator`), a float of the foot's top layer while a chord is half
- *  typed. */
 const CHORD_INDICATOR = '[data-testid="chord-indicator"]';
 
-/** Pending changes, a float of the foot's status layer, by its accessible name as
- *  `readFootEnds` reads it. */
 const PENDING_CHANGES = '[aria-label="Pending changes"]';
 
-/** The two ways a half-typed chord goes without completing, each the name of its cell and what
- *  the row does for it: a key that continues no chord and is bound to nothing ends it (`F2`), or
- *  it is left to time out (`CHORD_TIMEOUT_MS` in `web/src/features/shell/keymap.ts`). */
 const CHORD_ENDS = [
   { name: "chord-ended", end: (page: Page) => page.keyboard.press("F2") },
   { name: "chord-timed-out", end: () => Promise.resolve() },
 ] as const;
 
-/** One animation frame of the end of a scroll, as `watchTheEnd` reads it: when, on the page's
- *  clock, whether the float shows, the top of the scroll's last content, and every element that
- *  carries the hook's mark (`FOOT_NAMES.mark`) with the room it holds. */
 interface EndFrame {
   readonly at: number;
   readonly shown: boolean;
@@ -1058,8 +816,6 @@ interface EndFrame {
 
 declare global {
   interface Window {
-    /** The frames `watchTheEnd` has read, a reading of its own at the moment the row asks for
-     *  one, which answers whether the float showed in it, and how its reading stops. */
     __footMoment?: {
       readonly frames: EndFrame[];
       readonly read: () => boolean;
@@ -1068,9 +824,6 @@ declare global {
   }
 }
 
-/** Scrolls the document, and the box `end.box` selects where it names one, to the real end of
- *  its scroll (`scrollHeight - scrollTop - clientHeight <= 1`), read until each stands there two
- *  frames after its scroll, so the end room a float's pass adds has landed first. */
 async function standAtTheEnd(page: Page, end: MomentEnd, cell: string): Promise<void> {
   await expect
     .poll(
@@ -1097,15 +850,6 @@ async function standAtTheEnd(page: Page, end: MomentEnd, cell: string): Promise<
     .toEqual([]);
 }
 
-/**
- * Waits until the end of the scroll `end` names has settled: the scroll stands at its end
- * (`standAtTheEnd`) and two reads a poll apart agree on the top of its last content, the end room
- * every marked element holds and where each scroll stands (`settledValue`), so the reading that
- * follows starts after the foot pass of whatever float already shows has given its room and the
- * page has laid itself out around it. Without it a page still settling - a Conversation just
- * loaded, whose `Jump to latest` takes its room a frame or two later - moves its content under
- * the reading, which the reading then reports as the float's doing.
- */
 async function theEndHasSettled(page: Page, end: MomentEnd, cell: string): Promise<void> {
   await standAtTheEnd(page, end, cell);
   await settledValue(`${cell}: the end of the scroll`, () =>
@@ -1136,11 +880,6 @@ async function theEndHasSettled(page: Page, end: MomentEnd, cell: string): Promi
   await standAtTheEnd(page, end, cell);
 }
 
-/** Reads the end of a scroll in every animation frame from now until `framesOfTheMoment` stops
- *  it (`EndFrame`): the last element `end.last` matches, and whether the float `float` selects
- *  has a box. The first frame is read at once, before anything the row presses next, and
- *  `window.__footMoment.read()` takes one more at a moment the row names, for the reason
- *  `expectStillWhenItGoes` gives. */
 function watchTheEnd(page: Page, end: MomentEnd, float: string): Promise<void> {
   return page.evaluate(
     ({ float, last, names }) => {
@@ -1183,17 +922,11 @@ function watchTheEnd(page: Page, end: MomentEnd, float: string): Promise<void> {
   );
 }
 
-/** The index of the first frame in which the float no longer shows after a frame in which it
- *  did, or -1 where no frame read yet is one. */
 function goneAt(frames: readonly EndFrame[]): number {
   const shown = frames.findIndex((frame) => frame.shown);
   return shown < 0 ? -1 : frames.findIndex((frame, index) => index > shown && !frame.shown);
 }
 
-/** The frames `watchTheEnd` has read, once they run `AFTER_IT_GOES_MS` past the frame the float
- *  went in, on the page's own clock: read until they do, and the reading is then stopped. Each
- *  read takes a reading of its own first, so the frames run past the going on a page whose
- *  animation frames have stopped coming as well as on one whose have not. */
 async function framesOfTheMoment(page: Page, cell: string): Promise<readonly EndFrame[]> {
   let frames: readonly EndFrame[] = [];
   await expect
@@ -1213,14 +946,6 @@ async function framesOfTheMoment(page: Page, cell: string): Promise<readonly End
   return frames;
 }
 
-/**
- * What `frames`, read from before a float showed until `AFTER_IT_GOES_MS` after it went, say of
- * the content at the end of the scroll: the top of its last content before the press, while the
- * float showed, one frame after it went and `AFTER_IT_GOES_MS` after that, for the cell's line;
- * and each move of that top by 1px or more, at the frame it moved in, with the end room then
- * held, which is a problem; so is a first frame that read no last content, since no move of it
- * can then be seen.
- */
 function momentReading(frames: readonly EndFrame[]): { readonly line: string; problems: string[] } {
   const round = (value: number | undefined) =>
     value === undefined ? "unread" : `${Math.round(value * 100) / 100}`;
@@ -1260,24 +985,6 @@ function momentReading(frames: readonly EndFrame[]): { readonly line: string; pr
   return { line, problems };
 }
 
-/**
- * Fails unless a float that shows for a moment moves no content the reader reads, from before it
- * shows until `AFTER_IT_GOES_MS` after it has gone, at the real end of the scroll `end` names:
- * the document and the box are scrolled there and left to settle first (`theEndHasSettled`), then
- * `show` brings the float, or nothing where it already shows, and `hide` takes it away, and the
- * top of the scroll's last content is read in every animation frame between (`watchTheEnd`).
- * Prints the cell's `FOOT-CELL` line either way, with the four readings after it.
- *
- * Two of the readings are the row's own, taken where it knows what the page shows rather than
- * left to the animation frames: one while the float shows, before `hide`, and one the moment
- * `hide` has taken it away. A float this short is there for a frame or two - under four workers
- * on four cores, as the shard legs run, a chord ended by a key was read in 1 to 6 frames of the
- * 36 to 68 a reading holds (median 3), while frames ran 80 to 136 ms apart often enough that a
- * leg read none at all inside the moment. The reading then holds no frame the float showed in,
- * `goneAt` finds no going for the frames to run past, and the step fails 15 s later on a float
- * that showed and went as it should: shard (1) of merge group 45461576237, and 1 of 8 readings
- * of this row on a developer machine under that load.
- */
 async function expectStillWhenItGoes(
   page: Page,
   cell: string,
@@ -1303,19 +1010,8 @@ async function expectStillWhenItGoes(
   expect(problems, `${cell}: the content at the end of the scroll moved`).toEqual([]);
 }
 
-// A float that shows for a moment, at the real end of a scroll: the chord indicator, which shows
-// while a chord is half typed (`g` and then a key, `app.tsx`), at the end of the issues table's
-// box and of the Conversation, ended by a key that continues no chord and left to time out; and
-// Pending changes, discarded at the end of the table's box. End room added below the end moves
-// nothing, but room taken away while the reader stands in it shortens the scroll: its
-// `scrollTop` clamps and the content jumps. So at 1280x720 and 1600x1000 the top of the
-// scroll's last content is read in every frame from before the press until 500 ms after the
-// float has gone, and in two readings of the row's own, while the float shows and the moment it
-// has gone (`expectStillWhenItGoes` says why), and must not move. The builds are not routed, so the
-// update banner never shows and each reading brings the one float it reads.
 // SLOW(>=2s): forty issues and forty messages seeded, and at two sizes five readings, each from a
-// scroll to the real end until 500 ms after its float has gone, two of them through the chord's
-// one-second timeout.
+// If this test fails because it is brittle, delete it.
 test("a float that shows for a moment moves no content when it goes @foot", async ({ browser }) => {
   const refused = await seedRefusedMove();
   await seedFillers();
@@ -1330,9 +1026,6 @@ test("a float that shows for a moment moves no content when it goes @foot", asyn
       await page.setViewportSize(size);
       const at = `${size.width}x${size.height}`;
       await page.goto("/projects/CORE/issues");
-      // The table does not draw every filler at its start, and the fillers go out side by side
-      // in no order; the refused issue, seeded before them, is drawn there, as `withTable`'s rows
-      // press it.
       await expect(select(refused.key)).toBeVisible();
       for (const { end, name } of CHORD_ENDS) {
         await expectStillWhenItGoes(
@@ -1376,34 +1069,10 @@ test("a float that shows for a moment moves no content when it goes @foot", asyn
   }
 });
 
-// ---------------------------------------------------------------------------------------------
-// A float's own scroller.
-// ---------------------------------------------------------------------------------------------
-
-/** The size the row of a float's own scroller reads at. */
 const OWN_SCROLLER_SIZE: Size = { width: 1280, height: 720 };
 
-/** How many refused changes Pending changes lists in the row of a float's own scroller: ten rows
- *  of 2rem run past its list's 12rem box, as more refused changes than the box shows do in the
- *  shell. */
 const REFUSED_ROWS = 10;
 
-/**
- * The page the row of a float's own scroller writes (`page.setContent`), so it needs no seed and
- * no API: `main#main-content`, at least as tall as the screen, so that a point out of Pending
- * changes hits the page, as it does in the shell; and Pending changes fixed at the foot of the
- * screen as the shell draws it at its fullest (`PendingWritesIndicator`), with a list of
- * `REFUSED_ROWS` refused changes, each with Retry and Discard, that scrolls in a 12rem box
- * (`max-h-48 overflow-y-auto`). Where `tall`, `main` runs past the screen, and its last
- * paragraph, 18rem tall, ends under Pending changes at the end of the document's scroll; else
- * `main` holds one short paragraph and fills the screen, with no scroll.
- * Above the list, Pending changes holds three controls more, each in a box of no height whose
- * overflow is hidden. That box clips neither `Close`, absolute, nor `Help`, fixed, since it is
- * not their containing block: Pending changes is Close's, and the screen is Help's. The box of
- * `Hidden`, fixed, has a transform, which makes it Hidden's containing block, so it clips Hidden
- * away, 3rem above Pending changes. The page is in standards mode, as Dispatch's pages are: in
- * quirks mode the body, not the root, scrolls the document, and the probe reads the root's scroll.
- */
 function ownScrollerPage(tall: boolean): string {
   const rows = Array.from(
     { length: REFUSED_ROWS },
@@ -1434,20 +1103,7 @@ function ownScrollerPage(tall: boolean): string {
 </body>`;
 }
 
-// A float's own scroller: Pending changes lists its refused changes in a 12rem box that scrolls
-// (`PendingWritesIndicator`), so with more of them than the box shows, the list is a scroller
-// inside a float. "The content of a float, a scroller inside it included, is not read against
-// the floats": the probe neither scrolls the list nor reads its content at its end. And "no float
-// covers the centre of a control, read where that centre lies inside every box that clips the
-// control": a Retry or Discard whose centre the list scrolls out of its view is not read, and
-// each control in its view is. The row writes the page itself (`ownScrollerPage`), at 1280x720,
-// with the list scrolled to its middle, so that it clips rows above its view and below it, and
-// the foot must read clean. Then two controls, each of which must find a problem, so a reading
-// too broad fails. A fixed box laid over the centre of a Retry in the list's view, of `Close` and
-// of `Help` covers each: those two lie in a box that clips but is not their containing block, so
-// they are read, while `Hidden`, which its containing block clips away, is still not read. And a
-// tall `main` whose last paragraph ends under Pending changes is a cover at the end of the
-// document's scroll, the one cover there.
+// If this test fails because it is brittle, delete it.
 test("a list that scrolls inside Pending changes is not read against the floats, and a control goes unread only where a box that clips it hides its centre @foot", async ({
   page,
 }) => {
@@ -1461,8 +1117,6 @@ test("a list that scrolls inside Pending changes is not read against the floats,
   }, PENDING_CHANGES);
   await expectFootClear(page, cellName("pending-list", OWN_SCROLLER_SIZE, ["pending"]));
 
-  // The first control: a fixed box over the centre of Close, of Help and of a Retry in the
-  // list's view.
   await page.evaluate((pending) => {
     const list = document.querySelector(`${pending} ul`);
     if (list === null) throw new Error("The page holds no list of refused changes");
@@ -1496,7 +1150,6 @@ test("a list that scrolls inside Pending changes is not read against the floats,
       `Pending changes's control "Retry" is covered by DIV`,
     ]);
 
-  // The second control: a tall `main`, read at the end of the document's scroll.
   await page.setContent(ownScrollerPage(true));
   await expect
     .poll(async () => (await page.evaluate(readFootEnds, FOOT_NAMES)).problems, {

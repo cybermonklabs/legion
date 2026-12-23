@@ -32,7 +32,6 @@ func Output(cmd *exec.Cmd) ([]byte, error) {
 		return nil, errors.New("testgo.Output: cmd.Stderr is set, and Output writes standard error to this process's itself")
 	}
 	var stdout bytes.Buffer
-	// Both of go's streams, which exec copies on two goroutines.
 	output := &lockedBuffer{}
 	cmd.Stdout, cmd.Stderr = io.MultiWriter(&stdout, output), io.MultiWriter(os.Stderr, output)
 	if err := cmd.Run(); err != nil {
@@ -41,7 +40,6 @@ func Output(cmd *exec.Cmd) ([]byte, error) {
 	return stdout.Bytes(), nil
 }
 
-// lockedBuffer is a bytes.Buffer that two goroutines write at once.
 type lockedBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer

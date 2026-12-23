@@ -1,8 +1,3 @@
-// cmd/cipherd/airlock_cluster_ranges_test.go
-// BROKER_AIRLOCK_CLUSTER_RANGES against the REAL compiled broker. config's own rows prove how the
-// setting is read and when it is required; these prove that the boot runs that check before it
-// binds anything, and that the ranges reach the proxy port main builds, so a tunnel into them is
-// refused by a broker started the way a deployment starts one.
 package main
 
 import (
@@ -25,15 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
-// clusterServiceHost is the address a cluster's kubernetes Service has in GKE's default Service
-// range, 34.118.224.0/20: what Kubernetes puts in KUBERNETES_SERVICE_HOST in every container.
 const clusterServiceHost = "34.118.224.1"
 
-// TestMainRefusesToStartInAClusterWithoutItsRanges drives the real binary in a cluster - with
-// KUBERNETES_SERVICE_HOST set and the airlock on - with each setting it must refuse, and asserts
-// it exits non-zero naming the setting, without ever binding. The database it is given is
-// unreachable, so a broker that read the setting after opening the store would fail on the host
-// instead of on the setting.
 func TestMainRefusesToStartInAClusterWithoutItsRanges(t *testing.T) {
 	t.Parallel()
 	binary := buildBroker(t)
@@ -72,19 +60,6 @@ func TestMainRefusesToStartInAClusterWithoutItsRanges(t *testing.T) {
 	}
 }
 
-// TestMainInAClusterStartsWithItsRangesAndItsProxyRefusesThem: with ranges that hold
-// KUBERNETES_SERVICE_HOST the broker starts, and a CONNECT through its proxy port, with the proxy
-// password of a real grant, is refused for an address inside one of those ranges before anything
-// is dialled. The address inside the range is a documentation address no service answers: a
-// proxy that did not refuse it would dial it and answer nothing within the deadline.
-//
-// The control is the same password's CONNECT to the host the grant's kind binds, which the proxy
-// takes over: it answers 200, and inside that tunnel a TLS handshake for the host, trusting the
-// broker's airlock authority and nothing else, completes. Only the proxy's own decrypting
-// takeover holds a certificate of that authority, so the control fails for a proxy that tunnels
-// the bound host instead, whatever answers at the address the host resolves to: a service there
-// shows a certificate of its own, and with no service there the tunnel's dial answers nothing
-// within the deadline.
 func TestMainInAClusterStartsWithItsRangesAndItsProxyRefusesThem(t *testing.T) {
 	t.Parallel()
 	const (
@@ -161,8 +136,6 @@ func TestMainInAClusterStartsWithItsRangesAndItsProxyRefusesThem(t *testing.T) {
 	}
 }
 
-// TestMainOutsideAClusterStartsWithoutTheRanges: with KUBERNETES_SERVICE_HOST unset - a dev box,
-// a local run - the setting is optional, and a broker with the airlock on and no ranges starts.
 func TestMainOutsideAClusterStartsWithoutTheRanges(t *testing.T) {
 	t.Parallel()
 	memorySecretsFile := filepath.Join(t.TempDir(), "memory-secrets.json")
@@ -182,8 +155,6 @@ func TestMainOutsideAClusterStartsWithoutTheRanges(t *testing.T) {
 	requireHealthy(t, broker.Addr)
 }
 
-// envSetting is the value env, a broker environment as startBroker takes one, gives key, and
-// fails t when env sets it nowhere.
 func envSetting(t *testing.T, env []string, key string) string {
 	t.Helper()
 	for _, setting := range env {
@@ -195,11 +166,6 @@ func envSetting(t *testing.T, env []string, key string) string {
 	return ""
 }
 
-// connectThrough writes one CONNECT for target to the proxy at proxyAddr with password as its
-// proxy password. For a 200 it answers the tunnel, open until t ends and read through the reader
-// the answer was read with, and the status; for any other answer, no tunnel, the status and the
-// body. No answer within ten seconds fails t: a proxy that is still dialling an address no
-// service answers has not refused it. Those ten seconds are the tunnel's deadline too.
 func connectThrough(t *testing.T, proxyAddr, password, target string) (net.Conn, int, string) {
 	t.Helper()
 	conn, err := net.Dial("tcp", proxyAddr)
@@ -234,8 +200,6 @@ func connectThrough(t *testing.T, proxyAddr, password, target string) (net.Conn,
 	return nil, answer.StatusCode, string(body)
 }
 
-// readerConn is a tunnel read through the reader its CONNECT's answer was read with, so a byte
-// the proxy sent after that answer, which the reader may already hold, is not lost.
 type readerConn struct {
 	net.Conn
 	reader *bufio.Reader

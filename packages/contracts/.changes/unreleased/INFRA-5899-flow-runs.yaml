@@ -1,0 +1,6 @@
+kind: Added
+body: >-
+  Daemon contract entry `20261223080304` adds `admission.flow` with run identities, delivery times and repositories, and per-repository counts and unknown reasons. Earlier daemon contracts omit the new object.
+time: 2026-12-23T07:41:00Z
+custom:
+    Issue: INFRA-5899

@@ -188,9 +188,6 @@ func groupCause(t *testing.T, members ...scriptMember) (mergebot.Cause, string) 
 	return mergebot.FindCause([]mergebot.FailedJob{{Evidence: mergebot.DecodeFailedTargets(file)}}, changes), stderr.String()
 }
 
-// The use is in the base, so the one member that removes the symbol's definition is the one whose
-// change reaches the package that fails to build: it leaves, told the failed target and the compile
-// error that names the package, and the member that changed another package stays.
 func TestLegFailedTargetsNamesTheMemberWhoseChangeBrokeTheBuild(t *testing.T) {
 	t.Parallel()
 	cause, stderr := groupCause(t,
@@ -209,9 +206,6 @@ func TestLegFailedTargetsNamesTheMemberWhoseChangeBrokeTheBuild(t *testing.T) {
 	}
 }
 
-// When both members reach the package that fails to build, one removing the definition and one
-// adding a use, the file names both on the failed target, so the group splits and neither leaves
-// alone.
 func TestLegFailedTargetsSplitsWhenTwoMembersReachTheBrokenBuild(t *testing.T) {
 	t.Parallel()
 	cause, stderr := groupCause(t,

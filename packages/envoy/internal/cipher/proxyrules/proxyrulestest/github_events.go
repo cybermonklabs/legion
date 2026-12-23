@@ -1,10 +1,3 @@
-// packages/envoy/internal/cipher/proxyrules/proxyrulestest/github_events.go
-// The GitHub stand-in's Event Streams (https://docs.github.com/en/integrations/how-tos/using-github-event-streams):
-// POST /event-subscriptions makes a subscription to a pull request its resource_url names, under the
-// installation whose token made it; GET /event-subscriptions lists that installation's own; and GET
-// and DELETE /event-subscriptions/{id} and GET /event-subscriptions/{id}/events answer a
-// subscription to the installation that made it alone, and 404 to every other, as GitHub ties a
-// subscription to the token identity that made it.
 package proxyrulestest
 
 import (

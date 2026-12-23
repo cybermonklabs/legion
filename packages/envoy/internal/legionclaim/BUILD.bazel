@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "legionclaim_test",
+    size = "small",  # keep
     srcs = ["legionclaim_test.go"],
     deps = [":legionclaim"],
 )

@@ -10,12 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
-// TestTheFirstIssuerIsRecordedOnEachKubernetesRowThatRecordsNone: RecordFirstIssuer writes the URL
-// it is given into the issuer of a Kubernetes token login's credential and of a pod's enrollment
-// that record none, and answers one of each written. A credential and an enrollment that record
-// another issuer keep it; a Google machine's credential, a person's sign-in's, a machine login's,
-// which has no subject, and a session's enrollment keep recording none. A second call writes
-// nothing and changes no row.
 func TestTheFirstIssuerIsRecordedOnEachKubernetesRowThatRecordsNone(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := t.Context()
@@ -84,7 +78,6 @@ func TestTheFirstIssuerIsRecordedOnEachKubernetesRowThatRecordsNone(t *testing.T
 	}
 }
 
-// printed is s quoted, or none for nil.
 func printed(s *string) string {
 	if s == nil {
 		return "none"

@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 )
 
-// observation is check run 9700 in status, with the conclusion and times GitHub gives a run in it.
 func observation(status cievidence.RunStatus, conclusion cievidence.Conclusion) cievidence.CheckRun {
 	run := everyFieldRun(9700)
 	run.Status, run.Conclusion, run.Unresolved, run.Read, run.Seq, run.Epoch = status, conclusion, false, nil, 0, 0
@@ -17,13 +16,11 @@ func observation(status cievidence.RunStatus, conclusion cievidence.Conclusion) 
 	return run
 }
 
-// taken is run as the record holds it, taken at the record sequence seq.
 func taken(run cievidence.CheckRun, seq uint64) cievidence.CheckRun {
 	run.Seq = seq
 	return run
 }
 
-// readAt is run as a read answer of boundary, read at at, gives it.
 func readAt(run cievidence.CheckRun, boundary uint64, at time.Time) cievidence.CheckRun {
 	run.Read = &cievidence.ReadPoint{Boundary: boundary, ReadAt: at}
 	return run
@@ -34,13 +31,10 @@ func unresolved(run cievidence.CheckRun) cievidence.CheckRun {
 	return run
 }
 
-// held is run as the build before the contract wrote it: its id, name, status, conclusion and
-// URL, and none of its other fields.
 func held(run cievidence.CheckRun) cievidence.CheckRun {
 	return cievidence.CheckRun{ID: run.ID, Name: run.Name, Status: run.Status, Conclusion: run.Conclusion, URL: run.URL, Held: true}
 }
 
-// opposite is the order of b against a, where order is a's against b.
 func opposite(order cievidence.Order) cievidence.Order {
 	switch order {
 	case cievidence.Newer:
@@ -96,7 +90,7 @@ func TestCompareRunOrdersBySourceAndReadAnswer(t *testing.T) {
 		name              string
 		held, incoming    cievidence.CheckRun
 		want              cievidence.Order
-		swappedIsOpposite bool // the swapped pair is the opposite order
+		swappedIsOpposite bool
 	}{
 		{"an equal observation", taken(passed, 40), passed, cievidence.Equal, true},
 		{"an equal observation of a run in progress", taken(running, 40), running, cievidence.Equal, true},

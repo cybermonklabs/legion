@@ -1,0 +1,237 @@
+# aws:Dispatch
+
+[Envoy infrastructure](../README.md) · [AWS deployment defaults](aws-nats-and-webhooks.md#safe-defaults)
+
+`envoy-infra:aws:Dispatch` runs native Dispatch on ECS Fargate: the server, its PostgreSQL
+database, four buckets (uploaded files, retained web assets, restore dumps, nightly backups), the
+nightly backup with its schedule and absence alarm, the operator-run restore and files backfill,
+and alarms on its log lines, its targets and, on a tailnet, a service with no task. It needs an
+`aws`, a `command` and a `random` provider in its `providers` option.
+
+Unlike the Envoy components, it runs commands on the machine that runs Pulumi: the asset copy, the
+database bootstrap and the first backup each start an ECS task and wait for it, the start command
+sets the service's desired count to 1 when it is 0, at each new task definition, and
+`<N>-roll-on-new-login` starts a new deployment. Each is a `command:local:Command` that runs
+`/bin/bash -c` there with the AWS CLI v2 (`aws ecs run-task`, `ecs wait`, `ecs describe-tasks`,
+`ecs list-tasks`, `ecs describe-services`, `ecs update-service`).
+The CLI takes its credentials from that machine's environment, not from the `aws` provider, and the
+region from the component, so that environment must reach the same account as the provider, with
+those actions and `iam:PassRole` on the tasks' roles. A provider that assumes a role into another
+account, or a machine with no AWS CLI, fails the first apply at `<N>-asset-copy-first-run` or
+`<N>-database-bootstrap`.
+
+Given only `image`, `natsUrl`, `envoyUrl`, `envoyApiTokenSecretArn` and `tailnet`, it makes what it
+runs on: a VPC with private subnets and a NAT gateway (as the Envoy components do), whose task
+group may reach any address, an ECS cluster,
+an Aurora PostgreSQL Serverless v2 database `<prefix><N>-db` (storage encrypted, private subnets
+only, an RDS-managed master secret, 7 days of backups, a final snapshot on delete), its IAM roles,
+an agent token and a cookie signing key in secrets of its own, and an SNS alarm topic encrypted
+under a key of its own. The bootstrap task then makes Dispatch's database and login inside the
+server, whichever server it is. S3 bucket names are unique across the whole partition, so with no
+`namePrefix` each bucket's name ends in `-<account id>-<region>`
+(`dispatch-files-000000000000-us-west-2`); with a `namePrefix` the names are exactly
+`<namePrefix><N>-<part>`.
+
+The bootstrap signs in as the master and sends the login's password in its `CREATE ROLE` and
+`ALTER ROLE`, so it never connects in plain text, which psql's own default, `sslmode=prefer`, falls
+back to. On an RDS instance's or cluster's endpoint (`<name>.<id>.<region>.rds.amazonaws.com`) it
+verifies the server against the RDS roots of the endpoint's own region, which the component writes
+into the task (`sslmode=verify-full`). On an RDS Proxy's endpoint (`<name>.proxy-<id>.…`), whose
+certificate comes from AWS Certificate Manager rather than the RDS CA, on an Aurora global
+database's writer endpoint (`<name>.global-<id>.global.…`), which names no region, and on any other
+server, for which the component holds no CA, it requires an encrypted connection (`sslmode=require`).
+The service and the files backfill read `DATABASE_URL` and use the RDS bundle in the Envoy
+image. The restore and backup dump use PostgreSQL images; their scripts install the endpoint
+region's roots before connecting. `databaseTls: "require"` keeps their connections encrypted
+without certificate verification.
+An outside reader of `database_url` from `databaseCredentialsSecretArn` must put the RDS bundle at
+`/etc/ssl/rds/global-bundle.pem` when the URL uses `verify-full`.
+
+On the tailnet, the sidecar keeps its node's state on an EFS file system of its own and joins once
+as a node that outlives its task, and the service runs one task at a time (maximum 100%, minimum
+healthy 0%), so a deploy never starts a second node that would take a suffixed name and leave
+`tailnet.dnsName` serving nothing. Dispatch is down for the length of a task replacement. The
+tailnet needs the component's own network, since a mount target goes in each subnet.
+
+### Inputs
+
+| Input | Default | What it is |
+| --- | --- | --- |
+| `image` | required | Dispatch's image, by digest (`<repo>@sha256:<64 hex>`) |
+| `natsUrl`, `envoyUrl`, `envoyApiTokenSecretArn` | required | the Envoy Dispatch talks to |
+| `webDist` | the image's default | the web app folder served (`DISPATCH_WEB_DIST`) and copied to the assets bucket |
+| `namePrefix` | `""` | prefix of every physical name: `<namePrefix><N>-<part>` |
+| `secretNamePrefix` | `<namePrefix><N>/` | prefix of the secrets the component makes |
+| `iamPath` | `/<N>/` | the path of every role and of the schedule boundary |
+| `baseTags` | `{}` | tags on every child; the component adds `service` |
+| `backupLogicalNamePrefix` | `<N>-backup` | logical name prefix of the backup bucket, its key and alias |
+| `backupBucketName` | `<namePrefix><N>-pg-backups`, with `-<account id>-<region>` when `namePrefix` is unset | the backup bucket; its key's alias is `alias/<this>` |
+| `metricNamespace`, `backupMetricNamespace` | `Dispatch/<N>`, `Dispatch/<N>-backup` | CloudWatch namespaces |
+| `environment` | `<namePrefix><N>` | the backup metric's `Environment` dimension |
+| `deletionProtection` | `true` | protects the database credentials, the files and backup buckets, the backup key and alias, the alarm topic's key, and the database and master-secret key it makes |
+| `disposable` | `false` | zero secret recovery windows, buckets a destroy empties, no final snapshot |
+| `permissionsBoundaryArn` | none | the boundary of every role but the backup schedule's |
+| `scheduleRoleBoundary` | `true` | the backup schedule role takes a boundary the component makes, allowing only RunTask of the backup task and PassRole of its two roles; `false`: `permissionsBoundaryArn` |
+| `secretDeployers`, `secretAdministrators` | none | `aws:PrincipalArn` patterns; with either set, each secret the component holds carries a resource policy naming only its readers and these. These principals administer the master key when the component makes one, the master-secret policy, and the alarm-topic key when made. Deployers must match the principal running `pulumi up` and `pulumi refresh`; administrators without deployers are refused. If neither is set, the applying identity alone administers those keys and the master-secret policy; see [Safe defaults](aws-nats-and-webhooks.md#safe-defaults) before applying from more than one identity. |
+| `secretPolicies` | none | the resource policies you keep on secrets you pass by ARN; every task that reads them starts after them |
+| `vpcId` + `subnetIds` | the component's own network | where every task runs; both or neither. `listener`, `existingDatabaseServer` and `peers` name groups in your VPC, so each needs them, and `tailnet` needs them unset |
+| `peers` | none | `{key, securityGroupId, port, ingressLogicalName?}`: a group Dispatch's task reaches; makes `<N>-<key>-ingress-task` (or `ingressLogicalName`) on the peer and `<N>-task-egress-<key>` on Dispatch's group (none on 443, which the task's HTTPS egress allows) |
+| `clusterArn` | `<N>-cluster` | the ECS cluster |
+| `ecsExec` | `false` | Enable ECS Exec and its task-role channel policy. |
+| `existingDatabaseServer` | the component's Aurora | `{endpoint, masterSecretArn, masterUsername, securityGroupId, connectRoles?}`; the master secret's whole value is the password |
+| `databaseName`, `databaseUser` | `dispatch` | Dispatch's database and login inside the server |
+| `databaseMinCapacity`, `databaseMaxCapacity` | `0.5`, `4` | the Aurora cluster's ACUs |
+| `databaseTls` | `verify` | Verify RDS instance and cluster endpoints; `require` keeps encrypted, unverified connections. Other hosts use `require`. |
+| `databaseMasterSecretProtection` | `key-and-policy` | For a made database: create a key and restrict the managed secret to the bootstrap execution role. `policy` keeps the existing key and adds the policy; `none` makes neither. Refused with `existingDatabaseServer`. See [Safe defaults](aws-nats-and-webhooks.md#safe-defaults). |
+| `databaseClientImage` | `postgres:16.11-alpine` by the digest the dump runs | The PostgreSQL client the bootstrap and restore run. It must be Alpine-based because the restore runs `apk add aws-cli`. A tag is taken too. See [Safe defaults](aws-nats-and-webhooks.md#safe-defaults). |
+| `listener` | one of the two | `{listenerArn, loadBalancerArnSuffix, loadBalancerDnsName, loadBalancerSecurityGroupId, rulePriority, hostname}`: an internal load balancer listener Dispatch answers on |
+| `tailnet` | one of the two | `{image, clientSecretArn, tags, hostname, dnsName}`: a Tailscale sidecar serving HTTPS at `dnsName`. Its Serve proxy is the one `gcp:Dispatch`'s front door runs, so upstream's `image` has the same fault: an answer to a client that sends no `Accept-Encoding` carries the gzip representation's `ETag` on the identity bytes ([The front door](gcp-dispatch-operations.md#the-front-door)). |
+| `privateDns` | none | `{namespaceId, serviceLogicalName?}`: registers the listener's hostname in your Cloud Map namespace |
+| `agentTokenSecretArn`, `signingKeySecretArn` | random values in secrets it makes | secrets you hold |
+| `githubAppPemSecretArn` + `githubAppClientId` | the GitHub App off | both or neither |
+| `signIn` | none | `{userPoolId, identityProviderName, issuer, group, clientName?, managedLoginBranding?}`: people's sign-in through a Cognito app client the component makes; without it Dispatch signs nobody in |
+| `signInClientSecretArn` | a secret holding the client's secret | with `signIn` only |
+| `broker` | none | `{url, namespace, serviceAccount, audience, eksClusterName, eksClusterEndpoint, eksClusterCaData}`: adds the broker-caller container and its staleness alarm |
+| `eventStore` | none: Dispatch runs without the event store | `{url, schemaUser, schemaPasswordSecretArn}`: the event store Dispatch applies the event schema to, from `envoy-infra:aws:EventStore`'s `httpUrl`, `schemaUser` and `schemaPasswordSecretArn` ([The event store](#the-event-store)) |
+| `alarmTopicArn` | `<N>-alarms` | the topic every alarm pages and clears on |
+| `alarmTopicEncryption` | `key` | without `alarmTopicArn`: `key` encrypts the topic under `<N>-alarms-key`, administered by `secretAdministrators` and `secretDeployers` (the applying identity when neither is set), protected under `deletionProtection` and kept on removal unless `disposable`; `none` keeps it unencrypted. Refused beside `alarmTopicArn`. See [Safe defaults](aws-nats-and-webhooks.md#safe-defaults). |
+| `runningTaskAlarm` | `true` | On a tailnet with `startService`, `<N>-no-running-task` pages after three whole one-minute periods lack a task's CPU sample; a three- to four-minute outage can pass unpaged. `false` keeps the earlier alarms. See [Safe defaults](aws-nats-and-webhooks.md#safe-defaults). |
+| `backupSchedule` | `cron(0 0 * * ? *)` | the nightly dump's schedule |
+| `backupScheduleBoundaryDescription` | a Legion sentence | the backup schedule boundary policy's description; IAM replaces the policy when it changes |
+| `taskSecurityGroupDescription` | `The Fargate tasks of Dispatch <namePrefix><N>` | the task security group's description; EC2 replaces the group when it changes |
+| `startService` | `true` | `false` holds back what runs or watches Dispatch's own task (below) |
+| `adopt` | `false` | as for the Envoy components |
+
+### Holding the service back
+
+ECS resolves every secret a task reads when the task starts, so a deployment whose secrets the
+operator has not seeded yet cannot start Dispatch. With `startService: false` the component
+registers everything else, the sign-in client and every secret container included, so the
+operator can seed them; and holds back the task definition and the service, the start command, the
+target group and listener rule, the alarms on Dispatch's logs and targets, and the nightly backup
+with its schedule, first run and alarm. The next apply with `startService: true` registers them.
+While they are held back, `serviceName` and the backup's three outputs are empty strings. It is
+for a first apply: on a running deployment it deletes the service, the backup schedule and the
+service's and the backup's log groups with their logs, as the preview shows. To stop a running
+Dispatch, scale its service to zero; the next apply that changes its task definition, as a new
+`image` does, starts it again.
+
+### The event store
+
+With `eventStore`, Dispatch's container gets `DISPATCH_CLICKHOUSE_URL` (`url`) and
+`DISPATCH_CLICKHOUSE_SCHEMA_USER` (`schemaUser`), and ECS injects
+`DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD` from `schemaPasswordSecretArn`, which the execution role
+reads. Dispatch applies the event schema in the background once its own migrations have run, and
+tries again every 5 minutes until the store answers, so it starts and serves whether the store
+does or not. It reaches the store's port 8123 through a `peers` entry naming the store's group
+(the store's `securityGroupId` output, port 8123), so the store needs Dispatch on a named network,
+with `listener`: a Dispatch on `tailnet` makes its own VPC, which the store's instance is not in.
+Once they resolve, a `url` that Dispatch's start refuses (not `http` or `https` with a host, or
+holding a user name, a password, a query or a fragment) is refused, and so is a `schemaUser` that
+is blank or holds whitespace or a control character, which no login of the store holds.
+
+### Outputs
+
+`url`, `image`, `serviceName`, `clusterArn`, `vpcId`,
+`subnetIds`, `taskSecurityGroupId`, `region`, `executionRoleArn`, `databaseName`,
+`databaseCredentialsSecretArn`, `alarmTopicArn`, `filesBucket`, `backfillTaskDefinitionArn`,
+`backfillLogGroupName`, `backfillContainerName`, `restoreBucket`, `restoreTaskDefinitionArn`,
+`restoreLogGroupName`, `restoreContainerName`, `backupBucket`, `backupTaskDefinitionArn`,
+`backupLogGroupName`, `backupAlarmName`.
+
+### Role names
+
+Each role is `<namePrefix><N>-<role>` under `iamPath`, and these names are a contract: a resource
+policy of yours that names one builds its ARN as `arn:aws:iam::<account>:role<iamPath><namePrefix><N>-<role>`
+before the component exists, passes the policy in `secretPolicies`, and checks it against the
+`executionRoleArn` output. The roles: `execution-role`, `task-role`, `bootstrap-execution-role`,
+`backup-execution-role`, `backup-task-role`, `backup-schedule-role`, `restore-execution-role`,
+`restore-task-role`, `backfill-files-execution-role`, `backfill-files-task-role`,
+`asset-copy-execution-role`, `asset-copy-task-role`.
+
+### What it refuses
+
+Before it registers anything, each naming its input: `listener` and `tailnet` together, or neither;
+`existingDatabaseServer` beside `databaseMinCapacity`, `databaseMaxCapacity` or
+`databaseMasterSecretProtection`; a `databaseTls` other than `verify` or `require`, or a
+`databaseMasterSecretProtection` other than `key-and-policy`, `policy` or `none`; an `image` not by
+digest; a missing `natsUrl`, `envoyUrl` or `envoyApiTokenSecretArn`; `vpcId` or `subnetIds` alone;
+`listener`, `existingDatabaseServer` or `peers` without `vpcId` and `subnetIds`, since each names a
+group in your VPC; `tailnet` with them, since its node state's file system needs the component's
+own subnets; `githubAppPemSecretArn` or `githubAppClientId` alone, or a client id of neither GitHub
+shape; `privateDns` without `listener`; `signInClientSecretArn` without `signIn`; an empty
+`signIn.group`; a `broker.url` not on https; a peer key that is not lowercase letters, digits and
+hyphens starting with a letter or digit, or that is repeated, `database` or `https` (the task's own
+HTTPS egress is `<N>-task-egress-https`), or a peer with no group or port; a database name,
+user or master user that is not a PostgreSQL identifier; a `databaseUser` that is the server's
+master login (`masterUsername`, or `dispatch_admin` on the database the component makes), whose
+password the bootstrap would replace; `secretAdministrators` without `secretDeployers`; an
+`alarmTopicEncryption` other than `key` or `none`, or one beside `alarmTopicArn`; a capacity range
+Aurora does not take; a name too long for a target group or a role, or, with no `namePrefix`, a
+bucket name too long for 63 characters once its `-<account id>-<region>` suffix is added; and every
+input the Envoy components refuse for roles and tags, and any value holding an nkey seed; and an
+`eventStore` missing any of its three fields.
+
+### The login
+
+`databaseUser` is fixed once the database exists, since the database and every object in it belong
+to it: the bootstrap's first statement refuses a server whose Dispatch database another role owns,
+before it makes any role. A new password, which comes with a new version of
+`<N>-database-credentials`, reaches the login and the tasks: the version is a trigger of
+`<N>-database-bootstrap`, which sets the password, and `<N>-roll-on-new-login` then starts a new
+deployment of the service, whose tasks read the secret as they start. That Command does nothing when
+it is first made, so a new or adopted deployment starts no extra rollout.
+
+The credentials' new version is written before the bootstrap runs, so after a refused change of
+`databaseUser` the secret names a login that does not exist. The tasks that run keep working, but
+the next task that starts (the nightly backup, a replacement, a restore) cannot sign in: set
+`databaseUser` back and apply again at once.
+
+### Moving an existing deployment onto it
+
+With `adopt: true` each child takes over the root-level resource of its own name and type. Name the
+component as your program named its resources' stem (`dispatch`), set `backupLogicalNamePrefix` to
+the backup bucket's existing stem, and set every input to what the stack holds today: its network,
+cluster, load balancer listener, database server, the secrets it holds outside Pulumi by ARN, each
+role's boundary and path, the alarm topic and the metric namespaces. Build the resource policies
+you keep on those secrets first, from the role ARNs above, and pass them in `secretPolicies`.
+
+The move replaces `<N>-bootstrap-task` and `<N>-database-bootstrap`. The task refuses a changed
+`databaseUser`, names the `psql` variables of `connectRoles` by index, and verifies RDS endpoints
+against their region's roots. The Command takes the credentials' version as a trigger. Its
+replacement reruns the bootstrap; the statements can run again without changing the database.
+The move also creates `<N>-roll-on-new-login`, which exists only in Pulumi state until a later
+password change. [Check the preview](pulumi-adoption.md) on the live stack before applying.
+
+The component runs no pre-deploy census. If the stack still declares one, the preview for the move
+shows the removal of `<N>-census`, `<N>-census-task` and `<N>-census-log-group`, including the logs.
+To keep those logs, set `retainOnDelete` on the existing log group and apply once before the move.
+The move then removes the log group from Pulumi state and keeps it in CloudWatch. Drop any stack
+output that exported the census report.
+
+A stack that an earlier release of this component made with `startService` true, whatever its
+program sets or exports, loses the same three children at its first apply of this release, the log
+group with its logs. To keep those logs, change the program before the upgrade, while it still pins
+that earlier release: give the component a resource transform, in its `transforms` option or
+registered with `register_resource_transform`
+([Providers and transformations](aws-nats-and-webhooks.md#providers-and-transformations)), that matches the child whose name
+is `<N>-census-log-group` and whose type is `aws:cloudwatch/logGroup:LogGroup`, sets
+`retainOnDelete` on that child alone and leaves every other resource as it is, and apply once. Then
+move the program to this release: its apply takes the log group out of the stack's state and leaves
+it, with its logs, in CloudWatch. Do not set `retainOnDelete` on the component itself: a component
+passes it to every child, so the census task, the census Command and each child that this upgrade
+or a later change deletes or replaces would stay in AWS. In Python, for a component named
+`dispatch`:
+
+```python
+def retain_census_logs(args: pulumi.ResourceTransformArgs):
+    if args.type_ == "aws:cloudwatch/logGroup:LogGroup" and args.name == "dispatch-census-log-group":
+        return pulumi.ResourceTransformResult(
+            props=args.props,
+            opts=pulumi.ResourceOptions.merge(args.opts, pulumi.ResourceOptions(retain_on_delete=True)),
+        )
+    return None
+```
+
+and add `transforms=[retain_census_logs]` to the component's `pulumi.ResourceOptions`, beside its
+`providers`.

@@ -38,7 +38,7 @@ go_library(
 
 go_test(
     name = "ciphertoken_test",
-    timeout = "long",  # keep
+    size = "small",  # keep
     srcs = [
         "approve_only_test.go",
         "brokertoken_address_test.go",
@@ -47,6 +47,7 @@ go_test(
         "connection_ts_test.go",
         "delegation_test.go",
         "dpopproof_origin_test.go",
+        "export_test.go",
         "googleaccount_test.go",
         "googleaccounts_test.go",
         "legion_daemon_prefix_test.go",
@@ -55,10 +56,9 @@ go_test(
         "resultstoken_test.go",
     ],
     data = glob(["testdata/**"]),
-    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    embed = [":ciphertoken"],
     services = ["postgres"],
     deps = [
-        ":ciphertoken",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/proof",
@@ -75,10 +75,10 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_stretchr_testify//require",
+        "@org_golang_x_oauth2//:oauth2",
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -90,8 +90,6 @@ exports_files(
     ],
 )
 
-# envoy-client's dispatch-job-result.test.ts holds its copy of Dispatch's token-check wait to
-# introspectTimeout in this source.
 # keep
 exports_files(
     ["introspect.go"],

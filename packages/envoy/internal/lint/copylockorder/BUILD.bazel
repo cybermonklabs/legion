@@ -4,7 +4,10 @@ go_library(
     name = "copylockorder",
     srcs = ["copylockorder.go"],
     importpath = "github.com/sjawhar/envoy/internal/lint/copylockorder",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/lint/internal/program",
         "@org_golang_x_tools//go/analysis",

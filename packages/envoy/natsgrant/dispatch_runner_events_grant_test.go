@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// Dispatch can create, update, bind and pull its runner-events durable, but cannot delete it
-// or pull or create a different durable through this grant.
 func TestDispatchGrantForRunnerEventsNamesOnlyItsDurable(t *testing.T) {
 	grant := natsgrant.Dispatch("example-dispatch")
 	for _, subject := range []string{

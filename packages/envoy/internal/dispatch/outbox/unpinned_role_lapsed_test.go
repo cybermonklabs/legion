@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// lapsedMention is the staging unpinnedRoleMentionPastItsLease builds, for the arms that read what
-// becomes of the copy it held.
 type lapsedMention struct {
 	rig       *roleRig
 	commentID string
@@ -24,25 +22,6 @@ type lapsedMention struct {
 	claimant  *receiver
 }
 
-// unpinnedRoleMentionPastItsLease builds the window this package's measurement found and runs the
-// comment past it: a comment whose only mention is an unanswered @role:, whose attempt is live
-// and pinned to no session when the outbox first reads it, and whose lease then lapses with the
-// send still to be made - the sender's lane has not reached it, so the delivery sweep owes it
-// (model.OwedMentionAttemptSQL) and the outbox waits on it no longer.
-//
-// The role's holder is the issue's claimant, so the comment has a copy bound for that session's
-// own topic (destinations.addClaimantRoute, destinations.addSession); the thread root's author is
-// a session no mention of the comment names, which is published to under the event's own key, as
-// it was before this rule and after it.
-//
-// What the batch must not do once that lease lapses is publish the claimant's copy under the
-// event's own key. The attempt names no session while the sender has pinned none, so that is the
-// only key the batch's own reading of the attempts can give it - a key that host never claimed,
-// published to a host the mention reaches a moment later under its own. The copy is kept as a
-// comment_fallback_copies row instead, keyed by the session the attempt's role resolves to, and
-// the pass that publishes it reads the comment's attempts as they stand then
-// (destinations.leftTo, publishFallbackCopies). Nothing waits longer for it than the event did:
-// the event publishes at the lease, as it always has.
 func unpinnedRoleMentionPastItsLease(ctx context.Context, t *testing.T) lapsedMention {
 	t.Helper()
 	const mentioned = "mentioned-and-pinned-only-once-its-lease-has-lapsed"
@@ -69,7 +48,6 @@ func unpinnedRoleMentionPastItsLease(ctx context.Context, t *testing.T) lapsedMe
 				Mentions: []model.Mention{{Target: target, Delivery: "steer"}}},
 		},
 	})
-	// The attempt as the creating transaction leaves it: claimed, live, and naming no session.
 	seedDelivery(t, rig.database, commentID, target, "", "pending")
 
 	holding(t, rig.deps()).scan(ctx, unfenced{})
@@ -84,10 +62,6 @@ func unpinnedRoleMentionPastItsLease(ctx context.Context, t *testing.T) lapsedMe
 			author, copies, comment.ID)
 	}
 
-	// The lease lapses with the send still to be made: the attempt was opened a lease ago and
-	// the claim on it is that old too, which is model.MentionResumedSQL - the sender holds it
-	// queued behind a lane, or died with it, and the delivery sweep owes it either way. The
-	// outbox waits on it no longer.
 	if _, err := rig.database.Pool.Exec(ctx, `
 		update comment_deliveries set created_at = now() - $2::interval, claimed_at = now() - $2::interval
 		where comment_id = $1 and target = $3
@@ -120,24 +94,6 @@ func unpinnedRoleMentionPastItsLease(ctx context.Context, t *testing.T) lapsedMe
 	return lapsedMention{rig: rig, commentID: commentID, comment: comment, target: target, holder: holder, claimant: claimant}
 }
 
-// A copy the outbox kept while an unanswered @role: mention's attempt was live and unpinned is
-// published past that attempt's lease by the fallback pass, which reads the comment's attempts as
-// they stand then rather than the keys the batch read when it kept the copy. By then the sender
-// has pinned a session on the attempt, so the copy carries that mention's own dedupe key and the
-// host that took the mention drops it.
-//
-// Measured on the real binaries at e4a1a3ab, in the staging latechaim.sh builds - a comment
-// mentioning @role:reviewer whose listener lookup goes unanswered, the role claimed while the
-// mentions are in flight, and a mention sender whose lane reaches each attempt a round trip at a
-// time - 7 of 20 comments were shown to the role's holder twice: the outbox's copy under
-// dispatch-<event id> at about +60.5 s, as the attempt's lease lapsed with its send still queued,
-// and the mention itself under agent.<session>.<comment>:role:reviewer:steer 3 to 27 s later, as
-// the lane reached it. The other 13 were the comments whose mentions landed inside the lease,
-// where the copy is skipped outright.
-//
-// The two arms are what the pass finds when it publishes: a send that landed, where the copy is
-// settled with nothing sent, and one that failed, where the copy goes under the mention's own
-// key. Both leave that host one copy of the comment.
 func TestACopyKeptPastAnUnpinnedRoleMentionsLeaseIsKeyedByThatMention(t *testing.T) {
 	t.Parallel()
 	t.Run("a send that landed settles the copy with nothing sent", func(t *testing.T) {
@@ -145,9 +101,6 @@ func TestACopyKeptPastAnUnpinnedRoleMentionsLeaseIsKeyedByThatMention(t *testing
 		ctx := poolguard.WithTransactionTracking(context.Background())
 		staged := unpinnedRoleMentionPastItsLease(ctx, t)
 
-		// The sender's lane reaches the attempt at last: it resolves the role, pins the
-		// session on the row and the send lands (coalesce(session_id, $6) in
-		// internal/dispatch/api/comment_delivery.go).
 		if _, err := staged.rig.database.Pool.Exec(ctx, `
 			update comment_deliveries set state = 'sent', session_id = $2 where comment_id = $1 and target = $3
 		`, staged.commentID, staged.holder, staged.target); err != nil {
@@ -172,8 +125,6 @@ func TestACopyKeptPastAnUnpinnedRoleMentionsLeaseIsKeyedByThatMention(t *testing
 		ctx := poolguard.WithTransactionTracking(context.Background())
 		staged := unpinnedRoleMentionPastItsLease(ctx, t)
 
-		// The same lane, the same resolution, and a send that fails: the session is pinned on
-		// the row all the same, so the attempt names it and the key it went under is known.
 		if _, err := staged.rig.database.Pool.Exec(ctx, `
 			update comment_deliveries set state = 'failed', session_id = $2 where comment_id = $1 and target = $3
 		`, staged.commentID, staged.holder, staged.target); err != nil {

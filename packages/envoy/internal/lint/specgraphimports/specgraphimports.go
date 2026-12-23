@@ -1,18 +1,3 @@
-// Package specgraphimports holds the rule that package internal/dispatch/specgraph reaches no store:
-// no package its non-test files import, directly or through the packages those import, is
-// internal/dispatch/store, internal/dispatch/graphstore or internal/dispatch/api, or a package
-// below one of them, or a package of github.com/jackc/pgx.
-//
-// specgraph is logic over bytes and values (internal/dispatch/specgraph/doc.go): the spec-check
-// command, Dispatch's importer and the pilot all call its rules, and none of them may need a store,
-// a route or a database to do so. The import graph its tests add is no part of what those callers
-// link, so it is not read.
-//
-// A pass sees only the packages its files import, so every package of the build but a main
-// package, which nothing imports, exports, as a package fact, the refused packages it reaches
-// (Reach): itself where it is one, and those its imports reach. The pass of specgraph reads the
-// fact of each package a non-test file imports and reports that import, naming the refused
-// packages it brings in.
 package specgraphimports
 
 import (
@@ -25,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// Analyzer reports each import of a non-test file of specgraph through which it reaches a store,
-// graphstore, api or pgx package, and exports each package's reach of those packages as a fact.
 var Analyzer = &analysis.Analyzer{
 	Name:      "specgraphimports",
 	Doc:       "reports an import of a non-test file of internal/dispatch/specgraph that reaches internal/dispatch/store, internal/dispatch/graphstore, internal/dispatch/api, a package below one of them, or a package of github.com/jackc/pgx",
@@ -46,8 +29,6 @@ var refusedTrees = []string{
 	module + "internal/dispatch/api",
 }
 
-// Reach is the refused packages a package reaches through its imports, itself among them where it
-// is one, sorted, so the fact encodes the same bytes on every run.
 type Reach struct {
 	Packages []string
 }

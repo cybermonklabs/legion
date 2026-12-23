@@ -13,18 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// Round 9 of the review, the reviewer's reproduction. A recipient's host remembers the key a
-// frame went under for contracts.DeliveryDuplicateWindow - 72 hours, far longer than a deploy
-// takes - so a mention the build before this one delivered must be resent under the key THAT
-// build sent it under, or the deploy hands its session the comment a second time. That key is
-// <comment>:<target>:<the mention's mode> (model.CommentMentionIdempotencyKey), and the attempts
-// a stopped build leaves behind are resent by the two paths below: a stranded pending attempt the
-// delivery sweep resends, and an attempt failed on a receipt timeout that a same-mode Retry
-// resends.
-
-// deployedMention is a mention the previous build already delivered, under a live process of this
-// build that has yet to resend it: that process's handler and server, the database and listener
-// both builds share, and the comment whose mention of s1 is owed.
 type deployedMention struct {
 	handler  http.Handler
 	database *store.Store
@@ -33,9 +21,6 @@ type deployedMention struct {
 	comment  string
 }
 
-// handPreviousBuildsFrame hands the stand-in listener the frame the build before this one sent:
-// the listener takes it under key, and the recipient's host holds that key from then on
-// (dropRepeats), exactly as it does for the send a process made before it was replaced.
 func handPreviousBuildsFrame(t *testing.T, listenerURL, session, body, key string) {
 	t.Helper()
 	encoded, err := json.Marshal(map[string]string{
@@ -54,11 +39,6 @@ func handPreviousBuildsFrame(t *testing.T, listenerURL, session, body, key strin
 	}
 }
 
-// aMentionThePreviousBuildDelivered posts a comment mentioning s1 from a process that is already
-// stopping, so no send of its own runs and the test owns every frame the listener takes; hands
-// the listener the frame the previous build's send handed it, under the key that build keyed a
-// mention by; and lets leave put the attempt in the state that build left it in. It returns a
-// live process of this build, over the same database and listener, for the resend: the deploy.
 func aMentionThePreviousBuildDelivered(
 	t *testing.T, body string, leave func(t *testing.T, database *store.Store, commentID string),
 ) deployedMention {
@@ -66,8 +46,6 @@ func aMentionThePreviousBuildDelivered(
 	listener, state := newMentionListener(t)
 	state.dropRepeats()
 	stopping, stop := context.WithCancel(t.Context())
-	// The build before this one: a stopping process with no relay, which sends nothing, so every
-	// frame the listener takes is the test's own. The one outbox is the deployed build's, below.
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{
 		envoyURL: listener.URL, lifetime: stopping,
 	})
@@ -76,8 +54,6 @@ func aMentionThePreviousBuildDelivered(
 	comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": body, "mentions": []map[string]any{{"target": "session:s1"}},
 	}))
-	// The attempt as the build before the delivery intents left it: no intent, and the claim its
-	// write committed under given back (dispatch://INFRA-7343).
 	asAnOlderBuildsAttempts(t, database, comment.ID, 0)
 	if !unclaimedPending(t, database, comment.ID, "session:s1") {
 		t.Fatal("the stopping process sent the mention itself, so the frame the previous build sent is not the test's")
@@ -89,8 +65,6 @@ func aMentionThePreviousBuildDelivered(
 	next, stopNext := context.WithCancel(t.Context())
 	mux := http.NewServeMux()
 	deployed := register(mux, next, deps)
-	// The outbox beside this build's server, as cmd/dispatch runs it: its relay is what sends the
-	// attempt the previous build left, by the intent its pass adopts, and what sends the Retry's.
 	runRelayBeside(t, deployed)
 	testcleanup.Add(t, func() {
 		stopNext()
@@ -113,15 +87,9 @@ func TestAMentionThePreviousBuildDeliveredIsDroppedAsARepeatAfterTheDeploy(t *te
 		resend func(t *testing.T, deployed deployedMention)
 	}{
 		{
-			// A process killed between the send and the settle leaves the attempt pending and
-			// claimed by nobody, which is what the stopping process above left. The outbox's
-			// intent pass adopts such an attempt, gives it the intent it has none of, and the
-			// relay sends it (adoptOldBuildAttempts in internal/dispatch/outbox), once the
-			// attempt has waited a claim lease.
 			name: "the relay's adoption resends the stranded attempt",
 			resend: func(t *testing.T, deployed deployedMention) {
 				ageAttempts(t, deployed.database, deployed.comment)
-				// Ageing a row in SQL sends no notice, so the pass would wait on its own timer.
 				wakeTheRelay(t, deployed.database)
 			},
 		},
@@ -129,8 +97,6 @@ func TestAMentionThePreviousBuildDeliveredIsDroppedAsARepeatAfterTheDeploy(t *te
 			name: "a same-mode Retry resends the attempt whose receipt timed out",
 			leave: func(t *testing.T, database *store.Store, commentID string) {
 				t.Helper()
-				// The send landed and its answer missed the window: failed, and saying so
-				// (receiptTimeoutText), which is the cause the dashboard offers a Retry for.
 				if _, err := database.Pool.Exec(context.Background(), `
 					update comment_deliveries set state = 'failed', error = $2, claimed_at = null
 					where comment_id = $1 and target = 'session:s1' and attempt = 1
@@ -151,7 +117,6 @@ func TestAMentionThePreviousBuildDeliveredIsDroppedAsARepeatAfterTheDeploy(t *te
 			deployed := aMentionThePreviousBuildDelivered(t, body, tc.leave)
 
 			tc.resend(t, deployed)
-			// The relay settles the attempt it sent; the Retry's answer may still read it pending.
 			waitForCommentDeliveries(t, deployed.database, deployed.comment, "no attempt pending", attemptsSettled)
 
 			sends, keys, handedOver := framesOf(deployed.listener, "s1", body)

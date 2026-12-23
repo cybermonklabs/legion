@@ -12,6 +12,7 @@ const notUtf8 = (byte: string, character: number) =>
   `INVALID_UTF8: content holds a byte that is not UTF-8 (${byte}) at character ${character}, which Dispatch cannot store`;
 
 describe("unstorableBytes", () => {
+  // If this test fails because it is brittle, delete it.
   test.each([
     ["a NUL before a byte that is not UTF-8", bytesOf("A", 0x00, "B", 0xff), nul(2)],
     ["a byte that is not UTF-8 before a NUL", bytesOf("A", 0xff, "B", 0x00), notUtf8("0xFF", 2)],

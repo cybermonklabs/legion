@@ -204,7 +204,6 @@ func readHTTPQuota(reader io.Reader, compressed bool, kind LimitKind, graphQL bo
 			return quotaBodyResult{kind, false}
 		}
 		defer gz.Close()
-		// GitHub's message may span members. Bound both input and decoded bytes.
 		reader = gz
 	}
 	body, err := io.ReadAll(io.LimitReader(reader, limitPeek+1))
@@ -249,7 +248,6 @@ func quotaResponseHeaders(installation, path string, response *http.Response, at
 
 func quotaSource(installation, resource string) QuotaSource {
 	if installation != "" {
-		// The canonical decimal installation ID is the only credential-related label allowed.
 		if _, err := strconv.ParseUint(installation, 10, 64); err != nil || installation[0] == '0' {
 			installation = ""
 		}
@@ -269,7 +267,7 @@ func answerBucket(header http.Header) Bucket {
 	limit, _ := strconv.Atoi(header.Get("X-RateLimit-Limit"))
 	used, err := strconv.Atoi(header.Get("X-RateLimit-Used"))
 	if err != nil {
-		used = -1 // An absent used header is not GitHub's explicit idle answer.
+		used = -1
 	}
 	return Bucket{Used: used, Limit: limit, Reset: reset}
 }
@@ -318,12 +316,10 @@ func (q *QuotaObserver) storeWindow(source QuotaSource, bucket Bucket, remaining
 			free = i
 		}
 	}
-	// GitHub's idle replies report a moving reset without spend. They open no window.
 	if bucket.Used == 0 {
 		return
 	}
 	if free < 0 {
-		// A scrape cannot recover the dropped peak, even if a later answer fits a slot.
 		until := bucket.Reset.Add(quotaGrace)
 		if later := at.Add(quotaGrace); later.After(until) {
 			until = later
@@ -338,7 +334,6 @@ func (q *QuotaObserver) storeWindow(source QuotaSource, bucket Bucket, remaining
 	slot.latest = at
 }
 
-// Compare exact fractions without overflowing on large headers.
 func higherQuota(a, b Bucket) bool {
 	leftHigh, left := bits.Mul64(uint64(a.Used), uint64(b.Limit))
 	rightHigh, right := bits.Mul64(uint64(b.Used), uint64(a.Limit))
@@ -382,7 +377,6 @@ func isRefusalStatus(status int) bool {
 	return status == http.StatusForbidden || status == http.StatusTooManyRequests
 }
 
-// A 429 with no evidence of an exhausted primary budget is secondary without its body.
 func refusalNeedsBody(response *http.Response) bool {
 	return response.StatusCode == http.StatusForbidden ||
 		(response.StatusCode == http.StatusTooManyRequests && response.Header.Get("X-RateLimit-Remaining") == "0")
@@ -390,8 +384,6 @@ func refusalNeedsBody(response *http.Response) bool {
 
 func classifyRefusal(response *http.Response) LimitKind {
 	var body []byte
-	// An explicitly encoded body is still on the wire. The legacy hold inspects only text
-	// the HTTP transport already decoded; even gzip can contain the literal refusal wording.
 	if compressed, supported := quotaBodyEncoding(response.Header); !compressed && supported && refusalNeedsBody(response) {
 		body = peekBody(response)
 	}
@@ -474,7 +466,6 @@ func (q *QuotaObserver) recordRefusal(source QuotaSource, kind LimitKind, at tim
 	log.LogAttrs(context.Background(), slog.LevelWarn, QuotaRefusalMsg, attrs...)
 }
 
-// Only admit the colon-separated hexadecimal shape GitHub uses, never an arbitrary header value.
 func safeQuotaRequestID(id string) bool {
 	if len(id) < 7 || len(id) > 64 {
 		return false
@@ -495,7 +486,6 @@ func safeQuotaRequestID(id string) bool {
 	return !empty && colons >= 3 && colons <= 4
 }
 
-// graphQLQuotaAnswer keeps the response identity until the caller finishes its existing body read.
 type graphQLQuotaAnswer struct {
 	observer *QuotaObserver
 	answer   QuotaResponse

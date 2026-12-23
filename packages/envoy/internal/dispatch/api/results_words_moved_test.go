@@ -35,7 +35,6 @@ func TestAResultCountsAfterOnlyItsChecksBranchesChange(t *testing.T) {
 			}
 			seed := row.before
 			if row.missing {
-				// An earlier block with the same words must not stand in for the missing version.
 				seed = wordsMovedBranch
 			}
 			rig := newCheckStatesRig(t, block(seed))
@@ -60,8 +59,6 @@ func TestAResultCountsAfterOnlyItsChecksBranchesChange(t *testing.T) {
 					pass.CheckVersion, check.Version, pass.CheckSHA256, check.SHA256)
 			}
 			if row.deferred {
-				// A later indexing pass can date a block's text to an earlier version without
-				// recording that it indexed that whole version.
 				deleted, err := rig.database.Pool.Exec(t.Context(), `delete from document_indexed_versions
 					where artifact_id = $1 and version in ($2, $3)`, rig.verification, pass.CheckVersion, check.Version)
 				if err != nil || deleted.RowsAffected() != 2 {
@@ -219,7 +216,6 @@ func TestARecordedCheckTextReadErrorDoesNotPublishAState(t *testing.T) {
 		t.Fatalf("the edit left no due mark: %v (%v)", marks, err)
 	}
 
-	// This leaves the block index and other read inputs in place; only the text lookup fails.
 	rig.exec(t, `alter table document_block_texts rename to unavailable_block_texts`)
 	response := dispatchRequest(t, route, http.MethodGet, "/api/v1/issues/"+rig.issue+"/results", nil, "alice")
 	if response.Code != http.StatusInternalServerError {
@@ -242,8 +238,6 @@ func TestARecordedCheckTextReadErrorDoesNotPublishAState(t *testing.T) {
 	wantPublished(t, "after retry", rig, id, ciJobRepository, ciJobCommit, want)
 }
 
-// A document write cannot add ci_check to a block with a recorded result. Install just that
-// attribute in the stored version and its index, without changing the result or write validation.
 func addRecordedFixtureCIChecks(t *testing.T, rig headRuleRig, artifact string, version int, ids []string) {
 	t.Helper()
 	var markdown string

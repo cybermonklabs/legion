@@ -1,18 +1,5 @@
 package main
 
-// A GitHub rename moves no subscription. GitHub's deliveries name the repository it holds now, so
-// the listener publishes on notifications.github.cybermonklabs.legion.… while every session that
-// registered its interests before the move still waits on notifications.github.sjawhar.legion.…
-// and hears nothing. ENVOY_GITHUB_REPOSITORY_RENAMES is what closes that: the listener publishes
-// each GitHub envelope a second time under the configured former name, the envelope's own topic
-// first and the copy straight after (internal/ghrename).
-//
-// This file drives the whole of that through the built binary: one envoy-listener over a real
-// nats-server, both of its GitHub producers — the /webhook/github route and the CI summary loop —
-// and four core-NATS subscribers shaped exactly as a client's subscriptions are shaped. Everything
-// it asserts is read off the stream in stream order or off those subscribers, because the question
-// the feature answers is what a subscriber receives and in which order.
-
 import (
 	"context"
 	"crypto/hmac"
@@ -32,9 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The rename this file configures, and the one pull request every event of it names. The number
-// and the delivery ids are this test's alone, so nothing it reads off the stream belongs to
-// another test's fixture.
 const (
 	renamePair     = "sjawhar/legion=cybermonklabs/legion"
 	renamePR       = "8821"
@@ -45,8 +29,6 @@ const (
 	renameDelivCmt = "d-rename-fanout-comment-8821"
 )
 
-// The subjects the four events are published on, under the repository's current name and under
-// the former name each copy is addressed to.
 var (
 	renameCurPR      = contracts.GithubSubject("cybermonklabs", "legion", "pr."+renamePR)
 	renameCurChecks  = contracts.GithubSubject("cybermonklabs", "legion", "pr."+renamePR+".checks")
@@ -63,19 +45,11 @@ var (
 	renameOldComment = contracts.GithubSubject("sjawhar", "legion", "pr."+renamePR+".comment")
 )
 
-// The listener publishes a renamed repository's GitHub envelopes a second time under the former
-// name, the envelope's own topic first and the copy straight after, and a subscriber of either
-// name receives its own. Both of the listener's GitHub producers do it: the webhook route and the
-// CI summary loop.
 func TestRenameFansOutUnderTheFormerName(t *testing.T) {
 	t.Parallel()
 	rig := startRenameCase(t, "rename-on", renamePair)
 	frames := rig.drive(t, true)
 
-	// D5: each event's own topic is on the stream BEFORE its copy, read in stream order. For the
-	// mention delivery all six are here in their exact order: contracts.GithubEnvelopes gives the
-	// most specific mention first, then the repository-wide mention, then the comment's own topic,
-	// and the publisher puts each copy straight after the envelope it copies.
 	assertRenameSubjects(t, rig.listener, "the stream", renameStoredSubjects(frames), []string{
 		renameCurChecks, renameOldChecks,
 		renameCurPR, renameOldPR,
@@ -85,38 +59,21 @@ func TestRenameFansOutUnderTheFormerName(t *testing.T) {
 		renameCurComment, renameOldComment,
 	})
 
-	// k-copy-identity. The copy differs from the envelope it copies in its Topic and in nothing
-	// else, for a webhook delivery and for a CI settlement alike. That identity is the whole of
-	// the "a session subscribed to both names sees it once" guarantee: the clients drop the repeat
-	// by event_id, so a copy carrying an id of its own would show that session the event twice. It
-	// is also the whole of the Legion daemon's safety, because factID leaves the topic out of a
-	// fact's identity, so the two copies fold into one fact only while every other field matches.
-	// Every field of contracts.Envelope is compared, through reflection, so a field added to the
-	// envelope later is compared here without this test being touched.
 	assertRenameCopy(t, rig.listener, "the CI settlement", frames[0], frames[1])
 	assertRenameCopy(t, rig.listener, "the pull_request delivery", frames[2], frames[3])
 
-	// S1 subscribed to the former name, as a session that registered before the rename did: it
-	// receives every event of the repository, each as the copy published under that name.
 	assertRenameSubjects(t, rig.listener, "S1 (the former name)", renameMsgSubjects(rig.s1.take(t, 5)), []string{
 		renameOldChecks, renameOldPR, renameOldReview, renameOldMention, renameOldComment,
 	})
 
-	// S2 holds the one shape five live subscriptions hold, pr.<n>.review alone, and receives that
-	// event's copy and nothing else.
 	assertRenameSubjects(t, rig.listener, "S2 (the former name's reviews)", renameMsgSubjects(rig.s2.take(t, 1)), []string{
 		renameOldReview,
 	})
 
-	// S3 subscribed to the current name and receives every event under it, unchanged by the
-	// rename: the copy is published beside the original, never in its place.
 	assertRenameSubjects(t, rig.listener, "S3 (the current name)", renameMsgSubjects(rig.s3.take(t, 5)), []string{
 		renameCurChecks, renameCurPR, renameCurReview, renameCurMention, renameCurComment,
 	})
 
-	// S4 subscribed to both names, so it receives each event twice. It is a raw NATS subscription
-	// with no client-side dedupe, so the two frames are what a real client is handed; what makes
-	// that client show one card and not two is that both frames carry one event_id.
 	both := rig.s4.take(t, 10)
 	assertRenameSubjects(t, rig.listener, "S4 (both names)", renameMsgSubjects(both), []string{
 		renameCurChecks, renameOldChecks,
@@ -135,10 +92,6 @@ func TestRenameFansOutUnderTheFormerName(t *testing.T) {
 	}
 }
 
-// The negative control, on a nats-server and a listener of its own: with
-// ENVOY_GITHUB_REPOSITORY_RENAMES unset, the same rig publishes every event under the current name
-// alone. Nothing reaches the former name's subscribers, which is the defect the setting removes
-// and the state every deployment that configures no rename stays in.
 func TestRenameUnsetPublishesTheCurrentNameAlone(t *testing.T) {
 	t.Parallel()
 	rig := startRenameCase(t, "rename-off", "")
@@ -148,8 +101,6 @@ func TestRenameUnsetPublishesTheCurrentNameAlone(t *testing.T) {
 		renameCurChecks, renameCurPR, renameCurReview, renameCurMention, renameCurRepoMen, renameCurComment,
 	})
 
-	// S3 receives every event: the rig drove all four, so a silent S1 and S2 below is the absent
-	// copy and not an absent event.
 	assertRenameSubjects(t, rig.listener, "S3 (the current name)", renameMsgSubjects(rig.s3.take(t, 5)), []string{
 		renameCurChecks, renameCurPR, renameCurReview, renameCurMention, renameCurComment,
 	})
@@ -157,12 +108,6 @@ func TestRenameUnsetPublishesTheCurrentNameAlone(t *testing.T) {
 		renameCurChecks, renameCurPR, renameCurReview, renameCurMention, renameCurComment,
 	})
 
-	// Read the state, not a quiet window: the listener publishes every envelope of a delivery, and
-	// any copy of it, before it answers the delivery's 200, and the settlement, and any copy of it,
-	// was on the stream before drive went on. NATS hands the subscribers' connection each message
-	// as it takes the publish, ahead of its answer to a later flush of that connection, and the
-	// connection puts each message on its subscriber's channel as it reads it, so after the flush
-	// a copy under the former name would already be waiting for S1 or S2.
 	if err := rig.client.Conn.Flush(); err != nil {
 		t.Fatalf("flush the subscribers' connection: %v", err)
 	}
@@ -170,9 +115,6 @@ func TestRenameUnsetPublishesTheCurrentNameAlone(t *testing.T) {
 	rig.s2.empty(t, rig.listener)
 }
 
-// renameCase is one run of the rig: its own nats-server, its own listener process, and the four
-// subscribers, which are subscribed before the listener starts so no event can be published past
-// them.
 type renameCase struct {
 	client   *bus.Client
 	listener *listenerProcess
@@ -182,20 +124,11 @@ type renameCase struct {
 	s4       *renameSub
 }
 
-// startRenameCase starts a nats-server of this test's own (setupTestNATS), seeds the CI record the
-// summary loop settles, subscribes the four subscribers, and starts a built envoy-listener over
-// that server with the GitHub webhook route mounted and ENVOY_GITHUB_REPOSITORY_RENAMES set to
-// renames, which an empty renames leaves unset. The listener is a test build whose summary loop
-// ticks every few milliseconds (promptListenerBinary), so the settlement comes without waiting out
-// a one-second tick. It returns once the listener is healthy.
 func startRenameCase(t *testing.T, machineID, renames string) *renameCase {
 	t.Helper()
 	client := setupTestNATS(t)
 	seedDueCIRecord(t, client, "cybermonklabs", "legion", renamePR, renameSHA)
 
-	// Each subscriber is written as a client writes it: a client subscribing to topic X subscribes
-	// X and X.>, because NATS's > needs at least one trailing token and so matches none of the
-	// bare pr.<n> a pull_request delivery is published on.
 	rig := &renameCase{
 		client: client,
 		s1:     subscribeRename(t, client, "S1 (the former name)", renameOldPR, renameOldPR+".>"),
@@ -222,17 +155,6 @@ func startRenameCase(t *testing.T, machineID, renames string) *renameCase {
 	return rig
 }
 
-// drive produces the four events of cybermonklabs/legion#8821, waiting for each to have reached
-// the stream whole before it produces the next, so the stream's order is the publish order of one
-// event at a time and no event's frames interleave with another's. copies says whether a rename is
-// configured, which is what decides how many messages each event leaves. It returns every message
-// the stream holds on notifications.github.>, in stream order.
-//
-// One pull_request delivery is published on the bare pr.<n> and on nothing a pr.<n>.> subscriber
-// matches, so all four events are needed to cover the subscriber shapes: the review is the event a
-// subscriber of notifications.github.sjawhar.legion.pr.<n>.> hears, the CI settlement is the only
-// proof of the second GitHub producer, and the mention is the delivery that fans out to three
-// topics at once.
 func (c *renameCase) drive(t *testing.T, copies bool) []bus.StoredMessage {
 	t.Helper()
 	per := 1
@@ -240,13 +162,9 @@ func (c *renameCase) drive(t *testing.T, copies bool) []bus.StoredMessage {
 		per = 2
 	}
 
-	// Event 3, first on the wire because the summary loop settles the seeded record on its own
-	// schedule: waiting for it here is what keeps it out of the middle of a webhook's fan-out.
-	// The record was seeded before the listener started, so this is the loop's first pass over it.
 	want := per
 	c.awaitStream(t, want)
 
-	// Event 1: a pull_request delivery, published on the bare pr.<n>.
 	postRenameWebhook(t, c.listener, "pull_request", renameDelivPR,
 		`{"action":"opened","number":`+renamePR+`,`+
 			`"pull_request":{"number":`+renamePR+`,"title":"rename fan-out","html_url":"https://github.com/cybermonklabs/legion/pull/`+renamePR+`","user":{"login":"rename-author"},"body":"a pull request body with no trigger in it"},`+
@@ -255,8 +173,6 @@ func (c *renameCase) drive(t *testing.T, copies bool) []bus.StoredMessage {
 	want += per
 	c.awaitStream(t, want)
 
-	// Event 2: a pull_request_review, published on pr.<n>.review, which is what a subscriber of
-	// pr.<n>.> hears. Its body carries no trigger, so it fans out to no mention topic.
 	postRenameWebhook(t, c.listener, "pull_request_review", renameDelivRev,
 		`{"action":"submitted",`+
 			`"review":{"state":"approved","body":"reads fine to me","user":{"login":"rename-reviewer"},"html_url":"https://github.com/cybermonklabs/legion/pull/`+renamePR+`#pullrequestreview-1"},`+
@@ -266,8 +182,6 @@ func (c *renameCase) drive(t *testing.T, copies bool) []bus.StoredMessage {
 	want += per
 	c.awaitStream(t, want)
 
-	// Event 4: an issue_comment on a pull request whose body carries the mention trigger, which is
-	// three topics and so three copies: six messages for one delivery.
 	postRenameWebhook(t, c.listener, "issue_comment", renameDelivCmt,
 		`{"action":"created",`+
 			`"issue":{"number":`+renamePR+`,"title":"rename fan-out","html_url":"https://github.com/cybermonklabs/legion/pull/`+renamePR+`","pull_request":{"url":"https://api.github.com/repos/cybermonklabs/legion/pulls/`+renamePR+`"}},`+
@@ -278,8 +192,6 @@ func (c *renameCase) drive(t *testing.T, copies bool) []bus.StoredMessage {
 	return c.awaitStream(t, want)
 }
 
-// awaitStream waits for the stream to hold count messages on notifications.github.> and returns
-// them in stream order.
 func (c *renameCase) awaitStream(t *testing.T, count int) []bus.StoredMessage {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -291,10 +203,6 @@ func (c *renameCase) awaitStream(t *testing.T, count int) []bus.StoredMessage {
 	return frames
 }
 
-// renameStreamFrames reads every message the notification stream holds on notifications.github.>,
-// in stream order, by walking it from its first sequence with next_by_subj. Stream order is the
-// publish order, which is the whole of what D5 asks; GetLastMsg cannot show it. Each read carries
-// ctx, the caller's testwait.Context.
 func renameStreamFrames(t *testing.T, ctx context.Context, client *bus.Client) []bus.StoredMessage {
 	t.Helper()
 	var frames []bus.StoredMessage
@@ -311,17 +219,11 @@ func renameStreamFrames(t *testing.T, ctx context.Context, client *bus.Client) [
 	}
 }
 
-// renameSub is one subscriber of the rig: the raw core-NATS subscriptions a client holding one
-// topic holds, over the bus client's own connection, and the frames they delivered in arrival
-// order. One channel takes every subscription of the subscriber, so the order it reads is the
-// order the connection received them in.
 type renameSub struct {
 	name string
 	msgs chan *natsgo.Msg
 }
 
-// subscribeRename subscribes name to every subject and flushes, so the server holds the
-// subscriptions before the caller produces anything.
 func subscribeRename(t *testing.T, client *bus.Client, name string, subjects ...string) *renameSub {
 	t.Helper()
 	sub := &renameSub{name: name, msgs: make(chan *natsgo.Msg, 64)}
@@ -338,7 +240,6 @@ func subscribeRename(t *testing.T, client *bus.Client, name string, subjects ...
 	return sub
 }
 
-// take waits for the subscriber's next count frames and returns them in arrival order.
 func (s *renameSub) take(t *testing.T, count int) []*natsgo.Msg {
 	t.Helper()
 	got := make([]*natsgo.Msg, 0, count)
@@ -348,8 +249,6 @@ func (s *renameSub) take(t *testing.T, count int) []*natsgo.Msg {
 	return got
 }
 
-// empty requires that nothing is waiting for the subscriber, without waiting itself. The caller
-// first makes sure that whatever was sent to the subscriber has reached it.
 func (s *renameSub) empty(t *testing.T, listener *listenerProcess) {
 	t.Helper()
 	select {
@@ -360,8 +259,6 @@ func (s *renameSub) empty(t *testing.T, listener *listenerProcess) {
 	}
 }
 
-// postRenameWebhook posts one signed GitHub delivery to the listener's /webhook/github route and
-// requires the 200 that says every envelope of it was published.
 func postRenameWebhook(t *testing.T, listener *listenerProcess, event, delivery, body string) {
 	t.Helper()
 	mac := hmac.New(sha256.New, []byte(renameSecret))
@@ -379,9 +276,6 @@ func postRenameWebhook(t *testing.T, listener *listenerProcess, event, delivery,
 	}
 }
 
-// assertRenameCopy requires that the message stored on copied is the one stored on own with
-// nothing but its topic changed. Every field of contracts.Envelope is compared, by name, so a
-// field added to the envelope and not carried over by the copy fails here.
 func assertRenameCopy(t *testing.T, listener *listenerProcess, what string, own, copied bus.StoredMessage) {
 	t.Helper()
 	original := renameDecode(t, listener, own.Subject, own.Data)
@@ -404,7 +298,6 @@ func assertRenameCopy(t *testing.T, listener *listenerProcess, what string, own,
 	}
 }
 
-// assertRenameSubjects requires that who received exactly want, in that order.
 func assertRenameSubjects(t *testing.T, listener *listenerProcess, who string, got, want []string) {
 	t.Helper()
 	if len(got) != len(want) {
@@ -417,7 +310,6 @@ func assertRenameSubjects(t *testing.T, listener *listenerProcess, who string, g
 	}
 }
 
-// renameDecode decodes one stored or delivered envelope, naming the subject it came from.
 func renameDecode(t *testing.T, listener *listenerProcess, subject string, data []byte) contracts.Envelope {
 	t.Helper()
 	var envelope contracts.Envelope
@@ -427,7 +319,6 @@ func renameDecode(t *testing.T, listener *listenerProcess, subject string, data 
 	return envelope
 }
 
-// renameStoredSubjects are the subjects of stored messages, in their order.
 func renameStoredSubjects(frames []bus.StoredMessage) []string {
 	subjects := make([]string, 0, len(frames))
 	for _, frame := range frames {
@@ -436,7 +327,6 @@ func renameStoredSubjects(frames []bus.StoredMessage) []string {
 	return subjects
 }
 
-// renameMsgSubjects are the subjects of delivered frames, in their order.
 func renameMsgSubjects(frames []*natsgo.Msg) []string {
 	subjects := make([]string, 0, len(frames))
 	for _, frame := range frames {

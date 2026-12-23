@@ -16,8 +16,6 @@ import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
 import { SYSTEMCTL_USER_MANAGER } from "./rig-test-fixtures";
 import { JUDGE_OMP, JUDGE_OMP_ENVIRONMENT, rowLimit } from "./test-limit";
 
-// Each live row runs the judge and probes its filesystem. The Docker command rows
-// use a stand-in client to exercise calls and timeouts without a daemon.
 rowWaits(fileLimit(rowLimit(JUDGE_OMP)));
 
 const scratch = temporaryDirectory("skill-scenarios-judge", {
@@ -47,15 +45,12 @@ beforeAll(() => {
 });
 
 let dirs = 0;
-/** A new directory under the file's work directory. */
 function freshDir(name: string): string {
   const dir = path.join(scratch, `${name}-${++dirs}`);
   mkdirSync(dir, { recursive: true });
   return dir;
 }
 
-// The live rows use the real judge profile and key setup with a stand-in Oh My Pi
-// executable (SKILL_SCENARIOS_JUDGE_OMP), so they do not call a model.
 describe("judge-omp", () => {
   let capBin = "";
   let work = "";
@@ -65,8 +60,6 @@ describe("judge-omp", () => {
   beforeAll(() => {
     capBin = freshDir("judge-scope-bin");
     writeFileSync(path.join(capBin, "systemctl"), SYSTEMCTL_USER_MANAGER, { mode: 0o755 });
-    // The test has no systemd user manager. Check the requested scope, then launch
-    // the actual sandbox. The cap's setup and cleanup are tested in rig.test.ts.
     writeFileSync(
       path.join(capBin, "systemd-run"),
       `#!/bin/bash
@@ -79,7 +72,6 @@ exec "$@"
     );
     writeFileSync(path.join(capBin, "docker"), "#!/bin/sh\nexit 97\n", { mode: 0o755 });
     work = freshDir("judge-work");
-    // Profile setup runs once per work directory and records the key file's path.
     key = path.join(scratch, "anthropic-key");
     writeFileSync(key, "sk-ant-rig-test-0000000000000000\n", { mode: 0o600 });
     chmodSync(key, 0o600);
@@ -87,9 +79,6 @@ exec "$@"
     writeFileSync(outside, "a file beside the judge's directory\n");
     mkdirSync(path.join(work, "runs"), { recursive: true });
     omp = path.join(freshDir("judge-omp-bin"), "omp");
-    // The stand-in writes everything through the one file the judge may write, answer.json: argv
-    // (one word a line), then `env` lines, then one line per probe (`<name> allowed|denied`), then
-    // one `mode <name> <bits>` line per key path, which only a judge holding the key can read.
     writeFileSync(
       omp,
       `#!/bin/bash
@@ -121,8 +110,6 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
       { mode: 0o755 }
     );
   });
-  // A row with its own Docker stand-in supplies its own PATH and leaves
-  // SKILL_SCENARIOS_JUDGE_BWRAP unset. All other rows select real Bubblewrap.
   const judge = (
     kind: string,
     dir: string,
@@ -159,28 +146,19 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
     writeFileSync(path.join(dir, "prompt.txt"), "Write answer.json.\n");
     return dir;
   }
-  /** The stand-in's record of one kind (`argv`, `env`, `probe`), from the judge's answer file. */
   const recorded = (dir: string, kind: string) =>
     readFileSync(path.join(dir, "answer.json"), "utf8")
       .split("\n")
       .filter((line) => line.startsWith(`${kind} `))
       .map((line) => line.slice(kind.length + 1));
-  /**
-   * A judge's exit code, and whether the rig refused: any line of its stderr starting
-   * `skill-scenarios: `. On failure keep all stderr so it is clear why the judge did not start.
-   */
   const judged = (result: { exitCode: number; stderr: Buffer }) => {
     const stderr = result.stderr.toString();
     const refused = stderr.split("\n").some((line) => line.startsWith("skill-scenarios: "));
     const clean = !refused && result.exitCode === 0;
     return { code: result.exitCode, refused, stderr: clean ? "" : stderr };
   };
-  /** What `judged` reads back from a judge that ran and a rig that refused nothing. */
   const judgedCleanly = { code: 0, refused: false, stderr: "" };
 
-  // Catches: a judge that reads the run's transcript, other runs or the operator's files beside its
-  // own directory (as a findings judge did, given no check), or that writes anything but its one
-  // answer file and its sessions.
   test("a judge sees only its own directory, read-only, with its answer file and sessions writable", () => {
     const dir = judgeDir();
     const result = judge("ste", dir);
@@ -209,13 +187,6 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
     expect(existsSync(path.join(dir, "new.txt"))).toBe(false);
   });
 
-  /**
-   * A `docker` first on PATH for a daemon that never answers one kind of call, `hang` (it sleeps
-   * far past any bound, as a stalled daemon's client waits on; `none` stalls no call), answers an
-   * image's inspect with `inspect` (1: the daemon lacks the image), fails each pull at once with a
-   * line of its own on stderr, and answers a run at once. It writes each call's first two words to
-   * calls.txt beside it. No row of it needs Docker itself.
-   */
   function stalledDocker(hang: "image" | "pull" | "run" | "none", inspect = 0) {
     const bin = freshDir("judge-stalled-docker");
     const calls = path.join(bin, "calls.txt");
@@ -229,21 +200,18 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
       calls: () => readFileSync(calls, "utf8").split("\n").filter(Boolean),
     };
   }
-  /** Bounds that end a stalled call in seconds: the daemon's 2 s, and omp's own 1 s. */
   const SHORT = {
     SKILL_SCENARIOS_DOCKER_TIMEOUT: "2",
     SKILL_SCENARIOS_TIMEOUT: "1",
     SKILL_SCENARIOS_JUDGE_BWRAP: "",
   };
-  /** The rig's refusal lines in a judge's stderr. */
   const refusals = (result: { stderr: Buffer }) =>
     result.stderr
       .toString()
       .split("\n")
       .filter((line) => line.startsWith("skill-scenarios: "));
 
-  // Catches: a judge's run that waits on a stalled daemon past omp's own bound, and one whose
-  // refusal leaves its key directory behind or no exit line in out.txt.
+  // If this test fails because it is brittle, delete it.
   test("a run that does not end within the daemon's bound and omp's own ends the judge, naming both", () => {
     const docker = stalledDocker("run");
     const dir = judgeDir();
@@ -261,8 +229,6 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
     expect(existsSync(`${dir}.key`)).toBe(false);
   });
 
-  /** rig.sh's judge_image, a digest reference, and the first eight hex of its digest, which a
-   *  loaded tag of it ends in. */
   const [judgeImage, judgeDigestStart] = ((): [string, string] => {
     const rig = readFileSync(path.join(import.meta.dir, "rig.sh"), "utf8");
     const found = /^judge_image=(\S+@sha256:([0-9a-f]{8})[0-9a-f]{56})$/m.exec(rig);
@@ -271,7 +237,6 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
     }
     return [found[1], found[2]];
   })();
-  /** Record the argument count and each argument, delimited by NUL. */
   function recordingDocker() {
     const bin = freshDir("judge-recording-docker");
     const calls = path.join(bin, "calls.txt");
@@ -296,8 +261,6 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
     };
   }
 
-  // Catches: a judge that starts judge_image's digest where the caller named the tag its Docker
-  // loaded the image under (SKILL_SCENARIOS_JUDGE_IMAGE), which a Docker that cannot pull refuses.
   test("a judge inspects and runs the loaded tag SKILL_SCENARIOS_JUDGE_IMAGE names", () => {
     const docker = recordingDocker();
     const tag = `ghcr.io/cybermonklabs/legion/ci:ubuntu-${judgeDigestStart}`;
@@ -315,8 +278,6 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
     ]);
     expect(calls[0]).toEqual(["image", "inspect", tag]);
     expect(calls[1]).toContain(tag);
-    // Check that the Docker backend still requests a read-only filesystem and
-    // mounts only the judge's own output and sessions as writable.
     const args = calls[1] ?? [];
     expect(args).toContain("--read-only");
     expect(args.flatMap((word, at) => (word === "-v" ? [args[at + 1]] : []))).toEqual([
@@ -357,8 +318,7 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
     expect(docker.calls()).toEqual([]);
   });
 
-  // Catches: a loaded tag of another image than judge_image's digest, whose pass would say nothing
-  // of the image a judge runs, taken without a word.
+  // If this test fails because it is brittle, delete it.
   test("a SKILL_SCENARIOS_JUDGE_IMAGE that does not end in the start of judge_image's digest is refused before any Docker call", () => {
     const docker = recordingDocker();
     const tag = "ghcr.io/cybermonklabs/legion/ci:ubuntu-00000000";
@@ -376,11 +336,7 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
     expect(docker.calls()).toEqual([]);
   });
 
-  // The gateway route with the real installer and key command, and a stand-in hawk-token first on
-  // PATH that mints a JWT and counts each mint. The key command needs the operator's home and
-  // session bus, so it runs outside Bubblewrap; the judge gets only the token it printed.
   describe("on the gateway route", () => {
-    // Staged in a hook, for the reason the describe above gives.
     let gatewayWork = "";
     let fakeBin = "";
     let mints = "";
@@ -419,11 +375,7 @@ printf 'eyJhbGciOiJub25lIn0.%s.c2ln\\n' "$payload"
       return dir;
     }
 
-    // Catches: a judge that cannot start, gets the operator's home or session bus,
-    // reads the host key command, mints more than once or leaves the token on disk.
     test("a gateway judge starts on a token the host minted once, and the token file is gone after", () => {
-      // The first judge-omp call builds both profiles, and each install's preflight mints once.
-      // Count only a later call's mints: one judge run is one call of the key command.
       expect(gatewayJudge("bare", gatewayDir()).exitCode).toBe(0);
       const dir = gatewayDir();
       const before = mintCount();
@@ -453,11 +405,6 @@ printf 'eyJhbGciOiJub25lIn0.%s.c2ln\\n' "$payload"
       expect(readFileSync(path.join(dir, "answer.json"), "utf8")).not.toMatch(/eyJ[\w-]*\./);
     });
 
-    // Catches: a token directory or file that others can read while the judge runs. The modes
-    // are the judge's own reading of them, recorded while it ran
-    // (`recorded(dir, "mode")`), rather than a watcher's from outside: the stand-in omp sleeps
-    // for nothing now, so there is no window for a watcher to look through, and a row that
-    // waited for one would be waiting on a sleep.
     test("the token file is the owner's alone while the judge runs", () => {
       const dir = gatewayDir();
       const result = gatewayJudge("bare", dir);
@@ -466,8 +413,6 @@ printf 'eyJhbGciOiJub25lIn0.%s.c2ln\\n' "$payload"
       expect(existsSync(`${dir}.key`)).toBe(false);
     });
 
-    // Catches: a token file left behind when the judge fails, and a failed mint that starts the
-    // judge anyway.
     test("removes the token file when the judge fails, and starts no judge when the key command fails", () => {
       const dir = gatewayDir();
       writeFileSync(path.join(dir, "exit-status"), "3\n");

@@ -16,23 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestANodeWritesProjectCheckReadsItsBatchOnce holds the node write's project check (queueNodes)
-// to one read of the batch's nodes, however the planner joins them. The check runs after the
-// batch's own insert, so the nodes it reads back are rows graph_nodes' statistics do not count
-// yet. Over a table analyzed while it held few nodes and none that names a project, those
-// statistics put about one row in graph_nodes_project, and a plain join of the incoming array to
-// graph_nodes was planned in CI as a nested loop that walks graph_nodes_project and reads the
-// whole array again for each row it finds: a settlement of 150,000 block nodes held that one
-// statement for minutes. Which join the planner takes over such statistics turns on costs a test
-// cannot pin (on this test's 2,000 nodes it takes a hash join), so the test turns the hash and
-// merge joins off and leaves the planner the nested loop CI's plan used.
-//
-// The test writes 100 nodes that name no project, analyzes graph_nodes, writes 2,000 new nodes in
-// a project in one transaction, and in that transaction reads the plan Postgres runs for the check
-// the write sent, with its own arguments (EXPLAIN ANALYZE): the scan of the incoming array, the
-// plan's one function scan, runs once and reads each node once. It counts what the plan read and
-// times nothing. Its control is the check before it probed each node by its key: the plain join,
-// whose array scan runs once for each row of graph_nodes_project.
 func TestANodeWritesProjectCheckReadsItsBatchOnce(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -55,11 +38,6 @@ func TestANodeWritesProjectCheckReadsItsBatchOnce(t *testing.T) {
 	for index := range nodes {
 		nodes[index] = IssueNode(fmt.Sprintf("PLAN-%d", index+1), "PLAN", who, at)
 	}
-	// The plan Postgres runs for the check depends on how the statement is planned: with the
-	// batch's own arrays (a custom plan, as the first executions of a prepared statement are) or
-	// once for any arrays (the generic plan a prepared statement settles on after five, which knows
-	// no array's length). pgx prepares and caches the statements it sends, so a settlement of many
-	// batches runs the generic plan. The test reads both.
 	plans := map[string][]map[string]json.RawMessage{}
 	errRolledBack := errors.New("rolled back")
 	err := pgx.BeginFunc(ctx, traced.Pool, func(tx pgx.Tx) error {
@@ -120,9 +98,6 @@ func TestANodeWritesProjectCheckReadsItsBatchOnce(t *testing.T) {
 	}
 }
 
-// projectCheckStatement is a pgx tracer that keeps the node write's project check, the one
-// statement of a batch that reads the incoming nodes' projects back, with the arguments it was
-// sent with.
 type projectCheckStatement struct {
 	mu   sync.Mutex
 	sql  string

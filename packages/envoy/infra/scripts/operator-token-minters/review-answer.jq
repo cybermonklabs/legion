@@ -1,24 +1,5 @@
-# operator-token-minters/review-answer.jq: review's answer (reviews.sh). kubectl create prints one
-# JSON document for each object it creates, never a List (kubectl 1.35.9's create.go flattens the
-# List it is given and prints each object it made), so review reads that output with -s: an array of
-# the documents, one SubjectAccessReview for each review asked. Each document must be a
-# SubjectAccessReview whose status is an object with a boolean allowed, which a real API server
-# always writes (so `{}` or `"allowed": "true"` is no answer), or the answer cannot be read, and the
-# error names the first that is not. It gives a record per review of the principal, the right's
-# label, allowed, refused or error, the evaluation error, the API server's reason, and, for an
-# allowed review, the fence's verdict on the right (broker-fence.jq's fence_fields under $fence,
-# the credited fence or null: the policy that refuses its use on the broker's pods, and `residual`
-# when its use on the namespace's other pods carries the fence's residual; "" and "" for any other
-# review), matched to its question by the subject and the attributes the answer echoes; or else one
-# `short` record (the pairs answered, the reviews asked, the documents) unless every principal and
-# right pair asked is answered, each once, in as many documents as reviews asked. $principals and
-# $rights each come from a file (--slurpfile), and must hold one JSON array (one_array). The lookup
-# tables of the rights by key and of the principals by subject are each built in one pass, each
-# later entry of a key over an earlier one.
 include "rec";
 include "broker-fence";
-# principal_key, of a principal asked, and answer_who, of a review's answer: the subject's user and
-# groups, joined, by which an answer is matched to its principal.
 def principal_key: "\(.user)|\(.groups | join(","))";
 def answer_who: "\(.spec.user // "")|\((.spec.groups // []) | join(","))";
 one_array($principals; "the principals") as $principals | one_array($rights; "the rights") as $rights
@@ -26,13 +7,6 @@ one_array($principals; "the principals") as $principals | one_array($rights; "th
 | (reduce $principals[] as $p ({}; .[$p | principal_key] = $p.principal)) as $names
 | ($principals | length) as $np | ($rights | length) as $nr | ($np * $nr) as $asked
 | . as $docs
-# Fast path: kubectl echoes each review in the order review-request.jq asked it (each chunk's
-# principals in blocks of $nr rights in $rights' order, with empty attribute, user and groups fields
-# omitted, and refused answers as {"allowed":false}). When every principal, subject and right key is
-# unique, every name and label holds no control character, every right key splits into six fields
-# without "|", and each block of $nr documents matches one distinct principal and every right in
-# order with no control character in evaluationError or reason, each pair asked is answered once and
-# every record's formatted text equals rec's; any other answer falls through to the general path.
 | (if length == $asked and $asked > 0
       and ($by_key | length) == $nr and ($names | length) == $np
       and all($names[]; type == "string")
@@ -89,8 +63,6 @@ one_array($principals; "the principals") as $principals | one_array($rights; "th
                    | if ($err != "" and ($err | tostring | test("[[:cntrl:]]")))
                         or ($reason != "" and ($reason | tostring | test("[[:cntrl:]]"))) then error("m")
                      else . end
-                   # The record as rec writes it, the verdict as the general path's; an allowed review
-                   # of a right whose fence fields failed falls through to the general path.
                    | "\($pname)\u001f\($rmeta[$ri][2])\u001f\(if $al then "allowed" elif $err != "" then "error" else "refused" end)\u001f\($err)\u001f\($reason)\(if $al then $rmeta[$ri][3] // error("m") else "\u001f\u001f" end)"
                  end
              ]]
@@ -109,8 +81,6 @@ one_array($principals; "the principals") as $principals | one_array($rights; "th
     else . end
     | [.[]
        | (.spec.resourceAttributes // {}) as $a
-       # String + only accepts strings once // "" rules out null and false, so it matches join("|")
-       # when all six attributes are strings/null/false and falls back to join("|") for any other type.
        | (try (($a.verb // "") + "|" + ($a.group // "") + "|" + ($a.resource // "") + "|" + ($a.subresource // "") + "|" + ($a.namespace // "") + "|" + ($a.name // ""))
           catch ([$a.verb, $a.group, $a.resource, $a.subresource, $a.namespace, $a.name] | map(. // "") | join("|"))) as $key
        | answer_who as $who
@@ -119,16 +89,11 @@ one_array($principals; "the principals") as $principals | one_array($rights; "th
        | {pair: (if $right and ($name != null or ($names | has($who))) then [$name, $key] else null end),
           row: ([($name // ""), ($right.label // ""), $verdict, (.status.evaluationError // ""), (.status.reason // "")]
                 + (if $verdict == "allowed" and $right then fence_fields($fence; $right) else ["", ""] end))}] as $answers
-    # With every principal a string, a two-level object keyed by name then right key counts distinct
-    # pairs without sorting or serializing; any non-string principal is counted as unique counts it.
     | (if all($names[]; type == "string") then
          reduce ($answers[].pair | select(. != null)) as $p ({}; .[$p[0]][$p[1]] = 0)
          | [.[] | length] | add // 0
        else [$answers[].pair | select(. != null)] | unique | length end) as $answered
     | if $answered != $asked or ($answers | length) != $asked then ["short", $answered, $asked, ($answers | length)] | rec
-      # When every asked pair is answered once, row[0] and row[1] come from $names and $by_key, row[2]
-      # is a constant verdict and row[5] and row[6] fence_fields' constants, so testing $names, $by_key
-      # labels and the non-empty errors and reasons catches any control character rec would rewrite.
       elif ([($names[] // "" | tostring), ($by_key[].label // "" | tostring),
              ($answers[].row | (.[3] | select(. != "") | tostring), (.[4] | select(. != "") | tostring))]
             | add // "" | test("[[:cntrl:]]")) then $answers[].row | rec

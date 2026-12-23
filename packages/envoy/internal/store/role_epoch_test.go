@@ -23,13 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// epochBaseTime is the starting clock reading for holder-epoch store tests.
 var epochBaseTime = time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 
-// testEpochClock is a thread-safe controllable clock for a Registry's stamps and its epochs alike:
-// a cold registry's now, which its epoch clock follows, or WithClock and WithEpochClock. It can also
-// notify a channel once Now has been read a given number of times, so tests prove a raise waited
-// on a real timer before another goroutine moves the clock past E.
 type testEpochClock struct {
 	nowUnixNano atomic.Int64
 
@@ -67,7 +62,6 @@ func (c *testEpochClock) Advance(d time.Duration) time.Time {
 	return time.Unix(0, c.nowUnixNano.Add(int64(d))).UTC()
 }
 
-// armWait returns a channel that closes once Now() has been called target times after armWait.
 func (c *testEpochClock) armWait(target int) <-chan struct{} {
 	ch := make(chan struct{})
 	c.mu.Lock()
@@ -79,9 +73,6 @@ func (c *testEpochClock) armWait(target int) <-chan struct{} {
 	return ch
 }
 
-// epochLedger tracks the revisions and epochs observed for a single role key and asserts that
-// epochs never go down and never repeat across distinct holders or raises: each raised epoch must
-// rise above the highest one seen, which already rules out a repeat.
 type epochLedger struct {
 	lastRev   uint64
 	lastEpoch uint64
@@ -133,9 +124,6 @@ func (l *epochLedger) recordNoEpoch(t *testing.T, step string, claim RoleClaim) 
 	l.lastRev = claim.Revision
 }
 
-// splitEpochGrantID verifies grantID has the exact form <decimal, no leading zero>-<32 lower hex>
-// and returns the epoch prefix and 32-char random id. It reads the form on its own rather than
-// through parseEpochGrantID, so a fault in that parser does not pass its own grants.
 func splitEpochGrantID(t *testing.T, grantID string) (uint64, string) {
 	t.Helper()
 	prefix, random, ok := strings.Cut(grantID, "-")
@@ -166,11 +154,6 @@ func epochRegistry(t *testing.T, start time.Time) (*natsgo.Conn, *Registry, *tes
 	return conn, reg, clk
 }
 
-// secondColdRegistry attaches a second cold Registry with its own clock to the buckets already
-// created on conn, standing in for a second listener serving the same NATS server. Its timers run
-// on the real clock, as the listener's do, since these rows bound their writes with real
-// deadlines: on coldRegistry's fake timer clock a claim's tries would end only with its context,
-// and leave no reserve for the rollback of a claim that wrote nothing (claimTriesContext).
 func secondColdRegistry(t *testing.T, conn *natsgo.Conn, start time.Time) (*Registry, *testEpochClock) {
 	t.Helper()
 	reg, _ := coldRegistry(t, conn)
@@ -180,8 +163,6 @@ func secondColdRegistry(t *testing.T, conn *natsgo.Conn, start time.Time) (*Regi
 	return reg, clk
 }
 
-// claimWithEpoch invokes SetRoleWithPrevious with the 3-value contract and confirms the returned
-// RoleClaim matches the record stored in the bucket.
 func claimWithEpoch(t *testing.T, reg *Registry, req RoleClaimRequest) RoleClaim {
 	t.Helper()
 	_, claim, err := reg.SetRoleWithPrevious(context.Background(), req)
@@ -195,8 +176,6 @@ func claimWithEpoch(t *testing.T, reg *Registry, req RoleClaimRequest) RoleClaim
 	return claim
 }
 
-// putAsTheBase writes a fresh baseRoleClaim directly into the role bucket, the way the previous
-// build (e6bc1bf8) grants a role when no claim stands yet.
 func putAsTheBase(t *testing.T, reg *Registry, role string, claim baseRoleClaim) {
 	t.Helper()
 	data, err := json.Marshal(claim)
@@ -210,9 +189,6 @@ func putAsTheBase(t *testing.T, reg *Registry, role string, claim baseRoleClaim)
 
 var baseRoleClaimKeys = JSONKeys(reflect.TypeFor[baseRoleClaim]())
 
-// writeAsKeepingBase writes role's claim the way a previous build that keeps claim fields it does
-// not know writes it: decoding into baseRoleClaim while keeping unknown keys, applying change, and
-// encoding back with those unknown keys intact, conditional on the read revision.
 func writeAsKeepingBase(t *testing.T, reg *Registry, role string, change func(*baseRoleClaim)) {
 	t.Helper()
 	kv := reg.roles().Legacy()
@@ -235,8 +211,6 @@ func writeAsKeepingBase(t *testing.T, reg *Registry, role string, change func(*b
 	}
 }
 
-// TestARoleClaimsEpochIsReadFromItsGrantIDElseItsBoundField verifies RoleClaim.HolderEpoch,
-// DecodeRoleClaim, BoundEpoch JSON encoding and sameGrant without starting NATS.
 func TestARoleClaimsEpochIsReadFromItsGrantIDElseItsBoundField(t *testing.T) {
 	const (
 		plainID = "0123456789abcdef0123456789abcdef"
@@ -384,7 +358,6 @@ func TestARoleClaimsEpochIsReadFromItsGrantIDElseItsBoundField(t *testing.T) {
 		})
 	}
 
-	// Additional exact-form rejections: zero epoch, upper-case hex, wrong random-id length.
 	for _, bad := range []string{
 		"0-" + plainID,
 		"1764758400000123-" + strings.ToUpper(plainID),
@@ -397,8 +370,6 @@ func TestARoleClaimsEpochIsReadFromItsGrantIDElseItsBoundField(t *testing.T) {
 		}
 	}
 
-	// BoundEpoch and BoundGrantID omit holder_epoch and holder_epoch_grant_id in JSON when zero
-	// and emit them when set.
 	noBound, err := json.Marshal(RoleClaim{HolderSessionID: "ses_a", ClaimedAt: 1000, GrantID: "1764758400000123-" + plainID})
 	if err != nil {
 		t.Fatalf("marshal without BoundEpoch: %v", err)
@@ -414,7 +385,6 @@ func TestARoleClaimsEpochIsReadFromItsGrantIDElseItsBoundField(t *testing.T) {
 		t.Fatalf("marshaled claim with BoundEpoch = %s, want holder_epoch and holder_epoch_grant_id fields", withBound)
 	}
 
-	// sameGrant compares the random id when both carry an epoch prefix.
 	a := RoleClaim{GrantID: "1764758400000100-" + plainID, ClaimedAt: 1000}
 	b := RoleClaim{GrantID: "1764758400000200-" + plainID, ClaimedAt: 1000}
 	c := RoleClaim{GrantID: "1764758400000100-fedcba9876543210fedcba9876543210", ClaimedAt: 1000}
@@ -426,9 +396,6 @@ func TestARoleClaimsEpochIsReadFromItsGrantIDElseItsBoundField(t *testing.T) {
 	}
 }
 
-// TestARoleClaimsEpochRisesOnlyWhenItsHolderChanges verifies that only a change of holder raises
-// the epoch, while registrations, reads, hand-back marks and re-claims by the holding process
-// keep it, and epochs never go down or repeat along the revisions of the key.
 func TestARoleClaimsEpochRisesOnlyWhenItsHolderChanges(t *testing.T) {
 	const (
 		role    = "legion-controller"
@@ -455,7 +422,6 @@ func TestARoleClaimsEpochRisesOnlyWhenItsHolderChanges(t *testing.T) {
 		}
 		ledger.recordRaised(t, "grant", claim)
 
-		// Soft refusal and revision-mismatch refusal both carry the standing claim's HolderEpoch.
 		_, _, err := reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
 			SessionID:        holderB,
 			MachineID:        "example-host",
@@ -632,7 +598,6 @@ func TestARoleClaimsEpochRisesOnlyWhenItsHolderChanges(t *testing.T) {
 		})
 		ledger.recordRaised(t, "holderA grant", initial)
 
-		// Clock is above E: grant takes the clock's reading without waiting.
 		clk.Advance(10 * time.Second)
 		taken := claimWithEpoch(t, reg, RoleClaimRequest{
 			SessionID:        holderB,
@@ -670,7 +635,6 @@ func TestARoleClaimsEpochRisesOnlyWhenItsHolderChanges(t *testing.T) {
 		}
 		ledger.recordRaised(t, "second processless grant", second)
 
-		// Claiming with a process over a standing processless claim also raises.
 		clk.Advance(time.Second)
 		named := claimWithEpoch(t, reg, RoleClaimRequest{
 			SessionID:        holderA,
@@ -716,7 +680,6 @@ func TestARoleClaimsEpochRisesOnlyWhenItsHolderChanges(t *testing.T) {
 		_, reg, _ := epochRegistry(t, epochBaseTime)
 		ledger := newEpochLedger()
 
-		// Clock stays at epochBaseTime (equal to E), so adoption cannot raise before ctx ends.
 		initial := claimWithEpoch(t, reg, RoleClaimRequest{
 			SessionID: holderA,
 			MachineID: "example-host",
@@ -747,10 +710,6 @@ func TestARoleClaimsEpochRisesOnlyWhenItsHolderChanges(t *testing.T) {
 	})
 }
 
-// TestARoleClaimsEpochRisesPastAReleaseAndAReap verifies that release and reap markers carry
-// Envoy-Holder-Epoch, that a raced grant retries over a marker and computes a new epoch above it,
-// that a claim waits when the clock is at or below E (and rolls back on timeout), and that under
-// a marker with no epoch header two clocks within the clock condition still rise monotonically.
 func TestARoleClaimsEpochRisesPastAReleaseAndAReap(t *testing.T) {
 	const (
 		role    = "legion-controller"
@@ -788,8 +747,6 @@ func TestARoleClaimsEpochRisesPastAReleaseAndAReap(t *testing.T) {
 			t.Fatalf("release marker header %s = %q, want %d", roleEpochHeader, got, e1)
 		}
 
-		// Start the next claim on a listener whose clock is still at e1; prove it reads the marker's
-		// epoch and waits until the clock moves past e1.
 		reg2, clk2 := secondColdRegistry(t, conn, clk1.Now())
 		waiting := clk2.armWait(4)
 		type result struct {
@@ -924,8 +881,6 @@ func TestARoleClaimsEpochRisesPastAReleaseAndAReap(t *testing.T) {
 						if read.Revision != 0 {
 							t.Errorf("try 1 read revision %d, want 0 (no message)", read.Revision)
 						}
-						// Another listener grants at clk2 (5s ahead) and immediately releases,
-						// leaving a delete marker carrying Envoy-Holder-Epoch above clk1.
 						_, cOther, err := reg2.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
 							SessionID:        holderB,
 							MachineID:        "host-2",
@@ -945,8 +900,6 @@ func TestARoleClaimsEpochRisesPastAReleaseAndAReap(t *testing.T) {
 						if _, err := reg2.Remove(context.Background(), holderB, []string{lane}, RoleReleaseAuthority{ClientInstanceID: roleClaimSecondInstance}, nil); err != nil {
 							t.Errorf("raced listener release: %v", err)
 						}
-						// Arm after try 1's hook so calls #2..#4 prove try 2 entered the clock wait
-						// over the marker regardless of whether raise runs before or after BeforeTry.
 						raced <- clk1.armWait(4)
 					}
 					return nil
@@ -998,7 +951,6 @@ func TestARoleClaimsEpochRisesPastAReleaseAndAReap(t *testing.T) {
 		e1 := c1.HolderEpoch()
 		ledger.recordRaised(t, "ahead grant", c1)
 
-		// Second listener starts 5s behind e1.
 		reg2, clk2 := secondColdRegistry(t, conn, epochBaseTime)
 		behindReads := clk2.armWait(4)
 
@@ -1025,7 +977,6 @@ func TestARoleClaimsEpochRisesPastAReleaseAndAReap(t *testing.T) {
 			t.Fatal("timed out waiting for claim to poll behind clock")
 		}
 
-		// Move clock to exactly E: still not above E, so it must keep waiting.
 		equalReads := clk2.armWait(3)
 		clk2.Set(aheadAt)
 		select {
@@ -1036,7 +987,6 @@ func TestARoleClaimsEpochRisesPastAReleaseAndAReap(t *testing.T) {
 			t.Fatal("timed out waiting for claim to keep waiting at clock == E")
 		}
 
-		// First reading strictly above E: claim takes exactly this reading.
 		firstAbove := aheadAt.Add(7 * time.Microsecond)
 		clk2.Set(firstAbove)
 
@@ -1068,9 +1018,6 @@ func TestARoleClaimsEpochRisesPastAReleaseAndAReap(t *testing.T) {
 			t.Fatalf("seed %s's interest: %v", holderB, err)
 		}
 
-		// The claim's tries leave the rollback a third of this budget (claimTriesContext), and the
-		// rollback's interest write is sent under that reserve only while more than the bus's
-		// 100 ms margin before its deadline is left (bus.KeyValue.UpdateWithin).
 		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 		defer cancel()
 		_, _, err := reg2.SetRoleWithPrevious(ctx, RoleClaimRequest{
@@ -1128,7 +1075,6 @@ func TestARoleClaimsEpochRisesPastAReleaseAndAReap(t *testing.T) {
 		} {
 			t.Run(kind.name, func(t *testing.T) {
 				conn, reg1, clk1 := epochRegistry(t, epochBaseTime)
-				// reg2's clock trails reg1's by skew (< gap).
 				reg2, clk2 := secondColdRegistry(t, conn, epochBaseTime.Add(-skew))
 				ledger := newEpochLedger()
 
@@ -1167,13 +1113,7 @@ func TestARoleClaimsEpochRisesPastAReleaseAndAReap(t *testing.T) {
 	})
 }
 
-// TestARoleClaimsEpochRisesPastARestoreAndANewRoleBucket verifies that RaiseHolderEpochs raises
-// every restored standing claim above the highest pre-restore epoch, that reads and claims after
-// the raise preserve and build on it, and that a newly created empty bucket gives epochs from
-// the clock alone with no wait.
 func TestARoleClaimsEpochRisesPastARestoreAndANewRoleBucket(t *testing.T) {
-	// recreateRoleBucket deletes envoy_roles and opens a fresh cold Registry (which recreates the
-	// empty role bucket on conn) with clock clk.
 	recreateRoleBucket := func(t *testing.T, conn *natsgo.Conn, clk *testEpochClock) *Registry {
 		t.Helper()
 		js, err := conn.JetStream()
@@ -1201,7 +1141,6 @@ func TestARoleClaimsEpochRisesPastARestoreAndANewRoleBucket(t *testing.T) {
 		backups := make([]snap, count)
 		ledgers := make(map[string]*epochLedger, count)
 
-		// Initial grants: snapshot these as the earlier backup copy.
 		for i := range count {
 			role := fmt.Sprintf("restore-role-%02d", i)
 			holder := fmt.Sprintf("ses_restore_a_%02d", i)
@@ -1223,7 +1162,6 @@ func TestARoleClaimsEpochRisesPastARestoreAndANewRoleBucket(t *testing.T) {
 			ledgers[role] = l
 		}
 
-		// Later grants before the restore raise every role further; track the highest epoch before restore.
 		clk.Advance(time.Second)
 		var highestBefore uint64
 		for i := range count {
@@ -1241,8 +1179,6 @@ func TestARoleClaimsEpochRisesPastARestoreAndANewRoleBucket(t *testing.T) {
 			}
 		}
 
-		// Restore: recreate the bucket and put the earlier backup records back, then advance clock
-		// past the highest pre-restore epoch (the clock condition on a restore).
 		clk.Advance(time.Second)
 		restored := recreateRoleBucket(t, conn, clk)
 		for _, b := range backups {
@@ -1375,8 +1311,6 @@ func TestARoleClaimsEpochRisesPastARestoreAndANewRoleBucket(t *testing.T) {
 			}
 		}
 
-		// New empty bucket: clock stands fixed past highestBefore; E is 0 so each grant takes the
-		// clock reading immediately with no wait.
 		freshAt := clk.Advance(time.Second)
 		fresh := recreateRoleBucket(t, conn, clk)
 		for i, role := range roles {
@@ -1399,8 +1333,6 @@ func TestARoleClaimsEpochRisesPastARestoreAndANewRoleBucket(t *testing.T) {
 	})
 }
 
-// TestARoleClaimsEpochSurvivesThePreviousBuildsWrites exercises every interaction between this
-// build and the previous build (e6bc1bf8, using writeAsTheBase and baseRoleClaim).
 func TestARoleClaimsEpochSurvivesThePreviousBuildsWrites(t *testing.T) {
 	const (
 		role    = "legion-controller"
@@ -1471,8 +1403,6 @@ func TestARoleClaimsEpochSurvivesThePreviousBuildsWrites(t *testing.T) {
 		}
 		ledger.recordRaised(t, "this build binds epoch", c2)
 
-		// This build's next renewal of the same claim keeps the epoch it bound: only a change of
-		// holder raises one, and a bound epoch is this grant's.
 		clk.Advance(beat)
 		if renewal, err := renewRoleClaims(t, reg, holderA, roleClaimInstance); err != nil || len(renewal.Renewed) != 1 {
 			t.Fatalf("this build's next renewal: %+v, %v", renewal, err)
@@ -1516,7 +1446,6 @@ func TestARoleClaimsEpochSurvivesThePreviousBuildsWrites(t *testing.T) {
 		})
 		ledger.recordRaised(t, "head grant", c1)
 
-		// Previous build grants the same holder a fresh record with a plain 32-hex id.
 		t1 := clk.Advance(beat)
 		plainID := id.New()
 		writeAsTheBase(t, reg, role, func(claim *baseRoleClaim) {
@@ -1534,7 +1463,6 @@ func TestARoleClaimsEpochSurvivesThePreviousBuildsWrites(t *testing.T) {
 		}
 		ledger.recordNoEpoch(t, "previous build grant to same holder", c2)
 
-		// This build's next renewal binds a higher epoch than c1's.
 		t2 := clk.Advance(beat)
 		if renewal, err := renewRoleClaims(t, reg, holderA, roleClaimInstance); err != nil || len(renewal.Renewed) != 1 {
 			t.Fatalf("binding renewal after previous build grant: %+v, %v", renewal, err)
@@ -1558,7 +1486,6 @@ func TestARoleClaimsEpochSurvivesThePreviousBuildsWrites(t *testing.T) {
 		})
 		ledger.recordRaised(t, "head grant", c1)
 
-		// Previous build deletes with today's Delete (no Envoy-Holder-Epoch header).
 		if err := reg.roles().Delete(role, natsgo.LastRevision(c1.Revision)); err != nil {
 			t.Fatalf("previous build delete: %v", err)
 		}
@@ -1591,7 +1518,6 @@ func TestARoleClaimsEpochSurvivesThePreviousBuildsWrites(t *testing.T) {
 		})
 		ledger.recordRaised(t, "head processless grant", c1)
 
-		// Rollout gap a: the previous build adopts by writing ClientInstanceID and keeping GrantID verbatim.
 		t1 := clk.Advance(beat)
 		writeAsTheBase(t, reg, role, func(claim *baseRoleClaim) {
 			claim.ClientInstanceID = roleClaimInstance
@@ -1652,7 +1578,6 @@ func TestARoleClaimsEpochSurvivesThePreviousBuildsWrites(t *testing.T) {
 		c1 := storedRoleClaim(t, reg, role)
 		ledger.recordNoEpoch(t, "keeping build initial grant", c1)
 
-		// This build renews holderA's claim, binding epoch E to plainID1.
 		t1 := clk.Advance(beat)
 		if renewal, err := renewRoleClaims(t, reg, holderA, roleClaimInstance); err != nil || len(renewal.Renewed) != 1 {
 			t.Fatalf("this build's binding renewal: %+v, %v", renewal, err)
@@ -1664,8 +1589,6 @@ func TestARoleClaimsEpochSurvivesThePreviousBuildsWrites(t *testing.T) {
 		}
 		ledger.recordRaised(t, "this build binds epoch E", c2)
 
-		// The keeping build renews holderA's claim (same grant_id, unknown keys kept):
-		// this build reads E unchanged.
 		t2 := clk.Advance(beat)
 		writeAsKeepingBase(t, reg, role, func(claim *baseRoleClaim) {
 			claim.RenewedAt = t2.UnixMilli()
@@ -1676,8 +1599,6 @@ func TestARoleClaimsEpochSurvivesThePreviousBuildsWrites(t *testing.T) {
 		}
 		ledger.recordSame(t, "keeping build renewal preserves epoch E", c3, true)
 
-		// The keeping build grants the role to holderB with a new plain grant_id,
-		// carrying the unknown keys (holder_epoch and holder_epoch_grant_id) over.
 		t3 := clk.Advance(beat)
 		plainID2 := id.New()
 		writeAsKeepingBase(t, reg, role, func(claim *baseRoleClaim) {
@@ -1696,9 +1617,6 @@ func TestARoleClaimsEpochSurvivesThePreviousBuildsWrites(t *testing.T) {
 		}
 		ledger.recordNoEpoch(t, "keeping build grant to another session", c4)
 
-		// This build's next renewal of holderB must bind an epoch strictly above E even
-		// when the renewing listener's clock starts behind E (proving the floor counts
-		// the copied holder_epoch, not only HolderEpoch() which is 0).
 		reg2, clk2 := secondColdRegistry(t, conn, t1.Add(-5*time.Millisecond))
 		waiting := clk2.armWait(4)
 		type renewRes struct {
@@ -1748,7 +1666,6 @@ func TestARoleClaimsEpochSurvivesThePreviousBuildsWrites(t *testing.T) {
 		}
 		boundE := uint64(t1.UnixMicro())
 
-		// Keeping build grants over the bound claim, copying holder_epoch E onto plainID2.
 		plainID2 := id.New()
 		writeAsKeepingBase(t, reg, role, func(claim *baseRoleClaim) {
 			*claim = baseRoleClaim{
@@ -1760,7 +1677,6 @@ func TestARoleClaimsEpochSurvivesThePreviousBuildsWrites(t *testing.T) {
 			}
 		})
 
-		// RaiseHolderEpochs on a registry whose clock is behind E must wait past E.
 		raiser, raiseClk := secondColdRegistry(t, conn, t1.Add(-5*time.Millisecond))
 		raiseWaiting := raiseClk.armWait(4)
 		raiseDone := make(chan struct {
@@ -1793,7 +1709,6 @@ func TestARoleClaimsEpochSurvivesThePreviousBuildsWrites(t *testing.T) {
 			t.Fatalf("after RaiseHolderEpochs: %+v, want HolderEpoch %d and BoundGrantID %q on grant_id %q", raised, raisedE, plainID2, plainID2)
 		}
 
-		// Keeping build grants again onto plainID3, copying raisedE onto a new grant.
 		plainID3 := id.New()
 		writeAsKeepingBase(t, reg, role, func(claim *baseRoleClaim) {
 			*claim = baseRoleClaim{
@@ -1808,7 +1723,6 @@ func TestARoleClaimsEpochSurvivesThePreviousBuildsWrites(t *testing.T) {
 			t.Fatalf("after second keeping grant: %+v, want HolderEpoch 0 and copied BoundEpoch %d", stood, raisedE)
 		}
 
-		// A grant by this build on a registry whose clock is behind raisedE must wait past raisedE.
 		granter, grantClk := secondColdRegistry(t, conn, raisedAt.Add(-5*time.Millisecond))
 		grantWaiting := grantClk.armWait(4)
 		grantDone := make(chan struct {
@@ -1864,8 +1778,6 @@ func TestARoleClaimsEpochSurvivesThePreviousBuildsWrites(t *testing.T) {
 		}
 		boundE := uint64(t1.UnixMicro())
 
-		// Keeping build grants over the bound claim to holderB with a new plain grant_id,
-		// copying holder_epoch E and holder_epoch_grant_id plainID1 over.
 		plainID2 := id.New()
 		writeAsKeepingBase(t, reg, role, func(claim *baseRoleClaim) {
 			*claim = baseRoleClaim{
@@ -1880,7 +1792,6 @@ func TestARoleClaimsEpochSurvivesThePreviousBuildsWrites(t *testing.T) {
 			t.Fatalf("after keeping grant: %+v, want HolderEpoch 0 and copied BoundEpoch %d", stood, boundE)
 		}
 
-		// This build's release of holderB's claim must leave Envoy-Holder-Epoch == E on the marker.
 		if _, err := reg.Remove(context.Background(), holderB, []string{contracts.RoleTopicPrefix + role}, RoleReleaseAuthority{ClientInstanceID: roleClaimSecondInstance}, nil); err != nil {
 			t.Fatalf("release holderB's claim: %v", err)
 		}
@@ -1889,7 +1800,6 @@ func TestARoleClaimsEpochSurvivesThePreviousBuildsWrites(t *testing.T) {
 			t.Fatalf("marker after release = (%+v, %v), want LeaderMarker with %s=%d", marker, err, roleEpochHeader, boundE)
 		}
 
-		// The next grant on a registry whose clock is behind E must wait past E and rise above E.
 		granter, grantClk := secondColdRegistry(t, conn, t1.Add(-5*time.Millisecond))
 		waiting := grantClk.armWait(4)
 		done := make(chan struct {
@@ -1925,7 +1835,6 @@ func TestARoleClaimsEpochSurvivesThePreviousBuildsWrites(t *testing.T) {
 			t.Fatalf("grant after release wrote epoch %d, want %d (> %d)", got.claim.HolderEpoch(), afterE.UnixMicro(), boundE)
 		}
 
-		// Also verify the reaper's releaseReadExpiredRoleClaim preserves a copied holder_epoch on its marker.
 		plainID3 := id.New()
 		putAsTheBase(t, reg, role, baseRoleClaim{
 			HolderSessionID:  holderA,
@@ -1961,9 +1870,6 @@ func TestARoleClaimsEpochSurvivesThePreviousBuildsWrites(t *testing.T) {
 	})
 }
 
-// TestTwoClaimsAtOnceNeverShareAnEpoch runs two registries against a three-server NATS cluster
-// with a three-replica role bucket, synchronising both claims through a barrier in BeforeTry at
-// one clock reading so both read the exact same standing record.
 func TestTwoClaimsAtOnceNeverShareAnEpoch(t *testing.T) {
 	cluster := testnats.StartCluster(t, 3)
 	clk := newTestEpochClock(epochBaseTime)
@@ -2052,11 +1958,6 @@ func TestTwoClaimsAtOnceNeverShareAnEpoch(t *testing.T) {
 		chA := run("A", regA, holderA, "host-a", roleClaimInstance)
 		chB := run("B", regB, holderB, "host-b", roleClaimSecondInstance)
 
-		// The loser of the CAS at seeded.Revision reads the winner's claim again and waits because
-		// the shared clock is still at e1. The clock moves once it has been read 8 times past the
-		// barrier; armWait counts every read of the one clock both registries share, stamps
-		// included, so this row does not show that the loser waited: the row of a claim over a
-		// record whose epoch is ahead of the clock does.
 		waiting := testwait.Receive(t, "both claims arriving at the barrier", armed)
 		testwait.Receive(t, "eight reads of the shared clock past the barrier", waiting)
 		t2 := t1.Add(100 * time.Microsecond)
@@ -2208,9 +2109,6 @@ func TestTwoClaimsAtOnceNeverShareAnEpoch(t *testing.T) {
 			Soft:             true,
 			Supersedable:     []string{seed},
 			BeforeTry: func(_ context.Context, read RoleClaim) error {
-				// The same session and process claims through the other member after this claim
-				// raised its own epoch, on a clock a millisecond later, so the record that lands
-				// and the record this claim built carry two different epochs.
 				clk.Advance(time.Millisecond)
 				_, landed, landErr = regB.SetRoleWithPrevious(testwait.Context(t), RoleClaimRequest{
 					SessionID:        holder,

@@ -31,6 +31,7 @@ go_library(
 
 go_test(
     name = "transform_test",
+    size = "medium",  # keep
     srcs = [
         "bazelformat_internal_test.go",
         "goextract_test.go",
@@ -44,7 +45,7 @@ go_test(
         "typescript_test.go",
     ],
     data = glob(["testdata/**"]),
-    deadline = 900,  # keep
+    deadline = 300,  # keep
     embed = [":transform"],
     tags = [
         "no-sandbox",

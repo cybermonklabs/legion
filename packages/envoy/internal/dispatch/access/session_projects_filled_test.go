@@ -15,27 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// TestAnOpenViewerReadsNoOtherSessionWhileTheFillIsUnfinished: session_projects places every
-// session in the projects it acted in only once the backfill a later slice adds has written
-// session_projects_filled's row. Before that - after migration
-// 20261116081157_session_projects_proven, and while that backfill's reset refills a
-// deployment that already holds a private project - a session that acted in a private project may
-// have no row placing it there, and the open arm, which refuses only a session a row places in a
-// project the viewer does not see, would show it. So while the marker is absent and a project is
-// private, an open viewer reads no session but its own, and no conversation that names another;
-// once the marker is written it reads every session no row places in a project it does not see,
-// one with no row by its listener record (SessionClause). With no private project nothing changes
-// (R9).
 func TestAnOpenViewerReadsNoOtherSessionWhileTheFillIsUnfinished(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
-	// ses_pub acted in PUB and its pair is recorded; ses_unrecorded acted in PRIV before the fill
-	// reached its event, so no row places it anywhere yet, and the listener lists it with a
-	// credential that names PUB ("projects":["PUB"]: a record with no projects key names no list,
-	// and passes no open viewer while a project is private, filled or not). The record names a
-	// project because PartyClause holds a session party to the content rule too
-	// (SessionContentClause), which passes a listed session only when its list names a project or
-	// it wrote in one; [] would pass SessionClause and fail the conversation for that reason alone.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into session_projects (session_id, project_key) values ('ses_pub', 'PUB');
 		insert into route_roster (answered, sessions, sent_at, expires_at)
@@ -117,20 +99,6 @@ func TestAnOpenViewerReadsNoOtherSessionWhileTheFillIsUnfinished(t *testing.T) {
 	}
 }
 
-// TestARestrictedViewerReadsNoOtherSessionWhileTheFillIsUnfinished: the reset of the backfill a
-// later slice adds empties session_projects and its marker and refills the pairs one by one, so in the
-// middle of a refill a session can hold its pair in a project the viewer sees and not yet its pair
-// in a private project the viewer does not see. The arm of a viewer that is not open trusted the
-// pairs as the open arm, before it waited for the marker, did not: so while a project is private
-// and the marker is absent, bob, a restricted member who sees PRIV alone, and bob's token that
-// lists PRIV each read no session but bob's own - not ses_refilled, whose PRIV pair is back and
-// whose OTHER pair is not, nor ses_listed, which has no pair and a listener record naming PRIV (the
-// arm of a restricted viewer that reads a listed record). Once the marker is written both read
-// them again, and with no private project both read them by their pairs and records alone, marker
-// or none (R9).
-//
-// Control: SessionClause passing the marker for an open viewer alone, as it did, and bob reads
-// ses_refilled and ses_listed while the refill is unfinished.
 func TestARestrictedViewerReadsNoOtherSessionWhileTheFillIsUnfinished(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
@@ -215,11 +183,6 @@ func TestARestrictedViewerReadsNoOtherSessionWhileTheFillIsUnfinished(t *testing
 	}
 }
 
-// TestTheFillMarkerIsReadOncePerStatement: SessionClause's read of session_projects_filled names no
-// column of the row it tests, so the statement reads it once (an InitPlan), not once per row. A
-// read over fifty sessions, for an open viewer (alice) and for one that is not open (bob) of a
-// deployment that holds a private project, both with the marker and without it, scans
-// session_projects_filled in one loop.
 func TestTheFillMarkerIsReadOncePerStatement(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
@@ -244,9 +207,6 @@ func TestTheFillMarkerIsReadOncePerStatement(t *testing.T) {
 	}
 }
 
-// planLoops explains sql, run with args, and answers how many of its plan's nodes scan relation and
-// how many loops they ran in all, reading the plan through explaintest. A plan that scans relation
-// nowhere fails the test, since a count over it would measure nothing.
 func planLoops(t *testing.T, q store.Queryer, relation, sql string, args ...any) (scans, total int) {
 	t.Helper()
 	var raw []byte
@@ -268,21 +228,6 @@ func planLoops(t *testing.T, q store.Queryer, relation, sql string, args ...any)
 	return scans, total
 }
 
-// TestTheListenerRecordUsesItsPrimaryKey: SessionClause asks session_clause_visible about every row
-// its own SQL does not answer, and Postgres plans and runs that function's statement once a call,
-// never in the plan of the statement that binds the clause, so what a call reads is read as it
-// runs (functionCalls, auto_explain's plans of nested statements). For a read over fifty
-// sessions none of which has a pair, by an open viewer and by one that is not open, of a
-// deployment that holds a private project and has filled session_projects, the clause calls it
-// once a session, and each call reads route_roster_session_projects through its primary key,
-// keyed on id, in no node more than once. With no private project an open viewer's read calls it
-// not at all (R9). The function sets nothing for its calls (no SET clause, so no call saves and
-// restores a search_path): it names each table by its schema.
-//
-// Controls: drop route_roster_session_projects_pkey on the connection the read runs on, and each
-// call reads the projection by a sequential scan, which the test names as a search of no
-// route_roster_session_projects_pkey; take the open viewer's arm out of SessionClause's own SQL,
-// and the read with no private project makes fifty calls under each mode, which the test names.
 func TestTheListenerRecordUsesItsPrimaryKey(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
@@ -349,26 +294,8 @@ func TestTheListenerRecordUsesItsPrimaryKey(t *testing.T) {
 	}
 }
 
-// planModes are the plan_cache_mode values each caller of functionCalls runs its read under.
-// PostgreSQL 18 plans a function's statement with its argument values substituted (a custom plan)
-// and can move it to a plan made without them (a generic plan): a custom plan folds what the
-// arguments decide, so a call's plan can read no table at all, and a generic plan keeps every arm
-// of the body. A count of calls must hold under both, so each caller asserts it under each.
 var planModes = []string{"force_custom_plan", "force_generic_plan"}
 
-// functionCalls runs sql with args on a connection of its own, with sequential scans off and
-// plan_cache_mode set to mode, on which auto_explain sends the client, as a notice, the analyzed
-// plan of every statement the connection runs, those a function runs included, and answers the
-// plan of each statement other than sql: each call of the rule function the read's clause asks,
-// session_clause_visible for SessionClause and session_content_visible for SessionContentClause.
-// Nothing else in these reads runs a statement of its own: besides the rule function, which
-// Postgres never inlines, since its body holds subqueries, the clauses' SQL and both functions'
-// bodies call only built-in functions and operators. So a call is known by being a statement of
-// its own, and not by its text or by what its plan reads: a stored (SQL-standard) body gives
-// auto_explain no query text, since the executor hands it the function's prosrc, which is empty
-// for such a body, and under a custom plan the arguments can fold session_clause_visible's CASE to
-// a Result that reads no table. A connection that sent no plan of sql itself fails the test, since
-// its silence about the calls would then say nothing.
 func functionCalls(t *testing.T, database *store.Store, mode, sql string, args ...any) []json.RawMessage {
 	t.Helper()
 	ctx := context.Background()

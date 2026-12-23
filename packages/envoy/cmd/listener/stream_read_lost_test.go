@@ -18,25 +18,9 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// registrationBehindALostStreamRead bounds a registration whose consumer create joins the stream's
-// state behind a read the server never answers: the session consumers' 250 ms overlap bound
-// (internal/bus, stream_state.go), the registration's own calls and room for a loaded test
-// machine, against the 5 s that lost read takes to time out. It has no room for the node's disk:
-// the row's server keeps its store in memory, and the handler's log line goes nowhere.
 const registrationBehindALostStreamRead = time.Second
 
-// A session's restart whose read of the notification stream's state is lost holds no other
-// session's registration. Session A's restart at its ack floor (bus.SessionConsumers.RestartAtFloor,
-// the call a relay restart makes) sends the stream info every session's consumer calls share, and
-// the relay drops it on a connection that stays up, so nothing answers it for its whole 5 s. Session
-// B then registers for the first time: its consumer create joins the next read of the stream's
-// state, which starts once A's has been out the overlap bound, so B is answered 200 well inside the
-// registration's 3.5 s store budget. Behind A's whole 5 s, that budget would run out, and B would be
-// answered 503 although nothing was wrong with B or with the bus.
-// Every client of the row reaches a server of its own whose store is in memory
-// (testnats.StartOnMemoryFilesystem), and the handler logs to io.Discard, so the bound holds B's
-// wait behind A's read and the registration's own calls, not the node's disk under the consumer's
-// files the server writes or under the handler's line to stderr.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // the registration must answer in 1 s, 750 ms past its overlap bound.
 func TestARegistrationBehindAnotherSessionsLostStreamReadIsAnswered(t *testing.T) {

@@ -13,16 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The next boot starts a claim the project release stopped of an issue in the workflow only where
-// the issue's tree runs (workflow's startReleaseStopped), and the release's line of each claim it
-// stops says so (bootLeaves): the boot leaves a claim of a tree that lingers or waits in the line
-// to the re-admission or the promotion that starts it. So a delivery for such a claim waits for no
-// start of the boot's (bootStartComing, inRunningTree). Here the claim is of a root that waits in
-// the line, re-admitted inside its linger while its tree's lifecycle still stands open
-// (record.QueuedRoot), which the lifecycle alone would read as a tree that runs. Its delivery does
-// not wait for the boot's start (bootStartWait), and meets the rule for a role nobody holds, as a
-// delivery for a claim no release stopped does (nobodyHolds). The control is the same claim of
-// that root at work in the tree that runs, whose delivery waits for the boot's start.
 func TestADeliveryForAStoppedClaimOfARootThatWaitsInTheLineWaitsForNoBootStart(t *testing.T) {
 	t.Parallel()
 	working := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
@@ -33,9 +23,7 @@ func TestADeliveryForAStoppedClaimOfARootThatWaitsInTheLineWaitsForNoBootStart(t
 		for _, root := range []struct {
 			name  string
 			issue record.Issue
-			// runs is whether the root's tree runs, and so whether the boot starts the claim and
-			// the delivery waits for that start.
-			runs bool
+			runs  bool
 		}{
 			{"a root at work in a tree that runs", working, true},
 			{"a root that waits in the line", queued, false},

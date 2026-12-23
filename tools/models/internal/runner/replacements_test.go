@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
 
-// Only the base suite needs the checkout for its opt-in real Apalache test.
-// The nested command test under Bazel reads its own tree of declared inputs.
 func TestMain(m *testing.M) {
 	if os.Getenv("LEGION_TEST_CHECKOUT") != "" {
 		os.Exit(testwait.Run(m))
@@ -88,8 +86,6 @@ func TestActualNestedModelCommand(t *testing.T) {
 	}
 }
 
-// A fault may retarget only a relative link. The refusal comes before the copy
-// and names the link, instead of a NORESULT from inside the copy.
 func TestFaultRefusesAbsoluteLinkRetarget(t *testing.T) {
 	s, m := replacementFixture(t)
 	file(t, s.Root, "lib-two/go.mod", "module example.com/lib\ngo 1.23\n")

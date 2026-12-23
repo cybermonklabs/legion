@@ -8,27 +8,18 @@ import (
 	"time"
 )
 
-// PassInterval is how often Dispatch's reader looks for records whose read is due.
 const PassInterval = 5 * time.Second
 
-// RepositoryResolver resolves every canonical repository matching a subscription topic.
 type RepositoryResolver func(context.Context, PullRequest) ([]PullRequest, error)
 
-// Reader is Dispatch's half: it reads GitHub for each record whose read is due and writes the
-// answer. Each read runs under a claim on its record (Record.Take), so two Dispatch processes never
-// read one pull request at once, and a reader that stops mid-read holds no one off past ClaimWait.
 type Reader struct {
-	// Bucket binds the bucket for one pass, and fails while NATS is not connected.
-	Bucket func() (Bucket, error)
-	GitHub GitHub
-	Now    func() time.Time
-	Log    *slog.Logger
-	// NewResolver starts an authoritative catalog snapshot shared by this pass's discoveries.
+	Bucket      func() (Bucket, error)
+	GitHub      GitHub
+	Now         func() time.Time
+	Log         *slog.Logger
 	NewResolver func() RepositoryResolver
 }
 
-// Pass reads every record whose read is due, QueryChunk pull requests of one repository to a
-// query, and answers when the next pass is due.
 func (r *Reader) Pass(ctx context.Context) time.Time {
 	now := r.now()
 	next := now.Add(PassInterval)
@@ -77,7 +68,6 @@ func (r *Reader) Pass(ctx context.Context) time.Time {
 			}
 		}
 		if err == nil {
-			// Every canonical read is durable before discovery is marked complete.
 			_, _, err = update(b, rec.PullRequest, false, func(current *Record) error {
 				if current.OwedSeq == rec.OwedSeq {
 					current.Resolved = true
@@ -105,7 +95,6 @@ func (r *Reader) Pass(ctx context.Context) time.Time {
 	return next
 }
 
-// dueChunks groups the due records by repository, at most QueryChunk to a group, in key order.
 func dueChunks(recs []Record, now time.Time) [][]PullRequest {
 	byRepo := map[[2]string][]PullRequest{}
 	var repos [][2]string
@@ -145,8 +134,6 @@ func compareNumbers(a, b string) int {
 	return 0
 }
 
-// readChunk claims each pull request of chunk, reads the claimed ones in one query and writes each
-// answer; a pull request GitHub did not answer waits LadderWait.
 func (r *Reader) readChunk(ctx context.Context, b Bucket, chunk []PullRequest) error {
 	ctx, cancel := context.WithTimeout(ctx, ClaimWait-5*time.Second)
 	defer cancel()
@@ -192,7 +179,6 @@ func (r *Reader) readChunk(ctx context.Context, b Bucket, chunk []PullRequest) e
 	return errors.Join(errs...)
 }
 
-// take claims p's record for a read at now, when its read is due, and answers the claim.
 func take(b Bucket, p PullRequest, now time.Time) (Claim, bool, error) {
 	var claim Claim
 	_, taken, err := update(b, p, false, func(r *Record) error {
@@ -205,9 +191,6 @@ func take(b Bucket, p PullRequest, now time.Time) (Claim, bool, error) {
 	return claim, taken, err
 }
 
-// apply writes answer a, read under claim, to its record at now, and reports whether it decided an
-// event. A record whose claim is no longer claim (it expired, and another reader took the record)
-// takes nothing from this read.
 func apply(b Bucket, a Answer, claim Claim, now time.Time) (bool, error) {
 	var decided bool
 	a.Seq = claim.Seq
@@ -221,7 +204,6 @@ func apply(b Bucket, a Answer, claim Claim, now time.Time) (bool, error) {
 	return decided, err
 }
 
-// fail ends a read under claim that GitHub did not answer.
 func fail(b Bucket, p PullRequest, claim Claim, now time.Time) error {
 	_, _, err := update(b, p, false, func(r *Record) error {
 		if r.Claim == nil || *r.Claim != claim {

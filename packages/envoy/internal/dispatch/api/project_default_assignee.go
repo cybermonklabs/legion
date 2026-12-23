@@ -12,40 +12,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A project's default assignee is the last step of the chain that decides who a question
-// reaches (askedOfPersonExpression and defaultAssignee, issue_assignee.go): it names a person by
-// lowercase email, and every project names one — the column refuses nothing
-// (store/migrations/20261111210103_projects_default_assignee_not_null.up.sql). Reading the
-// defaults needs the `person` scope. Moving one is a write of a setting, so it needs the
-// `settings` scope, as every such write does: no credential the deployment configured — the
-// shared token, a pod's — holds it, and a person gives it to a token only by naming it. The only
-// agent-visible effect is the assignee a create comes back with.
-//
-// Nothing here clears a default: a project always names somebody, so the write below moves the
-// default from one person to another and refuses a body that names none.
-
 type projectDefaultAssignee struct {
 	Project  string `json:"project"`
 	Assignee string `json:"assignee"`
 }
 
-// projectDefaultAssigneeUpdated is the payload of settings.project_default_assignee.updated:
-// the stored row, plus the people whose lists the move changed. A project's default is the last
-// step of the chain that decides who a question reaches (askedOfPersonExpression), so moving it
-// takes questions with no explicit recipient on an unassigned issue out of one person's Inbox
-// and puts them into the other's, as a hand-on moves one row (api/ask_asked_of.go, which
-// names its pair through movedLogins). ThreadLogins is the previous default and the new one,
-// sorted and named once, and never null: a write that moved nothing between two people - a PUT
-// naming the person the project already defaults to - names that one person once, since
-// movedLogins carries each login no more than once.
 type projectDefaultAssigneeUpdated struct {
 	projectDefaultAssignee
 	ThreadLogins []string `json:"thread_logins"`
 }
 
-// listProjectDefaultAssignees answers every project with the person it defaults to, by project
-// key: the Settings page's one read. Every project is listed, because every project names a
-// default, and no project at all is an empty list, never null.
 func (s *server) listProjectDefaultAssignees(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.actingPerson(w, r); !ok {
 		return
@@ -71,25 +47,10 @@ func (s *server) listProjectDefaultAssignees(w http.ResponseWriter, r *http.Requ
 	WriteJSON(w, http.StatusOK, defaults)
 }
 
-// projectDefaultAssigneeInput is the body of PUT /api/v1/projects/{key}/default-assignee.
 type projectDefaultAssigneeInput struct {
-	// Assignee is required and names a person: a body whose assignee is absent, null or blank
-	// is refused (400 INVALID_PROJECT, putProjectDefaultAssignee below), because a project
-	// always names the person its unowned work lands on.
 	Assignee string `json:"assignee" required:"true"`
 }
 
-// putProjectDefaultAssignee moves a project's default assignee to another person. The route needs
-// the settings scope (its declaration's OAuthScopes), and the write records its writer as every
-// write of a setting does (settingsWriter). Nothing clears a default: a body whose assignee is
-// absent, null or blank is refused (400 INVALID_PROJECT), so neither a PUT of `{}` nor one of
-// `{"assignee": null}` can leave a project naming nobody. A login that is not a person who has
-// signed in is refused here (400 ASSIGNEE_NOT_ALLOWED) so a typo never becomes a stored
-// default; a default left stale later by a restore or a direct write is still what a create
-// and a question read, since the chain's last step reads the column as it stands.
-//
-// The event it appends names both people the move carried rows between
-// (projectDefaultAssigneeUpdated), so each of their open Inboxes refreshes.
 func (s *server) putProjectDefaultAssignee(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.settingsWriter(w, r, nil)
 	if !ok {
@@ -125,14 +86,7 @@ func (s *server) putProjectDefaultAssignee(w http.ResponseWriter, r *http.Reques
 	WriteJSON(w, http.StatusOK, projectDefaultAssignee{Project: key, Assignee: assignee})
 }
 
-// allowedDefaultAssignee is the login a write of a project's default assignee stores for the
-// value it was sent in member, or false once it has written the refusal: a value that is blank is
-// 400 INVALID_PROJECT, and one that is no person who has signed in 400 ASSIGNEE_NOT_ALLOWED
-// (allowedLogin). PUT /api/v1/projects/{key}/default-assignee (assignee) and PATCH
-// /api/v2/projects/{key} (default_assignee) hold the value to it alike.
 func (s *server) allowedDefaultAssignee(w http.ResponseWriter, r *http.Request, member, sent string) (string, bool) {
-	// encoding/json leaves the string empty for an absent key and for a null alike, and both
-	// are the same refusal: a project names a person or the write does not happen.
 	if strings.TrimSpace(sent) == "" {
 		writeError(w, r, apicode.InvalidProject,
 			member+" is required: a project always names the person its unowned work lands on, "+
@@ -147,20 +101,7 @@ func (s *server) allowedDefaultAssignee(w http.ResponseWriter, r *http.Request, 
 	return assignee, true
 }
 
-// writeProjectDefaultAssignee moves the project key's default assignee to assignee in tx and
-// appends settings.project_default_assignee.updated, answering the event for the caller to publish
-// once tx commits. An unknown project is pgx.ErrNoRows, before anything is written.
 func (s *server) writeProjectDefaultAssignee(ctx context.Context, tx pgx.Tx, actor model.Actor, key, assignee string) (model.Event, error) {
-	// The project's owner lock before its row's update, as every projects writer takes them
-	// (createIssue, lockEventOwner): taking the row first and the lock at the append below would
-	// wait, holding the row, on a create that holds the lock and waits for the row. The default
-	// this write moves from is read under that lock, in the statement after it
-	// (store.LockOwnerAndRead), in the transaction that replaces it: every writer of the default
-	// takes this lock first, so two of these at once name the pair each really moved, and no row
-	// lock is taken for it - the lock assigns no transaction id, and the update below is the
-	// first statement that writes. An unknown project is 404 NOT_FOUND on /api/v1 (pgx.ErrNoRows,
-	// writeHandlerError); PATCH /api/v2/projects/{key} reads the project before it calls this
-	// (patchProjectV2) and refuses an unknown one there.
 	var previous string
 	if err := store.LockOwnerAndRead(ctx, tx, store.ProjectOwner(key), `
 		select default_assignee from projects where key = $1

@@ -9,16 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// An early refusal is an unawaited refusal of the send in flight, named by its request id, that
-// reaches the machine before that send's outcome does (Machine.refusedEarly). The outcome comes
-// from the send's goroutine, after its write of the send's result to the worker lane where it makes
-// one, and the refusal from the stream's queue, so the refusal can be first. These tests hold the
-// outcome back and hand the machine the refusal first, and the other way round, and want the same
-// decision in both orders.
-
-// holdSendOutcome holds the outcome of h's next send at Machine.sendAsked, the moment that, in the
-// daemon, follows the goroutine's write of the send's result to the worker lane. waitAsked returns
-// once the send's goroutine is held there, and release lets the outcome reach the machine.
 func holdSendOutcome(t *testing.T, h *harness) (waitAsked, release func()) {
 	t.Helper()
 	asked, outcome := make(chan struct{}), make(chan struct{})
@@ -35,10 +25,6 @@ func holdSendOutcome(t *testing.T, h *harness) (waitAsked, release func()) {
 	return waitAsked, func() { close(outcome) }
 }
 
-// refuseUnawaited hands h's machine an unawaited refusal of the last send gated carried, of
-// delivery sent, with outcome, on the connection later connections after the send's own. It goes
-// straight to the machine: the harness's own post waits for every goroutine of the machine, a send
-// held by holdSendOutcome among them.
 func refuseUnawaited(t *testing.T, h *harness, gated *gatedConn, sent string, outcome runtime.Outcome, later uint64) {
 	t.Helper()
 	if err := h.m.Handle(h.ctx, StreamLateRefusal{Claim: testToken, DeliveryID: sent, SendID: gated.lastSend().ID,
@@ -47,36 +33,14 @@ func refuseUnawaited(t *testing.T, h *harness, gated *gatedConn, sent string, ou
 	}
 }
 
-// The refusal of the held send (TestARefusalOfThePromptTheHandoffHeldTakesTheTaskBackAtOnce),
-// reaching the machine before the send's outcome does: Oh My Pi refused the prompt once the handoff
-// ended, before the send's goroutine handed its outcome over. Before the outcome the send is no held
-// prompt yet, so the refusal is kept for it (Machine.refusedEarly), and the outcome that keeps the
-// send as the held prompt reads it as that prompt's refusal (refused, readRefusedEarly): the task
-// goes back unread at once, as when the refusal comes after the outcome (the rows "after the
-// outcome"). The task keeps its one delivery id across the take-back (Delivery), so what tells the
-// take-back is the held prompt answered, the charge or the busy turn, and no wait for the held
-// prompt's turn left. A refusal the fence dropped for coming first would leave the task to that
-// wait, which sends it again only once the wait runs out. A refusal read while the
-// machine's compaction still runs finds the claim working, so it is the agent's busy answer
-// whatever its code (agentRefusalOutcome), and charged nothing, in either order. The row "marked"
-// sets the task's read mark to its own id by hand: no path is known to leave it so while a send is
-// in flight (the shim answers a restart's re-send of an acknowledged task itself), but the fence
-// would admit a refusal of that id as the one naming the mark, so it keeps a refusal of the send in
-// flight before that check, and the order decides nothing in that state either.
 func TestARefusalOfTheHeldSendThatComesBeforeItsOutcomeTakesTheTaskBackAtOnce(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		outcome runtime.Outcome
-		// later is how many connections after the send's own the refusal arrives on.
-		later uint64
-		// compactionRuns has the machine end the compaction only after the outcome and the
-		// refusal, rather than before both.
+		name           string
+		outcome        runtime.Outcome
+		later          uint64
 		compactionRuns bool
-		// afterOutcome has the refusal come after the send's outcome: the order keepHeldPrompt
-		// already met.
-		afterOutcome bool
-		// marked has the task's read mark name the task's own id when the refusal comes.
-		marked bool
+		afterOutcome   bool
+		marked         bool
 	}{
 		{name: "busy, on the connection that sent it", outcome: runtime.OutcomeAgentBusy},
 		{name: "refused, replayed on a later connection", outcome: runtime.OutcomePromptRefused, later: 1},
@@ -97,7 +61,6 @@ func TestARefusalOfTheHeldSendThatComesBeforeItsOutcomeTakesTheTaskBackAtOnce(t 
 				}
 			}
 			before := h.claim().Budgets
-			// The send's wait runs out under the handoff; every later send goes at once.
 			gated.release <- struct{}{}
 			releaseEverySend(t, gated)
 			waitAsked()
@@ -115,7 +78,6 @@ func TestARefusalOfTheHeldSendThatComesBeforeItsOutcomeTakesTheTaskBackAtOnce(t 
 					t.Fatalf("with the send's outcome still to come the refusal left the claim holding %+v, want %s pending", c.Pending, sent)
 				}
 			}
-			// The outcome keeps the send as the task's held prompt.
 			releaseOutcome()
 			h.m.Wait()
 			if tc.afterOutcome {
@@ -134,8 +96,6 @@ func TestARefusalOfTheHeldSendThatComesBeforeItsOutcomeTakesTheTaskBackAtOnce(t 
 			if _, held := h.m.heldPrompt(); held {
 				t.Fatalf("after the refusal and the outcome the held prompt still stands; want it answered by its refusal")
 			}
-			// The late refusal's row runs inside the outcome's when the refusal came first
-			// (readRefusedEarly), and its ends are checked there under its own name.
 			if logs := h.logs.String(); strings.Contains(logs, errOutsideRow.Error()) {
 				t.Fatalf("a row moved the claim outside its ends:\n%s", logs)
 			}
@@ -151,8 +111,6 @@ func TestARefusalOfTheHeldSendThatComesBeforeItsOutcomeTakesTheTaskBackAtOnce(t 
 					t.Fatalf("the prompts are %+v, want the task and, at the turn's end, the task again under %s", prompts, c.Pending.ID)
 				}
 			}
-			// No wait for the held prompt's turn is left: running it out sends nothing and takes
-			// the task back no second time.
 			sends := len(gated.Prompts())
 			h.advance(2 * testRPC)
 			h.m.Wait()
@@ -161,12 +119,6 @@ func TestARefusalOfTheHeldSendThatComesBeforeItsOutcomeTakesTheTaskBackAtOnce(t 
 	}
 }
 
-// A send its connection acknowledged, and Oh My Pi's refusal of that prompt, replayed by the shim
-// on a later connection, reaching the machine before the send's outcome does. The acknowledgement
-// marks the task read, and the refusal says the prompt never ran, so the mark goes
-// (refusedElsewhere), whichever came first: the refusal is kept for the outcome
-// (Machine.refusedEarly) and read once the acknowledgement is decided (acked, readRefusedEarly). A
-// refusal dropped for coming first would leave the task marked read by a prompt that never ran.
 func TestAReplayedRefusalOfAnAcknowledgedSendClearsTheMarkInEitherOrder(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
@@ -203,13 +155,6 @@ func TestAReplayedRefusalOfAnAcknowledgedSendClearsTheMarkInEitherOrder(t *testi
 	}
 }
 
-// A send whose turn started, and confirmed the task, before the send's acknowledgement reached the
-// machine (ackedInTurn), and Oh My Pi's refusal of that send, replayed by the shim on a later
-// connection, reaching the machine before the acknowledgement does. The turn was not the send's
-// own, and the task was not sent through the refusal's connection or a newer one, so the refusal
-// takes the confirmation back (takesBackConfirmed), and the task goes back unread and unconfirmed
-// under its own id, in either order: ackedInTurn reads the kept refusal once the acknowledgement is
-// decided, as acked does.
 func TestAReplayedRefusalOfASendAcknowledgedInItsTurnTakesTheConfirmationBackInEitherOrder(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
@@ -230,7 +175,6 @@ func TestAReplayedRefusalOfASendAcknowledgedInItsTurnTakesTheConfirmationBackInE
 			sent := waitFor(t, "the send", gated.entered)
 			gated.release <- struct{}{}
 			waitAsked()
-			// The turn starts, and confirms the task, before the acknowledgement reaches the machine.
 			if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: testToken, DeliveryID: sent}); err != nil {
 				t.Fatalf("the turn's start: %v", err)
 			}

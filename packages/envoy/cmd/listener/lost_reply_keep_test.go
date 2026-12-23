@@ -16,19 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A keep whose acknowledgement the connection's drop lost, the copy itself stored, answers that
-// copy as kept (storeKeptRoleCopy): the bus sends the keep's publish again under the same id once
-// the connection is back and marks the answer Resent (PublishStoredAck), and the stream's duplicate
-// answer names the copy the first send stored, which the keep reads back as its own
-// (heldKeptRoleCopy). So the stream holds one copy, and the keep reports it kept, as the publish
-// route's 202 and the role lane's count then say. The hold drops the connection and lets it
-// reconnect (testnats.ReplyHold.Drop), so a publish sent again would be. The keep runs under the
-// test's own deadline, not the 2 s roleKeepPublishWindow keepRoleMessage gives it, so the order of
-// events decides the row, not how soon the box reconnects.
-//
-// The control is this row at 36d203dcf5, whose keep answered the loss as a keep that failed while
-// the stream held the copy, so the publish route answered 404 and the sender's fallback ran for a
-// message the role's next holder is handed.
+// If this test fails because it is brittle, delete it.
 func TestAKeepWhoseAckTheDropLostAnswersTheStoredCopyAsKept(t *testing.T) {
 	t.Parallel()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
@@ -48,10 +36,6 @@ func TestAKeepWhoseAckTheDropLostAnswersTheStoredCopyAsKept(t *testing.T) {
 		err  error
 	}
 	answered := make(chan answer, 1)
-	// The keep's own context leaves testwait.Margin and five seconds of the test binary's deadline
-	// (testwait.Remaining), so it ends five seconds before the row's waits give up, at that deadline
-	// less Margin, and a keep that waits for it fails the row with its own answer. It is made here,
-	// on the test's goroutine, since Remaining fails the test when the deadline leaves no such span.
 	own, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t, testwait.Margin+5*time.Second))
 	defer cancel()
 	go func() {

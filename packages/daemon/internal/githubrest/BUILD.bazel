@@ -27,7 +27,6 @@ go_test(
         "pullrequest_test.go",
         "transport_test.go",
     ],
-    deadline = 900,  # keep
     embed = [":githubrest"],
     tags = ["x86_64"],
     deps = [

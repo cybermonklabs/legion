@@ -5,7 +5,6 @@ import { type ReactNode, useLayoutEffect } from "react";
 import { KeymapProvider } from "./KeymapProvider";
 import { useKeymap } from "./keymap";
 
-/** Binds `$mod+k` in the commit that draws it, as the shell binds its search bar (`app.tsx`). */
 function SearchBound({ onSearch }: { onSearch: () => void }): ReactNode {
   useKeymap("global", [
     {
@@ -20,10 +19,6 @@ function SearchBound({ onSearch }: { onSearch: () => void }): ReactNode {
   return null;
 }
 
-/** Presses Control+K on the page's body from a layout effect, which React runs after the layout
- *  effects of the tree before it in the same commit and before any passive effect of that commit:
- *  the key comes once the commit is laid out, as a key the reader presses straight after the
- *  shell's first paint does. */
 function PressedOnceLaidOut(): ReactNode {
   useLayoutEffect(() => {
     document.body.dispatchEvent(

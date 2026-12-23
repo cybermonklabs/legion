@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// A listener started from its environment stores GitHub's body on a pull request's envelope only
-// with ENVOY_GITHUB_BODIES on: the start reads the setting and hands it to the route.
 func TestTheListenerPublishesBodiesOnlyWhenEnabled(t *testing.T) {
 	t.Parallel()
 	body := recordedDelivery(t, "pull_request-opened")

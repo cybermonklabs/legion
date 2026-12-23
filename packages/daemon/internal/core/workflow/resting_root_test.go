@@ -6,8 +6,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 )
 
-// A resting root the record names with no steps still holds the retro: the hold's words name the
-// root without its steps, and the step does not panic.
 func TestARestingRootWithNoStepsHoldsTheRetro(t *testing.T) {
 	s := workflow.State{
 		Issue:      "LEG-1",
