@@ -200,7 +200,7 @@ if [ -n "${DISPATCH_REWRITE_DEFINE_MODEL_KIND:-}" ]; then
     fi
     model_env+=("$name=$value")
   done
-elif [ -n "${FAKE_MODEL_PORT:-}" ]; then
+elif [[ -n "${FAKE_MODEL_PORT:-}" && "${DISPATCH_E2E_MODELS:-}" != real ]]; then
   model_env=(
     DISPATCH_TEST_MODEL_URL="http://127.0.0.1:$FAKE_MODEL_PORT"
     DISPATCH_REWRITE_DEFINE_MODEL_KIND=anthropic
