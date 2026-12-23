@@ -964,9 +964,6 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 			t.Fatalf("%s is there (%v); a machine that minted nothing keeps no audience", pin, err)
 		}
 	}
-	// launcherFiles makes the rig's key directory holding each of files, "enrollment.error" with a
-	// broker's refusal as its text, and names it in AGENT_SECRETS_KEY_DIR where named is set, as a
-	// box's launcher does; otherwise it is the default key directory a host's commands read.
 	launcherFiles := func(t *testing.T, r *chainRig, named bool, files ...string) {
 		t.Helper()
 		if err := os.MkdirAll(r.keyDir(), 0o700); err != nil {
@@ -981,9 +978,6 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 			r.env["AGENT_SECRETS_KEY_DIR"] = r.keyDir()
 		}
 	}
-	// launcherLinks makes the rig's key directory named in AGENT_SECRETS_KEY_DIR, holding each of
-	// names as a link to a path that does not exist: a launcher's entry that a look through the link
-	// finds nothing behind.
 	launcherLinks := func(t *testing.T, r *chainRig, names ...string) {
 		t.Helper()
 		launcherFiles(t, r, true)
@@ -993,8 +987,6 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 			}
 		}
 	}
-	// unfinished is the check of a row whose key directory shows a launcher's enrollment that did
-	// not finish: exit 1 naming why, and no later source asked, the machine's among them.
 	unfinished := func(why string) func(*testing.T, *chainRig, *chainBroker, *gcptest.MetadataServer, int, string, string) {
 		return func(t *testing.T, _ *chainRig, broker *chainBroker, metadata *gcptest.MetadataServer, code int, stdout, stderr string) {
 			t.Helper()
@@ -1007,8 +999,6 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 			}
 		}
 	}
-	// machineSigns is the check of a control row: the key directory is passed over, and the machine
-	// source signs with one exchange.
 	machineSigns := func(t *testing.T, _ *chainRig, broker *chainBroker, _ *gcptest.MetadataServer, code int, stdout, stderr string) {
 		t.Helper()
 		if code != 0 || strings.TrimSpace(stdout) != fmt.Sprint(len(chainValue)) || len(machineExchanges(broker)) != 1 {
