@@ -1,5 +1,4 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
-load("//bazel/go:export_data.bzl", "go_export_data")
 
 go_library(
     name = "fault",
@@ -49,17 +48,18 @@ go_test(
         "rules_test.go",
     ],
     # Check every package in the daemon module, including packages no executable imports.
-    # The inventory lists the Go source tree's packages and type-checks each that no exemption covers
-    # from its source against the compiled types of what it imports, which fault_export_data holds
-    # (LEGION_TEST_GO_EXPORT_DATA), so it runs no go command. The target starts its own PostgreSQL.
+    # The Go source tree also contains each package's embeds and dependencies in this repository.
+    # The declared Go and C tools type-check that tree, and the target starts its own PostgreSQL.
     data = glob(["testdata/**"]) + [
-        ":fault_export_data",  # keep
         "//packages/daemon:go_tree",  # keep
     ],
     embed = [":fault"],
-    env = {"LEGION_TEST_GO_EXPORT_DATA": "$(rlocationpath :fault_export_data)"},  # keep
     services = ["postgres"],
-    tools = ["source_tree"],
+    tools = [
+        "cc",
+        "go",
+        "source_tree",
+    ],
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/controller",
@@ -79,26 +79,5 @@ go_test(
         "@io_k8s_apimachinery//pkg/runtime/schema",
         "@org_golang_x_sys//unix",
         "@org_golang_x_tools//go/cfg",
-    ],
-)
-
-# The compiled types of every package a package the boundary inventory type-checks imports: what
-# cmd/legion links, and what the packages the inventory checks import beyond it (the start walk's
-# x/tools and testcheckout among them). A package the inventory reaches that none of these holds
-# fails it, naming the package to add.
-# keep
-go_export_data(
-    name = "fault_export_data",
-    testonly = True,
-    deps = [
-        "//packages/daemon/cmd/legion",
-        "//packages/daemon/internal/answer",
-        "//packages/daemon/internal/core/workflow/leancopy",
-        "//packages/daemon/internal/execfile",
-        "//packages/daemon/internal/notify/publishfixture",
-        "//packages/daemon/internal/registrywrite",
-        "//packages/daemon/internal/repocache/fakegcs",
-        "//packages/daemon/internal/startwalk",
-        "//packages/daemon/internal/testwait",
     ],
 )
