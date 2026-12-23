@@ -13,7 +13,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -199,7 +198,7 @@ func TestGitHubSessionFixtureRejectsUnsafeTempBase(t *testing.T) {
 	if owner != nil {
 		if root, err := openGitHubSessionDir(rejected, nil); err == nil {
 			root.Close()
-			t.Fatal("control: the production check accepted an unmapped ancestor owner")
+			t.Fatal("control: the production check accepted an untrusted ancestor owner")
 		}
 	}
 	root, err := openGitHubSessionDir(rejected, owner)
@@ -231,7 +230,7 @@ func TestGitHubSessionFixtureRejectsUnsafeTempBase(t *testing.T) {
 
 func logGitHubSessionFixtureModes(t *testing.T, label, dir string) {
 	t.Helper()
-	for depth := 0; ; depth++ {
+	for {
 		info, err := os.Lstat(dir)
 		if err != nil {
 			t.Fatal(err)
@@ -240,7 +239,7 @@ func logGitHubSessionFixtureModes(t *testing.T, label, dir string) {
 		if !ok {
 			t.Fatal("the fixture path has no owner")
 		}
-		t.Logf("%s depth=%d mode=%s uid=%d euid=%d", label, depth, info.Mode(), uid, os.Geteuid())
+		t.Logf("%s path=%q mode=%s uid=%d euid=%d", label, dir, info.Mode(), uid, os.Geteuid())
 		parent := filepath.Dir(dir)
 		if parent == dir {
 			return
@@ -267,6 +266,7 @@ func githubSessionTestDirWithRoom(t *testing.T, longest string) string {
 		}
 		root, err := openGitHubSessionDir(dir, githubSessionTestAncestorOwner(dir))
 		if err != nil {
+			logGitHubSessionFixtureModes(t, "fixture candidate rejected", dir)
 			return err
 		}
 		if err := root.Close(); err != nil {
@@ -279,36 +279,41 @@ func githubSessionTestDirWithRoom(t *testing.T, longest string) string {
 }
 
 const (
-	githubSessionSandboxChild = "--github-session-sandbox-child"
-	githubSessionOverflowUID  = 65534
+	githubSessionBazelFixtureVar = "GITHUB_SESSION_BAZEL_FIXTURE"
+	githubSessionSandboxChild    = "--github-session-sandbox-child"
 )
 
-func githubSessionInBazelUserNamespace() bool {
-	if runtime.GOOS != "linux" || os.Getenv("GO_TEST_RUN_FROM_BAZEL") != "1" || os.Geteuid() == githubSessionOverflowUID {
-		return false
-	}
-	info, err := os.Lstat("/")
-	if err != nil {
-		return false
-	}
-	uid, ok := fileOwner(info)
-	return ok && uid == githubSessionOverflowUID
-}
-
 func githubSessionTestAncestorOwner(fixture string) func(string, int) int {
-	if !githubSessionInBazelUserNamespace() {
+	if !githubSessionBazelFixture() {
 		return nil
 	}
-	// Bazel maps only the runner's UID. Supply root's UID for unmapped directories
-	// outside the fixture; the fixture itself and all of its children keep their owners.
-	// The command still checks the actual type and mode of every ancestor.
+	// The Bazel fixture models root-owned outer directories where the sandbox does
+	// not report an owner the relay can trust. Keep the real owner on the fixture
+	// itself and on all of its children. Do not change any type or mode checks.
 	base := filepath.Dir(fixture)
+	euid := os.Geteuid()
+	for path := base; ; path = filepath.Dir(path) {
+		info, err := os.Lstat(path)
+		if err != nil {
+			return nil
+		}
+		if uid, ok := fileOwner(info); ok && uid != 0 && uid != euid {
+			break
+		}
+		if path == filepath.Dir(path) {
+			return nil
+		}
+	}
 	return func(path string, uid int) int {
-		if uid == githubSessionOverflowUID && (path == "/" || path == base || strings.HasPrefix(base, path+"/")) {
+		if uid != euid && (path == "/" || path == base || strings.HasPrefix(base, path+"/")) {
 			return 0
 		}
 		return uid
 	}
+}
+
+func githubSessionBazelFixture() bool {
+	return os.Getenv(githubSessionBazelFixtureVar) == "1"
 }
 
 // This entry point is linked only into the test binary. It uses the command's
@@ -337,7 +342,7 @@ func startGitHubSessionAt(t *testing.T, broker, keyDir, fixture, dir, profile st
 	t.Cleanup(cancel)
 	args := []string{"--runtime-dir", dir, "--profile", profile, "--target", "example-org/example-repo", "--ready-fd", "3"}
 	var cmd *exec.Cmd
-	if githubSessionInBazelUserNamespace() {
+	if githubSessionTestAncestorOwner(fixture) != nil {
 		self, err := os.Executable()
 		if err != nil {
 			t.Fatal(err)

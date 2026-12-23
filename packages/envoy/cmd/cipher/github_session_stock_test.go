@@ -46,8 +46,7 @@ const (
 
 func TestGitHubSessionStockCLI(t *testing.T) {
 	var binaries []string
-	if os.Getenv("GO_TEST_RUN_FROM_BAZEL") == "1" {
-		root := os.Getenv("TEST_SRCDIR")
+	if root := os.Getenv("TEST_SRCDIR"); root != "" || githubSessionBazelFixture() {
 		paths := filepath.SplitList(os.Getenv("GH_PILOT_TEST_RUNFILES"))
 		if root == "" || len(paths) != 2 {
 			t.Fatal("Bazel must supply TEST_SRCDIR and both stock gh runfiles in GH_PILOT_TEST_RUNFILES")

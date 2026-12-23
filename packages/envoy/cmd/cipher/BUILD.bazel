@@ -37,10 +37,10 @@ MODULES = [
     "TestTheBrokerBinaryLinksItsListedModules",
 ]
 
-# The relay tests run the agent-secrets binary natively. In linux-sandbox, which maps only the
-# runner's UID, they start the same command body in the Go test binary and supply root's UID
-# only for unmapped ancestors outside the fixture. The command checks all directory modes,
-# fixture ownership, the socket and the launcher pipes as usual.
+# The relay tests run the agent-secrets binary when the fixture's outer owners pass its checks.
+# Otherwise the Bazel fixture starts the same command body in the Go test binary and supplies
+# root's UID only for untrusted owners outside the fixture. The directory modes, fixture
+# ownership, socket and launcher pipes are still real.
 # keep
 GITHUB_SESSION = [
     "TestGitHubSessionDoesNotStartWithoutAnAirlockGrant",
@@ -755,6 +755,7 @@ go_test_part(
     env = dict(
         _CIPHER_TEST_ENV,
         GH_PILOT_TEST_RUNFILES = "$(rlocationpath :github_session_gh_298):$(rlocationpath :github_session_gh_2106)",
+        GITHUB_SESSION_BAZEL_FIXTURE = "1",
     ),
     tags = [],
 )
