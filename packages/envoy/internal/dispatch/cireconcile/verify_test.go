@@ -1114,6 +1114,76 @@ func TestAnExplicitReopenClearsTheCIStampEvenIfTheCloseWasMissed(t *testing.T) {
 	h.waitForRequest(request.Revision)
 }
 
+func TestASynchronizeClearsTheStampWhenThePushAwayWasMissed(t *testing.T) {
+	t.Parallel()
+	for _, repeated := range []bool{false, true} {
+		name := "first observed return"
+		if repeated {
+			name = "same before SHA as the previous return"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h, _, _ := runningSuiteHarness(t)
+			request := h.waitForRequest(0)
+			if repeated {
+				h.writeHeadAtSameSecond(head(8).sha, headSHA, false)
+			}
+			h.exec(`update pull_request_heads set ci_read_sha = head_sha, ci_read_version = ci_head_version,
+				ci_record_expires_at = now() + interval '1 hour' where repo = $1 and number = 7`, gitHubRepository)
+			var versionBefore int64
+			if err := h.pool.QueryRow(h.ctx, `select ci_head_version from pull_request_heads
+				where repo = $1 and number = 7`, gitHubRepository).Scan(&versionBefore); err != nil {
+				t.Fatalf("read the stamped head's version: %v", err)
+			}
+			// GitHub moved to B, but Dispatch never received the push away from A.
+			h.github.setPull(gitHubRepository, 7, "open", head(8).sha)
+			h.verifyPass()
+			h.requireProofStop(request)
+			h.requireProofRequestGone(request)
+			h.requireHeadAtSameSecond(headSHA)
+			h.writeHeadAtSameSecond(head(8).sha, headSHA, false)
+			h.requireHeadAtSameSecond(headSHA)
+			if row := h.ciRow(gitHubRepository, 7); row.read != "" {
+				t.Fatalf("an applied push back after a missed push away kept the retired head stamped: %+v", row)
+			}
+			var versionAfter int64
+			var readVersion *int64
+			if err := h.pool.QueryRow(h.ctx, `select ci_head_version, ci_read_version from pull_request_heads
+				where repo = $1 and number = 7`, gitHubRepository).Scan(&versionAfter, &readVersion); err != nil ||
+				versionAfter != versionBefore+1 || readVersion != nil {
+				t.Fatalf("the return push changed head version %d to %d, stamp version %v, error %v; want one bump and no stamp",
+					versionBefore, versionAfter, readVersion, err)
+			}
+			h.github.setPull(gitHubRepository, 7, "open", headSHA)
+			h.github.setCheckSuites(gitHubRepository, headSHA)
+			h.pass()
+			if len(h.lines(verifyReactivated)) != 1 {
+				t.Fatal("the ordinary pass did not reactivate the head after the return push")
+			}
+			if next := h.waitForRequest(request.Revision); next.Head != request.Head || next.ClaimID == request.ClaimID {
+				t.Fatalf("the return push did not start a new episode: retired %+v, next %+v", request, next)
+			}
+		})
+	}
+}
+
+func TestARefusedSynchronizePreservesTheHeadVersionAndStamp(t *testing.T) {
+	t.Parallel()
+	h, _, _ := runningSuiteHarness(t)
+	h.seedHead(gitHubRepository, 7, headSHA, "open", longAgo.Add(time.Second))
+	h.exec(`update pull_request_heads set ci_read_sha = head_sha,
+		ci_head_version = 7, ci_read_version = 7 where repo = $1 and number = 7`, gitHubRepository)
+	h.writeHeadAtSameSecond(head(8).sha, headSHA, false)
+	var sha, read string
+	var headVersion, readVersion int64
+	err := h.pool.QueryRow(h.ctx, `select head_sha, coalesce(ci_read_sha, ''), ci_head_version, coalesce(ci_read_version, 0)
+		from pull_request_heads where repo = $1 and number = 7`, gitHubRepository).Scan(&sha, &read, &headVersion, &readVersion)
+	if err != nil || sha != headSHA || read != headSHA || headVersion != 7 || readVersion != 7 {
+		t.Fatalf("a refused push changed the head or stamp: head %s version %d, stamp %s version %d, %v",
+			sha, headVersion, read, readVersion, err)
+	}
+}
+
 func TestAnUnversionedCIStampDoesNotHideTheHeadFromThePass(t *testing.T) {
 	t.Parallel()
 	h, _, _ := runningSuiteHarness(t)

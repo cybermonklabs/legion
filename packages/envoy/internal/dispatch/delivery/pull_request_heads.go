@@ -322,6 +322,9 @@ func markHeadNotStored(err error) error {
 //
 // The pull_request_heads_ci_version trigger advances the CI head version and clears the
 // read stamp on a head change or reopen, including one recorded only in opened_at.
+// upsertHeadQuery is the only writer applying synchronize deliveries with a before SHA.
+// Its ordering guard also guards a version bump and stamp clear on those deliveries,
+// even when a missed push away means the stored head and before SHA stay the same.
 //
 // Every write, applied or refused by the event-time guard, ends the holds of its head commit:
 // right after the row's advisory lock, in its own transaction, it deletes the commit_pull_reads
@@ -1073,6 +1076,10 @@ var upsertHeadRules, upsertHeadGuard = headLaidRules("$13::boolean", "excluded.m
 
 var upsertHeadReplaced = headCopyOfReplaced("$17::boolean", "stored.head_before_sha", "head_sha")
 
+// A synchronize delivery can report a return to the stored head. The trigger cannot
+// distinguish that from a write of the same head, so the upsert bumps it after its guard.
+const upsertHeadPush = `($17::boolean and excluded.head_before_sha is not null)`
+
 const insertHeadForAttribution = `
 	insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state,
 		event_at, checked_at, attribution_rule, issue_key, attribution_source)
@@ -1136,6 +1143,10 @@ var upsertHeadQuery = `
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $14, $15, $16, nullif($18::text, ''), $13, nullif($19::text, ''))
 	on conflict (repo, number) do update set
 		(` + headLaidColumns + `) = (` + strings.Join(upsertHeadRules, ", ") + `),
+		ci_head_version = case when ` + upsertHeadPush + `
+			then coalesce(stored.ci_head_version, 0) + 1 else stored.ci_head_version end,
+		ci_read_sha = case when ` + upsertHeadPush + ` then null else stored.ci_read_sha end,
+		ci_read_version = case when ` + upsertHeadPush + ` then null else stored.ci_read_version end,
 		attribution_source = case when $13::boolean
 			then excluded.attribution_source else stored.attribution_source end,
 		title = excluded.title,
