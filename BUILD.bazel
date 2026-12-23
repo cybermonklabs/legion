@@ -112,6 +112,16 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+filegroup(
+    name = "nats_hub_go_modules",
+    srcs = [
+        "//packages/daemon:go.mod",
+        "//packages/envoy:go.mod",
+        "//packages/envoy/infra:go.mod",
+    ],
+    visibility = ["//bazel/images/nats-hub:__pkg__"],
+)
+
 # Biome's configuration: the root biome.json, the sleep rule's plugin that an override of it names
 # (Biome runs under no configuration whose plugin it cannot read), and .gitignore, which its
 # vcs.useIgnoreFile reads.

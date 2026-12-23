@@ -64,9 +64,7 @@ harness_test(
     data = [
         "nats_hub_image_test.py",
         ":nats-hub",
-        "//packages/daemon:go.mod",
-        "//packages/envoy:go.mod",
-        "//packages/envoy/infra:go.mod",
+        "//:nats_hub_go_modules",
         "@ci_nats_2_15_4_alpine",
     ],
     env = {

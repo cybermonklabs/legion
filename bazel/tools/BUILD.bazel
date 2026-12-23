@@ -108,6 +108,7 @@ linux_tool(
 genrule(
     name = "prepush_strace",
     srcs = [
+        "prepush-strace/ioctl-const.patch",
         "prepush-strace/next-event.patch",
         "prepush-strace/sched-attr.patch",
         "prepush-strace/source.json",
