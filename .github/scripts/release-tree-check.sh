@@ -20,6 +20,13 @@
 # The branch is compared exactly because ci.yaml's conditions ignore case and would read
 # Force-March/x as the train.
 #
+# A run with more than one attempt counts only when every test job of its latest attempt
+# concluded success, because a later attempt runs ci-ok again over the jobs it did not re-run,
+# which keep their earlier results, and a cancel can leave one of them skipped: each test job's
+# `if:` holds only while its run is not cancelled. The latest attempt's list
+# (actions/runs/<id>/jobs?filter=latest) holds those jobs too. It is read after any re-run, of
+# every event, so it rests neither on an earlier attempt's conclusion nor on ci-ok's judge.
+#
 # Its tests are in release-tree-check.test.sh, which sets RELEASE_TREE_CHECK_GH to a stub.
 # With no explicit commit, run from a trusted repository checkout whose origin is GitHub:
 # an attestation cannot sign a different source commit than GITHUB_SHA.
@@ -50,6 +57,40 @@ train_landing_claim() {
         ($members[0] | test("^Train-Member: #[1-9][0-9]* [0-9a-f]{40}$")) then
         ($runs[0] | capture("^Train-Run: (?<id>[1-9][0-9]*)$").id) // "direct"
       else "direct" end'
+}
+
+# latest_attempt_miss <run id> <run attempt>: prints why a run does not count by its attempts, or
+# nothing when it has one attempt or its latest attempt passed every test job.
+latest_attempt_miss() {
+  local id=$1 attempts=$2 jobs job class route
+  local -a test_jobs=()
+  if ! [[ $attempts =~ ^[1-9][0-9]{0,3}$ ]]; then
+    echo "has no attempt count to read"
+  elif [ "$attempts" != 1 ]; then
+    if ! jobs=$(_gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?filter=latest&per_page=100" \
+      --jq '.jobs[] | {name, conclusion}') ||
+      ! jobs=$(jq -c '{name, conclusion, class: (.name | sub(" \\(.*\\)$"; ""))}' <<<"$jobs" 2>/dev/null); then
+      echo "has $attempts attempts, and the jobs of its latest attempt could not be read"
+    else
+      while IFS= read -r job; do
+        [[ -n "$job" ]] || continue
+        class=$(jq -r .class <<<"$job")
+        route=$(GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REF=refs/heads/release-tree-check \
+          GITHUB_TRIGGERING_ACTOR='' CI_JOB="$class" TWO_BUILDS_PREVIOUS='' \
+          "$script_dir/ci-route.sh" 2>/dev/null) || route=''
+        if [[ "$route" == named ]]; then
+          test_jobs+=("$job")
+        fi
+      done <<<"$jobs"
+      jq -rs --arg attempts "$attempts" '
+        if length == 0 then "has \($attempts) attempts, and its latest attempt lists no test job"
+        else map(select(.conclusion != "success"))
+          | if length == 0 then empty
+            else "has \($attempts) attempts, and in its latest attempt \(map("\(.name) concluded \(.conclusion // "nothing yet")") | join(", "))"
+            end
+        end' < <(printf '%s\n' "${test_jobs[@]}") 2>/dev/null || echo "has $attempts attempts, and the jobs of its latest attempt could not be read"
+    fi
+  fi
 }
 
 resolve_main=false
@@ -173,7 +214,7 @@ for source in "${sources[@]}"; do
     why=''
     attempts=$(jq -r '.runAttempt // ""' <<<"$run")
     if [[ "$event" == workflow_dispatch && "$branch" != main ]]; then
-      if [[ $attempts =~ ^[1-9][0-9]*$ ]]; then
+      if [[ $attempts =~ ^[1-9][0-9]{0,3}$ ]]; then
         for ((n = 1; n <= attempts; n++)); do
           account=$(_gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/attempts/$n" \
             --jq '.triggering_actor.login // ""') || account=''
@@ -194,25 +235,11 @@ for source in "${sources[@]}"; do
         why="has no attempt count to read"
       fi
     fi
-    if [[ -z "$why" && "$attempts" =~ ^[1-9][0-9]*$ && "$attempts" -gt 1 ]]; then
-      latest_jobs=$(_gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?filter=latest&per_page=100" \
-        --jq '.jobs[] | {class: (.name | sub(" \\(.*\\)$"; "")), conclusion}')
-      classes=$(jq -rs 'group_by(.class)[] | [.[0].class, all(.[]; .conclusion == "success")] | @tsv' <<<"$latest_jobs")
-      has_test_jobs=false
-      while IFS=$'\t' read -r class passed; do
-        [[ -n "$class" ]] || continue
-        route=$(GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REF=refs/heads/release-tree-check \
-          GITHUB_TRIGGERING_ACTOR='' CI_JOB="$class" TWO_BUILDS_PREVIOUS='' \
-          "$script_dir/ci-route.sh" 2>/dev/null) || route=''
-        [[ "$route" == named ]] || continue
-        has_test_jobs=true
-        if [[ "$passed" != true ]]; then
-          why="has a latest-attempt $class job that did not pass"
-          break
-        fi
-      done <<<"$classes"
-      [[ $has_test_jobs == true ]] || why="has no latest-attempt test jobs"
+    if [ -n "$why" ]; then
+      echo "run $id on $branch $why: not counted" >&2
+      continue
     fi
+    why=$(latest_attempt_miss "$id" "$attempts")
     if [ -n "$why" ]; then
       echo "run $id on $branch $why: not counted" >&2
       continue

@@ -6,8 +6,8 @@ import (
 )
 
 // The move into a merge decides from, and names, the moving task's own pull request, never the pull
-// request the loader gives the state for the event's task. The state is the one-merge trace of
-// Cores/Workflow/Faults/MergeTakenOffMain.lean: m, the one task that merges, needs x and waits at its
+// request the loader gives the state for the event's task. Task m, the only task that merges,
+// needs x and waits at its
 // merge's gate; x's implementer completes, x is done, and the settle of the same step moves m into its
 // merge. The loader gives the state x's own pull request #31; m's own is #32.
 
