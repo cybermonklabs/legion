@@ -1002,13 +1002,11 @@ def CutoverTerminalExit {rules : Rules} (r : Runner rules) (m : Nat) (key : Esca
         (addr = (.start, effect.id) ∧ r.event k = .drain (.cancelStart key.issue effect.id))) ∧
       ((r.state (k + 1)).native.drain.rows key.issue).dispositions addr = some disposition ∧
       (disposition = .completed → ∃ stamp, rows.receipts addr = some stamp)
-/-- If a fence cancels the pending wake ticket, the answer is still owed.
-The exact drain must conclude on the same slot, or end that run and release
-the reservation. A carry proposal alone does not discharge the answer. -/
-def WakeCancellationCutover {rules : Rules} (r : Runner rules) (n k : Nat)
-    (key : EscalationKey) (id ask owed : Nat) (record : OwedRecord) : Prop :=
-  r.owner k = .daemon ∧ r.event k = .drain (.cancelStart key.issue id) ∧
-  ∃ epoch res debt, res ∈ (fleet (r.state n)).occupied ∧
+/-- The same open answer debt exits an exact active drain through handling,
+carry and installation, or a terminal outcome and release of its slot. -/
+def WakeAnswerDrainExit {rules : Rules} (r : Runner rules) (k epoch : Nat) (key : EscalationKey)
+    (res : Admission.Reservation) (ask owed : Nat) (record : OwedRecord) : Prop :=
+  ∃ debt,
     (r.state (k + 1)).native.dutyDrain.snapshots (key.issue, epoch, .work owed) = some debt ∧
     debt.key = key ∧ debt.since = record.since ∧ debt.deadline = record.deadline ∧
     ∃ m > k,
@@ -1039,6 +1037,44 @@ def WakeCancellationCutover {rules : Rules} (r : Runner rules) (n k : Nat)
                     (world (r.state j)).currentArchitect key attempt ∧ ActiveDeliveryReader (r.state j) key attempt)) ∨
                   CutoverTerminalExit r j key (epoch + 2) res)))))
 
+/-- Explicit cancellation settles its exact ticket without losing the answer
+debt or introducing an unrelated drain. -/
+def WakeCancellationCutover {rules : Rules} (r : Runner rules) (n k : Nat)
+    (key : EscalationKey) (id ask owed : Nat) (record : OwedRecord) : Prop :=
+  r.owner k = .daemon ∧ r.event k = .drain (.cancelStart key.issue id) ∧
+  ∃ epoch res, res ∈ (fleet (r.state n)).occupied ∧ WakeAnswerDrainExit r k epoch key res ask owed record
+
+/-- The actual ended result of this pending ticket does not deliver its
+answer. The same answer debt continues through the exact cutover. -/
+def WakePendingClockSettlement {rules : Rules} (r : Runner rules) (n k : Nat)
+    (key : EscalationKey) (id ask owed : Nat) (ticket : StartClock) (record : OwedRecord) : Prop :=
+  let before := r.state k
+  let after := r.state (k + 1)
+  r.owner k = .daemon ∧ (timed after).starts id = some ticket ∧
+  (world after).daemon.attempts id = some ⟨key, .architect, .ended⟩ ∧
+  ((r.event k = .queueExpired id ∧ (timed before).sent id = none ∧
+    (timed after).results id = some (.queueExpired (timed before).now)) ∨
+   (Seen r k (.timeout id) ∧ (timed before).sent id = some () ∧
+    (timed after).results id = some (.timedOut (timed before).now)) ∨
+   (Seen r k (.runtimeRefused id) ∧ (timed before).sent id = some () ∧
+    (timed after).results id = some (.runtimeRefused (timed before).now)) ∨
+   ((Seen r k (.retire id) ∨ r.event k = .retireOlder id ∨
+     r.event k = .drain (.cancelStart key.issue id) ∨
+       ∃ stop, r.event k = .applyStop stop ∧
+         NativeTiming.retires ((r.policy k).stopFromView before stop) ⟨ticket.key, ticket.role, .pending⟩) ∧
+    (timed after).results id = some (.obsolete (timed before).now))) ∧
+  after.native.duties.sources owed = some (.answer ask, key) ∧
+  (world after).dispatch.obligations owed = some record ∧ DutyOpen after key (.work owed) ∧
+  ∃ res, (res.route = .alreadyWorking ∨ ∃ reply, (fleet (r.state n)).grantReplies res.id = some (.committed reply)) ∧
+    (∀ j, n ≤ j → j ≤ k + 1 → ∃ epoch, CutoverRunAt (r.state j) key epoch res) ∧
+    ((∃ epoch, WakeAnswerDrainExit r k epoch key res ask owed record) ∨
+      ∃ fence installed epoch, n ≤ fence ∧ installed ≤ k ∧
+        CutoverConclusion r installed key.issue epoch .a2 .a1 false ∧
+        LegacyWakeAnswerOrigin r fence installed (k + 1) key ask owed record ∧
+        ∀ j, installed < j → j ≤ k + 1 → CutoverRunAt (r.state j) key epoch res ∧
+          ((r.state j).native.drain.ledger (timed (r.state j)) key.issue).phase = .active .a1 ∧
+          ((r.state j).native.drain.ledger (timed (r.state j)) key.issue).epoch = epoch)
+
 def WakePendingStart {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
     (key : EscalationKey) (ask : Nat) : Prop :=
   ∃ id ticket owed record, (timed (r.state n)).pending id ticket ∧ ticket.key = key ∧
@@ -1052,7 +1088,32 @@ def WakePendingStart {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
               (ArchitectOwed (r.state (k + 1)) key ∨
                 WakeCancellationCutover r n k key id ask owed record ∨
                 ∃ wait, CurrentWait (r.state (k + 1)) key wait ∧
-                  (world (r.state (k + 1))).dispatch.personAnswers wait = none))))))
+                  (world (r.state (k + 1))).dispatch.personAnswers wait = none)))) ∨
+        WakePendingClockSettlement r n k key id ask owed ticket record))
+
+def TerminalEffect (req : TerminalRequest) (w : World) : Prop :=
+  match req with
+  | .close key _ _ _ => ∃ x, w.dispatch.issues key.issue = some x ∧ x.closed = some key ∧ x.row.status = .done
+  | .stop key actor _ _ => ∃ x, w.dispatch.issues key.issue = some x ∧
+      x.stopped = some ⟨key, actor, key.epoch + 1⟩ ∧ x.row.status = .backlog
+
+/-- A terminal envelope that was already pending at the wake successor
+gets the same-ID terminal service, not an idle choice or a new launch. -/
+def WakePendingTerminal {rules : Rules} (r : Runner rules) (n : Nat) (key : EscalationKey) : Prop :=
+  (timed (r.state n)).current key ∧
+  ∃ id req, (fleet (r.state n)).finalRequests id = some req ∧ req.key = key ∧
+    (fleet (r.state n)).finalReplies id = none ∧
+    (∃ author < n, Seen r author (.base (.terminal (.submit id))) ∧
+      req.submittable (world (r.state author)) ∧ (fleet (r.state (author + 1))).finalRequests id = some req) ∧
+    ∃ m ≥ n, Seen r m (.base (.terminal (.answer id))) ∧
+      (fleet (r.state m)).finalRequests id = some req ∧ (fleet (r.state m)).finalReplies id = none ∧
+      (let ready := req.ready (world (r.state m))
+       (ready ∧ (fleet (r.state (m + 1))).finalReplies id = some .committed ∧
+        TerminalEffect req (world (r.state (m + 1)))) ∨
+       (¬ ready ∧ (fleet (r.state (m + 1))).finalReplies id = some .refused ∧
+        (fleet (r.state (m + 1))).refusalActs id = some key.issue ∧
+        ((timed (r.state (m + 1))).current key →
+          ∃ duty, (timed (r.state (m + 1))).refusalDuties (.terminal id) = some duty ∧ duty.key = key)))
 
 def WakeProgress {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   ∀ n key ask, RegisteredWait (r.state n) key ask →
@@ -1066,7 +1127,7 @@ def WakeProgress {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
             (r.state m).native.duties.sources owed = some (.answer ask, key) ∧
             (world (r.state m)).dispatch.decided owed ≠ none ∧
             (r.state (m + 1)).native.choice.candidate key since) ∨
-          WakePendingStart r b (m + 1) key ask))
+          WakePendingStart r b (m + 1) key ask ∨ WakePendingTerminal r (m + 1) key))
 
 def KeepPersonWait {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   ∀ n key ask, RegisteredWait (r.state n) key ask →
@@ -1105,6 +1166,70 @@ def PendingChoice {rules : Rules} (r : Runner rules) (n : Nat) (key : Escalation
         (world (r.state (m + 1))).dispatch.obligations owed =
           some ⟨key, since, since + r.limits.choice key.issue⟩) ∨ ChoiceSupersededAt r m key since)
 
+/-- An unresolved issue can wait for its exact drain while holding its slot.
+Dispatch either concludes that drain on the same run and reservation, or
+ends that run and lets the daemon release its slot. No runtime start is
+needed to make either exit. -/
+def CutoverOwed {rules : Rules} (r : Runner rules) (n : Nat) (key : EscalationKey) : Prop :=
+  let s := r.state n
+  let ledger := s.native.drain.ledger s.fleet key.issue
+  ∃ row old target res, (world s).dispatch.issues key.issue = some row ∧ row.key key.issue = key ∧
+    res ∈ (fleet s).occupied ∧ res.key = key ∧
+    ledger.phase = .draining old target ∧ ledger.epoch = row.modeEpoch ∧
+    ∃ m ≥ n,
+      (∀ k, n ≤ k → k ≤ m →
+        CutoverRunAt (r.state k) key row.modeEpoch res ∧
+        ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).phase = .draining old target ∧
+        ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).epoch = row.modeEpoch) ∧
+      ((∃ abort, CutoverConclusion r m key.issue row.modeEpoch old target abort ∧
+        CutoverRunAt (r.state (m + 1)) key (if abort then row.modeEpoch + 1 else row.modeEpoch) res) ∨
+      CutoverTerminalExit r m key row.modeEpoch res)
+
+/-- A covered switch to the legacy decider (including abort back to it) is
+outside native start responsibility. The historical edge must account for
+the old typed effects; a bare issue mode or stale generation is not enough. -/
+def LegacyDeciderOwns {rules : Rules} (r : Runner rules) (n : Nat) (key : EscalationKey)
+    (authoredAt : Option Nat := none) : Prop :=
+  let s := r.state n
+  let ledger := s.native.drain.ledger s.fleet key.issue
+  ∃ row res, (world s).dispatch.issues key.issue = some row ∧ row.key key.issue = key ∧
+    row.stepless = false ∧ res ∈ (fleet s).occupied ∧ res.key = key ∧
+    ledger.phase = .active .a1 ∧ ledger.epoch = row.modeEpoch ∧
+    ∃ m < n, ∃ epoch old target abort,
+      let installed := CutoverConclusion r m key.issue epoch old target abort ∧
+        (if abort then old else target) = .a1 ∧
+        (if abort then epoch + 1 else epoch) = row.modeEpoch
+      match authoredAt with
+      | none => installed
+      | some source =>
+        installed ∧ m < source ∧ source ≤ n ∧
+        ∀ k, m < k → k ≤ n →
+          CutoverRunAt (r.state k) key row.modeEpoch res ∧
+          let ledger := (r.state k).native.drain.ledger (timed (r.state k)) key.issue
+          ledger.phase = .active .a1 ∧ ledger.epoch = row.modeEpoch
+
+/-- An architect start owed before a fence can exit through the actual
+conclusion of that drain, on the same issue run and reserved slot. -/
+def ArchitectCutoverExit {rules : Rules} (r : Runner rules) (n fence : Nat) (key : EscalationKey) : Prop :=
+  ∃ res old, DutyFenceAt r key.issue old fence ∧ CutoverOwed r (fence + 1) key ∧
+    (res.route = .alreadyWorking ∨ ∃ reply, (fleet (r.state n)).grantReplies res.id = some (.committed reply)) ∧
+    (∀ j, n ≤ j → j ≤ fence → ∃ epoch, CutoverRunAt (r.state j) key epoch res) ∧
+    CutoverRunAt (r.state fence) key old res ∧
+    ∃ m > fence, ∃ abort,
+      (∀ j, fence < j → j ≤ m → CutoverRunAt (r.state j) key (old + 1) res ∧
+        ((r.state j).native.drain.ledger (timed (r.state j)) key.issue).phase = .draining .a2 .a1 ∧
+        ((r.state j).native.drain.ledger (timed (r.state j)) key.issue).epoch = old + 1) ∧
+      CutoverConclusion r m key.issue (old + 1) .a2 .a1 abort ∧
+      CutoverRunAt (r.state (m + 1)) key (if abort then old + 2 else old + 1) res ∧
+      (if abort then
+        ∃ j > m, (∀ k, m < k → k ≤ j → CutoverRunAt (r.state k) key (old + 2) res ∧
+          ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).phase = .active .a2 ∧
+          ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).epoch = old + 2) ∧
+          ArchitectOwed (r.state j) key ∧
+          (((fleet (r.state j)).engine.retries key).getD {}).nextAt =
+            (((fleet (r.state n)).engine.retries key).getD {}).nextAt
+      else LegacyDeciderOwns r (m + 1) key)
+
 def ExecutableDuty {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
     (key : EscalationKey) : Prop :=
   let s := r.state n
@@ -1112,7 +1237,8 @@ def ExecutableDuty {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
   (ArchitectOwed s key ∧ ∃ m ≥ n, IssueReplaced r m key ∨ LiveRelease r m key ∨
     (JointLaunchAvailability r b (.architect key) →
       ∃ id ticket, SubmittedStart r b m id ticket ∧ ticket.key = key) ∨
-    (∃ ask, CurrentWait (r.state m) key ask ∧ (world (r.state m)).dispatch.personAnswers ask = none)) ∨
+    (∃ ask, CurrentWait (r.state m) key ask ∧ (world (r.state m)).dispatch.personAnswers ask = none) ∨
+    ArchitectCutoverExit r n m key) ∨
   (∃ id ticket, (timed s).starts id = some ticket ∧ ticket.key = key ∧ (timed s).results id = none ∧
     (world s).daemon.attempts id = some ⟨key, ticket.role, .pending⟩ ∧
     (SettlementDue r b n id ticket → ∃ m ≥ n, StartSettled r b m id ticket)) ∨
@@ -1286,48 +1412,6 @@ def SilentReplacement {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :
             (ArchitectOwed (r.state (k + 1)) key ∨
               ∃ next ticket, next ≠ attempt ∧ ticket.key = key ∧ SubmittedStart r b k next ticket)))
 
-/-- An unresolved issue can wait for its exact drain while holding its slot.
-Dispatch either concludes that drain on the same run and reservation, or
-ends that run and lets the daemon release its slot. No runtime start is
-needed to make either exit. -/
-def CutoverOwed {rules : Rules} (r : Runner rules) (n : Nat) (key : EscalationKey) : Prop :=
-  let s := r.state n
-  let ledger := s.native.drain.ledger s.fleet key.issue
-  ∃ row old target res, (world s).dispatch.issues key.issue = some row ∧ row.key key.issue = key ∧
-    res ∈ (fleet s).occupied ∧ res.key = key ∧
-    ledger.phase = .draining old target ∧ ledger.epoch = row.modeEpoch ∧
-    ∃ m ≥ n,
-      (∀ k, n ≤ k → k ≤ m →
-        CutoverRunAt (r.state k) key row.modeEpoch res ∧
-        ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).phase = .draining old target ∧
-        ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).epoch = row.modeEpoch) ∧
-      ((∃ abort, CutoverConclusion r m key.issue row.modeEpoch old target abort ∧
-        CutoverRunAt (r.state (m + 1)) key (if abort then row.modeEpoch + 1 else row.modeEpoch) res) ∨
-      CutoverTerminalExit r m key row.modeEpoch res)
-
-/-- A covered switch to the legacy decider (including abort back to it) is
-outside native start responsibility. The historical edge must account for
-the old typed effects; a bare issue mode or stale generation is not enough. -/
-def LegacyDeciderOwns {rules : Rules} (r : Runner rules) (n : Nat) (key : EscalationKey)
-    (authoredAt : Option Nat := none) : Prop :=
-  let s := r.state n
-  let ledger := s.native.drain.ledger s.fleet key.issue
-  ∃ row res, (world s).dispatch.issues key.issue = some row ∧ row.key key.issue = key ∧
-    row.stepless = false ∧ res ∈ (fleet s).occupied ∧ res.key = key ∧
-    ledger.phase = .active .a1 ∧ ledger.epoch = row.modeEpoch ∧
-    ∃ m < n, ∃ epoch old target abort,
-      let installed := CutoverConclusion r m key.issue epoch old target abort ∧
-        (if abort then old else target) = .a1 ∧
-        (if abort then epoch + 1 else epoch) = row.modeEpoch
-      match authoredAt with
-      | none => installed
-      | some source =>
-        installed ∧ m < source ∧ source ≤ n ∧
-        ∀ k, m < k → k ≤ n →
-          CutoverRunAt (r.state k) key row.modeEpoch res ∧
-          let ledger := (r.state k).native.drain.ledger (timed (r.state k)) key.issue
-          ledger.phase = .active .a1 ∧ ledger.epoch = row.modeEpoch
-
 /-- Returning to A2 does not deliver the duty. It must still have a delivery,
 valid disposition, an owed architect, or a permitted wait. A current reader
 counts only in the installed generation. -/
@@ -1405,12 +1489,6 @@ def r9B {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
 def FinalClose {rules : Rules} (r : Runner rules) (n : Nat) (key : EscalationKey) : Prop :=
   ∀ m ≥ n, ∀ id decision, (world (r.state m)).agents.decisions id ≠ some decision →
     (world (r.state (m + 1))).agents.decisions id = some decision → decision.key ≠ key
-
-def TerminalEffect (req : TerminalRequest) (w : World) : Prop :=
-  match req with
-  | .close key _ _ _ => ∃ x, w.dispatch.issues key.issue = some x ∧ x.closed = some key ∧ x.row.status = .done
-  | .stop key actor _ _ => ∃ x, w.dispatch.issues key.issue = some x ∧
-      x.stopped = some ⟨key, actor, key.epoch + 1⟩ ∧ x.row.status = .backlog
 
 def TerminalSafety {rules : Rules} (r : Runner rules) : Prop :=
   ∀ n id req, (fleet (r.state n)).finalRequests id = some req →
