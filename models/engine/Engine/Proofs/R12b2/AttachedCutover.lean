@@ -492,7 +492,7 @@ private theorem staleClockEdge (v : Variant) (fault : Bool) (merge : OpaqueMerge
   have gap : s.gap = none := by cases recover <;> cases fault <;> rfl
   have move := attachedTick (v := v) s hold configured buffered gap
   have sameNative := quietTickNative s configured (by cases recover <;> cases fault <;> rfl)
-    (by cases recover <;> cases fault <;> intro _; rfl)
+    (by intro id; cases recover <;> cases fault <;> rfl)
   have same : followingTick s = opaqueStaleSettled fault merge (n + 1) recover := by
     change { s with fleet := (followingTick s).fleet, native := (followingTick s).native } =
       opaqueStaleSettled fault merge (n + 1) recover
@@ -534,6 +534,16 @@ theorem opaqueStaleSettledClock (v : Variant) (fault : Bool) (merge : OpaqueMerg
 #print axioms opaqueStaleSettledClock
 
 set_option linter.unusedSimpArgs false in
+private theorem opaqueOtherControl (fault : Bool) (merge : OpaqueMerge.State) (n : Nat)
+    (i : IssueId) (recover : Bool) (h : i ≠ 0) :
+    (opaqueStaleSettled fault merge n recover).native.drain.control i = none := by
+      cases recover <;> cases fault <;>
+        simp [opaqueStaleSettled, opaqueStaleState, reboot, crash, attach, finish, fenced,
+          queued, cancel, commit, followingTick, RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterAttachedMode,
+          NativeDrain.State.switchAttachedGrants, NativeDrain.State.handoverGrants, NativeDrain.State.followAttached,
+          NativeDrain.mirrorsControl, NativeDrain.State.setControl, NativeDrain.State.afterFleet,
+          RuleRunner.NativeState.afterFleet, created, bootState, put, h]
+
 private theorem settledNativeNotDrained (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) (i : IssueId)
     (recover : Bool) :
     let s := opaqueStaleSettled fault merge n recover
@@ -543,12 +553,7 @@ private theorem settledNativeNotDrained (fault : Bool) (merge : OpaqueMerge.Stat
   by_cases h : i = 0
   · subst i
     cases recover <;> cases fault <;> exact ⟨(by intro h; cases h), (by intro _ _ no; cases no)⟩
-  · have control : (opaqueStaleSettled fault merge n recover).native.drain.control i = none := by
-      cases recover <;> cases fault <;>
-        simp [opaqueStaleSettled, opaqueStaleState, reboot, crash, attach, finish, fenced,
-          queued, cancel, commit, followingTick, RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterAttachedMode,
-          NativeDrain.State.switchAttachedGrants, NativeDrain.State.handoverGrants, NativeDrain.State.followAttached,
-          NativeDrain.mirrorsControl, NativeDrain.State.setControl, NativeDrain.State.afterFleet, created, bootState, put, h]
+  · have control := opaqueOtherControl fault merge n i recover h
     unfold NativeDrain.State.ledger
     rw [control]
     generalize (NativeDrain.world (opaqueStaleSettled fault merge n recover).fleet).dispatch.issues i = lookup
@@ -794,7 +799,7 @@ theorem exactOpaqueStaleStart (merge : OpaqueMerge.State)
     refine Or.inr ⟨fun h => h rfl, Or.inr ⟨fun h => h rfl, Or.inl ⟨by decide, ?_⟩⟩⟩
     intro q member
     simp only [List.mem_cons, List.not_mem_nil, or_false] at member
-    rcases member with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> exact fun differs => differs rfl
+    rcases member with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> exact fun differs => differs rfl
   · exact ⟨fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl,
       fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ _ => rfl, fun _ _ _ _ _ => rfl⟩
   · intro n early
@@ -977,7 +982,7 @@ theorem exactOpaqueCrashDrain (merge : OpaqueMerge.State) : r12_26_crashSkipsDra
     refine Or.inr ⟨fun h => h rfl, Or.inr ⟨fun h => h rfl, Or.inl ⟨by decide, ?_⟩⟩⟩
     intro q member
     simp only [List.mem_cons, List.not_mem_nil, or_false] at member
-    rcases member with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> exact fun differs => differs rfl
+    rcases member with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> exact fun differs => differs rfl
   · exact ⟨fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl,
       fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ _ => rfl, fun _ _ _ _ _ => rfl⟩
   · intro n early
@@ -1041,10 +1046,10 @@ private theorem nativeRefuseStep (v : Variant) (fault : Bool) (merge : OpaqueMer
     change (0 : Nat) = x.modeEpoch at epoch
     omega
   have step : TimedFleet.Step s.fleet .dispatch refuseNative t := by
-    cases fault <;>
-      exact .base _ .dispatch (.terminal (.answer 6)) _
-        (.terminal _ .dispatch (.answer 6) _ (.refuse _ 6 nativeRequest rfl rfl notReady) trivial)
-        trivial trivial
+    exact .base s.fleet .dispatch (.terminal (.answer 6)) _
+      (.terminal _ .dispatch (.answer 6) _
+        (.refuse s.fleet.fleet.terminal 6 nativeRequest (by cases fault <;> rfl)
+          (by cases fault <;> rfl) notReady) trivial) trivial trivial
   have keep : s.keepsMode t := by
     intro i attached
     have same : i = 0 := by cases fault <;> exact (Option.some.inj attached).symm
@@ -1245,18 +1250,18 @@ private theorem terminalSettledControl (fault : Bool) (merge : OpaqueMerge.State
   let s := terminalSettledState fault merge n
   let a := opaqueStaleSettled fault merge n true
   have control : s.native.drain.control = a.native.drain.control := by cases fault <;> rfl
-  have issues : (NativeDrain.world s.fleet).dispatch.issues = (NativeDrain.world a.fleet).dispatch.issues := by
-    cases fault <;> rfl
-  have same : (s.native.drain.ledger s.fleet i).toControl = (a.native.drain.ledger a.fleet i).toControl := by
-    simp only [NativeDrain.State.ledger, control, issues]
-  have reference := settledNativeNotDrained fault merge n i true
-  have process := congrArg NativeDrain.Control.process same
-  have phase := congrArg NativeDrain.Control.phase same
   change (s.native.drain.ledger s.fleet i).process ≠ .crashed ∧
     ∀ old target, (s.native.drain.ledger s.fleet i).phase ≠ .draining old target
-  rw [show (s.native.drain.ledger s.fleet i).process = (a.native.drain.ledger a.fleet i).process from process,
-    show (s.native.drain.ledger s.fleet i).phase = (a.native.drain.ledger a.fleet i).phase from phase]
-  exact reference
+  by_cases hit : i = 0
+  · subst i
+    cases fault <;> exact ⟨(by intro h; cases h), (by intro _ _ h; cases h)⟩
+  · have absent : s.native.drain.control i = none := by
+      rw [control]
+      exact opaqueOtherControl fault merge n i true hit
+    unfold NativeDrain.State.ledger
+    rw [absent]
+    generalize (NativeDrain.world s.fleet).dispatch.issues i = lookup
+    cases lookup <;> exact ⟨(by intro h; cases h), (by intro _ _ h; cases h)⟩
 
 private theorem emptyChoiceCapture (choice : NativeChoice.State) (before after : TimedFleet.State)
     (key : EscalationKey) (since : Nat) (notQueued : ¬ choice.candidate key since)
@@ -1519,11 +1524,13 @@ theorem exactNativeCrashDrain (merge : OpaqueMerge.State) : r12_26_nativeDrain r
   have toB : b.state 6 = nativeFinished true merge := (states 6 (by decide)).2.1
   have doneB : b.event 5 = .mode (.finishSwitch 1 .a1) := eventB 5
   have oldEffect : ((project b nativeScript).modeLedger 5 0).effects nativeAddress = some nativeEffect := by
-    change ((b.state 5).native.drain.rows 0).effects nativeAddress = some nativeEffect
+    change (ProjectedModeLedger b 5 0).effects nativeAddress = some nativeEffect
+    unfold ProjectedModeLedger
     rw [fromB]
     rfl
   have missing : ((project b nativeScript).modeLedger 6 0).nativeDispositions nativeAddress = none := by
-    change ((b.state 6).native.drain.rows 0).dispositions nativeAddress = none
+    change (ProjectedModeLedger b 6 0).nativeDispositions nativeAddress = none
+    unfold ProjectedModeLedger
     rw [toB]
     change (((nativeRecovered merge).native.drain.handoverGrants (nativeRecovered merge).fleet 0 .a1 1).rows 0).dispositions
       nativeAddress = none
@@ -1531,13 +1538,15 @@ theorem exactNativeCrashDrain (merge : OpaqueMerge.State) : r12_26_nativeDrain r
   have rejects : ¬ ModeFence b (project b nativeScript) := by
     apply Engine.V7.Proofs.R12b2.unfinishedNativeAttachedDrainRefutesModeFence
       (addr := nativeAddress) (effect := nativeEffect) (n := 5)
-      (issue := 0) (epoch := 1) (target := .a1) _ doneB _ _ _ oldEffect (by decide)
-      (by intro _ impossible; cases impossible) missing
+      (issue := 0) (epoch := 1) (target := .a1)
+      (before := { row := row, stepless := false, modeEpoch := 1 })
+      (after := { row := row, stepless := false, modeEpoch := 1 })
+      ?_ doneB ?_ ?_ ?_ oldEffect (by decide) (by intro _ impossible; cases impossible) missing
     · rw [fromB]; rfl
-    · exact show (world (b.state 5)).dispatch.issues 0 = some { row := row, modeEpoch := 1 } from by rw [fromB]; rfl
-    · exact show (world (b.state 6)).dispatch.issues 0 = some { row := row, stepless := false, modeEpoch := 1 }
-        from by rw [toB]; rfl
-    · change ((b.state 6).native.drain.ledger (b.state 6).fleet 0).phase = .active .a1
+    · rw [fromB]; rfl
+    · rw [toB]; rfl
+    · change (ProjectedModeLedger b 6 0).phase = .active .a1
+      unfold ProjectedModeLedger
       rw [toB]; rfl
   have cert : CertifiedOriginal Temporal ModeFence := by
     intro r i boot causal _
@@ -1550,7 +1559,7 @@ theorem exactNativeCrashDrain (merge : OpaqueMerge.State) : r12_26_nativeDrain r
     refine Or.inr ⟨fun h => h rfl, Or.inr ⟨fun h => h rfl, Or.inl ⟨by decide, ?_⟩⟩⟩
     intro q member
     simp only [List.mem_cons, List.not_mem_nil, or_false] at member
-    rcases member with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> exact fun differs => differs rfl
+    rcases member with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> exact fun differs => differs rfl
   · exact ⟨fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl,
       fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ _ => rfl, fun _ _ _ _ _ => rfl⟩
   · intro n early
@@ -1562,14 +1571,24 @@ theorem exactNativeCrashDrain (merge : OpaqueMerge.State) : r12_26_nativeDrain r
     rcases n with _ | _ | _ | _ | _ | n
     all_goals first | exact ⟨saved.2.2.1.trans saved.2.2.2.1.symm, saved.1.trans saved.2.1.symm,
       saved.2.2.2.2.1.trans saved.2.2.2.2.2.symm⟩ | omega
-  · dsimp only
-    rw [(states 5 (by decide)).1]
-    exact ⟨rfl, by decide, rfl, rfl, rfl⟩
-  · dsimp only
-    rw [fromB]
-    exact ⟨rfl, by decide, rfl, rfl, rfl⟩
+  · refine ⟨?_, by decide, ?_, ?_, ?_⟩
+    · rw [(states 5 (by decide)).1]; rfl
+    · rw [(states 5 (by decide)).1]; rfl
+    · change (ProjectedModeLedger a 5 0).effects nativeAddress = some nativeEffect
+      unfold ProjectedModeLedger
+      rw [(states 5 (by decide)).1]; rfl
+    · change (ProjectedModeLedger a 5 0).nativeDispositions nativeAddress = none
+      unfold ProjectedModeLedger
+      rw [(states 5 (by decide)).1]; rfl
+  · refine ⟨?_, by decide, ?_, oldEffect, ?_⟩
+    · rw [fromB]; rfl
+    · rw [fromB]; rfl
+    · change (ProjectedModeLedger b 5 0).nativeDispositions nativeAddress = none
+      unfold ProjectedModeLedger
+      rw [fromB]; rfl
   · refine ⟨6, by decide, 1, eventA 6, ?_⟩
-    change ((a.state 6).native.drain.rows 0).dispositions nativeAddress ≠ none
+    change (ProjectedModeLedger a 6 0).nativeDispositions nativeAddress ≠ none
+    unfold ProjectedModeLedger
     rw [(states 6 (by decide)).1]
     intro no; cases no
   · dsimp only

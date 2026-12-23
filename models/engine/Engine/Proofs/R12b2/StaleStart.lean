@@ -49,7 +49,7 @@ private theorem fence (rules : Rules) (merge : OpaqueMerge.State) :
     split <;> rfl
   have step := RuleRunner.Step.drain (rules := rules) s rfl underlying
     (by intro i h; cases h) (Or.inr (Or.inr (by intro h; cases h)))
-  simpa only [same] using step
+  simpa only [same, ite_true] using step
 
 private theorem actualSend (merge : OpaqueMerge.State) :
     TimedFleet.Step (fenced merge).fleet .daemon (.send 3) (sent merge) :=
@@ -575,19 +575,28 @@ private theorem finishNativeAfterDispositions (rules : Rules) {s : RuleRunner.St
     known available draining epoch rfl covered
   rw [NativeDrain.State.handoverGrantsNoneHeld _ _ _ _ _ noneHeld] at edge
   have duties : rules.permitsNativeDutyDrain s 0 (.finishSwitch 0 1 .a1) := by
-    unfold RuleRunner.Rules.permitsNativeDutyDrain RuleRunner.Rules.permitsDutyConclusion
+    change s.native.limits = none ∨ rules.dropsDutyHandover = true ∨
+      (match (s.native.drain.ledger s.fleet 0).phase with
+        | .active _ => True
+        | .draining old _ => s.native.dutyDrain.covered s.fleet 0 old
+            ((s.native.drain.ledger s.fleet 0).epoch - 1))
     rw [draining, epoch, typedEmpty]
     exact Or.inr (Or.inr (emptyDutyCoverage s.fleet 0 0 noSource))
   have keepDuties : rules.afterNativeDutyDrain s 0 (switched s).fleet (.finishSwitch 0 1 .a1) =
       s.native.dutyDrain := by
-    unfold RuleRunner.Rules.afterNativeDutyDrain RuleRunner.Rules.afterDutyDrain
+    change (if (s.native.limits.isNone || rules.dropsDutyHandover) = true then s.native.dutyDrain else
+      match (s.native.drain.ledger s.fleet 0).phase with
+      | .active _ => s.native.dutyDrain
+      | .draining old _ => s.native.dutyDrain.conclude s.fleet 0 old
+          ((s.native.drain.ledger s.fleet 0).epoch - 1) .a1 ((s.native.drain.ledger s.fleet 0).epoch)) =
+      s.native.dutyDrain
     rw [draining, epoch, typedEmpty]
     split
     · rfl
     · exact emptyDutyConclusion _ _ _ _ _
   have step := RuleRunner.Step.drain s rfl edge (fun i h => by rw [notAttached] at h; cases h)
     (Or.inr (Or.inr (by rw [notAttached]; intro h; cases h))) duties
-  simpa only [keepDuties] using step
+  simpa only [keepDuties, ite_true] using step
 
 private theorem noGrantLeftPending (fault : Bool) (merge : OpaqueMerge.State) :
     ∀ id, ¬ NativeDrain.HeldPendingGrant
@@ -598,34 +607,70 @@ private theorem noGrantLeftPending (fault : Bool) (merge : OpaqueMerge.State) :
     cases fault <;> exact List.eq_of_mem_singleton occupied
   have idEq : id = 3 := same.symm.trans (congrArg Admission.Reservation.id only)
   subst id
-  have impossible : (some (.committed _) : Option Admission.Reply) = none := by cases fault <;> exact unanswered
+  rw [idEq] at unanswered
+  have impossible : (some (.committed ⟨0, 2⟩) : Option Admission.Reply) = none := by
+    cases fault <;> exact unanswered
   cases impossible
 
 private theorem effectsAreKnown (fault : Bool) (merge : OpaqueMerge.State) (a : NativeDrain.Addr)
     (e : OpaqueModeDrain.Effect)
     (saved : ((if fault then afterBadGrant merge else afterGoodGrant merge).native.drain.rows 0).effects a = some e) :
     a = (.start, 3) ∨ a = grantAddress ∨ (fault = true ∧ a = (.executionGrant, 3)) := by
-  by_cases atStart : a = (.start, 3)
-  · exact Or.inl atStart
-  by_cases atGrant : a = grantAddress
-  · exact Or.inr (Or.inl atGrant)
-  by_cases atExecution : a = (.executionGrant, 3)
-  · cases fault
-    · subst a
-      cases saved
-    · exact Or.inr (Or.inr ⟨rfl, atExecution⟩)
   obtain ⟨kind, id⟩ := a
-  cases kind <;> cases fault <;> try cases saved
-  all_goals
-    have notID : id ≠ 3 := by
-      intro same
-      subst id
-      first | exact atStart rfl | exact atExecution rfl | exact atGrant rfl | contradiction
-    simp [afterBadGrant, afterGoodGrant, afterBadExecution, afterBadStart, refusedStale,
-      disposeNativeRow, applied, cancelledStart, authorizedCancellation, fenced, before,
-      RuleRunner.grantLaunchState, RuleRunner.NativeState.captureFleet, NativeDrain.State.setRows,
-      NativeDrain.State.setControl, NativeDrain.State.afterFleet, NativeDrain.captureQueue, grantAddress,
-      NativeDrain.Rows.dispose, put, Ne.symm notID] at saved
+  cases kind <;> try (cases fault <;> cases saved)
+  case start =>
+    by_cases atId : id = 3
+    · exact Or.inl (congrArg (fun i => (.start, i)) atId)
+    · let s := RuleRunner.grantLaunchState merge 4
+      have unsupported :
+          NativeDrain.captureQueue s.native.drain s.fleet (before merge).fleet (.start key 3) 0 (.start, id) = none := by
+        change (if decide (3 = id ∧ key.issue = 0 ∧ s.fleet.starts id = none) &&
+          ((before merge).fleet.starts id).any (fun t => decide (t.key = key)) then
+          ((NativeDrain.world s.fleet).dispatch.issues 0).map
+            (fun x => ⟨id, .start, NativeDrain.issueMode x, x.modeEpoch⟩) else none) = none
+        simp [Ne.symm atId]
+      cases fault <;>
+        change (NativeDrain.captureQueue s.native.drain s.fleet (before merge).fleet (.start key 3)
+          0 (.start, id)).orElse (fun _ => none) = some e at saved <;>
+        rw [unsupported] at saved <;> cases saved
+  case executionGrant =>
+    cases fault
+    · cases saved
+    · by_cases atId : id = 3
+      · exact Or.inr (Or.inr ⟨rfl, congrArg (fun i => (.executionGrant, i)) atId⟩)
+      · let s := fenced merge
+        have unsupported :
+            NativeDrain.captureQueue s.native.drain s.fleet (sent merge) (.send 3) 0 (.executionGrant, id) = none := by
+          unfold NativeDrain.captureQueue
+          simp [atId]
+        change (NativeDrain.captureQueue s.native.drain s.fleet (sent merge) (.send 3) 0
+          (.executionGrant, id)).orElse (fun _ => none) = some e at saved
+        rw [unsupported] at saved
+        cases saved
+  case admissionGrant gen =>
+    by_cases same : id = 3 ∧ gen = 0
+    · obtain ⟨rfl, rfl⟩ := same
+      exact Or.inr (Or.inl rfl)
+    · let s := RuleRunner.grantLaunchState merge 2
+      let t := RuleRunner.grantLaunchState merge 3
+      let reserve : TimedFleet.Event := .base (.admission (.reserve 3))
+      have unsupported : NativeDrain.captureQueue s.native.drain s.fleet t.fleet reserve 0 (.admissionGrant gen, id) = none := by
+        have oldRow : (NativeDrain.world s.fleet).dispatch.issues 0 =
+            some { row := ⟨.todo, true, ⟨1, 0⟩⟩ } := rfl
+        change (if decide (3 = id ∧ s.fleet.fleet.grants id = none) &&
+          (t.fleet.fleet.grants id).any (fun r => decide (r.key.issue = 0)) &&
+          ((NativeDrain.world s.fleet).dispatch.issues 0).any (fun x => decide (x.modeEpoch = gen)) then
+          ((NativeDrain.world s.fleet).dispatch.issues 0).map
+            (fun x => ⟨id, .admissionGrant gen, NativeDrain.issueMode x, x.modeEpoch⟩) else none) = none
+        rw [oldRow]
+        by_cases atId : id = 3
+        · have neGen : 0 ≠ gen := fun h => same ⟨atId, h.symm⟩
+          simp [neGen]
+        · simp [Ne.symm atId]
+      cases fault <;>
+        change (NativeDrain.captureQueue s.native.drain s.fleet t.fleet reserve 0
+          (.admissionGrant gen, id)).orElse (fun _ => none) = some e at saved <;>
+        rw [unsupported] at saved <;> cases saved
 
 private theorem allStaleDispositions (fault : Bool) (merge : OpaqueMerge.State) :
     let s := if fault then afterBadGrant merge else afterGoodGrant merge
@@ -935,11 +980,11 @@ private theorem finishedIssue (fault : Bool) (merge : OpaqueMerge.State) (n i : 
   by_cases hit : i = 0
   · subst i
     cases fault <;> rfl
-  · cases fault <;> simp [finishedAt, installed, switched, afterBadGrant, afterGoodGrant, afterBadExecution,
-      afterBadStart, disposeNativeRow, refusedStale, cancelledStart, authorizedCancellation, applied, sent,
-      fenced, before, world, NativeDrain.reflect, NativeDrain.world, NativeDrain.retireStart,
-      TimedFleet.State.afterFailure, RuleRunner.grantLaunchState, Fleet.AdmissionFixture.granted,
-      Fleet.AdmissionFixture.reserved, Fleet.AdmissionFixture.eligible, Fleet.AdmissionFixture.created, put, hit]
+  · cases fault <;>
+      change put (put (put (put (fun _ => none)
+        0 (some ({ row := ⟨.todo, true, ⟨1, 0⟩⟩ } : Issue))) 0 (some row))
+        0 (some fencedRow)) 0 (some installedRow) i = _ <;>
+      simp [put, hit]
 
 private theorem finishedControl (fault : Bool) (merge : OpaqueMerge.State) (n i : Nat) :
     let s := finishedAt fault merge n
@@ -948,10 +993,11 @@ private theorem finishedControl (fault : Bool) (merge : OpaqueMerge.State) (n i 
   let s := finishedAt fault merge n
   by_cases hit : i = 0
   · subst i
-    cases fault <;> exact ⟨by decide, fun _ _ impossible => by cases impossible⟩
+    cases fault <;> exact ⟨(by intro h; cases h), fun _ _ impossible => by cases impossible⟩
   · have noControl : s.native.drain.control i = none := by
       cases fault <;>
-        change put (put (fun _ => none) 0 (some { phase := .draining .a2 .a1, epoch := 1 }))
+        change put (put (fun _ => none) 0
+          (some ({ phase := .draining .a2 .a1, epoch := 1 } : NativeDrain.Control)))
           0 (some { phase := .active .a1, epoch := 1 }) i = none <;>
         simp [put, hit]
     have noIssue : (NativeDrain.world s.fleet).dispatch.issues i = none := by
@@ -1017,10 +1063,12 @@ private def reservation : Admission.Reservation := ⟨3, key, ⟨1, 0⟩, .needs
 
 private theorem finishedGrant (fault : Bool) (merge : OpaqueMerge.State) (n id : Nat)
     (stored : (fleet (finishedAt fault merge n)).grants id ≠ none) : id = 3 := by
-  by_contra notId
-  apply stored
-  cases fault <;>
-    change put (fun _ => none) 3 (some reservation) id = none <;> simp [put, notId]
+  by_cases same : id = 3
+  · exact same
+  · apply False.elim
+    apply stored
+    cases fault <;>
+      change put (fun _ => none) 3 (some reservation) id = none <;> simp [put, same]
 
 private theorem finishedFacts (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) :
     Contracts.Proofs.R12b2.NoQueuedNativeWork (finishedAt fault merge n) := by
@@ -1048,8 +1096,10 @@ private theorem finishedFacts (fault : Bool) (merge : OpaqueMerge.State) (n : Na
       exact notHeld reservation (by cases fault <;> exact List.mem_cons_self ..) rfl
     case noFailedChild =>
       intro k retry _ h
-      have absent : (world s).dispatch.parents k.child.issue = none := by cases fault <;> rfl
-      exact Option.noConfusion (absent.symm.trans h.1)
+      have absent : (world s).dispatch.parents k.child.issue = none := by
+        cases fault <;> change put (fun _ => none) 0 none k.child.issue = none <;> simp [put]
+      have impossible := absent.symm.trans h.1
+      cases impossible
     case noRelease =>
       intro r held reason
       have same : r = reservation := by cases fault <;> exact List.eq_of_mem_singleton held
@@ -1064,11 +1114,11 @@ private theorem finishedFacts (fault : Bool) (merge : OpaqueMerge.State) (n : Na
         all_goals cases invalid
     case grantsSettled =>
       intro id res found blank
-      have same := finishedGrant fault merge n id (fun h => Option.noConfusion (h.symm.trans found))
+      have same := finishedGrant fault merge n id (fun h => by cases h.symm.trans found)
       subst id
       cases fault <;> cases blank
     all_goals cases fault <;> intros <;> first | rfl | contradiction
-  all_goals cases fault <;> intros <;> first | rfl | contradiction
+  all_goals cases fault <;> intros <;> first | rfl | contradiction | (rename_i h; cases h)
 
 private def tailTime (fault : Bool) (n : Nat) : Nat := (if fault then 0 else 2) + n
 
@@ -1091,7 +1141,7 @@ private theorem settledNativeStaleTail (v : OpaqueModeDrain.Variant) (fault : Bo
   · intro n part action _
     apply Contracts.Proofs.R12b2.noSenderAfterSettlingRequests
     · intro req
-      by_cases eq : req = grantRef <;> simp [finishedView, grantReceived, grantArrived, grantOffered, put, eq]
+      by_cases eq : req = grantRef <;> simp [grantReceived, grantArrived, grantOffered, put, eq]
     · intro req stored
       have same : req = grantRef := by
         cases req with
@@ -1109,7 +1159,8 @@ private theorem settledNativeStaleTail (v : OpaqueModeDrain.Variant) (fault : Bo
     intro k id h
     have none : (world (finishedView fault merge n).state).daemon.architectAuthority k = none := by
       cases fault <;> rfl
-    exact Option.noConfusion (none.symm.trans h.1)
+    have impossible := none.symm.trans h.1
+    cases impossible
   · intro n ep h
     cases fault <;> cases h
 
@@ -1119,9 +1170,9 @@ private theorem staleBoots {rules : Rules} (r : Runner rules) (merge : OpaqueMer
   rw [state]
   exact ⟨⟨_, _, _, rfl⟩, ⟨.a2, rfl⟩, (by intro c h; cases h), (by intro c h; cases h), sender, rfl⟩
 
-private theorem staleReleaseCarry (fault : Bool) (merge : OpaqueMerge.State) :=
-  show (⟨sampleState fault merge, staleSender, sampleOwner fault, sampleEvent fault, staleSenderEvent,
-    staleComposed fault merge⟩ : Prefix (staleRules fault) 15).ReleaseCarry from by
+private theorem staleReleaseCarry (fault : Bool) (merge : OpaqueMerge.State) :
+    (⟨sampleState fault merge, staleSender, sampleOwner fault, sampleEvent fault, staleSenderEvent,
+      staleComposed fault merge⟩ : Prefix (staleRules fault) 15).ReleaseCarry := by
     intro n early ep active _
     rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n
     all_goals first | omega | (cases fault <;> cases active)
@@ -1193,9 +1244,15 @@ theorem exactNativeStaleSend (merge : OpaqueMerge.State) : r12_26_oldFleetEffect
     all_goals first | exact ⟨saved.2.2.1.trans saved.2.2.2.1.symm, saved.1.trans saved.2.1.symm,
       saved.2.2.2.2.1.trans saved.2.2.2.2.2.symm⟩ | omega
   · have fromGood : a.state 6 = fenced merge := (states 6 (by decide)).1
-    exact ⟨(by change ((a.state 6).native.drain.rows 0).effects (.start, 3) = some intent; rw [fromGood]; rfl),
+    exact ⟨(by change (ProjectedModeLedger a 6 0).effects (.start, 3) = some intent
+        unfold ProjectedModeLedger
+        rw [fromGood]
+        rfl),
       rfl, fencedRow, (by rw [fromGood]; rfl), Nat.lt_succ_self 0⟩
-  · exact ⟨(by change ((b.state 6).native.drain.rows 0).effects (.start, 3) = some intent; rw [fromBad]; rfl),
+  · exact ⟨(by change (ProjectedModeLedger b 6 0).effects (.start, 3) = some intent
+        unfold ProjectedModeLedger
+        rw [fromBad]
+        rfl),
       rfl, fencedRow, (by rw [fromBad]; rfl), Nat.lt_succ_self 0⟩
   · intro wrong
     rcases wrong with ⟨_, _, _, _, send⟩ | ⟨badKind, _⟩ | ⟨_, badKind, _⟩ | ⟨badKind, _⟩ |
