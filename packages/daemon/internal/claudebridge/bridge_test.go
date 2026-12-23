@@ -51,7 +51,7 @@ const fakeClaudeGateDeadlineEnv = "FAKE_CLAUDE_GATE_DEADLINE"
 // bridge takes runs its full length from the time it was asked for, as on a real clock, so timers
 // that run at the same time end by the later deadline, and a hold of the bridge's on this clock that
 // would pass the ceiling never ends. The bridge has no wall-clock wait of its own to race the clock
-// (TestTheBridgeWaitsOnlyOnItsClock).
+// (Config.Clock).
 type stopClock struct {
 	mu      sync.Mutex
 	raised  bool

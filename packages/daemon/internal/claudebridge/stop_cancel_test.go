@@ -4490,3 +4490,62 @@ func TestALineOfACardAStopGaveBackGetsTheWithdrawalDispatchRecords(t *testing.T)
 		t.Fatalf("Claude Code read the withdrawn card's Send:\n%s", claudeRead(r.recorded()))
 	}
 }
+
+// A person's Send F of the current claude-envoy, whose line is marked rehand_uuid and which Claude
+// Code dropped for good at a prompt_check result, comes again while E's turn runs: it waits in the
+// bridge's queue behind that turn, its row announced and acknowledged, and the Stop of the turn
+// withdraws it. Once F is withdrawn, nothing of it holds the queue: the person's Send G that then
+// waits behind N's running turn, past 20 s, is never reported held behind_undecided, and goes to
+// Claude Code once that turn ends. A bridge that keeps the withdrawn frame's row announcement reads
+// it as a frame Claude Code may never take, and reports each later Send that waits 20 s behind a
+// running turn held behind an earlier message whose arrival is not known.
+func TestAStopThatWithdrawsAFrameHandedOverAgainHoldsNoLaterSend(t *testing.T) {
+	held, clock := &fakeHeld{}, &advanceClock{}
+	r := lifecycleShown(t, held, clock)
+	w := r.idleWatch()
+	receipts := r.rehandReceipts("receipts")
+	inbox := r.dialInbox()
+	inbox.writeLine(rehanded("f", cancelF, "script queued,started,init,result:self:0:pc,cancelled"))
+	switch got := inbox.lineFor("the answer of f"); {
+	case got.ID == "f" && !got.OK && got.Error == errNotTaken.Error():
+	case got.ID == "f" && !got.OK && got.Code == codeUndecided:
+		refused := receipts.lineFor("the refused line of f")
+		for refused.Kind != JournalAckRefused || refused.ID != "f" {
+			refused = receipts.lineFor("the refused line of f")
+		}
+	default:
+		t.Fatalf("F got %+v, want not taken, or undecided and then its refused line; the bridge logged:\n%s", got, r.log)
+	}
+	w.turnState("watch", true)
+	w.turnState("watch", false)
+	e := r.dialInbox()
+	e.writeLine(marked("e", cancelE, "cancelscript queued,started,init,echo,waitinterrupt,aborted:self,completed"))
+	turn := w.turnState("watch", true)
+	r.takenByEchoOrRow("e")
+	inbox.writeLine(rehanded("f", cancelF, "say the withdrawn Send ran"))
+	row := handedAgain(t, r, receipts, "f", cancelF)
+	r.logged("the row " + row + " of Envoy delivery f is acknowledged")
+	stop := r.requestStop("stop", turn)
+	r.waitInterrupts(1)
+	stop.stopAnswer("stop", "stopped", "dispatch-f")
+	inbox.deliveryAnswer("f", "withdrawn by a stop of turn "+turn, "withdrawn")
+	chain := r.dialInbox()
+	chain.writeLine(marked("n", cancelN, runningScript))
+	r.takenByEchoOrRow("n")
+	gLine, gAttempt := guardedSend(t, "g", "dispatch-g", 2, sendScript)
+	chain.writeLine(gLine)
+	r.logged("Envoy delivery g waits for the next step")
+	clock.advance(10 * unreadBound)
+	if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool {
+		return slices.Contains(attemptReasons(held.taken(), gAttempt), HeldBehindUndecided)
+	}) {
+		t.Fatalf("G, behind a running turn after the Stop withdrew F, was reported held behind_undecided:\n%s\nthe bridge logged:\n%s", heldCallsString(held.taken()), r.log)
+	}
+	r.release("run")
+	r.takenOnceSynced(chain, "n")
+	r.takenOnceSynced(chain, "g")
+	if n := r.writes(row); n != 0 {
+		t.Fatalf("Claude Code read the withdrawn Send under row %s %d times:\n%s", row, n, claudeRead(r.recorded()))
+	}
+	writtenInOrder(t, r, cancelF, cancelE, cancelN, gLine["uuid"].(string))
+}

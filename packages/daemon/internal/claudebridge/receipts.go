@@ -1207,6 +1207,17 @@ func (b *bridge) rehandAcked(a receiptAck) {
 	b.startQueued()
 }
 
+// endLeftRehand ends the announcement of a frame whose attempt no longer waits in the queue, as a
+// Stop's withdrawal, a refused handoff record or an answer from the transcript or the journal takes
+// it out. untakenAhead reads an announcement as a frame the queue still waits on, so one that
+// outlived its frame would hold each later Send behind_undecided. One a Stop has taken out and may
+// give back stays (waitsQueued): its client's ack of the row still holds when it comes back.
+func (b *bridge) endLeftRehand() {
+	if w := b.rehanding; w != nil && !b.waitsQueued(w.attempt) {
+		b.rehanding = nil
+	}
+}
+
 // rehandBound is the bound of the wait for a client's ack of the frame announced, nil where none
 // waits.
 func (b *bridge) rehandBound() <-chan time.Time {

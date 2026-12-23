@@ -69,6 +69,7 @@ func TestClaudeBridgeNamesAClaudeItCannotStart(t *testing.T) {
 // start where the flag reads 0, goes on to start that Claude Code and names its failure. A named
 // parent that is no pid refuses the start before any clear.
 func TestClaudeBridgeRefusesToStartWhenItCannotBecomeNotDumpable(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process and the package variable dumpableAfterClearing; it runs `legion claude-bridge` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	t.Setenv("DISPATCH_URL", "")
 	t.Setenv("TMPDIR", testtmp.Dir(t, claudebridge.InboxLongestPath))
