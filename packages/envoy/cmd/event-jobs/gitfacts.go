@@ -529,11 +529,15 @@ func rowsBody[T any](rows []T) []byte {
 // item that was not yet readable at one run's read is applied by the first run that reads it: a
 // close sent before a run's stamp and stored after its read is read by the next run, whatever the
 // insert's timing or the replica the run reads. An item sent before the state's source changes
-// nothing, as an open item sent before a backfill that read the pull request closed. An item
-// counts once: its received_at is then the row's state_at, and so is that of any other item the
-// listener sent in the same millisecond. received_at is the listener's clock and a backfill's stamp
-// the job's: where the listener's runs ahead, an item sent just before the stamp can count after
-// it and put its state over GitHub's.
+// nothing, as an open item sent before the stamp of a backfill that read the pull request closed.
+// An item counts once: its received_at is then the row's state_at. So a distinct item the listener
+// sent in the same millisecond as the state's source is taken as already read, and changes nothing
+// until a newer item comes. received_at is the listener's clock and a backfill's stamp the job's:
+// where the listener's runs ahead, an item sent just before the stamp can count after it and put
+// its state over GitHub's; where it runs behind, an item sent after GitHub answered can be taken as
+// older than the stamp and change nothing until a newer item comes. A row written before
+// git_pr_runs had state_at reads its run_at there, the column's default, so a close that such a
+// run missed is read only when a newer item of the pull request comes.
 func runList(items []pullItem, runs []prRun) []pullState {
 	newest := make(map[uint64]prRun, len(runs))
 	for _, run := range runs {
