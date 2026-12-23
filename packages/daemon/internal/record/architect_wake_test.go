@@ -11,8 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// New reports go to the architect, and rows left by an older build still decode for retirement.
 func TestAnArchitectStallNoticeAndItsHistoricalControllerCopyDecode(t *testing.T) {
+	t.Parallel()
 	if class, classed := ControllerNoticeClass(ArchitectStalledNotice); !classed || class != ClassWake {
 		t.Fatalf("historical controller row class = %q (%t), want wake", class, classed)
 	}
@@ -33,8 +33,8 @@ func TestAnArchitectStallNoticeAndItsHistoricalControllerCopyDecode(t *testing.T
 	}
 }
 
-// State names the three distinct arms in words.
 func TestEachArchitectWakeArmSaysWordsOfItsOwn(t *testing.T) {
+	t.Parallel()
 	said := map[string]ArchitectStallArm{}
 	for _, arm := range []ArchitectStallArm{ArchitectTookNothing, ArchitectClaimUnreachable, ArchitectSlowBeforeGate} {
 		words := arm.Words()
@@ -51,13 +51,8 @@ func TestEachArchitectWakeArmSaysWordsOfItsOwn(t *testing.T) {
 	}
 }
 
-// The batched read of the architects' phases rows carries the moment each entry was raised and
-// whether a resume raised it beside its number (ArchitectEntries): the admission pass weighs the
-// number, reads how long the architect has been owed its work from the moment, and reads whether a
-// resume raised it to tell which roots past admitted its architect reach keeps, in the one
-// statement it makes for the whole pass. A row no entry has been raised on reads as the zero entry
-// at the zero moment, no resume's.
 func TestTheArchitectWakeReadsTheEntryAndTheMomentItWasRaised(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

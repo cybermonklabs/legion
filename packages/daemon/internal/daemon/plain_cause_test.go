@@ -19,15 +19,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// toldNotice is the outbox and notice kinds, with the notice's structured failure.
 type toldNotice struct {
 	outbox, kind string
 	failure      *record.NoticeFailure
 }
 
-// When memory-related deaths fail a claim, its architect's only notice is worker-died.
-// The structured death field names the exceeded limit before the runtime's own detail,
-// for a phase worker's death and for a root architect's own death.
 func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) {
 	t.Parallel()
 	const detail = "pod legion-legion-legion-208 (uid uid-pod-1) Failed: container roles terminated (OOMKilled, exit code 137)"
@@ -112,9 +108,6 @@ func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) 
 	}
 }
 
-// plainCauseNotices are the notice rows of a claim's failure the outbox holds, the holds and the
-// worker-dieds, in the order they were written, each decoded as the daemon's executor decodes it.
-// A root architect's ready writes a catch-up beside them, which is no notice of the failure.
 func plainCauseNotices(t *testing.T, pool *store.Pool) []toldNotice {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), "select id, kind, issue, payload from outbox where kind in ($1, $2) order by id",

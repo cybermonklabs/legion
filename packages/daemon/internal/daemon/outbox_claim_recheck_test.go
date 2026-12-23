@@ -180,7 +180,6 @@ func TestAFailedRootArchitectsNoticeWaitsBeforeItsRetryIsQueued(t *testing.T) {
 
 func reserveArchitectRecoveryCleanup(t *testing.T, runner *outbox, issue record.Issue) {
 	t.Helper()
-	// Reserve cleanup without changing the mirrored issue's active status.
 	if err := store.TransactScoped(t.Context(), runner.pool, "test reserve cleanup", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		_, err := treelifecycle.ReserveCleanup(ctx, tx, "legion", issue.Tree, treelifecycle.AuthorityWorkflow)
 		return err

@@ -109,7 +109,6 @@ func TestANewerFailedArchitectLaunchGetsItsOwnRetry(t *testing.T) {
 	if len(first) != 1 || first[0].RecheckFailedLaunch == nil || *first[0].RecheckFailedLaunch != 2 {
 		t.Fatalf("first failed launch should have one retry of launch 2, got %+v", first)
 	}
-	// A launch can die before the previous launch's outbox row settles.
 	if _, err := pool.Exec(t.Context(), `update claims set generation = 3 where issue = $1`, f.key); err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +155,6 @@ func TestARootClaimThatCannotBeRecoveredIsLoggedOnce(t *testing.T) {
 			if wakes := architectWakes(t, pool, f.key); len(wakes) != 0 {
 				t.Fatalf("a recheck with a live lease queued controller wakes: %v", wakes)
 			}
-			// A failed recheck backs off without taking the claim's ordinary last-start mark.
 			inTx(t, pool, func(tx pgx.Tx) {
 				if err := record.NewStore().RetryOutbox(t.Context(), tx, pending, "lane", fixedNow, "runtime refused restart", nil); err != nil {
 					t.Fatal(err)

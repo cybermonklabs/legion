@@ -24,10 +24,10 @@ The dependent task rejoins their fixes before its tester continues.
 A task is done only on an ancestry read of the head of its last own pass, save the task that merges once its own pull request merged: the merge finishes it.
 Where that read finds an input missing, a task with an implementation step goes back to its last one, and its start names the input to merge; a task with none joins its inputs again when the missing input is one its join takes.
 A passed task, or the task that merges at its gate, whose step has no run in the issue's current generation cannot be read: one with an implementation step goes back to its last one the same way, and one with none is joined again, so its own step runs again.
-A task whose own pull request merged into the issue's base is not sent back for a failure of its own work: it stands as merged and holds no task that needs it.
-A request for changes on a pull request the issue links is of other work: it sends a task that implements back to work that pull request, unless that task's own pull request merged into the issue's base: no step changes such a task except to close it, and the reviewer is told once that the failure is main's. A task with no implementation step fails its inputs, never itself, so where every input it fails is merged, a linked request for changes is the failure of main too.
+A task whose own pull request merged is not sent back for a failure of its own work: it stands as merged and holds no task that needs it.
+A request for changes on a linked pull request sends an implementing task back unless the task's own pull request has merged. In that case, Legion leaves the task unchanged and tells its reviewer once that the work was not sent back. A task with no implementation step fails its inputs, not itself. If every input that the review fails has merged, Legion does not apply the request for changes.
 The task that merges, merged so, goes on from the merge's gate to its merge, and the issue's checks in verifying find what is missing.
-A test or review failure that names only such tasks is refused as a failure of main; the worker passes its step instead. A pull request review that requests changes of only such tasks is not applied, and its reviewer is told the failure is main's.
+A test or review failure that names only merged work is refused. The worker passes its step instead. If a pull request review requests changes only to merged work, Legion does not apply that review and tells the reviewer that no work was sent back.
 A read answers for the inputs it compared; when the inputs a task needs change, its head is read again.
 
 ## A worker has declared a wait
@@ -1097,7 +1097,10 @@ prompt, or an experiment arm's instructions.
 
 Once the cause is fixed, `legion claims retry --claim <token>` starts a failed claim again. The
 daemon launches a claim that has not failed yet again on its own, after the backoff below.
-When a role has more than one claim, use the token shown by `read_state`, `legion state --json` under `issues.<KEY>.claims`, or `legion claims list` to select the claim; the controller's `stop`, `retry`, `suspend`, `resume_agent`, `compact` and `fresh_session` accept it as `claim`.
+
+The controller's `stop`, `retry`, `suspend`, `resume_agent`, `compact` and `fresh_session` require one field: `claim`, the agent token from `read_state`.
+
+For an operator command's `--claim` option, find the token in `legion state --json` under `issues.<KEY>.claims` or in `legion claims list`.
 
 Before the `supervise: claim failed` line come `supervise: launch failed` or `supervise: process
 died` warnings, one per attempt, each but the last followed by `supervise: waiting before the
@@ -1296,14 +1299,11 @@ kubectl -n legion describe pod <pod>     # scheduling, image pulls, mounts
 
 ## A tree does not move after a restart
 
-A restart's wakes go out at the pace the operator set (`worker_wakes_per_minute`, 8 a minute by
-default, with `worker_wake_burst` 1), so a tree whose process has not come back yet may simply be
-waiting its turn. One wake has its session read its whole context again, which the provider charges
-as uncached input — a mean of 576,083 tokens, a median of 493,636 and a ninetieth percentile of
-1,327,888 — and the pacing is what spreads that over the minutes after a restart. A wave sustains
-about two thirds of the rate, about 5 a minute at the default, so a hundred claims take about
-twenty minutes. A wake for a role that has an Envoy message waiting, the relaunch of a role whose
-own process died, and the merger's start after an architect signs off an issue wait in a first
+If the operator set a positive `worker_wakes_per_minute`, a restart's wakes go out at that pace
+(with `worker_wake_burst` 1 by default), so a tree whose process has not come back yet may simply be
+waiting its turn. A wave sustains about two thirds of the configured rate. At 8 wakes a minute,
+a hundred claims take about twenty minutes. A wake for a role that has an Envoy message waiting,
+the relaunch of a role whose own process died, and the merger's start after an architect signs off an issue wait in a first
 queue that the pacing lets out ahead of the rest, which keep one turn in four
 ([legion.yaml](/legion/legion/running-legion/#legionyaml)).
 The line `supervise: wake ran` of a wake that queue let out names its current `reason` (`message`,
@@ -2271,7 +2271,7 @@ These arrive as messages on the Dispatch issue:
   with the `legion` tool's `submit_review`. For its task's own pull request, the tool sends
   `LEGION_REVIEW_HEAD`. With `pull_request`, optional `head` is the commit read on that pull request.
   If omitted, the daemon uses its recorded head. `REVIEW_HEAD_MOVED` refuses a supplied head
-  the record has left. Read the new head before submitting again. The daemon records the review's
+  the record has left. The daemon records the review's
   id, claim, session, head and entry (`submittedReviews`). A review decides only when that recorded
   head is the pull request's current head, compared exactly, when the daemon hears of the review
   from its webhook; the daemon reads no review from GitHub's list. GitHub rewrites a review's `commit_id` to the
@@ -2963,13 +2963,15 @@ of two things:
   does not have the events route yet, any other 4xx with a Dispatch error code, a refusal of the
   transport (for example a TLS alert), or an answer whose body is not a page of events.
 
-Dispatch's events route answers `200` for an issue that it does not hold, and it makes its
-refusals (the credential answers, the `400 INVALID_QUERY`, the `no route` 404) for every request
-alike, so those refusals are not about one issue. A 5xx can be about one issue: an ask event in
-its log whose stored payload Dispatch cannot read answers `500` for that log alone. The boot then
-waits on that issue, and the error it logs at each attempt names it (`prepare who set the label of
-<KEY> for admission: …`). To let the boot complete, move that issue out of `triage`, to `todo`,
-or take its `legion` label off: the next attempt reads no log for it, and the listing applies.
+An issue history read returns `404 ISSUE_NOT_FOUND` if the daemon cannot read the issue's project.
+The history route also gives this answer for a missing issue when it checks project visibility.
+With no private project, an unrestricted caller bypasses that check and gets an empty event log for a missing issue.
+If project access was lost after the [boot's credential check](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/the-daemons-own-dispatch-credential-dispatch_token_broker.md#the-daemons-own-dispatch-credential-dispatch_token_broker), check the project's grant for the person in `BROKER_EXCHANGE_ACCOUNTS`.
+
+A `500` can be about one issue: an ask event in its log whose stored payload Dispatch cannot read makes that log read fail.
+The boot waits on that issue and logs `prepare who set the label of <KEY> for admission`.
+To let the boot complete, move the issue to `todo` or remove its `legion` label.
+The next attempt does not read the issue's log.
 
 ### A recorded issue whose listing needs a status source
 

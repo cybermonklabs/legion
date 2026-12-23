@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// An ordinary start that keeps failing stays on the outbox's backoff. A sweep reports that it
-// cannot recover the claim, but must not add another start beside the one still retrying.
 func TestTheUnreachableClaimArchitectWakeIsRaisedForAClaimItsOwnStartKeepsFailingToLaunch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -27,8 +25,6 @@ func TestTheUnreachableClaimArchitectWakeIsRaisedForAClaimItsOwnStartKeepsFailin
 	seedArchitectWakeRoot(t, pool, fixture)
 	token := architectToken(t, root)
 
-	// The start of the root's run, as the outbox holds it after its launches failed: queued, run
-	// four times, and recorded on the claim as the last start that ran against it.
 	var startRow int64
 	inTx(t, pool, func(tx pgx.Tx) {
 		row, err := record.NewOutboxRow(root, record.SuperviseRequest{Op: "start", Tree: root, Role: claim.RoleArchitect,

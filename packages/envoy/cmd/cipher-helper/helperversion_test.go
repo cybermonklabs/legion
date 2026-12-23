@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 )
 
-// TestTheHelperAnswersItsRunningVersion: `--version` reads the binary on disk, which after a pin
-// move is the next release while the old process still serves the socket. The running helper
-// answers the op `version` with the release it was built as, stamped as release_build stamps it
-// (TestVersionNamesTheStampedRelease), so a client can say which helper it is talking to. The
-// exchange is read as JSON off the socket, the wire every client speaks.
 func TestTheHelperAnswersItsRunningVersion(t *testing.T) {
 	const tag = "legion-envoy-v0.0.0-test"
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "stamped", Flags: []string{
