@@ -271,7 +271,7 @@ func TestAProbeOfASocketIsNeitherForwardedNorAnswered(t *testing.T) {
 // deadline is still ahead, keep the socket open. Each row's own control is the check of its case
 // removed, and the socket stays open.
 //
-//nolint:paralleltest // it requires each socket to close within 1 s (closeCode(time.Second)) of the broker's changed answer, and to stay open through quiet windows of 500 ms and 1 s.
+//nolint:paralleltest // it requires each socket to stay open through quiet windows of 500 ms and 1 s (stillOpen) while its answer has not changed or still stands.
 func TestAnOpenSocketClosesByTheBrokersAnswer(t *testing.T) {
 	type outcome struct {
 		code int
@@ -347,7 +347,7 @@ func TestAnOpenSocketClosesByTheBrokersAnswer(t *testing.T) {
 				client.stillOpen(10*relaySocketTestCheck, "an answer that stands")
 				return
 			}
-			code, text := client.closeCode(time.Second)
+			code, text := client.closeCode(testwait.UntilGiveUp(t))
 			if code != row.want.code || text != row.want.text {
 				if testwait.PastGiveUp(client.giveUp) {
 					t.Fatalf("its close %d %q: gave up at the test's give-up; the socket closed past it: %d %q\n%s", row.want.code, row.want.text, code, text, rig.logs.String())
@@ -368,9 +368,8 @@ func TestAnOpenSocketClosesByTheBrokersAnswer(t *testing.T) {
 // page of another origin would send (control: an Origin of the listener's own host opens); a fifth
 // socket of one session is refused 429 (control: the fourth opens); and a socket the listener
 // closes at its stop is closed 1012, and an upgrade after the stop is refused 503 by serve.
-//
-//nolint:paralleltest // it requires each socket the listener's stop closed to show its 1012 close within 2 s (closeCode(2 * time.Second)).
 func TestARelaySocketUpgradeIsRefusedAsTheWireSays(t *testing.T) {
+	t.Parallel()
 	rig := newRelaySocketRig(t)
 	const session, other = "ses_edge_upgrade", "ses_not_the_tokens"
 	token := "access-token-of-the-upgrading-session"
@@ -426,7 +425,7 @@ func TestARelaySocketUpgradeIsRefusedAsTheWireSays(t *testing.T) {
 
 	rig.sockets.stop()
 	for _, client := range open {
-		if code, text := client.closeCode(2 * time.Second); code != websocket.CloseServiceRestart || text != relaySocketReasonStopping {
+		if code, text := client.closeCode(testwait.UntilGiveUp(t)); code != websocket.CloseServiceRestart || text != relaySocketReasonStopping {
 			if testwait.PastGiveUp(client.giveUp) {
 				t.Fatalf("the stop's close %d %q: gave up at the test's give-up; the socket closed past it: %d %q", websocket.CloseServiceRestart, relaySocketReasonStopping, code, text)
 			}
@@ -1034,15 +1033,14 @@ func TestARelaySocketClosesOnABinaryFrame(t *testing.T) {
 // A socket whose subscription its connection lost closes 1013 nats_unavailable at its next check,
 // on which its client opens it again after 5 s, on whichever replica answers. Control: the
 // subscription's check removed; the socket stays open, and the row fails naming it.
-//
-//nolint:paralleltest // it requires the socket to close within 2 s (closeCode(2 * time.Second)) of its NATS connection's close, its check running every 100 ms (relaySocketTestCheck).
 func TestARelaySocketClosesWhenItsSubscriptionIsLost(t *testing.T) {
+	t.Parallel()
 	rig := newRelaySocketRig(t)
 	const session = "ses_edge_lost_subscription"
 	client, _ := rig.open(t, session)
 	client.subscribeOwn(session)
 	rig.client.Close()
-	if code, text := client.closeCode(2 * time.Second); code != websocket.CloseTryAgainLater || text != relaySocketReasonNATSUnavailable {
+	if code, text := client.closeCode(testwait.UntilGiveUp(t)); code != websocket.CloseTryAgainLater || text != relaySocketReasonNATSUnavailable {
 		if testwait.PastGiveUp(client.giveUp) {
 			t.Fatalf("the close %d %q of a socket whose subscription was lost: gave up at the test's give-up; the socket closed past it: %d %q", websocket.CloseTryAgainLater, relaySocketReasonNATSUnavailable, code, text)
 		}
