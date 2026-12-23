@@ -64,12 +64,21 @@ const (
 	fenceRefreshEverySetting = "ENVOY_FANOUT_FENCE_REFRESH_EVERY"
 	// drainLimitSetting is how long a stop may take.
 	drainLimitSetting = "ENVOY_FANOUT_DRAIN_LIMIT"
+	// sourceCheckSetting is whether each owner's core checks the publisher each envelope names
+	// against the contracts' lane table before it copies a source (scan.Config.SourceCheck).
+	sourceCheckSetting = "ENVOY_FANOUT_SOURCE_CHECK"
 )
 
 // The values of decisionTraceSetting.
 const (
 	traceOff = "off"
 	traceOn  = "on"
+)
+
+// The values of sourceCheckSetting.
+const (
+	sourceCheckOff = "off"
+	sourceCheckOn  = "on"
 )
 
 // The layouts the table names.
@@ -105,6 +114,7 @@ func settings() []serviceboot.Setting {
 		{Name: decisionTraceSetting, Type: "word", Default: traceOff, RuleText: traceOff + " or " + traceOn, Description: "whether the replica logs each source its owners decide from its start; SIGUSR1 turns that on and SIGUSR2 off while it runs"},
 		{Name: fenceRefreshEverySetting, Type: "duration", Default: store.FenceRefreshEvery.String(), RuleText: fmt.Sprintf("Go duration such as 30s, at least %s", minFenceRefreshEvery), Description: "benchmark only, for its full-store phase: how often each owner the replica runs, its router among them, stores a new version of its fences"},
 		{Name: drainLimitSetting, Type: "duration", Default: defaultDrainLimit.String(), RuleText: fmt.Sprintf("Go duration such as 30s, at least %s", minDrainLimit), Description: "how long a stop may take"},
+		{Name: sourceCheckSetting, Type: "word", Default: sourceCheckOff, RuleText: sourceCheckOff + " or " + sourceCheckOn, Description: "whether each owner's core withholds a source whose envelope names a publisher the contracts' lane table refuses on its subject; on from step 2 of the publisher-source order"},
 	}
 }
 
@@ -125,6 +135,7 @@ type values struct {
 	decisionTrace              bool
 	fenceRefreshEvery          time.Duration
 	drainLimit                 time.Duration
+	sourceCheck                bool
 }
 
 // readSettings takes the program's settings from environ, the process environment as os.Environ
@@ -226,6 +237,15 @@ func readSettings(environ []string) (values, error) {
 	if raw, ok := set[drainLimitSetting]; ok {
 		if v.drainLimit, err = serviceboot.ParseDuration(drainLimitSetting, raw, minDrainLimit); err != nil {
 			return values{}, err
+		}
+	}
+	if raw, ok := set[sourceCheckSetting]; ok {
+		switch raw {
+		case sourceCheckOn:
+			v.sourceCheck = true
+		case sourceCheckOff:
+		default:
+			return values{}, fmt.Errorf("invalid %s %q: want %s or %s", sourceCheckSetting, raw, sourceCheckOff, sourceCheckOn)
 		}
 	}
 	return v, nil

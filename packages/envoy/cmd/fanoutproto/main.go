@@ -335,20 +335,23 @@ func credentials(v values) (string, error) {
 // partition count and holder, its Batch, the context cap, the agent-input cut, partition 0's
 // authority writer reading v's projects from Cipher, and each project's visibility from Dispatch's
 // project records, as the projected token each token file holds, and the contracts' scope predicate
-// with the private projects bucket's visibility; its fence refresh interval; every other interval
+// with the private projects bucket's visibility; the publisher-source check as v sets it, judging
+// by the contracts' lane table; its fence refresh interval; every other interval
 // the store's and the arm's own constant. Each owner reads envoy_context_records through the
 // store's head-record adapter, from the first epoch of the bucket's source, counts the guard's
 // unreadable subjects on unreadable, logs on logger, and hands each source it decides to trace.
 func armConfig(v values, js jetstream.JetStream, logger *slog.Logger, unreadable *metrics.Counter, trace *decisionTrace) scan.Config {
 	return scan.Config{
-		Partitions:        v.partitions,
-		Holder:            v.holder,
-		ContextCap:        v.contextCap,
-		Batch:             v.batch,
-		ScopePermits:      native.ScopePermits,
-		Visibility:        &privateProjects{js: js},
-		AgentInputAfter:   v.agentInputAfter,
-		FenceRefreshEvery: v.fenceRefreshEvery,
+		Partitions:             v.partitions,
+		Holder:                 v.holder,
+		ContextCap:             v.contextCap,
+		Batch:                  v.batch,
+		ScopePermits:           native.ScopePermits,
+		Visibility:             &privateProjects{js: js},
+		SourceCheck:            v.sourceCheck,
+		PublisherSourceAllowed: native.PublisherSourceAllowed,
+		AgentInputAfter:        v.agentInputAfter,
+		FenceRefreshEvery:      v.fenceRefreshEvery,
 		Authority: store.AuthorityConfig{
 			Projects:      v.projects,
 			CipherURL:     v.cipherURL,
