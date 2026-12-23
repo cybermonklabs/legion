@@ -1,8 +1,8 @@
 Control forged-source-hard-coded-lane of fanout-v-eligibility: the core names the two fixed lanes
 in place of calling the table it is given, so it passes the fixed rows and refuses to follow a
 table that moves them.
-It must pass TestEveryPublisherSourceVectorIsCopiedOrWithheldAsTheTableSays and fail
-TestTheCoreFollowsAMutantTableThatMovesEachFixedLane:
+It must fail TestTheCoreFollowsAMutantTableThatMovesEachFixedLane, while
+TestEveryPublisherSourceVectorIsCopiedOrWithheldAsTheTableSays still passes:
   go -C packages/envoy test -tags natslive -count=1 -run '^TestTheCoreFollowsAMutantTableThatMovesEachFixedLane$' ./internal/fanout/protocol/
 
 --- a/packages/envoy/internal/fanout/protocol/route.go
