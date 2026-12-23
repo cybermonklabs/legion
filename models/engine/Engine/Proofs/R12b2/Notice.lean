@@ -1,5 +1,6 @@
 import Engine.Contracts
 import Engine.NativeDrainControls
+import Engine.Proofs.R12b2.Violations
 
 namespace Engine.V7.Proofs.R12b2
 
@@ -197,6 +198,126 @@ theorem bootedNoticeFork (merge : OpaqueMerge.State) :
   · exact .next (.next (.next (faultyPrefix merge 4 (by decide)) (retagFleet (createPrefix merge) (fun _ h => h)))
       (retagFleet (eligiblePrefix merge) (fun _ h => h))) (retagFleet (tickPrefix merge) (fun _ h => h))
 
+/-- Indexed observations through the notice. Only state 8 is allowed to
+differ: both executions start from the same empty boot and use the same inputs. -/
+def noticeState (fault : Bool) (merge : OpaqueMerge.State) : Nat → RuleRunner.State
+  | 0 => grantLaunchState merge 0
+  | 1 => grantLaunchState merge 1
+  | 2 => grantLaunchState merge 2
+  | 3 => grantLaunchState merge 3
+  | 4 => grantLaunchState merge 4
+  | 5 => afterCreate merge
+  | 6 => afterEligible merge
+  | 7 => cut merge
+  | _ => captured (cut merge) (.base enqueue) (if fault then misrouted (cut merge) else queued (cut merge))
+
+def noticeEvent : Nat → RuleRunner.Event
+  | 0 => grantLaunchEvent 0
+  | 1 => grantLaunchEvent 1
+  | 2 => grantLaunchEvent 2
+  | 3 => grantLaunchEvent 3
+  | 4 => .fleet (.base createChild)
+  | 5 => .fleet (.base eligibleChild)
+  | 6 => .fleet .tick
+  | _ => label
+
+def noticeOwner : Nat → Part
+  | 0 | 1 | 3 | 4 => .dispatch
+  | _ => .daemon
+
+def noticeInput : InputTrace where
+  script
+    | 0 => some (.dispatch (.base (.engine (.engine (.create 0)))))
+    | 1 => some (.eligibility RuleRunner.grantLaunchVerdict)
+    | 2 => some (.dispatch (.base createChild))
+    | _ => none
+  arrival
+    | 0 => some 0
+    | 1 => some 1
+    | 4 => some 2
+    | _ => none
+  limits := {}
+
+theorem noticePrefix (merge : OpaqueMerge.State) (n : Nat) (within : n ≤ 7) :
+    ComposedStep Original (noticeState false merge n) {} (noticeOwner n) (noticeEvent n) none
+      (noticeState false merge (n + 1)) {} ∧
+    ComposedStep mutant (noticeState true merge n) {} (noticeOwner n) (noticeEvent n) none
+      (noticeState true merge (n + 1)) {} := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n
+  · exact ⟨⟨grantLaunchStep merge 0 (by decide), rfl, Or.inr (Or.inl trivial)⟩,
+      ⟨faultyLaunch merge 0 (by decide), rfl, Or.inr (Or.inl trivial)⟩⟩
+  · exact ⟨⟨grantLaunchStep merge 1 (by decide), rfl, Or.inr (Or.inl trivial)⟩,
+      ⟨faultyLaunch merge 1 (by decide), rfl, Or.inr (Or.inl trivial)⟩⟩
+  · exact ⟨⟨grantLaunchStep merge 2 (by decide), rfl, Or.inr (Or.inl trivial)⟩,
+      ⟨faultyLaunch merge 2 (by decide), rfl, Or.inr (Or.inl trivial)⟩⟩
+  · exact ⟨⟨grantLaunchStep merge 3 (by decide), rfl, Or.inr (Or.inl trivial)⟩,
+      ⟨faultyLaunch merge 3 (by decide), rfl, Or.inr (Or.inl trivial)⟩⟩
+  · exact ⟨⟨createPrefix merge, rfl, Or.inr (Or.inl trivial)⟩,
+      ⟨retagFleet (createPrefix merge) (fun _ h => h), rfl, Or.inr (Or.inl trivial)⟩⟩
+  · exact ⟨⟨eligiblePrefix merge, rfl, Or.inr (Or.inl trivial)⟩,
+      ⟨retagFleet (eligiblePrefix merge) (fun _ h => h), rfl, Or.inr (Or.inl trivial)⟩⟩
+  · exact ⟨⟨tickPrefix merge, rfl, Or.inr (Or.inl trivial)⟩,
+      ⟨retagFleet (tickPrefix merge) (fun _ h => h), rfl, Or.inr (Or.inl trivial)⟩⟩
+  · exact ⟨⟨(fork merge).1, rfl, Or.inr (Or.inl trivial)⟩,
+      ⟨(fork merge).2, rfl, Or.inr (Or.inl trivial)⟩⟩
+  · omega
+
+theorem noticePrefixAgrees (merge : OpaqueMerge.State) (n : Nat) (within : n ≤ 7) :
+    noticeState false merge n = noticeState true merge n := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n <;> first | rfl | omega
+
+theorem noticePrefixInput (n : Nat) (within : n ≤ 7) :
+    (∀ entry, nativeInputAt (noticeEvent n) = some entry → noticeInput.at n = some entry) ∧
+    (∀ entry, entry.isNativeIntake → noticeInput.at n = some entry → nativeInputAt (noticeEvent n) = some entry) ∧
+    (∀ event, noticeOwner n = .dispatch → timedEvent (noticeEvent n) = some event →
+      DispatchCommand event → noticeInput.at n = some (.dispatch event)) := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro entry read
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n <;> cases read <;> rfl
+  · intro entry typed read
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n <;> cases read <;> first | rfl | cases typed
+  · intro event owner read command
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n <;> try cases owner
+    all_goals cases read <;> first | rfl | cases command
+
+theorem noticeForkRefutesRoute (merge : OpaqueMerge.State)
+    (good : Runner Original) (bad : Runner mutant) (a b : InputTrace)
+    (goodPrefix : ∀ n ≤ 8, good.state n = noticeState false merge n)
+    (badPrefix : ∀ n ≤ 8, bad.state n = noticeState true merge n)
+    (goodEvent : good.event 7 = noticeEvent 7) (badEvent : bad.event 7 = noticeEvent 7) :
+    ∃ duty, ParentDue (good.state 7) (project good a) duty ∧ ParentDue (bad.state 7) (project bad b) duty ∧
+      NoticeAt good 7 duty .agent (some duty.parent.issue) ∧ NoticeAt bad 7 duty .controller none ∧
+      ¬ (r9B bad (project bad b) ∧ RouteNotice bad) := by
+  have goodLimits : good.limits = {} := by
+    unfold Runner.limits
+    rw [goodPrefix 0 (by decide)]
+    rfl
+  have badLimits : bad.limits = {} := by
+    unfold Runner.limits
+    rw [badPrefix 0 (by decide)]
+    rfl
+  refine ⟨key, ?_, ?_, ?_, ?_, ?_⟩
+  · change NativeTiming.parentDue good.limits (good.state 7).fleet key
+    rw [goodLimits, goodPrefix 7 (by decide)]
+    exact enqueueDue merge
+  · change NativeTiming.parentDue bad.limits (bad.state 7).fleet key
+    rw [badLimits, badPrefix 7 (by decide)]
+    exact enqueueDue merge
+  · refine ⟨by rw [goodEvent]; rfl, ?_⟩
+    rw [show 7 + 1 = 8 by rfl, goodPrefix 7 (by decide), goodPrefix 8 (by decide)]
+    exact Or.inl ⟨rfl, rfl, rfl, by intro same; cases same⟩
+  · refine ⟨by rw [badEvent]; rfl, ?_⟩
+    rw [show 7 + 1 = 8 by rfl, badPrefix 7 (by decide), badPrefix 8 (by decide)]
+    exact Or.inr ⟨rfl, rfl, rfl⟩
+  · apply misroutedNoticeRefutesRule
+    refine ⟨by rw [badEvent]; rfl, ?_⟩
+    rw [show 7 + 1 = 8 by rfl, badPrefix 7 (by decide), badPrefix 8 (by decide)]
+    exact Or.inr ⟨rfl, rfl, rfl⟩
+
 #print axioms bootedNoticeFork
+#print axioms noticePrefix
+#print axioms noticePrefixAgrees
+#print axioms noticePrefixInput
+#print axioms noticeForkRefutesRoute
 
 end Engine.V7.Proofs.R12b2
