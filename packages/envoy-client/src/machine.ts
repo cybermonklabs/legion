@@ -1,8 +1,8 @@
 import { hostname } from "node:os";
 
-export function machineID(): string {
+export function machineID(env: Readonly<Record<string, string | undefined>> = process.env): string {
   // biome-ignore lint/complexity/useLiteralKeys: ProcessEnv exposes this key through an index signature.
-  return process.env["ENVOY_MACHINE_ID"] || process.env["AGENTBOX_HOST"] || hostname();
+  return env["ENVOY_MACHINE_ID"] || env["AGENTBOX_HOST"] || hostname();
 }
 
 export function machineLabel(): string | undefined {

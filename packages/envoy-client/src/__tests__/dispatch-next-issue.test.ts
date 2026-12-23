@@ -1,18 +1,14 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { IDEMPOTENCY_KEY_HEADER, type IssueSummary, type OpenAsk } from "@legion/contracts";
-import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { readStandinBody } from "@legion/test-fixtures/standin-body";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { settled } from "@legion/test-fixtures/wait";
 import { routeAnswer } from "../../test/route-answers";
 import { AT, issueBody, UUID } from "./dispatch-command-surface-responses";
+import { dispatch } from "./dispatch-in-process";
 
-const bun = hostTool("bun") ?? "bun";
-const ENTRY = resolve(import.meta.dir, "../../bin/dispatch.ts");
 const ROUTE = "/api/v1/delivery-rank";
 const SESSION = "next-issue-session";
 const TOKEN = fixtureSecret("dsp");
@@ -86,7 +82,6 @@ function ranked(keys: string[]): unknown {
 }
 
 beforeEach(() => {
-  requireHostTools("bun");
   home = makeDirectory();
   requests = [];
   issues = [summary("CORE-1")];
@@ -134,17 +129,12 @@ beforeEach(() => {
 });
 afterEach(() => server?.stop(true));
 
-async function run(
-  flags: readonly string[] = [],
-  options: { host?: "omp" | "claude" } = {}
-): Promise<{ code: number; stdout: string; stderr: string }> {
-  const child = Bun.spawn([bun, ENTRY, "next-issue", ...flags], {
-    cwd: home,
-    env: {
-      ...bunCacheOff,
+function run(flags: readonly string[] = [], options: { host?: "omp" | "claude" } = {}) {
+  return dispatch(
+    ["next-issue", ...flags],
+    {
       HOME: home,
       XDG_CONFIG_HOME: join(home, "config"),
-      PATH: process.env.PATH ?? "",
       DISPATCH_URL: server.url.origin,
       DISPATCH_TOKEN: TOKEN,
       DISPATCH_STATE_DIR: home,
@@ -152,24 +142,9 @@ async function run(
       DISPATCH_SESSION_ID: SESSION,
       CLAUDE_CODE_SESSION_ID: SESSION,
     },
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  try {
-    const [code, stdout, stderr] = await settled(
-      "the dispatch process's exit and output",
-      Promise.all([
-        child.exited,
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-      ])
-    );
-    return { code, stdout, stderr };
-  } finally {
-    if (child.exitCode === null) child.kill();
-    await child.exited;
-  }
+    "",
+    home
+  );
 }
 
 function rankRequests(): RecordedRequest[] {

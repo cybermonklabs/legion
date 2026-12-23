@@ -1,13 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { SUBJECT_TOKEN_TYPE_GITHUB } from "@legion/cipher-client/wire";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { runDispatchCli } from "../dispatch-cli";
 import { type ResultEntry, readResultsSince } from "../dispatch-session-state";
 import { brokerStandIns } from "./broker-stand-ins";
+import { type DispatchRun, dispatch as dispatchInProcess } from "./dispatch-in-process";
 
 const { servers, tempDir, stubBroker, podEnvironment } = brokerStandIns("dispatch-api");
 
@@ -137,42 +137,13 @@ function fileVersion(bytes: Uint8Array<ArrayBuffer>, type: string): Response {
   });
 }
 
-interface Ran {
-  readonly code: number;
-  readonly stdout: string;
-  readonly bytes: Uint8Array;
-  readonly stderr: string;
-  readonly stdinReads: number;
-}
-
-async function dispatch(
+function dispatch(
   argv: readonly string[],
   env: Record<string, string | undefined>,
   stdin = "",
   cwd = tempDir()
-): Promise<Ran> {
-  const written: Uint8Array[] = [];
-  let stderr = "";
-  let stdinReads = 0;
-  const code = await runDispatchCli(argv, env, {
-    stdout: (text) => {
-      written.push(new TextEncoder().encode(text));
-    },
-    stdoutBytes: (bytes) => {
-      written.push(bytes.slice());
-    },
-    stderr: (text) => {
-      stderr += text;
-    },
-    readText: (path) => {
-      if (path !== "-") return readFileSync(resolve(cwd, path), "utf8");
-      stdinReads += 1;
-      return stdin;
-    },
-    cwd,
-  });
-  const bytes = new Uint8Array(Buffer.concat(written));
-  return { code, stdout: new TextDecoder().decode(bytes), bytes, stderr, stdinReads };
+): Promise<DispatchRun> {
+  return dispatchInProcess(argv, env, stdin, cwd);
 }
 
 function claimsOf(jwt: string | null): Record<string, unknown> {

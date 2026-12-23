@@ -43,6 +43,14 @@ describe("machineID", () => {
     expect(machineID()).toBe(hostname());
   });
 
+  test("uses the supplied environment instead of the process's machine identity", () => {
+    process.env.ENVOY_MACHINE_ID = "decoy-machine";
+    process.env.AGENTBOX_HOST = "decoy-agentbox";
+    expect(machineID({ ENVOY_MACHINE_ID: "given-machine" })).toBe("given-machine");
+    expect(machineID({ AGENTBOX_HOST: "given-agentbox" })).toBe("given-agentbox");
+    expect(machineID({})).toBe(hostname());
+  });
+
   test("the machine label is the launch's ENVOY_MACHINE_LABEL, trimmed, and never the machine id", () => {
     process.env.ENVOY_MACHINE_ID = "example-pod-a";
     process.env.ENVOY_MACHINE_LABEL = " example-devpods\n";

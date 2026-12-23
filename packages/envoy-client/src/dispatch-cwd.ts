@@ -132,7 +132,7 @@ export async function resolveOrigin(
 ): Promise<DispatchOrigin> {
   const origin: { -readonly [K in keyof DispatchOrigin]: DispatchOrigin[K] } = {
     cwd,
-    machine: machineID(),
+    machine: machineID(env),
   };
 
   const pane = env.TMUX_PANE;

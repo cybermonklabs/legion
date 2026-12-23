@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  An embedded Dispatch CLI uses its supplied environment for the acting session's machine
+  identity and home directory for session state. It no longer takes those values from the
+  embedding process when the caller supplies different ones. Standalone commands keep
+  using their process environment and operating-system home fallback.
+time: 2026-12-23T17:00:00Z
+custom:
+  Issue: INFRA-8090

@@ -1,12 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { join, resolve } from "node:path";
-import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { join } from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { dispatch } from "./dispatch-in-process";
 
 type ListRow = { setting: string; scope: string; value?: unknown; error?: string };
 
-const entry = resolve(import.meta.dir, "../../bin/dispatch.ts");
 const makeDirectory = temporaryDirectories("dispatch-config-shapes");
 const actor = "settings-session";
 let home: string;
@@ -136,29 +135,21 @@ beforeEach(() => {
 });
 afterEach(() => server?.stop(true));
 
-async function run(...args: string[]) {
-  const child = Bun.spawn([process.execPath, entry, "config", ...args], {
-    cwd: home,
-    env: {
-      ...bunCacheOff,
+function run(...args: string[]) {
+  return dispatch(
+    ["config", ...args],
+    {
       HOME: home,
       XDG_CONFIG_HOME: join(home, "config"),
-      PATH: process.env.PATH ?? "",
       DISPATCH_URL: server.url.origin,
       DISPATCH_TOKEN: fixtureSecret("dsp"),
       DISPATCH_STATE_DIR: home,
       DISPATCH_HOST: "omp",
       DISPATCH_SESSION_ID: actor,
     },
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [code, stdout, stderr] = await Promise.all([
-    child.exited,
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-  ]);
-  return { code, stdout, stderr };
+    "",
+    home
+  );
 }
 
 async function expectValue(setting: string, value: unknown) {
@@ -319,8 +310,6 @@ describe("config setting shapes through the CLI", () => {
     }
   });
 
-  // Each project setting's set sends the one route Dispatch writes it on, with this session as
-  // the writer in the body and, where Dispatch records the caller there, in the query.
   test.each([
     [
       ["default-assignee", "new@example.com"],
