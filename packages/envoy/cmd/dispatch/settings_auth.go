@@ -20,26 +20,44 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_INSECURE_COOKIE", Required: "no",
 			Description: "Any value drops the `Secure` attribute from Dispatch's cookies, for browsers that reach it over plain http."},
 		{Name: "DISPATCH_OIDC_ISSUER", Required: "when `DISPATCH_OIDC_AUDIENCE` is set",
-			Description: "OIDC issuer whose projected service-account tokens authenticate as agents." +
-				" Dispatch can verify these tokens alongside the shared `DISPATCH_AGENT_TOKEN`. If only one of the " +
-				"issuer and audience is set, startup refuses and names the missing setting. Dispatch starts while it " +
-				"discovers the issuer in the background. Until discovery succeeds, a JWT-shaped bearer returns `503 " +
+			Description: "OIDC issuers whose projected service-account tokens authenticate as agents: one issuer URL, or comma-separated `<name>=<issuer URL>` entries, one for each Kubernetes cluster Dispatch trusts, such as `cipher=https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster>`, the form of the secrets broker's `BROKER_K8S_OIDC_ISSUER`." +
+				" A name is lowercase letters, digits and hyphens, at most 64. Dispatch checks each token against the " +
+				"issuer its `iss` names, and a token whose `iss` names none of them is `401 OIDC_TOKEN_INVALID`. " +
+				"Startup refuses an entry not of the form, two entries of one name or of one URL, a bare URL beside " +
+				"named entries, and a URL that holds a user name, a password, a query or a fragment, naming the " +
+				"setting and the entry by its place, never a URL. Dispatch can verify these tokens alongside the " +
+				"shared `DISPATCH_AGENT_TOKEN`. If only one of the issuer and audience is set, startup refuses and " +
+				"names the missing setting. Dispatch starts while it discovers each issuer in the background. Until " +
+				"an issuer's discovery succeeds, a JWT-shaped bearer of that issuer returns `503 " +
 				"OIDC_ISSUER_UNAVAILABLE`. Other credentials still work. `/healthz` reports `service_tokens` as false " +
-				"during discovery."},
+				"until every issuer is discovered."},
 		{Name: "DISPATCH_OIDC_AUDIENCE", Required: "when `DISPATCH_OIDC_ISSUER` is set",
-			Description: "Audience those service-account tokens must carry." +
+			Description: "Audience those service-account tokens must carry, from every issuer." +
 				" Set the audience your tokens carry, for example `dispatch`."},
 		{Name: "DISPATCH_PROJECT_REPOSITORY_READERS", Required: "no",
-			Description: "Whitespace-separated subjects (`sub`) of verified service-account tokens (`DISPATCH_OIDC_ISSUER`, `DISPATCH_OIDC_AUDIENCE`), such as `system:serviceaccount:<namespace>:<name>`, that may read `GET /api/v2/access/projects/{key}/repositories`: the repositories of every issue of a project and of their pull requests, a private project's included." +
+			Description: "Whitespace-separated entries naming the verified service-account tokens (`DISPATCH_OIDC_ISSUER`, `DISPATCH_OIDC_AUDIENCE`) that may read `GET /api/v2/access/projects/{key}/repositories`: the repositories of every issue of a project and of their pull requests, a private project's included." +
+				" Beside one bare issuer URL an entry is a subject (`sub`), such as " +
+				"`system:serviceaccount:<namespace>:<name>`. Beside named issuers an entry is `<subject>=<issuer " +
+				"name>`, such as `system:serviceaccount:cipher:cipherd=cipher`, and only that issuer's token of that " +
+				"subject matches it, so a service account of the same name in another trusted cluster does not. " +
+				"Startup refuses an entry with no subject, an issuer name beside one bare issuer URL or none, no " +
+				"issuer name beside named issuers, and a name `DISPATCH_OIDC_ISSUER` does not hold." +
 				" Every other caller with a credential, a broker token whose service is one of these subjects " +
 				"included, is refused `403 PROJECT_REPOSITORY_READER_REQUIRED` there; unset, every caller is. While " +
-				"it lists any subject, a verified service-account token is accepted as a listed subject on that " +
-				"route alone: every other route of the API, public ones and the test hooks included, and `GET " +
-				"/ws/live` answer a listed subject's token `401 UNAUTHORIZED` before anything is read, as a bearer " +
-				"Dispatch does not know, and so does every route, that one included, for the token of a subject it " +
-				"does not list. The paths that read no credential (`/healthz`, `/livez`, `/metrics`, `/auth/*`, the " +
-				"dashboard's files) answer such a token as they answer any request. Unset, it narrows no " +
-				"service-account token."},
+				"it or `DISPATCH_ACCESS_ACCOUNTS` lists any entry, a verified service-account token is accepted as a " +
+				"listed entry on that route, and as an entry `DISPATCH_ACCESS_ACCOUNTS` lists on the access answers " +
+				"(`GET /api/v1/projects/{key}/membership`, `GET /api/v1/access/person` and their `/api/v2` rows), " +
+				"alone: every other route of the API, public ones and the test hooks included, and `GET " +
+				"/ws/live` answer a listed entry's token `401 UNAUTHORIZED` before anything is read, as a bearer " +
+				"Dispatch does not know, and so does every route, that one included, for a token no entry " +
+				"names. The paths that read no credential (`/healthz`, `/livez`, `/metrics`, `/auth/*`, the " +
+				"dashboard's files) answer such a token as they answer any request. With neither it nor " +
+				"`DISPATCH_ACCESS_ACCOUNTS` set, no token of one bare issuer URL is narrowed; beside named " +
+				"issuers, a token is admitted only as a listed entry, so with no entry listed no token of them " +
+				"is: an actor a write records names its subject alone, and two trusted clusters can each run a " +
+				"service account of one name."},
+		{Name: "DISPATCH_EXCLUSION_ROSTER_READERS", Required: "no",
+			Description: "Whitespace-separated `PROJECT=service` entries authorizing only `GET /api/v2/projects/{key}/exclusion-roster` for their exact project. The broker must verify a read-only credential naming that service and a session of the same name, no person and no project scope. Wildcards, duplicate projects and malformed entries refuse startup. Unset, no caller may read a roster."},
 		{Name: "DISPATCH_AGENT_SECRETS_URL", Required: "no",
 			Description: "Base URL of the secrets broker's API, an absolute http(s) URL with no path; set, the credential-request pages are on. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone."},
 		{Name: "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", Required: "when `DISPATCH_AGENT_SECRETS_URL` is set",

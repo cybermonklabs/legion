@@ -6,15 +6,7 @@ import type { NodeChip, TreeNode } from "../issue-tree";
 import { BLOCK_ATTRIBUTE_LABELS, type NodeType } from "../page-words";
 import { blockNodeId } from "../statement-rules";
 import { planTaskRows } from "./gantt-rows";
-import { type GanttEntry, planChart, planOrder, writtenOrder } from "./plan-order";
-
-/**
- * The plan's order, read off the edges today's model holds.
- *
- * The nodes are built as `issue-tree.ts` builds them from the plan document's blocks: a task's
- * id is `<slug>#b-<block id>` (`statement-rules.ts`'s `blockNodeId`), and its `needs` are its chips,
- * each naming its target by that target's own `dispatch://` address (`placeBlocks`).
- */
+import { type GanttEntry, needsChip, planChart, planOrder, writtenOrder } from "./plan-order";
 
 const KEY = "CORE-1";
 const PLAN = "plan-md";
@@ -46,7 +38,6 @@ function taskOrder(tasks: readonly TreeNode[], estimated = false): readonly Gant
   );
 }
 
-/** The address of one block of the plan, as a `needs` pointer holds it. */
 function taskRef(blockId: string): string {
   return `dispatch://${KEY}/artifact/${PLAN}#b-${blockId}`;
 }
@@ -60,13 +51,14 @@ function chip(ref: string, name = ""): NodeChip {
   };
 }
 
-/** The chip the tree draws for one `needs` pointer of a task's block (`tree-drafts.ts`'s
- *  `placeBlocks`): the target's name under the attribute's own word. */
 function need(blockId: string): NodeChip {
-  return { ...chip(taskRef(blockId), blockId), label: BLOCK_ATTRIBUTE_LABELS.needs };
+  return { ...unboundNeed(taskRef(blockId), blockId), localNeedId: blockNodeId(PLAN, blockId) };
 }
 
-/** One plan task, by its block id, with the block ids of the tasks it needs. */
+function unboundNeed(reference: string, name = "build"): NodeChip {
+  return { ...chip(reference, name), label: BLOCK_ATTRIBUTE_LABELS.needs };
+}
+
 function task(
   blockId: string,
   needs: readonly string[] = [],
@@ -122,9 +114,6 @@ test("a task needed by two tasks stands before both, each of them in the plan's 
 });
 
 test("a task stands just above the first task that needs it, so a chain reads down the page", () => {
-  // Written a to e. The walk starts from d, the first task nothing needs, and places what it
-  // needs above it: c, and above c, b. Then it starts from e, the next task nothing needs, and
-  // places a above it. So a, which needs nothing, stands just above e and not at the top.
   const needs: Record<string, readonly string[]> = {
     c: ["b"],
     d: ["c"],
@@ -139,7 +128,6 @@ test("a task stands just above the first task that needs it, so a chain reads do
       );
     }
   }
-  // Each task something needs is the row right before the first task that needs it.
   for (const earlier of new Set(Object.values(needs).flat())) {
     const firstNeeding = Math.min(
       ...Object.entries(needs)
@@ -187,11 +175,70 @@ test("a task whose needs names a task the plan does not hold waits on nothing", 
   expect(drawn(entries)).toEqual(["t2", "t1", "t3"]);
 });
 
+test("a foreign need does not order the task after a local task with the same block id", () => {
+  const foreign = unboundNeed("dispatch://CORE-2/artifact/plan-md#b-build");
+  const consumer: TreeNode = { ...task("consume"), chips: [foreign] };
+  const entries = planOrder([consumer, task("build")]);
+  expect(drawn(entries)).toEqual(["consume", "build"]);
+  expect(planChart(entries).rows).toEqual([
+    { kind: "bar", task: consumer, needs: [], start: 0 },
+    { kind: "bar", task: task("build"), needs: [], start: 0 },
+  ]);
+});
+
+test("a task can need a foreign task with the same block id without cycling", () => {
+  const foreign = unboundNeed("dispatch://CORE-2/artifact/plan-md#b-build");
+  expect(drawn(planOrder([{ ...task("build"), chips: [foreign] }]))).toEqual(["build"]);
+});
+
+test("a need into another document of the issue does not point to a local task", () => {
+  const other = unboundNeed("dispatch://CORE-1/artifact/notes-md#b-build");
+  const consumer: TreeNode = { ...task("consume"), chips: [other] };
+  const entries = planOrder([consumer, task("build")]);
+  expect(drawn(entries)).toEqual(["consume", "build"]);
+  expect(planChart(entries).rows).toEqual([
+    { kind: "bar", task: consumer, needs: [], start: 0 },
+    { kind: "bar", task: task("build"), needs: [], start: 0 },
+  ]);
+  expect(drawn(planOrder([{ ...task("build"), chips: [other] }]))).toEqual(["build"]);
+});
+
+test("a spec pointer names its primary document, not a plan task in another document", () => {
+  const specSlug = "primary-md";
+  const primaryTask = (id: string): TreeNode => ({
+    ...task(id),
+    id: blockNodeId(specSlug, id),
+    reference: `dispatch://CORE-1/spec#b-${id}`,
+  });
+  const specNeed = unboundNeed("dispatch://CORE-1/spec#b-build");
+  const localTarget = task("build");
+  const specTarget = primaryTask("build");
+  const localTask = { ...task("consume"), chips: [specNeed] };
+  const resolved = { ...specNeed, localNeedId: specTarget.id };
+  const specTask = { ...primaryTask("consume"), chips: [resolved] };
+  expect(drawn(planOrder([localTask, localTarget]))).toEqual(["consume", "build"]);
+  const ordered = planOrder([specTask, specTarget]);
+  expect(drawn(ordered)).toEqual(["build", "consume"]);
+  expect(planChart(ordered).rows.at(-1)).toEqual({
+    kind: "bar",
+    needs: [specTarget],
+    start: 1,
+    task: specTask,
+  });
+  expect(needsChip(specTask, specTarget)).toBe(resolved);
+});
+
+test("a need chip names only a task in its own issue and document", () => {
+  const needed = task("build");
+  const local = need("build");
+  const other = unboundNeed("dispatch://CORE-1/artifact/notes-md#b-build");
+  const foreign = unboundNeed("dispatch://CORE-2/artifact/plan-md#b-build");
+  const consumer: TreeNode = { ...task("consume"), chips: [foreign, other] };
+  expect(needsChip(consumer, needed)).toBeUndefined();
+  expect(needsChip({ ...consumer, chips: [foreign, other, local] }, needed)).toBe(local);
+});
+
 test("a chip that is no needs pointer is no need, whatever it names", () => {
-  // The chip a task's own words earn, which names a document and no block of it
-  // (`tree-drafts.ts`'s `addDocumentChips`); a chip naming a block of another document whose
-  // block id a task of this plan also has; and a chip naming a task of this plan that the
-  // task's words cite and its `needs` do not. None of them says "needs", so none is one.
   const cited = task("t2");
   const needing: TreeNode = {
     ...cited,
@@ -209,15 +256,11 @@ test("a node that is no plan task needs nothing and holds nothing up", () => {
   expect(drawn(entries)).toEqual(["r1", "t1", "t2"]);
 });
 
-// The filter's view hands the tasks over grouped by the statement each one serves, which is the
-// spec's order, and the plan's own order is the one its document writes.
 test("tasks given grouped by statement come back in the order the plan writes them", () => {
   const artifacts = new Map<string, Artifact>([
     [PLAN, { id: "artifact-plan", slug: PLAN } as Artifact],
     ["notes-md", { id: "artifact-notes", slug: "notes-md" } as Artifact],
   ]);
-  // A task of a document whose blocks read has not answered, which `written` leaves out: the
-  // page holds no place for it.
   const unread: TreeNode = { ...task("n1"), id: blockNodeId("notes-md", "n1") };
   const given = [task("t3", ["t1"]), unread, task("t1"), task("t2"), task("t1")];
   const written: ReadonlyMap<string, readonly string[]> = new Map([
@@ -230,7 +273,6 @@ test("tasks given grouped by statement come back in the order the plan writes th
     "t3",
     "n1",
   ]);
-  // Both documents read: they stand in the order `written` holds them, the notes first.
   const both: ReadonlyMap<string, readonly string[]> = new Map([
     ["artifact-notes", ["n1"]],
     ["artifact-plan", ["t1", "t2", "t3"]],
@@ -242,7 +284,6 @@ test("tasks given grouped by statement come back in the order the plan writes th
     "t2",
     "t3",
   ]);
-  // With no document read, every task keeps the place it was given.
   expect(writtenOrder(given, artifacts, new Map()).map((one) => blockOf(one.id))).toEqual([
     "t3",
     "n1",

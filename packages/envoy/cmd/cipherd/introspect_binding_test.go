@@ -1,0 +1,64 @@
+package main
+
+import (
+	"net/http"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+)
+
+const boundElsewhereMessage = "broker: introspection answered a token bound to other accounts as not live"
+
+func TestTheBinaryAnswersABoundTokenLiveToItsIntrospectorsAlone(t *testing.T) {
+	t.Parallel()
+	databaseURL := storetest.URL(t)
+	cluster, github := oidctest.New(t), oidctest.New(t)
+	clusterKey := cluster.PublishKey(t, "cluster-key")
+	github.PublishKey(t, "github-key")
+	otherDispatch := accountToken(t, cluster, clusterKey, apiAccount)
+	ownDispatch := accountToken(t, cluster, clusterKey, listenerAccount)
+	registrarToken := accountToken(t, cluster, clusterKey, registrarAccount)
+
+	env := append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds),
+		"BROKER_EXCHANGE_INTROSPECTORS="+podAccount+"="+listenerAccount)
+	broker := startBroker(t, brokerOptions{Env: env})
+	broker.Await(t, "token exchange")
+	live := newLiveBroker(broker.Addr, proofKey(t))
+	live.registered(t, mintPodToken(t, cluster, clusterKey, podAccount, enrolmentAudience, firstPodUID), heldSession, registrarToken)
+	bound := live.exchanged(t, exchangeForm(mintPodToken(t, cluster, clusterKey, podAccount, exchangeAudience, firstPodUID), heldSession))
+	unbound := live.exchanged(t, exchangeForm(mintPodToken(t, cluster, clusterKey, readerAccount, exchangeAudience, readerPodUID), ""))
+
+	t.Run("a bound row's token reads back not live to a listed account its row does not name", func(t *testing.T) {
+		status, body := live.introspect(t, bound, otherDispatch)
+		if status != http.StatusOK || !reflect.DeepEqual(body, map[string]any{"active": false}) {
+			t.Fatalf("introspection of %s's token by %s = %d %v, want 200 and {\"active\":false} whole: BROKER_EXCHANGE_INTROSPECTORS binds that row to %s alone", podAccount, apiAccount, status, body, listenerAccount)
+		}
+		if strings.Contains(broker.Log(), bound) {
+			t.Fatal("the broker's log holds the bound token itself")
+		}
+		broker.AwaitRecord(t, boundElsewhereMessage, map[string]any{
+			"account": "kubernetes:" + apiAccount,
+			"bound":   "kubernetes:" + listenerAccount,
+			"session": heldSession,
+		})
+	})
+
+	t.Run("a bound row's token reads back live to the account its row names", func(t *testing.T) {
+		status, body := live.introspect(t, bound, ownDispatch)
+		if status != http.StatusOK || body["active"] != true || body["session"] != heldSession || body["person"] != person {
+			t.Fatalf("introspection of %s's token by %s = %d %v, want 200, live, under the session %s acting for %s", podAccount, listenerAccount, status, body, heldSession, person)
+		}
+	})
+
+	t.Run("an unbound row's token reads back live to every listed account", func(t *testing.T) {
+		for _, caller := range []struct{ account, bearer string }{{apiAccount, otherDispatch}, {listenerAccount, ownDispatch}} {
+			status, body := live.introspect(t, unbound, caller.bearer)
+			if status != http.StatusOK || body["active"] != true || body["session"] != readerSession {
+				t.Errorf("introspection of %s's token by %s = %d %v, want 200 and live under the session %s: the setting binds that row to no account", readerAccount, caller.account, status, body, readerSession)
+			}
+		}
+	})
+}

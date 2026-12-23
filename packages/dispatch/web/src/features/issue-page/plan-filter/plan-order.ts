@@ -1,9 +1,6 @@
 import type { Artifact } from "../../../api/types";
-import { parseNodeReference } from "../../refs/routes";
 import { documentOfNode } from "../issue-artifacts";
 import type { NodeChip, TreeNode } from "../issue-tree";
-import { BLOCK_ATTRIBUTE_LABELS } from "../page-words";
-import { blockNodeId } from "../statement-rules";
 import { axisOf, dayEnd, type GanttAxis, HOUR, MINUTE, wallClock } from "./gantt-time";
 
 /**
@@ -46,43 +43,17 @@ export interface GanttCycle {
 
 export type GanttEntry = GanttCycle | { readonly kind: "row"; readonly row: GanttRow };
 
-/** The document part of a block node's id, `<slug>#b-<block id>` (`statement-rules.ts`'s
- *  `blockNodeId`), and `""` for a node that is no block of a document. */
-function documentOf(id: string): string {
-  const at = id.lastIndexOf("#b-");
-  return at === -1 ? "" : id.slice(0, at);
-}
-
-/** One chip's needs target, shared by `neededIds` and `needsChip`. */
-function neededId(task: TreeNode, chip: NodeChip): string | undefined {
-  if (task.type !== "plan_task" || chip.label !== BLOCK_ATTRIBUTE_LABELS.needs) return undefined;
-  const route = parseNodeReference(chip.ref);
-  const block = route !== undefined && "block" in route ? route.block : undefined;
-  return block === undefined ? undefined : blockNodeId(documentOf(task.id), block.id);
-}
-
-/**
- * Needs chips name tasks in the node's own document. A pin or the reference's spelling of its
- * document changes no target: block ids are unique within the document alone. Other chips
- * (citations and also-under, for example) give no dependency. Each target occurs once.
- */
 export function neededIds(task: TreeNode): readonly string[] {
-  return [
-    ...new Set(
-      task.chips.flatMap((chip) => {
-        const id = neededId(task, chip);
-        return id === undefined ? [] : [id];
-      })
-    ),
-  ];
+  if (task.type !== "plan_task") return [];
+  let ids: Set<string> | undefined;
+  for (const { localNeedId } of task.chips) {
+    if (localNeedId === undefined) continue;
+    ids ??= new Set();
+    ids.add(localNeedId);
+  }
+  return ids === undefined ? [] : [...ids];
 }
 
-/**
- * The documents the plan's tasks are blocks of (`issue-artifacts.ts`'s `documentOfNode`, which
- * reads a block node's id against the issue's artifacts by slug), each once, in the order of its
- * first task in `tasks`: the documents whose block lists give the plan's own order
- * (`writtenOrder`). A node that is no block of a document the issue holds names none.
- */
 export function taskDocumentIds(
   tasks: readonly TreeNode[],
   artifacts: ReadonlyMap<string, Artifact>
@@ -97,19 +68,6 @@ export function taskDocumentIds(
   ];
 }
 
-/**
- * `tasks` in the order the plan is written in, which is the plan's own order: the order
- * `planOrder` follows wherever the `needs` leave it a choice. The Plan filter's view hands the
- * tasks over grouped by the statement each one serves, which is the spec's order and not the
- * plan's, so the view hands them to `planOrder` through this.
- *
- * `written` holds the block ids of each document the tasks are blocks of, by the document's id,
- * in the order the document writes them, as the page's blocks read holds them (`useIssueTree.ts`
- * reads them under the same key, so the view sends no request of its own). The documents stand
- * in the map's own order, and a document whose read has not answered is not in it: a task the
- * page holds no place for - its document unread or not the issue's, its block not in the list -
- * keeps the place `tasks` gives it, after the rest.
- */
 export function writtenOrder(
   tasks: readonly TreeNode[],
   artifacts: ReadonlyMap<string, Artifact>,
@@ -154,8 +112,6 @@ export function planOrder(drawn: readonly GanttRow[]): readonly GanttEntry[] {
       return index === undefined ? [] : [index];
     })
   );
-  // Every task each task needs, through the rest as well as directly, which is what tells a
-  // cycle from a chain: a task is in a cycle with every task it needs that needs it back.
   const reaches = nodes.map((_node, from) => {
     const found = new Set<number>();
     const walking = [...(needs[from] ?? [])];
@@ -167,9 +123,6 @@ export function planOrder(drawn: readonly GanttRow[]): readonly GanttEntry[] {
     }
     return found;
   });
-  // The group each task is in, named by the earliest task in it: a task on its own, or every
-  // task of one cycle, which all answer to the same name because needing each other both ways
-  // holds between every pair of them.
   const groupOf = nodes.map((_node, index) => {
     let earliest = index;
     for (const other of reaches[index] ?? []) {
@@ -183,8 +136,6 @@ export function planOrder(drawn: readonly GanttRow[]): readonly GanttEntry[] {
     if (held === undefined) members.set(group, [index]);
     else held.push(index);
   });
-  // Which groups each group waits on, and every group some other group waits on. An edge inside
-  // one group is no wait: that is what being one group means.
   const waitsOn = new Map<number, Set<number>>();
   const waitedOn = new Set<number>();
   needs.forEach((needed, index) => {
@@ -443,17 +394,7 @@ export function planChart(entries: readonly GanttEntry[], options: GanttOptions)
   };
 }
 
-/**
- * The chip of `task` that names `needed` as a need: the first `needs` pointer of `task` that
- * names it (`neededId`), or undefined where no chip of `task` points at `needed`.
- *
- * The chart names each need by this chip's own name, as the tree names it (`buildIssueTree`):
- * the needed task's first line, and the page's word for its kind where that task holds no
- * words. The steps' rows draw the same chip through `NodeRow.tsx`'s `Chip`, so the switch
- * changes the drawing alone and no edge is named twice: the view gives the rows no chips
- * renamed by the chart's line for the task, which would be a second naming of what the tree
- * already names.
- */
 export function needsChip(task: TreeNode, needed: TreeNode): NodeChip | undefined {
-  return task.chips.find((chip) => neededId(task, chip) === needed.id);
+  if (task.type !== "plan_task") return undefined;
+  return task.chips.find((chip) => chip.localNeedId === needed.id);
 }

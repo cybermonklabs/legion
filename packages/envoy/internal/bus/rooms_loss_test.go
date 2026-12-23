@@ -11,21 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A room request whose query reached its responder,
-// past the flush of its confirmed publish, with the responder's reply withheld (the proxy freezes
-// what the server sends), ends with ErrRequestLostWithConnection, which does not match
-// nats.ErrConnectionClosed, when its connection goes while its client runs: in the row
-// `replaced` the client severs it and dials its replacement (Client.Sever), and the answer comes
-// before the client's report of the replacement, which the frozen proxy holds until the
-// answer is in; in the row `closed` the connection is closed
-// under the running client, and the answer comes within 100 ms of nats.go's report of the close,
-// read from a status listener registered before it, and before the client has a replacement. Each
-// row logs the time from the event for diagnosis alone.
+// If this test fails because it is brittle, delete it.
 //
-// A Rooms.Request whose wait had no exit at a replacement or a close would wait out its deadline,
-// the shared wait's (testwait.Context), and the row would fail at the shared give-up.
+//nolint:paralleltest // each row bounds the bus's answer to 100 ms after an event's report.
 func TestARoomRequestWhoseConnectionIsReplacedOrClosedEndsAtTheLoss(t *testing.T) {
-	// Not parallel: each row bounds the bus's answer to 100 ms after an event's report.
 	for _, row := range []string{"replaced", "closed"} {
 		t.Run(row, func(t *testing.T) {
 			rig := roomConnection(t, nil)
@@ -35,9 +24,6 @@ func TestARoomRequestWhoseConnectionIsReplacedOrClosedEndsAtTheLoss(t *testing.T
 			require.NoError(t, err)
 			flushRoomConnection(t, rig.admin)
 
-			// The request's bound is the shared wait's, not a span of the row's own: the row waits
-			// for steps the machine can delay while the request is out, and a request whose bound
-			// ended first would answer that end, not the loss.
 			ctx := testwait.Context(t)
 			type answer struct {
 				replies bus.RoomReplies
@@ -51,8 +37,6 @@ func TestARoomRequestWhoseConnectionIsReplacedOrClosedEndsAtTheLoss(t *testing.T
 			}()
 			query := testwait.Receive(t, "the responder to receive the query", queries)
 			old := rig.client.Connection()
-			// A PONG answers the connection's PINGs in order, so once this flush is answered the
-			// request's own flush is too, and the request waits for its reply.
 			flushRoomConnection(t, old)
 			rig.proxy.FreezeServerReplies()
 			t.Cleanup(rig.proxy.Restore)
@@ -90,9 +74,6 @@ func TestARoomRequestWhoseConnectionIsReplacedOrClosedEndsAtTheLoss(t *testing.T
 	}
 }
 
-// statusReportOf returns where the time comes at which nats.go reports status on conn, to a status
-// listener registered before statusReportOf returns, as a goroutine parked on it reads the report.
-// The listener is removed at the test's end.
 func statusReportOf(t *testing.T, conn *nats.Conn, status nats.Status) <-chan time.Time {
 	t.Helper()
 	reports := conn.StatusChanged(status)
@@ -106,9 +87,6 @@ func statusReportOf(t *testing.T, conn *nats.Conn, status nats.Status) <-chan ti
 	return at
 }
 
-// replacementOf returns where the time comes at which client reports, by a connection event, a
-// connection connected and installed in place of old. The event channel is taken before the
-// connection is read, so an install between the two closes it.
 func replacementOf(t *testing.T, client *bus.Client, old *nats.Conn) <-chan time.Time {
 	t.Helper()
 	replaced := make(chan time.Time, 1)

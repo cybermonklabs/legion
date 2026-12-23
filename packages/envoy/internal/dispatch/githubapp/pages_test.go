@@ -88,7 +88,7 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 		}},
 		{"pull request files", repoPath + "/pulls/7/files", `[{"filename":"one"}]`, `[{"filename":"two"}]`, func(c *Client) (int, error) {
 			var items int
-			err := c.ListPullRequestFiles(ctx, "acme", "widgets", 7, 30, nil, func(body []byte) error {
+			err := c.ListPullRequestFiles(ctx, "acme", "widgets", 7, 100, 30, nil, func(body []byte) error {
 				var files []json.RawMessage
 				err := json.Unmarshal(body, &files)
 				items += len(files)
@@ -136,11 +136,6 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 				return c.ListWorkflowRunArtifacts(ctx, "acme", "widgets", 7, "", 100, nil, decode)
 			})
 		}},
-		{"repository artifacts", repoPath + "/actions/artifacts", `{"items":[1],"total_count":2}`, `{"items":[2],"total_count":2}`, func(c *Client) (int, error) {
-			return countActionsItems(func(decode ActionsPageDecode) error {
-				return c.ListRepositoryArtifacts(ctx, "acme", "widgets", "main-record", 100, nil, decode)
-			})
-		}},
 		{"CheckRunsAt", commitPath + "/check-runs", `{"total_count":2,"check_runs":[{"id":1,"name":"ci-ok","head_sha":"c0ffee"}]}`, `{"total_count":2,"check_runs":[{"id":2,"name":"ci-ok","head_sha":"c0ffee"}]}`, func(c *Client) (int, error) {
 			runs, err := c.CheckRunsAt(ctx, "test-installation-token", "acme", "widgets", "c0ffee", "ci-ok")
 			return len(runs), err
@@ -154,7 +149,7 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 			return len(items), err
 		}},
 		{"branch rules", repoPath + "/rules/branches/main", `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"one"}]}}]`, `[{"type":"code_scanning","parameters":{"code_scanning_tools":[{"tool":"two"}]}}]`, func(c *Client) (int, error) {
-			result, err := c.BranchRuleChecks(ctx, "token", "acme", "widgets", "main", 10, "", nil)
+			result, err := c.BranchRuleChecks(ctx, "token", "acme", "widgets", "main", 10, "", nil, nil)
 			return len(result.Required), err
 		}},
 		{"webhook deliveries", "/app/hook/deliveries", fmt.Sprintf(`[{"id":1,"delivered_at":%q}]`, now.Format(time.RFC3339)), fmt.Sprintf(`[{"id":2,"delivered_at":%q}]`, now.Format(time.RFC3339)), func(c *Client) (int, error) {
@@ -218,15 +213,15 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 						switch {
 						case cursor:
 							q.Set("cursor", "v1_7+next")
-							w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?%s>; rel="next"`, r.Host, row.path, q.Encode()))
+							w.Header().Set("Link", fmt.Sprintf(`<%s?%s>; rel="next"`, githubtest.URL(r, row.path), q.Encode()))
 						case backward:
-							w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?page=7>; rel="last"`, r.Host, row.path))
+							w.Header().Set("Link", fmt.Sprintf(`<%s?page=7>; rel="last"`, githubtest.URL(r, row.path)))
 						case row.name == "check runs":
 							q.Set("page", "7")
-							w.Header().Set("Link", fmt.Sprintf(`<http://%s/repositories/123/commits/c0ffee/check-runs?%s>; rel="next"`, r.Host, q.Encode()))
+							w.Header().Set("Link", fmt.Sprintf(`<%s?%s>; rel="next"`, githubtest.URL(r, "/repositories/123/commits/c0ffee/check-runs"), q.Encode()))
 						case row.name == "cancellation workflow runs":
 							q.Set("page", "2")
-							w.Header().Set("Link", fmt.Sprintf(`<http://%s/repositories/11/actions/workflows/ci.yaml/runs?%s>; rel="next"`, r.Host, q.Encode()))
+							w.Header().Set("Link", fmt.Sprintf(`<%s?%s>; rel="next"`, githubtest.URL(r, "/repositories/11/actions/workflows/ci.yaml/runs"), q.Encode()))
 						default:
 							githubtest.LinkNextPage(w, r, 7)
 						}
@@ -240,7 +235,7 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 							t.Errorf("second request query = %s, want the page or cursor from Link", r.URL.RawQuery)
 						}
 						if backward {
-							w.Header().Set("Link", fmt.Sprintf(`<http://%[1]s%[2]s?page=3>; rel="prev", <http://%[1]s%[2]s?page=1>; rel="first"`, r.Host, row.path))
+							w.Header().Set("Link", fmt.Sprintf(`<%[1]s?page=3>; rel="prev", <%[1]s?page=1>; rel="first"`, githubtest.URL(r, row.path)))
 						}
 						_, _ = fmt.Fprint(w, row.second)
 					case 3:
@@ -335,7 +330,7 @@ func TestALinkWhosePageGoGitHubCannotReadFailsTheListing(t *testing.T) {
 					return
 				}
 				for _, link := range links {
-					w.Header().Add("Link", strings.ReplaceAll(link, "{origin}", "http://"+r.Host))
+					w.Header().Add("Link", strings.ReplaceAll(link, "{origin}", githubtest.URL(r, "")))
 				}
 				_, _ = fmt.Fprint(w, row.body)
 			}})
@@ -412,6 +407,9 @@ func TestAnActionsListingEndsAtGitHubsCountOrAnEmptyPage(t *testing.T) {
 		}{
 			{"a next link after the items GitHub counts", []string{`{"items":[1,2],"total_count":2}`}, 2, ""},
 			{"an empty page that names a next page", []string{`{"items":[1],"total_count":3}`, `{"items":[],"total_count":3}`}, 1, "with 1 of the 3 items GitHub counts listed"},
+			// Page 2 lists the third item of page 1's count but counts two, so the walk ends at the
+			// count and no short-count check sees it: only a total that changed refuses it.
+			{"a total that changes between its pages", []string{`{"items":[1,2],"total_count":3}`, `{"items":[3],"total_count":2}`}, 3, "GitHub counts 2 items, and counted 3 on page 1"},
 		} {
 			t.Run(listing.name+"/"+end.name, func(t *testing.T) {
 				var calls atomic.Int32

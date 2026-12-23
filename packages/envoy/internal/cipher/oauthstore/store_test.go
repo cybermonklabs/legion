@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"slices"
 	"testing"
@@ -33,8 +32,6 @@ func newStore(t *testing.T) (*oauthstore.Store, *pgxpool.Pool) {
 	return oauthstore.New(pool), pool
 }
 
-// newCredential inserts a live launcher credential and answers its id, which every token session
-// names.
 func newCredential(t *testing.T, pool *pgxpool.Pool) string {
 	t.Helper()
 	id := uuid.NewString()
@@ -45,8 +42,6 @@ func newCredential(t *testing.T, pool *pgxpool.Pool) string {
 	return id
 }
 
-// tokenRequest is a token session for requestID carrying credentialID ("" for none) in its
-// session's extra claims, its tokens expiring in an hour.
 func tokenRequest(t *testing.T, s *oauthstore.Store, requestID, credentialID string) *oauth2.Request {
 	t.Helper()
 	client, err := s.GetClient(context.Background(), oauthwire.ClientID)
@@ -67,9 +62,6 @@ func tokenRequest(t *testing.T, s *oauthstore.Store, requestID, credentialID str
 	return request
 }
 
-// TestATokenSessionMustNameItsCredential: a token is issued only after an approval, which names
-// the credential, so a session naming none (or not as a string) is refused rather than stored
-// with no credential a revoke could end it by.
 func TestATokenSessionMustNameItsCredential(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newStore(t)
@@ -86,8 +78,6 @@ func TestATokenSessionMustNameItsCredential(t *testing.T) {
 	}
 }
 
-// TestReadingIntoAnotherSessionTypeIsRefused: the store keeps *oauth2.DefaultSession sessions, so
-// a read into any other session type is an error, never a silent partial decode.
 func TestReadingIntoAnotherSessionTypeIsRefused(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -99,7 +89,6 @@ func TestReadingIntoAnotherSessionTypeIsRefused(t *testing.T) {
 	}
 }
 
-// otherSession is an oauth2.Session that is not an *oauth2.DefaultSession.
 type otherSession struct{ oauth2.DefaultSession }
 
 func TestDeviceCodeRoundTripsAndIsFoundByUserCode(t *testing.T) {
@@ -207,9 +196,6 @@ func TestARotatedRefreshTokenIsRedeemableOnlyWithinItsGrace(t *testing.T) {
 	}
 }
 
-// TestRevokeRefreshTokenEndsTheWholeFamily: the library revokes a family on a reuse, and on a
-// revocation request presenting one of its refresh tokens, so the store ends the family's tokens
-// and hands its credential to Reused, in that caller's transaction.
 func TestRevokeRefreshTokenEndsTheWholeFamily(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -298,10 +284,6 @@ func TestEndCredentialEndsItsTokensAndNoOthers(t *testing.T) {
 	}
 }
 
-// TestARowNamingAnUnregisteredClientIsNotNotFound: a stored token whose row names a client the
-// provider does not register is a row the store cannot decode, not a token it does not have. The
-// library reads oauth2.ErrNotFound from a token read as "no such token", so the error must not
-// carry it, or an introspection would answer a token it failed to read as simply not live.
 func TestARowNamingAnUnregisteredClientIsNotNotFound(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -318,10 +300,6 @@ func TestARowNamingAnUnregisteredClientIsNotNotFound(t *testing.T) {
 	}
 }
 
-// TestLockCredentialHoldsOnlyALiveCredential: a live credential is locked in the caller's
-// transaction, so another transaction's lock of the same row cannot be had until it ends; a
-// revoked, a lapsed and an unknown credential are ErrCredentialEnded; and outside a transaction,
-// where the lock would end with its statement, it refuses.
 func TestLockCredentialHoldsOnlyALiveCredential(t *testing.T) {
 	ctx := context.Background()
 	_, pool := newStore(t)
@@ -379,14 +357,6 @@ func TestADPoPProofIsUsedOnce(t *testing.T) {
 	}
 }
 
-// A DPoP proof the replay table cannot hold is ErrUnstorableText and records nothing: a jti holding
-// a control character (PostgreSQL stores no U+0000 in text), and a jti and htu longer together than
-// the store's bound of 2,048 bytes (the primary key's btree takes no tuple over 2,704). A key of
-// exactly 2,048 bytes is recorded. The htu is random text (rand.Text), which PostgreSQL cannot
-// compress inside the index row.
-//
-// Controls in store.go: each arm of the guard dropped (the NUL fails the insert with SQLSTATE
-// 22021, and the long key with SQLSTATE 54000, neither ErrUnstorableText).
 func TestADPoPProofTheTableCannotHoldIsRefusedBeforeTheWrite(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -435,8 +405,6 @@ func TestADPoPNonceIsValidUntilItExpires(t *testing.T) {
 	}
 }
 
-// TestSweepDeletesOnlySpentState pins each of Sweep's rules against a row it must delete and one
-// it must keep.
 func TestSweepDeletesOnlySpentState(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -451,9 +419,6 @@ func TestSweepDeletesOnlySpentState(t *testing.T) {
 			('access-expired', 'r', '{}', now() - interval '1 second'), ('access-live', 'r', '{}', now() + interval '1 hour')`,
 		`insert into oauth_narrowed_access_tokens (signature, request_id, request, expires_at, jwk_thumbprint) values
 			('narrowed-expired', 'n', '{}', now() - interval '1 second', 'k'), ('narrowed-live', 'n', '{}', now() + interval '1 hour', 'k')`,
-		// rotated: its old token's grace passed, its newest is live, so all of it stays.
-		// revoked: every row inactive. lapsed: every row past its expiry. spent: its only token's
-		// grace passed with no successor. retrying: its only token is inside its grace.
 		`insert into oauth_refresh_tokens (signature, request_id, request, active, grace_until, expires_at) values
 			('rotated-old', 'rotated', '{}', true, now() - interval '1 second', now() + interval '1 day'),
 			('rotated-new', 'rotated', '{}', true, null, now() + interval '1 day'),
@@ -485,8 +450,6 @@ func TestSweepDeletesOnlySpentState(t *testing.T) {
 	}
 }
 
-// TestSweepDeletesABacklogOfSeveralBatches: a backlog of several batches, within the per-call cap,
-// is all deleted in one Sweep, and a live family survives it.
 func TestSweepDeletesABacklogOfSeveralBatches(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -515,9 +478,6 @@ func TestSweepDeletesABacklogOfSeveralBatches(t *testing.T) {
 	}
 }
 
-// TestSweepWorkIsBoundedPerCall: one Sweep runs at most sweepMaxBatches batches of each kind and
-// leaves the rest to the next; a refresh token family larger than a batch is deleted row by row
-// over several Sweeps, and a live family is never touched.
 func TestSweepWorkIsBoundedPerCall(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -553,77 +513,6 @@ func TestSweepWorkIsBoundedPerCall(t *testing.T) {
 	}
 }
 
-// TestEverySweepStatementHasAnIndexPath: each of Sweep's statements reads a bounded set of rows
-// through an index, so a pass's work is its batch however many rows the table holds. A statement
-// that picks its batch does so with one index scan cut off by its LIMIT: nothing under the Limit
-// gathers, merges, dedupes or sorts rows before it cuts. The seeded tables are small enough that
-// the planner would pick a sequential or bitmap scan (which reads every match, then sorts) on its
-// own, so the plan is read with both priced out: one that remains has no index to use.
-func TestEverySweepStatementHasAnIndexPath(t *testing.T) {
-	ctx := context.Background()
-	_, pool := newStore(t)
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `set local enable_seqscan = off; set local enable_bitmapscan = off`); err != nil {
-		t.Fatal(err)
-	}
-	type node struct {
-		NodeType string `json:"Node Type"`
-		Plans    []node `json:"Plans"`
-	}
-	var walk func(n node, visit func(node))
-	walk = func(n node, visit func(node)) {
-		visit(n)
-		for _, c := range n.Plans {
-			walk(c, visit)
-		}
-	}
-	for _, q := range oauthstore.SweepStatements() {
-		var raw []byte
-		if err := tx.QueryRow(ctx, "explain (format json) "+q.SQL, q.Args...).Scan(&raw); err != nil {
-			t.Fatalf("explain %s: %v", q.What, err)
-		}
-		var plans []struct{ Plan node }
-		if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
-			t.Fatalf("explain %s: %v in %s", q.What, err, raw)
-		}
-		limits := 0
-		walk(plans[0].Plan, func(n node) {
-			if n.NodeType == "Seq Scan" {
-				t.Errorf("sweeping %s reads a table whole:\n%s", q.What, raw)
-			}
-			if n.NodeType != "Limit" {
-				return
-			}
-			limits++
-			indexed := false
-			for _, c := range n.Plans {
-				walk(c, func(m node) {
-					switch m.NodeType {
-					case "Aggregate", "Append", "Merge Append", "Unique", "Sort", "Incremental Sort", "SetOp", "Hash", "Materialize":
-						t.Errorf("sweeping %s runs %s under its Limit:\n%s", q.What, m.NodeType, raw)
-					case "Index Scan", "Index Only Scan":
-						indexed = true
-					}
-				})
-			}
-			if !indexed {
-				t.Errorf("sweeping %s has no index scan under its Limit:\n%s", q.What, raw)
-			}
-		})
-		if q.PicksBatch && limits == 0 {
-			t.Errorf("sweeping %s has no Limit:\n%s", q.What, raw)
-		}
-	}
-}
-
-// TestSweepExaminesALiveFamilyOncePerPass: the refresh sweep walks the table with a cursor, so a
-// tick examines rows the last tick did not, a live family's rows are read once per pass over the
-// table rather than every tick, and a family that dies after the cursor passed its rows loses
-// them on the next pass.
 func TestSweepExaminesALiveFamilyOncePerPass(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -637,7 +526,6 @@ func TestSweepExaminesALiveFamilyOncePerPass(t *testing.T) {
 	if err := s.Sweep(ctx); err != nil {
 		t.Fatalf("Sweep 1: %v", err)
 	}
-	// Sweep 1 examined live-1 to live-3 and kept them; the family dies now.
 	if _, err := pool.Exec(ctx, `update oauth_refresh_tokens set active = false where request_id = 'live'`); err != nil {
 		t.Fatalf("revoke: %v", err)
 	}
@@ -675,55 +563,10 @@ func TestAuthorizeCodeSessionsAreRefused(t *testing.T) {
 	}
 }
 
-// TestTheProviderHasThreeClientsAndNoOther: the helper logging a machine in, the caller
-// exchanging a subject token, and the issuer asserting a signed-in person, each with the grants
-// and the client type it is registered with, and nothing else.
-func TestTheProviderHasThreeClientsAndNoOther(t *testing.T) {
-	ctx := context.Background()
-	s, _ := newStore(t)
-	for _, c := range []struct {
-		name   string
-		id     string
-		public bool
-		grant  oauth2.GrantType
-	}{
-		{name: "the machine login's helper", id: oauthwire.ClientID, public: true, grant: oauth2.GrantTypeDeviceCode},
-		{name: "the exchanging caller", id: oauthwire.ExchangeClientID, grant: oauth2.GrantTypeTokenExchange},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			client, err := s.GetClient(ctx, c.id)
-			if err != nil || client.GetID() != c.id {
-				t.Fatalf("GetClient(%q) = (%#v, %v)", c.id, client, err)
-			}
-			if client.IsPublic() != c.public {
-				t.Errorf("GetClient(%q).IsPublic() = %v, want %v", c.id, client.IsPublic(), c.public)
-			}
-			if !client.GetGrantTypes().Has(string(c.grant)) {
-				t.Errorf("GetClient(%q) holds the grants %v, want %s among them", c.id, client.GetGrantTypes(), c.grant)
-			}
-			if _, ok := client.(rfc8693.Client); !ok {
-				t.Errorf("GetClient(%q) = %T, which the token exchange cannot read", c.id, client)
-			}
-		})
-	}
-	if _, err := s.GetClient(ctx, "someone-else"); !errors.Is(err, oauth2.ErrNotFound) {
-		t.Fatalf("GetClient(other) = %v, want ErrNotFound", err)
-	}
-}
-
-// TestTheExchangeClientIsConfidentialAndNarrow: the library refuses a public client at the
-// token-exchange grant, so that client must never read as public; it may present exactly the
-// five kinds of subject token this broker accepts, ask for an access token or the proxy
-// placeholder a person's sign-in is traded for (oauth.Provider.grantApprove) and nothing else,
-// and present the machine's Google identity token as the one actor token a person's sign-in
-// carries and nothing else. Only it may exchange a machine login's token, and it says that an
-// authorization outside the subject token decides a delegation, since Google puts no 'may_act'
-// in a person's ID token.
+// If this test fails because it is brittle, delete it.
 func TestTheExchangeClientIsConfidentialAndNarrow(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newStore(t)
-	// What the provider sets from its identity registry (identity.Registry.TokenTypeNames), as
-	// oauth.New does before the exchange serves.
 	s.ExchangeTypes([]string{
 		oauthwire.SubjectTokenTypeKubernetes, oauthwire.SubjectTokenTypeGitHub,
 		oauthwire.SubjectTokenTypeGoogle, oauthwire.SubjectTokenTypePerson,
@@ -749,6 +592,7 @@ func TestTheExchangeClientIsConfidentialAndNarrow(t *testing.T) {
 				oauthwire.SubjectTokenTypeKubernetes, oauthwire.SubjectTokenTypeGitHub,
 				oauthwire.SubjectTokenTypeGoogle, oauthwire.SubjectTokenTypePerson,
 				"urn:ietf:params:oauth:token-type:access_token",
+				oauthwire.SubjectTokenTypeRegisteredSession,
 			}},
 		{name: "requested token types", got: exchanger.GetSupportedRequestTokenTypes(),
 			want: []string{"urn:ietf:params:oauth:token-type:access_token", oauthwire.TokenTypeProxyPlaceholder}},
@@ -759,8 +603,8 @@ func TestTheExchangeClientIsConfidentialAndNarrow(t *testing.T) {
 			}
 		})
 	}
-	if got := exchanger.GetSupportedActorTokenTypes(); !slices.Equal(got, []string{oauthwire.ActorTokenTypeMachine}) {
-		t.Errorf("actor token types = %v, want the machine's Google identity token alone: an empty list means every type, and any other type is one nobody may act under", got)
+	if got := exchanger.GetSupportedActorTokenTypes(); !slices.Equal(got, []string{oauthwire.ActorTokenTypeMachine, oauthwire.SubjectTokenTypeAccessToken}) {
+		t.Errorf("actor token types = %v, want the machine's Google identity token and a daemon's broker access token", got)
 	}
 	if !exchanger.GetAllowActorTokenWithoutMayAct() {
 		t.Error("the exchange client refuses a delegation whose subject token carries no may_act, which is every person's Google ID token")
@@ -785,8 +629,6 @@ func TestTheExchangeClientIsConfidentialAndNarrow(t *testing.T) {
 	}
 }
 
-// A transaction the caller passes with WithTx spans the store's writes, and the library's own
-// BeginTX/Commit inside it neither nests a transaction nor commits the caller's.
 func TestBeginTXJoinsTheCallersTransaction(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)

@@ -21,30 +21,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// sideQuestionKillSweepInterval is the maintenance loop's period
-// (DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL) in the two Dispatch processes the test starts, in
-// place of a deployment's minute; the test's own process sets no period. The side question has a
-// minute to be answered, so a successor must have passes within that wait; 100 ms gives it those
-// passes soon after it starts without changing the side question's own wait.
 const sideQuestionKillSweepInterval = 100 * time.Millisecond
 
-// A process killed after a Define commits but before its side question reaches the asking session
-// leaves the question for its successor. The listener holds the first process's send without
-// reading its frame, and closes that connection only after SIGKILL, so neither a graceful drain
-// nor send-error cleanup can settle the question. The successor serves the same database without
-// another Define: it sends the question once under the definition's key while its wait is open,
-// or clears it when the wait has ended. A completed maintenance pass after the frame arrived, or
-// halfway through the wait when no frame arrives, decides when to read the outcome, so a missing
-// send fails on the frames, the person's read and the stored row rather than a wait for that send.
-//
-// Both processes use the same DISPATCH_SIGNING_KEY, as a deployment does: the killed process's
-// registry row is still live when its successor starts, and a different key would make that
-// successor wait for the row to lapse (processes.Register).
 func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 1)
-	// sideQuestionWait is the wait api's sideQuestionWait and cmd/dispatch/README.md give a side
-	// question, independent of when the delivery sweep considers a question ready to send.
 	const sideQuestionWait = time.Minute
 	const writer = "s-define-writer"
 
@@ -70,9 +51,6 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 				case held <- struct{}{}:
 				default:
 				}
-				// With an unread body, a client's close alone does not cancel r.Context().
-				// Hijacking after release closes the connection without reading that body,
-				// including the bytes net/http would otherwise discard when the handler ends.
 				<-release
 				connection, _, err := w.(http.Hijacker).Hijack()
 				if err != nil {
@@ -206,9 +184,6 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 	}
 	t.Logf("the killed process's Define request ended with: %v", testwait.Receive(t, "the killed process's Define request to end", posted))
 
-	// The delivery sweep leaves a side question younger than the listener client's window
-	// (dispatchenvoy.CallWindow) to its own process's send. That process is killed, so the test
-	// ages the row past the window instead of waiting it out.
 	const agedBy = dispatchenvoy.CallWindow + time.Second
 	if err := database.Pool.QueryRow(ctx, `
 		update definitions set created_at = created_at - make_interval(secs => $2)

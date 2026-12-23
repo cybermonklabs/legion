@@ -50,7 +50,6 @@ func TestTypedBlockDirectiveRoundTrips(t *testing.T) {
 }
 
 func minutesTestSchema(defaultValue any) BlockSchema {
-	// Nested default cases start from the embedded inventory, never the already-installed fixture.
 	base := embedded.schema
 	return BlockSchema{
 		Version: base.Version,
@@ -65,7 +64,6 @@ func minutesTestSchema(defaultValue any) BlockSchema {
 	}
 }
 
-// minutesAttributeTestRow is a written `minutes` value and the minutes it reads as.
 type minutesAttributeTestRow struct {
 	Written string  `json:"written"`
 	Minutes float64 `json:"minutes"`
@@ -78,11 +76,6 @@ type minutesAttributeTestCases struct {
 	Invalid []string                  `json:"invalid"`
 }
 
-// minutesTestCorpus is the written `minutes` values the kind reads and a write may set (Valid),
-// the plain counts outside 1..contracts.MinutesAttributeMax a document may hold, which a read takes
-// and a write keeps but never sets (Held), the counts written with one `m` that only the read of a
-// stored document takes (Stored), and those refused everywhere (Invalid), from the corpus the
-// editor's block-schema.test.ts and manifest-schema.test.ts read too.
 func minutesTestCorpus(t testing.TB) minutesAttributeTestCases {
 	t.Helper()
 	raw, err := os.ReadFile("../../../../contracts/fixtures/minutes-attribute-values.json")
@@ -163,8 +156,6 @@ func TestMinutesAttributeValueRoundTrips(t *testing.T) {
 			if err != nil || !tree.Equal(back) {
 				t.Fatalf("parse canonical minutes: %v", err)
 			}
-			// Edit a reloaded Yjs block through the production typed-attribute command, then
-			// send its update to a second reader.
 			reloadedFragment := reloaded.GetXmlFragment("prosemirror")
 			for _, next := range []float64{90, 1, contracts.MinutesAttributeMax} {
 				edited, err := SetBlockAttributes(read, "timed-1", map[string]any{"duration": next})
@@ -282,14 +273,12 @@ func TestMinutesAttributeValueRoundTrips(t *testing.T) {
 }
 
 func TestMinutesAttributeRefusesInvalidForms(t *testing.T) {
-	// A default, so a null the tree holds is a value refused rather than one read as absent.
 	useTestBlockSchema(t, minutesTestSchema(float64(45)))
 	attr := BlockAttributeSchema{Kind: BlockAttributeMinutes}
 	for _, raw := range minutesTestCorpus(t).Invalid {
 		if _, err := parseTypedAttributeValue("timed", "duration", attr, raw); err == nil || !strings.Contains(err.Error(), "duration") {
 			t.Errorf("parse %q = %v; want a refusal naming duration", raw, err)
 		}
-		// Attribute character references carry the trailing newline through the directive reader.
 		encoded := escapeDirectiveAttribute(raw)
 		if _, err := Parse(":::timed{#timed-1 duration=\"" + encoded + "\"}\nBody.\n:::\n"); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "duration") {
 			t.Errorf("markdown duration %q = %v; want ErrSchema naming duration", raw, err)
@@ -319,8 +308,6 @@ func TestMinutesAttributeRefusesInvalidForms(t *testing.T) {
 			t.Errorf("tree duration %v (%T) = %v; want ErrSchema naming duration", value, value, err)
 		}
 	}
-	// A whole count outside 1..contracts.MinutesAttributeMax is one a document may hold: a tree
-	// holding it is valid and renders it as the plain count, but no default and no write sets it.
 	for _, value := range []any{
 		0.0, math.Copysign(0, -1), float64(contracts.MinutesAttributeMax + 1), int64(contracts.MinutesAttributeMax + 1),
 		int64(0), float64(maxHeldMinutes),
@@ -349,23 +336,6 @@ func TestMinutesAttributeRefusesInvalidForms(t *testing.T) {
 	}
 }
 
-// A document a build stored with a `minutes` value written as ASCII digits followed by one `m`
-// (duration="90m") reads as that many minutes in every read of a stored document
-// (parseStoredTypedAttributeValue), a count outside 1..contracts.MinutesAttributeMax among them
-// (`0m`, `12000m`), and so does a plain count outside it (duration="12000"), which a document holds
-// once a write left such a count unchanged: the parse (Parse, ParseRendering,
-// ParseRenderingWithBlockIDs, ParseWithSourceStarts, RenderingOutline), a version's source
-// (VersionSource), whose listed value travels as the JSON number, the display read, Yjs, seeded
-// with the document that holds it (UpdateHolding), and the read-back that renders it again and
-// compares (RenderingOf, readsAsRendering, FragmentReadsAs), which renders the plain count. An edit
-// of another part of the document keeps the count, renders it as the plain count and reads back,
-// and so does a write of the plain count over the document that holds it, or of the same count
-// under its attribute. Every write's parse refuses the `m` form, in the words it refuses any other
-// value with: a whole document's (ParseForWrite, ParseWritten, ParseWrittenAsReplacement), one
-// written over a document that holds the count, and a fragment's (ParseFragment,
-// ParseFragmentHolding, ParseFragmentInto). A write that sets a count outside the bound, or changes
-// one to another such count, is refused in the same words. Every value the corpus refuses is
-// refused by the stored read and by a write too.
 func TestMinutesAttributeReadsStoredCountsAndKeepsThoseAWriteLeavesUnchanged(t *testing.T) {
 	useTestBlockSchema(t, minutesTestSchema(nil))
 	attr := BlockAttributeSchema{Kind: BlockAttributeMinutes}
@@ -451,8 +421,6 @@ func TestMinutesAttributeReadsStoredCountsAndKeepsThoseAWriteLeavesUnchanged(t *
 			}
 			fromYjs, err := Read(fragment)
 			holds("Yjs", fromYjs, err)
-			// The write gate (refuseUncreatable) judges Update as it judges a parse: no write gives a
-			// document that holds no count one outside the bound.
 			blank := crdt.New()
 			blankFragment := blank.GetXmlFragment("prosemirror")
 			err = blank.TransactE(func(txn *crdt.Transaction) error { return Update(txn, blankFragment, live) })
@@ -462,7 +430,6 @@ func TestMinutesAttributeReadsStoredCountsAndKeepsThoseAWriteLeavesUnchanged(t *
 				t.Errorf("the Update of duration %q into a document holding none: %v", row.Written, err)
 			}
 
-			// An edit of another part of the document keeps the count.
 			paragraph := cloneNode(live.Children[0].Children[0])
 			paragraph.Children[0].Text = "Body changed."
 			after, err := SetBlockBody(live, "timed-1", []*Node{paragraph}, nil)
@@ -543,17 +510,6 @@ func TestMinutesAttributeReadsStoredCountsAndKeepsThoseAWriteLeavesUnchanged(t *
 	}
 }
 
-// A typed block's id is written so that Go and the browser editor's engine both read it back as
-// the tree holds it, whatever a browser's update set it to (TypedBlockIDAttribute): `#id` when the
-// editor's parser reads all of it as that shortcut and it holds no `&`, else `id="…"` with `&`,
-// `"`, line feeds and carriage returns as character references. The cases are the one table
-// @legion/contracts holds, so a client finding a block's opener in a version's markdown
-// (typedBlockIdAttribute) looks for the spelling the renderer wrote:
-// `testdata/typed-block-id-spellings.json` is generated from DISPATCH_TYPED_BLOCK_ID_SPELLINGS,
-// which `packages/contracts/src/dispatch-block-ref.test.ts` holds this file to. A typed block always
-// has an id, so the table's empty one, which the renderer refuses, is checked against the writer
-// alone. One case is this test's own: U+0000 is written U+FFFD, as markdown reads it
-// (withNulsWritten), so the id reads back with each U+0000 as U+FFFD.
 func TestATypedBlockIDReadsBackAsWritten(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile("testdata/typed-block-id-spellings.json")
@@ -616,12 +572,6 @@ func TestATypedBlockIDReadsBackAsWritten(t *testing.T) {
 	}
 }
 
-// The reader takes a typed block's id as the browser editor's parser does - a `#` shortcut, or an
-// `id="…"` attribute with each character reference decoded and a backslash kept - and refuses what
-// that parser would read otherwise or not at all: a shortcut a quote, `<`, `=`, `>` or a backtick
-// voids, one holding `&`, which it decodes, one ending at `#`, `.` or `}`, an id written twice
-// (the editor keeps the last), an `id` with no value or an empty one (the editor mints one), and the
-// tree's own name for the id, `blockId`, which the editor refuses as undeclared.
 func TestTheTypedBlockIDSpellingsTheReaderTakesAndRefuses(t *testing.T) {
 	t.Parallel()
 	read := []struct{ attributes, id string }{
@@ -683,8 +633,6 @@ func TestTheTypedBlockIDSpellingsTheReaderTakesAndRefuses(t *testing.T) {
 	}
 }
 
-// A typed block's markdown reads `id="…"` as its block id and its tree holds that id as blockId,
-// so the schema refuses an attribute of either name.
 func TestABlockSchemaRefusesAnAttributeNamingTheBlockID(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"id", BlockIDAttr} {
@@ -698,10 +646,6 @@ func TestABlockSchemaRefusesAnAttributeNamingTheBlockID(t *testing.T) {
 	}
 }
 
-// A typed block is closed by a line of exactly its fence's colons here and, in the browser editor,
-// by a line of at least as many indented at most three columns, even inside fenced code, so its
-// fence outgrows every such line: a nested typed block's fence, or a line of code, measured with the
-// width of the list markers around it; a line in a blockquote closes nothing.
 func TestTypedBlockFenceOutgrowsTheColonLinesItHolds(t *testing.T) {
 	t.Parallel()
 	callout := func(id string, children ...*Node) *Node {
@@ -815,8 +759,6 @@ func TestRetypeBlockKeepsTheBlockIdentityAndParagraphBody(t *testing.T) {
 	if ask.Type != "ask" {
 		t.Fatalf("retyped type = %q, want ask", ask.Type)
 	}
-	// A server attribute has no written default: the retyped ask holds no state until the server
-	// writes one (writtenDefault).
 	if got := ask.Attrs; !attrsEqual(got, Attrs{
 		BlockID: Some("question-id"),
 		Block:   BlockValues{"multiple": true, "urgency": "high"},
@@ -855,6 +797,61 @@ func TestSetBlockAttributesChangesOnlyTheRequestedTypedBlock(t *testing.T) {
 	}
 }
 
+func TestSetBlockBodyReplacesOnlyTheTypedBlocksChildren(t *testing.T) {
+	t.Parallel()
+	doc := &Node{Type: "doc", Children: []*Node{
+		{Type: "paragraph", Attrs: Attrs{BlockID: Some("intro")}, Children: []*Node{{Type: "text", Text: "Before."}}},
+		{Type: "ask", Attrs: Attrs{BlockID: Some("ask-1"), Block: BlockValues{"urgency": "med", "state": "open", "answer": "Old answer."}},
+			Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: "Old question?"}}}}},
+	}}
+	for _, test := range []struct {
+		name string
+		doc  *Node
+		id   string
+		kind error
+		want string
+	}{
+		{"not a doc", doc.Children[0], "intro", ErrSchema, "outside Proof schema: SetBlockBody wants a doc"},
+		{"empty id", doc, "", ErrSchema, "outside Proof schema: block id is required"},
+		{"untyped block", doc, "intro", ErrTargetNotFound, ""},
+		{"unknown id", doc, "unknown", ErrTargetNotFound, ""},
+		{"nil children", doc, "ask-1", ErrSchema, `outside Proof schema: typed block "ask" requires block children`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			out, err := SetBlockBody(test.doc, test.id, nil, nil)
+			if out != nil || !errors.Is(err, test.kind) || (test.want != "" && err.Error() != test.want) {
+				t.Fatalf("SetBlockBody(%q) = (%v, %v), want (nil, %v) with text %q", test.id, out, err, test.kind, test.want)
+			}
+		})
+	}
+
+	before := cloneNode(doc)
+	children := []*Node{
+		{Type: "paragraph", Children: []*Node{{Type: "text", Text: "New question?"}}},
+		{Type: "paragraph", Children: []*Node{{Type: "text", Text: "New context."}}},
+	}
+	updated, err := SetBlockBody(doc, "ask-1", children, map[string]any{
+		BlockIDAttr: "ignored", "urgency": "high", "answer": nil,
+	})
+	if err != nil {
+		t.Fatalf("replace the ask's body: %v", err)
+	}
+	want := cloneNode(before)
+	want.Children[1].Attrs = Attrs{BlockID: Some("ask-1"), Block: BlockValues{"urgency": "high", "state": "open"}}
+	want.Children[1].Children = children
+	if !updated.EqualWithBlockIDs(want) {
+		t.Fatalf("updated doc = %#v, want %#v", updated, want)
+	}
+	for i, child := range updated.Children[1].Children {
+		if child == children[i] || child.Children[0] == children[i].Children[0] {
+			t.Fatalf("updated child %d aliases the supplied subtree", i)
+		}
+	}
+	if !doc.EqualWithBlockIDs(before) {
+		t.Fatal("SetBlockBody changed the input doc")
+	}
+}
+
 func TestTypedStringArrayAttributesRoundTripThroughYjs(t *testing.T) {
 	t.Parallel()
 	const markdown = ":::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"answered\" selected=\"[&#x22;REST&#x22;]\"}\nQuestion?\n:::\n"
@@ -869,8 +866,6 @@ func TestTypedStringArrayAttributesRoundTripThroughYjs(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("write ask to Yjs: %v", err)
 	}
-	// Encode and reload: attribute values only reach ygo's wire encoder when an update is
-	// produced, which is where a Go []string would panic mid-transaction.
 	reloaded := crdt.New()
 	if err := crdt.ApplyUpdateV1(reloaded, crdt.EncodeStateAsUpdateV1(doc, nil), nil); err != nil {
 		t.Fatalf("reload ask update: %v", err)
@@ -970,9 +965,6 @@ func TestTypedStringArrayAttributesUpdateAfterYjsReload(t *testing.T) {
 	}
 }
 
-// A typed block's attributes are a map, so a refusal that named the first undeclared one it met
-// named a different one from run to run; it names every undeclared attribute, sorted, reading the
-// markdown or checking a tree.
 func TestTypedBlockNamesItsUndeclaredAttributesSorted(t *testing.T) {
 	t.Parallel()
 	const want = `outside Proof schema: typed block "callout" does not declare attributes "bar", "foo"`
@@ -982,7 +974,6 @@ func TestTypedBlockNamesItsUndeclaredAttributesSorted(t *testing.T) {
 		Attrs:    Attrs{BlockID: Some("block-1"), Block: BlockValues{"kind": "note", "title": "T", "foo": "x", "bar": "y"}},
 		Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: "Body."}}}},
 	}}}
-	// Go starts each map range at a random entry, so a hundred runs meet both orders.
 	for run := 0; run < 100; run++ {
 		if _, err := Parse(markdown); err == nil || err.Error() != want {
 			t.Fatalf("Parse(%q) = %v, want %q", markdown, err, want)
@@ -993,10 +984,6 @@ func TestTypedBlockNamesItsUndeclaredAttributesSorted(t *testing.T) {
 	}
 }
 
-// Every attribute the block list carries (GET /api/v1/artifacts/{id}/blocks) says the kind its
-// type declares it, so a reader follows a block[] value as the pointers it holds and reads every
-// other kind as text: a check's run is a command, which may quote a dispatch:// reference, and
-// no reader may take it for a pointer because of that.
 func TestTypedBlockAttributeValuesCarryTheKindTheSchemaDeclares(t *testing.T) {
 	t.Parallel()
 	const markdown = ":::check{#k1 serves=\"dispatch://CORE-1/spec#b-r1\" surface=\"cli\" run=\"dispatch read --ref dispatch://CORE-1/spec#b-r1\" when=\"before_merge\"}\nThe spec is read.\n:::\n"
@@ -1048,8 +1035,6 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 			want:     `does not declare attribute "priority"`,
 		},
 		{
-			// The browser editor's parser reads a name up to a space, so `title\tkind` is one name,
-			// which the schema does not declare.
 			name:     "a tab after a bare attribute",
 			markdown: ":::callout{#block-1 title\tkind=\"warning\"}\nBody.\n:::\n",
 			want:     "malformed directives are not supported",
@@ -1060,8 +1045,6 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 			want:     "malformed directives are not supported",
 		},
 		{
-			// The browser editor's parser continues no paragraph in a typed block lazily: the line
-			// ends the typed block, where goldmark reads it as the paragraph's.
 			name:     "a line continuing a paragraph in a typed block in a list item",
 			markdown: "- :::callout{#block-1 kind=\"note\" title=\"T\"}\n  p\ntail\n",
 			want:     "a line continuing a paragraph in a typed block from outside the block's container",
@@ -1072,15 +1055,11 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 			want:     "a line continuing a paragraph in a typed block from outside the block's container",
 		},
 		{
-			// The browser editor's parser reads a label holding whitespace as no label.
 			name:     "a footnote definition whose label holds whitespace",
 			markdown: "[^x y]: note\n",
 			want:     "a footnote definition whose label holds whitespace",
 		},
 		{
-			// Goldmark reads a line continuing a quote, a list item or a footnote definition lazily
-			// after a table as the table's row; the browser editor's parser ends the table, and
-			// every container the line does not continue, there.
 			name:     "a lazy line after a table in a quote",
 			markdown: "> | a |\n> | - |\n> | b |\ntail\n",
 			want:     "a table a line continuing its container lazily would be a row of",
@@ -1091,9 +1070,6 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 			want:     "a table a line continuing its container lazily would be a row of",
 		},
 		{
-			// Goldmark's table is a paragraph, so a line that cannot interrupt one - a list item
-			// numbered other than 1, an empty item, indented code - is its row; the browser editor's
-			// parser ends its table there and reads the line as that block.
 			name:     "an ordered item numbered 2 after a table",
 			markdown: "| a | b |\n| - | - |\n| 1 | 2 |\n2. a\n",
 			want:     "a table a line opening another block would be a row of",
@@ -1109,8 +1085,6 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 			want:     "a table a line opening another block would be a row of",
 		},
 		{
-			// A lone `-` under the rows is a setext underline to goldmark, which trims every line of
-			// the paragraph before its table transformer reads it, and then an empty list item.
 			name:     "indented code before a lone dash after a table",
 			markdown: "| a |\n| - |\n    code\n-\n",
 			want:     "a table a line opening another block would be a row of",
@@ -1121,9 +1095,6 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 			want:     "a table a line opening another block would be a row of",
 		},
 		{
-			// Where text stands before the table in its paragraph, goldmark makes that text a
-			// heading after the table, underlined by the dash; the browser editor's parser reads
-			// the paragraph, the table and an empty list item.
 			name:     "a lone dash under a table after text",
 			markdown: "text\n| a | b |\n| - | :-: |\n| 1 | 2 |\n-\n",
 			want:     "a lone - under a table that text stands before in its paragraph",
@@ -1134,9 +1105,6 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 			want:     "a lone - under a table that text stands before in its paragraph",
 		},
 		{
-			// The browser editor's parser keeps a list whose item holds its content five or more
-			// columns in open across the code's first line, and so reads the code's later lines as
-			// a second code block.
 			name:     "an indented code block after a list whose item's content stands past it",
 			markdown: "100. a\n\n    x\n    y\n",
 			want:     "an indented code block right after a list, which the browser editor's parser splits after its first line",
@@ -1147,9 +1115,6 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 			want:     "an indented code block right after a list, which the browser editor's parser splits after its first line",
 		},
 		{
-			// A quote the next line does not continue stays open across the code's first line in
-			// the browser editor's parser, as a list does, so it reads each later line as a code
-			// block of its own.
 			name:     "an indented code block right after an empty quote",
 			markdown: ">\n    a\n    b\n",
 			want:     "an indented code block right after a quote, which the browser editor's parser splits after its first line",
@@ -1170,23 +1135,16 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 			want:     "Pandoc fenced divs and malformed directives are not supported",
 		},
 		{
-			// The browser editor's parser takes each line of a paragraph's source with the
-			// whitespace it opens with trimmed, so a line continuing the paragraph four or more
-			// columns in refuses it too.
 			name:     "a Pandoc fence continuing a paragraph four columns in",
 			markdown: "x\n    ::::\n",
 			want:     "Pandoc fenced divs and malformed directives are not supported",
 		},
 		{
-			// A paragraph's line passes that parser only as `:::` or a three-colon opening, so a
-			// four-colon one continuing a paragraph is refused where a block would open with it.
 			name:     "a four-colon typed block opening continuing a paragraph",
 			markdown: "x\n    ::::callout{#c1 kind=\"note\" title=\"\"}\n",
 			want:     "Pandoc fenced divs and malformed directives are not supported",
 		},
 		{
-			// A three-colon opening continuing a paragraph passes the browser editor's parser as
-			// the paragraph's text, so its block would be lost without a word (LEGION-416).
 			name:     "a typed block opening continuing a paragraph four columns in",
 			markdown: "x\n    :::callout{#c1 kind=\"note\" title=\"\"}\nBody.\n",
 			want:     `line 2, ":::callout{#c1 kind=\"note\" title=\"\"}", continues a paragraph`,
@@ -1202,8 +1160,6 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 			want:     `line 2, ":::ask{urgency=\"med\"}", continues a paragraph`,
 		},
 		{
-			// The refusal numbers the line as the caller wrote it, front matter included, so of two
-			// identical openings it names the one that continues a paragraph.
 			name:     "an ask opening continuing a paragraph after front matter and an ask block",
 			markdown: "---\ntitle: x\n---\n:::ask{urgency=\"med\"}\nShip it?\n:::\n\nContext\n    :::ask{urgency=\"med\"}\nShip it?\n",
 			want:     `line 9, ":::ask{urgency=\"med\"}", continues a paragraph`,
@@ -1219,8 +1175,6 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 			want:     "text directives (:name{...}) are not supported",
 		},
 		{
-			// A list item numbered 10 cannot interrupt the paragraph, so the rest is the item's
-			// paragraph, its fence an inline code span over the line of colons.
 			name:     "the same in a paragraph an inline code span crosses",
 			markdown: "Para.\n1.\t10. ```\n          ::::\n        ```\n",
 			want:     "Pandoc fenced divs and malformed directives are not supported",
@@ -1246,9 +1200,6 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 	}
 }
 
-// An insert of table rows is parsed under a header the parse writes for itself, and a refusal it
-// makes names the line in the fragment the caller wrote, not in the parse's own text, blank lines
-// ahead of the rows counted.
 func TestTableRowFragmentRefusalNamesTheCallersLine(t *testing.T) {
 	t.Parallel()
 	const rows = "> | x |\n>     :::callout{kind=\"note\" title=\"a | b\"}\n"
@@ -1263,9 +1214,6 @@ func TestTableRowFragmentRefusalNamesTheCallersLine(t *testing.T) {
 	}
 }
 
-// A typed block opening a writer keeps as text on purpose - escaped, standing inside a line, or
-// the whole of a replace's inline text - is stored as that text; only a line the writer broke to
-// open a block, which the parser reads as the paragraph's text anyway, is refused.
 func TestTypedBlockOpeningWrittenAsTextOnPurposeIsKept(t *testing.T) {
 	t.Parallel()
 	const opening = `:::ask{urgency="med"}`
@@ -1460,8 +1408,6 @@ func TestParseMintsAnOmittedTypedBlockID(t *testing.T) {
 	}
 }
 
-// A refused ask is named by the opening words of its question as well as its block id, which the
-// parser makes up when the markdown gives none.
 func TestAskContentErrorNamesTheAskByItsQuestion(t *testing.T) {
 	t.Parallel()
 	doc, err := Parse("Intro.\n\n:::ask{urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose to the partners first?\n\n```\ncode\n```\n:::\n")
@@ -1480,8 +1426,6 @@ func TestAskContentErrorNamesTheAskByItsQuestion(t *testing.T) {
 	}
 }
 
-// An ask holding a block its content rule does not allow is refused naming that block as a
-// reader would, with its article.
 func TestAskContentErrorNamesTheBlockThatBreaksTheRule(t *testing.T) {
 	t.Parallel()
 	paragraph := func(text string) *Node {

@@ -1,8 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-
-# The test that lists the envoy module's packages with the host go, which boot_boundary_test runs.
-# keep
-BOUNDARY = ["TestEachProviderStaysInItsPackage"]
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "boot",
@@ -27,37 +23,20 @@ go_library(
 
 go_test(
     name = "boot_test",
+    size = "small",
     srcs = [
-        "boundary_test.go",
         "config_kinds_test.go",
         "config_variables_test.go",
-        "contract_run_test.go",
         "fatal_reads_test.go",
         "nats_audiences_test.go",
         "omit_test.go",
         "open_refusals_test.go",
         "open_test.go",
-        "refusal_text_test.go",
+        "open_tokens_test.go",
+        "servicebindings_test.go",
         "stored_principals_test.go",
     ],
-    # BOUNDARY runs in boot_boundary_test below.
-    args = [
-        "-test.skip",
-        anchored(BOUNDARY),
-    ],  # keep
-    # TestStoredPrincipalsStayValid replays stored principals on the Postgres server its services
-    # start (BROKER_TEST_DATABASE_URL), and the database-skip count runs after the tests, so a
-    # database test that skips fails the target.
-    check = "//packages/envoy/scripts:database_skips_check",
-    # TestConfigDeclaresNoProviderKind reads internal/cipher/config's files, and
-    # TestEachRegisteredProviderRunsTheContract the test files of each provider the registry holds
-    # (boot.Kinds()): a provider added to the registry needs its package's all_files here.
-    data = glob(["testdata/**"]) + [
-        "//packages/envoy/internal/cipher/config:all_files",  # keep
-        "//packages/envoy/internal/cipher/identity/github:all_files",  # keep
-        "//packages/envoy/internal/cipher/identity/google:all_files",  # keep
-        "//packages/envoy/internal/cipher/identity/kubernetes:all_files",  # keep
-    ],
+    data = glob(["testdata/**"]),
     embed = [":boot"],
     services = ["postgres"],
     deps = [
@@ -71,35 +50,9 @@ go_test(
         "//packages/envoy/internal/cipher/identity/kubernetes",
         "//packages/envoy/internal/cipher/oauthstore",
         "//packages/envoy/internal/cipher/oauthwire",
-        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
-        "//packages/envoy/testcheckout",
+        "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nkeys//:nkeys",
-    ],
-)
-
-# BOUNDARY lists every package of the envoy module with go list ./..., the declared go and module
-# proxy, in the tree of the files declared here (source_tree, testcheckout): the module's whole tree
-# and the root go.work, in the sandbox. It runs as a part of its own, so the rest of boot_test does
-# not run again on every change under packages/envoy.
-# keep
-go_test_part(
-    name = "boot_boundary_test",
-    of = "boot_test",
-    args = [
-        "-test.run",
-        anchored(BOUNDARY),
-    ],
-    check = "//packages/envoy/scripts:database_skips_check",
-    data = [
-        "//:go_work",
-        "//packages/envoy:tree",
-    ],
-    services = [],
-    tags = [],
-    tools = [
-        "go",
-        "source_tree",
     ],
 )

@@ -102,6 +102,7 @@ function needs(...ids: string[]): NodeChip[] {
     answered: true,
     gone: false,
     label: BLOCK_ATTRIBUTE_LABELS.needs,
+    localNeedId: taskId(id),
     ref: `dispatch://CORE-1/artifact/${PLAN_SLUG}#b-${id}`,
   }));
 }

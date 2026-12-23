@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { useQueries } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -16,7 +17,6 @@ import { Link, useNavigate } from "react-router-dom";
 import { roleDocument } from "../../../api/issue-cache";
 import { artifactBlocksQuery } from "../../../api/queries";
 import type { ArtifactBlock, IssueDetails, IssueSteps } from "../../../api/types";
-import { Chip } from "../../../components/Chip";
 import { pageHairBorder, textMutedOnCanvas } from "../../../theme/classes";
 import { pageMutedText } from "../../../theme/shell-classes";
 import {
@@ -58,16 +58,10 @@ import {
  *  bars come from. */
 export type PlanRead = "plan" | "statements" | "steps";
 
-/** A read that failed before it first answered, with the press that asks that read alone again:
- *  whether it runs again (`retrying`), and which failure it is (`failure`), as the slot reads
- *  them (`slots/view-plan.tsx`). Those three mean what they mean on the outline's line
- *  (`tree-read-state.ts`'s `FailedRead`); `read` says which of the view's reads failed. */
 export type PlanFailedRead = Pick<FailedRead, "failure" | "retry" | "retrying"> & {
   readonly read: PlanRead;
 };
 
-/** How the reads the body is drawn from stand: one still out, all answered, or one or more
- *  failed before they first answered, in the order the slot gives them (`slots/view-plan.tsx`). */
 export type PlanReads =
   | { readonly state: "waiting" }
   | { readonly state: "answered" }
@@ -83,67 +77,6 @@ export type PlanReads =
       readonly out: boolean;
     };
 
-/**
- * The Plan filter's body (the picture `page-v3-plan-1440.png` and the prototype's `.plan`).
- *
- * It opens on the Gantt chart (`GanttChart.tsx`): one row for each task
- * of the plan, with its estimate as a planned bar and its actual time from Legion's step records
- * as an actual bar, the arrows between a task and what it needs, the task's words beside its
- * bars and the statements it serves at the end of its row, a now line and the due mark, on one
- * time axis in the reader's zone. One control switches to the ordered steps, which are the
- * outline's own rows in the same order (`IssueTree`): each task after every task in its `needs`,
- * each row drawing the task's words, the chips naming what it needs by the names the tree gives
- * them (`buildIssueTree`), and the line naming the statement it serves, which is the parent the
- * filter draws as no row.
- *
- * Tasks that need each other can be given no place of their own, so the order gives the cycle
- * one place (`plan-order.ts`): the chart draws it there as one line that lists its tasks, and
- * the steps draw that line over the tree and the cycle's tasks as rows at its place, so a step
- * that waits on one of them stands after it and an address naming one lands on a row.
- *
- * The chart's rows are made by `planTaskRows` (`gantt-rows.ts`) from the whole plan's tasks
- * (`plan`, the Plan view with no words filter on) in the order the plan is written in
- * (`writtenOrder`), the plan's blocks, the issue's read and its steps read; `planOrder` orders
- * them and `planChart` lays them out (`plan-order.ts`). The view's own tasks (`root`) choose
- * which rows are drawn: a task's where it is in the view, a cycle's where any of its tasks is,
- * and under Steps the view's tasks as rows in that order. A row of Legion's that no task stands
- * behind - Legion's run, the task `default` - is drawn only while no words filter is on
- * (`filtered`), and is no row under Steps, since no block of the plan stands behind it. So under
- * a words filter a drawn task's bars stand where they do on the whole plan and its facts name,
- * after "needs", every task it needs that the plan holds, drawn or not, and an arrow joins two
- * drawn rows alone.
- *
- * The node the address names takes the focus once per address for the whole view, which is
- * held here rather than in the chart or the tree, since each is drawn anew at every press of
- * the switch: a press on "Chart" or "Steps" is the reader taking over, and leaves the focus on
- * the button pressed. Held by the chart, the address would take the focus back from "Chart"
- * each time the chart is drawn again.
- *
- * What it draws while its reads are out or refused is the slot's rule (`slots/view-plan.tsx`):
- * no row until the plan's and the spec's reads hold data and the steps read holds data or stands
- * failed; a refused steps read is a failed line of its own, with a Retry that asks it alone
- * again, and hides no row.
- *
- * ## What the reads give, and what they do not
- *
- * - **The plan's own order** is the order the tasks are written in (`plan-order.ts`'s
- *   `writtenOrder`), read from the blocks of the plan document the page already holds
- *   (`useIssueTree.ts` reads them under the same key, so this costs no request): the filter's
- *   view hands the tasks over grouped by the statement each serves, which is the spec's order
- *   and not the plan's.
- * - **A row's place** is worked out here from the `needs` the plan document holds, since no read
- *   gives a task its place.
- * - **The estimate** is the `size` attribute of the task's block in those same blocks
- *   (`gantt-rows.ts`' `estimateMinutes`), drawn in words (`estimateWords`) in the row's facts and
- *   as a fact of the task's row under Steps, or "No estimate" in both places for a task that
- *   holds none.
- * - **The actual times** are Legion's step records of the issue's tasks, from the steps read
- *   (`planTaskRows`), and the due mark is the issue's due date (`due`).
- * - **A step's state** is drawn nowhere but its bars: the model holds none, so the page draws
- *   none, and the states the pictures show are made up.
- * - **Who carries a step out**, and a parent's children's tasks in its own Plan filter, are
- *   drawn nowhere: no read gives them.
- */
 export function PlanFilterBody({
   due,
   emptyLine,
@@ -174,24 +107,12 @@ export function PlanFilterBody({
    *  own reads (`reads`), as the outline draws it after the lines of the reads its rows come
    *  from. */
   namesLine: OutlineReads["names"];
-  /** The whole plan's tasks, as the Plan view gives them with no words filter on
-   *  (`slots/view-plan.tsx`): the chart's rows and their order are made from them, and `root`,
-   *  the view, chooses which of those rows are drawn. */
   plan: readonly TreeNode[];
-  /** What the page publishes of its one batched names read (`useIssueTree.ts`'s `published`),
-   *  which the body hands every row it draws, the chart's and the steps', in the render that
-   *  draws it (`PublishedReferenceNames`), as the outline does (`IssueTree`'s `published`): a
-   *  reference the page is asking for waits on the page's answer from a row's first render,
-   *  rather than being read again by the row (R8). */
   published: PublishedReferences;
-  /** How the plan's and the spec's blocks reads and the steps read stand, which the body draws
-   *  its rows after. */
   reads: PlanReads;
   /** The issue's steps read, where it holds an answer. */
   stepsRead: IssueSteps | undefined;
 }): ReactNode {
-  // Which of the two the reader is looking at: the chart, which the filter opens on, or the
-  // ordered steps.
   const [steps, setSteps] = useState(false);
   const { artifacts } = tree;
   // The whole plan's tasks by id, each as the plan hands it over first.
@@ -205,7 +126,6 @@ export function PlanFilterBody({
   // A document whose read has not answered is left out, so its tasks keep the places the view
   // gives them. The plan document's blocks also give each task its estimate (`planTaskRows`).
   const documentIds = useMemo(() => taskDocumentIds(plan, artifacts), [artifacts, plan]);
-  // Observers that fetch nothing, by the slot's rule (`slots/view-plan.tsx`).
   const written = useQueries({
     combine: blocksOf,
     queries: documentIds.map((id) => ({ ...artifactBlocksQuery(id), enabled: false })),
@@ -261,12 +181,6 @@ export function PlanFilterBody({
       ),
     [entries, inView, tasks]
   );
-  // The steps, in the plan's order, with the tasks of a cycle at the cycle's place: the view's
-  // tasks alone. Each row is its task as the filter's view gives it: its `needs` chips carry the
-  // tree's names - the needed task's first line, and the page's word for its kind where that
-  // task holds no words - which are the names the chart draws for the same needs (`needsChip`),
-  // so the switch changes the drawing alone. Each row carries the estimate the chart draws in its
-  // facts (`estimateFact`).
   const ordered = useMemo(() => {
     const rows = entries
       .flatMap((entry) => (entry.kind === "row" ? [entry.row] : entry.rows))
@@ -278,8 +192,6 @@ export function PlanFilterBody({
       });
     return { ...root, children: rows, held: heldBy(rows) };
   }, [entries, inView, root]);
-  // The node the address names, and the one the view has put the focus on or the reader went
-  // past with a press of the switch: the address's node takes the focus while the two differ.
   const revealed = tree.reveal?.at(-1)?.id;
   const [taken, setTaken] = useState<string | undefined>(undefined);
   const landing = revealed !== undefined && revealed !== taken;
@@ -313,13 +225,6 @@ export function PlanFilterBody({
   // slot's line, which describes the tree.
   const saysEmpty = empty && drawsRows && emptyLine !== undefined;
   const emptyLineId = useId();
-  // A copy of `FailedReadLine`'s ref callback (`slots/failed-read-line.tsx`), for a box that is
-  // no failed line: when the empty tree leaves the page with the focus on it - a reader rested
-  // there, then tasks came - it calls the failed-line context (`FailedLineLeaves`) as a failed
-  // line leaving with the focus does, and leans on the stage's order of fallbacks for that line
-  // (`slots/stage.tsx`'s `StageBox`) to put the focus back in the view: on the tree's tab-stop
-  // row, since no Retry is left once tasks came. It stays a copy until that ref callback is
-  // exported for other boxes.
   const leaves = useContext(FailedLineLeaves);
   const treeBox = useCallback(
     (element: HTMLDivElement | null) =>
@@ -371,11 +276,7 @@ export function PlanFilterBody({
       className="mt-3 mb-[120px] flex w-full min-w-0 flex-col max-[761px]:mt-0"
       data-plan-body=""
     >
-      {/* Each line, one in the page's words with a Retry that asks its read alone again, over
-          the tree (`FailedReadLine`), each in an element that names its read. The stage the view
-          is drawn in keeps the focus in the view when a line leaves with the focus in it, and
-          hands a focus on the empty tree to a Retry or to the rows once they come
-          (`slots/stage.tsx`). */}
+      {}
       {failedLines.map((line) => (
         <div className="mb-2.5" data-plan-unreadable={line.key} key={line.key}>
           <FailedReadLine
@@ -400,33 +301,25 @@ export function PlanFilterBody({
           data-plan-switch=""
           role="group"
         >
-          <Chip
-            hooks={{ "data-plan-view": "chart" }}
+          <Button
+            aria-pressed={!steps}
+            data-plan-view="chart"
             onClick={() => show(false)}
-            pageShape="pill"
-            selected={!steps}
+            variant={steps ? "secondary" : "primary"}
           >
-            <span {...pageChrome}>{PLAN_WORDS.chart}</span>
-          </Chip>
-          <Chip
-            hooks={{ "data-plan-view": "steps" }}
+            {PLAN_WORDS.chart}
+          </Button>
+          <Button
+            aria-pressed={steps}
+            data-plan-view="steps"
             onClick={() => show(true)}
-            pageShape="pill"
-            selected={steps}
+            variant={steps ? "primary" : "secondary"}
           >
-            <span {...pageChrome}>{PLAN_WORDS.steps}</span>
-          </Chip>
+            {PLAN_WORDS.steps}
+          </Button>
         </div>
       )}
       {empty ? (
-        // Where the view holds no row to draw its tree is its own, in the box `IssueTree` draws
-        // its tree in and under the outline's name, which is how `t p` finds it
-        // (`useIssueKeymap.ts`'s `reachPart`): it holds nothing, and once the reads have
-        // answered the empty line stands under it, as `IssueTree` draws that line, and describes
-        // it. `IssueTree`'s tree takes no focus; this one does, so the chord and the stage have a
-        // tree in the view to put the focus on. It reads busy while a read is out, still waiting
-        // for its first answer or running again (`PlanReads`' `out`), and not while each read
-        // not yet answered is refused and waits, for its Retry or for the network.
         <div className="mb-3 flex min-w-0 flex-col" ref={treeBox}>
           <div
             aria-busy={reads.state === "waiting" || (reads.state === "failed" && reads.out)}
@@ -447,8 +340,7 @@ export function PlanFilterBody({
           {cycles.map((cycle) => (
             <CycleLine key={cycle.map((one) => one.id).join(" ")} tasks={cycle} />
           ))}
-          {/* The tree takes the address's node only while the view has not: drawn after a
-              press of the switch, it leaves the focus on the button pressed. */}
+          {}
           <IssueTree
             {...tree}
             focusReveal={tree.focusReveal && landing}
@@ -615,20 +507,6 @@ function CycleLine({
   );
 }
 
-/** The task's one line, the line the page draws for it wherever it draws one and the label of
- *  its row in the chart: the node's own one line, read as the outline reads the same node's
- *  folded line (`node-line.tsx`'s `useNodeLine`): its first block that holds words, so a heading
- *  is never run into the paragraph after it, cut by R1's first-line rule with an ellipsis where
- *  the cut falls inside a sentence, and a reference in it read by its target's name once the
- *  page's batched read names it and as the words its author wrote until then (R8), as the task's
- *  row under Steps reads it, so the switch changes the drawing alone. It is the node's own line,
- *  not a title over one record: the line the names store projects beside the task's name, in
- *  which a reference reads as its short form, names the task in a `needs` chip pointing at it
- *  (`chipLine`), as a tie's chip names it under Steps. A task that holds no words is named by the
- *  page's word for its kind, never by its id (`lineOrKindWord`), and every task by nothing until
- *  the projection answers, one pre-paint commit on a page whose engine is loaded. The marks say
- *  whose words the line is: the author's, or the page's own for a task that holds none. `reads`
- *  draws nothing, and the caller mounts it where it draws the line. */
 function useTaskLine(task: TreeNode): {
   readonly marks: Readonly<Record<string, string>>;
   readonly reads: ReactNode;
@@ -672,9 +550,6 @@ function chipLine(
   return name === undefined ? "" : chipName(route, name);
 }
 
-/** One task of a cycle, by its own first line, as the link a reader follows to it where its
- *  address names a page (`referenceHref`): in no tab order of its own where the line is a row of
- *  the chart (`CycleLine`). */
 function TaskLink({ inChart, task }: { inChart: boolean; task: TreeNode }): ReactNode {
   const route = task.reference === undefined ? undefined : parseNodeReference(task.reference);
   const href = route === undefined ? undefined : referenceHref(route);
