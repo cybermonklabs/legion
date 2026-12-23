@@ -420,14 +420,17 @@ func (h *modelHolds) end(t *testing.T) {
 func TestDriverMemoryBusyReleaseRun(t *testing.T)   { busyReleaseMemory(t, together) }
 func TestDriverMemoryBusyReleaseSplit(t *testing.T) { busyReleaseMemory(t, apart) }
 
-// busyReleaseMemory is a driver whose local work never ends: eight model turns stay held while 950
-// tool turns run on other sessions. Its reading after the first release that follows those turns
-// must stay within 16 MiB of its reading, the same eight held, after the first release that
-// follows the 50-session preload: a driver that always holds some turn holds memory for the turns
-// in progress, not for the sessions it served. As in idleReleaseMemory, percentage-driven
-// collection is off under a runtime memory target, so the heap the ended turns left stays resident
-// unless the process returns it; with Go's default policy its own collections hide a missing
-// release at this scale.
+// busyChurn is how many tool turns busyReleaseMemory runs while its turns stay held. A driver that
+// never returns its heap exceeds the 16 MiB bound many times over well before this count.
+const busyChurn = 450
+
+// busyReleaseMemory is a driver whose local work never ends: eight model turns stay held while
+// busyChurn tool turns run on other sessions. Its reading after the first release that follows
+// those turns, the eight still held, must stay within 16 MiB of its idle reading at 50 sessions: a
+// driver that always holds some turn holds memory for the turns in progress, not for the sessions
+// it served. As in idleReleaseMemory, percentage-driven collection is off under a runtime memory
+// target, so the heap the ended turns left stays resident unless the process returns it; with Go's
+// default policy its own collections hide a missing release at this scale.
 func busyReleaseMemory(t *testing.T, m mode) {
 	t.Helper()
 	r := newConfiguredRig(t, m, rigOptions{memoryTest: true, idlePressure: true})
@@ -440,16 +443,16 @@ func busyReleaseMemory(t *testing.T, m mode) {
 	}
 	r.idleSessions(50-len(held), idlePreloadPrompt)
 	r.requireSessionCount(t, 50)
+	at50 := r.idleMemory(driver)
 	h := r.holdModelTurns(t, c, held, 1)
-	at50 := r.busyMemory(driver)
-	r.idleSessions(950, idlePreloadPrompt)
-	r.requireSessionCount(t, 1000)
-	at1000 := r.busyMemory(driver)
+	r.idleSessions(busyChurn, idlePreloadPrompt)
+	r.requireSessionCount(t, 50+busyChurn)
+	busy := r.busyMemory(driver)
 	h.stillHeld(t)
 	h.end(t)
-	t.Logf("%s: eight turns held throughout; the driver after a release at 50 sessions: %s; at 1,000: %s", m, mib(at50), mib(at1000))
-	if growth := at1000 - at50; growth > 16<<20 {
-		t.Errorf("busy memory grew beyond 16 MiB: %s over 950 completed sessions while eight turns stayed held", mib(growth))
+	t.Logf("%s: the driver idle at 50 sessions: %s; with eight turns held throughout %d more, after a release while busy: %s", m, mib(at50), busyChurn, mib(busy))
+	if growth := busy - at50; growth > 16<<20 {
+		t.Errorf("busy memory grew beyond 16 MiB: %s over %d completed sessions while eight turns stayed held", mib(growth), busyChurn)
 	}
 }
 
