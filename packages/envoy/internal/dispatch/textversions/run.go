@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // holdRenew is how often the fill's hold is renewed (holdOptions.Renew), and the bound on the
@@ -35,6 +36,10 @@ const MaxReleaseTimeout = holdRenew
 // The holder stops writing at the loss margin before the row expires; Renew also bounds the
 // take and release statements.
 var holdOptions = duty.HoldOptions{TTL: 15 * time.Second, Renew: holdRenew, Margin: 2 * time.Second}
+
+// ShortTestHoldRenewal is the interval used by subprocess failover tests with ShortTestHold.
+// Those tests can observe several renewals without waiting for the deployment's schedule.
+const ShortTestHoldRenewal = 2 * time.Second
 
 const (
 	// standbyRetry is the interval between attempts without a wake. A dead holder is replaced
@@ -100,6 +105,9 @@ type Config struct {
 	// StandbyRetry sets the interval between a standby's tries for the hold, the ticker standBy
 	// runs on the fill's clock. Zero keeps standbyRetry (10 s).
 	StandbyRetry time.Duration
+	// ShortTestHold shortens the test's renewal interval and expiry, not the loss margin or
+	// the SQL that takes, renews, and fences the hold. Deployment callers leave it false.
+	ShortTestHold bool
 	// Logger is where the fill logs; nil is slog.Default.
 	Logger *slog.Logger
 	// ReleaseTimeout bounds the holder's release of its hold as Run stops (runner.end): zero, as
@@ -138,13 +146,23 @@ type Config struct {
 	sweepWritten    func(ctx context.Context, tx pgx.Tx, result sweepResult)
 }
 
-// releaseBound is how long the holder's release of its hold may take (runner.end): one renewal
-// interval, MaxReleaseTimeout, or c.ReleaseTimeout where that is set and shorter.
-func (c Config) releaseBound() time.Duration {
-	if c.ReleaseTimeout > 0 {
-		return min(c.ReleaseTimeout, MaxReleaseTimeout)
+func (c Config) holdOptions() duty.HoldOptions {
+	opts := holdOptions
+	if c.ShortTestHold {
+		opts.Renew = ShortTestHoldRenewal
+		opts.TTL = 3 * ShortTestHoldRenewal
 	}
-	return MaxReleaseTimeout
+	return opts
+}
+
+// releaseBound is how long the holder's release of its hold may take (runner.end): one renewal
+// interval, or c.ReleaseTimeout where that is set and shorter.
+func (c Config) releaseBound() time.Duration {
+	renew := c.holdOptions().Renew
+	if c.ReleaseTimeout > 0 {
+		return min(c.ReleaseTimeout, renew)
+	}
+	return renew
 }
 
 // Run fills search_text_versions under fillHoldName until ctx ends. It waits for cfg.Serving
@@ -220,8 +238,10 @@ func newRunner(cfg Config) (*runner, error) {
 	}
 	// Zero is the reach's margin of every serving process, the store's 1 s (textVersionsReachMargin,
 	// through store.ComputeTextVersionsReach). A test sets a shorter one on a filler of its own:
-	// testFiller passes the store's TextVersionsReachMargin to newFiller.
-	fill := newFiller(cfg.Leases, cfg.Horizon, c, 0)
+	// testFiller passes the store's TextVersionsReachMargin to newFiller. The fill reads document
+	// versions in the head schema's form (versions.HeadForm): only a serving process runs it, and a
+	// serving process serves a migrated database.
+	fill := newFiller(cfg.Leases, cfg.Horizon, c, 0, versions.HeadForm)
 	fill.logger = logger
 	fill.holder = uuid.New()
 	fill.pause = sessionanswers.Pause(cfg.Latency, c.Now, c.Sleep, logger, keywordPauseLines)
@@ -314,9 +334,9 @@ func (r *runner) standBy(ctx context.Context) *duty.Hold {
 // fill's clock. The hold runs on that clock too (duty.HoldOptions.Clock): its renewals every
 // holdOptions.Renew and its loss deadline, which lost reads on the same clock.
 func (r *runner) tryHold(ctx context.Context) (*duty.Hold, error) {
-	bounded, cancel := r.fill.clock.WithTimeout(ctx, holdOptions.Renew)
+	opts := r.cfg.holdOptions()
+	bounded, cancel := r.fill.clock.WithTimeout(ctx, opts.Renew)
 	defer cancel()
-	opts := holdOptions
 	opts.Clock = r.fill.clock
 	return duty.TryHold(bounded, r.cfg.Leases, fillHoldName, r.fill.holder, opts)
 }

@@ -2,15 +2,6 @@
 
 package main
 
-// A role claim renews its claimant's session record on whichever listener takes it: it reads the
-// record from the bucket stream's leader and writes it back at that read's revision
-// (roleSetHandler, through session.SessionRegistry.PutClearingGap), and the write names the key it
-// is stored under. The edge reads a record that names no key, which an earlier build wrote, as no
-// project's, since such a record cannot be told from another session's record the server copied
-// under this key. These rows hold that a renewal does not undo that: it carries the projects over
-// only from a record that names its own key, and otherwise writes the projects of the token the
-// claim was made with.
-
 import (
 	"context"
 	"fmt"
@@ -27,10 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// sharedRoleClaims is a shared listener's POST /v1/roles/set over the edge rig's stores: no edge
-// mode, a machine of its own, and broker tokens checked as every listener that verifies them
-// checks them (byToken). The bare handler is a request under the shared token, which proves no
-// broker caller.
 func (r *edgeRig) sharedRoleClaims(t *testing.T) (bare, byToken http.Handler) {
 	t.Helper()
 	logger := r.harness.config.logger
@@ -40,10 +27,6 @@ func (r *edgeRig) sharedRoleClaims(t *testing.T) (bare, byToken http.Handler) {
 	return bare, apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, r.broker), logger: logger}, bare)
 }
 
-// claimThrough sends sessionID's claim of role to handler, under token when it is not empty, and
-// waits until the session registry reads sessionID's record as renewed by it: naming its key, at a
-// stream sequence past the one it was stored at before. The claim's own answer is logged and not
-// required: what the rows read is the record the claim wrote.
 func (r *edgeRig) claimThrough(t *testing.T, handler http.Handler, token, sessionID, role string) session.SessionEntry {
 	t.Helper()
 	conn := r.harness.client.Conn
@@ -68,8 +51,6 @@ func (r *edgeRig) claimThrough(t *testing.T, handler http.Handler, token, sessio
 	return renewed
 }
 
-// requireShown fails the test unless the session under token lists and reads other, and its send
-// to other is taken.
 func (r *edgeRig) requireShown(t *testing.T, token, sender, when, other string) {
 	t.Helper()
 	if listed := r.listedSessions(t, token); !slices.Contains(listed, other) {
@@ -85,18 +66,6 @@ func (r *edgeRig) requireShown(t *testing.T, token, sender, when, other string) 
 	}
 }
 
-// Trace A of a copied record. S_source is an in-house session of PRIV whose record an earlier
-// build wrote, naming no key; the server copies it onto the key of S_pub, an in-house session of
-// PUB, with a direct get. The edge hides S_pub from S_priv, an outside session of PRIV, before
-// the copy and after it, since the copy names no key. S_pub then claims a role through a shared
-// listener under the shared token, which renews its record: carried over, the copy's projects
-// named S_pub's key from then on, so the edge listed S_pub to S_priv and took its send. The
-// renewal writes the projects of the claim's token instead, none, and S_pub stays hidden.
-//
-// The positive controls: S_peer, a session of PRIV whose record names its key, is shown to S_priv
-// before and after its own renewal, which keeps its projects; and S_heir, a session of PRIV whose
-// record an earlier build wrote, is hidden until it claims a role under its own PRIV token, and
-// then shown, since the renewal writes that token's projects.
 func TestARenewalBindsNoCopiedRecord(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
@@ -142,13 +111,6 @@ func TestARenewalBindsNoCopiedRecord(t *testing.T) {
 	rig.requireShown(t, token, priv, "after S_heir's renewal under its own PRIV token", heir)
 }
 
-// D1-T: the role-claim refresh keeps the projects of the record the stream's leader returns
-// (session.SessionRegistry.PutClearingGap's leader read), not those of the [PRIV PUB] registration
-// the claimant has in the bucket and the cache. The registry's leader-read seam answers a writer's
-// record of the claimant's key listing [PRIV] while that registration lists [PRIV PUB]. After the
-// claim the stored record lists [PRIV], the leader's. Control: with PutClearingGap's own-record
-// case writing the claim token's projects in place of the record's, the refresh stores the bare
-// claim's [].
 func TestARoleClaimRefreshKeepsTheLeaderRecordsProjects(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, []string{"PRIV"})
@@ -164,13 +126,6 @@ func TestARoleClaimRefreshKeepsTheLeaderRecordsProjects(t *testing.T) {
 	}
 }
 
-// D1-r: "names its key" is judged on the record the stream leader returns, not on the [PRIV PUB]
-// registration naming its key that the claimant has in the bucket and the cache: the leader read
-// answers a writer's record that names NO key (session.DecodeEntry reads an empty SessionID)
-// listing [PUB]. A record naming no key is no registration of this key, so its projects are not
-// kept: the refresh writes the claim token's projects (registeringProjects, [PRIV] here). Control:
-// PutClearingGap's case of a record naming no key keeping that record's projects keeps the no-key
-// record's [PUB].
 func TestARoleClaimRefreshDropsALeaderRecordNamingNoKey(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, []string{"PRIV"})
@@ -186,20 +141,6 @@ func TestARoleClaimRefreshDropsALeaderRecordNamingNoKey(t *testing.T) {
 	}
 }
 
-// H1/T1/N5: a role-claim refresh over a record the stream leader holds no writer's record for
-// carries back none of that record's fields - only the machine, the self-subscription and the claim
-// token's projects, with UpdatedAt stamped. A RePublish can store, at its own session's key, a
-// record naming the key with a chosen title and directory, a non-consumer delivery that would pause
-// its relay, a gap mark, a client instance id, capabilities, and display fields (Host, TmuxPlace,
-// ConsumerStart, Plugin, PluginVersion); the refresh must write none of them back as the session's
-// own registration, as the gap and renewal writes carry back nothing of a server-written record (the
-// F3 rule). The
-// leader-read seam answers no writer's record, as the leader does over a RePublish, while the
-// registration the claimant has in the bucket and the cache still carries the forged fields: the
-// refresh clears from the record the leader returns, not from that registration. The whole written
-// entry is compared, so a field left uncleared, or a new field added to SessionEntry later, fails
-// the row. Control: carrying any one field in PutClearingGap's case of a record no writer's stands
-// for fails the compare.
 func TestARoleClaimRefreshClearsAForgedRecordsFields(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, []string{"PRIV"})
@@ -215,7 +156,7 @@ func TestARoleClaimRefreshClearsAForgedRecordsFields(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("store the forged record for %s: %v", claimant, err)
 	}
-	if err := rig.deps.sessions.SetRepositoryGap(context.Background(), claimant, "forged-mark"); err != nil {
+	if err := rig.deps.sessions.SetRepositoryGap(context.Background(), claimant, "forged-mark", nil); err != nil {
 		t.Fatalf("store the forged gap mark for %s: %v", claimant, err)
 	}
 	testwait.Eventually(t, "the cache to hold the forged gap mark", func() bool {
@@ -229,16 +170,23 @@ func TestARoleClaimRefreshClearsAForgedRecordsFields(t *testing.T) {
 	if renewed.UpdatedAt <= 0 {
 		t.Fatalf("the refresh stamped no registration time on %s's record: %+v", claimant, renewed)
 	}
+	if renewed.WrittenAt != renewed.UpdatedAt {
+		t.Fatalf("the refresh stamped written_at %d beside UpdatedAt %d on %s's record, want the two equal", renewed.WrittenAt, renewed.UpdatedAt, claimant)
+	}
+	if !renewed.CredentialRecorded() {
+		t.Errorf("the refresh left credential_at %d beside UpdatedAt %d on %s's record, want the claim token's credential recorded", renewed.CredentialAt, renewed.UpdatedAt, claimant)
+	}
 	got := renewed
-	got.UpdatedAt = 0
+	got.UpdatedAt, got.WrittenAt, got.CredentialAt = 0, 0, 0
 	want := session.SessionEntry{
 		SessionID:      claimant,
 		MachineID:      "shared-listener",
 		SelfSubscribed: true,
 		Projects:       []string{"PRIV"},
+		BrokerToken:    true,
 	}
 	if !reflect.DeepEqual(got, want) {
-		t.Errorf("the refresh over a forged record wrote %+v, want %+v: every field but the machine, self-subscription, the claim token's projects and the stamped UpdatedAt - the gap mark and the display fields Host, TmuxPlace, ConsumerStart, Plugin and PluginVersion among them - must be cleared",
+		t.Errorf("the refresh over a forged record wrote %+v, want %+v: every field but the machine, self-subscription, the claim token's projects and the stamped UpdatedAt and WrittenAt - the gap mark and the display fields Host, TmuxPlace, ConsumerStart, Plugin and PluginVersion among them - must be cleared",
 			got, want)
 	}
 }

@@ -1,0 +1,20 @@
+{
+  "code": 404,
+  "headers": {
+    "Content-Type": "application/json"
+  },
+  "body": {
+    "kind": "Status",
+    "apiVersion": "v1",
+    "metadata": {},
+    "status": "Failure",
+    "message": "sandboxes.agents.x-k8s.io \"legion-legion-legion-208-absent\" not found",
+    "reason": "NotFound",
+    "details": {
+      "name": "legion-legion-legion-208-absent",
+      "group": "agents.x-k8s.io",
+      "kind": "sandboxes"
+    },
+    "code": 404
+  }
+}

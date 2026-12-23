@@ -1,11 +1,8 @@
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { hostTool } from "@legion/test-fixtures/host-tools";
 
-/** The `bun` program itself, resolved once before any test changes PATH, so a mise shim never runs under a child's own HOME while a stand-in first on PATH still runs. */
 export const censusBun = hostTool("bun") ?? process.execPath;
 
-// The caller's Dispatch, Envoy and secrets-broker credentials and config selectors, which would
-// outrank or replace the stub's settings.
 const callerSettings: readonly string[] = [
   "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
   "ACTIONS_ID_TOKEN_REQUEST_URL",
@@ -39,7 +36,6 @@ const callerSettings: readonly string[] = [
   "XDG_CONFIG_HOME",
 ];
 
-/** Gives a census child its test's settings without the caller's credentials or config selectors. */
 export function censusChildEnvironment(
   home: string,
   overrides: Record<string, string> = {}

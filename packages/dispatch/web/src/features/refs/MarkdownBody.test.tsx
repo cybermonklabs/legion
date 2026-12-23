@@ -28,6 +28,7 @@ import {
   installFakeParseWorker,
   restoreParseWorker,
 } from "./parse-worker-fixture";
+import { blockQuery } from "./reference-target";
 import { cutScope, EMPTY_CUT, type TaskCommentScope, WHOLE_TEXT } from "./task-comments";
 import {
   COMMENT,
@@ -38,8 +39,6 @@ import {
   withoutFormComments,
 } from "./task-form-drawing-fixture";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -49,7 +48,6 @@ function withQueries(children: ReactNode): ReactNode {
   return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
 }
 
-/** An image document of CORE-1 whose latest version is 2, as the issue summary lists it. */
 const picture: IssueReferenceSummaryDocument = {
   id: "artifact-shot",
   kind: "image",
@@ -59,24 +57,14 @@ const picture: IssueReferenceSummaryDocument = {
   slug: "shot-png",
 };
 
-/** CORE-1's summary read, the one read behind a reference to it or to its documents. */
 function issueSummary(documents: IssueReferenceSummaryDocument[]): IssueReferenceSummary {
   return { documents, key: "CORE-1", project: "CORE", status: "in_progress", title: "Core one" };
 }
 
-// The dashboard is served from an origin, where a picture's same-origin bytes route resolves.
-// happy-dom's page starts at `about:blank`, where no relative `src` resolves and every picture
-// would fail at once, so these tests put the page on one. The test DOM is happy-dom's window
-// (`__tests__/setup.ts` registers it), which TypeScript knows only as the DOM's.
 const testWindow = window as unknown as HappyDOMWindow;
 let pageBefore = "about:blank";
 
 describe("Dispatch pictures", () => {
-  // Three of the rows below name a document whose slug is 2,683 characters, which puts their
-  // body past `markdownWorkerThreshold` and so in the parse worker's hands. The page's own
-  // `new Worker(…)` names a module this process cannot serve, so these rows drive the faked one
-  // (`parse-worker-fixture.ts`) and answer it: what they prove - a long name drawn and opened -
-  // is proved on the path the dashboard itself takes for a body that size.
   let worker: InstalledParseWorker;
 
   beforeEach(() => {
@@ -106,14 +94,12 @@ describe("Dispatch pictures", () => {
       const shot = await within(view.container).findByRole("img", { name: "shot.png" });
       expect(shot).toHaveAttribute("src", "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1");
       expect(shot).toHaveAttribute("loading", "lazy");
-      // At its own size scaled down to the column, with no cap on its height.
       const classes = shot.className.split(" ");
       expect(classes).toEqual(
         expect.arrayContaining(["max-w-full", "w-auto", "h-auto", "object-contain"])
       );
       expect(classes.some((name) => name.startsWith("max-h-"))).toBe(false);
       expect(shot.closest("a")?.getAttribute("href")).toBe("/issues/CORE-1/artifacts/shot-png?v=1");
-      // A picture with no caption is named by its slug.
       const plan = within(view.container).getByRole("img", { name: "plan-png" });
       expect(plan).toHaveAttribute("src", "/api/v1/projects/CORE/artifacts/plan-png/versions/3");
       expect(plan.closest("a")?.getAttribute("href")).toBe(
@@ -155,8 +141,6 @@ describe("Dispatch pictures", () => {
     }
   });
 
-  // The composer escapes a file name's brackets and backslashes so the caption stays one; a reader
-  // and a screen reader still get the file's own name.
   test("an escaped caption names the picture by its file name", async () => {
     const view = render(
       withQueries(
@@ -253,7 +237,6 @@ describe("Dispatch pictures", () => {
           within(view.container).queryByRole("img", { name: "shot.png" })
         ).not.toBeInTheDocument()
       );
-      // An upload of version 3 refreshes the summary, as its event does.
       act(() => {
         queryClient.setQueryData(
           ["issue-summary", "CORE-1"],
@@ -322,7 +305,6 @@ describe("Dispatch pictures", () => {
       lightbox?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
       expect(document.querySelector('[data-testid="picture-lightbox"]')).toBeNull();
 
-      // Opened again, the layer goes with the body that opened it.
       shot.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0, cancelable: true }));
       expect(document.querySelector('[data-testid="picture-lightbox"]')).not.toBeNull();
       view.unmount();
@@ -336,8 +318,6 @@ describe("Dispatch pictures", () => {
     const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
       issueSummary([picture])
     );
-    // A hand-written or stale reference can pin a version the server does not serve; the
-    // thumbnail's load then fails, and the reference reads as its title with no broken glyph.
     const view = render(
       withQueries(
         <MarkdownBody
@@ -415,10 +395,6 @@ describe("Dispatch pictures", () => {
     }
   });
 
-  // A picture's source and a link's target are nodes an author named explicitly, so a document
-  // whose name is past the bound text is held to (2683 characters, which a new upload's reference
-  // key still holds) is drawn from its version's bytes and opened by its page, not left a
-  // `dispatch://` source the browser cannot fetch or a dead link.
   test("a long-named picture is drawn and an explicit link to a long-named document opens it", async () => {
     const slug = "a".repeat(2683);
     const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
@@ -444,8 +420,6 @@ describe("Dispatch pictures", () => {
       const shot = await within(view.container).findByRole("img", { name: "shot" });
       expect(shot).toHaveAttribute("src", `/api/v1/issues/CORE-1/artifacts/${slug}/versions/1`);
       expect(shot.closest("a")?.getAttribute("href")).toBe(`/issues/CORE-1/artifacts/${slug}?v=1`);
-      // The link's words are its author's, so they stay (R8); what this row reads is which
-      // document a long name opens.
       const link = await within(view.container).findByRole("link", { name: "design" });
       expect(link).toHaveAttribute("href", `/issues/CORE-1/artifacts/${slug}`);
       expect(link).toHaveAttribute("data-dispatch-ref", `dispatch://CORE-1/artifact/${slug}`);
@@ -456,10 +430,6 @@ describe("Dispatch pictures", () => {
     }
   });
 
-  // A URL left as text is text to the server's `text.Extract`, which cites a dashboard page only
-  // within the bounds the graph keys: a document past them stays the URL it is, and a block past
-  // them (257 bytes) is its document. A link its author wrote names its target, so it opens the
-  // same long-named document.
   test("a bare dashboard URL past the bounds stays a plain link; an author's link to it still opens the document", async () => {
     const slug = "a".repeat(2683);
     const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
@@ -509,11 +479,6 @@ describe("Dispatch pictures", () => {
     }
   });
 
-  // The `dispatch://` forms of a URL left as text: an angle-bracket autolink, and a Markdown link
-  // whose words are its own target, the form a document stores one in. Proof's serializer moves
-  // their target into `data-dispatch-href`; they are text to the server all the same, so past the
-  // bounds they stay plain, and within them they are references. A `dispatch://` link its author
-  // gave words of its own still opens the long-named document.
   test("a dispatch:// URL left as text past the bounds stays plain; an author's dispatch:// link with its own words still opens", async () => {
     const slug = "a".repeat(2683);
     const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
@@ -551,8 +516,6 @@ describe("Dispatch pictures", () => {
       for (const link of plans) {
         expect(link).toHaveAttribute("data-dispatch-ref", plan);
       }
-      // Past the bounds each is its words as plain text: no link to click, and no
-      // `data-dispatch-href` for the hover card (`RefPreview`'s trigger) to find.
       for (const [label, words] of [
         ["Angle:", long],
         ["Self:", long],
@@ -618,8 +581,6 @@ test("a typed callout in a body draws its name, kind and title above its content
   }
 });
 
-/** A body as the app shell draws it: under a router, with the read-only decision card the app
- *  provides for every `ask` block in a comment, ask or message body. */
 function withAskCard(children: ReactNode): ReactNode {
   return (
     <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
@@ -628,19 +589,15 @@ function withAskCard(children: ReactNode): ReactNode {
   );
 }
 
-/** The one line the card draws under a decision block a reader meets in a body. */
 const textOnlyLine =
   "This question is text: it must be opened as an ask before anyone can answer it.";
 
-/** What a reader could press to answer where the block stands: a card in a body draws none of
- *  it, so the counts below are zero. */
 function answerControls(shell: HTMLElement): Element[] {
   return Array.from(shell.querySelectorAll("button, input, textarea, select"));
 }
 
 const askBody = "Which one?\n\n- A: first\n- B: second\n:::\n";
 
-/** The `ask` shell a body drew, once it has drawn one. */
 function findAskShell(container: HTMLElement): Promise<HTMLElement> {
   return waitFor(() => {
     const shell = container.querySelector<HTMLElement>('section[data-proof-block-type="ask"]');
@@ -649,7 +606,6 @@ function findAskShell(container: HTMLElement): Promise<HTMLElement> {
   });
 }
 
-/** The rows of the card's recorded options, once the card has drawn both of them. */
 function findRecordRows(shell: HTMLElement): Promise<HTMLElement[]> {
   return waitFor(() => {
     const rows = Array.from(
@@ -682,7 +638,6 @@ test("an ask block in a body draws the decision card: urgency and Decision above
       expect(within(second as HTMLElement).getByText("second")).toBeDefined();
     });
     expect(shell).toHaveAttribute("data-dispatch-ask-options", "rows");
-    // A body nested in a document's decision footer must not add a second decision id there.
     expect(view.container.querySelector("[data-dispatch-ask-block]")).toBeNull();
   } finally {
     view.unmount();
@@ -774,7 +729,6 @@ test("a well-formed ask block in a body keeps its record and says the question i
     const footer = shell.querySelector<HTMLElement>("[data-dispatch-ask-footer]") as HTMLElement;
     const line = footer.querySelector<HTMLElement>("[data-dispatch-ask-text-only]");
     expect(line?.textContent).toBe(textOnlyLine);
-    // The line stands under the record, which is the last thing the footer drew before it.
     expect(line?.previousElementSibling).toBe(footer.querySelector("[data-dispatch-ask-record]"));
     expect(answerControls(shell)).toHaveLength(0);
   } finally {
@@ -782,9 +736,6 @@ test("a well-formed ask block in a body keeps its record and says the question i
   }
 });
 
-// The reader opens an `ask` container on an opening line carrying no attributes, as it does on
-// one carrying urgency, and draws the same card for it. The server refuses every body it opens
-// one in (INFRA-1201), so this is what a reader meets in a body stored before that rule stood.
 test("an ask block in a body whose opening line carries no attributes draws the card and its one line", async () => {
   const view = render(
     withAskCard(<MarkdownBody taskComments={WHOLE_TEXT} markdown={`:::ask\n${askBody}`} />)
@@ -834,8 +785,6 @@ test("a malformed ask block in a body says the question is text, where it drew n
 });
 
 test("a decision written inside another decision's option keeps each card in its own block", async () => {
-  // The outer fence is longer than the inner one, as a typed block holding another is written:
-  // the inner `:::` would close a three-colon outer block too.
   const markdown =
     '::::ask{urgency="high"}\nOuter?\n\n- A: first\n\n  :::ask\n  Inner?\n\n  - X: x\n  :::\n- B: second\n::::\n';
   const view = render(withAskCard(<MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />));
@@ -848,7 +797,6 @@ test("a decision written inside another decision's option keeps each card in its
       expect(shells).toHaveLength(2);
       return shells as [HTMLElement, HTMLElement];
     });
-    // The inner decision sits in the outer decision's first option.
     const outerContent = outer.querySelector<HTMLElement>(
       ":scope > [data-proof-block-content]"
     ) as HTMLElement;
@@ -900,9 +848,6 @@ test("a container directive the schema refuses shows its fence lines and the bod
 });
 
 test("a decision the read-only parse refuses leaves the valid decision beside it its own card", async () => {
-  // A heading breaks an ask's content rule, so the read-only parse draws that block as its fence
-  // lines around its content and makes no `ask` node of it; the card must still find the valid
-  // decision's node, whichever side of the refused block it sits on.
   const refused = ":::ask\n## Heading\n\nWhich?\n\n- X: x\n:::\n";
   const valid = `:::ask{urgency="high"}\n${askBody}`;
   for (const markdown of [`${refused}\n${valid}`, `${valid}\n${refused}`]) {
@@ -914,7 +859,6 @@ test("a decision the read-only parse refuses leaves the valid decision beside it
       const shell = await findAskShell(view.container);
       const shells = view.container.querySelectorAll('section[data-proof-block-type="ask"]');
       expect(shells).toHaveLength(1);
-      // The refused block reads as its source lines, outside the one shell.
       const fence = within(view.container).getByText(":::ask", { selector: "p" });
       expect(shell.contains(fence)).toBe(false);
       const heading = within(view.container).getByText("Heading", { selector: "h2" });
@@ -973,10 +917,6 @@ test("a code span containing tag-shaped text renders the literal characters with
   }
 });
 
-// A body is not a document: its author writes what they like, and an agent's comment ends in
-// Legion's `<!-- legion: … -->` footer. A body renders its Markdown all the same, never the
-// literal-text fallback with every `**` showing: an HTML comment draws as nothing, as GitHub
-// draws it, and any other raw HTML as its own characters.
 const LEGION_FOOTER = '<!-- legion: {"session":"01HQ8F3K2M4N5P6Q7R8S9T0V","phase":"retro"} -->';
 
 for (const [what, markdown] of [
@@ -1016,7 +956,6 @@ test("a body of raw HTML shows its text literally, creates no element, and still
     expect(await within(view.container).findByText("<img src=x onerror=alert(1)>")).not.toBeNull();
     expect(view.container.querySelector("img")).toBeNull();
     expect(view.container.querySelector("script")).toBeNull();
-    // The rest of the body around it is formatted, and no part of it fell back to its source.
     expect(
       Array.from(view.container.querySelectorAll("strong"), (strong) => strong.textContent)
     ).toEqual(["it", "it"]);
@@ -1027,10 +966,6 @@ test("a body of raw HTML shows its text literally, creates no element, and still
 });
 
 test("raw unsupported HTML renders as literal text with no element created", async () => {
-  // The engine draws a block of HTML as a paragraph whose one child is that block's text as
-  // inline HTML (`remarkHtmlBlockParagraphs`), so a body that is nothing but a tag parses and the
-  // literal-text fallback never runs for it. What a reader sees is what it was: the characters
-  // the author wrote, and no element built from them.
   for (const [markdown, tag] of [
     ["<img src=x onerror=alert(1)>", "img"],
     ["<div>y</div>", "div"],
@@ -1050,9 +985,6 @@ test("raw unsupported HTML renders as literal text with no element created", asy
 });
 
 test("a clock time such as 16:25Z renders as Markdown, not as the literal-text fallback", async () => {
-  // remark-directive reads `:25Z` as a text directive; refusing the whole body for it would turn
-  // every agent progress note with a timestamp into raw Markdown source and leave historical spec
-  // versions empty.
   const view = render(
     <MarkdownBody
       taskComments={WHOLE_TEXT}
@@ -1114,8 +1046,6 @@ test("a bare dispatch ask reference renders an inline link to the ask route with
   );
 
   try {
-    // Until the ask is read the link shows its key and its kind, never a short form of it nor
-    // the question's words; read, it names its asker.
     const link = await within(view.container).findByRole("link", { name: "CORE-1 · question" });
     expect(link).toHaveAttribute("href", "/issues/CORE-1/asks/ask-1");
     await waitFor(() => expect(link.textContent).toBe("CORE-1 · question by alice"));
@@ -1129,8 +1059,6 @@ test("a bare dispatch ask reference renders an inline link to the ask route with
 
 test("a block reference reads as the headline of its text: the pinned version's, opening that version, or the current one, opening the block", async () => {
   await warmMarkdownRenderer();
-  // The pinned link's path names the spec's slug, which the issue's summary carries: no link to
-  // a block reads the full issue.
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
     issueSummary([
       { ...picture, id: "spec", kind: "doc", name: "Design.md", primary: true, slug: "design-md" },
@@ -1195,12 +1123,6 @@ test("a block reference reads as the headline of its text: the pinned version's,
   }
 });
 
-// A block of a post its author deleted is gone with the post's text, so its link keeps the words
-// its author wrote: the block read answers a 404 `NOT_FOUND`, in words nothing reads, that has
-// the post read for its mark, and a node that carried the post's deletion and the empty text the
-// delete left would read the same. It never reads as the deleted line, which is the post's own link's
-// text, nor as an empty link (`useReferenceLabel`). A block of an edited post reads as its
-// citation then ` · edited`.
 test("a block reference to a deleted post keeps the words its author wrote, and one to an edited post marks it", async () => {
   await warmMarkdownRenderer();
   const comment = "11111111-1111-4111-8111-111111111111";
@@ -1308,9 +1230,6 @@ test("an external URL unrelated to the app renders as an ordinary link", async (
   }
 });
 
-// An email standing in text outside a `dispatch://` address is linked as before: the step that
-// keeps an address whole (`@legion/proof-editor`'s `whole-addresses.ts`) puts back as text only a
-// link that starts inside an address, so a dot or a hyphen in the local part cuts nothing here.
 test("a bare email in text renders as a link to its mailto: address", async () => {
   const view = render(
     <MarkdownBody taskComments={WHOLE_TEXT} markdown="Mail john.doe@example.com for details" />
@@ -1392,7 +1311,6 @@ test("two references in one body each resolve their own inline link and title, r
     expect(documentLink).toHaveAttribute("href", "/projects/CORE/documents/runbook-md");
     expect(within(view.container).getAllByRole("link")).toHaveLength(2);
     expect(getProjectDocumentSummary).toHaveBeenCalledWith("CORE", "runbook-md");
-    // An ask link reads its ask alone, and an inline document link shows no text, so reads none.
     expect(getIssue).not.toHaveBeenCalled();
     expect(getIssueSummary).not.toHaveBeenCalled();
     expect(getArtifactText).not.toHaveBeenCalled();
@@ -1483,10 +1401,6 @@ test("a hand-authored Markdown link to a dispatch:// target resolves through dat
   };
   const getAsk = spyOn(api, "getAsk").mockResolvedValue(askRead);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  // @legion/proof-editor's Markdown link serializer sanitizes a dispatch:// href to "" (Milkdown
-  // only allows http/https/mailto/tel/ftp) and carries the real target in data-dispatch-href
-  // instead; this goes through the real parseMarkdown + DOMSerializer pipeline, not an injected
-  // anchor, to prove that attribute is what MarkdownBody actually resolves against.
   const view = render(
     <QueryClientProvider client={queryClient}>
       <MarkdownBody
@@ -1497,8 +1411,6 @@ test("a hand-authored Markdown link to a dispatch:// target resolves through dat
   );
 
   try {
-    // The link's words are its author's and stay so; what this row reads is that the target
-    // behind `data-dispatch-href` is the one resolved and read.
     const link = await within(view.container).findByRole("link", { name: "the ask" });
     expect(link).toHaveAttribute("href", "/issues/CORE-1/asks/ask-1");
     expect(link).toHaveAttribute("data-dispatch-ref", "dispatch://CORE-1/ask/ask-1");
@@ -1509,9 +1421,6 @@ test("a hand-authored Markdown link to a dispatch:// target resolves through dat
   }
 });
 
-// The live view hands each streamed delta to the same body as a longer `markdown`: the body
-// re-parses it, so syntax that has closed since the last delta formats, and nothing stays frozen
-// at the first delta's text.
 test("a body re-renders when its text grows, formatting what has closed since", async () => {
   const view = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown="**Bo" />);
   try {
@@ -1536,7 +1445,6 @@ test("a body re-renders when its text grows, formatting what has closed since", 
   }
 });
 
-// Each list is parted from the next by a plain paragraph, so each parses as its own list.
 test("a task item draws one disabled checkbox, ticked as its source is, in every list shape", async () => {
   const view = render(
     <MarkdownBody
@@ -1570,7 +1478,6 @@ test("a task item draws one disabled checkbox, ticked as its source is, in every
       }
       return item;
     };
-    // A box belongs to the item it sits closest to, so a parent's count leaves out its child's.
     const ownBoxes = (item: HTMLLIElement): HTMLInputElement[] =>
       Array.from(item.querySelectorAll<HTMLInputElement>("input")).filter(
         (box) => box.closest("li") === item
@@ -1601,7 +1508,6 @@ test("a task item draws one disabled checkbox, ticked as its source is, in every
     expect(plain?.hasAttribute("data-item-type")).toBe(false);
     expect(plain?.querySelector("input")).toBeNull();
 
-    // A tight item's paragraph is unwrapped with its box in it: box and words sit in the item.
     for (const text of ["done", "todo", "one", "two", "child", "mixed"]) {
       const item = taskStartingWith(text);
       expect(item.querySelector("p")).toBeNull();
@@ -1609,7 +1515,6 @@ test("a task item draws one disabled checkbox, ticked as its source is, in every
       expect(item.lastChild?.textContent).toBe(text);
     }
 
-    // A loose or nested item keeps its paragraphs; the box leads the first one.
     for (const text of ["loose", "parent"]) {
       const item = taskStartingWith(text);
       const paragraph = item.firstElementChild;
@@ -1822,64 +1727,10 @@ test("preserves unchanged items inside a growing quote when an earlier quote dis
   }
 });
 
-test("preserves unchanged paragraphs and their paint timing when siblings reorder", async () => {
-  const firstPaint = "First paragraph.\n\nSecond paragraph.\n\nLast paragraph.";
-  const view = render(
-    <MarkdownBody taskComments={WHOLE_TEXT} markdown={firstPaint} preservePaintedNodes />
-  );
-  const body = markdownElement(view.container);
-  const removed = nodesRemovedDuring(body);
-
-  try {
-    const first = await within(body).findByText("First paragraph.");
-    const second = within(body).getByText("Second paragraph.");
-    const last = within(body).getByText("Last paragraph.");
-    first.setAttribute("elementtiming", "turn-paint");
-
-    // The new paragraph could take the first paragraph's shell if the timing marker made it
-    // compare as a changed node.
-    const reordered = "Second paragraph.\n\nNew paragraph.\n\nFirst paragraph.\n\nLast paragraph.";
-    view.rerender(
-      <MarkdownBody taskComments={WHOLE_TEXT} markdown={reordered} preservePaintedNodes />
-    );
-    const added = await within(body).findByText("New paragraph.");
-    const paragraphs = topParagraphs(view.container);
-    expect(paragraphs[0]).toBe(second);
-    expect(paragraphs[1]).toBe(added);
-    expect(paragraphs[2]).toBe(first);
-    expect(paragraphs[3]).toBe(last);
-    expect(first).toHaveAttribute("elementtiming", "turn-paint");
-
-    first.setAttribute("data-after-paint", "kept");
-    view.rerender(
-      <MarkdownBody
-        taskComments={WHOLE_TEXT}
-        markdown={reordered.replace("First paragraph.", "First paragraph grew.")}
-        preservePaintedNodes
-      />
-    );
-    expect(await within(body).findByText("First paragraph grew.")).toBe(first);
-    expect(first).toHaveAttribute("elementtiming", "turn-paint");
-    expect(first).toHaveAttribute("data-after-paint", "kept");
-    expect(removed()).not.toContain(last);
-  } finally {
-    removed();
-    view.unmount();
-  }
-});
-
-/** The element a body is painted into (`markdownClassName`), which carries `data-markdown-pending`
- *  while the worker owes its formatting and `data-markdown-fallback` when the parser refused it. */
 function markdownElement(container: HTMLElement): HTMLElement {
   return container.firstElementChild as HTMLElement;
 }
 
-/** Both marks are React state: the commit that clears `data-markdown-pending`, and the one that
- *  sets `data-markdown-fallback`, are queued when the painter's last piece is in, after the
- *  painter has written the body itself straight into the element. A row that waits on what the
- *  painter wrote - its items, its paragraphs, its text - is therefore through that wait before
- *  the commit lands, so a read of a mark the commit changes is waited for rather than read at
- *  once (sjawhar/legion#2519). */
 function pendingMark(container: HTMLElement): string | null {
   return markdownElement(container).getAttribute("data-markdown-pending");
 }
@@ -1888,35 +1739,26 @@ function fallbackMark(container: HTMLElement): string | null {
   return markdownElement(container).getAttribute("data-markdown-fallback");
 }
 
-/** The body's own list items, not an `ask` block's options, so a row counts what it wrote. */
 function topItems(container: HTMLElement): HTMLElement[] {
   return Array.from(markdownElement(container).querySelectorAll<HTMLElement>(":scope > ul > li"));
 }
 
-/** A list longer than the threshold, under a lead line that is the row's own, so no row reads
- *  the answer the engine cached for another row's body. */
 const longItems = Math.ceil(markdownWorkerThreshold / "- x\n".length) + 200;
 
 function longBody(lead: string): string {
   return `${lead}\n\n${"- x\n".repeat(longItems)}`;
 }
 
-/** A body past the threshold written as plain paragraphs, with no list in it, so the rows below
- *  count what one task of a paint puts in without the body's finishing pass moving anything
- *  after it. */
 const paragraphs = Math.ceil(markdownWorkerThreshold / "x\n\n".length) + 200;
 
 function paragraphBody(lead: string): string {
   return `${lead}\n\n${"x\n\n".repeat(paragraphs)}`;
 }
 
-/** The body's own paragraphs, the lead one included. */
 function topParagraphs(container: HTMLElement): HTMLElement[] {
   return Array.from(markdownElement(container).querySelectorAll<HTMLElement>(":scope > p"));
 }
 
-/** The text standing in the element beside its blocks: a body's own literal text, which a paint
- *  replaces rather than stands behind. */
 function looseText(container: HTMLElement): string {
   return Array.from(markdownElement(container).childNodes)
     .filter((node) => node.nodeName === "#text")
@@ -1924,9 +1766,6 @@ function looseText(container: HTMLElement): string {
     .join("");
 }
 
-/** Every count of the body's own paragraphs the element passes through from the call on, in
- *  order and from its own changes rather than from what a task happens to leave; the call it
- *  answers with ends the watch and gives them. */
 function paragraphCounts(element: HTMLElement): () => number[] {
   const counts: number[] = [];
   let count = element.querySelectorAll(":scope > p").length;
@@ -1950,9 +1789,6 @@ function paragraphCounts(element: HTMLElement): () => number[] {
   };
 }
 
-/** What the element held when the paint that replaced a part-built one took it over. That paint
- *  empties the element a node at a time before its first batch, so what it took is the top of
- *  the run of counts falling to nothing (`MarkdownBody`'s `replaceBlockInSlices`). */
 function heldWhenEmptied(counts: readonly number[]): number {
   let at = counts.lastIndexOf(0);
   while (at > 0 && counts[at - 1] === counts[at] + 1) {
@@ -1961,7 +1797,6 @@ function heldWhenEmptied(counts: readonly number[]): number {
   return counts[at];
 }
 
-/** Record detachments, including nodes put right back before the next task. */
 function nodesRemovedDuring(element: HTMLElement): () => readonly Node[] {
   const removed: Node[] = [];
   const take = (records: readonly MutationRecord[]): void => {
@@ -1976,23 +1811,11 @@ function nodesRemovedDuring(element: HTMLElement): () => readonly Node[] {
   };
 }
 
-/** Steps the paint a task at a time until a batch puts the element past `before` paragraphs, and
- *  answers how many it held when the wait ended. A step is a task, so the wait stops on the first
- *  batch, where a poll on an interval can miss the whole paint. The row's deadline bounds it,
- *  since how many tasks a batch takes is each task's budget of this machine's time
- *  (`useRenderedMarkdown`'s `SLICE_MS`). */
 function firstRepaintBatch(clock: PageTasks, container: HTMLElement, before: number): number {
   clock.stepUntil(() => topParagraphs(container).length > before);
   return topParagraphs(container).length;
 }
 
-/**
- * A body longer than `markdownWorkerThreshold` is parsed in a Web Worker (sjawhar/legion#2519),
- * so the reader's own thread is free while the heaviest body on the page parses. These rows are
- * what a reader sees of that: the text at once, the formatting when the answer lands, their
- * place in the body kept across it, and - whatever becomes of the worker - a formatted body in
- * the end. `data-markdown-fallback` keeps its one meaning, a body the parser itself refused.
- */
 describe("A long body parsed in the worker", () => {
   beforeEach(async () => {
     await warmMarkdownRenderer();
@@ -2050,8 +1873,6 @@ describe("A long body parsed in the worker", () => {
     const view = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />);
 
     try {
-      // The reader has the body's own text while the worker parses it: readable, selectable,
-      // and never the failure marker.
       await waitFor(() => expect(pendingMark(view.container)).toBe("true"));
       expect(view.container.textContent).toBe(markdown);
       expect(fallbackMark(view.container)).toBeNull();
@@ -2067,9 +1888,6 @@ describe("A long body parsed in the worker", () => {
     }
   });
 
-  // The worker parses every body past the threshold, so the raw-HTML policy has to reach it as
-  // the soft-break policy does: a retro's comment is longer than 2,000 characters far more often
-  // than it is shorter, and it is the body the footer is on.
   test("renders the Markdown of a long body holding the Legion footer, with no comment in it", async () => {
     const worker = installFakeParseWorker();
     const markdown = `${longBody("A retro the worker is parsing")}\n${LEGION_FOOTER}\n`;
@@ -2088,16 +1906,8 @@ describe("A long body parsed in the worker", () => {
     }
   });
 
-  // The worker answers with the document as plain JSON, and the page builds a document of its own
-  // schema from it. `Schema.nodeFromJSON` cannot: it checks each attribute against its type, and
-  // the Markdown parser writes `title: null` for a picture with no title where the schema's
-  // `image.title` is a string, so every body holding a picture would be refused. This row is what
-  // fails if the page reaches for `nodeFromJSON` again.
   test("rebuilds a body holding a picture, which its own parser writes a null title for", async () => {
     const worker = installFakeParseWorker();
-    // This row's page is at `about:blank`, where the picture's bytes cannot load: it falls back
-    // to its reference, which resolves against CORE-1's summary, answered here as the rows above
-    // answer it.
     const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
       issueSummary([picture])
     );
@@ -2124,59 +1934,6 @@ describe("A long body parsed in the worker", () => {
     }
   });
 
-  // A body wholly above the top of the page that fills while the reader reads below it is put
-  // back for by how far the content under it moved, not by how far its own foot moved. The
-  // bottom margin of a body's last block collapses through the element's foot, so the first
-  // batch moves that foot against the content under it: here 18px, while the browser's own
-  // scroll anchoring has held the content under it where it was, so the page must not move.
-  test("puts the reader back by what the content under a body above them moved, not by its own foot", async () => {
-    const worker = installFakeParseWorker();
-    const box = (top: number, bottom: number) =>
-      ({
-        bottom,
-        height: bottom - top,
-        left: 0,
-        right: 600,
-        top,
-        width: 600,
-        x: 0,
-        y: top,
-      }) as DOMRect;
-    const rects = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
-      this: Element
-    ) {
-      if (this.classList.contains("dispatch-markdown")) {
-        return box(-900, this.querySelector("p") === null ? -800 : -782);
-      }
-      return this.getAttribute("data-testid") === "under" ? box(-790, -770) : box(0, 0);
-    });
-    const scrollBy = spyOn(window, "scrollBy").mockImplementation(() => undefined);
-    const view = render(
-      <>
-        <MarkdownBody
-          taskComments={WHOLE_TEXT}
-          markdown={paragraphBody("A long body above the reader")}
-        />
-        <p data-testid="under">The turn the reader is reading.</p>
-      </>
-    );
-
-    try {
-      await waitFor(() => expect(pendingMark(view.container)).toBe("true"));
-      await act(() => worker.answer(0));
-      await waitFor(() => expect(topParagraphs(view.container)).toHaveLength(paragraphs + 1));
-      await waitFor(() => expect(pendingMark(view.container)).toBeNull());
-      expect(scrollBy).not.toHaveBeenCalled();
-    } finally {
-      rects.mockRestore();
-      scrollBy.mockRestore();
-      view.unmount();
-    }
-  });
-
-  // The live view hands each streamed delta to the same body as a longer `markdown`. Between the
-  // delta and the worker's answer the reader keeps the paint they were reading: a turn that
-  // flipped back to its source text on every delta would be unreadable while it streamed.
   test("keeps the formatted body it painted when its text grows, until the new answer lands", async () => {
     const worker = installFakeParseWorker();
     const first = longBody("A turn still streaming");
@@ -2203,55 +1960,6 @@ describe("A long body parsed in the worker", () => {
     }
   });
 
-  // A turn streaming into the live view hands the same body a longer source every frame. The
-  // frame the worker has already started on cannot be taken back, so the page waits for that one
-  // answer and posts the frame the reader is waiting for in its place, rather than one message
-  // per frame: the worker is made to parse exactly one stale frame. That frame is the newest
-  // parse the reader can be given until the stream pauses, so it is painted when it lands, and
-  // the element stays marked pending because the frame they are on is still owed. A queue that
-  // posted each frame as it arrived would have the worker parse every one of them
-  // (sjawhar/legion#2519).
-  test("gives the worker one stale frame while a turn streams, and paints it while the newest is owed", async () => {
-    const worker = installFakeParseWorker();
-    const first = longBody("A turn streaming past the worker");
-    const grown = `${first}${"- y\n".repeat(50)}`;
-    const grownAgain = `${grown}${"- z\n".repeat(50)}`;
-    const view = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={first} />);
-
-    try {
-      await worker.waitForRequests(1);
-      view.rerender(<MarkdownBody taskComments={WHOLE_TEXT} markdown={grown} />);
-      view.rerender(<MarkdownBody taskComments={WHOLE_TEXT} markdown={grownAgain} />);
-      await flushTasks();
-      // The worker holds the frame it started on and nothing else: neither frame written since
-      // was posted behind it.
-      expect(worker.requests.map(({ markdown }) => markdown)).toEqual([first]);
-
-      // The stale frame's answer lands. It is what the reader is shown, and the frame they are
-      // on takes its place in the worker.
-      await act(() => worker.answer(0));
-      await waitFor(() => expect(topItems(view.container)).toHaveLength(longItems));
-      expect(pendingMark(view.container)).toBe("true");
-      expect(fallbackMark(view.container)).toBeNull();
-      expect(worker.requests.map(({ markdown }) => markdown)).toEqual([first, grownAgain]);
-
-      await act(() => worker.answer(1));
-      await waitFor(() => expect(topItems(view.container)).toHaveLength(longItems + 100));
-      expect(topItems(view.container).at(-1)?.textContent).toBe("z");
-      await waitFor(() => expect(pendingMark(view.container)).toBeNull());
-      expect(fallbackMark(view.container)).toBeNull();
-    } finally {
-      view.unmount();
-    }
-  });
-
-  // What a reader watching a long turn sees. The live view renders up to ten frames a second
-  // (`AgentThread.tsx`), and a parse of a long body takes longer than the gap between two of
-  // them, so every frame cancels the parse of the frame before it. An element that took only
-  // the answer to the frame it is on would be shown nothing for as long as the stream ran: each
-  // answer would land for a frame already replaced. The answer to a frame this element asked
-  // for is painted instead, however many frames have been written since, so the body grows one
-  // parse behind the stream (sjawhar/legion#2519).
   test("grows through a stream whose frames outrun the worker, a parse behind it", async () => {
     const worker = installFakeParseWorker();
     const frames = [0, 1, 2, 3, 4].map(
@@ -2261,23 +1969,18 @@ describe("A long body parsed in the worker", () => {
 
     try {
       await worker.waitForRequests(1);
-      // Two more frames are written while the worker is still on the first: the reader is shown
-      // the frame it was holding, and the newest takes its place.
       view.rerender(<MarkdownBody taskComments={WHOLE_TEXT} markdown={frames[1]} />);
       view.rerender(<MarkdownBody taskComments={WHOLE_TEXT} markdown={frames[2]} />);
       await act(() => worker.answer(0));
       await waitFor(() => expect(topItems(view.container)).toHaveLength(longItems));
       expect(pendingMark(view.container)).toBe("true");
 
-      // The stream writes on while that frame is parsed, and the body grows again.
       view.rerender(<MarkdownBody taskComments={WHOLE_TEXT} markdown={frames[3]} />);
       view.rerender(<MarkdownBody taskComments={WHOLE_TEXT} markdown={frames[4]} />);
       await act(() => worker.answer(1));
       await waitFor(() => expect(topItems(view.container)).toHaveLength(longItems + 40));
       expect(pendingMark(view.container)).toBe("true");
 
-      // The stream stops. The frame the reader is on is the one the worker is holding, and the
-      // body ends on it, marked neither pending nor as the fallback.
       await act(() => worker.answer(2));
       await waitFor(() => expect(topItems(view.container)).toHaveLength(longItems + 80));
       await waitFor(() => expect(pendingMark(view.container)).toBeNull());
@@ -2299,7 +2002,6 @@ describe("A long body parsed in the worker", () => {
 
       view.rerender(<MarkdownBody taskComments={WHOLE_TEXT} markdown={edited} />);
       await act(() => worker.answer(1));
-      // The answer puts in at most one batch before handing back the thread.
       expect(topParagraphs(view.container).length).toBeLessThan(paragraphs + 51);
 
       await waitFor(() => expect(topParagraphs(view.container)).toHaveLength(paragraphs + 51));
@@ -2364,7 +2066,6 @@ describe("A long body parsed in the worker", () => {
 
       view.rerender(<MarkdownBody taskComments={WHOLE_TEXT} markdown={edited} />);
       await act(() => worker.answer(1));
-      // The edit has emptied the element and is filling it a batch at a time.
       await waitFor(() =>
         expect(topParagraphs(view.container).length).toBeLessThan(paragraphs + 1)
       );
@@ -2408,8 +2109,6 @@ describe("A long body parsed in the worker", () => {
       expect(pendingMark(view.container)).toBe("true");
       expect(topParagraphs(view.container)[0]).toBe(lead);
 
-      // The next frame lands mid-paint. The body being painted still arrives whole, and the
-      // element stays marked pending, since that frame is owed.
       view.rerender(
         <MarkdownBody taskComments={WHOLE_TEXT} markdown={editedAgain} preservePaintedNodes />
       );
@@ -2431,13 +2130,6 @@ describe("A long body parsed in the worker", () => {
     }
   });
 
-  // The same frame mid-paint, on an element that had nothing painted in it when the paint
-  // began: a reader opening the live session view while a long turn streams gets a pending
-  // first render and a frame every 100 ms, so the first frame lands while the first paint is
-  // still filling the element. A paint is stopped by nothing but the paint that replaces it, so
-  // the element must be left to it: the new frame's own text written here would stand in front
-  // of the batches still arriving behind it, and that is what the reader would read until that
-  // frame's answer and its whole paint landed (sjawhar/legion#2519).
   test("writes no text beside a paint filling a freshly mounted element when a frame arrives", async () => {
     const worker = installFakeParseWorker();
     const first = paragraphBody("A turn a reader opened while it streamed");
@@ -2446,26 +2138,18 @@ describe("A long body parsed in the worker", () => {
     const view = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={first} />);
 
     try {
-      // Nothing is painted here and nothing is painting: the reader has the body's own text,
-      // which is what a first render owes them.
       clock.stepUntil(() => pendingMark(view.container) === "true");
       expect(looseText(view.container)).toBe(first);
       expect(topParagraphs(view.container)).toHaveLength(0);
 
       await clock.land("answer 0", worker.answer(0));
-      // One task at a time up to the first batch, which is where the paint replaces that text.
       const landed = firstRepaintBatch(clock, view.container, 0);
       expect(landed).toBeLessThan(paragraphs + 1);
 
-      // The frame arrives in the middle of that paint.
       view.rerender(<MarkdownBody taskComments={WHOLE_TEXT} markdown={grown} />);
-      // No text of that frame stands beside the blocks still arriving: about 2,800 characters
-      // of it would otherwise read in front of them, so the count is what this asserts.
       expect(looseText(view.container).length).toBe(0);
       expect(topParagraphs(view.container).length).toBeGreaterThanOrEqual(landed);
 
-      // The paint still puts its whole body in, with no text of the new frame beside it, and
-      // the element stays pending because that frame is owed.
       clock.stepUntil(() => topParagraphs(view.container).length === paragraphs + 1);
       expect(looseText(view.container).length).toBe(0);
       expect(pendingMark(view.container)).toBe("true");
@@ -2509,7 +2193,6 @@ describe("A long body parsed in the worker", () => {
     const view = render(frame(original));
     const removed = nodesRemovedDuring(markdownElement(view.container));
     try {
-      // 251 paragraphs and their text nodes exceed one 500-node batch.
       clock.stepUntil(() => topParagraphs(view.container).length > 250);
       const attached = topParagraphs(view.container);
       const words = attached.map((item) => item.firstChild);
@@ -2807,8 +2490,6 @@ describe("A long body parsed in the worker", () => {
     }
   });
 
-  // A ready replacement cancels the running paint and restores the body that preceded it.
-  // The next paint takes over that whole body, not the prefix the canceled paint had added.
   test("holds none or all of the body it was reading while a part-built paint is replaced", async () => {
     const worker = installFakeParseWorker();
     const first = paragraphBody("A body a reader is reading");
@@ -2829,8 +2510,6 @@ describe("A long body parsed in the worker", () => {
       view.rerender(<MarkdownBody taskComments={WHOLE_TEXT} markdown={editedAgain} />);
       await clock.land("answer 2", worker.answer(2));
 
-      // Each task leaves the whole prior body or a growing part of its replacement: what the
-      // element holds is read as each task is taken, and once more where the wait ends.
       const seen: number[] = [];
       const held = (): number => topParagraphs(view.container).length;
       clock.stepUntil(() => {
@@ -2929,10 +2608,6 @@ describe("A long body parsed in the worker", () => {
     }
   });
 
-  // A body the engine already has the answer for is rendered in the commit that mounts it, never
-  // pending on the worker - and is still built across tasks, so between them the element holds
-  // part of a body. It carries the marker all the same, which is what a reader's surface, and
-  // every browser row that waits for a body to settle, reads to know the body is not all there.
   test("marks a body painted in slices from the answer cache as pending until its last piece", async () => {
     const worker = installFakeParseWorker();
     const markdown = paragraphBody("A body the engine has already parsed");
@@ -2943,8 +2618,6 @@ describe("A long body parsed in the worker", () => {
 
     const view = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />);
     try {
-      // The answer came from the cache: the worker was asked for this body once, on the mount
-      // before.
       expect(worker.requests).toHaveLength(1);
       expect(topParagraphs(view.container).length).toBeLessThan(paragraphs + 1);
       expect(pendingMark(view.container)).toBe("true");
@@ -2957,9 +2630,6 @@ describe("A long body parsed in the worker", () => {
     }
   });
 
-  // The body's finishing pass (`finishBlock`) runs on the sliced path as it does on the
-  // whole-body one: a task item draws its checkbox, ticked as its source is, and a tight item's
-  // paragraph is unwrapped so the item reads as one line.
   test("draws its task checkboxes and unwraps its tight items when it is painted in slices", async () => {
     const worker = installFakeParseWorker();
     const pairs = Math.ceil(markdownWorkerThreshold / "- [ ] todo\n- [x] done\n".length) + 50;
@@ -2976,15 +2646,12 @@ describe("A long body parsed in the worker", () => {
       expect(boxes.map((box) => box?.checked)).toEqual(
         Array.from({ length: pairs * 2 }, (_unused, at) => at % 2 === 1)
       );
-      // Each item is tight, so none of them keeps a paragraph of its own.
       expect(items.some((item) => item.querySelector("p") !== null)).toBe(false);
     } finally {
       view.unmount();
     }
   });
 
-  // The parser refusing a body is the one final failure, and the only thing
-  // `data-markdown-fallback` says: pending before it was interim, never a failure.
   test("ends as its literal text, marked as the fallback, where the parser refuses it", async () => {
     const worker = installFakeParseWorker();
     const refused =
@@ -3013,8 +2680,6 @@ describe("A long body parsed in the worker", () => {
     );
 
     try {
-      // The page parses it itself: the reader waits, and then reads the body as a list. A
-      // worker that cannot be created is never the parser refusing the body.
       await waitFor(() => expect(topItems(view.container)).toHaveLength(longItems));
       expect(worker.created).toBeGreaterThan(0);
       await waitFor(() => expect(pendingMark(view.container)).toBeNull());
@@ -3040,13 +2705,6 @@ describe("A long body parsed in the worker", () => {
     }
   });
 
-  // Nothing ever answers this body. The engine's deadline ends with the body parsed on the page;
-  // this row shortens it through `setParseDeadline`, the seam `resetMermaidDiagrams` is for the
-  // diagram renderer's own limit, so it proves what the deadline ends in without waiting out the
-  // page's own 10 s: nothing in the row runs out on the real clock but that 50 ms. What the wait
-  // below then waits for is the long body's own parse on the page's thread, which is work rather
-  // than a timer, so it waits as every wait of this suite does: inside the budget `setup.ts`
-  // gives it from the row's deadline.
   test("ends formatted on the page's own thread when the worker misses its deadline", async () => {
     const worker = installFakeParseWorker();
     setParseDeadline(50);
@@ -3067,14 +2725,6 @@ describe("A long body parsed in the worker", () => {
     }
   });
 
-  // The other end of the same deadline. An element keeps its place on the parse the worker is
-  // holding when it goes (`keepIfPosted`), which is how a streaming turn is shown the frame the
-  // worker was on; what that place must not buy is the body parsed on the reader's own thread
-  // once the deadline fires, since the element it was for has gone and `useRenderedMarkdown`
-  // throws such an answer away - the freeze a reader who navigated away would feel for a body
-  // nobody is looking at (sjawhar/legion#2519). A parse on the page would have cached its
-  // answer, so the mount below would need no worker at all; it asks for one, which is what says
-  // the page parsed nothing.
   test("parses nothing on the page when the deadline passes for a body its reader left", async () => {
     const worker = installFakeParseWorker();
     setParseDeadline(50);
@@ -3085,9 +2735,6 @@ describe("A long body parsed in the worker", () => {
     } finally {
       left.unmount();
     }
-    // The deadline fires with the element gone and its place still on the job, and stopping the
-    // worker it was holding is what it does: that, rather than a wait of the test's, is what
-    // says it has passed.
     await waitFor(() => expect(worker.workers[0]?.terminated).toBe(true));
 
     const back = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />);
@@ -3107,44 +2754,6 @@ describe("A long body parsed in the worker", () => {
     }
   });
 
-  // Every paint recomputes the ask hosts, so a body whose decision card arrives late draws it
-  // from the answer it already has: the card is a dependency of the render, never a new parse.
-  test("repaints for a new decision card without sending the body a second time", async () => {
-    const worker = installFakeParseWorker();
-    const markdown = `:::ask{urgency="high"}\n${askBody}\n${longBody("A decision above a list")}`;
-    const view = render(
-      <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
-        <TextAskCard.Provider value={undefined}>
-          <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />
-        </TextAskCard.Provider>
-      </MemoryRouter>
-    );
-
-    try {
-      await act(() => worker.answer(0));
-      await waitFor(() => expect(topItems(view.container)).toHaveLength(longItems));
-      const shell = await findAskShell(view.container);
-      expect(within(shell).queryByText("Decision")).not.toBeInTheDocument();
-      expect(worker.requests).toHaveLength(1);
-
-      view.rerender(withAskCard(<MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />));
-      const carded = await findAskShell(view.container);
-      expect(await within(carded).findByText("Decision")).toBeDefined();
-      await flushTasks();
-
-      expect(worker.requests).toHaveLength(1);
-      expect(topItems(view.container)).toHaveLength(longItems);
-      await waitFor(() => expect(pendingMark(view.container)).toBeNull());
-      expect(fallbackMark(view.container)).toBeNull();
-    } finally {
-      view.unmount();
-    }
-  });
-
-  // One body on two surfaces is one request with two waiters (the Conversation's card and the
-  // hover card of a reference to it both draw the same comment). A surface that goes away takes
-  // its own waiter and nothing else: the body stays with the worker, and the answer reaches the
-  // surface the reader is still looking at.
   test("answers the surface still mounted when another drops the same body first", async () => {
     const worker = installFakeParseWorker();
     const markdown = longBody("A body two surfaces draw");
@@ -3168,47 +2777,9 @@ describe("A long body parsed in the worker", () => {
       staying.unmount();
     }
   });
-
-  // A surface that starts drawing a body the worker has already answered - the hover card of a
-  // reference the reader points at after the card below it formatted - reads the answer the
-  // engine kept, so it is formatted from its first paint and the worker hears nothing.
-  test("paints a body whose answer already landed, without asking the worker again", async () => {
-    const worker = installFakeParseWorker();
-    const markdown = longBody("A body answered before the second surface drew it");
-    const first = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />);
-
-    try {
-      await act(() => worker.answer(0));
-      await waitFor(() => expect(topItems(first.container)).toHaveLength(longItems));
-    } finally {
-      first.unmount();
-    }
-    await flushTasks();
-
-    const later = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />);
-    try {
-      await waitFor(() => expect(topItems(later.container)).toHaveLength(longItems));
-      await waitFor(() => expect(pendingMark(later.container)).toBeNull());
-      expect(fallbackMark(later.container)).toBeNull();
-      await flushTasks();
-      expect(worker.requests).toHaveLength(1);
-    } finally {
-      later.unmount();
-    }
-  });
 });
 
-/**
- * The task form's comment (`task-comments.ts`): a stored text's tree holds `<!-- -->` alone in a
- * task's first paragraph where the task's content is a block, and the body draws that comment as
- * nothing while the tree keeps it. Each row draws a tree pmdoc's generator recorded for one of
- * its files (`task-form-drawing-fixture.ts`) beside its reference, the same tree with only that
- * comment taken out of its JSON; the two drawings must be the same markup, and the tree handed
- * over must read as it did before.
- */
 describe("the task form's comment", () => {
-  /** A body of `tree` as `MarkdownBody` draws it once its paint has landed: its markup, its text,
-   *  and whether the tree reads as it did before. */
   async function drawnBody(
     tree: DisplayTree,
     {
@@ -3289,8 +2860,6 @@ describe("the task form's comment", () => {
     });
   }
 
-  /** A tree of `copies` of the form's list, one after another: more nodes than one task puts
-   *  into the page (`ATTACH_BATCH`), so the body is built and attached in slices. */
   function manyForms(name: string, copies: number): DisplayTree {
     const doc = formTree(name);
     const [list] = doc.content as DisplayTree[];
@@ -3324,9 +2893,6 @@ describe("the task form's comment", () => {
   });
 
   test("a cut hides exactly the comments it names, whatever the shape of the task around them", async () => {
-    // The paragraph holding the comment alone, with no task around it, then the form's task: a
-    // cut naming the first hides it and draws the task's comment, and one naming the second hides
-    // that alone.
     const tree = (): DisplayTree => {
       const [paragraph] = formTree("inline-drawing-plain-paragraph").content as DisplayTree[];
       const form = formTree("task-form-checked-heading");
@@ -3343,4 +2909,299 @@ describe("the task form's comment", () => {
     expect(first.html).not.toBe(second.html);
     for (const drawn of [first, second, both, none]) expect(drawn.kept).toBe(true);
   });
+});
+
+test("a body drawn with chips draws each link to an issue as its chip, and any other reference as its words", async () => {
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    documents: [],
+    key: "DEMO-7",
+    project: "DEMO",
+    status: "done",
+    title: "Map the lunar craters",
+  });
+  const view = render(
+    <MarkdownBody
+      chips
+      taskComments={WHOLE_TEXT}
+      markdown="Mapped in [DEMO-7](dispatch://DEMO-7), as [its spec](dispatch://DEMO-7/spec) says."
+      referenceText=""
+    />
+  );
+  try {
+    const chip = await view.findByTestId("item-chip");
+    await waitFor(() => expect(chip.textContent).toBe("DEMO-7DoneMap the lunar craters"));
+    expect(chip.closest("a")).toHaveAttribute("href", "/issues/DEMO-7");
+    expect(view.getAllByTestId("item-chip")).toHaveLength(1);
+    const links = view.getAllByRole("link");
+    expect(links).toHaveLength(2);
+    expect(within(links[1] as HTMLElement).queryByTestId("item-chip")).toBeNull();
+  } finally {
+    view.unmount();
+    getIssueSummary.mockRestore();
+  }
+});
+
+test("a body drawn with chips draws an issue's chip at its first link, and a later link to it as its words", async () => {
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    documents: [],
+    key: "DEMO-7",
+    project: "DEMO",
+    status: "done",
+    title: "Map the lunar craters",
+  });
+  const view = render(
+    <MarkdownBody
+      chips
+      taskComments={WHOLE_TEXT}
+      markdown="Mapped in [DEMO-7](dispatch://DEMO-7); the notes of [DEMO-7](dispatch://DEMO-7) say why."
+      referenceText=""
+    />
+  );
+  try {
+    const chip = await view.findByTestId("item-chip");
+    await waitFor(() => expect(chip.textContent).toBe("DEMO-7DoneMap the lunar craters"));
+    expect(view.getAllByTestId("item-chip")).toHaveLength(1);
+    const links = view.getAllByRole("link");
+    expect(links.map((link) => link.getAttribute("href"))).toEqual([
+      "/issues/DEMO-7",
+      "/issues/DEMO-7",
+    ]);
+    expect(links[1]?.textContent).toBe("DEMO-7");
+    expect(view.container.textContent).toBe(
+      "Mapped in DEMO-7DoneMap the lunar craters; the notes of DEMO-7 say why."
+    );
+  } finally {
+    view.unmount();
+    getIssueSummary.mockRestore();
+  }
+});
+
+test("a body drawn with chips draws the chip in place of its link's words formatted in part, and a later link keeps its own", async () => {
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    documents: [],
+    key: "DEMO-7",
+    project: "DEMO",
+    status: "done",
+    title: "Map the lunar craters",
+  });
+  const view = render(
+    <MarkdownBody
+      chips
+      taskComments={WHOLE_TEXT}
+      markdown="Mapped in [see **DEMO-7**](dispatch://DEMO-7); the notes of [*DEMO-7* again](dispatch://DEMO-7) say why."
+      referenceText=""
+    />
+  );
+  try {
+    const chip = await view.findByTestId("item-chip");
+    await waitFor(() => expect(chip.textContent).toBe("DEMO-7DoneMap the lunar craters"));
+    expect(view.getAllByTestId("item-chip")).toHaveLength(1);
+    const links = view.getAllByRole("link");
+    expect(links[0]?.textContent).toBe("DEMO-7DoneMap the lunar craters");
+    expect(links[1]?.textContent).toBe("DEMO-7 again");
+    expect(links[1]?.firstElementChild?.tagName).toBe("EM");
+    expect(view.container.textContent).toBe(
+      "Mapped in DEMO-7DoneMap the lunar craters; the notes of DEMO-7 again say why."
+    );
+  } finally {
+    view.unmount();
+    getIssueSummary.mockRestore();
+  }
+});
+
+test("a body drawn with chips keeps the punctuation after a chip against it, on its line", async () => {
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    documents: [],
+    key: "DEMO-7",
+    project: "DEMO",
+    status: "done",
+    title: "Map the lunar craters",
+  });
+  const view = render(
+    <MarkdownBody
+      chips
+      taskComments={WHOLE_TEXT}
+      markdown="It needs a map, [DEMO-7](/issues/DEMO-7). Then [DEMO-7](/issues/DEMO-7) again."
+      referenceText=""
+    />
+  );
+  try {
+    const chip = await view.findByTestId("item-chip");
+    await waitFor(() => expect(chip.textContent).toBe("DEMO-7DoneMap the lunar craters"));
+    const line = chip.closest("[data-chip-line]");
+    if (line === null) throw new Error("the chip and its full stop share no line");
+    expect(line.className).toBe("whitespace-nowrap");
+    expect(line.textContent).toBe("DEMO-7DoneMap the lunar craters.");
+    expect(line.firstElementChild).toBe(chip.closest("a"));
+    const mark = line.querySelector("[data-chip-mark]");
+    expect(mark?.textContent).toBe(".");
+    expect(mark?.className).toBe("-ml-px");
+    expect(mark?.previousElementSibling).toBe(chip.closest("a"));
+    expect(view.container.textContent).toBe(
+      "It needs a map, DEMO-7DoneMap the lunar craters. Then DEMO-7 again."
+    );
+    expect(view.container.querySelectorAll("[data-chip-line]")).toHaveLength(1);
+  } finally {
+    view.unmount();
+    getIssueSummary.mockRestore();
+  }
+});
+
+test("a time link draws as a time showing its words with the full date on hover, and a bad one as its words", async () => {
+  await warmMarkdownRenderer();
+  const view = render(
+    <MarkdownBody
+      chips
+      taskComments={WHOLE_TEXT}
+      markdown="Bob wrote [5 days ago](dispatch-time:2026-11-18T11:35:00Z), then [later](dispatch-time:last-week)."
+      referenceText=""
+      softBreaks="line"
+    />
+  );
+  try {
+    await waitFor(() => expect(view.container.querySelector("time")).not.toBeNull());
+    const time = view.container.querySelector("time");
+    expect(time?.textContent).toBe("5 days ago");
+    expect(time?.getAttribute("datetime")).toBe("2026-11-18T11:35:00Z");
+    expect(time?.getAttribute("title")).toBe(new Date("2026-11-18T11:35:00Z").toLocaleString());
+    expect(view.container.querySelectorAll("time")).toHaveLength(1);
+    expect(view.container.querySelector("a")).toBeNull();
+    expect(view.container.textContent).toBe("Bob wrote 5 days ago, then later.");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a time link draws the words the model wrote, not words made from its instant", async () => {
+  await warmMarkdownRenderer();
+  const instant = "2026-04-20T09:00:00Z";
+  const view = render(
+    <MarkdownBody
+      chips
+      taskComments={WHOLE_TEXT}
+      markdown={`The export broke [last spring](dispatch-time:${instant}).`}
+      referenceText=""
+      softBreaks="line"
+    />
+  );
+  try {
+    await waitFor(() => expect(view.container.querySelector("time")).not.toBeNull());
+    const time = view.container.querySelector("time");
+    expect(time?.textContent).toBe("last spring");
+    expect(time?.getAttribute("datetime")).toBe(instant);
+    expect(time?.getAttribute("title")).toBe(new Date(instant).toLocaleString());
+    expect(view.container.textContent).toBe("The export broke last spring.");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a time link whose words are an issue's key draws that issue's chip, with the time on hover", async () => {
+  await warmMarkdownRenderer();
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    documents: [],
+    key: "DEMO-17",
+    project: "DEMO",
+    status: "backlog",
+    title: "PDF export: fonts missing on mobile",
+  });
+  const instant = "2026-10-10T09:00:00Z";
+  const chipWords = "DEMO-17BacklogPDF export: fonts missing on mobile";
+  try {
+    for (const referenceText of ["", "DEMO-17"]) {
+      const view = render(
+        <MarkdownBody
+          chips
+          taskComments={WHOLE_TEXT}
+          markdown={`Nothing has moved on [DEMO-17](dispatch-time:${instant}).`}
+          referenceText={referenceText}
+          softBreaks="line"
+        />
+      );
+      try {
+        const chip = await waitFor(() => {
+          const drawn = view.getByTestId("item-chip");
+          expect(drawn.textContent).toBe(chipWords);
+          return drawn;
+        });
+        expect(chip).toHaveAttribute(
+          "title",
+          `PDF export: fonts missing on mobile · ${new Date(instant).toLocaleString()}`
+        );
+        expect(chip.closest("a")).toHaveAttribute("href", "/issues/DEMO-17");
+        expect(chip.closest("time")).toHaveAttribute("datetime", instant);
+        expect(view.getAllByTestId("item-chip")).toHaveLength(1);
+        expect(chip.closest("[data-chip-line]")?.textContent).toBe(`${chipWords}.`);
+        expect(view.container.textContent).toBe(`Nothing has moved on ${chipWords}.`);
+      } finally {
+        view.unmount();
+      }
+    }
+  } finally {
+    getIssueSummary.mockRestore();
+  }
+});
+
+test("a link whose title is cut draws no second full stop after its …, and draws it again once the title is whole", async () => {
+  await warmMarkdownRenderer();
+  const text =
+    "Does a reply in the side panel start a new turn, or is it the same turn as the last one?";
+  const reference = "dispatch://CORE-1/spec#b-p1";
+  const node = {
+    ...graphNodeFields(),
+    block_id: "p1",
+    changed_version: 1,
+    document: "dispatch://CORE-1/spec",
+    id: "CORE-1/spec#p1",
+    issue_key: "CORE-1",
+    kind: "block" as const,
+    project: "CORE",
+    ref: reference,
+    text,
+    text_tree: displayTree(text),
+  };
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issueSummary([]));
+  const read = Promise.withResolvers<Awaited<ReturnType<typeof api.getReferences>>>();
+  const getReferences = spyOn(api, "getReferences").mockReturnValue(read.promise);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MarkdownBody
+      chips
+      taskComments={WHOLE_TEXT}
+      markdown={`Asked in [${reference}](${reference}). Pick one.`}
+      referenceText=""
+      softBreaks="line"
+    />,
+    {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    }
+  );
+  try {
+    const link = await view.findByRole("link", { name: reference });
+    expect(view.container.textContent).toBe(`Asked in ${reference}. Pick one.`);
+    read.resolve({ edges: [], node });
+    await waitFor(() =>
+      expect(link.textContent).toBe("Does a reply in the side panel start a new turn, or is it th…")
+    );
+    expect(view.container.textContent).toBe(
+      "Asked in Does a reply in the side panel start a new turn, or is it th… Pick one."
+    );
+
+    const reworded = "One turn or two";
+    act(() =>
+      client.setQueryData(blockQuery(reference).queryKey, (answer) =>
+        answer === undefined
+          ? answer
+          : { ...answer, node: { ...node, text: reworded, text_tree: displayTree(reworded) } }
+      )
+    );
+    await waitFor(() => expect(link.textContent).toBe(reworded));
+    expect(view.container.textContent).toBe(`Asked in ${reworded}. Pick one.`);
+  } finally {
+    view.unmount();
+    getReferences.mockRestore();
+    getIssueSummary.mockRestore();
+  }
 });

@@ -18,17 +18,20 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The boot's retirement of the refresh tokens stored in plain text is bounded: a sign-in pool that
-// accepts the connection and never answers delays the start by the bound, not by each token's own
-// timeout, and the start goes on, every token left in its row for the next boot and the counts
-// logged without a token. The retirement's bound (plainRefreshTokenRetireTimeout, 30 s) and each
-// revocation's own (oidc.TokenTimeout, 10 s) run on one fake clock, which the test moves to each
-// bound once it is armed, as production's clock reaches them: each revocation the pool holds ends
-// at its own bound and the next token goes, so the pool gets the second token at 10 s and the third
-// at 20 s, and at 30 s the retirement's bound ends the retirement with the third held, so the
-// fourth is never sent.
-func TestRetirePlainRefreshTokensAtBootStopsAtItsBound(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
+func retirePlainRefreshTokensJob(t *testing.T) bootRepairJob {
+	t.Helper()
+	const name = "retire-plain-refresh-tokens"
+	for _, job := range bootRepairJobs[:] {
+		if job.name == name {
+			return job
+		}
+	}
+	t.Fatalf("no boot repair job named %q", name)
+	return bootRepairJob{}
+}
+
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
+func TestRetirePlainRefreshTokensStopsAtItsPassBound(t *testing.T) {
 	ctx := context.Background()
 	pool := signInPool(t, "dispatch-client", "client-secret")
 	pool.DelayRevocation(stagedPastTheRun)
@@ -49,18 +52,16 @@ func TestRetirePlainRefreshTokensAtBootStopsAtItsBound(t *testing.T) {
 	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 
-	bound := fake.Now().Add(plainRefreshTokenRetireTimeout)
+	bound := fake.Now().Add(bootRepairPassTimeout)
 	retired := make(chan struct{})
+	job := retirePlainRefreshTokensJob(t)
 	go func() {
 		defer close(retired)
-		retirePlainRefreshTokens(ctx, people, fake, plainRefreshTokenRetireTimeout)
+		if runBootRepairPass(ctx, fake, job, &bootRepairDeps{people: people, canRevoke: true}) {
+			t.Error("the pass reported done with unrecalled tokens")
+		}
 	}()
-	fake.AwaitArmedAt(t, "the retirement's bound, plainRefreshTokenRetireTimeout from its start", bound)
-	// The store main builds revokes through the pool's code flow, which discovers the pool on the
-	// first revocation: without it every token would fail at once with no request made, and the
-	// bounds would end a retirement that waited on nothing. Each revocation arms its own bound on
-	// the fake before it is sent, and the test moves the fake to that bound only once the pool holds
-	// it; the third's bound falls at the retirement's.
+	fake.AwaitArmedAt(t, "the retirement's pass bound", bound)
 	for held := 1; held <= 3; held++ {
 		testwait.Until(t, fmt.Sprintf("revocation %d to reach the pool that never answers", held), func() (int, bool) {
 			sent := len(pool.RevocationRequests())
@@ -82,9 +83,6 @@ func TestRetirePlainRefreshTokensAtBootStopsAtItsBound(t *testing.T) {
 		fake.Advance(oidc.TokenTimeout)
 	}
 	testwait.Receive(t, "the retirement to return at its bound", retired)
-	// The bound ends the retirement on the context the revocations run on, so the token after the
-	// held one fails on that context without reaching the pool. A retirement that ignored it would
-	// send the fourth token once the third revocation's own bound passed, and wait out its bound too.
 	if sent := len(pool.RevocationRequests()); sent != 3 {
 		t.Errorf("the pool received %d revocations, want 3: the retirement's bound must end the token after the held one before it is sent", sent)
 	}
@@ -99,14 +97,12 @@ func TestRetirePlainRefreshTokensAtBootStopsAtItsBound(t *testing.T) {
 	}
 	var kept int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from people where refresh_token like 'plain-token-%'`).Scan(&kept); err != nil || kept != len(tokens) {
-		t.Errorf("%d rows still hold their token (%v), want all %d left for the next boot", kept, err, len(tokens))
+		t.Errorf("%d rows still hold their token (%v), want all %d left for the next pass", kept, err, len(tokens))
 	}
 }
 
-// The boot's retirement against a sign-in pool that cannot be discovered fails every token
-// without a revocation sent, leaves each in its row for the next boot, and the start goes on.
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestRetirePlainRefreshTokensAgainstAnUndiscoveredPoolKeepsEveryToken(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	ctx := context.Background()
 	pool := signInPool(t, "dispatch-client", "client-secret")
 	pool.FailDiscovery(http.StatusServiceUnavailable)
@@ -124,7 +120,9 @@ func TestRetirePlainRefreshTokensAgainstAnUndiscoveredPoolKeepsEveryToken(t *tes
 	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 
-	retirePlainRefreshTokens(ctx, people, clock.Real(), plainRefreshTokenRetireTimeout)
+	if runBootRepairPass(ctx, clock.Real(), retirePlainRefreshTokensJob(t), &bootRepairDeps{people: people, canRevoke: true}) {
+		t.Error("the pass reported done with unrecalled tokens")
+	}
 	if out := logs.String(); !strings.Contains(out, "retired=0 failed=2") {
 		t.Errorf("logged, want the counts retired=0 failed=2:\n%s", out)
 	}
@@ -133,14 +131,10 @@ func TestRetirePlainRefreshTokensAgainstAnUndiscoveredPoolKeepsEveryToken(t *tes
 	}
 	var kept int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from people where refresh_token like 'plain-token-%'`).Scan(&kept); err != nil || kept != 2 {
-		t.Errorf("%d rows still hold their token (%v), want both left for the next boot", kept, err)
+		t.Errorf("%d rows still hold their token (%v), want both left for the next pass", kept, err)
 	}
 }
 
-// A Google outage does not sign anyone out. A signed-in person whose hourly confirmation has
-// lapsed while the sign-in issuer's token endpoint answers 503 is refused 503 SIGNIN_UNAVAILABLE by
-// a page route (/auth/whoami) and by the API (/api/v1/whoami), never 401 or 500; once the issuer
-// answers, the same cookie is served 200 by both after one refresh.
 func TestASignInIssuerOutageAnswersThePageAndTheAPI503AndKeepsTheCookie(t *testing.T) {
 	t.Parallel()
 	pool := signInPool(t, "dispatch-client", "client-secret")

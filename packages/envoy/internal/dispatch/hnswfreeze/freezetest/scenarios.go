@@ -1,5 +1,3 @@
-// Package freezetest drives real Dispatch processes and reads their logs and PostgreSQL catalogs.
-// It is shared by the command-line proof and cmd/dispatch's process behavior tests.
 package freezetest
 
 import (
@@ -21,10 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Process is one actual envoy-dispatch. Stop waits for its exit; Logs is safe during writes.
-// HNSWAtStart is every heap the freeze reads (hnswfreeze.Population), read just before the harness
-// started the process: heaps can only join that population while it runs, so its first pass read
-// at least these.
 type Process struct {
 	Logs        func() string
 	Stop        func() error
@@ -32,21 +26,14 @@ type Process struct {
 	HNSWAtStart []string
 }
 
-// Harness owns a fresh migrated database. Start must start an actual server, with env overriding
-// its test settings. A Go test supplies startDispatchProcessWith and testwait; the proof command
-// supplies held-port.py and a context bounded by the builds Job's deadline.
 type Harness struct {
-	DB     *store.Store
-	Start  func(label string, env map[string]string) (Process, error)
-	Wait   func(context.Context, string, func() (bool, error)) error
-	Record func(string, any) error
-	// Threshold zero tests the production expression with the server's actual setting.
-	// A positive value is the absolute override used by small isolated Go fixtures.
+	DB        *store.Store
+	Start     func(label string, env map[string]string) (Process, error)
+	Wait      func(context.Context, string, func() (bool, error)) error
+	Record    func(string, any) error
 	Threshold int64
 }
 
-// Failure identifies the behavioral predicate, so a broken fixture cannot count as a successful
-// negative control merely because its process returned a nonzero status.
 type Failure struct{ Predicate, Detail string }
 
 func (e *Failure) Error() string { return e.Predicate + ": " + e.Detail }
@@ -54,7 +41,6 @@ func failed(predicate, format string, args ...any) error {
 	return &Failure{predicate, fmt.Sprintf(format, args...)}
 }
 
-// Await polls a fact, never using a fixed sleep to order two actors. Its only deadline is ctx's.
 func Await(ctx context.Context, what string, ready func() (bool, error)) error {
 	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
@@ -119,8 +105,6 @@ func (h Harness) start(ctx context.Context, label string, threshold int64, every
 	return p, err
 }
 
-// hnswHeaps is every heap the freeze reads (hnswfreeze.Population), by its schema-qualified name:
-// the population the freeze inventories.
 func (h Harness) hnswHeaps(ctx context.Context) ([]string, error) {
 	rows, err := h.DB.Pool.Query(ctx, `select format('%I.%I', n.nspname, c.relname) from pg_class c join pg_namespace n on n.oid=c.relnamespace where `+hnswfreeze.Population)
 	if err != nil {
@@ -165,11 +149,6 @@ func (h Harness) run(ctx context.Context, p Process, name, outcome string, after
 	return result, err
 }
 
-// inventory checks the process's one first-pass inventory against the population that pass could
-// read. Heaps only join it while the process runs (a server builds a project's meaning-vector
-// graph on its own), so the pass read at least the heaps present at the process's start and at
-// most those present now: the line must name every one of the first, each with its age, once, and
-// nothing outside the second.
 func (h Harness) inventory(ctx context.Context, p Process) error {
 	return h.wait(ctx, "the complete first-pass inventory barrier", func() (bool, error) {
 		entries := lines(p.Logs(), inventoryMessage, "")
@@ -229,7 +208,6 @@ func (h Harness) makeTable(ctx context.Context, name string, indexed bool, rows 
 	return h.exec(ctx, sql...)
 }
 
-// age assigns rolled-back subtransaction xids, without pg_catalog writes or server settings.
 func (h Harness) age(ctx context.Context, count int64) error {
 	return h.exec(ctx, fmt.Sprintf(`do $$ begin for i in 1..%d loop begin insert into freeze_proof.xids values (i); raise exception 'age fixture'; exception when raise_exception then null; end; end loop; end $$`, count))
 }
@@ -239,8 +217,6 @@ func (h Harness) xid(ctx context.Context, name string) (string, error) {
 	return value, err
 }
 
-// checkpoint performs a checkpoint, which needs superuser or pg_checkpoint, and returns the
-// count of checkpoints performed so far.
 func (h Harness) checkpoint(ctx context.Context) (int64, error) {
 	if err := h.exec(ctx, `checkpoint`); err != nil {
 		return 0, err
@@ -286,7 +262,6 @@ func (h Harness) completed(ctx context.Context, line, name string, requireNew bo
 	return nil
 }
 
-// Scenario drives exactly one of the seven specification cases on a fresh database.
 func (h Harness) Scenario(ctx context.Context, which string) (err error) {
 	threshold, err := h.threshold(ctx)
 	if err != nil {
@@ -300,10 +275,6 @@ func (h Harness) Scenario(ctx context.Context, which string) (err error) {
 	}
 	var checkpointsBefore int64
 	if which == "a" {
-		// PostgreSQL freezes a page even without FREEZE when the vacuum writes its first full-page
-		// image after a checkpoint (pruneheap.c). The no-FREEZE wrong build therefore fails (a) only
-		// when no checkpoint runs between the tables' creation and the pass: this case takes one now,
-		// which restarts the timed schedule, and refuses a run in which another one is performed.
 		if checkpointsBefore, err = h.checkpoint(ctx); err != nil {
 			return err
 		}
@@ -318,7 +289,6 @@ func (h Harness) Scenario(ctx context.Context, which string) (err error) {
 		if err = h.makeTable(ctx, "plain", false, 100); err != nil {
 			return err
 		}
-		// Several indexes on one heap must not duplicate its run or inventory entry.
 		if err = h.exec(ctx, `create index on freeze_proof.first using hnsw (embedding vector_l2_ops)`); err != nil {
 			return err
 		}
@@ -347,7 +317,6 @@ func (h Harness) Scenario(ctx context.Context, which string) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, p.Stop()) }()
-	// The first barrier is bounded for the deliberate no-vacuum wrong-threshold build too.
 	if err = h.inventory(ctx, p); err != nil {
 		return err
 	}
@@ -364,12 +333,6 @@ func (h Harness) Scenario(ctx context.Context, which string) (err error) {
 		}
 	}
 	if which == "b" {
-		// Each pass rereads the catalog, where freeze_proof.first, just frozen, is far below the
-		// threshold, so no later pass vacuums it before the database is aged again. A build that
-		// keeps its first inventory vacuums it again at its next pass, a second after the first,
-		// often before the process is listening. Wait for that pass to end, then count the runs, so
-		// such a build is refused on stale_inventory whatever the boot's timing, and the catalog read
-		// below never meets its second VACUUM.
 		if err = h.wait(ctx, "a second hnsw-freeze pass", func() (bool, error) {
 			passes := 0
 			for _, line := range lines(p.Logs(), "dispatch duty: leased pass ran", "") {
@@ -463,8 +426,6 @@ func (h Harness) snapshot(ctx context.Context, threshold int64) (err error) {
 	if err = h.age(ctx, threshold+1000); err != nil {
 		return err
 	}
-	// This transaction commits after the snapshot and before the pass. Without the open
-	// transaction's hold, the run's cutoff would pass it; a frozen xid that reaches it shows no hold.
 	var aged string
 	if err = h.DB.Pool.QueryRow(ctx, `select (pg_current_xact_id()::text::bigint % 4294967296)::text`).Scan(&aged); err != nil {
 		return err
@@ -495,7 +456,6 @@ func (h Harness) snapshot(ctx context.Context, threshold int64) (err error) {
 	if reachesAged {
 		return failed("aged_xid_control", "the old snapshot did not hold relfrozenxid below transaction %s, which committed after it: %s", aged, line)
 	}
-	// The next real pass under the same snapshot completes without a fabricated new-xid line.
 	mark := len(p.Logs())
 	second, err := h.run(ctx, p, "freeze_proof.first", "done", mark)
 	if err != nil {
@@ -510,13 +470,6 @@ func (h Harness) snapshot(ctx context.Context, threshold int64) (err error) {
 	return h.record("e", map[string]any{"xmin": xmin, "aged_xid": aged, "first": line, "second": second, "relfrozenxid_reaches_aged_xid": reachesAged})
 }
 
-// quietHorizon waits until no other session holds an xid or xmin as old as table's relfrozenxid.
-// A snapshot's xmin counts the running transactions of every database, and so did the table's
-// relfrozenxid when the table was made, while a VACUUM's cutoff counts only its own database's
-// sessions. A session elsewhere that began before the table was made (an earlier case's slowed
-// autovacuum, still sampling for ANALYZE) gives case e's open snapshot that old xmin: its database's
-// cutoff falls back to the relfrozenxid itself, and the pass can advance neither. Once no such
-// session remains, a snapshot taken next is newer than the table's relfrozenxid.
 func (h Harness) quietHorizon(ctx context.Context, table string) error {
 	return h.wait(ctx, "no session holding an xid or xmin as old as "+table+"'s relfrozenxid", func() (bool, error) {
 		var held int
@@ -527,12 +480,6 @@ func (h Harness) quietHorizon(ctx context.Context, table string) error {
 	})
 }
 
-// pinPage pins one page of table from a cursor on a connection of its own, and returns what
-// unpins it; the second and later calls do nothing. An aggressive VACUUM freezes a page that holds
-// a tuple older than its freeze cutoff only under the page's cleanup lock, which a pin withholds, so
-// it waits there (wait event BufferPin) until the pin goes. A cancel still ends that wait, so a
-// worker held this way can still be cancelled. Call it after the heap's last write it must
-// freeze: the cursor's snapshot is part of the vacuum's horizon.
 func (h Harness) pinPage(ctx context.Context, table string) (func() error, error) {
 	conn, err := h.DB.Pool.Acquire(ctx)
 	if err != nil {
@@ -564,11 +511,6 @@ func (h Harness) pinPage(ctx context.Context, table string) (func() error, error
 }
 
 func (h Harness) autovacuum(ctx context.Context, which string, threshold int64) (err error) {
-	// About 4,000 heap pages. Case c's ordinary worker, at cost limit 1 and 10 ms delay, stays
-	// observable until the freeze backend queues behind it. Case d's wraparound worker is held by a
-	// pinned page instead (pinPage), not slowed: it must outlive the real 30 s timeout, and once the
-	// pin goes it finishes of its own accord at its normal pace. Only this table's settings change;
-	// no cluster flag is changed.
 	if err = h.exec(ctx, `drop table freeze_proof.first`); err != nil {
 		return err
 	}
@@ -583,8 +525,6 @@ func (h Harness) autovacuum(ctx context.Context, which string, threshold int64) 
 	if which == "c" {
 		options += `, autovacuum_vacuum_cost_delay=10, autovacuum_vacuum_cost_limit=1`
 	} else {
-		// A freeze table age of zero makes the forced worker aggressive and a freeze min age of
-		// zero makes it freeze every tuple, so it must wait for the pinned page's cleanup lock.
 		options += `, autovacuum_freeze_max_age=100000, autovacuum_freeze_table_age=0, autovacuum_freeze_min_age=0`
 		if unpin, err = h.pinPage(ctx, "freeze_proof.first"); err != nil {
 			return err
@@ -639,7 +579,6 @@ func (h Harness) autovacuum(ctx context.Context, which string, threshold int64) 
 		}
 		return h.record("c", map[string]any{"pid": pid, "query": query, "before": completedBefore, "after": completedAfter, "run": line})
 	}
-	// Start the bound when pg_locks proves this backend is queued, not at process boot.
 	if err = h.wait(ctx, "the freeze backend queued behind wraparound autovacuum", func() (bool, error) {
 		var queued bool
 		err := h.DB.Pool.QueryRow(ctx, `select exists(select from pg_stat_activity a join pg_locks l on l.pid=a.pid where a.datname=current_database() and a.application_name=$1 and l.relation='freeze_proof.first'::regclass and not l.granted and $2=any(pg_blocking_pids(a.pid)))`, hnswfreeze.ApplicationName, pid).Scan(&queued)
@@ -667,7 +606,6 @@ func (h Harness) autovacuum(ctx context.Context, which string, threshold int64) 
 	if err = h.inventory(ctx, p); err != nil {
 		return err
 	}
-	// The assertion above is the worker's survival; now let it run to its end at its own pace.
 	if err = unpin(); err != nil {
 		return err
 	}
@@ -678,8 +616,6 @@ func (h Harness) autovacuum(ctx context.Context, which string, threshold int64) 
 	}); err != nil {
 		return err
 	}
-	// Autovacuum's own freeze made the heap young. Restore its normal freeze settings and
-	// age it again so the later pass is owed, without forcing a second wraparound worker.
 	if err = h.exec(ctx, `alter table freeze_proof.first reset (autovacuum_freeze_max_age, autovacuum_freeze_table_age, autovacuum_freeze_min_age)`); err != nil {
 		return err
 	}
@@ -698,19 +634,13 @@ func (h Harness) autovacuum(ctx context.Context, which string, threshold int64) 
 }
 
 func (h Harness) two(ctx context.Context) (err error) {
-	// The two homes serve one database, so both processes need the same signing key.
-	signingKey, err := auth.NewSigningKey()
-	if err != nil {
-		return fmt.Errorf("generate the two-process fixture's signing key: %w", err)
-	}
+	signingKey := auth.NewSigningKey()
 	start := h.Start
 	h.Start = func(label string, env map[string]string) (Process, error) {
 		env["DISPATCH_SIGNING_KEY"] = signingKey
 		return start(label, env)
 	}
 
-	// Gate both processes on the backend work guard until both have booted. Their
-	// boot time must not spend the real table-lock timeout that this row observes.
 	guard, err := pgx.ConnectConfig(ctx, h.DB.Pool.Config().ConnConfig)
 	if err != nil {
 		return err

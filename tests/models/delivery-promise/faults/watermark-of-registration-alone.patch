@@ -1,0 +1,12 @@
+diff --git a/tests/models/delivery-promise/delivery_promise.qnt b/tests/models/delivery-promise/delivery_promise.qnt
+--- a/tests/models/delivery-promise/delivery_promise.qnt
++++ b/tests/models/delivery-promise/delivery_promise.qnt
+@@ -631,7 +631,7 @@
+ 
+   action registerN: bool =
+     val o = client("O")
+-    val acc = if (o.sid == mailbox.sid) min2(now, o.accAt) else -1
++    val acc = now
+     all {
+       allowed("register"),
+       stream' = stream.append({ ...NO_SRC, kind: "register", ctx: "N", topics: Set("A", "B"), rev: stream.length() + 1 }),
