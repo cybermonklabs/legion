@@ -45,6 +45,7 @@ go_library(
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/boardrank",
         "//packages/envoy/internal/dispatch/bytelru",
+        "//packages/envoy/internal/dispatch/checkapply",
         "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/decisionread",
@@ -101,6 +102,7 @@ go_library(
         "//packages/envoy/internal/dispatch/text/nuljson",
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/dispatch/toolspec",
+        "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/legionclaim",
@@ -366,6 +368,7 @@ go_test(
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/benchtime",
+        "//packages/envoy/internal/dispatch/checkapply",
         "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/decisionread",
         "//packages/envoy/internal/dispatch/delivery",
@@ -442,6 +445,7 @@ go_test(
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
         "//packages/envoy/internal/dispatch/toolspec",
+        "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/dispatch/xidwindowtest",
         "//packages/envoy/internal/explaintest",
@@ -455,6 +459,7 @@ go_test(
         "//packages/envoy/internal/lint/issueroute",
         "//packages/envoy/internal/lint/itemwriters",
         "//packages/envoy/internal/lint/keyedwrite",
+        "//packages/envoy/internal/lint/lockwaits",
         "//packages/envoy/internal/lint/projectionwrites",
         "//packages/envoy/internal/lint/searchlabel",
         "//packages/envoy/internal/lint/threadwrites",
@@ -481,11 +486,11 @@ go_test(
         "//packages/envoy/poolguard",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testnatsstream",
-        "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//multitracer",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -794,6 +799,7 @@ go_test_part(
             "TestNoMigrationOrScriptWritesTheIssueRoute",
             "TestNoMigrationSpellsWhoWaits",
             "TestTheApprovalReadersAnalyzersAnchorsAreTheInventorys",
+            "TestTheLockFunctionsAreTheLockWaitsAnalyzersList",
             "TestTheWritingSQLFunctionsAreTheKeyedWriteAnalyzersList",
         ]),
     ],
@@ -921,6 +927,14 @@ go_control_test(
     driver = "//scripts:e2e/issue-create-receiver.sh",
     library = ":api",
     patch = "//scripts:e2e/testdata/issue-create-receiver-no-person.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_issue_create_receiver_other_project",
+    driver = "//scripts:e2e/issue-create-receiver.sh",
+    library = ":api",
+    patch = "//scripts:e2e/testdata/issue-create-receiver-other-project.patch",
 )
 
 # keep

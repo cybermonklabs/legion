@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // issueRowAtCutSelect is issueRowWithProgressStatementAtCut's text with progress as the lateral that
@@ -562,7 +563,8 @@ func (b cutBulk) keys() []string {
 	return keys
 }
 
-// write writes the bulk in one transaction.
+// write writes the bulk in one transaction, with its statement_timeout off: a bulk is a fixture
+// of thousands of issues, which the role's default would cut on a busy runner.
 func (b cutBulk) write(t *testing.T, database *store.Store, template cutBulkTemplate) {
 	t.Helper()
 	key := `'` + b.project + `-' || n`
@@ -599,8 +601,8 @@ type cutBulkStatement struct {
 	arguments []any
 }
 
-// runCutBulk runs statements in one transaction of database's, committed after the last; what names
-// the write in a failure.
+// runCutBulk runs statements in one transaction of database's with its statement_timeout off,
+// committed after the last; what names the write in a failure.
 func runCutBulk(t *testing.T, database *store.Store, what string, statements []cutBulkStatement) {
 	t.Helper()
 	ctx := t.Context()
@@ -609,6 +611,9 @@ func runCutBulk(t *testing.T, database *store.Store, what string, statements []c
 		t.Fatalf("begin %s: %v", what, err)
 	}
 	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '0', true)`); err != nil {
+		t.Fatalf("turn the statement_timeout of %s off: %v", what, err)
+	}
 	for _, statement := range statements {
 		if _, err := tx.Exec(ctx, statement.text, statement.arguments...); err != nil {
 			t.Fatalf("%s: %v\n%s", what, err, statement.text)
@@ -876,7 +881,7 @@ func writeBoundedWorld(t *testing.T, handler http.Handler, database *store.Store
 // reads every page).
 func (r *boundedRig) settleTables() {
 	r.t.Helper()
-	if _, err := r.database.Pool.Exec(r.t.Context(), `vacuum (analyze, disable_page_skipping) issues, events, issue_links`); err != nil {
+	if err := testdb.ExecSetupMaintenance(r.t.Context(), r.database.Pool, `vacuum (analyze, disable_page_skipping) issues, events, issue_links`); err != nil {
 		r.t.Fatalf("vacuum and analyze the tables the bulk writes: %v", err)
 	}
 }

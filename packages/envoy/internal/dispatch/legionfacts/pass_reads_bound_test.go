@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // baseObservationsStatement is metrics' readObservations statement at fa1a7917 of
@@ -706,7 +707,9 @@ func TestEachGrowingTableReadOfAPassStaysWithinItsBound(t *testing.T) {
 	if changed := run.pass(t); len(changed) == 0 {
 		t.Fatalf("the whole read of every project changed no row")
 	}
-	run.exec(t, "analyze the database", `analyze`)
+	if err := testdb.ExecSetupMaintenance(t.Context(), run.database.Pool, `analyze`); err != nil {
+		t.Fatalf("analyze the database: %v", err)
+	}
 
 	// The narrow page: the open child's implementer writes under its title, and the root's
 	// architect under a title that names the implemented child.
@@ -889,14 +892,14 @@ func writeRuns(t *testing.T, pool *store.Pool, project string, planned []planned
 				Tasks: []workflowstore.PlanTask{{ID: "work", Steps: []string{"implementer", "reviewer", "acceptance:owner"}}},
 			}
 			at := one.at
-			if _, err := workflowstore.PutPlan(ctx, tx, write, daemon, at); err != nil {
+			if _, _, err := workflowstore.PutPlan(ctx, tx, write, daemon, at); err != nil {
 				return err
 			}
 			for version := 1; version <= one.versions; version++ {
 				at = one.at.Add(time.Duration(version) * time.Hour)
 				write.Source, write.Document = new(workflowstore.PlanSourceOwner), workflowstore.PlanDocument{ArtifactID: document, Version: version}
 				write.Tasks = []workflowstore.PlanTask{{ID: "work", Steps: versionSteps[(version-1)%len(versionSteps)]}}
-				if _, err := workflowstore.PutPlan(ctx, tx, write, daemon, at); err != nil {
+				if _, _, err := workflowstore.PutPlan(ctx, tx, write, daemon, at); err != nil {
 					return err
 				}
 			}
@@ -906,11 +909,11 @@ func writeRuns(t *testing.T, pool *store.Pool, project string, planned []planned
 					ID: uuid.NewString(), Issue: one.issue, Project: &project, Task: new("work"), Place: new(place),
 					Kind: new(workflowstore.StepKindStep), Role: new("implementer"), Generation: new(one.generation), StartedAt: &started,
 				}
-				if _, err := workflowstore.PutStep(ctx, tx, step, daemon, started); err != nil {
+				if _, _, err := workflowstore.PutStep(ctx, tx, step, daemon, started); err != nil {
 					return err
 				}
 				step.StartedAt, step.Result, step.EndedAt = nil, new(workflowstore.ResultPassed), &ended
-				if _, err := workflowstore.PutStep(ctx, tx, step, daemon, ended); err != nil {
+				if _, _, err := workflowstore.PutStep(ctx, tx, step, daemon, ended); err != nil {
 					return err
 				}
 			}

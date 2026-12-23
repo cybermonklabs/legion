@@ -276,12 +276,24 @@ func probeRead(t *testing.T, rig *asOfRig, caller asOfReader, target string, rea
 var statementStart = regexp.MustCompile(`(?s)^(?:\s|--[^\n]*|/\*.*?\*/)*([A-Za-z]+|\()`)
 
 // planned reports whether sql starts as a read that EXPLAIN plans: select, with, values, table or
-// "(". The other statements that a read at a cut sends set no table (asof.Bind sends set, show,
-// savepoint, release and rollback unbound), or they are the begin and the commit of pgx.
+// "(", other than a select of set_config (settingSelect). The other statements that a read at a
+// cut sends set no table (asof.Bind sends set, show, savepoint, release and rollback unbound), or
+// they are the begin and the commit of pgx; a select of set_config sets a setting as set does and
+// binds no table the cut shadows, so a route whose only statements under the cut were those would
+// bind no read there.
 func planned(sql string) bool {
 	match := statementStart.FindStringSubmatch(sql)
-	return match != nil && slices.Contains([]string{"select", "with", "values", "table", "("}, strings.ToLower(match[1]))
+	return match != nil && slices.Contains([]string{"select", "with", "values", "table", "("}, strings.ToLower(match[1])) &&
+		!settingSelect.MatchString(sql)
 }
+
+// settingSelect matches a select of set_config after whitespace and comments: a setting, such as
+// the store's save, set or lift and restore of the statement_timeout around a bounded statement or
+// a lock wait, or the settings of a bounded read (store.QueueStatementTimeout,
+// store.QueueLiftDefaultStatementTimeout, store.QueueBoundedRead). The harnesses that plan or count
+// the reads of a request (planned, speedTrace, dismissedScaleKind) take it for a setting, not a
+// read: run on its own, a restore would read a saved setting its transaction never held.
+var settingSelect = regexp.MustCompile(`(?is)^(?:\s|--[^\n]*|/\*.*?\*/)*select\s+set_config\s*\(`)
 
 // scannedRelations adds to relations each relation, as schema.name, that node, a part of an
 // EXPLAIN (FORMAT JSON, VERBOSE) plan, scans, but for the scans inside the subplan of a

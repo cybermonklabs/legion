@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -186,9 +187,9 @@ func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.
 // no kind, which has meaning arms: under the same hold it waits its server's wait in line
 // (busySlotWait), then answers its keyword hits marked embedder_unavailable, with no embedding
 // call and a keyword-busy record whose meaning_slot step timed out, so every slot was held.
+//
+//nolint:paralleltest // the held searches give their slots back by themselves at searchEmbedTimeout, so the test must finish inside it.
 func TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld(t *testing.T) {
-	// Not parallel: the held searches give their slots back by themselves at searchEmbedTimeout,
-	// so the test must finish inside it.
 	seeding := &fakeEmbedder{vectors: map[string][]float32{}}
 	seed, database, _ := newTestServer(t, testServerOptions{embedder: seeding})
 	corpus := seedKindSearchCorpus(t, seed, "BUSY", "Astrolabe survey")
@@ -1026,7 +1027,7 @@ func growOwnWindows(t *testing.T, database *store.Store, identity string) {
 	if written.RowsAffected() != 2*ownWindowsGrown {
 		t.Fatalf("grew %d windows, want %d", written.RowsAffected(), 2*ownWindowsGrown)
 	}
-	if _, err := database.Pool.Exec(ctx, "analyze embeddings"); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "analyze embeddings"); err != nil {
 		t.Fatalf("analyze embeddings: %v", err)
 	}
 }

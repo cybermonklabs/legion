@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 type gateSeed struct {
@@ -151,7 +152,7 @@ func readIssueApprovalGate(t *testing.T, handler http.Handler, key string) json.
 
 func requireSeededGate(t *testing.T, surface string, seeded gateSeeded, gate json.RawMessage) {
 	t.Helper()
-	var lines []model.ApprovalGateLine
+	var lines []displaymodel.ApprovalGateLine
 	if err := json.Unmarshal(gate, &lines); err != nil {
 		t.Fatalf("%s: %s has no readable gate: %v, body %s", surface, seeded.issue.Key, err, gate)
 	}
@@ -350,7 +351,9 @@ func TestTheInboxGateReadsOneReviewPerDocumentWithHistory(t *testing.T) {
 		select d.id::uuid, 1, 'approved', '{"kind":"user","id":"alice"}', n
 		from unnest($1::text[]) as d(id) cross join generate_series(1, $2::int) as series(n)
 	`, documents, history)
-	seedExec(t, database, "review statistics", `analyze artifact_reviews`)
+	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `analyze artifact_reviews`); err != nil {
+		t.Fatalf("seed review statistics: %v", err)
+	}
 
 	ctx := t.Context()
 	connection, err := database.Pool.Acquire(ctx)

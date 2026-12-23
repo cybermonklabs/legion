@@ -7,8 +7,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // The term-statistics build of the release before migration 20261101182515, and the choice
@@ -32,11 +35,16 @@ import (
 // artifact_versions where this release's reads document_search (migration 20261101182447): a
 // database at that release's schema has no document_search, and one at this head answers the
 // same rows through either.
-const searchTermItemsBeforeSnapshotsSQL = `
+//
+// The version's vector is written through the accessor in the form of that release's schema
+// (versions.BaseForm), which is that release's own `v.search`: the statement runs only on a
+// database without the snapshot column (buildEverySearchTermStats), which is older than the
+// version form's table and functions, so the copy stays that release's text.
+var searchTermItemsBeforeSnapshotsSQL = `
 select i.search from issues i where i.project_key = {project}
 union all
 select v.search from artifacts a
-  join lateral (select v.search from artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1) v on true
+  join lateral (select ` + versions.BaseForm.SearchOf("v") + ` as search from artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1) v on true
  where a.kind = 'doc' and a.project_key = {project}
 union all
 select c.search from comments c
@@ -56,18 +64,18 @@ select m.search from messages m join issues i on i.key = m.issue_key where i.pro
 // key as a literal so the key never enters SQL text by Go concatenation.
 var searchTermItemsBeforeSnapshotsTSStat = strings.ReplaceAll(searchTermItemsBeforeSnapshotsSQL, "{project}", "%1$L")
 
-// searchTermStatsBeforeSnapshotsPrelude is the three statements that release's refresh runs
-// before its rebuild, in the order it runs them: the claim that makes the project's totals row
-// exist, the row lock that serialises two refreshes of one project, and the clear of the
-// project's lexemes the rebuild then writes again. The row the claim writes carries items and
-// refreshed_at and nothing else, which is every column that release's search_term_totals has.
-// Each takes the project key as $1.
-var searchTermStatsBeforeSnapshotsPrelude = []string{
-	`insert into search_term_totals (project_key, items, refreshed_at) values ($1, 0, now())
-on conflict (project_key) do nothing`,
-	`select 1 from search_term_totals where project_key = $1 for update`,
-	`delete from search_term_stats where project_key = $1`,
-}
+// The three statements that release's refresh runs before its rebuild, in the order it runs them
+// (refreshSearchTermStatsBeforeSnapshots): the claim that makes the project's totals row exist,
+// the row lock that serialises two refreshes of one project, and the clear of the project's
+// lexemes the rebuild then writes again. The row the claim writes carries items and refreshed_at
+// and nothing else, which is every column that release's search_term_totals has. Each takes the
+// project key as $1.
+const (
+	searchTermTotalsClaimBeforeSnapshots = `insert into search_term_totals (project_key, items, refreshed_at) values ($1, 0, now())
+on conflict (project_key) do nothing`
+	searchTermTotalsLockBeforeSnapshots = `select 1 from search_term_totals where project_key = $1 for update`
+	searchTermStatsClearBeforeSnapshots = `delete from search_term_stats where project_key = $1`
+)
 
 // searchTermStatsRebuildBeforeSnapshots is the release before's searchTermStatsRebuild, the
 // statement that release runs for every project every ten minutes. It writes items and
@@ -161,14 +169,26 @@ func refreshSearchTermStatsBeforeSnapshots(ctx context.Context, pool *store.Pool
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	for _, statement := range searchTermStatsBeforeSnapshotsPrelude {
-		if _, err := tx.Exec(ctx, statement, project); err != nil {
-			return 0, err
-		}
+	if _, err := tx.Exec(ctx, searchTermTotalsClaimBeforeSnapshots, project); err != nil {
+		return 0, err
+	}
+	if err := lockSearchTermTotalsBeforeSnapshots(ctx, tx, project); err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(ctx, searchTermStatsClearBeforeSnapshots, project); err != nil {
+		return 0, err
 	}
 	var items int
 	if err := tx.QueryRow(ctx, searchTermStatsRebuildBeforeSnapshots, project, searchTermItemsBeforeSnapshotsTSStat).Scan(&items); err != nil {
 		return 0, err
 	}
 	return items, tx.Commit(ctx)
+}
+
+// lockSearchTermTotalsBeforeSnapshots takes project's totals row in tx with that release's row
+// lock (searchTermTotalsLockBeforeSnapshots), a wait that lifts the session's default
+// statement_timeout and keeps any bound the transaction set of its own (store.ExecLockWait): a
+// refresh of the same project ahead holds the row through its whole transaction.
+func lockSearchTermTotalsBeforeSnapshots(ctx context.Context, tx pgx.Tx, project string) error {
+	return store.ExecLockWait(ctx, tx, searchTermTotalsLockBeforeSnapshots, project)
 }

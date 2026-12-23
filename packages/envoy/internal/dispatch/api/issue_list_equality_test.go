@@ -12,8 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // The laterals and resolution rules below freeze main's SQL rather than reading the package's
@@ -423,7 +425,7 @@ func TestTheListedClosedIssueHoldsAnOpenAsk(t *testing.T) {
 	if open == 0 {
 		t.Fatalf("%s holds no open ask, so the listing's closed-issue rule is not under test", fixture.closed)
 	}
-	listed := decodeBody[[]model.IssueSummary](t, dispatchRequest(t, fixture.handler, http.MethodGet, "/api/v1/issues?project=LIST", nil, "alice"))
+	listed := decodeBody[[]displaymodel.IssueSummary](t, dispatchRequest(t, fixture.handler, http.MethodGet, "/api/v1/issues?project=LIST", nil, "alice"))
 	for _, issue := range listed {
 		if issue.Key == fixture.closed && issue.OpenAsks != 0 {
 			t.Fatalf("the closed %s lists %d open asks, want 0 while it holds %d", issue.Key, issue.OpenAsks, open)
@@ -877,7 +879,7 @@ func newIssueListFixture(t *testing.T) issueListFixture {
 			t.Fatalf("seed %s: %v", bulk.what, err)
 		}
 	}
-	if _, err := database.Pool.Exec(ctx, "analyze"); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "analyze"); err != nil {
 		t.Fatalf("analyze the seeded fixture: %v", err)
 	}
 	return issueListFixture{handler: handler, server: served, database: database, keys: keys, closed: closed}

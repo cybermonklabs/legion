@@ -28,7 +28,7 @@ func reserveCheckWrite(ctx context.Context, pool *store.Pool, installation strin
 		return 0, time.Time{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err = tx.Exec(ctx, `select pg_advisory_xact_lock($1,hashtext($2))`, int32(0x4d575254), installation); err != nil {
+	if err = lockPostBudget(ctx, tx, installation); err != nil {
 		return 0, time.Time{}, err
 	}
 	var now time.Time

@@ -66,6 +66,13 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 	if err := pgdsn.Refusal(store.DSNSetting, boot.DatabaseURL); err != nil {
 		return bootConfig{}, err
 	}
+	// Before anything connects: main opens no pool, listener or migration until resolveBootConfig
+	// has answered, so a budget the processes pass refuses the boot with no connection opened.
+	budget, err := resolveConnectionBudget(env)
+	if err != nil {
+		return bootConfig{}, err
+	}
+	boot.ConnectionBudget = budget
 	if boot.GitHubAPIBase != "" {
 		if err := gitHubAPIBaseRefusal(boot.GitHubAPIBase); err != nil {
 			return bootConfig{}, err
@@ -82,7 +89,6 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 	if err := largeFileStorageRefusal(boot.LargeFileStorage); err != nil {
 		return bootConfig{}, err
 	}
-	var err error
 	if boot.GitHubLink, err = readGitHubLink(env); err != nil {
 		return bootConfig{}, err
 	}

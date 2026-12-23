@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // The blocks each of the issue's own documents holds and the blocks each linking document holds in
@@ -95,9 +96,9 @@ const referencesGrowthBound = 7
 //   - an anti-join keyed by the kind alone, `x.kind = f.node_kind and x.id >= f.node_id and x.id
 //     <= f.node_id`, which tests each link against every own node of its kind: 10.34 times the
 //     rows, and the plan test passes, since its anti-join's condition names x.kind and x.id.
+//
+//nolint:paralleltest // it holds the route's reads to their 2 s budget (referencesClosureBound), wall clock that the load of the tests beside it can push past.
 func TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks(t *testing.T) {
-	// Not parallel: it holds the route's reads to their 2 s budget (referencesClosureBound), wall
-	// clock that the load of the tests beside it can push past.
 	small := seedLinkedIntoIssue(t, 8, 100)
 	large := seedLinkedIntoIssue(t, 40, 500)
 	const reads = 3
@@ -351,7 +352,7 @@ func seedLinkedIntoIssue(t *testing.T, ownDocuments, linkingDocuments int) linke
 	seeded := time.Now()
 	seedDocumentCopies(t, served, ownTemplate, ownCopies)
 	seedDocumentCopies(t, served, linkingTemplate, linkingCopies)
-	if _, err := served.Pool.Exec(ctx, `vacuum (analyze)`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, served.Pool, `vacuum (analyze)`); err != nil {
 		t.Fatalf("vacuum and analyze the seeded database: %v", err)
 	}
 	var ownBlocks, linksInto int

@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // The log lines one pass of the fill writes, named here so a test reads the same strings the
@@ -179,8 +180,9 @@ func embeddingPhysicalRow(t *testing.T, database *Store, id string) string {
 //
 // It asserts on the records and their attributes, not on a rendering of them: the count a reader
 // needs is the finish line's own rows attribute.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault, logtest.Swap) to read the fill's lines, and sets the package variable embeddingProjectKeyProgressEvery (fillProgressEvery).
 func TestTheEmbeddingProjectKeyFillLogsItsStartItsProgressAndItsFinish(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault, logtest.Swap) to read the fill's lines, and sets the package variable embeddingProjectKeyProgressEvery (fillProgressEvery).
 	ctx := context.Background()
 	database, stored := openFillTestStore(t, EmbeddingProjectKeyBatch+50)
 	// Every batch but the last logs, so the line a deployment sees every half minute is here
@@ -354,7 +356,7 @@ func TestTheEmbeddingProjectKeyBatchReadsOneBoundedIndexScan(t *testing.T) {
 	database, _ := openFillTestStore(t, embeddingProjectKeyPlanRows)
 	// A plan is chosen on the statistics of the table, and a table just filled by a test has
 	// none until it is analysed.
-	if _, err := database.Pool.Exec(ctx, "analyze embeddings"); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "analyze embeddings"); err != nil {
 		t.Fatalf("analyse the rows the plans are read over: %v", err)
 	}
 	keys := explaintest.NewIndexKeys(database.Pool)
@@ -421,7 +423,7 @@ func TestTheEmbeddingProjectKeyBatchKeepsItsIndexConditionWhenPlannedWithoutTheC
 	t.Parallel()
 	ctx := context.Background()
 	database, _ := openFillTestStore(t, embeddingProjectKeyPlanRows)
-	if _, err := database.Pool.Exec(ctx, "analyze embeddings"); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "analyze embeddings"); err != nil {
 		t.Fatalf("analyse the rows the plan is read over: %v", err)
 	}
 	connection, err := database.Pool.Acquire(ctx)

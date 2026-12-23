@@ -26,7 +26,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -40,7 +42,7 @@ const searchAtCutQuery = "wibbleflorp"
 // (textversions.FillToHorizon): every event committed before the call has its rows after it.
 func fillTextVersions(t *testing.T, database *store.Store) {
 	t.Helper()
-	if err := textversions.FillToHorizon(t.Context(), database, events.NewHorizon(database.Pool)); err != nil {
+	if err := textversions.FillToHorizon(t.Context(), database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 		t.Fatalf("fill the keyword table: %v", err)
 	}
 }
@@ -584,7 +586,7 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 		searchWindowCandidates); err != nil {
 		t.Fatalf("write the visible nodes of each kind: %v", err)
 	}
-	if _, err := w.database.Pool.Exec(t.Context(), "analyze graph_nodes"); err != nil {
+	if err := testdb.ExecSetupMaintenance(t.Context(), w.database.Pool, "analyze graph_nodes"); err != nil {
 		t.Fatalf("analyze graph_nodes: %v", err)
 	}
 	for _, scope := range []struct {

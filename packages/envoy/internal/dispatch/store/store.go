@@ -246,26 +246,32 @@ func applySessionSettings(config *pgx.ConnConfig) {
 
 // PoolConfig is the configuration of a pool on the Dispatch database databaseURL names, as Open
 // builds its own before it sizes it: every connection scans timestamptz in UTC
-// (scanTimestampsInUTC) and carries sessionSettings. A pool of a size or shape of its own, such as
-// a test's pool of one connection, starts from it, or from Pool.Config, never from the bare URL.
+// (scanTimestampsInUTC), carries sessionSettings, and records its session's default
+// statement_timeout as it opens (recordDefaultStatementTimeout). A pool of a size or shape of its
+// own, such as a test's pool of one connection, starts from it, or from Pool.Config, never from
+// the bare URL.
 func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 	config, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
 	config.AfterConnect = scanTimestampsInUTC
+	config.ConnConfig.AfterConnect = recordDefaultStatementTimeout
 	applySessionSettings(config.ConnConfig)
 	return config, nil
 }
 
 // ConnConfig is the configuration of one connection of its own on the Dispatch database
-// databaseURL names, carrying sessionSettings as every connection of a PoolConfig pool does: for a
-// connection that is not opened from a Store's Pool.Config, as CheckVersions' is.
+// databaseURL names, carrying sessionSettings and recording its session's default
+// statement_timeout as it opens (recordDefaultStatementTimeout), as every connection of a
+// PoolConfig pool does: for a connection that is not opened from a Store's Pool.Config, as
+// CheckVersions' is.
 func ConnConfig(databaseURL string) (*pgx.ConnConfig, error) {
 	config, err := pgx.ParseConfig(databaseURL)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
+	config.AfterConnect = recordDefaultStatementTimeout
 	applySessionSettings(config)
 	return config, nil
 }
@@ -999,6 +1005,12 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		fixes = recorded
 		if applied {
 			return nil
+		}
+		// The horizon requires a writer's xid before an event insert draws its id. Record already
+		// needs an xid; take it before Exec, including its first-table locks. This keeps the xid
+		// visible, disabling the horizon's fast path until the attempt commits or rolls back.
+		if _, err := tx.Exec(ctx, "select pg_current_xact_id()", pgx.QueryExecModeExec); err != nil {
+			return fmt.Errorf("take the migration's transaction id: %w", err)
 		}
 		if err := locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect); err != nil {
 			return executeError{err}

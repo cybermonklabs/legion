@@ -223,7 +223,7 @@ func (w *KeptCounts) expand(ctx context.Context) (bool, error) {
 	if len(ids) == 0 {
 		return false, nil
 	}
-	if _, err := tx.Exec(ctx, keptCountExpandSQL, kinds, keys); err != nil {
+	if err := underCountBound(ctx, tx, nil, keptCountExpandSQL, kinds, keys); err != nil {
 		return false, fmt.Errorf("mark the asks the pending backlink marks reach: %w", err)
 	}
 	if everything {
@@ -365,13 +365,13 @@ func (w *KeptCounts) count(ctx context.Context, tx pgx.Tx, asks []string) error 
 // keptAskParts is ask's parts in q's snapshot, each by the read's own statement: the count for a
 // reader bound as null, and for each reader key keptCountKeysSQL names, that reader's count less
 // it where it differs, keys sorted.
-func keptAskParts(ctx context.Context, q store.Queryer, statement, ask string) (count int64, keys []string, deltas []int64, err error) {
-	rows, err := q.Query(ctx, keptCountKeysSQL, ask, credentialComparedKinds)
-	if err != nil {
-		return 0, nil, nil, fmt.Errorf("read the reader keys of ask %s: %w", ask, err)
-	}
-	candidates, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
+func keptAskParts(ctx context.Context, q BatchQueryer, statement, ask string) (count int64, keys []string, deltas []int64, err error) {
+	var candidates []string
+	if err := underCountBound(ctx, q, func(rows pgx.Rows) error {
+		var err error
+		candidates, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	}, keptCountKeysSQL, ask, credentialComparedKinds); err != nil {
 		return 0, nil, nil, fmt.Errorf("read the reader keys of ask %s: %w", ask, err)
 	}
 	if count, err = keptAskCountAs(ctx, q, statement, ask, nil); err != nil {
@@ -401,18 +401,39 @@ func keptKeyCredential(key string) []byte {
 	return []byte(strings.TrimPrefix(key, "c"))
 }
 
-// keptAskCountAs is ask's count by statement for a reader bound as credential.
-func keptAskCountAs(ctx context.Context, q store.Queryer, statement, ask string, credential []byte) (int64, error) {
+// keptAskCountAs is ask's count by statement for a reader bound as credential, the live count's
+// statement (underCountBound).
+func keptAskCountAs(ctx context.Context, q BatchQueryer, statement, ask string, credential []byte) (int64, error) {
 	var bound any
 	if credential != nil {
 		bound = credential
 	}
 	var count int64
-	err := q.QueryRow(ctx, `select coalesce(sum(n), 0) from (`+statement+`) counted (id, n)`, ask, nodeKinds, bound, AskBacklinkExclusions).Scan(&count)
-	if err != nil {
+	if err := underCountBound(ctx, q, func(rows pgx.Rows) error {
+		var err error
+		count, err = pgx.CollectExactlyOneRow(rows, pgx.RowTo[int64])
+		return err
+	}, `select coalesce(sum(n), 0) from (`+statement+`) counted (id, n)`, ask, nodeKinds, bound, AskBacklinkExclusions); err != nil {
 		return 0, fmt.Errorf("count the backlinks of ask %s: %w", ask, err)
 	}
 	return count, nil
+}
+
+// underCountBound sends sql with args on q under the live count's bound
+// (backlinkCountStatementTimeout), set before it and given back after it in its one round trip, so
+// the unit's other statements keep the bound they have, and hands its rows to read where read is
+// not nil. The worker sends every statement that reads what the live count reads this way: an
+// ask's count, its reader keys, which read every row that links to the ask or a part of it, and the
+// expansion of the pending rows, which reads the links of each.
+func underCountBound(ctx context.Context, q BatchQueryer, read func(pgx.Rows) error, sql string, args ...any) error {
+	batch := &pgx.Batch{}
+	restore := store.QueueStatementTimeout(batch, backlinkCountStatementTimeout)
+	queued := batch.Queue(sql, args...)
+	if read != nil {
+		queued.Query(read)
+	}
+	restore()
+	return q.SendBatch(ctx, batch).Close()
 }
 
 // keptCountKeysSQL is the reader keys whose count of ask $1 can differ from the first part, the

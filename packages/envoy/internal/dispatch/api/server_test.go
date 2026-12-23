@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -443,14 +444,18 @@ type testServerOptions struct {
 	// metrics is the registry the server adds its held-send gauges to (Deps.Metrics); nil is
 	// none, as every test that reads no gauge leaves it.
 	metrics *metrics.Registry
+	// shares is the server's ledger of each caller's database time (Deps.Shares); nil charges
+	// nothing, as every test that reads no charge leaves it.
+	shares *accesslog.Shares
 	// issueCreateScope is Deps.IssueCreateScope; false keeps the default create behavior.
 	issueCreateScope bool
 	// projectRepositoryReaders is Deps.ProjectRepositoryReaders; none refuses every caller of the
 	// project repositories read.
 	projectRepositoryReaders []ServiceSubject
 	exclusionRosterReaders   map[string]string
-	// parentStatusRule turns DISPATCH_PARENT_STATUS_RULE on for the server (Deps.ParentStatusRule).
-	parentStatusRule bool
+	// parentStatusRuleProjects is DISPATCH_PARENT_STATUS_RULE_PROJECTS: the projects the parent
+	// status rule holds in.
+	parentStatusRuleProjects []string
 	// listenerRosterUncached is Deps.ListenerRosterUncached: every read of the listener's session
 	// list asks the listener and stores no copy, as the browser suite's server runs
 	// (DISPATCH_TEST_ROSTER_UNCACHED=1, e2e/run-server.sh). False is the deployment's stored copy.
@@ -728,11 +733,12 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		DashboardAssets:          options.dashboardAssets,
 		OutboxPublishes:          options.outboxPublishes,
 		Metrics:                  options.metrics,
+		Shares:                   options.shares,
 		IssueCreateScope:         options.issueCreateScope,
 		ProjectRepositoryReaders: options.projectRepositoryReaders,
 		ExclusionRosterReaders:   options.exclusionRosterReaders,
 		SearchHedgeAfter:         options.searchHedgeAfter,
-		ParentStatusRule:         ParentStatusRule{on: options.parentStatusRule},
+		ParentStatusRule:         ParentStatusRule{projects: slices.Sorted(slices.Values(options.parentStatusRuleProjects))},
 		ListenerRosterUncached:   options.listenerRosterUncached,
 		MergeWindowQueueCaps:     options.mergeWindowQueueCaps,
 		Clock:                    options.clock,
@@ -3157,4 +3163,11 @@ func quietServersOn(name string) []*quietServer {
 	quietServers.Lock()
 	defer quietServers.Unlock()
 	return slices.Clone(quietServers.byDatabase[name])
+}
+
+func listedForTest(enabled bool, projects ...string) []string {
+	if !enabled {
+		return nil
+	}
+	return projects
 }

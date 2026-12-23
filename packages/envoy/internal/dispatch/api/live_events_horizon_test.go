@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -693,7 +694,7 @@ func TestTheRelaysFirstStartDoesNotReadTheWholeEventLog(t *testing.T) {
 	`, logSize); err != nil {
 		t.Fatalf("fill the event log: %v", err)
 	}
-	if _, err := rig.database.Pool.Exec(t.Context(), `analyze events`); err != nil {
+	if err := testdb.ExecSetupMaintenance(t.Context(), rig.database.Pool, `analyze events`); err != nil {
 		t.Fatalf("analyze events: %v", err)
 	}
 	// The server's one read at boot is its boot mark's, which closes bootMark once it has run; the
@@ -737,14 +738,19 @@ func TestTheRelaysFirstStartDoesNotReadTheWholeEventLogWhileAWriterFromBeforeBoo
 	}}, nil)
 	testwait.Receive(t, "the server's boot mark", rig.served.bootMark)
 	issue := createPlainIssue(t, rig.handler, "TEST")
-	if _, err := rig.database.Pool.Exec(t.Context(), `
+	// The fill writes 200,000 events in one statement, a fixture no production statement writes,
+	// so it runs with the statement_timeout off in a transaction of its own.
+	if err := storetest.WithoutStatementTimeout(t.Context(), rig.database.Pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(t.Context(), `
 		insert into events (seq, type, actor, payload, notify, published_at)
 		select 0, 'test.filler', '{"kind":"system","id":"test"}', '{}', false, now()
 		from generate_series(1, $1)
-	`, logSize); err != nil {
+	`, logSize)
+		return err
+	}); err != nil {
 		t.Fatalf("fill the event log: %v", err)
 	}
-	if _, err := rig.database.Pool.Exec(t.Context(), `analyze events`); err != nil {
+	if err := testdb.ExecSetupMaintenance(t.Context(), rig.database.Pool, `analyze events`); err != nil {
 		t.Fatalf("analyze events: %v", err)
 	}
 	readSince := countEventsRead(t, rig.database, "TEST")
@@ -897,14 +903,19 @@ func TestTheRelaysFirstStartReadsAboveThePersistedHorizonWhileAnEventInsertFromB
 	const logSize = 200_000
 	first, database, _ := newTestServer(t, testServerOptions{store: countedStore(t)})
 	issue := createPlainIssue(t, first, "TEST")
-	if _, err := database.Pool.Exec(t.Context(), `
+	// The fill writes 200,000 events in one statement, a fixture no production statement writes,
+	// so it runs with the statement_timeout off in a transaction of its own.
+	if err := storetest.WithoutStatementTimeout(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(t.Context(), `
 		insert into events (seq, type, actor, payload, notify, published_at)
 		select 0, 'test.filler', '{"kind":"system","id":"test"}', '{}', false, now()
 		from generate_series(1, $1)
-	`, logSize); err != nil {
+	`, logSize)
+		return err
+	}); err != nil {
 		t.Fatalf("fill the event log: %v", err)
 	}
-	if _, err := database.Pool.Exec(t.Context(), `analyze events`); err != nil {
+	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `analyze events`); err != nil {
 		t.Fatalf("analyze events: %v", err)
 	}
 	// The process before proves and persists a horizon past the fill, as its relay or hub does. An

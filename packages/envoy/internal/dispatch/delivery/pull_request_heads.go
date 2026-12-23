@@ -452,7 +452,7 @@ type headWritten struct {
 func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead) (headWritten, error) {
 	seedsBranch := head.seedsBranch()
 	records := broker != nil && head.AttributionComplete
-	if _, err := tx.Exec(ctx, refs.PullRequestHeadLock, head.Repo, head.Number); err != nil {
+	if err := lockHeadLinkReadOf(ctx, tx, head.Repo, head.Number); err != nil {
 		return headWritten{}, markHeadNotStored(err)
 	}
 	if err := endCommitPullReads(ctx, tx, head.Repo, head.HeadSHA); err != nil {
@@ -1039,10 +1039,18 @@ const insertHeadForAttribution = `
 // it, so either that writer's read and write come before the move or the move comes before its
 // read.
 func LockPullRequestHead(ctx context.Context, tx pgx.Tx, repo string, number int) error {
-	if _, err := tx.Exec(ctx, refs.PullRequestHeadLock, repo, number); err != nil {
+	if err := lockHeadLinkReadOf(ctx, tx, repo, number); err != nil {
 		return fmt.Errorf("lock the head of %s#%d: %w", repo, number, err)
 	}
 	return nil
+}
+
+// lockHeadLinkReadOf takes, for the rest of tx, the head lock of repo's pull request number
+// (refs.PullRequestHeadLock). Another head write of that pull request, or the window's park of
+// its owed link read (parkLinkReads), holds it to its commit. The wait lifts the session's default
+// statement_timeout while keeping any bound the transaction set of its own (store.ExecLockWait).
+func lockHeadLinkReadOf(ctx context.Context, tx pgx.Tx, repo string, number int) error {
+	return store.ExecLockWait(ctx, tx, refs.PullRequestHeadLock, repo, number)
 }
 
 // A head in either state lets the window settle an owed read.
@@ -1147,7 +1155,7 @@ func upsertHeadRow(ctx context.Context, db store.Queryer, head PullRequestHead) 
 // for it while holding an owner another writer's sorted call is waiting for. A nil broker appends
 // nothing.
 func rekeyAndDropHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropped, survivingRepo string, number int, writes *string) ([]model.Event, error) {
-	if _, err := tx.Exec(ctx, refs.PullRequestHeadLock, survivingRepo, number); err != nil {
+	if err := lockHeadLinkReadOf(ctx, tx, survivingRepo, number); err != nil {
 		return nil, err
 	}
 	var moved []model.Event
@@ -1248,6 +1256,8 @@ type AttributedHead struct {
 	Number  int
 	HeadSHA string
 	HeadRef string
+	// InRepo is false when a claim or merge-window read found the head outside Repo.
+	InRepo bool
 	// Open is whether the pull request is open; a merged one's head is its final head.
 	Open            bool
 	CheckedAt       *time.Time
@@ -1261,6 +1271,14 @@ type AttributedHead struct {
 	// results read of a check that names the repository its CI runs in (`ci_repo`) reads, and
 	// among the rows on a check's branches.
 	MergeRank int
+}
+
+// ApplicabilityBranch is the branch a check can name in the pull request's repository.
+func (head AttributedHead) ApplicabilityBranch() string {
+	if !head.InRepo {
+		return ""
+	}
+	return head.HeadRef
 }
 
 // MergeTime is one merged pull request row as a read that orders merged pull requests by when
@@ -1787,7 +1805,8 @@ func (a HeadAnswers) args() []any {
 // the pull request's writes keep current.
 var headsAttributedQuery = `
 	select repo, number, head_sha, head_ref, is_open, checked_at, event_at, linked_repo, merged_at, attribution_rule,
-		row_number() over (partition by is_open order by ` + NewestMergeFirst + `) as merge_rank from (
+		row_number() over (partition by is_open order by ` + NewestMergeFirst + `) as merge_rank,
+		pull_request_head_in_repo(repo, number) as in_repo from (
 		select distinct on (lower(repo), number, head_sha, checked_at, event_at)
 			repo, number, head_sha, head_ref, is_open, checked_at, event_at, linked_repo, merged_at, attribution_rule
 		from (
@@ -1860,7 +1879,7 @@ func (a *Attributor) HeadsAttributedTo(ctx context.Context, q store.Queryer, iss
 	for rows.Next() {
 		var head AttributedHead
 		if err := rows.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.HeadRef, &head.Open, &head.CheckedAt, &head.EventAt,
-			&head.LinkedRepo, &head.MergedAt, &head.AttributionRule, &head.MergeRank); err != nil {
+			&head.LinkedRepo, &head.MergedAt, &head.AttributionRule, &head.MergeRank, &head.InRepo); err != nil {
 			return nil, fmt.Errorf("read the pull request heads of %s: %w", issueKey, err)
 		}
 		heads = append(heads, head)

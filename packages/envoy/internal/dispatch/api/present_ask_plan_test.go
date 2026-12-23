@@ -11,9 +11,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 const askPayloadIndex = "events_ask_payload_id"
@@ -62,7 +64,7 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 		where i.key = $1`, noise.Key, types); err != nil {
 		t.Fatalf("seed outside asks and all their state event types: %v", err)
 	}
-	if _, err := db.Pool.Exec(ctx, `analyze events`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, db.Pool, `analyze events`); err != nil {
 		t.Fatalf("analyze events: %v", err)
 	}
 
@@ -82,7 +84,7 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 			t.Fatalf("%s: status %d: %s", read.route, response.Code, response.Body)
 		}
 		if read.target == answers {
-			feed := decodeBody[model.SessionAnswersResponse](t, response)
+			feed := decodeBody[displaymodel.SessionAnswersResponse](t, response)
 			if len(feed.Items) != 1 || feed.Items[0].ID != ask.ID || feed.Items[0].Kind != model.SessionAnswerKindAnswer {
 				t.Fatalf("%s: want the seeded answer, got %+v", read.route, feed.Items)
 			}

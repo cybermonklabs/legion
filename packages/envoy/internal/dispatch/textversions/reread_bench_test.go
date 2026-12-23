@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // The sizes of BenchmarkTheRulesReRead's log, which its environment can set: the events of the
@@ -68,10 +70,11 @@ func BenchmarkTheRulesReRead(b *testing.B) {
 	newest, wantAgain := seedRereadLog(b, database, eventCount, postCount)
 	b.Logf("seeded %d events and %d posts of each kind in %s",
 		newest, postCount, time.Since(seedStarted).Round(time.Millisecond))
-	if _, err := database.Pool.Exec(ctx, `
-		create table keyword_reread_seed as select * from search_text_versions;
-		analyze events; analyze search_text_versions; analyze comments; analyze messages;
-		analyze post_body_history`); err != nil {
+	if _, err := database.Pool.Exec(ctx, `create table keyword_reread_seed as select * from search_text_versions`); err != nil {
+		b.Fatalf("keep the seeded keyword rows: %v", err)
+	}
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool,
+		`analyze events; analyze search_text_versions; analyze comments; analyze messages; analyze post_body_history`); err != nil {
 		b.Fatalf("keep the seeded keyword rows: %v", err)
 	}
 	rereadPlanLogged.Do(func() { logRereadPlan(b, database) })
@@ -88,7 +91,7 @@ func BenchmarkTheRulesReRead(b *testing.B) {
 			update search_text_versions_fill set rules = 1 where id = 1`); err != nil {
 			b.Fatalf("put the seeded keyword rows back: %v", err)
 		}
-		fill := newFiller(traced.Pool, nil, clock.Real(), 0)
+		fill := newFiller(traced.Pool, nil, clock.Real(), 0, versions.HeadForm)
 		b.StartTimer()
 		for {
 			result, err := fill.batch(ctx, newest)

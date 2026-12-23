@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/migrationid"
 )
@@ -40,6 +41,15 @@ type Migration struct {
 	// reads the marker alone. Runners without that execution mode must refuse it before applying
 	// anything.
 	NonTransactional bool
+	// StatementTimeout is the statement bound the file declares on a line of its own before its
+	// first statement, -- pgmigrate:statement-timeout <Go duration>, read by Load and LoadBuilt
+	// (statementTimeoutDeclaration): Exec sets it for the migration's own statements alone, and
+	// ExecNonTransactional for a concurrent index drop's session, in place of
+	// IndexBuildStatementTimeout. Zero where the file declares none: a transactional migration then
+	// runs under MigrationStatementTimeout, and a concurrent drop under IndexBuildStatementTimeout. A
+	// concurrent build runs with no statement bound (indexBuildSettings), so Load and
+	// ExecNonTransactional refuse a build that declares one (declarationRefusal).
+	StatementTimeout time.Duration
 	// Down is the text of <version>_<name>.down.sql when the set holds one: the rollback script an
 	// operator runs by hand to take the migration back. Empty when the set holds none. No runner
 	// applies it; the store's down-file test applies it right after its migration and compares the
@@ -70,6 +80,10 @@ type Migration struct {
 //     a CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS or a DROP INDEX CONCURRENTLY IF EXISTS
 //     of one index with RESTRICT (concurrentIndex), or the marker stands, as a comment of its
 //     own, on any other line (misplacedMarker);
+//   - a -- pgmigrate:statement-timeout declaration before the first statement is not written
+//     alone on its line with one Go duration, its duration is not a positive whole number of
+//     milliseconds Postgres takes as a statement_timeout, or the file declares two
+//     (statementTimeoutDeclaration);
 //   - a rollback script has no forward migration of its name;
 //   - an entry is a .census.sql file: the pre-deploy migration census was removed;
 //   - a -- replaces: line is not written as `-- replaces: <version>_<name>.up.sql sha256:<hex>`,
@@ -179,8 +193,16 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 			continue
 		}
 		migration.NonTransactional = nonTransactionalHeader(migration.SQL)
+		if migration.StatementTimeout, err = statementTimeoutDeclaration(name, migration.SQL); err != nil {
+			problems = append(problems, err)
+			continue
+		}
 		if migration.NonTransactional && parse {
-			if _, err := concurrentIndex(migration.SQL); err != nil {
+			statement, err := concurrentIndex(migration.SQL)
+			if err == nil {
+				err = statement.declarationRefusal(migration.StatementTimeout)
+			}
+			if err != nil {
 				problems = append(problems, fmt.Errorf("migration %s: %w", name, err))
 				continue
 			}

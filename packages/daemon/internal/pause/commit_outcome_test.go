@@ -34,7 +34,7 @@ func newFaultedRig(t *testing.T) *faultedRig {
 	t.Helper()
 	direct := testpg.CloneStore(t, "legion_pause")
 	proxied, fault := testdb.CommitFaults(t, direct.Pool().Config().ConnString())
-	faulted, err := store.Open(context.Background(), proxied)
+	faulted, err := testpg.OpenStore(context.Background(), proxied)
 	if err != nil {
 		t.Fatalf("open the store through the fault proxy: %v", err)
 	}

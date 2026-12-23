@@ -28,6 +28,8 @@
 // statement: a lock `of <alias>` where the alias names a table outside the rule and an owner
 // table is merely joined beside it, and a statement whose gap the literals of an unresolved
 // operand filled with an owner table's name or a lock clause the query never assembles.
+//
+// The packages Excluded names, with the packages under it, are outside both rules.
 package ownerlocks
 
 import (
@@ -53,16 +55,9 @@ var Analyzer = &analysis.Analyzer{
 // module that declares them, each named as sqltext names where a statement is: a function, a
 // method as "Recv.Name", or a package-level value. They are the events' lockEventOwner, which
 // takes the row at the no-key-update level when the transaction appends, under the owner's
-// advisory lock it takes first; and an issue create's share lock of its parent's row
-// (server.createIssueFrom, the create both versions run). That one runs only with the
-// parent-status rule on, in the create's write phase, after the update of the project's
-// next_number gives the transaction its id, just before the issue's insert. It orders the create
-// against a close of that parent. If the close updates first, the create waits and reads `done`.
-// If the create takes the share lock first, the close waits and sees the new child in its second
-// read. The create takes no row lock in the read phase and still takes the advisory lock.
+// advisory lock it takes first.
 var OwnerRowLockSites = map[string][]string{
-	"internal/dispatch/api/issue_create.go": {"server.createIssueFrom"},
-	"internal/dispatch/events/broker.go":    {"lockEventOwner"},
+	"internal/dispatch/events/broker.go": {"lockEventOwner"},
 }
 
 // ownerLockTables are the tables the room lock's rule covers: the two owner rows of a document,
@@ -83,7 +78,27 @@ var (
 	ownerRowTable  = regexp.MustCompile(`\b(?:` + strings.Join(ownerRowTables, "|") + `)\b`)
 )
 
+// Excluded names each package, with the packages under it, whose statements the rule does not
+// read, with the reason.
+var Excluded = map[string]string{
+	report.ModulePath + "/internal/lint": "the code-rule analyzers hold the statements their rules are about as data, such as " +
+		"lockwaits.Exemptions' row locks, and send no statement to Postgres",
+}
+
+// excluded is whether path is a package Excluded names, or a package under one.
+func excluded(path string) bool {
+	for prefix := range Excluded {
+		if path == prefix || strings.HasPrefix(path, prefix+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 func run(pass *analysis.Pass) (any, error) {
+	if excluded(strings.TrimSuffix(pass.Pkg.Path(), "_test")) {
+		return nil, nil
+	}
 	folded := pass.ResultOf[sqltext.Analyzer].(*sqltext.Result)
 	for _, file := range folded.Files {
 		if file.Test {
@@ -114,7 +129,7 @@ func run(pass *analysis.Pass) (any, error) {
 			}
 			if rowLockClause.MatchString(statement.Text) && ownerRowTable.MatchString(statement.Text) && !ownerRowLockSite(site.Path, statement) {
 				seen[offence] = true
-				report.Reportf(pass, statement.Expr.Pos(), "%s takes a row lock on %s outside the owner lock's own owner-row locks (ownerlocks.OwnerRowLockSites: events.lockEventOwner; api's server.createIssueFrom): %q. "+
+				report.Reportf(pass, statement.Expr.Pos(), "%s takes a row lock on %s outside the owner lock's own owner-row locks (ownerlocks.OwnerRowLockSites: events.lockEventOwner): %q. "+
 					"Take the owner's advisory lock (store.LockOwner, LockOwners, LockOwnersShared or TryLockOwners) and read the row plainly in the statement after it",
 					place(statement), strings.Join(ownerRowTables, ", "), statement.Text)
 			}

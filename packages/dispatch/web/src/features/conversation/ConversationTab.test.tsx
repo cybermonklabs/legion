@@ -630,7 +630,8 @@ test("agent authors render the registry title and fall back to a short id", asyn
   }
 });
 
-// Each issue a status change's option moves or unlinks, and each issue R25's fix changes, gets a
+// Each issue a status change's option moves or unlinks, and each closed issue that a reopen moves
+// to in progress, gets a
 // comment written as Dispatch's system actor: no person and no session. Its thread names it as
 // `AgentName` names every actor that is not a session, by its id, and reads no registry for it.
 test("a comment from Dispatch's system actor shows its author", async () => {

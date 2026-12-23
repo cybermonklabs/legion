@@ -60,7 +60,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // speedCustomPlans is how many runs of a prepared statement on one connection Postgres plans for
@@ -248,10 +247,9 @@ func speedCorpusReadings(t *testing.T) speedReadings {
 //
 // The page is the heaviest the corpus holds: the chain as deep as the parent-depth cap, the
 // issue that states every priority the store holds, and the issues below both.
+//
+//nolint:paralleltest // it counts allocations with testing.AllocsPerRun, which counts every goroutine of the process, and reads the memo measuredSpeedReadings, which speedCorpusReadings writes with no lock.
 func TestAdvancesListingSpeed(t *testing.T) {
-	// Not parallel: it counts allocations with testing.AllocsPerRun, which counts every goroutine of
-	// the process, and reads the memo measuredSpeedReadings, which speedCorpusReadings writes with no
-	// lock.
 	readings := speedCorpusReadings(t)
 	reference := readings.advancesUnread
 	t.Log(reference.String())
@@ -327,10 +325,9 @@ func TestAdvancesListingSpeed(t *testing.T) {
 //
 // Buffer accesses are hit and read shared blocks. A statement that spills a hash or a sort to
 // temporary files reads and writes temporary blocks, which no count here reads.
+//
+//nolint:paralleltest // it counts allocations with testing.AllocsPerRun, which counts every goroutine of the process, and reads the memo measuredSpeedReadings, which speedCorpusReadings writes with no lock.
 func TestPrioritiesReadSpeed(t *testing.T) {
-	// Not parallel: it counts allocations with testing.AllocsPerRun, which counts every goroutine of
-	// the process, and reads the memo measuredSpeedReadings, which speedCorpusReadings writes with no
-	// lock.
 	readings := speedCorpusReadings(t)
 	paged := readings.pagedIssues
 	for _, read := range []speedRequestWork{paged, readings.prioritiesFull, readings.prioritiesLite} {
@@ -692,7 +689,14 @@ func countSpeedRequest(t *testing.T, corpus speedCorpusShape, name, target strin
 
 // speedTrace is roundTrips (issue_read_batch_test.go), which counts the round trips a counted
 // request sends, keeping as well every statement of that request, a batch's one by one, with the
-// arguments it was sent with, so countSpeedRequest can count the work of each.
+// arguments it was sent with, so countSpeedRequest can count the work of each. It keeps no select
+// of set_config (settingSelect): the two the full priorities read sends ahead of its statement
+// (priorityReadBatch, store.QueueBoundedRead), and the statements the store sends around a
+// statement with a bound of its own or a lock wait (store.QueueStatementTimeout,
+// store.QueueLiftDefaultStatementTimeout), which save, set or lift and restore its
+// statement_timeout. Each is a setting that costs no round trip of its own, so none is work of the
+// read's to count or plan, and a restore run on its own would read a saved setting its
+// transaction never held; the read's shape is the statements that read.
 type speedTrace struct {
 	roundTrips
 	sent []speedStatement
@@ -715,7 +719,7 @@ func (s *speedTrace) take() ([]speedStatement, int) {
 }
 
 func (s *speedTrace) keep(ctx context.Context, sql string, arguments []any) {
-	if ctx.Value(countedRead{}) == nil {
+	if ctx.Value(countedRead{}) == nil || settingSelect.MatchString(sql) {
 		return
 	}
 	s.mu.Lock()
@@ -856,7 +860,7 @@ func assertSpeedPage(t *testing.T, corpus speedCorpusShape, query string, argume
 		t.Fatalf("the page holds %d issues of %d, want %d of %d",
 			len(issues), total, speedCorpusPage, speedCorpusIssues)
 	}
-	rows := make(map[string]model.IssueSummary, len(issues))
+	rows := make(map[string]displaymodel.IssueSummary, len(issues))
 	for _, issue := range issues {
 		rows[issue.Key] = issue
 	}
@@ -892,7 +896,7 @@ func assertSpeedPage(t *testing.T, corpus speedCorpusShape, query string, argume
 func assertSpeedPriorities(t *testing.T, corpus speedCorpusShape) {
 	t.Helper()
 	ctx := context.Background()
-	page := decodeBody[model.IssueSummaryPage](t, speedRequest(t, ctx, corpus, speedPagedListingTarget))
+	page := decodeBody[displaymodel.IssueSummaryPage](t, speedRequest(t, ctx, corpus, speedPagedListingTarget))
 	if len(page.Issues) != speedCorpusPage || page.Total != speedCorpusIssues {
 		t.Fatalf("the paged listing holds %d issues of %d, want %d of %d",
 			len(page.Issues), page.Total, speedCorpusPage, speedCorpusIssues)

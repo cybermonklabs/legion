@@ -20,6 +20,11 @@ import (
 
 type bootConfig struct {
 	DatabaseURL string
+	// ConnectionBudget is DISPATCH_CONNECTION_BUDGET and DISPATCH_CONNECTION_PROCESSES as
+	// resolveConnectionBudget read them: a budget whose processes, at store.ConnectionsPerProcess
+	// each, fit it, for resolveBootConfig refuses one they pass before anything connects. The zero
+	// value is neither set: no budget. main logs it once (logConnectionBudget).
+	ConnectionBudget connectionBudget
 	// AgentTokens is DISPATCH_AGENT_TOKEN parsed: every value the API accepts as the shared agent
 	// token, the first the current one. Nil when the setting is unset or empty: the API then
 	// accepts no shared agent token.
@@ -28,10 +33,11 @@ type bootConfig struct {
 	// the boot makes the owner of every project with no owner (projectowners.EnsureProjectOwners); empty
 	// gives none, and the boot then refuses to serve while a project has no owner.
 	ProjectOwnerFallback string
-	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE=on: main runs R25's one-time fix at boot
-	// (api.RunParentStatusFixAtBoot), and the server it builds refuses a write that leaves a
-	// parent's status out of line with its children's. Unset or off is false.
-	ParentStatusRule bool
+	// ParentStatusRuleProjects is DISPATCH_PARENT_STATUS_RULE_PROJECTS: the keys of the projects
+	// the parent-status rule holds in (parentStatusRuleProjects). main makes the rule from them
+	// (api.NewParentStatusRule), which refuses a key that no project has, builds the server with
+	// it, and runs its repair at the start (api.RunParentStatusRepairAtBoot). Empty is the rule off.
+	ParentStatusRuleProjects []string
 	// NewIssueLabel and NewIssueSession are DISPATCH_NEW_ISSUE_LABEL and
 	// DISPATCH_NEW_ISSUE_SESSION: the label an issue the search bar files from a person's typed
 	// words carries, and the session that issue is routed to and its first message is sent to.

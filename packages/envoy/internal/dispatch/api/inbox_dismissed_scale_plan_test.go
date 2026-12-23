@@ -193,11 +193,16 @@ func dismissedScaleArgs(args []any) []any {
 // merge, a CTE holding one, a `for update`/`for share` row lock, an advisory lock (taken directly
 // or through public.owner_lock, which the store's owner locks call), a notify or a sequence - and
 // the transaction's own control (begin, commit, set) are counted in statements and effects alone,
-// since EXPLAIN ANALYZE would run the change. Any other statement stops the row by name: what it
-// costs cannot be read here, so it is not left uncounted in silence.
+// since EXPLAIN ANALYZE would run the change. A select of set_config (settingSelect) that changes
+// and locks nothing, such as the store's save, lift and restore of the statement_timeout around a
+// lock wait, is a setting: counted in statements, adding no rows to effects, as set adds none,
+// and never run alone, where the restore would read a saved setting its transaction never held.
+// Any other statement stops the row by name: what it costs cannot be read here, so it is not left
+// uncounted in silence.
 const (
-	dismissedScaleRead   = "read"
-	dismissedScaleEffect = "effect"
+	dismissedScaleRead    = "read"
+	dismissedScaleEffect  = "effect"
+	dismissedScaleSetting = "setting"
 )
 
 var (
@@ -217,6 +222,9 @@ func dismissedScaleKind(sql string) (string, bool) {
 	case "select", "with", "values":
 		if dismissedScaleChanging.MatchString(text) || dismissedScaleLocking.MatchString(text) {
 			return dismissedScaleEffect, true
+		}
+		if settingSelect.MatchString(text) {
+			return dismissedScaleSetting, true
 		}
 		return dismissedScaleRead, true
 	}
@@ -267,6 +275,10 @@ func explainDismissedScale(
 		if kind == dismissedScaleEffect {
 			work.effects += statement.rows
 			t.Logf("%s, not a read: %d rows changed or locked: %s", name, statement.rows, dismissedScaleFirstLine(statement.sql))
+			continue
+		}
+		if kind == dismissedScaleSetting {
+			t.Logf("%s, a setting: %s", name, dismissedScaleFirstLine(statement.sql))
 			continue
 		}
 		custom, plan := countDismissedScale(t, connection.Conn(), name, statement.sql, statement.args, false)

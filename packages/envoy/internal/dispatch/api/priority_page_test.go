@@ -14,7 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // The page of one priority's issues that the priorities page sends for its first rows, and the
@@ -54,7 +56,7 @@ func TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	corpus := seedListCorpus(t)
-	if _, err := corpus.database.Pool.Exec(ctx, `vacuum (analyze) priority_members`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, corpus.database.Pool, `vacuum (analyze) priority_members`); err != nil {
 		t.Fatalf("vacuum and analyze priority_members: %v", err)
 	}
 	t.Log(corpus.String())
@@ -198,13 +200,13 @@ type priorityPageAnswer struct {
 
 // readPriorityPageAnswer reads one page of target as alice, held to 200 OK, and its issues decoded
 // beside it.
-func readPriorityPageAnswer(t *testing.T, handler http.Handler, target string) model.IssueSummaryPage {
+func readPriorityPageAnswer(t *testing.T, handler http.Handler, target string) displaymodel.IssueSummaryPage {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read %s: status=%d body=%.300s", target, response.Code, response.Body.String())
 	}
-	return decodeBody[model.IssueSummaryPage](t, response)
+	return decodeBody[displaymodel.IssueSummaryPage](t, response)
 }
 
 // TestAPriorityPageAnswersAsTheGeneralListing holds the page of one priority's issues to the answer
@@ -452,7 +454,7 @@ func (s priorityPageServers) compareTheTail(t *testing.T, priority string, tail 
 		target := base + "&after=" + url.QueryEscape(after)
 		got := s.pageOf(t, target)
 		after = holdPage(t, target, got, s.generalOf(t, fmt.Sprintf("%s&offset=%d", base, offset)), offset)
-		var rows []model.IssueSummary
+		var rows []displaymodel.IssueSummary
 		if err := json.Unmarshal(got.Issues, &rows); err != nil || len(rows) != 1 {
 			t.Fatalf("decode the one issue of %s: %d issues (%v)", target, len(rows), err)
 		}
@@ -478,7 +480,7 @@ func TestAPriorityPageRefusesAnAfterItCannotAnswer(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	status := 4
-	cursor := priorityPageCursorOf(model.IssueSummary{Key: "REF-1", Status: model.IssueStatuses[status-1], Rank: "U", CreatedAt: time.Now()})
+	cursor := priorityPageCursorOf(displaymodel.IssueSummary{Key: "REF-1", Status: model.IssueStatuses[status-1], Rank: "U", CreatedAt: time.Now()})
 	undecoded := map[string]string{
 		"no base64":        "not a cursor!",
 		"no JSON":          base64.RawURLEncoding.EncodeToString([]byte("rank U")),

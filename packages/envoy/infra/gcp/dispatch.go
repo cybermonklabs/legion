@@ -40,7 +40,7 @@ const (
 	// 15 GB. During a roll, every app pod that holds connections (the replicas, the surge pod and
 	// pods still terminating, for up to their grace period) times dispatchConnectionsPerPod must
 	// fit in the instance's max_connections less PostgreSQL's 3 superuser-reserved slots, so a
-	// consumer sets databaseTier for its replica count.
+	// consumer sets databaseTier for its replica count; connectionBudget checks it at preview.
 	defaultDispatchDatabaseTier = "db-custom-4-15360"
 	defaultDispatchNamespace    = "dispatch"
 	// defaultDispatchDatabase is the database and the login of the component's own instance, which
@@ -125,7 +125,7 @@ const (
 // counted pools, permanent listeners and the direct HNSW freeze connection. The listener's and the front door's pods open none.
 // TestDispatchConnectionsPerPodIsTheServers fails when a counted pool's size changes and this
 // does not.
-const dispatchConnectionsPerPod = 128
+const dispatchConnectionsPerPod = 127
 
 // Autopilot's bounds for the app pod's total request, the general-purpose compute class's for a pod
 // with pod anti-affinity, which every Dispatch pod carries, or with the safe-to-evict annotation,
@@ -344,19 +344,19 @@ type DispatchArgs struct {
 	// person's, so a Workspace account there could hold a passkey, which Workspace offboarding does
 	// not end. Unset renders nothing.
 	SignInPasskey bool `pulumi:"signInPasskey,optional"`
-	// ParentStatusRule renders DISPATCH_PARENT_STATUS_RULE=on, which turns on Dispatch's
-	// parent-status rule: Dispatch refuses a write that leaves a parent's status out of line with
-	// its children's, and at boot it runs the one-time fix of the pairs that break the rule. Set it
-	// only when two conditions hold. First, each Legion daemon that writes to this Dispatch runs
-	// the releases with the daemon's side of the rule, which send the parent-status options.
-	// Second, each project's instructions retry a failed root architect with a status write of
-	// todo alone, not backlog and then todo, and that project's daemon and controller have read
-	// them. The rule refuses that backlog while an issue under the root is in work. No process of
-	// the earlier setting may serve beside one with the new setting: at one replica the app's
-	// Recreate strategy stops the old pod before the new one starts, and at more replicas the app
-	// is scaled to zero first. Unset renders nothing, so a deployment that leaves it unset renders
-	// what it always rendered.
-	ParentStatusRule bool `pulumi:"parentStatusRule,optional"`
+	// ParentStatusRuleProjects renders DISPATCH_PARENT_STATUS_RULE_PROJECTS, the keys joined by
+	// commas: the projects that Dispatch's parent-status rule holds in. In such a project a closed
+	// issue has no open issue below it: Dispatch refuses a close while an issue below is open, and
+	// a create or a move of an open issue under a closed issue of such a project; a reopen moves
+	// the closed issues above it to in_progress; and at each start Dispatch reopens each closed
+	// issue of such a project with an open issue below it. List a project only once each Legion
+	// daemon that writes to it runs the engine that reads the rule. Each entry must be a project key
+	// as written (contracts.ProjectKeyPattern), checked at preview, since Dispatch refuses to start
+	// on one that is not, and at one replica the app's Recreate strategy has removed the old pod by
+	// then; Dispatch also refuses to start with a key that no project has, which no preview can see.
+	// Unset or empty renders nothing, so a deployment that leaves it unset renders what it always
+	// rendered.
+	ParentStatusRuleProjects []string `pulumi:"parentStatusRuleProjects,optional"`
 	// IssueCreateScope renders DISPATCH_ISSUE_CREATE_SCOPE=on, requiring person or issue-create
 	// before Dispatch creates an issue. Leave it false until the setting's rollout prerequisites
 	// hold (packages/envoy/cmd/dispatch/settings_issue_create.go). False leaves the variable unset.
@@ -729,6 +729,24 @@ type DispatchArgs struct {
 	PreStopSeconds                *int `pulumi:"preStopSeconds,optional"`
 	TerminationGracePeriodSeconds *int `pulumi:"terminationGracePeriodSeconds,optional"`
 
+	// ConnectionBudget turns on the check of the connections Dispatch's processes hold to the
+	// database: the instance's maxConnections, the otherDatabases connections it keeps for its
+	// other databases, each role's budget (roles, whose key server, the app Deployment's pods, is
+	// required), and otherProcesses, every other Dispatch process the deployment runs against the
+	// database, such as the migration runner's lock watch and the census and backfill Jobs. The
+	// app's envoy-dispatch container gets DISPATCH_CONNECTION_BUDGET, roles.server, and
+	// DISPATCH_CONNECTION_PROCESSES, the most app pods that hold connections at one time: with a
+	// rolling update the replicas new pods, the maxSurge pods above them and as many old pods,
+	// still in their grace period, as the replicas; recreated (one replica, or replaceUnderHold),
+	// the replicas. The server checks the two before it opens a pool. The preview is refused when
+	// those pods, at dispatchConnectionsPerPod connections each, pass roles.server, and when every
+	// role's budget and every other process's count times its connections pass the instance's
+	// budget, maxConnections less otherDatabases less PostgreSQL's 3 reserved connections; the
+	// refusal names every term (newDispatchConnectionBudget). A role the component runs no
+	// Deployment for counts in the instance's check alone. Unset, neither variable renders and
+	// nothing is checked.
+	ConnectionBudget *DispatchConnectionBudgetArgs `pulumi:"connectionBudget,optional"`
+
 	// NatsInCluster: the app and the listener dial natsUrl directly, at an address their own
 	// cluster resolves, rather than through the front door's SOCKS5 proxy. Neither NATS client
 	// carries ENVOY_NATS_SOCKS5_PROXY then, and the component renders no SOCKS5 proxy on the front
@@ -824,6 +842,21 @@ type DispatchArgs struct {
 	// is rendered and /api/v1 has no end. An input of its own, so a deployment arms the end with
 	// an envoy-infra release and no Dispatch one.
 	ApiV1End string `pulumi:"apiV1End,optional"`
+
+	// EventStore is the ClickHouse of Legion's event store, whose event schema Dispatch applies:
+	// the app's envoy-dispatch container gets DISPATCH_CLICKHOUSE_URL and
+	// DISPATCH_CLICKHOUSE_SCHEMA_USER as values, and DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD from the
+	// key of that name of the Secret <hostname>-dispatch. Dispatch applies the schema in the
+	// background once its Postgres migrations have run, and runs it again every 5 minutes until
+	// it has all applied, so the app starts and serves whether the store answers or not. Its url,
+	// schemaUser and schemaPassword are all required, schemaPassword the empty string for a user
+	// with no password. Each is an Input, since a consumer takes it
+	// from the store's own outputs, and is judged once it resolves as Dispatch's boot judges its
+	// setting (dispatchEventStoreURL, dispatchEventStoreSchemaUser, dispatchEventStorePassword).
+	// The app's NetworkPolicy fences ingress alone, so nothing here admits the app to the store:
+	// the store's own policy must admit Dispatch's namespace. Unset renders nothing. Refused with
+	// clusterOnly.
+	EventStore *DispatchEventStoreArgs `pulumi:"eventStore,optional"`
 
 	// PriorityClassName is the priorityClassName of every pod the component deploys, including the
 	// optional merge window worker. It names a PriorityClass that already exists in the
@@ -927,6 +960,42 @@ type DispatchClusterArgs struct {
 // gives.
 func (c *DispatchClusterArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "DispatchCluster") }
 
+// DispatchConnectionBudgetArgs are connectionBudget's terms: the instance's connections, each
+// role's budget, and the other processes that hold some of the instance's connections.
+type DispatchConnectionBudgetArgs struct {
+	// MaxConnections is the instance's max_connections, at least 1.
+	MaxConnections int `pulumi:"maxConnections"`
+	// OtherDatabases is the connections the instance keeps for its databases other than
+	// Dispatch's, 0 for none.
+	OtherDatabases int `pulumi:"otherDatabases"`
+	// Roles maps each Dispatch role to its budget, at least 1: the most connections all the
+	// role's processes may hold together. The key server, the app Deployment's pods, is required.
+	Roles map[string]int `pulumi:"roles"`
+	// OtherProcesses are the other Dispatch processes that open connections to the database, one
+	// entry for each kind.
+	OtherProcesses []DispatchProcessArgs `pulumi:"otherProcesses,optional"`
+}
+
+// Annotate names the type gcp:DispatchConnectionBudget in the schema, for the reason
+// NATSUserArgs's gives.
+func (b *DispatchConnectionBudgetArgs) Annotate(a infer.Annotator) {
+	a.SetToken("gcp", "DispatchConnectionBudget")
+}
+
+// DispatchProcessArgs are one kind of Dispatch process outside the roles that connectionBudget
+// counts against the instance.
+type DispatchProcessArgs struct {
+	// Kind names the process in the budget's account, such as migration-lock-watch or census.
+	Kind string `pulumi:"kind"`
+	// Count is the most processes of the kind that hold connections at one time, at least 1.
+	Count int `pulumi:"count"`
+	// Connections is the most connections one of them opens, at least 1.
+	Connections int `pulumi:"connections"`
+}
+
+// Annotate names the type gcp:DispatchProcess in the schema, for the reason NATSUserArgs's gives.
+func (p *DispatchProcessArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "DispatchProcess") }
+
 // DispatchLegionStateTokenArgs is one project's Legion state reader token (legionStateTokens).
 type DispatchLegionStateTokenArgs struct {
 	// Project is the Dispatch project key whose daemon presents this token's value as its
@@ -975,7 +1044,8 @@ func dispatchLegionStateTokens(tokens []DispatchLegionStateTokenArgs) (keys []st
 }
 
 // dispatchProjectKey is a whole Dispatch project key (contracts.ProjectKeyPattern), the one pattern
-// the server creates keys by.
+// the server creates keys by and the rule Dispatch's boot holds each
+// DISPATCH_PARENT_STATUS_RULE_PROJECTS key to.
 var dispatchProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
 
 // dispatchSeededInput names the first plain string input that holds an nkey seed. No component
@@ -1073,6 +1143,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return fmt.Sprintf("signInWorkspaceDomains[%d]", i), true
 		}
 	}
+	for i, key := range args.ParentStatusRuleProjects {
+		if bus.HoldsSeed(key) {
+			return fmt.Sprintf("parentStatusRuleProjects[%d]", i), true
+		}
+	}
 	if args.VerdictAppId != nil && bus.HoldsSeed(*args.VerdictAppId) {
 		return "verdictAppId", true
 	}
@@ -1151,6 +1226,19 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		}
 		if bus.HoldsSeed(args.ExistingCluster.Location) {
 			return "existingCluster.location", true
+		}
+	}
+	if b := args.ConnectionBudget; b != nil {
+		// A role's name is refused by roles alone: a path naming the role would quote the seed.
+		for role := range b.Roles {
+			if bus.HoldsSeed(role) {
+				return "connectionBudget.roles", true
+			}
+		}
+		for i, process := range b.OtherProcesses {
+			if bus.HoldsSeed(process.Kind) {
+				return fmt.Sprintf("connectionBudget.otherProcesses[%d].kind", i), true
+			}
 		}
 	}
 	for _, value := range []struct {
@@ -1238,6 +1326,9 @@ type Dispatch struct {
 // newDispatchFrameOrigins), and each of the four lists is empty where nothing renders.
 // preStopSeconds and graceSeconds are the app pod's preStop wait and
 // terminationGracePeriodSeconds, with their defaults applied (newDispatchDrain).
+// connectionBudget is what DISPATCH_CONNECTION_BUDGET and DISPATCH_CONNECTION_PROCESSES render,
+// checked against the app's replicas and update rule, and the zero value when its input is unset,
+// where neither renders (newDispatchConnectionBudget).
 // With neither group and no publicOrigin the component is the sandbox: Dispatch is reached in the
 // cluster alone, by readers the app's NetworkPolicy admits, and tailnetDNSName, tags, the
 // tailscale and tools images, outsideOrigin, signIn, signInWorkspaceDomains, signInOutside and
@@ -1264,6 +1355,8 @@ type Dispatch struct {
 // natsAudience is the audience of the projected token each pod presents to the NATS auth service,
 // and "" where both pods connect by the seed natsSeedSecret holds (newDispatchNATSCredential).
 // apiV1End is "" when its input is unset, where the component renders no end of /api/v1.
+// eventStore is the input of that name set, whose three Inputs the app's container renders from
+// args once they resolve (dispatchEventStoreEnv).
 // callerOwnsNetworkAdmissionAndSeedIam is the input of that name, where the network half registers
 // no Router, RouterNat or Connection. natsSeedGrantsByName and natsSeedGrantsByUID decide the NATS
 // seed's grants, once, for the database half and the pods' credential alike: by name where the
@@ -1285,7 +1378,7 @@ type dispatchSettings struct {
 	signIn                                      struct{ clientID, domain string }
 	signInOutside, signInPasskey                bool
 	signInWorkspaceDomains                      []string
-	parentStatusRule                            bool
+	parentStatusRuleProjects                    []string
 	issueCreateScope                            bool
 	nativeRemovalStep                           bool
 	// legionStateTokens are the project keys of legionStateTokens, in its order, each named once,
@@ -1318,8 +1411,10 @@ type dispatchSettings struct {
 	pprofPort                                   int
 	apiV1End                                    string
 	preStopSeconds, graceSeconds                int
+	connectionBudget                            dispatchConnectionBudget
 	disruption                                  dispatchDisruption
 	azure                                       dispatchAzure
+	eventStore                                  bool
 	existingCluster                             *DispatchClusterArgs
 	existingDatabaseInstance                    bool
 	databaseName, databaseUser                  string
@@ -1559,7 +1654,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"signInOutside", args.SignInOutside},
 		{"signInPasskey", args.SignInPasskey},
 		{"signInWorkspaceDomains", len(args.SignInWorkspaceDomains) > 0},
-		{"parentStatusRule", args.ParentStatusRule},
+		{"parentStatusRuleProjects", len(args.ParentStatusRuleProjects) > 0},
 		{"issueCreateScope", args.IssueCreateScope},
 		{"nativeRemovalStep", args.NativeRemovalStep},
 		{"legionStateTokens", len(args.LegionStateTokens) > 0},
@@ -1603,6 +1698,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"cancelAppId", args.CancelAppId != ""},
 		{"cancelAppPrivateKeySecretName", args.CancelAppPrivateKeySecretName != ""},
 		{"cancelAppPrivateKeySecretKey", args.CancelAppPrivateKeySecretKey != ""},
+		{"eventStore", args.EventStore != nil},
 	}, dispatchDatabaseInputs(args), []dispatchInput{
 		{"databaseName", args.DatabaseName != nil},
 		{"databaseUser", args.DatabaseUser != nil},
@@ -1617,6 +1713,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"listenerReplicas", args.ListenerReplicas != nil},
 		{"preStopSeconds", args.PreStopSeconds != nil},
 		{"terminationGracePeriodSeconds", args.TerminationGracePeriodSeconds != nil},
+		{"connectionBudget", args.ConnectionBudget != nil},
 		{"natsInCluster", args.NatsInCluster != nil},
 		{"natsReplicas", args.NatsReplicas != nil},
 		{"streamMaxBytes", args.StreamMaxBytes != nil},
@@ -1932,6 +2029,22 @@ func refuseDispatchTrustedProxyRanges(args *DispatchArgs) error {
 			return core.InputErrorf("trustedProxyRanges", "trustedProxyRanges[%d] %q must be written as the network it names, %s", i, cidr, prefix.Masked())
 		case errors.Is(err, netaddr.ErrRangeEveryPeer):
 			return core.InputErrorf("trustedProxyRanges", "trustedProxyRanges[%d] %q trusts every peer's X-Forwarded-For, so any caller would pick the address it is logged and rate limited by: name the proxies' own ranges, such as 130.211.0.0/22", i, cidr)
+		}
+	}
+	return nil
+}
+
+// refuseDispatchParentStatusRuleProjects judges parentStatusRuleProjects, which every mode that
+// runs the app takes, so no pod is rendered with a list its boot refuses (parentStatusRuleProjects
+// in packages/envoy/cmd/dispatch/boot_config_features.go): each entry must be a project key as
+// written. The boot trims each key and splits the setting at commas, so an entry with whitespace
+// around its key or holding a comma is refused too, and the list renders the keys as given. Each
+// refusal is a core.InputError naming the input, whose message names the entry by its index;
+// dispatchSeededInput has refused a seed in any entry already, so a refusal may quote one.
+func refuseDispatchParentStatusRuleProjects(args *DispatchArgs) error {
+	for i, key := range args.ParentStatusRuleProjects {
+		if !dispatchProjectKey.MatchString(key) {
+			return core.InputErrorf("parentStatusRuleProjects", "parentStatusRuleProjects[%d] %q is not a project key: %s", i, key, contracts.ProjectKeyRule)
 		}
 	}
 	return nil
@@ -2627,6 +2740,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if err := refuseDispatchTrustedProxyRanges(args); err != nil {
 		return dispatchSettings{}, err
 	}
+	if err := refuseDispatchParentStatusRuleProjects(args); err != nil {
+		return dispatchSettings{}, err
+	}
 	// The app's two images, which the app's pod runs in either mode: they belong to no group, so
 	// every consumer sets both and neither refusal trails a clause. The front door's two are the
 	// tailnet group's, held to this same digest rule by that group's own function.
@@ -2808,6 +2924,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if err != nil {
 		return dispatchSettings{}, err
 	}
+	if err := refuseDispatchEventStore(args.EventStore); err != nil {
+		return dispatchSettings{}, err
+	}
 
 	s := dispatchSettings{
 		frontDoor:       frontDoor,
@@ -2835,7 +2954,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	// (dispatchDomainName, workspaceDomainRule).
 	s.signIn.domain = strings.TrimSpace(args.SignInDomain)
 	s.signInOutside = args.SignInOutside
-	s.parentStatusRule = args.ParentStatusRule
+	s.parentStatusRuleProjects = args.ParentStatusRuleProjects
 	s.issueCreateScope = args.IssueCreateScope
 	s.nativeRemovalStep = args.NativeRemovalStep
 	if s.legionStateTokens, s.legionStateTokenURLs, err = dispatchLegionStateTokens(args.LegionStateTokens); err != nil {
@@ -2876,6 +2995,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	}
 	s.mergeGroupCancel = mergeGroupCancel
 	s.azure = azure
+	s.eventStore = args.EventStore != nil
 	if args.DatabaseVersion != nil {
 		if *args.DatabaseVersion == "" {
 			return dispatchSettings{}, core.InputErrorf("databaseVersion", "databaseVersion is empty; leave it unset for %s", defaultDispatchDatabaseVersion)
@@ -2960,6 +3080,11 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, err
 	}
 	if s.preStopSeconds, s.graceSeconds, err = newDispatchDrain(args); err != nil {
+		return dispatchSettings{}, err
+	}
+	// The budget counts the app's pods by the replicas and the update rule resolved above, the
+	// ones its Deployment renders with (dispatchStrategyFor, heldReplacement).
+	if s.connectionBudget, err = newDispatchConnectionBudget(args, s.replicas, s.replaceUnderHold); err != nil {
 		return dispatchSettings{}, err
 	}
 	if s.disruption, err = newDispatchDisruption(args, s.replicas, s.frontDoorReplicas, s.listenerReplicas); err != nil {

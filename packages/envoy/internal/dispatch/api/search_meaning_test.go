@@ -357,9 +357,9 @@ func TestSearchStaysNonDegradedWhileEmbedqueueIsThrottled(t *testing.T) {
 // a reading of the machine's clock, which a shared runner's load moves as much as the search's own
 // work, so only this twin holds it; that each search answers at all while the drain is held is
 // the row above's, which every run proves.
+//
+//nolint:paralleltest // it holds each search's time on the machine's clock to a second, which the load of the package's parallel tests could push past.
 func TestSearchAnswersWithinASecondWhileEmbedqueueIsThrottled(t *testing.T) {
-	// Not parallel: it holds each search's time on the machine's clock to a second, which the load
-	// of the package's parallel tests could push past.
 	benchtime.TimedRow(t, os.Getenv(benchtime.TimingEnv), searchWhileEmbedqueueIsThrottled)
 }
 
@@ -1297,12 +1297,18 @@ func crowdOneItemsWindows(
 	t *testing.T, database *store.Store, embedder embed.Embedder, kind, owner, project string, rows int, vector []float32,
 ) {
 	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `
+	// The insert writes rows embeddings at once, with the HNSW upkeep of each, a fixture of a size
+	// no production statement writes, so it runs with the statement_timeout off in a transaction
+	// of its own, which the role's default would otherwise cut on a busy runner.
+	if err := storetest.WithoutStatementTimeout(context.Background(), database.Pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(context.Background(), `
 		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers, project_key)
 		select $6, $5 || '#c' || n, 'another window of one item',
 		       md5(n::text), md5(n::text), $1, $2::vector, now(), array['b1'], $3
 		from generate_series(1, $4) n
-	`, embedder.Identity(), embed.Literal(vector), project, rows, owner, searchMeaningArmKinds[kind]); err != nil {
+	`, embedder.Identity(), embed.Literal(vector), project, rows, owner, searchMeaningArmKinds[kind])
+		return err
+	}); err != nil {
 		t.Fatalf("write %d windows of %s %s: %v", rows, kind, owner, err)
 	}
 }
@@ -1586,9 +1592,9 @@ func TestAProjectScopedSearchDoesNotWaitOutTheStatementBoundForALockedProgressRo
 // answers within 5 s on the machine's clock, which a search that waits out the 15 s statement
 // bound cannot. That reading is a shared runner's load as much as the search's own work, so only
 // this twin holds it; which bound ended the read is the row above's, which every run checks.
+//
+//nolint:paralleltest // it holds the search's time on the machine's clock to 5 s, which the load of the package's parallel tests could push past.
 func TestAProjectScopedSearchBehindALockedProgressRowAnswersInsideItsLockBound(t *testing.T) {
-	// Not parallel: it holds the search's time on the machine's clock to 5 s, which the load of the
-	// package's parallel tests could push past.
 	benchtime.TimedRow(t, os.Getenv(benchtime.TimingEnv), scopedSearchBehindALockedProgressRow)
 }
 

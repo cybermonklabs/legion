@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -231,42 +232,84 @@ type artifact struct {
 func (c *apiClient) artifacts(ctx context.Context, repo string, run int64) ([]artifact, error) {
 	return pageList[artifact](ctx, c, fmt.Sprintf("/repos/%s/actions/runs/%d/artifacts", repo, run), "artifacts")
 }
+
+// artifactLimit bounds an artifact archive, which artifactArchive keeps on disk while it is read.
+// A staging leg's bazel-bep- archive can hold the leg's test logs beside the BEP: run
+// 50909085889's bazel-bep-test-arm64-1 (artifact 17486897523) was 158,258,774 bytes, its
+// ordinary/bep.json 1,607,441. 2 GiB is thirteen times that, and still refuses a runaway download
+// before it fills a box's disk. It is a variable only so a test can stream past a smaller bound.
+var artifactLimit int64 = 2 << 30
+
+// artifactArchive downloads artifact a's zip archive to a temporary file, at most artifactLimit
+// bytes, and calls read with the archive. The file is unlinked as soon as it is created, so its
+// blocks are freed when it is closed, however the process ends; read must not keep the archive or
+// its entries.
+func (c *apiClient) artifactArchive(ctx context.Context, repo string, a artifact, read func(*zip.Reader) error) error {
+	resp, sent, err := c.respond(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/actions/artifacts/%d/zip", repo, a.ID), nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.ContentLength > artifactLimit {
+		return fmt.Errorf("artifact %s (%d) is %d bytes, exceeds %d-byte limit", a.Name, a.ID, resp.ContentLength, artifactLimit)
+	}
+	file, err := os.CreateTemp("", "merge-bot-check-artifact-*.zip")
+	if err != nil {
+		return fmt.Errorf("artifact %s (%d): no temporary file: %w", a.Name, a.ID, err)
+	}
+	defer func() { _ = file.Close() }()
+	if err := os.Remove(file.Name()); err != nil {
+		return fmt.Errorf("artifact %s (%d): temporary file not removable: %w", a.Name, a.ID, err)
+	}
+	size, err := io.Copy(file, io.LimitReader(resp.Body, artifactLimit+1))
+	if err != nil {
+		return fmt.Errorf("GitHub %s: download to a temporary file stopped after %d bytes", sent, size)
+	}
+	if size > artifactLimit {
+		return fmt.Errorf("artifact %s (%d) is more than %d bytes, exceeds the limit", a.Name, a.ID, artifactLimit)
+	}
+	z, err := zip.NewReader(file, size)
+	if err != nil {
+		return fmt.Errorf("artifact %s: invalid zip", a.Name)
+	}
+	return read(z)
+}
+
 func (c *apiClient) artifactFile(ctx context.Context, repo string, a artifact, name string) ([]byte, error) {
 	if a.Expired {
 		return nil, fmt.Errorf("artifact %s (%d) expired", a.Name, a.ID)
 	}
-	b, _, err := c.request(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/actions/artifacts/%d/zip", repo, a.ID), nil)
-	if err != nil {
-		return nil, err
-	}
-	z, err := zip.NewReader(bytes.NewReader(b), int64(len(b)))
-	if err != nil {
-		return nil, fmt.Errorf("artifact %s: invalid zip", a.Name)
-	}
-	// The bot reads either archive only when it holds that one file (delivery.ReadArtifactFile).
-	if (name == "main-record.json" || name == "failed-targets.json") && len(z.File) != 1 {
-		return nil, fmt.Errorf("%s archive must contain only %s", a.Name, name)
-	}
-	var found *zip.File
-	for _, f := range z.File {
-		if f.Name == name {
-			if found != nil {
-				return nil, fmt.Errorf("artifact %s has duplicate %s", a.Name, name)
-			}
-			found = f
+	var b []byte
+	err := c.artifactArchive(ctx, repo, a, func(z *zip.Reader) error {
+		// The bot reads either archive only when it holds that one file (delivery.ReadArtifactFile).
+		if (name == "main-record.json" || name == "failed-targets.json") && len(z.File) != 1 {
+			return fmt.Errorf("%s archive must contain only %s", a.Name, name)
 		}
-	}
-	if found == nil {
-		return nil, fmt.Errorf("artifact %s lacks %s", a.Name, name)
-	}
-	f, err := found.Open()
+		var found *zip.File
+		for _, f := range z.File {
+			if f.Name == name {
+				if found != nil {
+					return fmt.Errorf("artifact %s has duplicate %s", a.Name, name)
+				}
+				found = f
+			}
+		}
+		if found == nil {
+			return fmt.Errorf("artifact %s lacks %s", a.Name, name)
+		}
+		f, err := found.Open()
+		if err != nil {
+			return err
+		}
+		defer func() { _ = f.Close() }()
+		b, err = io.ReadAll(io.LimitReader(f, inputLimit+1))
+		if err != nil || len(b) > inputLimit {
+			return fmt.Errorf("artifact %s: unreadable %s", a.Name, name)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	defer func() { _ = f.Close() }()
-	b, err = io.ReadAll(io.LimitReader(f, inputLimit+1))
-	if err != nil || len(b) > inputLimit {
-		return nil, fmt.Errorf("artifact %s: unreadable %s", a.Name, name)
 	}
 	return b, nil
 }

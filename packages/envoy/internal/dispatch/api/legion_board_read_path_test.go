@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // What checks k2 of dispatch://INFRA-2915 and k23 of dispatch://INFRA-2916 hold the board's read
@@ -126,7 +127,7 @@ func TestTheBoardsFactsReadIsAnIndexReadOfIssueFacts(t *testing.T) {
 	handler, database, fixture := boardAtInfraSize(t, testServerOptions{store: storetest.TracedStore(t, storetest.Open(t), log)})
 	target := "/api/v1/projects/" + fixture.Project + "/legion/board"
 	analyzeFacts := func() {
-		if _, err := database.Pool.Exec(t.Context(), `analyze issue_facts`); err != nil {
+		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `analyze issue_facts`); err != nil {
 			t.Fatalf("analyze issue_facts: %v", err)
 		}
 	}
@@ -292,13 +293,13 @@ func boardReadLiterals(t *testing.T, database *store.Store, args []any) (types, 
 // at the rig's 42 open rows the shape above costs a few milliseconds at most, which a loaded
 // machine's noise hides, so a bound would trip on load and never on the shape. k14 measures the
 // two reads' time at root R14's size.
+//
+//nolint:paralleltest // the medians it records compare the wall-clock cost of the two plan modes, which the package's parallel tests would share the machine with.
 func TestTheBoardsFactsReadUnderAGenericPlanStaysWithinItsBudget(t *testing.T) {
-	// Not parallel: the medians it records compare the wall-clock cost of the two plan modes, which
-	// the package's parallel tests would share the machine with.
 	log := &statementLog{}
 	handler, database, fixture := boardAtInfraSize(t, testServerOptions{store: storetest.TracedStore(t, storetest.Open(t), log)})
 	ctx := t.Context()
-	if _, err := database.Pool.Exec(ctx, `analyze issue_facts`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze issue_facts`); err != nil {
 		t.Fatalf("analyze issue_facts: %v", err)
 	}
 	log.reset()
@@ -556,9 +557,9 @@ const boardWarmReads = 10
 // cache of its own empty. Each read's time is recorded beside its statements and held to no
 // bound: one sample of each after a loaded machine's other work says nothing of the order of
 // either, and k14 measures the read's time at root R14's size.
+//
+//nolint:paralleltest // it records the wall-clock time of a warm read and of a fresh process's first read, which the package's parallel tests would share the machine with.
 func TestAFreshProcessFirstBoardReadIsAsFastAsAWarmOne(t *testing.T) {
-	// Not parallel: it records the wall-clock time of a warm read and of a fresh process's first
-	// read, which the package's parallel tests would share the machine with.
 	warmLog, freshLog := &statementLog{}, &statementLog{}
 	handler, database, fixture := boardAtInfraSize(t, testServerOptions{store: storetest.TracedStore(t, storetest.Open(t), warmLog)})
 	target := "/api/v1/projects/" + fixture.Project + "/legion/board"

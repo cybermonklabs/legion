@@ -23,8 +23,9 @@ import (
 // ends with.
 //
 // The named revert: drop the hint note from Provider.writeError, and neither line names a hint.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestARefusedTradesLineNamesItsHint(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	f := newExchangeFixture(t, func(*oauth.Config) {})

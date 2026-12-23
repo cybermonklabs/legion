@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // The environment of TestAsOfMeaningCostOnASyntheticCorpus: the database it builds the corpus in
@@ -265,11 +266,9 @@ var asOfSyntheticQueries = []string{"issue", "dispatch", "snapshot token", "wibb
 // DISPATCH_ASOF_SYNTHETIC_URL names a database the operator makes for it, this test alone reads
 // the variable, no workflow or test command of the repository sets it, and a read stopped at
 // asOfCostCap is a row of the record, never a failure.
+//
+//nolint:paralleltest // it times reads with a wall clock, and the clock, the cores and Postgres's shared buffers are the whole process's and server's, which the package's parallel tests use at the same time. It runs only where DISPATCH_ASOF_SYNTHETIC_URL is set, which CI never sets, and the marker holds all the same.
 func TestAsOfMeaningCostOnASyntheticCorpus(t *testing.T) {
-	// Not parallel: it times reads with a wall clock, and the clock, the cores and Postgres's shared
-	// buffers are the whole process's and server's, which the package's parallel tests use at the
-	// same time. It runs only where DISPATCH_ASOF_SYNTHETIC_URL is set, which CI never sets, and the
-	// marker holds all the same.
 	databaseURL := os.Getenv(asOfSyntheticURLEnv)
 	if databaseURL == "" {
 		t.Skip(asOfSyntheticURLEnv + " must name an empty database on a server with pgvector " +
@@ -578,7 +577,7 @@ func buildAsOfSyntheticCorpus(t *testing.T, database *store.Store, counts asOfSy
 	if err != nil {
 		t.Fatalf("record the destinations of the answers: %v", err)
 	}
-	if _, err := database.Pool.Exec(ctx, `vacuum analyze public.events`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum analyze public.events`); err != nil {
 		t.Fatalf("vacuum the events: %v", err)
 	}
 	t.Logf("recorded the topic of the session that opened each ask as the published destination of its answer (%d events)",
@@ -587,7 +586,7 @@ func buildAsOfSyntheticCorpus(t *testing.T, database *store.Store, counts asOfSy
 
 	started = time.Now()
 	fillTextVersionsPast(t, database, asof.CutAt(time.UnixMicro(corpus.newest)))
-	if _, err := database.Pool.Exec(ctx, `vacuum analyze public.search_text_versions`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum analyze public.search_text_versions`); err != nil {
 		t.Fatalf("vacuum the keyword table: %v", err)
 	}
 	steps = append(steps, fmt.Sprintf("fill %v", time.Since(started).Round(time.Millisecond)))
@@ -635,6 +634,23 @@ func asOfSyntheticFinish(t *testing.T, database *store.Store, memory string, wor
 		memory, strconv.Itoa(workers)); err != nil {
 		t.Fatalf("set the memory and the workers of the builds of the vector indexes: %v", err)
 	}
+	// These HNSW builds prepare the synthetic corpus, not the searches under test, and can
+	// outlast the role's default on a busy machine. Three use CREATE INDEX CONCURRENTLY, so
+	// the transaction-local fixture helper cannot wrap them. Restore this connection's
+	// bound before release, including when a build fails; the searches keep the role default.
+	before := storetest.StatementTimeoutIn(t, conn, "before the synthetic vector index builds")
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if _, err := conn.Exec(cleanup, `select set_config('statement_timeout', $1, false)`,
+			strconv.FormatInt(before.Milliseconds(), 10)); err != nil {
+			t.Errorf("restore statement_timeout after the synthetic vector index builds: %v", err)
+			_ = conn.Conn().Close(cleanup)
+		}
+	}()
+	if _, err := conn.Exec(ctx, `set statement_timeout = 0`); err != nil {
+		t.Fatalf("turn off statement_timeout for the synthetic vector index builds: %v", err)
+	}
 	var steps []string
 	for _, index := range asOfSyntheticVectorIndexes {
 		var present bool
@@ -656,7 +672,7 @@ func asOfSyntheticFinish(t *testing.T, database *store.Store, memory string, wor
 		t.Fatalf("reset the settings of the builds of the vector indexes: %v", err)
 	}
 	started := time.Now()
-	if _, err := database.Pool.Exec(ctx, `vacuum analyze public.embeddings`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum analyze public.embeddings`); err != nil {
 		t.Fatalf("vacuum embeddings: %v", err)
 	}
 	return append(steps, fmt.Sprintf("vacuum of embeddings %v", time.Since(started).Round(time.Millisecond)))

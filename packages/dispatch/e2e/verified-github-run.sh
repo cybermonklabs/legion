@@ -1,15 +1,13 @@
 #!/usr/bin/env bash
 # //packages/dispatch:e2e_verified_github: the verified GitHub rows in the two-process OIDC profile.
-# UI and ACCOUNT run in one Playwright run, then CACHE in a second with DISPATCH_E2E_GITHUB_EVENTS=1,
-# which gives both servers the stack's JetStream and the Postgres notification relay. Each run lists
-# its rows with --list first, so a row a selection drops is seen rather than missing; each runs
-# Chromium with one worker and retries no row.
+# The UI and account rows run beside the cache rows. Each has its own stack and one worker.
+# Only the cache stack needs JetStream and the Postgres notification relay
+# (DISPATCH_E2E_GITHUB_EVENTS=1). List both sets of rows first; neither retries a row.
 #
 # Each stack's Postgres starts from the PostgreSQL 18 tree the target declares: its tool sets PGBIN
 # (bazel/tools/defs.bzl, postgresql_server), which this script hands the harness as
-# DISPATCH_E2E_PG_BIN (e2e/harness-postgres.ts's binaries provider). Each run writes its traces under
-# a directory of its own beneath the target's undeclared outputs, so the second run empties nothing
-# of the first's.
+# DISPATCH_E2E_PG_BIN (e2e/harness-postgres.ts's binaries provider). The traces and reports of
+# each run have their own directories, so neither Playwright process can overwrite the other's.
 #
 # Each run's Chromium preloads e2e/chromium-netlink.c, as every Chromium of the browser suite does
 # (e2e/chromium-network.ts). The target's sandbox has a loopback alone, where Chromium would read
@@ -35,7 +33,33 @@ ui=(e2e/github-line-snippets.e2e.ts e2e/github-account-link.multiprocess.e2e.ts)
 cache=(e2e/github-snippet-cache.multiprocess.e2e.ts)
 
 export DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc
-run --list "${ui[@]}"
-run --output "$output/ui" "${ui[@]}"
-DISPATCH_E2E_GITHUB_EVENTS=1 run --list "${cache[@]}"
-DISPATCH_E2E_GITHUB_EVENTS=1 run --output "$output/cache" "${cache[@]}"
+TEST_UNDECLARED_OUTPUTS_DIR= run --list "${ui[@]}"
+DISPATCH_E2E_GITHUB_EVENTS=1 TEST_UNDECLARED_OUTPUTS_DIR= run --list "${cache[@]}"
+
+ui_report=${TEST_UNDECLARED_OUTPUTS_DIR:+$TEST_UNDECLARED_OUTPUTS_DIR/ui}
+cache_report=${TEST_UNDECLARED_OUTPUTS_DIR:+$TEST_UNDECLARED_OUTPUTS_DIR/cache}
+if [[ -n $ui_report ]]; then
+  mkdir -p "$ui_report" "$cache_report"
+fi
+
+# Keep each run's list reporter readable instead of interleaving the two processes' output.
+# Print the buffered output on every exit, including a Bazel timeout's termination signal.
+log=$(mktemp)
+trap 'cat -- "$log"; rm -f -- "$log"' EXIT
+TEST_UNDECLARED_OUTPUTS_DIR=$ui_report run --output "$output/ui" "${ui[@]}" >"$log" 2>&1 &
+ui_pid=$!
+cache_rc=0
+DISPATCH_E2E_GITHUB_EVENTS=1 TEST_UNDECLARED_OUTPUTS_DIR=$cache_report run \
+  --output "$output/cache" "${cache[@]}" || cache_rc=$?
+ui_rc=0
+wait "$ui_pid" || ui_rc=$?
+
+# The Bazel report reader expects this name at the root. Keep both reports in their own
+# directories. Publish the UI report if that run fails; otherwise publish the cache report.
+if [[ -n $ui_report ]]; then
+  report=$cache_report/playwright-report.json
+  if ((ui_rc != 0)); then report=$ui_report/playwright-report.json; fi
+  if [[ -f $report ]]; then cp "$report" "$TEST_UNDECLARED_OUTPUTS_DIR/playwright-report.json"; fi
+fi
+if ((ui_rc != 0)); then exit "$ui_rc"; fi
+exit "$cache_rc"

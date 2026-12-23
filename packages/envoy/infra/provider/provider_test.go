@@ -39,6 +39,9 @@ type property struct {
 		Type string `json:"type"`
 		Ref  string `json:"$ref"`
 	} `json:"items"`
+	AdditionalProperties struct {
+		Type string `json:"type"`
+	} `json:"additionalProperties"`
 }
 
 // schema is the part of the plugin's schema the tests read.
@@ -86,7 +89,7 @@ func TestSchemaTypes(t *testing.T) {
 		"envoy-infra:gcp:NatsUser", "envoy-infra:gcp:Permissions", "envoy-infra:gcp:HubListener", "envoy-infra:gcp:SessionUser",
 		"envoy-infra:gcp:ClusteredHubTailnet", "envoy-infra:gcp:ClusteredHubListener", "envoy-infra:gcp:ClusteredHubRouteAuthorization", "envoy-infra:gcp:ClusteredHubWebsocket",
 		"envoy-infra:gcp:TailnetIdentity",
-		"envoy-infra:gcp:DispatchCluster", "envoy-infra:gcp:DispatchLegionStateToken",
+		"envoy-infra:gcp:DispatchCluster", "envoy-infra:gcp:DispatchConnectionBudget", "envoy-infra:gcp:DispatchLegionStateToken", "envoy-infra:gcp:DispatchProcess", "envoy-infra:gcp:DispatchEventStore",
 		"envoy-infra:aws:DispatchPeer", "envoy-infra:aws:DispatchDatabaseServer", "envoy-infra:aws:DispatchListener",
 		"envoy-infra:aws:DispatchTailnet", "envoy-infra:aws:DispatchPrivateDns", "envoy-infra:aws:DispatchSignIn",
 		"envoy-infra:aws:DispatchBroker",
@@ -172,6 +175,9 @@ func TestSchemaServesTheNatsHubComponentWithASecretAuthKey(t *testing.T) {
 	require.Contains(t, user.Properties, "dispatchMachineId")
 	require.Contains(t, user.Properties, "listenerMachineId")
 	require.Equal(t, "boolean", user.Properties["daemon"].Type)
+	// clickHouse is one kind among the others, so a user that names another kind leaves it unset.
+	require.Equal(t, "boolean", user.Properties["clickHouse"].Type)
+	require.NotContains(t, user.Required, "clickHouse")
 	// githubWebhook goes with listenerMachineId alone, so the schema takes it as an optional flag.
 	require.Equal(t, "boolean", user.Properties["githubWebhook"].Type)
 	require.NotContains(t, user.Required, "githubWebhook")
@@ -421,6 +427,29 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 		require.Equal(t, "string", cluster.Properties[field].Type, field)
 	}
 	require.ElementsMatch(t, []string{"name", "location"}, cluster.Required)
+	// connectionBudget, the instance's connections and each Dispatch role's and process's share of
+	// them, is an optional object, not secret, of plain values a consumer's configuration knows:
+	// two integers, a map from a role's name to its integer budget, and a list of processes, each
+	// a kind with two integers. Each type is named, for the reason DispatchCluster is.
+	connectionBudget := dispatch.InputProperties["connectionBudget"]
+	require.Equal(t, "#/types/envoy-infra:gcp:DispatchConnectionBudget", connectionBudget.Ref)
+	require.False(t, connectionBudget.Secret)
+	require.NotContains(t, dispatch.RequiredInputs, "connectionBudget")
+	budget := s.Types["envoy-infra:gcp:DispatchConnectionBudget"]
+	require.ElementsMatch(t, []string{"maxConnections", "otherDatabases", "roles", "otherProcesses"}, slices.Collect(maps.Keys(budget.Properties)))
+	require.Equal(t, "integer", budget.Properties["maxConnections"].Type)
+	require.Equal(t, "integer", budget.Properties["otherDatabases"].Type)
+	require.Equal(t, "object", budget.Properties["roles"].Type)
+	require.Equal(t, "integer", budget.Properties["roles"].AdditionalProperties.Type)
+	require.Equal(t, "array", budget.Properties["otherProcesses"].Type)
+	require.Equal(t, "#/types/envoy-infra:gcp:DispatchProcess", budget.Properties["otherProcesses"].Items.Ref)
+	require.ElementsMatch(t, []string{"maxConnections", "otherDatabases", "roles"}, budget.Required)
+	process := s.Types["envoy-infra:gcp:DispatchProcess"]
+	require.ElementsMatch(t, []string{"kind", "count", "connections"}, slices.Collect(maps.Keys(process.Properties)))
+	require.Equal(t, "string", process.Properties["kind"].Type)
+	require.Equal(t, "integer", process.Properties["count"].Type)
+	require.Equal(t, "integer", process.Properties["connections"].Type)
+	require.ElementsMatch(t, []string{"kind", "count", "connections"}, process.Required)
 	// existingDatabaseInstance, the connection name of a Cloud SQL instance the component does not
 	// make, is an optional string Input, neither plain nor secret: a consumer takes it from another
 	// resource or stack (its replica's connectionName), and the component checks it for a seed
@@ -468,6 +497,23 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.False(t, databasePassword.Plain)
 	require.True(t, databasePassword.Secret)
 	require.NotContains(t, dispatch.RequiredInputs, "databasePassword")
+	// eventStore, the ClickHouse Dispatch applies the event schema to, is an optional object, not
+	// secret, of type gcp:DispatchEventStore, whose three fields a consumer takes from the store's
+	// own outputs: url and schemaUser string Inputs, neither plain nor secret, and schemaPassword a
+	// secret string Input, all three required once the object is set (gcp's
+	// TestConstructTakesTheEventStoreFromAnotherResource).
+	eventStore := dispatch.InputProperties["eventStore"]
+	require.Equal(t, "#/types/envoy-infra:gcp:DispatchEventStore", eventStore.Ref)
+	require.False(t, eventStore.Secret)
+	require.NotContains(t, dispatch.RequiredInputs, "eventStore")
+	store := s.Types["envoy-infra:gcp:DispatchEventStore"]
+	require.ElementsMatch(t, []string{"url", "schemaUser", "schemaPassword"}, slices.Collect(maps.Keys(store.Properties)))
+	require.ElementsMatch(t, []string{"url", "schemaUser", "schemaPassword"}, store.Required)
+	for field, secret := range map[string]bool{"url": false, "schemaUser": false, "schemaPassword": true} {
+		require.Equal(t, "string", store.Properties[field].Type, field)
+		require.False(t, store.Properties[field].Plain, field)
+		require.Equal(t, secret, store.Properties[field].Secret, field)
+	}
 	// region and hostname, which name every cloud resource, are the only inputs the schema
 	// requires: every other input configures Dispatch itself, which clusterOnly does not build.
 	require.ElementsMatch(t, []string{"region", "hostname"}, dispatch.RequiredInputs)

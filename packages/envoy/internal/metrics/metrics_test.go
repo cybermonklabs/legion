@@ -64,6 +64,38 @@ func TestANilGaugeTakesASetAndStoresNothing(t *testing.T) {
 	}
 }
 
+// A declared counter writes its sample line at 0 from its declaration on, a labelled series as
+// well as a bare one, where a counter nothing declared writes its HELP and TYPE lines and no
+// sample until its first increment, which Add(0) is not. A later increment counts from that 0,
+// and a second declaration resets nothing. A nil counter takes a declaration as it takes an add.
+func TestADeclaredCounterReadsZeroBeforeItsFirstIncrement(t *testing.T) {
+	var unset *Counter
+	unset.Declare()
+	r := New()
+	declared := r.NewCounter("envoy_test_declared_total", "Writes the test counts")
+	declared.Declare()
+	labelled := r.NewCounter("envoy_test_labelled_total", "Writes the test counts by kind")
+	labelled.Declare([2]string{"kind", "repair"})
+	r.NewCounter("envoy_test_undeclared_total", "Writes the test never declares").Add(0)
+	const help = "# HELP envoy_test_declared_total Writes the test counts\n" +
+		"# TYPE envoy_test_declared_total counter\n"
+	const labelledHelp = "# HELP envoy_test_labelled_total Writes the test counts by kind\n" +
+		"# TYPE envoy_test_labelled_total counter\n"
+	const undeclared = "# HELP envoy_test_undeclared_total Writes the test never declares\n" +
+		"# TYPE envoy_test_undeclared_total counter\n"
+	if body, want := scrape(t, r), help+"envoy_test_declared_total 0\n"+
+		labelledHelp+`envoy_test_labelled_total{kind="repair"} 0`+"\n"+undeclared; body != want {
+		t.Fatalf("before any increment the scrape reads\n%s\nwant\n%s", body, want)
+	}
+	declared.Inc()
+	declared.Declare()
+	labelled.Inc([2]string{"kind", "repair"})
+	if body, want := scrape(t, r), help+"envoy_test_declared_total 1\n"+
+		labelledHelp+`envoy_test_labelled_total{kind="repair"} 1`+"\n"+undeclared; body != want {
+		t.Fatalf("after one increment of each declared series the scrape reads\n%s\nwant\n%s", body, want)
+	}
+}
+
 // A float gauge writes each value its function computes at the scrape as the text format writes a
 // float: a fraction as it is, a value that is not a number as NaN, never as a zero, and the
 // infinities as +Inf and -Inf. An int64 gauge beside it keeps its integer sample.
@@ -221,6 +253,45 @@ func TestAPlainLabelValueIsWrittenAsItIs(t *testing.T) {
 		"envoy_consumer_pending 5\n"
 	if body := scrape(t, r); body != want {
 		t.Fatalf("the scrape reads\n%s\nwant\n%s", body, want)
+	}
+}
+
+// A seconds counter renders each series it bound in seconds with three decimals, from the first
+// scrape on, as a counter: a series bound and never added to reads 0.000, 1500 milliseconds read
+// 1.500, a negative add is dropped, and an add to a bound series allocates nothing. A nil series
+// takes an add and counts nothing, as a nil counter does.
+func TestASecondsCounterRendersItsSeriesInSecondsAsACounter(t *testing.T) {
+	r := New()
+	charged := r.NewSecondsCounter("envoy_test_charged_seconds_total", "Seconds the test charges")
+	person := charged.Series([2]string{"caller_kind", "person"})
+	address := charged.Series([2]string{"caller_kind", "address"})
+	const header = "# HELP envoy_test_charged_seconds_total Seconds the test charges\n" +
+		"# TYPE envoy_test_charged_seconds_total counter\n"
+	if body, want := scrape(t, r), header+
+		`envoy_test_charged_seconds_total{caller_kind="address"} 0.000`+"\n"+
+		`envoy_test_charged_seconds_total{caller_kind="person"} 0.000`+"\n"; body != want {
+		t.Fatalf("the first scrape reads %q; want %q", body, want)
+	}
+
+	person.AddMilliseconds(1500)
+	person.AddMilliseconds(-40)
+	address.AddMilliseconds(7)
+	if again := charged.Series([2]string{"caller_kind", "person"}); again != person {
+		t.Fatal("binding the person series again gave another series")
+	}
+	var unset *SecondsSeries
+	unset.AddMilliseconds(5)
+	if body, want := scrape(t, r), header+
+		`envoy_test_charged_seconds_total{caller_kind="address"} 0.007`+"\n"+
+		`envoy_test_charged_seconds_total{caller_kind="person"} 1.500`+"\n"; body != want {
+		t.Fatalf("after 1500 ms to person, -40 ms to person and 7 ms to address, the scrape reads %q; want %q", body, want)
+	}
+	if text := string(r.Text("envoy_test_charged_seconds_total")); !strings.Contains(text, `{caller_kind="person"} 1.500`+"\n") {
+		t.Errorf("Text of the counter reads %q, want its person series at 1.500", text)
+	}
+
+	if allocations := testing.AllocsPerRun(100, func() { person.AddMilliseconds(3) }); allocations != 0 {
+		t.Errorf("an add to a bound series allocated %v times, want 0", allocations)
 	}
 }
 

@@ -87,9 +87,9 @@ var sessionTitlesSliceVersions = []int{20261117100008, 20261117100010, 202611171
 // sessionTitlesScaleBound. Each run prints one line that starts `session-titles-scale:` and names
 // every number its verdict rests on, on standard output, so a reader of the Job's log judges the
 // run from that line.
+//
+//nolint:paralleltest // it holds the boot's migrations and fill to a wall-clock bound (sessionTitlesScaleBound, 60 s), which the load of the package's parallel tests would distort.
 func TestSessionTitlesBootScale(t *testing.T) {
-	// Not parallel: it holds the boot's migrations and fill to a wall-clock bound
-	// (sessionTitlesScaleBound, 60 s), which the load of the package's parallel tests would distort.
 	server := os.Getenv(sessionTitlesScaleURLEnv)
 	if server == "" {
 		t.Skip(sessionTitlesScaleURLEnv + " is unset: it must name a Postgres server this test may create and drop " +
@@ -149,10 +149,13 @@ func runSessionTitlesBootScale(t *testing.T, admin url.URL, newest, floor, load 
 
 	// 3. The state autovacuum leaves production's tables in, written to disk before the span.
 	started = time.Now()
-	for _, statement := range []string{`vacuum (analyze) events`, `vacuum (analyze) issues`, `checkpoint`} {
-		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+	for _, statement := range []string{`vacuum (analyze) events`, `vacuum (analyze) issues`} {
+		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
+	}
+	if _, err := database.Pool.Exec(ctx, `checkpoint`); err != nil {
+		t.Fatalf("checkpoint: %v", err)
 	}
 	t.Logf("vacuumed, analyzed and checkpointed in %s", time.Since(started).Round(time.Millisecond))
 

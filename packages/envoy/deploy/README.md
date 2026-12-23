@@ -160,11 +160,12 @@ Signed Slack bodies that are malformed JSON or not top-level objects return 400 
 All other signed Slack objects except `url_verification` are stored, including `app_rate_limited`.
 Only an exact-case nonempty string `event_id` supplies an ID.
 Otherwise `SenderID` stays empty and the receipt token is `body` plus the first 28 lowercase-hex characters of sha256 of the complete raw body.
-Supplied IDs keep their existing 32-byte hex tokens and serialized receipts.
-Both token forms remain 32 bytes, with unchanged storage limits.
+Verified GitHub `status` requests from an integration with a valid App ID store that ID. Their `stat` token scopes the receipt to both its delivery ID and App ID.
+Other supplied IDs keep their existing 32-byte hex tokens and serialized receipts. All three token forms are 32 bytes, and storage limits are unchanged.
 Refusal logs use the body token in `sender_id` for missing-ID objects and signed invalid JSON, never the raw body.
-Before the receiver rollout starts or any receiver emits body-token receipts, every processor instance eligible to consume intake receipts must support this identity grammar and be ready.
+Before any receiver can emit body-token or App-scoped status receipts, every processor eligible to consume them must be ready and support both forms.
 Remove incompatible processor instances from the eligible consumers first; starting both rollouts together or comparing image source age does not establish compatibility.
+Before enabling traffic that can produce App-scoped status receipts, verify that no old receiver can serve new requests or finish in-flight requests, and that no old-format GitHub status receipt is pending, in flight, or held.
 
 Configure Cloud Run's startup probe to use HTTP/1.1 `GET /readyz` on the public port. Liveness (`GET /healthz`) stays up while the receiver waits for its first NATS connection.
 Scrape `/metrics` only on the separate observation port, which also serves both probes.

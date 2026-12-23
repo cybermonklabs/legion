@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // What R1 of dispatch://INFRA-5791 reads the priorities read at: 200 reads of each form on one
@@ -92,10 +93,9 @@ const (
 // TestThePrioritiesReadKeepsItsPlansWithAProjectNamed holds every statement of both forms to the
 // same ratio with the largest project named; this holds the statement each form sends with none,
 // which is what the pages send.
+//
+//nolint:paralleltest // it times reads with a wall clock and reads shared-buffer counts, and the clock, the cores and Postgres's shared buffers are the whole process's and server's, which the package's parallel tests use at the same time; it runs before them, alone.
 func TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan(t *testing.T) {
-	// Not parallel: it times reads with a wall clock and reads shared-buffer counts, and the
-	// clock, the cores and Postgres's shared buffers are the whole process's and server's, which
-	// the package's parallel tests use at the same time; it runs before them, alone.
 	corpus := seedPrioritiesReadCorpus(t)
 	t.Log(corpus.census)
 	corpus.census.hold(t)
@@ -368,7 +368,9 @@ func prioritiesReadSources(t *testing.T, corpus readCorpus, served prioritiesRea
 		}
 		moved[probe.value] = !bytes.Equal(after, before)
 	}
-	exec("vacuum priority_members after the probes", `vacuum priority_members`)
+	if err := testdb.ExecSetupMaintenance(ctx, corpus.database.Pool, `vacuum priority_members`); err != nil {
+		t.Fatalf("vacuum priority_members after the probes: %v", err)
+	}
 
 	var sourced prioritiesReadSourced
 	var fromTable int
