@@ -558,7 +558,7 @@ const (
 //     the connection down before the session read's send, which it then refused at once, the
 //     listener keeping no reconnect buffer. Only a holder the alphabet takes reaches that send, since
 //     nats.go refuses any other key first. The answer names no holder: Refresh hands on the error of
-//     a read it answered as it is (internal/session/registry.go:1863 and :1939-1940 at B 222d669e,
+//     a read it answered as it is (internal/session/registry.go:1863 and :1939-1940 at B ccd91893,
 //     :1864 and :1940-1941 at H), kvAnswer names the refusal "bus: " + ErrReconnecting
 //     (internal/bus/kv.go:554-556 and internal/bus/reconnecting.go:26 and :41 at both), the
 //     resolution prefixes "read role holder session: " (internal/roles/roles.go:167 at both), and the

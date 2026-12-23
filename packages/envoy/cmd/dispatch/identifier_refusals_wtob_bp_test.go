@@ -340,7 +340,7 @@ var wtobWB57Columns = []string{"first_at", "login", "session_id"}
 // tokens of the window's requests proved: each row is one TieSession inserted for such a session
 // and the token's person, at most one for a pair, first_at inside B's window
 // (recordSessionToken, api/broker_token.go:404,624-649; access.TieSession, access/store.go:706-723
-// at B ccd91893), and W's window holds none, since nothing outside W's and B 222d669e's tests calls
+// at B ccd91893), and W's window holds none, since nothing outside W's tests calls
 // TieSession. It answers the keys of the rows to take out.
 func wtobWB57Rows(wTables, bTables map[string][]r4TableRow, window identifierTimeWindow, proved map[string]bool) ([]string, error) {
 	if rows := wTables["session_owners"]; len(rows) > 0 {

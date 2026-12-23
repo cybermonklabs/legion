@@ -34,11 +34,11 @@ import (
 var identifierWToBListedMembers = []identifierWToBListedMember{
 	{Entry: "WB-10a", Table: "events", Member: "published_destinations"},
 	{Entry: "WB-12d", Table: "events", Member: "actor.act.session"},
-	// subscriptionRemovedPayload carries the removal's actor as by (api/subscribers.go:452-458 at
+	// subscriptionRemovedPayload carries the removal's actor as by (api/subscribers.go:453-459 at
 	// B), so the session B records in the actor's act is in the payload's copy too.
 	{Entry: "WB-12d", Table: "events", Member: "payload.by.act.session"},
 	// B records a person token's removal of its own session's subscription as that session, where W
-	// records the person, and a session actor's event does not notify (events/broker.go:634-644 at
+	// records the person, and a session actor's event does not notify (events/broker.go:661-671 at
 	// B); the payload's by copies the actor.
 	{Entry: "WB-12e", Table: "events", Member: "actor"},
 	{Entry: "WB-12e", Table: "events", Member: "notify"},
@@ -390,7 +390,7 @@ func (d *wtobFxData) value() map[string]any {
 }
 
 // event is the event an outbox envelope carries as its payload text (envelope,
-// outbox/publisher.go:1959-1989 at B), decoded, with the text.
+// outbox/publisher.go:1979-2018 at B), decoded, with the text.
 func (d *wtobFxData) event() (map[string]any, []byte, bool) {
 	text, ok := d.env["payload"].(string)
 	if !ok {
@@ -464,7 +464,7 @@ func wtobFxStreams(w, b map[string][]r4LogEntry, base string) []string {
 
 // wtobWB6eAnswer takes out the one interests read each B-created replay of a failed keyed
 // POST /api/v2/projects/{key}/architecture-syncs makes for its stored architecture.sync_failed
-// event (refreshWriteRecipients, api/write_recipients.go:505-534 at B), under replayStoredAnswer's
+// event (refreshWriteRecipients, api/write_recipients.go:526-555 at B), under replayStoredAnswer's
 // own conditions: a stored object's recipients are read on every repeat, a stored 204 or array's
 // only where the repeat carries the preference (api/request_keys.go:1534-1538 at B).
 func wtobWB6eAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
@@ -676,8 +676,8 @@ func wtobFxPairedEvents(w, b *identifierRequestEffectDelta) []r4TableRow {
 
 // wtobFxProjectSubject is the key-only subject and the project-keyed subject B's outbox publishes
 // an issue event on: an event of an issue alone whose project is the row's own or the issue's
-// stored one (selectEventDestinations and OwnerSubjects, outbox/publisher.go:1347-1351,1941-1946
-// at B, and the batch's coalesce(e.project_key, i.project_key), outbox/batch_read.go:147 at B).
+// stored one (selectEventDestinations and ownerSubjects, outbox/publisher.go:1347-1351,1957-1962
+// at B, and the batch's coalesce(e.project_key, i.project_key), outbox/batch_read.go:173 at B).
 func wtobFxProjectSubject(after map[string]any, projects map[string]string) (keyOnly, project string, ok bool) {
 	key, kind := wtobFxText(after["issue_key"]), wtobFxText(after["type"])
 	if key == "" || after["artifact_id"] != nil || kind == "" {
@@ -992,7 +992,7 @@ func wtobWB10aObservation(c *identifierWToBObservationCase, out *identifierWToBR
 const wtobFxStoredEnvelopes = "stored_envelopes"
 
 // wtobFxStoredCopies takes out of B's stored envelopes the project-keyed copy of each event of B's
-// observation whose published_destinations name one (outbox/publisher.go:1347-1351,1941-1946 and
+// observation whose published_destinations name one (outbox/publisher.go:1347-1351,1957-1962 and
 // outbox/batch.go:522,528 at B). There is exactly one envelope of the event on that subject, and
 // it is B's own key-only envelope of the event but for its subject, its topic, which is its own
 // subject, and its Nats-Msg-Id, which names the event on its own subject (bus.ForwardMsgID). The
@@ -1089,7 +1089,7 @@ func wtobWB10bAnswer(*identifierWToBCase, *identifierWToBRules) error { return n
 func wtobWB10bObservation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
 
 // wtobWB10cAnswer takes out B's one added listener call of an issue subscriber listing, its read of
-// the project-keyed interests (issueSubscriberBases, api/subscribers.go:245-265 at B). With that one
+// the project-keyed interests (issueSubscriberBases, api/subscribers.go:246-266 at B). With that one
 // call taken out the rest pair by position as W's do, so a shifted or changed call still fails.
 func wtobWB10cAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if !wtobFxRead(c.Request) || !identifierWToBRoute(c, "", "/api/v1/issues/{key}/subscribers", "/api/v2/issues/{key}/subscribers") {
@@ -1209,7 +1209,7 @@ type wtobFxRefusedWrite struct {
 // in a statement of its own after the write commits (api/request_keys.go:1779-1782 at B). The entry
 // holds for the object writes and the refusals under either preference, and for the 204 removals
 // without it: with it, B answers those with an envelope
-// (api/write_recipients.go:208-214,474-490 at B), a cell no entry covers. It holds only for the
+// (api/write_recipients.go:210-216,495-511 at B), a cell no entry covers. It holds only for the
 // credential kinds list v2 names for these writes: shared-agent and personal-read with a session
 // body actor, and personal-person. List v2 marks a broker token, a person cookie, an origin a member
 // of which holds a carriage return, a person's notifying copy, an ask follower's copy and an answer
@@ -1240,9 +1240,9 @@ func wtobWB11bAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	return nil
 }
 
-// wtobFxUnpredictedWrite is the error of a B 2xx to a write B refuses at 222d669e: a restore, which
+// wtobFxUnpredictedWrite is the error of a B 2xx to a write B refuses at ccd91893: a restore, which
 // B refuses 409 RESTORE_NOT_AVAILABLE and writes nothing for (restoreArtifact,
-// api/artifact_removal.go:39-66), and the delete of a document by a caller W's scope gate refused,
+// api/artifact_removal.go:40-67), and the delete of a document by a caller W's scope gate refused,
 // which B's gate refuses alike, both builds declaring the person scope on the route
 // (api/route_api_v1_artifacts_{id}+delete.go).
 func wtobFxUnpredictedWrite(c *identifierWToBCase) error {
@@ -1294,7 +1294,7 @@ func wtobFxRefusedWriteOf(c *identifierWToBCase) (*wtobFxRefusedWrite, error) {
 		return nil, err
 	}
 	// unsubscribeSession reads the path session's interest before it can answer 404
-	// SUBSCRIBER_NOT_FOUND (api/subscribers.go:621-632 at B); every other refusal comes before any
+	// SUBSCRIBER_NOT_FOUND (api/subscribers.go:622-633 at B); every other refusal comes before any
 	// listener call.
 	walk.readsInterest = kind == wtobFxRemoval && (!refused || c.B.Status == http.StatusNotFound && identifierWToBAnswerCode(c.B) == "SUBSCRIBER_NOT_FOUND")
 	if refused {
@@ -1347,10 +1347,10 @@ func (r *wtobFxRefusedWrite) item() error {
 }
 
 // resolveActor is the actor B records for the write, every member of it: for a removal the
-// removing session (subscriptionRemover, api/subscribers.go:403-435 at B); for the other writes
+// removing session (subscriptionRemover, api/subscribers.go:404-436 at B); for the other writes
 // correctionActor's, the session the body names, its id as sent: no credential the entry holds for
 // proves a session, so bearerSessionActor trims the id only to refuse one that is empty
-// (api/server.go:2111-2118). A session actor carries the body actor's origin, the credential's
+// (api/server.go:2420-2427). A session actor carries the body actor's origin, the credential's
 // owner and no service, since no credential the entry holds for names one.
 func (r *wtobFxRefusedWrite) resolveActor() error {
 	req := r.c.Request
@@ -1397,7 +1397,7 @@ func (r *wtobFxRefusedWrite) setActor(want map[string]any) {
 
 // wtobFxBodyOrigin is the origin of the body's actor as B stores it, nil where the body's actor
 // names none. List v2 marks an origin a member of which holds a carriage return, which B rewrites
-// with line feeds alone (actorWithOriginLineFeeds, api/server.go:2133-2148 at B), as a gap.
+// with line feeds alone (actorWithOriginLineFeeds, api/server.go:2442-2457 at B), as a gap.
 func wtobFxBodyOrigin(body []byte) (map[string]any, error) {
 	var in struct {
 		Actor *struct {
@@ -1452,7 +1452,7 @@ func (r *wtobFxRefusedWrite) names(after map[string]any) bool {
 // wtobFxDocumentEvent reports whether events row after is one a write on document doc appended to
 // the owner ownerForArtifact names (api/owner.go:47-52 at B): a project document's events name the
 // document, and the events of a document of issue issue name that issue alone and carry the
-// document in payload.artifact (api/artifact_rename.go:133, api/artifact_removal.go:367 at B).
+// document in payload.artifact (api/artifact_rename.go:133, api/artifact_removal.go:368 at B).
 func wtobFxDocumentEvent(after map[string]any, doc, issue string) bool {
 	if doc == "" {
 		return false
@@ -1505,7 +1505,7 @@ func (r *wtobFxRefusedWrite) gaps() error {
 }
 
 // ownTransactions reads the write's transaction ids: the xmin of each owner row its events advanced
-// to their last seq (the append's own statement, events/broker.go:272-285 at B), and the xmin of
+// to their last seq (the append's own statement, events/broker.go:275-288 at B), and the xmin of
 // each of its events rows, which is the appending transaction's until the outbox records the
 // event's publish and that statement's after.
 func (r *wtobFxRefusedWrite) ownTransactions() error {
@@ -1659,7 +1659,7 @@ func (r *wtobFxRefusedWrite) checkRow(table string, row r4TableRow) error {
 }
 
 // advance holds an issues row to the advance the append of its last event of the write wrote
-// (events/broker.go:278-279 at B): last_seq and last_event_at_seq to that event's seq,
+// (events/broker.go:281-282 at B): last_seq and last_event_at_seq to that event's seq,
 // last_event_at to its created_at, and updated_at to the greater of its old value and that
 // created_at.
 func (r *wtobFxRefusedWrite) advance(before, after map[string]any) error {
@@ -1705,7 +1705,7 @@ func (r *wtobFxRefusedWrite) advance(before, after map[string]any) error {
 // primaryVersion binds the search and tasks_version an issues row of the write changes to the one
 // version of the issue's primary document that the write's own transaction added, which the
 // window's closing snapshot must hold as that document's newest: tasks_version to its number
-// (RecordTaskProgress, docs/task_progress.go:37,57-61 at B), and search to
+// (RecordTaskProgress, docs/task_progress.go:38,58-62 at B), and search to
 // issue_search_vector(key, title, its markdown) (artifact_versions_issues_search,
 // store/migrations/20261124034909_artifact_versions_issues_search_latest.up.sql:29-44 at B), which
 // wtobFxIssueSearch derives. A snapshot that lacks a row either value derives from is an error.
@@ -2034,7 +2034,7 @@ func (r *wtobFxRefusedWrite) acceptedPrimary() (version map[string]any, issue st
 // primarySearchItem reports whether row is one of the two search_items rows the search index
 // rewrites for an accepted suggestion's new version of its issue's primary document, each changed
 // in the columns list v2 names alone, each to what its source statement (searchItemSources,
-// store/search_items.go:144-176 at B) reads from the closing snapshot. The document's row takes
+// store/search_items.go:145-173,220 at B) reads from the closing snapshot. The document's row takes
 // its search and written_at from its document_search row, which the version's insert writes as
 // the version's own search and created_at
 // (store/migrations/20261101182454_artifact_versions_document_search_trigger.up.sql:49-59 at B),
@@ -2158,8 +2158,8 @@ func (r *wtobFxRefusedWrite) ofWriteEvent(image map[string]any) bool {
 }
 
 // replacedVersion reports whether row is the issue version of the keyword table that the write's
-// new version replaced, as the spec-vector pass narrows it (textversions/specvectors.go:21-32,
-// :112-133 and sweepNarrowQuery at B): a row of the written document's issue that an added row of
+// new version replaced, as the spec-vector pass narrows it (textversions/specvectors.go:23-34,
+// :113-134 and sweepNarrowQuery at B): a row of the written document's issue that an added row of
 // the write's event follows, whose spec names a version of the written document older than the
 // write's own one, which B's closing snapshot holds, with markdown of at most
 // wtobFxSearchMarkdownBound bytes and a search that holds a lexeme; and that changed its search
@@ -2410,7 +2410,7 @@ func wtobFxXid(v any) (uint64, bool) {
 // requestKey takes out the new request_keys row of a keyed write, holding B's answer as its stored
 // status and response, and WB-4a's headers: Vary as WB-4c's one line and the private recipients
 // header beside them where the answer is a 204, which B stores through writeRecipientWriter
-// (api/write_recipients.go:132-135, api/request_keys.go:1764-1773 at B). It also permits the answer's
+// (api/write_recipients.go:134-137, api/request_keys.go:1764-1773 at B). It also permits the answer's
 // echo of the request's key.
 func (r *wtobFxRefusedWrite) requestKey() error {
 	key := r.c.Request.IdempotencyKey
@@ -2450,7 +2450,7 @@ func (r *wtobFxRefusedWrite) requestKey() error {
 // wtobFxStoredHeaders holds a stored request_keys row's headers to WB-4a's copied members, with the
 // answer's own Content-Type where it has one, and on a 204 WB-4c's merged Vary and the private
 // recipients header, one line holding the recipient snapshot of the positive value contract
-// (api/write_recipients.go:197-198, api/request_keys.go:1772 at B). The only 204 it meets is
+// (api/write_recipients.go:199-200, api/request_keys.go:1772 at B). The only 204 it meets is
 // WB-12b's own removal, so the snapshot is the own-removal pattern (wtobOwnRemoval), which never
 // names the removal's unpublished subscription.remove_requested (wtobContractWant). A kept refusal
 // stores no private header.
@@ -2571,9 +2571,9 @@ func (r *wtobFxRefusedWrite) topicSubjects() map[string]int {
 
 // listener takes out the write's listener calls: one interests read per topic subject of each of
 // its events, and for a removal its read of the removed session's interests
-// (api/subscribers.go:621 at B) and, where B went on to remove, having recorded the removal's
-// request, its unsubscribe (:663-679); a removal the interest no longer holds completes without one
-// (finishPendingRemoval, :588-607).
+// (api/subscribers.go:622 at B) and, where B went on to remove, having recorded the removal's
+// request, its unsubscribe (:664-680); a removal the interest no longer holds completes without one
+// (finishPendingRemoval, :589-608).
 func (r *wtobFxRefusedWrite) listener() error {
 	budget := r.topicSubjects()
 	removed := r.kind == wtobFxRemoval && wtobFxSucceeded(r.c.B) && r.hasType("subscription.remove_requested")
@@ -2619,7 +2619,7 @@ func wtobWB11bObservation(*identifierWToBObservationCase, *identifierWToBRules) 
 
 // wtobWB11cAnswer permits the rename's artifact.renamed event to record the body's session as its
 // writer where W's actingPerson recorded the person (correctionActor, api/artifact_rename.go:46 at
-// B), its notify false under the broker's rule for a session actor (events/broker.go:644 at B), in
+// B), its notify false under the broker's rule for a session actor (events/broker.go:671 at B), in
 // the events row and in the outbox envelope's payload copy, and the envelope's source_session.
 func wtobWB11cAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if !identifierWToBRoute(c, http.MethodPatch, "/api/v1/artifacts/{id}", "/api/v2/artifacts/{id}") || c.Request.Credential != credPersonalPerson ||
@@ -2797,8 +2797,8 @@ func wtobFxCutActSession(l, r map[string]any, text []byte, sessions map[string]s
 // wtobFxRemovalSessions is, by place, the session act.session holds in a subscription event B
 // appends: in its actor, session, the session the removal's body names; in its payload's by, the
 // session of the request whose actor by copies (subscriptionRemovedPayload,
-// api/subscribers.go:452-458,667 at B), the removal's own unless the event completes an earlier
-// pending request, whose payload it copies (:568-574,588-598 at B), and then the act.session of that
+// api/subscribers.go:453-459,668 at B), the removal's own unless the event completes an earlier
+// pending request, whose payload it copies (:569-575,589-599 at B), and then the act.session of that
 // request's subscription.remove_requested actor among requested, B's window's events of that type.
 func wtobFxRemovalSessions(event map[string]any, session string, requested []map[string]any) (map[string]string, error) {
 	out := map[string]string{"actor": session, "payload.by": session}
@@ -2829,10 +2829,10 @@ func wtobFxWithoutActSession(actor map[string]any) map[string]any {
 }
 
 // wtobWB12dAnswer permits B's act.session of a subscription removal's events both builds write
-// (subscriptionRemover, api/subscribers.go:403-435 at B), in the actor and in the payload's by, each
+// (subscriptionRemover, api/subscribers.go:404-436 at B), in the actor and in the payload's by, each
 // the session of the request whose actor it records (wtobFxRemovalSessions), in the events row and
 // in the outbox envelope's payload copy. The session a removal's body names is its actor's id with
-// the white space at either end trimmed, as actSessionFromBody reads it (api/server.go:2701-2705 at
+// the white space at either end trimmed, as actSessionFromBody reads it (api/server.go:3053-3057 at
 // B).
 func wtobWB12dAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if !identifierWToBRoute(c, http.MethodDelete, wtobFxSubscriberRemovals...) || !wtobFxSucceeded(c.W) || !wtobFxSucceeded(c.B) {
@@ -2989,10 +2989,10 @@ func wtobFxExpectedStream(left, right any) (any, any, bool, error) {
 }
 
 // wtobWB14cAnswer holds B to the document removal it serves since a1356b078d: no route of B writes
-// an artifact_deletions row (api/artifact_removal.go:576-579 at 222d669e) and B refuses every
-// restore (:39-66), so a change of an artifact_deletions row or an artifact.restored event in B's
+// an artifact_deletions row (api/artifact_removal.go:578-581 at ccd91893) and B refuses every
+// restore (:40-67), so a change of an artifact_deletions row or an artifact.restored event in B's
 // window is an error on any case. A document delete both builds accept removes the untouched
-// document whole on each (removeArtifact, :157-162), so the entry takes nothing out and the two
+// document whole on each (removeArtifact, :158-163), so the entry takes nothing out and the two
 // sides' rows compare row for row.
 func wtobWB14cAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	b := c.B.RequestEffects
@@ -3027,7 +3027,7 @@ func wtobFxWakeReport(env map[string]any) map[string]any {
 }
 
 // wtobFxWakeRule permits a wake report's ids on B to be the keyed ones of its dedupe key
-// (agentWakeID, keyedEventID, envoy/cmd/listener/wake.go:476,562 at B) where W's are a fresh draw:
+// (agentWakeID, keyedEventID, envoy/cmd/listener/wake.go:475,561 at B) where W's are a fresh draw:
 // an agent wake keyed by its session and the dedupe key of the message's own notification on that
 // session's agent subject in B's window, or a route's role wake keyed by a fresh id; and B's
 // Nats-Msg-Id the key. Once each side's three ids hold its own form, they leave the comparison on
@@ -3144,7 +3144,7 @@ func wtobWB15Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 // wtobWB15DeliveryRoutes are the routes whose Retry of a delivery sends the delivery's message
 // again under the key of its first send, so a target that has no entry owes the same agent wake
 // at both sends (identifierSendOwesWake): W stores a fresh report at each, and B's stream keeps
-// only the first under its one key (agentWakeID, envoy/cmd/listener/wake.go:561-563 at B).
+// only the first under its one key (agentWakeID, envoy/cmd/listener/wake.go:560-562 at B).
 var wtobWB15DeliveryRoutes = []string{"/api/v2/messages/{id}/deliveries", "/api/v2/comments/{id}/deliveries"}
 
 // wtobWB15DeliveryRetry takes out the one agent wake report W stored in the window of a delivery's
@@ -3192,7 +3192,7 @@ func wtobWB15DeliveryRetry(c *identifierWToBCase, w, b *identifierRequestEffectD
 // wtobWB15DeliveryKey is the target session of the delivery B's window added an attempt of, and
 // the key B's listener stores that target's agent wake under, built from B's own rows and never
 // from W's: legion.wake.agent.<session>.<the send's dedupe key> (agentWakeID,
-// envoy/cmd/listener/wake.go:561-563 at B), the send's dedupe key being agent.<session>.<Dispatch's
+// envoy/cmd/listener/wake.go:560-562 at B), the send's dedupe key being agent.<session>.<Dispatch's
 // idempotency key> (contracts.AgentSendDedupeKey, envoy/internal/contracts/dedupe.go:20-22 at B).
 // Dispatch keys a message's send by the message and the attempt's mode
 // (api/message_delivery.go:959 at B), and a comment's by the comment, the mention's target and the
@@ -3245,7 +3245,7 @@ type identifierStoredWake struct {
 
 // identifierAgentWakeKind is the kind an agent wake report's payload names: each build names so its
 // report of a message sent to a session that has no record (wakeKindAgent,
-// envoy/cmd/listener/wake.go:37 at W 6cece6d2, :44 at B 222d669e).
+// envoy/cmd/listener/wake.go:37 at W 6cece6d2, :44 at B ccd91893).
 const identifierAgentWakeKind = "agent_message"
 
 // identifierWakePublish is a wake report publish the stack's listener sent through its NATS proxy:
@@ -3270,10 +3270,10 @@ func (p identifierWakePublish) acked() bool { return p.Replied && p.Error == "" 
 // identifierSendOwesWake reports whether the listener's answer to one of Dispatch's sends (POST
 // /v1/messages/send) owes the target's agent wake. Both builds owe it for a target with no entry
 // within the gone horizon that no Legion daemon took (cmd/listener/api.go:1142-1196 at W 6cece6d2,
-// :1222-1275 at B), and answer such a send in one of two shapes: the 404 "no live session" where no
-// known-session record stands (contracts.NoLiveSession; :1194 at W, :1273 at B), and otherwise the
+// :1310-1363 at B), and answer such a send in one of two shapes: the 404 "no live session" where no
+// known-session record stands (contracts.NoLiveSession; :1194 at W, :1361 at B), and otherwise the
 // 200 that stores the message, with state stopped and recipient_state gone (:1236,1265 at W,
-// :1316,1362 at B). A send handed to a Legion daemon is a 200 with no state (handedOffSendResponse,
+// :1408,1454 at B). A send handed to a Legion daemon is a 200 with no state (handedOffSendResponse,
 // cmd/listener/legion_handoff.go:270 at W, :277 at B), and owes none here. A 200 or 404 whose body
 // reads as neither listener shape is an error; any other status owes none.
 func identifierSendOwesWake(status int, answer []byte) (bool, error) {
@@ -3369,7 +3369,7 @@ var (
 	wtobFxIssuePlaces = []string{"$", "$.issue", "$.changed[*].issue", "$.items[*]", "$[*]"}
 	// wtobFxStoredIssues are the rows a keyed status change stores its answer's issue in: the key's
 	// recovery point (markStatusChangeFinished, api/status_change_recovery.go:164,168-171 at B) and
-	// its step's entry (queueStatusChangeStep, :200,223).
+	// its step's entry (queueStatusChangeStep, :202,225).
 	wtobFxStoredIssues = []struct{ table, place string }{
 		{"request_keys", "$.recovery.issue"},
 		{"request_key_steps", "$.entry.issue"},
@@ -3614,7 +3614,7 @@ func (s wtobFxStamped) observation(c *identifierWToBObservationCase, out *identi
 	return nil
 }
 
-// wtobWB16Answer permits B's needs, beside blocked_by on every issue (model/model.go:1025,1146 at
+// wtobWB16Answer permits B's needs, beside blocked_by on every issue (model/model.go:1021 and displaymodel/issues.go:22 at
 // B), at each surface the entry lists, among them the issue a keyed status change stores in its
 // recovery point and its step's entry (wtobFxStoredIssues); a value other than [] fails.
 func wtobWB16Answer(c *identifierWToBCase, out *identifierWToBRules) error {
@@ -3625,8 +3625,8 @@ func wtobWB16Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 	return wtobFxNeeds.observation(c, out)
 }
 
-// wtobWB17Answer permits B's rank_revision on issues and projects (model/model.go:574,1066,1173
-// at B), in the payload of issue.* and project.* events its broker stamps (events/broker.go:253-261
+// wtobWB17Answer permits B's rank_revision on issues and projects (model/model.go:590,1062 and displaymodel/issues.go:49
+// at B), in the payload of issue.* and project.* events its broker stamps (events/broker.go:256-264
 // at B), in each issue or project object of an answer and in the issue a keyed status change
 // stores (wtobFxStoredIssues): 0, or 1 bound to the project's delivery_rank_project_revisions row
 // (wtobFxRankRevisionJudge). Any other value fails.
@@ -3801,9 +3801,9 @@ const wtobFxVersionForms = 2
 
 // wtobFxProcessRows holds each row of a process registration table to the registration that
 // writes it, in the statement that inserts the server_processes row
-// (server_process_rank_lock_order, processes/processes.go:577-579 at B 222d669e;
+// (server_process_rank_lock_order, processes/processes.go:592-594 at B ccd91893;
 // server_process_version_forms, :600 at B ccd91893), or the removal or pruning that deletes it
-// (:811,:845 at B 222d669e; :834,:870 at B ccd91893): a row added with the launched process's
+// (:830,:866 at B ccd91893; :834,:870 at B ccd91893): a row added with the launched process's
 // registry row inserted in the window, a row deleted with the stopped process's registry row
 // deleted, each naming an instance whose server_process_keyword_spec_vectors row, which every
 // build's registration writes and removal deletes, the window added or deleted the same way, and
@@ -4056,9 +4056,9 @@ func wtobFxDocumentPlaces(after map[string]identifierSnapshotTable) map[string]s
 }
 
 // wtobFxTextTreeBuilds holds each row to one of its two writers: RecordBuild, B's own build commit
-// at version 10 started inside the window (texttreefill/texttreefill.go:311-315 at B), or
+// at version 10 started inside the window (texttreefill/texttreefill.go:323-327 at B), or
 // recordUnknownBuilds, a commit B's window announced or ran a process of, with no version
-// (:316,337-347).
+// (:328,349-359).
 func wtobFxTextTreeBuilds(rows []r4TableRow, facts wtobFxBOnlyFacts) error {
 	announced := map[string]bool{}
 	for _, table := range []string{"server_build_announcements", "server_processes"} {
@@ -4181,7 +4181,7 @@ func wtobFxCommentListMarks(rows []r4TableRow, tables map[string][]r4TableRow) e
 }
 
 // wtobFxTaskProgressRules holds each stamp to the count stampTaskProgress wrote beside it
-// (docs/task_progress.go:57-73 at B): the rule's label, and the tasks_version the same statement
+// (docs/task_progress.go:58-74 at B): the rule's label, and the tasks_version the same statement
 // wrote on the issue, the largest version number of its primary document.
 func wtobFxTaskProgressRules(rows []r4TableRow, tables map[string][]r4TableRow) error {
 	for _, row := range rows {
@@ -4469,7 +4469,7 @@ func wtobFxPullRequestHead(image string) func(left, right any) (any, any, bool, 
 
 // wtobWB20Answer permits B's handoffs.check_states_serial only as the null list v2 permits at this
 // B, on handoffs of every phase but test (D071): list v2 marks a test-phase handoff's serial as a
-// gap, though B 222d669e stores none on a handoff of any phase (recordHandoff,
+// gap, though B ccd91893 stores none on a handoff of any phase (recordHandoff,
 // api/handoffs.go:164-194 at B). It takes out the harness's own process-change row of a stopped B
 // process releasing its CI record watch (delivery/ci_record_marks.go:36,345-353 at B), and permits
 // B's pull_request_heads columns in the prclose window of

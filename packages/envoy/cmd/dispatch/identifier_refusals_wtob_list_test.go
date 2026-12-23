@@ -727,7 +727,7 @@ var (
 // WB-14a and WB-31. Row 1 is the route entry's (wtobShapeRefusedWrite), with no key or a fresh
 // one: every refusal B gives in those states and an object write of WB-11a, WB-14a, WB-30 or
 // WB-31, under either preference, because a refusal returns before the preference is read and the
-// preference does not change an object answer (api/write_recipients.go:157-159,192-194 at B); and
+// preference does not change an object answer (api/write_recipients.go:159-161,194-196 at B); and
 // a 204 write of WB-12b without the preference. The repeat of a key B created for that 204 write,
 // without the preference, is the one repeat W refused before its keyed layer that an entry names
 // (wtobShapeRefusedWriteRepeat); every other such repeat is a gap. A refusal B gives in WB-30's
@@ -855,7 +855,7 @@ func identifierWToBBodyActorID(body []byte) string {
 }
 
 // identifierWToBActingSession is the session B acts as for request (bearerSessionActor,
-// api/subscribers.go:411-415 at B): the session a broker-issued token proved, else the session the
+// api/subscribers.go:412-416 at B): the session a broker-issued token proved, else the session the
 // body's actor names, trimmed; "" where neither names one. An agent token proves no session of
 // its own to B, whatever session the harness minted it for.
 func identifierWToBActingSession(request identifierWToBRequest) string {
