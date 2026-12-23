@@ -181,7 +181,17 @@ var movedWaitTransactions = map[string]inventoriedTransaction{
 	"internal/dispatch/access.TieSession": {way: "Pool.BeginHolding", bound: transactionBound{text: "none",
 		why: "the person's SessionOwnerLock is held shared before BEGIN (sessionOwnerSharedKey), waited for in tries outside it while a change that takes a project from that person holds it exclusive (accessrule.RecordReachedProjects), and taken at once inside; " +
 			"then one insert of the session's session_owners row, which no unique index makes wait for another insert, and its announcement on events.SessionAccessChannel; no statement_timeout"}},
+	"internal/dispatch/mergebot/mergebotstore.(*Store).ApplyRunnerEvent":        {way: "Pool.BeginHolding", bound: runnerPositionHeld},
+	"internal/dispatch/mergebot/mergebotstore.(*Store).ParkRunnerEvent":         {way: "Pool.BeginHolding", bound: runnerPositionHeld},
+	"internal/dispatch/mergebot/mergebotstore.(*Store).ReplayParkedRunnerEvent": {way: "Pool.BeginHolding", bound: runnerPositionHeld},
 }
+
+// runnerPositionHeld is the bound of a merge bot runner event's apply, park or replay: each holds
+// the durable's position key before BEGIN.
+var runnerPositionHeld = transactionBound{text: "none",
+	why: "the durable's position key (mergebotstore.runnerPositionKey) is held before BEGIN, waited for in tries outside it, and taken at once inside; " +
+		"inside it locks the position row, which no other taker locks without the key, writes the message's identity or parked row by key and runs the message's handler; " +
+		"the server program starts no consumer that calls it (mergebot.NewRunnerConsumer); no statement_timeout"}
 
 // githubAccountTry is the bound of a write of a GitHub account link's rows or of its connection:
 // each statement is a try, so none waits inside the transaction.

@@ -63,6 +63,7 @@ go_test(
         "queue_entry_start_test.go",
         "queue_reads_after_test.go",
         "run_causes_test.go",
+        "runner_position_hold_test.go",
         "staging_completion_test.go",
         "staging_cooldown_notices_test.go",
         "staging_cooldowns_test.go",
@@ -91,6 +92,7 @@ go_test(
     # one storetest.Open skips them, which only the deleted native job's server used to prevent.
     services = ["postgres"],  # keep
     deps = [
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/mergebot",
