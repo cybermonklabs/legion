@@ -8,7 +8,6 @@ import (
 
 const claudeTokenlessRefusal = "This message was not run: the mod could not command.run: claude-envoy: $.command.run takes { command, args? } (the command's name without the slash)"
 
-// A nameless slash is command history even when the host records no outcome.
 func TestATokenlessSlashSendIsListedAsACommand(t *testing.T) {
 	t.Parallel()
 	for _, version := range []int{1, 2} {

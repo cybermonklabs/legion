@@ -15,19 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds starts each case with an
-// effective GitHub approval and another issue waiting for the only admission slot. It follows
-// the stored approval, the complete slot tuple, and the outbox lane's listing and claim of
-// queued starts. No agent process needs to run to show which starts admission lets through.
-// The fixtures start at a completed review round, with a plan already in force where the
-// case needs one. The member fixtures supply the old tree and the child's membership before
-// its approval, so the case starts with the child's slot rather than starting the whole tree.
-// The no-carry case presents that real approval at the adoption boundary with no task to carry;
-// it does not ask another tree to adopt a member whose task is still running.
-// The merge-forward case supplies an outstanding request to merge the base, so the synchronize
-// fact must record its landing rather than just move the head.
-// The carry's new branch is treated as delivered at the same boundary as the other
-// admission tests (runBranchRows), so it cannot mask the new start's slot requirement.
 func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.T) {
 	t.Parallel()
 	const work, competitor = pathsChild, "LEGION-300"

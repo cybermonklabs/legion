@@ -77,9 +77,6 @@ func (rig goingRoutesRig) readStream(t *testing.T, id, lastEventID string) strin
 	return response.Body.String()
 }
 
-// Row 1: a run given a comment, then the comment deleted, then the stream read from the start. The
-// read gives the withdrawal alone, under the id of the run's ending, and no frame of the run: no
-// text carrying the comment's words and no item naming it.
 func TestGoingStreamAfterACommentItReadIsDeletedGivesOnlyTheWithdrawal(t *testing.T) {
 	t.Parallel()
 	answerer := &fakeAnswerer{}
@@ -103,7 +100,6 @@ func TestGoingStreamAfterACommentItReadIsDeletedGivesOnlyTheWithdrawal(t *testin
 	}
 }
 
-// Row 2: the same for an issue message.
 func TestGoingStreamAfterAnIssueMessageItReadIsDeletedGivesOnlyTheWithdrawal(t *testing.T) {
 	t.Parallel()
 	answerer := &fakeAnswerer{}
@@ -127,10 +123,6 @@ func TestGoingStreamAfterAnIssueMessageItReadIsDeletedGivesOnlyTheWithdrawal(t *
 	}
 }
 
-// Row 3: a reader that dropped holding a frame of the answer and reconnects with Last-Event-ID
-// after the delete is given the withdrawal alone, under the id of the run's ending, and none of
-// the frames past the one it holds. A reader that already holds the ending was written the run's
-// one ending and is written nothing more, so no reader is written two endings.
 func TestGoingStreamResumedAfterTheDeleteGivesOnlyTheWithdrawal(t *testing.T) {
 	t.Parallel()
 	answerer := &fakeAnswerer{}
@@ -151,9 +143,6 @@ func TestGoingStreamResumedAfterTheDeleteGivesOnlyTheWithdrawal(t *testing.T) {
 	}
 }
 
-// Row 4, the control: a run given a comment that stands streams its frames exactly as before,
-// byte for byte, when another comment on the same issue, one the run was never given, is
-// deleted. What withdraws an answer is the delete of a post it read, and nothing else.
 func TestGoingStreamOfARunGivenOnlyStandingPostsIsUnchanged(t *testing.T) {
 	t.Parallel()
 	answerer := &fakeAnswerer{}
@@ -214,12 +203,6 @@ func (h *heldAnswerer) Run(ctx context.Context, request going.Request, emit func
 	return nil
 }
 
-// Row 5: a run still answering when the delete commits slips no frame past it. A reader has the
-// stream open and was written the answer's first frame before the delete, which is a delivery
-// already sent; the model then writes the comment's words. Whether the run stored them before
-// this reader's next poll or the poll ended the run first, the reader is written the withdrawal
-// alone after the delete, under the id of the run's one ending, and a reader that comes later is
-// written that withdrawal and nothing else.
 func TestGoingRunStillAnsweringAtTheDeleteSlipsNoFramePastIt(t *testing.T) {
 	t.Parallel()
 	const phrase = "zarquonheldcomment"
@@ -358,11 +341,6 @@ func (rig goingRoutesRig) requireTheGraphReadAnswersTheStream(t *testing.T, id, 
 	return streamed
 }
 
-// Row 6: the read of the run's own address is a second view of the frames its stream answers,
-// and answers what the stream answers. Before the delete of the comment the run read, both answer
-// every frame the run stored, alike; after it, both answer the withdrawal alone, under the sequence
-// of the run's ending, and none of the frames the run stored, no text carrying the comment's words
-// and no item naming it.
 func TestTheGraphReadOfAWithdrawnRunAnswersWhatItsStreamAnswers(t *testing.T) {
 	t.Parallel()
 	answerer := &fakeAnswerer{}
@@ -387,11 +365,6 @@ func TestTheGraphReadOfAWithdrawnRunAnswersWhatItsStreamAnswers(t *testing.T) {
 	}
 }
 
-// Row 7: a run withdrawn before it stored its ending. The read of its own address answers the
-// withdrawal under the sequence the stream's ending of the run then takes, the one past its last
-// frame, and writes nothing: the run still holds the one frame it stored, and no ending. The stream
-// read after it stores that ending and writes the same one frame, and the address answers it as
-// before.
 func TestTheGraphReadOfARunWithdrawnBeforeItsEndingAnswersWhatItsStreamWillAnswer(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRoutesRig(t, nil)
@@ -426,16 +399,6 @@ func TestTheGraphReadOfARunWithdrawnBeforeItsEndingAnswersWhatItsStreamWillAnswe
 	}
 }
 
-// Row 8: a withdrawn run whose rows a process of the release before deleted. During a roll and
-// after a rollback such a process deletes the going_requests row of every run an hour old, which
-// takes its going_request_posts and going_events rows with it, and marks no node gone (this
-// change's spec, its interaction and one-truth requirements). The run's node stays live until a
-// maintenance pass of this build reads it as rowless (goingRowlessRuns). The builds share one
-// maintenance lease, and a pass takes at most goingGoneBatch such nodes, so that can come later
-// than the next pass. In that time the stream answers 404, and the read of the run's own address
-// must still give no part of a deleted post's body, as no read that quotes the post may: with the
-// posts rows gone, the withdrawal test (graphstore.RunWithdrawnSQL) no longer finds the deleted
-// post, so a read that trusts it answers the frames the run stored, which quote it.
 func TestTheGraphReadOfAWithdrawnRunWhoseRowsAnOlderBuildDeletedQuotesNoDeletedPost(t *testing.T) {
 	t.Parallel()
 	answerer := &fakeAnswerer{}

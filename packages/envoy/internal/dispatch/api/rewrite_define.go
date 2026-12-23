@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
 
-var sideQuestionWait = 60 * time.Second
+const sideQuestionWait = 60 * time.Second
 
 // RewriteDefineConfig is Rewrite and Define as cmd/dispatch configured them.
 type RewriteDefineConfig struct {

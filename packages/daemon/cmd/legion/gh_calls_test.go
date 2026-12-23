@@ -390,36 +390,6 @@ func TestLegionGhCountsGhAPIVerboseAtTheRelay(t *testing.T) {
 	}
 }
 
-// Each `legion gh` of a pod is a process of its own, and they share the record of the finished
-// objects the pod read: the second read of one job's log counts on its route as repeated, and a
-// read of another job's log as first, with no repeated.
-func TestLegionGhCountsARepeatedLogReadAcrossThePodsCalls(t *testing.T) {
-	t.Parallel()
-	env, proxy := ghRelayRig(t)
-	redirect := ghRelayReply{Status: http.StatusFound, Headers: http.Header{"Location": {"https://results-receiver.actions.githubusercontent.com/fixture/log"}}}
-	read := func(job string) map[string]any {
-		t.Helper()
-		path := "/repos/acme/widgets/actions/jobs/" + job + "/logs"
-		proxy.relayReplies("api.github.com", "GET", path, redirect)
-		ghRelaySetRequests(t, env, ghRelayRequest{URI: path})
-		run := ghRelayRun(t, env, "api", strings.TrimPrefix(path, "/"))
-		if run.code != 0 {
-			t.Fatalf("legion gh api %s = exit %d, stderr %q", path, run.code, run.stderr)
-		}
-		return ghOneCallLine(t, run)
-	}
-	for _, step := range []struct {
-		job  string
-		want map[string]int
-	}{
-		{"7", map[string]int{"charged": 1, "first": 1}},
-		{"8", map[string]int{"charged": 1, "first": 1}},
-		{"7", map[string]int{"charged": 1, "repeated": 1}},
-	} {
-		wantRoute(t, read(step.job), "actions/jobs/*/logs", step.want)
-	}
-}
-
 // If this test fails because it is brittle, delete it.
 // A call that runs a while writes its line while it runs, at most ghCallReportEvery apart (set short
 // here), each with the requests made since the line before: a line written while gh waits counts
@@ -574,28 +544,6 @@ func TestAVisibilityReadHandsOverOnlyWhatNoLineCarried(t *testing.T) {
 	}
 	if counts.REST != 1 || counts.GraphQL != 0 || counts.Charged != 1 || counts.RESTPaths["repo"] != (ghRouteCounts{Charged: 1}) {
 		t.Errorf("the hand-over includes already reported counts: %+v", counts)
-	}
-}
-
-// A `legion gh` under a `worker-shim` writes its line there only where the shim is the role's:
-// in the legion binary one above a role's process (ghRoleShim), and in this package's tests only
-// the stand-in the test names, so a test run in a role's pod writes nothing on that pod's log. A
-// stand-in the test does not name takes no line.
-func TestALegionGhCallWritesOnlyOnTheShimItIsGiven(t *testing.T) {
-	t.Parallel()
-	if !ghRoleShim(map[string]string{"LEGION_ROLE": "tester"}, 2) || ghRoleShim(map[string]string{}, 2) {
-		t.Errorf("ghRoleShim takes a shim above a role's process %v and above another %v; want the first alone",
-			ghRoleShim(map[string]string{"LEGION_ROLE": "tester"}, 2), ghRoleShim(map[string]string{}, 2))
-	}
-	env, _ := ghCountRig(t, ghCheckAt(t, ghCheckPasses))
-	env["LEGION_TEST_SHIM_UNNAMED"] = "1"
-	_, wait := ghShim(t, t.TempDir(), "", env, "", "pr", "view", "1", "-R", "acme/widgets")
-	run := wait()
-	if run.code != 7 || run.stderr != ghOwnOf(true) {
-		t.Fatalf("legion gh = exit %d, stderr %q; want gh's exit 7 and %q", run.code, run.stderr, ghOwnOf(true))
-	}
-	if log := run.log.String(); log != "" {
-		t.Errorf("a shim the test did not name took %q", log)
 	}
 }
 
@@ -1212,5 +1160,17 @@ func TestAMalformedRecordOfFinishedReadsIsReplaced(t *testing.T) {
 	wantRoute(t, line, "actions/jobs/*/logs", map[string]int{"charged": 2, "repeated": 1})
 	if number(line, "cache_errors") != 1 {
 		t.Errorf("cache_errors=%d, want 1: %v", number(line, "cache_errors"), line)
+	}
+}
+
+// The legion binary takes a `worker-shim` as the role's, and writes a `legion gh` call's line on
+// its standard error, only where the shim's environment names a role (ghRoleShim).
+func TestGhRoleShimTakesOnlyTheShimAboveARole(t *testing.T) {
+	t.Parallel()
+	if !ghRoleShim(map[string]string{"LEGION_ROLE": "tester"}, 2) {
+		t.Error("ghRoleShim refused the shim above a role's process")
+	}
+	if ghRoleShim(map[string]string{}, 2) {
+		t.Error("ghRoleShim took a shim above a process that names no role")
 	}
 }

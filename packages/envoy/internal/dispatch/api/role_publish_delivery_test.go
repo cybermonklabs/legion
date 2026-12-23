@@ -24,13 +24,6 @@ func messageReceipt(t *testing.T, database *store.Store, messageID string) (stat
 	return state, session, title
 }
 
-// A message and a mention of a role whose read answers answering true, which the listener hands to
-// the daemon of the role's newest stopped agent (its 200 naming that agent as recipient), are each
-// recorded sent to that agent, the message's receipt naming it by the title Dispatch's own read
-// gives it (delivery.ResolveSessionTitles). Each was published on the role's topic, kept and naming
-// its post, and nothing was sent to a session: the listener chose the agent. That agent's reply,
-// which its daemon posts, answers each, and the role's older agent, which the attempts do not name,
-// is refused.
 func TestARoleMessageAndMentionTheListenerHandsToTheRolesStoppedAgentRecordThatAgentAndTakeItsReply(t *testing.T) {
 	t.Parallel()
 	const title = "planner of TEST-1"
@@ -93,16 +86,6 @@ func TestARoleMessageAndMentionTheListenerHandsToTheRolesStoppedAgentRecordThatA
 	}
 }
 
-// A person's message and mention of a role whose read answers answering true are each published on
-// the role's topic, kept, from Dispatch, under its own key, naming no session and the post it
-// delivers, and each attempt records what the listener's answer says: its 202, kept for the role's
-// first holder, queued with the kept copy's envelope and no session; its 200 naming the role's
-// stopped agent as recipient, or a live holder that claimed the role meanwhile, sent to that
-// session, the message's receipt naming no title where Dispatch's own read has none; its 404,
-// failed with the listener's no-holder answer. A role whose read leaves answering out keeps that
-// answer, and nothing is published, but for one case: a comment's mention of a
-// Legion role of the comment's own issue and project is kept for the role's first holder
-// (keptForIssueRole) and published once, while the message to that role still keeps the answer.
 // If this test fails because it is brittle, delete it.
 func TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedForTheRole(t *testing.T) {
 	t.Parallel()
@@ -230,15 +213,6 @@ func TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedFor
 	}
 }
 
-// A message and a mention the listener kept for a role (its 202) name no session, and the listener
-// hands them to whichever session holds the role live first. That session's reply is taken: the
-// session the listener names as the role's holder when the reply comes may answer, and its reply
-// pins the attempt to it, so the attempt reads answered, the message's thread carries the reply the
-// card shows, and every later reply is judged by the check every reply passes. A session that does
-// not hold the role is refused, and a listener that does not answer is a 503 the holder retries.
-// Once the holder has answered, a later live holder of the role may still answer the attempt, as
-// the live holder may answer any attempt sent for its role (roleHolderReply): it is answered with
-// the stored answer, and nothing it sends is stored or moves the attempt off the holder.
 // If this test fails because it is brittle, delete it.
 func TestTheFirstHolderOfARoleMayReplyToWhatWasKeptForIt(t *testing.T) {
 	t.Parallel()
@@ -358,13 +332,6 @@ func TestTheFirstHolderOfARoleMayReplyToWhatWasKeptForIt(t *testing.T) {
 	}
 }
 
-// The listener hands what it kept for a role to a live holder alone, so a session it calls the
-// role's holder while that holder is only unresponsive did not get a message Dispatch kept for the
-// role, and may not answer it: its reply to the message and to the mention is refused 403
-// REPLY_FORBIDDEN, as the role-holder rule refuses a holder that is not live
-// (lookUpRoleHolderReply), and pins neither attempt, each still queued with no session. The
-// control is the same session once the listener calls it live: its replies are taken, and pin
-// each attempt to it.
 func TestAnUnresponsiveHolderOfARoleMayNotReplyToWhatWasKeptForIt(t *testing.T) {
 	t.Parallel()
 	const holder = "stalled-reviewer"

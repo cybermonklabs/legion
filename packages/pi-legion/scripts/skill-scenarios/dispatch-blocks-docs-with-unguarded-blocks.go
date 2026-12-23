@@ -22,8 +22,6 @@ func skillScenariosUnguarded(outcome EditOutcome, unguarded []model.EditBlockPre
 	return outcome
 }
 
-// SkillScenariosUnguardedBlocks is what the edit route renders as unguarded_blocks, omitted where
-// empty.
 func SkillScenariosUnguardedBlocks(outcome EditOutcome) []model.EditBlockPrecondition {
 	return outcome.UnguardedBlocks
 }

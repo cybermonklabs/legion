@@ -24,6 +24,8 @@ process.env["DESIGN_CONSUMER_OUT"] ??= mkdtempSync(join(tmpdir(), "design-consum
 const port = process.env["DESIGN_CONSUMER_PORT"];
 const out = process.env["DESIGN_CONSUMER_OUT"];
 const webkit = process.env["DESIGN_CONSUMER_WEBKIT"];
+const built = process.env["DESIGN_CONSUMER_BUILT"];
+const preview = `bun x vite preview --config consumer/vite.config.ts --host 127.0.0.1 --port ${port}`;
 
 export default defineConfig({
   testDir: "consumer",
@@ -44,7 +46,10 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: `bun x vite build --config consumer/vite.config.ts --emptyOutDir --outDir ${out} && bun x vite preview --config consumer/vite.config.ts --outDir ${out} --host 127.0.0.1 --port ${port}`,
+    command:
+      built === undefined
+        ? `bun x vite build --config consumer/vite.config.ts --emptyOutDir --outDir ${out} && ${preview} --outDir ${out}`
+        : `${preview} --outDir ${built}`,
     url: `http://127.0.0.1:${port}`,
     reuseExistingServer: false,
     timeout: 60_000,

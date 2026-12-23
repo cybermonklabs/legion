@@ -79,18 +79,6 @@ var auditedReads = []auditedRead{
 	},
 }
 
-// Each audited read reaches its table through the index the audit's migration gives it, under a
-// generic plan, which this test forces: a prepared statement settles on one plan for every
-// call, and an index whose eligibility depends on the bound value is lost there
-// (TestListIssueAsksOpenQueryUsesAsksOpenIndex says why a fixture this small cannot reach that
-// plan on its own). It reads the plans over a seeded table rather than an empty one, because on
-// an empty table every plan costs about the same and the planner's choice says nothing: with no
-// rows it reads an issue's root messages through messages_session_roots, the partial index on
-// (target) whose predicate is this read's own `in_reply_to is null`, and filters the issue out
-// of every root in the instance. Naming the index is the assertion, not merely the absence of a
-// sequential scan: a scan can carry an index condition on a column its index does not lead with
-// and still read the whole index, so the scan's condition is held to the index's own first key
-// column too.
 // If this test fails because it is brittle, delete it.
 func TestTheAuditedReadsSearchTheirIndex(t *testing.T) {
 	t.Parallel()

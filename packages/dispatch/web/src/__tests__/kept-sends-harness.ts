@@ -3,6 +3,7 @@ import type { KeptFiles } from "../features/writes/kept-files";
 import {
   KEPT_SEND_RESUME_MS,
   type KeptState,
+  resetWriteStorage,
   WriteStorage,
 } from "../features/writes/write-storage";
 import { plainWrite } from "../features/writes/write-store";
@@ -150,6 +151,16 @@ export function keptWrites(): string[] {
   return Array.from({ length: window.sessionStorage.length }, (_, index) =>
     window.sessionStorage.key(index)
   ).filter((name): name is string => name?.startsWith("dispatch.write:") === true);
+}
+
+export function reloadKeepingWrites(leave: () => void, pressedAgo = 0): void {
+  const kept = keptWrites().map((name) => {
+    const write = JSON.parse(window.sessionStorage.getItem(name) ?? "") as { pressedAt: number };
+    return [name, { ...write, pressedAt: write.pressedAt - pressedAgo }] as const;
+  });
+  leave();
+  resetWriteStorage();
+  for (const [name, write] of kept) window.sessionStorage.setItem(name, JSON.stringify(write));
 }
 
 export function keyMinted(at: number): string {

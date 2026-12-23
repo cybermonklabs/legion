@@ -17,7 +17,6 @@ import (
 
 const retentionDurablePrefix = "keep-to-max-age-g"
 
-// RetentionDurable is the name of this generation's retention durable (retentionDurablePrefix).
 var RetentionDurable = retentionDurableName(streamConfigGeneration)
 
 func retentionDurableName(generation int) string {
@@ -41,9 +40,6 @@ func retentionFilters(subjects []string) []string {
 // keeps that lane's copies once a later generation captures it, which is that generation's choice.
 var compiledRetentionFilters = retentionFilters(streamCarriedSubjects)
 
-// RetentionDurableConfig is this build's retention durable as a start creates it; no build
-// updates it. Nothing reads it, so under interest retention it keeps every message its
-// filters cover until the stream's MaxAge.
 func RetentionDurableConfig() nats.ConsumerConfig {
 	return nats.ConsumerConfig{
 		Durable:        RetentionDurable,
@@ -279,15 +275,6 @@ func (c *Client) switchRetention(ctx context.Context, js nats.JetStreamContext, 
 	return nil
 }
 
-// HoldRetention turns the client's retention steps on (retentionHold.enabled) and makes them now,
-// as a start makes them (ensureStreamReported at atStart): this generation's retention durable,
-// then the stream's full ensure, which a start left at a lower generation if it runs interest
-// retention (leftToTheRetentionDurable) and which may replace or remove subjects where a keeper
-// pass only adds, then the lower durables' delete and the switch to interest retention when the
-// client was configured for it (WithInterestRetention). The caller is the one client whose user
-// holds the session consumers' calls (retentionHold). A failure is logged at WARN: the keeper's
-// passes make the steps again, and a reconnect's ensure makes the full one. A client that owns no
-// stream makes none.
 func (c *Client) HoldRetention() {
 	if c.streamConfig == nil {
 		return

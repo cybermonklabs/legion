@@ -172,16 +172,6 @@ func startedTask(t *testing.T, h *harness, issue string, role claim.Role) string
 	return task
 }
 
-// A claim the daemon holds a cause for says why beside the sentence it already kept, on every
-// surface an agent reads, and a held issue says which phase its hold took it out of
-// (dispatch://INFRA-3083). This is the one test of that record over the routes: the rows below
-// read `GET /legion/v1/state`, the operator's claim list, the architect's retry, which carries
-// why the release was made, and the status route, whose todo on a held root releases it with a
-// reason of the daemon's own, so a build that serves the record on one surface and not another
-// fails here rather than passing on the surface its author happened to read.
-//
-// The record is driven through the supervision's own terminal path rather than written by hand:
-// a view built from a claim no failure wrote would pass whatever the daemon records.
 func TestTheFailureRecordOverTheRoutes(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -373,13 +363,6 @@ func TestTheFailureRecordOverTheRoutes(t *testing.T) {
 	})
 }
 
-// The record is keyed on the cause and the sentence together, for a state a rollback can leave
-// behind: the release before this one clears `failure` at every launch and names
-// `failure_cause` and `failed_at` in no statement, so a claim that release relaunched reads
-// with a cause, a moment and no sentence. Serving that would tell every agent surface that a
-// claim which is working now failed. Nothing correct is lost by the second key, because every
-// site that fails a claim writes a sentence with the cause and the migration backfills only
-// where one stands.
 func TestAClaimWithACauseAndNoSentenceCarriesNoRecord(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 9, 22, 8, 47, 3, 0, time.UTC)

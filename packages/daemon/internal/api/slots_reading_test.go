@@ -55,13 +55,6 @@ func withoutSlotsReadingKeys(body map[string]any) {
 	}
 }
 
-// A caller below slotsReadingContract is served the state without `admission.slots`, the issues'
-// `rank` and `rootRank`, and the slots' `state` and `since`, which its plugin's reader does not
-// name: one that states the contract before this one (a plugin at or above shapedAnswersContract
-// states its contract, and its pod's claims place it no more), and one in a pod whose claims
-// record a contract below shapedAnswersContract. A caller that states this contract, and a caller
-// in no pod, are served them as the source answered them. The narrowing leaves the source's state
-// whole, so the next caller is served it all.
 func TestTheStateRouteServesACallerItsPluginContractsSlotsReading(t *testing.T) {
 	t.Parallel()
 	full := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims(supervise.PodUpdateContract-1))

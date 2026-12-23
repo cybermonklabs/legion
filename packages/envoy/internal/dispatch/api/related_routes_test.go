@@ -51,8 +51,6 @@ func relatedOwners(suggestions testSuggestions) []string {
 	return owners
 }
 
-// A title through GET finds the item holding its rare words and none of the thirty sharing only
-// a common one, and the check leaves no row behind.
 func TestRelatedRouteGetWithATitleFindsTheRareWordMatchAndWritesNothing(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -74,8 +72,6 @@ func TestRelatedRouteGetWithATitleFindsTheRareWordMatchAndWritesNothing(t *testi
 	expectNothingWritten(t, database, before)
 }
 
-// A spec longer than a URL may carry goes through POST, is checked whole (the rare words sit at
-// its end) and writes nothing; the same text through GET is over the search cap.
 // If this test fails because it is brittle, delete it.
 func TestRelatedRoutePostChecksALongSpec(t *testing.T) {
 	t.Parallel()
@@ -107,9 +103,6 @@ func TestRelatedRoutePostChecksALongSpec(t *testing.T) {
 	}
 }
 
-// exclude_issue leaves that issue and what it holds (here a comment with the same words) out of
-// the items; another issue holding the words is still listed. An issue that is not the project's
-// is refused.
 // If this test fails because it is brittle, delete it.
 func TestRelatedRouteExcludeIssueLeavesItsOwnItemsOut(t *testing.T) {
 	t.Parallel()
@@ -149,8 +142,6 @@ func TestRelatedRouteExcludeIssueLeavesItsOwnItemsOut(t *testing.T) {
 	}
 }
 
-// keywords_only skips the meaning search a configured embedder would otherwise answer: the result
-// says it searched by keywords only because that was asked for, and the text is never embedded.
 // If this test fails because it is brittle, delete it.
 func TestRelatedRouteKeywordsOnlySkipsMeaning(t *testing.T) {
 	t.Parallel()
@@ -190,8 +181,6 @@ func TestRelatedRouteKeywordsOnlySkipsMeaning(t *testing.T) {
 	}
 }
 
-// The bare path, as the deployment's production check GETs it, answers 200 with a check not made
-// for a blank text; an unknown project is 404 as on every {key} route.
 // If this test fails because it is brittle, delete it.
 func TestRelatedRouteBareGetIsNotMadeAndAnUnknownProjectIs404(t *testing.T) {
 	t.Parallel()
@@ -275,10 +264,6 @@ func sameTiming(got, want model.RelatedCheckTiming) bool {
 	return got.Count == want.Count && got.Over300MS == want.Over300MS && same(got.P50, want.P50) && same(got.P95, want.P95) && same(got.Max, want.Max)
 }
 
-// The records route counts the checks in its window by source kind, outcome, search mode and
-// reason, and summarizes the keyword and total times; from is inclusive, to exclusive, and the
-// project and source kind filters narrow it. A check whose request ended first (cancelled) is
-// neither completed nor skipped for time.
 // If this test fails because it is brittle, delete it.
 func TestRelatedChecksRouteCountsAndPercentilesOverTheWindow(t *testing.T) {
 	t.Parallel()
@@ -362,8 +347,6 @@ func TestRelatedChecksRouteCountsAndPercentilesOverTheWindow(t *testing.T) {
 	}
 }
 
-// A source kind the table does not hold, or a bound that is not a time or ends the window before
-// it starts, is refused.
 // If this test fails because it is brittle, delete it.
 func TestRelatedChecksRouteRefusesABadFilter(t *testing.T) {
 	t.Parallel()
@@ -396,9 +379,6 @@ func uploadProjectDocument(t *testing.T, handler http.Handler, project, name, ma
 	}](t, response).Artifact.ID
 }
 
-// The three places go to open issues before anything a project document holds, and a done issue
-// comes after every open one. A project document is what the audit found taking an issue's
-// place: a filer can fold into an issue and only read a document.
 func TestRelatedItemsListOpenIssuesBeforeAnyOtherItem(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -444,8 +424,6 @@ func TestRelatedItemsListOpenIssuesBeforeAnyOtherItem(t *testing.T) {
 	}
 }
 
-// The no-write route leaves out every issue its list names, and a released client's single
-// exclude_issue as a string still answers 200 and leaves that issue out.
 // If this test fails because it is brittle, delete it.
 func TestRelatedRouteExcludeIssuesLeavesEveryNamedIssueOut(t *testing.T) {
 	t.Parallel()
@@ -498,12 +476,6 @@ func TestRelatedRouteExcludeIssuesLeavesEveryNamedIssueOut(t *testing.T) {
 	}
 }
 
-// An exclusion leaves its issues out of the search's window, not out of its answer: enough
-// excluded issues to fill the window (suggestionSearchDepth rows), each matching more of the
-// query's words than the one keeper that also matches, and the check still lists the keeper.
-// Dropped after the page instead, those issues take every place in the window and the check
-// answers none while the match it exists to find sits below it - which is what the list is for,
-// a read that leaves out an issue and its subtree (INFRA-1160).
 func TestRelatedRouteExcludedIssuesLeaveTheSearchWindowNotJustItsResults(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})

@@ -13,14 +13,14 @@ def _json_bytes(value):
 
 
 def _fragment_cut(text, start, stop, room, *, suffix=False):
-    # Each code point needs at least one byte. Measure only candidate substrings,
-    # counting JSON escapes as well as the bytes of the unescaped text.
+
+
     widths = range(1, min(room, stop - start) + 1)
     if suffix:
         cut = stop - bisect_right(widths, room, key=lambda n: _json_bytes(text[stop - n:stop]) - 2)
     else:
         cut = start + bisect_right(widths, room, key=lambda n: _json_bytes(text[start:start + n]) - 2)
-    # Only a marker that straddles the proposed cut can match in this range.
+
     marker = text.find(_REDACTION, max(start, cut - len(_REDACTION) + 1),
                        min(stop, cut + len(_REDACTION) - 1))
     if marker != -1:
@@ -31,9 +31,9 @@ def _fragment_cut(text, start, stop, room, *, suffix=False):
 def _split_row(row, limit, head_limits, tail_limits):
     text = row['text']
     fragment = {**row, 'text': '', 'fragment': 1}
-    base = _json_bytes(fragment) - 1  # All metadata except the fragment number's digits.
-    # Reserving room for neighbors can add fragments. Do it only if even the
-    # largest possible fragment number still leaves room for any indivisible text.
+    base = _json_bytes(fragment) - 1
+
+
     if limit - base - len(str(len(text))) < len(_REDACTION):
         head_limits, tail_limits = (), ()
     start, number = 0, 1
@@ -57,7 +57,7 @@ def _split_row(row, limit, head_limits, tail_limits):
                 next_overhead = base + len(str(number + 1))
                 cut = _fragment_cut(text, start, end, tail - next_overhead, suffix=True)
                 if cut < end:
-                    # The remainder now fits with the neighbor as the next fragment.
+
                     end = cut
                     size = overhead + _json_bytes(text[start:end]) - 2
                     break
@@ -122,12 +122,12 @@ def pack_windows(rows: list[dict], *, max_bytes: int) -> list[list[dict]]:
     if not rows:
         return []
 
-    # Prefix lengths include one comma per row. Subtract the final comma and
-    # add both list brackets: a nonempty slice takes 1 + prefix[end] - prefix[start].
+
+
     capacity = max_bytes - 1
     row_limit = max_bytes - 2
-    # A text with more code points than the byte limit is already too large.
-    # Avoid serializing it whole just to find out by how much.
+
+
     sizes = [_json_bytes(row) if len(row['text']) <= row_limit else max_bytes for row in rows]
     prefix = list(accumulate((size + 1 for size in sizes), initial=0))
     if prefix[-1] <= capacity:
@@ -165,8 +165,8 @@ def pack_windows(rows: list[dict], *, max_bytes: int) -> list[list[dict]]:
         end = furthest
         if furthest < len(parts):
             turn = bisect_right(turn_starts, furthest) - 1
-            # Don't cut a scope that starts at the window's first row: its start
-            # cannot be carried forward without re-emitting the same window.
+
+
             earliest = max(covered + 1, required_ends[start], min(start + 2, furthest))
             if turn >= 0 and turn_starts[turn] >= earliest:
                 end = turn_starts[turn]
@@ -175,8 +175,8 @@ def pack_windows(rows: list[dict], *, max_bytes: int) -> list[list[dict]]:
         if end == len(parts):
             break
 
-        # Reuse the earliest start of any feasible scope crossing this cut.
-        # Each expired start is visited once, since packet ends only advance.
+
+
         while carry < end and required_ends[carry] <= end:
             carry += 1
         if carry < end:

@@ -27,9 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// fixedClaimStore answers every boot token hash with the one claim it is given, or as unknown
-// when found is false: a fake for tests that control exactly what ClaimByBootTokenHash, the
-// durable Postgres fact helloResolver checks before ever waiting on restoration, returns.
 type fixedClaimStore struct {
 	claim supervise.Claim
 	found bool
@@ -58,7 +55,6 @@ func TestHelloResolverRejectsAnUnknownTokenAtOnceDuringTheBootWait(t *testing.T)
 
 	select {
 	case <-done:
-		// Rejected without ever waiting on restoration, which never closes in this test.
 	case <-time.After(time.Second):
 		t.Fatal("an unknown token was held rather than rejected at once: a garbage token must not pin a goroutine and a file descriptor for the whole boot wait")
 	}
@@ -87,8 +83,6 @@ func TestHelloResolverHoldsAKnownTokenUntilRestoredRatherThanRejectingItAfterThe
 	case <-done:
 		t.Fatal("the resolver returned before restoration; a known token must be held, not rejected on the resolve timeout")
 	case <-time.After(10 * resolveTimeout):
-		// Comfortably longer than the resolve timeout: still blocked proves the wait is on
-		// restoration, not that bound.
 	}
 
 	close(sup.restored)
@@ -121,8 +115,6 @@ func TestHelloResolverReleasesAKnownTokenWhenTheBootGivesUpRatherThanBecomingRea
 	case <-done:
 		t.Fatal("the resolver returned before the boot gave up; a known token must be held until then")
 	case <-time.After(10 * resolveTimeout):
-		// Comfortably longer than the resolve timeout: still blocked proves the wait is on s.ctx,
-		// not that bound.
 	}
 
 	cancel()
@@ -133,7 +125,6 @@ func TestHelloResolverReleasesAKnownTokenWhenTheBootGivesUpRatherThanBecomingRea
 	}
 }
 
-// flakyClaimStore fails its first read and answers every later read with its claim.
 type flakyClaimStore struct {
 	mu    sync.Mutex
 	reads int
@@ -202,15 +193,10 @@ func TestAHelloWhoseClaimReadFailsOnceIsAcceptedOnTheRedialWithNoRefusal(t *test
 	}
 }
 
-// relaunchingStore is a supervise.Store/api.BootTokenStore fake whose current row remembers only
-// its latest PutClaim, exactly as a real claim row does: ClaimByBootTokenHash finds the hash of
-// whichever generation was written last, never an earlier one.
 type relaunchingStore struct {
 	mu          sync.Mutex
 	currentHash []byte
 	current     supervise.Claim
-	// Holds holds each session name for the first claim that records it, as the store's
-	// claim_sessions table does (supervise.Store.HoldSessions).
 	supervisetest.Holds
 }
 
@@ -337,9 +323,7 @@ func TestHelloResolverResolvesAgainAfterRestorationSoARelaunchDuringTheHoldIsNot
 	for _, tc := range []struct {
 		name   string
 		seeded supervise.ClaimState
-		// first is this process's first write of generation 1's claim, through the Recording store,
-		// before generation 2's.
-		first func(ctx context.Context, recording supervise.Store, c supervise.Claim) error
+		first  func(ctx context.Context, recording supervise.Store, c supervise.Claim) error
 	}{
 		{name: "generation 1 stored launching: restore's rewrite records it", seeded: supervise.StateLaunching, first: rewrite},
 		{name: "generation 1 stored queued after a release: restore's rewrite records it", seeded: supervise.StateQueued, first: rewrite},
@@ -352,9 +336,6 @@ func TestHelloResolverResolvesAgainAfterRestorationSoARelaunchDuringTheHoldIsNot
 
 			const boot1, boot2 = "generation-1-token", "generation-2-token"
 			ctx := context.Background()
-			// A previous daemon's own row: this process has done no write for it yet, so its
-			// BootTokens has recorded nothing. Seeded through the bare store, bypassing Recording,
-			// so the write below is the only one that can record the hash.
 			generation1 := supervise.Claim{
 				Token: claim.Token("a-claim"), Generation: 1, BootTokenHash: supervise.HashBootToken(boot1),
 				State: tc.seeded,
@@ -380,9 +361,6 @@ func TestHelloResolverResolvesAgainAfterRestorationSoARelaunchDuringTheHoldIsNot
 			case <-time.After(10 * resolveTimeout):
 			}
 
-			// This process's first write of generation 1's claim runs through the Recording-wrapped
-			// store with generation 1's hash unchanged; then the relaunch writes generation 2's own
-			// fresh token, before the held hello is ever judged.
 			if err := tc.first(ctx, recording, generation1); err != nil {
 				t.Fatalf("write generation 1's claim: %v", err)
 			}
@@ -403,8 +381,6 @@ func TestHelloResolverResolvesAgainAfterRestorationSoARelaunchDuringTheHoldIsNot
 				t.Fatal("the resolver never returned after restoration closed")
 			}
 
-			// Generation 2's own, freshly minted hello is accepted once restoration has already
-			// closed.
 			launched, generation, stale, known, err := resolve(boot2)
 			if err != nil || !known || stale || generation != 2 || launched != claim.Token("a-claim") {
 				t.Fatalf("resolve(%q) = (%q, %d, stale=%t, known=%t, %v), want (a-claim, 2, false, true, nil)", boot2, launched, generation, stale, known, err)
@@ -413,9 +389,6 @@ func TestHelloResolverResolvesAgainAfterRestorationSoARelaunchDuringTheHoldIsNot
 	}
 }
 
-// paneUserHellos is a runtime whose agents run as a pane user, holding the hello of each claim in
-// held (runtime.PaneUserHelloChecker); the rest of runtime.Runtime is a fake the resolver never
-// calls.
 type paneUserHellos struct {
 	runtime.Runtime
 	mu   sync.Mutex
@@ -433,7 +406,6 @@ func (h *paneUserHellos) CheckPaneUserHello(token claim.Token) error {
 	return nil
 }
 
-// confirm lets token's hello through from now on.
 func (h *paneUserHellos) confirm(token claim.Token) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -624,8 +596,6 @@ func TestALiveClaimStoredWithNoProcessIsRestoredAsAnUnfinishedLaunchAndRelaunche
 	}
 }
 
-// recordingEnroller makes restore prove that it revokes an enrollment belonging to a process it
-// can no longer record before it makes that claim launch_uncertain.
 type recordingEnroller struct {
 	mu      sync.Mutex
 	revoked []string
@@ -652,8 +622,6 @@ func (e *recordingEnroller) revocations() []string {
 	return slices.Clone(e.revoked)
 }
 
-// issueRig is a supervisor holding the claims of one issue over a fake runtime that records every
-// call made of it, so a test can read what a send asked of the runtime beside what it prompted.
 type issueRig struct {
 	t       *testing.T
 	ctx     context.Context
@@ -682,15 +650,11 @@ func newIssueRig(t *testing.T) *issueRig {
 	return &issueRig{t: t, ctx: ctx, sup: sup, rt: rt, conns: conns, project: project}
 }
 
-// ready creates role's claim on the rig's one issue, puts conn in the directory for it, and walks
-// it to ready, which is where a task is sent from.
 func (r *issueRig) ready(role claim.Role, conn runtime.Conn) (claim.Token, *supervise.Machine) {
 	r.t.Helper()
 	return r.readyOn("LEGION-209", role, conn)
 }
 
-// readyOn is ready for a claim of issue, under the same tree: a second issue's claims share the
-// rig's supervisor with the first's.
 func (r *issueRig) readyOn(issue string, role claim.Role, conn runtime.Conn) (claim.Token, *supervise.Machine) {
 	r.t.Helper()
 	token, err := claim.NewToken(r.project, issue, role)
@@ -710,8 +674,6 @@ func (r *issueRig) readyOn(issue string, role claim.Role, conn runtime.Conn) (cl
 	return token, machine
 }
 
-// sayReady is token's agent registering on the launch its claim stands at and saying it is ready,
-// as the plugin does.
 func (r *issueRig) sayReady(token claim.Token, m *supervise.Machine) {
 	r.t.Helper()
 	c := m.Claim()
@@ -726,8 +688,6 @@ func (r *issueRig) sayReady(token claim.Token, m *supervise.Machine) {
 	}
 }
 
-// gatedPrompt holds every prompt at the door until the test lets it through, so a test can ask
-// what the issue's other claims are sent while a send is in flight and no turn has started.
 type gatedPrompt struct {
 	*fake.Conn
 	entered chan string
@@ -748,8 +708,6 @@ func (g *gatedPrompt) Prompt(ctx context.Context, send runtime.Send, message str
 	return g.Conn.Prompt(ctx, send, message)
 }
 
-// requireNoRuntimeCall fails the test unless the runtime's calls are still before: the send named
-// send, made after before was read, asked the runtime for nothing.
 func (r *issueRig) requireNoRuntimeCall(before []string, send string) {
 	r.t.Helper()
 	if after := r.rt.Methods(); !slices.Equal(after, before) {
@@ -757,8 +715,6 @@ func (r *issueRig) requireNoRuntimeCall(before []string, send string) {
 	}
 }
 
-// copiesOfIssue209 names the two working copies a tester's task of LEGION-209 can be of beside an
-// implementer at work in the issue's own: that same copy, and the copy of another task of its plan.
 var copiesOfIssue209 = []struct {
 	name   string
 	branch string
@@ -782,8 +738,6 @@ func TestAPhaseTaskGoesAtOnceWhileAnotherClaimOfItsIssueIsInATurn(t *testing.T) 
 			testerConn := fake.NewConn()
 			tester, waiting := rig.ready(claim.RoleTester, testerConn)
 
-			// The implementer is in the turn of its own phase task, as it is while it writes the
-			// work it has just reported complete.
 			for _, ev := range []supervise.Event{
 				supervise.RequestDeliver{Claim: implementer, Task: "implement the plan", ID: "outbox:1", Phase: phase.Implementing, Generation: 1},
 				supervise.StreamTurnStart{Claim: implementer},
@@ -809,7 +763,6 @@ func TestAPhaseTaskGoesAtOnceWhileAnotherClaimOfItsIssueIsInATurn(t *testing.T) 
 			}
 			rig.requireNoRuntimeCall(before, "the tester's send")
 
-			// The turn ends through the inbox, as the worker stream's event reaches a machine.
 			rig.sup.post(implementer, supervise.StreamTurnEnd{Claim: implementer})
 			testwait.Eventually(t, "the implementer's turn to end", func() bool {
 				return writing.View().State != supervise.StateWorking
@@ -832,8 +785,6 @@ func TestAPhaseTaskGoesAtOnceWhileAnotherClaimOfItsIssueSends(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newIssueRig(t)
-			// The send held at the door stays in flight until the test lets it through, however
-			// long the steps between take.
 			rig.sup.deps.Timeouts.RPC = time.Minute
 			gated := newGatedPrompt()
 			implementer, writing := rig.ready(claim.RoleImplementer, gated)
@@ -858,7 +809,6 @@ func TestAPhaseTaskGoesAtOnceWhileAnotherClaimOfItsIssueSends(t *testing.T) {
 			}
 			rig.requireNoRuntimeCall(before, "the tester's send")
 
-			// The implementer's agent takes the prompt held at its door.
 			close(gated.release)
 			testwait.Returns(t, "the implementer's machine's decisions in flight to end", writing.Wait)
 			if prompts := gated.Prompts(); len(prompts) != 1 || prompts[0].Message != "implement the plan" {
@@ -874,8 +824,6 @@ func TestAPhaseTaskGoesAtOnceWhileAnotherClaimOfItsIssueSends(t *testing.T) {
 func TestAPlannerPhaseTaskGoesAtOnceWhileTheArchitectSends(t *testing.T) {
 	t.Parallel()
 	rig := newIssueRig(t)
-	// The send held at the door stays in flight until the test lets it through, however long the
-	// steps between take.
 	rig.sup.deps.Timeouts.RPC = time.Minute
 	gated := newGatedPrompt()
 	architect, overseeing := rig.ready(claim.RoleArchitect, gated)

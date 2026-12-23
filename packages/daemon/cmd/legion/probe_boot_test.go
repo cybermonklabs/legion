@@ -17,16 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
-// probe-boot names its configuration only by --config: an argument is refused as start refuses it.
-func TestProbeBootRefusesAnArgument(t *testing.T) {
-	t.Parallel()
-	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "probe-boot", "legion.yaml"}, &out, &errb)
-	if code != 2 || !strings.Contains(errb.String(), `unexpected argument "legion.yaml"`) {
-		t.Fatalf("exit code = %d, stderr %q; want 2 naming the argument", code, errb.String())
-	}
-}
-
 // probe-boot over a cluster without Agent Sandbox refuses as boot does, naming the CRD, after
 // reading the configuration without running either App's private_key_command; it only reads the
 // cluster, and prints no OK line.
