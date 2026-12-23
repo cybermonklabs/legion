@@ -3,6 +3,7 @@
 import ast
 import csv
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -328,7 +329,11 @@ def bootstrap_bounds(base):
     )
     if existing:
         return {}
-    rows = json.loads((CHECKER / "bun-timeout-bootstrap.json").read_text())
+    data = (CHECKER / "bun-timeout-bootstrap.json").read_bytes()
+    expected = "735888872dca92d13ca293ffbff39667d8f0ef11064f1db9c7aef03c49fc2e52"
+    if hashlib.sha256(data).hexdigest() != expected:
+        raise ValueError("Bun bootstrap bounds do not match the audited seed")
+    rows = json.loads(data)
     bounds = {}
     for path, kind, operand, milliseconds in rows:
         key = (path, kind, operand)

@@ -209,6 +209,8 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
     case_script = None
     if junit and command[1] == "run":
         manifest_label = _MANIFESTS.get(run_directory)
+        if not manifest_label and run_directory == (native.package_name() or ".") and native.glob(["package.json"], allow_empty = True):
+            manifest_label = ":package.json"
         if not manifest_label:
             fail("%s: no package manifest for capped Bun script in %s" % (name, run_directory))
         script_rule = name + "_case_script"
