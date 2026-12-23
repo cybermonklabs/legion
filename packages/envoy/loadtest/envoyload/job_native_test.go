@@ -14,6 +14,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 	"gopkg.in/yaml.v3"
 )
 
@@ -540,5 +544,28 @@ func TestAReplicaIsGivenNoSoftLimitReserveOrSenderRate(t *testing.T) {
 	}
 	if env["ENVOY_FANOUT_CONTEXT_CAP"] != "4" {
 		t.Errorf("a replica's context cap is %q, want the measured 4", env["ENVOY_FANOUT_CONTEXT_CAP"])
+	}
+}
+
+// Fan-out is started with one project for each context of a session (nativeFanoutProjects), and
+// its authority writer refuses more than listenerwire.CatchupAuthorityProjectsMax, so a context cap
+// past that is refused at render rather than at the replicas' start.
+func TestAContextCapIsRefusedWhereItsProjectsPassTheAuthorityWritersLimit(t *testing.T) {
+	t.Parallel()
+	input := func(value string) *NativeInput {
+		return &NativeInput{Value: value, Source: "synthetic", Capture: "synthetic"}
+	}
+	most := listenerwire.CatchupAuthorityProjectsMax
+	for _, c := range []struct {
+		cap     int
+		refused bool
+	}{{most, false}, {most + 1, true}} {
+		_, err := nativeSettings(&NativeInputs{ContextCap: input(strconv.Itoa(c.cap)), Replicas: input("2"), StreamLimits: map[string]*NativeInput{
+			native.MailboxStream: input("1000000000"), bus.Stream: input("2000000000"), topology.ControlStream: input("397410304"),
+		}})
+		refused := err != nil && strings.Contains(err.Error(), "past the "+strconv.Itoa(most)+" its authority writer takes")
+		if refused != c.refused {
+			t.Errorf("a context cap of %d, which gives fan-out %d projects, is refused %t (%v), want %t", c.cap, len(nativeFanoutProjects(c.cap)), refused, err, c.refused)
+		}
 	}
 }

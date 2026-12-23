@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -176,6 +177,10 @@ func nativeSettings(inputs *NativeInputs) (NativeSettings, error) {
 		}
 	}
 	read("context_cap", inputs.ContextCap, whole(&s.ContextCap, 1, native.SessionContextsMaxIDs))
+	if projects := len(nativeFanoutProjects(s.ContextCap)); projects > listenerwire.CatchupAuthorityProjectsMax {
+		errs = append(errs, fmt.Errorf("native_inputs.context_cap %d gives fan-out %d projects, one for each context of a session, past the %d its authority writer takes (listenerwire.CatchupAuthorityProjectsMax)",
+			s.ContextCap, projects, listenerwire.CatchupAuthorityProjectsMax))
+	}
 	read("replicas", inputs.Replicas, whole(&s.Replicas, 1, math.MaxInt32))
 	read("stream_limits."+native.MailboxStream, inputs.StreamLimits[native.MailboxStream], byteLimit(&s.MailboxesMaxBytes))
 	read("stream_limits."+bus.Stream, inputs.StreamLimits[bus.Stream], byteLimit(&s.NotificationsMaxBytes))
