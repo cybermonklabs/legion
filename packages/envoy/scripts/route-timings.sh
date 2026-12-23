@@ -1,32 +1,4 @@
 #!/usr/bin/env bash
-# Times Dispatch's six write routes against one running server, which is INFRA-325's A9: the
-# median wall time of 50 requests to each of POST /api/v1/issues/{key}/comments, .../asks,
-# .../messages, .../artifacts under a name that already exists, that same upload over a document
-# whose latest version is 100-660 KB, and PATCH /api/v1/issues/{key} with a title alone.
-#
-# Five routes send a body of --body-bytes. The sixth sends the large document's own markdown
-# back with one line added, so all 50 of its requests are an upload over a latest version in
-# that band: a small body would shrink the document on the first request, and the other 49 would
-# measure the case the two new triggers cost least on rather than most.
-#
-# It measures one server per run and prints one tab-separated line per route - the label, the
-# route, the median in milliseconds and every reading - so the same command measures the base
-# server and the head server, and a caller runs it as many times as the plan asks for:
-#
-#   for round in 1 2 3; do
-#     scripts/route-timings.sh --url "$BASE_URL" --issue SEED1-1 --label "base-$round" >>runs.tsv
-#     scripts/route-timings.sh --url "$HEAD_URL" --issue SEED1-1 --label "head-$round" >>runs.tsv
-#   done
-#   scripts/route-timings.sh --summarise runs.tsv
-#
-# --summarise reads those lines back and prints, for each route, every run's median, the highest
-# base run - the reading a rise is judged against, since a rise inside the spread of the base
-# runs is no rise - and each head run against it. A label beginning "base" is a base run and one
-# beginning "head" a head run; any other label is reported and judged against nothing.
-#
-# The writes stay in the database: 50 comments, 50 asks, 50 messages, 100 document versions and
-# 50 title edits for each run. That is what A9 measures, so measure the route timings after the
-# statement timings, and re-seed before anything reads a row count again.
 set -euo pipefail
 
 requests=50
@@ -81,10 +53,6 @@ for tool in curl jq awk; do
   command -v "$tool" >/dev/null || { printf '%s is required\n' "$tool" >&2; exit 1; }
 done
 
-# summarise reads the lines every measuring run appended and reports each route's medians: every
-# run of that route, the highest base run, and each head run against it. The highest base run is
-# what a rise is judged against, which is why at least three pairs are asked for: one base run is
-# a machine's mood, three show the spread.
 if [[ -n "$summarise" ]]; then
   [[ -f "$summarise" ]] || { printf 'no such file: %s\n' "$summarise" >&2; exit 1; }
   awk -F'\t' '
@@ -125,9 +93,6 @@ fi
 [[ -n "$url" && -n "$issue" ]] || usage
 url="${url%/}"
 [[ -n "$label" ]] || label="run"
-# A9's bodies are 1 to 20 KB. A size outside that band measures another case, and one over a
-# route's own cap is refused by the server, so the band is checked here rather than found out at
-# the first request.
 ((body_bytes >= 1024 && body_bytes <= 20480)) || {
   printf -- '--body-bytes is %s; A9 measures a body of 1 to 20 KB (1024 to 20480)\n' "$body_bytes" >&2
   exit 2
@@ -141,8 +106,6 @@ request() {
   curl -sS -H "X-Dispatch-User: ${user}" -H 'Content-Type: application/json' "$@"
 }
 
-# The issue's documents, read once: the upload routes write a version of a document that already
-# exists, so both names have to be names the issue carries.
 documents="$(request "${url}/api/v1/issues/${issue}/artifacts")"
 if [[ -z "$large_artifact" ]]; then
   large_artifact="$(jq -r 'map(select(.kind == "doc" and .primary)) | .[0].name // empty' <<<"$documents")"
@@ -160,8 +123,6 @@ fi
     "$issue" "$large_artifact" >&2
   exit 1
 }
-# Every read of a document goes by its slug: a name carries spaces and other characters a path
-# would have to encode, and a slug carries none.
 large_slug="$(jq -r --arg name "$large_artifact" \
   'map(select(.name == $name)) | .[0].slug // empty' <<<"$documents")"
 [[ -n "$large_slug" ]] || { printf '%s carries no document named %s\n' "$issue" "$large_artifact" >&2; exit 1; }
@@ -169,10 +130,6 @@ slug="$(jq -r --arg name "$artifact" \
   'map(select(.name == $name)) | .[0].slug // empty' <<<"$documents")"
 [[ -n "$slug" ]] || { printf '%s carries no document named %s\n' "$issue" "$artifact" >&2; exit 1; }
 
-# The large upload writes back the document's own current markdown with one line added, so every
-# one of its requests is an upload over a latest version in the 100-660 KB band. A small body
-# would shrink the document on the first request and the other 49 would measure a small document,
-# which is not the case the two new triggers cost most on: each copies that document's vector.
 request "${url}/api/v1/issues/${issue}/artifacts/${large_slug}/text" \
   | jq -r '.markdown' >"${workdir}/large.md"
 large_bytes="$(wc -c <"${workdir}/large.md")"
@@ -181,9 +138,6 @@ if ((large_bytes < 100000)); then
     "$large_artifact" "$large_bytes" >&2
 fi
 
-# body writes a body of the asked-for size out of a fixed word list, so each write carries real
-# words for the search vectors and every request of a route carries the same work. The round
-# number leads it, so no two writes are the same text and a version is always written.
 body() {
   awk -v bytes="${2:-$body_bytes}" -v round="$1" 'BEGIN {
     split("alidade astrolabe quadrant rete plateau survey azimuth meridian ecliptic limb " \
@@ -195,8 +149,6 @@ body() {
   }'
 }
 
-# time_request sends one request and answers its wall time in milliseconds. A request the server
-# refuses stops the run: a 4xx answered in a millisecond would be the fastest reading there is.
 time_request() {
   local method="$1" path="$2" payload="$3" answer code seconds
   answer="$(request -o /dev/null -w '%{http_code} %{time_total}' \
@@ -209,9 +161,6 @@ time_request() {
   awk -v seconds="$seconds" 'BEGIN { printf "%.3f", seconds * 1000 }'
 }
 
-# measure runs one route the asked-for number of times and prints its line: the label, the route,
-# the median of the readings and every reading. The median of an even count is its upper middle,
-# as the Go harness takes the middle of its eleven.
 measure() {
   local route="$1" method="$2" path="$3" kind="$4" readings=() round median
   for ((round = 1; round <= requests; round++)); do
@@ -223,14 +172,6 @@ measure() {
   printf '%s\t%s\t%s\t%s\n' "$label" "$route" "$median" "$(IFS=,; printf '%s' "${readings[*]}")"
 }
 
-# payload writes one request's JSON body for a route. An ask's question is capped at
-# contracts.AskQuestionMax, 2,000 characters, so the ask route is measured at that cap rather
-# than at --body-bytes: a larger question is 400 CAP_EXCEEDED.
-#
-# The large upload appends one paragraph to the document's own markdown each round, so no two
-# uploads are the same text and a version is written every time, while the document stays the
-# size it was. The line is plain prose: an upload is parsed as a Proof document, which accepts
-# no HTML comment.
 payload() {
   local kind="$1" round="$2" base
   case "$kind" in
@@ -253,15 +194,6 @@ payload() {
   esac
 }
 
-# document_token is the token of the version the next upload over that document replaces, read
-# fresh each round because every round writes a version and moves it. Both uploads write over a
-# document the issue already carries, and Dispatch refuses a replacement that names no token, so
-# the read is part of building the body; it runs in payload, before the timed request, so no
-# reading of it is counted in a route's time.
-#
-# A read that answers no token stops the run, and the caller is where it stops: this runs inside
-# the command substitution that takes its token, so an exit of its own would end that subshell
-# and leave the run posting an empty token.
 document_token() {
   local document="$1" token
   token="$(request "${url}/api/v1/issues/${issue}/artifacts/${document}/text" | jq -r '.token // empty')"

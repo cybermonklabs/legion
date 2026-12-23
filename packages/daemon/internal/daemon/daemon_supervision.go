@@ -385,6 +385,9 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		Conns:                   listener,
 		Store:                   pruning(gateLaunch(tokens.Recording(st), p.release, p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
 		Specs:                   launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
+		WorkerEvent:             p.workerEvent,
+		WorkerPrompt:            p.workerPrompt,
+		WorkerRelease:           p.workerRelease,
 		RoleCommits:             roleCommits(cfg.Deployment(), planRole),
 		ReviewHead:              p.reviewHead,
 		FirstMessageKeepEnds:    p.firstMessageKeepEnds,
@@ -466,6 +469,9 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	supervisionOf.alerts = alerts
 	supervisionOf.refreshGate = refreshGate
 	supervisionOf.releaseStopped = releaseStopped
+	if releaseStopped != nil {
+		releaseStopped.deliveryNow = p.releaseTiming.deliveryNow
+	}
 	supervisionOf.cancel, supervisionOf.draining, supervisionOf.endDrain, supervisionOf.decided = cancel, draining, endDrain, api.NewRouteDecisions()
 	supervisionOf.stopping, supervisionOf.beginStop, supervisionOf.sessionStops = stopping, beginStop, &sessionStops
 	supervisionOf.planRole = planRole

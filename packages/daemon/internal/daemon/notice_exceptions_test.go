@@ -1060,45 +1060,6 @@ func TestANoticeToALiveClaimThatHearsNothingKeepsItsSchedule(t *testing.T) {
 	}
 }
 
-// A later copy whose report names a session other than the one the claim is ready on went to a
-// session the role has since left, so it is due at once, as the first copy is: waiting its delay
-// would hold the live architect's later notices behind it. A later copy that failed on the claim's
-// own ready session keeps its delay, since that session may be the one hearing nothing, and so
-// does one whose report names no session: the listener names none when the role had no holder or
-// it could not read the holder, which says nothing about where the role went.
-func TestALaterCopyToAnArchitectBackOnAnotherSessionIsDueAtOnce(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, reason, recipient string
-		due                     time.Duration
-	}{
-		{"the report names the session the role left", "receipt_timeout", "ses_stopped", 0},
-		{"the report names the claim's own ready session", "receipt_timeout", "ses_new", noticeReholdDelays[1]},
-		{"a lapsed holder, naming no session", "no_holder", "", noticeReholdDelays[1]},
-		{"a failed holder read, naming no session", "delivery_failed", "", noticeReholdDelays[1]},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := isolatedOutboxPool(t)
-			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-			architectClaimOn(t, sup, "LEGION-1", supervise.StateReady, "ses_new")
-			clock := time.Now()
-			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: record.NewStore(), supervisor: sup, project: "legion", now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
-			copied := record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request", Resends: 1}
-			report := laneReport{"evt-exception", tc.reason, architectTopic(t, "LEGION-1"), "pull-request-missing on LEGION-2", copied, "legion-outbox:7", tc.recipient}
-			if err := runner.rehold(context.Background(), report.envelope(t)); err != nil {
-				t.Fatalf("rehold: %v", err)
-			}
-			var nextAt time.Time
-			if err := pool.QueryRow(context.Background(), "select next_at from outbox where kind = 'notice'").Scan(&nextAt); err != nil {
-				t.Fatalf("read the re-held row: %v", err)
-			}
-			if !nextAt.Equal(clock.Add(tc.due).Truncate(time.Microsecond)) {
-				t.Fatalf("the second copy is due %s; want %s", nextAt, clock.Add(tc.due))
-			}
-		})
-	}
-}
-
 // A copy is due at once only while the architect's agent has said it is ready, and then only the
 // first copy, or a later one whose report names a session other than the one the claim is ready
 // on. A later copy that failed on the claim's own session, or whose report names no session, waits.
@@ -1239,7 +1200,7 @@ func TestACatchUpCopyCommittedAfterTheFreshOneIsNotPublished(t *testing.T) {
 // heartbeats land, and no copy of the re-hold schedule is spent on it. The answer is a wait
 // (wait.ErrWaiting), not a failure of the row's, and it names the holder and the state the
 // listener reported it in, so the outbox logs it as waiting rather than as a failed row
-// (TestAnUnresponsiveArchitectsNoticeIsLoggedAsAWaitNotAFailedRow). It is no notice held for an
+// (TestANoticeIsKeptWhileItsArchitectsSessionIsUnresponsive). It is no notice held for an
 // architect that holds no role either (errNoticeWaits): this architect holds its role, and
 // nothing of its tree is held behind this row. Read as no holder at all, which is what every
 // such refusal was before dispatch://INFRA-392, the same answer finishes the notice undelivered
@@ -1451,44 +1412,5 @@ func TestANoticeWaitsForAnArchitectWhoseStartRunsBetweenItsReads(t *testing.T) {
 	}
 	if landing.land != nil {
 		t.Fatal("the notice never read the architect's role run, so the start never landed between its reads")
-	}
-}
-
-// What the outbox then logs for such a row: the wait line, naming the holder and the state the
-// listener reported, and never "outbox row failed" — an unresponsive holder is the session's box
-// under load, not a fault of the daemon's, and the row is tried again until its heartbeats land.
-func TestAnUnresponsiveArchitectsNoticeIsLoggedAsAWaitNotAFailedRow(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	noticeTree(t, pool, records, false)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	architectClaimOn(t, sup, "LEGION-1", supervise.StateReady, "ses_architect")
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = io.WriteString(w, `{"error":"role legion-LEGION-1-architect holder ses_architect lapsed; claim retained","reason":"holder_lapsed",`+
-			`"holder":"ses_architect","holder_state":"unresponsive","last_seen":1,"claim_released":false}`)
-	}))
-	defer server.Close()
-	clock := time.Now()
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "phase-finished", Role: claim.RolePlanner, Phase: phase.Planning}, clock))
-	var logged bytes.Buffer
-	runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
-		notices: notify.New(server.URL, ""), supervisor: sup, project: "legion", now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
-
-	if err := runner.RunOnce(context.Background()); err != nil {
-		t.Fatalf("run: %v", err)
-	}
-
-	if strings.Contains(logged.String(), "level=ERROR") || strings.Contains(logged.String(), `msg="outbox row failed"`) {
-		t.Errorf("the notice of an unresponsive architect was logged as a failure:\n%s", logged.String())
-	}
-	if !strings.Contains(logged.String(), `msg="outbox row waits" row=1 kind=notice`) ||
-		!strings.Contains(logged.String(), "ses_architect") || !strings.Contains(logged.String(), "unresponsive") {
-		t.Errorf("no wait line naming the holder and its state:\n%s", logged.String())
-	}
-	if rows := outboxRows(t, pool); rows != 1 {
-		t.Errorf("outbox rows = %d, want the notice kept for the session to answer for itself", rows)
 	}
 }
