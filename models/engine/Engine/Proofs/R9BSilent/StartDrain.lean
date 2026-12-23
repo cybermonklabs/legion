@@ -58,7 +58,7 @@ private theorem authorizeStampAtThisFence (r : Runner Original) (boot : Boots r)
     · have kept := R9.queuedEffectPersists r j issue (.start, id) effect queued k within
       obtain ⟨generation, ended⟩ := Outbox.exitHasInstalledEpoch exit
       obtain ⟨_, cert⟩ := Ownership.certifiedConclusionAt r k issue generation (configured k) ended
-      rcases cert.cover.2 _ _ kept with ⟨outcome, found⟩ | ⟨_, wrong, _⟩
+      rcases cert.cover.2.1 _ _ kept with ⟨outcome, found⟩ | ⟨_, wrong, _⟩
       · have stable := Outbox.nativeDispositionPersists r k issue (.start, id) outcome found n (by omega)
         rw [unsettled] at stable
         cases stable
