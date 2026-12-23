@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -428,6 +429,11 @@ var (
 
 func wtobWB58Answer(*identifierWToBCase, *identifierWToBRules) error { return nil }
 
+// wtobWB58Scheduled reports whether e is one of the two lines of a scheduled architecture pass.
+func wtobWB58Scheduled(e r4LogEntry) bool {
+	return e.Attrs["msg"] == wtobWB58Source || e.Attrs["msg"] == wtobWB58Finished
+}
+
 // wtobWB58Observation takes B's scheduled-pass lines out of each of an R4 observation's streams that
 // holds one, wherever they stand, where W's stream holds none: each an INFO line with exactly its
 // attributes, its pass_at not after the line's own time and not before the earliest line of B's
@@ -436,7 +442,7 @@ func wtobWB58Answer(*identifierWToBCase, *identifierWToBRules) error { return ni
 // (architecture/ticker.go:132-134 at B ccd91893), naming as sources the number of the stream's
 // source lines of its pass_at. Any other such line fails by name.
 func wtobWB58Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
-	scheduled := func(e r4LogEntry) bool { return e.Attrs["msg"] == wtobWB58Source || e.Attrs["msg"] == wtobWB58Finished }
+	scheduled := wtobWB58Scheduled
 	var first time.Time
 	for _, stream := range slices.Sorted(maps.Keys(c.B.Logs)) {
 		for _, e := range c.B.Logs[stream] {
@@ -707,72 +713,126 @@ var (
 	wtobWB60Fields = []any{}
 )
 
-// wtobWB60Image takes emits and emits_fields out of B's image of a server_build_announcements row,
-// where W's image lacks both, a column B's migration adds
-// (store/migrations/20261222051742_server_build_announcements_emits.up.sql:33 at B ccd91893): on a
-// row of B's own build, own, exactly B's two lists; on a row of another build, null. The server.started
-// payload's lists are each side's own row's, which the comparator binds (bindAnnouncement).
-func wtobWB60Image(own string) func(left, right any) (any, any, bool, error) {
+// wtobWB60WTupleKinds and wtobWB60BTupleKinds are the tuple_kinds each build's announcer writes in
+// its own build's row (startup/started.go:206-207 at W 6cece6d2, :253-254 at B ccd91893):
+// refs.TupleKinds sorted (refs/backlink_counts.go:351-358 at both), the eight kinds it names
+// (:353-354), storeArmPointers' changed_by_run and graphstore.PointerKinds' has_kind,
+// triggered_by, constrained_by and prevented_by (refs/graph.go:324 at W, :367 at B;
+// graphstore/reasoning.go:200-210 at both), storeArmPlacements' part_of (refs/graph.go:334 at W,
+// :377 at B), and pmdoc.LinkKinds, the names of the block schema's block[] attributes
+// (pmdoc/schema/blocks.json: needs, parent, serves and shaped at both, and attests at :136-142 at
+// B, which 2ed241cca3 (#11524) adds).
+var (
+	wtobWB60WTupleKinds = []any{"anchored_to", "authored_by", "changed_by_run", "constrained_by", "decided_by", "followed_by", "from_ask",
+		"has_kind", "in_document", "mentions", "needs", "owned_by", "parent", "part_of", "prevented_by", "serves", "shaped", "triggered_by"}
+	wtobWB60BTupleKinds = []any{"anchored_to", "attests", "authored_by", "changed_by_run", "constrained_by", "decided_by", "followed_by",
+		"from_ask", "has_kind", "in_document", "mentions", "needs", "owned_by", "parent", "part_of", "prevented_by", "serves", "shaped",
+		"triggered_by"}
+)
+
+// wtobWB60Image permits in a pair of images of a server_build_announcements row B's lists
+// (wtobWB60Lists) and each side's own build's tuple_kinds (wtobWB60TupleKinds).
+func wtobWB60Image(wOwn, bOwn string) func(left, right any) (any, any, bool, error) {
 	return func(left, right any) (any, any, bool, error) {
 		l, lok := left.(map[string]any)
 		r, rok := right.(map[string]any)
 		if !lok || !rok {
 			return left, right, false, nil
 		}
-		_, emits := r["emits"]
-		_, fields := r["emits_fields"]
-		if !emits && !fields {
-			if own != "" && wtobFxText(r["commit"]) == own {
-				return nil, nil, false, errors.New("B's own build's announcement row lacks emits and emits_fields, which B' writes in it")
-			}
-			return left, right, false, nil
+		r, err := wtobWB60Lists(l, r, bOwn)
+		if err != nil {
+			return nil, nil, false, err
 		}
-		for _, column := range []string{"emits", "emits_fields"} {
-			if _, wHas := l[column]; wHas {
-				return nil, nil, false, fmt.Errorf("W's server_build_announcements row holds %s, a column W's schema lacks", column)
-			}
+		if l, r, err = wtobWB60TupleKinds(l, r, wOwn, bOwn); err != nil {
+			return nil, nil, false, err
 		}
-		commit := wtobFxText(r["commit"])
-		switch {
-		case !emits || !fields:
-			return nil, nil, false, errors.New("B's server_build_announcements row holds one of emits and emits_fields, where B's schema adds both")
-		case own != "" && commit == own && (!jsonEqualExact(r["emits"], wtobWB60Emits) || !jsonEqualExact(r["emits_fields"], wtobWB60Fields)):
-			return nil, nil, false, fmt.Errorf("B's own build's announcement lists emits %s and emits_fields %s, where B' writes %s and %s",
-				wtobFxShownJSON(r["emits"]), wtobFxShownJSON(r["emits_fields"]), wtobFxShownJSON(wtobWB60Emits), wtobFxShownJSON(wtobWB60Fields))
-		case commit != own && (r["emits"] != nil || r["emits_fields"] != nil):
-			return nil, nil, false, fmt.Errorf("the announcement of build %s lists what it emits, where only B's own build writes the lists", commit)
-		}
-		o := maps.Clone(r)
-		delete(o, "emits")
-		delete(o, "emits_fields")
-		return left, o, false, nil
+		return l, r, false, nil
 	}
 }
 
-// wtobWB60Answer permits the two lists in B's window's announcement rows (wtobWB60Image).
+// wtobWB60Lists takes emits and emits_fields out of B's image r, where W's image l lacks both, a
+// column B's migration adds (store/migrations/20261222051742_server_build_announcements_emits.up.sql:33
+// at B ccd91893): on a row of B's own build, own, exactly B's two lists; on a row of another build,
+// null. The server.started payload's lists are each side's own row's, which the comparator binds
+// (bindAnnouncement).
+func wtobWB60Lists(l, r map[string]any, own string) (map[string]any, error) {
+	_, emits := r["emits"]
+	_, fields := r["emits_fields"]
+	if !emits && !fields {
+		if own != "" && wtobFxText(r["commit"]) == own {
+			return nil, errors.New("B's own build's announcement row lacks emits and emits_fields, which B' writes in it")
+		}
+		return r, nil
+	}
+	for _, column := range []string{"emits", "emits_fields"} {
+		if _, wHas := l[column]; wHas {
+			return nil, fmt.Errorf("W's server_build_announcements row holds %s, a column W's schema lacks", column)
+		}
+	}
+	commit := wtobFxText(r["commit"])
+	switch {
+	case !emits || !fields:
+		return nil, errors.New("B's server_build_announcements row holds one of emits and emits_fields, where B's schema adds both")
+	case own != "" && commit == own && (!jsonEqualExact(r["emits"], wtobWB60Emits) || !jsonEqualExact(r["emits_fields"], wtobWB60Fields)):
+		return nil, fmt.Errorf("B's own build's announcement lists emits %s and emits_fields %s, where B' writes %s and %s",
+			wtobFxShownJSON(r["emits"]), wtobFxShownJSON(r["emits_fields"]), wtobFxShownJSON(wtobWB60Emits), wtobFxShownJSON(wtobWB60Fields))
+	case commit != own && (r["emits"] != nil || r["emits_fields"] != nil):
+		return nil, fmt.Errorf("the announcement of build %s lists what it emits, where only B's own build writes the lists", commit)
+	}
+	o := maps.Clone(r)
+	delete(o, "emits")
+	delete(o, "emits_fields")
+	return o, nil
+}
+
+// wtobWB60TupleKinds takes tuple_kinds out of a pair of images whose lists differ where each is
+// its own side's build's row, W's row of wOwn and B's of bOwn, and each lists exactly its build's
+// kinds (wtobWB60WTupleKinds, wtobWB60BTupleKinds). A pair of rows of any other builds keeps its
+// lists compared.
+func wtobWB60TupleKinds(l, r map[string]any, wOwn, bOwn string) (map[string]any, map[string]any, error) {
+	if jsonEqualExact(l["tuple_kinds"], r["tuple_kinds"]) || wOwn == "" || bOwn == "" ||
+		wtobFxText(l["commit"]) != wOwn || wtobFxText(r["commit"]) != bOwn {
+		return l, r, nil
+	}
+	for _, side := range []struct {
+		name      string
+		got, want any
+	}{{"W", l["tuple_kinds"], wtobWB60WTupleKinds}, {"B", r["tuple_kinds"], wtobWB60BTupleKinds}} {
+		if !jsonEqualExact(side.got, side.want) {
+			return nil, nil, fmt.Errorf("%s's own build's announcement lists tuple_kinds %s, where its build writes %s",
+				side.name, wtobFxShownJSON(side.got), wtobFxShownJSON(side.want))
+		}
+	}
+	l, r = maps.Clone(l), maps.Clone(r)
+	delete(l, "tuple_kinds")
+	delete(r, "tuple_kinds")
+	return l, r, nil
+}
+
+// wtobWB60Answer permits B's lists and each side's own tuple_kinds in the window's announcement
+// rows (wtobWB60Image).
 func wtobWB60Answer(c *identifierWToBCase, out *identifierWToBRules) error {
-	_, b, ok := wtobFxObserved(c)
+	w, b, ok := wtobFxObserved(c)
 	if !ok {
 		return nil
 	}
-	own := c.B.BuildCommit
-	if own == "" {
-		own = b.BuildCommit
-	}
-	wtobFxRowPaths(out, "WB-60", "server_build_announcements", b.Tables["server_build_announcements"], wtobWB60Image(own))
+	wOwn, bOwn := cmp.Or(c.W.BuildCommit, w.BuildCommit), cmp.Or(c.B.BuildCommit, b.BuildCommit)
+	wtobFxRowPaths(out, "WB-60", "server_build_announcements", b.Tables["server_build_announcements"], wtobWB60Image(wOwn, bOwn))
 	return nil
 }
 
-// wtobWB60Observation permits the two lists in an R4 observation's own announcement rows, B's own
-// build being the first answer's that names one.
+// wtobWB60Observation permits the same in an R4 observation's announcement rows, each side's own
+// build being the first of its answers that names one.
 func wtobWB60Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
-	own := ""
-	for _, name := range slices.Sorted(maps.Keys(c.B.Answers)) {
-		if own = c.B.Answers[name].BuildCommit; own != "" {
-			break
+	own := func(answers map[string]identifierObservedAnswer) string {
+		for _, name := range slices.Sorted(maps.Keys(answers)) {
+			if commit := answers[name].BuildCommit; commit != "" {
+				return commit
+			}
 		}
+		return ""
 	}
-	wtobFxRowPaths(out, "WB-60", "server_build_announcements", c.B.Tables["server_build_announcements"], wtobWB60Image(own))
+	wtobFxRowPaths(out, "WB-60", "server_build_announcements", c.B.Tables["server_build_announcements"], wtobWB60Image(own(c.W.Answers), own(c.B.Answers)))
 	return nil
 }
 
