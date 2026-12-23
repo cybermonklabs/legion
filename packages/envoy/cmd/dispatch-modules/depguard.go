@@ -12,28 +12,19 @@ import (
 	"sync"
 )
 
-// This file reads a rule as depguard v2.2.1 does (settings.go: fileMatch, strInPrefixList and
-// importAllowed), the version that golangci-lint at GolangciVersion requires, so that the command
-// can say which rules refuse an import in a file without running the lint.
-
-// depguardMessage is depguard's finding for an import that a rule refuses. depguard appends
-// ": <desc>" where the matched deny entry has a desc; write gives none.
 func depguardMessage(importPath, rule string) string {
 	return fmt.Sprintf("import '%s' is not allowed from list '%s'", importPath, rule)
 }
 
-// depguardFiles are depguard's names for sets of files, as it expands them.
 var depguardFiles = map[string]string{"$all": "**/*.go", "$test": "**/*_test.go"}
 
-// gostd is depguard's name for the standard library in a list.
 const gostd = "$gostd"
 
-// compiledRule is one rule as depguard reads it.
 type compiledRule struct {
 	name            string
 	listMode        string
 	files, negFiles []*regexp.Regexp
-	allow, deny     []string // sorted, with $gostd expanded
+	allow, deny     []string
 }
 
 func compileRule(r rule) (compiledRule, error) {
@@ -64,7 +55,6 @@ func compileRule(r rule) (compiledRule, error) {
 	return c, nil
 }
 
-// expandList expands $gostd and sorts the list, as depguard does before it matches an import.
 func expandList(list []string) ([]string, error) {
 	var expanded []string
 	for _, entry := range list {
@@ -82,8 +72,6 @@ func expandList(list []string) ([]string, error) {
 	return expanded, nil
 }
 
-// stdTops returns the names of the top directories of GOROOT/src: each package of the standard
-// library starts with one, so each is a prefix entry that $gostd's expansion holds or implies.
 var stdTops = sync.OnceValues(func() ([]string, error) {
 	src := filepath.Join(build.Default.GOROOT, "src")
 	entries, err := os.ReadDir(src)
@@ -99,19 +87,12 @@ var stdTops = sync.OnceValues(func() ([]string, error) {
 	return tops, nil
 })
 
-// matchesFile is depguard's fileMatch: a rule with no positive files entry matches every file
-// that no ! entry matches. name is the file's absolute path.
 func (c compiledRule) matchesFile(name string) bool {
 	inAllowed := len(c.files) == 0 || slices.ContainsFunc(c.files, func(re *regexp.Regexp) bool { return re.MatchString(name) })
 	inDenied := slices.ContainsFunc(c.negFiles, func(re *regexp.Regexp) bool { return re.MatchString(name) })
 	return inAllowed && !inDenied
 }
 
-// allows is depguard's importAllowed for the rule's list mode: lax refuses an import that a deny
-// entry matches unless an allow entry longer than it matches too; strict refuses one that no allow
-// entry matches, so every import where the allow list is empty, and one that a deny entry matches
-// unless the allow entry is longer; and original refuses one that a deny entry matches, and, where
-// the allow list holds an entry, one that no allow entry matches.
 func (c compiledRule) allows(imp string) bool {
 	inAllowed, allowIdx := inPrefixList(imp, c.allow)
 	inDenied, denyIdx := inPrefixList(imp, c.deny)
@@ -126,17 +107,10 @@ func (c compiledRule) allows(imp string) bool {
 	}
 }
 
-// refuses says whether the rule refuses an import of imp in the file named name, a
-// repository-relative path; depguard reads a file's absolute path, which the rules' files entries
-// match from their leading **/.
 func (c compiledRule) refuses(name, imp string) bool {
 	return c.matchesFile("/"+name) && !c.allows(imp)
 }
 
-// inPrefixList is depguard's strInPrefixList: only the greatest entry at or below str, by sorted
-// order, decides. An entry that ends in $ matches str exactly; an entry with no . and no /, a top
-// directory of the standard library as $gostd expands, matches no str that holds a dot, as no
-// package of the standard library does; any other matches as a prefix.
 func inPrefixList(str string, list []string) (bool, int) {
 	idx := sort.Search(len(list), func(i int) bool { return strings.TrimRight(list[i], "$") > str }) - 1
 	if idx < 0 {
@@ -152,21 +126,8 @@ func inPrefixList(str string, list []string) (bool, int) {
 	return strings.HasPrefix(str, entry), idx
 }
 
-// globRegexps holds globRegexp's compiled expression for each glob it has compiled, by the glob.
-// The expression depends on the glob alone, and a process compiles the same globs again and again:
-// (*checker).decide runs compileRule over write's rules and again over the committed ones, the
-// order, Cipher and test-support rules each repeat the files entries of the modules' claims, and a
-// test process runs check many times. The map grows only with the distinct files entries that the
-// process compiles; a glob that does not compile is not kept. The rules share each *regexp.Regexp,
-// which the regexp package makes safe for concurrent use but for configuration methods such as
-// Longest, and no caller calls one.
 var globRegexps sync.Map
 
-// globRegexp compiles a files entry, a gobwas glob with / as its separator as depguard compiles
-// it, to an anchored regular expression: ** matches any text, * and ? any text and any one
-// character within one path element, [...] a class, and \ escapes the next character. It refuses
-// an alternation ({a,b}): gobwas glob v0.2.3 matches no file for some of them (**/a/{**/,}*.go
-// matches neither /r/a/b.go nor /r/a/c/b.go), so write writes none and this reader reads none.
 func globRegexp(glob string) (*regexp.Regexp, error) {
 	if re, ok := globRegexps.Load(glob); ok {
 		return re.(*regexp.Regexp), nil
@@ -222,7 +183,6 @@ func globRegexp(glob string) (*regexp.Regexp, error) {
 	return re, err
 }
 
-// escapeGlob writes name so that a files entry matches it literally.
 func escapeGlob(name string) string {
 	var b strings.Builder
 	for _, r := range name {
