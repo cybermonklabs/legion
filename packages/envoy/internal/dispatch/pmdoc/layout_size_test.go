@@ -1,8 +1,10 @@
 package pmdoc
 
 import (
+	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"unsafe"
 )
@@ -111,5 +113,35 @@ func TestIncrementalRenderLayoutRecordsBlocksAndSize(t *testing.T) {
 	want := 5*layoutBlockBytes + 2*int(unsafe.Sizeof(askBlockAttributes{})) + int(unsafe.Sizeof(Layout{})) + 2*carryUnits
 	if size := layoutSize(layout); size < want || size > want+256 {
 		t.Errorf("layoutSize = %d, want %d and at most 256 bytes more: %d bytes for each of five blocks, the two ask blocks' attributes, the layout's own fields, the %d bytes of each of the census's and the measure's carry units and their ask wordings, and what it keeps for the blocks that hold a label or a staged element", size, want, layoutBlockBytes, carryUnits)
+	}
+}
+
+// A room keeps a whole render's block offsets beside its rendering, so the render hands them over
+// in a slice of exactly their length (exactOffsets) and no capacity its appends grew is held: here
+// the offsets of sections of prose, lists, tables, code and the ask blocks beside them, more
+// offsets than the document has top-level blocks.
+func TestAWholeRendersBlockOffsetsHoldNoSpareCapacity(t *testing.T) {
+	t.Parallel()
+	var markdown strings.Builder
+	for section := range 40 {
+		fmt.Fprintf(&markdown, "## Section %d\n\nParagraph %d holds **bold** and `code`.\n\n", section, section)
+		markdown.WriteString("- the first item\n- the second item\n\n| Column | Value |\n| --- | --- |\n| row | cell |\n\n")
+		fmt.Fprintf(&markdown, ":::ask{#ask-%d urgency=\"high\" multiple=\"false\" state=\"open\"}\nWhich?\n\n- A: a\n- B: b\n:::\n\n", section)
+		markdown.WriteString("```go\nreturn 1\n```\n\n")
+	}
+	doc, err := Parse(markdown.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	EnsureBlockIDs(doc)
+	_, offsets, _, err := RenderWithLayout(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(offsets) <= len(doc.Children) {
+		t.Fatalf("the render recorded %d block offsets, want more than the %d top-level blocks", len(offsets), len(doc.Children))
+	}
+	if cap(offsets) != len(offsets) {
+		t.Fatalf("the render's %d block offsets hold capacity %d", len(offsets), cap(offsets))
 	}
 }
