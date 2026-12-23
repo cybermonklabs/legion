@@ -91,7 +91,6 @@ _OMP_PARTS = {
     },
 }
 
-# The omp targets whose rows outgrow a small test's 60 s on a CI runner: each gets a medium test's 300 s.
 _OMP_MEDIUM = [
     "extensions/card-answer-lists-omp.test.ts",
     "extensions/card-delivery-omp.test.ts",
