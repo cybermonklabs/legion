@@ -60,7 +60,7 @@ import { asUser } from "./users";
  * An approval request's own card, as the Inbox draws one.
  *
  * The Inbox page shows an approval as the document under review, in its reading column from
- * `READING_PANE_WIDTH` (INFRA-575) and in place of the list below it (INFRA-5200), neither of
+ * `SPLIT_WIDTH` (INFRA-575) and in place of the list below it (INFRA-5200), neither of
  * which carries a card; the drawer is the Inbox that still keeps one (`pane={false}`) at every
  * width: it opens over whatever page is showing, so this navigates to one.
  */

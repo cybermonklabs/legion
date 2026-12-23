@@ -88,8 +88,8 @@ const FOOTER_ASK = "release-check-order";
 const ORIGINAL_ASK = "release-check-wording";
 const HANDOFF_SUMMARY = '[data-handoff-field="summary"]';
 const AGENT = asSession(referenceSession);
-// At or above PHONE_WIDTH (768 px) to keep the desktop layout, but narrow enough for a
-// table with 12-glyph cells to overflow the Referenced by panel.
+// At or above the 768 px the issue page draws its phone layout below, to keep its desktop
+// layout, but narrow enough for a table with 12-glyph cells to overflow the Referenced by panel.
 const BACKLINK_DESKTOP_WIDTH = 800;
 export const POST_TABLE = "div.dispatch-markdown table";
 export const SPEC_PLACE = "spec on its own page";
