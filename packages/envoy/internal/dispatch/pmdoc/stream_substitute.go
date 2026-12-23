@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // The substituted document: each operation of an agent edit
@@ -302,7 +303,7 @@ func (w *blockWalk) node(node *Node, pos int) (int, error) {
 // textNode reports one text node of a block the change holds, as liveWalk reports a run of a live
 // text, and answers the position after it.
 func (w *blockWalk) textNode(node *Node, pos int) (int, error) {
-	end := pos + len16(node.Text)
+	end := pos + text.Units16(node.Text)
 	if w.openTextNode != nil {
 		if err := w.openText(pos, nodeInlineMarkup(node)); err != nil {
 			return 0, err

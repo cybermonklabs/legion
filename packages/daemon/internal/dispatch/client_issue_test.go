@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
@@ -17,7 +18,7 @@ func TestPlanDocumentKeepsQualifiedWorkflowBinding(t *testing.T) {
 	if got, want := fixtureAttribute(t, body, "issue"), (map[string]string{"child": "issue dispatch://ACME-2"}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("fixture issue = %v, want %v", got, want)
 	}
-	document, err := New(servingVersion(t, http.StatusOK, body).URL, BearerTransport(dispatchToken, nil)).PlanDocument(context.Background(), "plan-1", 1)
+	document, err := New(servingVersion(t, http.StatusOK, body).URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).PlanDocument(context.Background(), "plan-1", 1)
 	if err != nil {
 		t.Fatal(err)
 	}

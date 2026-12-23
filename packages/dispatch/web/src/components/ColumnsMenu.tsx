@@ -18,7 +18,7 @@ export interface ColumnsMenuProps<TData> {
 /**
  * The one columns menu: a trigger and the panel of tick boxes that says which of a table's
  * columns are shown. It is drawn in the page's control row (`ControlRow`), beside the View menu
- * and, on the project List, the Filters trigger, and keeps its own open state.
+ * and, on the project List, the Filter trigger, and keeps its own open state.
  */
 export function ColumnsMenu<TData>({
   appearance,

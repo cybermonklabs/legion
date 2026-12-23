@@ -10,7 +10,7 @@
 import { expect, type Page } from "@playwright/test";
 
 import { expectTimeout } from "./expect-timeout";
-import { pinFontFaces } from "./layout-check";
+import { expectPinnedFaces, pinFontFaces } from "./layout-check";
 import type { LayoutSeed } from "./layout-routes";
 import { seedLayoutStress } from "./layout-seed";
 import { answerIssueReadMarks, routeLayoutSockets } from "./layout-sockets";
@@ -46,8 +46,9 @@ const FRAMES_AFTER_DRAWN = 30;
 async function framesOfOpening(page: Page, scene: LayoutSeed, width: number): Promise<Frame[]> {
   await page.clock.setFixedTime(new Date(Date.parse(scene.seededAt) + 60_000));
   await page.setViewportSize({ height: 900, width });
-  await page.goto("/");
   await pinFontFaces(page);
+  await page.goto("/");
+  await expectPinnedFaces(page);
   const row = page.locator(`[data-inbox-row="${scene.inboxApproval}"]`).first();
   await expect(row).toBeVisible();
   await page.evaluate(() => {
@@ -158,7 +159,7 @@ const PHASES = [
   { open: 1440, resized: [1920, 1440] },
 ] as const;
 
-test("an opened approval's pane never grows shorter from its skeleton to its document's text, and a resize of it raises no window error, at 360 and 1440 px @pr", async ({
+test("an opened approval's pane never grows shorter from its skeleton to its document's text, and a resize of it raises no window error, at 360 and 1440 px", async ({
   page,
   scene,
 }, testInfo) => {

@@ -155,7 +155,7 @@ func TestRegistrationsAreRenewedBeforeTheyLapse(t *testing.T) {
 		RefreshGate:    supervise.NewRefreshGate(0),
 	}
 	t.Cleanup(sup.stop)
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: project, Tree: "LEGION-840", Issue: "LEGION-840",
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: project, Tree: "LEGION-840", Issue: "LEGION-840",
 		Role: claim.RoleTester, State: supervise.StateQueued}, "")
 	if err != nil {
 		t.Fatalf("create %s: %v", token, err)
@@ -279,7 +279,7 @@ func TestTheDaemonLogsARegistrationItNeverMadeAsForeign(t *testing.T) {
 		RefreshGate:    supervise.NewRefreshGate(0),
 	}
 	t.Cleanup(sup.stop)
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: project, Tree: "LEGION-840", Issue: "LEGION-840",
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: project, Tree: "LEGION-840", Issue: "LEGION-840",
 		Role: claim.RoleTester, State: supervise.StateQueued}, "")
 	if err != nil {
 		t.Fatalf("create %s: %v", token, err)

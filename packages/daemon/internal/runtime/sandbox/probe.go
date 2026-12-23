@@ -14,7 +14,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
@@ -22,6 +21,7 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -390,7 +390,8 @@ func (r *Runtime) probeAttempt(ctx context.Context, p ImageProbe, name, digest s
 		err := r.sandboxClient().Delete(deleting, name, metav1.DeleteOptions{
 			PropagationPolicy: &background, Preconditions: &metav1.Preconditions{UID: &uid},
 		})
-		if err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+		failure := fault.Kubernetes(fault.KubeProbeDelete, err)
+		if err != nil && failure.Class != fault.Gone && !failure.RecognizedTransient() {
 			r.log.Warn("sandbox runtime: failed to delete the probe sandbox", "sandbox", name, "err", err)
 		}
 	}()
@@ -526,15 +527,12 @@ func imageRefusal(digest, format string, args ...any) bootprobe.Outcome {
 	return bootprobe.Outcome{Refusal: fmt.Errorf("worker image %s failed its probe: %s", digest, fmt.Sprintf(format, args...))}
 }
 
-// apiOutcome is an API failure's verdict: the API server refusing what was sent (400, 401, 403,
-// 422, or a 404 on a create: the namespace or the CRD is missing) refuses it again, so it is
-// definitive; anything else is the cluster's moment, retried.
-func apiOutcome(digest string, err error, doing string, creating bool) bootprobe.Outcome {
-	if apierrors.IsBadRequest(err) || apierrors.IsUnauthorized(err) || apierrors.IsForbidden(err) || apierrors.IsInvalid(err) ||
-		(creating && apierrors.IsNotFound(err)) {
-		return imageRefusal(digest, "%s: %v", doing, err)
+// apiOutcome turns the policy's definitive refusal into an image verdict.
+func apiOutcome(digest string, failure fault.Error, doing string) bootprobe.Outcome {
+	if failure.Class == fault.Permanent {
+		return imageRefusal(digest, "%s: %v", doing, failure.Err)
 	}
-	return bootprobe.Outcome{Detail: fmt.Sprintf("%s: %v", doing, err)}
+	return bootprobe.Outcome{Detail: fmt.Sprintf("%s: %v", doing, failure.Err)}
 }
 
 // unlessStopped is a wait's failure as a transient verdict, or no verdict at all when ctx ended:
@@ -553,6 +551,11 @@ func unlessStopped(ctx context.Context, err error, detail string) bootprobe.Outc
 // daemon's for every boot of the project and image, and a Prober's for its run alone (probeName),
 // so neither ever meets the other's Sandbox here.
 func (r *Runtime) createProbe(ctx context.Context, name, digest string, manifest func() (*unstructured.Unstructured, error), budget time.Duration) (types.UID, bootprobe.Outcome, bool) {
+	// A probe pod is a pod of the project, which the project release holds as it holds every
+	// other: the refusal ends the probe, since a retry would meet the same mark until the boot.
+	if err := r.releaseHolds("create probe sandbox " + name); err != nil {
+		return "", bootprobe.Outcome{Refusal: err}, false
+	}
 	create := func() (types.UID, error) {
 		object, err := manifest()
 		if err != nil {
@@ -569,12 +572,13 @@ func (r *Runtime) createProbe(ctx context.Context, name, digest string, manifest
 		return uid, bootprobe.Outcome{}, true
 	}
 	doing := "create probe sandbox " + name
-	if !apierrors.IsAlreadyExists(err) {
-		return "", apiOutcome(digest, err, doing, true), false
+	created := fault.Kubernetes(fault.KubeProbeCreate, err)
+	if !created.RecognizedTransient() {
+		return "", apiOutcome(digest, created, doing), false
 	}
 	existing, err := r.sandboxClient().Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
-		return "", apiOutcome(digest, err, "read the existing probe sandbox "+name, false), false
+		return "", apiOutcome(digest, fault.Kubernetes(fault.KubeProbeGet, err), "read the existing probe sandbox "+name), false
 	}
 	if owner, ok := existing.GetLabels()[labelProject]; owner != r.project {
 		belongs := "no Legion project"
@@ -590,8 +594,9 @@ func (r *Runtime) createProbe(ctx context.Context, name, digest string, manifest
 	err = r.sandboxClient().Delete(ctx, name, metav1.DeleteOptions{
 		PropagationPolicy: &background, Preconditions: &metav1.Preconditions{UID: &leftover},
 	})
-	if err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
-		return "", apiOutcome(digest, err, "delete the leftover probe sandbox "+name, false), false
+	failure := fault.Kubernetes(fault.KubeProbeDelete, err)
+	if err != nil && failure.Class != fault.Gone && !failure.RecognizedTransient() {
+		return "", apiOutcome(digest, failure, "delete the leftover probe sandbox "+name), false
 	}
 	if err := r.await(ctx, budget, "the leftover probe sandbox "+name+" and its pod to go", func(context.Context) (bool, error) {
 		s, err := r.storedSandbox(name)
@@ -600,7 +605,7 @@ func (r *Runtime) createProbe(ctx context.Context, name, digest string, manifest
 		return "", unlessStopped(ctx, err, "leftover probe sandbox "+name), false
 	}
 	if uid, err = create(); err != nil {
-		return "", apiOutcome(digest, err, doing, true), false
+		return "", apiOutcome(digest, fault.Kubernetes(fault.KubeProbeCreate, err), doing), false
 	}
 	return uid, bootprobe.Outcome{}, true
 }
@@ -1258,9 +1263,8 @@ var undefinedFlag = regexp.MustCompile(`(?:unknown flag|flag provided but not de
 // passes stops at the flags, and its Failed pod is refused naming the flag its CLI lacks. When the
 // runtime's agent secrets name an exchange audience, the line must also say the image's Oh My Pi
 // takes --session-id (bootprobe.SessionIDFlag: bootprobe.OmpFlagTaken), which every new Oh My Pi
-// role of a pod that carries the exchange identity starts with (the controller's pod alone under
-// controller_only_exchange without dispatch_token_broker): a help that lists no such flag, a help
-// the probe could not read, and a line from a CLI of this contract that predates the mark are
+// role of a pod that carries the exchange identity starts with: a help that lists no such flag, a
+// help the probe could not read, and a line from a CLI of this contract that predates the mark are
 // each refused (sessionIDRefusal); with none, the mark is never judged. Where requireResumeInCWD
 // is set (ImageProbe.RequireResumeInCWD), the line must say the image's Oh My Pi takes
 // --resume-in-cwd (bootprobe.ResumeInCWDFlag: bootprobe.OmpFlagTaken), which every Oh My Pi resume
@@ -1273,7 +1277,7 @@ func (r *Runtime) judge(name, digest string, pod *corev1.Pod, logTail string, lo
 		return bootprobe.Outcome{Detail: fmt.Sprintf("pod %s Failed: %s; the kubelet ended it, not the image — log tail: %s", name, why, logTail)}
 	}
 	if logErr != nil {
-		return apiOutcome(digest, logErr, fmt.Sprintf("read probe pod %s's log", name), false)
+		return apiOutcome(digest, fault.Kubernetes(fault.KubeProbePodLog, logErr), fmt.Sprintf("read probe pod %s's log", name))
 	}
 	if pod.Status.Phase == corev1.PodFailed {
 		ended, exit := "", int32(0)
@@ -1388,11 +1392,10 @@ func ompFlagEvidence(version, mark, state, flag string) string {
 // the flag, and the remedy. Under the setting every new Oh My Pi role of a pod that carries the
 // exchange identity starts with `--session-id <id>`, and one it resumes by its recorded file with
 // `--resume <id>` (launch.agentArgv), and an Oh My Pi that does not define the flag stops at it
-// (`Error: unknown flag: --session-id`), so no role of such a pod would start. Under
-// controller_only_exchange without dispatch_token_broker, such a pod is the controller's alone.
+// (`Error: unknown flag: --session-id`), so no role of such a pod would start.
 func sessionIDRefusal(name, version, flag string) string {
 	return fmt.Sprintf("pod %s Succeeded, but %s; runtime.kubernetes.agent_secrets.exchange_audience is set, so the daemon starts each new Oh My Pi role of a pod that carries the exchange identity "+
-		"(the controller's pod alone under controller_only_exchange) with --session-id <id> and resumes one by its recorded file with --resume <id>, "+
+		"with --session-id <id> and resumes one by its recorded file with --resume <id>, "+
 		"and an Oh My Pi without the flag stops at it (unknown flag: --session-id), so no such role would start: "+
 		"use a worker image built with an Oh My Pi that takes --session-id (the cybermonklabs/oh-my-pi releases from v18.18.6-sami.20261117-074351) and a legion that reports it, "+
 		"or unset runtime.kubernetes.agent_secrets.exchange_audience", name, ompFlagEvidence(version, "omp-session-id", flag, "--session-id"))

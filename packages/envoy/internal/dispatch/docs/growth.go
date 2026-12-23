@@ -85,11 +85,15 @@ type growth struct {
 // then still refused when the live state it leaves could not be decoded (refuseUndecodable, the
 // first step of the operation's record, recordLiveOperation).
 func refuseGrowth(g growth) error {
-	if err := g.margin.refusal(); err != nil {
-		return err
+	if g.margin != nil {
+		if err := g.margin.refusal(); err != nil {
+			return err
+		}
 	}
-	if err := g.anchors.refusal(); err != nil {
-		return err
+	if g.anchors.after != nil || g.anchors.summed {
+		if err := g.anchors.refusal(); err != nil {
+			return err
+		}
 	}
 	if !g.unchanged && !g.serverState() {
 		if err := weigh(renderingWithLayout(g.before, g.beforeLayout), renderingWithLayout(g.after, g.afterLayout)); err != nil {
@@ -381,8 +385,9 @@ func elements(size pmdoc.DocumentSize) string {
 // (crdt.WithEncodeStructCount): ygo refuses an update of more than maxUpdateItems structs, so
 // that count against the cap is the decode's own verdict, with no encode, decode or copy. A
 // state past the cap is refused whether or not the write grew the document: storing it would
-// leave every read unable to load it. An upload's state past the cap is stored as a fresh
-// history instead, unless a room of the document may be open in a case holdRoomForRebuild names
+// leave every read unable to load it. An upload's or an edit's state past the cap, or the
+// decisions step's own write (applyDecisionsStep), is stored as a fresh history instead, unless
+// a room of the document may be open in a case holdRoomForRebuild names
 // (recordLiveOperation, rebuildUpload).
 func refuseUndecodable(read speculation) error {
 	if read.clocks <= maxUpdateItems || read.structs <= maxUpdateItems {

@@ -7,7 +7,6 @@ import { fileURLToPath } from "node:url";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
 const module = (name: string) => fileURLToPath(new URL(`../${name}`, import.meta.url));
-const runServer = module("run-server.sh");
 const runGithubListener = module("run-github-listener.sh");
 
 function run(argv: string[], env: Record<string, string>) {
@@ -23,17 +22,15 @@ function run(argv: string[], env: Record<string, string>) {
 
 // A process of its own per import: the refusal is the module's evaluation, which runs once.
 const importPorts = (env: Record<string, string>) =>
-  run(["bun", "-e", `await import(${JSON.stringify(module("harness-ports.ts"))})`], env);
+  run([process.execPath, "-e", `await import(${JSON.stringify(module("harness-ports.ts"))})`], env);
 
 const oidc = { DISPATCH_E2E_PROCESSES: "2", DISPATCH_E2E_SIGNIN: "oidc" };
-// Any executable file stands for the listener binary where nothing starts it: this Bun.
-const executable = process.execPath;
 
 /** A directory of its own holding a stand-in listener that prints how many arguments it was given
- *  and its whole environment, then exits: what the wrapper hands the real one. With `provisioner`
- *  it holds a stand-in fixturebuckets beside it as well, which prints its arguments and its
- *  environment, each line prefixed `fixturebuckets `, and exits with `provisioner`'s code. */
-function standIn(provisioner?: { readonly exit: number }): {
+ *  and its whole environment, then exits: what the wrapper hands the real one. Beside it stands a
+ *  stand-in fixturebuckets, which prints its arguments and its environment, each line prefixed
+ *  `fixturebuckets `, and exits with `provisioner`'s code. */
+function standIn(provisioner: { readonly exit: number }): {
   readonly binary: string;
   readonly dir: string;
 } {
@@ -41,107 +38,42 @@ function standIn(provisioner?: { readonly exit: number }): {
   const binary = join(dir, "envoy-listener");
   writeFileSync(binary, '#!/usr/bin/env bash\necho "argc=$#"\nenv\n');
   chmodSync(binary, 0o755);
-  if (provisioner !== undefined) {
-    const fixture = join(dir, "fixturebuckets");
-    writeFileSync(
-      fixture,
-      `#!/usr/bin/env bash\necho "fixturebuckets args $*"\nenv | sed 's/^/fixturebuckets env /'\nexit ${provisioner.exit}\n`
-    );
-    chmodSync(fixture, 0o755);
-  }
+  const fixture = join(dir, "fixturebuckets");
+  writeFileSync(
+    fixture,
+    `#!/usr/bin/env bash\necho "fixturebuckets args $*"\nenv | sed 's/^/fixturebuckets env /'\nexit ${provisioner.exit}\n`
+  );
+  chmodSync(fixture, 0o755);
   return { binary, dir };
 }
 
-describe("DISPATCH_E2E_GITHUB_EVENTS", () => {
-  const refused = ["true", "0", " 1"];
+describe("DISPATCH_E2E_GITHUB_BODIES", () => {
   test(
-    "every harness importer refuses a value other than 1 or unset, naming those",
+    "every harness importer refuses a value other than 1 or unset, and 1 outside an events run",
     async () => {
-      for (const value of refused) {
-        const { code, stderr } = await importPorts({
-          ...oidc,
-          DISPATCH_E2E_GITHUB_EVENTS: value,
-          DISPATCH_E2E_LISTENER_BIN: executable,
-        });
-        expect(code).not.toBe(0);
-        expect(stderr).toContain(
-          `DISPATCH_E2E_GITHUB_EVENTS must be "1" or unset, not ${JSON.stringify(value)}`
-        );
-      }
-      expect((await importPorts({ ...oidc, DISPATCH_E2E_GITHUB_EVENTS: "" })).code).toBe(0);
-    },
-    rowLimit(...[...refused, ""].map(() => "short" as const))
-  );
-
-  const outside: Record<string, string>[] = [{}, { DISPATCH_E2E_PROCESSES: "2" }];
-  test(
-    "1 is refused outside the verified OIDC two-process run",
-    async () => {
-      for (const env of outside) {
-        const { code, stderr } = await importPorts({
-          ...env,
-          DISPATCH_E2E_GITHUB_EVENTS: "1",
-          DISPATCH_E2E_LISTENER_BIN: executable,
-        });
-        expect(code).not.toBe(0);
-        expect(stderr).toContain(
-          "DISPATCH_E2E_GITHUB_EVENTS=1 needs DISPATCH_E2E_PROCESSES=2 and DISPATCH_E2E_SIGNIN=oidc"
-        );
-      }
-    },
-    rowLimit(...outside.map(() => "short" as const))
-  );
-
-  test(
-    "1 needs an executable listener binary, and builds none",
-    async () => {
-      const missing = await importPorts({ ...oidc, DISPATCH_E2E_GITHUB_EVENTS: "1" });
-      expect(missing.code).not.toBe(0);
-      expect(missing.stderr).toContain(
-        "DISPATCH_E2E_GITHUB_EVENTS=1 needs DISPATCH_E2E_LISTENER_BIN"
-      );
-      const absent = join(tmpdir(), "no-such-envoy-listener");
-      const unusable = await importPorts({
-        ...oidc,
-        DISPATCH_E2E_GITHUB_EVENTS: "1",
-        DISPATCH_E2E_LISTENER_BIN: absent,
-      });
-      expect(unusable.code).not.toBe(0);
-      expect(unusable.stderr).toContain(
-        `DISPATCH_E2E_LISTENER_BIN=${absent} is not an executable file`
-      );
-    },
-    rowLimit("short", "short")
-  );
-
-  test(
-    "1 needs fixturebuckets beside the listener binary, which provisions the bus first",
-    async () => {
-      const bare = standIn();
       const provisioned = standIn({ exit: 0 });
       try {
-        const refused = await importPorts({
-          ...oidc,
-          DISPATCH_E2E_GITHUB_EVENTS: "1",
-          DISPATCH_E2E_LISTENER_BIN: bare.binary,
-        });
-        expect(refused.code).not.toBe(0);
-        expect(refused.stderr).toContain(
-          `DISPATCH_E2E_LISTENER_BIN=${bare.binary} has no executable fixturebuckets beside it`
-        );
-        const accepted = await importPorts({
+        const events = {
           ...oidc,
           DISPATCH_E2E_GITHUB_EVENTS: "1",
           DISPATCH_E2E_LISTENER_BIN: provisioned.binary,
-        });
+        };
+        const wrong = await importPorts({ ...events, DISPATCH_E2E_GITHUB_BODIES: "on" });
+        expect(wrong.code).not.toBe(0);
+        expect(wrong.stderr).toContain('DISPATCH_E2E_GITHUB_BODIES must be "1" or unset, not "on"');
+        const outside = await importPorts({ ...oidc, DISPATCH_E2E_GITHUB_BODIES: "1" });
+        expect(outside.code).not.toBe(0);
+        expect(outside.stderr).toContain(
+          "DISPATCH_E2E_GITHUB_BODIES=1 needs DISPATCH_E2E_GITHUB_EVENTS=1"
+        );
+        const accepted = await importPorts({ ...events, DISPATCH_E2E_GITHUB_BODIES: "1" });
         expect(accepted.stderr).toBe("");
         expect(accepted.code).toBe(0);
       } finally {
-        rmSync(bare.dir, { force: true, recursive: true });
         rmSync(provisioned.dir, { force: true, recursive: true });
       }
     },
-    rowLimit("short", "short")
+    rowLimit("short", "short", "short")
   );
 });
 
@@ -270,60 +202,42 @@ describe("run-github-listener.sh", () => {
   );
 
   test(
-    "starts no listener without fixturebuckets beside it, or when the provisioning fails",
+    "DISPATCH_E2E_GITHUB_BODIES=1 turns the listener's bodies on, unset leaves them off, and any other value starts nothing",
     async () => {
-      const bare = standIn();
-      const failing = standIn({ exit: 3 });
+      const { binary, dir } = standIn({ exit: 0 });
       try {
-        const missing = await run(["bash", runGithubListener], {
+        const bodies = (stdout: string) =>
+          stdout
+            .split("\n")
+            .filter((line) => line.startsWith("ENVOY_GITHUB_BODIES="))
+            .map((line) => line.slice("ENVOY_GITHUB_BODIES=".length));
+        const on = await run(["bash", runGithubListener], {
           ...stack,
-          DISPATCH_E2E_LISTENER_BIN: bare.binary,
+          DISPATCH_E2E_GITHUB_BODIES: "1",
+          DISPATCH_E2E_LISTENER_BIN: binary,
         });
-        expect(missing.code).toBe(2);
-        expect(missing.stderr).toContain("no executable fixturebuckets beside the listener");
-        expect(missing.stdout).not.toContain("argc=");
-        const failed = await run(["bash", runGithubListener], {
+        expect(on.code).toBe(0);
+        expect(bodies(on.stdout)).toEqual(["on"]);
+        expect(on.stdout).not.toContain("DISPATCH_E2E_GITHUB_BODIES=");
+        const off = await run(["bash", runGithubListener], {
           ...stack,
-          DISPATCH_E2E_LISTENER_BIN: failing.binary,
+          DISPATCH_E2E_LISTENER_BIN: binary,
+          ENVOY_GITHUB_BODIES: "on",
         });
-        expect(failed.code).toBe(3);
-        expect(failed.stdout).not.toContain("argc=");
+        expect(off.code).toBe(0);
+        expect(bodies(off.stdout), "a caller's own ENVOY_GITHUB_BODIES is swept").toEqual([]);
+        const refused = await run(["bash", runGithubListener], {
+          ...stack,
+          DISPATCH_E2E_GITHUB_BODIES: "on",
+          DISPATCH_E2E_LISTENER_BIN: binary,
+        });
+        expect(refused.code).toBe(2);
+        expect(refused.stderr).toContain("DISPATCH_E2E_GITHUB_BODIES must be 1 or unset, not on");
+        expect(refused.stdout).not.toContain("argc=");
       } finally {
-        rmSync(bare.dir, { force: true, recursive: true });
-        rmSync(failing.dir, { force: true, recursive: true });
+        rmSync(dir, { force: true, recursive: true });
       }
     },
-    rowLimit("short", "short")
-  );
-});
-
-describe("DISPATCH_E2E_IDENTITY=iap", () => {
-  const base = {
-    DATABASE_URL: "postgres://postgres@127.0.0.1:1/never-opened",
-    DISPATCH_E2E_PORT: "9031",
-    DISPATCH_E2E_PROCESSES: "2",
-    FAKE_BROKER_PORT: "9032",
-    FAKE_ENVOY_PORT: "9033",
-    FAKE_GITHUB_PORT: "9034",
-  };
-  test(
-    "run-server.sh refuses the IAP pair beside OIDC sign-in, and without its fixture entry",
-    async () => {
-      const beside = await run(["bash", runServer], {
-        ...base,
-        DISPATCH_E2E_IDENTITY: "iap",
-        DISPATCH_E2E_SIGNIN: "oidc",
-      });
-      expect(beside.code).toBe(2);
-      expect(beside.stderr).toContain(
-        "DISPATCH_E2E_IDENTITY=iap is a pair behind its IAP fixture proxy"
-      );
-      const entryless = await run(["bash", runServer], { ...base, DISPATCH_E2E_IDENTITY: "iap" });
-      expect(entryless.code).not.toBe(0);
-      expect(entryless.stderr).toContain(
-        "DISPATCH_E2E_IAP_SERVER_BIN must name the test-only IAP process entry"
-      );
-    },
-    rowLimit("short", "short")
+    rowLimit("short", "short", "short")
   );
 });

@@ -355,7 +355,7 @@ func markerClass(block *Node) blockFlags {
 
 // creditedBlock names blocks whose introducing author settlement retains.
 func creditedBlock(typeName string) bool {
-	return typeName == "decision" || typeName == "reading" || TypeWaitsOnPerson(typeName)
+	return typeName == "decision" || typeName == readingType || TypeWaitsOnPerson(typeName)
 }
 
 // holdsBlocks reports whether a node's child can hold a block under it, and so whether a walk over

@@ -409,7 +409,7 @@ func (r *relayLiveRig) publish(t *testing.T, session string) contracts.Envelope 
 	t.Helper()
 	subject := contracts.LegacyAgentSubject(session)
 	item := listenerTestEnvelope(subject, "relay-live-"+strconv.FormatInt(time.Now().UnixNano(), 36))
-	if _, err := r.dispatch.JS().Publish(subject, marshalListenerEnvelope(t, item)); err != nil {
+	if _, err := r.dispatch.JS().Publish(subject, marshalListenerEnvelope(t, item), natsgo.Context(testwait.Context(t))); err != nil {
 		t.Fatalf("store a message to %s: %v", session, err)
 	}
 	return item
@@ -531,7 +531,7 @@ func TestARelaySocketRefusesAnotherSessionsSubjects(t *testing.T) {
 	// The frame names an event of the token's project, which the edge's rule passes to this
 	// socket (edgeFrameVerdict), so only the socket's subscriptions keep it away.
 	stray := &natsgo.Msg{Subject: bus.DeliverSubject(other), Reply: bus.RelayReplyPrefix + "stray.1", Data: []byte(`{"stray":true}`),
-		Header: natsgo.Header{relayHeaderSubject: {"notifications.dispatch.issue." + relayLiveProject + "." + relayLiveProject + "-1.comment.created"}}}
+		Header: natsgo.Header{bus.RelayHeaderSubject: {"notifications.dispatch.issue." + relayLiveProject + "." + relayLiveProject + "-1.comment.created"}}}
 	if err := rig.dispatch.Connection().PublishMsg(stray); err != nil {
 		t.Fatalf("publish a frame of %s: %v", other, err)
 	}

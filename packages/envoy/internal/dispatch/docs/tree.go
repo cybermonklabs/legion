@@ -172,6 +172,7 @@ var roomFailureClasses = [...]struct {
 	{"panic", pmdoc.ErrPanic},
 	{"room_behind_head", ErrRoomBehindHead},
 	{"room_reloading", errRoomReloading},
+	{"unobserved_commit", errUnobservedCommit},
 	{"service_unavailable", ErrServiceUnavailable},
 	{"document_unloadable", ErrDocumentUnloadable},
 	{"document_too_large", ErrDocumentTooLarge},
@@ -187,13 +188,19 @@ var roomFailureClasses = [...]struct {
 	{"tx_commit_rollback", pgx.ErrTxCommitRollback},
 }
 
-// roomFailureClass is the bounded class a log names a room's failure or a failed room load by
-// (failRoomLocked, logLoadFailure): a document refusal's fixed class (RefusalClass), else the
-// first of roomFailureClasses err matches, else "postgres" or "postgres_connect" for an error the
-// database or a connection to it answered, else "unclassified". It never reads err's message, so
-// the log holds no text of the document, its updates, a credential or a panic; the error the
-// service passes on keeps its message and its chain.
+// roomFailureClass is the bounded class a log names a room's failure, a failed room load or a
+// refusal of a failed room by (failRoomLocked, logLoadFailure, awaitRoomRecovery): "room_failed"
+// for the refusal a failed room answers its readers and loads with (errRoomFailed), whatever the
+// class of the failure it wraps, which the refused reader did not meet; else a document refusal's
+// fixed class (RefusalClass), else the first of roomFailureClasses err matches, else "postgres" or
+// "postgres_connect" for an error the database or a connection to it answered, else
+// "unclassified". It never reads err's message, so the log holds no text of the document, its
+// updates, a credential or a panic; the error the service passes on keeps its message and its
+// chain.
 func roomFailureClass(err error) string {
+	if errors.Is(err, errRoomFailed) {
+		return "room_failed"
+	}
 	if class := RefusalClass(err); class != "" {
 		return class
 	}
@@ -202,13 +209,40 @@ func roomFailureClass(err error) string {
 			return known.class
 		}
 	}
-	if _, answered := errors.AsType[*pgconn.PgError](err); answered {
+	if store.ReadSQLState(err).PgError() != nil {
 		return "postgres"
 	}
 	if _, connecting := errors.AsType[*pgconn.ConnectError](err); connecting {
 		return "postgres_connect"
 	}
 	return "unclassified"
+}
+
+// roomFailureSQLState is the field a log writes beside the class "postgres" (roomFailureClass):
+// "sqlstate", the SQLSTATE code the database answered err with, five digits or upper-case letters
+// that tell a statement timeout (57014), a lock timeout (55P03) and a serialization failure
+// (40001) apart, and never the answer's message. For any other error, or a code of any other
+// shape, it is the empty attribute, which a handler drops.
+func roomFailureSQLState(err error) slog.Attr {
+	answered := store.ReadSQLState(err).PgError()
+	if answered == nil || roomFailureClass(err) != "postgres" || !sqlStateShaped(answered.Code) {
+		return slog.Attr{}
+	}
+	return slog.String("sqlstate", answered.Code)
+}
+
+// sqlStateShaped reports whether code has the shape of a SQLSTATE code: five digits or upper-case
+// letters.
+func sqlStateShaped(code string) bool {
+	if len(code) != 5 {
+		return false
+	}
+	for _, c := range []byte(code) {
+		if (c < '0' || c > '9') && (c < 'A' || c > 'Z') {
+			return false
+		}
+	}
+	return true
 }
 
 // ErrDocumentTooLarge is the refusal of a write that would leave a document larger than the server

@@ -5,6 +5,7 @@ import (
 	"maps"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // liveWalk walks the nodes of a live Yjs tree in the order a read builds them, inside the
@@ -185,7 +186,7 @@ func (w *liveWalk) text(t *crdt.YXmlText) error {
 					return nil
 				}
 			}
-			w.runUnits += len16(content.Str)
+			w.runUnits += text.Units16(content.Str)
 		case *crdt.ContentEmbed:
 			if err := w.closeRun(); err != nil {
 				return err
@@ -215,7 +216,7 @@ func (w *liveWalk) text(t *crdt.YXmlText) error {
 // embed reports the node a string embed makes: its own node, never joined to a neighbour, carrying
 // the live attribute set, and an empty node where the string is empty.
 func (w *liveWalk) embed(embedded string) error {
-	end := w.pos + len16(embedded)
+	end := w.pos + text.Units16(embedded)
 	if w.openTextNode != nil {
 		if err := w.openTextNode(w.pos, w.current); err != nil {
 			return err

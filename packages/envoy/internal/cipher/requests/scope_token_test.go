@@ -55,6 +55,36 @@ var scopeProfiles = policytest.KindsFile(
 	`{"name": "GITHUB_VALUE", "source": "VALUE_APP", "github": {"accounts": ["acme", "ada"], "permissions": {"contents": "read", "issues": "read", "metadata": "read"}, "value": "token"}}`,
 )
 
+func TestAirlockReleaseNamesEachGitHubSlotsInstallation(t *testing.T) {
+	t.Parallel()
+	f := newScopeFixture(t, false)
+	standIn := secrets.TokenScope{Account: standInOwner, InstallationID: 42}
+	other := secrets.TokenScope{Account: otherOwner, InstallationID: 41}
+	for _, row := range []struct {
+		name, target string
+		want         map[string]secrets.TokenScope
+	}{
+		{"GITHUB_ALL", "", map[string]secrets.TokenScope{requests.GitHubSlot(standInOwner): standIn, requests.GitHubSlot(otherOwner): other}},
+		{"GITHUB_ALL", scopeTarget + "/" + standInRepository, map[string]secrets.TokenScope{requests.GitHubSlot(standInOwner): standIn}},
+		{"GITHUB_READ", scopeTarget + "/" + standInRepository, map[string]secrets.TokenScope{requests.SlotValue: standIn}},
+	} {
+		grant, _ := f.grant(t, row.name, row.target)
+		values, _, err := f.AirlockValues(t.Context(), grant)
+		if err != nil {
+			t.Fatalf("AirlockValues for %s at %q: %v", row.name, row.target, err)
+		}
+		value := values[row.name]
+		if !maps.Equal(value.GitHubScopes, row.want) || len(value.Slots) != len(row.want) {
+			t.Fatalf("%s at %q has %d slot(s) and metadata %v; want exactly %v", row.name, row.target, len(value.Slots), value.GitHubScopes, row.want)
+		}
+		for slot := range row.want {
+			if value.Slots[slot] == "" {
+				t.Errorf("%s at %q has metadata for %s but no token", row.name, row.target, slot)
+			}
+		}
+	}
+}
+
 // scopeAppValue is a github-app secret's stored value naming the App appID and the test binary's
 // App key, which the minter signs its App JWT with, indented by indent ("" for none): another
 // indent writes the same fields in other bytes.
@@ -178,7 +208,7 @@ func newScopeFixture(t *testing.T, unversioned bool) *scopeFixture {
 	app := secrets.GitHubApp{Base: service.URL()}
 	f.Machine = &requests.Machine{
 		Store:      st,
-		Policy:     policytest.ProfiledCurrent(t, f.store, scopeProfiles),
+		Policy:     policytest.BoundProfiled(t, f.store, st, scopeProfiles),
 		Secrets:    f.store,
 		PendingTTL: 12 * time.Hour,
 		Audience:   checkAudience,
@@ -206,8 +236,12 @@ func newScopeFixture(t *testing.T, unversioned bool) *scopeFixture {
 func (f *scopeFixture) grant(t *testing.T, name, target string) (grantID, enrollmentID string) {
 	t.Helper()
 	enrollmentID, key := ciphertest.InsertSession(t, f.Store.Pool, checkOperator)
+	var locations []string
+	if target != "" {
+		locations = []string{target}
+	}
 	signed, err := record.Sign(key, checkAudience, []record.AuthorizationDetail{{
-		Type: record.KindAgentSecret, Identifier: name, Actions: []string{"inject"}, Locations: []string{target},
+		Type: record.KindAgentSecret, Identifier: name, Actions: []string{"inject"}, Locations: locations,
 	}}, "read a repository", "", nil, time.Now())
 	if err != nil {
 		t.Fatalf("sign the request object: %v", err)
@@ -470,6 +504,30 @@ func TestAWarmScopeReleaseMintsNothingAndReportsWhatTheMintingOneDid(t *testing.
 	}
 }
 
+// onScopeClock sets clk as f's clock and gives f a policy of the fixture's profiles on the same
+// clock, with a chain verifier that reads it, as cmd/cipherd gives the machine and its Current one
+// clock: a release's age bound (requests.PolicyAgeLimit) reads the policy's full validation on clk.
+// The new policy's first load finds the fixture's revision unchanged and only validates it, at
+// clk's time.
+func (f *scopeFixture) onScopeClock(t *testing.T, clk *clocktest.Fake) {
+	t.Helper()
+	f.Clock = clk
+	loader := policytest.Loader(f.store)
+	loader.Profiles = policytest.Profiles(t, scopeProfiles)
+	f.Policy = policytest.Bound(t, loader, f.Store, clk)
+	f.Chain = requests.NewChainVerifier(f.Store, checkAudience, time.Minute, f.Policy)
+}
+
+// revalidate has f's policy load again on its clock, as the broker's background reload does, so a
+// release after a move of the clock past requests.PolicyAgeLimit rests on a validation younger
+// than that bound.
+func (f *scopeFixture) revalidate(t *testing.T) {
+	t.Helper()
+	if err := f.Policy.Refresh(t.Context()); err != nil {
+		t.Fatalf("policy refresh: %v", err)
+	}
+}
+
 // TestAScopeTokenIsMintedAgainOnceFiveMinutesBeforeItEnds: the scope's token is served while at
 // least five minutes of it are left, the margin within which the proxy reads a grant again, and
 // minted again once less is left, once for all the grants whose releases want it then: five
@@ -482,7 +540,7 @@ func TestAScopeTokenIsMintedAgainOnceFiveMinutesBeforeItEnds(t *testing.T) {
 	t.Parallel()
 	f := newScopeFixture(t, false)
 	clock := clocktest.New(time.Now())
-	f.Clock = clock
+	f.onScopeClock(t, clock)
 	grants := make([]string, 5)
 	for i := range grants {
 		grants[i], _ = f.grant(t, "GITHUB_READ", scopeTarget)
@@ -497,6 +555,7 @@ func TestAScopeTokenIsMintedAgainOnceFiveMinutesBeforeItEnds(t *testing.T) {
 	}
 
 	clock.Set(ends.Add(-5*time.Minute - time.Second))
+	f.revalidate(t)
 	if token := f.token(t, grants[1], "GITHUB_READ"); token != first || f.mints() != 1 {
 		t.Fatalf("a release five minutes and a second before the token ends was served another token, or minted (%d mints); want the scope's token", f.mints())
 	}

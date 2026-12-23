@@ -151,11 +151,11 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 	// before the forwarder, the relays and the role lane below copy the configuration.
 	holdDeliveryBounds(cfg)
 	forward := cfg.forwardRole
-	cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
 		if hold := rig.hold.Load(); hold != nil {
 			(*hold)(item)
 		}
-		wait, err := forward(subject, item, msgID, timeout, keep)
+		wait, err := forward(ctx, subject, item, msgID, timeout, keep)
 		if err != nil {
 			return nil, err
 		}
@@ -216,7 +216,10 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 	t.Cleanup(func() { relays.stop(rig.ctx) })
 	relays.clock = newRelayBounds()
 	relays.setOwned(true)
-	roleLane, _, err := bus.ConnectRoleLane([]string{listenerURL}, cfg.machineID, coreNATSDeliveryHandler(*cfg))
+	// Its client holds its own bounds to the give-up (heldClient), as the rig's other clients do:
+	// the lane's open waits for its subscription's flush, which an unheld client bounds by 10 s on
+	// the machine's clock.
+	roleLane, _, err := bus.ConnectRoleLane([]string{listenerURL}, cfg.machineID, coreNATSDeliveryHandler(*cfg), heldClient(t)...)
 	if err != nil {
 		t.Fatalf("open the role lane: %v", err)
 	}
@@ -412,7 +415,7 @@ func (rig *crashRig) lateForward(previous, role, message string) string {
 func (rig *crashRig) storeToSession(sessionID string, n int) {
 	rig.t.Helper()
 	subject := contracts.LegacyAgentSubject(sessionID)
-	js, err := rig.lane.JetStream()
+	js, err := rig.lane.JetStream(testnats.MaxWait(rig.t))
 	if err != nil {
 		rig.t.Fatalf("open JetStream: %v", err)
 	}

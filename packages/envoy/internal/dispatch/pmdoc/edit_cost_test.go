@@ -605,9 +605,9 @@ func TestTheLocatorsAnswerWhatTheWholeTreeAnswers(t *testing.T) {
 	row("a match in a block after a skipped block", document(paragraphOf(textOf("First paragraph.")), paragraphOf(textOf("Second holds target here."))),
 		func(t *testing.T, doc *crdt.Doc, fragment *crdt.YXmlFragment, tree *Node) {
 			got, err := quote(t, "after a skipped block", doc, fragment, tree, "target", nil)
-			from := Size(document(tree.Children[0])) + 1 + len16("Second holds ")
-			if err != nil || got != (Range{From: from, To: from + len16("target")}) {
-				t.Errorf("the whole tree answers %s; want the positions %d-%d", quoteAnswer(got, err), from, from+len16("target"))
+			from := Size(document(tree.Children[0])) + 1 + text.Units16("Second holds ")
+			if err != nil || got != (Range{From: from, To: from + text.Units16("target")}) {
+				t.Errorf("the whole tree answers %s; want the positions %d-%d", quoteAnswer(got, err), from, from+text.Units16("target"))
 			}
 		})
 	repeated := make([]*Node, 6)
@@ -1643,7 +1643,7 @@ func TestPathCopyOperationsShareUntouchedNodes(t *testing.T) {
 		t.Fatal(err)
 	}
 	second := textblockRanges(doc, 0)[1]
-	out, err := ops.splice(valid, Range{From: second.From, To: second.From + len16("Second")}, fragmentOf("Changed", doc))
+	out, err := ops.splice(valid, Range{From: second.From, To: second.From + text.Units16("Second")}, fragmentOf("Changed", doc))
 	if err != nil {
 		t.Fatalf("replace inside the second paragraph: %v", err)
 	}

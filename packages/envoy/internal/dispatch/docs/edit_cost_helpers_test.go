@@ -252,15 +252,29 @@ func indexSeededVersion(t *testing.T, service *Service, artifactID string) {
 	if err := joinedWrite(service, func(ctx context.Context) error {
 		ledger := ledgerFrom(ctx)
 		tx, _ := txFromContext(ctx)
-		version, err := ledger.QueueVersion(ctx, artifactID, markdown, []model.Actor{{Kind: "user", ID: "seed"}}, nil)
+		parsed, err := pmdoc.ParseRendering(markdown)
+		if err != nil {
+			return err
+		}
+		version, err := ledger.QueueVersion(ctx, artifactID, markdown, []model.Actor{{Kind: "user", ID: "seed"}}, nil, pmdoc.DocumentSince(parsed))
 		if err != nil {
 			return err
 		}
 		if err := editCostWroteVersion(ledger, artifactID, version, markdown); err != nil {
 			return err
 		}
-		if err := RecordWrittenTaskProgress(ctx, tx, artifactID, ledger.ReadBackOf(artifactID, markdown), markdown); err != nil {
-			return err
+		if readBack := ledger.ReadBackOf(artifactID, markdown); readBack != nil {
+			if err := RecordTaskProgress(ctx, tx, artifactID, readBack); err != nil {
+				return err
+			}
+		} else {
+			progress, err := pmdoc.CountTasksMarkdown(markdown)
+			if err != nil {
+				return err
+			}
+			if err := recordTaskProgress(ctx, tx, artifactID, progress); err != nil {
+				return err
+			}
 		}
 		_, stated, err := service.IndexDocumentReferences(ctx, artifactID, version.Number, markdown)
 		if err != nil {

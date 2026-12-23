@@ -5,13 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
@@ -169,10 +172,9 @@ func TestARoomThatFailsWhileItIsLoadingRecovers(t *testing.T) {
 // A publish loads no room of its own (publishLiveWrite); here a browser opens the document
 // between the write's commit and its publish, so the publish finds the room loading and waits for
 // that load (Server.Apply), which meets the failure.
+//
+//nolint:paralleltest // it reads every goroutine's stack in the process (goroutinetest.Traces, in publishWaitsForALoadingRoom) for a publish parked on a loading room, where another test's publish would count as its own.
 func TestAPublishRefusedByAFailedRoomLeavesTheReplacementAlone(t *testing.T) {
-	// Not parallel: it reads every goroutine's stack in the process (goroutinetest.Traces, in
-	// publishWaitsForALoadingRoom) for a publish parked on a loading room, where another test's
-	// publish would count as its own.
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "")
 	persist := &failRoomDuringLoadStore{
@@ -322,10 +324,13 @@ func TestAFailedRoomsReplacementSettlesWithoutAnotherEdit(t *testing.T) {
 
 // failRoom logs a room's failure once, as it happens, with the room and its cause's class alone: a
 // failure no later write met otherwise left no line naming it, and a cause's message can quote the
-// document, an update or a credential, which no line may hold (failRoomLocked). The room keeps the
-// cause itself, which every refusal of the failed room wraps. Each row fails a document's room of
-// its own with a cause that quotes the marker: one the classifier cannot identify, a known server
-// fault and a document refusal.
+// document, an update or a credential, which no line may hold (failRoomLocked). A transaction's
+// operation on the failed room logs its refusal by the same class (awaitRoomRecovery), and a
+// database answer by its SQLSTATE code as well. The room keeps the cause itself, which every
+// refusal of the failed room wraps, and that refusal has a class of its own, whatever the cause's:
+// a load the failed room refuses failed nothing itself (onLoadDocument). Each row fails a
+// document's room of its own with a cause that quotes the marker: one the classifier cannot
+// identify, a known server fault, a recovered panic, a database answer and a document refusal.
 func TestARoomFailureIsLoggedWithItsCauseClassAlone(t *testing.T) {
 	t.Parallel()
 	const marker = "synthetic-document-text synthetic-credential-token-5f2a"
@@ -337,6 +342,8 @@ func TestARoomFailureIsLoggedWithItsCauseClassAlone(t *testing.T) {
 	}{
 		{"an error the classifier cannot identify", "unclassified", errors.New("a cause quoting " + marker)},
 		{"a known server fault", "document_unloadable", fmt.Errorf("%w: %s", ErrDocumentUnloadable, marker)},
+		{"a recovered panic", "panic", fmt.Errorf("%w: %s", errLoadPanic, marker)},
+		{"a database answer", "postgres sqlstate=" + pgerrcode.QueryCanceled, fmt.Errorf("read the document: %w", &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to statement timeout: " + marker})},
 		{"a document refusal", `"document is outside the Proof schema"`, fmt.Errorf("%w: %s", ErrDocSchema, marker)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -355,18 +362,17 @@ func TestARoomFailureIsLoggedWithItsCauseClassAlone(t *testing.T) {
 			service.failRoom(artifactID, row.cause)
 			written := logs.String()[before:]
 			want := fmt.Sprintf(`level=WARN msg="dispatch: a document room failed" room=%s error=%s`, artifactID, row.class)
-			var failures []string
-			for line := range strings.Lines(written) {
-				if strings.Contains(line, "a document room failed") {
-					failures = append(failures, line)
-				}
+			if failures := loggedLines(written, `msg="dispatch: a document room failed"`); !slices.Equal(failures, []string{want}) {
+				t.Fatalf("the room's failure logged\n%s\nwant, after its time, the one line\n%s", strings.Join(failures, "\n"), want)
 			}
-			if len(failures) != 1 {
-				t.Fatalf("the room's failure wrote %d lines naming a room failure, want 1; written:\n%s", len(failures), written)
+			refused := refuseInTransaction(t, service, artifactID)
+			if !errors.Is(refused, row.cause) || !errors.Is(refused, ErrServiceUnavailable) {
+				t.Fatalf("a transaction's operation on the failed room was refused with %v, want an ErrServiceUnavailable wrapping its cause", refused)
 			}
-			_, line, timed := strings.Cut(strings.TrimSuffix(failures[0], "\n"), " ")
-			if !timed || !strings.HasPrefix(failures[0], "time=") || line != want {
-				t.Fatalf("the room's failure logged\n%s\nwant, after its time,\n%s", failures[0], want)
+			written = logs.String()[before:]
+			wantRefusal := fmt.Sprintf(`level=WARN msg="dispatch: refuse a transaction's operation on a failed document room" room=%s error=%s`, artifactID, row.class)
+			if refusals := loggedLines(written, `msg="dispatch: refuse a transaction's operation on a failed document room"`); !slices.Equal(refusals, []string{wantRefusal}) {
+				t.Fatalf("the refused operation logged\n%s\nwant, after its time, the one line\n%s", strings.Join(refusals, "\n"), wantRefusal)
 			}
 			if strings.Contains(written, marker) {
 				t.Fatalf("the room's failure logged the text its cause quotes:\n%s", written)
@@ -385,9 +391,26 @@ func TestARoomFailureIsLoggedWithItsCauseClassAlone(t *testing.T) {
 			if !errors.Is(refusal, row.cause) || !errors.Is(refusal, ErrServiceUnavailable) {
 				t.Fatalf("the failed room refuses with %v, want an ErrServiceUnavailable wrapping its cause", refusal)
 			}
+			if class := roomFailureClass(refusal); class != "room_failed" {
+				t.Fatalf("the failed room's refusal is classed %q, want room_failed, whatever its cause's class", class)
+			}
 			awaitRecovered(t, service, artifactID)
 		})
 	}
+}
+
+// refuseInTransaction asks, inside a transaction joined to service, to wait for room's recovery,
+// as a transaction's operation on a room does, and returns the refusal a failed room answers.
+func refuseInTransaction(t *testing.T, service *Service, room string) error {
+	t.Helper()
+	tx, err := service.store.Pool.Begin(context.Background())
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(context.Background())
+	ctx, ledger := service.Join(context.Background(), tx)
+	defer ledger.Discard()
+	return service.awaitRoomRecovery(ctx, room)
 }
 
 func indexedAsks(t *testing.T, service *Service, artifactID string) int {

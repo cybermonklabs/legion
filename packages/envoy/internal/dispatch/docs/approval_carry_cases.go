@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // carryCase is one kind of difference between an approved version and a later one that carries
@@ -474,14 +475,15 @@ var turnCases = []carryCase{attributeRemovalCase}
 // answer, resolve or decline writes, or a reopen's settlement, changes no more than that when the
 // answer, resolve, decline or reopen is that version's whole change. Text a person was editing in
 // the browser and settled into the same version makes this false, and the request goes back to its
-// agent. A nil tree is markdown's read-back, parsed here; a version holding no ask block differs in
-// no ask attribute. Its reads run where it is called, and its lines go to the logger of the service
-// whose ledger ctx holds (Ledger.logger), as the move that calls it holds no service
-// (MoveApprovalAsk).
+// agent. A rendering with no tree is its markdown's read-back, read here as a stored version is
+// read (versions.Stored.Tree), declaring no schema version since it is no stored version's; a
+// version holding no ask block differs in no ask attribute. Its reads run where it is called, and
+// its lines go to the logger of the service whose ledger ctx holds (Ledger.logger), as the move
+// that calls it holds no service (MoveApprovalAsk).
 func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string, earlier, number int, rendered renderedTree, read func(tops map[int]struct{}) (map[int]*pmdoc.Node, error)) (bool, error) {
 	logger := ledgerFrom(ctx).logger()
 	if rendered.tree == nil {
-		parsed, err := pmdoc.ParseRendering(rendered.markdown)
+		parsed, err := versions.Stored{Text: rendered.markdown, SchemaVersion: rendered.declared}.Tree()
 		if err != nil {
 			return false, skipUnreadableVersion(logger, artifactID, number, err)
 		}

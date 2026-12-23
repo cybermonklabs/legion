@@ -95,8 +95,9 @@ type hangOutcome struct {
 // callout subject (awaitSubscriptionGone), whose read it first requires to list that subscription
 // before the hang (requireSubscriptionListed). It then connects clientsAfterTheHang clients
 // presenting the admitted token, one at a time, each with ConnectSeed's own connect timeout, which
-// the test's deadline sets: a client routed to A ends at the server's 2 s authorization timeout or
-// at nats.go's handshake on the server's first PING, not at a client timeout. Before it returns it
+// the test's deadline sets: a client routed to A ends at the server's 2 s authorization timeout,
+// not at a client timeout, since the nats.go this module pins answers the server's first PING and
+// keeps waiting (nats-io/nats.go#2301). Before it returns it
 // waits for an answer counted for each client the server admitted (calloutRig.answer). The
 // answering cleanup keeps the service connection open until each held callback has returned.
 func hangAReplica(t *testing.T, rig *calloutRig, config string) hangOutcome {
@@ -215,7 +216,11 @@ func connection(t *testing.T, ctx context.Context, monitor, state, name string) 
 	require.NoError(t, err)
 	response, err := http.DefaultClient.Do(request)
 	require.NoError(t, err)
-	defer response.Body.Close()
+	defer func() {
+		if err := response.Body.Close(); err != nil {
+			t.Errorf("close the monitoring response: %v", err)
+		}
+	}()
 	body, err := io.ReadAll(response.Body)
 	require.NoError(t, err)
 	var page struct {
@@ -343,8 +348,8 @@ func TestAHungReplicaLeavesTheCalloutsQueueGroup(t *testing.T) {
 // fail: the same block without the ping lines, so the server's defaults (ping_interval 2 minutes,
 // ping_max 2) hold. The server has not closed the hung replica when the deadline passes, and at
 // least one client after it is refused, routed to the replica that answers nothing: at the 2 s
-// authorization timeout, or by nats.go's handshake on the server's first PING, whichever comes
-// first.
+// authorization timeout, since the nats.go this module pins answers the server's first PING and
+// keeps waiting (nats-io/nats.go#2301).
 func TestWithoutThePingLinesAHungReplicaKeepsItsPlace(t *testing.T) {
 	t.Parallel()
 	rig := newCalloutRig(t, false)

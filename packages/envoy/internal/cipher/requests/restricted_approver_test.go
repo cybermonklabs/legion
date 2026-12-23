@@ -19,6 +19,7 @@ package requests
 import (
 	"context"
 	"crypto/ecdsa"
+	"crypto/tls"
 	"errors"
 	"io"
 	"log"
@@ -673,7 +674,7 @@ func TestARestrictedMembersGrantListHoldsOnlyTheirOwnSessionsGrants(t *testing.T
 	ctx := context.Background()
 	m, approvalSession, approvalKey := newPersonPodFixture(t)
 	retag(t, m, policytest.Secret("GUEST_KEY", guestMember, policy.TierHuman, "guest-v1"))
-	m.PodOperators[guestPod.account] = guestPod.person
+	m.Persons.PodOperators[guestPod.account] = guestPod.person
 	servicePod, serviceKey := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-service-"+t.Name())
 	_, serviceGrant := grantOf(t, m, servicePod, serviceKey, "no issue named", "SERVICE_KEY")
 	type theirs struct{ own, podApproved, podAutomatic, approved string }
@@ -698,8 +699,8 @@ func TestARestrictedMembersGrantListHoldsOnlyTheirOwnSessionsGrants(t *testing.T
 		_, g.approved = approvedGrant(t, m, testAudience, approvalSession, approvalKey, p.person, secret)
 		grants[p.person] = g
 	}
-	delete(m.PodOperators, guestPod.account)
-	delete(m.PodOperators, alicesPod.account)
+	delete(m.Persons.PodOperators, guestPod.account)
+	delete(m.Persons.PodOperators, alicesPod.account)
 	dispatch := projectaccesstest.NewServer(t, nil, approverKinds())
 	m.Projects = projectaccess.New(dispatch.URL, dispatch.Account, nil)
 
@@ -761,6 +762,33 @@ func untrustedCertificate(t *testing.T) string {
 	server.StartTLS()
 	t.Cleanup(server.Close)
 	return server.URL
+}
+
+// gatedAccept waits to hand the accepted connection to the TLS server until the test
+// advances its independent handshake clock.
+type gatedAccept struct {
+	net.Listener
+	accepted chan<- struct{}
+	ready    <-chan time.Time
+	stopped  <-chan struct{}
+}
+
+func (l gatedAccept) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	select {
+	case l.accepted <- struct{}{}:
+	default:
+	}
+	select {
+	case <-l.ready:
+		return conn, nil
+	case <-l.stopped:
+		_ = conn.Close()
+		return nil, net.ErrClosed
+	}
 }
 
 // resolvedAs is an HTTP client whose every dial fails as the dialer fails on a name it could not
@@ -922,10 +950,8 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 		refusedUs  = "Dispatch refused the broker's own account"
 		unknownTo  = "Dispatch answered a member kind this broker does not know"
 	)
-	refused := func(t *testing.T, rows approverRows, person string, is error, why string) {
+	refusedAnswer := func(t *testing.T, rows approverRows, person string, is error, why string, capture *logtest.Recorder, err error) {
 		t.Helper()
-		capture := captureRecords(rows.m)
-		err := rows.m.RevokeByApprover(t.Context(), rows.grant, person, record.HumanActor(person))
 		var uncheckable *projectaccess.MemberKindUncheckable
 		if !errors.As(err, &uncheckable) || uncheckable.Person != person || is != nil && !errors.Is(err, is) {
 			t.Fatalf("RevokeByApprover by %s = %v; want MemberKindUncheckable naming them, for %v", person, err, is)
@@ -937,6 +963,11 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 		if lines := linesOf(capture, RevokeUncheckedMessage); len(lines) != 0 {
 			t.Fatalf("the log holds %v of %q; want none: nothing went ahead", lines, RevokeUncheckedMessage)
 		}
+	}
+	refused := func(t *testing.T, rows approverRows, person string, is error, why string) {
+		t.Helper()
+		capture := captureRecords(rows.m)
+		refusedAnswer(t, rows, person, is, why, capture, rows.m.RevokeByApprover(t.Context(), rows.grant, person, record.HumanActor(person)))
 	}
 	for _, fault := range []struct {
 		name string
@@ -960,12 +991,51 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 		{"Dispatch's certificate does not verify", reads(untrustedCertificate), nil, cannotRead},
 		{"Dispatch's name does not resolve", readsThrough(resolvedAs(&net.DNSError{Err: "no such host", Name: "dispatch.example", IsNotFound: true})), nil, cannotRead},
 	} {
+		// Each fault ends the read on its own, so the read's bound (projectaccess.RelayedReadBound)
+		// runs on a clocktest.Fake that no row moves: the fault, not how long a loaded machine
+		// takes to reach it, decides the read.
 		t.Run("the named approver's revoke is refused: "+fault.name, func(t *testing.T) {
 			rows := ownerApproverRows(t, secondMember)
+			rows.m.Clock = clocktest.New(time.Now())
 			fault.set(t, rows)
 			refused(t, rows, secondMember, fault.is, fault.why)
 		})
 	}
+	t.Run("the named approver's revoke is refused: Dispatch's delayed TLS certificate does not verify", func(t *testing.T) {
+		rows := ownerApproverRows(t, secondMember)
+		now := time.Now()
+		readClock, handshakeClock := clocktest.New(now), clocktest.New(now)
+		rows.m.Clock = readClock
+		delay := projectaccess.RelayedReadBound + time.Nanosecond
+		timer := handshakeClock.NewTimer(delay)
+		defer timer.Stop()
+		accepted, stopped := make(chan struct{}, 1), make(chan struct{})
+		defer close(stopped)
+		server := httptest.NewUnstartedServer(http.NotFoundHandler())
+		server.Config.ErrorLog = log.New(io.Discard, "", 0)
+		server.Listener = gatedAccept{Listener: server.Listener, accepted: accepted, ready: timer.C(), stopped: stopped}
+		server.StartTLS()
+		t.Cleanup(server.Close)
+		rows.m.Projects = projectaccess.New(server.URL, rows.dispatch.Account, nil)
+
+		capture := captureRecords(rows.m)
+		ctx := testwait.Context(t)
+		answered := onItsOwn(func() (struct{}, error) {
+			return struct{}{}, rows.m.RevokeByApprover(ctx, rows.grant, secondMember, record.HumanActor(secondMember))
+		})
+		testwait.Receive(t, "the client to reach the gated TLS listener", accepted)
+		if !slices.ContainsFunc(readClock.Armed(), now.Add(projectaccess.RelayedReadBound).Equal) {
+			t.Fatal("the member-kind read did not arm its bound on the machine clock")
+		}
+		// Model a handshake slower than the read bound without firing the machine's timer.
+		handshakeClock.Advance(delay)
+		got := testwait.Receive(t, "the TLS certificate refusal", answered)
+		refusedAnswer(t, rows, secondMember, nil, cannotRead, capture, got.err)
+		var certificate *tls.CertificateVerificationError
+		if !errors.As(got.err, &certificate) {
+			t.Fatalf("the delayed read did not fail certificate verification: %v", got.err)
+		}
+	})
 	t.Run("the named approver's revoke whose caller hung up while it read is refused", func(t *testing.T) {
 		rows := ownerApproverRows(t, secondMember)
 		ctx, hangUp := context.WithCancel(t.Context())

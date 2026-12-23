@@ -36,16 +36,15 @@ interface TableRecipe {
   readonly headCell: string;
   readonly row: string;
   /** What a head takes on top of `head` when it stays at the top of the scrolling box. The
-   *  comfortable and dense heads already paint their own background; the compact and tight ones
-   *  have none to stick over the rows with. */
+   *  comfortable and dense heads already paint their own background; the compact one has none to
+   *  stick over the rows with. */
   readonly stickyHead: string;
   readonly table: string;
   /** `relative` is load-bearing: a head cell's `sr-only` span is absolutely positioned, and with
    *  no positioned ancestor inside the scroll box its containing block is the page, so it sits
    *  at the scrolled table's own x and widens the document past the viewport. `overflow-x-auto`
-   *  computes `overflow-y: auto` as well, so a caller that caps the box's height (the delivery
-   *  measures panel's `max-h-48`) scrolls its rows under a sticky head with no overflow class of
-   *  its own. */
+   *  computes `overflow-y: auto` as well, so a caller that caps the box's height scrolls its rows
+   *  under a sticky head with no overflow class of its own. */
   readonly wrapper: string;
 }
 
@@ -55,10 +54,11 @@ interface TableRecipe {
  *  - `dense` is the comfortable table's look at the type and padding of a table read in a narrow
  *    tab beside other content (an issue's Steps), whose box sits inside a card of the caller's
  *    rather than drawing one;
- *  - `tight` is the compact table's look with half its cell padding, in a box with a rounded
- *    border of its own. It is for many one-line rows of figures in a short scrolling box (the
- *    Delivery page's measures per day). */
-export type TableDensity = "comfortable" | "compact" | "dense" | "tight";
+ *  - `snug` is the comfortable table's look with one line to a row: each row a control's 44 px
+ *    and the head 36 px, 8 px of padding at each side of a cell and 12 px at the row's outer
+ *    edges, and a head that does not wrap. It is for a list whose every row is one line, its
+ *    controls at its end, in a page's column (Settings' agent tokens). */
+export type TableDensity = "comfortable" | "compact" | "dense" | "snug";
 
 const RECIPE: Record<TableDensity, TableRecipe> = {
   comfortable: {
@@ -94,16 +94,18 @@ const RECIPE: Record<TableDensity, TableRecipe> = {
     table: "w-full text-left text-xs",
     wrapper: "relative overflow-x-auto",
   },
-  tight: {
+  // The rows' height is the line's, so a cell takes no padding above or below: a 44 px control
+  // in it fills the row, and a line of text is set in its middle.
+  snug: {
     body: "",
-    cell: "px-2 py-0.5",
-    empty: `px-2 py-0.5 ${textMutedOnSurface}`,
-    head: textMutedOnSurface,
-    headCell: "px-2 py-1 font-normal",
-    row: `border-t ${borderDefault}`,
-    stickyHead: `sticky top-0 ${surfaceBg}`,
-    table: "w-full text-xs tabular-nums",
-    wrapper: `relative overflow-x-auto rounded border ${borderDefault}`,
+    cell: "px-2 first:pl-3 last:pr-3",
+    empty: `h-11 px-3 ${textMutedOnSurface}`,
+    head: `border-b ${surfaceMutedBg} ${borderDefault} ${textSecondaryOnSurface}`,
+    headCell: "h-9 px-2 font-semibold whitespace-nowrap first:pl-3 last:pr-3",
+    row: `h-11 border-b last:border-0 ${borderDefault}`,
+    stickyHead: "sticky top-0",
+    table: "w-full text-left text-sm",
+    wrapper: `relative overflow-x-auto rounded-xl border ${card}`,
   },
 };
 
@@ -161,8 +163,8 @@ const TableStyleContext = createContext<TableStyle>({ size: "comfortable", stick
 export interface TableShellProps {
   /** The head and the body, in that order. */
   readonly children: ReactNode;
-  /** The caller's outer placement alone - a maximum width, a maximum height, a margin. The look
-   *  of the table inside it is the shell's. */
+  /** The caller's outer placement alone - a maximum height, a margin. The look of the table
+   *  inside it is the shell's. */
   readonly className?: string;
   /** The table's accessible name. */
   readonly label: string;

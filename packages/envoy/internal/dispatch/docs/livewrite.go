@@ -599,9 +599,10 @@ var errForkReleased = fmt.Errorf("%w: the transaction can no longer write this d
 // of the room. Its update still reaches the resident room at its publish (publishLiveWrite), so
 // the anchor is visible to everyone in it.
 //
-// A room that dropped a refused update or outlived the document's delete is stale too
-// (residentRoomAt). It can hold browser updates the gate will never store, even after a restore
-// clears the deleted mark. The write reads the store rather than building on those updates.
+// A room whose instance holds an update the store never will (the gate refused it, or ygo logged
+// it unobserved) or that outlived the document's delete is stale too (residentRoomAt). It can hold
+// browser updates the gate will never store, even after a restore clears the deleted mark. The
+// write reads the store rather than building on those updates.
 func (s *Service) readFork(ctx context.Context, write *liveWrite) error {
 	tx, _ := txFromContext(ctx)
 	// What the room's Apply checks before it serves an injection: the document is not shutting

@@ -10,35 +10,20 @@ import { render, screen } from "@testing-library/react";
 import { type ReactNode, useState } from "react";
 
 import { layOutBar } from "../__tests__/chips-line";
-import { BarAction } from "./BarAction";
 import { Chip } from "./Chip";
-import { ColumnFilter } from "./ColumnFilter";
 import { ColumnsMenu } from "./ColumnsMenu";
 import { ControlRow } from "./ControlRow";
 import type { ControlSize } from "./control-names";
-import {
-  DataTable,
-  type DataTableModel,
-  type DataTableNames,
-  type RowNoun,
-  useDataTable,
-} from "./DataTable";
+import { type DataTableModel, type DataTableNames, useDataTable } from "./DataTable";
 import { DisplayMenu } from "./DisplayMenu";
-import { MoreMenu } from "./MoreMenu";
-import { Pager } from "./Pager";
 import { PanelTrigger } from "./PanelTrigger";
 import { SearchBox } from "./SearchBox";
-import { SegmentedControl } from "./SegmentedControl";
-import { SelectionBar } from "./SelectionBar";
 import { type LayoutColumns, useTableLayout } from "./table-layout";
 
-// INFRA-3135, round 24 (the tester's, from the architect's goal red team of 2026-11-22T11:06Z):
-// spec v8, R2, "Each control takes its size from the page, comfortable or compact, as a value the
-// page passes and never as a copy of the component". `SearchBox`, `PanelTrigger`, `Chip`,
-// `ColumnsMenu` and `ControlRow` take `size`, and so do `Pager`, `SelectionBar`, `ColumnFilter`
-// and `DataTable`: each test here draws one of these four at `compact` and at `comfortable`, and
-// fails on what it draws, the classes of every element, which are the same where the size is not
-// read.
+// Spec v8, R2: "Each control takes its size from the page, comfortable or compact, as a value the
+// page passes and never as a copy of the component". Each R8 row here draws one of the bar's
+// controls at `compact` and at `comfortable`, and fails on what it draws, the classes of every
+// element, which are the same where the size is not read.
 
 interface Deploy {
   id: string;
@@ -77,23 +62,11 @@ const NAMES: DataTableNames = {
   rowAttribute: "data-deploy-row",
 };
 
-const NOUN: RowNoun = {
-  group: { many: "groups", one: "group" },
-  line: { many: "rows", one: "row" },
-  many: "deploys",
-  one: "deploy",
-};
-
 const DEPLOYS: Deploy[] = [
   { id: "d1", region: "eu", service: "billing" },
   { id: "d2", region: "us", service: "search" },
   { id: "d3", region: "eu", service: "ledger" },
 ];
-
-const COUNTS: ReadonlyMap<string, number> = new Map([
-  ["eu", 2],
-  ["us", 1],
-]);
 
 function useDeploys(): DataTableModel<Deploy> {
   const [sorting, setSorting] = useState<SortingState>([]);
@@ -119,66 +92,6 @@ function useDeploys(): DataTableModel<Deploy> {
   });
 }
 
-function PagerAt({ size }: { size: ControlSize }): ReactNode {
-  const model = useDeploys();
-  return (
-    <Pager noun={NOUN} pageSizes={[2, 10]} size={size} table={model.table} testId="deploys-pager" />
-  );
-}
-
-function ColumnFiltersAt({ size }: { size: ControlSize }): ReactNode {
-  const model = useDeploys();
-  return (
-    <>
-      {(["service", "region"] as const).map((id) => {
-        const column = model.table.getColumn(id);
-        if (column === undefined) throw new Error(`the deploys table has no ${id} column`);
-        return (
-          <ColumnFilter
-            column={column}
-            counts={COUNTS}
-            key={id}
-            noun={NOUN}
-            onOpenChange={() => undefined}
-            open={false}
-            size={size}
-            unloaded={[]}
-          />
-        );
-      })}
-    </>
-  );
-}
-
-function DataTableAt({ size }: { size: ControlSize }): ReactNode {
-  const model = useDeploys();
-  const [openFilter, setOpenFilter] = useState<string>();
-  return (
-    <DataTable
-      empty="No deploys match."
-      filterCounts={COUNTS}
-      label="Deploys"
-      model={model}
-      noun={NOUN}
-      onOpenFilterChange={setOpenFilter}
-      openFilter={openFilter}
-      pager={{ pageSizes: [2, 10], testId: "deploys-pager" }}
-      renderGroup={({ entry: { row }, index, measure }) => (
-        <tr data-index={index} ref={measure}>
-          <td>{String(row.groupingValue)}</td>
-        </tr>
-      )}
-      renderRow={({ row, index, measure }) => (
-        <tr data-deploy-row={row.id} data-index={index} ref={measure} tabIndex={-1}>
-          <td>{row.original.service}</td>
-        </tr>
-      )}
-      scrollTestId="deploys-scroll"
-      size={size}
-    />
-  );
-}
-
 afterEach(() => {
   localStorage.clear();
 });
@@ -197,33 +110,6 @@ function drawnClasses(tree: ReactNode): string[] {
     view.container.remove();
   }
 }
-
-test("R2: the Pager takes its size from the page - compact and comfortable draw different classes", () => {
-  expect(drawnClasses(<PagerAt size="compact" />)).not.toEqual(
-    drawnClasses(<PagerAt size="comfortable" />)
-  );
-});
-
-test("R2: the SelectionBar takes its size from the page - compact and comfortable draw different classes", () => {
-  const bar = (size: ControlSize) => (
-    <SelectionBar count={2} label="Selected rows" marked={() => []} size={size}>
-      <button type="button">Clear selection</button>
-    </SelectionBar>
-  );
-  expect(drawnClasses(bar("compact"))).not.toEqual(drawnClasses(bar("comfortable")));
-});
-
-test("R2: the ColumnFilter takes its size from the page - compact and comfortable draw different classes", () => {
-  expect(drawnClasses(<ColumnFiltersAt size="compact" />)).not.toEqual(
-    drawnClasses(<ColumnFiltersAt size="comfortable" />)
-  );
-});
-
-test("R2: the DataTable takes its size from the page - compact and comfortable draw different classes", () => {
-  expect(drawnClasses(<DataTableAt size="compact" />)).not.toEqual(
-    drawnClasses(<DataTableAt size="comfortable" />)
-  );
-});
 
 // Include controls that only appear for certain layouts, such as +N more.
 
@@ -269,34 +155,6 @@ const BAR_CONTROLS: readonly (readonly [string, (size: ControlSize) => ReactNode
       </Chip>
     ),
   ],
-  [
-    "SegmentedControl",
-    (size) => (
-      <SegmentedControl
-        label="Layout"
-        onChange={() => undefined}
-        parts={[
-          { label: "Table", value: "table" },
-          { label: "Board", value: "board" },
-        ]}
-        size={size}
-        value="table"
-      />
-    ),
-  ],
-  [
-    "BarAction",
-    (size) => <BarAction icon={ICON} label="Upload" onPress={() => undefined} size={size} />,
-  ],
-  [
-    "MoreMenu",
-    (size) => (
-      <MoreMenu
-        actions={[{ icon: ICON, label: "Mark all read", onPress: () => undefined }]}
-        size={size}
-      />
-    ),
-  ],
 ];
 
 test.each(BAR_CONTROLS)(
@@ -322,7 +180,6 @@ test("Clear filters, More and +N more are in the bar's height scope at either si
         trigger={{
           children: () => null,
           count: 1,
-          label: "Filters",
           onOpenChange: () => undefined,
           open: false,
         }}

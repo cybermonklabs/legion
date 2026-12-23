@@ -1,15 +1,15 @@
 kind: Changed
 body: |-
   `merge-bot-check required-set` passes only an active ruleset 12331919 that requires the
-  cutover's checks: `pr-title` from App 15368 and `merge-bot` from App 5341240, with
-  `Legion verification` from App 5341240 once it is required. Any other required check, `ci-ok`,
-  `legion-verdict` and `private-names` among them, a check pinned to another App and a check that
-  names no App fail. It also records the rules GitHub applies to `main` from every active ruleset
-  and holds them to the same set, failing a required check of `main` from any other ruleset. It
-  reads `.github/workflows/ci.yaml` on `main`, records it, resolves its YAML aliases, and fails
-  while its `on:` key names `merge_group` or when a record holds another file or ref; a file that
-  is not one YAML document, repeats a key, uses a merge key or names an empty or block-scalar event
-  is UNKNOWN.
+  cutover's checks, each from the App that posts it, with `Dispatch verification`
+  from App 5341305 once it is required. Any other required check,
+  `legion-verdict` among them, a check pinned to another App and a check that names no App fail.
+  It also records the rules GitHub applies to
+  `main` from every active ruleset and holds them to the same set, failing a required check of
+  `main` from any other ruleset. It reads `.github/workflows/ci.yaml` on `main`, records it,
+  resolves its YAML aliases, and fails when a record holds another file or ref; a file that is not
+  one YAML document, repeats a key, uses a merge key or names an empty or block-scalar event is
+  UNKNOWN.
 time: 2026-12-16T23:28:22Z
 custom:
   Issue: INFRA-7964

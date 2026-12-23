@@ -16,8 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The boot builds the one reader of a claim's App once its store is open (run's claimApps,
@@ -60,7 +60,7 @@ func TestTheBootHandsTheRuntimeTheAppOfEachRoleOfTheDeploymentAndOfAPlan(t *test
 	}
 
 	putPreviousRun(t, cfg, previousRun{issues: []record.Issue{runningRoot(planned, phase.Implementing)}})
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -78,8 +78,8 @@ func TestTheBootHandsTheRuntimeTheAppOfEachRoleOfTheDeploymentAndOfAPlan(t *test
 // issue. The project works acme/widgets and globex/gadgets, the implement App is installed on acme
 // and globex and the review App on acme alone, so the owners show which App the role acts as:
 // under tmux, whose pane holds its own App's bundle, coder, of the type implementation, is named
-// acme and globex, where the review App's coder would be named acme alone; an issue pod under
-// Kubernetes projects only the directories both Apps' bundles hold, so there coder is named acme.
+// acme and globex, where the review App's coder would be named acme alone; under Kubernetes the
+// owners are read for both Apps of the role's pod (sandbox.PodAppRoles), so there coder is named acme.
 // The role is its issue's alone, so the same name on another issue, whose plan defines no such
 // role, resolves to no App and its addressing names no owner.
 func TestTheAddressingOfARoleOfAPlanNamesTheOwnersItsAppReaches(t *testing.T) {

@@ -10,7 +10,13 @@ import {
 } from "@legion/envoy-client/transport";
 import type { RoleRegainReason } from "@legion/pi-shared/role-claim-bridge";
 import { createHandBackLedger } from "./hand-back-ledger";
-import { createListenerReads, type InterestRead, type RoleHolderRead } from "./listener-reads";
+import {
+  createListenerReads,
+  type InterestRead,
+  type RoleHolderRead,
+  type UnregisterTopics,
+} from "./listener-reads";
+import { listenerRoleKey } from "./listener-role-name";
 import type { RoleTopicFollows } from "./role-topics";
 import type { SessionInbound } from "./session-inbound";
 import { createQueue, type RunningTask, refuseStep, type TaskQueue } from "./task-queue";
@@ -273,11 +279,7 @@ export interface TaskHandle {
    *  the next pass reads the registry afresh. The warning is `busUnanswered` when the listener's
    *  message bus did not answer (`isBusUnanswered`), since the listener can have written the record
    *  before that, and `failed` for any other failure. */
-  readonly unregisterTopics: (
-    sessionID: string,
-    topics: readonly string[],
-    warnings: { readonly failed: string; readonly busUnanswered: string }
-  ) => Promise<boolean>;
+  readonly unregisterTopics: UnregisterTopics;
 
   // — the inbound connection —
   /**
@@ -646,8 +648,14 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
     ): Promise<RoleClaimOutcome> => {
       const id = actingFor();
       guard();
-      const topic = ROLE_TOPIC_PREFIX + role;
       const previousTopic = claimedRoleTopic;
+      // Both spellings can address one listener claim. Keep the existing topic when they do,
+      // so moving the local hold cannot hand back the claim that just landed.
+      const topic =
+        previousTopic !== undefined &&
+        listenerRoleKey(previousTopic.slice(ROLE_TOPIC_PREFIX.length)) === listenerRoleKey(role)
+          ? previousTopic
+          : ROLE_TOPIC_PREFIX + role;
       const previousHoldID = claimedRoleSessionID;
       const result = await deps.client().setRole({
         sessionID: id,
@@ -696,8 +704,8 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         }
         refuse(`the session moved on while its claim of role ${role} was in flight`);
       }
-      if (!result.claimed && result.conditioned === true) {
-        throw new Error(`role ${role} is held by session ${result.holder}`);
+      if (!result.claimed && !options.soft) {
+        throw new Error(`role ${role} is held by session ${result.holder}; the claim was refused`);
       }
       if (!result.claimed) {
         // A refusal naming this task's own session id is the standing claim of another process
@@ -743,7 +751,11 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       // this process's memory dies with it. The record names the session claimed for and this
       // process, so a reader tells it from a record another process wrote on the same transcript.
       await moveHold(topic, id, previousTopic, previousHoldID, () =>
-        deps.appendRoleClaimEntry({ role, sessionID: id, clientInstanceID })
+        deps.appendRoleClaimEntry({
+          role: topic.slice(ROLE_TOPIC_PREFIX.length),
+          sessionID: id,
+          clientInstanceID,
+        })
       );
       // The stop began while the role this claim moved off was handed back. The stop handed back
       // the new hold with every other, so the move reports no role the session no longer holds.
@@ -900,7 +912,12 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       reassertRole,
       noteNoticesClosed: (role) => {
         guard();
-        if (roleNoticesFor !== role || roleNoticeSubjects.size > 0) return;
+        if (
+          roleNoticesFor === undefined ||
+          listenerRoleKey(roleNoticesFor) !== listenerRoleKey(role) ||
+          roleNoticeSubjects.size > 0
+        )
+          return;
         roleNoticesFor = undefined;
         deps.notify(
           `envoy: role ${role} is held again, but the notices a plugin opened for it stay closed until that plugin claims it again on its next session switch or restart`,
@@ -981,7 +998,11 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
     adoptClaimAfterSessionMoved: moveHold,
 
     heldRole,
-    holdsRoleTopic: (topic) => claimedRoleTopic === topic,
+    holdsRoleTopic: (topic) =>
+      claimedRoleTopic !== undefined &&
+      topic.startsWith(ROLE_TOPIC_PREFIX) &&
+      listenerRoleKey(claimedRoleTopic.slice(ROLE_TOPIC_PREFIX.length)) ===
+        listenerRoleKey(topic.slice(ROLE_TOPIC_PREFIX.length)),
     holdSessionID: () => claimedRoleSessionID,
     isRoleBound,
     pluginRoleSubjects: () => [...roleNoticeSubjects],

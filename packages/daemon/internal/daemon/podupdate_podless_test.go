@@ -122,7 +122,7 @@ func wantRoundPodEnd(t *testing.T, rig *podUpdateRig, by string, bounded bool, l
 	wantField(t, line, "unansweredMembers", lost...)
 	members, _ := line["unansweredMembers"].([]any)
 	for _, role := range answered {
-		if slices.Contains(members, any(string(role))) {
+		if slices.Contains(members, any(holdName(t, role))) {
 			t.Errorf("the replacement's line names the %s, which answered the round, as a member that had not: %+v", role, line)
 		}
 	}
@@ -378,6 +378,57 @@ func TestTheByIssueReplacementWaitsForAMachineInADecision(t *testing.T) {
 	}
 }
 
+func TestPodUpdateKeepReasonsNameTheSiblingClaim(t *testing.T) {
+	t.Parallel()
+	const role = claim.RoleImplementer
+	for _, tc := range []struct {
+		name   string
+		inPod  bool
+		reason string
+	}{
+		{"the sibling records a process", true, "the claim %s records a process in the pod"},
+		{"the sibling is deciding a kept launch", false, "the launch of the %s into the pod is in a decision"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			caller := podUpdateRole{role: role, state: supervise.StateQueued, round: podUpdateRound, reasons: podUpdateDrift, unasked: true}
+			sibling := podlessMember(role, supervise.StateSuspended, supervise.SuspendedByDaemon, false)
+			sibling.agent = claim.RoleTester
+			if tc.inPod {
+				sibling.state, sibling.suspendedBy, sibling.inPod = supervise.StateReady, "", true
+			}
+			rig := newPodUpdateRig(t, caller, sibling)
+			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+			callerToken := mustClaimToken(t, podUpdateIssue, role)
+			siblingToken := mustClaimToken(t, podUpdateIssue, sibling.agent)
+			label := string(role) + " " + string(siblingToken)
+
+			if tc.inPod {
+				err := issuePodKept(rig.snapshot(), podUpdateRound, roundClock{now: podUpdateStart})
+				want := fmt.Sprintf("%s: the claim %s records a process in the pod or its launch waits on it", errReplacementNotDue, label)
+				if err == nil || err.Error() != want {
+					t.Errorf("replacement by issue refusal = %v, want %q", err, want)
+				}
+			} else {
+				rig.s.launchRecord(podUpdateIssue, podUpdateRound, func(at *launchRound) { at.kept[siblingToken] = true })
+				reached, release := rig.holdNextResume(role, podUpdatePod)
+				defer release()
+				rig.sup.post(siblingToken, supervise.RequestResume{Claim: siblingToken, By: supervise.SuspendedByOperator})
+				testwait.Receive(t, "the sibling's kept launch to reach the runtime", reached)
+			}
+
+			if replaced, err := rig.s.roundPodEndsAtLaunch(rig.ctx, callerToken, podUpdatePod); err != nil || replaced {
+				t.Fatalf("the caller's launch replaced the pod = %t, err = %v; want it kept", replaced, err)
+			}
+			lines := slices.DeleteFunc(loggedLines(t, rig.logs.String(), launchKeptLine), func(line map[string]any) bool {
+				return line["claim"] != string(callerToken)
+			})
+			if want := fmt.Sprintf(tc.reason, label); len(lines) != 1 || lines[0]["reason"] != want {
+				t.Errorf("keep logs for caller %s = %+v, want one with sibling reason %q", callerToken, lines, want)
+			}
+		})
+	}
+}
+
 // releasedUnasked is a member the daemon released before the round's ask reached it, as
 // INFRA-4455's tester was from 18:08:41Z: suspended by an idle release, and never asked. The round
 // passes over it while it is suspended (dispatch://INFRA-4109 R1).
@@ -498,13 +549,23 @@ func (r *podUpdateRig) wantLaunchParked(role claim.Role, letOut time.Time) {
 }
 
 // runParkedLaunch moves the rig's clock to letOut, the turn the wake pacing gave role's launch
-// when it parked that launch at parkedAt (wantLaunchParked), and runs the launch as the pacing's
-// timer runs it at its turn.
+// when it parked that launch at parkedAt (wantLaunchParked), runs the pacing's timers of that turn,
+// and holds the turn to one launch, role's: a launch the pacing parks arms two timers due at its
+// let-out, its turn's and its bound's (supervise's placeFor and boundPlace), and the second finds the
+// launch let out already and makes none, so it is the runtime's launches that count, not the
+// timers that fired.
 func (r *podUpdateRig) runParkedLaunch(role claim.Role, parkedAt, letOut time.Time) {
 	r.t.Helper()
+	before := len(r.rt.CallsOf("Resume")) + len(r.rt.CallsOf("Spawn"))
+	ownBefore := len(r.launchesOf(role))
 	r.clockAt(letOut)
-	if fired := r.clock.fire(letOut.Sub(parkedAt)); fired != 1 {
-		r.t.Fatalf("the wake pacing ran %d launches at its turn, want the %s's one", fired, role)
+	if fired := r.clock.fire(letOut.Sub(parkedAt)); fired == 0 {
+		r.t.Fatalf("the wake pacing ran no timer at the %s's turn", role)
+	}
+	launched := len(r.rt.CallsOf("Resume")) + len(r.rt.CallsOf("Spawn")) - before
+	own := len(r.launchesOf(role)) - ownBefore
+	if launched != 1 || own != 1 {
+		r.t.Fatalf("the wake pacing made %d launches at its turn, %d of them the %s's, want the %s's one", launched, own, role, role)
 	}
 }
 

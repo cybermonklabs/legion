@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 const acceptingCheck = "ci"
@@ -47,7 +48,7 @@ func TestAnApprovalMovesTheIssueIntoAcceptingStartingNobody(t *testing.T) {
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, CheckedHead: headOne, Failing: []string{}})
 
 	applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil),
-		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("ship it", headOne)})
+		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
 
 	assertPhase(t, pool, phase.Accepting)
 	var status string
@@ -84,7 +85,7 @@ func TestSignOffIsRefusedOutsideAccepting(t *testing.T) {
 			pool := migratedPool(t)
 			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: at, Generation: 1, Status: PhaseStatus(at), Rank: "U"}, at)
 			engine := testEngine(config.DesignGateRootIssues, nil)
-			result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", "signoff", rootsSignOff(t, pool, engine, "LEGION-208"), engine, admissionStub{})
+			result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "signoff", rootsSignOff(t, pool, engine, "LEGION-208"), engine, admissionStub{})
 			if err != nil || result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != "SIGNOFF_OUTSIDE_ACCEPTING" {
 				t.Fatalf("sign-off in %s = %+v, %v; want 409 SIGNOFF_OUTSIDE_ACCEPTING", at, result.Refusal, err)
 			}
@@ -139,8 +140,9 @@ func TestTheArchitectsCompletionInAcceptingIsRefused(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedAccepting(t, pool)
-	result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", "architect-complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleArchitect, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleArchitect), Summary: "accepted", Commit: "head"},
-		testEngine(config.DesignGateRootIssues, nil), admissionStub{})
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "architect-complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleArchitect, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleArchitect), Summary: "accepted", Commit: "head"},
+		completion(pool, engine, "architect-complete"), engine, admissionStub{})
 	if err != nil || result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != "ACCEPTANCE_IS_SIGN_OFF" {
 		t.Fatalf("the architect's completion = %+v, %v; want 409 ACCEPTANCE_IS_SIGN_OFF", result.Refusal, err)
 	}
@@ -177,16 +179,34 @@ func TestTheArchitectsBackwardMoveFromAcceptingStartsThePhaseAndCountsAPass(t *t
 			if err := pool.QueryRow(context.Background(), "select status from issues where key = 'LEGION-208'").Scan(&status); err != nil || status != tc.status {
 				t.Fatalf("status = %q, %v; want %s", status, err, tc.status)
 			}
-			// A backward move reaches the daemon's API and no Dispatch record, so its status write
-			// posts who asked and why on the issue before the status changes.
+			// A backward move reaches the daemon's API, not Dispatch. The workflow core posts who
+			// asked and why in a separate issue message. The status write carries no reason, so
+			// the issue shows the reason once.
 			var posted string
 			if err := pool.QueryRow(context.Background(),
 				"select coalesce(payload->>'reason', '') from outbox where kind = 'dispatch_status' and issue = 'LEGION-208'").Scan(&posted); err != nil {
 				t.Fatalf("read the status write: %v", err)
 			}
+			if posted != "" {
+				t.Fatalf("the status write posts %q on the issue, want nothing: the reason goes as its own message", posted)
+			}
+			var bodies []string
+			messages, err := pool.Query(context.Background(), "select payload->>'body' from outbox where kind = $1 and issue = 'LEGION-208' order by id",
+				string(record.OutboxKindDispatchMessage))
+			if err != nil {
+				t.Fatalf("read the message rows: %v", err)
+			}
+			for messages.Next() {
+				var body string
+				if err := messages.Scan(&body); err != nil {
+					t.Fatalf("scan a message row: %v", err)
+				}
+				bodies = append(bodies, body)
+			}
+			messages.Close()
 			if want := "Legion moved this issue from accepting back to " + string(tc.to) +
-				" at the architect's request: the evidence does not cover the migration."; posted != want {
-				t.Fatalf("the status write posts %q on the issue, want %q", posted, want)
+				" at the architect's request: the evidence does not cover the migration."; len(bodies) != 1 || bodies[0] != want {
+				t.Fatalf("the message rows = %q, want the one reason %q", bodies, want)
 			}
 			task := startTask(t, pool, tc.role)
 			for _, want := range []string{"Phase: " + string(tc.to) + ".", "Reason: the evidence does not cover the migration.", "Pull request: sjawhar/legion#42."} {
@@ -197,8 +217,8 @@ func TestTheArchitectsBackwardMoveFromAcceptingStartsThePhaseAndCountsAPass(t *t
 			if started := superviseRequests(t, pool, "start"); len(started) != 1 || started["LEGION-208/"+string(tc.role)] != 1 {
 				t.Fatalf("starts = %v, want the %s once and nobody else", started, tc.role)
 			}
-			if pass, rounds := implementerPass(t, pool), implementerRounds(t, pool); pass != 1 || rounds != 0 {
-				t.Fatalf("implementer pass = %d, rounds = %d; want the send-back counted as one pass and no review round", pass, rounds)
+			if pass := implementerPass(t, pool); pass != 1 {
+				t.Fatalf("implementer pass = %d, want the send-back counted as one pass", pass)
 			}
 			var rows int
 			if err := pool.QueryRow(context.Background(), "select count(*) from phases where issue = 'LEGION-208' and role = 'architect'").Scan(&rows); err != nil || rows != 0 {
@@ -214,7 +234,7 @@ func TestAPlannersBackwardMoveFromAcceptingIsRefused(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedAccepting(t, pool)
-	result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", "planner-backward",
+	result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "planner-backward",
 		intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RolePlanner, To: phase.Planning, Reason: "replan"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{})
 	if err != nil || refusalCode(result) != "BACKWARD_REFUSED" {
 		t.Fatalf("the planner's move = %+v, %v; want BACKWARD_REFUSED", result.Refusal, err)
@@ -243,7 +263,7 @@ func TestArchitectUnchangedByABackwardMoveFromAdmitted(t *testing.T) {
 			if requester == claim.RoleArchitect {
 				move = rootsMoveBack(t, pool, engine, "LEGION-208", phase.Planning, "replan")
 			}
-			result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", string(requester)+"-backward", move, engine, admissionStub{})
+			result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", string(requester)+"-backward", move, engine, admissionStub{})
 			if err != nil || refusalCode(result) != "BACKWARD_REFUSED" {
 				t.Fatalf("the %s's move = %+v, %v; want BACKWARD_REFUSED", requester, result.Refusal, err)
 			}

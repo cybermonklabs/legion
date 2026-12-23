@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // A write that anchors a quote marks the live document and then needs the tree that document
@@ -109,7 +111,7 @@ func (f *textSpanFinder) children(parent *Node, path []int, pos int, textblock s
 			continue
 		}
 		if child.Type == "text" {
-			end := pos + len16(child.Text)
+			end := pos + text.Units16(child.Text)
 			if !f.holding {
 				f.open = treeTextSpan{Range: Range{From: pos}, textblock: textblock, path: path, first: index}
 				f.holding = true
@@ -181,7 +183,7 @@ func markedSpanRuns(nodes []*Node, from int, r Range, mark Mark) []*Node {
 	}
 	pos := from
 	for _, node := range nodes {
-		end := pos + len16(node.Text)
+		end := pos + text.Units16(node.Text)
 		lo, hi := max(r.From, pos), min(r.To, end)
 		if lo >= hi {
 			// A run the range does not reach is the document's own node, shared by pointer.
@@ -242,16 +244,16 @@ func marksWith(marks []Mark, mark Mark) []Mark {
 	return out
 }
 
-// splitAt16 is text cut at the UTF-16 unit offset at, as ygo cuts a text's item there
+// splitAt16 is value cut at the UTF-16 unit offset at, as ygo cuts a text's item there
 // (crdt.ContentString.Splice): a cut inside a surrogate pair leaves a U+FFFD on each side of it,
 // so neither half holds half a character, which is what Yjs does and what a read of the cut text
 // then serves.
-func splitAt16(text string, at int) (left, right string) {
-	index, splits := byteAt16(text, at)
+func splitAt16(value string, at int) (left, right string) {
+	index, splits := text.DisplayByte16(value, at)
 	if !splits {
-		return text[:index], text[index:]
+		return value[:index], value[index:]
 	}
 	const replacement = "\uFFFD"
-	_, width := utf8.DecodeRuneInString(text[index:])
-	return text[:index] + replacement, replacement + text[index+width:]
+	_, width := utf8.DecodeRuneInString(value[index:])
+	return value[:index] + replacement, replacement + value[index+width:]
 }

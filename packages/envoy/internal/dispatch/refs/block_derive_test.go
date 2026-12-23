@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 func deriveDocument(parts ...part) blockDoc {
@@ -40,7 +41,7 @@ func derivePlan(t *testing.T, d parentDocument, tx pgx.Tx, index BlockIndex, num
 	if err := tx.QueryRow(context.Background(), `select now()`).Scan(&now); err != nil {
 		t.Fatal(err)
 	}
-	plan, err := PlanBlocks(context.Background(), tx, index, BlockIndexMarkingRule, now, VersionBlocks{
+	plan, err := PlanBlocks(context.Background(), tx, versions.HeadForm, index, BlockIndexMarkingRule, now, VersionBlocks{
 		ArtifactID: d.artifact, Record: stored, Number: number, At: record.at,
 		Markdown: doc.markdown, Blocks: doc.blocks,
 	})

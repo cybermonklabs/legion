@@ -6,6 +6,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // LiveFinder locates an edit's targets in a live document, inside the transaction that holds it,
@@ -889,7 +890,7 @@ type exactStream struct {
 
 // newExactStream is the exact level's matcher, or nil where the quote has no units to match.
 func newExactStream(quote string) *exactStream {
-	needle := utf16Units(quote)
+	needle := text.Encode16(quote)
 	if len(needle) == 0 {
 		return nil
 	}

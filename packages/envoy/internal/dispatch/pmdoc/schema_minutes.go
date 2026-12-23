@@ -95,12 +95,13 @@ func minutesDigits(value any) string {
 // one form that build reads. So production's build and this one, serving one store during a roll
 // or after a rollback, each take every write of a size the other takes but the plain count, which
 // only this one takes, and each reads what the other wrote. Where this build creates the
-// attribute, a count the block may keep (heldMinutes), in either spelling, is kept, and a value set
-// or changed outside 1..contracts.MinutesAttributeMax is refused as the parse of a write refuses
-// any other value (parseTypedAttributeValue). document answers the top-level blocks of the whole
-// document the write stores over held, which nodes are among, and is nil for a fragment the write
-// puts into held's document (heldMinutes). held answers nil for a write that starts from nothing;
-// held and document are called only where nodes hold a value to compare.
+// attribute, a count the block may keep (heldMinutes), which the write gives as the plain count
+// whichever spelling the document held it in, is kept, and a value set or changed outside
+// 1..contracts.MinutesAttributeMax is refused as the parse of a write refuses any other value
+// (parseTypedAttributeValue). document answers the top-level blocks of the whole document the
+// write stores over held, which nodes are among, and is nil for a fragment the write puts into
+// held's document (heldMinutes). held answers nil for a write that starts from nothing; held and
+// document are called only where nodes hold a value to compare.
 func refuseSetMinutes(nodes []*Node, held func() *Node, document func() []*Node) error {
 	var kept, written map[typedBlockKey][]*Node
 	var refusal error

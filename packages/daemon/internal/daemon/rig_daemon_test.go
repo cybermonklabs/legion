@@ -231,6 +231,7 @@ type rigDaemon struct {
 	daemonLog         *slog.Logger
 	personStatus      func(issue, status string) createdIssue
 	releaseRetroStart func()
+	childStarted      bool
 }
 
 // newRigDaemon is TestRigDaemon's daemon: issue ACME-1, its pull request at
@@ -360,8 +361,8 @@ func (r *rigDaemon) start(o overrides, handed createdIssue, spec string) {
 // The scored pane needs it both to author commits and to validate the role identities it reads on push.
 type rigAppTokens struct{ *workflowTokenRecorder }
 
-func (t rigAppTokens) Token(ctx context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
-	lease, err := t.workflowTokenRecorder.Token(ctx, role, owner, []string{"legion"})
+func (t rigAppTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+	lease, err := t.workflowTokenRecorder.Token(ctx, role, owner)
 	if err != nil {
 		return lease, err
 	}
@@ -560,7 +561,9 @@ func (r *rigDaemon) passSteps(from, to int) {
 }
 
 // passStep is one passing run of step by its fake claimant, and the wait for the issue to stand
-// in next. Each completion and review that names a commit names the world's head.
+// in next. Each completion and review that names a commit names the world's head. The reviewer's
+// step on a pull request GitHub has merged is the merged round (reviewMerged), since the daemon
+// takes no review of a merged pull request.
 func (r *rigDaemon) passStep(step string, next phase.Phase) {
 	r.t.Helper()
 	switch step {
@@ -571,7 +574,11 @@ func (r *rigDaemon) passStep(step string, next phase.Phase) {
 	case "tester":
 		r.stepOn(claim.RoleTester, "test", testCompletion(r.world.head), next)
 	case "reviewer":
-		r.reviewOf(r.key, r.number, r.world.head, next)
+		if pull, _ := r.standIn.pullRequest(r.number); pull.merged {
+			r.reviewMerged(r.world.head, next)
+		} else {
+			r.reviewOf(r.key, r.number, r.world.head, next)
+		}
 	case "acceptance:owner":
 		r.signOffTo(next)
 	default:
@@ -699,18 +706,36 @@ func (r *rigDaemon) freshSession(role claim.Role) (int, string) {
 	return status, string(body)
 }
 
+// writeRigFile writes v as JSON to path, through a file beside it that it then renames, so a
+// reader never reads half of it.
+func writeRigFile(t *testing.T, path string, v any) {
+	t.Helper()
+	encoded, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	partial := path + ".partial"
+	if err := os.WriteFile(partial, append(encoded, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(partial, path); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // rigDaemonRecord is RigDaemonRecord of
 // packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.ts: the issue as the daemon's
 // state shows it, every call of the run (rigCalls), each defect and step record, and any
 // pushes to the merge-forward fixture's origin.
 type rigDaemonRecord struct {
-	Issue      string            `json:"issue"`
-	Phase      string            `json:"phase"`
-	Generation uint64            `json:"generation"`
-	Calls      []rigDaemonCall   `json:"calls"`
-	Defects    []rigDaemonDefect `json:"defects"`
-	Steps      []rigDaemonStep   `json:"steps"`
-	Pushes     []rigDaemonPush   `json:"pushes"`
+	Issue        string            `json:"issue"`
+	Phase        string            `json:"phase"`
+	Generation   uint64            `json:"generation"`
+	Calls        []rigDaemonCall   `json:"calls"`
+	Defects      []rigDaemonDefect `json:"defects"`
+	Steps        []rigDaemonStep   `json:"steps"`
+	Pushes       []rigDaemonPush   `json:"pushes"`
+	ChildStarted bool              `json:"childStarted,omitempty"`
 }
 
 // rigDaemonCall is one request to the daemon's HTTP API: when it came, its method, its path, the
@@ -763,7 +788,7 @@ func (r *rigDaemon) rigRecord() rigDaemonRecord {
 		steps = append(steps, rigDaemonStep{Task: step.Task, Step: step.Step, Kind: step.Kind, Role: step.Role, Attempt: step.Attempt, Result: step.Result})
 	}
 	return rigDaemonRecord{Issue: r.key, Phase: string(issue.Phase), Generation: issue.Generation,
-		Defects: r.defects(), Steps: steps, Calls: r.calls.all(), Pushes: []rigDaemonPush{}}
+		Defects: r.defects(), Steps: steps, Calls: r.calls.all(), Pushes: []rigDaemonPush{}, ChildStarted: r.childStarted}
 }
 
 // defects is each defect of the issue in the daemon's store, open, carried or withdrawn, in the

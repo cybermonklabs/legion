@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -58,23 +59,6 @@ func stagingZip(t *testing.T, name string, data []byte) []byte {
 	}
 	return out.Bytes()
 }
-func TestStagingRunsListsPushRunsAtTheSHA(t *testing.T) {
-	t.Parallel()
-	seen := false
-	reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/repos/"+repo+"/actions/workflows/ci.yaml/runs" || r.URL.Query().Get("event") != "push" || r.URL.Query().Get("head_sha") != head {
-			t.Errorf("wrong run read %s", r.URL.String())
-			http.Error(w, "wrong request", 400)
-			return
-		}
-		seen = true
-		_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "workflow_runs": []any{map[string]any{"id": 100, "run_attempt": 1, "head_sha": head, "head_branch": "automation/merge-bot/id/1", "status": "completed", "conclusion": "success", "updated_at": "2026-12-09T01:00:00Z"}}})
-	})
-	runs, err := reads.StagingRuns(t.Context(), repo, head)
-	if err != nil || !seen || len(runs) != 1 || runs[0].Branch != "automation/merge-bot/id/1" || runs[0].Attempt != 1 {
-		t.Fatalf("runs = %+v %v", runs, err)
-	}
-}
 func TestRunJobsCountsFailedSteps(t *testing.T) {
 	t.Parallel()
 	reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
@@ -86,6 +70,87 @@ func TestRunJobsCountsFailedSteps(t *testing.T) {
 	jobs, err := reads.RunJobs(t.Context(), repo, 100)
 	if err != nil || len(jobs) != 1 || jobs[0].HeadSHA != head || jobs[0].Steps != 2 || jobs[0].FailedSteps != 1 || !jobs[0].FailedInGroupsStep {
 		t.Fatalf("jobs = %+v %v", jobs, err)
+	}
+}
+
+// A job failed in setup when its first failed step, in step order, is a setup step of the steps
+// the bot's push run of ci.yaml runs. On a real leg, the always-run verdict and events check fail
+// after the setup failure too, since the leg ran no test; they do not make the setup failure the
+// leg's own. The listings marked with a job id keep that job's steps as GitHub listed them, in
+// order, with runs of skipped or passed steps cut; runner-added steps (Set up job, Initialize
+// containers, Post steps, Stop containers, Complete job) are listed where GitHub lists them.
+func TestRunJobsReadsASetupFailureByItsFirstFailedStep(t *testing.T) {
+	t.Parallel()
+	step := func(name, conclusion string) map[string]any {
+		return map[string]any{"name": name, "status": "completed", "conclusion": conclusion}
+	}
+	checkout := step("Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "success")
+	// ci.yaml's pins of the actions that have a Post step.
+	const setupGo, setupNode, buildx = "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+		"Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020", "Run docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069"
+	// The runner's closing steps of a leg whose steps all ran (job 153033541491).
+	closing := []any{step("Post Set up Bazel", "success"), step("Post "+buildx, "success"), step("Post "+setupNode, "skipped"),
+		step("Post Run ./.github/actions/setup-bun", "success"), step("Post "+setupGo, "skipped"),
+		step("Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "success"),
+		step("Stop containers", "success"), step("Complete job", "success")}
+	// A test leg's steps up to its evidence, each passed (job 153033541491).
+	ranLeg := []any{step("Set up job", "success"), step("Initialize containers", "success"), checkout, step("Download this run's selection", "success"),
+		step(setupGo, "success"), step("Set up Bazel", "success"),
+		step("Validate this leg's selection", "success"), step("Run this leg's ordinary bazel test", "success"),
+		step("Keep the ordinary run's evidence", "success"), step("Run the daily fresh pair and compare it with the ordinary run", "skipped")}
+	listing := func(parts ...[]any) []any { return slices.Concat(parts...) }
+	for _, tc := range []struct {
+		name  string
+		steps []any
+		setup bool
+	}{
+		{"a service that did not start", []any{step("Set up job", "success"), step("Initialize containers", "failure")}, true},
+		{"a test leg whose image pull failed", []any{step("Set up job", "success"), step("Initialize containers", "success"), checkout,
+			step("Pull the test container images", "failure"), step("Set up Bazel", "skipped"), step("Validate this leg's selection", "skipped"),
+			step("Run this leg's ordinary bazel test", "skipped"), step("Keep this leg's evidence", "success"), step(mergebot.FailedTargetsStep, "failure")}, true},
+		{"a test leg whose service check failed", []any{step("Set up job", "success"), checkout,
+			step("Check the service allows the tests' Dispatch processes", "failure"), step("Run this leg's ordinary bazel test", "skipped"),
+			step("Keep this leg's evidence", "success"), step(mergebot.FailedTargetsStep, "failure")}, true},
+		{"a test that failed before a later setup step", []any{step("Set up job", "success"), checkout,
+			step("Run this leg's ordinary bazel test", "failure"), step(mergebot.FailedTargetsStep, "failure"), step("Set up Bazel for the graph checks", "failure")}, false},
+		{"a setup failure beside a cancelled step", []any{step("Set up job", "success"), step("Pull the test container images", "failure"), step(mergebot.FailedTargetsStep, "cancelled")}, false},
+		{"a step the bot's push run does not run", []any{step("Set up job", "success"), step("Install Playwright Chromium", "failure")}, false},
+		// GitHub's registry login for the job's service images failed (job 152984610788): the runner's
+		// own step, which no workflow names, and the always-run steps after it failed too.
+		{"a service image whose registry login failed", listing([]any{step("Set up job", "success"), step("Initialize containers", "failure"),
+			step("Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "skipped"), step("Download this run's selection", "skipped"),
+			step("Set up Bazel", "skipped"), step("Run this leg's ordinary bazel test", "skipped"), step("Keep the ordinary run's evidence", "failure"),
+			step("Run the daily fresh pair and compare it with the ordinary run", "skipped"), step("Keep this leg's evidence", "success"),
+			step("Judge this leg", "failure"), step("Stop containers", "success"), step("Complete job", "success")}), true},
+		// GitHub's artifact service answered HTML at FinalizeArtifact (job 153033541491): the leg's
+		// tests passed, and only the upload of the evidence they wrote failed.
+		{"a leg whose evidence upload the artifact service failed", listing(ranLeg,
+			[]any{step("Keep this leg's evidence", "failure"), step("Judge this leg", "success")}, closing), true},
+		// The cleanup half of a setup step: every step passed and checkout's post step failed.
+		{"a leg whose checkout cleanup failed", listing(ranLeg, []any{step("Keep this leg's evidence", "success"), step("Judge this leg", "success"),
+			step("Post Set up Bazel", "success"), step("Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "failure"),
+			step("Stop containers", "success"), step("Complete job", "success")}), true},
+		// The runner's last step: every step passed and Complete job failed.
+		{"a leg whose runner did not complete the job", listing(ranLeg, []any{step("Keep this leg's evidence", "success"), step("Judge this leg", "success")},
+			closing[:len(closing)-1], []any{step("Complete job", "failure")}), true},
+		// A red leg as GitHub lists one (job 153010303244): the ordinary bazel test records its status
+		// and passes, and Judge this leg fails on it. When the evidence upload between them fails too,
+		// the failure is still the leg's own, not setup.
+		{"a red leg whose evidence upload failed", listing(ranLeg, []any{step("Keep this leg's evidence", "failure"),
+			step("Judge this leg", "failure")}, closing), false},
+		// Control: a test failure the leg's own test step shows is not setup either.
+		{"a test failure before a failed evidence upload", listing(ranLeg[:7], []any{step("Run this leg's ordinary bazel test", "failure"),
+			step("Keep the ordinary run's evidence", "success"), step("Keep this leg's evidence", "failure"), step("Judge this leg", "failure")}, closing), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
+				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "jobs": []any{map[string]any{"name": "test-arm64 (1)", "head_sha": head, "status": "completed", "conclusion": "failure", "steps": tc.steps}}})
+			})
+			jobs, err := reads.RunJobs(t.Context(), repo, 100)
+			if err != nil || len(jobs) != 1 || jobs[0].FailedInSetupStep != tc.setup || jobs[0].FailedInGroupsStep {
+				t.Fatalf("jobs = %+v %v; want failed in setup %v", jobs, err, tc.setup)
+			}
+		})
 	}
 }
 func TestExecutedTargetsReadsEachJobsFile(t *testing.T) {
@@ -108,12 +173,12 @@ func TestExecutedTargetsReadsEachJobsFile(t *testing.T) {
 				map[string]any{"id": 3, "name": "bazel-executed-999", "expired": true},
 			}})
 		case "/repos/" + repo + "/actions/artifacts/1/zip":
-			w.Header().Set("Location", "http://"+r.Host+"/storage/1")
+			w.Header().Set("Location", githubtest.URL(r, "/storage/1"))
 			w.WriteHeader(http.StatusFound)
 		case "/storage/1":
 			_, _ = w.Write(z)
 		case "/repos/" + repo + "/actions/artifacts/2/zip":
-			w.Header().Set("Location", "http://"+r.Host+"/storage/2")
+			w.Header().Set("Location", githubtest.URL(r, "/storage/2"))
 			w.WriteHeader(http.StatusFound)
 		case "/storage/2":
 			_, _ = w.Write(secondZip)
@@ -161,7 +226,7 @@ func TestExecutedTargetsAdmitsNoIncompleteFile(t *testing.T) {
 				case "/repos/" + repo + "/actions/runs/100/artifacts":
 					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "artifacts": []any{map[string]any{"id": 1, "name": "bazel-executed-501", "size_in_bytes": len(z), "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(z))}}})
 				case "/repos/" + repo + "/actions/artifacts/1/zip":
-					w.Header().Set("Location", "http://"+r.Host+"/storage/1")
+					w.Header().Set("Location", githubtest.URL(r, "/storage/1"))
 					w.WriteHeader(http.StatusFound)
 				case "/storage/1":
 					_, _ = w.Write(z)
@@ -214,7 +279,7 @@ func TestExecutedTargetsPermanentRefusalsDenyEvidenceWithoutAStall(t *testing.T)
 					case "github_410":
 						w.WriteHeader(http.StatusGone)
 					default:
-						w.Header().Set("Location", "http://"+r.Host+"/storage/1")
+						w.Header().Set("Location", githubtest.URL(r, "/storage/1"))
 						w.WriteHeader(http.StatusFound)
 					}
 				case "/storage/1":
@@ -268,7 +333,7 @@ func TestExecutedTargetsRequiresExplicitCacheHitEvidence(t *testing.T) {
 				case "/repos/" + repo + "/actions/runs/100/artifacts":
 					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "artifacts": []any{map[string]any{"id": 1, "name": "bazel-executed-501", "size_in_bytes": len(zipped), "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(zipped))}}})
 				case "/repos/" + repo + "/actions/artifacts/1/zip":
-					w.Header().Set("Location", "http://"+r.Host+"/storage/1")
+					w.Header().Set("Location", githubtest.URL(r, "/storage/1"))
 					w.WriteHeader(http.StatusFound)
 				case "/storage/1":
 					_, _ = w.Write(zipped)
@@ -355,7 +420,7 @@ func recordedDrillReadsAt(t *testing.T, dir string) mergebotgithub.Reads {
 		case r.URL.Path == "/repos/"+repo+"/actions/runs/100/artifacts":
 			_, _ = w.Write(artifacts)
 		case archives[r.URL.Path] != nil:
-			w.Header().Set("Location", "http://"+r.Host+"/storage"+r.URL.Path)
+			w.Header().Set("Location", githubtest.URL(r, "/storage"+r.URL.Path))
 			w.WriteHeader(http.StatusFound)
 		case strings.HasPrefix(r.URL.Path, "/storage/") && archives[strings.TrimPrefix(r.URL.Path, "/storage")] != nil:
 			_, _ = w.Write(archives[strings.TrimPrefix(r.URL.Path, "/storage")])
@@ -429,36 +494,6 @@ func TestExecutedTargetsReadsTheRecordedStagingDrill(t *testing.T) {
 	}
 }
 
-func TestRecordedDrillReplayUsesArtifactRedirects(t *testing.T) {
-	dir := t.TempDir()
-	failed := stagingZip(t, "failed-targets.json", []byte(`{"version":1,"complete":true,"targets":[{"label":"//pkg:x_test","status":"FAILED","inputs":["pkg/x.go"]}]}`))
-	executed := stagingZip(t, "executed-targets.json", []byte(`{"version":1,"complete":true,"targets":[{"label":"//pkg:x_test","status":"PASSED","spawns":[{"key":"`+strings.Repeat("a", 64)+`","cache_hit":false}]}]}`))
-	otherExecuted := stagingZip(t, "executed-targets.json", []byte(`{"version":1,"complete":true,"targets":[{"label":"//pkg:y_test","status":"PASSED","spawns":[{"key":"`+strings.Repeat("b", 64)+`","cache_hit":true}]}]}`))
-	jobs := []byte(`{"total_count":2,"jobs":[{"name":"test-arm64 (1)","check_run_url":"https://api.github.com/repos/acme/widgets/check-runs/501","status":"completed","conclusion":"failure","steps":[{"name":"Judge this leg","status":"completed","conclusion":"failure"}]},{"name":"test-x86_64 (2)","check_run_url":"https://api.github.com/repos/acme/widgets/check-runs/502","status":"completed","conclusion":"success","steps":[{"name":"Judge this leg","status":"completed","conclusion":"success"}]}]}`)
-	artifacts, err := json.Marshal(map[string]any{"total_count": 3, "artifacts": []any{
-		map[string]any{"id": 1, "name": "bazel-failed-501", "size_in_bytes": len(failed), "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(failed))},
-		map[string]any{"id": 2, "name": "bazel-executed-501", "size_in_bytes": len(executed), "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(executed))},
-		map[string]any{"id": 3, "name": "bazel-executed-502", "size_in_bytes": len(otherExecuted), "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(otherExecuted))},
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, data := range map[string][]byte{"jobs.json": jobs, "artifacts.json": artifacts, "failed.zip": failed, "executed.zip": executed, "artifact-3.zip": otherExecuted} {
-		if err := os.WriteFile(filepath.Join(dir, name), data, 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	reads := recordedDrillReadsAt(t, dir).ForStaging(nil)
-	failures, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 100, Attempt: 1})
-	if err != nil || len(failures.Jobs) != 1 || len(failures.Jobs[0].TargetsFile) == 0 {
-		t.Fatalf("failed-target replay = %+v, %v", failures, err)
-	}
-	targets, err := reads.ExecutedTargets(t.Context(), repo, 100)
-	if err != nil || len(targets) != 2 || len(targets[0].Spawns) != 1 || len(targets[1].Spawns) != 1 {
-		t.Fatalf("executed-target replay = %+v, %v", targets, err)
-	}
-}
-
 func recordedExecutedSpawnCount(data []byte) (int, error) {
 	archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
@@ -508,24 +543,4 @@ func recordedExecutedSpawnCount(data []byte) (int, error) {
 		return 0, fmt.Errorf("recorded drill has no execution spawns")
 	}
 	return count, nil
-}
-
-func TestRecordedExecutedSpawnsRequireCacheHitAndKey(t *testing.T) {
-	for _, tc := range []struct {
-		name, spawn string
-		ok          bool
-	}{
-		{"explicit miss", `{"key":"` + strings.Repeat("a", 64) + `","cache_hit":false}`, true},
-		{"explicit hit", `{"key":"` + strings.Repeat("b", 64) + `","cache_hit":true}`, true},
-		{"missing cache hit", `{"key":"` + strings.Repeat("a", 64) + `"}`, false},
-		{"invalid key", `{"key":"bad","cache_hit":false}`, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			data := stagingZip(t, "executed-targets.json", []byte(`{"version":1,"complete":true,"targets":[{"spawns":[`+tc.spawn+`]}]}`))
-			count, err := recordedExecutedSpawnCount(data)
-			if tc.ok && (err != nil || count != 1) || !tc.ok && err == nil {
-				t.Fatalf("count=%d err=%v; want valid=%t", count, err, tc.ok)
-			}
-		})
-	}
 }

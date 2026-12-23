@@ -21,7 +21,10 @@ import (
 
 // newStaleHarness is a harness with its log captured so a test can read the Warn line a
 // stale-caller or an undecodable-body refusal writes (LEGION-164). Its supervise deps can
-// relaunch a stale-plugin process (newHarness's default).
+// relaunch a stale-plugin process (newHarness's default). It serves the project release's two
+// routes over a release that never ran (fakeProjectRelease), so a test that walks every route
+// (TestNoRouteTakesABodyStringHoldingANul) reaches each one's own answer rather than the 500 of
+// a daemon that serves no release.
 func newStaleHarness(t *testing.T) (*harness, *bytes.Buffer) {
 	t.Helper()
 	h := newHarness(t)
@@ -32,7 +35,8 @@ func newStaleHarness(t *testing.T) (*harness, *bytes.Buffer) {
 		Controller: h.store, Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store,
 		PromptAgents: testPromptAgents, PluginRelaunchable: true,
 		State: fakeSource{}, StateTransactions: &fakeStateTransactions{tx: &fakeTx{}},
-		Log: slog.New(slog.NewJSONHandler(logs, nil)),
+		Log:            slog.New(slog.NewJSONHandler(logs, nil)),
+		ProjectRelease: &fakeProjectRelease{},
 	}).Handler
 	return h, logs
 }
@@ -232,7 +236,7 @@ func TestStaleClaimInATurnIsServedWhileItsRelaunchIsHeld(t *testing.T) {
 			// Minted while the claim was current, so the control has a grant to complete with:
 			// the grants route refuses it once it has gone stale out of its turn.
 			grantID := tester.grant(t)
-			written := tester.writeHandoff("test", 1)
+			written := tester.report("test", 1)
 			if !tc.inTurn {
 				endTurn(t, h, tester.token)
 			}
@@ -252,7 +256,7 @@ func TestStaleClaimInATurnIsServedWhileItsRelaunchIsHeld(t *testing.T) {
 				SessionID: tester.session, Secret: tester.secret, Tree: tester.tree, Issue: tester.issue,
 			}, nil)
 			completed := h.complete(HandoffCompleteRequest{
-				GrantID: grantID, Summary: "tests pass", Verdict: "pass", HandoffID: written, HandoffVersion: 1,
+				GrantID: grantID, Summary: "tests pass", Verdict: "pass", Report: written,
 			})
 
 			if !tc.inTurn {

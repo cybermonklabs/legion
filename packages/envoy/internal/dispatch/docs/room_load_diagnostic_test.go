@@ -3,15 +3,11 @@ package docs
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -30,7 +26,7 @@ import (
 
 // The smoke's synthetic markers. Every case's document holds both in its text, and every
 // controlled failure quotes both, as a store's error or a panic can quote a document and the
-// credential it was read with. Neither may reach a line the candidate logs.
+// credential it was read with. Neither may reach a line the service logs.
 const (
 	roomLoadDocumentMarker   = "synthetic-document-marker-3b91"
 	roomLoadCredentialMarker = "synthetic-credential-marker-c47e"
@@ -197,7 +193,7 @@ func (s *roomLoadFaultStore) evicting(room string) {
 }
 
 // roomLoadCase is one row of the smoke: the fault, the callback it must reach, and the classes the
-// candidate logs for it - at the stage of the load hook that returned the failure, and in the room
+// service logs for it - at the stage of the load hook that returned the failure, and in the room
 // failure's warning.
 type roomLoadCase struct {
 	name        string
@@ -212,52 +208,22 @@ var roomLoadCases = []roomLoadCase{
 	{"a store failure of LoadDoc after a changed head left the preload stale", roomLoadStoreFails, "LoadDoc", "load_doc", "unclassified", "unclassified"},
 	{"a panic in LoadDoc's store read, which LoadDoc recovers", roomLoadStorePanics, "LoadDoc", "load_doc", "panic", "panic"},
 	{"an undecodable state onLoadDocument fails the room for", roomLoadStateUndecodable, "onLoadDocument", "on_load_document", "invalid_update", "invalid_update"},
-	{"a failed room onLoadDocument refuses before its decode", roomLoadRoomFailsInLoad, "onLoadDocument", "on_load_document", "unclassified", "service_unavailable"},
+	{"a failed room onLoadDocument refuses before its decode", roomLoadRoomFailsInLoad, "onLoadDocument", "on_load_document", "unclassified", "room_failed"},
 }
-
-// roomLoadSmokeResponse is a socket's answer: its status, its body and its headers, less those
-// two runs of one build answer differently (roomLoadVolatileHeaders).
-type roomLoadSmokeResponse struct {
-	Status  int                 `json:"status"`
-	Body    string              `json:"body"`
-	Headers map[string][]string `json:"headers"`
-}
-
-// roomLoadVolatileHeaders are the date and the generated request identifiers a layer in front
-// of the route can add.
-var roomLoadVolatileHeaders = []string{"Date", "X-Request-Id", "X-Correlation-Id"}
 
 // roomLoadReach is what the store and hooks saw of the failing load: the head checks and store
 // reads LoadDoc made, the bytes LoadDoc recorded on the load's record, whether onLoadDocument took
 // them off it, and the bytes onLoadDocument's decode was handed.
 type roomLoadReach struct {
-	HeadChecks    int32 `json:"head_checks"`
-	StoreReads    int32 `json:"store_reads"`
-	RecordedBytes int   `json:"recorded_bytes"`
-	HookTookState bool  `json:"hook_took_state"`
-	DecodedBytes  int   `json:"decoded_bytes"`
-}
-
-// roomLoadCaseReport is one case written to ROOM_LOAD_SMOKE_OUT. Response holds the
-// caller-visible result for cross-build report comparisons.
-type roomLoadCaseReport struct {
-	Name          string                `json:"name"`
-	Callback      string                `json:"callback"`
-	Response      roomLoadSmokeResponse `json:"response"`
-	Reached       roomLoadReach         `json:"reached"`
-	Cause         string                `json:"cause"`
-	Logged        []string              `json:"logged"`
-	MarkersLogged bool                  `json:"markers_logged"`
-}
-
-type roomLoadSmokeReport struct {
-	Mode  string                `json:"mode"`
-	Ygo   string                `json:"ygo"`
-	Cases []*roomLoadCaseReport `json:"cases"`
+	HeadChecks    int32
+	StoreReads    int32
+	RecordedBytes int
+	HookTookState bool
+	DecodedBytes  int
 }
 
 // A document socket whose room's load fails after its admission is answered 500 "room
-// unavailable", and the candidate logs each failure by a bounded class alone: at the load hook
+// unavailable", and the service logs each failure by a bounded class alone: at the load hook
 // that returned it (logLoadFailure) and in the room failure's warning (failRoomLocked), never the
 // document's text, the credential or the panic a failure quotes. Each case admits a valid cold
 // document over the real route, then injects its fault through the test's store: a store failure
@@ -265,21 +231,8 @@ type roomLoadSmokeReport struct {
 // onLoadDocument fails the room for, and a room failure onLoadDocument refuses before it fails any
 // room. Each confirms its fault reached the callback it names, the failed room's cause and its
 // recovery, and a reconnect once it recovered.
-//
-// The driver compiles against a build without these classes too, whose lines quote what the
-// failures quote: ROOM_LOAD_SMOKE_MODE=base keeps every check but the logged classes and markers,
-// so two builds run the same cases, and ROOM_LOAD_SMOKE_OUT names a file the run writes its report
-// to, whose responses a comparison of the two builds' reports compares.
 func TestRoomLoadDiagnosticSmokeOfEachFailedLoad(t *testing.T) {
 	t.Parallel()
-	mode := os.Getenv("ROOM_LOAD_SMOKE_MODE")
-	switch mode {
-	case "":
-		mode = "candidate"
-	case "base", "candidate":
-	default:
-		t.Fatalf("ROOM_LOAD_SMOKE_MODE=%q, want base, candidate or unset", mode)
-	}
 	database := storetest.Open(t)
 	logs, logger := testLogger(slog.LevelDebug)
 	stored := NewPgVersioned(database)
@@ -302,36 +255,21 @@ func TestRoomLoadDiagnosticSmokeOfEachFailedLoad(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, server.Close)
 
-	report := roomLoadSmokeReport{Mode: mode, Ygo: pinnedYgo()}
-	t.Logf("mode %s, ygo %s", report.Mode, report.Ygo)
 	for _, row := range roomLoadCases {
-		entry := &roomLoadCaseReport{Name: row.name, Callback: row.callback}
-		report.Cases = append(report.Cases, entry)
 		t.Run(row.name, func(t *testing.T) {
-			runRoomLoadCase(t, service, faults, server.URL, logs, mode, row, entry)
+			runRoomLoadCase(t, service, faults, server.URL, logs, row)
 		})
 	}
 	logged := logs.String()
-	if mode == "candidate" {
-		for _, marker := range []string{roomLoadDocumentMarker, roomLoadCredentialMarker} {
-			if strings.Contains(logged, marker) {
-				t.Errorf("the service logged the marker %s:\n%s", marker, linesHolding(logged, marker))
-			}
-		}
-	}
-	if path := os.Getenv("ROOM_LOAD_SMOKE_OUT"); path != "" {
-		encoded, err := json.MarshalIndent(report, "", "  ")
-		if err != nil {
-			t.Fatalf("encode the smoke's report: %v", err)
-		}
-		if err := os.WriteFile(path, append(encoded, '\n'), 0o644); err != nil {
-			t.Fatalf("write the smoke's report: %v", err)
+	for _, marker := range []string{roomLoadDocumentMarker, roomLoadCredentialMarker} {
+		if strings.Contains(logged, marker) {
+			t.Errorf("the service logged the marker %s:\n%s", marker, linesHolding(logged, marker))
 		}
 	}
 }
 
-// runRoomLoadCase runs row on its own document of service, served at serverURL, and fills entry.
-func runRoomLoadCase(t *testing.T, service *Service, faults *roomLoadFaultStore, serverURL string, logs *storetest.LockedLog, mode string, row roomLoadCase, entry *roomLoadCaseReport) {
+// runRoomLoadCase runs row on its own document of service, served at serverURL.
+func runRoomLoadCase(t *testing.T, service *Service, faults *roomLoadFaultStore, serverURL string, logs *storetest.LockedLog, row roomLoadCase) {
 	artifactID := createDocument(t, service.store, "")
 	seedServiceText(t, service, artifactID, "# Synthetic document\n\nIt holds "+roomLoadDocumentMarker+" beside "+roomLoadCredentialMarker+".\n")
 	if service.srv.GetDoc(artifactID) != nil {
@@ -346,27 +284,27 @@ func runRoomLoadCase(t *testing.T, service *Service, faults *roomLoadFaultStore,
 	}
 	faults.faults.Store(artifactID, fault)
 
-	entry.Response = dialFailedLoad(t, serverURL, artifactID)
+	status, body := dialFailedLoad(t, serverURL, artifactID)
 	fault.counting.Store(false)
-	t.Logf("%s: answered %d %q with headers %v", row.callback, entry.Response.Status, entry.Response.Body, entry.Response.Headers)
+	t.Logf("%s: answered %d %q", row.callback, status, body)
 	select {
 	case err := <-fault.setup:
 		if err != nil {
 			t.Fatalf("move the document's head after its admission: %v", err)
 		}
 	default:
-		t.Fatalf("the socket was answered %d %q before its admission decided, so no load followed an admission", entry.Response.Status, entry.Response.Body)
+		t.Fatalf("the socket was answered %d %q before its admission decided, so no load followed an admission", status, body)
 	}
-	if entry.Response.Status != http.StatusInternalServerError || entry.Response.Body != "room unavailable\n" {
-		t.Errorf("the socket was answered %d %q, want 500 %q, ygo's answer to a failed room load", entry.Response.Status, entry.Response.Body, "room unavailable\n")
+	if status != http.StatusInternalServerError || body != "room unavailable\n" {
+		t.Errorf("the socket was answered %d %q, want 500 %q, ygo's answer to a failed room load", status, body, "room unavailable\n")
 	}
 
-	entry.Reached = roomLoadReached(fault)
-	t.Logf("reached: %+v", entry.Reached)
-	requireRoomLoadReached(t, row, fault, entry.Reached)
+	reach := roomLoadReached(fault)
+	t.Logf("reached: %+v", reach)
+	requireRoomLoadReached(t, row, fault, reach)
 
 	failure := testwait.Receive(t, "the failed room's eviction to read its record", fault.failed)
-	entry.Cause = requireRoomLoadCause(t, row, fault, failure)
+	requireRoomLoadCause(t, row, fault, failure)
 	awaitRecovered(t, service, artifactID)
 	testwait.Until(t, "the failed socket to give back its place under the connection cap", func() (int64, bool) {
 		held := service.connections.Load()
@@ -380,20 +318,15 @@ func runRoomLoadCase(t *testing.T, service *Service, faults *roomLoadFaultStore,
 	}
 
 	lines := linesHolding(logs.String(), "room="+artifactID)
-	entry.MarkersLogged = strings.Contains(lines, roomLoadDocumentMarker) || strings.Contains(lines, roomLoadCredentialMarker)
 	failedLines := loggedLines(lines, `msg="dispatch: a document room failed"`)
 	loadLines := loggedLines(lines, `msg="dispatch: a document room's load failed"`)
-	entry.Logged = append(slices.Clone(failedLines), loadLines...)
-	t.Logf("logged:\n%s", strings.Join(entry.Logged, "\n"))
-	if mode == "candidate" {
-		failed := `level=WARN msg="dispatch: a document room failed" room=` + artifactID + ` error=` + row.failedClass
-		if !slices.Equal(failedLines, []string{failed}) {
-			t.Errorf("the room failure's warnings are\n%s\nwant, after its time, the one line\n%s", strings.Join(failedLines, "\n"), failed)
-		}
-		loaded := `level=WARN msg="dispatch: a document room's load failed" room=` + artifactID + ` stage=` + row.stage + ` error=` + row.loadClass
-		if !slices.Equal(loadLines, []string{loaded}) {
-			t.Errorf("the failed load's warnings are\n%s\nwant, after its time, the one line\n%s", strings.Join(loadLines, "\n"), loaded)
-		}
+	failed := `level=WARN msg="dispatch: a document room failed" room=` + artifactID + ` error=` + row.failedClass
+	if !slices.Equal(failedLines, []string{failed}) {
+		t.Errorf("the room failure's warnings are\n%s\nwant, after its time, the one line\n%s", strings.Join(failedLines, "\n"), failed)
+	}
+	loaded := `level=WARN msg="dispatch: a document room's load failed" room=` + artifactID + ` stage=` + row.stage + ` error=` + row.loadClass
+	if !slices.Equal(loadLines, []string{loaded}) {
+		t.Errorf("the failed load's warnings are\n%s\nwant, after its time, the one line\n%s", strings.Join(loadLines, "\n"), loaded)
 	}
 
 	connection := admitSocket(t, serverURL, artifactID, "the document's socket once its failed room recovered")
@@ -401,8 +334,8 @@ func runRoomLoadCase(t *testing.T, service *Service, faults *roomLoadFaultStore,
 }
 
 // dialFailedLoad opens room's document socket as alice's browser does and returns its refused
-// answer.
-func dialFailedLoad(t *testing.T, serverURL, room string) roomLoadSmokeResponse {
+// answer's status and body.
+func dialFailedLoad(t *testing.T, serverURL, room string) (int, string) {
 	t.Helper()
 	connection, response, err := documentDialer(t).Dial(socketURL(serverURL, room), http.Header{"X-Dispatch-User": []string{"alice"}})
 	if connection != nil {
@@ -416,11 +349,7 @@ func dialFailedLoad(t *testing.T, serverURL, room string) roomLoadSmokeResponse 
 	if err != nil {
 		t.Fatalf("read the refused answer's body: %v", err)
 	}
-	headers := response.Header.Clone()
-	for _, name := range roomLoadVolatileHeaders {
-		headers.Del(name)
-	}
-	return roomLoadSmokeResponse{Status: response.StatusCode, Body: string(body), Headers: headers}
+	return response.StatusCode, string(body)
 }
 
 // roomLoadReached reads what fault saw of the load that followed the admission.
@@ -468,9 +397,8 @@ func requireRoomLoadReached(t *testing.T, row roomLoadCase, fault *roomLoadFault
 }
 
 // requireRoomLoadCause fails t unless the failed room's record holds the cause the load failed
-// with, unchanged, and refuses its readers with ErrServiceUnavailable wrapping it, and describes
-// that cause for the report.
-func requireRoomLoadCause(t *testing.T, row roomLoadCase, fault *roomLoadFault, failure roomLoadFailure) string {
+// with, unchanged, and refuses its readers with ErrServiceUnavailable wrapping it.
+func requireRoomLoadCause(t *testing.T, row roomLoadCase, fault *roomLoadFault, failure roomLoadFailure) {
 	t.Helper()
 	if failure.cause == nil || !errors.Is(failure.refusal, failure.cause) || !errors.Is(failure.refusal, ErrServiceUnavailable) {
 		t.Fatalf("the failed room holds %v and refuses with %v, want a cause its ErrServiceUnavailable refusal wraps", failure.cause, failure.refusal)
@@ -480,17 +408,14 @@ func requireRoomLoadCause(t *testing.T, row roomLoadCase, fault *roomLoadFault, 
 		if failure.cause != fault.err {
 			t.Fatalf("the failed room holds %v, want the controlled failure itself", failure.cause)
 		}
-		return "the controlled failure itself"
 	case roomLoadStorePanics:
 		if want := "panic: " + fault.panicValue; failure.cause.Error() != want {
 			t.Fatalf("the failed room holds %q, want LoadDoc's recovery %q", failure.cause, want)
 		}
-		return "LoadDoc's recovery, reading panic: and the panic's value"
 	default:
 		if !errors.Is(failure.cause, crdt.ErrInvalidUpdate) {
 			t.Fatalf("the failed room holds %v, want the decode's crdt.ErrInvalidUpdate", failure.cause)
 		}
-		return "the decode's crdt.ErrInvalidUpdate"
 	}
 }
 
@@ -505,23 +430,4 @@ func loggedLines(lines, msg string) []string {
 		held = append(held, after)
 	}
 	return held
-}
-
-// pinnedYgo names the ygo module this test binary was built with, the replacement go.mod pins
-// where one stands, so each build's report names the ygo whose answer it recorded.
-func pinnedYgo() string {
-	info, ok := debug.ReadBuildInfo()
-	if !ok {
-		return "unknown: the binary carries no build information"
-	}
-	for _, module := range info.Deps {
-		if module.Path != "github.com/reearth/ygo" {
-			continue
-		}
-		if module.Replace != nil {
-			module = module.Replace
-		}
-		return fmt.Sprintf("%s@%s %s", module.Path, module.Version, module.Sum)
-	}
-	return "unknown: the build information lists no ygo"
 }

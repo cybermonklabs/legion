@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // A person's answer is held once, on the ask's node, and the text a person approves is the
@@ -835,21 +836,22 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 // with, holds the stored text of its version earlier, the one a person approved, by the rule a
 // latest version holds a rendering (holdsRendering): byte for byte, or, where another renderer
 // version stored that text or none stamped it (pmdoc.OtherRenderer), as stored text this build
-// reads and renders again as markdown (readsAs), so a renderer change between the two versions
-// leaves the text held. A version that stores no markdown, a file's, holds no text and compares
-// false. The text compared against it is the caller's own, which it holds already - the version it
-// just wrote or queued - so only the earlier version is read, and that version is a stored one by
+// reads and renders again as markdown (readsAs), which a stored text declaring a schema version
+// this build does not read never is, so a renderer change between the two versions leaves the
+// text held. A version that stores no markdown, a file's, holds no text and compares false. The
+// text compared against it is the caller's own, which it holds already - the version it just
+// wrote or queued - so only the earlier version is read, and that version is a stored one by
 // construction: the version of a review NewestReview read from artifact_reviews, or the version an
 // open approval request names for a settlement's move (MoveApprovalAsk). One read takes the stored
-// text's stamp, and the text itself only where its size is markdown's (octet_length, which reads a
-// stored text's size without decompressing it) or another renderer version stored it or none
-// stamped it: a version this renderer version wrote is read only for a text of its size, so the
-// write of any other text reads no document, and the version of another renderer version is
-// parsed and rendered only once its bytes are not markdown's. It writes nothing, so a
-// transaction whose writes are queued runs it in its read phase, and that parse and render hold
-// no transaction id.
+// text's stamp and declaration, and the text itself only where its size is markdown's
+// (versions.DocumentSizeOf, which reads a stored text's size without reading the text) or another
+// renderer version stored it or none stamped it: a version this renderer version wrote is read
+// only for a text of its size, so the write of any other text reads no document, and the version
+// of another renderer version is parsed and rendered only once its bytes are not markdown's. It
+// writes nothing, so a transaction whose writes are queued runs it in its read phase, and that
+// parse and render hold no transaction id.
 func restoresApprovedText(ctx context.Context, tx pgx.Tx, artifactID string, earlier int, markdown string) (bool, error) {
-	stored, stamp, err := readVersionText(ctx, tx, artifactID, earlier, &markdown)
+	stored, stamp, declared, err := readVersionText(ctx, tx, artifactID, earlier, &markdown)
 	if err != nil {
 		return false, err
 	}
@@ -857,7 +859,7 @@ func restoresApprovedText(ctx context.Context, tx pgx.Tx, artifactID string, ear
 		return false, nil
 	}
 	version := rereadVersion{artifactID: artifactID, number: earlier, stored: *stored, cause: wholeCauseApprovedVersion, approved: true}
-	return holdsVersionRendering(ctx, tx, version, stamp, markdown), nil
+	return holdsVersionRendering(ctx, tx, version, stamp, declared, markdown), nil
 }
 
 // carriedAtNamedVersion reports whether the version this carry approves is the version the open
@@ -918,28 +920,28 @@ func askNodes(tree *pmdoc.Node) (map[string]*pmdoc.Node, bool) {
 	return nodes, true
 }
 
-// approvedVersion reads a stored version's tree for the decisions lifecycle.
-// Ordinary version writes use approvedCarryVersion and keep only its render records.
-// otherRenderer reports a missing renderer stamp or one different from this build's.
+// approvedVersion reads a stored version's tree for the decisions lifecycle, through the accessor
+// (versions.Text). Ordinary version writes use approvedCarryVersion and keep only its render
+// records. otherRenderer reports a missing renderer stamp or one different from this build's.
 // readable is false for a number below 1, a version with no markdown, or markdown outside the
-// Proof schema; skipUnreadableVersion logs that last refusal. Unknown elements and other
+// Proof schema; skipUnreadableVersion logs that last refusal. Unknown elements, a declared schema
+// version this build does not read (versions.Stored.Tree admits it before any parse) and other
 // read or parse errors return err instead of treating the version as unreadable.
 func approvedVersion(ctx context.Context, logger *slog.Logger, q store.Queryer, artifactID string, number int) (tree *pmdoc.Node, markdown string, otherRenderer, readable bool, err error) {
 	if number < 1 {
 		return nil, "", false, false, nil
 	}
-	var stored *string
-	var stamp *int
-	if err := q.QueryRow(ctx, `select markdown, renderer_version from artifact_versions where artifact_id = $1 and number = $2`, artifactID, number).Scan(&stored, &stamp); err != nil {
+	stored, err := versions.Text(ctx, q, artifactID, number)
+	if err != nil {
 		return nil, "", false, false, fmt.Errorf("read document version %d: %w", number, err)
 	}
-	if stored == nil {
+	if stored.File {
 		return nil, "", false, false, nil
 	}
-	if tree, err = pmdoc.ParseRendering(*stored); err != nil {
+	if tree, err = stored.Tree(); err != nil {
 		return nil, "", false, false, skipUnreadableVersion(logger, artifactID, number, err)
 	}
-	return tree, *stored, pmdoc.OtherRenderer(stamp), true, nil
+	return tree, stored.Text, pmdoc.OtherRenderer(stored.RendererVersion), true, nil
 }
 
 // answerApprovalAsk answers the open approval request ask of artifactID with Approve in actor's

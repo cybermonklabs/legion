@@ -89,12 +89,10 @@ go_test(
     srcs = [
         "bound_test.go",
         "cifiles_bash_test.go",
-        "cifiles_test.go",
         "citations_test.go",
         "compare_test.go",
         "exchange_test.go",
         "form_test.go",
-        "guard_test.go",
         "lock_test.go",
         "long_value_test.go",
         "main_test.go",
@@ -118,7 +116,6 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         ":spec-check",  # keep
-        "//packages/envoy:.changes/unreleased/pr4183-Added-20261116-091606.yaml",  # keep
         "//packages/envoy/internal/dispatch/specgraph:files_testdata_all",  # keep
     ],
     deadline = 600,  # keep
@@ -261,4 +258,13 @@ harness_test(
         "//.github/actions/spec-check:all_files",
     ],
     tags = ["x86_64"],
+)
+
+# Exercise the scanner without requiring any workflow from the checkout.
+# gazelle:exclude cifiles_test.go
+# keep
+go_test(
+    name = "spec-check_scanner_test",
+    srcs = ["cifiles_test.go"],
+    embed = [":spec-check_lib"],
 )

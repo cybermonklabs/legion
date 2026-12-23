@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The `legion` tool's text tells a tester or reviewer whose work reads several inputs to name
+  the unmerged input whose work can carry the fix, and that a failure naming only inputs whose
+  work is already on main is refused `FAILED_INPUTS_ON_MAIN`, so the step passes and the
+  architect is told what fails on main. It no longer tells the attester to report a defect with
+  `report_defect` when every input it would name is done or on main.
+time: 2026-12-16T17:38:10Z
+custom:
+    Issue: INFRA-3570

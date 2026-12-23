@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -91,7 +92,7 @@ func TestAirlockConnectionRefusesWhatOpensNothing(t *testing.T) {
 		t.Fatalf("AirlockConnection(no placeholder) = %+v, %v; want ErrGrantNotLive", conn, err)
 	}
 	placeholder := release.Airlock.ProxyPassword
-	if err := m.RevokeGrant(t.Context(), grantID, enr); err != nil {
+	if err := m.RevokeGrant(t.Context(), grantID, enr, nil); err != nil {
 		t.Fatalf("RevokeGrant: %v", err)
 	}
 	if conn, err := m.AirlockConnection(t.Context(), placeholder); !errors.Is(err, ErrGrantNotLive) {
@@ -349,27 +350,157 @@ func TestAirlockValuesEndsAGrantWhoseAirlockEntryChanged(t *testing.T) {
 	}
 }
 
-// TestTheSweeperDeletesThePlaceholdersOfGrantsThatHaveEnded: the rows of a live grant stay and
-// the rows of a revoked one go, so the table does not grow with every grant the broker ever made.
+// TestTheSweeperDeletesThePlaceholdersOfGrantsThatHaveEnded: the rows of a live grant stay; the
+// rows of a revoked one stay for endedPlaceholdersKept, so the refusal of its placeholder still
+// names the grant (EndedGrant), and go once the grant ended longer ago than that, so the table
+// does not grow with every grant the broker ever made.
+//
+// The named revert: delete an ended grant's rows at once, as the sweep did before it kept them,
+// and the sweep of the grant revoked just now deletes its row.
 func TestTheSweeperDeletesThePlaceholdersOfGrantsThatHaveEnded(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example")))
-	_, ended := grantOf(t, m, enr, key, "read it", "AUTO_TOKEN")
-	if _, err := m.Values(t.Context(), ended, enr, ReleaseCall{}); err != nil {
+	_, grantID := grantOf(t, m, enr, key, "read it", "AUTO_TOKEN")
+	release, err := m.Values(t.Context(), grantID, enr, ReleaseCall{})
+	if err != nil {
 		t.Fatalf("Values: %v", err)
 	}
 	if deleted, err := m.deleteSpentPlaceholders(t.Context()); err != nil || deleted != 0 {
 		t.Fatalf("the sweep deleted %d rows of a live grant, %v; want none", deleted, err)
 	}
-	if err := m.RevokeGrant(t.Context(), ended, enr); err != nil {
+	if err := m.RevokeGrant(t.Context(), grantID, enr, nil); err != nil {
 		t.Fatalf("RevokeGrant: %v", err)
 	}
-	if deleted, err := m.deleteSpentPlaceholders(t.Context()); err != nil || deleted != 1 {
-		t.Fatalf("the sweep deleted %d rows of the revoked grant, %v; want its one row", deleted, err)
+	if deleted, err := m.deleteSpentPlaceholders(t.Context()); err != nil || deleted != 0 {
+		t.Fatalf("the sweep deleted %d rows of a grant revoked just now, %v; want none, since it keeps them %v", deleted, err, endedPlaceholdersKept)
 	}
-	if rows := placeholderRows(t, m, ended); len(rows) != 0 {
+	var ended *EndedGrant
+	if _, err := m.AirlockConnection(t.Context(), release.Airlock.ProxyPassword); !errors.As(err, &ended) || ended.GrantID != grantID {
+		t.Fatalf("AirlockConnection(the kept placeholder of the revoked grant) = %v; want the EndedGrant of %s", err, grantID)
+	}
+	endedLongAgo(t, m, grantID)
+	if deleted, err := m.deleteSpentPlaceholders(t.Context()); err != nil || deleted != 1 {
+		t.Fatalf("the sweep deleted %d rows of a grant revoked longer ago than %v, %v; want its one row", deleted, endedPlaceholdersKept, err)
+	}
+	if rows := placeholderRows(t, m, grantID); len(rows) != 0 {
 		t.Fatalf("the revoked grant still holds %v", rows)
 	}
+	if _, err := m.AirlockConnection(t.Context(), release.Airlock.ProxyPassword); !errors.Is(err, ErrGrantNotLive) || errors.As(err, new(*EndedGrant)) {
+		t.Fatalf("AirlockConnection(the swept placeholder) = %v; want ErrGrantNotLive naming no grant", err)
+	}
+}
+
+// endedLongAgo moves grantID's revocation back past what the sweep keeps (endedPlaceholdersKept),
+// as if the grant had been revoked that long and a minute more ago.
+func endedLongAgo(t *testing.T, m *Machine, grantID string) {
+	t.Helper()
+	if _, err := m.Store.Pool.Exec(t.Context(), `update grants set revoked_at = now() - make_interval(secs => $2) where id = $1`,
+		grantID, (endedPlaceholdersKept + time.Minute).Seconds()); err != nil {
+		t.Fatalf("move grant %s's revocation back: %v", grantID, err)
+	}
+}
+
+// TestAirlockConnectionNamesTheEndOfAGrantThatIsNotLive: a placeholder whose grant the broker still
+// holds a row of, but which is not live, is refused with an *EndedGrant, which is ErrGrantNotLive
+// to errors.Is and in its words, so the proxy answers it as every ended grant, and which names the
+// grant, its enrollment's session and runtime, the first end that came to it with when, and who
+// revoked it. An enrollment's end that revokes its grants at the same moment is named as the
+// enrollment's. A placeholder no row holds is ErrGrantNotLive and names nothing, the control.
+//
+// The named revert: answer ErrGrantNotLive alone for a row that is not live, as AirlockConnection
+// did before, and every row but the control fails.
+func TestAirlockConnectionNamesTheEndOfAGrantThatIsNotLive(t *testing.T) {
+	t.Parallel()
+	// at runs query, which writes one end and returns when it came.
+	at := func(t *testing.T, m *Machine, query string, args ...any) time.Time {
+		t.Helper()
+		var when time.Time
+		if err := m.Store.Pool.QueryRow(t.Context(), query, args...).Scan(&when); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+		return when
+	}
+	for _, row := range []struct {
+		name string
+		// end ends grant grantID of enrollment enr and answers when the end the row names came.
+		end func(t *testing.T, m *Machine, enr, grantID string) time.Time
+		why string
+		// revokedBy is who the grant's row says revoked it, from the enrollment's id.
+		revokedBy func(enr string) string
+	}{
+		{
+			name: "a grant its session revoked", why: GrantRevoked,
+			end: func(t *testing.T, m *Machine, enr, grantID string) time.Time {
+				if err := m.RevokeGrant(t.Context(), grantID, enr, nil); err != nil {
+					t.Fatalf("RevokeGrant: %v", err)
+				}
+				return at(t, m, `select revoked_at from grants where id = $1`, grantID)
+			},
+			revokedBy: func(enr string) string { return "session:" + enr },
+		},
+		{
+			name: "a grant whose lifetime ran out", why: GrantExpired,
+			end: func(t *testing.T, m *Machine, _, grantID string) time.Time {
+				return at(t, m, `update grants set expires_at = now() - interval '1 minute' where id = $1 returning expires_at`, grantID)
+			},
+		},
+		{
+			name: "a grant whose enrollment's lease lapsed", why: GrantLeaseLapsed,
+			end: func(t *testing.T, m *Machine, enr, _ string) time.Time {
+				return at(t, m, `update enrollments set lease_expires_at = now() - interval '1 minute' where id = $1 returning lease_expires_at`, enr)
+			},
+		},
+		{
+			name: "a grant whose enrollment ended, which revoked it at the same moment", why: GrantEnrollmentEnded,
+			end: func(t *testing.T, m *Machine, enr, grantID string) time.Time {
+				return at(t, m, `with ended as (update enrollments set revoked_at = now() where id = $2 returning revoked_at)
+					update grants set revoked_at = (select revoked_at from ended), revoked_by = 'broker' where id = $1 returning revoked_at`, grantID, enr)
+			},
+			revokedBy: func(string) string { return "broker" },
+		},
+		{
+			name: "a grant a person revoked an hour before its enrollment ended", why: GrantRevoked,
+			end: func(t *testing.T, m *Machine, enr, grantID string) time.Time {
+				revoked := at(t, m, `update grants set revoked_at = now() - interval '1 hour', revoked_by = 'a-person@example.com' where id = $1 returning revoked_at`, grantID)
+				at(t, m, `update enrollments set revoked_at = now() where id = $1 returning revoked_at`, enr)
+				return revoked
+			},
+			revokedBy: func(string) string { return "a-person@example.com" },
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			m, enr, grantID, release := twoNameGrant(t, "reach the service")
+			session := "session-" + grantID
+			nameSession(t, m, enr, session)
+			var runtimeID string
+			if err := m.Store.Pool.QueryRow(t.Context(), `select runtime_id from enrollments where id = $1`, enr).Scan(&runtimeID); err != nil {
+				t.Fatalf("read the enrollment's runtime: %v", err)
+			}
+			endedAt := row.end(t, m, enr, grantID)
+			conn, err := m.AirlockConnection(t.Context(), release.Airlock.ProxyPassword)
+			var ended *EndedGrant
+			if !errors.Is(err, ErrGrantNotLive) || err.Error() != ErrGrantNotLive.Error() || !errors.As(err, &ended) || conn.GrantID != "" {
+				t.Fatalf("AirlockConnection = %+v, %v; want an *EndedGrant in ErrGrantNotLive's words, and no grant", conn, err)
+			}
+			want := EndedGrant{GrantID: grantID, SessionID: session, RuntimeID: runtimeID, Why: row.why, At: endedAt}
+			if row.revokedBy != nil {
+				want.RevokedBy = row.revokedBy(enr)
+			}
+			if got := *ended; got.GrantID != want.GrantID || got.SessionID != want.SessionID || got.RuntimeID != want.RuntimeID ||
+				got.Why != want.Why || !got.At.Equal(want.At) || got.RevokedBy != want.RevokedBy {
+				t.Fatalf("the refusal names %+v, want %+v", got, want)
+			}
+		})
+	}
+	t.Run("a placeholder no row holds", func(t *testing.T) {
+		t.Parallel()
+		m, _, _, _ := twoNameGrant(t, "reach the service")
+		_, err := m.AirlockConnection(t.Context(), placeholder.Prefix+"neverMintedByThisBrokerAtAll00")
+		if !errors.Is(err, ErrGrantNotLive) || errors.As(err, new(*EndedGrant)) {
+			t.Fatalf("AirlockConnection(a placeholder no row holds) = %v; want ErrGrantNotLive naming no grant", err)
+		}
+	})
 }
 
 // TestAirlockConnectionAnswersTheEnrollmentsSessionAndRuntime: the proxy names the caller of each

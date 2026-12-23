@@ -40,6 +40,7 @@ type rateGitHub struct {
 	// answers none (answerPermissions).
 	permissions string
 	granted     string
+	mintStatus  int
 }
 
 func (g *rateGitHub) serve(w http.ResponseWriter, r *http.Request) {
@@ -63,6 +64,9 @@ func (g *rateGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		_, _ = fmt.Fprint(w, "["+strings.Join(listed, ",")+"]")
 		return
+	case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/web/installation":
+		_, _ = fmt.Fprint(w, `{"id":7,"permissions":{"contents":"read","metadata":"read"}}`)
+		return
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/app/installations/"):
 		grant := g.granted
 		if grant == "" {
@@ -72,6 +76,10 @@ func (g *rateGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	case strings.HasPrefix(r.URL.Path, "/app/installations/") && strings.HasSuffix(r.URL.Path, "/access_tokens"):
 		g.minted++
+		if g.mintStatus != 0 {
+			w.WriteHeader(g.mintStatus)
+			return
+		}
 		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/app/installations/"), "/access_tokens")
 		w.WriteHeader(http.StatusCreated)
 		permissions := ""
@@ -173,12 +181,116 @@ func TestARateCounterCountsAMintedTokensCallsUnderItsInstallationAndKind(t *test
 	if _, _, _, err := client.Read(githubrate.WithCaller(ctx, "api"), "ghs_not_minted_here", "/repos/acme/web/pulls/1"); err != nil {
 		t.Fatalf("read with a token the client did not mint: %v", err)
 	}
-	core, graphql, _ := client.OwnCalls(7)
+	core, graphql, _, _ := client.OwnCalls(7)
 	if fmt.Sprint(core) != "map[api:2]" || fmt.Sprint(graphql) != "map[other:1]" {
 		t.Errorf("installation 7's own calls are core %v and GraphQL %v, want map[api:2] and map[other:1]", core, graphql)
 	}
 	if core, graphql := counter.Own("7"); fmt.Sprint(core) != "map[api:2]" || fmt.Sprint(graphql) != "map[other:1]" {
 		t.Errorf("the Counter holds core %v and GraphQL %v for installation 7, want what OwnCalls answers", core, graphql)
+	}
+}
+
+func TestLocalMintRefusalKeepsTheRepositoryInstallation(t *testing.T) {
+	t.Parallel()
+	const lookup, mint = "GET /repos/acme/web/installation", "POST /app/installations/7/access_tokens"
+	ctx := t.Context()
+	fake, client := startRateGitHub(t)
+	if _, err := client.RepositoryToken(ctx, "acme", "web"); err != nil {
+		t.Fatal(err)
+	}
+	expire := func() {
+		client.mu.Lock()
+		aged := client.tokens[7]
+		aged.expires = client.now()
+		client.tokens[7] = aged
+		client.mu.Unlock()
+	}
+	expire()
+	sent := len(fake.sent())
+	spent := errors.New("local catch-up allowance spent")
+	denied := WithRESTRequestPermit(ctx, func(context.Context) error { return spent })
+	if _, err := client.RepositoryToken(denied, "acme", "web"); !errors.Is(err, spent) {
+		t.Fatalf("local refusal: got %v, want %v", err, spent)
+	}
+	if got := fake.sent()[sent:]; len(got) != 0 {
+		t.Fatalf("the local refusal sent %q, want nothing", got)
+	}
+	if _, err := client.RepositoryToken(ctx, "acme", "web"); err != nil {
+		t.Fatal(err)
+	}
+	if got := fake.sent()[sent:]; len(got) != 1 || got[0] != mint {
+		t.Fatalf("after a local refusal GitHub got %q, want just the mint", got)
+	}
+
+	expire()
+	fake.mu.Lock()
+	fake.mintStatus = http.StatusNotFound
+	fake.mu.Unlock()
+	if _, err := client.RepositoryToken(ctx, "acme", "web"); err == nil {
+		t.Fatal("GitHub's mint refusal was hidden")
+	}
+	fake.mu.Lock()
+	fake.mintStatus = 0
+	fake.mu.Unlock()
+	sent = len(fake.sent())
+	if _, err := client.RepositoryToken(ctx, "acme", "web"); err != nil {
+		t.Fatal(err)
+	}
+	if got := fake.sent()[sent:]; len(got) != 2 || got[0] != lookup || got[1] != mint {
+		t.Fatalf("after GitHub refused the mint it got %q, want the lookup and mint", got)
+	}
+}
+
+func TestRefusedRESTPermitRecordsNoGitHubRequest(t *testing.T) {
+	t.Parallel()
+	counter := githubrate.NewCounter()
+	fake, client := startRateGitHub(t, WithRateCounter(counter))
+	token, err := client.Token(t.Context(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		resource string
+		read     func(context.Context) (int, error)
+	}{
+		{githubrate.Core, func(ctx context.Context) (int, error) {
+			_, status, _, err := client.Read(ctx, token, "/repos/acme/web/pulls/1")
+			return status, err
+		}},
+		{githubrate.GraphQL, func(ctx context.Context) (int, error) {
+			_, status, _, err := client.GraphQL(ctx, token, "query { viewer { login } }", nil)
+			return status, err
+		}},
+	} {
+		t.Run(row.resource, func(t *testing.T) {
+			var calls []githubrate.Call
+			counter.SetRecorder(func(call githubrate.Call) { calls = append(calls, call) })
+			sentBefore := len(fake.sent())
+			ctx, attempt := githubreads.Begin(t.Context(), githubreads.CIReconcile)
+			spent := errors.New("the local allowance is spent")
+			denied := WithRESTRequestPermit(ctx, func(context.Context) error { return spent })
+			if _, err := row.read(denied); !errors.Is(err, spent) {
+				t.Fatalf("the refused read returned %v, want the permit refusal", err)
+			}
+			if got := len(fake.sent()); got != sentBefore {
+				t.Fatalf("the refused read sent %d requests, want none", got-sentBefore)
+			}
+			if len(calls) != 0 {
+				t.Fatalf("the refused read recorded %d GitHub request metric events, want none", len(calls))
+			}
+			if row.resource == githubrate.Core {
+				if sent, failed, _ := attempt.Outcome(); sent || failed {
+					t.Fatalf("the refused read marked a GitHub attempt: sent=%v failed=%v", sent, failed)
+				}
+			}
+			allowed := WithRESTRequestPermit(t.Context(), func(context.Context) error { return nil })
+			if status, err := row.read(allowed); err != nil || status != http.StatusOK {
+				t.Fatalf("the allowed read returned status %d, %v", status, err)
+			}
+			if len(calls) != 1 || calls[0].Installation != "7" || calls[0].Resource != row.resource || calls[0].Duration <= 0 {
+				t.Fatalf("the allowed read's recorder events were %v; want one timed %s request", calls, row.resource)
+			}
+		})
 	}
 }
 
@@ -208,7 +320,7 @@ func TestARateCounterCountsThroughAGivenHTTPClientInEitherOrder(t *testing.T) {
 			if _, status, _, err := client.Read(ctx, token, "/repos/acme/web/pulls/1"); err != nil || status != http.StatusOK {
 				t.Fatalf("read as the API: status %d, %v", status, err)
 			}
-			if core, graphql, _ := client.OwnCalls(7); fmt.Sprint(core) != "map[api:1]" || len(graphql) != 0 {
+			if core, graphql, _, _ := client.OwnCalls(7); fmt.Sprint(core) != "map[api:1]" || len(graphql) != 0 {
 				t.Errorf("installation 7's own calls are core %v and GraphQL %v, want map[api:1] and none: the read sent through the given HTTP client, counted", core, graphql)
 			}
 			if given.Transport != nil {
@@ -218,7 +330,7 @@ func TestARateCounterCountsThroughAGivenHTTPClientInEitherOrder(t *testing.T) {
 	}
 }
 
-// A client built without a Counter reads as before and counts nothing: its OwnCalls answers three
+// A client built without a Counter reads as before and counts nothing: its OwnCalls answers four
 // empty maps, never nil, as does a nil client's.
 func TestAClientWithoutARateCounterReadsAndCountsNothing(t *testing.T) {
 	_, client := startRateGitHub(t)
@@ -232,9 +344,9 @@ func TestAClientWithoutARateCounterReadsAndCountsNothing(t *testing.T) {
 		t.Fatalf("read: %d %q %v, want GitHub's 200 answer", status, body, err)
 	}
 	for name, own := range map[string]*Client{"a client without a Counter": client, "a nil client": nil} {
-		core, graphql, points := own.OwnCalls(7)
-		if core == nil || graphql == nil || points == nil || len(core) != 0 || len(graphql) != 0 || len(points) != 0 {
-			t.Errorf("%s's own calls are %#v and %#v, and their GraphQL points %#v, want three empty maps, never nil", name, core, graphql, points)
+		core, graphql, points, bound := own.OwnCalls(7)
+		if core == nil || graphql == nil || points == nil || bound == nil || len(core) != 0 || len(graphql) != 0 || len(points) != 0 || len(bound) != 0 {
+			t.Errorf("%s's own calls are %#v and %#v, and their GraphQL points %#v and point bound %#v, want four empty maps, never nil", name, core, graphql, points, bound)
 		}
 	}
 }

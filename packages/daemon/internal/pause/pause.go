@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // The codes the API answers a refused pause or resume with (decision 20 of the plan).
@@ -40,6 +41,10 @@ const (
 	// CodeNotPaused is a resume of a project that is not paused (*store.NotPausedError), answered
 	// 409.
 	CodeNotPaused = "PROJECT_NOT_PAUSED"
+	// CodeReleasing is a pause while a project release of the project runs
+	// (*store.ProjectReleasingError), answered 409: the release reads
+	// each pod's work through a running role, and a pause would stop those roles.
+	CodeReleasing = "PROJECT_RELEASING"
 )
 
 // ErrReasonRequired is a pause refused because its reason is empty or white space alone. The
@@ -264,13 +269,14 @@ func (s *Service) Paused() (int64, bool) {
 
 // Pause pauses the project for reason, by `by` (decisions 3, 20 and 24). It refuses a blank reason
 // (ErrReasonRequired) and a daemon that cannot hold a pause (*UnavailableError), then runs the
-// store's pause transaction, which refuses a second pause with the *store.AlreadyPausedError it
-// returns unchanged; the flag then holds the pause that stands. The pause's line is a hook of that
-// commit (logPaused). Once the commit returns, Pause sets the flag and runs Effects.Paused with the
-// claims the transaction asked to stop. A pause whose outcome the store could not say returns that
-// error and does neither: the next Refresh finds the flag behind the store and does both. A caller
-// that goes away does not stop an act under way, so no pause commits without its flag and its
-// after-commit steps.
+// store's pause transaction, which refuses a second pause with the *store.AlreadyPausedError and a
+// pause while a project release runs with the *store.ProjectReleasingError, each returned
+// unchanged. On the first the flag then holds the pause that stands; the second sets no flag and
+// stops no role. The pause's line is a hook of that commit (logPaused). Once the commit returns,
+// Pause sets the flag and runs Effects.Paused with the claims the transaction asked to stop. A
+// pause whose outcome the store could not say returns that error and does neither: the next
+// Refresh finds the flag behind the store and does both. A caller that goes away does not stop an
+// act under way, so no pause commits without its flag and its after-commit steps.
 func (s *Service) Pause(ctx context.Context, by store.PauseActor, reason string) (store.Pause, error) {
 	if strings.TrimSpace(reason) == "" {
 		return store.Pause{}, ErrReasonRequired
@@ -293,7 +299,11 @@ func (s *Service) Pause(ctx context.Context, by store.PauseActor, reason string)
 		pause store.Pause
 		asked []store.PauseStopClaim
 	)
-	err = store.Transact(pg.InClass(ctx, pg.ClassFacts), s.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	// The pause's transaction takes the project barrier exclusive (store.Pause joins it), so it runs
+	// under the runner, which waits for the pool's fact gate while s.mu is held. No holder of the
+	// gate takes s.mu: Refresh, Load and Resume, its other takers, are called by the outbox's sweep,
+	// the boot and the API's resume route, none of which holds the gate, so the order is one way.
+	err = store.TransactScoped(ctx, s.store.Pool(), "pause the project", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if pause, asked, err = s.store.Pause(ctx, req); err != nil {
 			return err
@@ -486,7 +496,7 @@ func (s *Service) LastEndedPause(ctx context.Context) (store.Pause, bool, error)
 // notice has no rule of a waiting notice of its kind, as that function has: each names its own
 // pause, who acted and why, which the next notice does not repeat. The registration is read just
 // before the act's transaction, which reads it no more firmly: a registration takes neither the
-// fact serializer nor the pause's row.
+// project barrier nor the pause's row.
 func (s *Service) tellsController(ctx context.Context, by store.PauseActor) (bool, error) {
 	if by.Kind != store.PauseByOperator {
 		return false, nil

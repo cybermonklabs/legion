@@ -281,7 +281,7 @@ func (f projectAccessFixture) related(t *testing.T, route, project, login string
 
 // suggestionItems is each item a check offered, related and other projects alike, as "<kind> <id>
 // <project>".
-func suggestionItems(suggestions model.Suggestions) []string {
+func suggestionItems(suggestions displaymodel.Suggestions) []string {
 	var items []string
 	for _, item := range append(slices.Clone(suggestions.Related), suggestions.OtherProjects...) {
 		items = append(items, item.Kind+" "+item.ID+" "+item.Owner.Project)
@@ -434,12 +434,12 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 			return err
 		}},
 		{"meaning", func() error {
-			_, err := empty.runMeaningSearch(ctx, parameters, queryVector())
+			_, err := empty.runMeaningSearch(ctx, parameters, readyEmbedding(queryVector()))
 			return err
 		}},
 		{"related", func() error {
 			_, err := empty.relatedSearch(ctx, nil, relatedKeywordStatement, "OPEN",
-				model.Viewer{}, relatedTerms{TSQuery: "'quillwortage'"}, nil)
+				model.Viewer{}, relatedTerms{TSQuery: "'quillwortage'"}, nil, false)
 			return err
 		}},
 		{"other projects", func() error {
@@ -464,7 +464,9 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 		t.Fatalf("resolve the restricted reader with no projects: viewer=%+v error=%v", viewer, err)
 	}
 	parameters.viewer = viewer
-	found, err := f.served.runKeywordSearch(ctx, parameters, searchStatementBound)
+	// The search runs past every route, so its context carries the reader as a request's caller
+	// (withRequestViewer), whose grants its transaction reads (snapshotViewerOf).
+	found, err := f.served.runKeywordSearch(withRequestViewer(ctx, model.BrowserActor("nobody@example.com")), parameters, searchStatementBound)
 	if err != nil || found.Total != 0 {
 		t.Errorf("resolved reader of no projects: answer=%+v error=%v", found, err)
 	}
@@ -659,18 +661,18 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 			}
 			if own := held.related(t, route, "VAULT", "alice"); own.Code != http.StatusOK {
 				t.Errorf("alice's check of VAULT: status=%d body=%s", own.Code, own.Body.String())
-			} else if items := suggestionItems(decodeBody[model.Suggestions](t, own)); !namesVault(items) {
+			} else if items := suggestionItems(decodeBody[displaymodel.Suggestions](t, own)); !namesVault(items) {
 				t.Errorf("alice's check of VAULT offers %v, want VAULT's items", items)
 			}
 			bob := held.related(t, route, "OPEN", "bob")
 			if bob.Code != http.StatusOK {
 				t.Fatalf("bob's check of OPEN: status=%d body=%s", bob.Code, bob.Body.String())
 			}
-			offered := decodeBody[model.Suggestions](t, bob)
+			offered := decodeBody[displaymodel.Suggestions](t, bob)
 			if items := suggestionItems(offered); namesVault(items) {
 				t.Errorf("bob's check of OPEN offers %v, which names VAULT", items)
 			}
-			if never := decodeBody[model.Suggestions](t, absent.related(t, route, "OPEN", "bob")); len(offered.Related) != len(never.Related) ||
+			if never := decodeBody[displaymodel.Suggestions](t, absent.related(t, route, "OPEN", "bob")); len(offered.Related) != len(never.Related) ||
 				len(offered.OtherProjects) != len(never.OtherProjects) || offered.Search != never.Search {
 				t.Errorf("bob's check of OPEN offers %v by %s; where VAULT was never written %v by %s",
 					suggestionItems(offered), offered.Search, suggestionItems(never), never.Search)
@@ -678,8 +680,8 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 			if route == "GET v1" {
 				return
 			}
-			alice := decodeBody[model.Suggestions](t, held.related(t, route, "OPEN", "alice"))
-			if !slices.ContainsFunc(alice.OtherProjects, func(item model.WriteSuggestion) bool { return item.Owner.Project == "VAULT" }) {
+			alice := decodeBody[displaymodel.Suggestions](t, held.related(t, route, "OPEN", "alice"))
+			if !slices.ContainsFunc(alice.OtherProjects, func(item displaymodel.WriteSuggestion) bool { return item.Owner.Project == "VAULT" }) {
 				t.Errorf("alice's check of OPEN offers the other projects' %v by %s, want VAULT's answered question",
 					suggestionItems(alice), alice.Search)
 			}
@@ -721,7 +723,7 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 			}
 			offered := decodeBody[struct {
 				Advice struct {
-					Suggestions model.Suggestions `json:"suggestions"`
+					Suggestions displaymodel.Suggestions `json:"suggestions"`
 				} `json:"advice"`
 			}](t, response).Advice.Suggestions
 			if vaultOffered := namesVault(suggestionItems(offered)); vaultOffered != (writer == "alice") {
@@ -870,7 +872,7 @@ func TestTheOtherProjectsLegOffersNoQuestionReservedForItsAuthor(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("alice's check of HOME: status=%d body=%s", response.Code, response.Body.String())
 	}
-	offered := decodeBody[model.Suggestions](t, response)
+	offered := decodeBody[displaymodel.Suggestions](t, response)
 	var asks []string
 	for _, item := range offered.OtherProjects {
 		asks = append(asks, item.ID)
@@ -910,7 +912,7 @@ func TestAWritesCheckReadsItsCallersAccessWithinItsAllowance(t *testing.T) {
 	}
 	writer := context.WithValue(t.Context(), resolvedCallerKey{}, resolvedCaller{actor: model.BrowserActor("alice"), human: true})
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues", nil).WithContext(writer)
-	answered := make(chan *model.Suggestions, 1)
+	answered := make(chan *displaymodel.Suggestions, 1)
 	go func() {
 		answered <- srv.relatedCheckOf(request, relatedInput{
 			project: "SLOWACC", text: "Zymurgy ledger totals drift",

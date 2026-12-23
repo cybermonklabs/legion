@@ -38,7 +38,11 @@
 #        claude-envoy-v<version> for claude-envoy and codex-envoy), as daemon-release-gate.sh judges
 #        a pin. A build behind or beside the commit makes it false; a connection that names no
 #        build, a server that does not answer, a census that moved between its pages and one that
-#        enumerates no connection make it unknown.
+#        enumerates no connection make it unknown. The event store's reader, Redpanda Connect, is
+#        judged by its user, clickhouse/<user key>, which the auth callout gives no other client:
+#        it names no build, as no program but Legion's can, and builds no subject, reading only its
+#        durables, which (b) judges; a census of no connection but its own and the reader's is
+#        unknown.
 #   (a3) The publishers: every user of the hub that may publish a notification subject runs a
 #        listener pin at or after --new-form-commit. The users are read from the hub's auth.conf,
 #        the key of a ConfigMap the --hub-statefulset's pods mount, in the shape infra/core's

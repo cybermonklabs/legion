@@ -20,7 +20,7 @@ func (d ValidDocument) BlockRemoval(blockID string, held map[string]struct{}) ([
 	if !ok {
 		return nil, missingBlock(d.doc, blockID)
 	}
-	if block := nodeAtPath(d.doc, path); len(keptBlocks(block, held)) > 0 {
+	if kept, _ := keptBlocks(nodeAtPath(d.doc, path), held); len(kept) > 0 {
 		return path, nil
 	}
 	return removalRoot(d.doc, path), nil

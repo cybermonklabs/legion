@@ -8,12 +8,12 @@
 # EXPECTED_SKIPS below names. It runs no go command, and writes nothing but a temporary directory
 # it removes on exit.
 #
-#   database-skips.sh --report FILE [-run=PATTERN] [-skip=PATTERN] --package IMPORT_PATH
+#   database-skips.sh --report FILE [-run=PATTERN] [-skip=PATTERN] [--shard SHARD_TESTS DECLARED_TESTS] --package IMPORT_PATH
 #
-# Its callers: database-skips-check.sh, the `check` of the Go targets that
+# Its callers: database-skips-check.sh, the `check` of each Go target that
 # .github/ci-notes/envoy-go-tests.md#what-the-database-skip-counter-tests names, converts the
-# target's own test.log with the Go SDK's test2json (//bazel/go:test2json) and runs this script
-# over those events in the target's sandbox; api-no-database-skips.sh reads EXPECTED_SKIPS off this
+# target's own test.log with the Go SDK's test2json (//bazel/go:test2json) and runs this script over
+# those events in the target's sandbox; api-no-database-skips.sh reads EXPECTED_SKIPS off this
 # file's text.
 #
 # `--report FILE` is the report to read. `--package IMPORT_PATH` names its package by the import
@@ -25,6 +25,12 @@
 # whose test the pattern leaves out (-run does not name it, or -skip does) is not held; every
 # other line of the package is, whether or not the package still has its test, so a deleted or
 # renamed test's line reads UNKNOWN in the report whose pattern takes it.
+# `--shard SHARD_TESTS DECLARED_TESTS` says the run was one shard of a go_test with shards
+# (bazel/go/wrapper.sh --shard writes both files with the binary's own -test.list): SHARD_TESTS the
+# tests the shard ran, DECLARED_TESTS every test the binary declares, one a line. An EXPECTED_SKIPS
+# line whose test DECLARED_TESTS holds and SHARD_TESTS does not is another shard's, and is not held;
+# a line whose test the binary does not declare is still held, so a deleted or renamed test's line
+# reads UNKNOWN in every shard.
 #
 # It prints each skipped test of the package that EXPECTED_SKIPS does not name as
 # `SKIP PACKAGE TEST`, then `database_skips=N`. A report that shows no run is no count at all: it
@@ -40,6 +46,11 @@
 # `--- SKIP`) and the build output. Each of those is read per run of a test, so a test a binary
 # runs twice under one name - with -count, or a TestMain that calls m.Run twice - that fails in
 # one run and passes in the other still has its failure's lines printed.
+#
+# The Go Job uses --selected or --excluded FILE (whole test names), --expected-skips FILE (rows from the
+# tested tree), and --result FILE. The result is JSON: state is complete, no-completed-tests,
+# or error; rejected names and a failed-test flag accompany a complete check. These options
+# do not change the checker text or exit status.
 set -euo pipefail
 # sort and comm compare the test lists under one collation, whatever the caller's locale.
 export LC_ALL=C
@@ -52,36 +63,26 @@ export LC_ALL=C
 # needs a PostgreSQL built with ICU, which CI's image is).
 EXPECTED_SKIPS='github.com/sjawhar/envoy/cmd/cipherd TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer needs BROKER_TEST_RELEASED_CLIENT, a release build-released-scalar-client.sh writes, which no CI target builds
 github.com/sjawhar/envoy/cmd/cipherd TestThePreviousScalarProducerResponse needs BROKER_TEST_RELEASED_CLIENT and the broker that script builds with --with-broker, as the verifier row does
-github.com/sjawhar/envoy/internal/cipher/natscallout TestHelperProcessStormHub is a subprocess helper, which the restart storm starts with TESTNATS_HUB_PROCESS_DIR set
 github.com/sjawhar/envoy/internal/cipher/natscallout TestHelperProcessStormService is a subprocess helper, which the restart storm starts with NATSCALLOUT_STORM_SERVICE_DIR set
 github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub TestExecutedTargetsReadsTheRecordedStagingDrill needs testdata/drill, a recorded staging drill the repository does not hold yet
 github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub TestFailedTargetsReadsTheRecordedStagingDrill needs testdata/drill, as the executed-targets row does
 github.com/sjawhar/envoy/internal/cipher/proxyrules FuzzAirlock needs AIRLOCK_MODEL, a built Lean model of the airlock, which the formal-models job builds and runs it with
 github.com/sjawhar/envoy/internal/cipher/proxyrules TestModelAgreesOnHostShapes needs AIRLOCK_MODEL, as FuzzAirlock does
 github.com/sjawhar/envoy/internal/cipher/proxyrules TestTheModelRefusesAHostlessEntry needs AIRLOCK_MODEL, as FuzzAirlock does
-github.com/sjawhar/envoy/internal/dispatch/api TestDismissedScaleHoldsTheInboxsReads is a measurement, run only with LEGION_SCALE_TEST=1
-github.com/sjawhar/envoy/internal/dispatch/api TestAnIssuesLegionLiveViewOnTheClock is a service level only the timing lane reads (benchtime.TimedRow, DISPATCH_BENCH_TIMING), which CI leaves unset
-github.com/sjawhar/envoy/internal/dispatch/api TestNearCopyRefusalReplay needs DISPATCH_NEARCOPY_CORPUS, a corpus scripts/near-copy-replay.sh writes
-github.com/sjawhar/envoy/internal/dispatch/api TestRelatedRecallOnDuplicates needs DISPATCH_RECALL_CORPUS, a corpus scripts/related-recall.sh writes
-github.com/sjawhar/envoy/internal/dispatch/api TestRelatedCheckLatencyOnRecallCorpus needs DISPATCH_RECALL_CORPUS and DISPATCH_RECALL_LATENCY_ISSUE
-github.com/sjawhar/envoy/internal/dispatch/api TestSearchLatencyOnCorpus needs DISPATCH_BENCH_DATABASE_URL, a restored corpus copy
-github.com/sjawhar/envoy/internal/dispatch/api TestAsOfCostOnACorpusCopy is a measurement on a copy of the production event log that DISPATCH_ASOF_CORPUS_URL names (as_of_cost_test.go says how to make one), which CI leaves unset
-github.com/sjawhar/envoy/internal/dispatch/api TestAsOfMeaningCostOnASyntheticCorpus is a measurement on a synthetic corpus at the counts of production in the database DISPATCH_ASOF_SYNTHETIC_URL names (as_of_meaning_cost_test.go says how to run it), which CI leaves unset
-github.com/sjawhar/envoy/internal/dispatch/api TestExpertPressRoutesOnSeededCorpus is a measurement on a disposable clone of the expert-press seed that DISPATCH_EXPERT_PRESS_DATABASE_URL names (cmd/dispatch/README.md, Expert press corpus, says how to run it), which CI leaves unset
-github.com/sjawhar/envoy/internal/dispatch/api TestWriteTheListCorpusForABrowser needs DISPATCH_LIST_CORPUS_URL, an empty database to keep the browser list corpus in (priority_list_corpus_browser_test.go says how to run it), which CI leaves unset
-github.com/sjawhar/envoy/internal/dispatch/api TestThreadPagesHoldTheirBoundOnTheLargestIssues is a measurement on a database DISPATCH_BENCH_DATABASE_URL names, which CI leaves unset
-github.com/sjawhar/envoy/internal/dispatch/api TestStatementTimings is a measurement on the seeded database DISPATCH_BENCH_DATABASE_URL names (benchtime.Open), which CI leaves unset
-github.com/sjawhar/envoy/internal/dispatch/api TestRelatedTermsRefreshTiming is a measurement on that same seeded database (benchtime.Open), run only with DISPATCH_BENCH_TIMING=1 on a quiet machine
-github.com/sjawhar/envoy/internal/dispatch/api TestSearchReadSplitScript writes the psql scripts of the search read split, run only with DISPATCH_SEARCH_SPLIT_OUT (scripts/README.md, the search split section)
-github.com/sjawhar/envoy/internal/dispatch/api TestSearchReadSplitReport reads the plans the psql run of that split wrote, run only with DISPATCH_SEARCH_SPLIT_IN
-github.com/sjawhar/envoy/internal/dispatch/api TestCaptureSearchTaskOriginBaseline writes the search task-origin baselines on the pinned main, run only with DISPATCH_SEARCH_ORIGINS_CAPTURE (testdata/search_task_origins/README.md)
+github.com/sjawhar/envoy/internal/dispatch/api TestSearchLatencyOnCorpus needs DISPATCH_BENCH_DATABASE_URL, a restored corpus copy: api_test skips it by name and only api_corpus_measurement_test (manual, ci-excluded) runs it; the line stays as the expected skip that the fixtures of database-skips-report.test.sh and go-test-checks.test.sh hold
+github.com/sjawhar/envoy/internal/dispatch/api TestPrioritiesReadTimeOnTheClock is a service level only the timing lane reads (benchtime.Timing, DISPATCH_BENCH_TIMING), which CI leaves unset
+github.com/sjawhar/envoy/internal/dispatch/api TestSearchAnswersWithinASecondWhileEmbedqueueIsThrottled is a service level only the timing lane reads (benchtime.TimedRow, DISPATCH_BENCH_TIMING), which CI leaves unset
+github.com/sjawhar/envoy/internal/dispatch/api TestAProjectScopedSearchBehindALockedProgressRowAnswersInsideItsLockBound is a service level only the timing lane reads (benchtime.TimedRow, DISPATCH_BENCH_TIMING), which CI leaves unset
+github.com/sjawhar/envoy/internal/dispatch/api TestWriteAdviceOnALongIssueHistoryAnswersUnderTwoSeconds is a service level only the timing lane reads (benchtime.Timing, DISPATCH_BENCH_TIMING), which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestCountedWorkOfOneWalkOfTheList is a subprocess helper, which the walks of the list of terms start in their counted test binary with DISPATCH_COUNTED_WALK set
-github.com/sjawhar/envoy/internal/dispatch/api TestTheLegionReadMatchesACapturedDaemonState needs LEGION_STATE_CAPTURE, a capture of GET /legion/v1/state from a Legion daemon, which CI does not have'
+github.com/sjawhar/envoy/internal/dispatch/api TestAnAppendWaitsAtMostOneFillBatchWithThePairStored is a measurement of minutes, run only with DISPATCH_APPEND_COST=1, which CI leaves unset (api_norace_test reads this line; api_test skips the test, which its race binary does not compile)'
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
 report=""
+result_file=""
+expected_file=""
 
 # by_run is the report's events in order, each event of a test given `_run`: its package, its name
 # and which run of it this is. A test binary can run a test more than once under one name (-count,
@@ -135,16 +136,16 @@ unknown() {
   exit 1
 }
 
-usage() {
-  echo "database-skips.sh: $1 (usage: database-skips.sh --report FILE [-run=PATTERN] [-skip=PATTERN] --package IMPORT_PATH)" >&2
-  exit 1
+write_result() {
+  [ -n "$result_file" ] || return 0
+  jq -n --arg state "$1" --rawfile rejected "${2:-/dev/null}" --argjson failed "${3:-false}" \
+    '{state:$state, rejected:($rejected | split("\n") | map(select(length > 0))), failed:$failed}' >"$result_file"
 }
 
-while IFS= read -r line; do
-  [ -n "$line" ] || continue
-  read -r _ _ reason <<<"$line"
-  [ -n "$reason" ] || unknown "EXPECTED_SKIPS line \"$line\" gives no reason it skips"
-done <<<"$EXPECTED_SKIPS"
+usage() {
+  echo "database-skips.sh: $1 (usage: database-skips.sh --report FILE --package IMPORT_PATH [-run=PATTERN] [-skip=PATTERN] [--shard SHARD_TESTS DECLARED_TESTS] [--selected FILE] [--excluded FILE] [--expected-skips FILE] [--result FILE])" >&2
+  exit 1
+}
 
 # test_names FLAG PATTERN FILE: the names of PATTERN, which must be an anchored alternation of
 # whole test names, ^(Name|Name|...)$, one a line into FILE, sorted; any other shape is refused,
@@ -173,11 +174,34 @@ test_names() {
 selected=""
 left_out=""
 package=""
+shard_tests=""
+declared_tests=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --report)
       [ -n "${2:-}" ] || usage "--report needs the go test -json report to read"
       report="$2"
+      shift 2
+      ;;
+    --selected|--excluded)
+      [ -n "${2:-}" ] && [ -s "$2" ] || usage "$1 needs a nonempty file of test names"
+      if [ "$1" = --selected ]; then
+        sort -u "$2" >"$work/selected"
+        selected=yes
+      else
+        sort -u "$2" >"$work/left-out"
+        left_out=yes
+      fi
+      shift 2
+      ;;
+    --expected-skips)
+      [ -n "${2:-}" ] && [ -r "$2" ] || usage "--expected-skips needs a readable file"
+      expected_file="$2"
+      shift 2
+      ;;
+    --result)
+      [ -n "${2:-}" ] || usage "--result needs a file path"
+      result_file="$2"
       shift 2
       ;;
     -run=*)
@@ -189,6 +213,12 @@ while [ $# -gt 0 ]; do
       test_names -skip "${1#-skip=}" "$work/left-out"
       left_out=yes
       shift
+      ;;
+    --shard)
+      [ -n "${2:-}" ] && [ -n "${3:-}" ] || usage "--shard needs the file of the shard's tests and the file of every test the binary declares"
+      shard_tests="$2"
+      declared_tests="$3"
+      shift 3
       ;;
     --package)
       [[ "${2:-}" =~ ^[A-Za-z0-9._~-]+(/[A-Za-z0-9._~-]+)*$ ]] || usage "--package needs an import path, not \"${2:-}\""
@@ -202,6 +232,16 @@ done
 [ -n "$report" ] || usage "--report names the report to read, and is required"
 [ -n "$package" ] || usage "--package names the report's package, and is required"
 
+write_result error
+if [ -n "$expected_file" ]; then
+  EXPECTED_SKIPS=$(cat "$expected_file")
+fi
+while IFS= read -r line; do
+  [ -n "$line" ] || continue
+  read -r _ _ reason <<<"$line"
+  [ -n "$reason" ] || unknown "EXPECTED_SKIPS line \"$line\" gives no reason it skips"
+done <<<"$EXPECTED_SKIPS"
+
 [ -e "$report" ] || unknown "the report $report does not exist"
 [ -s "$report" ] || unknown "the report $report is empty"
 # One line per test or package that ended: `ACTION PACKAGE TEST`, or `ACTION PACKAGE` for the
@@ -213,7 +253,10 @@ jq -r --arg pkg "$package" 'select(.Package == $pkg and (.Action == "pass" or .A
 # counts, so a package whose tests all skipped shows none ran, and so does a package whose TestMain
 # returned before it ran them, which passes with no test.
 awk 'NF == 3 && $1 != "skip"' "$work/ended" >"$work/evidenced"
-[ -s "$work/evidenced" ] || unknown "the report $report holds no test of $package that passed or failed"
+if [ ! -s "$work/evidenced" ]; then
+  write_result no-completed-tests
+  unknown "the report $report holds no test of $package that passed or failed"
+fi
 
 awk 'NF == 3 && $1 == "skip" { print $3 }' "$work/ended" | sort -u >"$work/skipped"
 awk 'NF == 3 { print $3 }' "$work/ended" | sort -u >"$work/held"
@@ -225,6 +268,17 @@ if [ -n "$selected" ]; then
 fi
 if [ -n "$left_out" ]; then
   awk 'FILENAME == ARGV[1] { left[$0]; next } !($0 in left)' "$work/left-out" "$work/expected" >"$work/expected.run"
+  mv "$work/expected.run" "$work/expected"
+fi
+# --shard (the header): a line whose test the binary declares and this shard does not run is
+# another shard's, so this report need not hold it.
+if [ -n "$shard_tests" ]; then
+  [ -r "$shard_tests" ] && [ -r "$declared_tests" ] || unknown "the shard's lists $shard_tests and $declared_tests cannot be read"
+  sort -u "$shard_tests" >"$work/shard"
+  sort -u "$declared_tests" >"$work/declared"
+  [ -s "$work/declared" ] || unknown "the binary declares no test ($declared_tests is empty)"
+  awk 'FILENAME == ARGV[1] { mine[$0]; next } FILENAME == ARGV[2] { declared[$0]; next } ($0 in mine) || !($0 in declared)' \
+    "$work/shard" "$work/declared" "$work/expected" >"$work/expected.run"
   mv "$work/expected.run" "$work/expected"
 fi
 comm -23 "$work/expected" "$work/held" >"$work/stale"
@@ -240,8 +294,11 @@ status=0
 
 # A failed test or package fails the count too.
 awk '$1 == "fail"' "$work/ended" >"$work/failed"
+test_failed=false
 if [ -s "$work/failed" ]; then
   status=1
+  test_failed=true
   failures
 fi
+write_result complete "$work/counted" "$test_failed"
 exit "$status"
