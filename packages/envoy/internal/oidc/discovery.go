@@ -27,34 +27,18 @@ var ErrIssuerUnavailable = errors.New("oidc: the issuer cannot be reached")
 var ErrGrantRefused = errors.New("oidc: the issuer refused the refresh token")
 
 const (
-	// discoveryAttemptTimeout bounds one read of an issuer's discovery document.
 	discoveryAttemptTimeout = 10 * time.Second
-	// discoveryRetrySpacing is the least time between two failed discovery attempts: a request
-	// that finds the issuer undiscovered within it fails at once with the last attempt's error,
-	// so a burst of requests during an outage sends the issuer one read, not one each. A
-	// discovery keeps it unless WithDiscoveryRetrySpacing gave it another.
-	discoveryRetrySpacing = 5 * time.Second
-	// discoveryRetryFirst and discoveryRetryMax are the background loop's wait after its first
-	// failed attempt, which doubles after each one up to the most. A discovery keeps the first
-	// unless WithDiscoveryRetryFirst gave it another.
-	discoveryRetryFirst = time.Second
-	discoveryRetryMax   = 30 * time.Second
-	// discoveryLogInterval is the least time between two lines logging a failed discovery.
-	discoveryLogInterval = time.Minute
+	discoveryRetrySpacing   = 5 * time.Second
+	discoveryRetryFirst     = time.Second
+	discoveryRetryMax       = 30 * time.Second
+	discoveryLogInterval    = time.Minute
 )
 
-// discovery reads one issuer's discovery document when it is first needed rather than at
-// construction, so a process starts and serves whatever does not need the issuer while the issuer
-// is down. Once read, the result is kept for the process's life. Concurrent attempts share one
-// read (single flight), each read is bounded by discoveryAttemptTimeout, or by a test's arm in its
-// place (attemptContext), and after a failed read no other is made for spacing.
 type discovery[T any] struct {
 	issuer string
 	read   func(ctx context.Context) (T, error)
 	lazyOptions
-	// now is the clock the spacing between failed attempts and the log's rate are measured by.
-	now func() time.Time
-	// after is the timer of run's wait between two attempts (time.After), which a test fires itself.
+	now    func() time.Time
 	after  func(time.Duration) <-chan time.Time
 	flight singleflight.Group
 
@@ -66,15 +50,12 @@ type discovery[T any] struct {
 	loggedAt   time.Time
 }
 
-// lazyOptions holds discovery retry timings and an optional arm for issuer IO.
-// An unset arm keeps the production bounds.
 type lazyOptions struct {
 	spacing    time.Duration
 	retryFirst time.Duration
 	arm        WaitArm
 }
 
-// lazyOptionsOf applies options in order to this package's own timings and bounds.
 func lazyOptionsOf(options []LazyOption) lazyOptions {
 	settings := lazyOptions{spacing: discoveryRetrySpacing, retryFirst: discoveryRetryFirst}
 	for _, option := range options {
@@ -83,45 +64,24 @@ func lazyOptionsOf(options []LazyOption) lazyOptions {
 	return settings
 }
 
-// newDiscovery sets the options before any caller can use the discovery.
 func newDiscovery[T any](issuer string, read func(ctx context.Context) (T, error), settings lazyOptions) *discovery[T] {
 	return &discovery[T]{issuer: issuer, read: read, lazyOptions: settings, now: time.Now, after: time.After}
 }
 
-// attemptContext bounds one discovery read by discoveryAttemptTimeout, or by the test's arm.
 func (d *discovery[T]) attemptContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	return d.arm.or(context.WithTimeout)(ctx, discoveryAttemptTimeout)
 }
 
-// done reports whether an attempt has succeeded.
 func (d *discovery[T]) done() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.discovered
 }
 
-// discover reads the discovery document unless it has been read, joining an attempt already in
-// flight, or fails at once with the last attempt's error when that attempt failed less than
-// spacing ago. The attempt runs on a context of its own, detached from ctx's cancellation, since
-// its result belongs to every caller. This caller waits for it only until ctx ends or until the
-// keys deadline ctx carries (WithKeysDeadline) ends, as a wait for a key set does (Keys.wait): the
-// attempt carries on for the next caller. A wait the keys deadline ends leaves ctx live, so a
-// verifier answers the token ErrIssuerUnavailable, the issuer it could not read within the
-// caller's window, and never ErrCancelled, the caller's own end. A wait that has ended before it
-// begins fails without looking at the attempt, as Keys.wait's does. Every error matches
-// ErrIssuerUnavailable.
 func (d *discovery[T]) discover(ctx context.Context) (T, error) { return d.join(ctx, false) }
 
-// errLoopEnded marks the answer of an attempt that run's loop started (join's bound true) and whose
-// context then ended. It says nothing about the issuer. So a caller that joined that attempt starts
-// or joins another one within its own wait, and its request is never answered the loop's end.
 var errLoopEnded = errors.New("oidc: the background discovery loop ended")
 
-// join is discover, for a caller (bound false) or for run's loop (bound true). The loop's attempts
-// are its own work, and end with it: it starts none once ctx has ended, and the read of one it
-// starts runs on ctx, so ctx's end cancels it. A read that ends because ctx ended says nothing
-// about the issuer, so it records no failure, and its answer is marked errLoopEnded: a caller that
-// joined that read meanwhile starts or joins another read within its own wait.
 func (d *discovery[T]) join(ctx context.Context, bound bool) (T, error) {
 	var zero T
 	deadline := keysDeadline(ctx)
@@ -133,7 +93,6 @@ func (d *discovery[T]) join(ctx context.Context, bound bool) (T, error) {
 			return zero, d.ended(ctx, nil)
 		}
 		attempt := d.flight.DoChan("discover", func() (any, error) {
-			// An attempt that ended just before this flight began has settled it already.
 			if value, err, settled := d.settled(); settled {
 				return value, err
 			}
@@ -184,15 +143,10 @@ func (d *discovery[T]) join(ctx context.Context, bound bool) (T, error) {
 	return zero, d.ended(ctx, deadline)
 }
 
-// ended is the error of a wait for the issuer's discovery that ended (waitEnded, with the keys
-// deadline ctx carries, nil for none) before it had an answer, or of a loop's attempt that ctx's
-// end stopped before it began.
 func (d *discovery[T]) ended(ctx, deadline context.Context) error {
 	return fmt.Errorf("%w: waiting for issuer %s's discovery: %w", ErrIssuerUnavailable, redact.URL(d.issuer), waitEnded(ctx, deadline))
 }
 
-// settled is the discovered value, or the last attempt's error while it is younger than spacing;
-// settled is false when a new attempt is due.
 func (d *discovery[T]) settled() (value T, err error, settled bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -205,12 +159,6 @@ func (d *discovery[T]) settled() (value T, err error, settled bool) {
 	return value, nil, false
 }
 
-// run discovers the issuer from the process's start, so the first request that needs it does not
-// wait for the read: it attempts at once and, while attempts fail, again after a wait of
-// retryFirst that doubles after each failure up to discoveryRetryMax. It logs a failure at ERROR
-// at most once per discoveryLogInterval, and the success once, and returns once the issuer is
-// discovered or ctx ends. Its attempts end with ctx (join): once ctx has ended it starts no read,
-// a timer that fires as ctx ends among them, and a read of its own in flight is cancelled.
 func (d *discovery[T]) run(ctx context.Context) {
 	wait := d.retryFirst
 	for {
@@ -266,7 +214,7 @@ func NewLazyVerifier(issuer, audience string, options ...LazyOption) *LazyVerifi
 
 // LazyOption changes discovery retry timings or the bounds on calls to an issuer.
 // NewIssuerSet takes both: the retry timings for each issuer's discovery, and WithWaitArm.
-// NewKeys, DiscoveredVerifier and CheckClient take WithWaitArm too; discovery retry
+// NewKeys, NewKeysAt, DiscoveredVerifier and CheckClient take WithWaitArm too; discovery retry
 // timings change nothing for those constructors.
 type LazyOption func(*lazyOptions)
 
@@ -299,11 +247,11 @@ func WithDiscoveryRetryFirst(first time.Duration) LazyOption {
 	}
 }
 
-// WaitArm bounds one issuer call, given its context and the production bound.
-// The returned cancel function releases the call's context.
+// WaitArm bounds one call, given its context and the production bound. An arm must preserve an
+// earlier cancellation or deadline of the supplied context. The returned cancel function releases
+// the call's context.
 type WaitArm func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc)
 
-// or uses fallback when no arm was supplied.
 func (arm WaitArm) or(fallback WaitArm) WaitArm {
 	if arm == nil {
 		return fallback
@@ -311,13 +259,12 @@ func (arm WaitArm) or(fallback WaitArm) WaitArm {
 	return arm
 }
 
-// WithWaitArm replaces the bounds on discovery, key reads, code exchange, refresh,
-// revocation, CheckClient requests, IssuerSet.Boot's tries and LazyVerifier.WaitWithin
-// with arm.
-// Tests of issuer answers pass testwait.BoundArm so a slow local issuer is not
-// mistaken for an outage at a production timeout. Tests of those timeouts pass no
-// arm. A nil arm restores the production bounds. Options apply in their order.
-// An arm must preserve an earlier cancellation or deadline of the supplied context.
+// WithWaitArm gives arm each wait on an issuer in place of its production bound: each discovery
+// attempt, key-set read (NewKeysAt's included), code exchange, refresh and revocation, CheckClient
+// request, IssuerSet.Boot try and LazyVerifier.WaitWithin. A nil arm keeps the production bounds,
+// and options apply in their order, so a nil arm after another restores them. Production sets no
+// arm: a test of an issuer's answers passes testwait.BoundArm, so that a slow local issuer is not
+// mistaken for an outage at a production timeout, and a test of one of those bounds passes none.
 func WithWaitArm(arm WaitArm) LazyOption {
 	return func(d *lazyOptions) {
 		d.arm = arm

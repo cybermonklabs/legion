@@ -19,11 +19,6 @@ import (
 
 var testClaude = ClaudeLaunch{Binary: "/opt/claude/bin/claude", PluginDir: "/opt/legion/claude-envoy", Bun: "/opt/bun/bin/bun"}
 
-// The inner command of a Claude Code role: the bridge around `claude -p` in stream-json both ways
-// (--verbose, which stream-json output requires) re-emitting each user message it takes, its
-// thinking summarized so the pane is shown it, every permission granted, only the configured MCP
-// server, the claude-envoy plugin and the role's own generated plugins, the session, and
-// last `--append-system-prompt-file` on the claim's prompt file, a path, never the prompt's text.
 func TestClaudeInnerCommand(t *testing.T) {
 	t.Parallel()
 	const promptFile = "/state/secrets/c-system-prompt.md"
@@ -49,8 +44,6 @@ func TestClaudeInnerCommand(t *testing.T) {
 	}
 }
 
-// A resumed claim continues the session its recorded transcript names, and only a transcript of the
-// claim's own Claude Code directory: a recorded Oh My Pi session is refused by name.
 func TestClaudeResumeSession(t *testing.T) {
 	t.Parallel()
 	dir := "/state/claude/legion-acme-acme-7-implementer"
@@ -85,7 +78,6 @@ func TestNewSessionIDIsAVersion4UUID(t *testing.T) {
 	}
 }
 
-// The MCP configuration names the one server, on bun, with its plugin data in the claim's directory.
 func TestWriteClaudeMCPConfig(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -116,21 +108,10 @@ func TestWriteClaudeMCPConfig(t *testing.T) {
 	}
 }
 
-// A fifo or a link at the MCP configuration's path, which the pane can leave there since the
-// claim's directory is its own, is replaced by a 0600 regular file holding the configuration, the
-// fifo is never opened for writing, and the file a link named is left as it was. Written with
-// os.WriteFile, as it was, a fifo holds the spawn waiting for a reader for as long as none comes,
-// and a link has the file it names truncated and written.
-//
-// No clock decides the row. The fifo carries a held reader (testfifo.Plant), so an open of it for
-// writing returns at once and is shown to that reader, and the write's answer is waited for with
-// testwait.Receive.
 func TestWriteClaudeMCPConfigReplacesAFifoOrALinkAtItsPath(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// plant puts the shape at path and answers the check, made once the write answered, of
-		// what it must leave as it was, or nil.
+		name  string
 		plant func(t *testing.T, path string) (kept func(t *testing.T))
 	}{
 		{"a fifo", func(t *testing.T, path string) func(t *testing.T) {
@@ -196,26 +177,12 @@ func TestWriteClaudeMCPConfigReplacesAFifoOrALinkAtItsPath(t *testing.T) {
 	}
 }
 
-// daemonsOwnConfig stands in for what a file of the daemon's own holds, which a write that
-// followed a pane user's symlink would overwrite: the database URL its legion.yaml carries.
 const daemonsOwnConfig = "postgres_dsn: postgres://db.internal.example/legion?sslmode=verify-full\n"
 
-// Under a pane user the MCP configuration is written through no symlink the pane could have put
-// in its path. `<state_dir>/claude` and the claim's own directory under it are 02770 of the pane
-// user's group with no sticky bit, so a pane may rename away `mcp.json`, or the claim directory
-// itself, and put a symlink of its own in its place; every launch writes that configuration
-// again, and a write that resolved the path through the link would make the daemon's own file
-// wherever the pane pointed — a file in the daemon's home, the directory its legion.yaml stands
-// in — as the daemon's user. The launch may refuse, but nothing is written where the symlink
-// leads. Without a pane user the write is what it always was, and the row above holds it to
-// that.
 func TestWriteClaudeMCPConfigUnderAPaneUserWritesNowhereASymlinkLeadsTo(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// plant puts the pane user's symlink in the `claude` directory and answers the claim's
-		// directory as the launch names it, with the check, made once the launch answered, of
-		// what the symlink leads to in the daemon's own directory.
+		name  string
 		plant func(t *testing.T, claude, daemons string) (configDir string, kept func(t *testing.T))
 	}{
 		{"a symlink at the configuration's own name", func(t *testing.T, claude, daemons string) (string, func(t *testing.T)) {
@@ -255,7 +222,6 @@ func TestWriteClaudeMCPConfigUnderAPaneUserWritesNowhereASymlinkLeadsTo(t *testi
 			if err := os.Mkdir(claude, 0o770); err != nil {
 				t.Fatal(err)
 			}
-			// The directory the daemon's legion.yaml stands in: the daemon's alone.
 			daemons := filepath.Join(root, "daemons-own")
 			if err := os.Mkdir(daemons, 0o700); err != nil {
 				t.Fatal(err)
@@ -275,9 +241,6 @@ func TestWriteClaudeMCPConfigUnderAPaneUserWritesNowhereASymlinkLeadsTo(t *testi
 	}
 }
 
-// A Claude Code pane carries its claim's directory and Claude Code's scheduled prompts off, beside
-// the pairs every pane carries. Nothing on the pane turns its background tasks off: a task that
-// finishes wakes a turn of Claude Code's own, which the bridge reports to the daemon.
 func TestClaudeEnvironment(t *testing.T) {
 	t.Parallel()
 	got := strings.Join(claudeEnvironment("/state/claude/c"), " ")
@@ -289,9 +252,6 @@ func TestClaudeEnvironment(t *testing.T) {
 	}
 }
 
-// A Claude Code launch resuming a recorded Oh My Pi session is refused before anything is written;
-// a fresh one writes its claim's directory and runs the bridge, its prompt flag naming the prompt
-// file the launch hands it.
 func TestClaudeLauncherLaunch(t *testing.T) {
 	t.Parallel()
 	spec := testSpec()
@@ -299,7 +259,8 @@ func TestClaudeLauncherLaunch(t *testing.T) {
 	host := Host{StateDir: t.TempDir(), Legion: "/opt/legion/legion"}
 	launcher := NewClaudeLauncher(testClaude)
 	spec.ResumeSessionFile = "/state/trees/x/.omp/session.jsonl"
-	if _, _, err := launcher.Launch(spec, host, "/state/p.md"); err == nil || !strings.Contains(err.Error(), "the role's backend changed") {
+	if _, _, err := launcher.Launch(spec, host, "/state/p.md"); err == nil || !strings.Contains(err.Error(), spec.ResumeSessionFile) ||
+		!strings.Contains(err.Error(), "not a Claude Code transcript under") {
 		t.Errorf("an Oh My Pi session: %v", err)
 	}
 	spec.ResumeSessionFile = ""
@@ -311,7 +272,6 @@ func TestClaudeLauncherLaunch(t *testing.T) {
 	if configDir != filepath.Join(host.StateDir, "claude", string(spec.Claim)) {
 		t.Errorf("ClaudeConfigDir = %s", configDir)
 	}
-	// The launch is shell text, so the path under the test's temporary directory is one shell word.
 	if !strings.Contains(inner, " claude-bridge -- ") || !strings.Contains(inner, "--mcp-config "+shellprefix.Word(filepath.Join(configDir, "mcp.json"))) ||
 		!strings.Contains(strings.Join(pairs, " "), "CLAUDE_CONFIG_DIR="+configDir) {
 		t.Errorf("Launch = %s, %q", inner, pairs)
@@ -319,7 +279,6 @@ func TestClaudeLauncherLaunch(t *testing.T) {
 	if want := " --append-system-prompt-file /state/secrets/c-system-prompt.md"; !strings.HasSuffix(inner, want) {
 		t.Errorf("Launch = %s, want it to end %s", inner, want)
 	}
-	// A role whose spec names its model runs it on the pane's Claude Code.
 	spec.Model = "checker-model"
 	modelled, _, err := launcher.Launch(spec, host, "/state/secrets/c-system-prompt.md")
 	if err != nil {

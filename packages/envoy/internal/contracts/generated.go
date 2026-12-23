@@ -118,6 +118,9 @@ const IssueClaimUnresponsiveGrace = 1200000 * time.Millisecond
 // hosts' dedupe reads too, so the stream and the hosts answer one question the same way.
 const MintedDedupeKeyPattern = "^(?:envoy\\.role\\.forward\\.)?(?:publish|agent\\.[^.]+)\\.(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"
 
+// GithubPushForcedField is the optional force flag in the GitHub push payload.
+const GithubPushForcedField = "forced"
+
 // ReceiptTimeoutCause is what a delivery attempt records when the listener never answered its
 // send. Generated from RECEIPT_TIMEOUT_CAUSE in packages/contracts so the string Dispatch writes
 // and the string the dashboard keys its retry wording on cannot drift apart.
@@ -567,6 +570,13 @@ var DispatchSignInScopes = []string{
 	"issue-create",
 }
 
+// DispatchExplicitOnlyScopes are granted only when the mint explicitly names them.
+var DispatchExplicitOnlyScopes = []string{
+	"p0",
+	"settings",
+	"issue-create",
+}
+
 // BrokerRequestReasonMax is the most characters, counted as Unicode code points, the reason of a
 // request to the secrets broker may carry. Generated from BROKER_REQUEST_REASON_MAX in
 // packages/contracts, so the broker's refusal (record.MaxReasonRunes) and each client's check
@@ -642,6 +652,14 @@ const (
 	StepInputCode      = "STEP_INPUT"
 	StepWriterCode     = "STEP_WRITER"
 	StepOtherIssueCode = "STEP_OTHER_ISSUE"
+)
+
+const (
+	AssigneeAcceptanceTask       = "assignee-acceptance"
+	AssigneeAcceptancePlace      = 1
+	AssigneeAcceptanceKind       = "step"
+	AssigneeAcceptanceRole       = "acceptance"
+	AssigneeAcceptanceGeneration = 1
 )
 
 // The states of a step of an issue's plan in the steps read beside the results of a run that
@@ -1137,6 +1155,12 @@ const LegionStateSuffix = ".state"
 
 func LegionStateSubject(token string) string {
 	return "notifications.legion." + token + ".state"
+}
+
+const LegionWorkerSuffix = ".worker"
+
+func LegionWorkerSubject(token string) string {
+	return "notifications.legion." + token + ".worker"
 }
 
 // MergeBotRunSubject is an event of a merge bot runner's run for the Legion deployment whose

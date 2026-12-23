@@ -11,8 +11,6 @@ import (
 
 const live = uint64(5 * time.Minute)
 
-// knownSession is one known session as the census reads it: its registration and when its
-// known-session record was written.
 type knownSession struct {
 	token, machine     string
 	updated, writtenAt int64
@@ -29,10 +27,6 @@ func (s sessions) visit(yield func(string, session.Registration, time.Time)) {
 
 func token(c string) string { return strings.Repeat(c, 32) }
 
-// advanceCensusTo steps p each 30 seconds of the bubble's clock until that clock is the span at
-// past start, and answers the capture p exports there. synctest.Sleep moves the bubble's clock and
-// then waits until every other goroutine of the bubble is blocked; that wait panics outside a
-// bubble, so a call outside synctest.Test fails.
 func advanceCensusTo(t *testing.T, p *Producer, store *memoryStore, start time.Time, at time.Duration) report {
 	t.Helper()
 	for time.Since(start) < at {
@@ -73,8 +67,6 @@ func TestAbsenceCountsKnownSessionsAtTheStrictWindowBoundary(t *testing.T) {
 	})
 }
 
-// A session gets a record when first active, and again only at each change between active and
-// absent; a new admission while active writes nothing, and a returning one ends the absence.
 func TestRecordsChangeOnlyBetweenActiveAndAbsent(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p, store, source, _ := newMemoryProducer(t)
@@ -114,9 +106,6 @@ func TestRecordsChangeOnlyBetweenActiveAndAbsent(t *testing.T) {
 	})
 }
 
-// A takeover keeps each absence from its record, counts a session with no record absent since
-// before the window unless its known-session record was written in the window, and counts a
-// session whose record says active as active at the takeover clock.
 func TestATakeoverDecidesFromRecordsAndKnownWrites(t *testing.T) {
 	t.Parallel()
 	window := time.Unix(1000, 0)
@@ -150,8 +139,6 @@ func TestATakeoverDecidesFromRecordsAndKnownWrites(t *testing.T) {
 	}
 }
 
-// A record written in the window whose written_at is not its updated_at is an older build's
-// write; one written before the window, and one this build stamped, are not.
 func TestAnOlderBuildsWriteInTheWindowIsFound(t *testing.T) {
 	t.Parallel()
 	window := time.Unix(1000, 0)

@@ -15,27 +15,22 @@ import (
 	"testing"
 )
 
-// fakeGit answers Plan's probes from rules over pull-request numbers. A head is "h<n>", a tree
-// "t:<n>,<n>..." and a commit "c:<n>,<n>...", each listing the candidates merged in; the base is
-// "base" and the main commit "main".
 type fakeGit struct {
-	paths         map[int][]string    // paths a candidate changes
-	adds          map[int][]string    // paths a candidate adds
-	baseConflicts map[int][]string    // files a candidate conflicts with the base in
-	forks         map[int][]string    // fork points where not the one "fork"
-	holds         map[int][]int       // the other heads a candidate's head holds
-	baseFiles     map[string][]string // the base's files under each directory
+	paths         map[int][]string
+	adds          map[int][]string
+	baseConflicts map[int][]string
+	forks         map[int][]string
+	holds         map[int][]int
+	baseFiles     map[string][]string
 	rules         []fakeRule
 
 	missingAncestors map[string][]string
 
 	mu         sync.Mutex
 	treeMerges [][2]int
-	mergeBases map[string]string // the merge base of each merge, by "onto head"
+	mergeBases map[string]string
 }
 
-// fakeRule makes a merge that brings members together conflict in files. A treesOnly rule holds
-// only for a merge of two trees over the base, as two stacked layers conflict there.
 type fakeRule struct {
 	members   []int
 	files     []string
@@ -134,8 +129,6 @@ func (f *fakeGit) Files(_ context.Context, treeish, dir string) ([]string, error
 	return f.baseFiles[dir], nil
 }
 
-// ForkPoints answers "fork" from the main commit and "fp<n>" from a candidate's head, but where
-// forks names others.
 func (f *fakeGit) ForkPoints(_ context.Context, main, head string) ([]string, error) {
 	if forks, ok := f.forks[headNumber(head)]; ok {
 		return forks, nil
@@ -157,7 +150,6 @@ func (f *fakeGit) Unique(_ context.Context, commit, base string) ([]string, erro
 	return out, nil
 }
 
-// Contains assumes ancestry except where a fixture lists a missing ancestor.
 func (f *fakeGit) Contains(_ context.Context, commit, ancestor string) (bool, error) {
 	return !slices.Contains(f.missingAncestors[commit], ancestor), nil
 }
@@ -171,16 +163,12 @@ func (f *fakeGit) Commit(_ context.Context, parent, tree string, number int, hea
 	return setID("c", numbersOf(tree)), nil
 }
 
-// SameTree finds no commit with the main commit's tree, so a base that lacks it is refused.
 func (f *fakeGit) SameTree(context.Context, string, string) (string, error) {
 	return "", nil
 }
-
 func (f *fakeGit) Bridge(context.Context, string, string) (string, error) {
 	return "", errors.New("fakeGit writes no bridge")
 }
-
-// queue is a queue with one candidate for each way to stand, each listed in the test below.
 func queue() (Input, *fakeGit) {
 	git := &fakeGit{
 		paths: map[int][]string{
@@ -235,24 +223,6 @@ func queue() (Input, *fakeGit) {
 	return Input{Main: "base", DefaultBranch: "main", Base: "base", Candidates: cands, Open: map[int]string{500: "h500", 14: "h14"}}, git
 }
 
-// Plan sorts a queue into rounds and says, for every candidate, where it stands:
-//   - #1 conflicts with the base, and #2, which must land after it, waits, as does #26, based on
-//     #1's branch; #11 is held; #12 holds the head of #500, open and no candidate; #13 has two
-//     fork points; #25 is based on a branch that is neither main nor a candidate's;
-//   - #3 and #4 conflict, and #3 ranks better; required #16 takes the round over #5 though
-//     #5 ranks better;
-//   - #5 and #6 change paths that cannot meet, and are not merged with each other;
-//   - #7, #8 and #9 merge cleanly in pairs and conflict together, so the chain check moves #9,
-//     #10, which must land after it, and #24, based on #9's branch; then #19, which conflicted
-//     only with #9 and #24, rides round 1;
-//   - #14's head holds #15's: it lands after #15 though it ranks better, merged over #15's head,
-//     and does not conflict with it, though as trees over the base the two would;
-//   - #23 is based on an older revision of #7's branch: this first run measures #23 over its
-//     fork point from #7's head and lets it ride after #7;
-//   - #17 and #18 conflict as trees but merge cleanly in a chain: #18 joins round 1 by the repair,
-//     at its place in landing order;
-//   - #20, #21 and #22 add migrations: they land oldest stamp first, and #22's stamp is older than
-//     the base's newest.
 func TestPlanSortsAQueueAndSaysWhereEachCandidateStands(t *testing.T) {
 	t.Parallel()
 	in, git := queue()
@@ -347,8 +317,6 @@ func TestPlanSortsAQueueAndSaysWhereEachCandidateStands(t *testing.T) {
 	}
 }
 
-// The plan of one input is the same whatever the order of its candidates and on every run, under
-// many concurrent probes.
 func TestThePlanIsTheSameWhateverTheOrderOfTheCandidates(t *testing.T) {
 	t.Parallel()
 	in, git := queue()
@@ -373,15 +341,12 @@ func TestThePlanIsTheSameWhateverTheOrderOfTheCandidates(t *testing.T) {
 	}
 }
 
-// failingGit is fakeGit whose Unique fails, as git does on a clone it cannot read.
 type failingGit struct{ *fakeGit }
 
 func (failingGit) Unique(context.Context, string, string) ([]string, error) {
 	return nil, errors.New("git rev-list failed")
 }
 
-// Plan refuses an input it cannot plan with an InputError naming what is wrong, and answers a
-// failure of git as no InputError.
 func TestPlanRefusesAnInputItCannotPlan(t *testing.T) {
 	t.Parallel()
 	head := func(n int) string { return fmt.Sprintf("h%d", n) }
@@ -479,8 +444,6 @@ func TestRepairRetriesInRankOrder(t *testing.T) {
 	}
 }
 
-// Of two candidates that conflict, round 1 takes the better rank even where its number is higher,
-// and the lower number only between equal ranks.
 func TestRound1BreaksTiesByRankBeforeNumber(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -651,7 +614,6 @@ func TestRepairRetriesAfterRebuildingInLandingOrder(t *testing.T) {
 		},
 		mergeBases: map[string]string{},
 	}}
-	// The exact solver initially picks #2 over #1 and #3, which both go through repair.
 	in.Candidates[0].Rank = 2
 	in.Candidates[1].Rank = 1
 	git.adds = map[int][]string{

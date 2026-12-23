@@ -5,10 +5,13 @@ depends_on: [contracts, envoy, clock, envoy-listener, envoy-ci-evidence, daemon-
 paths:
   - packages/envoy/cmd/merge-window
   - packages/envoy/cmd/merge-groups
+  - packages/envoy/internal/dispatch/cievents
+  - packages/envoy/internal/dispatch/lanerepair
   - packages/envoy/internal/dispatch/delivery
   - packages/envoy/internal/dispatch/mergewindow
   - packages/envoy/internal/dispatch/mergebot
   - packages/envoy/internal/dispatch/prclose
+  - packages/envoy/mergegroupcancel
   - packages/envoy/internal/contracts/github_authority_event.go
   - packages/envoy/internal/contracts/github_authority_event_test.go
   - packages/envoy/internal/contracts/github_snippet_event_compatibility_test.go

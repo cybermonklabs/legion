@@ -9,13 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// lookFence is a test stub for Deps.LookHolds: it holds a single open look and id while the issue
-// is out of the workflow, matching record.LookHolds.
 type lookFence struct {
 	mu         sync.Mutex
 	openLook   CheckLook
@@ -41,7 +40,7 @@ func (f *lookFence) enterWorkflow() {
 	f.inWorkflow = true
 }
 
-func (f *lookFence) holds(_ context.Context, _ string, look CheckLook, lookID string) (bool, error) {
+func (f *lookFence) holds(_ context.Context, _ string, _ claim.Role, look CheckLook, lookID string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.inWorkflow || f.openID == "" || lookID == "" {
@@ -68,8 +67,6 @@ func newLookHarness(t *testing.T, initial Claim) (*harness, *lookFence) {
 	return h, fence
 }
 
-// TestAnEndedLooksTaskGivesWayToTheNextTask holds every row of the state table for a pending
-// production-check look task and a newer task or retirement.
 func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 	t.Parallel()
 
@@ -91,8 +88,6 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 		Generation: 1, CheckLook: look2, LookID: look2ID,
 	}
 
-	// setupAckedL1 reaches StateReady, sends and acknowledges L1 so TimerTurn is armed and L1 is
-	// outstanding, then moves the fence to look 2 (L1 ended).
 	setupAckedL1 := func(t *testing.T) (*harness, *lookFence) {
 		t.Helper()
 		h, fence := newLookHarness(t, queuedClaim())
@@ -152,8 +147,6 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 				waitFor(t, "L1 send", gated.entered)
 
 				fence.open(look2, look2ID)
-				// First half: queue retires no ended look's task while its send is in flight, so
-				// L2 is refused ErrDeliveryPending and L1 stays pending.
 				if err := h.m.Handle(h.ctx, reqL2); !errors.Is(err, ErrDeliveryPending) {
 					t.Fatalf("L2 while L1 send is in flight = %v, want ErrDeliveryPending", err)
 				}
@@ -164,7 +157,6 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 				gated.release <- struct{}{}
 				testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
-				// Second half: once L1's send is answered, L2's retry replaces L1 as row 3.
 				h.conns.Register(testToken, h.conn)
 				h.must(reqL2)
 				p := h.pending()
@@ -215,7 +207,6 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 				h.wantPrompts(2)
 				h.wantState(StateWorking)
 
-				// L1's late turn starts and must confirm nothing.
 				h.must(StreamTurnStart{Claim: testToken})
 				if p := h.pending(); p.ID != reqL2.ID || !p.ConfirmedAt.IsZero() {
 					t.Fatalf("pending during L1's late turn = %+v, want L2 unconfirmed", p)
@@ -245,7 +236,6 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 				}
 				waitFor(t, "L2 send", gated.entered)
 
-				// L1's late turn starts while L2's send is in flight, tentatively confirming L2.
 				if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: testToken}); err != nil {
 					t.Fatalf("L1 late turn start: %v", err)
 				}
@@ -253,7 +243,6 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 					t.Fatalf("pending on turn start during L2 send = %+v, want L2 tentatively confirmed", p)
 				}
 
-				// The busy answer takes L2's confirmation back.
 				gated.release <- struct{}{}
 				testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 				if p := h.pending(); p.ID != reqL2.ID || !p.ConfirmedAt.IsZero() {
@@ -261,7 +250,6 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 				}
 				h.wantState(StateWorking)
 
-				// When L1's turn ends, L2 is sent again.
 				h.conns.Register(testToken, h.conn)
 				h.mustQuiet(StreamTurnEnd{Claim: testToken})
 				sent := h.wantPrompts(2)[1]
@@ -302,8 +290,6 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 		{
 			name: "7 L1 prompt_result after L2 is pending is fenced as stale",
 			run: func(t *testing.T) {
-				// L2's start replaces L1 as in row 3, which drops L1's outstanding prompts, so L1 is
-				// neither pending nor outstanding and its late prompt_result is fenced as stale.
 				h, _ := setupAckedL1(t)
 				h.must(reqL2)
 				h.wantPrompts(2)
@@ -323,8 +309,6 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 		{
 			name: "8 confirmed L1 turn running replaced by L2 sent after turn",
 			run: func(t *testing.T) {
-				// queue retires a confirmed delivery as served and sends the replacement after the
-				// running turn ends.
 				h, fence := newLookHarness(t, queuedClaim())
 				fence.open(look1, look1ID)
 				h.reach(StateReady)
@@ -417,7 +401,6 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 			name: "11 L2 replaced L1 before restart L2 unacknowledged streaming does not take L2",
 			run: func(t *testing.T) {
 				h, _ := setupAckedL1(t)
-				// Disconnect before queuing L2 so L2 replaces L1 without being sent or acknowledged.
 				h.conns.Remove(testToken)
 				h.must(reqL2)
 				if p := h.pending(); p.ID != reqL2.ID || !p.DeliveredAt.IsZero() {
@@ -432,7 +415,6 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 				h.conn.FailPrompt(busyRefusal())
 				h.connect()
 
-				// askFirst must NOT confirm unacknowledged L2; L2 must be sent (and refused busy).
 				sent := h.wantPrompts(2)[1]
 				if sent.DeliveryID != reqL2.ID || sent.Message != reqL2.Task {
 					t.Fatalf("sent after restart = %+v, want L2 sent rather than taken by askFirst", sent)
@@ -490,7 +472,6 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 			name: "14 L1 carries no look id dropped at ready nothing sent",
 			run: func(t *testing.T) {
 				h, fence := newLookHarness(t, queuedClaim())
-				// Look 1 is open with a valid look id, but the queued delivery carries none.
 				fence.open(look1, look1ID)
 				h.reach(StateRegistered)
 				h.must(RequestDeliver{
@@ -544,9 +525,6 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 		{
 			name: "16 L1 confirmed stays until turn ends and Reported clears budgets",
 			run: func(t *testing.T) {
-				// The restored L1 holds its turn's result (Delivery.Ran), so the turn's end
-				// retires it: a restored confirmation with no recorded result would wait for that
-				// result first.
 				working := fixture(StateWorking)
 				working.Budgets = Budgets{PromptFailures: 2, PromptRetires: 1}
 				working.Pending = &Delivery{
@@ -583,8 +561,6 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 		{
 			name: "17 L1 unconfirmed no send with Reported retired as served TimerTurn disarmed budgets zero",
 			run: func(t *testing.T) {
-				// Also verify that a report + close (one row with Reported true and one without)
-				// ends in the same state in either order.
 				for _, order := range []struct {
 					name  string
 					calls []bool
@@ -682,21 +658,6 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 	}
 }
 
-// TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask holds each row of the state table
-// for a production check look's task whose look ended while a confirmation in doubt kept it
-// pending. RetireLookTask leaves a confirmed task for its turn's end. A let-go at that end takes a
-// confirmation in doubt back (letGo, sendUnproven): one the question a daemon restart leaves made
-// on the agent's word, or one a build from the store found with no result recorded. The task is
-// then pending and unconfirmed on a suspended or failed claim, and nothing sends it again. The
-// decision that let the process go retires it there, once the look fence answers that its look
-// ended (settle, lookHolds). A look that still holds, a send in flight, a claim still working or
-// idle, and a fence that answers an error each keep the task.
-//
-// The rows that read the prompt and death counts after an event (R1, R7 and R13) seed them after
-// the confirmation and the rebuild, under the machine's lock: PromptFailures 2, PromptRetires 1 and
-// Deaths 2, each nonzero and below its limit (testLimits), so the seed alone relaunches and fails
-// nothing. Each count is read one field at a time right before the event, and the claim's failure
-// text and launch failures are read apart from them.
 func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) {
 	t.Parallel()
 
@@ -728,13 +689,10 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 		h.t.Helper()
 		return []claimRead{{"the claim", h.claim()}, {"the stored claim", h.store.load(h.token)}}
 	}
-	// memory is h's claim in memory alone: a seed is memory's until a write takes it to the store.
 	memory := func(h *harness) []claimRead {
 		h.t.Helper()
 		return []claimRead{{"the claim", h.claim()}}
 	}
-	// wantCounts is each prompt and death count of each read, one field at a time. The whole
-	// Budgets is never compared: LaunchFailures is read apart (wantKept).
 	wantCounts := func(h *harness, when string, reads []claimRead, promptFailures, promptRetires, deaths int) {
 		h.t.Helper()
 		for _, r := range reads {
@@ -749,8 +707,6 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 			}
 		}
 	}
-	// seed sets the claim's prompt and death counts to the seeds in memory, under the machine's
-	// lock with no decision in flight, and reads each field back.
 	seed := func(h *harness) {
 		h.t.Helper()
 		h.m.mu.Lock()
@@ -759,8 +715,6 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 		h.m.mu.Unlock()
 		wantCounts(h, "after the seed", memory(h), seedPromptFailures, seedPromptRetires, seedDeaths)
 	}
-	// wantKept is the claim's failure text and launch failures as the caller read them, in memory
-	// and in the store: a retirement leaves both as it finds them.
 	wantKept := func(h *harness, when, failure string, launchFailures int) {
 		h.t.Helper()
 		for _, r := range both(h) {
@@ -780,9 +734,6 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 			}
 		}
 	}
-	// wantRetired is the ended look's task retired: the claim holds no task, and the store holds no
-	// delivery and retired id. A claim that still holds the task fails naming the task, its id and
-	// whether it is confirmed.
 	wantRetired := func(h *harness, id, after string) {
 		h.t.Helper()
 		c := h.claim()
@@ -799,8 +750,6 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 				after, stored, held, h.store.deliveryLog(), id)
 		}
 	}
-	// wantKeptUnconfirmed is the task kept, unconfirmed, under its own id, in memory and in the
-	// store, and never retired.
 	wantKeptUnconfirmed := func(h *harness, id, after string) {
 		h.t.Helper()
 		for _, r := range both(h) {
@@ -819,13 +768,6 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 			h.t.Fatalf("the claim is suspended by %s, want %s", got, by)
 		}
 	}
-	// questioned brings h to deliver's task confirmed by the question a daemon restart leaves
-	// (confirmByQuestion), with the doubt of that confirmation standing and no result behind it:
-	// the task is sent and acknowledged while its look is open, the daemon restarts with no shim
-	// connected, and the shim's hello finds the agent in a turn, which the question takes for the
-	// task's on the agent's word. An acknowledged look task is one the question may take
-	// (askFirstNeverTakes). The look stays open through the hello, since the hello's send drops the
-	// task of a look that ended (pendingDrop) before the question can confirm it.
 	questioned := func(h *harness, fence *lookFence, deliver RequestDeliver) {
 		h.t.Helper()
 		fence.open(deliver.CheckLook, deliver.LookID)
@@ -838,9 +780,6 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 		}
 		wantDoubtLines(h, AwaitsResultLine, deliver.ID, doubtByQuestion)
 	}
-	// keptByTheReport is RetireLookTask(look1, true) over look 1's task, confirmed: it answers false
-	// and nil, keeps the task confirmed for its turn's end, writes look 1 as the look the claim
-	// served and clears the two prompt counts, and leaves Deaths at deaths for a later decision.
 	keptByTheReport := func(h *harness, deaths int) {
 		h.t.Helper()
 		retired, err := h.m.RetireLookTask(h.ctx, look1, true)
@@ -856,27 +795,18 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 	suspensionBy := func(h *harness, by SuspendSource) RequestSuspend {
 		return RequestSuspend{Claim: h.token, By: by, Reason: suspendReason}
 	}
-	// holdsSuspension asks for req while the claim is in a turn, and requires the daemon to hold it
-	// for the turn's end rather than land it now (holdSuspension, ErrSuspendHeld).
 	holdsSuspension := func(h *harness, req RequestSuspend) {
 		h.t.Helper()
 		if err := h.handle(req); !errors.Is(err, ErrSuspendHeld) {
 			h.t.Fatalf("fixture: the suspension by %s of a claim in a turn answered %v, want it held for the turn's end", req.By, err)
 		}
 	}
-	// landsAtTheTurnsEnd holds the suspension req and ends the turn with no result of the task's
-	// prompt behind it, so the suspension lands at that end (turnEnded, suspendHeldAtEnd) and its
-	// let-go takes the confirmation in doubt back (letGo, sendUnproven).
 	landsAtTheTurnsEnd := func(h *harness, req RequestSuspend) {
 		h.t.Helper()
 		holdsSuspension(h, req)
 		h.mustQuiet(StreamTurnEnd{Claim: h.token})
 		wantSuspendedBy(h, req.By)
 	}
-	// resumesWithNothingOfLook1 resumes the daemon's suspension by rule and walks the relaunch to
-	// ready: no prompt from then on carries look 1's delivery id or task, and the claim holds no
-	// task of look 1. It counts no prompts, since the ready may send the daemon's own delivery of
-	// the let-go's record (finishReady).
 	resumesWithNothingOfLook1 := func(h *harness) {
 		h.t.Helper()
 		before := len(h.prompts())
@@ -891,15 +821,11 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 			h.t.Fatalf("after the resume the claim holds %+v, want no task of look 1", p)
 		}
 	}
-	// countReads puts a count in front of fence's answer (Deps.LookHolds), in h's machine and in
-	// each machine a restart builds after installation. It counts reads in subsequent decisions.
-	// A read while failWith holds an error answers that error in place of the fence's answer. It
-	// answers the count and that switch.
 	countReads := func(h *harness, fence *lookFence) (reads func() int, failWith func(error)) {
 		h.t.Helper()
 		var mu sync.Mutex
 		count, failing := 0, error(nil)
-		holds := func(ctx context.Context, issue string, look CheckLook, lookID string) (bool, error) {
+		holds := func(ctx context.Context, issue string, role claim.Role, look CheckLook, lookID string) (bool, error) {
 			mu.Lock()
 			count++
 			err := failing
@@ -907,7 +833,7 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 			if err != nil {
 				return false, err
 			}
-			return fence.holds(ctx, issue, look, lookID)
+			return fence.holds(ctx, issue, role, look, lookID)
 		}
 		h.deps.LookHolds = holds
 		h.m.mu.Lock()
@@ -945,8 +871,6 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 				wantRetired(h, reqL1.ID, "the daemon's suspension landed at the end of the turn the question confirmed")
 				wantServing(h, "after the retirement", look1)
 				wantKept(h, "after the retirement", before.Failure, before.Budgets.LaunchFailures)
-				// The turn's end clears Deaths too (turnEnded), so Deaths 0 does not show alone
-				// that the retirement ran; the store's retirement above shows it.
 				wantCounts(h, "after the retirement", both(h), 0, 0, 0)
 				resumesWithNothingOfLook1(h)
 			},
@@ -1050,10 +974,6 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 				before := h.claim()
 				keptByTheReport(h, seedDeaths)
 
-				// The death takes the task back under its id (died, interrupted) and counts
-				// Deaths from 2 to its limit, 3, so it fails the claim rather than relaunch it
-				// (chargeDeath, fail). No turn ends on this path (turnEnded), so Deaths 0 after it
-				// is the retirement's.
 				mark := len(h.store.deliveryLog())
 				at := h.clock.Now()
 				h.observe(runtime.Gone)
@@ -1128,10 +1048,6 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 				}
 				fence.end()
 
-				// No suspension lands, so no let-go takes the confirmation back: the task stays
-				// confirmed and waits for its result (resultPending), the turn's end retires
-				// nothing (turnOver), and nothing is sent (sendPending). The decision runs settle
-				// in working, before the row, and in idle, after it.
 				before := reads()
 				keptByTheReport(h, 0)
 				h.mustQuiet(StreamTurnEnd{Claim: h.token})
@@ -1204,8 +1120,6 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 				h.reach(StateReady)
 				gated := newGatedConn()
 				h.conns.Register(testToken, gated)
-				// A check that fails while the send waits at the gate lets the send through when
-				// the test ends, so the send's goroutine does not wait at the gate after the test.
 				t.Cleanup(func() {
 					select {
 					case gated.release <- struct{}{}:
@@ -1231,7 +1145,6 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 					t.Fatalf("fixture: pending while L1 is sent = %+v, want L1 (%s) unconfirmed", p, reqL1.ID)
 				}
 
-				// The look ends before any suspension, while the send still waits at the gate.
 				fence.end()
 				seed(h)
 				before := h.claim()
@@ -1241,7 +1154,6 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 				if p := h.pending(); p.ID != reqL1.ID || !p.ConfirmedAt.IsZero() {
 					t.Fatalf("pending after the refused RetireLookTask = %+v, want L1 (%s) kept unconfirmed", p, reqL1.ID)
 				}
-				// The guard answers before the reported branch, so nothing of the claim changed.
 				after := h.claim()
 				if after.ServingCheckLook != before.ServingCheckLook {
 					t.Fatalf("after the refused RetireLookTask the claim serves the look %+v, want %+v unchanged", after.ServingCheckLook, before.ServingCheckLook)
@@ -1260,7 +1172,6 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 					t.Fatal("a send of L1 is still in flight once its answer came")
 				}
 
-				// Seeded again, so the zero counts after the retry are the retry's own.
 				seed(h)
 				retired, err := h.m.RetireLookTask(h.ctx, look1, true)
 				if err != nil || !retired {
@@ -1345,7 +1256,6 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 
 				reads, _ := countReads(h, fence)
 				before := reads()
-				// Ending the fence posts no event; the message mark is the next decision.
 				fence.end()
 				h.markMessage(h.m, h.clock.Now())
 

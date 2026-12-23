@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -25,7 +26,7 @@ type PublicationTables struct{ Verdicts, Attempts string }
 var (
 	WindowTables     = PublicationTables{"merge_window_verdicts", "merge_window_post_attempts"}
 	CheckRunTables   = PublicationTables{"check_run_verdicts", "check_run_post_attempts"}
-	windowJournal    = publicationJournal{WindowTables, CheckRunName, "dispatch: merge window:"}
+	windowJournal    = publicationJournal{WindowTables, checknames.MergeWindowCheck, "dispatch: merge window:"}
 	legacyJournalSQL = strings.NewReplacer("/*check*/", "", "/*a.check*/", "", "/*h.check*/", "")
 )
 

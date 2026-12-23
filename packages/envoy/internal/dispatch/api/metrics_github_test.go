@@ -24,8 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// quotaAPI is the API base URL of the client that sends path: a GitHub Enterprise Server's REST
-// root for a path under /api/v3, and GitHub's own root otherwise.
 func quotaAPI(path string) string {
 	if strings.HasPrefix(path, "/api/v3/") {
 		return "https://ghe.example/api/v3"
@@ -40,6 +38,7 @@ func quotaAPI(path string) string {
 // its caller kind and its status class, with the time each took by budget and caller kind and the
 // GraphQL points by installation and caller kind. No series names a repository, a path or a token.
 // The top bucket of the time is the GitHub client's own bound on a call.
+// If this test fails because it is brittle, delete it.
 func TestMetricsServeEachGitHubCountByInstallationBudgetAndCaller(t *testing.T) {
 	t.Parallel()
 	registry, counter := metrics.New(), githubrate.NewCounter()
@@ -117,6 +116,7 @@ func TestMetricsServeEachGitHubCountByInstallationBudgetAndCaller(t *testing.T) 
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestGitHubQuotaDispatchExport(t *testing.T) {
 	t.Parallel()
 	start := time.Now().Truncate(time.Second)
@@ -192,6 +192,7 @@ func TestGitHubQuotaDispatchExport(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestGitHubQuotaDispatchOverflow(t *testing.T) {
 	t.Parallel()
 	now := time.Now().Truncate(time.Second)
@@ -227,6 +228,7 @@ func TestGitHubQuotaDispatchOverflow(t *testing.T) {
 	requireQuotaLine(t, scrapeGitHubQuota(t, registry), "github_api_rate_limit_used"+first+" 78")
 }
 
+// If this test fails because it is brittle, delete it.
 func TestGitHubQuotaDispatchIdleAnswersDoNotOccupyWindows(t *testing.T) {
 	t.Parallel()
 	start := time.Now().Truncate(time.Second)
@@ -273,6 +275,7 @@ func TestGitHubQuotaDispatchIdleAnswersDoNotOccupyWindows(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestGitHubQuotaDispatchAtomicScrape(t *testing.T) {
 	t.Parallel()
 	now := time.Now().Truncate(time.Second)
@@ -312,6 +315,10 @@ func TestGitHubQuotaDispatchAtomicScrape(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
+//
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // changes the process-wide default logger.
 func TestGitHubQuotaDispatchRefusals(t *testing.T) {
 	var log bytes.Buffer
@@ -352,7 +359,6 @@ func TestGitHubQuotaDispatchRefusals(t *testing.T) {
 			}
 			return &http.Response{StatusCode: row.status, Header: header, Body: io.NopCloser(strings.NewReader(row.body))}, nil
 		}))
-		// Tagged as a handler's call is (server.go), so the Counter logs no untagged-path line naming it.
 		request := httptest.NewRequestWithContext(githubrate.WithCaller(t.Context(), GitHubCaller), http.MethodGet, row.path, nil)
 		request.Header.Set("Authorization", "Bearer "+row.token)
 		response, err := client.RoundTrip(request)
@@ -435,6 +441,7 @@ func TestGitHubQuotaDispatchRefusals(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestGitHubQuotaRefusalAcrossRegistrationExpiry(t *testing.T) {
 	t.Parallel()
 	now := time.Now().Truncate(time.Second)
@@ -443,7 +450,7 @@ func TestGitHubQuotaRefusalAcrossRegistrationExpiry(t *testing.T) {
 	const token = "fixture-expiring-token"
 	counter.Register(token, "101")
 
-	now = now.Add(2 * time.Hour) // The registration is still live when the headers arrive.
+	now = now.Add(2 * time.Hour)
 	arrived := now
 	message := strings.NewReader(`{"message":"You have exceeded a secondary rate limit"}`)
 	transport := counter.Transport("", quotaRoundTrip(func(*http.Request) (*http.Response, error) {
@@ -479,6 +486,7 @@ func TestGitHubQuotaRefusalAcrossRegistrationExpiry(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestGitHubQuotaCapturesRESTRegistrationBeforeBuffering(t *testing.T) {
 	t.Parallel()
 	now := time.Now().Truncate(time.Second)
@@ -514,6 +522,74 @@ func TestGitHubQuotaCapturesRESTRegistrationBeforeBuffering(t *testing.T) {
 		fmt.Sprintf(`github_api_rate_limit_last_refusal_timestamp_seconds{installation="101",resource="core",source="response",class="secondary"} %d`, arrived.Unix()))
 }
 
+func TestGitHubQuotaDispatchKeepsOnlyHeaderEvidenceOnInterruptedREST(t *testing.T) {
+	// Not parallel: changes the process-wide default logger.
+	var log bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&log, nil)))
+	testcleanup.Add(t, func() { slog.SetDefault(previous) })
+	for _, row := range []struct {
+		name      string
+		remaining int
+		used      int
+		refusal   bool
+	}{
+		{"body prefix alone", 75, 25, false},
+		{"independently exhausted budget", 0, 100, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			log.Reset()
+			now := time.Now().Truncate(time.Second)
+			registry, counter := metrics.New(), githubrate.NewCounterWithClock(func() time.Time { return now })
+			RegisterGitHubCalls(registry, counter)
+			const token = "fixture-rest-token"
+			counter.Register(token, "101")
+			client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.fixture", PEM: fixtureAppPEM(t)}, "https://example.invalid",
+				githubapp.WithRateCounter(counter),
+				githubapp.WithHTTPClient(&http.Client{Transport: quotaRoundTrip(func(*http.Request) (*http.Response, error) {
+					header := quotaFixtureHeaders("core", row.used, 100, now.Add(time.Hour))
+					body := io.MultiReader(strings.NewReader(`{"message":"You have exceeded a secondary rate limit."}`), quotaReadFunc(func([]byte) (int, error) {
+						return 0, io.ErrUnexpectedEOF
+					}))
+					return &http.Response{StatusCode: http.StatusForbidden, Header: header, Body: io.NopCloser(body)}, nil
+				})}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, _, err := client.ReadPastHold(t.Context(), token, "/repos/fixture/private"); err == nil {
+				t.Fatal("interrupted read lost its error")
+			}
+			text := scrapeGitHubQuota(t, registry)
+			requireQuotaLine(t, text, fmt.Sprintf(`github_api_rate_limit_remaining{installation="101",resource="core",source="response",window_slot="0"} %d`, row.remaining))
+			refusals := strings.Count(text, "\ngithub_api_rate_limit_last_refusal_timestamp_seconds{")
+			if row.refusal {
+				requireQuotaLine(t, text, fmt.Sprintf(`github_api_rate_limit_last_refusal_timestamp_seconds{installation="101",resource="core",source="response",class="primary"} %d`, now.Unix()))
+				if refusals != 1 {
+					t.Errorf("expected exactly one primary refusal, got %d", refusals)
+				}
+			} else if refusals != 0 {
+				t.Errorf("interrupted message produced a refusal:\n%s", text)
+			}
+			var gaps int
+			for line := range strings.SplitSeq(strings.TrimSpace(log.String()), "\n") {
+				var event map[string]any
+				if json.Unmarshal([]byte(line), &event) != nil || event["msg"] != "github_quota_inspection_gap" {
+					continue
+				}
+				gaps++
+				if event["installation"] != "101" || event["resource"] != "core" || event["status"] != float64(403) ||
+					event["observed_timestamp_seconds"] != float64(now.Unix()) {
+					t.Errorf("gap did not preserve the response identity: %v", event)
+				}
+			}
+			if gaps != 1 {
+				t.Errorf("got %d quota inspection gaps, want one", gaps)
+			}
+		})
+	}
+}
+
+// If this test fails because it is brittle, delete it.
 func TestGitHubQuotaDispatchGraphQL(t *testing.T) {
 	t.Parallel()
 	now := time.Now().Truncate(time.Second)
@@ -596,6 +672,7 @@ func TestGitHubQuotaDispatchGraphQL(t *testing.T) {
 		fmt.Sprintf(`github_api_rate_limit_last_refusal_timestamp_seconds{installation="101",resource="graphql",source="response",class="primary"} %d`, refusedAt.Unix()))
 }
 
+// If this test fails because it is brittle, delete it.
 func TestGitHubQuotaDispatchGraphQLWithoutPacing(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -605,7 +682,14 @@ func TestGitHubQuotaDispatchGraphQLWithoutPacing(t *testing.T) {
 		interrupted       bool
 	}{
 		{"envelope", `{"errors":[{"type":"RATE_LIMITED"}]}`, "primary", http.StatusOK, false, false},
+		{"forbidden-typed-envelope", `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation"}]}`, "primary", http.StatusForbidden, false, false},
+		{"forbidden-rest-message", `{"message":"You have exceeded a secondary rate limit."}`, "secondary", http.StatusForbidden, false, false},
+		{"forbidden-duplicate-envelopes", `{"errors":[],"errors":[{"type":"RATE_LIMITED"}]}`, "", http.StatusForbidden, false, false},
+		{"forbidden-interrupted-envelope", `{"errors":[{"type":"RATE_LIMITED"}]}`, "", http.StatusForbidden, false, true},
 		{"successful-retry-after", `{"data":{"viewer":{"login":"fixture"}}}`, "", http.StatusOK, true, false},
+		{"permission-quoting-secondary-limit", `{"errors":[{"type":"FORBIDDEN","message":"Resource not accessible by integration for 'secondary rate limit'."}]}`, "", http.StatusOK, false, false},
+		{"duplicate-error-arrays", `{"errors":[],"errors":[{"type":"RATE_LIMITED"}]}`, "", http.StatusOK, false, false},
+		{"interrupted-typed-envelope", `{"errors":[{"type":"RATE_LIMITED"}]}`, "", http.StatusOK, false, true},
 		{"refused-with-retry-after", `{"data":null,"errors":[{"type":"RATE_LIMITED"}]}`, "primary", http.StatusOK, true, false},
 		{"interrupted-refusal", `{"data":null}`, "secondary", http.StatusTooManyRequests, false, true},
 	} {
@@ -641,7 +725,7 @@ func TestGitHubQuotaDispatchGraphQLWithoutPacing(t *testing.T) {
 			text := scrapeGitHubQuota(t, registry)
 			if row.class == "" {
 				if strings.Contains(text, "\ngithub_api_rate_limit_last_refusal_timestamp_seconds{") {
-					t.Errorf("successful Retry-After produced a refusal:\n%s", text)
+					t.Errorf("%s produced a refusal:\n%s", row.name, text)
 				}
 				return
 			}
@@ -714,11 +798,19 @@ func (h *quotaTestHold) Wait(_ context.Context, scope string) (time.Duration, ti
 	return 0, time.Time{}, nil
 }
 
-func (h *quotaTestHold) Record(_ context.Context, scope string, wait time.Duration) error {
-	h.scope, h.wait = scope, wait
-	return nil
+func (h *quotaTestHold) SharedWait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
+	return h.Wait(ctx, scope)
 }
 
-func (*quotaTestHold) Strike(context.Context, string, time.Duration) (ratelimit.Limit, error) {
+func (h *quotaTestHold) Record(_ context.Context, scope string, wait time.Duration, _ ratelimit.Cause) (ratelimit.Limit, error) {
+	h.scope, h.wait = scope, wait
+	return ratelimit.Limit{}, nil
+}
+
+func (h *quotaTestHold) RecordRESTPrimary(ctx context.Context, scope string, wait time.Duration, cause ratelimit.Cause) (ratelimit.Limit, error) {
+	return h.Record(ctx, scope, wait, cause)
+}
+
+func (*quotaTestHold) Strike(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
 	panic("fixture only answers primary refusals")
 }

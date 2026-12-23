@@ -16,10 +16,10 @@ type planner struct {
 	git          Git
 	in           Input
 	opts         Options
-	cands        []Candidate // in tie order: rank, then number
+	cands        []Candidate
 	n            int
-	index        map[int]int // by number
-	after        [][]int     // after[i]: the candidates i's After names, and the one whose branch it is based on
+	index        map[int]int
+	after        [][]int
 	baseOf       []int
 	depth        []int
 	landed       map[int]Landed
@@ -27,38 +27,31 @@ type planner struct {
 	landedBelow  [][]Landed
 	stackRefusal []*Status
 
-	// forks[i]: i's merge bases with what it is based on: Main, or baseOf's head. Once i is
-	// probed, the first is the merge base it merges over, empty for git's own over several.
 	forks     [][]string
-	merged    []Merge    // each candidate merged onto the base with its active lower layers
-	paths     [][]string // the paths each candidate merged onto the base changes
-	adds      [][]string // the paths it adds
-	stacked   [][]int    // stacked[i]: the candidates whose heads i's head holds
-	unlanded  [][]int    // unlanded[i]: the open pull requests, no candidates, whose heads i's head holds
-	stackBase []string   // merge base including the lower layers
+	merged    []Merge
+	paths     [][]string
+	adds      [][]string
+	stacked   [][]int
+	unlanded  [][]int
+	stackBase []string
 
-	// mainFork[i]: i's fork from Main, over which its squash onto the default branch merges, for a
-	// stacked layer once the layers below it have landed and it targets the default branch.
-	mainFork []string
-	// tangled[i]: for a candidate that merges over git's virtual base of the two forks it shares
-	// with a synthetic base, the files the two forks conflict in where it wrote nothing of its own.
-	tangled []map[string]bool
-	// squashDiffers[i]: i's probe gave a tree its squash onto the default branch would not give.
+	mainFork      []string
+	tangled       []map[string]bool
 	squashDiffers []bool
 
 	anc      []bitset
 	desc     []bitset
 	stackAnc []bitset
-	below    []int // the active stack layer immediately below, -1 for none
+	below    []int
 
-	migrations []map[string][]string // migrations[i]: the stamps i adds, sorted, by directory
-	newest     map[string]string     // the newest stamp of each migrations directory in the base
+	migrations []map[string][]string
+	newest     map[string]string
 
 	adj   []bitset
-	edges map[[2]int][]string // by index pair, the lower number first
+	edges map[[2]int][]string
 
 	mu      sync.Mutex
-	merges  map[[3]string]Merge // chain merges by onto, head and merge base
+	merges  map[[3]string]Merge
 	commits map[chainCommit]string
 }
 
@@ -147,7 +140,6 @@ func newPlanner(git Git, in Input, opts Options) (*planner, error) {
 	return p, nil
 }
 
-// each runs fn for 0..n-1 on at most Workers goroutines, and answers the first error.
 func (p *planner) each(ctx context.Context, n int, fn func(ctx context.Context, i int) error) error {
 	g, ctx := errgroup.WithContext(ctx)
 	g.SetLimit(p.opts.Workers)
@@ -194,8 +186,6 @@ func (p *planner) plan(ctx context.Context) (Grouping, error) {
 		return Grouping{}, err
 	}
 
-	// A candidate not tried is a layer on one whose merge failed or that rides no round; the
-	// waits below take it.
 	for _, i := range tried.members() {
 		c := p.cands[i]
 		lower := p.lower(i)
@@ -228,7 +218,7 @@ func (p *planner) plan(ctx context.Context) (Grouping, error) {
 		}
 		riding.clear(i)
 	}
-	out := newBitset(p.n) // held, on another base, or with a fault of its own
+	out := newBitset(p.n)
 	for i := range p.n {
 		if !riding.has(i) {
 			out.set(i)
@@ -274,7 +264,6 @@ func (p *planner) plan(ctx context.Context) (Grouping, error) {
 	from := map[string]int{}
 	round := make([]int, p.n)
 	if len(first.members) > 0 || len(unmet) > 0 {
-		// An empty first round still has to report its unavailable reservations.
 		grouping.Rounds = append(grouping.Rounds, Round{Round: 1, Members: p.numbers(first.members), Parts: first.parts,
 			Renumbers: p.renumbers(first.members, newest, from), Approximate: first.approximate, UnmetRequired: unmet})
 	}
@@ -299,7 +288,6 @@ func (p *planner) plan(ctx context.Context) (Grouping, error) {
 		rest.andNot(chosen)
 	}
 
-	// The chain head is a useful test of the upper layer only after it includes all active lowers.
 	var probe []int
 	for _, i := range later {
 		if p.stackAnc[i].subsetOf(first.set) {
@@ -322,8 +310,6 @@ func (p *planner) plan(ctx context.Context) (Grouping, error) {
 	return grouping, nil
 }
 
-// Each layer can use the measured bases from the preceding depths. A failed lower's
-// dependents are not probed, so no fold can read a base that was refused.
 func (p *planner) probeHeads(ctx context.Context, riding []int) (bitset, error) {
 	layers := make([][]int, 1)
 	tried, clean := newBitset(p.n), newBitset(p.n)
@@ -478,8 +464,6 @@ func (p *planner) stackOnBase(ctx context.Context, i int) (Merge, error) {
 	return Merge{Tree: chain.Head}, nil
 }
 
-// syntheticFork answers the candidate's one shared fork with a synthetic base where it is newer
-// than the candidate's main fork, else its shared forks where it has several.
 func (p *planner) syntheticFork(ctx context.Context, i int, mainFork string) (string, []string, error) {
 	if p.in.Base == p.in.Main {
 		return "", nil, nil
@@ -511,13 +495,6 @@ func (p *planner) syntheticFork(ctx context.Context, i int, mainFork string) (st
 	return "", nil, nil
 }
 
-// A candidate that merged chain commits is credited over its main fork with every change of the
-// chains it merged, so it merges over git's virtual base of its shared forks instead. Two forks
-// that resolved the same lines apart leave conflict markers in that virtual base, and git reports
-// a conflict there whatever either side holds. readTangle lists those files where the candidate
-// holds one fork's version and no commit of its own since the forks changed them, but for a merge
-// that kept one parent's version: it wrote nothing of its own in them. git folds more than two
-// forks into its virtual base one after another; such a candidate gets no list.
 func (p *planner) readTangle(ctx context.Context, i int, forks []string) error {
 	if len(forks) != 2 {
 		return nil
@@ -558,9 +535,6 @@ func (p *planner) readTangle(ctx context.Context, i int, forks []string) error {
 	return nil
 }
 
-// mergeHead merges i's head onto onto over mergeBase, for its probe, round 1's chain and the later
-// rounds alike. It also answers whether the merge, though clean, is not what i's squash onto the
-// default branch would make, and then the files where they differ as conflicts.
 func (p *planner) mergeHead(ctx context.Context, onto string, i int, mergeBase string) (Merge, bool, error) {
 	head, mainFork := p.cands[i].Head, p.mainFork[i]
 	m, err := p.chainMerge(ctx, onto, head, mergeBase)
@@ -601,11 +575,6 @@ func (p *planner) mergeHead(ctx context.Context, onto string, i int, mergeBase s
 	return Merge{Conflicts: slices.Compact(files)}, true, nil
 }
 
-// untangle answers the merge over i's main fork in place of m, git's conflicted merge over i's two
-// shared forks, only where m conflicts in tangled files alone, and the merge over the main fork is
-// clean, keeps onto's version of each of those files and equals m in every other file. Over the
-// main fork a change i holds from a shared fork is no change, so it would drop a revert of i's own
-// that git's merge keeps.
 func (p *planner) untangle(ctx context.Context, onto string, i int, m Merge) (Merge, error) {
 	conflicted := make(map[string]bool, len(m.Conflicts))
 	for _, file := range m.Conflicts {
@@ -663,8 +632,6 @@ func (p *planner) forkPointStatus(i, count int, lower Landed) Status {
 	return status
 }
 
-// Fold the lower fork points rather than crediting the upper with their changes. If that
-// cannot be done cleanly, a different base could silently discard an approved edit.
 func (p *planner) stackMergeBase(ctx context.Context, i int, lower Landed, fork string) (Merge, error) {
 	c := p.cands[i]
 	mainForks, err := p.git.ForkPoints(ctx, p.in.Main, c.Head)
@@ -758,7 +725,6 @@ func (p *planner) stackMergeBase(ctx context.Context, i int, lower Landed, fork 
 			} else if holds, err := p.git.Contains(ctx, foldBase, base); err != nil {
 				return Merge{}, fmt.Errorf("order #%d's lower fork points: %w", c.Number, err)
 			} else if !holds {
-				// The upper's main fork contains both sides of the default branch.
 				foldBase = mainFork
 			}
 		}
@@ -837,8 +803,6 @@ nextHead:
 	return tips, nil
 }
 
-// A landed lower must be present at the measured fork. Folding its original head could
-// restore changes reverted by a later squash or hide an edit approved in the upper.
 func (p *planner) landedStackStart(ctx context.Context, i int, mainFork, chainFork string) (string, error) {
 	start := chainFork
 	if start == "" {
@@ -902,12 +866,10 @@ func (p *planner) olderActiveBase(ctx context.Context, i, j int, older Landed) (
 		p.refuseOlderActive(i, older, "its current head is stacked")
 		return "", nil
 	}
-	// An old revision can contain earlier squashes absent from Main.
 	if p.in.Base != p.in.Main {
 		p.refuseOlderActive(i, older, "the base is a synthetic chain")
 		return "", nil
 	}
-	// The current head's base can include upstream changes the old revision never merged.
 	points, err := p.git.ForkPoints(ctx, p.in.Main, older.Head)
 	if err != nil {
 		return "", fmt.Errorf("find the historical fork of lower layer #%d for #%d: %w", older.Number, p.cands[i].Number, err)

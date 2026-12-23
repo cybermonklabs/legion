@@ -9,6 +9,8 @@ go_library(
         "check_write_budget.go",
         "checkrun.go",
         "codeowners.go",
+        "completion.go",
+        "completion_rank.go",
         "decisions.go",
         "evaluator.go",
         "evaluator_state.go",
@@ -25,6 +27,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/mergewindow",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/buildversion",
@@ -52,6 +55,7 @@ CHECK_STATES_TESTS = [
 
 go_test(
     name = "mergewindow_test",
+    size = "medium",  # keep
     srcs = [
         "approval_carry_test.go",
         "approval_source_test.go",
@@ -72,6 +76,7 @@ go_test(
         "evaluator_test.go",
         "export_test.go",
         "head_checks_test.go",
+        "issue_key_answer_test.go",
         "journal_prune_test.go",
         "main_test.go",
         "mint_backoff_replicas_test.go",
@@ -84,6 +89,7 @@ go_test(
         "publisher_test.go",
         "queue_hold_test.go",
         "queue_stay_test.go",
+        "queuecap_completion_test.go",
         "queuecap_giveway_test.go",
         "queuecap_pass_test.go",
         "queuecap_setting_test.go",
@@ -114,7 +120,11 @@ go_test(
     embed = [":mergewindow"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
+    # CI can place each shard separately without raising the per-binary PostgreSQL test limit.
+    shards = 4,  # keep
+    tools = ["git"],
     deps = [
+        "//packages/envoy/checknames",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/clock/clocktest",
@@ -157,6 +167,7 @@ go_test_part(
         anchored(CHECK_STATES_TESTS),
     ],
     data = glob(["testdata/**"]) + ["//packages/contracts:check_state_contract"],
+    tools = ["git"],
 )
 
 # The script mergewindowtest's Run and NewOrigin run, which that library holds in its data for

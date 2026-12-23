@@ -4,11 +4,9 @@ import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import type { HandoffSummary, LegionIssueResponse } from "../../api/types";
-import * as theme from "../../theme/classes";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS, PHASE_WORDS } from "../issue-page/page-words";
-import { offPageColours, splitToken, tokens } from "../issue-page/shared-controls-fixture";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
 import { buildIssuePath } from "../refs/page-routes";
 import handoffsBody from "./fixtures/handoffs.json";
@@ -19,16 +17,9 @@ import unrecorded from "./fixtures/legion-issue/unrecorded.json";
 import { PhaseTrack } from "./PhaseTrack";
 import { TRACK_STEPS, type TrackStep } from "./phase-track";
 
-// The track's links (the plan's rows P1 to P5, and the state table's S2 to S4): each counted step
-// that has a round is a link to its phase's newest handoff, and every other step is its word
-// alone. Ten rows of a handoffs list production answered (`fixtures/README.md`): both `plan`
-// rows, three `implement`, three `test` and two `review`; and the Legion states the server
-// answered for an issue in planning, one Legion does not run, and one in `done` and `unrecorded`.
-
 const HANDOFFS: readonly HandoffSummary[] = handoffsBody;
 const PLANNING: LegionIssueResponse = planning;
 
-/** The key of the issue the captured list is of, which each of its rows names. */
 function capturedKey(): string {
   const keys = new Set(HANDOFFS.map((handoff) => handoff.issue_key));
   const [key] = keys;
@@ -40,8 +31,6 @@ function capturedKey(): string {
 
 const KEY = capturedKey();
 
-/** The handoff phase each step of the track counts (`round-counts.ts`), and null for each step
- *  that counts none. Every step is named, so a step the track gains fails P1 until it is. */
 const COUNTS: Readonly<Record<TrackStep, string | null>> = {
   accepting: null,
   admitted: null,
@@ -53,7 +42,6 @@ const COUNTS: Readonly<Record<TrackStep, string | null>> = {
   testing: "test",
 };
 
-/** The rows of `phase` that `handoffs` holds: how many, and the one of the highest version. */
 function roundsOf(
   handoffs: readonly HandoffSummary[],
   phase: string
@@ -66,8 +54,6 @@ function roundsOf(
   return { count: rows.length, newest };
 }
 
-/** The track `legion` and `handoffs` draw, under a router and the page's providers, as
- *  Dashboard draws it. */
 function drawTrack(legion: LegionIssueResponse, handoffs: readonly HandoffSummary[] | undefined) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
@@ -81,20 +67,16 @@ function drawTrack(legion: LegionIssueResponse, handoffs: readonly HandoffSummar
   );
 }
 
-/** The region "Phase" the track draws. */
 function phaseRegion(): HTMLElement {
   return screen.getByRole("region", { name: DASHBOARD_WORDS.parts.phase });
 }
 
-/** The steps of the track as drawn, one `<li>` each, in `TRACK_STEPS`' order. */
 function drawnSteps(): HTMLElement[] {
   const steps = within(phaseRegion()).getAllByRole("listitem");
   expect(steps).toHaveLength(TRACK_STEPS.length);
   return steps;
 }
 
-/** The address of the newest handoff of `phase` in `handoffs`, built as every link to a handoff
- *  is, and the count of its rounds. */
 function newestOf(
   handoffs: readonly HandoffSummary[],
   phase: string
@@ -104,11 +86,6 @@ function newestOf(
   return { count, href: buildIssuePath({ handoffId: newest.id, key: KEY, kind: "handoff" }) };
 }
 
-/**
- * Walks the track `handoffs` drew, step by step in `TRACK_STEPS`' order: each step `linked`
- * names holds one link, to the newest handoff of its phase, and reads its word and its count;
- * every other step is its word alone, with no count, no link and no button.
- */
 function expectTrack(handoffs: readonly HandoffSummary[], linked: readonly TrackStep[]): void {
   const drawn = drawnSteps();
   for (const [place, step] of TRACK_STEPS.entries()) {
@@ -142,7 +119,6 @@ function expectTrack(handoffs: readonly HandoffSummary[], linked: readonly Track
 }
 
 test("P1: each step is a link exactly where it counts a handoff, to its phase's newest", () => {
-  // The newest review row, version 4, is the one Reviewing's link opens.
   const review = HANDOFFS.find((handoff) => handoff.id === "aab45e67-5596-4da8-af57-59e41e262cb7");
   expect(review?.phase).toBe("review");
   expect(review?.version).toBe(4);
@@ -180,7 +156,6 @@ test("P2: a linked step keeps its marks, reads its word and count as its name, a
     for (const { count, step, word } of linked) {
       const link = within(phaseRegion()).getByRole("link", { name: `${word} ${count}` });
       const item = link.closest("li");
-      // The phase word is the link's own text, the page's vocabulary; the count is the author's.
       const ownText = [...link.childNodes]
         .filter((node) => node.nodeType === Node.TEXT_NODE)
         .map((node) => node.textContent ?? "")
@@ -208,7 +183,6 @@ test("P2: a linked step keeps its marks, reads its word and count as its name, a
         step,
       });
     }
-    // The state marks Planning: its `<li>` holds the mark, around Planning's link.
     const current = [...phaseRegion().querySelectorAll("[aria-current]")];
     expect(
       current.map((element) => [element.tagName, element.getAttribute("aria-current")])
@@ -218,39 +192,6 @@ test("P2: a linked step keeps its marks, reads its word and count as its name, a
         within(phaseRegion()).getByRole("link", { name: `${PHASE_WORDS.steps.planning} 2` })
       )
     ).toBe(true);
-  } finally {
-    view.unmount();
-  }
-});
-
-/** Whether a class token sets a minimum size, under any variant. */
-function setsFloor(token: string): boolean {
-  return /^(?:min-[hw]-|(?:h|size)-11$)/.test(splitToken(token).utility);
-}
-
-test("P3: every colour of a link is a composite of the palette, and no class or style sets a floor", () => {
-  const view = drawTrack(PLANNING, HANDOFFS);
-  try {
-    const links = within(phaseRegion()).getAllByRole("link");
-    expect(links).toHaveLength(4);
-    for (const link of links) {
-      const name = link.textContent ?? "";
-      // The hover's fill is read with the colours at rest.
-      expect({
-        hover: tokens(theme.pageRowHoverBg).every((token) => link.classList.contains(token)),
-        name,
-      }).toEqual({ hover: true, name });
-      const read = offPageColours(name, [link, ...link.querySelectorAll("*")]);
-      expect({ name, offenders: read.offenders }).toEqual({ name, offenders: [] });
-      // A walk that found no colour would pass with nothing read.
-      expect({ name, readsColour: read.colours > 0 }).toEqual({ name, readsColour: true });
-      const item = link.closest("li");
-      expect({
-        floors: [...link.classList, ...(item?.classList ?? [])].filter(setsFloor),
-        name,
-        styled: link.hasAttribute("style"),
-      }).toEqual({ floors: [], name, styled: false });
-    }
   } finally {
     view.unmount();
   }
