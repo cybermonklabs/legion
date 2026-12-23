@@ -277,7 +277,8 @@ func TestAnUnansweredCreateOfAMissingCopiedBucketIsSentAgain(t *testing.T) {
 // Before the release it checks that a goroutine of the open runs addBucketStream, so the wait is
 // not a wait for nothing. The test is not parallel: while it runs, every test that calls t.Parallel
 // is paused. The control is the same hold released with the context live: the create goes on and
-// makes the bucket.
+// makes the bucket. Each open takes the test's give-up as its hang guard, as the refusal row above
+// takes it (openCopiedBucket), so only the row's hold, its cancel and its release end it.
 //
 //nolint:paralleltest // it reads every goroutine of the process (goroutinetest.Running), and every other create of a bucket runs addBucketStream too.
 func TestACreateMissingCopiedBucketCancelledWithItsAccountInfoInFlightSendsNoCreate(t *testing.T) {
@@ -301,8 +302,9 @@ func TestACreateMissingCopiedBucketCancelledWithItsAccountInfoInFlightSendsNoCre
 	open := func(ctx context.Context, release <-chan struct{}) <-chan error {
 		relay.HoldNext(release)
 		answer := make(chan error, 1)
+		guard := testwait.UntilGiveUp(t)
 		go func() {
-			_, err := CreateMissingCopiedBucket(ctx, conn, js, SessionBucket, 1)
+			_, err := openCopiedBucket(ctx, guard, conn, js, SessionBucket, 1, createOnly)
 			answer <- err
 		}()
 		testnats.AwaitSent(t, relay, 1, "the open whose account info the relay holds", answer)

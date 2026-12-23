@@ -3,7 +3,6 @@ package bus
 import (
 	"context"
 	"errors"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -147,24 +146,21 @@ func lostWhileCut(t *testing.T, hold *testnats.ReplyHold, client *Client, what s
 }
 
 // answeredOnceBack cuts hold once the call's reply is withheld (awaitWithheld), requires the call
-// to stay unanswered until its wait for the reconnect (awaitReconnect) has armed that wait's
-// RequestTimeout cap on the step's wait clock, the client's own clock, a fake nothing moves before
-// the give-up, while the hold refuses every reconnect; then it restores the hold and returns the
-// call's answer once the connection is back. A step that sends again without waiting for the
-// reconnect sends into the outage, where nats.go refuses the send (ErrReconnecting) and the step
-// ends on it before any such cap is armed.
+// to stay unanswered until it waits for the reconnect (awaitReconnect, Reconnected), which the
+// client counts at each pass of its wait for the connection (reconnectWaits), while the hold
+// refuses every reconnect; then it restores the hold and returns the call's answer once the
+// connection is back. The wait's RequestTimeout cap runs on the client's own clock, a fake nothing
+// moves before the give-up, so only the connection's return ends that wait. A step that sends
+// again without waiting for the reconnect sends into the outage, where nats.go refuses the send
+// (ErrReconnecting) and the step ends on it before the client counts a wait.
 func answeredOnceBack(t *testing.T, hold *testnats.ReplyHold, client *Client, what string, held <-chan *testnats.HeldReplies, answers <-chan error) error {
 	t.Helper()
-	waits, ok := client.ownClock().(*clocktest.Fake)
-	if !ok {
-		t.Fatalf("the client's clock is %T, want a fake the row reads the step's reconnect cap on", client.ownClock())
-	}
 	awaitWithheld(t, what, held, noFlush, answers)
-	reconnectCap := waits.Now().Add(RequestTimeout)
+	waits := client.reconnectWaits.Load()
 	hold.Cut()
-	testwait.UntilBeforeAnswer(t, what+"'s wait for the reconnect to arm its cap on the step's clock", what, answers, func() ([]time.Time, bool) {
-		armed := waits.Armed()
-		return armed, slices.ContainsFunc(armed, reconnectCap.Equal)
+	testwait.UntilBeforeAnswer(t, what+"'s wait for the reconnect (the last read is the client's count of its waits since the cut)", what, answers, func() (uint64, bool) {
+		since := client.reconnectWaits.Load() - waits
+		return since, since > 0
 	})
 	hold.Restore()
 	return testwait.Receive(t, "the answer of "+what+" once the connection was back", answers)
