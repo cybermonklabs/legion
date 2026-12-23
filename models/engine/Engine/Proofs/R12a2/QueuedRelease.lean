@@ -338,22 +338,6 @@ private theorem acceptReadyAfterSecond (merge : OpaqueMerge.State) (bad : Bool) 
     exact StartReceipt.ready (x := issue) (key := key) ⟨rfl, rfl, rfl⟩ rfl rfl rfl
       ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩ rfl rfl
 
-/-- Both executions accept the same raw ready input after their different
-send edges: the original sent before the second pause; the mutant sent in
-the next gap. Neither continued by planting a running architect. -/
-theorem configuredUndrainedConvergesAtReady (merge : OpaqueMerge.State) :
-    ∃ goodSent badSent goodRaw badRaw liveGood liveBad : RuleRunner.State,
-      RuleRunner.Step Original goodSent .daemon (.ingress (.ready 3)) goodRaw ∧
-      RuleRunner.Step skipsDrain badSent .daemon (.ingress (.ready 3)) badRaw ∧
-      RuleRunner.Step Original goodRaw .daemon (.acceptReady 3) liveGood ∧
-      RuleRunner.Step skipsDrain badRaw .daemon (.acceptReady 3) liveBad ∧
-      (world liveGood).currentArchitect key 3 ∧ (world liveBad).currentArchitect key 3 ∧
-      liveGood.fleet = liveBad.fleet := by
-  have a := acceptReadyAfterSecond merge false
-  have b := acceptReadyAfterSecond merge true
-  exact ⟨_, _, _, _, _, _, a.1, b.1, a.2, b.2, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, rfl⟩
-
-#print axioms configuredUndrainedConvergesAtReady
 
 /-- A real admitted ticket survives a release and the matching raw end.
 The original sends in the gap; removing drain order starts the queued pause
@@ -987,15 +971,16 @@ private theorem repeatedFinishOnlyCurrent (merge : OpaqueMerge.State) {n episode
   case fleet =>
     subst_vars
     cases move with
-    | fleet actual _ _ _ _ _ _ => cases actual; exact scope (by assumption)
+    | fleet actual _ _ _ _ _ _ =>
+      cases actual with
+      | native actual => exact scope actual
+      | staleReleaseCompletion _ _ _ _ mutant _ _ _ => cases mutant
     | admission actual _ _ _ _ _ _ =>
       cases actual with
       | native actual => exact scope actual
-      | observed external => cases external
     | parent actual _ _ _ _ _ =>
       cases actual with
       | native actual _ => exact scope actual
-      | observed external => cases external
   case gap =>
     have off : ((repeatedRun merge).state n).gap = none :=
       congrArg (fun x => x.2.1) (roundTransport merge n)
@@ -2308,7 +2293,16 @@ private theorem liveIdleScope (merge : OpaqueMerge.State) : NativeChoice.idleSco
   · intro i req none
     cases none
   · intro duty openDuty
-    cases duty <;> obtain ⟨record, nothing, _⟩ := openDuty <;> cases nothing
+    cases duty with
+    | work id =>
+      obtain ⟨_, absent, _⟩ := openDuty
+      cases absent
+    | refusal id =>
+      obtain ⟨_, absent, _⟩ := openDuty
+      cases absent
+    | parent id =>
+      obtain ⟨_, _, ⟨_, absent⟩, _⟩ := openDuty
+      cases absent
 
 private theorem notReadyAtPause (merge : OpaqueMerge.State) :
     ¬ NativeChoice.ready (readyAtPause merge).fleet key := by
@@ -2336,7 +2330,15 @@ private theorem opensReleaseChoice (merge : OpaqueMerge.State) :
     ∃ since, RuleRunner.Step Original (connectedAtPause merge) .dispatch (.openChoice key 30)
       (openReleaseChoice merge since) := by
   obtain ⟨since, seen⟩ := actualLiveChoice merge
-  exact ⟨since, .openChoice _ _ _ _ {} rfl seen ⟨liveIdleScope merge, 3, rfl, rfl⟩ ⟨rfl, rfl⟩ rfl⟩
+  let s := connectedAtPause merge
+  have configured : s.native.limits = some ({} : NativeTiming.Limits) := rfl
+  have ready : NativeChoice.ready s.fleet key := ⟨liveIdleScope merge, 3, rfl, rfl⟩
+  have fresh : NativeDuties.FreshOwed s.native.duties s.fleet 30 := ⟨rfl, rfl⟩
+  have undecided : (world s).dispatch.decided 30 = none := rfl
+  have step : RuleRunner.Step Original s .dispatch (.openChoice key 30)
+      (openReleaseChoice merge since) :=
+    .openChoice s key 30 since {} configured seen ready fresh undecided
+  exact ⟨since, step⟩
 
 private def readReleaseChoice (merge : OpaqueMerge.State) (since : Nat) : RuleRunner.State :=
   let s := openReleaseChoice merge since
