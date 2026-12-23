@@ -71,7 +71,6 @@ type OwnerLocker interface {
 	SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults
 }
 
-
 type ownerLockLevel struct {
 	mode  advisorystore.Mode
 	skips bool

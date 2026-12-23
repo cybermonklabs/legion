@@ -171,10 +171,10 @@ type reason string
 const (
 	rowLockReadsItsAnswer           reason = "a row lock whose answer its caller reads"
 	rowLockReadsWhetherARowAnswered reason = "a row lock whose caller reads whether a row answered"
-	lockInsideALargerStatement reason = "a lock inside a larger statement, ahead of the write or the read it guards"
+	lockInsideALargerStatement      reason = "a lock inside a larger statement, ahead of the write or the read it guards"
 	lockUnderItsOwnStatementTimeout reason = "a lock behind the statement_timeout its own statement list sets"
-	migrationLockWait reason = "a migration's lock wait under pgmigrate.LockTimeout"
-	embeddedTryWaitsForNothing reason = "an embedded try of an advisory lock, which answers at once and waits for nothing"
+	migrationLockWait               reason = "a migration's lock wait under pgmigrate.LockTimeout"
+	embeddedTryWaitsForNothing      reason = "an embedded try of an advisory lock, which answers at once and waits for nothing"
 )
 
 // HelperSites are the sites whose lock reaches Postgres through a lock-wait helper, keyed by
