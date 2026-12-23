@@ -40,16 +40,17 @@ type Run struct {
 
 // Judge reads the tree at Root (ReadScope), its lists and the seed, and judges each list's place
 // (placed), each file against its lines (Check) and the lists as JudgeList does. A list beside no
-// BUILD file grants nothing and is a finding, as is the repository's one list where the tree still
-// holds it. A list or seed it cannot parse is a finding. A tree, a map or a base list or seed it
-// cannot read is an error.
+// BUILD file grants nothing and is a finding, as are a list of a package that holds no Go file the
+// rule reads and the repository's one list where the tree still holds it. A list or seed it cannot
+// parse is a finding. A tree, a map or a base list or seed it cannot read is an error.
 func (r Run) Judge() (Report, error) {
 	var report Report
 	tree, err := ReadScope(r.Root)
 	if err != nil {
 		return report, fmt.Errorf("cannot read the tree %s: %w", r.Root, err)
 	}
-	census, err := tree.Census(tree.ReadFiles())
+	read := tree.ReadFiles()
+	census, err := tree.Census(read)
 	if err != nil {
 		return report, fmt.Errorf("cannot read the tree %s: %w", r.Root, err)
 	}
@@ -59,7 +60,19 @@ func (r Run) Judge() (Report, error) {
 		report.Findings = append(report.Findings, strayFinding(stray, tree.packageOf(stray)))
 	}
 	report.Findings = append(report.Findings, centralHeld(r.Root)...)
-	list, seed, ok := readLists(r.Root, lists, &report)
+	reading := map[string]bool{}
+	for _, file := range read {
+		reading[tree.packageOf(file)] = true
+	}
+	var kept []string
+	for _, file := range lists {
+		if reading[path.Dir(file)] {
+			kept = append(kept, file)
+		} else {
+			report.Findings = append(report.Findings, noGoFinding(file))
+		}
+	}
+	list, seed, ok := readLists(r.Root, kept, &report)
 	if !ok {
 		return report, nil
 	}
@@ -105,8 +118,8 @@ func JudgeList(root string, base *Base, moves string) (Report, error) {
 // findings name, and dirs the directories of the package's Go files, the package's own and those of
 // its subdirectories that no package of their own holds. helpers are the directories of dirs whose
 // non-test Go files the test took, and each directory of dirs is one exactly where the rule reads
-// its non-test Go files (Scope.Helper). A list it cannot parse, or that holds no line, is a
-// finding; a file it cannot read is an error.
+// its non-test Go files (Scope.Helper). A list it cannot parse, that holds no line, or of a
+// package that holds no Go file the rule reads is a finding; a file it cannot read is an error.
 func JudgePackage(root, dir, list string, strays, dirs, helpers, subpackages []string) (Report, error) {
 	var report Report
 	for _, stray := range strays {
@@ -144,8 +157,12 @@ func JudgePackage(root, dir, list string, strays, dirs, helpers, subpackages []s
 			report.Findings = append(report.Findings, rowFinding(list, err))
 			return report, nil
 		}
+		if len(files) == 0 {
+			report.Findings = append(report.Findings, noGoFinding(list))
+			return report, nil
+		}
 		if len(parsed) == 0 {
-			report.Findings = append(report.Findings, fmt.Sprintf("%s: testsleep: the list holds no line: delete it", list))
+			report.Findings = append(report.Findings, fmt.Sprintf("%s: testsleep: the list holds no line: delete the file", list))
 		}
 		for _, line := range parsed {
 			if sub := slices.IndexFunc(subpackages, func(sub string) bool { _, below := under(line.Path, sub); return below }); sub >= 0 {
@@ -211,7 +228,7 @@ func readLists(root string, lists []string, report *Report) ([]Line, Seed, bool)
 			report.Malformed = append(report.Malformed, file)
 			ok = false
 		case len(lines) == 0:
-			report.Findings = append(report.Findings, fmt.Sprintf("%s: testsleep: the list holds no line: delete it", file))
+			report.Findings = append(report.Findings, fmt.Sprintf("%s: testsleep: the list holds no line: delete the file", file))
 		}
 		all = append(all, lines...)
 	}
@@ -237,6 +254,11 @@ func (s Scope) placed(list []Line) []string {
 		}
 	}
 	return findings
+}
+
+// noGoFinding is the finding of list, the list of a package that holds no Go file the rule reads.
+func noGoFinding(list string) string {
+	return fmt.Sprintf("%s: testsleep: the package holds no Go file the rule reads: delete this list", list)
 }
 
 // strayFinding is the finding of stray, a go_sleeps.txt below the directory of its package, dir,

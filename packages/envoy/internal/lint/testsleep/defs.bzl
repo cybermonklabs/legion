@@ -7,9 +7,9 @@ reads by their path, whatever their build constraint: each _test.go file, and, i
 test helper package, each non-test Go file. Its data are those files, the package's go_sleeps.txt
 beside its BUILD file, which lists the sleeps that stay, and //:bazel_pins (.bazelversion), which
 every test holds. An edit to a package's list reruns that package's test alone, and an edit to its
-other files reruns no sleep test. A package with a list and no Go file fails its test until the
-list is deleted, and a go_sleeps.txt in a subdirectory of the package, outside testdata, grants
-nothing and fails the test, which names it.
+other files reruns no sleep test. A package with a list and no Go file the rule reads fails its test
+until the list is deleted, and a go_sleeps.txt in a subdirectory of the package, outside testdata,
+grants nothing and fails the test, which names it.
 
 The lists themselves, their form, the seed and their lines against those at the change base, are
 //packages/envoy/internal/lint/testsleep:testsleep_test's, which holds every list through
