@@ -1885,7 +1885,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			replaced = ""
 		}
 		if _, named := bus.SessionConsumerName(replaced); replaced != "" && !named {
-			writeJSONError(w, http.StatusBadRequest, `previous_session_id names no session a consumer can be named for: it holds a ".", "*", ">", "/", "\" or whitespace`, "previous_session_id")
+			writeJSONError(w, http.StatusBadRequest, "previous_session_id must be valid UTF-8 and contain no dots, wildcards (* or >), slashes, backslashes, whitespace, or control characters", "previous_session_id")
 			return
 		}
 		var roleWarning string
