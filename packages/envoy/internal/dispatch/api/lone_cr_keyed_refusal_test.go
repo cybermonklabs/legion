@@ -616,7 +616,11 @@ func (rig *keyedRefusalRig) freshKey(t *testing.T, entry, refusal identifierEntr
 
 	made = base(t, rig, entry)
 	what := "the clean request of " + entry.named() + " under the refused request's key"
-	answered := rig.send(t, route, rig.prepared(t, entry, refusal, made, rig.cleanValueOf(entry, made)), key)
+	request := rig.prepared(t, entry, refusal, made, rig.cleanValueOf(entry, made))
+	// The relay sends a message's delivery after its create answered, and a delete of the message
+	// while that send moves it is refused 409 DELETE_CONTENDED.
+	awaitLoneCRDeliveriesSettled(t, rig.database)
+	answered := rig.send(t, route, request, key)
 	requireRan(t, what, answered, key, entry.Ordinary.Status)
 	if code := entry.Ordinary.Code; code != "" && keyedAnswerOf(answered).Code != code {
 		t.Errorf("%s answered %s, want the route's own %d %s", what, answered.Body.String(), entry.Ordinary.Status, code)
