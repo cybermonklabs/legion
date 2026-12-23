@@ -153,6 +153,7 @@ var IndexPasses = map[string]string{
 	"cmd/dispatch-seed/write_items.go#writeAsks":               "the seed's own plan",
 	"cmd/dispatch-seed/write_items.go#writeMessages":           "the seed's own plan",
 	"cmd/dispatch-seed/write_items.go#writeFollowerNodes":      "the seed's own plan",
+	"store/storetest/listseed/listseed.go#Seed":                "the list seed's own plan",
 	"graphcensus/backfill_blocks.go#writeBlockBatch":           "each pre-store document_blocks row's own content and the document it is in",
 	"graphcensus/backfill_block_refs.go#writeBlockRefBatch":    "each pre-store block_refs row's own content",
 	"refs/comment_nodes.go#Queue":                              "each comments row whose node the write states, read from the row's own content, and the event that stored it",

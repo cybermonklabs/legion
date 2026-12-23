@@ -53,15 +53,18 @@ var Analyzer = &analysis.Analyzer{
 
 // Writers is each non-test file of the module allowed to insert a row of events, by its path
 // within packages/envoy, with the number of such inserts it holds. The broker's is the one a write
-// phase queues (events.Broker.QueueAppendWithLogins). The fixture seeder of package legiontest
-// bulk-inserts a synthetic Legion history into a test database: it is an ordinary package rather
-// than a _test.go file only because Go cannot share test-only code across packages. The command
-// bar evaluation seed records and orders its history before the server opens the database;
-// fixtureimports prohibits importing that seed into the server.
+// phase queues (events.Broker.QueueAppendWithLogins). The fixture seeders bulk-insert into a test
+// database: legiontest a synthetic Legion history, and listseed the lists' corpus (the roster's
+// events, the big issue's, and each ask's ask.opened), which the api package's page tests clone
+// and the load stack writes before its measured run opens any subscription to the log. Each is
+// an ordinary package rather than a _test.go file only because Go cannot share test-only code
+// across packages. The command bar evaluation seed records and orders its history before the
+// server opens the database; fixtureimports prohibits importing that seed into the server.
 var Writers = map[string]int{
-	"going/eval/write.go":                               1,
-	"internal/dispatch/events/broker.go":                1,
-	"internal/dispatch/legion/legiontest/legiontest.go": 1,
+	"going/eval/write.go":                                    1,
+	"internal/dispatch/events/broker.go":                     1,
+	"internal/dispatch/legion/legiontest/legiontest.go":      1,
+	"internal/dispatch/store/storetest/listseed/listseed.go": 9,
 }
 
 func run(pass *analysis.Pass) (any, error) {

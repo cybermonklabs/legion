@@ -199,8 +199,9 @@ func (startup *startupState) openDatabase() {
 		DecisionStep: decisionStep, WebDistDir: webDistDir, DashboardTimeout: dashboardPublishTimeout,
 	}
 	if !boot.MigrateStep {
-		// Fill the four reader tables and finish decisions phase 1 before serving. Each pass
-		// commits its batches separately, so a process killed here leaves progress for the next.
+		// Run the seven fills of the reader tables and finish decisions phase 1 before serving.
+		// Each pass commits its batches separately, so a process killed here leaves progress for
+		// the next.
 		// Boot fill.
 		for _, pass := range [...]struct {
 			index   int
@@ -210,6 +211,9 @@ func (startup *startupState) openDatabase() {
 			{sessionTitlesReleasePass, "dispatch: fill session_titles for the events stored before this release"},
 			{versionCountsReleasePass, "dispatch: fill artifact_version_counts for the artifacts stored before this release"},
 			{issueSessionsReleasePass, "dispatch: fill issue_sessions for the events stored before this release"},
+			{agentProjectionReleasePass, "dispatch: fill the agents projection for the events, asks and roster stored before this release"},
+			{userAgentUnreadReleasePass, "dispatch: fill user_agent_unread for the direct conversations stored before this release"},
+			{commentAnchorArtifactsReleasePass, "dispatch: fill comment_anchor_artifacts for the comments stored before this release"},
 			{decisionsReleasePass, "dispatch: the decisions step's backfill"},
 		} {
 			if err := releasePasses[pass.index].run(ctx, releaseEnv); err != nil {

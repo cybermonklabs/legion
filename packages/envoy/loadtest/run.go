@@ -62,27 +62,33 @@ type runConfig struct {
 	grace                            time.Duration
 	mix                              eventMix
 	routes                           routeMix
-	human                            float64
-	live                             int
-	liveResume                       bool
-	liveStale                        int
-	restartAt                        time.Duration
-	stackSh                          string
-	mentionFrac                      float64
-	mentions                         int
-	dashboard                        string
-	rngSeed                          uint64
-	natsConns                        int
-	heapSamples                      bool
-	buildCommit                      string
-	buildDirty                       bool
-	serverCPUs, generatorCPUs        string
-	serverCPUCount                   int
-	boxBusyBefore                    float64
-	busyGate                         busyGate
-	xactInterval                     time.Duration
-	editors                          editorConfig
-	args                             []string
+	// tokens are the people's own agent tokens (tokens.json) a route of the token identity
+	// sends; nil when no route of the step has that identity.
+	tokens personTokens
+	// eventHead fills a route's {event_head}: the event log's newest id, read once before the
+	// warm-up (readEventHead), and "" for a step whose mixes use no such route.
+	eventHead                 string
+	human                     float64
+	live                      int
+	liveResume                bool
+	liveStale                 int
+	restartAt                 time.Duration
+	stackSh                   string
+	mentionFrac               float64
+	mentions                  int
+	dashboard                 string
+	rngSeed                   uint64
+	natsConns                 int
+	heapSamples               bool
+	buildCommit               string
+	buildDirty                bool
+	serverCPUs, generatorCPUs string
+	serverCPUCount            int
+	boxBusyBefore             float64
+	busyGate                  busyGate
+	xactInterval              time.Duration
+	editors                   editorConfig
+	args                      []string
 
 	schedule       schedule
 	recoveryRefP99 *float64
@@ -132,6 +138,7 @@ func runLoad(args []string) error {
 	out := fs.String("out", "", "output directory (required)")
 	name := fs.String("name", "", "step name (default: the -out directory's name)")
 	seedPath := fs.String("seed", "", "seed.json path (default $LOADTEST_ROOT/seed.json)")
+	tokensPath := fs.String("tokens", "", "the people's own agent tokens, which a route of the token identity sends (default $LOADTEST_ROOT/"+tokensFileName+", which loadgen seed-lists writes); read only when a route mix holds such a route")
 	loopSeedPath := fs.String("loop-seed", "", "the Verified Linux spec loop's own seed (loadgen loop-seed-export): the step's issues are its proposals, and a read or a write lands on one in proportion to its requirement ids")
 	pollsSeedPath := fs.String("polls-seed", "", "polls-seed.json path (default $LOADTEST_ROOT/polls-seed.json when -route-mix uses a polls placeholder)")
 	baselineEvents := fs.Float64("baseline-events", -1, "the portion of -events the baseline population sends, drawn from seed.json's issues with -event-mix; the remainder is the loop's. Required with -seed and -loop-seed together, and refused without them")
@@ -370,6 +377,17 @@ func runLoad(args []string) error {
 			sf = loop.seedFile()
 		}
 	}
+	// A route of the token identity sends a person's own token: the file that holds them is read,
+	// and refused when it lacks one of the people, before the first connection.
+	var tokens personTokens
+	if routesAny(func(rt route) bool { return rt.Identity == identityToken }, routes, baselineRoutes) {
+		if *tokensPath == "" {
+			*tokensPath = filepath.Join(loadtestRoot(), tokensFileName)
+		}
+		if tokens, err = readTokens(*tokensPath); err != nil {
+			return err
+		}
+	}
 	if *editors > 0 && *editorDocs > len(sf.Issues) {
 		return fmt.Errorf("-editor-docs %d is more than the seed's %d specs", *editorDocs, len(sf.Issues))
 	}
@@ -397,7 +415,7 @@ func runLoad(args []string) error {
 		bothSeeds: bothSeeds, loopMix: loopMix, baselineRoutes: baselineRoutes,
 		baselineEvents: *baselineEvents, baselineRequests: *baselineRequests,
 		sessions: *sessions, events: *events, requests: *requests,
-		warmup: *warmup, duration: *duration, grace: *grace, mix: mix, routes: routes,
+		warmup: *warmup, duration: *duration, grace: *grace, mix: mix, routes: routes, tokens: tokens,
 		loopFactor: *loopFactor, generatorRole: *generatorRole,
 		human: *human, live: *live, liveResume: *liveResume, liveStale: *liveStale,
 		restartAt: *restartAt, stackSh: stackSh, mentionFrac: *mentionFrac, mentions: *mentions,
@@ -682,6 +700,12 @@ func execute(cfg runConfig, sf seedFile) error {
 	if err := gomaxprocsRefusal(meta); err != nil {
 		lg.Print(err)
 		return err
+	}
+	if routesAny(func(rt route) bool { return slices.Contains(rt.holes, eventHeadHole) }, cfg.routes, cfg.baselineRoutes) {
+		if cfg.eventHead, err = readEventHead(ctx, cfg.ep.pg); err != nil {
+			return err
+		}
+		lg.Printf("event head: {%s} is event id %s, the newest when the run began", eventHeadHole, cfg.eventHead)
 	}
 	logSamplerStart(lg, cfg.ep)
 	st := newStep(cfg, sf, lg, nonce)
@@ -970,7 +994,7 @@ func (st *step) startDashboard(ctx context.Context, url string, a *api) *dashboa
 		st.lg.Printf("live: sockets resume; a reconnect whose subscription does not replay in full refetches %d dashboard routes: %s", len(d.refetch), strings.Join(names, ", "))
 		if len(d.refetch) > 0 {
 			p := st.pops[0]
-			d.sockets.refetch = refetcher{a: a, routes: d.refetch, issues: p.sf.Issues[:p.active]}.do
+			d.sockets.refetch = refetcher{a: a, routes: d.refetch, issues: p.sf.Issues[:p.active], eventHead: st.cfg.eventHead}.do
 		}
 	}
 	client := &http.Client{}
@@ -1072,10 +1096,7 @@ func (st *step) runRequests(ctx context.Context, a *api, p *population) (load *r
 		openLoop(ctx, st.cfg.rngSeed, p.requestStream, st.ratePlan(p.requests), st.winStart, st.winEnd, func(r *rand.Rand, at time.Time, in bool) {
 			load.pace.record(at, time.Now())
 			rt, path := st.requestPath(p, r)
-			id := who{}
-			if rt.Person {
-				id.person = fmt.Sprintf("person-%d", r.IntN(7))
-			}
+			id := st.cfg.requestIdentity(rt, r)
 			if in {
 				rs := load.routes[rt.Name]
 				rs.scheduled++
@@ -1108,13 +1129,13 @@ func (st *step) runRequests(ctx context.Context, a *api, p *population) (load *r
 func (st *step) requestPath(p *population, r *rand.Rand) (*route, string) {
 	rt := p.routes.pick(r.Float64())
 	if p.loop != nil {
-		return rt, rt.renderLoop(p.loop, p.loop.pick(rt.need, r.Float64()), r)
+		return rt, rt.renderLoop(p.loop, p.loop.pick(rt.need, r.Float64()), r, st.cfg.eventHead)
 	}
 	is, project := p.sf.Issues[r.IntN(p.active)], p.sf.Projects[r.IntN(len(p.sf.Projects))]
 	if rt.usesPolls() {
-		return rt, rt.renderPolls(is, project, p.polls, r)
+		return rt, rt.renderPolls(is, project, p.polls, r, st.cfg.eventHead)
 	}
-	return rt, rt.render(is, project)
+	return rt, rt.render(is, project, st.cfg.eventHead)
 }
 
 type probes struct {

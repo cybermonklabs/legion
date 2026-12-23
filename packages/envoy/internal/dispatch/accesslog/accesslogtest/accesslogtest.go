@@ -1,7 +1,8 @@
 // Package accesslogtest reads Dispatch's access-log lines back in a test: the lines a log holds
-// (Lines) and the four timings a line carries after bytes (Timings), in the order accesslog
-// writes them. Three packages read them so: accesslog itself, whose tests write the line;
-// internal/dispatch/store, whose tracer adds to the timings; and internal/dispatch/api, whose
+// (Lines), the status a line names and the lines of a 5xx (Status and FaultLines), and the four
+// timings a line carries after bytes (Timings), in the order accesslog writes them. Four packages
+// read them so: accesslog itself, whose tests write the line; internal/dispatch/store, whose
+// tracer adds to the timings; and internal/dispatch/api and internal/dispatch/routes, whose
 // routes write the line for real. It is an ordinary package rather than a _test.go file because
 // Go cannot share test-only code across packages (internal/logtest says the same), and it imports
 // nothing of accesslog, whose own tests import it: they hold Message to accesslog.Message.
@@ -28,6 +29,32 @@ func Lines(logged string) []string {
 		}
 	}
 	return lines
+}
+
+// statusField is the status of an access-log line, between the spaces that part it from the
+// fields beside it.
+var statusField = regexp.MustCompile(` status=(\d+) `)
+
+// Status is the status an access-log line names, and whether it names one.
+func Status(line string) (int, bool) {
+	match := statusField.FindStringSubmatch(line)
+	if match == nil {
+		return 0, false
+	}
+	status, err := strconv.Atoi(match[1])
+	return status, err == nil
+}
+
+// FaultLines are the access-log lines of logged, as Lines reads them, whose status is a 5xx: what
+// a server's fault writes, and what a client's leaving, logged 499, does not.
+func FaultLines(logged string) []string {
+	var faults []string
+	for _, line := range Lines(logged) {
+		if status, named := Status(line); named && status >= 500 && status < 600 {
+			faults = append(faults, line)
+		}
+	}
+	return faults
 }
 
 // timings is the run of an access-log line's fields from status on: status, elapsed_ms and bytes

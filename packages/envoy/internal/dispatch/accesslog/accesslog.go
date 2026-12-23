@@ -1150,7 +1150,11 @@ const (
 	// REQUEST_DEADLINE_MS to tell a slow request from a caller that moved on. A cancellation by
 	// Dispatch is not a client close: api's writeHandlerError (handler_errors.go) decides its
 	// status and log line. A keyed write runs independently of the client and keeps the status it
-	// answered.
+	// answered. [StatusClientClosed] also covers an agents list whose client closed while it
+	// waited on the shared roster fetch (api's writeEnvoyError), and a request of /auth/*, the RUM
+	// forward or /api/github/rest/... whose client closed during its session lookup (api's
+	// writeLoginError); an IDENTITY_ERROR store failure with a live client stays 500 and logs a
+	// WARN line naming the error.
 	fieldStatus = "status"
 
 	// fieldElapsedMS is the request's duration in milliseconds, up to the connection ending

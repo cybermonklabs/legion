@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -286,7 +287,7 @@ func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne
 			if differences := answerDifferences(short, answer, as); len(differences) > 0 {
 				t.Errorf("%s: %s; want the twin's own answer", named, strings.Join(differences, "; "))
 			}
-			if trace := privateTrace(short, rig.private.document); trace != "" {
+			if trace := privateTrace(short, rig.private.document, rig.callerOf(t, caller)); trace != "" {
 				t.Errorf("%s: the answer names the private project's document: %s", named, trace)
 			}
 		}
@@ -331,20 +332,39 @@ func refusalFault(t *testing.T, route apiRoute, answer *httptest.ResponseRecorde
 }
 
 // privateTrace names what of the private project an answer carries - the project's key, or the id
-// of its item hidden - in its body or in any header, and is empty where it carries nothing.
-func privateTrace(answer *httptest.ResponseRecorder, hidden string) string {
+// of its item hidden - in its body or in any header, and is empty where it carries nothing. own is
+// the Dispatch-Caller value GET /api/v2/me's answer to the same credential gives (callerOf): a
+// broker token that names the private project carries that key in its own Dispatch-Caller whether
+// or not the item exists, the caller's own word rather than the server's, so the key is no trace
+// in a Dispatch-Caller equal to own, member by member. A Dispatch-Caller that differs from own is
+// read as every other header is, and the item's id is a trace in any header.
+func privateTrace(answer *httptest.ResponseRecorder, hidden, own string) string {
 	var traces []string
 	for _, mark := range []string{hidden, privateTestProject} {
 		if strings.Contains(answer.Body.String(), mark) {
 			traces = append(traces, "the body holds "+mark)
 		}
 		for key, values := range answer.Header() {
+			if key == callerHeader && mark == privateTestProject && own != "" && slices.Equal(values, []string{own}) {
+				continue
+			}
 			if strings.Contains(strings.Join(values, ", "), mark) {
 				traces = append(traces, "the header "+key+" holds "+mark)
 			}
 		}
 	}
 	return strings.Join(traces, "; ")
+}
+
+// callerOf is the Dispatch-Caller value of caller's credential as GET /api/v2/me answers it
+// (callerHeaderValue of its body), or "" where GET /api/v2/me does not answer 200.
+func (rig *privateDocumentRig) callerOf(t *testing.T, caller documentCaller) string {
+	t.Helper()
+	answer := rig.answer(caller, http.MethodGet, "/api/v2/me", "", "")
+	if answer.Code != http.StatusOK {
+		return ""
+	}
+	return callerHeaderValue(decodeBody[meV2](t, answer))
 }
 
 // TestAShortIDOfAPrivateProjectsItemNamesNothingToACallerWhoDoesNotReadIt: for an ask, a comment
@@ -397,7 +417,8 @@ func TestAShortIDOfAPrivateProjectsItemNamesNothingToACallerWhoDoesNotReadIt(t *
 				t.Errorf("%s: the short id %s only a private %s carries %s; want the answer of a short id nothing carries",
 					named, kind.one, kind.name, strings.Join(differences, "; "))
 			}
-			if trace := privateTrace(short, alone); trace != "" {
+			own := rig.callerOf(t, caller)
+			if trace := privateTrace(short, alone, own); trace != "" {
 				t.Errorf("%s: the answer to the short id %s names the private project's %s: %s", named, kind.one, kind.name, trace)
 			}
 			short = read(caller, kind.route+kind.two)
@@ -405,7 +426,7 @@ func TestAShortIDOfAPrivateProjectsItemNamesNothingToACallerWhoDoesNotReadIt(t *
 				t.Errorf("%s: the short id %s a private %s shares with a public one %s; want the public one's own answer",
 					named, kind.two, kind.name, strings.Join(differences, "; "))
 			}
-			if trace := privateTrace(short, shared); trace != "" {
+			if trace := privateTrace(short, shared, own); trace != "" {
 				t.Errorf("%s: the answer to the short id %s names the private project's %s: %s", named, kind.two, kind.name, trace)
 			}
 		}
