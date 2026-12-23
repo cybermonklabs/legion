@@ -147,7 +147,11 @@ export const issuePageQuery = (key: string | undefined, form: IssuePageCountForm
       if (key === undefined) throw new Error("An issue read needs the issue's key.");
       const narrowed =
         form === "stored_or_live" ? ({ artifacts: "documents", versions: "latest" } as const) : {};
-      return api.getIssue(key, { referenced_by_count: form, ...narrowed }, { signal });
+      return api.getIssue(
+        key,
+        form === "stored" ? undefined : { referenced_by_count: form, ...narrowed },
+        { signal }
+      );
     },
     structuralSharing: (cached: unknown, next: unknown) =>
       olderIssue(next, cached) ? cached : replaceEqualDeep(cached, next),
