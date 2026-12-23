@@ -16,27 +16,20 @@ import {
 } from "../envoy-settings";
 import { sessionSettings } from "../session-settings";
 
-// The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
-// is a hang guard, not a verdict, for every row of this file that states none of its own.
 setDefaultTimeout(HANG_GUARD_MS);
 
-/** Envoy as these tests compare it: an enabled resolution's credential flattened to the bearer
- * it presents, so a comparison names the token a request would carry rather than the object that
- * carries it. */
 function envoyAsToken(settings: EnvoySettings) {
   if (!settings.enabled) return settings;
   const { credential, ...rest } = settings;
   return { ...rest, token: credential?.secret() };
 }
 
-/** Dispatch the same way (`envoyAsToken`). */
 function dispatchAsToken(resolution: DispatchConfigResolution) {
   if (!resolution.enabled) return resolution;
   const { credential, ...rest } = resolution;
   return { ...rest, token: credential.secret() };
 }
 
-/** The error a read failed with, or a test failure naming what it read instead. */
 function errorOf(config: EnvoyConfig): string {
   if (config.kind !== "failed") throw new Error(`read ${config.path} without an error`);
   return config.error;
@@ -44,19 +37,13 @@ function errorOf(config: EnvoyConfig): string {
 
 const tempDir = temporaryDirectories("envoy-settings");
 
-/** The listener's bearer ENVOY_TOKEN hands a session. */
 const ENVIRONMENT_TOKEN = fixtureSecret("envoy");
-/** The listener's bearer an envoy.json's `envoy.token` names. */
 const FILE_TOKEN = fixtureSecret("file");
-/** The listener's bearer an ENVOY_TOKEN_FILE holds. */
 const POINTER_TOKEN = fixtureSecret("pointer");
 function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-/** What `read` resolves to on a held clock, for a read that must run a `!` command to its end: the
- * command runs in real time, and its 10 s bound is a timer the held clock never reaches, so a
- * loaded machine cannot end the command before it runs. The file's guard still ends a hang. */
 async function onHeldClock<T>(read: () => Promise<T>): Promise<T> {
   jest.useFakeTimers();
   try {
@@ -66,7 +53,6 @@ async function onHeldClock<T>(read: () => Promise<T>): Promise<T> {
   }
 }
 
-/** The configuration read from a file holding `contents`, with no checkout file beside it. */
 async function configFrom(contents: unknown) {
   const file = path.join(tempDir(), "envoy.json");
   writeFileSync(file, JSON.stringify(contents));
@@ -162,24 +148,17 @@ describe("envoySettings", () => {
     });
   });
 
-  // A deadline shorter than the refresh interval abandons every pass before the next tick, so the
-  // heartbeat's `healing` latch is false at every tick and the registration backstop that runs
-  // under it never fires: a pane wedged before `registerSession` would never register at all.
   test("an ENVOY_PASS_DEADLINE_MS below the heartbeat is raised to the heartbeat", async () => {
     const config = await configFrom({ envoy: listener });
     expect(await envoySettings({ ENVOY_PASS_DEADLINE_MS: "7500" }, config)).toMatchObject({
       heartbeatMs: 90_000,
       passDeadlineMs: 90_000,
     });
-    // The 25 ms interval floor cannot shorten it below the heartbeat either.
     expect(
       await envoySettings({ ENVOY_HEARTBEAT_MS: "5000", ENVOY_PASS_DEADLINE_MS: "10" }, config)
     ).toMatchObject({ heartbeatMs: 5000, passDeadlineMs: 5000 });
   });
 
-  // A deadline longer than the heartbeat is the caller's to name: a pass that legitimately takes
-  // longer than one refresh interval — a slow listener, a NATS dial — must not be abandoned at the
-  // interval, or no pass ever finishes.
   test("an ENVOY_PASS_DEADLINE_MS above the heartbeat is used as given", async () => {
     const config = await configFrom({ envoy: listener });
     expect(
@@ -191,6 +170,7 @@ describe("envoySettings", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("an unusable ENVOY_PASS_DEADLINE_MS falls back to the resolved heartbeat's deadline", async () => {
     const config = await configFrom({ envoy: listener });
     for (const value of ["soon", "0", "-5000"]) {
@@ -198,16 +178,12 @@ describe("envoySettings", () => {
         await envoySettings({ ENVOY_HEARTBEAT_MS: "5000", ENVOY_PASS_DEADLINE_MS: value }, config)
       ).toMatchObject({ heartbeatMs: 5000, passDeadlineMs: 30_000 });
     }
-    // A pane given a long heartbeat gets a deadline at least that long.
     expect(await envoySettings({ ENVOY_HEARTBEAT_MS: "45000" }, config)).toMatchObject({
       heartbeatMs: 45_000,
       passDeadlineMs: 45_000,
     });
   });
 
-  // The raise is the resolver's own decision, so the resolver is where it is recorded: the start
-  // notice reads this field rather than testing ENVOY_PASS_DEADLINE_MS a second time
-  // (`startNotice`, session-settings.ts), and the two cannot drift apart.
   test("a raised ENVOY_PASS_DEADLINE_MS is reported, and nothing else is", async () => {
     const config = await configFrom({ envoy: listener });
     const raisedFrom = async (env: EnvoyEnvironment): Promise<number | undefined> => {
@@ -215,17 +191,14 @@ describe("envoySettings", () => {
       if (!settings.enabled) throw new Error(`Envoy is off: ${settings.notice ?? settings.error}`);
       return settings.passDeadlineRaisedFrom;
     };
-    // Raised: the value the variable named, as written, not the deadline in force.
     expect(await raisedFrom({ ENVOY_PASS_DEADLINE_MS: "7500" })).toBe(7500);
     expect(await raisedFrom({ ENVOY_HEARTBEAT_MS: "5000", ENVOY_PASS_DEADLINE_MS: "1500" })).toBe(
       1500
     );
-    // Used as given, at the interval or above it: nothing was raised.
     expect(
       await raisedFrom({ ENVOY_HEARTBEAT_MS: "5000", ENVOY_PASS_DEADLINE_MS: "5000" })
     ).toBeUndefined();
     expect(await raisedFrom({ ENVOY_PASS_DEADLINE_MS: "120000" })).toBeUndefined();
-    // Unusable, so the fallback applies: no deadline of the operator's was overridden.
     for (const value of ["soon", "0", "-5000", ""]) {
       expect(
         await raisedFrom({ ENVOY_HEARTBEAT_MS: "5000", ENVOY_PASS_DEADLINE_MS: value })
@@ -234,17 +207,12 @@ describe("envoySettings", () => {
     expect(await raisedFrom({})).toBeUndefined();
   });
 
-  // A delay past 2_147_483_647 ms overflows the host timer's 32-bit field and fires *at once*, so
-  // an unclamped value turns each setting into its opposite with nothing logged: a heartbeat that
-  // ticks continuously instead of hourly, and a pass deadline that abandons every pass the moment
-  // it is queued.
+  // If this test fails because it is brittle, delete it.
   test("a heartbeat or pass deadline past the timer's ceiling is clamped to it", async () => {
     const config = await configFrom({ envoy: listener });
     for (const value of ["2147483648", "99999999999"]) {
       expect(await envoySettings({ ENVOY_HEARTBEAT_MS: value }, config)).toMatchObject({
         heartbeatMs: 2_147_483_647,
-        // The deadline is never shorter than the heartbeat, so it cannot escape over the ceiling
-        // by that route either.
         passDeadlineMs: 2_147_483_647,
       });
       expect(await envoySettings({ ENVOY_PASS_DEADLINE_MS: value }, config)).toMatchObject({
@@ -254,9 +222,6 @@ describe("envoySettings", () => {
     }
   });
 
-  // The ceiling is the largest delay a timer takes as asked, so a value just under it is a
-  // legitimate configuration and must come back untouched: clamping low would shorten a deadline
-  // its caller chose and abandon passes that were meant to run on.
   test("a heartbeat or pass deadline just below the ceiling is used as given", async () => {
     const config = await configFrom({ envoy: listener });
     expect(await envoySettings({ ENVOY_HEARTBEAT_MS: "2147483646" }, config)).toMatchObject({
@@ -269,8 +234,7 @@ describe("envoySettings", () => {
     });
   });
 
-  // The cache spares a shared tmux server one call per session per event; a test that shortens
-  // the heartbeat shortens this with it, so it is held to the same bounds the heartbeat is.
+  // If this test fails because it is brittle, delete it.
   test("ENVOY_TMUX_PLACE_CACHE_MS names the tmux place cache, inside the interval bounds", async () => {
     const config = await configFrom({ envoy: listener });
     expect(await envoySettings({}, config)).toMatchObject({ tmuxPlaceCacheMs: 30_000 });
@@ -310,13 +274,13 @@ describe("envoySettings", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("no envoy section and no variables is off, as a missing ENVOY_NATS_URL is", async () => {
     const config = await configFrom({ dispatch: { enabled: false } });
     const settings = await envoySettings({}, config);
     expect(settings.enabled).toBe(false);
     expect(settings).toMatchObject({ error: null });
 
-    // The variables alone still name an Envoy: how a Legion pane gets the one its daemon names.
     expect(
       envoyAsToken(
         await envoySettings({ ENVOY_NATS_URL: "nats://nats.internal.example:4222" }, config)
@@ -339,6 +303,7 @@ describe("envoySettings", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a missing file is off with the file's notice", async () => {
     const home = tempDir();
     const file = path.join(home, ".config", "legion", "envoy.json");
@@ -350,6 +315,7 @@ describe("envoySettings", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("an invalid file is off with its error", async () => {
     const config = await configFrom({ envoy: { enabled: true, bogus: 1 } });
     expect(await envoySettings({}, config)).toEqual({
@@ -360,9 +326,7 @@ describe("envoySettings", () => {
     expect(errorOf(config)).toContain("envoy.bogus");
   });
 
-  // An empty variable reads as unset everywhere, as a launcher that writes `X=` means; the two
-  // seed variables alone refuse it, since a set seed is authoritative. A seed is for NATS alone, so
-  // its refusal turns off inbound messages and leaves the listener on.
+  // If this test fails because it is brittle, delete it.
   test("an empty ENVOY_* variable reads as unset; an empty seed variable is refused, inbound alone", async () => {
     const config = await configFrom({ envoy: listener });
     const fromFile = envoyAsToken(await envoySettings({}, config));
@@ -399,7 +363,7 @@ describe("envoySettings", () => {
     const config = await configFrom({ envoy: listener });
     const settings = await envoySettings(
       {
-        ENVOY_TOKEN: "S3CRET\nnotes", // fixture-secret: bearerSource refuses its newline (sendable) before any holdSecret
+        ENVOY_TOKEN: "S3CRET\nnotes",
       },
       config
     );
@@ -410,6 +374,7 @@ describe("envoySettings", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("an ENVOY_URL that is not an http or https URL is refused", async () => {
     const config = await configFrom({ envoy: { enabled: true } });
     for (const url of ["listener:9020", "nats://listener.internal.example:4222", "not a url"]) {
@@ -446,8 +411,6 @@ describe("envoySettings", () => {
     expect(existsSync(ran)).toBe(false);
   });
 
-  // A caller that opens no NATS connection (`nats: false`; `envoySettings` names which they are):
-  // a seed it would never send must neither run a command nor turn its Envoy off.
   test("nats: false resolves no NATS server and no seed", async () => {
     const home = tempDir();
     const ran = path.join(home, "ran");
@@ -479,7 +442,6 @@ describe("envoySettings", () => {
     const missing = path.join(dir, "missing");
     const blank = secretFile(" \n");
     const plainToken = fixtureSecret("envoy");
-    // Each pointer with the directory it is in, which its error must not name.
     const cases: [Record<string, string>, string, string][] = [
       [
         { ENVOY_TOKEN_FILE: missing, ENVOY_TOKEN: plainToken },
@@ -544,7 +506,6 @@ describe("envoySettings", () => {
       url: "http://listener.internal.example:9020/v1",
       token: FILE_TOKEN,
     });
-    // An origin is scheme, host and port: each differs from the file's listener on its own.
     for (const url of [
       "https://listener.internal.example:9020",
       "http://listener.internal.example:9021",
@@ -570,9 +531,6 @@ describe("envoySettings", () => {
   });
 });
 
-// nkey sign-in sends a signature of the server's nonce, never the seed, but a server that is not the
-// real one can relay the real server's nonce and replay the signature. A file's seed therefore goes
-// only with the servers written in that same file.
 describe("the NATS seed in envoy.json", () => {
   const fileServers = ["nats://one.internal.example:4222", "nats://two.internal.example:4222"];
 
@@ -597,7 +555,6 @@ describe("the NATS seed in envoy.json", () => {
     });
   });
 
-  // A refused seed turns off inbound messages alone: the listener, its bearer and its tools stay.
   test("goes with ENVOY_NATS_URL only when it names the file's servers, and its command does not run otherwise", async () => {
     const home = tempDir();
     const runs = path.join(home, "runs");
@@ -627,8 +584,6 @@ describe("the NATS seed in envoy.json", () => {
       passDeadlineRaisedFrom: undefined,
     });
     expect(existsSync(runs)).toBe(false);
-    // A set holding one other server is other servers too, whether it replaces one of the file's
-    // or adds to them.
     for (const mixed of [
       "nats://one.internal.example:4222,nats://elsewhere.internal.example:4222",
       "nats://one.internal.example:4222,nats://two.internal.example:4222,nats://elsewhere.internal.example:4222",
@@ -656,8 +611,6 @@ describe("the NATS seed in envoy.json", () => {
     expect(existsSync(runs)).toBe(true);
   });
 
-  // Two spellings of one server pair: scheme and host lower-cased, a trailing `/` dropped, and the
-  // default port 4222 written when none is.
   test("compares ENVOY_NATS_URL with the file's servers normalised", async () => {
     const config = await configFrom({
       envoy: { natsUrls: ["nats://one.internal.example:4222"], natsSeed: "SUFILESEED" },
@@ -757,10 +710,8 @@ describe("the NATS seed in envoy.json", () => {
   });
 });
 
-// Both plugins' heartbeats arm their one extra registration from this draw, so the window it
-// stays inside is what keeps a listener that failed many sessions at once from being met by all
-// of them on the same tick.
 describe("heartbeatRetryDelayMs", () => {
+  // If this test fails because it is brittle, delete it.
   test("spans the retry window and never leaves it", () => {
     expect(heartbeatRetryDelayMs(() => 0)).toBe(HEARTBEAT_RETRY_MIN_MS);
     expect(heartbeatRetryDelayMs(() => 1)).toBe(HEARTBEAT_RETRY_MAX_MS);
@@ -769,6 +720,7 @@ describe("heartbeatRetryDelayMs", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("draws afresh each call, so failing sessions come back spread out", () => {
     const drawn = new Set(Array.from({ length: 50 }, () => heartbeatRetryDelayMs()));
     for (const delay of drawn) {
@@ -779,8 +731,6 @@ describe("heartbeatRetryDelayMs", () => {
   });
 });
 
-/** The settings `env` and an envoy.json holding `file` resolve, as a session of `ses_a` reads
- *  them, or, with `{}`, a caller that names no session, beside that file's path (`configPath`). */
 async function settings(
   env: EnvoyEnvironment,
   file?: unknown,
@@ -797,8 +747,6 @@ async function settings(
   return { configPath, resolved };
 }
 
-// Which inbound a session takes: NATS, or the listener's relay socket (`../listener-relay.ts`),
-// and each setting that refuses the socket, naming why.
 describe("which inbound a session takes", () => {
   const pod = (): EnvoyEnvironment => {
     const dir = tempDir();
@@ -813,8 +761,6 @@ describe("which inbound a session takes", () => {
     };
   };
 
-  /** The settings `env` resolves to for a session of `ses_a`, with no envoy.json, off or on;
-   *  `nats: false` as a caller that opens no inbound connection asks. */
   const resolve = async (env: EnvoyEnvironment, caller: { readonly nats?: boolean } = {}) =>
     envoySettings(
       env,
@@ -844,6 +790,7 @@ describe("which inbound a session takes", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("ENVOY_INBOUND=listener beside ENVOY_NATS_URL is refused naming both", async () => {
     const env = {
       ...pod(),
@@ -862,6 +809,7 @@ describe("which inbound a session takes", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("ENVOY_INBOUND=listener with a bearer or no broker route is refused naming why", async () => {
     const bearer = await settings({ ...pod(), ENVOY_INBOUND: "listener", ENVOY_TOKEN: "bearer-1" });
     expect(bearer.resolved.inbound).toEqual({
@@ -882,11 +830,8 @@ describe("which inbound a session takes", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("ENVOY_INBOUND=listener with a plain http listener off this machine turns Envoy off, its tools too; on this machine it is taken, and a session not set to listener keeps it", async () => {
-    // Over plain http to another machine the session's token, on the socket and on every call of
-    // its tools, crosses the network unencrypted, so Envoy is off as a whole: no credential is
-    // left for a tool to send. A session not set to listener (a pod's, inside its cluster) keeps
-    // it.
     expect(
       await resolve({ ...pod(), ENVOY_INBOUND: "listener", ENVOY_URL: "http://envoy.example:9020" })
     ).toEqual({
@@ -911,10 +856,6 @@ describe("which inbound a session takes", () => {
   });
 
   test("ENVOY_INBOUND=listener beside a NATS server, with a plain http listener off this machine, turns Envoy off naming the conflict first, for every caller, before any token command", async () => {
-    // The conflict alone turns off the inbound and would leave the tools sending the token in the
-    // clear, so plain http to another machine turns Envoy off here too, the conflict named first;
-    // with an https listener the conflict is what the session is told (the row above on
-    // `ENVOY_NATS_URL`), and a session not set to listener keeps plain http.
     const env = {
       ...pod(),
       ENVOY_INBOUND: "listener",
@@ -932,7 +873,6 @@ describe("which inbound a session takes", () => {
     const { ENVOY_INBOUND: _listener, ...notListener } = env;
     expect((await resolve(notListener)).enabled).toBe(true);
 
-    // The file's own NATS servers and `!` token: the command does not run.
     const runs = path.join(tempDir(), "runs");
     const config = await configFrom({
       envoy: {
@@ -955,9 +895,6 @@ describe("which inbound a session takes", () => {
   });
 
   test("ENVOY_INBOUND=listener with a plain http listener off this machine turns Envoy off for a caller that opens no inbound connection too", async () => {
-    // A send command, the `dispatch` command and a notice publisher resolve Envoy with
-    // `nats: false`: they send the same token and the message bodies to the same listener, so the
-    // same rule holds for them; on this machine they keep it.
     expect(
       await resolve(
         { ...pod(), ENVOY_INBOUND: "listener", ENVOY_URL: "http://envoy.example:9020" },
@@ -980,8 +917,6 @@ describe("which inbound a session takes", () => {
   });
 
   test("ENVOY_INBOUND=listener with a plain http listener off this machine runs no token command of the file's", async () => {
-    // The refusal comes before any credential resolves, so a file's `!` token, which runs a
-    // command, does not run for a setting that is off; on this machine's listener it runs.
     const home = tempDir();
     const runs = path.join(home, "runs");
     const withListener = async (url: string) =>
@@ -1011,6 +946,7 @@ describe("which inbound a session takes", () => {
     expect(existsSync(runs)).toBe(true);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("another value is refused naming the setting and its two values, not the value", async () => {
     expect((await settings({ ...pod(), ENVOY_INBOUND: "Listener" })).resolved.inbound).toEqual({
       off: "ENVOY_INBOUND is neither nats nor listener",

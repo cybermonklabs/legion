@@ -126,6 +126,8 @@
 // The pass reads Postgres, the CI bucket and GitHub, and writes the CI bucket and head stamps.
 // It holds no lease of its own. Lease names the one a caller's loop runs it under, so one
 // process's pass is what the App's budget pays for in a period however many processes run.
+//
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-7179
 package cireconcile
 
 import (
@@ -391,10 +393,21 @@ func (s *stop) endedThe(what string) error {
 // githubapp.Client's own read before every request does: the limits are the database's, and
 // GitHub still answers each process's requests with the limit.
 func (r *Reconciler) limited(ctx context.Context, under ...string) *stop {
+	return r.limitedBy(ctx, (*ratelimit.Store).InForce, under)
+}
+
+// queryLimited is limited before a GraphQL query: a limit made of REST primary limits alone, which
+// GitHub counts apart from GraphQL points, holds none (ratelimit.Store.SharedInForce), as it holds
+// none of githubapp.Client's own queries.
+func (r *Reconciler) queryLimited(ctx context.Context, under ...string) *stop {
+	return r.limitedBy(ctx, (*ratelimit.Store).SharedInForce, under)
+}
+
+func (r *Reconciler) limitedBy(ctx context.Context, read func(*ratelimit.Store, context.Context, ...string) (ratelimit.Limit, bool, error), under []string) *stop {
 	if r.Limits == nil {
 		return nil
 	}
-	limit, found, err := r.Limits.InForce(ctx, under...)
+	limit, found, err := read(r.Limits, ctx, under...)
 	if err != nil {
 		r.Logger.Warn("ci reconcile did not read the shared GitHub rate limits", "scopes", under, "error", err)
 		return nil

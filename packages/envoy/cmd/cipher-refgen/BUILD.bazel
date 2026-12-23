@@ -25,7 +25,7 @@ go_binary(
 
 go_test(
     name = "cipher-refgen_test",
-    size = "medium",
+    size = "small",
     srcs = [
         "auth_test.go",
         "codes_test.go",
@@ -34,17 +34,10 @@ go_test(
         "recorder_test.go",
         "routes_test.go",
     ],
-    # It parses the non-test Go files of the packages its pages name and of every Envoy package
-    # they import (source.go, codes.go), from the module's directory: the module's go_tree, every
-    # non-test Go file of it and every file its packages embed, so a change to a test file, or to
-    # a document no package embeds, does not run it.
-    data = [
-        "//packages/envoy:go_tree",  # keep
-    ],
+    data = glob(["testdata/**"]),
     embed = [":cipher-refgen_lib"],
 )
 
-# Dispatch's API tests read the exported refusal fixture instead of the source tree.
 exports_files(
     ["testdata/refusals.json"],
     visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],

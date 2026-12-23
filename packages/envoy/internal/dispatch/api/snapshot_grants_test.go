@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -15,26 +17,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// snapshotReader is a full member who reads every public project and is listed on none: the
-// reader each test below takes a project from between the sight gate's read of what it sees and
-// the snapshot its route reads its rows in.
 const snapshotReader = "bob@example.com"
 
-// viewerReadKey marks, on a statement's context, a read of what a caller sees (isViewerResolve).
 type viewerReadKey struct{}
 
-// afterTheViewerRead is a tracer that runs act once, the first time after armed is set that a read
-// of what a caller sees returns (isViewerResolve): the sight gate's read, which every route makes
-// before its body is read and before its handler opens any snapshot. act runs in the test's own
-// goroutine, the one that serves the request, so it may write through the server and fail t.
 type afterTheViewerRead struct {
 	armed atomic.Bool
 	ran   atomic.Bool
 	act   func()
+	reads atomic.Int64
 }
 
 func (h *afterTheViewerRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if isViewerResolve(data.SQL) {
+		h.reads.Add(1)
 		return context.WithValue(ctx, viewerReadKey{}, true)
 	}
 	return ctx
@@ -47,8 +43,17 @@ func (h *afterTheViewerRead) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ p
 	}
 }
 
-// takeProjectFromTheReader makes project private, with the test's person as its owner, so the
-// snapshot reader, listed on no project, no longer reads it.
+func requireTwoViewerReads(t *testing.T, served *server, hook *afterTheViewerRead, what string, send func() int) {
+	t.Helper()
+	awaitBackgroundWrites(t, served)
+	before := hook.reads.Load()
+	code := send()
+	awaitBackgroundWrites(t, served)
+	if reads := hook.reads.Load() - before; reads != 2 {
+		t.Errorf("%s (status %d) read what its caller sees %d times, want 2: the gate's and its snapshot's", what, code, reads)
+	}
+}
+
 func takeProjectFromTheReader(t *testing.T, database *store.Store, broker *events.Broker, project string) {
 	t.Helper()
 	ctx := context.Background()
@@ -69,7 +74,6 @@ func takeProjectFromTheReader(t *testing.T, database *store.Store, broker *event
 	}
 }
 
-// seedSnapshotReader records the snapshot reader as a full member.
 func seedSnapshotReader(t *testing.T, database *store.Store) {
 	t.Helper()
 	seedExec(t, database, "the snapshot reader, a full member", `
@@ -131,6 +135,9 @@ func TestADeliveryRankHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 					t.Fatalf("control: %s as %s, who reads %s: %d %s, want the lender %s in the answer",
 						path, brokerTestPerson, privateTestProject, owner.Code, owner.Body.String(), lender)
 				}
+				requireTwoViewerReads(t, rig.served, hook, path+" as "+brokerTestPerson, func() int {
+					return rig.asPerson(t, http.MethodPost, path, body).Code
+				})
 			})
 		}
 	}
@@ -174,6 +181,65 @@ func TestAControllerReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot(t *testing.T)
 			if owner := rig.readController(t, brokerTestProject); owner.Session == nil || *owner.Session != after {
 				t.Fatalf("control: %s's read of the controller answers %+v, want the binding %s", brokerTestPerson, owner, after)
 			}
+			requireTwoViewerReads(t, rig.served, hook, path+" as "+brokerTestPerson, func() int {
+				return rig.asPerson(t, http.MethodGet, path, nil).Code
+			})
 		})
+	}
+}
+
+// TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld: snapshotViewerOf reads what the request's
+// caller sees again, on the snapshot it is given, and answers that person's own read, which no
+// project the caller lost since the gate's read is in. A project-scoped credential's write keeps
+// the project its token lists on the context (holdListedProject, R-35), so the holds behind it
+// (viewerFrom) read that project as the gate's read held it; a request with no hold holds none. A
+// viewer held for no credential is answered as it stands, with no read; a context that carries no
+// read, and a carried read that failed, fail closed.
+func TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	seedSnapshotReader(t, rig.database)
+	takeProjectFromTheReader(t, rig.database, rig.deps.Events, privateTestProject)
+	reader := model.BrowserActor(snapshotReader)
+	read := func(hold bool) (model.Viewer, model.Viewer) {
+		t.Helper()
+		ctx := withRequestViewer(context.Background(), reader)
+		gate, err := rig.served.requestViewer(ctx)
+		if err != nil {
+			t.Fatalf("the gate's read of %s: %v", snapshotReader, err)
+		}
+		if hold {
+			holdListedProject(ctx, gate, privateTestProject)
+		}
+		ctx, own, err := snapshotViewerOf(ctx, rig.database.Pool)
+		if err != nil {
+			t.Fatalf("the snapshot's read of %s: %v", snapshotReader, err)
+		}
+		held, carried := viewerFrom(ctx)
+		if !carried {
+			t.Fatalf("the context the snapshot's read answers carries no read")
+		}
+		return own, held
+	}
+	own, held := read(true)
+	if slices.Contains(own.Sees, privateTestProject) || !slices.Contains(own.Sees, brokerTestProject) {
+		t.Errorf("the snapshot's read answers %v, want %s's own read: %s and not %s", own.Sees, snapshotReader, brokerTestProject, privateTestProject)
+	}
+	if !slices.Contains(held.Sees, privateTestProject) {
+		t.Errorf("the holds behind a token's write read %v after the snapshot's read, want the listed %s kept (R-35)", held.Sees, privateTestProject)
+	}
+	if _, unheld := read(false); slices.Contains(unheld.Sees, privateTestProject) {
+		t.Errorf("control: a request that holds no project reads %v after the snapshot's read, want no %s", unheld.Sees, privateTestProject)
+	}
+	stands := model.Viewer{Sees: []string{brokerTestProject}, AnyPrivate: true}
+	if _, viewer, err := snapshotViewerOf(withHeldViewer(context.Background(), stands), nil); err != nil || !slices.Equal(viewer.Sees, stands.Sees) {
+		t.Errorf("a held viewer answers %v, %v, want %v as it stands, read on nothing", viewer.Sees, err, stands.Sees)
+	}
+	if _, _, err := snapshotViewerOf(context.Background(), rig.database.Pool); !errors.Is(err, errNoRequestViewer) {
+		t.Errorf("a context that carries no read answers %v, want %v", err, errNoRequestViewer)
+	}
+	mismatched := withRequestViewer(withRequestViewer(context.Background(), reader), model.BrowserActor(brokerTestPerson))
+	if _, _, err := snapshotViewerOf(mismatched, rig.database.Pool); !errors.Is(err, errViewerCallerMismatch) {
+		t.Errorf("a carried read that failed answers %v, want %v", err, errViewerCallerMismatch)
 	}
 }
