@@ -150,6 +150,16 @@ test("an unbound pull request keeps its source identity in the event and work re
   ).toBe(false);
 });
 
+test("Dispatch assigns the obligation of a report, not the worker", async () => {
+  const fixtures = await Bun.file(
+    new URL("../fixtures/engine-requests/requests.json", import.meta.url)
+  ).json();
+  const [report] = fixtures.EngineWorkReportRequest;
+  const validate = validator("engine-requests", "EngineWorkReportRequest");
+  expect(validate({ ...report, obligation_id: id })).toBe(false);
+  expect(validate(report), ajv.errorsText(validate.errors)).toBe(true);
+});
+
 for (const [file, source] of [
   ["requests", "engine-requests"],
   ["answers", "engine-requests"],

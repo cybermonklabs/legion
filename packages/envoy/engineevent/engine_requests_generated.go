@@ -246,7 +246,6 @@ type EngineWorkReportRequest struct {
 	AuthorityEpoch   *int64               `json:"authority_epoch"`
 	SessionRequestID UUID                 `json:"session_request_id"`
 	SessionAttempt   *UUID                `json:"session_attempt"`
-	ObligationID     UUID                 `json:"obligation_id"`
 	Outcome          string               `json:"outcome"`
 	WorkRound        int64                `json:"work_round"`
 	Summary          string               `json:"summary"`

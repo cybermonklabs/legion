@@ -578,7 +578,6 @@
         "authority_epoch",
         "session_request_id",
         "session_attempt",
-        "obligation_id",
         "outcome",
         "work_round",
         "summary",
@@ -597,7 +596,6 @@
         "session_attempt": {
           "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/UUID" }, { "type": "null" }]
         },
-        "obligation_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
         "outcome": { "enum": ["pass", "fail", "done"] },
         "work_round": { "type": "integer", "minimum": 1 },
         "summary": { "type": "string" },
