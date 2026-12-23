@@ -592,6 +592,9 @@ type r4PreparedHistoryFixture struct {
 	// token is the id of the agent_tokens row of the credential B's seeding requests were made
 	// with (r4PreparedHistoryTokenSource).
 	token string
+	// seedStamps is, by number, the doc_update_row each version B's seeding wrote of the document
+	// stores (r4PreparedSeedStamps).
+	seedStamps map[string]string
 }
 
 // r4PreparedHistoryWrite is a stored time one watched operation of the historical fixture wrote:
@@ -912,6 +915,7 @@ func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness, reader r4Prep
 	fixture.historicalRows = r4PreparedHistoricalStorage(t, base, fixture)
 	base.Process.Terminate(owner)
 	base.Process.WaitExit(owner, "stop B after historical seeding")
+	fixture.seedStamps = r4PreparedSeedStamps(t, base, fixture.artifactID)
 	owedSince := map[*r4PreparedHistoryVariant]time.Time{}
 	for _, variant := range fixture.variants {
 		// The attempt is dated an hour back by a time the fixture names itself, so the value its
@@ -939,6 +943,12 @@ func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness, reader r4Prep
 	// it runs each minute, a deployment's interval, not once a day as on a quiet stack.
 	fixture.reader = r4PreparedStart(owner, h, reader, r4PreparedStackOptions{Peer: base, Label: "history-reader",
 		Env: map[string]string{"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": "1m"}})
+	// The note comes first, so the queue's fold of the document runs while the reader settles the
+	// owed attempts (r4PreparedFoldWhole).
+	noted := time.Now()
+	if err := fixture.reader.noteCompaction(ctx, fixture.artifactID); err != nil {
+		t.Fatalf("%s: %v", reader.Name, err)
+	}
 	receipts := map[*r4PreparedHistoryVariant][]int64{}
 	for _, variant := range fixture.variants {
 		r4PreparedPoll(t, reader.Name+" settling the owed attempt of "+variant.name, r4PreparedWait, func() (string, bool) {
@@ -962,9 +972,156 @@ func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness, reader r4Prep
 			fixture.watch(t, catalog, operation, settling, "events", event(id), "created_at")
 		}
 	}
+	r4PreparedFoldWhole(t, fixture.reader, fixture.artifactID, noted)
 	r4PreparedHistoryFixtures[key] = fixture
 	ready = true
 	return fixture
+}
+
+// r4PreparedSeedStamps is, by number, the doc_update_row each version B's seeding wrote of
+// artifactID stores, read once B has stopped and before any reader starts. Each is then still the
+// xmin of the doc_updates row standing at its version's head_version (RenderStampValues,
+// docs/render_stamp.go:38-47 at B 222d669e and H), and a stamp that is not fails the fixture by
+// name. A compaction folds and deletes doc_updates rows and writes no version row
+// (writeCompaction, docs/compaction.go:246-306), so the stamps stay what the seed stored.
+func r4PreparedSeedStamps(t *testing.T, s *r4PreparedStack, artifactID string) map[string]string {
+	t.Helper()
+	rows, err := s.Pool.Query(context.Background(), `
+		select v.number::text, v.doc_update_row,
+			(select u.xmin::text from doc_updates u where u.artifact_id = v.artifact_id and u.version = v.head_version)
+		from artifact_versions v where v.artifact_id = $1 order by v.number`, artifactID)
+	if err != nil {
+		t.Fatalf("read the render stamps B's seeding wrote of %s: %v", artifactID, err)
+	}
+	defer rows.Close()
+	stamps := map[string]string{}
+	for rows.Next() {
+		var number string
+		var stored, head *string
+		if err := rows.Scan(&number, &stored, &head); err != nil {
+			t.Fatalf("scan a render stamp B's seeding wrote of %s: %v", artifactID, err)
+		}
+		if stored == nil || head == nil || *stored != *head {
+			t.Fatalf("B's seeded version %s of %s stores doc_update_row %v, not the xmin %v of the doc_updates row at its head", number, artifactID, r4PreparedNullable(stored), r4PreparedNullable(head))
+		}
+		stamps[number] = *stored
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the render stamps B's seeding wrote of %s: %v", artifactID, err)
+	}
+	if len(stamps) == 0 {
+		t.Fatalf("B's seeding wrote no version of %s", artifactID)
+	}
+	return stamps
+}
+
+// r4PreparedNullable is a nullable text as a failure names it.
+func r4PreparedNullable(v *string) string {
+	if v == nil {
+		return "null"
+	}
+	return *v
+}
+
+// r4PreparedFoldWhole waits until s's compaction queue has folded the historical document
+// artifactID whole: doc_updates holds one row of it at or below its head and doc_compaction_owed
+// no longer names it. s noted the document at noted (noteCompaction), and every seeded row
+// predates s's registration, since B stopped before s started, so the queue's first check,
+// compactTail after the note (compactionQueue.note, docs/compaction_queue.go:46 and :302-308 at B
+// 222d669e and H), finds every row older than the tail. With 16 rows after the first that check
+// finds the document due (checkCompaction, compaction_queue.go:22 and :107), folds every row into
+// the newest (the tail rule, compaction.go:40-51) and takes the document off the list
+// (writeCompaction, :302-306). s writes no row of the document before a case does, so no eviction
+// folds it, and the stack holds the sweep's lease (identifierCompactionSweepLease), so no other
+// compaction comes between. So both readers' anchor-refresh windows open on the same stored state,
+// whatever the age of either fixture's rows by then (r4PreparedAwaitFold).
+func r4PreparedFoldWhole(t *testing.T, s *r4PreparedStack, artifactID string, noted time.Time) {
+	t.Helper()
+	err := r4PreparedAwaitFold(identifierRealDrainClock(t), noted, func() (r4PreparedFoldReading, error) {
+		var reading r4PreparedFoldReading
+		reading.unfoldable = identifierUnfoldableRooms(s.Process.Output.Lines(identifierUnfoldableMessage))[artifactID]
+		err := s.Pool.QueryRow(context.Background(), `
+			select (select count(*) from doc_updates u where u.artifact_id = $1 and u.version <= coalesce(
+					(select c.ceiling from doc_checkpoints c where c.artifact_id = $1),
+					(select max(m.version) from doc_updates m where m.artifact_id = $1), 0)),
+				exists (select 1 from doc_compaction_owed where artifact_id = $1)`, artifactID).Scan(&reading.rows, &reading.owed)
+		return reading, err
+	})
+	if err != nil {
+		t.Fatalf("%s fold of the historical document %s: %v", s.Role, artifactID, err)
+	}
+}
+
+// r4PreparedFoldReading is one reading of the historical document for r4PreparedAwaitFold: its
+// doc_updates rows at or below its head, whether doc_compaction_owed names it, and when the reader
+// last logged that its rows do not fold (identifierUnfoldableMessage), zero where it never did.
+type r4PreparedFoldReading struct {
+	rows       int
+	owed       bool
+	unfoldable time.Time
+}
+
+// r4PreparedAwaitFold reads the document (read), asking again by clock, until it is folded whole:
+// one row at or below its head and no doc_compaction_owed entry. It answers the failure, naming
+// the last reading, of a read that failed, of a reading that names the room unfoldable, or of the
+// first reading past noted plus identifierCompactTail plus identifierCompactionGrace, the queue's
+// retry backoff cap (compaction_queue.go:46 at B 222d669e and H).
+func r4PreparedAwaitFold(clock identifierDrainClock, noted time.Time, read func() (r4PreparedFoldReading, error)) error {
+	bound := noted.Add(identifierCompactTail + identifierCompactionGrace)
+	var failed error
+	clock.until("the historical document folded whole, or "+identifierCompactionMoment(bound)+" to pass", func() bool {
+		reading, err := read()
+		switch {
+		case err != nil:
+			failed = fmt.Errorf("read the document's rows: %w", err)
+		case !reading.unfoldable.IsZero():
+			failed = fmt.Errorf("the reader logged at %s that the document's rows do not fold, so its compaction leaves them as stored", identifierCompactionMoment(reading.unfoldable))
+		case reading.rows == 1 && !reading.owed:
+			return true
+		case clock.now().After(bound):
+			failed = fmt.Errorf("not folded whole by %s, the note plus compactTail plus the %s grace: doc_updates rows at or below the head=%d, doc_compaction_owed names it=%t",
+				identifierCompactionMoment(bound), identifierCompactionGrace, reading.rows, reading.owed)
+		default:
+			return false
+		}
+		return true
+	})
+	return failed
+}
+
+// TestIdentifierR4PreparedFoldWaitEndsOnTheWholeFold holds the historical fixture's fold wait
+// (r4PreparedAwaitFold): it ends once the document holds one row and no owed entry, and fails,
+// named, where the owed entry or the unfolded rows stand past the note plus compactTail plus the
+// grace, or where the reader logged the room unfoldable.
+func TestIdentifierR4PreparedFoldWaitEndsOnTheWholeFold(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		readings []r4PreparedFoldReading
+		fails    string
+	}{
+		"folded-at-the-queue-check":    {readings: []r4PreparedFoldReading{{rows: 26, owed: true}, {rows: 26, owed: true}, {rows: 1}}},
+		"rows-unfolded-past-bound":     {readings: []r4PreparedFoldReading{{rows: 26, owed: true}}, fails: "not folded whole by"},
+		"owed-entry-left-past-bound":   {readings: []r4PreparedFoldReading{{rows: 1, owed: true}}, fails: "doc_compaction_owed names it=true"},
+		"a-partial-fold-past-bound":    {readings: []r4PreparedFoldReading{{rows: 3, owed: true}}, fails: "doc_updates rows at or below the head=3"},
+		"logged-unfoldable-at-once":    {readings: []r4PreparedFoldReading{{rows: 26, owed: true, unfoldable: identifierCompactionTestStart}}, fails: "do not fold"},
+		"one-row-with-no-owed-at-once": {readings: []r4PreparedFoldReading{{rows: 1}}},
+	} {
+		now, clock := identifierCompactionTestClock(identifierCompactionTestStart, 10*time.Second)
+		reads := 0
+		err := r4PreparedAwaitFold(clock, identifierCompactionTestStart, func() (r4PreparedFoldReading, error) {
+			reading := c.readings[min(reads, len(c.readings)-1)]
+			reads++
+			return reading, nil
+		})
+		switch {
+		case c.fails == "" && err != nil:
+			t.Errorf("%s: the wait must end on the whole fold: %v", name, err)
+		case c.fails != "" && (err == nil || !strings.Contains(err.Error(), c.fails)):
+			t.Errorf("%s: the wait must fail naming %q, got %v", name, c.fails, err)
+		case c.fails == "not folded whole by" && !now.After(identifierCompactionTestStart.Add(identifierCompactTail+identifierCompactionGrace)):
+			t.Errorf("%s: the wait failed at %s, before its bound", name, now)
+		}
+	}
 }
 
 // r4PreparedHistoryIDForms are broadcast session ids no listener holds a session for: the lone CR
@@ -2305,6 +2462,9 @@ type r4PreparedRefreshSources struct {
 	// versions is, by its number, each version of the document read whole after the edit
 	// (r4PreparedObserveVersions).
 	versions map[string]r4PreparedVersionStamp
+	// seeded is, by number, the doc_update_row each version the fixture's seed wrote stores
+	// (r4PreparedHistoryFixture.seedStamps).
+	seeded map[string]string
 }
 
 // r4PreparedVersionStamp is one version row read whole: its key on its observation's table, and
@@ -2559,9 +2719,12 @@ marks:
 // which looks the pair up before any window): a value one second off its own side's source, or
 // another of its own side's rows', binds through no source. The document_token of the version row
 // B's window wrote binds to each side's own stored tree (r4PreparedDocumentTokenCheck), in the
-// window and in the versions read whole after it. Each version's doc_update_row in that read binds
-// to its own side's stamp, read by the same statement (identifierRenderStampOwn): a transaction id
-// of each side's own database, not a serial.
+// window and in the versions read whole after it. In that read, the doc_update_row of each version
+// the window wrote binds to its own side's stamp, read by the same statement
+// (identifierRenderStampOwn): a transaction id of each side's own database, not a serial. The
+// doc_update_row of each version B's seeding wrote binds to the value its own side's seed stored
+// (r4PreparedSeedStamps): the fixture folded the rows those stamps name (r4PreparedFoldWhole),
+// and a compaction writes no version row.
 func r4PreparedRefreshBindings(cfg *r4ComparisonConfig, b, h r4PreparedRefreshSources) {
 	if cfg.IDBinder == nil {
 		cfg.IDBinder = newIdentifierIDBinder()
@@ -2601,14 +2764,71 @@ func r4PreparedRefreshBindings(cfg *r4ComparisonConfig, b, h r4PreparedRefreshSo
 	}
 	for number, left := range b.versions {
 		right := h.versions[number]
+		lSeed, lSeeded := b.seeded[number]
+		rSeed, rSeeded := h.seeded[number]
 		cfg.TableTimestamps[fmt.Sprintf("table:%s[%s].doc_update_row", r4PreparedVersionsTable, left.key)] = identifierTimestampBinding{Derived: func(path string, l, r any, _ func(left, right any) error, res *identifierComparisonResult) {
 			lImage, rImage := map[string]any{"doc_update_row": l}, map[string]any{"doc_update_row": r}
-			if identifierRenderStampOwn(lImage, left.stamp) && identifierRenderStampOwn(rImage, right.stamp) {
+			switch {
+			case lSeeded != rSeeded:
+				res.differ(path+" is a version one side's seed wrote and the other's did not", identifierGeneratedFact("render-stamp", path, "version seeded on one side alone", l, r))
+			case lSeeded:
+				if l == lSeed && r == rSeed {
+					res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "render-stamp", Source: "each side's own seed's stored doc_update_row, read before its reader started"})
+					return
+				}
+				res.differ(path+" is not the doc_update_row its own side's seed stored", identifierGeneratedFact("render-stamp", path, "doc_update_row is not its own side's seeded stamp", l, r))
+			case identifierRenderStampOwn(lImage, left.stamp) && identifierRenderStampOwn(rImage, right.stamp):
 				res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "render-stamp", Source: "xmin of each side's own head doc_updates row, read by the same statement"})
-				return
+			default:
+				res.differ(path+" is not the xmin of its own side's head doc_updates row", identifierGeneratedFact("render-stamp", path, "doc_update_row is not its own side's head doc_updates row", l, r))
 			}
-			res.differ(path+" is not the xmin of its own side's head doc_updates row", identifierGeneratedFact("render-stamp", path, "doc_update_row is not its own side's head doc_updates row", l, r))
 		}}
+	}
+}
+
+// TestIdentifierR4PreparedRefreshStampsBindToTheirOwnSide holds anchor-refresh's doc_update_row
+// bindings (r4PreparedRefreshBindings): a version each side's seed wrote, whose head row the
+// fixture's fold deleted, binds to the value its own side's seed stored and to nothing else, the
+// other side's seeded value among it; the version the window wrote binds to the xmin of its own
+// side's head row; and a version one side alone seeded differs.
+func TestIdentifierR4PreparedRefreshStampsBindToTheirOwnSide(t *testing.T) {
+	t.Parallel()
+	b := r4PreparedRefreshSources{
+		versions: map[string]r4PreparedVersionStamp{"1": {key: "artifact_id=a-b,number=1"}, "3": {key: "artifact_id=a-b,number=3", stamp: "9100"}},
+		seeded:   map[string]string{"1": "800"},
+	}
+	h := r4PreparedRefreshSources{
+		versions: map[string]r4PreparedVersionStamp{"1": {key: "artifact_id=a-h,number=1"}, "3": {key: "artifact_id=a-h,number=3", stamp: "9700"}},
+		seeded:   map[string]string{"1": "820"},
+	}
+	judge := func(b, h r4PreparedRefreshSources, number string, l, r any) identifierComparisonResult {
+		var cfg r4ComparisonConfig
+		r4PreparedRefreshBindings(&cfg, b, h)
+		path := fmt.Sprintf("table:%s[%s].doc_update_row", r4PreparedVersionsTable, b.versions[number].key)
+		var res identifierComparisonResult
+		cfg.TableTimestamps[path].Derived(path, l, r, nil, &res)
+		return res
+	}
+	for name, c := range map[string]struct {
+		number string
+		l, r   any
+		equal  bool
+	}{
+		"seeded-each-its-own":           {"1", "800", "820", true},
+		"seeded-off-its-own-seed":       {"1", "801", "820", false},
+		"seeded-the-other-sides-value":  {"1", "800", "800", false},
+		"window-written-each-its-xmin":  {"3", "9100", "9700", true},
+		"window-written-off-its-xmin":   {"3", "9100", "9701", false},
+		"window-written-a-seeded-value": {"3", "800", "820", false},
+	} {
+		if res := judge(b, h, c.number, c.l, c.r); (len(res.Differences) == 0) != c.equal {
+			t.Errorf("%s: equal=%t, want %t: %v", name, len(res.Differences) == 0, c.equal, res.Differences)
+		}
+	}
+	oneSided := h
+	oneSided.seeded = map[string]string{}
+	if res := judge(b, oneSided, "1", "800", ""); len(res.Differences) == 0 {
+		t.Error("a version one side alone seeded must differ")
 	}
 }
 
@@ -2687,6 +2907,7 @@ func r4PreparedHistoryCheck(t *testing.T, name string, fixture *r4PreparedHistor
 		// read whole: the versions the fixture's seeding wrote are in no window, and the reader's
 		// start and sweeps can rewrite them.
 		refreshed.versions = r4PreparedObserveVersions(t, obs, head, fixture.artifactID)
+		refreshed.seeded = fixture.seedStamps
 	}
 	for _, variant := range fixture.variants {
 		label := "historical/" + name + "/" + variant.name
