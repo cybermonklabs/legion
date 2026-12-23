@@ -15,16 +15,19 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -1278,6 +1281,117 @@ func requireTheKeywordFallbackRecorded(t *testing.T, hedgeAfter time.Duration) {
 		requireRecord(t, record, searchOutcomeTimedOut, http.StatusServiceUnavailable, fellBack)
 	})
 }
+
+// A search at a cut that a statement before its meaning statement ended read no vector, so its
+// record names no vector set, no embedder and no text_version, and no fallback reason: no keyword
+// read runs after a statement the search's one deadline ended (runMeaningSearchWithFallback). It
+// answers 503 SEARCH_TIMEOUT naming the server's whole bound at a cut. In one row the progress read
+// ends it: the search names its project, so it reads the fill's progress first, and with the
+// fill's table held that read waits until what is left of a 150 ms deadline ends it with 57014,
+// before its own 200 ms lock bound would (embeddingProjectKeysFilledLockWait); where a setting
+// before the read ran the deadline out first, that setting ends the search, with the same answer.
+// In the second the search's own deadline ends the pipeline that records the transaction's
+// deadline, and in the third the lone setting of the meaning statement's share that queryWithin
+// runs before its pipeline: the tracer holds that statement until the search's context has ended
+// (searchDeadline), so pgx sends none of it. Those two rows run on a fake clock that stands still,
+// under a whole bound past the run, so no setup, however slow, ends the search before the tracer
+// holds its statement: the test waits until it does, and fails at once on a search that answers
+// first, then moves the clock to the search's deadline.
+func TestASearchAtACutEndedBeforeItsMeaningStatementRecordsNoVectorSet(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		whole   time.Duration
+		project bool
+		hold    string
+		held    *heldUntilTheDeadline
+	}{
+		{name: "the progress read", whole: 150 * time.Millisecond, project: true,
+			hold: "lock table embeddings_project_key_backfill in access exclusive mode"},
+		{name: "the record of the transaction's deadline", whole: pastTheRun,
+			held: newHeldUntilTheDeadline(func(sql string) bool { return sql == searchDeadlineSetting(pastTheRun) })},
+		{name: "the lone setting of the meaning statement's share", whole: pastTheRun,
+			held: newHeldUntilTheDeadline(func(sql string) bool {
+				_, share := renderedValue(searchShareLeft, sql)
+				return share
+			})},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const project = "NOVEC"
+			options := testServerOptions{cutStatementBound: row.whole}
+			var fake *clocktest.Fake
+			if row.held != nil {
+				fake = clocktest.New(time.Now())
+				options.tracer, options.clock = row.held, fake
+			}
+			w := newSearchAtCutWorldWith(t, options, project, "Tend the herb garden", "The gardener's notes.")
+			cut := w.cut(t)
+			w.fill(t, cut)
+			query := url.Values{"q": {searchAtCutQuery}}
+			if row.project {
+				query.Set("project", project)
+			}
+			if row.hold != "" {
+				defer holdLock(t, w.database, row.hold)()
+			}
+			answered := serveRequest(t, w.handler, http.MethodGet, withAsOf(t, "/api/v1/search/results?"+query.Encode(), cut), nil, "alice")
+			if row.held != nil {
+				awaitReadHeld(t, row.held.reached, answered, "the tracer to hold the row's statement")
+				fake.Advance(row.whole + 2*searchTransactionMargin)
+			}
+			answer := testwait.Receive(t, "the search at the cut to answer", answered)
+			requireSearchTimedOut(t, answer, row.whole, w.issue)
+			w.served.detached.Wait()
+			record := oneSearchRecord(t, w.database, "words = $1", searchAtCutQuery)
+			if record.Embedder != nil || record.TextVersion != nil || record.FallbackReason != nil || record.Status != searchOutcomeTimedOut {
+				t.Errorf("the search records the embedder %q, a text_version (%t), the fallback reason %q and the status %s; "+
+					"want no vector set, no fallback reason and %s: it read no vector and ran no keyword read",
+					deref(record.Embedder), record.TextVersion != nil, deref(record.FallbackReason), record.Status, searchOutcomeTimedOut)
+			}
+		})
+	}
+}
+
+// heldUntilTheDeadline is a tracer that holds, once, the first statement holds names, at its start
+// or at the start of the batch that holds it, until the search's own deadline has ended its
+// context (searchDeadline), so pgx sends none of it. reached is closed once it holds one.
+type heldUntilTheDeadline struct {
+	holds   func(sql string) bool
+	reached chan struct{}
+	held    atomic.Bool
+}
+
+func newHeldUntilTheDeadline(holds func(sql string) bool) *heldUntilTheDeadline {
+	return &heldUntilTheDeadline{holds: holds, reached: make(chan struct{})}
+}
+
+func (h *heldUntilTheDeadline) hold(ctx context.Context) {
+	if h.held.CompareAndSwap(false, true) {
+		close(h.reached)
+		<-ctx.Done()
+	}
+}
+
+func (h *heldUntilTheDeadline) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if h.holds(data.SQL) {
+		h.hold(ctx)
+	}
+	return ctx
+}
+
+func (*heldUntilTheDeadline) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (h *heldUntilTheDeadline) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if data.Batch != nil && slices.ContainsFunc(data.Batch.QueuedQueries, func(queued *pgx.QueuedQuery) bool { return h.holds(queued.SQL) }) {
+		h.hold(ctx)
+	}
+	return ctx
+}
+
+func (*heldUntilTheDeadline) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (*heldUntilTheDeadline) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // searchKeywordFallbackOutcome reads the contexts as searchFallbackReason does, beside the error:
 // a keyword read that answered is ok, whatever it found and whenever; one that met the search's own

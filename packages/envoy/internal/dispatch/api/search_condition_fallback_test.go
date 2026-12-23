@@ -62,15 +62,20 @@ func newFallbackWorldTraced(t *testing.T, options testServerOptions, recorder *s
 	}
 }
 
-type firstReadAhead struct {
-	*storetest.StatementRecorder
-	by    time.Duration
-	moved atomic.Bool
-	ahead atomic.Int64
+// aheadClock is a server clock that reads the real clock ahead by what its tracer moved it. It
+// keeps the real clock's waits, so nothing in the search waits on it, and no wall-clock time passes
+// for the move.
+type aheadClock struct{ ahead atomic.Int64 }
+
+func (c *aheadClock) clock() clock.Clock {
+	return clocktest.WithNow(clock.Real(), func() time.Time { return time.Now().Add(time.Duration(c.ahead.Load())) })
 }
 
-func (d *firstReadAhead) clock() clock.Clock {
-	return clocktest.WithNow(clock.Real(), func() time.Time { return time.Now().Add(time.Duration(d.ahead.Load())) })
+type firstReadAhead struct {
+	*storetest.StatementRecorder
+	aheadClock
+	by    time.Duration
+	moved atomic.Bool
 }
 
 func (d *firstReadAhead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {

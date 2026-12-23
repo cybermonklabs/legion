@@ -613,6 +613,26 @@ func cutReadsWindowCounts(t *testing.T, database *store.Store, project string) s
 func searchStatementSent(t *testing.T, statements *statementCounter, handler http.Handler, target, cut, what string,
 	match func(sql string) bool, check func(answer displaymodel.SearchResponse) string) explaintest.Statement {
 	t.Helper()
+	sent := searchStatementAttempt(t, statements, handler, target, cut, what, match, check)
+	if sent.prepareErr != nil {
+		t.Fatalf("GET %s: its %s ended in its prepare, before its arguments were sent: %v", target, what, sent.prepareErr)
+	}
+	return sent.statement()
+}
+
+// statement leaves out the query mode the store puts in front of a bound statement's arguments
+// (store's boundArgs), which is no argument of the statement.
+func (s sentStatement) statement() explaintest.Statement {
+	args := slices.DeleteFunc(slices.Clone(s.args), func(argument any) bool {
+		_, mode := argument.(pgx.QueryExecMode)
+		return mode
+	})
+	return explaintest.Statement{SQL: s.sql, Args: args}
+}
+
+func searchStatementAttempt(t *testing.T, statements *statementCounter, handler http.Handler, target, cut, what string,
+	match func(sql string) bool, check func(answer displaymodel.SearchResponse) string) sentStatement {
+	t.Helper()
 	mark := statements.mark()
 	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
 	if response.Code != http.StatusOK {
@@ -635,11 +655,7 @@ func searchStatementSent(t *testing.T, statements *statementCounter, handler htt
 	if len(matched) != 1 {
 		t.Fatalf("GET %s sent %d %s, want 1", target, len(matched), what)
 	}
-	args := slices.DeleteFunc(slices.Clone(matched[0].args), func(argument any) bool {
-		_, mode := argument.(pgx.QueryExecMode)
-		return mode
-	})
-	return explaintest.Statement{SQL: matched[0].sql, Args: args}
+	return matched[0]
 }
 
 func cutReadsMeaningStatement(t *testing.T, statements *statementCounter, handler http.Handler, target string, cut asof.Cut) explaintest.Statement {

@@ -1184,7 +1184,9 @@ func (s *server) getArtifactBlocks(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
+	// The answer is the document's blocks, which carry none of its versions and none of its
+	// approval, so the read takes the artifact's row alone.
+	artifact, err := s.loadArtifactRowForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

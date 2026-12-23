@@ -1,0 +1,28 @@
+kind: Fixed
+body: |-
+  A search at a past time (`as_of`) now runs under one deadline: the whole bound of a search at a
+  past time (15 s), counted from the begin of its transaction on Postgres's clock. Each statement
+  after the transaction records that deadline - its settings, the read of the embeddings
+  `project_key` fill's progress and the savepoint around it - runs under what is left of it, and the
+  meaning statement under the smaller of its 9 s share and what is left. Before, the meaning
+  statement's share was set first, so it also bounded each of those statements, and a loaded server
+  could end one of them: the search then answered by keywords, marked `meaning_timeout`, without
+  running its meaning statement, or ran the meaning statement that reads every project's windows in
+  place of the one scoped to its project. A keyword fallback after the meaning statement now takes
+  what is left of the same deadline, at most its 6 s, with no fresh budget. Where the deadline ended
+  a statement, the search answers 503 `SEARCH_TIMEOUT` naming the whole bound, with no keyword
+  fallback. A search at a past time runs its settings in one pipeline, with no round trip between
+  their executions, each right after a setting of what is left of its deadline; a batch whose
+  statements the connection has not described yet first describes them in a round trip of its own.
+  Each statement of the progress read runs the same way, except its `ROLLBACK TO`, which runs alone
+  under the setting before it. The search sends two such settings before its meaning or keyword
+  statement. A search of the present is unchanged. A read of a document's blocks no longer reads
+  the list of the document's versions, its reviews and its open approval asks, which its answer
+  does not carry; at a past time it still reads the version in force then. A request's access-log
+  line counts a batch whose statements could not be described once in `db_calls`, where it counted
+  it twice. The Go side of a search at a past time - its deadline, and the budget its keyword
+  fallback takes from what is left of it - is read on the server's clock, which a deployed server
+  takes from the system; the fallback's own statement stays bound by Postgres's limit.
+time: 2026-12-20T05:15:32Z
+custom:
+  Issue: INFRA-8087

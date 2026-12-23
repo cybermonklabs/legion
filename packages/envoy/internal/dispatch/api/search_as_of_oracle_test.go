@@ -1122,15 +1122,15 @@ func cutRoutedPageCheck(offset int) func(displaymodel.SearchResponse) string {
 func cutControlDegradedPage(t *testing.T, database *store.Store, embedder *fakeEmbedder, cut asof.Cut, search cutSearch, label string) {
 	t.Helper()
 	statements := &statementCounter{}
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
-		store: database, tracer: statements, embedder: embedder, cutStatementBound: pastTheRun + 100*time.Millisecond,
+	handler, _, _ := newTestServer(t, testServerOptions{
+		store: database, tracer: statements, embedder: embedder,
+		cutStatementBound: pastTheRun + 100*time.Millisecond, searchCutKeywordBudget: pastTheRun,
 	})
-	served.searchCutKeywordBudget = pastTheRun
 	release := holdMeaningStatements(t, database)
 	defer release()
 	target := withAsOf(t, "/api/v1/search/results?"+search.query.Encode(), cut)
 	var answer displaymodel.SearchResponse
-	routed := searchStatementSent(t, statements, handler, target, cut.String(), "meaning statements",
+	routed := searchStatementAttempt(t, statements, handler, target, cut.String(), "meaning statements",
 		func(sql string) bool { return strings.Contains(sql, "meaning_message_candidates") },
 		func(answered displaymodel.SearchResponse) string {
 			answer = answered
@@ -1144,7 +1144,21 @@ func cutControlDegradedPage(t *testing.T, database *store.Store, embedder *fakeE
 		t.Fatalf("%s control routed page at offset 0: cutRoutedPageCheck = %q, want it to report %q", label, problem, contracts.SearchDegradedMeaningTimeout)
 	}
 	t.Logf("%s control routed page at offset 0: cutRoutedPageCheck found %s", label, problem)
-	cutRoutedStatement(t, routed, search.live, 0, label+" control routed page at offset 0")
+	// The store prepares a meaning statement at a cut on its own before its batch (store.Pipeline),
+	// and the prepare's parse waits on the held embeddings, so the bound can end the statement
+	// there, before its arguments are sent.
+	if routed.prepareErr == nil {
+		cutRoutedStatement(t, routed.statement(), search.live, 0, label+" control routed page at offset 0")
+		return
+	}
+	if !searchStatementEnded(routed.prepareErr) {
+		t.Fatalf("%s control routed page at offset 0: its meaning statement's prepare ended with %v, want its bound (SQLSTATE 57014)",
+			label, routed.prepareErr)
+	}
+	if routed.sql != search.live.SQL {
+		t.Fatalf("%s control routed page at offset 0: the route prepared other SQL than the head's statement, %d bytes against %d",
+			label, len(routed.sql), len(search.live.SQL))
+	}
 }
 
 func cutRoutedPages(t *testing.T, database *store.Store, routes cutServer, cut asof.Cut, live explaintest.Statement, mainRows displaymodel.SearchResponse, query url.Values, label string) []cutRoutedPage {

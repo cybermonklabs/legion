@@ -212,6 +212,7 @@ type testServerOptions struct {
 	searchHedgeAfter             time.Duration
 	slotWait                     time.Duration
 	cutStatementBound            time.Duration
+	searchCutKeywordBudget       time.Duration
 	claimWalkStatement           string
 	claimWalkBound               time.Duration
 	relay                        bool
@@ -494,6 +495,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	}
 	served.inboxStatementBound = options.inboxStatementBound
 	served.cutStatementBound = options.cutStatementBound
+	served.searchCutKeywordBudget = options.searchCutKeywordBudget
 	served.slotWait = options.slotWait
 	served.claimWalkStatement = options.claimWalkStatement
 	served.claimWalkBound = options.claimWalkBound

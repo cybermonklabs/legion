@@ -28,8 +28,9 @@ import (
 )
 
 type sentStatement struct {
-	sql  string
-	args []any
+	sql        string
+	args       []any
+	prepareErr error
 }
 
 type statementCounter struct {
@@ -45,7 +46,7 @@ func (c *statementCounter) record(statements ...sentStatement) {
 
 func (c *statementCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	c.record(sentStatement{sql: data.SQL, args: data.Args})
-	return ctx
+	return context.WithValue(ctx, statementCounterQueryKey{}, true)
 }
 
 func (c *statementCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
@@ -61,6 +62,25 @@ func (c *statementCounter) TraceBatchQuery(context.Context, *pgx.Conn, pgx.Trace
 
 func (c *statementCounter) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
+type statementCounterPrepareKey struct{}
+
+type statementCounterQueryKey struct{}
+
+// TracePrepareStart marks a prepare made on its own, a statement no batch sends once its prepare
+// fails. A prepare pgx makes inside a query is that query's description, which TraceQueryStart
+// counted, so its failure is no statement of its own.
+func (c *statementCounter) TracePrepareStart(ctx context.Context, _ *pgx.Conn, data pgx.TracePrepareStartData) context.Context {
+	if _, inQuery := ctx.Value(statementCounterQueryKey{}).(bool); inQuery {
+		return ctx
+	}
+	return context.WithValue(ctx, statementCounterPrepareKey{}, data.SQL)
+}
+
+func (c *statementCounter) TracePrepareEnd(ctx context.Context, _ *pgx.Conn, data pgx.TracePrepareEndData) {
+	if sql, alone := ctx.Value(statementCounterPrepareKey{}).(string); alone && data.Err != nil {
+		c.record(sentStatement{sql: sql, prepareErr: data.Err})
+	}
+}
 func (c *statementCounter) mark() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()

@@ -677,8 +677,11 @@ const searchTimeoutFallbackBudget = time.Second
 
 const searchKeywordBudgetAtACut = 6 * time.Second
 
+func (s *server) cutBound() time.Duration {
+	return cmp.Or(s.cutStatementBound, s.statementBound())
+}
 func (s *server) searchBoundsAtACut() (meaning, keyword time.Duration) {
-	bound := cmp.Or(s.cutStatementBound, s.statementBound())
+	bound := s.cutBound()
 	keyword = cmp.Or(s.searchCutKeywordBudget, searchKeywordBudgetAtACut)
 	if keyword >= bound {
 		keyword = bound / 2
@@ -710,21 +713,118 @@ var errSearchTimedOut = errors.New("the search statement ran past its statement_
 const searchTimeoutMessage = "the search did not finish within its %s bound, so its result is unknown: this is not an empty result; a narrower query may finish inside the bound"
 
 type endedSearchStatement struct {
-	bound time.Duration
-	err   error
+	under    searchBound
+	deadline bool
+	err      error
 }
 
 func (e *endedSearchStatement) Error() string { return e.err.Error() }
 func (e *endedSearchStatement) Unwrap() error { return e.err }
 
-func searchEndedAt(err error, bound time.Duration) error {
-	if !searchStatementEnded(err) {
+type searchBound struct {
+	bound time.Duration
+	spent bool
+}
+
+var searchSessionDefault = searchBound{}
+
+func searchShare(share time.Duration) searchBound { return searchBound{bound: share} }
+
+func (s *server) searchDeadlineAtACut() searchBound {
+	return searchBound{bound: s.cutBound(), spent: true}
+}
+
+// searchLeftOf compares left with share in the whole milliseconds store.StatementTimeout sends
+// share in. A left of zero is a setting that did not run, which leaves the one before it, the
+// deadline's, in force.
+func (s *server) searchLeftOf(share, left time.Duration) searchBound {
+	if left < store.StatementTimeout(share) {
+		return s.searchDeadlineAtACut()
+	}
+	return searchShare(share)
+}
+
+// searchEndedUnder is the one place that labels an error of a statement of a search's
+// transaction.
+//
+// The statement contract, transaction by transaction.
+//
+// The meaning transaction at a cut, with a project named and without (runMeaningSearch), and the
+// keyword transaction a search at a cut runs with no meaning statement (runKeywordAlone), have the
+// whole bound at a cut (cutBound) as their bound. The fallback's keyword transaction at a cut has
+// what is left of the same deadline, the keyword budget at most (searchFallbackBound), and no
+// fresh budget. Each runs on a context D that ends its bound plus 2 × searchTransactionMargin past
+// its start, the fallback's no later than the meaning transaction's, with errSearchDeadline as its
+// cause (searchDeadline). Each statement:
+//   - The begin and the first `set local statement_timeout`: the session's default
+//     statement_timeout, which Dispatch's pools leave unset, and D. A 57014 or a context error D
+//     caused is spent and names cutBound. Any other 57014 is an operator's cancel or a role's
+//     default: not spent; the fallback may start; a 503 after a failed fallback names
+//     statementBound (searchSessionDefault). A failed description of the settings' pipeline,
+//     before any of them ran, is labelled as the first set's. Other errors go back as they came.
+//   - The deadline record (searchDeadlineSetting): the server-held bound the first `set` set just
+//     before it, and D. Its 57014 is spent and names cutBound.
+//   - The read of the snapshot's grants (snapshotViewerOf, on leftQueryer): right after
+//     searchStatementLeft in one pipeline with it, so what is left of the deadline, and D. Its
+//     57014 is spent and names cutBound (searchSnapshotRead).
+//   - The connection check and the scan settings, the progress read's SAVEPOINT, its lock_timeout
+//     set, the read, and the RELEASE that ends the savepoint: each right after searchStatementLeft
+//     in one pipeline with it, so what is left of the deadline, and D. A 57014 is spent and names
+//     cutBound, no fallback. A failed SAVEPOINT or setting before it ends the search with its error;
+//     the read's 57014 ends the search, spent; the read's other failures, its lock bound's 55P03
+//     among them, answer false and the search goes on (embeddingProjectKeysFilled).
+//   - The ROLLBACK TO that ends the savepoint goes alone, under the setting before it, and D
+//     (endEmbeddingProjectKeysFilledReadAtACut says why); the RELEASE after it has a setting of its
+//     own. Its 57014 is spent and names cutBound; an error of the savepoint's end ends the search.
+//   - The meaning statement, its row iteration and rows.Err: right after searchShareLeft in one
+//     pipeline (queryWithin), the least of its share and what is left. What that setting answered
+//     gives the bound in force (searchLeftOf): below the share, the deadline, spent, naming
+//     cutBound, no fallback; at the share or above it, the share, naming the share, and the
+//     fallback may start. A setting of 0 or less sets 1 ms, which is below any share but a 1 ms one.
+//   - The keyword statement, its row iteration and rows.Err: right after searchStatementLeft, what
+//     is left of its transaction's deadline, its bound: spent, naming cutBound. A fallback's never
+//     reaches the answer: a failed fallback answers the meaning statement's error.
+//   - The transaction's rollback: deferred, on context.WithoutCancel, unbounded, its error ignored.
+//   - Whatever the setting in force, a 57014 or a context error once D's cause is errSearchDeadline
+//     is spent, names cutBound, and is a timeout whatever the caller's context says (searchFailed).
+//     A context error D did not cause, or a 57014 that meets the caller's context ended, is the
+//     caller's leaving (searchFailed).
+//
+// So no statement after the deadline record gets a fresh bound, and the transaction's statements
+// hold within the one deadline on Postgres's clock; the begin and the first `set`, which no
+// server-held bound of the search's covers, are held by D.
+//
+// The searches of the present, hedged and not, and by keywords, keep their form: every statement
+// of a transaction, the begin and its settings list, the read of the snapshot's grants, the bm25
+// read, the count, the progress read with its savepoint, lock bound and end, the statement and its
+// rows, runs under the statement's bound, which a 57014 names, not spent, and the fallback may
+// start (searchShare); the progress read's failures answer false, and its end's failures end the
+// search. The fallback's and the hedge's keyword transactions run under their own bound.
+//
+// The reads before a search's transactions (TextVersionsAt's preflight, the numnode check,
+// readSearchEngine, access resolution) and after them (post marks, the asks at the cut, ask
+// states, authors, text_trees) run under the request's context alone, outside the one deadline.
+func (s *server) searchEndedUnder(ctx context.Context, err error, under searchBound) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(context.Cause(ctx), errSearchDeadline) && (searchStatementEnded(err) || errors.Is(err, context.DeadlineExceeded)):
+		return &endedSearchStatement{under: s.searchDeadlineAtACut(), deadline: true, err: err}
+	case !searchStatementEnded(err) || under.bound == 0:
 		return err
 	}
-	return &endedSearchStatement{bound: bound, err: err}
+	return &endedSearchStatement{under: under, err: err}
+}
+
+func searchBoundSpent(err error) bool {
+	ended, labelled := errors.AsType[*endedSearchStatement](err)
+	return labelled && ended.under.spent
 }
 
 func searchFailed(ctx context.Context, err error) error {
+	if ended, labelled := errors.AsType[*endedSearchStatement](err); labelled && ended.deadline {
+		return fmt.Errorf("dispatch search: %w: %w", errSearchTimedOut, err)
+	}
 	switch store.ReadCancellation(ctx, err) {
 	case store.TimedOut:
 		return fmt.Errorf("dispatch search: %w: %w", errSearchTimedOut, err)
@@ -736,8 +836,7 @@ func searchFailed(ctx context.Context, err error) error {
 }
 
 func (s *server) beginMeaningScan(ctx context.Context) (pgx.Tx, error) {
-	bound, _ := s.searchBounds(ctx)
-	return s.beginSearchScan(ctx, searchMeaningScan, bound)
+	return s.beginSearchScan(ctx, searchMeaningScan, s.statementBound())
 }
 
 func (s *server) beginKeywordRead(ctx context.Context, parameters searchParameters, bound time.Duration) (pgx.Tx, error) {
@@ -776,29 +875,168 @@ func searchScanSettings(scan []string, bound time.Duration) []string {
 }
 
 func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.Duration) (pgx.Tx, error) {
-	settings := searchScanSettings(scan, bound)
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		tx, err := s.deps.Store.Pool.Begin(ctx)
 		if err != nil {
-			return nil, err
+			return nil, s.searchEndedUnder(ctx, err, searchSessionDefault)
 		}
-		for _, setting := range settings {
-			if _, err := tx.Exec(ctx, setting); err != nil {
-				_ = tx.Rollback(context.WithoutCancel(ctx))
-				return nil, err
-			}
+		if err := s.setSearchScanAtACut(ctx, tx, scan, bound); err != nil {
+			_ = tx.Rollback(context.WithoutCancel(ctx))
+			return nil, err
 		}
 		return tx, nil
 	}
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return nil, err
+		return nil, s.searchEndedUnder(ctx, err, searchShare(bound))
 	}
-	if _, err := tx.Exec(ctx, strings.Join(settings, "; ")); err != nil {
+	if _, err := tx.Exec(ctx, strings.Join(searchScanSettings(scan, bound), "; ")); err != nil {
 		_ = tx.Rollback(context.WithoutCancel(ctx))
-		return nil, err
+		return nil, s.searchEndedUnder(ctx, err, searchShare(bound))
 	}
 	return tx, nil
+}
+
+func (s *server) searchSnapshotRead(ctx context.Context, tx pgx.Tx, bound time.Duration) (context.Context, model.Viewer, error) {
+	var q store.Queryer = tx
+	under := searchShare(bound)
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		q, under = leftQueryer{tx: tx}, s.searchDeadlineAtACut()
+	}
+	read, viewer, err := snapshotViewerOf(ctx, q)
+	return read, viewer, s.searchEndedUnder(ctx, err, under)
+}
+
+// setSearchScanAtACut sends the settings in one pipeline, since at a cut the store refuses a list
+// of statements: the simple protocol would run every statement after the first unbound
+// (asof.Bind). A description pgx asked for before the pipeline ran any statement fails with set
+// still false, so its error is labelled as the first set's.
+func (s *server) setSearchScanAtACut(ctx context.Context, tx pgx.Tx, scan []string, bound time.Duration) error {
+	set := false
+	batch := &pgx.Batch{}
+	batch.Queue(store.StatementTimeoutSetting(bound)).Fn = func(results pgx.BatchResults) error {
+		_, err := results.Exec()
+		set = err == nil
+		return err
+	}
+	batch.Queue(searchDeadlineSetting(bound))
+	for _, setting := range scan {
+		batch.Queue(searchStatementLeft)
+		batch.Queue(setting)
+	}
+	err := store.Pipeline(ctx, tx, batch)
+	under := searchSessionDefault
+	if set {
+		under = s.searchDeadlineAtACut()
+	}
+	return s.searchEndedUnder(ctx, err, under)
+}
+
+// searchTransactionMargin is how far past its bound, twice over, the context of a search
+// transaction at a cut ends (searchDeadline). The deadline Postgres holds the transaction's
+// statements to counts from its begin, after the pool's acquire, so where the acquire and the begin
+// take less than the two margins the server ends a statement first, with a 57014 on a connection
+// that stays whole; the context ends a search whose server stopped answering, or whose acquire and
+// begin took that long.
+const searchTransactionMargin = 250 * time.Millisecond
+
+var errSearchDeadline = errors.New("dispatch search: the search at a cut ran past its deadline")
+
+// searchDeadline runs on the server's clock, as started is read from it, so a test that replaces
+// the clock decides when it ends whatever the machine's speed.
+func (s *server) searchDeadline(ctx context.Context, started time.Time, bound time.Duration) (context.Context, context.CancelFunc) {
+	clock := s.clock()
+	return clock.WithTimeoutCause(ctx, started.Add(bound+2*searchTransactionMargin).Sub(clock.Now()), errSearchDeadline)
+}
+
+func searchDeadlineSetting(bound time.Duration) string {
+	return `select set_config('` + searchDeadlineParameter + `', (extract(epoch from transaction_timestamp()) * 1000 + ` +
+		strconv.FormatInt(bound.Milliseconds(), 10) + `)::text, true)`
+}
+
+const searchDeadlineParameter = "dispatch.search_deadline"
+
+// searchStatementLeft runs right before the statement it bounds, in its pipeline: Postgres starts
+// a statement's own timer as the statement starts, so a statement whose timeout was set a round
+// trip and a description earlier ends that much past the transaction's bound.
+var searchStatementLeft = searchLeftSetting(searchMillisecondsLeft)
+
+const searchMillisecondsLeft = `ceil(current_setting('` + searchDeadlineParameter + `')::numeric - extract(epoch from clock_timestamp()) * 1000)`
+
+func searchShareLeft(share time.Duration) string {
+	return searchLeftSetting(`least(` + strconv.FormatInt(store.StatementTimeout(share).Milliseconds(), 10) + `, ` + searchMillisecondsLeft + `)`)
+}
+
+// searchLeftSetting's offset 0 keeps Postgres from pulling the subquery up, which would evaluate
+// milliseconds once for set_config and again, after the new statement_timeout is in force, for
+// the second column.
+func searchLeftSetting(milliseconds string) string {
+	return `select set_config('statement_timeout', left_ms::text, true), left_ms from (select greatest(1, ` + milliseconds +
+		`)::bigint as left_ms offset 0) as left_setting`
+}
+
+// queryWithin runs left once on its own before the pipeline: the store prepares a statement Bind
+// changes before the pipeline, and the description parses the statement, which waits on any lock
+// a table of it is held in that a read conflicts with, so the description ends within what left
+// allows. It answers the statement_timeout the last left that ran before its error set, and zero
+// where the lone one failed (searchLeftOf).
+func queryWithin(ctx context.Context, tx pgx.Tx, left string, read func(pgx.Rows) error, statement string, arguments ...any) (time.Duration, error) {
+	var inForce time.Duration
+	set := func(row pgx.Row) error {
+		var milliseconds int64
+		if err := row.Scan(nil, &milliseconds); err != nil {
+			return err
+		}
+		inForce = time.Duration(milliseconds) * time.Millisecond
+		return nil
+	}
+	if err := set(tx.QueryRow(ctx, left)); err != nil {
+		return 0, err
+	}
+	batch := &pgx.Batch{}
+	batch.Queue(left).QueryRow(set)
+	batch.Queue(statement, arguments...).Query(read)
+	err := store.Pipeline(ctx, tx, batch)
+	return inForce, err
+}
+
+func queryRows(ctx context.Context, tx pgx.Tx, read func(pgx.Rows) error, statement string, arguments ...any) error {
+	rows, err := tx.Query(ctx, statement, arguments...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	return read(rows)
+}
+
+// leftQueryer runs each row in queryWithin's form, right after searchStatementLeft in one
+// pipeline, as the statement contract asks of every statement after the deadline record
+// (searchEndedUnder).
+type leftQueryer struct{ tx pgx.Tx }
+
+func (q leftQueryer) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	return leftRow{ctx: ctx, tx: q.tx, sql: sql, args: args}
+}
+
+// Query refuses: rows that outlive the pipeline cannot run in queryWithin's form, and no read a
+// search at a cut makes asks for them, so a read that comes to need them fails closed.
+func (leftQueryer) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	return nil, errors.New("a search at a cut reads rows only through queryWithin")
+}
+
+type leftRow struct {
+	ctx  context.Context
+	tx   pgx.Tx
+	sql  string
+	args []any
+}
+
+func (r leftRow) Scan(dest ...any) error {
+	_, err := queryWithin(r.ctx, r.tx, searchStatementLeft, func(rows pgx.Rows) error {
+		_, err := pgx.CollectOneRow(rows, func(row pgx.CollectableRow) (struct{}, error) { return struct{}{}, row.Scan(dest...) })
+		return err
+	}, r.sql, r.args...)
+	return err
 }
 
 type meaningProjectScope int
@@ -1440,7 +1678,7 @@ func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 		bound := s.statementBound()
 		var ended *endedSearchStatement
 		if errors.As(err, &ended) {
-			bound = ended.bound
+			bound = ended.under.bound
 		}
 		return displaymodel.SearchResponse{}, errorf(apicode.SearchTimeout, searchTimeoutMessage, store.StatementTimeout(bound))
 	}
@@ -1605,7 +1843,8 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 			} else if vector, err := s.embedQuery(ctx, parameters.text); err != nil {
 				slog.Warn(searchEmbeddingUnavailableLine, "error", err)
 			} else {
-				trace.noteVectorSet(s.deps.Embedder.Identity())
+				// The vector set is noted where the meaning statement is about to read it
+				// (runMeaningSearch): a statement before it can end the search, which then read none.
 				embedding = readyEmbedding(vector)
 			}
 			if embedding != nil {
@@ -1640,22 +1879,39 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 }
 
 func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters searchParameters, embedding *queryEmbedding) (displaymodel.SearchResponse, error) {
-	if _, atCut := asof.CutFrom(ctx); !atCut && s.deps.SearchHedgeAfter > 0 {
+	_, atCut := asof.CutFrom(ctx)
+	if !atCut && s.deps.SearchHedgeAfter > 0 {
 		return s.runHedgedMeaningSearch(ctx, parameters, embedding)
 	}
-	started := time.Now()
-	response, err := s.runMeaningSearch(ctx, parameters, embedding)
-	if !errors.Is(searchFailed(ctx, err), errSearchTimedOut) || embedding.unavailable() {
+	started := s.clock().Now()
+	searchCtx := ctx
+	if atCut {
+		var cancel context.CancelFunc
+		searchCtx, cancel = s.searchDeadline(ctx, started, s.cutBound())
+		defer cancel()
+	}
+	response, err := s.runMeaningSearch(searchCtx, parameters, embedding)
+	if !meaningTimeoutFallsBack(ctx, err, embedding) {
 		return response, err
 	}
 
 	_, budget := s.searchBounds(ctx)
-	fallbackCtx, cancel := context.WithTimeout(ctx, budget)
+	var fallbackCtx context.Context
+	var cancel context.CancelFunc
+	var bound time.Duration
+	var starts bool
+	if atCut {
+		now := s.clock().Now()
+		bound, starts = searchFallbackBound(budget, started.Add(s.cutBound()).Sub(now))
+		fallbackCtx, cancel = s.searchDeadline(searchCtx, now, bound)
+	} else {
+		fallbackCtx, cancel = context.WithTimeout(ctx, budget)
+		deadline, _ := fallbackCtx.Deadline()
+		bound, starts = searchFallbackBound(budget, time.Until(deadline))
+	}
 	defer cancel()
-	deadline, _ := fallbackCtx.Deadline()
-	bound := time.Until(deadline)
 	shape := logMeaningStatementEnded(ctx, parameters, err)
-	if bound < time.Millisecond {
+	if !starts {
 		return displaymodel.SearchResponse{}, err
 	}
 	if parameters.logKey != "" {
@@ -1673,10 +1929,18 @@ func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters se
 		return displaymodel.SearchResponse{}, err
 	}
 	response.Degraded = contracts.SearchDegradedMeaningTimeout
-	response.TookMS = time.Since(started).Milliseconds()
+	response.TookMS = s.clock().Now().Sub(started).Milliseconds()
 	return response, nil
 }
 
+func meaningTimeoutFallsBack(ctx context.Context, err error, embedding *queryEmbedding) bool {
+	return errors.Is(searchFailed(ctx, err), errSearchTimedOut) && !embedding.unavailable() && !searchBoundSpent(err)
+}
+
+func searchFallbackBound(budget, left time.Duration) (time.Duration, bool) {
+	bound := min(budget, left)
+	return bound, bound >= time.Millisecond
+}
 func logMeaningStatementEnded(ctx context.Context, parameters searchParameters, err error) string {
 	shape := ""
 	if parameters.logKey != "" {
@@ -1717,7 +1981,7 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 	hedge := time.AfterFunc(s.deps.SearchHedgeAfter, startKeyword)
 	response, err := s.runMeaningSearch(meaningCtx, parameters, embedding)
 	hedge.Stop()
-	if !errors.Is(searchFailed(ctx, err), errSearchTimedOut) || embedding.unavailable() {
+	if !meaningTimeoutFallsBack(ctx, err, embedding) {
 		start.Do(func() {})
 		if cancelKeyword != nil {
 			if parameters.logKey != "" {
@@ -1824,7 +2088,7 @@ func (s *server) runKeywordBusy(ctx context.Context, parameters searchParameters
 
 func (s *server) runKeywordFallback(ctx context.Context, parameters searchParameters, shape string) (displaymodel.SearchResponse, error) {
 	parameters.noteShape(ctx, shape)
-	response, err := s.runKeywordSearch(ctx, parameters, s.statementBound())
+	response, err := s.runKeywordAlone(ctx, parameters)
 	if err == nil {
 		response.Degraded = contracts.SearchDegradedEmbedderUnavailable
 	}
@@ -1833,7 +2097,16 @@ func (s *server) runKeywordFallback(ctx context.Context, parameters searchParame
 
 func (s *server) runKeywordsOnly(ctx context.Context, parameters searchParameters) (displaymodel.SearchResponse, error) {
 	parameters.noteShape(ctx, searchShapeKeyword)
-	return s.runKeywordSearch(ctx, parameters, s.statementBound())
+	return s.runKeywordAlone(ctx, parameters)
+}
+
+func (s *server) runKeywordAlone(ctx context.Context, parameters searchParameters) (displaymodel.SearchResponse, error) {
+	if _, atCut := asof.CutFrom(ctx); !atCut {
+		return s.runKeywordSearch(ctx, parameters, s.statementBound())
+	}
+	ctx, cancel := s.searchDeadline(ctx, s.clock().Now(), s.cutBound())
+	defer cancel()
+	return s.runKeywordSearch(ctx, parameters, s.cutBound())
 }
 
 func (s *server) runKeywordSearch(ctx context.Context, parameters searchParameters, bound time.Duration) (displaymodel.SearchResponse, error) {
@@ -1843,37 +2116,43 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	started := time.Now()
 	tx, err := s.beginKeywordRead(ctx, parameters, bound)
 	if err != nil {
-		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+		return displaymodel.SearchResponse{}, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if ctx, parameters.viewer, err = snapshotViewerOf(ctx, tx); err != nil {
-		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+	if ctx, parameters.viewer, err = s.searchSnapshotRead(ctx, tx, bound); err != nil {
+		return displaymodel.SearchResponse{}, err
 	}
 	statement := parameters.keywordStatement()
 	arguments := searchQueryArguments(ctx, parameters)
 	broadened := false
-	if parameters.versions == nil {
+	_, atCut := asof.CutFrom(ctx)
+	if !atCut {
 		step := searchTraceOf(ctx).startBM25()
 		read, err := readBM25(ctx, tx, parameters, bound)
-		step.finishBM25(ctx, searchFailed(ctx, searchEndedAt(err, bound)), read.path)
+		err = s.searchEndedUnder(ctx, err, searchShare(bound))
+		step.finishBM25(ctx, searchFailed(ctx, err), read.path)
 		if err != nil {
-			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+			return displaymodel.SearchResponse{}, err
 		}
 		if read, err = countBM25(ctx, tx, parameters, read); err != nil {
-			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+			return displaymodel.SearchResponse{}, s.searchEndedUnder(ctx, err, searchShare(bound))
 		}
 		arguments = searchBM25StatementArguments(arguments, read)
 		broadened = read.broadened
 	}
-	rows, err := tx.Query(ctx, statement, arguments...)
-	if err != nil {
-		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+	var response displaymodel.SearchResponse
+	read := func(rows pgx.Rows) (err error) {
+		response, err = scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
+		return err
 	}
-	defer rows.Close()
-
-	response, err := scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
+	if atCut {
+		_, err = queryWithin(ctx, tx, searchStatementLeft, read, statement, arguments...)
+		err = s.searchEndedUnder(ctx, err, s.searchDeadlineAtACut())
+	} else {
+		err = s.searchEndedUnder(ctx, queryRows(ctx, tx, read, statement, arguments...), searchShare(bound))
+	}
 	if err != nil {
-		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+		return displaymodel.SearchResponse{}, err
 	}
 	response.Query.Broadened = broadened
 	response.TookMS = time.Since(started).Milliseconds()
@@ -1905,20 +2184,25 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	}
 	started := time.Now()
 	bound, _ := s.searchBounds(ctx)
-	tx, err := s.beginMeaningRead(ctx, parameters, bound)
+	whole := bound
+	_, atCut := asof.CutFrom(ctx)
+	if atCut {
+		whole = s.cutBound()
+	}
+	tx, err := s.beginMeaningRead(ctx, parameters, whole)
 	if err != nil {
-		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+		return displaymodel.SearchResponse{}, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if ctx, parameters.viewer, err = snapshotViewerOf(ctx, tx); err != nil {
-		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+	if ctx, parameters.viewer, err = s.searchSnapshotRead(ctx, tx, bound); err != nil {
+		return displaymodel.SearchResponse{}, err
 	}
 	var statement, shape string
-	if parameters.versions != nil {
+	if atCut {
 		filled := false
 		if parameters.project != "" {
 			if filled, err = s.embeddingProjectKeysFilled(ctx, tx); err != nil {
-				return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+				return displaymodel.SearchResponse{}, err
 			}
 		}
 		statement, shape = meaningStatementAtACut(parameters, filled)
@@ -1929,7 +2213,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		filled := false
 		if !filtered && parameters.namesProjects() {
 			if filled, err = s.embeddingProjectKeysFilled(ctx, tx); err != nil {
-				return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+				return displaymodel.SearchResponse{}, s.searchEndedUnder(ctx, err, searchShare(bound))
 			}
 		}
 		statement, shape = meaningStatementFor(statements, parameters.project, filled, filtered)
@@ -1945,15 +2229,16 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	}
 	parameters.noteShape(ctx, shape)
 	var read searchBM25Read
-	if parameters.versions == nil {
+	if !atCut {
 		step := searchTraceOf(ctx).startBM25()
 		read, err = readBM25(ctx, tx, parameters, bound)
-		step.finishBM25(ctx, searchFailed(ctx, searchEndedAt(err, bound)), read.path)
+		err = s.searchEndedUnder(ctx, err, searchShare(bound))
+		step.finishBM25(ctx, searchFailed(ctx, err), read.path)
 		if err != nil {
-			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+			return displaymodel.SearchResponse{}, err
 		}
 		if read, err = countBM25(ctx, tx, parameters, read); err != nil {
-			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+			return displaymodel.SearchResponse{}, s.searchEndedUnder(ctx, err, searchShare(bound))
 		}
 	}
 	degraded := ""
@@ -1965,26 +2250,42 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		arguments = searchQueryArguments(ctx, parameters)
 		parameters.noteShape(ctx, shape)
 	} else {
-		searchTraceOf(ctx).noteVectorSet(s.deps.Embedder.Identity())
+		if !atCut {
+			searchTraceOf(ctx).noteVectorSet(s.deps.Embedder.Identity())
+		}
 		arguments = searchMeaningQueryArguments(ctx, parameters, vector, s.deps.Embedder.Identity())
 	}
 	if waited {
 		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(time.Until(read.deadline))); err != nil {
-			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+			return displaymodel.SearchResponse{}, s.searchEndedUnder(ctx, err, searchShare(bound))
 		}
 	}
-	if parameters.versions == nil {
+	if !atCut {
 		arguments = searchBM25StatementArguments(arguments, read)
 	}
-	rows, err := tx.Query(ctx, statement, arguments...)
-	if err != nil {
-		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+	var response displaymodel.SearchResponse
+	scan := func(rows pgx.Rows) (err error) {
+		response, err = scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
+		return err
 	}
-	defer rows.Close()
-
-	response, err := scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
+	if atCut {
+		read := scan
+		if degraded == "" {
+			// pgx calls the read only once the pipeline reached the meaning statement: a setting
+			// or the prepare before it that the deadline ended leaves the search no vector set.
+			read = func(rows pgx.Rows) error {
+				searchTraceOf(ctx).noteVectorSet(s.deps.Embedder.Identity())
+				return scan(rows)
+			}
+		}
+		var inForce time.Duration
+		inForce, err = queryWithin(ctx, tx, searchShareLeft(bound), read, statement, arguments...)
+		err = s.searchEndedUnder(ctx, err, s.searchLeftOf(bound, inForce))
+	} else {
+		err = s.searchEndedUnder(ctx, queryRows(ctx, tx, scan, statement, arguments...), searchShare(bound))
+	}
 	if err != nil {
-		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+		return displaymodel.SearchResponse{}, err
 	}
 	response.Query.Broadened = read.broadened
 	if s.searchScanned != nil {
@@ -2024,6 +2325,9 @@ func meaningStatementAtACut(parameters searchParameters, filled bool) (statement
 }
 
 func (s *server) embeddingProjectKeysFilled(ctx context.Context, tx pgx.Tx) (bool, error) {
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		return s.embeddingProjectKeysFilledAtACut(ctx, tx)
+	}
 	if _, err := tx.Exec(ctx, embeddingProjectKeysFilledSavepoint); err != nil {
 		return false, err
 	}
@@ -2036,22 +2340,78 @@ func (s *server) embeddingProjectKeysFilled(ctx context.Context, tx pgx.Tx) (boo
 		return false, errors.Join(endErr, err)
 	}
 	if err != nil {
-		s.log().Warn("dispatch: a project-scoped meaning search could not read the embeddings project_key fill's progress, so it searched by each arm's own owner",
-			"error", err)
-		return false, nil
+		return s.unreadEmbeddingProjectKeysFill(err)
 	}
 	return done, nil
 }
 
-func endEmbeddingProjectKeysFilledRead(ctx context.Context, tx pgx.Tx) error {
-	var refused *asof.RefusedError
-	if _, err := tx.Exec(ctx, embeddingProjectKeysFilledUndo+"; "+embeddingProjectKeysFilledRelease); !errors.As(err, &refused) {
+func (s *server) unreadEmbeddingProjectKeysFill(err error) (bool, error) {
+	s.log().Warn("dispatch: a project-scoped meaning search could not read the embeddings project_key fill's progress, so it searched by each arm's own owner",
+		"error", err)
+	return false, nil
+}
+
+// embeddingProjectKeysFilledAtACut sends the read in a pipeline of its own, so the description of
+// a statement the connection has not described, which waits on a lock the table is held in, comes
+// after the lock bound inside the savepoint. A failure before the savepoint opened leaves the
+// transaction aborted. Postgres ending the read or its lock bound leaves the search no time for
+// the joined statement: answering false would run it, and the keyword fallback after it, past the
+// deadline, so once the savepoint has ended that error goes back to the caller, spent.
+func (s *server) embeddingProjectKeysFilledAtACut(ctx context.Context, tx pgx.Tx) (bool, error) {
+	deadline := s.searchDeadlineAtACut()
+	opened := false
+	open := &pgx.Batch{}
+	open.Queue(searchStatementLeft)
+	open.Queue(embeddingProjectKeysFilledSavepoint).Fn = func(results pgx.BatchResults) error {
+		_, err := results.Exec()
+		opened = err == nil
 		return err
 	}
+	open.Queue(searchStatementLeft)
+	open.Queue(embeddingProjectKeysFilledLockWait)
+	err := store.Pipeline(ctx, tx, open)
+	if !opened {
+		return false, s.searchEndedUnder(ctx, err, deadline)
+	}
+	var done bool
+	if err == nil {
+		read := &pgx.Batch{}
+		read.Queue(searchStatementLeft)
+		read.Queue(embeddingProjectKeysFilledQuery).QueryRow(func(row pgx.Row) error { return row.Scan(&done) })
+		err = store.Pipeline(ctx, tx, read)
+	}
+	if endErr := endEmbeddingProjectKeysFilledReadAtACut(ctx, tx); endErr != nil {
+		return false, s.searchEndedUnder(ctx, errors.Join(endErr, err), deadline)
+	}
+	if err == nil {
+		return done, nil
+	}
+	if ended := s.searchEndedUnder(ctx, err, deadline); searchBoundSpent(ended) {
+		return false, ended
+	}
+	return s.unreadEmbeddingProjectKeysFill(err)
+}
+
+// endEmbeddingProjectKeysFilledReadAtACut sends the ROLLBACK TO alone: in a subtransaction a
+// failure aborted, Postgres runs nothing but a rollback, so a setting before it would fail and the
+// pipeline would skip it. It runs under an earlier setting, the read's own after a read that
+// answered and the one before the SAVEPOINT once a statement inside the savepoint failed. It
+// undoes every setting made inside the savepoint, so the RELEASE after it runs right after
+// searchStatementLeft.
+func endEmbeddingProjectKeysFilledReadAtACut(ctx context.Context, tx pgx.Tx) error {
 	if _, err := tx.Exec(ctx, embeddingProjectKeysFilledUndo); err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx, embeddingProjectKeysFilledRelease)
+	release := &pgx.Batch{}
+	release.Queue(searchStatementLeft)
+	release.Queue(embeddingProjectKeysFilledRelease)
+	return store.Pipeline(ctx, tx, release)
+}
+
+// endEmbeddingProjectKeysFilledRead sends a list, which the store refuses at a cut (asof.Bind), so
+// a search's savepoint there ends in endEmbeddingProjectKeysFilledReadAtACut.
+func endEmbeddingProjectKeysFilledRead(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, embeddingProjectKeysFilledUndo+"; "+embeddingProjectKeysFilledRelease)
 	return err
 }
 

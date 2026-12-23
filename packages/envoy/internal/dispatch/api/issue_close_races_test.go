@@ -478,27 +478,6 @@ func awaitRequests(t *testing.T, requests *sync.WaitGroup, start chan struct{}, 
 	testwait.Receive(t, what+" both to answer", answered)
 }
 
-func holdLock(t *testing.T, database *store.Store, lock string, args ...any) (release func()) {
-	t.Helper()
-	tx, err := database.Pool.Begin(context.Background())
-	if err != nil {
-		t.Fatalf("begin the holding transaction: %v", err)
-	}
-	if _, err := tx.Exec(context.Background(), lock, args...); err != nil {
-		_ = tx.Rollback(context.Background())
-		t.Fatalf("take %q: %v", lock, err)
-	}
-	released := false
-	release = func() {
-		if !released {
-			released = true
-			_ = tx.Rollback(context.Background())
-		}
-	}
-	testcleanup.Add(t, release)
-	return release
-}
-
 func lockWaiters(t *testing.T, database *store.Store) int {
 	t.Helper()
 	var waiting int

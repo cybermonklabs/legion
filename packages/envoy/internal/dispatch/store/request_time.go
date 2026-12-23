@@ -25,6 +25,9 @@ type timedSpan struct {
 	timing     *accesslog.Timing
 	started    time.Time
 	statements int
+	// prepare marks a span TracePrepareStart opened, which its TracePrepareEnd alone ends.
+	prepare bool
+	ended   bool
 }
 
 type timedSpanKey struct{}
@@ -37,9 +40,18 @@ func (s *timedSpan) Value(key any) any {
 }
 
 func startTimed(ctx context.Context, statements int) context.Context {
+	if span := newTimedSpan(ctx, statements); span != nil {
+		return span
+	}
+	return ctx
+}
+
+// newTimedSpan is a span of statements started now under ctx, nil where ctx carries no request's
+// Timing.
+func newTimedSpan(ctx context.Context, statements int) *timedSpan {
 	timing := accesslog.TimingOf(ctx)
 	if timing == nil {
-		return ctx
+		return nil
 	}
 	return &timedSpan{Context: ctx, timing: timing, started: time.Now(), statements: statements}
 }
@@ -51,8 +63,16 @@ func timedSpanOf(ctx context.Context) *timedSpan {
 
 func endStatements(ctx context.Context) {
 	if span := timedSpanOf(ctx); span != nil {
-		span.timing.AddDatabase(time.Since(span.started), span.statements)
+		span.end(span.statements)
 	}
+}
+
+func (s *timedSpan) end(statements int) {
+	if s.ended {
+		return
+	}
+	s.ended = true
+	s.timing.AddDatabase(time.Since(s.started), statements)
 }
 
 func (requestTimer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
@@ -83,6 +103,31 @@ func (requestTimer) TraceCopyFromStart(ctx context.Context, _ *pgx.Conn, _ pgx.T
 
 func (requestTimer) TraceCopyFromEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceCopyFromEndData) {
 	endStatements(ctx)
+}
+
+// TracePrepareStart implements pgx.PrepareTracer. A prepare inside a statement's span is that
+// statement's description, which its own span already times.
+func (requestTimer) TracePrepareStart(ctx context.Context, _ *pgx.Conn, _ pgx.TracePrepareStartData) context.Context {
+	if timedSpanOf(ctx) != nil {
+		return ctx
+	}
+	if span := newTimedSpan(ctx, 0); span != nil {
+		span.prepare = true
+		return span
+	}
+	return ctx
+}
+
+func (requestTimer) TracePrepareEnd(ctx context.Context, _ *pgx.Conn, data pgx.TracePrepareEndData) {
+	span := timedSpanOf(ctx)
+	if span == nil || !span.prepare {
+		return
+	}
+	calls := 0
+	if data.Err != nil {
+		calls = 1
+	}
+	span.end(calls)
 }
 
 func (requestTimer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -151,6 +152,61 @@ func (t *cutTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResult
 		return errBatchResults{err: err}
 	}
 	return &cutBatchResults{ctx: ctx, tx: t.Tx, statements: statements}
+}
+
+// Pipeline sends batch on tx and answers its first error, as the Close of tx.SendBatch does, in
+// one pipeline under a cut too, where SendBatch sends a transaction's batch one statement at a
+// time (cutBatchResults): no round trip falls between two of its statements, so a setting the
+// batch makes takes effect as the next statement starts. Under a cut each statement that Bind
+// changes is first prepared as a named statement of the connection, so the round trip and the
+// parse of its description come before the batch, and pgx runs it by that name in the batch; once
+// the batch has answered it is closed, since its text holds the cut and each cut would leave
+// another prepared statement on the connection (boundArgs). The close is a protocol message, which
+// a transaction a statement of the batch aborted still takes, and a failed prepare closes the
+// statements prepared before it too. Each close has readRollbackTimeout of its own, on a context
+// the caller's end does not end, so it is always sent; a send or receive that fails leaves a
+// connection pgconn closes itself. One statement escapes that close: one whose
+// prepare failed after Postgres had parsed it, at its description. pgx keeps the name it gave it to
+// itself and closes it only at that connection's next Prepare, so that one statement outlives the
+// batch until then. No statement of batch may carry a query mode among its arguments.
+func Pipeline(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) error {
+	if cut, atCut := tx.(*cutTx); atCut {
+		return cut.pipeline(ctx, batch)
+	}
+	return tx.SendBatch(ctx, batch).Close()
+}
+
+func (t *cutTx) pipeline(ctx context.Context, batch *pgx.Batch) error {
+	conn := t.Tx.Conn()
+	var prepared []string
+	defer func() {
+		for _, sql := range prepared {
+			_ = deallocateAtCut(ctx, conn, sql)
+		}
+	}()
+	pipelined := &pgx.Batch{}
+	for _, queued := range batch.QueuedQueries {
+		bound, err := asof.Bind(queued.SQL, t.cut)
+		if err != nil {
+			return err
+		}
+		if bound != queued.SQL && !slices.Contains(prepared, bound) {
+			if _, err := conn.Prepare(ctx, bound, bound); err != nil {
+				return err
+			}
+			prepared = append(prepared, bound)
+		}
+		pipelined.Queue(bound, queued.Arguments...).Fn = queued.Fn
+	}
+	return t.Tx.SendBatch(ctx, pipelined).Close()
+}
+
+// deallocateAtCut closes the statement sql that a pipeline at a cut prepared on conn, on a context
+// the end of ctx does not end, bounded by readRollbackTimeout, as endRead's rollback is.
+func deallocateAtCut(ctx context.Context, conn *pgx.Conn, sql string) error {
+	closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), readRollbackTimeout)
+	defer cancel()
+	return conn.Deallocate(closing, sql)
 }
 
 func (t *cutTx) CopyFrom(context.Context, pgx.Identifier, []string, pgx.CopyFromSource) (int64, error) {

@@ -538,6 +538,13 @@ func TestDocumentRoutesResolveUnambiguousFilenameAliases(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("read document by filename %s: status=%d body=%s", target, response.Code, response.Body.String())
 		}
+		id := decodeBody[model.Artifact](t, response).ID
+		byName := dispatchRequest(t, handler, http.MethodGet, target+"/blocks", nil, "alice")
+		byID := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+id+"/blocks", nil, "alice")
+		if byName.Code != http.StatusOK || byID.Code != http.StatusOK || byName.Body.String() != byID.Body.String() {
+			t.Errorf("read blocks by filename %s: status=%d body=%s; by id: status=%d body=%s, want both 200 and alike",
+				target, byName.Code, byName.Body.String(), byID.Code, byID.Body.String())
+		}
 	}
 }
 
