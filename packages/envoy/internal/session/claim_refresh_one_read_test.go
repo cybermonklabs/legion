@@ -78,7 +78,7 @@ func requireClearedClaimRefresh(t *testing.T, r *SessionRegistry, sessionID, wha
 func TestAClaimRefreshReplacesAServerWrittenRecordWithOneNamingItsKey(t *testing.T) {
 	t.Parallel()
 	client := givenUpClient(t)
-	r := openBindingRegistry(t, client)
+	r := openBindingRegistry(t, client, WithSessionTTL(time.Minute))
 	const sessionID = "ses_refresh_server_written"
 	if err := r.Put(sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}, Title: "own"}); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
