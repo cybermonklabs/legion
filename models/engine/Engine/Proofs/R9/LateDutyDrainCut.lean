@@ -1558,39 +1558,38 @@ private theorem timedQuietAfterTick (s : RuleRunner.State) (prior : TimedOffersQ
 private theorem initialTimedQuiet (merge : OpaqueMerge.State) (fixed finished : Bool) :
     TimedOffersQuiet (if finished then fixedLateFinished merge else if fixed then fixedCut merge else lateChecked merge) := by
   cases fixed <;> cases finished <;>
-    refine ⟨rfl, ?_, (fun _ => rfl), (fun _ impossible => by cases impossible),
-      (by change 1 ≤ 1; exact Nat.le_refl _), ?_, ?_,
+    refine ⟨rfl, (by
+      intro key active
+      obtain ⟨row, known, _, mode, phase, _⟩ := active
+      by_cases root : key.issue = 0
+      · rw [root] at known phase
+        first
+        | cases phase
+        | have same := Option.some.inj known
+          subst row
+          cases mode
+      · repeat (first | (change (if key.issue = 0 then _ else _) = some row at known; rw [if_neg root] at known))
+        cases known), (fun _ => rfl), (fun _ impossible => by cases impossible),
+      (by change 1 ≤ 1; exact Nat.le_refl _), (by
+        intro id res recorded
+        by_cases same : id = 3
+        · subst id
+          intro h
+          cases h
+        · change put (fun _ => none) 3 (some _) id = some res at recorded
+          simp [put, same] at recorded), (by
+        intro r held
+        change r ∈ [frozenReservation] at held
+        obtain rfl := List.mem_singleton.mp held
+        refine ⟨(fun _ impossible => by cases impossible), ?_⟩
+        intro x lookup
+        have same := Option.some.inj lookup
+        subst x
+        exact ⟨rfl, rfl⟩),
       (fun _ => rfl), (fun _ => rfl), (fun _ => rfl), (fun _ => rfl),
       (fun child => by change put (fun _ => none) 0 none child = none; simp [put]),
       (fun _ => rfl), (fun _ => rfl), (fun _ => rfl), (fun _ => rfl),
       (fun _ => rfl), (fun _ => rfl), (fun _ => rfl)⟩
-  all_goals first
-  | intro key active
-    obtain ⟨row, known, _, mode, phase, _⟩ := active
-    by_cases root : key.issue = 0
-    · rw [root] at known phase
-      first
-      | cases phase
-      | have same := Option.some.inj known
-        subst row
-        cases mode
-    · change put _ 0 _ key.issue = some row at known
-      simp [put, root] at known
-  | intro id res recorded
-    by_cases same : id = 3
-    · subst id
-      intro h
-      cases h
-    · change put (fun _ => none) 3 (some _) id = some res at recorded
-      simp [put, same] at recorded
-  | intro r held
-    change r ∈ [frozenReservation] at held
-    obtain rfl := List.mem_singleton.mp held
-    refine ⟨(fun _ impossible => by cases impossible), ?_⟩
-    intro x lookup
-    have same := Option.some.inj lookup
-    subst x
-    exact ⟨rfl, rfl⟩
 
 private theorem growingTailTimedQuiet (merge : OpaqueMerge.State) (n : Nat) :
     TimedOffersQuiet (lateTailState merge n) := by
