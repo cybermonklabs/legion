@@ -14,7 +14,9 @@ import type {
   Route,
   TestInfo,
 } from "@playwright/test";
-import { chromium } from "@playwright/test";
+import { chromium, test as diagTest } from "@playwright/test";
+import { appendFileSync, mkdirSync } from "node:fs";
+import { join as diagJoin } from "node:path";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import { PRESS_LIMIT_MS, TIMING_MARK } from "../web/src/lib/timing-contract";
 import type {
@@ -361,6 +363,16 @@ async function watchThreadSurface(
         selector,
         waiting: "the placement is not watched",
         onMark: (context) => {
+          const diag = window as unknown as { __diagMarks?: object[]; __inboxOpenTrace?: object[] };
+          diag.__diagMarks ??= [];
+          diag.__diagMarks.push({
+            at: performance.now(),
+            context,
+            row: state.row,
+            selected: document.querySelector('[data-inbox-selected="true"]')?.getAttribute("data-inbox-row") ?? null,
+            taken: state.mark !== null,
+            trace: [...(diag.__inboxOpenTrace ?? [])],
+          });
           if (state.mark !== null) return;
           const selected = document.querySelector('[data-inbox-selected="true"]');
           // Another row's open can still complete after this watch is armed.
@@ -672,6 +684,19 @@ export async function openThreadStages(
     return promise;
   }, MARK_WAIT_MS);
   await hooks.afterMark?.();
+  await page.waitForTimeout(400);
+  const diagMarks = await page.evaluate(() => {
+    const diag = window as unknown as { __diagMarks?: object[]; __inboxOpenTrace?: object[] };
+    const taken = { marks: diag.__diagMarks ?? [], trace: diag.__inboxOpenTrace ?? [] };
+    diag.__diagMarks = [];
+    diag.__inboxOpenTrace = [];
+    return taken;
+  });
+  mkdirSync(diagTest.info().outputDir, { recursive: true });
+  appendFileSync(
+    diagJoin(diagTest.info().outputDir, "diag-marks.jsonl"),
+    `${JSON.stringify({ captured: mark === null ? null : "surface" in mark ? "surface" : mark.refused, kind: thread.kind, row: target.row, ...diagMarks })}\n`
+  );
   return {
     mark:
       mark === null
