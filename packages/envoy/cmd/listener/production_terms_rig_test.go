@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -34,7 +35,7 @@ type termBucketWrites struct {
 	counts       [3]atomic.Int64
 }
 
-// observeTermBucketWrites counts each write of writerCheckedBuckets on the test's server; writer
+// observeTermBucketWrites counts session, interest and known-session writes; writer
 // is the connection the rig's stores send those writes on.
 func observeTermBucketWrites(t *testing.T, writer *nats.Conn, natsURL string) *termBucketWrites {
 	t.Helper()
@@ -42,7 +43,7 @@ func observeTermBucketWrites(t *testing.T, writer *nats.Conn, natsURL string) *t
 	if _, err := writes.conn.ChanSubscribe(writes.mark, writes.marks); err != nil {
 		t.Fatal(err)
 	}
-	for index, bucket := range writerCheckedBuckets {
+	for index, bucket := range [...]string{bus.SessionBucket, bus.InterestBucket, bus.KnownSessionBucket} {
 		if _, err := writes.conn.Subscribe("$KV."+bucket+".>", func(*nats.Msg) {
 			writes.counts[index].Add(1)
 		}); err != nil {

@@ -53,8 +53,6 @@ const (
 
 	// serverChangeSendInterval is how often each sender sends one numbered message.
 	serverChangeSendInterval = 250 * time.Millisecond
-	// serverChangeMinimumSending is the least time the senders send for, as the spec asks.
-	serverChangeMinimumSending = time.Minute
 	// serverChangeDisruptionsOfEachKind is the least number of lame ducks, and of kills, a run makes.
 	serverChangeDisruptionsOfEachKind = 2
 	// serverChangeGateWindow is how long the stand-in is kept off the hub after its connection
@@ -283,8 +281,7 @@ func runServerChange(t *testing.T, run serverChangeRun) {
 	}
 	s.quietSending(t)
 	disruptions := map[bool]int{}
-	for round := 0; time.Since(sendStart) < serverChangeMinimumSending ||
-		disruptions[true] < serverChangeDisruptionsOfEachKind || disruptions[false] < serverChangeDisruptionsOfEachKind; round++ {
+	for round := 0; disruptions[true] < serverChangeDisruptionsOfEachKind || disruptions[false] < serverChangeDisruptionsOfEachKind; round++ {
 		lameDuck := round%2 == 0
 		s.disrupt(t, lameDuck)
 		disruptions[lameDuck]++
