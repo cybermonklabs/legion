@@ -4,6 +4,7 @@ load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 go_library(
     name = "shim",
     srcs = [
+        "admission.go",
         "agentsecrets.go",
         "commands.go",
         "config.go",
@@ -36,6 +37,7 @@ go_test(
     name = "shim_test",
     size = "medium",  # keep
     srcs = [
+        "admission_test.go",
         "agentpreload_test.go",
         "agentsecrets_test.go",
         "childstarts_test.go",

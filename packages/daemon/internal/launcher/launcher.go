@@ -73,7 +73,9 @@ type Config struct {
 	// a pod kept since its issue, or its project, moved to the other sandbox still runs where it
 	// was built. Its readers are runsGuest, validateMetadata, manager.start, manager.command,
 	// serveVolumeTrim, startSession and sessionPeer.admit.
-	MicroVM bool
+	MicroVM          bool
+	Actor            bool
+	RefreshActorRole ActorRefresh
 	// Metadata has this launcher serve the pod-local metadata endpoint (metadata.go), which only a
 	// microVM pod's container does (MicroVM set), in either form: a microVM issue pod's roles
 	// container and a microVM controller pod's, since a microVM's pod does not reach the node's
@@ -183,6 +185,36 @@ func Run(ctx context.Context, cfg Config) error {
 	managers, err := newManagers(cfg, pids)
 	if err != nil {
 		return err
+	}
+	if cfg.Actor {
+		root, err := ownCgroup()
+		if err != nil {
+			return fmt.Errorf("launcher: actor cgroup: %w", err)
+		}
+		group, err := newRoleCgroup(root)
+		if err != nil {
+			return err
+		}
+		probe, cancel := context.WithTimeout(ctx, actorCommandBudget)
+		err = group.setFrozen(probe, true)
+		cancel()
+		if err := errors.Join(err, group.remove()); err != nil {
+			return fmt.Errorf("launcher: actor freezer unavailable: %w", err)
+		}
+		actor := &actorControl{root: root}
+		for _, m := range managers {
+			m.actor = actor
+		}
+		stop, err := watchActorDrain(func() {
+			actor.drain.Store(true)
+			for _, m := range managers {
+				go func() { _ = m.state() }()
+			}
+		})
+		if err != nil {
+			return err
+		}
+		defer stop()
 	}
 	// PID 1 adopts every orphan of its PID namespace and must reap it. The single-role form, the
 	// controller's pod without a writer audience, runs its one role's processes in this
@@ -514,6 +546,7 @@ func (m *manager) serve(ctx context.Context, address string) (acknowledged bool,
 	hello := shimwire.LauncherHello{
 		Token: m.token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
 		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true,
+		Freezes: m.actor != nil,
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if err := writer.WriteFrame(hello); err != nil {
@@ -609,6 +642,12 @@ func (m *manager) serve(ctx context.Context, address string) (acknowledged bool,
 			go m.readWorkspace(ctx, writer, command)
 			continue
 		default:
+			if m.actor != nil {
+				if reply := m.actorCommand(ctx, next.frame); reply != nil {
+					answer = reply
+					break
+				}
+			}
 			return true, fmt.Errorf("command: got %T", next.frame)
 		}
 		if err := writer.WriteFrame(answer); err != nil {
@@ -760,6 +799,8 @@ func (c Config) validate() error {
 		return errors.New("launcher: no sandbox")
 	case c.PodUID == "":
 		return errors.New("launcher: no pod UID")
+	case c.Actor && (c.RolesDir == "" || c.MicroVM):
+		return errors.New("launcher: --actor needs --roles-dir and is not an Agent Sandbox --microvm")
 	}
 	if err := c.validateMetadata(); err != nil {
 		return err
@@ -954,9 +995,12 @@ type child struct {
 	// let it go (release): a microVM generation whose namespace cannot be opened does not start.
 	// userMu guards it: a sweep holds the lock for its whole run, so the release never closes the
 	// descriptor under one.
-	user   *os.File
-	userMu sync.Mutex
-	done   chan struct{}
+	user       *os.File
+	userMu     sync.Mutex
+	done       chan struct{}
+	group      *roleCgroup
+	admission  *admissionLink
+	freezerErr error // Read after done closes.
 }
 
 // sweep kills every process of the generation's role in a microVM pod's container, role-init
@@ -989,19 +1033,25 @@ func (c *child) release() {
 // container's stderr, in an issue pod's container the role's own writer of log, which gives each
 // generation writers of its own too.
 type manager struct {
-	cfg        Config
-	role       string
-	token      string
-	private    string
-	namespaced bool
-	launcherID string
-	stderr     io.Writer
-	log        *roleLog
-	writer     *shimwire.Writer
-	mu         sync.Mutex
-	child      *child
-	lastExit   *shimwire.LauncherExit
-	requests   map[string]request
+	cfg             Config
+	role            string
+	token           string
+	private         string
+	namespaced      bool
+	launcherID      string
+	stderr          io.Writer
+	log             *roleLog
+	writer          *shimwire.Writer
+	mu              sync.Mutex
+	child           *child
+	lastExit        *shimwire.LauncherExit
+	requests        map[string]request
+	actor           *actorControl
+	transitionID    string
+	admissionClosed bool
+	freezeRequested bool
+	frozen          bool
+	freezerErr      error
 	// credentialRead, where a test sets it, is called after each read of the role's gh files that
 	// a start's wait makes (awaitGitHubCredential), with whether the read found the start's token,
 	// once the wait has asked its mark for the last time: a case waits on it for a read it must
@@ -1174,6 +1224,9 @@ func (m *manager) sendVolumeReport(report shimwire.LauncherVolumeReport) error {
 func (m *manager) state() error {
 	m.mu.Lock()
 	state := shimwire.LauncherState{LastExit: m.lastExit}
+	if m.actor != nil {
+		state.Health = &shimwire.LauncherHealth{TransitionID: m.transitionID, Frozen: m.frozen, Drain: m.actor.drain.Load()}
+	}
 	if m.child != nil {
 		state.Child = &shimwire.LauncherChild{Generation: m.child.generation, PID: m.child.pid}
 	}
@@ -1227,6 +1280,10 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 			return shimwire.LauncherStartResult{ID: command.ID, Error: "launcher_start reused an id with a different payload"}
 		}
 		return result
+	}
+	if m.transitionID != "" || m.freezerErr != nil {
+		m.mu.Unlock()
+		return shimwire.LauncherStartResult{ID: command.ID, Error: "the actor role is fenced"}
 	}
 	if current := m.child; current != nil {
 		m.mu.Unlock()
@@ -1330,6 +1387,12 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	if err != nil {
 		return abandon(err)
 	}
+	if m.actor != nil {
+		if err := process.contain(m.actor.root); err != nil {
+			process.closeUnstarted()
+			return abandon(err)
+		}
+	}
 	// The agent's executable, by which the pod's classifier knows the role's agent (child.agent),
 	// resolved here, before the lock the child is started under.
 	agent, _ := resolveAgentExecutable(command, env)
@@ -1352,17 +1415,16 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	}
 	if refusal != nil {
 		m.mu.Unlock()
-		if process.status != nil {
-			_ = process.status.Close()
-			_ = process.write.Close()
-		}
+		process.closeUnstarted()
 		return abandon(refusal)
 	}
 	if err := process.start(); err != nil {
 		m.mu.Unlock()
+		process.closeUnstarted()
 		return abandon(fmt.Errorf("start child: %w", err))
 	}
 	active := &child{generation: command.Generation, pid: process.cmd.Process.Pid, agent: agent, process: process.cmd.Process, dir: dir, status: process.status, output: process.output, proxy: proxy, keeper: keeper, done: make(chan struct{})}
+	active.group, active.admission = process.group, process.admission
 	// A microVM role's processes are found at its end by role-init's user namespace (child.user),
 	// opened at once: role-init cannot have left it, and before this lock is let go the reaper
 	// cannot have reaped role-init, so the number still names it even if it has already exited.
@@ -1370,7 +1432,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	// end of a stop's grace would leave its role's processes running: it does not start. Role-init
 	// and every process it has started are killed (endUnheldRoleInit), role-init is reaped here,
 	// under the lock the reaper waits on, and the start is refused with the open's error.
-	if m.namespaced && m.cfg.MicroVM {
+	if m.namespaced && m.cfg.MicroVM && m.actor == nil {
 		user, err := holdRoleNamespace(active.pid)
 		if err != nil {
 			refusal := fmt.Errorf("hold role-init's user namespace, which the launcher ends the role's processes by: %w", err)
@@ -1390,6 +1452,9 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	m.requests[command.ID] = request{body: body, result: result}
 	m.mu.Unlock()
 	go keeper.run()
+	if active.group != nil {
+		go active.group.watch(active.done)
+	}
 	go m.wait(process.cmd, active)
 	_ = m.state()
 	return result
@@ -1552,7 +1617,7 @@ func (m *manager) command(start shimwire.LauncherStart, env []string) (*roleProc
 		stdout, stderr := m.log.writers(m.role)
 		process, err := newRoleProcess(RoleInitConfig{
 			RoleCover: m.cfg.cover(), Role: m.role, Generation: start.Generation, Argv: start.Argv,
-			MicroVM: m.cfg.MicroVM,
+			MicroVM: m.cfg.MicroVM, Actor: m.cfg.Actor,
 		}, env, stdout, stderr)
 		if err != nil {
 			return nil, err
@@ -1629,6 +1694,17 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 	if err := cmd.Wait(); err != nil && cmd.ProcessState == nil {
 		m.logf("launcher: wait for generation %d: %v", active.generation, err)
 	}
+	if active.group != nil {
+		_ = active.admission.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), actorCommandBudget)
+		active.freezerErr = active.group.waitEvent(ctx, "populated", "0")
+		cancel()
+		if active.freezerErr != nil {
+			m.logf("launcher: generation %d of role %s: %v", active.generation, m.role, active.freezerErr)
+		} else if err := active.group.remove(); err != nil {
+			m.logf("launcher: remove the cgroup of role %s: %v", m.role, err)
+		}
+	}
 	flushRoleOutput(active.output)
 	if !m.namespaced {
 		m.cleanExitedGeneration()
@@ -1661,6 +1737,7 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 	if m.child == active {
 		m.child = nil
 		m.lastExit = &exit
+		m.freezerErr = active.freezerErr
 	}
 	// The generation's credentials end with it. Its agent wrote under the directory, so nothing
 	// there is followed (rolefile.RemoveTree).

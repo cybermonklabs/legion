@@ -1,0 +1,8 @@
+kind: Added
+body: >-
+    The actor launcher can pause a role and all its processes without restarting
+    them. It holds new worker prompts until the owner reopens admission and reports
+    an external drain signal without shutting down.
+time: 2026-12-23T07:29:46Z
+custom:
+    Issue: INFRA-9380

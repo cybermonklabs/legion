@@ -491,13 +491,25 @@ func (m *manager) endGeneration(active *child, grace time.Duration) error {
 	if active.stopBy.IsZero() {
 		active.stopBy = time.Now().Add(grace)
 	}
+	frozen := m.freezeRequested
 	m.mu.Unlock()
+	if active.group != nil && frozen {
+		if err := active.group.kill(); err != nil {
+			return err
+		}
+		select {
+		case <-active.done:
+			return active.freezerErr
+		case <-time.After(grace):
+			return fmt.Errorf("end frozen role %s: cgroup did not empty within %s", m.role, grace)
+		}
+	}
 	if err := m.signalChild(active, syscall.SIGTERM); err != nil {
 		return err
 	}
 	select {
 	case <-active.done:
-		return nil
+		return active.freezerErr
 	case <-time.After(grace):
 	}
 	var swept error
@@ -508,5 +520,5 @@ func (m *manager) endGeneration(active *child, grace time.Duration) error {
 		return errors.Join(swept, err)
 	}
 	<-active.done
-	return swept
+	return errors.Join(swept, active.freezerErr)
 }
