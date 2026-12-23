@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 go_library(
@@ -30,8 +30,35 @@ go_library(
 )
 
 _DOCKER_CASES = "^Test(DockerCancellationRemovesOnlyItsOwnedContainer|IntegrationDockerMountReadsARootHoldingAColon)$$"
-_TSC_CASES = "^TestIntegrationTsc"
-_TSC_IDENTITY_CASES = "^TestIntegrationTscIdentity"
+_TSC_GROUPS = {
+    "tools_tsc_test": [
+        "TestIntegrationTsc",
+        "TestIntegrationTscCompositeProgramWithAReference",
+    ],
+    "tools_tsc_no_check_test": [
+        "TestIntegrationTscUntouchedErrorThroughNoCheckDeclarationsIsUnchanged",
+        "TestIntegrationTscErrorInAProgramBuiltWithNoCheckIsFound",
+    ],
+    "tools_tsc_paths_test": [
+        "TestIntegrationTscUntouchedErrorIsUnchangedUnderRootsOfUnequalLength",
+        "TestIntegrationTscSingleQuotedFileErrorsAreUnchangedUnderRootsOfUnequalLength",
+    ],
+    "tools_tsc_cleanup_test": [
+        "TestIntegrationTscCleanRunsAfterTheContextEnds",
+        "TestIntegrationTscBuildReadsNoOutputAnEarlierRunLeft",
+    ],
+    "tools_tsc_programs_test": [
+        "TestIntegrationTscBuildThatCannotStartIsUnreadable",
+        "TestIntegrationTscSolutionIsSkippedAndSelectionFollowsReferences",
+    ],
+    "tools_tsc_identity_test": [
+        "TestIntegrationTscIdentityPreservesRootContainingValues",
+        "TestIntegrationTscIdentityEscapedRootsAndSymlinkBoundaries",
+        "TestIntegrationTscIdentityRefusesCounterfactualInputDifferences",
+    ],
+}
+
+_TSC_CASES = anchored([test for tests in _TSC_GROUPS.values() for test in tests])
 
 _DOCKER_IMAGE = "//bazel/images:ci_busybox"
 
@@ -72,6 +99,7 @@ go_test(
         "QUALITY_NPM_CACHE": "$(rlocationpath @quality_npm_cache//:cache.tar)",
         "QUALITY_REQUIRE_TOOLS": "1",
     },  # keep
+    shared_inner = True,  # keep
     tags = ["block-network"],  # keep
     target_compatible_with = ["@platforms//os:linux"],  # keep
     tools = [
@@ -98,26 +126,16 @@ go_test(
     }),
 )
 
-go_test_part(
-    name = "tools_tsc_identity_test",
-    size = "small",
-    of = "tools_test",
-    args = ["-test.run=" + _TSC_IDENTITY_CASES],
-    deadline = 45,
-    tools = ["bun"],
-)
-
-go_test_part(
-    name = "tools_tsc_test",
-    size = "small",
-    of = "tools_test",
-    args = [
-        "-test.run=" + _TSC_CASES,
-        "-test.skip=" + _TSC_IDENTITY_CASES,
-    ],
-    deadline = 45,
-    tools = ["bun"],
-)
+[
+    go_test_part(
+        name = name,
+        of = "tools_test",
+        args = ["-test.run=" + anchored(tests)],
+        shared = True,
+        tools = ["bun"],
+    )
+    for name, tests in _TSC_GROUPS.items()
+]
 
 go_test_part(
     name = "tools_docker_test",
