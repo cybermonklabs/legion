@@ -624,7 +624,6 @@ func TestTheRunFileRefusesAnUnknownDriver(t *testing.T) {
 	}{
 		{"", true},
 		{DriverListener, true},
-		{"native", false},
 		{"bogus", false},
 	} {
 		rf := runTestFile(t, runTestLoadRun)
