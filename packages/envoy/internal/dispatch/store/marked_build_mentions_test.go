@@ -14,6 +14,28 @@ import (
 // whose statement names the column asserted in its include list.
 const graphEdgeIndex = "public.graph_tuples_current_in"
 
+// The tables, the marked unique build of ib_t_ab on ib_t (a, b) and the waiver of the rows that read
+// a later migration's reliance on a marked unique build's key.
+const (
+	ibTables = "create table ib_t (a int, b int);\ncreate table ib_u (x int, y int)"
+	ibBuild  = "-- pgmigrate:non-transactional\ncreate unique index concurrently if not exists ib_t_ab on ib_t (a, b)"
+	ibWaived = "-- pgmigrate:large-table-reviewed ib_t stays below the bound\n"
+	ibIndex  = "public.ib_t_ab"
+)
+
+// What each kind of refusal says.
+const (
+	saysWritten   = "which is owed, so no database where its build is owed holds it"
+	saysFails     = "fails ("
+	saysTarget    = "PostgreSQL takes no index that is not valid as a foreign key's target"
+	saysArbiter   = "PostgreSQL infers no arbiter from an index that is not valid"
+	saysNoTarget  = "names no conflict target"
+	saysUnread    = "the catalog cannot resolve its insert … on conflict"
+	saysTakes     = "takes the index"
+	saysGuard     = "the guard refuses it on every database"
+	saysBuildPath = "the background job's build path refuses the owed index"
+)
+
 // addedName is the name of the nth file a test adds after the embedded set, counted from 1.
 func addedName(n int) string {
 	return fmt.Sprintf("%d_added.up.sql", 20991231000000+n)
@@ -41,22 +63,31 @@ func setWith(t *testing.T, files ...string) []pgmigrate.Migration {
 	return append(slices.Clone(set), added...)
 }
 
-// wantRefusal is a refusal a test wants: where it is (a file and its line, or the retired list)
-// and the index it names.
+// wantRefusal is a refusal a test wants: where it is, a file and its line, a file at any line or as
+// a whole, or the retired list, and the index it names, none for the guard's refusal.
 type wantRefusal struct{ at, index string }
+
+// retiredList is where a refusal of the retired list stands.
+const retiredList = "store.RetiredIndexes"
 
 // atLine is the refusal of the index of the nth added file's line.
 func atLine(n, line int, index string) wantRefusal {
 	return wantRefusal{at: fmt.Sprintf("%s line %d", addedName(n), line), index: index}
 }
 
-// retiredEntry is the refusal of the retired list's entry index.
-func retiredEntry(index string) wantRefusal {
-	return wantRefusal{at: "store.RetiredIndexes", index: index}
+// inFile is the refusal of the index, or "" for none, anywhere in the nth added file.
+func inFile(n int, index string) wantRefusal {
+	return wantRefusal{at: addedName(n), index: index}
 }
 
-// checkRefusals fails t unless got holds a refusal of each of want, every refusal holds words where
-// words is set, and none names a migration of the embedded set.
+// retiredEntry is the refusal of the retired list's entry index.
+func retiredEntry(index string) wantRefusal {
+	return wantRefusal{at: retiredList, index: index}
+}
+
+// checkRefusals fails t unless got holds, for each of want, a refusal at its place that names its
+// index and says words, and every refusal names an added file or the retired list; with no want,
+// got must be empty.
 func checkRefusals(t *testing.T, got []string, files int, want []wantRefusal, words string) {
 	t.Helper()
 	if len(want) == 0 {
@@ -66,25 +97,46 @@ func checkRefusals(t *testing.T, got []string, files int, want []wantRefusal, wo
 		return
 	}
 	for _, refusal := range got {
-		ours := strings.HasPrefix(refusal, "store.RetiredIndexes: ")
+		ours := strings.HasPrefix(refusal, retiredList+": ")
 		for n := 1; n <= files; n++ {
-			ours = ours || strings.HasPrefix(refusal, addedName(n)+" line ")
+			ours = ours || strings.HasPrefix(refusal, addedName(n)+": ") || strings.HasPrefix(refusal, addedName(n)+" line ")
 		}
 		if !ours {
 			t.Errorf("a refusal names neither an added file nor the retired list: %s", refusal)
 		}
-		if !strings.Contains(refusal, words) {
-			t.Errorf("a refusal does not say %q: %s", words, refusal)
-		}
 	}
 	for _, w := range want {
 		if !slices.ContainsFunc(got, func(refusal string) bool {
-			return strings.HasPrefix(refusal, w.at+": ") && strings.Contains(refusal, "index "+w.index+" (")
+			place := strings.HasPrefix(refusal, w.at+": ") || !strings.Contains(w.at, " line ") && strings.HasPrefix(refusal, w.at+" line ")
+			return place && (w.index == "" || strings.Contains(refusal, "index "+w.index+" (")) && strings.Contains(refusal, words)
 		}) {
-			t.Errorf("no refusal at %s names %s; the refusals:\n%s", w.at, w.index, strings.Join(got, "\n"))
+			t.Errorf("no refusal at %s names %q and says %q; the refusals:\n%s", w.at, w.index, words, strings.Join(got, "\n"))
 		}
 	}
 }
+
+// laterRow is a row of the later-migrations rule: its case, the refusals it wants and what each of
+// them says.
+type laterRow struct {
+	name string
+	laterCase
+	want  []wantRefusal
+	words string
+}
+
+// runLaterRows runs each row in a subtest of its own.
+func runLaterRows(t *testing.T, rows []laterRow) {
+	t.Helper()
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			checkRefusals(t, laterRefusals(t, row.laterCase), len(row.files), row.want, row.words)
+		})
+	}
+}
+
+// files is a laterCase of files alone.
+func files(sql ...string) laterCase { return laterCase{files: sql} }
 
 // renamingCall is three migrations: one that defines a function whose body renames the table ib_t,
 // a marked build of the index ib_t_a on ib_t, and a call of the function.
@@ -97,105 +149,128 @@ func renamingCall() []string {
 	}
 }
 
-// The owed set is read by an index's name and table, so a later migration that changes a marked
-// build's index, renames or moves its table, renames or drops a column its statement names, or
-// makes its dropped table again would leave an owed index no build declares, or none at all. A
-// foreign key whose referenced key a marked unique build's index covers, and an insert … on
-// conflict whose target that index covers, on its table or through a view of it, fail while the
-// index is owed, since PostgreSQL takes no index that is not valid as a foreign key's target or a
-// conflict's arbiter. A key a marked build declares stays that build's whatever other unique key of
-// the set holds it, before or after the build, a waived unique build, unique constraint or primary
-// key included, since the guard can refuse that other key and a superseded entry then leaves only
-// the marked one; only a primary key or a unique constraint in the table's own create table holds
-// it. A unique key that no marked build declares counts. An on conflict on constraint or a using
-// index that names the index is refused.
+// A later migration drops or changes a marked build's index only by its retirement, since a
+// database where the build is owed does not hold the index: MarkedBuildRefusals refuses, over the
+// embedded set with no database, each drop, rename, alter, reindex, cluster or using index whose
+// written target is an owed index, at top level, in a do body, in a function's body and in the body
+// of a function a later migration calls, and each statement whose target no check can read. The
+// four landed drops are its exceptions, and the list of indexes no longer owed or the retired list
+// lifts it. A retirement is refused unless the list of indexes no longer owed holds the index too.
 func TestALaterMigrationKeepsOffAMarkedBuildsIndex(t *testing.T) {
 	t.Parallel()
 	set, err := embeddedMigrations()
 	if err != nil {
 		t.Fatalf("load the embedded migrations: %v", err)
 	}
-	if got := MarkedBuildRefusals(set, RetiredIndexes(), NoLongerOwedIndexes()); len(got) != 0 {
+	refusals := func(set []pgmigrate.Migration, retired, noLongerOwed []string) []string {
+		return append(MarkedBuildRefusals(set, retired, noLongerOwed), retirementRefusals(markedBuildsOf(inVersionOrder(set)), retired, noLongerOwed, listFirst)...)
+	}
+	if got := refusals(set, RetiredIndexes(), NoLongerOwedIndexes()); len(got) != 0 {
 		t.Fatalf("the embedded set: %d refusals, want none:\n%s", len(got), strings.Join(got, "\n"))
 	}
 	listed := []string{graphEdgeIndex}
-	type row struct {
+	const cannotTell = "so no check can tell whether it changes the index"
+	for _, row := range []struct {
 		name                  string
 		files                 []string
 		retired, noLongerOwed []string
 		want                  []wantRefusal
-	}
-	run := func(t *testing.T, rows []row) {
-		for _, row := range rows {
-			t.Run(row.name, func(t *testing.T) {
-				t.Parallel()
-				got := MarkedBuildRefusals(setWith(t, row.files...), row.retired, row.noLongerOwed)
-				checkRefusals(t, got, len(row.files), row.want, "")
-			})
-		}
-	}
-	run(t, []row{
-		{name: "refuses alter index set", files: []string{"alter index graph_tuples_current_in set (fillfactor = 90)"},
-			want: []wantRefusal{atLine(1, 1, graphEdgeIndex)}},
-		{name: "refuses a rename of the index", files: []string{"alter index if exists graph_tuples_current_in rename to graph_tuples_in"},
-			want: []wantRefusal{atLine(1, 1, graphEdgeIndex)}},
-		{name: "refuses a rename of the table", files: []string{"alter table graph_tuples rename to graph_tuples_old"},
-			want: []wantRefusal{atLine(1, 1, graphEdgeIndex)}},
-		{name: "refuses a drop of a named column", files: []string{"-- asserted is in the index's include list\nalter table graph_tuples drop column asserted"},
-			want: []wantRefusal{atLine(1, 2, graphEdgeIndex)}},
-		{name: "refuses a rename of a named column", files: []string{"alter table graph_tuples rename column asserted to asserted_at"},
-			want: []wantRefusal{atLine(1, 1, graphEdgeIndex)}},
-		{name: "refuses a set schema of the table", files: []string{"create schema archive;\nalter table graph_tuples set schema archive"},
-			want: []wantRefusal{atLine(1, 2, graphEdgeIndex)}},
-		{name: "refuses a drop in a do body", files: []string{"do $$\nbegin\n  drop index if exists graph_tuples_current_in;\nend\n$$"},
-			want: []wantRefusal{atLine(1, 3, graphEdgeIndex)}},
-		{name: "refuses a column drop in a function body",
-			files: []string{"create function ib_drop() returns void language plpgsql as $$\nbegin\n  alter table graph_tuples drop column asserted;\nend\n$$"},
-			want:  []wantRefusal{atLine(1, 3, graphEdgeIndex)}},
-		{name: "refuses an execute format drop", files: []string{"do $$ begin execute format('drop index if exists %I', 'graph_tuples_current_in'); end $$"},
-			want: []wantRefusal{atLine(1, 1, graphEdgeIndex)}},
+		words                 string
+	}{
+		{name: "refuses alter index set", files: []string{"alter index graph_tuples_current_in set (fillfactor = 90)"}, want: []wantRefusal{atLine(1, 1, graphEdgeIndex)}, words: saysWritten},
+		{name: "refuses a rename of the index", files: []string{"alter index if exists graph_tuples_current_in rename to graph_tuples_in"}, want: []wantRefusal{atLine(1, 1, graphEdgeIndex)}, words: saysWritten},
+		{name: "refuses a reindex of the index", files: []string{"reindex index graph_tuples_current_in"}, want: []wantRefusal{atLine(1, 1, graphEdgeIndex)}, words: saysWritten},
+		{name: "refuses a cluster on the index", files: []string{"cluster graph_tuples using graph_tuples_current_in"}, want: []wantRefusal{atLine(1, 1, graphEdgeIndex)}, words: saysWritten},
+		{name: "refuses a constraint added using the index", files: []string{"alter table graph_tuples add constraint graph_tuples_k unique using index graph_tuples_current_in"},
+			want: []wantRefusal{atLine(1, 1, graphEdgeIndex)}, words: saysWritten},
+		{name: "refuses a marked drop of the index", files: []string{"-- pgmigrate:non-transactional\ndrop index concurrently if exists graph_tuples_current_in"},
+			want: []wantRefusal{atLine(1, 2, graphEdgeIndex)}, words: saysWritten},
+		{name: "refuses a transactional drop of the index", files: []string{"drop index if exists graph_tuples_current_in"}, want: []wantRefusal{atLine(1, 1, graphEdgeIndex)}, words: saysWritten},
+		{name: "refuses a drop in a do body", files: []string{"do $$\nbegin\n  drop index if exists graph_tuples_current_in;\nend\n$$"}, want: []wantRefusal{atLine(1, 3, graphEdgeIndex)}, words: saysWritten},
+		{name: "refuses a function body that alters the index, and a later call of it",
+			files: []string{"create function ib_alter() returns void language plpgsql as $$ begin alter index graph_tuples_current_in set (fillfactor = 80); end $$", "select ib_alter()"},
+			want:  []wantRefusal{atLine(1, 1, graphEdgeIndex), atLine(2, 1, graphEdgeIndex)}, words: saysWritten},
+		{name: "refuses an execute format drop whose placeholder names the index", files: []string{"do $$ begin execute format('drop index if exists %I', 'graph_tuples_current_in'); end $$"},
+			want: []wantRefusal{atLine(1, 1, graphEdgeIndex)}, words: cannotTell},
 		{name: "takes a template that names no index or table of a build",
 			files: []string{"do $$ begin execute format('alter role %I in database %I set statement_timeout = %L', current_user, current_database(), '30s'); end $$"}},
 		{name: "refuses an execute it cannot read", files: []string{"do $$ begin execute 'drop index ' || 'graph_tuples_current_in'; end $$"},
-			want: []wantRefusal{atLine(1, 1, graphEdgeIndex)}},
-		{name: "refuses a template whose placeholder stands for a whole constraint", files: []string{"do $$ begin execute format('alter table graph_tuples add constraint ib_k %s', 'unique (asserted)'); end $$"},
-			want: []wantRefusal{atLine(1, 1, graphEdgeIndex)}},
-		{name: "refuses a migration libpg_query cannot parse", files: []string{"-- a statement cut short\nalter table graph_tuples rename to"},
-			want: []wantRefusal{atLine(1, 1, graphEdgeIndex)}},
-		{name: "refuses a marked drop of the index", files: []string{"-- pgmigrate:non-transactional\ndrop index concurrently if exists graph_tuples_current_in"},
-			want: []wantRefusal{atLine(1, 2, graphEdgeIndex)}},
-		{name: "refuses a transactional drop of the index", files: []string{"drop index if exists graph_tuples_current_in"},
-			want: []wantRefusal{atLine(1, 1, graphEdgeIndex)}},
+			want: []wantRefusal{atLine(1, 1, graphEdgeIndex)}, words: cannotTell},
+		{name: "refuses a template whose placeholder stands for a whole constraint",
+			files: []string{"do $$ begin execute format('alter table graph_tuples add constraint ib_k %s', 'unique (asserted)'); end $$"},
+			want:  []wantRefusal{atLine(1, 1, graphEdgeIndex)}, words: cannotTell},
 		{name: "refuses a retirement the list leaves out", retired: listed, want: []wantRefusal{retiredEntry(graphEdgeIndex)}},
 		{name: "takes a retirement on both lists", retired: listed, noLongerOwed: listed},
-		{name: "refuses a re-created table", files: []string{"drop table graph_tuples cascade;\ncreate table graph_tuples (id bigint)"},
-			want: []wantRefusal{atLine(1, 2, graphEdgeIndex)}},
+		{name: "takes a drop of an index retired and no longer owed", files: []string{"-- pgmigrate:non-transactional\ndrop index concurrently if exists graph_tuples_current_in"},
+			retired: listed, noLongerOwed: listed},
+		{name: "takes a rename of an index no longer owed", files: []string{"alter index if exists graph_tuples_current_in rename to graph_tuples_in"}, noLongerOwed: listed},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			checkRefusals(t, refusals(setWith(t, row.files...), row.retired, row.noLongerOwed), len(row.files), row.want, row.words)
+		})
+	}
+}
+
+// The owed set is read by an index's name and table, so a later migration that renames or moves a
+// marked build's table, renames or drops a column its statement names, or makes its dropped table
+// again would leave an owed index no build declares, or none at all. The rule runs each added
+// migration after the embedded set on a database where each index of the owed set is owed: after a
+// later migration PostgreSQL fails the build of an index whose table or column it renamed or
+// dropped, and once every migration is applied the job's build path refuses a relation of the
+// index's name that is not the index. A dropped table leaves the owed set, and the list of indexes
+// no longer owed lifts the rest. A form the guard refuses at any size is refused before the rule
+// reads it, and a migration that fails where the owed indexes are absent is refused.
+func TestAddedMigrationsLeaveEachOwedBuildBuildable(t *testing.T) {
+	t.Parallel()
+	if got := laterRefusals(t, laterCase{onEmbedded: true}); len(got) != 0 {
+		t.Fatalf("the embedded set: %d refusals, want none:\n%s", len(got), strings.Join(got, "\n"))
+	}
+	listed := []string{graphEdgeIndex}
+	files := func(sql ...string) laterCase { return laterCase{files: sql, onEmbedded: true} }
+	runLaterRows(t, []laterRow{
+		{name: "refuses a rename of the table", laterCase: files("alter table graph_tuples rename to graph_tuples_old"),
+			want: []wantRefusal{inFile(1, graphEdgeIndex)}, words: saysFails},
+		{name: "refuses a drop of a named column", laterCase: files("-- asserted is in the index's include list, and a view reads it\nalter table graph_tuples drop column asserted cascade"),
+			want: []wantRefusal{inFile(1, graphEdgeIndex)}, words: saysFails},
+		{name: "refuses a rename of a named column", laterCase: files("alter table graph_tuples rename column asserted to asserted_at"),
+			want: []wantRefusal{inFile(1, graphEdgeIndex)}, words: saysFails},
+		{name: "refuses a set schema of the table, a form the guard refuses at any size", laterCase: files("create schema archive;\nalter table graph_tuples set schema archive"),
+			want: []wantRefusal{inFile(1, "")}, words: saysGuard},
+		{name: "refuses a column drop in a function body, which the guard refuses at any size",
+			laterCase: files("create function ib_drop() returns void language plpgsql as $$\nbegin\n  alter table graph_tuples drop column asserted;\nend\n$$"),
+			want:      []wantRefusal{inFile(1, "")}, words: saysGuard},
+		{name: "refuses a migration PostgreSQL cannot parse", laterCase: files("-- a statement cut short\nalter table graph_tuples rename to"),
+			want: []wantRefusal{inFile(1, "")}},
+		{name: "refuses a re-created table", laterCase: files("drop table graph_tuples cascade;\ncreate table graph_tuples (id bigint)"),
+			want: []wantRefusal{inFile(1, graphEdgeIndex)}, words: saysFails},
 		{name: "refuses a table renamed to a dropped table's name",
-			files: []string{"drop table graph_tuples cascade", "create table ib_new (id bigint);\nalter table ib_new rename to graph_tuples"},
-			want:  []wantRefusal{atLine(2, 2, graphEdgeIndex)}},
-		{name: "takes a re-created table whose index is no longer owed", files: []string{"drop table graph_tuples cascade;\ncreate table graph_tuples (id bigint)"},
-			noLongerOwed: listed},
-		{name: "refuses an upsert and a foreign key on a unique build's key",
-			files: []string{
-				"alter table graph_tuples add column ib_k text",
+			laterCase: files("drop table graph_tuples cascade", "create table ib_new (id bigint);\nalter table ib_new rename to graph_tuples"),
+			want:      []wantRefusal{inFile(2, graphEdgeIndex)}, words: saysFails},
+		{name: "takes a dropped table, which leaves the owed set", laterCase: files("drop table graph_tuples cascade")},
+		{name: "takes a re-created table whose index is no longer owed",
+			laterCase: laterCase{files: []string{"drop table graph_tuples cascade;\ncreate table graph_tuples (id bigint)"}, onEmbedded: true, noLongerOwed: listed}},
+		{name: "refuses a table made under the owed index's name, which the job's build path refuses", laterCase: files("create table graph_tuples_current_in (id bigint)"),
+			want: []wantRefusal{inFile(1, graphEdgeIndex)}, words: saysBuildPath},
+		{name: "refuses an upsert on a unique build's key",
+			laterCase: files("alter table graph_tuples add column ib_k text",
 				"-- pgmigrate:non-transactional\ncreate unique index concurrently if not exists graph_tuples_k on graph_tuples (ib_k)",
-				"insert into graph_tuples (ib_k) values ('k') on conflict (ib_k) do nothing;\ncreate table ib_refs (k text references graph_tuples (ib_k))",
-			},
-			want: []wantRefusal{atLine(3, 1, "public.graph_tuples_k"), atLine(3, 2, "public.graph_tuples_k")}},
+				"insert into graph_tuples (ib_k) values ('k') on conflict (ib_k) do nothing"),
+			want: []wantRefusal{atLine(3, 1, "public.graph_tuples_k")}, words: saysArbiter},
+		{name: "refuses a foreign key on a unique build's key",
+			laterCase: files("alter table graph_tuples add column ib_k text",
+				"-- pgmigrate:non-transactional\ncreate unique index concurrently if not exists graph_tuples_k on graph_tuples (ib_k)",
+				"create table ib_refs (k text references graph_tuples (ib_k))"),
+			want: []wantRefusal{atLine(3, 1, "public.graph_tuples_k")}, words: saysTarget},
 		{name: "refuses an upsert that names no conflict target on a unique build's table",
-			files: []string{
-				"alter table graph_tuples add column ib_k text",
+			laterCase: files("alter table graph_tuples add column ib_k text",
 				"-- pgmigrate:non-transactional\ncreate unique index concurrently if not exists graph_tuples_k on graph_tuples (ib_k)",
-				"insert into graph_tuples (ib_k) values ('k') on conflict do nothing",
-			},
-			want: []wantRefusal{atLine(3, 1, "public.graph_tuples_k")}},
-		{name: "still refuses a drop of an index no longer owed",
-			files:   []string{"-- pgmigrate:non-transactional\ndrop index concurrently if exists graph_tuples_current_in"},
-			retired: listed, noLongerOwed: listed, want: []wantRefusal{atLine(1, 2, graphEdgeIndex)}},
+				"insert into graph_tuples (ib_k) values ('k') on conflict do nothing"),
+			want: []wantRefusal{atLine(3, 1, "public.graph_tuples_k")}, words: saysNoTarget},
 	})
 	t.Run("refuses each other spelling of a rename", func(t *testing.T) {
 		t.Parallel()
-		var rows []row
+		var rows []laterRow
 		for _, sql := range []string{
 			"alter index graph_tuples rename to g2",
 			"alter view graph_tuples rename column asserted to a2",
@@ -203,127 +278,292 @@ func TestALaterMigrationKeepsOffAMarkedBuildsIndex(t *testing.T) {
 			"alter foreign table graph_tuples rename column asserted to a2",
 		} {
 			rows = append(rows,
-				row{name: sql, files: []string{sql}, want: []wantRefusal{atLine(1, 1, graphEdgeIndex)}},
-				row{name: sql + " once no longer owed", files: []string{sql}, noLongerOwed: listed})
+				laterRow{name: sql, laterCase: files(sql), want: []wantRefusal{inFile(1, graphEdgeIndex)}, words: saysFails},
+				laterRow{name: sql + " once no longer owed", laterCase: laterCase{files: []string{sql}, onEmbedded: true, noLongerOwed: listed}})
 		}
-		run(t, rows)
+		runLaterRows(t, rows)
 	})
-	t.Run("refuses a call of an earlier function that renames a build's table", func(t *testing.T) {
+	t.Run("takes a rename, a column rename and a column drop of an index no longer owed", func(t *testing.T) {
 		t.Parallel()
-		run(t, []row{
-			{name: "refused", files: renamingCall(), want: []wantRefusal{atLine(3, 1, "public.ib_t_a")}},
-			{name: "once no longer owed", files: renamingCall(), noLongerOwed: []string{"public.ib_t_a"}},
-		})
-	})
-	t.Run("refuses a foreign key or an on conflict on a marked unique build's key", func(t *testing.T) {
-		t.Parallel()
-		const tables = "create table ib_t (a int, b int);\ncreate table ib_u (x int, y int)"
-		const build = "-- pgmigrate:non-transactional\ncreate unique index concurrently if not exists ib_t_ab on ib_t (a, b)"
-		const fk = "alter table ib_u add foreign key (x, y) references ib_t (a, b)"
-		const upsert = "insert into ib_t (a, b) values (1, 2) on conflict (b, a) do nothing"
-		const waived = "-- pgmigrate:large-table-reviewed ib_t stays below the bound\n"
-		const view = "create view ib_tv as select a, b from ib_t"
-		const viewUpsert = "insert into ib_tv (a, b) values (1, 2) on conflict (a, b) do nothing"
-		const (
-			target  = "PostgreSQL takes no index that is not valid as a foreign key's target"
-			arbiter = "PostgreSQL infers no arbiter from an index that is not valid"
-			relies  = "relies on the unique index"
-			names   = "it names the index"
-		)
-		ibIndex := "public.ib_t_ab"
-		for _, row := range []struct {
-			row
-			words string
-		}{
-			{row{name: "a foreign key on the build's key", files: []string{tables, build, fk}, want: []wantRefusal{atLine(3, 1, ibIndex)}}, target},
-			{row{name: "its columns in another order", files: []string{tables, build, "alter table ib_u add foreign key (y, x) references ib_t (b, a)"}, want: []wantRefusal{atLine(3, 1, ibIndex)}}, target},
-			{row{name: "a partial unique index of the key", files: []string{tables + ";\ncreate unique index ib_t_ab_part on ib_t (a, b) where a > 0", build, fk}, want: []wantRefusal{atLine(3, 1, ibIndex)}}, target},
-			{row{name: "a unique constraint of the key dropped before the foreign key",
-				files: []string{"create table ib_t (a int, b int, constraint ib_t_ab_key unique (a, b));\ncreate table ib_u (x int, y int)", build, "alter table ib_t drop constraint ib_t_ab_key;\n" + fk},
-				want:  []wantRefusal{atLine(3, 2, ibIndex)}}, target},
-			{row{name: "takes a primary key of the key in its table's own create table", files: []string{"create table ib_t (a int, b int, primary key (a, b));\ncreate table ib_u (x int, y int)", build, fk}}, target},
-			{row{name: "a unique constraint of the key that an earlier statement of the migration adds", files: []string{tables, build, "alter table ib_t add constraint ib_t_ab_key unique (b, a);\n" + fk},
-				want: []wantRefusal{atLine(3, 2, ibIndex)}}, target},
-			{row{name: "a unique constraint of the key added before the build", files: []string{tables + ";\nalter table ib_t add constraint ib_t_ab_key unique (a, b)", build, fk},
-				want: []wantRefusal{atLine(3, 1, ibIndex)}}, target},
-			{row{name: "a primary key of the key added before the build", files: []string{tables + ";\nalter table ib_t add primary key (a, b)", build, fk},
-				want: []wantRefusal{atLine(3, 1, ibIndex)}}, target},
-			{row{name: "an added column's inline unique, then a build of its key",
-				files: []string{tables + ";\nalter table ib_t add column c int unique", "-- pgmigrate:non-transactional\ncreate unique index concurrently if not exists ib_t_c on ib_t (c)", "alter table ib_u add column z int references ib_t (c)"},
-				want:  []wantRefusal{atLine(3, 1, "public.ib_t_c")}}, target},
-			{row{name: "a unique index of a migration that is not marked, before the build", files: []string{tables + ";\ncreate unique index ib_t_ab_plain on ib_t (b, a)", build, fk}, want: []wantRefusal{atLine(3, 1, ibIndex)}}, target},
-			{row{name: "a plain unique build that a superseded entry names, under the build's own name, then the build",
-				files: []string{tables, "create unique index ib_t_ab on ib_t (a, b)", build, fk}, want: []wantRefusal{atLine(4, 1, ibIndex)}}, target},
-			{row{name: "a plain unique build that a superseded entry names, under the build's own name, then the build and an on conflict",
-				files: []string{tables, "create unique index ib_t_ab on ib_t (a, b)", build, upsert}, want: []wantRefusal{atLine(4, 1, ibIndex)}}, arbiter},
-			{row{name: "a plain unique build of the key under another name, then the build",
-				files: []string{tables, "create unique index ib_t_ab_plain on ib_t (a, b)", build, fk}, want: []wantRefusal{atLine(4, 1, ibIndex)}}, target},
-			{row{name: "a waived plain unique build of the key after the build",
-				files: []string{tables, build, waived + "create unique index ib_t_ab_plain on ib_t (a, b)", fk}, want: []wantRefusal{atLine(4, 1, ibIndex)}}, target},
-			{row{name: "a waived unique constraint of the key after the build, then a foreign key",
-				files: []string{tables, build, waived + "alter table ib_t add constraint ib_t_ab_key unique (a, b)", fk}, want: []wantRefusal{atLine(4, 1, ibIndex)}}, target},
-			{row{name: "a waived primary key of the key after the build, then a foreign key",
-				files: []string{tables, build, waived + "alter table ib_t add primary key (a, b)", fk}, want: []wantRefusal{atLine(4, 1, ibIndex)}}, target},
-			{row{name: "a waived unique constraint of the key after the build, then an on conflict",
-				files: []string{tables, build, waived + "alter table ib_t add constraint ib_t_ab_key unique (a, b)", upsert}, want: []wantRefusal{atLine(4, 1, ibIndex)}}, arbiter},
-			{row{name: "a waived primary key of the key after the build, then an on conflict",
-				files: []string{tables, build, waived + "alter table ib_t add primary key (a, b)", upsert}, want: []wantRefusal{atLine(4, 1, ibIndex)}}, arbiter},
-			{row{name: "an on conflict on the build's key", files: []string{tables, build, upsert}, want: []wantRefusal{atLine(3, 1, ibIndex)}}, arbiter},
-			{row{name: "takes an on conflict whose key a unique constraint in its table's own create table has", files: []string{"create table ib_t (a int, b int, unique (a, b));\ncreate table ib_u (x int, y int)", build, upsert}}, arbiter},
-			{row{name: "an on conflict whose key a unique index of a migration that is not marked has", files: []string{tables + ";\ncreate unique index ib_t_ab_plain on ib_t (a, b)", build, upsert}, want: []wantRefusal{atLine(3, 1, ibIndex)}}, arbiter},
-			{row{name: "an on conflict on constraint that names the build's index", files: []string{tables, build, "insert into ib_t (a, b) values (1, 2) on conflict on constraint ib_t_ab do nothing"}, want: []wantRefusal{atLine(3, 1, ibIndex)}}, names},
-			{row{name: "a constraint added using the build's index", files: []string{tables, build, "alter table ib_t add constraint ib_t_ab_key unique using index ib_t_ab"}, want: []wantRefusal{atLine(3, 1, ibIndex)}}, names},
-			{row{name: "a constraint added using the build's index after a waived unique constraint of the key",
-				files: []string{tables, build, waived + "alter table ib_t add constraint ib_t_ab_key unique (a, b)", "alter table ib_t add constraint ib_t_ab_pkey primary key using index ib_t_ab"},
-				want:  []wantRefusal{atLine(4, 1, ibIndex)}}, names},
-			{row{name: "an on conflict on the build's key through a view of its table", files: []string{tables, build, view + ";\n" + viewUpsert}, want: []wantRefusal{atLine(3, 2, ibIndex)}}, arbiter},
-			{row{name: "an on conflict through a view defined before the build", files: []string{tables + ";\n" + view, build, viewUpsert}, want: []wantRefusal{atLine(3, 1, ibIndex)}}, arbiter},
-			{row{name: "an on conflict through a view that names the key's columns its own way",
-				files: []string{tables, build, "create view ib_tv (p, q) as select a, b from ib_t;\ninsert into ib_tv (p, q) values (1, 2) on conflict (q, p) do nothing"},
-				want:  []wantRefusal{atLine(3, 2, ibIndex)}}, arbiter},
-			{row{name: "an on conflict through a view of a view of its table",
-				files: []string{tables, build, "create view ib_tv as select * from ib_t;\ncreate view ib_tw as select a as p, b as q from ib_tv;\ninsert into ib_tw (p, q) values (1, 2) on conflict (p, q) do nothing"},
-				want:  []wantRefusal{atLine(3, 3, ibIndex)}}, arbiter},
-			{row{name: "an on conflict through a renamed view",
-				files: []string{tables, build, view + ";\nalter view ib_tv rename to ib_tw;\ninsert into ib_tw (a, b) values (1, 2) on conflict (a, b) do nothing"},
-				want:  []wantRefusal{atLine(3, 3, ibIndex)}}, arbiter},
-			{row{name: "an on conflict through a view whose column a rename leaves unread",
-				files: []string{tables, build, "create view ib_tv as select * from ib_t;\nalter table ib_tv rename column a to c;\ninsert into ib_tv (c, b) values (1, 2) on conflict (c, b) do nothing"},
-				want:  []wantRefusal{atLine(3, 3, ibIndex)}}, relies},
-			{row{name: "an on conflict through a view the rule cannot read as one table's",
-				files: []string{tables, build, "create view ib_tv as select a, b from ib_t union all select x, y from ib_u;\n" + viewUpsert},
-				want:  []wantRefusal{atLine(3, 2, ibIndex)}}, relies},
-			{row{name: "an on conflict through a view after a plain unique build of the key",
-				files: []string{tables + ";\ncreate unique index ib_t_ab_plain on ib_t (a, b)", build, view + ";\n" + viewUpsert}, want: []wantRefusal{atLine(3, 2, ibIndex)}}, arbiter},
-			{row{name: "an on conflict through a view after a waived unique constraint of the key",
-				files: []string{tables, build, waived + "alter table ib_t add constraint ib_t_ab_key unique (a, b)", view + ";\n" + viewUpsert}, want: []wantRefusal{atLine(4, 2, ibIndex)}}, arbiter},
-			{row{name: "takes an on conflict through a view whose key a primary key in its table's own create table has",
-				files: []string{"create table ib_t (a int, b int, primary key (a, b));\ncreate table ib_u (x int, y int)", build, view + ";\n" + viewUpsert}}, arbiter},
-			{row{name: "takes an on conflict into a table made under the name of a dropped view of the build's table",
-				files: []string{tables, build, view + ";\ndrop view ib_tv;\ncreate table ib_tv (a int, b int, unique (a, b));\n" + viewUpsert}}, arbiter},
-			{row{name: "takes a foreign key and an on conflict on a plain unique build's key that no marked build has",
-				files: []string{tables, "create unique index ib_t_ab_plain on ib_t (a, b)", fk + ";\n" + upsert}}, target},
-			{row{name: "takes an on conflict through a view on a plain unique build's key that no marked build has",
-				files: []string{tables, "create unique index ib_t_ab_plain on ib_t (a, b)", view + ";\n" + viewUpsert}}, arbiter},
-		} {
-			t.Run(row.name, func(t *testing.T) {
-				t.Parallel()
-				checkRefusals(t, MarkedBuildRefusals(setWith(t, row.files...), nil, nil), len(row.files), row.want, row.words)
-			})
-		}
-	})
-	t.Run("takes a rename, a set schema, a column rename and a column drop of an index no longer owed", func(t *testing.T) {
-		t.Parallel()
-		var rows []row
+		var rows []laterRow
 		for _, sql := range []string{
 			"alter table graph_tuples rename to graph_tuples_old",
-			"create schema archive;\nalter table graph_tuples set schema archive",
 			"alter table graph_tuples rename column asserted to asserted_at",
-			"alter table graph_tuples drop column asserted",
+			"alter table graph_tuples drop column asserted cascade",
 		} {
-			rows = append(rows, row{name: sql, files: []string{sql}, noLongerOwed: listed})
+			rows = append(rows, laterRow{name: sql, laterCase: laterCase{files: []string{sql}, onEmbedded: true, noLongerOwed: listed}})
 		}
-		run(t, rows)
+		runLaterRows(t, rows)
+	})
+}
+
+// A foreign key, a using index or an insert … on conflict that relies on a marked unique build's
+// key fails while the index is owed, since PostgreSQL takes no index that is not valid as a foreign
+// key's target or a conflict's arbiter. The rule's trial reads each from the catalog, through a
+// view to its base table, whatever other unique key of the set holds the key, before or after the
+// build, a waived unique build, unique constraint or primary key included, since the guard can
+// refuse that other key and a superseded entry then leaves only the marked one; only a primary key
+// or a unique constraint in the table's own create table holds it. A unique key that no marked
+// build declares counts. Each row runs alone on an empty database, and a function whose body
+// renames a build's table is refused by the guard at any size, whoever calls it.
+func TestAddedMigrationsRelyOnNoMarkedUniqueBuildsKey(t *testing.T) {
+	t.Parallel()
+	runLaterRows(t, []laterRow{{name: "an earlier function's body that renames a build's table", laterCase: files(renamingCall()...), want: []wantRefusal{inFile(1, "")}, words: saysGuard}})
+	t.Run("a foreign key or an on conflict on a marked unique build's key", func(t *testing.T) {
+		t.Parallel()
+		const fk = "alter table ib_u add foreign key (x, y) references ib_t (a, b)"
+		const upsert = "insert into ib_t (a, b) values (1, 2) on conflict (b, a) do nothing"
+		const view = "create view ib_tv as select a, b from ib_t"
+		const viewUpsert = "insert into ib_tv (a, b) values (1, 2) on conflict (a, b) do nothing"
+		runLaterRows(t, []laterRow{
+			{name: "a foreign key on the build's key", laterCase: files(ibTables, ibBuild, fk), want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysTarget},
+			{name: "its columns in another order", laterCase: files(ibTables, ibBuild, "alter table ib_u add foreign key (y, x) references ib_t (b, a)"), want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysTarget},
+			{name: "a partial unique index of the key", laterCase: files(ibTables+";\ncreate unique index ib_t_ab_part on ib_t (a, b) where a > 0", ibBuild, fk), want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysTarget},
+			{name: "a unique constraint of the key dropped before the foreign key",
+				laterCase: files("create table ib_t (a int, b int, constraint ib_t_ab_key unique (a, b));\ncreate table ib_u (x int, y int)", ibBuild, "alter table ib_t drop constraint ib_t_ab_key;\n"+fk),
+				want:      []wantRefusal{atLine(3, 2, ibIndex)}, words: saysTarget},
+			{name: "takes a primary key of the key in its table's own create table", laterCase: files("create table ib_t (a int, b int, primary key (a, b));\ncreate table ib_u (x int, y int)", ibBuild, fk)},
+			{name: "a unique constraint of the key that the base adds by alter table, then the build and a foreign key",
+				laterCase: laterCase{base: []string{ibTables, "alter table ib_t add constraint ib_t_ab_key unique (a, b)"}, files: []string{ibBuild, fk}},
+				want:      []wantRefusal{atLine(2, 1, ibIndex)}, words: saysTarget},
+			{name: "takes a unique constraint of the key that the base's create table writes, then the build and a foreign key",
+				laterCase: laterCase{base: []string{"create table ib_t (a int, b int, constraint ib_t_ab_key unique (a, b));\ncreate table ib_u (x int, y int)"}, files: []string{ibBuild, fk}}},
+			{name: "a unique constraint of the key that an earlier statement of the migration adds", laterCase: files(ibTables, ibBuild, "alter table ib_t add constraint ib_t_ab_key unique (b, a);\n"+fk),
+				want: []wantRefusal{atLine(3, 2, ibIndex)}, words: saysTarget},
+			{name: "a unique constraint of the key added before the build", laterCase: files(ibTables+";\nalter table ib_t add constraint ib_t_ab_key unique (a, b)", ibBuild, fk),
+				want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysTarget},
+			{name: "a primary key of the key added before the build", laterCase: files(ibTables+";\nalter table ib_t add primary key (a, b)", ibBuild, fk),
+				want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysTarget},
+			{name: "an added column's inline unique, then a build of its key",
+				laterCase: files(ibTables+";\nalter table ib_t add column c int unique", "-- pgmigrate:non-transactional\ncreate unique index concurrently if not exists ib_t_c on ib_t (c)", "alter table ib_u add column z int references ib_t (c)"),
+				want:      []wantRefusal{atLine(3, 1, "public.ib_t_c")}, words: saysTarget},
+			{name: "a unique index of a migration that is not marked, before the build", laterCase: files(ibTables+";\ncreate unique index ib_t_ab_plain on ib_t (b, a)", ibBuild, fk), want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysTarget},
+			{name: "a plain unique build that a superseded entry names, under the build's own name, then the build",
+				laterCase: files(ibTables, "create unique index ib_t_ab on ib_t (a, b)", ibBuild, fk), want: []wantRefusal{atLine(4, 1, ibIndex)}, words: saysTarget},
+			{name: "a plain unique build that a superseded entry names, under the build's own name, then the build and an on conflict",
+				laterCase: files(ibTables, "create unique index ib_t_ab on ib_t (a, b)", ibBuild, upsert), want: []wantRefusal{atLine(4, 1, ibIndex)}, words: saysArbiter},
+			{name: "a plain unique build of the key under another name, then the build",
+				laterCase: files(ibTables, "create unique index ib_t_ab_plain on ib_t (a, b)", ibBuild, fk), want: []wantRefusal{atLine(4, 1, ibIndex)}, words: saysTarget},
+			{name: "a waived plain unique build of the key after the build",
+				laterCase: files(ibTables, ibBuild, ibWaived+"create unique index ib_t_ab_plain on ib_t (a, b)", fk), want: []wantRefusal{atLine(4, 1, ibIndex)}, words: saysTarget},
+			{name: "a waived unique constraint of the key after the build, then a foreign key",
+				laterCase: files(ibTables, ibBuild, ibWaived+"alter table ib_t add constraint ib_t_ab_key unique (a, b)", fk), want: []wantRefusal{atLine(4, 1, ibIndex)}, words: saysTarget},
+			{name: "a waived primary key of the key after the build, then a foreign key",
+				laterCase: files(ibTables, ibBuild, ibWaived+"alter table ib_t add primary key (a, b)", fk), want: []wantRefusal{atLine(4, 1, ibIndex)}, words: saysTarget},
+			{name: "a waived unique constraint of the key after the build, then an on conflict",
+				laterCase: files(ibTables, ibBuild, ibWaived+"alter table ib_t add constraint ib_t_ab_key unique (a, b)", upsert), want: []wantRefusal{atLine(4, 1, ibIndex)}, words: saysArbiter},
+			{name: "a waived primary key of the key after the build, then an on conflict",
+				laterCase: files(ibTables, ibBuild, ibWaived+"alter table ib_t add primary key (a, b)", upsert), want: []wantRefusal{atLine(4, 1, ibIndex)}, words: saysArbiter},
+			{name: "an on conflict on the build's key", laterCase: files(ibTables, ibBuild, upsert), want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
+			{name: "takes an on conflict whose key a unique constraint in its table's own create table has", laterCase: files("create table ib_t (a int, b int, unique (a, b));\ncreate table ib_u (x int, y int)", ibBuild, upsert)},
+			{name: "an on conflict whose key a unique index of a migration that is not marked has", laterCase: files(ibTables+";\ncreate unique index ib_t_ab_plain on ib_t (a, b)", ibBuild, upsert),
+				want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
+			{name: "an on conflict on constraint that names the build's index", laterCase: files(ibTables, ibBuild, "insert into ib_t (a, b) values (1, 2) on conflict on constraint ib_t_ab do nothing"),
+				want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysUnread},
+			{name: "a constraint added using the build's index", laterCase: files(ibTables, ibBuild, "alter table ib_t add constraint ib_t_ab_key unique using index ib_t_ab"),
+				want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysTakes},
+			{name: "a constraint added using the build's index after a waived unique constraint of the key",
+				laterCase: files(ibTables, ibBuild, ibWaived+"alter table ib_t add constraint ib_t_ab_key unique (a, b)", "alter table ib_t add constraint ib_t_ab_pkey primary key using index ib_t_ab"),
+				want:      []wantRefusal{atLine(4, 1, ibIndex)}, words: saysTakes},
+			{name: "an on conflict on the build's key through a view of its table", laterCase: files(ibTables, ibBuild, view+";\n"+viewUpsert), want: []wantRefusal{atLine(3, 2, ibIndex)}, words: saysArbiter},
+			{name: "an on conflict through a view defined before the build", laterCase: files(ibTables+";\n"+view, ibBuild, viewUpsert), want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
+			{name: "an on conflict through a view that names the key's columns its own way",
+				laterCase: files(ibTables, ibBuild, "create view ib_tv (p, q) as select a, b from ib_t;\ninsert into ib_tv (p, q) values (1, 2) on conflict (q, p) do nothing"),
+				want:      []wantRefusal{atLine(3, 2, ibIndex)}, words: saysArbiter},
+			{name: "an on conflict through a view of a view of its table",
+				laterCase: files(ibTables, ibBuild, "create view ib_tv as select * from ib_t;\ncreate view ib_tw as select a as p, b as q from ib_tv;\ninsert into ib_tw (p, q) values (1, 2) on conflict (p, q) do nothing"),
+				want:      []wantRefusal{atLine(3, 3, ibIndex)}, words: saysArbiter},
+			{name: "an on conflict through a renamed view",
+				laterCase: files(ibTables, ibBuild, view+";\nalter view ib_tv rename to ib_tw;\ninsert into ib_tw (a, b) values (1, 2) on conflict (a, b) do nothing"),
+				want:      []wantRefusal{atLine(3, 3, ibIndex)}, words: saysArbiter},
+			{name: "an on conflict through a view whose column a rename renamed",
+				laterCase: files(ibTables, ibBuild, "create view ib_tv as select * from ib_t;\nalter table ib_tv rename column a to c;\ninsert into ib_tv (c, b) values (1, 2) on conflict (c, b) do nothing"),
+				want:      []wantRefusal{atLine(3, 3, ibIndex)}, words: saysArbiter},
+			{name: "an on conflict through a view the catalog cannot read as one table's",
+				laterCase: files(ibTables, ibBuild, "create view ib_tv as select a, b from ib_t union all select x, y from ib_u;\n"+viewUpsert),
+				want:      []wantRefusal{atLine(3, 2, ibIndex)}, words: saysUnread},
+			{name: "an on conflict through a view after a plain unique build of the key",
+				laterCase: files(ibTables+";\ncreate unique index ib_t_ab_plain on ib_t (a, b)", ibBuild, view+";\n"+viewUpsert), want: []wantRefusal{atLine(3, 2, ibIndex)}, words: saysArbiter},
+			{name: "an on conflict through a view after a plain unique build that a superseded entry names, under the build's own name",
+				laterCase: files(ibTables, "create unique index ib_t_ab on ib_t (a, b)", ibBuild, view+";\n"+viewUpsert), want: []wantRefusal{atLine(4, 2, ibIndex)}, words: saysArbiter},
+			{name: "an on conflict through a view after a waived unique constraint of the key",
+				laterCase: files(ibTables, ibBuild, ibWaived+"alter table ib_t add constraint ib_t_ab_key unique (a, b)", view+";\n"+viewUpsert), want: []wantRefusal{atLine(4, 2, ibIndex)}, words: saysArbiter},
+			{name: "an on conflict through a view after a waived primary key of the key",
+				laterCase: files(ibTables, ibBuild, ibWaived+"alter table ib_t add primary key (a, b)", view+";\n"+viewUpsert), want: []wantRefusal{atLine(4, 2, ibIndex)}, words: saysArbiter},
+			{name: "an on conflict through a view after a waived plain unique build of the key",
+				laterCase: files(ibTables, ibBuild, ibWaived+"create unique index ib_t_ab_plain on ib_t (a, b)", view+";\n"+viewUpsert), want: []wantRefusal{atLine(4, 2, ibIndex)}, words: saysArbiter},
+			{name: "takes an on conflict through a view whose key a primary key in its table's own create table has",
+				laterCase: files("create table ib_t (a int, b int, primary key (a, b));\ncreate table ib_u (x int, y int)", ibBuild, view+";\n"+viewUpsert)},
+			{name: "takes an on conflict into a table made under the name of a dropped view of the build's table",
+				laterCase: files(ibTables, ibBuild, view+";\ndrop view ib_tv;\ncreate table ib_tv (a int, b int, unique (a, b));\n"+viewUpsert)},
+			{name: "takes a foreign key and an on conflict on a plain unique build's key that no marked build has",
+				laterCase: files(ibTables, "create unique index ib_t_ab_plain on ib_t (a, b)", fk+";\n"+upsert)},
+			{name: "takes an on conflict through a view on a plain unique build's key that no marked build has",
+				laterCase: files(ibTables, "create unique index ib_t_ab_plain on ib_t (a, b)", view+";\n"+viewUpsert)},
+		})
+	})
+}
+
+// A foreign key with no column list references its table's primary key (PostgreSQL's CREATE
+// TABLE), so where a primary key that is not written in the table's own create table holds a marked
+// unique build's key, a later foreign key that names only the table relies on the build, in an
+// alter table's add foreign key, a create table's table-level foreign key and an added column's
+// references alike. The control is a primary key in the table's own create table, which holds the
+// key for sure.
+func TestAddedMigrationsForeignKeyWithNoColumnListReliesOnTheMarkedKey(t *testing.T) {
+	t.Parallel()
+	runLaterRows(t, []laterRow{
+		{name: "a waived primary key of the key after the build, then references ib_t with no column list",
+			laterCase: files(ibTables, ibBuild, ibWaived+"alter table ib_t add primary key (a, b)", "alter table ib_u add foreign key (x, y) references ib_t"),
+			want:      []wantRefusal{atLine(4, 1, ibIndex)}, words: saysTarget},
+		{name: "a primary key of the key added before the build, then a table-level foreign key with no column list in a create table",
+			laterCase: files(ibTables+";\nalter table ib_t add primary key (a, b)", ibBuild, "create table ib_v (x int, y int, foreign key (x, y) references ib_t)"),
+			want:      []wantRefusal{atLine(3, 1, ibIndex)}, words: saysTarget},
+		{name: "a primary key of a one-column key added before the build, then an added column's references with no column list",
+			laterCase: files(ibTables+";\nalter table ib_t add primary key (a)", "-- pgmigrate:non-transactional\ncreate unique index concurrently if not exists ib_t_a on ib_t (a)", "alter table ib_u add column z int references ib_t"),
+			want:      []wantRefusal{atLine(3, 1, "public.ib_t_a")}, words: saysTarget},
+		{name: "takes references ib_t with no column list where the primary key is in ib_t's own create table",
+			laterCase: files("create table ib_t (a int, b int, primary key (a, b));\ncreate table ib_u (x int, y int)", ibBuild, "alter table ib_u add foreign key (x, y) references ib_t")},
+	})
+}
+
+// PostgreSQL renames or drops an inherited column only through its parent, a partition's through
+// its partitioned table, and drops each index on a dropped column, so a later migration that
+// renames or drops a marked build's key column through the parent of its table leaves the build's
+// statement naming a column its table no longer has. The control renames a column the build does
+// not name.
+func TestAddedMigrationsRenameOrDropOfAnInheritedKeyColumnThroughItsParent(t *testing.T) {
+	t.Parallel()
+	const inherited = "create table ib_p (a int, b int, c int);\ncreate table ib_t () inherits (ib_p)"
+	const partitioned = "create table ib_q (a int, b int, c int) partition by list (b);\ncreate table ib_s partition of ib_q for values in (1)"
+	const partitionBuild = "-- pgmigrate:non-transactional\ncreate unique index concurrently if not exists ib_s_ab on ib_s (a, b)"
+	runLaterRows(t, []laterRow{
+		{name: "a rename of an inheritance child's key column through its parent", laterCase: files(inherited, ibBuild, "alter table ib_p rename column a to a2"),
+			want: []wantRefusal{inFile(3, ibIndex)}, words: saysFails},
+		{name: "a drop of an inheritance child's key column through its parent", laterCase: files(inherited, ibBuild, "alter table ib_p drop column a"),
+			want: []wantRefusal{inFile(3, ibIndex)}, words: saysFails},
+		{name: "a rename of a partition's key column through its partitioned table", laterCase: files(partitioned, partitionBuild, "alter table ib_q rename column a to a2"),
+			want: []wantRefusal{inFile(3, "public.ib_s_ab")}, words: saysFails},
+		{name: "a drop of a partition's key column through its partitioned table", laterCase: files(partitioned, partitionBuild, "alter table ib_q drop column a"),
+			want: []wantRefusal{inFile(3, "public.ib_s_ab")}, words: saysFails},
+		{name: "takes a rename of a column the build does not name through the parent", laterCase: files(inherited, ibBuild, "alter table ib_p rename column c to c2")},
+	})
+}
+
+// An insert … on conflict on constraint resolves its arbiter from the constraint it names, so where
+// a unique constraint or primary key that is not written in the table's own create table holds a
+// marked unique build's key, an on conflict that names that constraint relies on the build as one
+// that names the key's columns does. The controls are the same set's on conflict by the key's
+// columns, and a constraint in the table's own create table, which holds the key for sure.
+func TestAddedMigrationsOnConflictOnAConstraintOfTheMarkedKey(t *testing.T) {
+	t.Parallel()
+	const byConstraint = "insert into ib_t (a, b) values (1, 2) on conflict on constraint ib_t_ab_key do nothing"
+	runLaterRows(t, []laterRow{
+		{name: "a waived unique constraint of the key after the build, then on conflict on that constraint",
+			laterCase: files(ibTables, ibBuild, ibWaived+"alter table ib_t add constraint ib_t_ab_key unique (a, b)", byConstraint),
+			want:      []wantRefusal{atLine(4, 1, ibIndex)}, words: saysArbiter},
+		{name: "a waived primary key of the key after the build, then on conflict on ib_t_pkey",
+			laterCase: files(ibTables, ibBuild, ibWaived+"alter table ib_t add primary key (a, b)", "insert into ib_t (a, b) values (1, 2) on conflict on constraint ib_t_pkey do nothing"),
+			want:      []wantRefusal{atLine(4, 1, ibIndex)}, words: saysArbiter},
+		{name: "a unique constraint of the key added before the build, then on conflict on that constraint",
+			laterCase: files(ibTables+";\nalter table ib_t add constraint ib_t_ab_key unique (a, b)", ibBuild, byConstraint),
+			want:      []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
+		{name: "refuses the same set's on conflict by the key's columns",
+			laterCase: files(ibTables, ibBuild, ibWaived+"alter table ib_t add constraint ib_t_ab_key unique (a, b)", "insert into ib_t (a, b) values (1, 2) on conflict (a, b) do nothing"),
+			want:      []wantRefusal{atLine(4, 1, ibIndex)}, words: saysArbiter},
+		{name: "takes on conflict on a constraint in ib_t's own create table",
+			laterCase: files("create table ib_t (a int, b int, constraint ib_t_ab_key unique (a, b));\ncreate table ib_u (x int, y int)", ibBuild, byConstraint)},
+	})
+}
+
+// A drop of a type or a domain with cascade drops each column of that type (PostgreSQL's DROP TYPE
+// and DROP DOMAIN), and with the column each index on it, while the table stays, so the owed set
+// still owes the build, whose statement names a column its table no longer has. The control's
+// cascade drops a column the build does not name.
+func TestAddedMigrationsDropOfAKeyColumnByACascadeOfItsType(t *testing.T) {
+	t.Parallel()
+	runLaterRows(t, []laterRow{
+		{name: "drop type cascade of the key column's enum", laterCase: files("create type ib_e as enum ('x', 'y');\ncreate table ib_t (a ib_e, b int)", ibBuild, "drop type ib_e cascade"),
+			want: []wantRefusal{inFile(3, ibIndex)}, words: saysFails},
+		{name: "drop domain cascade of the key column's domain", laterCase: files("create domain ib_d as int;\ncreate table ib_t (a ib_d, b int)", ibBuild, "drop domain ib_d cascade"),
+			want: []wantRefusal{inFile(3, ibIndex)}, words: saysFails},
+		{name: "takes drop type cascade of a column the build does not name", laterCase: files("create type ib_e as enum ('x', 'y');\ncreate table ib_t (a int, b int, e ib_e)", ibBuild, "drop type ib_e cascade")},
+	})
+}
+
+// PostgreSQL moves an index with its table and its column, so a foreign key through the names that
+// a rename admitted by the list of indexes no longer owed gave the build's table or key column
+// relies on the same index, which no job builds once it is no longer owed; the catalog reads the
+// key by the table's oid and the columns' attnums. The same holds for a rename that a listed do
+// body runs. The control is a foreign key on the old names with the index listed.
+func TestAddedMigrationsRelianceThroughANameAListedRenameMade(t *testing.T) {
+	t.Parallel()
+	listed := []string{ibIndex}
+	const renamingBody = "do $$ begin alter table ib_t rename to ib_t2; end $$"
+	runLaterRows(t, []laterRow{
+		{name: "a listed table rename, then a foreign key on the new name",
+			laterCase: laterCase{files: []string{ibTables, ibBuild, "alter table ib_t rename to ib_t2", "alter table ib_u add foreign key (x, y) references ib_t2 (a, b)"}, noLongerOwed: listed},
+			want:      []wantRefusal{atLine(4, 1, ibIndex)}, words: saysTarget},
+		{name: "a listed key column rename, then a foreign key on the new column",
+			laterCase: laterCase{files: []string{ibTables, ibBuild, "alter table ib_t rename column a to c", "alter table ib_u add foreign key (x, y) references ib_t (c, b)"}, noLongerOwed: listed},
+			want:      []wantRefusal{atLine(4, 1, ibIndex)}, words: saysTarget},
+		{name: "a table rename in a listed do body, then a foreign key on the new name",
+			laterCase: laterCase{files: []string{ibTables, ibBuild, renamingBody, "alter table ib_u add foreign key (x, y) references ib_t2 (a, b)"}, noLongerOwed: listed,
+				listed: map[int]string{3: "renames ib_t whatever its rows hold"}},
+			want: []wantRefusal{atLine(4, 1, ibIndex)}, words: saysTarget},
+		{name: "refuses a foreign key on the old names with the index listed",
+			laterCase: laterCase{files: []string{ibTables, ibBuild, "alter table ib_u add foreign key (x, y) references ib_t (a, b)"}, noLongerOwed: listed},
+			want:      []wantRefusal{atLine(3, 1, ibIndex)}, words: saysTarget},
+	})
+}
+
+// A listed do body runs its DDL as written, so a template whose relation and object names are
+// literal is read as a top-level statement, and the catalog reads a using index of the build's
+// index or a foreign key on its key as reliance. A template that holds %I is never lifted
+// (pgmigrate.BodyDDL), since a name a placeholder gives can be the index a constraint takes or the
+// table a foreign key references, so the guard refuses it at any size, listed or not.
+func TestAddedMigrationsListedBodysTemplateHidesNoRelianceOnAMarkedUniqueBuild(t *testing.T) {
+	t.Parallel()
+	listed := func(later string, want wantRefusal, words string) laterRow {
+		return laterRow{laterCase: laterCase{files: []string{ibTables, ibBuild, later}, listed: map[int]string{3: "constrains ib_t as its rows allow"}},
+			want: []wantRefusal{want}, words: words}
+	}
+	rows := []laterRow{
+		listed("do $$ begin execute format('alter table ib_t add constraint ib_t_ab_key unique using index ib_t_ab'); end $$", atLine(3, 1, ibIndex), saysTakes),
+		listed("do $$ begin execute format('alter table ib_u add foreign key (x, y) references ib_t (a, b)'); end $$", atLine(3, 1, ibIndex), saysTarget),
+		listed("do $$ begin execute format('alter table ib_t add constraint ib_t_ab_key unique using index %I', 'ib_t_ab'); end $$", inFile(3, ""), saysGuard),
+		listed("do $$ begin execute format('alter table ib_t add primary key using index %I', 'ib_t_ab'); end $$", inFile(3, ""), saysGuard),
+		listed("do $$ begin execute format('alter table ib_u add foreign key (x, y) references %I (a, b)', 'ib_t'); end $$", inFile(3, ""), saysGuard),
+		listed("do $$ begin execute format('alter table ib_u add foreign key (x, y) references ib_t (%I, %I)', 'a', 'b'); end $$", inFile(3, ""), saysGuard),
+	}
+	for i, name := range []string{
+		"a template's unique using index that writes the build's index out",
+		"a template's foreign key that writes the referenced key out",
+		"a template's unique using index whose %I is the build's index",
+		"a template's primary key using index whose %I is the build's index",
+		"a template's foreign key whose referenced table is a %I",
+		"a template's foreign key whose referenced columns are %I",
+	} {
+		rows[i].name = name
+	}
+	runLaterRows(t, rows)
+}
+
+// No migration runs a trigger's insert, and pg_depend records nothing of a body, so an insert … on
+// conflict on a marked unique build's key is read in the body of a trigger function a later
+// migration defines, and in the body of an earlier function a later migration's create trigger
+// names: once the trigger fires, the insert fails while the index is owed. The control is the same
+// trigger where a plain unique build, and no marked one, holds the key.
+func TestAddedMigrationsTriggerFunctionsOnConflictReliesOnTheMarkedKey(t *testing.T) {
+	t.Parallel()
+	const function = "create function ib_up() returns trigger language plpgsql as $$ begin insert into ib_t (a, b) values (new.x, new.y) on conflict (a, b) do nothing; return new; end $$"
+	const trigger = "create trigger ib_u_up after insert on ib_u for each row execute function ib_up()"
+	runLaterRows(t, []laterRow{
+		{name: "a trigger function a later migration defines", laterCase: files(ibTables, ibBuild, function),
+			want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
+		{name: "a later migration's trigger on a function defined before the build", laterCase: files(ibTables+";\n"+function, ibBuild, trigger),
+			want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
+		{name: "takes the trigger where a plain unique build holds the key", laterCase: files(ibTables+";\ncreate unique index ib_t_ab_plain on ib_t (a, b);\n"+function, trigger)},
 	})
 }
 
@@ -364,13 +604,19 @@ func TestAReleaseListsAnIndexBeforeALaterOneRetiresIt(t *testing.T) {
 			index: graphEdgeIndex, want: atLine(1, 1, graphEdgeIndex)},
 		{name: "a drop of a named column", files: []string{"alter table graph_tuples drop column if exists asserted"},
 			index: graphEdgeIndex, want: atLine(1, 1, graphEdgeIndex)},
-		{name: "a drop of a named column in a function body",
+		{name: "a drop of a named column in a function body, at the function's definition",
 			files: []string{"create function ib_drop() returns void language plpgsql as $$\nbegin\n  alter table graph_tuples drop asserted;\nend\n$$"},
-			index: graphEdgeIndex, want: atLine(1, 3, graphEdgeIndex)},
+			index: graphEdgeIndex, want: atLine(1, 1, graphEdgeIndex)},
 		{name: "a call of an earlier function that renames the table", files: renamingCall(),
 			index: "public.ib_t_a", want: atLine(3, 1, "public.ib_t_a")},
 		{name: "the table dropped and created again", files: []string{"drop table graph_tuples cascade;\ncreate table graph_tuples (id bigint)"},
 			index: graphEdgeIndex, want: atLine(1, 2, graphEdgeIndex)},
+		{name: "a drop of the index", files: []string{"drop index if exists graph_tuples_current_in"},
+			index: graphEdgeIndex, want: atLine(1, 1, graphEdgeIndex)},
+		{name: "a rename of the index", files: []string{"alter index if exists graph_tuples_current_in rename to graph_tuples_in"},
+			index: graphEdgeIndex, want: atLine(1, 1, graphEdgeIndex)},
+		{name: "a cluster on the index", files: []string{"cluster graph_tuples using graph_tuples_current_in"},
+			index: graphEdgeIndex, want: atLine(1, 1, graphEdgeIndex)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

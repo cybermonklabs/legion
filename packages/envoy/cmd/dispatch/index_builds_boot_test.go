@@ -168,19 +168,25 @@ func TestABootStartsTheOwedIndexBuildAndTheOverdueCheck(t *testing.T) {
 // c-index-later-migrations part (2): a process neither builds nor reports an index its build lists
 // as no longer owed (DISPATCH_TEST_NO_LONGER_OWED_INDEXES). At bound 1 the boot's runner records two
 // extra marked builds, each on a table with rows: ib_gone_x on ib_gone_t at the lower version, and
-// ib_kept_x on ib_kept_t. ib_gone_x was never built, so it stands nowhere, and the setting lists it.
-// H holds ib_kept_t as a writer does, so the job's build of ib_kept_x, once started, stays in
-// progress. Over two reads of the overdue check, a second apart, the process reports ib_kept_x
-// building at each, and logs neither a build nor an overdue line of ib_gone_x, which still stands
-// nowhere. The job builds in version order, so a job that ignored the list would build ib_gone_x
-// before H held it at ib_kept_x; the control is a job and a check that read the owed set without
-// the list.
+// ib_kept_x on ib_kept_t. ib_gone_x was never built, so it stands nowhere, and the setting lists it,
+// while index_build_declarations holds its row, owed for an hour, as an earlier release that owed it
+// declared it. H holds ib_kept_t as a writer does, so the job's build of ib_kept_x, once started,
+// stays in progress. Over two reads of the overdue check, a second apart, the process reports
+// ib_kept_x building at each, and logs neither a build nor an overdue line of ib_gone_x, which still
+// stands nowhere, and its declaration is gone. The job builds in version order, so a job that
+// ignored the list would build ib_gone_x before H held it at ib_kept_x; the control is a job and a
+// check that read the owed set or the declarations without the list.
 func TestAProcessNeitherBuildsNorReportsAnIndexNoLongerOwed(t *testing.T) {
 	// Not parallel: bounded by wall time, the overdue check's reads a second apart, over which the
 	// test reads that no line names ib_gone_x; dispatch_alone_test runs it with nothing beside it.
+	ctx := testwait.Context(t)
 	database := storetest.Open(t)
 	tableWithRows(t, database, "ib_gone_t")
 	tableWithRows(t, database, "ib_kept_t")
+	if _, err := database.Pool.Exec(ctx, `insert into index_build_declarations (version, schema, table_name, index_name, unique_build, owed_since)
+		values (29991231000001, 'public', 'ib_gone_t', 'ib_gone_x', false, now() - interval '1 hour')`); err != nil {
+		t.Fatalf("declare ib_gone_x as an earlier release did: %v", err)
+	}
 	holdWriterLock(t, database, "ib_kept_t")
 	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: map[string]string{
 		"DISPATCH_TEST_LARGE_TABLE_BYTES": "1",
@@ -205,6 +211,13 @@ func TestAProcessNeitherBuildsNorReportsAnIndexNoLongerOwed(t *testing.T) {
 	}
 	if _, _, found := indexState(t, database, "ib_gone_x"); found {
 		t.Error("ib_gone_x stands; want it absent, its build owed no longer and never run")
+	}
+	var declared bool
+	if err := database.Pool.QueryRow(ctx, `select exists (select from index_build_declarations where schema = 'public' and index_name = 'ib_gone_x')`).Scan(&declared); err != nil {
+		t.Fatalf("read ib_gone_x's declaration: %v", err)
+	}
+	if declared {
+		t.Error("index_build_declarations still holds ib_gone_x; want the check's read to delete the row of an index its build lists as no longer owed")
 	}
 }
 

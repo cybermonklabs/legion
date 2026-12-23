@@ -189,6 +189,8 @@ func TestTheReleaseOrderReadsThePreviousReleasesList(t *testing.T) {
 		{name: "a column rename spelled alter view", later: []string{"alter view ib_l rename column a to a2;\nalter view ib_h rename column a to a2"}},
 		{name: "a column drop", later: []string{"alter table ib_l drop column a;\nalter table ib_h drop column a"}},
 		{name: "a re-created table", later: []string{"drop table ib_l;\ncreate table ib_l (a int);\ndrop table ib_h;\ncreate table ib_h (a int)"}},
+		{name: "a drop of the index", later: []string{"drop index if exists ib_listed;\ndrop index if exists ib_head_only"}},
+		{name: "a rename of the index", later: []string{"alter index if exists ib_listed rename to ib_listed_old;\nalter index if exists ib_head_only rename to ib_head_only_old"}},
 	} {
 		t.Run(form.name, func(t *testing.T) {
 			t.Parallel()

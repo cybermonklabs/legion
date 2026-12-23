@@ -2,9 +2,10 @@
 // of the owed set only after a release that lists the index as no longer owed. The release before
 // the head may still serve while the head rolls out, and its job builds and its check reports each
 // index its own set owes. So a retirement (store.RetiredIndexes), a rename or schema move of the
-// index's table, a rename or drop of a column its statement names, and a table made again under
-// its dropped table's name each wait until a released build lists the index in
-// no_longer_owed_indexes.txt (store.ReleaseOrderRefusals).
+// index's table, a rename or drop of a column its statement names, a table made again under its
+// dropped table's name, and a drop, rename, alter index or reindex of the index itself each wait
+// until a released build lists the index in no_longer_owed_indexes.txt
+// (store.ReleaseOrderRefusals).
 //
 //	go build -o release-order ./internal/dispatch/store/cmd/release-order && ./release-order --previous-release <commit>
 //
