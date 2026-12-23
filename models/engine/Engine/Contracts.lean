@@ -1,4 +1,4 @@
-import Engine.RuleRunner
+import Engine.NativeUrgency
 
 /-! Statement targets for the approved stepless design, scoped by INFRA-3570 v168.
 Every observation is taken at an index of `RuleRunner.Run`; no fairness or
@@ -20,9 +20,11 @@ def ComposedStep (rules : Rules) (before : RuleRunner.State) (sender : SenderSta
     (owner : Part) (event : RuleRunner.Event) (senderEvent : Option SenderAction)
     (after : RuleRunner.State) (senderAfter : SenderState) : Prop :=
   match senderEvent with
-  | none => RuleRunner.Step rules before owner event after ∧ senderAfter = sender
+  | none => RuleRunner.Step rules before owner event after ∧ senderAfter = sender ∧
+      RuleRunner.NativeUrgency.permits rules before event
   | some action => event = .sender action ∧
-      RuleRunner.SenderMove before sender owner action after senderAfter
+      RuleRunner.SenderMove before sender owner action after senderAfter ∧
+      RuleRunner.NativeUrgency.permits rules before event
 
 /-- Run the same composed step before and after the selected fault. -/
 structure Runner (rules : Rules) where
@@ -53,7 +55,7 @@ theorem Runner.configurationIsImmutable {rules : Rules} (r : Runner rules) (n : 
       exact (RuleRunner.Step.keepsLimits step.1).trans prior
     | some action =>
       rw [tag] at step
-      exact (congrArg (fun s : RuleRunner.State => s.native.limits) step.2.1).trans prior
+      exact (congrArg (fun s : RuleRunner.State => s.native.limits) step.2.1.1).trans prior
 
 theorem Runner.senderLabelAt {rules : Rules} (r : Runner rules) (n : Nat) (action : SenderAction) :
     r.senderEvent n = some action ↔ r.event n = .sender action := by
@@ -79,8 +81,23 @@ theorem Runner.senderMoveAt {rules : Rules} (r : Runner rules) (n : Nat) (action
   · intro tagged
     have step := r.valid n
     rw [tagged] at step
-    exact step
+    exact ⟨step.1, step.2.1⟩
   · exact fun h => (r.senderLabelAt n action).mpr h.1
+
+theorem Runner.priorityAt {rules : Rules} (r : Runner rules) (n : Nat) :
+    RuleRunner.NativeUrgency.permits (r.policy n) (r.state n) (r.event n) := by
+  have step := r.valid n
+  cases tag : r.senderEvent n <;> rw [tag] at step <;> exact step.2.2
+
+theorem Runner.originalHandlesBuffered (r : Runner Original) (n : Nat)
+    {buffered : RuleRunner.Ingress} {limits : NativeTiming.Limits}
+    (configured : (r.state n).native.limits = some limits)
+    (waiting : (r.state n).native.pendingInput = some buffered) :
+    RuleRunner.NativeUrgency.handles buffered (r.event n) := by
+  have policy : r.policy n = Original := by simp [Runner.policy]
+  have priority := r.priorityAt n
+  rw [policy] at priority
+  exact (RuleRunner.NativeUrgency.originalSelectsBuffered configured waiting).mp priority
 
 theorem Runner.senderStepIgnoresGit {rules : Rules} (r : Runner rules) (n : Nat)
     {action : SenderAction} (taken : r.senderEvent n = some action) (other : OpaqueMerge.State) :
@@ -88,8 +105,8 @@ theorem Runner.senderStepIgnoresGit {rules : Rules} (r : Runner rules) (n : Nat)
       (r.event n) (r.senderEvent n) { r.state (n + 1) with merge := other } (r.sender (n + 1)) := by
   obtain ⟨tagged, frame, move⟩ := (r.senderMoveAt n action).mp taken
   rw [taken]
-  exact ⟨tagged, congrArg (fun state : RuleRunner.State => { state with merge := other }) frame,
-    move.withMerge other⟩
+  exact ⟨tagged, ⟨congrArg (fun state : RuleRunner.State => { state with merge := other }) frame,
+    move.withMerge other⟩, r.priorityAt n⟩
 
 private theorem readRequestMove {rules : Rules} {s t : RuleRunner.State} {p event}
     (move : RuleRunner.Step rules s p (.request event) t) :
@@ -147,7 +164,8 @@ def Seen {rules : Rules} (r : Runner rules) (n : Nat) (e : TimedFleet.Event) : P
   timedEvent (r.event n) = some e
 
 def Services {rules : Rules} (r : Runner rules) (p : Part) (selects : RuleRunner.Event → Prop) : Prop :=
-  ∀ n, (∀ k ≥ n, ∃ m ≥ k, ∃ e t, selects e ∧ RuleRunner.Step (r.policy m) (r.state m) p e t) →
+  ∀ n, (∀ k ≥ n, ∃ m ≥ k, ∃ e t, selects e ∧ RuleRunner.Step (r.policy m) (r.state m) p e t ∧
+      RuleRunner.NativeUrgency.permits (r.policy m) (r.state m) e) →
     ∃ m ≥ n, r.owner m = p ∧ selects (r.event m)
 
 def DaemonHandler : TimedFleet.Event → Prop
@@ -165,7 +183,8 @@ def DispatchHandler : TimedFleet.Event → Prop
   | _ => False
 
 def SenderService {rules : Rules} (r : Runner rules) (p : Part) (action : SenderAction) : Prop :=
-  ∀ n, (∀ k ≥ n, ∃ m ≥ k, ∃ next, SenderStep (r.state m) (r.sender m) p action next) →
+  ∀ n, (∀ k ≥ n, ∃ m ≥ k, ∃ next, SenderStep (r.state m) (r.sender m) p action next ∧
+      RuleRunner.NativeUrgency.permits (r.policy m) (r.state m) (.sender action)) →
     ∃ m ≥ n, r.owner m = p ∧ r.senderEvent m = some action
 
 def DaemonService {rules : Rules} (r : Runner rules) : Prop :=
@@ -1160,7 +1179,7 @@ private def configuredIdle (limits : Limits) (merge : OpaqueMerge.State) : Runne
   sender _ := {}
   senderEvent _ := none
   valid n := ⟨.fleet _ (.native (.tick _)) (by simp [RuleRunner.State.keepsMode])
-    rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩, rfl⟩
+    rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩, rfl, Or.inr (Or.inl trivial)⟩
 
 theorem everyConfigurationCanBoot (limits : Limits) (merge : OpaqueMerge.State) :
     ∃ r : Runner Original, ∃ input, Boots r ∧ FitsInputs r input ∧ r.limits = limits := by
