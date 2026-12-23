@@ -67,9 +67,12 @@ func (w *returnWalk) check(head string) {
 	w.t.Helper()
 	w.seq++
 	id := fmt.Sprintf("check-state-%d", w.seq)
+	// A decoded state event always carries its serial, counted from 1 for the issue
+	// (intake.DecodeDispatchEvent refuses one without), and the walk's sequence starts at 1000.
 	mustTake(w.t, "CI passed at "+head, w.apply(id, intake.DispatchCheckState{
 		Key: w.issue.Key, Repo: w.issue.GitHubRepo, Head: head, Mark: record.EventMark{Seq: w.seq, At: stepClock},
 		Checks: []string{returnsCI}, Check: returnsCI, State: "yes", Roles: []string{"implementer", "tester", "reviewer"},
+		Serial: w.seq - 1000,
 	}))
 	if held, _ := heldStates(w.t, w.pool, w.issue.Key, head, id); held.States[returnsCI].State != "yes" {
 		w.t.Fatalf("CI at head %s = %+v, want pass", head, held)
