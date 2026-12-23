@@ -676,7 +676,13 @@ func (v validator) faults(ctx context.Context, m object, props []property) ([]fa
 	if err != nil {
 		return nil, err
 	}
-	eligible, names := make(set), make(set)
+	eligible, names, binaries, testBinaries := make(set), make(set), make(set), make(set)
+	tests, _ := m.get("go_tests").([]any)
+	for _, item := range tests {
+		if test := item.(object); test.has("binary") {
+			testBinaries[test.text("binary")] = true
+		}
+	}
 	for _, p := range props {
 		if p.kind != "violate" {
 			eligible[p.name] = true
@@ -685,7 +691,7 @@ func (v validator) faults(ctx context.Context, m object, props []property) ([]fa
 	var faults []fault
 	for i, item := range items {
 		field := fmt.Sprintf("faults[%d]", i)
-		f, err := v.fields(item, field, "name patch violates", "stage timeout")
+		f, err := v.fields(item, field, "name patch violates", "stage timeout binary")
 		if err != nil {
 			return nil, err
 		}
@@ -726,6 +732,20 @@ func (v validator) faults(ctx context.Context, m object, props []property) ([]fa
 			if duration(f.text("timeout")) <= 0 {
 				return nil, v.error(field+".timeout", "expected a positive Go duration")
 			}
+		}
+		if f.has("binary") {
+			binary := f.text("binary")
+			switch {
+			case !identPattern.matches(f.get("binary")):
+				return nil, v.error(field+".binary", "expected an environment variable name")
+			case !p.goTest:
+				return nil, v.error(field+".binary", name+" names no go_test, so the fault runs no Go test binary")
+			case binaries[binary]:
+				return nil, v.error(field+".binary", "another fault names "+binary+", and each fault's binary must be built from its own patch")
+			case testBinaries[binary]:
+				return nil, v.error(field+".binary", "a go_tests entry names "+binary+" for its unpatched binary, which holds no fault's patch")
+			}
+			binaries[binary] = true
 		}
 		path, err := v.path(f.get("patch"), field+".patch", "", "file")
 		if err != nil {

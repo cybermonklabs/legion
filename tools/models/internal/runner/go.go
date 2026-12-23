@@ -5,10 +5,12 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -262,11 +264,19 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 		}
 		return row, nil
 	}
-	goArgs := func(subcommand string, args ...string) []string { return goCommand(test, subcommand, args...) }
-	imported := capture(mod, goArgs("list", "-f", "{{.ImportPath}}", pkg), 0, true)
-	importPath := strings.TrimSpace(imported.Text)
-	if imported.Incomplete() || imported.Code != 0 || importPath == "" || strings.Contains(importPath, "\n") {
-		return noresult(imported, "go list did not report the package import path", false)
+	var importPath string
+	if run.binary == "" {
+		imported := capture(mod, goCommand(test, "list", "-f", "{{.ImportPath}}", pkg), 0, true)
+		importPath = strings.TrimSpace(imported.Text)
+		if imported.Incomplete() || imported.Code != 0 || importPath == "" || strings.Contains(importPath, "\n") {
+			return noresult(imported, "go list did not report the package import path", false)
+		}
+	} else {
+		var err error
+		if importPath, err = prebuiltImportPath(mod, test); err != nil {
+			row.Verdict = noResult(manifest.OneLine(err.Error()))
+			return row, nil
+		}
 	}
 	var expected []string
 	if match := literalRun.FindStringSubmatch(pattern); match != nil {
@@ -349,6 +359,46 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 	}
 	row.Verdict, row.Elapsed = v, checker.Elapsed(outputs...)
 	return row, nil
+}
+
+// A prebuilt binary skips go list, which loads the workspace's build list and so waits on Go's module
+// cache; the binary needs only the import path that labels its events.
+func prebuiltImportPath(mod string, test manifest.GoTest) (string, error) {
+	name := path.Join(filepath.ToSlash(test.Module), "go.mod")
+	data, err := manifest.ReadSource(filepath.Join(mod, "go.mod"))
+	if err != nil {
+		var read *fs.PathError
+		if errors.As(err, &read) {
+			err = read.Err
+		}
+		return "", fmt.Errorf("cannot read %s for the prebuilt binary's import path: %w", name, err)
+	}
+	module := goModulePath(string(data))
+	if module == "" {
+		return "", fmt.Errorf("%s has no module line to give the prebuilt binary's import path", name)
+	}
+	return path.Join(module, filepath.ToSlash(test.Package)), nil
+}
+
+// goModulePath reads the module line as golang.org/x/mod/modfile.ModulePath does.
+func goModulePath(gomod string) string {
+	for line := range manifest.Lines(gomod) {
+		line, _, _ = strings.Cut(line, "//")
+		rest, ok := strings.CutPrefix(strings.TrimSpace(line), "module")
+		module := strings.TrimSpace(rest)
+		if !ok || module == "" || module == rest {
+			continue
+		}
+		if module[0] == '"' || module[0] == '`' {
+			unquoted, err := strconv.Unquote(module)
+			if err != nil {
+				return ""
+			}
+			return unquoted
+		}
+		return module
+	}
+	return ""
 }
 
 func (s *session) goEnv(m manifest.Model, tree, exe string, depth manifest.Depth) checker.Env {

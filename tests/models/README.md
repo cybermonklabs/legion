@@ -43,6 +43,7 @@ The validator refuses unknown fields.
 | `faults` | Array of planted faults, each with a unique `name`, a unified diff `patch` that applies with `-p1`, and a `violates` property name. |
 | `faults[].stage` | Optional `simulate` or `exhaustive` on a Quint fault, restricted to a stage that checks its property. |
 | `faults[].timeout` | Optional positive Go duration for this fault's TLC run, in place of the `fault` bound. A fault with no TLC run is refused: one in a Lean model, one on a Go property, one that runs only in `simulate`, by its own `stage` or by its property's, and one whose property no depth with `exhaustive` bounds checks. |
+| `faults[].binary` | Optional environment variable name matching `[A-Za-z_][A-Za-z0-9_]*`, only on a fault whose property names a `go_test`. Its non-empty value names a prebuilt test binary built with the fault's patch, for that fault's run. See [Run checks](#run-checks). Each fault names its own variable, and none names a `go_tests[].binary` variable, since that binary holds no fault's patch. |
 | `depths` | Bounds for the `ci` and `deep` profiles. A Quint model can also set a `sim` limit. |
 | `depths.<depth>.limit` | Positive Go duration from the first check to the last, excluding tool preparation. Required at `ci` (at most `5m`) and whenever `depths.sim` is present. Optional at `deep`. The limit binds only with `--enforce-limit`, which the Bazel model leg passes. Without the flag, the run reports the time against the limit. |
 | `depths.<depth>.seeds` | Optional nonempty array of unsigned 64-bit integer strings for Go tests. Accepts decimal and `0x`, `0b` and `0o` prefixes. |
@@ -199,22 +200,25 @@ The runner saves new failing inputs next to `--report`, or under the system temp
 An entry's `binary` field names an environment variable.
 When that variable has a non-empty value, the unpatched run uses the test binary at that path instead of building the package.
 When the variable is unset or empty, the runner uses `go test`.
-Every fault still builds its patched tree with `go test`.
+A fault's `binary` field works the same way for that fault: the runner still makes the fault's patched tree, and runs the binary there in place of `go test` of the patched package.
+A fault with no `binary`, or whose variable is unset or empty, builds its patched tree with `go test`.
 An entry with `fuzz` cannot name a prebuilt binary because fuzzing requires an instrumented build.
 
 The path can be absolute or relative to `$RUNFILES_DIR`, or to `$TEST_SRCDIR` when `$RUNFILES_DIR` is unset or empty.
 This accepts the path Bazel's `$(rlocationpath)` supplies.
 A relative path requires one of those directories.
 Both the binary and test2json must be regular executable files.
-An invalid path gives `NORESULT` naming its variable before the runner copies the tree.
+An invalid path gives `NORESULT` naming its variable before the runner copies the tree, for an entry's unpatched run and for a fault alike.
 
 The runner invokes `test2json -t -p <import path> <binary> -test.v=test2json -test.run <run> -test.count=1`.
 An entry with `parallel` also receives `-test.parallel N`.
-The binary runs in its package's directory within the scratch tree.
-`go list` still reads the package's import path.
+The binary runs in its package's directory within the scratch tree, which for a fault is the patched tree.
+The import path is the `module` line of the `go.mod` in that tree joined with the package, so a prebuilt run runs no `go list`, and its import path needs neither Go's module cache nor its build cache.
+A `go.mod` that the runner cannot read or that has no `module` line gives `NORESULT`.
 For a `run` pattern that is not a list of literal names, the binary's own `-test.list` lists the selected tests.
-The caller must supply a binary built from the intended source files.
+The caller must supply a binary built from the intended source files: the unpatched files for an entry's `binary`, and the files with the fault's patch applied for a fault's.
 The runner does not verify that correspondence.
+For a model's Bazel leg, the graph checks do (`.github/scripts/go_name_lists.py`): each fault's variable must name a `go_test` the leg holds whose one `go_patched_library` applies that fault's own patch, so the unpatched binary or another fault's fails the check.
 
 Set `MODELS_TEST2JSON` to use a prebuilt test2json, with the same absolute or runfiles-relative path rules.
 Bazel targets can supply `//bazel/go:test2json`.

@@ -49,6 +49,7 @@ It needs `DISPATCH_TEST_DATABASE_URL` and the pinned Quint, as [Tools](../../../
 - `go-raise-at-fence-waits.patch` makes `RaiseFence` answer at once only a raise below the fence it reads, so a raise at the fence's own epoch goes on to the gate, where the model returns at once.
 
 The first two violate `noOlderCommitAfterRaise`, and the four others `fenceCodeAgrees`.
+Bazel builds the replay once for each of the four, `fencemodel_test_<fault>`, linked against the fence's library with that patch applied (`defs.bzl`), and the models command runs that binary for the fault (the fault's `binary` in `tests/models/manifest.json`).
 
 ## Depths
 

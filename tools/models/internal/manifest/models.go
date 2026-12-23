@@ -124,7 +124,7 @@ type GoTest struct {
 	Parallel                                 int
 }
 
-type Fault struct{ Name, Patch, Violates, Stage, Timeout string }
+type Fault struct{ Name, Patch, Violates, Stage, Timeout, Binary string }
 type Input struct {
 	Path, Depth, Use, Family, Timeout string
 	Generate                          []string
@@ -201,7 +201,7 @@ func (m Manifest) Models() []Model {
 				return in
 			}),
 			Faults: array(o, "faults", func(t object) Fault {
-				return Fault{Name: t.text("name"), Patch: t.text("patch"), Violates: t.text("violates"), Stage: t.text("stage"), Timeout: t.text("timeout")}
+				return Fault{Name: t.text("name"), Patch: t.text("patch"), Violates: t.text("violates"), Stage: t.text("stage"), Timeout: t.text("timeout"), Binary: t.text("binary")}
 			}),
 			Depths: profiles, root: root,
 		}

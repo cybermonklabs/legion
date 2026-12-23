@@ -20,7 +20,12 @@
 # $(rootpath) fails by name, unless it is a model's leg (tests/models/matrix-leg.sh run in the
 # checkout by bazel/sh:checkout.sh) whose model's manifest entry lists the inner's package under
 # go_tests, which is no target, while a leg whose entry lists it not, and a step of another runner
-# or another command, still fail; a
+# or another command, still fail; a model's leg passes while the env gives each fault that names a
+# binary the go_test its data holds that one go_patched_library builds from the fault's own patch,
+# and fails naming the fault and its variable where the env sets no such variable or no one label,
+# where the leg's data lacks the target, where it is no go_test, the unpatched inner or another
+# fault's binary, where it holds two patched libraries, and where its library applies another
+# patch too; a
 # with_tools_test (daemon_tools_test) names its inner in its env and passes it every arg, so rule 1
 # reads its -test.run, and one whose env names no inner it holds fails by name; rule 1 fails naming
 # TestGhost, which a file writes at column 0 only in a block comment and in a raw string; a test
@@ -92,9 +97,10 @@ chmod +x "$work/bazel"
 
 # rule <label> <rule class> <race> <tags> <data> [<arg>...]: one rule as bazel query
 # --output=streamed_jsonproto prints it; tags and data are comma-separated, and - is none (and,
-# for race, an attribute the rule does not have). RULE_ENV, where set, is its env's one entry,
-# KEY=VALUE; RULE_BINARIES, where set, its binaries, comma-separated; RULE_GOTAGS and
-# RULE_GC_GOOPTS its gotags and gc_goopts, comma-separated; RULE_X_DEFS its x_defs' one entry.
+# for race, an attribute the rule does not have). RULE_ENV, where set, is its env's entries,
+# KEY=VALUE, one per line; RULE_INPUTS, where set, its direct inputs (ruleInput), comma-separated;
+# RULE_BINARIES, where set, its binaries, comma-separated; RULE_GOTAGS and RULE_GC_GOOPTS its
+# gotags and gc_goopts, comma-separated; RULE_X_DEFS its x_defs' one entry.
 rule() {
   python3 - "$@" <<'PY'
 import json
@@ -110,8 +116,8 @@ if os.environ.get("RULE_SRCS"):
 if race != "-":
     attributes.append({"name": "race", "stringValue": race})
 if os.environ.get("RULE_ENV"):
-    key, _, value = os.environ["RULE_ENV"].partition("=")
-    attributes.append({"name": "env", "stringDictValue": [{"key": key, "value": value}]})
+    entries = [line.partition("=") for line in os.environ["RULE_ENV"].splitlines()]
+    attributes.append({"name": "env", "stringDictValue": [{"key": key, "value": value} for key, _, value in entries]})
 for name in ("test", "service"):
     if os.environ.get("RULE_" + name.upper()):
         attributes.append({"name": name, "stringValue": os.environ["RULE_" + name.upper()]})
@@ -123,7 +129,10 @@ for name in ("gotags", "gc_goopts"):
 if os.environ.get("RULE_X_DEFS"):
     key, _, value = os.environ["RULE_X_DEFS"].partition("=")
     attributes.append({"name": "x_defs", "stringDictValue": [{"key": key, "value": value}]})
-print(json.dumps({"type": "RULE", "rule": {"name": label, "ruleClass": kind, "attribute": attributes}}))
+record = {"name": label, "ruleClass": kind, "attribute": attributes}
+if os.environ.get("RULE_INPUTS"):
+    record["ruleInput"] = listed(os.environ["RULE_INPUTS"])
+print(json.dumps({"type": "RULE", "rule": record}))
 PY
 }
 
@@ -498,6 +507,116 @@ run_check tools_leg_unlisted
 check "exits 1 when the selected model has no mapping for the held inner" "$(is "$status" 1)"
 check "names the selected model and its unmapped inner package" \
   "$(contains "$out" "^$pkg:daemon_model_step: its models leg runs other, whose manifest entry lists no go_tests package $dir, so the inner test it holds runs nowhere")"
+extra=
+printf '{"schema":1,"models":[]}\n' > "$root/tests/models/manifest.json"
+
+echo "case: a model's leg gives each fault that names a binary the go_test built from that fault's own patch"
+# The models manifest: model's go test replay runs a prebuilt binary, and each of its two Go faults
+# names the variable of its own patched binary.
+cat > "$root/tests/models/manifest.json" <<'JSON'
+{"schema":1,"models":[{"id":"model","kind":"quint","properties":[{"name":"codeAgrees","kind":"hold","go_test":"replay"}],"go_tests":[{"name":"replay","module":"packages/daemon","package":"./internal/daemon","run":"^TestA$","binary":"MODELS_MODEL_REPLAY_TEST"}],"faults":[{"name":"go-one","patch":"packages/daemon/internal/daemon/faults/go-one.patch","violates":"codeAgrees","binary":"MODELS_MODEL_GO_ONE"},{"name":"go-two","patch":"packages/daemon/internal/daemon/faults/go-two.patch","violates":"codeAgrees","binary":"MODELS_MODEL_GO_TWO"}]}]}
+JSON
+# What a case changes of go-two: go_two_binary, the leg's env value of MODELS_MODEL_GO_TWO (empty:
+# unset); go_two_held, the leg's data entry that holds go-two's inner; go_two_libraries, the direct
+# inputs of that inner; go_two_patches, the patches its library applies. go-one's patch is a file of
+# the inners' package, and go-two's a file of a package of its own, as the graph labels each.
+fault_defaults() {
+  go_two_binary='$(rlocationpath :daemon_model_step_go-two)'
+  go_two_held=",$pkg:daemon_model_step_go-two"
+  go_two_libraries="$pkg:daemon_model_step_go-two_daemon"
+  go_two_patches="//$dir/faults:go-two.patch"
+}
+# fault_leg: the leg as formal_model_dispatch_fence is built (a tool_step_test under a deadline),
+# its unpatched inner, and for each fault the inner daemon_model_step_<fault>, whose one
+# go_patched_library daemon_model_step_<fault>_daemon applies faults/<fault>.patch to the base
+# library.
+fault_leg() {
+  local env=$'LEGION_WRAPPED_TEST=$(rlocationpath //bazel/sh:checkout.sh)\nMODELS_MODEL_REPLAY_TEST=$(rlocationpath :daemon_model_step_inner)\nMODELS_MODEL_GO_ONE=$(rlocationpath :daemon_model_step_go-one)'
+  if [ -n "$go_two_binary" ]; then
+    env+=$'\n'"MODELS_MODEL_GO_TWO=$go_two_binary"
+  fi
+  RULE_ENV=$env RULE_SRCS="//bazel/sh:deadline.sh" rule "$pkg:daemon_model_step" sh_test - "deadline:60,requires-network" \
+    "$pkg:daemon_model_step_inner,$pkg:daemon_model_step_go-one$go_two_held,//bazel/sh:checkout.sh,//bazel/tools:with-tools.sh,//tools/models/cmd/models,//:bazel_pins" \
+    60 '$(rootpath //bazel/tools:with-tools.sh)' -- bash tests/models/matrix-leg.sh run \
+    '$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)' model
+  RULE_INPUTS="$pkg:daemon" rule "$pkg:daemon_model_step_inner" go_test auto "ci-inner,manual" "//:bazel_pins"
+  RULE_INPUTS="$pkg:daemon_model_step_go-one_daemon" rule "$pkg:daemon_model_step_go-one" go_test auto "ci-inner,manual" "//:bazel_pins"
+  RULE_INPUTS="$pkg:daemon,$pkg:faults/go-one.patch" rule "$pkg:daemon_model_step_go-one_daemon" go_patched_library - - -
+  RULE_INPUTS="$go_two_libraries" rule "$pkg:daemon_model_step_go-two" go_test auto "ci-inner,manual" "//:bazel_pins"
+  RULE_INPUTS="$pkg:daemon,$go_two_patches" rule "$pkg:daemon_model_step_go-two_daemon" go_patched_library - - -
+  rule "$pkg:daemon" go_library - - -
+}
+fault_problem="^$pkg:daemon_model_step: its env sets MODELS_MODEL_GO_TWO, the binary of the model fault go-two, to"
+defaults
+fault_defaults
+extra="$(fault_leg)"$'\n'
+run_check fault_binaries
+check "exits 0 while each fault runs the go_test built from its own patch" "$(is "$status" 0)"
+check "says nothing" "$(is "$out" "")"
+
+go_two_binary='$(rlocationpath :daemon_model_step_inner)'
+extra="$(fault_leg)"$'\n'
+run_check fault_unpatched
+check "the control: exits 1 with a fault mapped to the unpatched inner" "$(is "$status" 1)"
+check "names the leg, the fault, its variable and the unpatched inner" \
+  "$(contains "$out" "$fault_problem $pkg:daemon_model_step_inner, the unpatched binary its go test replay runs (MODELS_MODEL_REPLAY_TEST)")"
+check "names nothing else" "$(is "$(grep -c . <<<"$out")" 1)"
+
+go_two_binary='$(rlocationpath :daemon_model_step_go-one)'
+extra="$(fault_leg)"$'\n'
+run_check fault_shared
+check "the control: exits 1 with a fault mapped to another fault's binary" "$(is "$status" 1)"
+check "names both faults, their variables and the one target" \
+  "$(contains "$out" "^$pkg:daemon_model_step: its env sets MODELS_MODEL_GO_ONE and MODELS_MODEL_GO_TWO, the binaries of the model faults go-one and go-two, to the one target $pkg:daemon_model_step_go-one,")"
+check "names go-two's binary, which the other fault's patch builds" \
+  "$(contains "$out" "$fault_problem $pkg:daemon_model_step_go-one, whose go_patched_library $pkg:daemon_model_step_go-one_daemon applies $dir/faults/go-one.patch, not $dir/faults/go-two.patch alone")"
+check "names nothing else" "$(is "$(grep -c . <<<"$out")" 2)"
+
+go_two_binary=
+extra="$(fault_leg)"$'\n'
+run_check fault_unset
+check "the control: exits 1 with a fault whose variable the leg's env lacks" "$(is "$status" 1)"
+check "names the leg, the fault and its variable" \
+  "$(contains "$out" "^$pkg:daemon_model_step: its models leg runs model, whose fault go-two names the binary MODELS_MODEL_GO_TWO, and its env sets no MODELS_MODEL_GO_TWO,")"
+check "names nothing else" "$(is "$(grep -c . <<<"$out")" 1)"
+
+go_two_binary=bazel-bin/daemon_model_step_go-two
+extra="$(fault_leg)"$'\n'
+run_check fault_no_label
+check "the control: exits 1 with a variable set to no one label" "$(is "$status" 1)"
+check "names the fault, its variable and the value" \
+  "$(contains "$out" "$fault_problem \"bazel-bin/daemon_model_step_go-two\", which is not one")"
+
+fault_defaults
+go_two_held=
+extra="$(fault_leg)"$'\n'
+run_check fault_not_held
+check "the control: exits 1 with a target the leg's data lacks" "$(is "$status" 1)"
+check "names the fault, its variable and the target" \
+  "$(contains "$out" "$fault_problem $pkg:daemon_model_step_go-two, which its data does not hold")"
+
+fault_defaults
+go_two_binary='$(rlocationpath //:bazel_pins)'
+extra="$(fault_leg)"$'\n'
+run_check fault_not_go_test
+check "the control: exits 1 with a target that is no go_test" "$(is "$status" 1)"
+check "names the fault, its variable and the target" "$(contains "$out" "$fault_problem //:bazel_pins, which is no go_test")"
+
+fault_defaults
+go_two_libraries="$pkg:daemon_model_step_go-two_daemon,$pkg:daemon_model_step_go-one_daemon"
+extra="$(fault_leg)"$'\n'
+run_check fault_two_libraries
+check "the control: exits 1 with a binary built from two patched libraries" "$(is "$status" 1)"
+check "names the fault, its variable and the count" \
+  "$(contains "$out" "$fault_problem $pkg:daemon_model_step_go-two, whose direct inputs hold 2 go_patched_library rules, not one")"
+
+fault_defaults
+go_two_patches="//$dir/faults:go-two.patch,$pkg:faults/go-one.patch"
+extra="$(fault_leg)"$'\n'
+run_check fault_two_patches
+check "the control: exits 1 with a library that applies another fault's patch too" "$(is "$status" 1)"
+check "names the fault, its variable and both patches" \
+  "$(contains "$out" "$fault_problem $pkg:daemon_model_step_go-two, whose go_patched_library $pkg:daemon_model_step_go-two_daemon applies $dir/faults/go-one.patch, $dir/faults/go-two.patch, not $dir/faults/go-two.patch alone")"
 extra=
 printf '{"schema":1,"models":[]}\n' > "$root/tests/models/manifest.json"
 

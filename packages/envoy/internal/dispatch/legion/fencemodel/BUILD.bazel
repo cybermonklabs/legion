@@ -6,10 +6,19 @@ load("//packages/envoy/internal/dispatch/legion/fencemodel:defs.bzl", "go_inner_
 # The trace driver of the dispatch-fence model (replay_test.go), the inner test of
 # formal_model_dispatch_fence below, which alone runs it: the models command runs this binary,
 # which Bazel builds, for the unpatched replay, with the leg's Postgres and the pinned Quint. Its
-# deps are how the fence's Go code and migrations reach that target.
+# deps are how the fence's Go code and migrations reach that target. Each Go fault of the
+# manifest's entry has a binary of its own, fencemodel_test_<fault>, the same driver linked
+# against the fence's library built with that fault's patch (defs.bzl's go_patched_library).
 go_inner_test(
     name = "fencemodel_test",
     srcs = ["replay_test.go"],
+    fault_base = "//packages/envoy/internal/dispatch/legion",
+    faults = {
+        "go-no-epoch-comparison": "faults/go-no-epoch-comparison.patch",
+        "go-raise-at-fence-waits": "faults/go-raise-at-fence-waits.patch",
+        "go-raise-reads-before-gate": "faults/go-raise-reads-before-gate.patch",
+        "go-step-reads-before-gate": "faults/go-step-reads-before-gate.patch",
+    },
     deps = [
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/store",
@@ -24,17 +33,17 @@ go_inner_test(
 # dispatch-fence --depth ci --enforce-limit` with the settings `models select` gives, from the
 # root, with Java (the leg's MODELS_JAVA): Quint's tests, the simulation, TLC over every reachable
 # state, the replay against the fence's code on the job's Postgres (LEGION_TEST_PG_DSN, which a
-# postgres leg keeps), and each fault patch, which must break its property, in a copy of the tree.
-# It carries no tag that a route leaves out, so the daily scheduled run is the model's daily full
-# check. Within its 60 s nothing downloads or builds the unpatched replay: Quint, its evaluator,
-# Apalache and Java come from Bazel (model_tools), and the replay runs fencemodel_test as Bazel
-# built it (MODELS_DISPATCH_FENCE_REPLAY_TEST, the binary the manifest's go test entry names)
-# through Bazel's test2json (MODELS_TEST2JSON), which `go tool test2json` would first build.
-# Each fault still builds its own patched tree. Its data are what the models command reads for the
-# model beyond its tools: the model and its faults (this package), the trace driver and through
-# its deps the fence's Go code and migrations, the fence's files that the driver does not import
-# (api's exports_files and the apicode library hold them), and the manifest and the other models
-# it validates (//tests/models:tree).
+# postgres leg keeps), and each fault patch, which must break its property. It carries no tag that
+# a route leaves out, so the daily scheduled run is the model's daily full check. Within its 60 s
+# nothing downloads or builds Go: Quint, its evaluator, Apalache and Java come from Bazel
+# (model_tools); the replay runs fencemodel_test as Bazel built it (MODELS_DISPATCH_FENCE_REPLAY_TEST,
+# the binary the manifest's go test entry names), and each Go fault the binary Bazel built from its
+# patch (MODELS_DISPATCH_FENCE_GO_*, each fault's faults[].binary), through Bazel's test2json
+# (MODELS_TEST2JSON), which `go tool test2json` would first build. Its data are what the models
+# command reads for the model beyond its tools: the model and its faults (this package), the trace
+# driver and through its deps the fence's Go code and migrations, the fence's files that the driver
+# does not import (api's exports_files and the apicode library hold them), and the manifest and the
+# other models it validates (//tests/models:tree).
 # keep
 tool_step_test(
     name = "formal_model_dispatch_fence",
@@ -49,6 +58,10 @@ tool_step_test(
     data = [
         ":all_files",
         ":fencemodel_test",
+        ":fencemodel_test_go-no-epoch-comparison",
+        ":fencemodel_test_go-raise-at-fence-waits",
+        ":fencemodel_test_go-raise-reads-before-gate",
+        ":fencemodel_test_go-step-reads-before-gate",
         "//:go_work",
         "//bazel/go:test2json",
         "//packages/envoy/internal/dispatch/api:handler_errors.go",
@@ -64,6 +77,10 @@ tool_step_test(
     ],
     deadline = 60,
     env = {
+        "MODELS_DISPATCH_FENCE_GO_NO_EPOCH_COMPARISON": "$(rlocationpath :fencemodel_test_go-no-epoch-comparison)",
+        "MODELS_DISPATCH_FENCE_GO_RAISE_AT_FENCE_WAITS": "$(rlocationpath :fencemodel_test_go-raise-at-fence-waits)",
+        "MODELS_DISPATCH_FENCE_GO_RAISE_READS_BEFORE_GATE": "$(rlocationpath :fencemodel_test_go-raise-reads-before-gate)",
+        "MODELS_DISPATCH_FENCE_GO_STEP_READS_BEFORE_GATE": "$(rlocationpath :fencemodel_test_go-step-reads-before-gate)",
         "MODELS_DISPATCH_FENCE_REPLAY_TEST": "$(rlocationpath :fencemodel_test)",
         "MODELS_TEST2JSON": "$(rlocationpath //bazel/go:test2json)",
     },
