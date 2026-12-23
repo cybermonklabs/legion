@@ -661,7 +661,9 @@ func TestPodUpdateTheControllerAsksForIsAnsweredOnlyOnceAClaimRecordsItsRound(t 
 	held.roles = []claim.Role{claim.RoleArchitect, claim.RoleImplementer}
 	held.unregistered = []claim.Role{claim.RoleImplementer}
 	rig := newFleetRig(t, held)
-	rig.s.podRoundRecordBound = 300 * time.Millisecond
+	// The bound also covers the request's reads under the walk's turn, so it leaves room for a
+	// Postgres read under load before the wait for the claim's record runs out.
+	rig.s.podRoundRecordBound = 2 * time.Second
 	route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
 
 	architect := rig.token(issue, claim.RoleArchitect)
