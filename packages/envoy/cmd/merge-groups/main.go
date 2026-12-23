@@ -1,31 +1,3 @@
-// Command merge-groups splits approved pull requests into rounds that merge cleanly together, for
-// a merge train that tests a group together and resolves no merge conflict. It runs
-// internal/dispatch/mergebot/cleangroups against a local clone and pushes nothing.
-//
-// Usage:
-//
-//	merge-groups --repo <clone> --base <commit> [--main <commit>] [--default-branch <name>]
-//	             --candidates <file> --open <file> [--first <n>[,<n>...]] [--landed <file>]
-//	             [--migrations <pattern>] [--workers <n>]
-//
-// --base is the commit the rounds land on. --main defaults to --base; give the default branch's
-// tip explicitly when --base is a synthetic chain. --default-branch defaults to main.
-// --candidates is a JSON array of the ready pull requests, - for standard input:
-//
-//	[{"number": 11806, "head": "<40 hex>", "rank": 1, "required": true, "after": [11349],
-//	  "hold": "<reason>", "base_branch": "main", "head_branch": "<branch>"}]
-//
-// A missing rank is the candidate's place in the file. Mark required candidates in JSON or
-// list their numbers with --first. A candidate whose base branch is another candidate's head
-// branch is a layer of a stack on it. --open takes the JSON array from
-// `gh pr list --json number,headRefOid`. --landed takes a JSON array of chain links
-// (number, head, head_branch, commit) for the pull requests already squashed into the base.
-// Each approved head and each landed squash commit must be in the clone.
-// --migrations sets the pattern for a migration path; capture the directory and then the stamp.
-//
-// It prints the plan as JSON on standard output, a summary on standard error, and writes round 1's
-// chain of commits into the clone, whose head the plan names. Exit statuses: 0 a plan printed, 1
-// git or the plan failed, 2 the arguments or the input are wrong.
 package main
 
 import (
@@ -75,7 +47,7 @@ func plan(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 	flags.SetOutput(stderr)
 	repoDir := flags.String("repo", ".", "the local clone")
 	base := flags.String("base", "", "the commit the rounds land on")
-	mainRev := flags.String("main", "", "the default branch's tip, which --base must contain (default --base)")
+	mainRev := flags.String("main", "", "the default branch's tip, which --base must contain, or hold a commit with the same tree (default --base)")
 	defaultBranch := flags.String("default-branch", "main", "the default branch's name")
 	candidatesPath := flags.String("candidates", "", "the JSON file of the candidates, - for standard input")
 	openPath := flags.String("open", "", "the JSON file of the open pull requests' heads, as gh pr list --json number,headRefOid prints it")
@@ -317,6 +289,9 @@ func summarize(w io.Writer, g cleangroups.Grouping) {
 		riding += len(round.Members)
 	}
 	fmt.Fprintf(w, "base %s, main %s: %d candidates, %d in a round\n", short(g.Base), short(g.Main), len(g.Candidates), riding)
+	if b := g.Bridge; b != nil {
+		fmt.Fprintf(w, "bridge %s: main merged into %s, whose commit %s has main's tree\n", b.Commit, short(b.From), short(b.Match))
+	}
 	fmt.Fprintf(w, "%d of %d pairs merged, %d conflict\n", g.Pairs.Probed, g.Pairs.Total, len(g.Edges))
 	for _, round := range g.Rounds {
 		line := fmt.Sprintf("round %d: %s", round.Round, numbers(round.Members))
