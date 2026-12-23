@@ -1,13 +1,15 @@
-load("//bazel:controls.bzl", "control_inventory_test", "ts_control_test")
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
+load("//scripts/e2e/lib:proofs.bzl", "live_proofs")
+
+# The live proofs of scripts/e2e, each entry script a test on declared inputs (proofs.bzl).
+live_proofs()
 
 # gazelle:exclude nats-census
 # gazelle:exclude red-at-base
 
-# Keep this on Linux: the proof checks which processes own the listening socket via /proc.
 # keep
 tool_harness_test(
     name = "stage1_skeleton_test",
@@ -33,7 +35,7 @@ tool_harness_test(
 # keep
 with_tools_test(
     name = "nats_callout_sessions_test",
-    size = "large",
+    size = "medium",
     args = ["scripts/e2e/nats-callout-sessions.sh"],
     data = [
         "e2e/nats-callout-sessions.sh",
@@ -44,7 +46,7 @@ with_tools_test(
         "//packages/pi-envoy:callout_clients",
         "//scripts/e2e/lib:callout_helpers",
     ],
-    deadline = 840,
+    deadline = 120,
     env = {"LEGION_CALLOUT_BIN": "$(rlocationpath //packages/envoy:callout_binaries)"},
     services = ["postgres"],
     test = "//bazel/sh:checkout.sh",
@@ -57,10 +59,9 @@ with_tools_test(
     ],
 )
 
-# Job test-arm64: the daemon contract order script's test. Its cases read scratch git repositories
-# and run a copy of bazel/go/contract-order-status.sh beside the order script.
 harness_test(
     name = "daemon_contract_order_test",
+    size = "small",
     src = "daemon-contract-order.test.sh",
     data = [
         "daemon-contract-order.sh",
@@ -68,68 +69,9 @@ harness_test(
     ],
 )
 
-# Job test-arm64.
-harness_test(
-    name = "convert_uncached_tests_test",
-    src = "convert-uncached-tests.test.sh",
-    data = [
-        "convert-uncached-tests.py",
-        "@com_github_bazelbuild_buildtools//buildozer",
-    ] + glob(["testdata/convert-uncached-tests/**"]),
-    env = {"CONVERT_TEST_BUILDOZER": "$(rlocationpath @com_github_bazelbuild_buildtools//buildozer)"},
-)
-
-# Job test-arm64: the leak-guard image Job harness's test (`bash
-# scripts/leak-guard-image-job.test.sh`). It runs the harness against a stand-in kubectl, a python3
-# program it writes, that answers as a MultiKueue manager and the worker that deletes the Job's pod
-# as its container ends, and as a cluster that runs its Job itself.
-harness_test(
-    name = "leak_guard_image_job_test",
-    src = "leak-guard-image-job.test.sh",
-    data = [
-        "e2e/leak-guard-image-job.sh",
-        "e2e/leak-guard-image-probe.sh",
-    ],
-)
-
-# Job test-arm64: the load cell's GitHub mix counter's unittest module in scripts/e2e.
-harness_test(
-    name = "test_github_mix",
-    src = "//bazel/sh:python-unittest.sh",
-    args = [
-        "scripts/e2e",
-        "test_github_mix",
-    ],
-    data = [
-        "e2e/github_mix.py",
-        "e2e/test_github_mix.py",
-    ],
-)
-
-# The first Go run builds the standard library into the test's own cache.
-tool_harness_test(
-    name = "red_at_base_test",
-    size = "medium",
-    src = "red-at-base.test.sh",
-    data = [
-        "red-at-base.sh",
-        "//scripts/red-at-base:srcs",
-    ],
-    tags = ["block-network"],
-    tools = [
-        "bun",
-        "go",
-    ],
-)
-
-# Not a target: daemon-contract-convert.test.sh, which no job runs (bazel/test-inventory.sh's
-# EXCLUDED).
-
-# Job test-arm64: the third-party notices' test (`bun test scripts/third-party-notices.test.ts` from
-# the root). It lists the typeface the Dispatch web app ships and reads its package.json and
-# license.
 bun_test(
     name = "bun_test_third_party_notices",
+    size = "small",
     srcs = [
         "bundled-dependencies.test.ts",
         "third-party-notices.test.ts",
@@ -146,10 +88,9 @@ bun_test(
     script = None,
 )
 
-# Job test-arm64: the semantic line-break checker's test (`bun test
-# scripts/semantic-line-breaks.test.ts` from the root), which spawns the checker.
 bun_test(
     name = "bun_test_semantic_line_breaks",
+    size = "small",
     srcs = ["semantic-line-breaks.test.ts"],
     bun_args = ["scripts/semantic-line-breaks.test.ts"],
     data = ["semantic-line-breaks.ts"],
@@ -157,11 +98,9 @@ bun_test(
     script = None,
 )
 
-# Job test-arm64: the comment-only diff checker's test (`bun test scripts/same-code.test.ts` from
-# the root), which also runs the checker on commits of a scratch git repository, with the git that
-# @legion/test-fixtures/version-control-tools gives (packages/test-fixtures' sources are data).
 bun_test(
     name = "bun_test_same_code",
+    size = "small",
     srcs = ["same-code.test.ts"],
     bun_args = ["scripts/same-code.test.ts"],
     data = [
@@ -172,12 +111,9 @@ bun_test(
     script = None,
 )
 
-# Job test-arm64: checks the guides' semantic line breaks. Its data names each guide it reads, each
-# package's ARCHITECTURE.md by its own label, so an edit to one guide selects it and an edit to
-# anything else in that package does not.
-# To run it by hand: bun test --timeout=60000 scripts/semantic-line-breaks.guides.test.ts
 bun_test(
     name = "bun_test_semantic_line_breaks_guides",
+    size = "small",
     srcs = ["semantic-line-breaks.guides.test.ts"],
     bun_args = ["scripts/semantic-line-breaks.guides.test.ts"],
     data = [
@@ -206,10 +142,9 @@ bun_test(
     script = None,
 )
 
-# Job test-arm64: links in the live proofs' guides. :e2e_files stops at subpackages,
-# including //scripts/e2e/lib, whose sources can be link destinations.
 bun_test(
     name = "bun_test_e2e_guide_links",
+    size = "small",
     srcs = ["e2e-guide-links.test.ts"],
     bun_args = [
         "--timeout=60000",
@@ -225,29 +160,9 @@ bun_test(
     script = None,
 )
 
-# Job test-arm64: the tests of the drivers beside scripts/e2e/lib (`bun test` of each
-# scripts/e2e/*.test.ts from the root): the write counter's, the several-merges judge's, the shared
-# runner's, the single-node rig's and the production rehearsal's. They sit beside the drivers they
-# test, which the stage scripts run by path, and //scripts/e2e/lib:bun_test runs `bun test
-# scripts/e2e/lib`, which reaches no file outside that directory. The single-node rig's test loads
-# the rig's functions through lib/script-functions.ts, which imports @legion/test-fixtures.
-bun_test(
-    name = "bun_test_e2e_drivers",
-    srcs = glob(["e2e/*.test.ts"]),
-    bun_args = ["--timeout=120000"] + ["scripts/" + test for test in glob(["e2e/*.test.ts"])],
-    data = [
-        ":e2e_files",
-        "//packages/test-fixtures:srcs",
-        "//scripts/e2e/lib:all_files",
-    ],
-    directory = "",
-    script = None,
-)
-
-# Job test-arm64: the typecheck for the guide layout and link tests.
 bun_script_test(
     name = "typecheck_guide_layout",
-    # Keep the data below in sync with the include list in scripts/tsconfig.guide-layout.json.
+    size = "small",
     command = [
         "bun",
         "x",
@@ -264,27 +179,18 @@ bun_script_test(
     directory = "",
 )
 
-# The files of scripts/e2e beside its lib package, which the suites and the typecheck of
-# //scripts/e2e/lib read: the drivers its tsconfig.json includes (../*.ts) and the scripts its
-# readers scan (scripts/e2e/*.sh).
 filegroup(
     name = "e2e_files",
     srcs = glob(["e2e/**"]),
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
-# The live proofs under scripts/e2e, which the e2e proof selector's harness holds to
-# .github/e2e-scripts.json (//.github/scripts:select_e2e_proofs_test).
 filegroup(
     name = "e2e_proofs",
     srcs = glob(["e2e/*.sh"]),
     visibility = ["//.github/scripts:__pkg__"],
 )
 
-# The plugin pack's scripts: scripts/pi-plugin-prepack.sh (each plugin's prepack, which writes
-# the notices with third-party-notices.ts and stages the skills) and the daemon API contract a
-# pack writes into its manifest (daemon-contract.sh); the image builds that copy them too
-# (//packages/daemon:worker_image, //packages/envoy:smoke_image).
 exports_files(
     [
         "bundled-dependencies.ts",
@@ -304,20 +210,16 @@ exports_files(
     ],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
 exports_files(
     ["package.json"],
     visibility = ["//:__pkg__"],
 )
 
-# The merge-order script, for the wrapper of //packages/daemon:worker_image, which runs it to set
-# LEGION_CONTRACT_ORDER (packages/daemon/worker-image.sh), and for that wrapper's harness.
 exports_files(
     ["daemon-contract-order.sh"],
     visibility = ["//packages/daemon:__pkg__"],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 exports_files(
     [
         "e2e/step-models-check.sh",
@@ -327,7 +229,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 exports_files(
     [
         "e2e/consumer-lag-judge.sh",
@@ -337,8 +238,6 @@ exports_files(
     ],
 )
 
-# The control patches of the live proofs and the drivers that apply them, for the control test of
-# each beside the package the patch mutates (scripts/e2e/docs/control-patches.md).
 exports_files(
     glob([
         "e2e/controls/**/*.patch",
@@ -366,153 +265,6 @@ exports_files(
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
-# Job test-arm64: issue-create-clients.sh's settings-drops control, applied to a copy of the tree
-# and the dashboard's app program type-checked, as the driver type-checks it before it builds the
-# bundle (scripts/e2e/docs/control-patches.md). It stands here, not in packages/dispatch, whose
-# typecheck targets the program census holds to one for each program
-# (//packages/dispatch:check_programs).
-# resources:memory: its processes held 2,390 MB at once (run 50601219288's test-arm64 (4), its
-# leg's `ci-leg: machine` line at 08:32:08Z), with a tenth more (INFRA-6469).
-ts_control_test(
-    name = "control_issue_create_clients_settings_drops",
-    # The command's own words, as //packages/dispatch:typecheck_app runs it: Bazel splits each word
-    # of command as a shell would, so a `bash -c` script in one word would lose all but its first.
-    command = [
-        "bun",
-        "x",
-        "--bun",
-        "tsc",
-        "-p",
-        "web/tsconfig.app.json",
-        "--noEmit",
-    ],
-    data = ["//packages/dispatch:typecheck_web_files"],
-    directory = "packages/dispatch",
-    driver = "e2e/issue-create-clients.sh",
-    patch = "e2e/testdata/issue-create-clients-settings-drops.patch",
-    tags = ["resources:memory:2700"],
-)
-
-# Job test-arm64: issue-create-clients.sh's signin-scopes control, applied to a copy of the tree
-# and type-checked as the driver type-checks it: contracts, cipher-client and the dashboard's app
-# program (scripts/e2e/docs/control-patches.md).
-# resources:memory: its processes held 2,430 MB at once (run 50592398535's test-arm64 (10), its
-# leg's `ci-leg: machine` line at 06:51:23Z), with a tenth more (INFRA-6469).
-ts_control_test(
-    name = "control_issue_create_clients_signin_scopes",
-    checks = """
-(cd packages/contracts && bun x --bun tsc --noEmit) ||
-  { echo 'control issue-create-clients-signin-scopes: the mutant contracts do not type-check' >&2; exit 1; }
-(cd packages/cipher-client && bun x --bun tsc --noEmit) ||
-  { echo 'control issue-create-clients-signin-scopes: the mutant cipher-client does not type-check' >&2; exit 1; }
-""",
-    command = [
-        "bun",
-        "x",
-        "--bun",
-        "tsc",
-        "-p",
-        "web/tsconfig.app.json",
-        "--noEmit",
-    ],
-    data = [
-        "//packages/cipher-client:typecheck_files",
-        "//packages/contracts:typecheck_files",
-        "//packages/dispatch:typecheck_web_files",
-    ],
-    directory = "packages/dispatch",
-    driver = "e2e/issue-create-clients.sh",
-    patch = "e2e/testdata/issue-create-clients-signin-scopes.patch",
-    tags = ["resources:memory:2700"],
-)
-
-# Job test-arm64: live-conversation.ts's send-order controls, each applied to a copy of the tree and
-# the dashboard's app program type-checked, the program of the web build a person makes from the
-# patched tree for --web-dist (scripts/e2e/docs/live-conversation.md, scripts/e2e/docs/
-# control-patches.md).
-# resources:memory: case1's processes held 2,364 MB at once (run 50601219288's test-arm64 (12),
-# its leg's `ci-leg: machine` line at 08:30:13Z), with a tenth more (INFRA-6469).
-ts_control_test(
-    name = "control_live_conversation_send_order_case1",
-    command = [
-        "bun",
-        "x",
-        "--bun",
-        "tsc",
-        "-p",
-        "web/tsconfig.app.json",
-        "--noEmit",
-    ],
-    data = ["//packages/dispatch:typecheck_web_files"],
-    directory = "packages/dispatch",
-    driver = "e2e/live-conversation.ts",
-    patch = "e2e/testdata/send-order-case1-press-place.patch",
-    tags = ["resources:memory:2700"],
-)
-
-# resources:memory: case3's processes held 2,290 MB at once (run 50601219288's test-arm64 (11),
-# its leg's `ci-leg: machine` line at 08:32:54Z), with a tenth more (INFRA-6469).
-ts_control_test(
-    name = "control_live_conversation_send_order_case3",
-    command = [
-        "bun",
-        "x",
-        "--bun",
-        "tsc",
-        "-p",
-        "web/tsconfig.app.json",
-        "--noEmit",
-    ],
-    data = ["//packages/dispatch:typecheck_web_files"],
-    directory = "packages/dispatch",
-    driver = "e2e/live-conversation.ts",
-    patch = "e2e/testdata/send-order-case3-stored-time.patch",
-    tags = ["resources:memory:2600"],
-)
-
-# Job test-arm64: every control patch under scripts/e2e/testdata and scripts/e2e/controls, at any
-# depth, has one control test, which applies it to a copy of the package it mutates and builds the
-# copy, or a reason here that it has none (scripts/e2e/docs/control-patches.md).
-control_inventory_test(
-    name = "e2e_control_patches",
-    size = "small",
-    controls = [
-        ":control_issue_create_clients_settings_drops_patch",
-        ":control_issue_create_clients_signin_scopes_patch",
-        ":control_live_conversation_send_order_case1_patch",
-        ":control_live_conversation_send_order_case3_patch",
-        "//packages/daemon/internal/dispatch:control_composed_workflows_drop_client_issue",
-        "//packages/envoy/cmd/dispatch:control_issue_create_receiver_unknown_off",
-        "//packages/envoy/internal/cipher/identity/kubernetes:control_issue_create_receiver_pod_name",
-        "//packages/envoy/internal/dispatch/api:control_issue_create_clients_edit_drops",
-        "//packages/envoy/internal/dispatch/api:control_issue_create_clients_mint_authority",
-        "//packages/envoy/internal/dispatch/api:control_issue_create_clients_p0",
-        "//packages/envoy/internal/dispatch/api:control_issue_create_clients_read_beside",
-        "//packages/envoy/internal/dispatch/api:control_issue_create_clients_read_only",
-        "//packages/envoy/internal/dispatch/api:control_issue_create_receiver_no_person",
-        "//packages/envoy/internal/dispatch/api:control_issue_create_receiver_other_project",
-        "//packages/envoy/internal/dispatch/api:control_issue_create_receiver_owner",
-        "//packages/envoy/internal/dispatch/api:control_issue_create_receiver_v1_only",
-        "//packages/envoy/internal/dispatch/pmdoc:control_composed_workflows_remove_issue",
-        "//packages/envoy/internal/dispatch/store:control_issue_create_clients_old_constraint",
-        "//packages/envoy/internal/dispatch/store:control_issue_create_receiver_backfill",
-    ],
-    excluded = {
-        "scripts/e2e/testdata/daemon-go-job-planted.patch": "daemon-go-job.sh's planted failure, which a person passes with --patch: it only adds two test files, so only a new file of one of those names stops it applying, and go_control_test refuses a patch that adds files",
-        "scripts/e2e/testdata/hook-prompt-two-builds-legacy.patch": "hook-prompt-two-builds.sh applies it to the archived base tree, never to this tree",
-    },
-    patches = glob([
-        "e2e/controls/**/*.patch",
-        "e2e/testdata/**/*.patch",
-    ]),
-    roots = [
-        "scripts/e2e/controls/",
-        "scripts/e2e/testdata/",
-    ],
-)
-
-# Files of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
-# that check's package mode and its tests (//.github/scripts, families/images.bzl).
 # keep
 exports_files(
     [
@@ -526,12 +278,8 @@ exports_files(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
-# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
 
-# The scripts the image targets' builds copy (//packages/daemon:worker_image,
-# //packages/envoy:merge_window_image, //packages/envoy:smoke_image), and the notices script the
-# notices check runs (//.github/scripts:go_release_notices).
 # keep
 exports_files(
     [

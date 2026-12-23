@@ -5,30 +5,14 @@ import { fakeDispatchFetch } from "../../test/fake-dispatch";
 import { cliRefusals, runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
 
-// The `dispatch` command's warning of a personal token's expiry. Dispatch names the expiry of the
-// personal token a request presents on each answer, as `Dispatch-Token-Expires` (RFC 3339, UTC).
-// A run whose token expires within 7 days, and has not expired, prints one line on standard
-// error, however many requests the run makes; a run whose token expires later, or whose answers
-// name a past time, no time or no expiry at all, prints none and runs as it did. The line is a
-// warning and never a refusal.
-//
-// Each row drives the real CLI through `runDispatchCli` with a fake Dispatch as its fetch and a
-// clock the row names, and runs `dispatch open-asks`, which asks Dispatch twice: whoami, then the
-// session's open asks.
-
 const makeDirectory = temporaryDirectories("dispatch-token-expiry-warning");
 
-/** The personal token each run presents. */
 const TOKEN = fixtureSecret("dsp");
 
-/** The time on the run's clock. */
 const NOW = Date.parse("2026-12-02T12:00:00Z");
 
-/** The header's name as Dispatch writes it, spelled here rather than imported, so a rename of the
- *  client's constant alone fails these rows. */
 const HEADER = "Dispatch-Token-Expires";
 
-/** An expiry 6 days ahead of `NOW`, with the microseconds Dispatch writes. */
 const IN_SIX_DAYS = "2026-12-08T12:00:00.123456Z";
 
 const WHOAMI = { kind: "agent", owner: "alice@example.com", service: null, scopes: ["person"] };
@@ -49,8 +33,6 @@ beforeEach(() => {
   resetAdviceMemory();
 });
 
-/** `dispatch open-asks` against a Dispatch whose every answer names `expires` as the token's
- *  expiry, or names none where it is undefined. */
 async function openAsksNaming(expires: string | undefined): Promise<{
   code: number;
   stdout: string;
@@ -97,7 +79,6 @@ async function openAsksNaming(expires: string | undefined): Promise<{
   return { code, stdout, stderr, requests: dispatch.calls.length };
 }
 
-/** Every line of `text` that names a personal token's expiry. */
 function expiryLines(text: string): string[] {
   return text.split("\n").filter((line) => line.includes("personal token expires"));
 }
