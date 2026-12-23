@@ -362,11 +362,13 @@ func envVars(env []string) corev1.EnvVarArray {
 }
 
 // The pod volumes of the secrets the app's pod mounts through the CSI driver beside the NATS seed,
-// whose volume is natsSeedFile: the Azure embedder's key and the Legion state reader tokens. Each
-// is the volume of its mountedSecrets entry, which names both the SecretProviderClass
-// newDispatchKubernetes registers for it and the pod volume that mounts that class (csiVolume).
+// whose volume is natsSeedFile: the Azure embedder's key, the endpoint answerer's bearer token and
+// the Legion state reader tokens. Each is the volume of its mountedSecrets entry, which names both
+// the SecretProviderClass newDispatchKubernetes registers for it and the pod volume that mounts
+// that class (csiVolume).
 const (
 	dispatchAzureKeyVolume          = "azure-embed-key"
+	dispatchChatTokenVolume         = "chat-token"
 	dispatchLegionStateTokensVolume = "legion-state-tokens"
 )
 
@@ -425,8 +427,8 @@ func (secrets dispatchMountedSecrets) byVolume(volume string) (dispatchMountedSe
 // mountedSecrets lists the Secret Manager secrets the pods mount through the CSI driver, in the
 // order newDispatchKubernetes registers their SecretProviderClasses, one for each: natsSeedSecret
 // without natsAudience, which both pods mount; azureEmbedKeySecret with the Azure embedder's key
-// form; and legionStateTokens, one file per project, where it names any, the last two of which
-// the app's pod mounts. It is the one list of them:
+// form; chatTokenSecret with the endpoint answerer; and legionStateTokens, one file per project,
+// where it names any, the last three of which the app's pod mounts. It is the one list of them:
 // newDispatchKubernetes registers a class for each entry it lists and none for any other, a pod
 // mounts an entry's volume exactly while it lists that entry (byVolume), and lookupDispatchCluster
 // refuses a cluster with the add-on off exactly while it lists one, naming the NATS seed without
@@ -441,6 +443,10 @@ func (s dispatchSettings) mountedSecrets() dispatchMountedSecrets {
 	if s.azure.key {
 		mounted = append(mounted, dispatchMountedSecret{input: "azureEmbedKeySecret", volume: dispatchAzureKeyVolume,
 			files: oneFile("key", func(a *DispatchArgs) pulumi.StringInput { return a.AzureEmbedKeySecret })})
+	}
+	if s.answerer.place == dispatchAnswererEndpoint {
+		mounted = append(mounted, dispatchMountedSecret{input: "chatTokenSecret", volume: dispatchChatTokenVolume,
+			files: oneFile("token", func(a *DispatchArgs) pulumi.StringInput { return a.ChatTokenSecret })})
 	}
 	if len(s.legionStateTokens) > 0 {
 		mounted = append(mounted, dispatchMountedSecret{input: "legionStateTokens", volume: dispatchLegionStateTokensVolume,
@@ -1120,6 +1126,42 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		appVolumes = append(appVolumes, key.csiVolume(s))
 		appGrants = append(appGrants, database.azureKeyAccessor)
 	}
+	if s.answerer.place == dispatchAnswererAzure {
+		// The server generates text on an Azure AI Foundry chat deployment. The endpoint and the
+		// deployment are Inputs, rendered once they resolve, with a seed refused then; the
+		// api-version and the scope render only when their inputs are set, where Dispatch
+		// otherwise sends no api-version and asks for the scope the embedder asks for. The sign-in
+		// is the shared keyless credential below, which this form takes no API key beside.
+		appEnv = append(appEnv, valueEnv("DISPATCH_ANSWERER", dispatchAnswererAzure),
+			corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_AZURE_CHAT_ENDPOINT"), Value: refuseDispatchSeed(args.AzureChatEndpoint, dispatch, "azureChatEndpoint")},
+			corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_AZURE_CHAT_DEPLOYMENT"), Value: refuseDispatchSeed(args.AzureChatDeployment, dispatch, "azureChatDeployment")},
+			valueEnv("DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE", strconv.Itoa(s.answerer.tokensPerMinute)))
+		if s.answerer.apiVersion != "" {
+			appEnv = append(appEnv, valueEnv("DISPATCH_AZURE_CHAT_API_VERSION", s.answerer.apiVersion))
+		}
+		if s.answerer.scope != "" {
+			appEnv = append(appEnv, valueEnv("DISPATCH_AZURE_CHAT_SCOPE", s.answerer.scope))
+		}
+	}
+	if s.answerer.place == dispatchAnswererEndpoint {
+		// The other form: an OpenAI-shaped service whose bearer token is read at run time from
+		// Secret Manager through its own SecretProviderClass and volume, as the Azure embedder's
+		// key is, and the pods wait for its grant (below).
+		appEnv = append(appEnv, valueEnv("DISPATCH_ANSWERER", dispatchAnswererEndpoint),
+			corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_CHAT_ENDPOINT"), Value: refuseDispatchSeed(args.ChatEndpoint, dispatch, "chatEndpoint")},
+			valueEnv("DISPATCH_CHAT_MODEL", s.answerer.model))
+	}
+	if token, ok := secrets.byVolume(dispatchChatTokenVolume); ok {
+		// That form's bearer token, whose class and volume are named from its entry in secrets,
+		// which mountedSecrets lists with the endpoint answerer alone, so its variable follows the
+		// answerer's own. DISPATCH_CHAT_TOKEN_FILE names the mounted file, which Dispatch re-reads
+		// on every call; the CSI driver writes it when a pod starts and the cluster turns on no
+		// Secret Manager rotation, so a rotation reaches Dispatch only when its pods restart.
+		appEnv = append(appEnv, valueEnv("DISPATCH_CHAT_TOKEN_FILE", "/var/run/secrets/chat-token/token"))
+		appMounts = append(appMounts, corev1.VolumeMountArgs{Name: pulumi.String(token.volume), MountPath: pulumi.String("/var/run/secrets/chat-token"), ReadOnly: pulumi.Bool(true)})
+		appVolumes = append(appVolumes, token.csiVolume(s))
+		appGrants = append(appGrants, database.chatTokenAccessor)
+	}
 	if tokens, ok := secrets.byVolume(dispatchLegionStateTokensVolume); ok {
 		// The Legion state intake's read-only bearers, one file per project key in the directory
 		// DISPATCH_LEGION_STATE_TOKEN_DIR names, whose class and volume are named from its entry in
@@ -1137,7 +1179,8 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		}
 	}
 	if s.azure.keyless {
-		// The embedder's keyless sign-in. The kubelet projects a service-account token
+		// The shared sign-in, rendered whenever either feature is on Azure: the embedder in its
+		// keyless form, the answerer in its only form. The kubelet projects a service-account token
 		// for the federation's audience into the pod and rotates it before its hour runs out;
 		// Dispatch re-reads the file on every exchange with Entra, whose federated credential
 		// trusts the token's issuer and subject (the serviceAccountIssuer and

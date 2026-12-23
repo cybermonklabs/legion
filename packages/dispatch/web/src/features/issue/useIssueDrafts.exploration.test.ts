@@ -3,7 +3,7 @@ import { closeSync, openSync, writeSync } from "node:fs";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { cleanup } from "@testing-library/react";
 
-import { Session } from "./issue-drafts-fixture";
+import { reuseDraftHookRoot, Session } from "./issue-drafts-fixture";
 import type { IssueUpdateInput } from "./useIssueDrafts";
 
 const alphabet = [
@@ -49,7 +49,7 @@ const answers: Partial<Record<EventName, true>> = {
 };
 
 class Reader {
-  readonly session = new Session();
+  constructor(readonly session: Session) {}
   private chosen: string | null = null;
   private owed: string | null = null;
   private stopped = false;
@@ -345,50 +345,47 @@ async function explore(): Promise<Map<Invariant, Broken>> {
   const tracePath = process.env.DRAFTS_TRACE;
   const trace = tracePath ? openSync(tracePath, "w") : null;
   let played = 0;
+  const mount = reuseDraftHookRoot();
   const play = async (
     length: number,
     judgedFrom: number,
     next: (depth: number, options: EventName[]) => EventName
   ) => {
-    const reader = new Reader();
+    const reader = new Reader(new Session(mount));
     const { session } = reader;
     const events: EventName[] = [];
-    try {
-      for (let depth = 0; depth < length; depth += 1) {
-        const event = next(
-          depth,
-          alphabet.filter((each) => reader.applies(each))
-        );
-        events.push(event);
-        const sequence = events.join(" ");
-        const findings = reader.play(event);
-        if (depth < judgedFrom) continue;
-        if (session.out === null) findings.push(...atRest(reader));
-        if (trace !== null) {
-          const line: TraceLine = {
-            sequence,
-            sent: session.titlesSent(),
-            title: session.drafts.title,
-            violates: findings.map((finding) => finding.invariant),
-          };
-          writeSync(trace, `${JSON.stringify(line)}\n`);
-        }
-        const brokenHere = new Set<Invariant>();
-        for (const finding of findings) {
-          let check = broken.get(finding.invariant);
-          if (check === undefined) {
-            check = { sequences: 0, shortest: [] };
-            broken.set(finding.invariant, check);
-          }
-          if (!brokenHere.has(finding.invariant)) {
-            brokenHere.add(finding.invariant);
-            check.sequences += 1;
-          }
-          keepShortest(check.shortest, { ...finding, sequence, length: events.length });
-        }
+    for (let depth = 0; depth < length; depth += 1) {
+      const event = next(
+        depth,
+        alphabet.filter((each) => reader.applies(each))
+      );
+      events.push(event);
+      const sequence = events.join(" ");
+      const findings = reader.play(event);
+      if (depth < judgedFrom) continue;
+      if (session.out === null) findings.push(...atRest(reader));
+      if (trace !== null) {
+        const line: TraceLine = {
+          sequence,
+          sent: session.titlesSent(),
+          title: session.drafts.title,
+          violates: findings.map((finding) => finding.invariant),
+        };
+        writeSync(trace, `${JSON.stringify(line)}\n`);
       }
-    } finally {
-      cleanup();
+      const brokenHere = new Set<Invariant>();
+      for (const finding of findings) {
+        let check = broken.get(finding.invariant);
+        if (check === undefined) {
+          check = { sequences: 0, shortest: [] };
+          broken.set(finding.invariant, check);
+        }
+        if (!brokenHere.has(finding.invariant)) {
+          brokenHere.add(finding.invariant);
+          check.sequences += 1;
+        }
+        keepShortest(check.shortest, { ...finding, sequence, length: events.length });
+      }
     }
     played += 1;
     if (played % sequencesPerTurn === 0) {
@@ -420,6 +417,7 @@ async function explore(): Promise<Map<Invariant, Broken>> {
     for (let drawn = 0; drawn < sampled; drawn += 1) await play(longest, exhaustive, draw);
   } finally {
     if (trace !== null) closeSync(trace);
+    cleanup();
   }
   return broken;
 }

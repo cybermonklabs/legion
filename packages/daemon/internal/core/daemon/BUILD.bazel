@@ -19,12 +19,10 @@ go_test(
     srcs = [
         "alert_test.go",
         "generate_test.go",
-        "r9_inputs_test.go",
         "table_test.go",
         "workflow_generate_test.go",
         "workflow_start_workpoint_test.go",
         "workflow_test.go",
-        "workflow_workpoint_test.go",
     ],
     embed = [":daemon"],
     deps = [

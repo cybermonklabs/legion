@@ -1,4 +1,5 @@
 import { act, type RenderHookResult, renderHook } from "@testing-library/react";
+import { type ComponentType, createElement, Fragment, type PropsWithChildren } from "react";
 
 import type { Issue } from "../../api/types";
 import {
@@ -48,6 +49,31 @@ interface HookProps {
   updateIssue: IssueUpdateMutation;
 }
 
+type MountDraftHook = (props: HookProps) => RenderHookResult<IssueDrafts, HookProps>;
+
+function mountDraftHook(initialProps: HookProps, wrapper?: ComponentType<PropsWithChildren>) {
+  return renderHook(({ issue, updateIssue }: HookProps) => useIssueDrafts(issue, updateIssue), {
+    container: document.createElement("div"),
+    initialProps,
+    wrapper,
+  });
+}
+
+export function reuseDraftHookRoot(): MountDraftHook {
+  let key = 0;
+  const Wrapper = ({ children }: PropsWithChildren) => createElement(Fragment, { key }, children);
+  let root: RenderHookResult<IssueDrafts, HookProps> | undefined;
+  return (props) => {
+    if (root === undefined) {
+      root = mountDraftHook(props, Wrapper);
+    } else {
+      key += 1;
+      root.rerender(props);
+    }
+    return root;
+  };
+}
+
 export class Session {
   readonly received: IssueUpdateInput[] = [];
   readonly updateIssue: IssueUpdateMutation = {
@@ -65,11 +91,8 @@ export class Session {
   out: IssueUpdateInput | null = null;
   private readonly hook: RenderHookResult<IssueDrafts, HookProps>;
 
-  constructor() {
-    this.hook = renderHook((props: HookProps) => useIssueDrafts(props.issue, props.updateIssue), {
-      container: document.createElement("div"),
-      initialProps: { issue: this.issue, updateIssue: this.updateIssue },
-    });
+  constructor(mount: MountDraftHook = mountDraftHook) {
+    this.hook = mount({ issue: this.issue, updateIssue: this.updateIssue });
   }
 
   get drafts(): IssueDrafts {
