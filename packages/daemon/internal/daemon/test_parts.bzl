@@ -113,14 +113,14 @@ def daemon_test_parts(daemon_test_env):
 
     go_test_part(
         name = "daemon_plugin_pack_test",
-        size = "large",
+        size = "medium",
         of = "daemon_test",
         args = [
             "-test.run",
             anchored(_PLUGIN_PACK),
         ],
         data = plugin_pack_data,
-        deadline = 900,
+        deadline = 120,
         env = {},
         env_inherit = [],
         services = [],
@@ -142,6 +142,7 @@ def daemon_test_parts(daemon_test_env):
 
     with_tools_test(
         name = "daemon_step_models_chain_test",
+        size = "medium",
         args = [
             "$(rootpath :daemon_step_models_chain_test_inner)",
             "-test.run",
@@ -160,7 +161,7 @@ def daemon_test_parts(daemon_test_env):
             "//scripts/e2e/lib:dispatch-read.sh",
             "//scripts/e2e/lib:step-models-check.ts",
         ],
-        deadline = 2400,
+        deadline = 120,
         env = {
             "GO_TEST_RUN_FROM_BAZEL": "1",
             "LEGION_TEST_BUILD_BAZEL": "1",
