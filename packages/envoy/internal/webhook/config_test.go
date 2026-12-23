@@ -162,11 +162,12 @@ func TestLoadWebhookConfig(t *testing.T) {
 func TestLoadWebhookConfigReadsTheVerdictAppID(t *testing.T) {
 	for _, tc := range []struct {
 		value, former, want, err string
+		wantWarnings             int
 	}{
 		{value: "", want: "5341243"},
 		{value: "  ", want: "5341243"},
 		{value: " 5341240 ", want: "5341240"},
-		{former: "app123", want: "app123"},
+		{former: "app123", want: "app123", wantWarnings: 1},
 		{value: "not-a-number", err: `ENVOY_VERDICT_APP_ID "not-a-number" is not a GitHub App id`},
 		{value: "05341240", err: `ENVOY_VERDICT_APP_ID "05341240" is not a GitHub App id`},
 		{value: "0", err: `ENVOY_VERDICT_APP_ID "0" is not a GitHub App id`},
@@ -183,7 +184,12 @@ func TestLoadWebhookConfigReadsTheVerdictAppID(t *testing.T) {
 			}
 			t.Setenv("ENVOY_REVIEWER_APP_ID", former)
 			t.Setenv("ENVOY_VERDICT_APP_ID", tc.value)
+			logged := captureLog(t)
 			cfg, err := LoadWebhookConfig()
+			warnings := linesStarting(logged.String(), "WARN ENVOY_REVIEWER_APP_ID ")
+			if len(warnings) != tc.wantWarnings {
+				t.Errorf("warnings naming ENVOY_REVIEWER_APP_ID = %q; want %d", warnings, tc.wantWarnings)
+			}
 			if tc.err != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.err) {
 					t.Fatalf("LoadWebhookConfig() error = %v, want one holding %q", err, tc.err)
