@@ -306,6 +306,7 @@ func wtobV3TestWB59(t *testing.T) {
 		head               int64
 		xmin               string
 		maker              map[string]any
+		extra              map[string]map[string]map[string]string
 	}
 	eventRow := func(typ string, edit func(map[string]any)) r4TableRow {
 		payload := maps.Clone(recordObj)
@@ -341,6 +342,7 @@ func wtobV3TestWB59(t *testing.T) {
 		w := wtobFxDelta(wtobFxLWin, map[string][]r4TableRow{"workflow_nodes": {node(daemon)}, "events": f.wEvents}, map[string][]map[string]any{"nats": {}}, map[string]int64{"nats_stream_head": 8})
 		b := wtobFxDelta(wtobFxRWin, map[string][]r4TableRow{"workflow_nodes": {node(f.maker)}, "events": f.events}, map[string][]map[string]any{"nats": f.calls}, map[string]int64{"nats_stream_head": f.head})
 		b.XMins = map[string]map[string]map[string]string{"workflow_nodes": {"kind=step,id=" + run: {"after": "900"}}, "events": {"id=41": {"after": f.xmin}}}
+		maps.Copy(b.XMins, f.extra)
 		sent := &identifierSentRequest{Method: http.MethodPut, Pattern: f.pattern, Path: f.path, Credential: credSharedAgent}
 		return identifierWToBCase{Mode: compareWToB,
 			Request: identifierWToBRequest{Method: http.MethodPut, Pattern: f.pattern, Path: f.path, Credential: credSharedAgent},
@@ -349,6 +351,14 @@ func wtobV3TestWB59(t *testing.T) {
 	}
 	recorded := step(nil)
 	wtobFxExpect(t, "a step write's record event", true, wtobFxEffects(compareWToB, recorded, wtobWB59Answer))
+	// The outbox records the publish in a statement of its own (recordBatch, outbox/publisher.go:
+	// 1058-1069 at B ccd91893), which writes the row again: a published row's xmin is that
+	// statement's.
+	published := func(f *fixture) {
+		f.events = []r4TableRow{eventRow("step.recorded", func(e map[string]any) { e["published_at"] = "2026-12-23T06:55:01.20688+00:00" })}
+		f.xmin = "950"
+	}
+	wtobFxExpect(t, "a published record event, its xmin the outbox's", true, wtobFxEffects(compareWToB, step(published), wtobWB59Answer))
 	plan := step(func(f *fixture) {
 		f.typ, f.pattern, f.path = "plan.recorded", "/api/v2/issues/{key}/plans/{id}", "/api/v2/issues/K7-1/plans/"+run
 		f.events = []r4TableRow{eventRow("plan.recorded", nil)}
@@ -381,6 +391,16 @@ func wtobV3TestWB59(t *testing.T) {
 		"a changed field no member": {event(func(e map[string]any) { e["payload"].(map[string]any)["changed"] = []any{"project"} }), "no member of B's record"},
 		"another maker":             {func(f *fixture) { f.maker = map[string]any{"kind": "session", "id": "ses-other"} }, "is not the maker"},
 		"another transaction":       {func(f *fixture) { f.xmin = "901" }, "no transaction of the write's workflow rows"},
+		"a published row whose xmin is a workflow row's": {func(f *fixture) { published(f); f.xmin = "900" }, "still a workflow row's"},
+		"a published row's xmin another kind of row shares": {func(f *fixture) {
+			published(f)
+			f.extra = map[string]map[string]map[string]string{"issues": {"key=K7-1": {"after": "950"}}}
+		}, "is also the transaction of issues row key=K7-1"},
+		"a published row's xmin an unpublished events row shares": {func(f *fixture) {
+			published(f)
+			f.events = append(f.events, eventRow("issue.updated", func(e map[string]any) { e["id"] = wtobFxNum(42) }))
+			f.extra = map[string]map[string]map[string]string{"events": {"id=41": {"after": "950"}, "id=42": {"after": "950"}}}
+		}, "is also the transaction of events row id=42"},
 		"another subject": {func(f *fixture) {
 			f.calls = []map[string]any{publish("step.recorded", "notifications.dispatch.issue.K7.K7-1.step.recorded", nil)}
 		}, "where its record subject is"},

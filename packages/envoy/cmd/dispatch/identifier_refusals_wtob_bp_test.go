@@ -547,7 +547,7 @@ var wtobWB59Owners = []string{"issue_key", "artifact_id", "project_key"}
 // wtobWB59Answer takes out of B's window the one record event a step or plan write B answered 2xx
 // appends, and its one publish, which W's window lacks: an events row of the route's type with no
 // owner, seq 0 (events/broker.go:234-235 at B ccd91893), notify false, since both types are quiet
-// (:594,661-664), written in the transaction of the write's workflow rows (its xmin), its actor the
+// (:594,661-664), bound to the write's own transaction (wtobWB59Written), its actor the
 // maker of the record's node where the window holds that node, and its payload B's answer record,
 // write_recipients aside, beside changed, a non-empty list of the record's members
 // (model.StepRecordedEventPayload, model/model.go:4591-4605); its publish is one copy on the record
@@ -673,20 +673,43 @@ func wtobWB59Payload(c *identifierWToBCase, event map[string]any) error {
 	return nil
 }
 
-// wtobWB59Written holds a record event to the write's own transaction: its xmin is one of the
-// workflow_nodes or workflow_tuples rows B's window wrote, and where the window holds the node of
-// the record the request names, its actor is that node's maker (workflow_nodes.made_by,
-// workflowstore/write.go:345-357 at B ccd91893) by kind and id.
+// wtobWB59Written holds a record event to the write's own transaction and its actor to the record's
+// maker. B's outbox records the event's publish in a statement of its own after the write commits,
+// which writes the row again (recordBatch's update events, outbox/publisher.go:1058-1069 at B
+// ccd91893), so the row's xmin is the write's only until then: an unpublished row's xmin is one of
+// the workflow_nodes or workflow_tuples rows B's window wrote; a published row's is the outbox
+// statement's, which every row of B's window holding it shares, each an events row whose publish it
+// recorded, and no workflow row. Where the window holds the node of the record the request names,
+// the event's actor is that node's maker (workflow_nodes.made_by, workflowstore/write.go:345-357 at
+// B ccd91893) by kind and id.
 func wtobWB59Written(c *identifierWToBCase, b *identifierRequestEffectDelta, row r4TableRow, event map[string]any) error {
 	xmin := b.XMins["events"][row.Key]["after"]
+	if xmin == "" {
+		return errors.New("B's window holds no xmin of its row")
+	}
 	written := false
 	for _, table := range []string{"workflow_nodes", "workflow_tuples"} {
 		for _, workflow := range b.Tables[table] {
-			written = written || xmin != "" && b.XMins[table][workflow.Key]["after"] == xmin
+			written = written || b.XMins[table][workflow.Key]["after"] == xmin
 		}
 	}
-	if !written {
-		return fmt.Errorf("its xmin %q is no transaction of the write's workflow rows", xmin)
+	switch published := event["published_at"] != nil; {
+	case !published && !written:
+		return fmt.Errorf("its xmin %q is no transaction of the write's workflow rows, and the outbox has not recorded its publish", xmin)
+	case published && written:
+		return fmt.Errorf("its publish is recorded, and its xmin %q is still a workflow row's, which the outbox's record of the publish rewrites", xmin)
+	case published:
+		for _, table := range slices.Sorted(maps.Keys(b.XMins)) {
+			for _, key := range slices.Sorted(maps.Keys(b.XMins[table])) {
+				if b.XMins[table][key]["after"] != xmin {
+					continue
+				}
+				i := slices.IndexFunc(b.Tables[table], func(r r4TableRow) bool { return r.Key == key })
+				if table != "events" || i < 0 || wtobFxImage(b.Tables[table][i], "after")["published_at"] == nil {
+					return fmt.Errorf("its xmin %q, the outbox's record of its publish, is also the transaction of %s row %s, where that record writes published events rows alone", xmin, table, key)
+				}
+			}
+		}
 	}
 	id, _ := wtobFxParam(c.Request, "id")
 	actor, _ := event["actor"].(map[string]any)
