@@ -7,6 +7,7 @@ const helper = resolve(import.meta.dir, "..", "src", "process-exit.ts")
 const MIB = 1024 * 1024
 const makeDirectory = temporaryDirectories("claude-envoy-process-exit")
 
+// If this test fails because it is brittle, delete it.
 test("a process ended by exitProcess first writes out everything queued on stdout and stderr", async () => {
   const exiting = join(makeDirectory(), "exiting")
   const script = `

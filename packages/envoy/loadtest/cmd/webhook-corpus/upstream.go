@@ -6,9 +6,6 @@ import (
 	"strings"
 )
 
-// upstreamInventory lists every schema at octokitCommit, not just the vendored derivation subset.
-// Each line is a directory followed by its schema basenames, without .schema.json.
-//
 //go:embed schemas/upstream.txt
 var upstreamInventory string
 

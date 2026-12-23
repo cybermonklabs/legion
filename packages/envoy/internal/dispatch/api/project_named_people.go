@@ -15,13 +15,10 @@ const limitedLinkMentionDescription = "A limited member's Markdown mention of an
 const limitedCommentMentionDescription = projectNamesDescription + limitedLinkMentionDescription + "An explicit person mention outside that set is refused with 400 MENTION_INPUT. "
 
 func restrictedPersonViewer(ctx context.Context) (model.Viewer, bool) {
-	// A credential's write scope is not a grant to read names from that project.
 	viewer, carried := cachedViewerFrom(ctx, false)
 	return viewer, carried && !viewer.Open
 }
 
-// Use actors of issue and document events and the authors credited on document versions.
-// Project events can include private read markers; an actor there is not necessarily visible.
 const projectNamedPeopleSQL = `
 with project_issues as (
 	select key from public.issues where project_key = $1
@@ -50,7 +47,6 @@ with project_issues as (
 select distinct p.email from named join public.people p on p.email = named.email
 where $3::text[] is null or p.email = any($3)`
 
-// projectNamedPeople returns the visible, signed-in people, limited to candidates when supplied.
 func projectNamedPeople(ctx context.Context, q queryer, viewer model.Viewer, project string, candidates []string) ([]string, error) {
 	if project != "" && !viewerReads(viewer, project) {
 		project = ""

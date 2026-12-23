@@ -49,7 +49,6 @@ func TestANameTwoSecretsHoldIsRefusedNamingBoth(t *testing.T) {
 		}
 	}
 
-	// The reload rereads one name (LoadOne), and must refuse it as the load did.
 	one, err := loader.LoadOne(context.Background(), "TWO_ITEMS")
 	if err != nil {
 		t.Fatalf("LoadOne: %v", err)
@@ -61,7 +60,6 @@ func TestANameTwoSecretsHoldIsRefusedNamingBoth(t *testing.T) {
 		t.Errorf("the single-name reread refused TWO_ITEMS for %q, want %q", one.Reason, policy.ReasonNameDuplicated)
 	}
 
-	// The well-named secret beside it is served, so the refusal is this name's alone.
 	if _, served := set.Secrets["ONE_ITEM"]; !served {
 		t.Errorf("the load left out ONE_ITEM, which one secret holds: %v", slicesOf(set.Refused))
 	}
@@ -73,7 +71,7 @@ func TestANameTwoSecretsHoldIsRefusedNamingBoth(t *testing.T) {
 func duplicatedNameStore(t *testing.T) (secretstore.Store, []string) {
 	t.Helper()
 	ambiguous := policytest.Secret("TWO_ITEMS", owner, policy.TierAgent, "v")
-	ambiguous.Tags[policy.TagOwner] = "octocat" // malformed: a login, not an address
+	ambiguous.Tags[policy.TagOwner] = "octocat"
 	store := memory.New(policytest.Secret("ONE_ITEM", owner, policy.TierAgent, "v"), ambiguous)
 	sources := []string{
 		"onepassword:vault0000000000000000000aa/fakeitem000000000000000001",

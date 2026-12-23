@@ -16,7 +16,7 @@ const (
 	namedPersonAuthor   = "alice.harper@example.com"
 	namedPersonSilent   = "nolan.pierce@example.com"
 	namedPersonUnlisted = "fiona.bennett@example.com"
-	namedPersonInvited  = "grace.morgan@example.com" // Listed, but there is no people row.
+	namedPersonInvited  = "grace.morgan@example.com"
 	namedPersonUnknown  = "oliver.wright@example.com"
 )
 
@@ -63,8 +63,6 @@ func (f namedPersonFixture) openAsk(t *testing.T, issue string) string {
 	return ask.ID
 }
 
-// Read the written rows, not the HTTP views that can omit a row from a limited caller.
-// The fixture has its own database. Ignore event publication bookkeeping, not event contents.
 func (f namedPersonFixture) writtenRows(t *testing.T) map[string]string {
 	t.Helper()
 	var issues, artifacts, asks, comments, messages, threads, events string
@@ -99,9 +97,6 @@ func (f namedPersonFixture) lastEvent(t *testing.T) int64 {
 	return id
 }
 
-// A regular Markdown write still commits and still includes the submitted text. The extra
-// effects of a mention are the people reply, the named person's thread row and the event's
-// list of people whose Inbox changed. A real mention must make all three checks see it.
 func (f namedPersonFixture) checkMention(t *testing.T, response *httptest.ResponseRecorder, since int64, event, login string, reached bool) {
 	t.Helper()
 	if reached {
@@ -152,8 +147,6 @@ func normalizedMentionResponse(t *testing.T, response *httptest.ResponseRecorder
 	return generatedMentionValue.ReplaceAllString(strings.ReplaceAll(string(encoded), "dispatch://person/"+login, "dispatch://person/<submitted email>"), "<generated value>")
 }
 
-// Earlier writes affect related-item advice. Give each compared request the same starting rows,
-// so normalizing generated values does not have to hide a difference in the advice itself.
 func markdownMentionResponse(t *testing.T, version string, route namedPersonRoute, login string) string {
 	t.Helper()
 	f := newNamedPersonFixture(t)
@@ -176,7 +169,7 @@ func markdownMentionResponse(t *testing.T, version string, route namedPersonRout
 type namedPersonRefusedTarget struct {
 	name, id, code string
 	status         int
-	beforeName     bool // The normal refusal precedes named-person validation.
+	beforeName     bool
 }
 
 type namedPersonRoute struct {
@@ -184,8 +177,8 @@ type namedPersonRoute struct {
 	input                  func(string) map[string]any
 	ok                     int
 	refused                []namedPersonRefusedTarget
-	mentionEvent           string // Empty for an assignee or asked_of.
-	explicitMention        bool   // Unlike Markdown, an unknown explicit target is an error.
+	mentionEvent           string
+	explicitMention        bool
 }
 
 func TestARestrictedMemberNamesOnlyPeopleItSees(t *testing.T) {
@@ -292,8 +285,6 @@ func (f namedPersonFixture) checkNamedPersonRoute(t *testing.T, version string, 
 		if route.id != "" {
 			return route.id
 		}
-		// A successful answer consumes its target. A base leak must not turn the next probe
-		// into an attempt to answer an already answered ask.
 		return f.openAsk(t, f.issue)
 	}
 	accept := func(by, named string, reached bool) {
@@ -309,7 +300,6 @@ func (f namedPersonFixture) checkNamedPersonRoute(t *testing.T, version string, 
 			f.checkMention(t, response, last, route.mentionEvent, named, reached)
 			return
 		}
-		// In addition to the status, verify that the accepted request really selected the person.
 		var assigned string
 		var err error
 		switch route.path {
@@ -333,8 +323,6 @@ func (f namedPersonFixture) checkNamedPersonRoute(t *testing.T, version string, 
 		accept(accessRestricted, namedPersonAuthor, true)
 		accept(accessRestricted, accessOwner, true)
 		accept(accessOwner, namedPersonSilent, true)
-		// The owner can still submit a known unlisted login. On a private project it has
-		// never received a mention, since it cannot see the project.
 		accept(accessOwner, namedPersonUnlisted, false)
 
 		if route.mentionEvent != "" && !route.explicitMention {

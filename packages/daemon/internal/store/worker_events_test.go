@@ -158,8 +158,6 @@ func TestRegistrationBeforeHelloStillQueuesItsLaunch(t *testing.T) {
 	}
 }
 
-// The daemon keys every worker row by its own project and runs a claim of another project's issue
-// that the operator spawned, so that claim's launch and end are queued as its own issue's are.
 func TestAClaimOfAnotherProjectsIssueQueuesItsLaunchAndEnd(t *testing.T) {
 	t.Parallel()
 	for _, issue := range []string{"LEGION-901", "INFRA-901"} {
@@ -193,8 +191,6 @@ func TestAClaimOfAnotherProjectsIssueQueuesItsLaunchAndEnd(t *testing.T) {
 	}
 }
 
-// A resumed process that dies before it registers ran no session the lane saw it launch, so the
-// lane carries one end for the process that registered and then the launch of the resume that did.
 func TestAResumeThatDiesBeforeItRegistersQueuesNoSecondEnd(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -386,7 +382,6 @@ func TestReleaseEventUsesImplicitlyNamedMark(t *testing.T) {
 func TestOldReleaseWithoutSessionSnapshotDoesNotInventAnEvent(t *testing.T) {
 	t.Parallel()
 	s, c, boundary, rel := releaseEventFixture(t)
-	// The old daemon suspended this claim before worker-session snapshots existed.
 	suspendReleaseEventClaim(t, s, c, boundary)
 	s.PublishWorkerEvents(enqueueReleaseEvent)
 	if _, wrote, err := s.RecordPodRelease(context.Background(), rel); err != nil || !wrote {
@@ -395,18 +390,11 @@ func TestOldReleaseWithoutSessionSnapshotDoesNotInventAnEvent(t *testing.T) {
 	assertReleaseEvents(t, s, 0)
 }
 
-// A teardown that gives up on a release's record settles the release in its place
-// (SettleUnrecordedRelease), and the worker lane still gets the release events the record would
-// have queued. The events go under a savepoint, so a queue that fails leaves the give-up whole and
-// is answered as unqueued; and where a record named the mark after all, the settle queues no second
-// event.
 func TestAnUnrecordedReleaseQueuesItsReleaseEvents(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// recorded is whether a record of the release committed before the settle.
-		recorded bool
-		// queueFails is whether the settle's queue of the release events fails.
+		name       string
+		recorded   bool
 		queueFails bool
 	}{
 		{name: "the settle queues the events the record would have"},
@@ -458,10 +446,6 @@ func TestAnUnrecordedReleaseQueuesItsReleaseEvents(t *testing.T) {
 	}
 }
 
-// A release that suspended two sessions, whose give-up queues the first release event and fails at
-// the second: the settle rolls both back and commits the rest, and the after-commit hook the first
-// event's queue registered (the daemon's wake of the worker lane, projectRecords.Enqueue) does not
-// run, since the row it would wake the lane for is gone.
 func TestAGiveUpWhoseSecondReleaseEventFailsLeavesNoWakeForTheFirst(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -561,11 +545,6 @@ func TestConcurrentForgetKeepsTheSuspendedReleaseSession(t *testing.T) {
 	assertReleaseEvents(t, s, 1)
 }
 
-// A take and a pause's stop hold the issue's release mark for share (lockReleaseMark) and may then
-// wait for a lock that a write of a released claim holds: a stop waits for the issue's pause lock
-// that another stop holds while that other stop writes its claim. So the write keeps the session
-// it suspended for the release's record under no lock a share lock of the mark refuses, and lands
-// while the mark is held; the release's record then queues a release event that names that session.
 func TestKeepingAReleasedSessionDoesNotWaitForAShareLockOnTheMark(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -619,9 +598,6 @@ func TestKeepingAReleasedSessionDoesNotWaitForAShareLockOnTheMark(t *testing.T) 
 	assertReleaseEvents(t, s, 1)
 }
 
-// A write of a released claim can meet the delete of its issue's release mark, by the teardown's
-// clear or a cancel. Where the delete commits while the write waits for the mark, the write keeps
-// no session and lands: a kept session names its mark, and the mark is gone.
 func TestKeepingAReleasedSessionWhileItsMarkIsDeletedKeepsNothing(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

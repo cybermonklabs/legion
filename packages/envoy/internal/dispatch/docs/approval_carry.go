@@ -22,12 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// CarriedReviewReasonPrefix opens the reason of every review Dispatch carries forward to a later
-// version: the number that follows it is the version the person approved. The reason is for a
-// reader, and no code of Dispatch tells a carry by it: a person's own reason can hold the same
-// words, so the carry is recorded on the review itself (carries_version, writeCarriedReview). The
-// rule of migration 20261130181700 spells the sentences the releases before carries_version wrote,
-// for the rows only those releases write, so a change of their words here changes no row.
 const CarriedReviewReasonPrefix = "Carried forward from the approval of version "
 
 const restoreReason = CarriedReviewReasonPrefix + "%d: this version's text is that version's, unchanged."
@@ -40,22 +34,8 @@ const carriedReasonEnd = ", were the whole change since it."
 
 const carriedChainReasonEnd = ", were the whole change since version %d, which that approval was carried to."
 
-// FormGate is the form gate of The Spec (R49) as a carry asks it: whether the approval the carry
-// would write in the person's name - of document, at its version, answering request, the approval
-// request open on it, or nil when none is - breaks the form. An approval that answers a request
-// covers each document the request names, so the gate judges each of them, as it judges the
-// person's own Approve of that request. The API package's form is the one implementation
-// (api.SpecForm, whose gate api.NewSpecForm sets): one function gives the documents an approval
-// covers and judges each, and it reads nothing more for a document that no root of The Spec
-// covers. A carry writes no approval in the person's name, and answers no open request with
-// Approve, when the gate finds a break: the person's own Approve then gets the gate's refusal.
 type FormGate func(ctx context.Context, tx pgx.Tx, request *model.AskApproval, document model.AskApprovalDocument) (bool, error)
 
-// SetFormGate is the gate each carry of this service's version writes asks before it writes an
-// approval (writeCarriedReview). A service built without one carries no approval at all. Its one
-// caller is api.NewSpecForm: the server's boot sets the gate before its restoration settles a
-// document, and each backfill command sets it on the service it writes through, so each of their
-// settlements carries an approval through the same gate.
 func (s *Service) SetFormGate(gate FormGate) {
 	s.formGate.Store(&gate)
 }
@@ -91,21 +71,6 @@ func (s *Service) carryStandingApproval(ctx context.Context, tx pgx.Tx, artifact
 	return carryNewestApproval(ctx, s.logger, tx, s.events, s.gate(), artifactID, number, rendered.markdown, rendered.tree, newest, s.origins, steps, sink)
 }
 
-// CarryUploadedApproval is carryApproval for the route that writes a document version itself
-// rather than through writeVersionTx - an upload that replaces a document (the api package's
-// storeArtifact) - once that version, number, is queued with markdown (Ledger.QueueVersion) and
-// the open approval request has moved to it (MoveApprovalAsk). tree is markdown's read-back, which
-// the caller holds when its write left one, and nil otherwise, when markdown is parsed here. The
-// upload runs the same rules as every other version write but the decisions step's: an upload
-// that adds, edits or removes the readings of its decisions and answered asks, or that drops the
-// server-owned attributes of an ask block, as every upload does, carries its approval where those
-// are the whole change, and an upload that makes the change of the restore or of the conversion
-// carries nothing by their cases (restoreCase, conversionCase), which no route can reach. Its
-// reads run where it is called, the route's read phase, and its writes are queued there, as
-// carryApproval's are; the events it appends reach the ledger of the transaction it runs in
-// (eventSink), which publishes them after its Commit, beside the version move's own. gate judges
-// the version's form, as every carry's (writeCarriedReview). Its lines go to the logger of that
-// ledger's service (Ledger.logger).
 func CarryUploadedApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, markdown string, tree *pmdoc.Node, origins text.Origins) error {
 	if err := refuseSecondCarry(ctx, tx, artifactID); err != nil {
 		return err
@@ -543,12 +508,6 @@ func answerApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, ar
 	})
 }
 
-// WithoutAskBlocks is a copy of node's tree with every ask block left out, wherever it stands, for
-// a reader that compares two versions apart from their ask blocks, as the change set of two
-// versions does (GET /api/v1/artifacts/{id}/changes). A container the cut empties - a blockquote
-// or a callout that held only ask blocks - is left holding one empty paragraph, which is what both
-// parsers read an empty container as (withoutBlocksFilled). Each container on the way to an ask
-// block is a fresh node; every other node is the parsed tree's own, which nothing here changes.
 func WithoutAskBlocks(node *pmdoc.Node) *pmdoc.Node {
 	cut, _ := withoutBlocksFilled(node, func(child *pmdoc.Node) bool { return pmdoc.TypeWaitsOnPerson(child.Type) })
 	return cut

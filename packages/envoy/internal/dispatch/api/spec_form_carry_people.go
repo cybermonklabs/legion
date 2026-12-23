@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 )
 
-// A timer can carry an approval on a different process from the edit. Use the version's
-// authors and any source decisions a copy applies, not the standing approval's author.
-// With multiple limited contributors, use only projects all of them can see and no one
-// contributor's own identity.
 func deferredCarryViewer(ctx context.Context, tx pgx.Tx, request *model.AskApproval, document model.AskApprovalDocument) (context.Context, error) {
 	authors, queued := docs.QueuedVersionAuthors(ctx, tx, document.ArtifactID, document.Version)
 	if !queued {
