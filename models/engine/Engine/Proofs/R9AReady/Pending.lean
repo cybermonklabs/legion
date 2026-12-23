@@ -36,7 +36,8 @@ theorem sentUnansweredIsPending (r : Runner Original) (input : InputTrace) (boot
   | zero => exact first
   | succ d ih =>
     have priorNone : (timed (r.state (send + d))).results id = none := by
-      by_contra recorded
+      apply Classical.byContradiction
+      intro recorded
       exact resultRemainsRecorded r (send + d) id recorded (send + (d + 1)) (by omega) unanswered
     have pending := ih priorNone
     rcases pendingOrExactExit r (send + d) id ticket pending with remains | exit

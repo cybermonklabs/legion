@@ -99,7 +99,8 @@ private theorem settleFromSaved (r : Runner Original) (input : InputTrace) (boot
     (stored : (timed (r.state send)).starts id = some frame.ticket) (sent : StartSent r send id frame.ticket.key)
     (afterSend : send < first) (saved : (r.state first).native.savedReady id = some frame)
     (valid : (r.state first).validReady id frame) : ∃ m ≥ first, Settles r input id frame.ticket m := by
-  by_contra none
+  apply Classical.byContradiction
+  intro none
   have retained (n : Nat) (after : first ≤ n) := protectedThroughout r input boot causal cfg send first n id frame
     stored sent afterSend saved valid after (fun m lo _ settles => none ⟨m, lo, settles⟩)
   obtain ⟨m, after, settled⟩ := persistentProtectedFrameSettles r input boot service cfg first id frame retained
@@ -120,7 +121,8 @@ private theorem firstIndex (P : Nat → Prop) (bound : Nat) (existsBefore : ∃ 
     · exact ih earlier
     · obtain ⟨j, hi, held⟩ := existsBefore
       have atEnd : j = n + 1 := by
-        by_contra different
+        apply Classical.byContradiction
+        intro different
         exact earlier ⟨j, by omega, held⟩
       subst j
       exact ⟨n + 1, held, fun j before found => earlier ⟨j, by omega, found⟩⟩

@@ -13,6 +13,12 @@ private theorem captureReceivesExactId {s t : TimedFleet.State} {e : TimedFleet.
     (captured : NativeDrain.captureCommit s t e issue (.executionGrant, id) = true) :
     e = .connected id ∧ t.results id = some (.running s.now) := by
   cases e <;> try cases captured
+  case base a =>
+    cases a <;> try cases captured
+    all_goals
+      rename_i event
+      cases event <;> try cases captured
+      all_goals cases ‹Engine.V6.Event› <;> cases captured
   case connected other =>
     change (decide (other = id ∧ t.results id = some (.running s.now)) && _) = true at captured
     have facts := of_decide_eq_true (Bool.and_eq_true_iff.mp captured).1
@@ -66,7 +72,7 @@ private theorem attachedReceipts (s : RuleRunner.NativeState) (before after : Ti
   unfold RuleRunner.NativeState.afterAttachedMode
   split
   · unfold NativeDrain.State.followAttached
-    split <;> exact Or.inl (congrFun (R9.switchAttachedKeepsReceipts _ _ _ _ _ _ _) _)
+    split <;> exact Or.inl (congrFun (R9.switchAttachedKeepsReceipts _ _ _ _ _ _) _)
   · exact Or.inl rfl
 
 private theorem stepReceipts {rules : Rules} {s t : RuleRunner.State} {p e}
@@ -102,14 +108,15 @@ theorem unansweredExecutionHasNoReceipt (r : Runner Original) (boot : Boots r) (
   induction n with
   | zero =>
     rw [show (r.state 0).native = { limits := (r.state 0).native.limits } from boot.2.2.2.2.2]
-    rfl
   | succ j earlier =>
     have old : (timed (r.state j)).results id = none := by
-      by_contra recorded
+      apply Classical.byContradiction
+      intro recorded
       exact resultRemainsRecorded r j id recorded (j + 1) (Nat.le_succ _) unanswered
     have same : ExecutionReceipt (r.state (j + 1)).native.drain issue id =
         ExecutionReceipt (r.state j).native.drain issue id := by
-      by_contra changed
+      apply Classical.byContradiction
+      intro changed
       have recorded := executionReceiptChangeStartsRunning r j issue id changed
       rw [unanswered] at recorded
       cases recorded
