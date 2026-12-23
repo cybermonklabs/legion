@@ -103,6 +103,9 @@ FROM numbers(33)`); err != nil {
 		t.Fatalf("two refreshes left %d changed issues without a stored row", got)
 	}
 	peak := refreshPeak(t, store)
+	if got := count(t, store, "SELECT count() FROM system.query_log WHERE type = 'QueryFinish' "+refreshLogSinceMark); got != 2 || peak <= 0 {
+		t.Fatalf("the query log holds %d refresh inserts with a peak of %d bytes, want two and a measured peak", got, peak)
+	}
 	fill := refreshReads(t, store)
 	t.Logf("the stored rows filled in two refreshes in %s, which read %d rows; a refresh's peak memory was %d bytes", refreshElapsed, fill, peak)
 	const refreshPeakBound = 687_194_767
@@ -164,12 +167,16 @@ FROM numbers(33)`); err != nil {
 	t.Logf("inserting the read controls' extra rows took %s", time.Since(noiseStarted))
 	waitForMerges("the read controls' merges to end")
 
-	views := []string{"issue_timeline", "issue_lives", "issue_state_spans", "issue_pull_requests", "person_waits", "stage_visits", "issue_intervals", "issue_events"}
+	views := []string{"issue_timeline", "issue_lives", "issue_state_spans", "person_waits", "stage_visits", "issue_intervals", "issue_events"}
+	readIssue := func(view, issue string) read {
+		result := timedRead(t, store, telemetrytest.DispatchReader, "SELECT * FROM events."+view+" WHERE project = 'TL' AND issue_key = '"+issue+"'")
+		t.Logf("events.%s of %s: median %d ms, %d rows and %d bytes read", view, issue, result.median, result.rows, result.bytes)
+		return result
+	}
 	prunedTL1 := map[string]read{}
 	for _, issue := range []string{"TL-1", "TL-2", "TL-9000"} {
 		for _, view := range views {
-			pruned := timedRead(t, store, telemetrytest.DispatchReader, "SELECT * FROM events."+view+" WHERE project = 'TL' AND issue_key = '"+issue+"'")
-			t.Logf("events.%s of %s: median %d ms, %d rows and %d bytes read", view, issue, pruned.median, pruned.rows, pruned.bytes)
+			pruned := readIssue(view, issue)
 			if view == "issue_timeline" && pruned.median >= 1000 {
 				t.Errorf("events.issue_timeline of %s: median %d ms, want under 1,000 ms", issue, pruned.median)
 			}
@@ -180,15 +187,6 @@ FROM numbers(33)`); err != nil {
 	}
 	for _, view := range views {
 		pruned := prunedTL1[view]
-		if view == "issue_pull_requests" {
-			raw := timedRead(t, store, telemetrytest.Admin, "SELECT d.* FROM events.github_deliveries AS d "+
-				"INNER JOIN events.pull_request_credits AS c ON c.repo = d.repository AND c.number = d.number WHERE c.project = 'TL' AND c.issue_key = 'TL-1'")
-			t.Logf("control: TL-1's pull requests from events.github_deliveries read %d bytes", raw.bytes)
-			if pruned.bytes*10 >= raw.bytes {
-				t.Errorf("events.issue_pull_requests of TL-1 read %d bytes, the join over the raw deliveries %d: want under a tenth", pruned.bytes, raw.bytes)
-			}
-			continue
-		}
 		whole := timedRead(t, store, telemetrytest.Admin, "SELECT * FROM events."+view+" WHERE concat(project, '/', issue_key) = 'TL/TL-1'")
 		t.Logf("control: events.%s of TL-1 by an expression the key cannot use: median %d ms, %d rows read", view, whole.median, whole.rows)
 		if pruned.rows*10 >= whole.rows {
@@ -212,6 +210,21 @@ FROM numbers(33)`); err != nil {
 	t.Logf("control: TL's time by segment from the live view read %d bytes, events.stage_stats %d", live.bytes, stored.bytes)
 	if stored.bytes*10 >= live.bytes {
 		t.Errorf("events.stage_stats over TL read %d bytes, the live view's %d: want under a tenth", stored.bytes, live.bytes)
+	}
+
+	// Only this control compares a compact pull-request read with the raw
+	// deliveries. Seed its unrelated deliveries after the other comparisons:
+	// issue_events joins the delivery store even when it reads one issue.
+	fillTimelineVolume(t, admin, []string{timelineRawDeliveryNoise})
+	waitForMerges("the raw delivery controls' merges to end")
+	pruned := readIssue("issue_pull_requests", "TL-1")
+	readIssue("issue_pull_requests", "TL-2")
+	readIssue("issue_pull_requests", "TL-9000")
+	raw := timedRead(t, store, telemetrytest.Admin, "SELECT d.* FROM events.github_deliveries AS d "+
+		"INNER JOIN events.pull_request_credits AS c ON c.repo = d.repository AND c.number = d.number WHERE c.project = 'TL' AND c.issue_key = 'TL-1'")
+	t.Logf("control: TL-1's pull requests from events.github_deliveries read %d bytes", raw.bytes)
+	if pruned.bytes*10 >= raw.bytes {
+		t.Errorf("events.issue_pull_requests of TL-1 read %d bytes, the join over the raw deliveries %d: want under a tenth", pruned.bytes, raw.bytes)
 	}
 }
 
@@ -354,13 +367,14 @@ SELECT 'fill', 'ZN', 'fill-store', 'fill-run', number, number, number, toDateTim
     concat('ZN-', toString(1000 + number %% %d)),
     concat('{"seq":', toString(number), ',"kind":"change","changes":[{"field":"claim","role":"implementer","old":"idle","new":"working"}]}'), 'ZN', now64(3)
 FROM numbers(196608)`, volumeZNCommentIssues),
-	`INSERT INTO events.github_deliveries (fact_key, delivery_id, event_id, repository, kind, action, number, received_at, payload, subject, project_key, written_at)
+	`INSERT INTO events.issue_timeline_rows (project, issue_key, computed_at)
+SELECT 'ZZ', concat('ZZ-', toString(number + 1)), now64(3, 'UTC') FROM numbers(8192)`,
+}
+
+const timelineRawDeliveryNoise = `INSERT INTO events.github_deliveries (fact_key, delivery_id, event_id, repository, kind, action, number, received_at, payload, subject, project_key, written_at)
 SELECT concat('github.', toString(number)), toString(number), '', concat('theorem-labs/machcsl-riscv-proofs-', toString(number % 50)),
     if(number % 3 = 0, 'review', 'pr'), if(number % 3 = 0, 'submitted', ['opened', 'synchronize', 'labeled', 'enqueued', 'dequeued', 'closed'][number % 6 + 1]),
     1 + intDiv(number, 50) % 400, toDateTime64('2026-11-01 00:00:00', 3, 'UTC') + toIntervalSecond(number),
     concat('{"state":"commented","updated_at":"2026-11-02T00:00:00Z","submitted_at":"2026-11-02T00:00:00Z","merged":"false","body":"', repeat('review text ', 50), '"}'),
     '', '', now64(3)
-FROM numbers(262144)`,
-	`INSERT INTO events.issue_timeline_rows (project, issue_key, computed_at)
-SELECT 'ZZ', concat('ZZ-', toString(number + 1)), now64(3, 'UTC') FROM numbers(8192)`,
-}
+FROM numbers(262144)`

@@ -75,12 +75,40 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 			"    </keeper_server>",
 	})
 	source.exec(t, "default", "", createDatabase)
-	started := time.Now()
-	applied, err := telemetry.Migrate(t.Context(), telemetry.NewClient(source.url, telemetry.Login{User: eventstore.SchemaUser, Password: passwords.Schema}),
-		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
-	require.NoError(t, err)
-	require.NotEmpty(t, applied)
-	t.Logf("migrating the backup source took %s", time.Since(started))
+	members := []string{claimHost(t), claimHost(t), claimHost(t)}
+	for i, host := range members {
+		startKeeper(t, binary, i+1, host, members)
+	}
+	waitCtx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	wait := exec.CommandContext(waitCtx, eventstore.KeeperWaitCommand(members)[0], eventstore.KeeperWaitCommand(members)[1:]...)
+	out, err := wait.CombinedOutput()
+	require.NoError(t, err, "a member of the ensemble joins its quorum: %s", out)
+	startReplica := func(i int) *server {
+		name := fmt.Sprintf("replica-%d", i)
+		r := startServer(t, binary, serverFiles{
+			name: name, replica: name, offset: i,
+			config: eventstore.EnsembleConfigXML(members), backup: eventstore.BackupEndpointXML(endpoint, signing),
+			passwords: passwords, backupUsers: eventstore.BackupUsersXML(backupPassword, endpoint),
+		})
+		r.exec(t, "default", "", createDatabase)
+		return r
+	}
+	writer := startReplica(1)
+	// The source and destination use independent servers and Keeper logs.
+	var applied []int
+	if !t.Run("Migrate", func(t *testing.T) {
+		t.Run("Source", func(t *testing.T) {
+			t.Parallel()
+			require.NotEmpty(t, migrateBackupStore(t, source, passwords.Schema))
+		})
+		t.Run("Destination", func(t *testing.T) {
+			t.Parallel()
+			applied = migrateBackupStore(t, writer, passwords.Schema)
+		})
+	}) {
+		t.FailNow()
+	}
 	source.exec(t, "default", "", "SYSTEM RELOAD USERS")
 	insertRows(t, source, passwords.BusWriter)
 	want := source.counts(t)
@@ -116,35 +144,10 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	bucket.clearLaterPage()
 	source.stop(t)
 
-	members := []string{claimHost(t), claimHost(t), claimHost(t)}
-	for i, host := range members {
-		startKeeper(t, binary, i+1, host, members)
-	}
-	waitCtx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
-	defer cancel()
-	wait := exec.CommandContext(waitCtx, eventstore.KeeperWaitCommand(members)[0], eventstore.KeeperWaitCommand(members)[1:]...)
-	out, err := wait.CombinedOutput()
-	require.NoError(t, err, "a member of the ensemble joins its quorum: %s", out)
-	startReplica := func(i int) *server {
-		name := fmt.Sprintf("replica-%d", i)
-		r := startServer(t, binary, serverFiles{
-			name: name, replica: name, offset: i,
-			config: eventstore.EnsembleConfigXML(members), backup: eventstore.BackupEndpointXML(endpoint, signing),
-			passwords: passwords, backupUsers: eventstore.BackupUsersXML(backupPassword, endpoint),
-		})
-		r.exec(t, "default", "", createDatabase)
-		return r
-	}
-	writer := startReplica(1)
-	started = time.Now()
-	applied, err = telemetry.Migrate(t.Context(), telemetry.NewClient(writer.url, telemetry.Login{User: eventstore.SchemaUser, Password: passwords.Schema}),
-		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
-	require.NoError(t, err)
-	t.Logf("migrating the restore destination took %s", time.Since(started))
+	started := time.Now()
 
 	// A joining replica loads the final schema from Keeper rather than running every migration's DDL in lockstep.
 	restorer := startReplica(0)
-	started = time.Now()
 	restorer.exec(t, "default", "", "SYSTEM SYNC DATABASE REPLICA events")
 	t.Logf("loading the schema on the second replica took %s", time.Since(started))
 	const later = 5
@@ -174,6 +177,16 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 }
 
 const createDatabase = "CREATE DATABASE IF NOT EXISTS events ENGINE = Replicated('/clickhouse/databases/events', '{shard}', '{replica}')"
+
+func migrateBackupStore(t *testing.T, s *server, password string) []int {
+	t.Helper()
+	started := time.Now()
+	applied, err := telemetry.Migrate(t.Context(), telemetry.NewClient(s.url, telemetry.Login{User: eventstore.SchemaUser, Password: password}),
+		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
+	require.NoError(t, err)
+	t.Logf("migrating %s took %s", s.name, time.Since(started))
+	return applied
+}
 
 func insertRows(t *testing.T, s *server, password string) {
 	t.Helper()
