@@ -776,15 +776,16 @@ for (const paused of [false, true]) {
     const text = await screen.findByText("Earlier says #rollout.");
     const card = viewport.observed().find((element) => element.contains(text));
     if (card === undefined) throw new Error("the earlier reply is not watched");
-    await act(async () => {
+    act(() => {
       view.rerender(draw(true));
       viewport.show(card);
-      await nextFrame();
-      await nextFrame();
     });
     const reply = "/api/v1/references/questions?id=comment-1-earlier&kind=comment";
-    const paths = batched.mock.calls.map(([reads]) => [...reads].sort());
-    expect(paths).toEqual([["/api/v1/comments/margin", reply]]);
+    // The page sends the batch from a timer, not from the frame that showed the reply.
+    await waitFor(() => {
+      const paths = batched.mock.calls.map(([reads]) => [...reads].sort());
+      expect(paths).toEqual([["/api/v1/comments/margin", reply]]);
+    });
   });
 }
 
