@@ -20,7 +20,7 @@ private theorem todoHasNoEligibleDuty (s : RuleRunner.State) (i : Nat) (row : Is
     subst other
     simp [Issue.active, todo] at active
 
-private def TypedEmpty (s : NativeDutyDrain.State) (i epoch : Nat) : Prop :=
+def TypedEmpty (s : NativeDutyDrain.State) (i epoch : Nat) : Prop :=
   ∀ duty, s.snapshots (i, epoch, duty) = none ∧ s.proposals (i, epoch, duty) = none
 
 private theorem typedFenceEmpty (s : NativeDutyDrain.State) (f : TimedFleet.State) (owner i stamp epoch : Nat) (old : Mode)
@@ -50,7 +50,7 @@ private theorem typedRecordEmpty (s : NativeDutyDrain.State) (owner i stamp epoc
   | mk debt conclusion =>
     cases conclusion <;> simpa [NativeDutyDrain.State.record, put, other] using empty duty
 
-private inductive TypedChange (s t : RuleRunner.State) (event : RuleRunner.Event) : Prop where
+inductive TypedChange (s t : RuleRunner.State) (event : RuleRunner.Event) : Prop where
   | stable (snapshot : t.native.dutyDrain.snapshots = s.native.dutyDrain.snapshots)
       (proposals : t.native.dutyDrain.proposals = s.native.dutyDrain.proposals)
   | fence (owner : Nat) (old target : Mode) (row after : Issue)
@@ -111,7 +111,7 @@ private theorem attachedTypedChange {s t : RuleRunner.State} {p e limits}
     cases old <;> simp [RuleRunner.Rules.afterAttachedDutyDrain, RuleRunner.Rules.afterDutyDrain, config,
       draining, NativeDutyDrain.State.conclude] <;> exact .stable rfl rfl
 
-private theorem typedChange {s t : RuleRunner.State} {p e limits} (move : RuleRunner.Step Original s p e t)
+theorem typedChange {s t : RuleRunner.State} {p e limits} (move : RuleRunner.Step Original s p e t)
     (config : s.native.limits = some limits) : TypedChange s t e := by
   cases move <;> try exact .stable rfl rfl
   case mode =>
@@ -130,7 +130,7 @@ private theorem typedChange {s t : RuleRunner.State} {p e limits} (move : RuleRu
     | unfold RuleRunner.NativeState.captureGap; split <;> first | exact .stable rfl rfl |
         (cases ‹GapControls.Event› <;> first | exact .stable rfl rfl | (unfold RuleRunner.NativeState.captureFleet; split <;> exact .stable rfl rfl))
 
-private theorem typedRowsBeforeOldEpoch (r : Runner Original) (boot : Boots r) (limits : Limits)
+theorem typedRowsBeforeOldEpoch (r : Runner Original) (boot : Boots r) (limits : Limits)
     (config : ∀ n, (r.state n).native.limits = some limits) (n i ep : Nat) :
     (∀ row, (world (r.state n)).dispatch.issues i = some row → row.modeEpoch ≤ ep) →
     TypedEmpty (r.state n).native.dutyDrain i ep := by
@@ -268,6 +268,9 @@ theorem todoDrainTypedCoverage (r : Runner Original) (boot : Boots r) (limits : 
       rw [(blank duty).2] at prior
       cases prior
 
+#print axioms TypedEmpty
+#print axioms typedChange
+#print axioms typedRowsBeforeOldEpoch
 #print axioms todoDrainTypedCoverage
 
 end Engine.V7.Contracts.Proofs.Outbox
