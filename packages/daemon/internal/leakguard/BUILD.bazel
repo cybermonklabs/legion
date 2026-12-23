@@ -157,7 +157,6 @@ go_test(
     embed = [":leakguard"],
     shards = 3,  # keep
     tags = ["x86_64"],
-    # The older host Git lacks the fetch options the promisor reads need.
     tools = [
         "gh",
         "git",

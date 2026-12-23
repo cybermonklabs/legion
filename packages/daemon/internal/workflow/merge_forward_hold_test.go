@@ -57,11 +57,6 @@ func waitingOnTheMergeState() record.PullRequest {
 
 var requiresCurrent = &record.BaseRules{Required: []string{"ci"}, Strict: true}
 
-// The plan `implementer reviewer tester`: the reviewer approves the head, and a push to the base
-// then makes that head conflict on a base that requires a branch to be current. A prior daemon
-// asked the implementer to merge the base forward and held the reviewer. The approval ends the
-// review round. Entering testing withdraws that request and holds nobody. A merge that still
-// lands tells neither tester nor reviewer, but a completion at the replaced head is refused.
 func TestATesterStartedAfterTheReviewWithdrawsTheImplementersAsk(t *testing.T) {
 	t.Parallel()
 	pool := plannedConflictIssue(t, phase.Reviewing, waitingOnTheMergeState(), "implementer", "reviewer", "tester")
@@ -102,11 +97,6 @@ func TestATesterStartedAfterTheReviewWithdrawsTheImplementersAsk(t *testing.T) {
 	}
 }
 
-// The plan `implementer acceptance:owner tester`: in accepting that a step follows, a required
-// check that is not green asks the implementer at once, and nobody is held, since the architect
-// writes no workspace. The owner's sign-off then starts the tester while that merge is open. The
-// tester's round is no place for the merge: the move withdraws the ask, which the implementer is
-// told once, holds nobody, and the merge landing after it tells the tester nothing.
 func TestATesterStartedByTheSignOffWithdrawsTheImplementersAsk(t *testing.T) {
 	t.Parallel()
 	pool := plannedConflictIssue(t, phase.Accepting, settledGreen("lint"), "implementer", "acceptance:owner", "tester")
@@ -131,15 +121,6 @@ func TestATesterStartedByTheSignOffWithdrawsTheImplementersAsk(t *testing.T) {
 	}
 }
 
-// A withdrawal of an ask the record no longer holds goes to its role only where that role is not
-// the agent of the implementation step the task stands at (withdrawalLeft). The plan
-// `implementer acceptance:owner tester`: the owner's sign-off starts the tester while the
-// implementer's ask of the head is open, and the move withdraws that ask, which the implementer is
-// to be told; while the issue stands in testing, where the record keeps the withdrawn ask, the row
-// is delivered. The tester's fail then sends the task back into implementing before the row is
-// delivered, and that entry drops the record's ask: there the merge is the implementer's own work,
-// so the row ends rather than telling the implementer at its own step that the merge is no longer
-// its work. A rule that delivers every withdrawal of an ask the record no longer holds tells it.
 func TestAWithdrawalEndsOnceItsRoleStandsAtTheImplementationStepThatDroppedTheAsk(t *testing.T) {
 	t.Parallel()
 	pool := plannedConflictIssue(t, phase.Accepting, settledGreen("lint"), "implementer", "acceptance:owner", "tester")
@@ -169,12 +150,6 @@ func TestAWithdrawalEndsOnceItsRoleStandsAtTheImplementationStepThatDroppedTheAs
 	}
 }
 
-// The plan `implementer planner tester`: the implementer completes at a conflicting head without
-// the merge it was asked for in implementing, and the move into the planning after it asks again,
-// for R0's reason with no rules read at the move (mergeForwardOnEntry, classify.ConflictNeedsMerge:
-// record.ConflictRulesUnread). The planner works in the workspace the implementer merges in, so it
-// is held, it is told the new head once the merge lands, and its completion at the head the merge
-// replaced is refused as a tester's would be; its completion at the new head moves the issue on.
 func TestAPlannerAfterTheImplementerIsHeldAndFenced(t *testing.T) {
 	t.Parallel()
 	pool := plannedConflictIssue(t, phase.Implementing, settledGreen("lint"), "implementer", "planner", "tester")
@@ -212,10 +187,6 @@ func TestAPlannerAfterTheImplementerIsHeldAndFenced(t *testing.T) {
 	}
 }
 
-// On the default steps a worker starts while the implementer's ask of the head is open in two
-// ways. The tester's completion starts the reviewer, and the reviewer's move back starts the
-// tester: each enters a round, withdraws the ask, tells the implementer once, and holds nobody.
-// These cases start with an earlier ask already on record.
 func TestADefaultStepThatStartsWhileTheMergeIsOpenIsHeldOnlyOutsideARound(t *testing.T) {
 	t.Parallel()
 	why := record.ConflictRequiresCurrent
@@ -250,16 +221,6 @@ func TestADefaultStepThatStartsWhileTheMergeIsOpenIsHeldOnlyOutsideARound(t *tes
 	}
 }
 
-// A worker that starts again while another role's merge forward of the head is open is held as a
-// worker that a move starts is: the architect's retry of a held phase (retryPhase) and the
-// operator's retry of a phase's worker (the workflow core's retry, which re-sends the entry its
-// step stands on, Engine.SendOwedEntryOfStep) each start the worker of the phase again, and the
-// hold sent with the ask may not have reached it, or may have reached a session the retry does not
-// keep. The fixture's stored ask in testing holds the tester for the implementer's merge
-// (legacyRoundAsk). The architect's retry restores testing from a stored failed-claim hold
-// (heldByFailure) without entering a new round, so nothing withdraws the ask. The operator's
-// retry starts the tester again while the issue stays in testing. Both retries hold the tester for
-// the open merge.
 func TestAWorkerStartedAgainWhileTheMergeIsOpenIsHeld(t *testing.T) {
 	t.Parallel()
 	why := record.ConflictRequiresCurrent
@@ -295,14 +256,6 @@ func TestAWorkerStartedAgainWhileTheMergeIsOpenIsHeld(t *testing.T) {
 	}
 }
 
-// A worker the daemon launches again on its own while another role's merge forward of the head is
-// open is held at the ready of that launch, by the rule that holds a worker a move or a retry
-// starts (holdStartedWorker): the launch may run a fresh session - its process died and was
-// relaunched within its budgets, a released pod was woken, or its session could not be resumed
-// (supervise's startFresh) - which holds none of its predecessor's messages, so the hold the ask
-// sent may be in none of them. On the default steps, the implementer is asked in testing and the
-// tester is held; the ready of the tester's launch 2, with no move and no retry, holds it again.
-// The asked implementer's own ready holds nobody, and a ready once the merge landed holds nobody.
 func TestAWorkerRelaunchedWhileTheMergeIsOpenIsHeldAtItsReady(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -352,12 +305,6 @@ func testerHeldOn(t *testing.T, pool *pgxpool.Pool) *pgxpool.Pool {
 	return pool
 }
 
-// A worker the daemon sends its phase's work again while another role's merge forward of the head
-// is open is held with that work, by the rule that holds a worker a move starts: the silence
-// repair's send to a worker up between turns with no task, which a held worker that stopped as its
-// hold says is, and admission's send of the entry a worker is behind. Each is work that tells the
-// worker to go on in the workspace the merge writes. On the default steps, the implementer is
-// asked in testing and the tester is held; each send holds the tester once more.
 func TestAWorkerSentItsWorkAgainWhileTheMergeIsOpenIsHeld(t *testing.T) {
 	t.Parallel()
 	why := record.ConflictRequiresCurrent
@@ -401,15 +348,6 @@ func TestAWorkerSentItsWorkAgainWhileTheMergeIsOpenIsHeld(t *testing.T) {
 	}
 }
 
-// The plan `implementer reviewer planner`: a merge forward asked in reviewing lands, the head it
-// left conflicts in its turn, and a second merge forward of that head is asked, still in
-// reviewing; a daemon before this one made both asks (legacyRoundAsk). The reviewer's approval of
-// that head starts the planner while the second merge is open, so the planner is held, and its
-// hold tells it not to complete at the head the pull request stands at. A completion of planning
-// at the head the first merge replaced is refused HANDOFF_HEAD_MERGED_FORWARD; what the refusal
-// tells is the workflow core's (internal/core/workflow's merged-forward fence). A tester started
-// there is held by nothing: its round withdraws the ask
-// (TestATesterStartedAfterTheReviewWithdrawsTheImplementersAsk).
 func TestAPlannerHeldAtItsStartIsRefusedAtTheReplacedHead(t *testing.T) {
 	t.Parallel()
 	pool := plannerStartedWhileTheSecondMergeIsAsked(t)
@@ -444,12 +382,6 @@ func plannerStartedWhileTheSecondMergeIsAsked(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// The pull request of that issue then closes without a merge while the second merge forward is
-// asked and has not landed. The close keeps the record's ask, but a closed pull request gets no
-// push and no landing, so nothing owes the merge and no worker waits for it: the held rule names
-// nobody, and the planner's completion at the head the first merge replaced is still refused, with
-// the refusal that tells it to work at the head the pull request stands at rather than to wait for
-// a landed message that cannot come (the workflow core's mergedForwardRefusal).
 func TestARefusalOnAClosedPullRequestTellsNoWorkerToWait(t *testing.T) {
 	t.Parallel()
 	pool := plannerStartedWhileTheSecondMergeIsAsked(t)
@@ -464,18 +396,6 @@ func TestARefusalOnAClosedPullRequestTellsNoWorkerToWait(t *testing.T) {
 	}
 }
 
-// On the default steps, an issue whose reviewed head conflicts with a base that requires it to be
-// current, where a daemon before this one asked the implementer in reviewing and held the
-// reviewer, with one checks-red notice (legacyRoundAsk), goes on to merging as before: the read
-// that confirms the conflict ends the round on the approval and moves the issue into accepting,
-// whose architect writes no workspace, the sign-off into the retro of the implementer it asked,
-// and the retro's completion into merging, where the merger waits for the implementer's merge.
-// Nothing else is sent, no move back is counted, and the landing in merging tells the merger and
-// asks the reviewer for no new review. One message more than main's is
-// sent, at the ready of a launch the daemon makes of the merger by itself while the merge is open:
-// the merger is held again (holdSentWorker), where main sends no message at a ready. Its checks use
-// t.Errorf, so the landing is still read on main, and after that ready too the checks-red notice is
-// still the one and no move back is counted.
 func TestTheDefaultStepsSendWhatTheySentWhenAReviewedHeadConflicts(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Reviewing, "needs_review", waitingOnTheMergeState())
@@ -530,11 +450,6 @@ func TestTheDefaultStepsSendWhatTheySentWhenAReviewedHeadConflicts(t *testing.T)
 	}
 }
 
-// Who a merge forward tells, in each order a task's steps run in: the ask goes to the role asked,
-// and the hold and the landed go to the current worker while the request still applies. The
-// reviewer's earlier approval does not cause a new review. Testing and reviewing cases seed
-// earlier requests: testing makes no request, and reviewing can request a merge only after
-// its reviewer records the technical handoff.
 func TestAMergeForwardTellsTheWorkerOfThePhaseInEveryOrder(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

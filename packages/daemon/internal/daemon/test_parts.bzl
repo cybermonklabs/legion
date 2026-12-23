@@ -179,13 +179,13 @@ bun packages/claude-envoy/scripts/build.ts --out "$1/claude-envoy"
             anchored(_STEP_MODELS_CHAIN),
             "-test.v",
         ],
-        data = [
+        data = native.glob(["testdata/**"]) + plugin_sources + [
             ":daemon_step_models_chain_test_inner",
             ":daemon_step_models_chain_plugins",
+            ":test_files",
             "//:go_work",
             "//packages/daemon/cmd/legion",
             "//packages/envoy/cmd/dispatch:dispatch_test_plain",
-            "//packages/pi-legion:tree",
             "//scripts:e2e/step-models-check.sh",
             "//scripts/e2e/lib:dispatch-read.sh",
             "//scripts/e2e/lib:step-models-check.ts",

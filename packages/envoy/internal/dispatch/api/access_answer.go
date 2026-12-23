@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"net/http"
-	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -28,9 +27,7 @@ var accessAnswerRoutes = []string{
 
 func (s *server) isAccessAccount(r *http.Request) bool {
 	caller, _, err := s.optionalActor(r)
-	return err == nil && caller.Service != nil && caller.Owner == nil && caller.Credential != nil &&
-		caller.Credential.ServiceAccount &&
-		slices.Contains(s.deps.AccessAccounts, ServiceSubject{Issuer: caller.Credential.ServiceAccountIssuer, Subject: *caller.Service})
+	return err == nil && listsServiceAccount(caller, s.deps.AccessAccounts)
 }
 
 func (s *server) accessAccount(w http.ResponseWriter, r *http.Request) bool {

@@ -125,6 +125,7 @@ go_tagged_inner(
     name = "rig_binary",
     of = "workflow_test",
     data = [],
+    standalone = True,
     tag = "e2e",
     visibility = ["//packages/daemon:__pkg__"],
 )

@@ -3,10 +3,9 @@ body: |-
   Envoy's binary-package check declares tar. Route-check, document-rebuild,
   counted-judgment and enrollment tests split their existing cases across smaller
   Bazel targets without extending their deadlines. Each counted judgment row has
-  its own target and shares the prebuilt coverage binary. Session chunk fixtures place
-  their covering wildcard before the long leaves while preserving the chunk and
-  cache-fence assertions. The affected telemetry tests use the existing expanded
-  ClickHouse service limit. Smoke-image failures include container state and logs.
+  its own target and shares the prebuilt coverage binary. The affected telemetry
+  tests use the existing expanded ClickHouse service limit. Smoke-image failures
+  include container state and logs.
 time: 2026-12-23T19:00:00Z
 custom:
   Issue: INFRA-9504

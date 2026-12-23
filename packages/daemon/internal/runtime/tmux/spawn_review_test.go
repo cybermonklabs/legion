@@ -35,8 +35,6 @@ func TestAReviewerPaneUsesTheIssueWorkspace(t *testing.T) {
 	}
 }
 
-// A pane of each review role an issue's plan defines starts in the issue workspace, as the
-// reviewer's pane and every other role's do: no role has a directory of its own.
 func TestAPlansReviewPanesUseTheIssueWorkspace(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
@@ -58,10 +56,6 @@ func TestAPlansReviewPanesUseTheIssueWorkspace(t *testing.T) {
 	}
 }
 
-// A reviewer's pane is given the PATH every pane is given (launchPath): the launcher directory
-// first, then the operator's own `runtime.tmux.pane_env` PATH with the launcher directory removed,
-// so the wrappers the launcher directory holds answer first for every tool and the operator's own
-// directories still reach the pane. Nothing of the reviewer's own rides that PATH.
 func TestAReviewerPanesPathIsPaneEnvsBehindTheLauncherDirectory(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
@@ -88,11 +82,7 @@ func TestAReviewerPanesPathIsPaneEnvsBehindTheLauncherDirectory(t *testing.T) {
 	}
 }
 
-// When the process's PATH differs from the pane's own PATH (an environment override or a test rig),
-// the reviewer's launch still puts only the launcher directory in front of the pane's own PATH;
-// none of the process's own PATH directories land in the pane's.
 func TestAReviewerPanesPathTakesNothingOfTheProcessPath(t *testing.T) {
-	// Not parallel: it sets the process's PATH (t.Setenv).
 	stateDir := t.TempDir()
 	launcher := workerbin.LauncherDir(stateDir)
 	t.Setenv("PATH", strings.Join([]string{"/process/only/bin", "/usr/bin"}, string(filepath.ListSeparator)))

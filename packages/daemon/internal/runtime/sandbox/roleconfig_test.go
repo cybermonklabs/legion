@@ -19,14 +19,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// roleFiles are role_config_files for the tester and the daemon-launched controller, each a file
-// the operator's creds Secret volume holds (operatorPod).
 var roleFiles = map[claim.Role][]string{
 	claim.RoleTester:     {"/etc/legion-operator/creds/fallback.yml", "/etc/legion-operator/creds/tester.yml"},
 	claim.RoleController: {"/etc/legion-operator/creds/fallback.yml"},
 }
 
-// runtimeWithRoleFiles is the test runtime over the operator's pod, given files as role_config_files.
 func runtimeWithRoleFiles(t *testing.T, files map[claim.Role][]string) *Runtime {
 	t.Helper()
 	opts := testOptions()
@@ -39,11 +36,6 @@ func runtimeWithRoleFiles(t *testing.T, files map[claim.Role][]string) *Runtime 
 	return r
 }
 
-// A role role_config_files names is told its own overlays after the operator's in PI_CONFIG_FILES,
-// in order — the tester in its issue pod and the daemon-launched controller in its own — and the
-// shim's pod baseline hands that value to Oh My Pi untouched, as it does the operator's alone. A
-// role it does not name runs exactly the process, in exactly the pod, a daemon without the key
-// gives it, and so does a named role's pod: its overlays ride the start command.
 func TestARoleIsToldItsOwnOverlaysAfterTheOperators(t *testing.T) {
 	t.Parallel()
 	with, without := runtimeWithRoleFiles(t, roleFiles), runtimeWithRoleFiles(t, nil)
@@ -83,8 +75,6 @@ func TestARoleIsToldItsOwnOverlaysAfterTheOperators(t *testing.T) {
 	}
 }
 
-// With no overlay in the operator's pod env, a named role's PI_CONFIG_FILES is its own overlays
-// alone.
 func TestARolesOwnOverlaysStandAloneWithoutTheOperators(t *testing.T) {
 	t.Parallel()
 	opts := testOptions()
@@ -100,13 +90,8 @@ func TestARolesOwnOverlaysStandAloneWithoutTheOperators(t *testing.T) {
 	}
 }
 
-// implementerOverlay is the overlay role_config_files names for the implementer
-// (withImplementerOverlay), a file the operator's creds Secret volume holds (operatorPod).
 const implementerOverlay = "/etc/legion-operator/creds/implementer.yml"
 
-// withImplementerOverlay is the operator's pod, with implementerOverlay as the implementer's own
-// overlay, and the rig's issue's plan (planOfTheRigsIssue) read for the App of a role: its coder,
-// of the type implementation, has the implementer's gh files.
 func withImplementerOverlay(o *Options) {
 	o.Pod = operatorPod()
 	o.RoleApps.Plan = planOfTheRigsIssue
@@ -119,15 +104,6 @@ func withImplementerOverlay(o *Options) {
 	o.RoleConfigFiles = map[claim.Role][]string{claim.RoleImplementer: {implementerOverlay}}
 }
 
-// A launch keeps a live pod and starts its role as that pod was built (keptBy), so it reads the
-// role's overlays from what the pod's stored template holds rather than from the configuration.
-// The plan's coder launched on the implementer's claim into the pod the implementer was started
-// in keeps that pod, whose template holds the implementer's overlay for that slot, and its start
-// still names none of it: a role of the plan takes none of the settings the deployment keys by a
-// role's name.
-//
-// Negative control: remove the PlanRole exclusion in keptOverlays. The implementer's stored
-// overlay is then included in the kept launch and the assertion below fails.
 func TestAPlansRoleLaunchedIntoAKeptPodNamesNoneOfItsSlotsOverlays(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withOptions(withImplementerOverlay))
@@ -157,9 +133,6 @@ func TestAPlansRoleLaunchedIntoAKeptPodNamesNoneOfItsSlotsOverlays(t *testing.T)
 	}
 }
 
-// The image probe is told each named role's overlays, one --role-config-files per role in the
-// workflow's order, so it reads them in the mounts every pod carries; a deployment that names none
-// probes with the command it always had.
 func TestTheImageProbeIsToldEachRolesOwnOverlays(t *testing.T) {
 	t.Parallel()
 	command := func(r *Runtime) []string {
@@ -177,8 +150,6 @@ func TestTheImageProbeIsToldEachRolesOwnOverlays(t *testing.T) {
 	}
 }
 
-// The probe pod's refusal line is the daemon's refusal, naming the role, the file and what to fix,
-// not the image's.
 func TestTheProbesRoleOverlayRefusalIsTheBootsRefusal(t *testing.T) {
 	t.Parallel()
 	r := runtimeWithRoleFiles(t, roleFiles)
@@ -194,7 +165,6 @@ func TestTheProbesRoleOverlayRefusalIsTheBootsRefusal(t *testing.T) {
 	}
 }
 
-// New refuses role overlays no role of the pod or PI_CONFIG_FILES could carry.
 func TestNewRefusesRoleOverlaysNoRoleCouldCarry(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -216,15 +186,6 @@ func TestNewRefusesRoleOverlaysNoRoleCouldCarry(t *testing.T) {
 	}
 }
 
-// Adding a role's overlay to a running deployment — the operator's volume and mount holding it, and
-// role_config_files naming it — leaves every issue pod created before without that mount, while the
-// role's next generation is started with the file in its PI_CONFIG_FILES, on which its Oh My Pi
-// would refuse to start. The pod has drifted, and a drifted pod is replaced by its update round
-// and never under the roles working in it: the role is reported Alive, PodDrift names the file and
-// the volume the pod lacks, and its relaunch keeps the pod. Once the round has ended and
-// ReplacePod has ended the pod, the next launch makes one that mounts the volume, holds nothing a
-// pod created now is not handed and has drifted from nothing, and a sibling the key does not name
-// resumes into that same new pod.
 func TestAddingARoleOverlaysMountDriftsAnIssuePodMadeWithoutIt(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -299,13 +260,6 @@ func TestAddingARoleOverlaysMountDriftsAnIssuePodMadeWithoutIt(t *testing.T) {
 	}
 }
 
-// Moving the overlay volume to another mount path (same volume, role_config_files pointed at the
-// new path) is a move too: the old pod mounts the volume where the role's file is not, so
-// movedRoleOverlays names the new file: drift that the update round replaces for an issue pod, and
-// a moved address that the relaunch replaces for the controller's pod. Restarting on the same
-// configuration, a mount of the file's parent directory, and a mount under the image's home (which
-// an issue pod's roles container holds at its HomeMountsDir view) are no move, for an issue pod and
-// the controller's pod alike.
 func TestMovingARoleOverlaysMountPathIsAMove(t *testing.T) {
 	t.Parallel()
 	roles := corev1.Volume{Name: "operator-roles", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
@@ -345,7 +299,6 @@ func TestMovingARoleOverlaysMountPathIsAMove(t *testing.T) {
 	}
 }
 
-// runtimeWithOptions is the test runtime over the operator's pod, changed by change.
 func runtimeWithOptions(t *testing.T, change func(*Options)) *Runtime {
 	t.Helper()
 	opts := testOptions()
@@ -358,12 +311,6 @@ func runtimeWithOptions(t *testing.T, change func(*Options)) *Runtime {
 	return r
 }
 
-// A pod that lacks the mount of any named role's file has drifted for every role of it, as a
-// broker enrollment has: the tester whose own file the pod holds, and the architect the key does
-// not name, read the implementer's missing mount too, so one update round over the whole pod
-// replaces it for all of them, rather than the implementer's later launch replacing it under the
-// roles working in it. The controller's pod is its own: an issue role's missing mount is no drift
-// for it.
 func TestAMissingRoleOverlayMountIsDriftForEveryRoleOfThePod(t *testing.T) {
 	t.Parallel()
 	vol := func(name string) corev1.Volume {
@@ -394,10 +341,6 @@ func TestAMissingRoleOverlayMountIsDriftForEveryRoleOfThePod(t *testing.T) {
 	}
 }
 
-// A mount that hid the file in the old pod is a move once the configuration drops it: the old pod
-// mounts volume Y at /etc/a/roles over volume X at /etc/a, and the configuration now serves
-// /etc/a/roles/fallback.yml from X alone, so the old pod's deepest mount at the file is Y, not the
-// configured holder X — for an issue pod and the controller's pod alike.
 func TestADroppedMountThatHidTheFileIsAMove(t *testing.T) {
 	t.Parallel()
 	vol := func(name string) corev1.Volume {

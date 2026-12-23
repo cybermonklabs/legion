@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
-// withProvider wires the broker's OAuth provider on the test server's own database. adjust, nil
-// for none, changes the configuration before the provider is built, which is where a test states
-// the one thing it needs of it.
 func withProvider(t *testing.T, adjust func(*oauth.Config)) func(*api.Deps) {
 	t.Helper()
 	return func(d *api.Deps) {
@@ -47,8 +44,6 @@ func withProvider(t *testing.T, adjust func(*oauth.Config)) func(*api.Deps) {
 	}
 }
 
-// withOAuth is withProvider with the machine-login routes' own device login and token hooks: the
-// device login answers deviceLogin, and each hook answers without changing anything.
 func withOAuth(t *testing.T, deviceLogin func(context.Context, url.Values, string) error) func(*api.Deps) {
 	t.Helper()
 	provider := withProvider(t, nil)
@@ -78,8 +73,6 @@ func postForm(t *testing.T, target string, form url.Values) (int, http.Header, m
 
 var deviceForm = url.Values{"client_id": {oauthwire.ClientID}, "scope": {"machine"}}
 
-// signedDeviceForm is deviceForm carrying a person's fresh signed login request for ts, which the
-// route verifies to spend that person's bucket before the device login runs.
 func signedDeviceForm(t *testing.T, ts *testServer) url.Values {
 	t.Helper()
 	form := url.Values{"client_id": {oauthwire.ClientID}, "scope": {"machine"}}
@@ -97,9 +90,6 @@ func TestTheOAuthRoutesNeedTheProvider(t *testing.T) {
 	}
 }
 
-// TestRegisterRefusesAProviderWithoutItsSteps: an OAuth provider wired without MachineLogin,
-// DeviceLogin or either token hook would answer every request with a nil call, so Register refuses
-// it at wiring.
 // If this test fails because it is brittle, delete it.
 func TestRegisterRefusesAProviderWithoutItsSteps(t *testing.T) {
 	t.Parallel()
@@ -153,8 +143,6 @@ func TestADeviceAuthorizationSpendsItsAddressesLauncherBucket(t *testing.T) {
 	}
 }
 
-// TestTheOAuthRoutesCapTheirBodies: a form past 64 KiB is refused 400 invalid_request at both
-// OAuth routes before the provider parses or stores it, and the device login never runs.
 // If this test fails because it is brittle, delete it.
 func TestTheOAuthRoutesCapTheirBodies(t *testing.T) {
 	t.Parallel()
@@ -177,12 +165,8 @@ func TestTheOAuthRoutesCapTheirBodies(t *testing.T) {
 	}
 }
 
-// tokenForm is a device code grant for a code no login issued, which the provider answers 400.
 var tokenForm = url.Values{"grant_type": {"urn:ietf:params:oauth:grant-type:device_code"}, "device_code": {"no-such-code"}, "client_id": {oauthwire.ClientID}}
 
-// TestATokenRequestSpendsItsAddressesTokenBucket: POST /v1/oauth/token spends its source
-// address's own bucket before the provider does any work, and a refused request is OAuth's JSON,
-// 429 invalid_request RATE_LIMITED with Retry-After.
 // If this test fails because it is brittle, delete it.
 func TestATokenRequestSpendsItsAddressesTokenBucket(t *testing.T) {
 	t.Parallel()
@@ -201,10 +185,6 @@ func TestATokenRequestSpendsItsAddressesTokenBucket(t *testing.T) {
 	}
 }
 
-// TestTheDefaultTokenBucketIsNotTheLoginBucket: the token endpoint's default bucket is its own and
-// more generous than the login one, so a burst of token requests from one address (machines
-// behind one gateway polling and refreshing) is served where the login bucket would refuse, and
-// spends nothing of the login bucket.
 func TestTheDefaultTokenBucketIsNotTheLoginBucket(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, withOAuth(t, func(context.Context, url.Values, string) error { return nil }))

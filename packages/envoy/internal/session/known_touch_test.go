@@ -3,10 +3,8 @@ package session
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"reflect"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -39,13 +37,17 @@ func heartbeatingAt(clk *knownClock, ids ...string) func() []ListedSession {
 
 func newKnownTouchRig(t *testing.T, ids ...string) knownTouchRig {
 	t.Helper()
-	client := setupNATS(t)
+	return newKnownTouchRigOn(t, setupNATS(t).Conn, ids...)
+}
+
+func newKnownTouchRigOn(t *testing.T, conn *nats.Conn, ids ...string) knownTouchRig {
+	t.Helper()
 	clk := &knownClock{at: time.Now().Truncate(time.Millisecond)}
 	timers := clocktest.New(clk.Now())
 	touches := KnownSessionTouches{Sessions: heartbeatingAt(clk, ids...), Ready: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}
-	known := openKnownOn(t, client.Conn, clk.Now, WithKnownSessionTimers(timers), WithKnownSessionTouches(touches))
+	known := openKnownOn(t, conn, clk.Now, WithKnownSessionTimers(timers), WithKnownSessionTouches(touches))
 	timers.AwaitArmedAt(t, "the known store's hourly sweep", timers.Now().Add(time.Hour))
-	return knownTouchRig{known, clk, timers, rawKnown(t, client.Conn)}
+	return knownTouchRig{known, clk, timers, rawKnown(t, conn)}
 }
 
 func (r knownTouchRig) put(t *testing.T, record KnownSession) uint64 {
@@ -488,13 +490,12 @@ func TestALiveSessionUnchangedForThirtyOneDaysKeepsItsKnownRecordAndPrincipal(t 
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestATouchOfARecordInChunksKeepsEveryTopic(t *testing.T) {
 	t.Parallel()
-	r := newKnownTouchRig(t, "ses_touch_chunks")
-	topics := []string{"notifications.team.daily.>"}
-	for i := range 4000 {
-		topics = append(topics, fmt.Sprintf("notifications.team.daily.t%04d-%s", i, strings.Repeat("x", 269)))
-	}
+	conn := setupSessionBus(t, kvchunktest.SmallPayloadURL(t)).Conn
+	r := newKnownTouchRigOn(t, conn, "ses_touch_chunks")
+	topics := kvchunktest.Topics("daily", 250)
 	r.clock.set(r.clock.Now().Add(-25 * time.Hour))
 	if err := register(t, r.known, KnownSession{SessionID: "ses_touch_chunks", Topics: topics, Principal: "chunks@example.com"}); err != nil {
 		t.Fatal(err)

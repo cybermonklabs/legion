@@ -158,6 +158,13 @@ def with_job_urls(env_inherit, urls):
     """env_inherit, with each of urls it does not name added."""
     return list(env_inherit) + [key for key in urls if key not in env_inherit]
 
+def go_program_inherit(target, env_inherit):
+    """Refuse explicit job service inputs for Go steps that do not inherit them."""
+    for key in env_inherit:
+        if key in JOB_URLS:
+            fail("%s: env_inherit names %s; use services for a Go test that needs a server" % (target, key))
+    return env_inherit
+
 def external_job_env_inherit(env_inherit, fixed_env):
     """Job URLs fill only the variables the external test does not set itself."""
     return with_job_urls(

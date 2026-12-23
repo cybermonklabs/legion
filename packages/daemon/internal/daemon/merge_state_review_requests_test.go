@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -26,11 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The record keeps how many review requests GitHub holds open on a pull request beside its merge
-// state, since a `blocked` head with one open waits for that review rather than ending its round
-// (classify.MergeOutcomeOf). A GET /pulls/{number} answers them as `requested_reviewers` and
-// `requested_teams`, people, Apps and teams alike, and both count; an answer that holds neither
-// list is no count at all, which the round does not end on, never a count of zero.
 func TestAReadOfOnePullRequestCountsItsOpenReviewRequests(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -52,14 +48,6 @@ func TestAReadOfOnePullRequestCountsItsOpenReviewRequests(t *testing.T) {
 	}
 }
 
-// A base's batch reads the count as `reviewRequests { totalCount }` and the head's rollup as the
-// last commit's `statusCheckRollup`, its check runs and commit statuses counted by state, in its
-// one query. The rollup speaks of the head only when the last commit is the head the answer
-// names; a null rollup is a commit with no check and no status, so nothing of it runs; and the
-// counts decide, never the rollup's own state: GitHub answers FAILURE as soon as one context fails
-// while others still run (cybermonklabs/legion#4432: BLOCKED, MERGEABLE, rollup FAILURE, one
-// check run IN_PROGRESS). A status GitHub counts EXPECTED, required and never reported, is not
-// running. A rollup with no counts reads as no rollup.
 func TestABatchAnswerReadsTheHeadsRollupOnlyForTheHeadItNames(t *testing.T) {
 	t.Parallel()
 	node := func(head string, commits map[string]any) graphQLPull {
@@ -105,8 +93,6 @@ func TestABatchAnswerReadsTheHeadsRollupOnlyForTheHeadItNames(t *testing.T) {
 	}
 }
 
-// A base push records the count and the rollup the batch read beside the merge state, so a
-// `blocked` head's round decides on what GitHub answered, never on a zero it did not.
 func TestABasePushRecordsTheReviewRequestsAndRollupGitHubAnswered(t *testing.T) {
 	t.Parallel()
 	query := chunkQuery([]int{86})
@@ -135,11 +121,6 @@ func TestABasePushRecordsTheReviewRequestsAndRollupGitHubAnswered(t *testing.T) 
 	}
 }
 
-// An error inside an answered pull request names one of its fields, and GitHub answers that field
-// null. A batch that met one reads neither the count nor the rollup of that pull request - they are
-// the nullable parts the round decides on - so the record holds no count and no rollup rather than
-// none open and nothing running, and the base's reads keep reading it, since a `blocked` answer
-// missing either is one the round cannot decide on (classify.MergeAnswerIncomplete).
 func TestAFieldErrorLeavesTheCountAndRollupUnread(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -175,11 +156,6 @@ func TestAFieldErrorLeavesTheCountAndRollupUnread(t *testing.T) {
 	})
 }
 
-// A REST read answers no rollup of the head, so a read GitHub answers `blocked` and MERGEABLE asks
-// GitHub's GraphQL API for its whole answer before it is applied (readWholeAnswer), and takes the
-// count of review requests from that same answer, so the count and the rollup are one response's:
-// a review requested between the REST read and the query is in both or in neither. A GraphQL
-// answer about another head, or none, is no rollup and no count, which the readers read again for.
 func TestAReadOfABlockedHeadAsksForItsRollup(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -304,11 +280,6 @@ func TestAConfirmedConflictWaitsForItsRequiredDispatchCheck(t *testing.T) {
 	}
 }
 
-// The shape cybermonklabs/legion#4432 was read in: GitHub answers the head BLOCKED and MERGEABLE
-// with its rollup FAILURE, three check runs failed and one still IN_PROGRESS, no review asked for,
-// and the head's own settlement concluded. The round waits in reviewing, and nobody is told: a
-// check of the head runs. The control is the same head once that run concludes - the rollup still
-// FAILURE, nothing running - and the next read ends the round, which moves the issue to accepting.
 func TestAFailedRollupBesideARunningCheckKeepsTheRoundUntilTheRunConcludes(t *testing.T) {
 	t.Parallel()
 	var running atomic.Bool
@@ -522,12 +493,6 @@ func checkRunContext(name, status string) string {
 	return fmt.Sprintf(`{"__typename":"CheckRun","name":%q,"status":%q}`, name, status)
 }
 
-// GitHub answers a `blocked` head `mergeable` null while it computes whether the head merges, and
-// may go on doing so. Nothing here injects a read: the record holds a null read of the head two
-// minutes old, past classify.NullMergeableFloor, the settlement asks for a read, the ladder reads
-// the head again because a null is no answer the round can decide on
-// (classify.MergeAnswerIncomplete), and that read, the second null one in a row, tells the
-// architect, once, naming the reads. The round stays in reviewing.
 func TestAMergeabilityGitHubNeverComputesIsToldOnItsSecondRead(t *testing.T) {
 	t.Parallel()
 	nullPull := pullAnswer{body: `{"number":86,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"code"},"mergeable":null,"mergeable_state":"blocked","requested_reviewers":[],"requested_teams":[]}`}
@@ -558,11 +523,6 @@ func TestAMergeabilityGitHubNeverComputesIsToldOnItsSecondRead(t *testing.T) {
 	}
 }
 
-// A climb whose first read GitHub refuses - 403 once the REST budget is spent - hands the head to
-// its base's reads when no base holds the issue yet, so the head is read again although no event
-// is coming: the base's read answers clean, and the round ends. Before, such a climb answered
-// nothing and the head stood unread until its next event (dispatch://INFRA-4192 review
-// 6049029052).
 func TestAClimbWhoseFirstReadFailsHandsTheHeadToItsBase(t *testing.T) {
 	t.Parallel()
 	rig := newReadRig(t, approvedOnMain, func(int32) pullAnswer { return cleanPull })
@@ -590,10 +550,6 @@ func approvedOnMain(t *testing.T, pool *store.Pool) {
 	}
 }
 
-// After a restart the start read is what reads each issue's pull request, and a round that waits
-// quietly has no handoff coming that would read it again. So a start read that fails - here
-// GitHub's 502, which is no rate limit - hands the record's head to its base's reads, whose read
-// answers clean, and the round ends; nothing injects a read.
 func TestAStartReadThatFailsHandsTheHeadToItsBase(t *testing.T) {
 	t.Parallel()
 	rig := newReadRig(t, approvedOnMain, func(read int32) pullAnswer {
@@ -616,10 +572,6 @@ func TestAStartReadThatFailsHandsTheHeadToItsBase(t *testing.T) {
 	}
 }
 
-// A base's read whose token the implement App cannot mint stops before GitHub answers, and a
-// failure that repeats would stop every turn. Each pull request's round is asked again all the
-// same (readFailed), so a head whose `mergeable` GitHub answered null on a read the bound has
-// outlived is told though no read answers; nothing injects the fact.
 func TestABaseReadWhoseMintFailsStillTellsAPersistentNull(t *testing.T) {
 	t.Parallel()
 	rig := newReadRig(t, approvedOnMain, func(int32) pullAnswer { return cleanPull })
@@ -659,9 +611,6 @@ func concludedOnCode(t *testing.T, pool *store.Pool) {
 	}
 }
 
-// The verdict, the checks and the count of a REST read GitHub answered `blocked` and MERGEABLE all
-// come from the one GraphQL answer the read asks next: a push to the base between the two turns
-// the head CONFLICTING and DIRTY, and the record takes that, not the REST answer it replaced.
 func TestABlockedRestReadTakesItsVerdictFromTheGraphQLAnswer(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -680,11 +629,6 @@ func TestABlockedRestReadTakesItsVerdictFromTheGraphQLAnswer(t *testing.T) {
 	}
 }
 
-// A start read that GitHub's rate limit refuses ends the start read, since every read after it on
-// the installation meets the same limit, but it hands the limited head, and the head of every issue
-// after it, to their base's reads all the same: the hand-off makes no GitHub call. Two approved
-// issues wait; the first start read is refused; the base's reads answer both clean, and both
-// rounds end - the second issue's start read never ran. Nothing injects a read.
 func TestARateLimitedStartReadHandsEveryHeadLeftToItsBase(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -741,9 +685,6 @@ func TestARateLimitedStartReadHandsEveryHeadLeftToItsBase(t *testing.T) {
 	}
 }
 
-// A base query the rate limit refuses sends each pull request in it back along its ladder and asks
-// its round again once (readStopped): a head whose null `mergeable` run stands gets one
-// PullRequestMergeStateUnread for the refused query, not one from the query and one from the stop.
 func TestARateLimitedBaseQueryAsksEachRoundOnce(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -774,23 +715,20 @@ func TestARateLimitedBaseQueryAsksEachRoundOnce(t *testing.T) {
 	}
 }
 
-// The GraphQL answer a REST read of a `blocked`, MERGEABLE head takes in its place is recorded with
-// the moment it arrived, not the REST read's: the workflow drops a read older than the one it
-// holds, so a batch answer that landed between the two calls must not outdate this one. The
-// GraphQL stand-in answers 300 ms after the REST one, and the record's read time is no earlier than
-// the moment the stand-in served the GraphQL answer.
 func TestAWholeAnswerIsRecordedAtItsOwnReadTime(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	captureInTesting(t, pool)
 	rest := `{"number":86,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"code"},"mergeable":true,"mergeable_state":"blocked","requested_reviewers":[],"requested_teams":[]}`
+	ladder := clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
 	var served atomic.Int64
 	api := pullStandInWith(t, rest, func(asked []int) string {
-		time.Sleep(300 * time.Millisecond)
-		served.Store(time.Now().UnixNano())
+		ladder.Advance(300 * time.Millisecond)
+		served.Store(ladder.Now().UnixNano())
 		return batchAnswer(t, asked, batchNode(86, "code", "MERGEABLE", "BLOCKED"))
 	})
 	w := readRuntime(pool, api.URL, quietLogger())
+	w.mergeStateClock = ladder
 	if state, _, _, err := w.readMergeState(context.Background(), ownWork("CAPTURE-1")); err != nil || state != record.MergeStateBlocked {
 		t.Fatalf("the read answered %s, %v; want blocked", state, err)
 	}
@@ -800,10 +738,6 @@ func TestAWholeAnswerIsRecordedAtItsOwnReadTime(t *testing.T) {
 	}
 }
 
-// A conflict's second read decides on the answer it applied. A REST read that answers `blocked`
-// and MERGEABLE is replaced by GitHub's GraphQL answer, which here is `mergeable` null: that is no
-// answer that decides, so the row reads GitHub again rather than finishing on the REST answer it
-// replaced.
 func TestAConflictSecondReadDecidesOnTheAnswerItApplied(t *testing.T) {
 	t.Parallel()
 	blockedPull := pullAnswer{body: `{"number":86,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"code"},"mergeable":true,"mergeable_state":"blocked","requested_reviewers":[],"requested_teams":[]}`}
