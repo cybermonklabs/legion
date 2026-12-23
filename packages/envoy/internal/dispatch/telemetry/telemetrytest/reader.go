@@ -94,7 +94,6 @@ func (s *Store) StartReaderAt(t testing.TB, name string) {
 	s.startReader(t, telemetry.ReaderConfig, address)
 }
 
-// grantWriter gives the ClickHouse reader login the role that inserts into events.bus_in.
 func (s *Store) grantWriter(t testing.TB) {
 	t.Helper()
 	admin := s.Client(Admin)

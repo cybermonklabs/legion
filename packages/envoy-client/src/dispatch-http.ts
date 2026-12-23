@@ -2152,7 +2152,6 @@ export class DispatchClient {
     );
   }
 
-  /** A delayed acceptance sends the first-handling proof and uses its key for every retry. */
   async acceptMessageDelivery(
     id: string,
     attempt: number,

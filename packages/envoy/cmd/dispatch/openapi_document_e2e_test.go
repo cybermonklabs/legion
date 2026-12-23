@@ -542,8 +542,6 @@ func proveOpenAPIV1Index(t *testing.T, client *http.Client, process *dispatchPro
 		if bytes.Count(before.body, row) != 1 {
 			t.Fatal("base GET /api/v1: expected exactly one copy of the accept route")
 		}
-		// Replace only the changed text inside the accept route. Keep all other bytes,
-		// including the order and serialization of the other routes.
 		updated := bytes.Replace(row, []byte(oldAcceptExpiry), []byte(newAcceptExpiry), 1)
 		expected := bytes.Replace(before.body, row, updated, 1)
 		openAPILiveBodies(t, "head and base GET /api/v1, with the accept expiry description updated", index.body, expected)

@@ -250,9 +250,8 @@ type SendRequest struct {
 	// because a switch that applied at an unknown later time is worse for its sender than no
 	// switch at all, and on every send of a message whose agents-route request set it. Absent,
 	// which is every other sender and every older client, nothing changes.
-	ConnectedOnly bool `json:"connected_only,omitempty"`
-	// DirectSend asks authenticated ingress to enroll an ordinary Send or Aside to a live session.
-	DirectSend *DirectSend `json:"direct_send,omitempty"`
+	ConnectedOnly bool        `json:"connected_only,omitempty"`
+	DirectSend    *DirectSend `json:"direct_send,omitempty"`
 	// Role marks a send Dispatch makes for a route to a role with that role, which the envelope
 	// then carries (Envelope.Role): the target is the session the role's claim named when
 	// Dispatch resolved the route. The listener takes it from Dispatch's own verified principal

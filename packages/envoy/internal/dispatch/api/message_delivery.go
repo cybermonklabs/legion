@@ -155,8 +155,6 @@ const acceptedAsUserTurn = "user_turn"
 // MessageDeliveryAcceptances are the marks a session can leave on an accepted delivery.
 var MessageDeliveryAcceptances = []string{acceptedAsUserTurn}
 
-// The original accept window uses the time the attempt was opened. A retry of the
-// same relay claim can move claimed_at; it must not reopen this window.
 const acceptFresh = `created_at >= now() - interval '1 minute'`
 
 // acceptByAuthor is the check that the person who asked for the attempt (its requested_by) is
@@ -232,8 +230,6 @@ func (input *acceptDeliveryInput) logTiming() (time.Time, float64) {
 // message's stored body in that attempt's mode. It is one compare-and-set under the message's
 // row lock, and it succeeds only for a person's direct message to that session (acceptDirect)
 // which that person wrote themselves, sent as a Send or an Aside, and only for the latest attempt
-// of one none of whose attempts was accepted before. The author's request must be fresh,
-// or the listener must prove this request comes from the first handling of that delivery.
 //
 // "That person wrote themselves" is two checks, because a person's own credential now reaches the
 // send route through an agent: the author is a person (byPerson), and that author carries no act
@@ -296,8 +292,6 @@ func messageIntentNamesSession(ctx context.Context, tx pgx.Tx, message model.Mes
 	return named, err
 }
 
-// directSendReceiptReader reads only the result of an exact origin and first-handling match.
-// The same NATS connection that publishes queued messages supplies this read in production.
 type directSendReceiptReader interface {
 	DirectSendReceivedAt(context.Context, string, string, int, string, string) (time.Time, string, error)
 }
@@ -444,7 +438,6 @@ func (s *server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 				stale()
 				return
 			}
-			// Reacquire both PostgreSQL locks and rerun the guards after the external read.
 			if err := tx.Rollback(ctx); err != nil {
 				s.writeHandlerError(w, r, err)
 				return

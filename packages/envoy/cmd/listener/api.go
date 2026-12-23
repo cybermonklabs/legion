@@ -1501,7 +1501,6 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			body.IdempotencyKey != "" && hasEntry && sessionIsLive(recipientState) &&
 			target.Delivery == session.DeliveryConsumer && len(target.Capabilities) != 0 &&
 			bus.FirstHandlingEpoch(target.Epoch) && bus.FirstHandlingKey(send.MessageID) && send.Attempt > 0 {
-			// A probe can time out while the registered receiver's relay is paused.
 			enrollCtx, cancel := context.WithTimeout(ctx, directSendProofWriteBudget)
 			current, found, readErr := d.sessions.StoredByWriter(enrollCtx, targetSession)
 			if readErr == nil && found && current.Epoch == target.Epoch &&
@@ -2079,7 +2078,6 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuseWith(w, refusal.status, outcomeNotInProject, refusal.body)
 			return
 		}
-		// Name reserved lanes even when they are outside the public notifications prefix.
 		if lane := bus.ListenerOwnLaneOf(request.Topic); lane != "" {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
 				"cannot publish to "+lane+" topics; that lane is the listener's own", "topic")

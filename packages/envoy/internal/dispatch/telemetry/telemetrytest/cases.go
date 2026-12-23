@@ -875,9 +875,6 @@ func (s *Store) deliveryBaseline(t testing.TB, subjects []string) map[durable]de
 	})
 }
 
-// The reader counts messages it actually received, not attempted JetStream sends.
-// Compare across the whole stream because Dispatch publishes unrelated messages
-// on the same durable, and check each held message separately.
 func (s *Store) awaitEveryDelivery(t testing.TB, name string, subjects []string, before map[durable]deliveryCount) map[durable]uint64 {
 	t.Helper()
 	deadline := time.Now().Add(redeliveryDeadline)

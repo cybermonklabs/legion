@@ -16,11 +16,6 @@ package main
 //     stream's included; a sub past relaySocketMaxSubscriptions (one) is answered that sid's err
 //     subscription_limit and the socket stays open; a sub that succeeds is answered nothing;
 //   - {"op":"unsub","sid":<int>} ends that subscription;
-//   - {"op":"pub","subject":<s>,"data":<base64>} publishes an ordinary receipt to a subject this
-//     socket forwarded in the last relaySocketReplyWindow, or a first-handling claim to the
-//     socket's own session in the listener's proof namespace. Ordinary receipts are received,
-//     progress, done, nak, and the refusal reports that parse. A first-handling claim uses
-//     first:v1:<request-key>. Anything else returns {"op":"err","code":"publish_not_granted"};
 //   - the server's {"op":"msg","sid":…,"subject":…,"reply":…,"headers":{…},"data":<base64>} is
 //     one relay frame, its headers always present as nats.Header in JSON (each name as NATS carries
 //     it, case kept, to every one of its values in order), the relay's Envoy-Subject among them;
@@ -669,9 +664,6 @@ func (socket *relaySocket) unsubscribe(frame relayClientFrame) {
 	}
 }
 
-// An ordinary receipt requires the exact subject this socket forwarded. A first-handling
-// claim can cross sockets for the same authenticated session; only the owning relay can
-// resolve its proof token. Neither rule admits the other kind of receipt.
 func (socket *relaySocket) publish(frame relayClientFrame) {
 	_, first := relayFirstHandling(frame.Data)
 	if (first && !relayProofOf(frame.Subject, socket.session)) ||
@@ -788,8 +780,6 @@ func (socket *relaySocket) endUnknownNaks(verdict frameVerdict) {
 }
 
 // relayReceiptOf reports whether reply is the receipt subject of a relay frame of session: under
-// the receipt family (bus.RelayReplyPrefix), the owning machine, relay, session, and
-// either an ordinary token or an enrolled frame's proof and transport tokens.
 func relayReceiptOf(reply, session string) bool {
 	rest, ok := strings.CutPrefix(reply, bus.RelayReplyPrefix)
 	if !ok {

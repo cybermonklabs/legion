@@ -515,7 +515,6 @@ type sessionRelays struct {
 	// framesMu guards frames, noticeFrames, each relay's outstanding and unanswered frames,
 	// refusedLoggedAt and refusedHeld: when onReply last wrote its line for a reply naming another
 	// session than its frame's, and how many such replies it has held back since
-	// (relayRefusedReplyLogEvery), and each session's first-handling proofs and refusals.
 	framesMu sync.Mutex
 	// frames maps the token of every frame awaiting done or nak to it: the random last token of
 	// its reply subject, 128 random bits (publishFrame, bus.SessionReplySubject), so a session that
@@ -553,10 +552,7 @@ type sessionRelays struct {
 	// refused messages still awaiting an ack, of sessions this listener relays, and at most
 	// relayRefusalsMax of each.
 	refusals map[string]map[relayRefusal]relayRefused
-	// lines counts measurement lines and first-handling writes that onReply starts off the
-	// shared reply callback. Add each write under framesMu, where the callback decides to
-	// start it, so a stop cannot miss a write that the callback already decided to start.
-	lines inflight
+	lines    inflight
 	// runStarts numbers the runs start makes (relayRun.startID). Only the loop reads or writes it.
 	runStarts uint64
 
@@ -1071,10 +1067,9 @@ type relayRun struct {
 	// startID numbers the run among the runs start made, from 1, later runs higher: a refused
 	// message moves only to a run at least as new as the one that owns it (relayRunAtLeastAsNew).
 	// Set by start before the run's goroutine starts, and read-only after.
-	startID uint64
-	// First-handling replies may cross a connection epoch, but not a loss of the binding.
+	startID        uint64
 	receiptBinding uint64
-	proofFloorRead time.Time // Only the relay goroutine reads or writes this.
+	proofFloorRead time.Time
 	// returned is set, under sessionRelays.framesMu, once the run's goroutine has settled its
 	// session's refused messages as it returned (settleRefusals). The loop reads it under that lock
 	// after it cancels the run for a session that left the relay (endReturnedRefusals), so whether
@@ -1299,8 +1294,6 @@ type relayFrame struct {
 	item    contracts.Envelope
 }
 
-// Each consumer can have this many outstanding publications. No session can evict another's
-// capabilities, and rewinding a publication does not allocate another capability.
 const relayProofLimit = bus.SessionConsumerMaxAckPending
 
 type relayReceiptPublication struct {
@@ -1314,14 +1307,11 @@ type relaySendProof struct {
 	settled bool
 }
 
-// All access is under framesMu. Keep settled decisions until a confirmed ack floor passes
-// them; sending done locally does not mean the consumer got the ack.
 type relaySessionProofs struct {
 	receiver, streamID string
 	byPublication      map[relayReceiptPublication]*relaySendProof
 	byToken            map[string]*relaySendProof
-	// Never enroll a delivery again after sending it without a proof under pressure.
-	skippedThrough uint64
+	skippedThrough     uint64
 }
 
 func newRelaySessionProofs(receiver, streamID string) *relaySessionProofs {
@@ -1712,8 +1702,6 @@ func (m *sessionRelays) wanted(sessionID string) (bool, relayCancelReason) {
 	return true, relayCancelUnknown
 }
 
-// receiptReceiver reads the live local session cache, not JetStream. The connection suffix
-// can change while the process that received the Send stays the same.
 func (m *sessionRelays) receiptReceiver(sessionID string) string {
 	if !m.owned.Load() || m.ctx.Err() != nil {
 		return ""
@@ -1731,7 +1719,6 @@ func receiptEpochReceiver(epoch string) string {
 	return receiver
 }
 
-// proofSetLocked admits only a publication for the current receiver and binding.
 func (m *sessionRelays) proofSetLocked(run *relayRun, pub bus.DirectSendPublication) *relaySessionProofs {
 	if run.receiptBinding != m.receiptBinding {
 		return nil
@@ -1766,8 +1753,6 @@ func (m *sessionRelays) pruneProofs(run *relayRun, start bus.SessionConsumerStar
 	}
 }
 
-// Under pressure, reclaim confirmed acknowledgements before deciding whether the new frame
-// can offer a proof. This runs on the relay goroutine, not on the shared reply callback.
 func (m *sessionRelays) proofForFrame(ctx context.Context, run *relayRun, key relayReceiptPublication) string {
 	if key.publication.Epoch == "" || ctx.Err() != nil {
 		return ""
@@ -1791,7 +1776,6 @@ func (m *sessionRelays) proofForFrame(ctx context.Context, run *relayRun, key re
 			info, err := m.delivery.consumers.Info(read, run.sessionID)
 			cancel()
 			m.framesMu.Lock()
-			// Ownership may have changed during the read. Its answer must not prune a new set.
 			if m.proofs[run.sessionID] != proofs || ctx.Err() != nil ||
 				run.receiptBinding != m.receiptBinding || m.receiptReceiver(run.sessionID) != proofs.receiver {
 				m.framesMu.Unlock()
@@ -2454,7 +2438,6 @@ func (m *sessionRelays) probeAnswered(run *relayRun) bool {
 }
 
 // retireProbe atomically retires the retained probe token and detaches run.probe under framesMu.
-// Later transport replies cannot reach the old probe's acker.
 func (m *sessionRelays) retireProbe(run *relayRun) (*relayFrame, string, time.Time) {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
@@ -3399,7 +3382,6 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 		return err
 	}
 	if frame.proofReply != "" {
-		// Retry without proof so a notice records the same frame size the edge can verify.
 		header.Del(relayHeaderFirstHandling)
 		header.Del(relayHeaderFirstHandlingReply)
 		if err := m.delivery.consumers.Publish(ctx, out); !errors.As(err, &tooLarge) {
@@ -3567,7 +3549,6 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	if !ok {
 		return
 	}
-	// A transport reply names its live frame by its entire suffix after the session.
 	sessionID, token, ok := strings.Cut(rest, ".")
 	if !ok {
 		return
@@ -3759,8 +3740,6 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	}
 }
 
-// The first claim or ordinary receipt decides eligibility, without changing relay or consumer
-// state. The token must be the one the owning listener registered for this session's receiver.
 func (m *sessionRelays) settleProofLocked(sessionID, token string) *relaySendProof {
 	proofs := m.proofs[sessionID]
 	if proofs == nil {
@@ -3774,8 +3753,6 @@ func (m *sessionRelays) settleProofLocked(sessionID, token string) *relaySendPro
 	return proof
 }
 
-// Capture the time and count the write under framesMu. The shared NATS callback never
-// waits for JetStream, and the receipt uses wall time, not the relay's scheduling clock.
 func (m *sessionRelays) recordFirstHandlingLocked(attempt bus.DirectSendAttempt, publication bus.DirectSendPublication, requestKey, token string) {
 	at := time.Now()
 	m.lines.Add()

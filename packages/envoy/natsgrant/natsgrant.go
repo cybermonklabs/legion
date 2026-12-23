@@ -859,8 +859,6 @@ func Dispatch(machineID string) Permissions {
 	listener := publishing(listenerGrant(machineID), dispatchLane, ciLane)
 	listener = publishing(listener, githubLane)
 	publish := listener.Publish
-	// Authenticated Send ingress shares this grant with Dispatch, the originating service.
-	// Neither may write a handling record: that belongs to the owning session relay.
 	publish = append(publish, bus.DirectSendOriginSubject)
 	for _, durable := range DispatchDurables() {
 		publish = append(publish,
