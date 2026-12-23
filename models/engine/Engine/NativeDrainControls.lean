@@ -714,4 +714,109 @@ theorem attachedCutoverHasOnePhaseWriter (merge : OpaqueMerge.State) :
 
 end AttachedControl
 
+namespace AttachedClockControl
+
+private def boot (merge : OpaqueMerge.State) : State :=
+  { fleet := { fleet := Fleet.AdmissionFixture.empty }
+    merge, mode := OpaqueModeDrain.initial .a2, modeIssue := some 0, native := { limits := some {} } }
+
+private def ticked (s : State) : State :=
+  let fleet := { s.fleet with now := s.fleet.now + 1 }
+  { s with fleet, native := s.native.captureFleet s.fleet .tick fleet }
+
+private theorem missingClockGuard (merge : OpaqueMerge.State) (event : Event) (clock : event.isFleetTick = true) :
+    (boot merge).keepsModeAt event (ticked (boot merge)).fleet := by
+  intro i attached
+  simp only [clock, ite_true]
+  exact Or.inr ⟨rfl, rfl⟩
+
+private theorem clockDrain (merge : OpaqueMerge.State) :
+    Rules.permitsDrainFleet {} (boot merge) .tick (ticked (boot merge)).fleet :=
+  NativeDrain.permitsBlank .tick (fun _ x found => ⟨x, found, rfl, rfl⟩)
+
+private theorem ticksBeforeCreation (merge : OpaqueMerge.State) :
+    Step {} (boot merge) .daemon (.fleet .tick) (ticked (boot merge)) :=
+  .fleet _ (.native (.tick _)) (missingClockGuard merge _ rfl) rfl trivial (Or.inl rfl)
+    ⟨trivial, trivial⟩ (clockDrain merge)
+
+private def tracked (merge : OpaqueMerge.State) : State :=
+  { boot merge with gap := some (TimedFleet.GapControls.initial (boot merge).fleet).cursor }
+
+private theorem trackedTicksBeforeCreation (merge : OpaqueMerge.State) :
+    Step {} (tracked merge) .daemon (.gap (.fleet .tick)) (ticked (tracked merge)) :=
+  .gap (tracked merge) (cursor := (TimedFleet.GapControls.initial (boot merge).fleet).cursor)
+    rfl (.native _ (.tick _) (Or.inr rfl) (Or.inl trivial))
+    (missingClockGuard merge _ rfl) (Or.inl rfl) ⟨trivial, trivial⟩ (clockDrain merge)
+
+private def createEdge : TimedFleet.Event := .base (.engine (.engine (.create 0)))
+
+private def created (merge : OpaqueMerge.State) : State :=
+  let s := ticked (boot merge)
+  let fleet := { s.fleet with fleet := Fleet.AdmissionFixture.created }
+  { s with fleet, native := s.native.captureFleet s.fleet createEdge fleet }
+
+private theorem createsWithMode (merge : OpaqueMerge.State) :
+    Step {} (ticked (boot merge)) .dispatch (.fleet createEdge) (created merge) := by
+  let s := ticked (boot merge)
+  have actual : TimedFleet.Step s.fleet .dispatch createEdge (created merge).fleet :=
+    .base _ _ _ _ Fleet.AdmissionFixture.createStep trivial trivial
+  refine .fleet _ (.native actual) ?_ rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ ⟨?_, ?_, ?_⟩
+  · intro i attached
+    have same : (0 : IssueId) = i := Option.some.inj attached
+    subst i
+    exact ⟨_, rfl, rfl, rfl⟩
+  · intro _ _ missing
+    cases missing
+  · rintro _ ⟨kind, _⟩ _ impossible
+    cases kind <;> cases impossible
+  · rintro _ ⟨kind, _⟩ impossible
+    cases kind <;> cases impossible
+
+private noncomputable def fenced (merge : OpaqueMerge.State) : State :=
+  let s := created merge
+  let mode := s.mode.fence .a2 .a1
+  { s with
+    fleet := reflectMode s.fleet 0 mode
+    mode
+    native := s.native.afterAttachedMode s.fleet 0 mode (.fence .a1) }
+
+private theorem fencesAfterCreation (merge : OpaqueMerge.State) :
+    Step {} (created merge) .dispatch (.mode (.fence .a1)) (fenced merge) :=
+  .mode (created merge) (.fence _ .a2 .a1 (by intro missing; cases missing) rfl (by decide))
+    rfl ⟨_, rfl, rfl, rfl⟩ ⟨⟨.a2, rfl⟩, fun _ => ⟨rfl, rfl, rfl⟩⟩
+
+/-- With the old strict guard the very same clock result was refused. The
+clock now advances on both routes before a real creation and attached fence. -/
+theorem absentAttachmentClockControl (merge : OpaqueMerge.State) :
+    let s := boot merge
+    let t := ticked s
+    let g := tracked merge
+    let u := ticked g
+    ¬ s.keepsMode t.fleet ∧ ¬ g.keepsMode u.fleet ∧
+    Step {} s .daemon (.fleet .tick) t ∧ Step {} g .daemon (.gap (.fleet .tick)) u ∧
+    t.fleet.now = s.fleet.now + 1 ∧ u.fleet.now = g.fleet.now + 1 ∧ u.gap = g.gap ∧
+    t.modeIssue = s.modeIssue ∧ t.mode = s.mode ∧ t.native.drain = s.native.drain ∧
+    t.fleet.fleet.engine.world.dispatch.issues 0 = none ∧
+    Step {} t .dispatch (.fleet createEdge) (created merge) ∧
+    observeMode (created merge).fleet 0 (created merge).mode ∧
+    Step {} (created merge) .dispatch (.mode (.fence .a1)) (fenced merge) ∧
+    (fenced merge).native.drain.control 0 = some ⟨.draining .a2 .a1, 1, .running⟩ := by
+  dsimp only
+  have old : ¬ (boot merge).keepsMode (ticked (boot merge)).fleet := by
+    intro strict
+    obtain ⟨_, missing, _, _⟩ := strict 0 rfl
+    cases missing
+  have oldTracked : ¬ (tracked merge).keepsMode (ticked (tracked merge)).fleet := by
+    intro strict
+    obtain ⟨_, missing, _, _⟩ := strict 0 rfl
+    cases missing
+  refine ⟨old, oldTracked, ticksBeforeCreation merge, trackedTicksBeforeCreation merge, rfl, rfl, rfl,
+    rfl, rfl, ?_, rfl, createsWithMode merge, ⟨_, rfl, rfl, rfl⟩, fencesAfterCreation merge, rfl⟩
+  change ({} : NativeDrain.State).afterFleet _ .tick _ = {}
+  exact NativeDrain.captureBlank .tick
+
+#print axioms absentAttachmentClockControl
+
+end AttachedClockControl
+
 end Engine.V7.RuleRunner

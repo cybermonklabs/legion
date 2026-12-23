@@ -79,7 +79,7 @@ private theorem tick {rules : Rules} (s : State)
         cases kind <;> cases impossible
       · rintro i ⟨kind, addr⟩ impossible
         cases kind <;> cases impossible
-  exact .fleet s (.native (.tick s.fleet)) (by simp [State.keepsMode, unattached]) loose trivial
+  exact .fleet s (.native (.tick s.fleet)) (by simp [State.keepsModeAt, unattached]) loose trivial
     (Or.inr (by simp [TimedFleet.ParentCapacityControls.removedRule])) native drain
 
 /-- The buffered frame is timely, exact and stamped in the current active mode.
@@ -218,7 +218,8 @@ theorem removedRetentionTimesOutTimelyReady (merge : OpaqueMerge.State) :
     · rintro i ⟨kind, id⟩ impossible
       cases kind <;> cases impossible
   exact ⟨_, skip, tick _ rfl rfl trivial,
-    .fleet s (.native timeout) mode rfl trivial (Or.inl rfl) ⟨trivial, rfl, State.noProtectedReady rfl⟩ permits, rfl⟩
+    .fleet s (.native timeout) (State.keepsModeAtOfKeepsMode mode) rfl trivial (Or.inl rfl)
+      ⟨trivial, rfl, State.noProtectedReady rfl⟩ permits, rfl⟩
 
 private theorem clearDuplicate (s : State) (first : Nat)
     (recorded : s.native.readyAt 8 = some first) (quiet : s.native.pendingInput = none) :
