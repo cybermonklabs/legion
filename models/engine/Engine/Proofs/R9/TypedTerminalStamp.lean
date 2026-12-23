@@ -78,6 +78,7 @@ theorem terminalStampOnSubmission (r : Runner Original) (n id : Nat)
       · cases (congrArg Prod.fst bad)
     · rwa [ite_eq_right checked] at authorized
   refine ⟨req, x, effect, fresh, written, auth, found, rfl, noEffect, ?_, active⟩
+  rw [capture]
   change (NativeDrain.captureQueue (r.state n).native.drain (timed (r.state n))
         (timed (r.state (n + 1))) (submitEvent id) req.key.issue (.terminalRequest, id)).orElse _ = _
   rw [queued]
