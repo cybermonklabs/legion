@@ -35,6 +35,7 @@ const (
 	causeDeleteRepairReadFailed
 	causeFormerHolderUnnarrowed
 	causeLeftOutTopic
+	causeInterestRowHeld
 )
 
 // causeReach is how a cause reaches the listener that answers the session's registrations, one
@@ -103,6 +104,8 @@ var registrationCauses = []registrationCauseEntry{
 		arises: "the claimant's listener (narrowFormerHolder), for a former holder another listener may answer", reaches: reachRevision},
 	{cause: causeLeftOutTopic, what: "a left-out topic in the stored row or record, which an earlier build stored",
 		arises: "storedRowFilter, skipLeftOutInterest, carriedFor", reaches: reachRevision | reachDecision},
+	{cause: causeInterestRowHeld, what: "a rebuild of the session's consumer filter held over an interest row the bucket lost or this build cannot decode",
+		arises: "any listener's held rebuild (holdForMissingRow), which marks the session and asks for the entry's rewrite (filterUnconfirmed, sessionRewrites)", reaches: reachLocal | reachRevision},
 }
 
 // subscribeFieldClass is what a field of POST /v1/interests/subscribe's body

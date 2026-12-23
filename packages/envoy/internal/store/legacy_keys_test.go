@@ -97,6 +97,7 @@ func TestAClaimOfARoleAnEarlierListenersSessionHeldSucceeds(t *testing.T) {
 			putInterest(t, rawInterests, Interest{SessionID: holder, MachineID: "earlier", Topics: []string{"notifications.agent." + holder, "notifications.role." + role}, UpdatedAt: registryClockStart.UnixMilli()}, nil)
 		}
 	})
+	registerBeforeClaim(t, registry, "ses_new", "example-host")
 	for role, holder := range roles {
 		item, err := registry.SetRole("ses_new", "example-host", role, false)
 		if err != nil {
@@ -176,9 +177,7 @@ func TestARegistryOverKeysOutsideTheNATSKeyAlphabetGoesOn(t *testing.T) {
 			t.Fatalf("remove a session while a claim is stored under bad:role: %v", err)
 		}
 		assertRoleHolder(t, registry, "reviewer", "")
-		if _, err := registry.Get(context.Background(), "ses_leaving"); !errors.Is(err, natsgo.ErrKeyNotFound) {
-			t.Fatalf("ses_leaving's interest after its removal: %v, want it gone", err)
-		}
+		assertInterestTopicsForSession(t, registry, "ses_leaving")
 	})
 
 	t.Run("the role reaper skips a claim it cannot read or delete", func(t *testing.T) {

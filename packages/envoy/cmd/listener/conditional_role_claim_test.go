@@ -50,6 +50,9 @@ func newConditionalClaimRig(t *testing.T, sessionIDs ...string) *conditionalClai
 		if err := sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine"}); err != nil {
 			t.Fatalf("register %s: %v", sessionID, err)
 		}
+		if _, err := registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{contracts.LegacyAgentSubject(sessionID)}); err != nil {
+			t.Fatalf("store %s's interest row: %v", sessionID, err)
+		}
 	}
 	// The role bucket itself, read beside the routes: the revision a case builds its request
 	// from comes from the bucket, so each case still reaches the claim it is about on a build
@@ -243,6 +246,36 @@ func TestAConditionalRoleClaimNamingTheCurrentRevisionTakesTheRole(t *testing.T)
 	rig.reportsClaimRevision(role, after)
 	if !rig.holdsRoleTopic(claimant, role) {
 		t.Fatalf("the claimant %s holds role %s but not its topic", claimant, role)
+	}
+}
+
+// A claim by a session whose entry is registered but which has no interest row takes the role and
+// writes no row, since only a registration creates one, and answers the row's topics as an empty
+// list: envoy-client's RoleSetWireSchema parses a list and refuses null.
+func TestARoleClaimBySessionWithNoInterestRowWritesNoneAndAnswersNoTopics(t *testing.T) {
+	t.Parallel()
+	const role, claimant = "no-row-role", "ses_no_row"
+	rig := newConditionalClaimRig(t)
+	if err := rig.sessions.Put(claimant, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
+		t.Fatalf("register %s: %v", claimant, err)
+	}
+
+	recorder := rig.claim(fmt.Sprintf(`{"session_id":%q,"role":%q}`, claimant, role))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("the claim of a session with no interest row: status %d, body %s; want 200", recorder.Code, recorder.Body.String())
+	}
+	if got := rig.holder(role); got != claimant {
+		t.Fatalf("role %s is held by %q after the claim, want %q", role, got, claimant)
+	}
+	var answer map[string]json.RawMessage
+	if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
+		t.Fatalf("decode the claim's answer %s: %v", recorder.Body.String(), err)
+	}
+	if got := string(answer["topics"]); got != "[]" {
+		t.Errorf("the claim answered topics %s, want an empty list: %s", got, recorder.Body.String())
+	}
+	if row, _, err := rig.registry.RefreshAt(t.Context(), claimant); !errors.Is(err, nats.ErrKeyNotFound) {
+		t.Errorf("%s's interest row after the claim = %+v, %v; want none", claimant, row, err)
 	}
 }
 

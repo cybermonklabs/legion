@@ -227,6 +227,52 @@ var ListenerLogSignals = []LogSignal{
 			"Run `envoy-infra buckets create`, with `--break-glass` until the auth service's cutover, " +
 			"as described in packages/envoy/infra/README.md#envoy-infra-buckets. Read %s for the bucket.",
 	},
+	{
+		// A session consumer's filter a listener held rather than rebuild from a missing interest
+		// row: the ERROR a rebuild logs when the session's row is missing while the session is not
+		// gone (cmd/listener/interest_row_held.go, interestRowHeldLine). The listener logs it at
+		// the held rebuild and again each minute for each session it still holds, until a re-check
+		// from the buckets' leaders finds the row stored or the session gone, or a relay restart of
+		// the session finds the row stored on the interest bucket's leader, so the alarm stays raised
+		// while any session is held.
+		alarm:  "interest-row-held",
+		metric: "InterestRowsHeld",
+		filters: []struct{ name, pattern string }{
+			{"interest-row-held-filter", `{ $.level = "ERROR" && $.msg = "listener held a session consumer filter: the session's interest row is missing" }`},
+		},
+		description: "An Envoy listener held a session consumer's filter (`listener held a session consumer " +
+			"filter: the session's interest row is missing`): its rebuild found the session's row in " +
+			"envoy_interests missing while the session is not gone, so the consumer keeps the filter it " +
+			"had and starts no pull, skipping no followed-topic message. The line is logged at the held " +
+			"rebuild and each minute while the session stays held, so the alarm stays raised meanwhile. " +
+			"The hold ends within two heartbeats, or when the session is gone. Many sessions at once mean " +
+			"envoy_interests lost rows (a restore, an expiry, damage); during a rolling release a listener " +
+			"of the earlier build deletes the row at a deregistration, holding that session until its next " +
+			"registration, or until it is gone after an unclean stop. Read the session's registration " +
+			"errors and the interest bucket's health, and %s for the line's session_id, writer and cause.",
+	},
+	{
+		// A role handover a listener held because the replaced session has no known-session
+		// record while its subject holds unread messages: the ERROR a handover pass logs
+		// (cmd/listener/role_handover.go, handoverPendingLine) at each five-minute pass that finds
+		// the mail waiting, or whose check for it did not finish in time
+		// (cmd/listener/role_takeover.go), so the alarm stays raised while the handover is pending.
+		alarm:  "handover-pending",
+		metric: "HandoversPending",
+		filters: []struct{ name, pattern string }{
+			{"handover-pending-filter", `{ $.level = "ERROR" && $.msg = "listener held a handover: the replaced session has no known-session record" }`},
+		},
+		description: "An Envoy listener held a role handover (`listener held a handover: the replaced session " +
+			"has no known-session record`): a role claim replaced a session with no envoy_known_sessions " +
+			"record while its subject holds unread messages. Nothing verifies that both sessions are one " +
+			"principal, so the messages wait until the handover record ends or the replaced session " +
+			"registers again as the successor's principal; the successor was told once. Each five-minute " +
+			"pass that finds mail logs it again, so the alarm stays raised; mail_check \"did not finish\" " +
+			"means the pass could not read the subject in time: mail may wait, or a long subject with none " +
+			"repeats it until the record ends. Find why envoy_known_sessions lost the record, and write no " +
+			"known-session record by hand: nothing verifies that a written copy is the session's last " +
+			"registration. Read %s for the line's role, session ids, record_ends_at and mail_check.",
+	},
 }
 
 // AlarmName is the signal's alarm's logical name in a WebhookListener named name.

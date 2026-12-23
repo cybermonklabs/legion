@@ -181,7 +181,7 @@ func TestTheDeregistrationsFallbackSummarizesTheClaimsItCannotReadInOneLinePerCl
 		for _, role := range held {
 			assertRoleHolder(t, reg, role, "")
 		}
-		assertInterestMissing(t, reg, session)
+		assertInterestTopicsForSession(t, reg, session)
 		// What the line says of them: they stay in the bucket, every one of them, released by
 		// this deregistration no more than it read them.
 		scanned, err := reg.roleClaimsUntil(context.Background())
@@ -248,7 +248,7 @@ func TestTheDeregistrationsFallbackSummarizesTheClaimsItCannotReadInOneLinePerCl
 		for _, role := range held {
 			assertRoleHolder(t, reg, role, "")
 		}
-		assertInterestMissing(t, reg, session)
+		assertInterestTopicsForSession(t, reg, session)
 		scanned, err := reg.roleClaimsUntil(context.Background())
 		if err != nil {
 			t.Fatalf("list the role bucket's keys after the deregistration: %v", err)

@@ -326,9 +326,7 @@ func (rig *senderLimitRig) live(t *testing.T, sessionID string, capabilities []s
 // session that stopped leaves behind: a send to it reports a wake before anything else is decided.
 func (rig *senderLimitRig) recorded(t *testing.T, sessionID string, capabilities []string) {
 	t.Helper()
-	if err := rig.known.RecordWithin(testwait.Context(t), session.KnownSession{SessionID: sessionID, Title: "a stopped target", Capabilities: capabilities}, nil); err != nil {
-		t.Fatalf("record %s: %v", sessionID, err)
-	}
+	recordKnown(t, rig.known, session.KnownSession{SessionID: sessionID, Title: "a stopped target", Capabilities: capabilities})
 	rig.record(t, sessionID)
 }
 

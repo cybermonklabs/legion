@@ -19,7 +19,12 @@
 // (handoverFence, handoverStands), and the successor read Dispatch makes follows a chain of
 // records only through sessions that last registered as the replaced session's principal
 // (handoverSuccessors, recordedPrincipal), so a session that registers as another principal after
-// the claim is handed nothing more and answers none of the replaced session's deliveries.
+// the claim is handed nothing more and answers none of the replaced session's deliveries. A
+// replaced session the known-session bucket holds no record of is no refusal, since a record lost
+// while the session's unread messages stand would then drop those messages for good: the claim
+// route writes the record as pending (handoverPendingWarning), and its passes copy nothing, tell
+// the claimant, and page while messages wait (handoverPending), until a record shows both
+// sessions register as one principal, which an absent record never does.
 
 package main
 
@@ -33,6 +38,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -41,7 +47,9 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 )
 
@@ -63,6 +71,46 @@ import (
 // from the known-session bucket's leader and of the replaced session's subject, and one write of
 // the record each time takeoverRecordRefresh has passed.
 const handoverRecordLife = contracts.DeliveryDuplicateWindow
+
+// handoverPendingMetric counts the handover passes that log handoverPendingLine
+// (listenerDeliveryHandlerConfig.handoversPending).
+const handoverPendingMetric = "envoy_listener_handovers_pending_total"
+
+// newHandoversPending registers handoverPendingMetric on met, declared at 0 so an increase() over
+// the first pending pass sees it rise rather than a series that starts at 1.
+func newHandoversPending(met *metrics.Registry) *metrics.Counter {
+	counter := met.NewCounter(handoverPendingMetric, "Handover passes that copied nothing because the replaced session's known-session record is absent while its subject holds a message a pass would copy, or whose check for such a message did not finish, each logged at ERROR")
+	counter.Declare()
+	return counter
+}
+
+// handoverPendingLine is the ERROR a handover pass logs when it copies nothing because the
+// replaced session's known-session record is absent while that session's subject holds a message
+// the pass would copy (handoverUnread), or while the check for one did not finish; its mail_check
+// field says which (handoverMailFound, handoverMailUnfinished). The AWS listener's
+// handover-pending alarm matches it by this text (packages/envoy/infra/aws/rendering,
+// ListenerLogSignals), so it never changes on its own.
+const handoverPendingLine = "listener held a handover: the replaced session has no known-session record"
+
+// handoverMailFound and handoverMailUnfinished are the values of handoverPendingLine's mail_check
+// field: the pass's mail check found a message a pass would copy, or ran out of its time
+// (handoverMailCheckWindow) before it answered. The runbook texts quote them, so neither
+// changes on its own.
+const (
+	handoverMailFound      = "found mail"
+	handoverMailUnfinished = "did not finish"
+)
+
+// handoverMailCheckWindow bounds a pending pass's mail check (handoverUnread) on the listener's
+// clock (cfg.clk()). The check reads the replaced session's subject one message at a time, past
+// the scan bound a copying pass keeps to (keptScanBound), so a subject of many messages no pass
+// copies could hold it for the whole of the handover's window (roleKeepHandoverWindow), which the
+// passes of every record of the role and the hand-over of its kept lanes share: the pass would
+// then have no time left to write its record (takeoverRecordWindow), and the passes after it
+// none to run. Half a minute is a twentieth of that window. A check that ends on this bound pages
+// as one that found mail (handoverMailUnfinished), so a subject too long to read within it pages
+// at every sweep rather than at none.
+const handoverMailCheckWindow = 30 * time.Second
 
 // errHandoverUnrecorded wraps the failure of the handover record of a claim that landed and named
 // the session it replaces (publishHandover): a full stream, a write that went unanswered within
@@ -137,12 +185,14 @@ const handoverReadBound = roleHolderReadTimeout
 
 // handoverRefusal is the rule a claim that landed and names replaced as the session it replaces
 // (previous_session_id) is held to before the claim route writes replaced's handover record
-// (publishHandover): it answers why the claim hands nothing over, or "" where it may. The
-// claimant's credential (requestPrincipal), the claimant's last registration and replaced's last
-// registration must all name one principal, none equal to none, each registration read from the
-// known-session bucket's leader (session.KnownSessions.Read), where this listener's copy can be
-// behind a registration another listener took a moment ago. A refused claim stands and writes no
-// handover record, so nothing copies replaced's unread messages to the claimant, and replaced's
+// (publishHandover): it answers passCopies where the claim hands replaced's unread messages over,
+// passPending where the claim writes the record but the handover is pending, replaced's record
+// being absent (principalAbsent), and passRefused, with why, where the claim hands nothing over.
+// The claimant's credential (requestPrincipal), the claimant's last registration and replaced's
+// last registration must all name one principal, none equal to none, each registration read from
+// the known-session bucket's leader (session.KnownSessions.Read), where this listener's copy can
+// be behind a registration another listener took a moment ago. A refused claim stands and writes
+// no handover record, so nothing copies replaced's unread messages to the claimant, and replaced's
 // consumer keeps them for replaced itself.
 //
 // A claim names any session it likes as the one it replaces, and a handover record's passes copy
@@ -160,50 +210,54 @@ const handoverReadBound = roleHolderReadTimeout
 // which is every handover on a listener its clients reach with no credential; it may not name a
 // session that registered as a principal.
 //
-// A claim is refused where replaced's record does not say which principal replaced last
-// registered as (recordedPrincipal): a session the bucket holds no record of (principalAbsent:
-// none registered within the retention), one whose record names no principal a registration of
-// this build recorded (principalUnrecorded, whatever wrote the record so: among those writes, a
-// listener of an earlier build's, a registration as another principal that cleared it and has
-// not written its own yet, and an interest change that created it after the session registered
-// through a listener whose bucket was not open), and a store that cannot answer
-// (principalUnavailable: its bucket is not open, a listener with no known-session store at all
-// among them). The refused claim is answered 200 with a warning, and its client does not name
-// replaced again, so replaced's messages stay on its own subject. Every claim is refused its
-// handover while the bucket is not open (session.KnownSessions). What only a later claim can read
-// is the error, wrapping errHandoverUnjudged: a read the leader did not answer, and a claimant
-// whose own registration is not recorded with its principal, which its next registration writes.
+// A claim is refused where replaced's record names no principal a registration of this build
+// recorded (principalUnrecorded, whatever wrote the record so: a listener of an earlier build, or
+// a registration as another principal that cleared it and has not written its own yet), and where
+// the store cannot answer (principalUnavailable: its bucket is not open, a listener with no
+// known-session store at all among them). The refused claim is answered 200 with a warning, and
+// its client does not name replaced again, so replaced's messages stay on its own subject. Every
+// claim is refused its handover while the bucket is not open (session.KnownSessions). A replaced
+// session the bucket holds no record of (principalAbsent) is no refusal, since that record can be
+// lost while the session's unread messages stand: where the claimant's own side passes - its
+// registration recorded with the credential's principal - the handover is pending, and the claim
+// route writes the record as for an allowed one (claimHandover). Its passes copy nothing until a
+// record of replaced names the claimant's principal (passPending), so a claim that names a
+// session it does not continue reads none of that session's messages, and is told only that the
+// handover is pending and when the handover record ends (handoverPendingNotice).
+// What only a later claim can read is the error, wrapping errHandoverUnjudged: a read the leader
+// did not answer, and a claimant whose own registration is not recorded with its principal, which
+// its next registration writes.
 // Dispatch lets a session answer a delivery attempt of the session it replaced only where a
 // handover record names it and the two still register as one principal (sessionSuccessorsHandler),
 // so that reply rule is held to this one too.
-func handoverRefusal(ctx context.Context, clk clock.Timeouts, r *http.Request, known *session.KnownSessions, replaced, claimant string) (string, error) {
+func handoverRefusal(ctx context.Context, clk clock.Timeouts, r *http.Request, known *session.KnownSessions, replaced, claimant string) (string, passVerdict, error) {
 	previous, state, err := recordedPrincipal(ctx, clk, known, replaced)
 	if err != nil {
-		return "", fmt.Errorf("%w: %w", errHandoverUnjudged, err)
+		return "", passRefused, fmt.Errorf("%w: %w", errHandoverUnjudged, err)
 	}
 	switch state {
 	case principalUnavailable:
-		return knownBucketNotOpenRefusal, nil
-	case principalAbsent:
-		return fmt.Sprintf("this listener holds no record of the principal %s last registered as", replaced), nil
+		return knownBucketNotOpenRefusal, passRefused, nil
 	case principalUnrecorded:
-		return fmt.Sprintf("the record of %s names no principal that a registration through a listener of this build recorded", replaced), nil
+		return fmt.Sprintf("the record of %s names no principal that a registration through a listener of this build recorded", replaced), passRefused, nil
 	}
-	own, state, err := recordedPrincipal(ctx, clk, known, claimant)
+	own, ownState, err := recordedPrincipal(ctx, clk, known, claimant)
 	if err != nil {
-		return "", fmt.Errorf("%w: %w", errHandoverUnjudged, err)
+		return "", passRefused, fmt.Errorf("%w: %w", errHandoverUnjudged, err)
 	}
-	if state != principalRecorded {
-		return "", fmt.Errorf("%w: the registration of %s is not recorded with its principal yet", errHandoverUnjudged, claimant)
+	if ownState != principalRecorded {
+		return "", passRefused, fmt.Errorf("%w: the registration of %s is not recorded with its principal yet", errHandoverUnjudged, claimant)
 	}
 	principal := requestPrincipal(r)
 	switch {
 	case principal != own:
-		return fmt.Sprintf("this claim's credential acts for another principal than the one %s last registered as", claimant), nil
+		return fmt.Sprintf("this claim's credential acts for another principal than the one %s last registered as", claimant), passRefused, nil
+	case state == principalAbsent:
+		return "", passPending, nil
 	case principal != previous:
-		return fmt.Sprintf("this claim's credential acts for another principal than the one %s last registered as", replaced), nil
+		return fmt.Sprintf("this claim's credential acts for another principal than the one %s last registered as", replaced), passRefused, nil
 	}
-	return "", nil
+	return "", passCopies, nil
 }
 
 // knownBucketNotOpenRefusal is why handoverRefusal refuses every claim's handover on a listener
@@ -250,16 +304,31 @@ func warnKnownBucketNotOpen(logger *logging.Logger, now time.Time, sessionID str
 
 // handoverRefusedWarning is the warning a claim of role that named replaced as the session it
 // replaces is answered with when handoverRefusal refused it for why: no message of replaced is
-// handed over. A claim that took role from replaced while replaced still held it (took) says
-// which messages still move: the role's own, which replaced had not read, go to the role's
-// holder as they do for every claim that takes a role from another session (publishTakeover),
-// since they were sent to the role and not to replaced.
+// handed over, but for what a claim that took role from replaced moves (tookRoleWarning).
 func handoverRefusedWarning(role, replaced string, took bool, why string) string {
-	warning := fmt.Sprintf("no message of %s is handed over to this session: %s", replaced, why)
-	if took {
-		warning += fmt.Sprintf("; the messages of role %s that %s had not read go to the role's holder, as they do for every claim that takes a role", role, replaced)
+	return fmt.Sprintf("no message of %s is handed over to this session: %s", replaced, why) + tookRoleWarning(role, replaced, took)
+}
+
+// handoverPendingWarning is the warning a claim of role that named replaced as the session it
+// replaces is answered with when handoverRefusal found the handover pending: the claim wrote
+// replaced's handover record, but no known-session record says which principal replaced
+// registered as, so replaced's unread messages wait on its own subject, and the record's passes
+// hand them to this session only once a record shows both sessions register as one principal
+// (passPending), but for what a claim that took role from replaced moves (tookRoleWarning).
+func handoverPendingWarning(role, replaced string, took bool) string {
+	return fmt.Sprintf("the handover of the unread messages of %s to this session is pending: this listener holds no record of the principal %s last registered as, so those messages wait, and they are handed to this session only once a known-session record shows that both sessions register as one principal", replaced, replaced) +
+		tookRoleWarning(role, replaced, took)
+}
+
+// tookRoleWarning is what a handover warning adds for a claim that took role from replaced while
+// replaced still held it (took), and "" for any other: the role's own messages, which replaced had
+// not read, go to the role's holder as they do for every claim that takes a role from another
+// session (publishTakeover), since they were sent to the role and not to replaced.
+func tookRoleWarning(role, replaced string, took bool) string {
+	if !took {
+		return ""
 	}
-	return warning
+	return fmt.Sprintf("; the messages of role %s that %s had not read go to the role's holder, as they do for every claim that takes a role", role, replaced)
 }
 
 // claimHandover is the claim route's handover of replaced's unread messages to claimant, for a
@@ -274,9 +343,12 @@ func handoverRefusedWarning(role, replaced string, took bool, why string) string
 // (errHandoverUnrecorded) each leave nothing to copy replaced's messages, and the client's next
 // claim judges and writes it. A claim the rule refuses stands, writes no record and is answered
 // with the refusal as its warning, logged at INFO; took says the claim took role from replaced
-// while replaced held it, whose own messages of role move all the same (handoverRefusedWarning).
-// An edge listener writes no handover record and judges none, as its grant publishes no takeover
-// lane (natsgrant.Edge): its warning says replaced's messages stay on replaced's own subject.
+// while replaced held it, whose own messages of role move all the same (tookRoleWarning). A claim
+// the rule finds pending writes the record as an allowed one does and is answered with
+// handoverPendingWarning, logged at INFO: the record's passes page while it stays pending
+// (handoverPending). An edge listener writes no handover record and judges none, as its grant
+// publishes no takeover lane (natsgrant.Edge): its warning says replaced's messages stay on
+// replaced's own subject.
 func claimHandover(ctx context.Context, r *http.Request, d *listenerDeps, logger *logging.Logger, role, replaced, claimant string, took bool) (string, error) {
 	switch {
 	case replaced == "":
@@ -284,11 +356,11 @@ func claimHandover(ctx context.Context, r *http.Request, d *listenerDeps, logger
 	case d.delivery.edge != nil:
 		return fmt.Sprintf("this edge listener hands over no messages: the unread messages of %s stay on its own subject, and a claim through a shared listener hands them to this session", replaced), nil
 	}
-	why, err := handoverRefusal(ctx, d.clk(), r, d.known, replaced, claimant)
+	why, verdict, err := handoverRefusal(ctx, d.clk(), r, d.known, replaced, claimant)
 	switch {
 	case err != nil:
 		return "", err
-	case why != "":
+	case verdict == passRefused:
 		logger.Info("listener role claim hands over no message of the session it replaces: the rule that holds a handover to one principal refused it, for the reason logged",
 			slog.String("role", role),
 			slog.String("previous_session_id", replaced),
@@ -296,31 +368,48 @@ func claimHandover(ctx context.Context, r *http.Request, d *listenerDeps, logger
 			slog.String("reason", why))
 		return handoverRefusedWarning(role, replaced, took, why), nil
 	}
-	return "", publishHandover(ctx, *d.delivery, role, replaced, claimant)
+	if err := publishHandover(ctx, *d.delivery, role, replaced, claimant); err != nil || verdict != passPending {
+		return "", err
+	}
+	logger.Info("listener role claim wrote a pending handover of the session it replaces: no known-session record says which principal that session registered as, so the record's passes copy nothing until one shows both sessions register as one principal",
+		slog.String("role", role),
+		slog.String("previous_session_id", replaced),
+		slog.String("session_id", claimant))
+	return handoverPendingWarning(role, replaced, took), nil
 }
 
 // handoverStands is handoverRefusal's rule as a pass of previous's handover record to successor
-// holds it after the claim (handoverFence): whether the two sessions' last registrations name one
-// principal, each read from the known-session bucket's leader (recordedPrincipal), and that
-// principal. A session that registers as another principal once the claim landed - a person who
-// resumes an agent's session, say - is then no longer the same principal's, and nothing more of
-// previous's is copied to successor. A session the bucket holds no record of, and one whose
-// principal nobody recorded, stands for no handover. A read that did not answer is the error, for
-// the caller to try again, and so is a store that cannot answer (principalUnavailable): a pass on a
-// listener that can read no principal ends there without setting its record back (setBack), and a
-// later pass, on a listener that can read them, judges it again.
-func handoverStands(ctx context.Context, clk clock.Timeouts, known *session.KnownSessions, previous, successor string) (string, bool, error) {
+// holds it after the claim (handoverFence): passCopies where the two sessions' last registrations
+// name one principal, each read from the known-session bucket's leader (recordedPrincipal), with
+// that principal; passPending where the bucket holds no record of previous (principalAbsent), so
+// no record shows which principal previous registered as; and passRefused otherwise. A session
+// that registers as another principal once the claim landed - a person who resumes an agent's
+// session, say - is then no longer the same principal's, and nothing more of previous's is copied
+// to successor; nor is anything while previous's principal is one nobody recorded, or while the
+// bucket holds no record of successor. A read that did not answer is the error, for the caller to
+// try again, and so is a store that cannot answer (principalUnavailable): a pass on a listener
+// that can read no principal ends there without setting its record back (setBack), and a later
+// pass, on a listener that can read them, judges it again.
+func handoverStands(ctx context.Context, clk clock.Timeouts, known *session.KnownSessions, previous, successor string) (string, passVerdict, error) {
 	principal, state, err := recordedPrincipal(ctx, clk, known, previous)
 	switch {
 	case err != nil:
-		return "", false, err
+		return "", passRefused, err
 	case state == principalUnavailable:
-		return "", false, fmt.Errorf("read the principal %s last registered as: %w", previous, session.ErrKnownSessionsUnavailable)
+		return "", passRefused, fmt.Errorf("read the principal %s last registered as: %w", previous, session.ErrKnownSessionsUnavailable)
+	case state == principalAbsent:
+		return "", passPending, nil
 	case state != principalRecorded:
-		return "", false, nil
+		return "", passRefused, nil
 	}
 	other, state, err := recordedPrincipal(ctx, clk, known, successor)
-	return principal, state == principalRecorded && other == principal, err
+	switch {
+	case err != nil:
+		return "", passRefused, err
+	case state != principalRecorded || other != principal:
+		return principal, passRefused, nil
+	}
+	return principal, passCopies, nil
 }
 
 // handoverFence is the gate a pass of previous's handover record to successor holds itself to
@@ -347,11 +436,12 @@ type handoverFence struct {
 	judged    bool
 }
 
-// judge is the fence's verdict now: passWaits while previous is live, passRefused while the two
-// sessions do not last register as one principal - after the pass's first passCopies, as the
-// principal that judge read - and passCopies otherwise. A read that did not answer, and a
-// known-session store that cannot answer (handoverStands), is the error, which ends the pass for
-// the next one to judge again.
+// judge is the fence's verdict now: passWaits while previous is live, passPending while the
+// known-session bucket holds no record of previous, passRefused while the two sessions do not
+// last register as one principal - after the pass's first passCopies, as the principal that judge
+// read - and passCopies otherwise. A read that did not answer, and a known-session store that
+// cannot answer (handoverStands), is the error, which ends the pass for the next one to judge
+// again.
 func (f *handoverFence) judge(ctx context.Context) (passVerdict, error) {
 	live, err := sessionLiveNow(ctx, f.cfg, f.previous)
 	if err != nil {
@@ -360,15 +450,137 @@ func (f *handoverFence) judge(ctx context.Context) (passVerdict, error) {
 	if live {
 		return passWaits, nil
 	}
-	principal, stands, err := handoverStands(ctx, f.cfg.clk(), f.cfg.known, f.previous, f.successor)
-	if err != nil {
+	principal, verdict, err := handoverStands(ctx, f.cfg.clk(), f.cfg.known, f.previous, f.successor)
+	switch {
+	case err != nil:
 		return passCopies, err
-	}
-	if !stands || (f.judged && principal != f.principal) {
+	case verdict != passCopies:
+		return verdict, nil
+	case f.judged && principal != f.principal:
 		return passRefused, nil
 	}
 	f.principal, f.judged = principal, true
 	return passCopies, nil
+}
+
+// handoverPending is what a pass of previous's handover record of role to successor does when it
+// copies nothing because the known-session bucket holds no record of previous (passPending) and
+// does not finish the record (runTakeoverPass's setBack). It tells successor that the handover is
+// pending (handoverPendingNotice, through cfg.publishDeadLetter) whether or not any message of
+// previous waits, so the notice says nothing of what previous was sent; the stream stores it at
+// the first such pass and drops each later one as a duplicate. at is the pass's time, which the
+// notice is issued at, and endsAt the record's end, which it names. Where previous's own subject
+// holds a message the pass would copy (handoverUnread), it also logs handoverPendingLine at ERROR,
+// naming endsAt, and counts it (cfg.handoversPending), at every such pass, so a claim that named
+// a session never sent anything, or an id no session had, or one whose subject holds only
+// messages no pass copies, pages nobody. A check that runs out of its time
+// (handoverMailCheckWindow) before it answers is logged and counted as one that found mail, its
+// mail_check saying it did not finish, since the part of the subject it did not read can hold
+// mail. A notice the stream did not store, and a read that failed otherwise, is the error, for
+// the next pass to try again; the line is logged and counted whether the notice stored or not.
+func handoverPending(ctx context.Context, cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord, successor string, at, endsAt time.Time) error {
+	notice, msgID := handoverPendingNotice(record.Previous, successor, at, endsAt)
+	var told error
+	if err := cfg.publishDeadLetter(ctx, notice.Topic, notice, msgID); err != nil {
+		told = fmt.Errorf("tell %s that the handover of %s's messages is pending: %w", successor, record.Previous, err)
+	}
+	check, cancel := clock.WithShownTimeout(cfg.clk(), ctx, handoverMailCheckWindow)
+	unread, err := handoverUnread(check, cfg, record)
+	// The check's own deadline ended it where its context ended and the pass's did not.
+	unfinished := err != nil && check.Err() != nil && ctx.Err() == nil
+	cancel()
+	mailCheck := handoverMailFound
+	switch {
+	case unfinished:
+		mailCheck = handoverMailUnfinished
+	case err != nil:
+		return errors.Join(told, err)
+	case !unread:
+		return told
+	}
+	cfg.logger.Error(handoverPendingLine,
+		slog.String("role", record.Role),
+		slog.String("previous_session_id", record.Previous),
+		slog.String("session_id", successor),
+		slog.String("record_ends_at", endsAt.UTC().Format(time.RFC3339)),
+		slog.String("mail_check", mailCheck))
+	cfg.handoversPending.Inc()
+	return told
+}
+
+// handoverUnread reports whether the replaced session of record, a handover record, holds on its
+// own agent subject a message a pass of record would copy, read from where such a pass starts
+// (floorStart): past the floor of that session's consumer, else past the floor recorded when that
+// consumer was deleted, else from the subject's first message, without waiting for the record's
+// own start (takeoverStart), which a set-back pass resets. Each message is judged by the rule a
+// pass copies by (takenMessage): a direct message to the session, or a role message stored within
+// its keep window before the record's base time (takeoverBase) or later. It reads on to the first
+// such message or the subject's end, past the scan bound a pass copies within (keptScanBound), and
+// keeps no place between passes: mail behind any number of messages no pass copies pages at every
+// pending pass, and a read that stopped at a bound would page for none of it, or, counted as mail,
+// page for a subject that holds none. Its caller bounds it (handoverMailCheckWindow).
+func handoverUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord) (bool, error) {
+	next, _, err := floorStart(ctx, cfg, record.Previous)
+	if err != nil {
+		return false, err
+	}
+	agent := contracts.LegacyAgentSubject(record.Previous)
+	base := takeoverBase(record)
+	stall := cfg.takeoverFaults.faults().mailCheckRead
+	for {
+		if stall != nil {
+			if err := stall(ctx, record.Previous); err != nil {
+				return false, err
+			}
+		}
+		message, err := cfg.client.NextStoredMessage(ctx, agent, next)
+		switch {
+		case errors.Is(err, nats.ErrMsgNotFound):
+			return false, nil
+		case err != nil:
+			return false, fmt.Errorf("read %s after %d: %w", agent, next, err)
+		}
+		if _, kind := takenMessage(message, record, true, base); kind != takenNone {
+			return true, nil
+		}
+		next = message.Sequence + 1
+	}
+}
+
+// handoverPendingNotice is the message a pending handover pass of previous to successor tells
+// successor by (handoverPending), issued at at, the pass's time, and the message id it is
+// published under. Like a kept copy's dead letter (keptRoleDeadLetter), it is a stored envelope
+// from source envoy on successor's own agent subject, with no source_session, so successor's host
+// shows it as a message from Envoy. Its dedupe key and its message id are both
+// envoy.handover-pending.<previous>.<successor>, so the stream holds one notice for each pair
+// however many passes and listeners send it within its duplicate window, and its event id and
+// source event id are that key's (keyedEventID). Its text says the handover is pending and why,
+// that any message previous did not read waits until a known-session record shows both sessions
+// register as one principal, and when the handover record ends: endsAt, the record's base time
+// plus its life (runTakeoverPass), in UTC, after which no pass hands anything over. It reads the
+// same whether or not any message waits, and names no message, sender, count or summary: an
+// absent record gives successor no access to what previous was sent, nor to whether it was sent
+// anything.
+func handoverPendingNotice(previous, successor string, at, endsAt time.Time) (contracts.Envelope, string) {
+	key := "envoy.handover-pending." + previous + "." + successor
+	text := strings.Join([]string{
+		"The handover to you of the messages of session " + previous + " is pending.",
+		"Envoy has no record of the principal that " + previous + " registered as, so Envoy cannot confirm that you and " + previous + " are the same principal.",
+		"Any message that " + previous + " did not read waits. Envoy hands such messages to you only when a record of " + previous + " shows that you and " + previous + " are the same principal.",
+		"The record of this handover ends at " + endsAt.UTC().Format(time.RFC3339) + ". After it ends, Envoy hands you no message of " + previous + ".",
+	}, "\n")
+	eventID := keyedEventID(key)
+	return contracts.Envelope{
+		EventID:        eventID,
+		Source:         "envoy",
+		SourceEventID:  eventID,
+		Topic:          contracts.LegacyAgentSubject(successor),
+		DedupeKey:      key,
+		IssuedAt:       at.UnixMilli(),
+		PayloadSummary: "The handover to you of the messages of session " + previous + " is pending.",
+		Payload:        text,
+		TraceID:        id.New(),
+	}, key
 }
 
 // principalRecord is what the known-session bucket's leader answers of the principal a session
@@ -381,15 +593,13 @@ const (
 	// cannot read whether it holds a record of the session (session.ErrKnownSessionsUnavailable),
 	// so every claim is refused its handover. A nil store never opens the bucket.
 	principalUnavailable principalRecord = iota
-	// principalAbsent: the bucket holds no record of the session, none registered within the
-	// retention.
+	// principalAbsent: the bucket holds no record of the session: none registered within the
+	// retention, or its record was lost.
 	principalAbsent
 	// principalUnrecorded: the session's record names no principal a registration of this build
-	// recorded (session.KnownSession.PrincipalRecorded), whatever wrote the record so: among those
-	// writes, a listener of an earlier build's, a registration as another principal that had it
-	// cleared and has not written its own, and a write that is no registration
-	// (session.KnownSessions.RecordWithin) creating the record of a session whose registration
-	// found the bucket not open.
+	// recorded (session.KnownSession.PrincipalRecorded), whatever wrote the record so: a listener
+	// of an earlier build, or a registration as another principal that had it cleared and has not
+	// written its own.
 	principalUnrecorded
 	// principalRecorded: a registration of this build recorded the principal, none included.
 	principalRecorded

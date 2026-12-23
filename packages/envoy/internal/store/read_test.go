@@ -39,14 +39,29 @@ func (g *gate) pass(through func()) {
 }
 
 // holdingCache is the registry's cache with a test's gates in front of its hooks: the next apply
-// of a key a test holds, and the next read's completion, wait for the test. A completion held is a
-// read that has delivered every record and has not yet swept, the moment a list during a read sees.
+// of a key a test holds, the next read's beginning, and the next read's completion, wait for the
+// test. A beginning held is a read whose watch has moved the watcher's epoch onto a new handle
+// while the copy still reads under the old one. A completion held is a read that has delivered
+// every record and has not yet swept, the moment a list during a read sees.
 type holdingCache struct {
 	kvwatch.Cache
 	mu         sync.Mutex
 	applies    map[string]*gate
+	begin      *gate
 	completion *gate
 	afterSweep func()
+}
+
+func (c *holdingCache) BeginRead(read kvwatch.Read) {
+	c.mu.Lock()
+	g := c.begin
+	c.begin = nil
+	c.mu.Unlock()
+	if g == nil {
+		c.Cache.BeginRead(read)
+		return
+	}
+	g.pass(func() { c.Cache.BeginRead(read) })
 }
 
 func (c *holdingCache) Apply(entry kvwatch.Entry, read kvwatch.Read) {
@@ -87,6 +102,15 @@ func (c *holdingCache) holdApply(t *testing.T, key string) *gate {
 		c.applies = map[string]*gate{}
 	}
 	c.applies[key] = g
+	return g
+}
+
+// holdBegin holds the next read's beginning.
+func (c *holdingCache) holdBegin(t *testing.T) *gate {
+	g := newGate(t)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.begin = g
 	return g
 }
 
@@ -551,5 +575,71 @@ func TestAPlannedWriteThatWouldStoreNothingIsRefusedWhenTheRowMoved(t *testing.T
 	}
 	if want := []string{added, kept}; !slices.Equal(stored.Topics, want) {
 		t.Fatalf("the row after the refused write holds %v, want %v: a refused write stores nothing", stored.Topics, want)
+	}
+}
+
+// A removal whose cache answers the session's row at a fence of 0 stores nothing over a bucket
+// that holds no row of the session. The fence is 0 between a watch that moved the watcher onto a
+// recreated bucket and that watch's read beginning (kvwatch.Copy.FenceFor), while the copy still
+// holds the old bucket's row: a write at revision 0 creates the key, so a removal written there
+// would store a row no registration wrote, the old row less the topics removed. The removal reads
+// the row from the stream's leader instead, which holds none. Rows: a removal of every topic, and
+// of one of two.
+func TestARemovalOverACacheFencedAtZeroStoresNoRow(t *testing.T) {
+	t.Parallel()
+	for _, removal := range []struct {
+		name   string
+		topics []string
+	}{
+		{"every_topic", nil},
+		{"one_topic", []string{"notifications.a"}},
+	} {
+		t.Run(removal.name, func(t *testing.T) {
+			t.Parallel()
+			conn, cleanup := connectNATS(t)
+			defer cleanup()
+			reg, held, _ := rebuiltRegistry(t, conn, kvwatch.WithStreamProbeInterval(0))
+			reg.watcher.Start()
+			waitFor(t, reg.watcher.Following)
+			const sessionID = "ses_removal_fenced_at_zero"
+			if _, err := reg.Upsert(Interest{SessionID: sessionID, MachineID: "m1"}, []string{"notifications.a", "notifications.b"}); err != nil {
+				t.Fatalf("upsert %s: %v", sessionID, err)
+			}
+			waitForMatches(t, reg, "the watcher to deliver "+sessionID+"'s row", "m1", "notifications.a", 1)
+			js, err := conn.JetStream(testnats.MaxWait(t))
+			if err != nil {
+				t.Fatalf("jetstream: %v", err)
+			}
+			if err := js.DeleteKeyValue(bus.InterestBucket); err != nil {
+				t.Fatalf("delete the interest bucket: %v", err)
+			}
+			recreated := testnats.RecreateKeyValue(t, js, &natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Replicas: 1, Storage: natsgo.FileStorage})
+			begin := held.holdBegin(t)
+			rewatched := make(chan error, 1)
+			go func() { rewatched <- reg.Rewatch(context.Background(), conn) }()
+			testwait.Receive(t, "the watch onto the recreated bucket to reach its read's beginning", begin.reached)
+			reg.mu.RLock()
+			_, epoch := reg.watcher.Handle()
+			fence := reg.cache.FenceFor(epoch, sessionID)
+			_, cached := reg.cache.Get(sessionID)
+			reg.mu.RUnlock()
+			if fence != 0 || !cached {
+				t.Fatalf("UNKNOWN: the cache holds %s's row %t at fence %d, not the old row at 0, so the case tests nothing", sessionID, cached, fence)
+			}
+			if _, err := reg.Remove(testwait.Context(t), sessionID, removal.topics, RoleReleaseAuthority{Force: true}, nil); err != nil {
+				t.Errorf("the removal of %v from %s answered %v", removal.topics, sessionID, err)
+			}
+			if entry, err := recreated.Get(sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
+				stored := "nothing"
+				if entry != nil {
+					stored = string(entry.Value())
+				}
+				t.Errorf("after the removal the recreated bucket holds %s for %s (%v), want no row: no registration wrote one", stored, sessionID, err)
+			}
+			begin.open()
+			if err := testwait.Receive(t, "Rewatch to return once its read began", rewatched); err != nil {
+				t.Fatalf("Rewatch: %v", err)
+			}
+		})
 	}
 }

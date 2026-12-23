@@ -119,7 +119,7 @@ func TestTheDeregistrationSweepLeavesEveryClaimAnotherSessionHolds(t *testing.T)
 		if holder := holderOf(reg, ownWrite); holder != "" {
 			t.Fatalf("the view still names %q the holder of %s after its release", holder, ownWrite)
 		}
-		assertInterestMissing(t, reg, session)
+		assertInterestTopicsForSession(t, reg, session)
 	})
 
 	// Sequential: the parent's registry and its gated watcher, as above.
@@ -148,7 +148,7 @@ func TestTheDeregistrationSweepLeavesEveryClaimAnotherSessionHolds(t *testing.T)
 		if entry.Revision() != revision {
 			t.Fatalf("%s's claim is at revision %d after the deregistration, want the %d %s wrote", takenBefore, entry.Revision(), revision, otherHolder)
 		}
-		assertInterestMissing(t, reg, session)
+		assertInterestTopicsForSession(t, reg, session)
 	})
 
 	// Sequential: the parent's registry and its gated watcher, as above.
@@ -175,7 +175,7 @@ func TestTheDeregistrationSweepLeavesEveryClaimAnotherSessionHolds(t *testing.T)
 			t.Fatalf("the sweep made %d Deletes on %s, want the one it lost", deletes, takenDuring)
 		}
 		assertRoleHolder(t, reg, takenDuring, otherHolder)
-		assertInterestMissing(t, reg, session)
+		assertInterestTopicsForSession(t, reg, session)
 	})
 }
 
@@ -291,7 +291,7 @@ func TestTheSweepsThatReadFromOneScanKeepAClaimTakenUnderTheirDelete(t *testing.
 		}
 		assertTheNewHoldersClaimStands(t, rawRoles, taken, takenRevision())
 		assertRoleHolder(t, reg, unchanged, "")
-		assertInterestMissing(t, reg, session)
+		assertInterestTopicsForSession(t, reg, session)
 	})
 }
 
@@ -350,7 +350,7 @@ func TestTheDeregistrationSweepFreesOnlyTheClaimsTheDeregisteringProcessHolds(t 
 	}
 	assertRoleHolder(t, reg, held, session)
 	assertRoleHolder(t, reg, unnamed, session)
-	assertInterestMissing(t, reg, session)
+	assertInterestTopicsForSession(t, reg, session)
 
 	// The holder's own process, through the same route the second one used: its claim is freed
 	// at the deregistration rather than left to the reaper, and the claim that names no process
@@ -364,5 +364,5 @@ func TestTheDeregistrationSweepFreesOnlyTheClaimsTheDeregisteringProcessHolds(t 
 	}
 	assertRoleHolder(t, reg, held, "")
 	assertRoleHolder(t, reg, unnamed, session)
-	assertInterestMissing(t, reg, session)
+	assertInterestTopicsForSession(t, reg, session)
 }

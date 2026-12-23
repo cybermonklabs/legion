@@ -447,13 +447,13 @@ func TestAStoredOldFormTopicIsCountedEachTimeTheRowIsReadIntoTheFilter(t *testin
 	if err != nil {
 		t.Fatalf("open a counting registry: %v", err)
 	}
-	rig.deps.consumers.storedFilterWrite(context.Background(), counting, sessionID, "the test's write")
+	rig.deps.consumers.storedFilterWrite(context.Background(), counting, rig.deps.sessions, sessionID, "the test's write")
 	if got := counter.counted(); !slices.Equal(got, []string{"interest"}) {
 		t.Fatalf("a write of the stored row's filter counted %q, want one interest", got)
 	}
 	deps := *rig.deps
 	deps.registry = counting
-	if _, finding, _ := rig.deps.consumers.registeredTarget(context.Background(), &deps, sessionID, 0); finding != registeredTargetBuilt {
+	if _, finding, _ := rig.deps.consumers.registeredTarget(context.Background(), &deps, sessionID, 0, repairAfterRegistration); finding != registeredTargetBuilt {
 		t.Fatalf("the repair's target = %v, want it built", finding)
 	}
 	if got := counter.counted(); !slices.Equal(got, []string{"interest", "interest"}) {

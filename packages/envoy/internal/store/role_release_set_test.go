@@ -18,7 +18,6 @@ import (
 	"slices"
 	"testing"
 
-	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -39,13 +38,17 @@ func bucketClaims(t *testing.T, reg *Registry) []string {
 	return claims
 }
 
-// assertNoInterestRecord fails the test unless the interest bucket itself holds no record for
-// sessionID, which a deregistration deletes. The bucket is read and not the registry, whose
-// interest cache a case may have stopped (stopInterestCache).
-func assertNoInterestRecord(t *testing.T, rig *repairRig, sessionID string) {
+// assertInterestRecordEmptied fails the test unless the interest bucket itself holds sessionID's
+// record with no topics, which a deregistration leaves. The bucket is read and not the registry,
+// whose interest cache a case may have stopped (stopInterestCache).
+func assertInterestRecordEmptied(t *testing.T, rig *repairRig, sessionID string) {
 	t.Helper()
-	if _, err := rig.interests.Get(sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
-		t.Fatalf("the interest bucket's read of %s's record answered %v, want ErrKeyNotFound: the deregistration deletes it", sessionID, err)
+	entry, err := rig.interests.Get(sessionID)
+	if err != nil {
+		t.Fatalf("the interest bucket's read of %s's record answered %v, want its record with no topics: the deregistration empties it", sessionID, err)
+	}
+	if row, err := boundInterest(sessionID, entry.Value()); err != nil || len(row.Topics) != 0 {
+		t.Fatalf("the interest bucket holds %s's record as %+v (%v), want its record with no topics", sessionID, row, err)
 	}
 }
 
@@ -95,7 +98,7 @@ func TestAReleaseSetFreesAClaimTheCopyLostWithOneReadPerRole(t *testing.T) {
 	if left := bucketClaims(t, rig.reg); len(left) != 0 {
 		t.Fatalf("the role bucket still holds %v after the deregistration, want neither of %s's claims", left, holder)
 	}
-	assertNoInterestRecord(t, rig, holder)
+	assertInterestRecordEmptied(t, rig, holder)
 }
 
 // c-release-under-a-refusing-view. A session holds two claims and its interest record names the
@@ -147,7 +150,7 @@ func TestAReleaseUnderARefusingViewFreesEveryClaim(t *testing.T) {
 		if len(after) != 0 {
 			t.Fatalf("the role bucket still holds %v after the deregistration, want neither of %s's claims", after, holder)
 		}
-		assertInterestMissing(t, reg, holder)
+		assertInterestTopicsForSession(t, reg, holder)
 		return scans
 	}
 

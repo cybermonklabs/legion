@@ -129,7 +129,7 @@ func newReapHeartbeatRig(t *testing.T, chunked bool) *reapHeartbeatRig {
 	if chunked {
 		topics = kvchunktest.Topics("reap", 4000)
 	}
-	if err := r.known.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_reap_heartbeat", Title: "record kept after the entry", Topics: topics}, nil); err != nil {
+	if err := register(t, r.known, KnownSession{SessionID: "ses_reap_heartbeat", Title: "record kept after the entry", Topics: topics}); err != nil {
 		t.Fatal(err)
 	}
 	if chunked {

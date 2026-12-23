@@ -397,7 +397,7 @@ func TestTheDeregistrationSweepReadsOnlyTheClaimsItsSessionHoldsFromALargeRoleBu
 		}
 		assertRoleBucketCalls(t, counting, roles)
 		assertBucketKeptOnlyTheOtherClaims(t, reg, roles)
-		assertInterestMissing(t, reg, session)
+		assertInterestTopicsForSession(t, reg, session)
 	})
 
 	// Sequential: the parent's registry and bucket, as above.
@@ -414,7 +414,7 @@ func TestTheDeregistrationSweepReadsOnlyTheClaimsItsSessionHoldsFromALargeRoleBu
 		// at two rather than doubling.
 		assertRoleBucketCalls(t, counting, roles)
 		assertBucketKeptOnlyTheOtherClaims(t, reg, roles)
-		assertInterestMissing(t, reg, session)
+		assertInterestTopicsForSession(t, reg, session)
 	})
 
 	// Acceptance criterion A1 for the degraded path, and the stronger control the case it
@@ -475,7 +475,7 @@ func TestTheDeregistrationSweepReadsOnlyTheClaimsItsSessionHoldsFromALargeRoleBu
 			}
 		}
 		assertBucketKeptOnlyTheOtherClaims(t, cold, roles)
-		assertInterestMissing(t, cold, session)
+		assertInterestTopicsForSession(t, cold, session)
 	})
 
 	// Acceptance criterion A1 for the role claim reaper, over the same fixture: a pass is one
@@ -598,7 +598,7 @@ func TestTheDeregistrationSweepsFallbackGoesPastAClaimItCannotReadAndFailsOnOneI
 		for _, role := range held {
 			assertRoleHolder(t, reg, role, "")
 		}
-		assertInterestMissing(t, reg, session)
+		assertInterestTopicsForSession(t, reg, session)
 		// The line is the only record that a claim was left unread, so it must name which: an
 		// operator reading it has no other way to tell the role apart from the thousands the
 		// scan did read. It is one summary line for the whole sweep rather than one per claim,

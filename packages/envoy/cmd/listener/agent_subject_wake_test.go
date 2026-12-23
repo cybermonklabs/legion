@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -332,27 +333,25 @@ type aloneListener struct {
 }
 
 // awaitInterest waits until listener's interest cache, which GET /v1/interests/ lists, holds a row
-// for sessionID naming machineID, or holds no row for it when machineID is "". The durable's
-// handler reads that cache to tell a session another listener's row names, whose message it
-// acknowledges at once, from one it decides itself (agentSubjectNeedsDelivery).
+// for sessionID naming machineID, or holds no row for it that names a listener when machineID is
+// "": none at all, or the row with no topics a deregistration leaves (store.Interest.Owner). The
+// durable's handler reads that cache to tell a session another listener's row names, whose message
+// it acknowledges at once, from one it decides itself (agentSubjectNeedsDelivery).
 func (l *aloneListener) awaitInterest(t *testing.T, sessionID, machineID string) {
 	t.Helper()
 	what := fmt.Sprintf("listener %s's interest cache to hold a row of %s naming %q", l.name, sessionID, machineID)
 	if machineID == "" {
-		what = fmt.Sprintf("listener %s's interest cache to hold no row of %s", l.name, sessionID)
+		what = fmt.Sprintf("listener %s's interest cache to hold no row of %s that names a listener", l.name, sessionID)
 	}
 	testwait.Until(t, what, func() (string, bool) {
 		status, body := callListener(t, l.port, http.MethodGet, "/v1/interests/", "")
-		var rows []struct {
-			SessionID string `json:"session_id"`
-			MachineID string `json:"machine_id"`
-		}
+		var rows []store.Interest
 		if status != http.StatusOK || json.Unmarshal([]byte(body), &rows) != nil {
 			return fmt.Sprintf("%d %s", status, body), false
 		}
 		for _, row := range rows {
 			if row.SessionID == sessionID {
-				return "a row naming " + row.MachineID, row.MachineID == machineID
+				return fmt.Sprintf("a row naming %q with topics %q", row.MachineID, row.Topics), row.Owner() == machineID
 			}
 		}
 		return "no row", machineID == ""
@@ -1182,9 +1181,10 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		unowned(t, sessionID)
 	})
 
-	// Row e: the session stops and deregisters, so neither listener holds its record or a row,
-	// and each listener sends the message's first delivery back for the wait. The session
-	// registers again during the wait: the row asks for the next deliveries only once both
+	// Row e: the session stops and deregisters, so neither listener holds its record or a row that
+	// names a listener (the deregistration leaves the row with no topics), and each listener sends
+	// the message's first delivery back for the wait. The session registers again during the wait:
+	// the row asks for the next deliveries only once both
 	// listeners hold the new record and B's row names A, so each reads it. B, whose row names A,
 	// acknowledges the message; A holds it for the session's consumer, which the session's
 	// registration started at the floor its stop recorded, so below the message, and at the

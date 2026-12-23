@@ -366,15 +366,16 @@ func TestALostWriteAnswersA503ThatDeployedClientsReadAsABusOutage(t *testing.T) 
 			store.ErrInterestTopicsNotRemoved)
 	})
 	t.Run("roles-set/ErrInterestTopicsNotMerged", func(t *testing.T) {
+		// The claim merges its role's lane topic only into a row the claimant registered.
 		d := registered(t)
+		subscribed(t, d, "notifications.team.example")
 		raceInterestWrites(t, d.registry, 0)
 		busOutage(t, post(roleSetHandler(d, "test-machine", logger), "/v1/roles/set", claim), store.ErrInterestTopicsNotMerged)
 	})
 	t.Run("roles-set/ErrInterestTopicsNotRemoved", func(t *testing.T) {
 		// A claim naming if_claim_revision makes one try, so the claim another session lands first
 		// leaves it unwritten, and its rollback removes the role's lane topic from the claimant's
-		// row. The merge that wrote the topic in is spared, and the row keeps another topic, so the
-		// rollback writes the row rather than deleting it.
+		// row. The merge that wrote the topic in is spared.
 		d := registered(t)
 		subscribed(t, d, "notifications.team.example")
 		raceInterestWrites(t, d.registry, 1)

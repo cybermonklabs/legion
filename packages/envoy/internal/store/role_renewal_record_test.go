@@ -654,7 +654,7 @@ func TestEachActReadsTheRecordInBothDirections(t *testing.T) {
 					if stored := storedRoleClaim(t, rig.reg, role); !reflect.DeepEqual(stored, claimed) {
 						t.Fatalf("the claim is now %+v, want it as the store held it, %+v: the store gives the role to %q", stored, claimed, storeHolder)
 					}
-					assertNoInterestRecord(t, rig, holder)
+					assertInterestRecordEmptied(t, rig, holder)
 				})
 			}
 		})
@@ -688,7 +688,7 @@ func TestEachActReadsTheRecordInBothDirections(t *testing.T) {
 					if stored := storedRoleClaim(t, rig.reg, role); stored.Revision != 0 {
 						t.Fatalf("the claim is now %+v, want it released: the store gave the session the role", stored)
 					}
-					assertNoInterestRecord(t, rig, holder)
+					assertInterestRecordEmptied(t, rig, holder)
 				})
 			}
 		})
@@ -817,7 +817,7 @@ func TestTheActHoldsOnAFailedRead(t *testing.T) {
 
 	// A deregistration whose claim read fails frees nothing and fails, leaving the claim and the
 	// interest record for the caller's retry; with the read working it releases the claim and
-	// deletes the record.
+	// empties the record.
 	t.Run("release", func(t *testing.T) {
 		t.Parallel()
 		const (
@@ -840,7 +840,7 @@ func TestTheActHoldsOnAFailedRead(t *testing.T) {
 					if err != nil || stored.Revision != 0 {
 						t.Fatalf("with the claim read working the deregistration answered %v and left the claim %+v, want no error and the claim released", err, stored)
 					}
-					assertNoInterestRecord(t, rig, holder)
+					assertInterestRecordEmptied(t, rig, holder)
 					return
 				}
 				if !errors.Is(err, errClaimReadFailed) {
@@ -857,9 +857,9 @@ func TestTheActHoldsOnAFailedRead(t *testing.T) {
 	})
 
 	// A registration naming a controller notice lane whose claim read fails is refused before
-	// anything is stored: the plan the listener filters the session's consumer on, the plan made
-	// again after a conflict and the merging write each return the read's error, naming the
-	// role, and the bucket holds the session's row at the revision it held before. The copy names
+	// anything is stored: the plan the listener filters the session's consumer on and the plan made
+	// again after a conflict each return the read's error, naming the role, and the bucket holds
+	// the session's row at the revision it held before. The copy names
 	// the session, so only the claim record refuses. With the read working the same registration
 	// plans the lane and stores it.
 	t.Run("controller lane", func(t *testing.T) {
@@ -899,10 +899,6 @@ func TestTheActHoldsOnAFailedRead(t *testing.T) {
 					},
 					"PlanInterestAfterConflict": func() error {
 						_, err := rig.reg.PlanInterestAfterConflict(ctx, holder, requested)
-						return err
-					},
-					"UpsertWithin": func() error {
-						_, err := rig.reg.UpsertWithin(ctx, Interest{SessionID: holder, MachineID: "m1"}, requested, nil)
 						return err
 					},
 				} {

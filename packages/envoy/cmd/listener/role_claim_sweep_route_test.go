@@ -372,12 +372,12 @@ func TestBothDeregistrationRoutesAnswerInsideTheRouteBudgetOverARoleBucketOfFive
 					t.Fatalf("%s is still held by %q after %s deregistered; want it unclaimed", role, holder, testCase.sessionID)
 				}
 			}
-			// The interests are gone with the claims: a request naming no topic removes the whole
-			// record, which the route reports as the 404 a session with no record earns.
+			// The interests are gone with the claims: a request naming no topic removes every one,
+			// which leaves the session's record with no topics.
 			readBack := httptest.NewRecorder()
 			mux.ServeHTTP(readBack, httptest.NewRequest(http.MethodGet, "/v1/interests/"+testCase.sessionID, nil))
-			if readBack.Code != http.StatusNotFound {
-				t.Fatalf("GET /v1/interests/%s after the deregistration: status %d, body %s; want 404, the record removed",
+			if readBack.Code != http.StatusOK || !strings.Contains(readBack.Body.String(), `"topics":[]`) {
+				t.Fatalf("GET /v1/interests/%s after the deregistration: status %d, body %s; want 200 with topics [], the record emptied",
 					testCase.sessionID, readBack.Code, readBack.Body.String())
 			}
 		})
@@ -554,12 +554,12 @@ func TestADeregistrationOnARoleClaimViewThatCannotBeServedCostsOneScanAndNotARea
 				role, claim.HolderSessionID, sessionID, "ses_holder_of_"+role)
 		}
 	}
-	// The interests are gone with the claims: a request naming no topic removes the whole record,
-	// which the route reports as the 404 a session with no record earns.
+	// The interests are gone with the claims: a request naming no topic removes every one, which
+	// leaves the session's record with no topics.
 	readBack := httptest.NewRecorder()
 	mux.ServeHTTP(readBack, httptest.NewRequest(http.MethodGet, "/v1/interests/"+sessionID, nil))
-	if readBack.Code != http.StatusNotFound {
-		t.Fatalf("GET /v1/interests/%s after the deregistration: status %d, body %s; want 404, the record removed",
+	if readBack.Code != http.StatusOK || !strings.Contains(readBack.Body.String(), `"topics":[]`) {
+		t.Fatalf("GET /v1/interests/%s after the deregistration: status %d, body %s; want 200 with topics [], the record emptied",
 			sessionID, readBack.Code, readBack.Body.String())
 	}
 }
