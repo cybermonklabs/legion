@@ -69,8 +69,7 @@ func stopOnce(ctx context.Context, pool *store.Pool, id, login, reason string) e
 	}
 	defer tx.Rollback(ctx)
 	var state string
-	if err := store.TryRow(ctx, tx, func(row pgx.Row) error { return row.Scan(&state) },
-		`select r.state from going_runs r where `+visibleRun+` for no key update`, id, login, kept.Seconds()); err != nil {
+	if err := tx.QueryRow(ctx, `select r.state from going_runs r where `+visibleRun+` for no key update`, id, login, kept.Seconds()).Scan(&state); err != nil {
 		return err
 	}
 	if Ended(state) {
