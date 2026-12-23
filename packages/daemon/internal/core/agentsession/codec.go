@@ -7,11 +7,11 @@ import (
 	"unicode/utf8"
 )
 
-// EncodeState is a checkpoint's core_state: the encoding internal/core/leancodec writes and the
-// Lean copy reads (an int64 as 8 bytes little-endian, a bool as one byte, a length as an unsigned
+// EncodeState writes a checkpoint's core_state in the format the Lean copy reads:
+// an int64 as 8 bytes little-endian, a bool as one byte, a length as an unsigned
 // varint, a string as its length and UTF-8 bytes, a list as its length and elements, a struct as
-// its fields in declaration order, and an enum as its value in an int64), so the copy loads a
-// checkpoint's own bytes. Every string must be UTF-8, or Init refuses the state.
+// its fields in declaration order, and an enum as its value in an int64.
+// Every string must be UTF-8, or Init refuses the state.
 func EncodeState(s State) []byte {
 	var w writer
 	w.int64(s.Seq)

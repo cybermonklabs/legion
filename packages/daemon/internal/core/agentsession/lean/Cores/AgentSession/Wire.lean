@@ -1,5 +1,5 @@
 import Cores.AgentSession.Types
-import Cores.Codec
+import Cores.AgentSessionCodec
 
 /-!
 # `AgentSession.Wire`: the byte encoding of the core's types

@@ -1,0 +1,55 @@
+load("//bazel/go:defs.bzl", "all_files")
+load("//bazel/sh:defs.bzl", "harness_test")
+load(":cores.bzl", "lean_cores")
+
+all_files(exclude = [".lake/**"])
+
+# The archive and runtime for linked test binaries. Ordinary Go builds use the empty target.
+label_flag(
+    name = "link",
+    build_setting_default = ":no_link",
+    visibility = ["//packages/daemon/internal/core/agentsession:__subpackages__"],
+)
+
+cc_library(name = "no_link")
+
+exports_files(
+    ["entries/step-agentsession.json"],
+    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
+)
+
+filegroup(
+    name = "modules_inputs",
+    srcs = glob([
+        "Cores/**/*.lean",
+        "entries/*.json",
+    ]) + ["modules.bzl"],
+    visibility = ["//packages/daemon/internal/core/agentsession/lean/leancores:__pkg__"],
+)
+
+_COMPARE_TEST = "//packages/daemon/internal/core/agentsession/leancopy:leancopy_test"
+
+lean_cores(
+    go_tests = [
+        _COMPARE_TEST,
+        "//packages/daemon/internal/core/agentsession/leancopy/leanlink:leanlink_test",
+    ],
+    compare_test = _COMPARE_TEST,
+)
+
+harness_test(
+    name = "entry_test_test",
+    size = "small",
+    src = "entry-test.test.sh",
+    data = ["entry-test.sh"],
+)
+
+harness_test(
+    name = "compare_test",
+    size = "small",
+    src = "compare.test.sh",
+    data = [
+        "compare.sh",
+        "//bazel/sh:deadline.sh",
+    ],
+)

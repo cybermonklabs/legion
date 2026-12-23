@@ -3,18 +3,19 @@
 # LEANCORES reads the entries and verdicts. Only the explicit fuzz command uses FUZZ_BINARY,
 # the coverage-instrumented Go test binary. compare.sh supplies the test environment for bazel run.
 #
-# Binaries run from a writable copy of their runfiles, linked with the entry's Lean archive.
-# LEGION_LEAN_BUILT points theorem checks at Bazel's prebuilt Lean modules.
-# go tool test2json converts the Go test binaries' output to events for leancores verdict.
+# The Go binaries run from a writable copy of their runfiles, with the entry's Lean archive linked.
 # - entry: run the named tests with fixed seeds and require a pass for each file in the checked-in
-#   fuzz corpus, without generating new inputs. Check the packages and the entry's deadline.
+#   fuzz corpus, without generating new inputs.
 # - harness: the binaries run, and `leancores verdict` holds them to the harness's go.packages.
-# - fixed-seed: run the Go binaries except their TestLean_ tests, comparing <count> seeds from
-#   <base> and replaying the checked-in fuzz corpus. Run <test> at <base> with LEANCOMPARE_PLANT=1;
-#   the control must report the planted difference.
-# - seeded: skip TestLean_ and compare seeds from this run's clock (or LEANCOPY_SEED) for
-#   LEANCOPY_DURATION (default 20m), or compare LEANCOPY_COUNT seeds. Save failing seeds in
-#   failures.txt (LEANCOPY_FAILURES).
+# - fixed-seed: the fixed-seed test: the binaries but their TestLean_ tests over the seeds from
+#   <base> to <base>+<count>-1 (LEANCOPY_SEED, LEANCOPY_COUNT), which must all agree, with every
+#   fuzz target's corpus (testdata/fuzz/<target>/, where a finding of a run target is kept); then
+#   the control: <test>, the core's seed comparison, over <base> alone with LEANCOMPARE_PLANT=1,
+#   which plants one difference, must report it.
+# - seeded: the fresh-seed comparison, the run target <core>_seeded_compare: the binaries but their
+#   TestLean_ tests over seeds from this run's clock (LEANCOPY_SEED, unless given) for 20 minutes
+#   (LEANCOPY_DURATION, unless given or LEANCOPY_COUNT is); the seeds that fail are kept in
+#   failures.txt in the outputs directory (LEANCOPY_FAILURES).
 # - fuzz: the fuzz run target <core>_fuzz_compare: the entry's fuzz target for 30 minutes
 #   (LEANCOMPARE_FUZZTIME, unless given) with four workers; a failing input is kept in the outputs
 #   directory.
@@ -75,8 +76,8 @@ if [ "$mode" = entry ] && ((limit_seconds != deadline)); then
   exit 1
 fi
 
-# Copy the Lean project and any module builds, then each binary's package runfiles without
-# the binary itself. Go needs a writable package directory to save new fuzz inputs.
+# The runfiles tree of the binaries, in real files: the Lake project with its modules' builds,
+# writable, where lake keeps its lock, and each binary's package directory without the binary.
 root=$TEST_TMPDIR/runfiles
 mkdir -p "$root/_main/$lean_package"
 cp -RL "$TEST_SRCDIR/_main/$lean_package/." "$root/_main/$lean_package/"
@@ -113,8 +114,12 @@ if [ "$mode" != harness ]; then
   ((${#corpus[@]})) || { echo "FAIL: no checked-in replay corpus for $fuzz_package/$fuzz_target" >&2; exit 1; }
 fi
 
-# Run the binaries in parallel, as go test does. Keep Bazel's report path for this wrapper, and
-# set LEGION_LEAN_EXPECTED=1 so tests fail rather than skip if the Lean copy did not link.
+# Each binary at once, as go test runs packages at once; a TestLean_ test's lake build waits on
+# another's lock in the one project copy. The run's own environment, but for the runfiles root the
+# binary changes to its package's directory of (TEST_SRCDIR, as Bazel runs it), and no report of
+# its own (XML_OUTPUT_FILE: the target's test.xml is this script's). LEGION_LEAN_EXPECTED=1 tells
+# each binary that this run expects its Lean copy (leanlink.Expected), so a comparison in a binary
+# linked without it fails instead of skipping.
 events=$TEST_TMPDIR/events
 mkdir -p "$events"
 remaining=$((deadline - ($(date +%s) - start)))
@@ -130,7 +135,6 @@ run_binary() { # <binary> <index of the binary of its package> <output name> <ar
     env -u XML_OUTPUT_FILE -u RUNFILES_MANIFEST_FILE -u LEANCOPY_SEED -u LEANCOPY_DURATION \
       -u LEANCOPY_COUNT -u LEANCOPY_FAILURES -u LEANCOMPARE_PLANT \
       TEST_SRCDIR="$root" RUNFILES_DIR="$root" LEGION_LEAN_EXPECTED=1 \
-      LEGION_LEAN_BUILT="$root/_main/$lean_package" \
       GO_TEST_RUN_FROM_BAZEL=1 GO_TEST_WRAP=0 "${run_env[@]}" "$TEST_SRCDIR/$binary" \
       -test.timeout="${remaining}s" "$@" > "$events/$name.out" 2>&1
   ) || status=$?
@@ -285,7 +289,7 @@ case $mode in
     found=$(differences_in "$failures")
     for seed in $found; do echo "difference at seed $seed (LEANCOPY_SEED=$seed LEANCOPY_COUNT=1 runs it again)" >&2; done
     if [ "$mode" = fixed-seed ]; then
-      if [ "$first" != "$fixed_base" ] || ((count != fixed_count)); then
+      if ((count != fixed_count || first != fixed_base)); then
         echo "FAIL: $id: the seed comparison reported $count seeds from $first, not the $fixed_count from $fixed_base this test fixes" >&2
         failed=1
       fi
@@ -308,7 +312,7 @@ case $mode in
     # No arithmetic on a range of no seed: its first seed is LEANCOPY_SEED as given, which may be
     # no number at all.
     last=$first
-    ((count == 0)) || printf -v last '%u' "$((first + count - 1))"
+    ((count == 0)) || last=$((first + count - 1))
     report "$count" "$(wc -w <<< "$found")" "$first" "$last"
     ;;
   fuzz)
@@ -316,31 +320,24 @@ case $mode in
     read -r status < "$events/fuzz.status" || status=1
     seed=none differences=0
     if ((status != 0)); then
-      IFS= read -r byte_input < <(sed -n 's/^.*: leancopy fuzz input: \(\[\]byte(".*")\)$/\1/p' "$events/fuzz.out") || true
-      if [ -z "$byte_input" ]; then
-        seed=$(sed -n '/--- FAIL/,$p' "$events/fuzz.out" | grep -E -o -m 1 'seed [0-9]+' | grep -o '[0-9]*$' || true)
-        seed=${seed:-none}
-      fi
-      # Go does not write a corpus file for a failing f.Add input. Keep its reported
-      # value so it can be replayed alongside any corpus file the engine did write.
-      if [ -n "$byte_input" ] || [ "$seed" != none ] ||
+      seed=$(sed -n '/--- FAIL/,$p' "$events/fuzz.out" | grep -E -o -m 1 'seed [0-9]+' | grep -o '[0-9]*$' || true)
+      seed=${seed:-none}
+      # A difference is an input the engine kept or a seed a comparison named. A run that failed
+      # with neither (its timeout, a crash before it fuzzed) failed, and found no difference.
+      if [ "$seed" != none ] ||
         grep -q -e 'Failing input written to ' -e 'failure while testing seed corpus entry: ' "$events/fuzz.out" 2> /dev/null; then
         differences=1
-        if [ -n "$byte_input" ]; then
-          mkdir -p "$outputs/$fuzz_target"
-          printf 'go test fuzz v1\n%s\n' "$byte_input" > "$outputs/$fuzz_target/seed-bytes"
-        elif [ "$seed" != none ]; then
+        # The failing seed as the corpus file that makes it a fixed seed, kept beside any input the
+        # engine wrote: Go writes no file for a failing f.Add entry, so without this the run would
+        # keep nothing to commit.
+        if [ "$seed" != none ]; then
           mkdir -p "$outputs/$fuzz_target"
           printf 'go test fuzz v1\nuint64(%s)\n' "$seed" > "$outputs/$fuzz_target/seed-$seed"
         fi
-        if [ -n "$byte_input" ]; then
-          echo "difference on a byte input: add $outputs/$fuzz_target/seed-bytes to $fuzz_package/testdata/fuzz/$fuzz_target to replay it" >&2
-        else
-          n=${seed/#none/<n>}
-          kept="it kept no input"
-          [ -z "$(ls -A "$outputs/$fuzz_target" 2> /dev/null)" ] || kept="its input is kept in $outputs/$fuzz_target"
-          echo "difference at seed $seed: $kept; as a fixed seed it is the file $fuzz_package/testdata/fuzz/$fuzz_target/seed-$n holding 'go test fuzz v1' and 'uint64($n)'" >&2
-        fi
+        n=${seed/#none/<n>}
+        kept="it kept no input"
+        [ -z "$(ls -A "$outputs/$fuzz_target" 2> /dev/null)" ] || kept="its input is kept in $outputs/$fuzz_target"
+        echo "difference at seed $seed: $kept; as a fixed seed it is the file $fuzz_package/testdata/fuzz/$fuzz_target/seed-$n holding 'go test fuzz v1' and 'uint64($n)'" >&2
       else
         echo "FAIL: $id: the fuzz run exited $status and kept no failing input, so it failed without finding a difference" >&2
       fi
