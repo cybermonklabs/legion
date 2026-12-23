@@ -1,6 +1,41 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# The end of the Bazel test's budget, LEGION_BUN_BUDGET_END_MS in epoch milliseconds, which every
+# wait of @legion/test-fixtures/deadline under `bun test` ends by where its row's guard ends later:
+# a run still going at Bazel's TERM is a TIMEOUT that names no wait. It is the end of the test's
+# Bazel timeout, LEGION_TEST_END (bazel/sh/test-path.sh), less the margin, since a service test's
+# servers, this copy, the install and $BUN_RUNNER_BEFORE all spend the budget before `bun test`
+# starts, and the TEST_TIMEOUT this script reads may already be lowered by them; from this script's
+# start plus TEST_TIMEOUT where that end is missing or not whole seconds. It is exported once, so
+# `bun test`, a script's `bun test` and each `--parallel` worker read one moment rather than count
+# from their own starts. An earlier end already set wins: deadline.sh's LEGION_DEADLINE_END comes
+# before Bazel's TERM when the target has a deadline, and an outer runner's end bounds this run too.
+# Only this repository's scripts write those two, so a value that is not whole digits is refused.
+# The margin is deadline.sh's 5 s lead. It covers Bazel's start of the test to its first line, a
+# wait's throw to this script's exit, and the whole seconds of LEGION_TEST_END, rounded down.
+budget_margin_ms=5000
+if [ -n "${TEST_TIMEOUT:-}" ]; then
+  if [[ ${LEGION_TEST_END:-} =~ ^[0-9]+$ ]]; then
+    budget_end=$((10#$LEGION_TEST_END * 1000 - budget_margin_ms))
+  else
+    # Whole seconds: macOS's date has no %N.
+    budget_end=$(($(date +%s) * 1000 + TEST_TIMEOUT * 1000 - budget_margin_ms))
+  fi
+  for name in LEGION_DEADLINE_END LEGION_BUN_BUDGET_END_MS; do
+    outer=${!name:-}
+    [ -n "$outer" ] || continue
+    if ! [[ $outer =~ ^[0-9]+$ ]]; then
+      echo "runner.sh: $name is $outer, not a whole number" >&2
+      exit 2
+    fi
+    outer=$((10#$outer))
+    if [ "$name" = LEGION_DEADLINE_END ]; then outer=$((outer * 1000)); fi
+    if [ "$outer" -lt "$budget_end" ]; then budget_end=$outer; fi
+  done
+  export LEGION_BUN_BUDGET_END_MS=$budget_end
+fi
+
 bun="$TEST_SRCDIR/$1"
 deps_manifest=$2
 directory=$3

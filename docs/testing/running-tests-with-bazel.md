@@ -25,6 +25,7 @@ A test finds the host's programs on the caller's `PATH` and runs under a `HOME` 
 A mise shim (a link to mise under a tool's name) run under a test's `HOME`, from below Bazel's output base, which on Linux is by default inside the caller's real `HOME`, refuses the caller's own mise config as untrusted, and a test on a developer's machine that ran one would fail where CI's passes.
 So `.bazelrc` runs every test under one program, `--run_under=//bazel/sh:test_path` (`bazel/sh/test-path.sh`), which takes each directory of mise shims off that `PATH` before the test starts.
 Each name is then answered by the real program elsewhere on `PATH`, such as an install directory `mise activate` put there; a `PATH` of shims alone leaves a test the host's programs, and a `PATH` with no shims, as on CI, reaches the test as it is.
+Before it filters `PATH`, it exports the end of the test's Bazel timeout, `LEGION_TEST_END` in epoch seconds, where no value is set yet ([What a Bun test's waits end by under Bazel](#what-a-bun-tests-waits-end-by-under-bazel)).
 
 `//packages/envoy:go_vet_linux` runs the full untagged `go vet ./...` with the declared Go SDK on Linux.
 It keeps the analysis that native `go test` ran before each package's tests; rules_go's `go_test` runs no vet.
@@ -144,6 +145,17 @@ Go's alarm runs only inside `m.Run`: it starts there and stops when `m.Run` retu
 So a hang in a TestMain's own work before `testwait.Run` (its setup) or after `m.Run` returns (its teardown) gets no alarm.
 For that work, the shared `testwait` package, which every TestMain links through `testwait.Run`, arms in each test binary that `deadline.sh` runs a watchdog that prints every goroutine's stack 2 s past `LEGION_DEADLINE_END`, 3 s before the TERM, after a line that starts `testwait: the test binary still runs`, and leaves the binary running on to the TERM.
 A `testwait` wait in that work (`InMain`, and the connects `storetest` bounds by `testwait.MainGiveUpAt`) gives up 30 s before the `-timeout` deadline counted from the process's start, naming what it waited for.
+
+## What a Bun test's waits end by under Bazel
+
+`bazel/bun/runner.sh` exports `LEGION_BUN_BUDGET_END_MS`, the end of the test's budget in epoch milliseconds: the end of the test's Bazel timeout less a margin of 5 s, or an earlier end already set (`deadline.sh`'s `LEGION_DEADLINE_END`, or an outer runner's).
+An earlier end that is not whole digits fails the test with exit 2 and a line that names the variable and its value: only this repository's scripts write either.
+The end of the timeout is `LEGION_TEST_END`, epoch seconds that `bazel/sh/test-path.sh` (`.bazelrc`'s `--run_under`, the first process of every test) exports where no value is set yet: its start plus Bazel's own `TEST_TIMEOUT`, which rules_itest's svcinit later lowers for a service test by the seconds its servers took to start.
+Where that value is empty or not whole seconds, the runner counts `TEST_TIMEOUT` from its own start, before its copy, its install and `$BUN_RUNNER_BEFORE`.
+It exports the end once, so `bun test`, a script's `bun test` and each `--parallel` worker read one moment.
+Each wait of `@legion/test-fixtures/wait`, and `turnsUntil`, ends at the earlier of that end and its row's guard less the guard's margin, and its failure names which of the two it was ([A Bun test waits for its fact, and its command sets its one guard](a-bun-test-waits-for-its-fact-and-its-command-sets-its-one-guard.md)).
+Bazel's TERM at `TEST_TIMEOUT` ends a run as a `TIMEOUT` that names no wait, and a small target has 60 s under CI's `--test_timeout=60,300,900,4200`, much less than a guard of several minutes.
+A wait that does not go through `@legion/test-fixtures/deadline` (an `await` of its own, a timer) reads none of it.
 
 ## Tests that start containers
 

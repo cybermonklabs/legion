@@ -1,5 +1,24 @@
-load("//bazel/bun:defs.bzl", "bun_script_test")
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+
+# The deadline a wait of ./wait ends by under Bazel: the earlier of its row's guard and the end of
+# the Bazel test's budget that bazel/bun/runner.sh exports (deadline.test.ts). The modules import
+# only one another, node: and bun:, so the run needs no install.
+bun_test(
+    name = "bun_test_deadline",
+    size = "small",
+    srcs = ["src/deadline.test.ts"],
+    bun_args = [
+        "--timeout",
+        "30000",
+        "--preload",
+        "./src/row-deadline.ts",
+        "src/deadline.test.ts",
+    ],
+    data = [":srcs"],
+    install = False,
+    script = None,
+)
 
 bun_script_test(
     name = "typecheck",

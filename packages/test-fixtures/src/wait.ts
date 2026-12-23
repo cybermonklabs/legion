@@ -8,7 +8,8 @@ import { type Deadline, deadlineFor } from "./deadline";
 // A command whose rows wait here loads the row-deadline preload
 // (`--preload @legion/test-fixtures/row-deadline`). It marks the start of each row, the end of
 // each row's body, the end of each row and the start of a run. The deadline (`./deadline`) is
-// the newest mark plus the command's `--timeout`, less a margin of `max(1000 ms, guard / 20)`.
+// the newest mark plus the command's `--timeout`, less a margin of `max(1000 ms, guard / 20)`,
+// or under Bazel the end of the test's budget (`LEGION_BUN_BUDGET_END_MS`) where that comes first.
 // This applies to each wait in a row and to waits in a `beforeAll` or a row's first `afterEach`.
 // Without the preload, a wait counts from its own start and its failure says so. Outside `bun test`
 // (a proof's Bun driver) the deadline is `LEGION_PROOF_DEADLINE_MS`. With neither, a wait refuses
@@ -91,10 +92,10 @@ export async function span(ms: number, why: string, ...extra: never[]): Promise<
 
 /**
  * Milliseconds left before the current deadline, 0 once it has passed, and at most the longest
- * delay a timer takes, so it can be handed to one: under `bun test --timeout 0` there is no
- * deadline, and that is what it returns. Between two readings that no mark and no row guard
- * separate, it never rises: with no row-deadline preload it is the guard less the margin at every
- * reading (`Deadline`'s `left`).
+ * delay a timer takes, so it can be handed to one: under `bun test --timeout 0` outside Bazel
+ * there is no deadline, and that is what it returns. Between two readings that no mark and no row
+ * guard separate, it never rises: with no row-deadline preload and the guard binding, it is the
+ * guard less the margin at every reading (`Deadline`'s `left`).
  */
 export function timeLeft(...extra: never[]): number {
   refuseExtra("timeLeft()", extra);

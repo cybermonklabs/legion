@@ -6,6 +6,11 @@ import { existsSync, readFileSync } from "node:fs";
 /** Bun's own `--timeout` when a `bun test` command line sets none (`bun test --help`). */
 const BUN_DEFAULT_GUARD_MS = 5_000;
 
+/** The end of the Bazel test run's budget, in epoch milliseconds: the end of the test's Bazel
+ *  timeout less a margin, which `bazel/bun/runner.sh` exports once, so `bun test` and each of its
+ *  `--parallel` workers read one moment. */
+const BUDGET_VARIABLE = "LEGION_BUN_BUDGET_END_MS";
+
 export interface Runner {
   /** Whether the process is `bun test`, or one of the workers `bun test --parallel` starts. */
   readonly inBunTest: boolean;
@@ -14,10 +19,11 @@ export interface Runner {
 }
 
 export interface Deadline {
-  /** The moment on `performance.now()`'s clock; Infinity under `bun test --timeout 0`. */
+  /** The moment on `performance.now()`'s clock; Infinity under `bun test --timeout 0` outside
+   *  Bazel. */
   readonly at: number;
-  /** The milliseconds from the wait's start to `at`: with no mark, exactly the guard less the
-   *  margin, since the wait's own start is then the mark. */
+  /** The milliseconds from the wait's start to `at`: with no mark and the guard binding, exactly
+   *  the guard less the margin, since the wait's own start is then the mark. */
   readonly left: number;
   readonly source: string;
 }
@@ -209,6 +215,45 @@ function alarmAfter(ms: number): Alarm {
 
 let markAlarm: Alarm | undefined;
 
+/** The Bazel test run's budget, as this process read it from `BUDGET_VARIABLE`. */
+interface Budget {
+  /** The variable's value: a read of another value (a test's) arms an alarm of its own. */
+  readonly raw: string;
+  /** The end on `performance.now()`'s clock. */
+  readonly at: number;
+  readonly source: string;
+  readonly alarm: Alarm;
+}
+
+let budget: Budget | undefined;
+
+/**
+ * The Bazel test run's budget, or undefined where `BUDGET_VARIABLE` is unset (outside Bazel). Its
+ * alarm is armed when a value is first read, which for the runner's value is this module's load:
+ * no row holds the fake clock yet, which would hold `performance.now()` too.
+ */
+function bazelBudget(): Budget | undefined {
+  const raw = process.env[BUDGET_VARIABLE];
+  if (raw === undefined || raw === "") return undefined;
+  if (budget?.raw === raw) return budget;
+  const end = new Date(Number(raw));
+  if (!/^[0-9]+$/.test(raw) || Number.isNaN(end.getTime())) {
+    throw new Error(`${BUDGET_VARIABLE} is ${JSON.stringify(raw)}, not epoch milliseconds`);
+  }
+  const at = end.getTime() - performance.timeOrigin;
+  budget = {
+    raw,
+    at,
+    source:
+      `at the end of the Bazel test's budget, ${end.toISOString()} ` +
+      `(${BUDGET_VARIABLE}, which bazel/bun/runner.sh exports)`,
+    alarm: alarmAfter(at - performance.now()),
+  };
+  return budget;
+}
+
+bazelBudget();
+
 export function markRow(): void {
   rowGuardMs = undefined;
   newestMark = performance.now();
@@ -221,8 +266,10 @@ export function markRow(): void {
  * The row's deadline as a wait under Bun's fake clock reads it (`./fake-clock`'s `turnsUntil`):
  * whether it has passed in real time, a promise that resolves when it does, and the words a
  * failure says that with. It is the newest mark's deadline, which the mark armed in real time when
- * it was taken, before the row's fake clock stood still; with no mark it counts from the call.
- * Under `bun test --timeout 0` it never passes. Outside `bun test` no fake clock runs, so it throws.
+ * it was taken, before the row's fake clock stood still. With no mark the guard counts from the
+ * call, and the Bazel budget's own alarm, armed in real time at this module's load, ends the wait
+ * if it passes first; the words name the alarm that passed first. Under `bun test --timeout 0`
+ * outside Bazel it never passes. Outside `bun test` no fake clock runs, so it throws.
  */
 export function realTimeDeadline(caller: string): {
   readonly passed: () => boolean;
@@ -233,11 +280,79 @@ export function realTimeDeadline(caller: string): {
   if (!runner.inBunTest) {
     throw new Error(`${caller} waits on Bun's fake clock, which only \`bun test\` runs`);
   }
-  const { at, source } = deadlineFor(newestMark ?? 0, caller);
   const never = new Promise<void>(() => undefined);
-  if (!Number.isFinite(at)) return { passed: () => false, reached: never, source };
-  const alarm = newestMark === undefined ? alarmAfter(at) : markAlarm;
-  return { passed: () => alarm?.passed === true, reached: alarm?.reached ?? never, source };
+  if (newestMark !== undefined) {
+    const { at, source } = deadlineFor(newestMark, caller);
+    if (!Number.isFinite(at)) return { passed: () => false, reached: never, source };
+    const alarm = markAlarm;
+    return { passed: () => alarm?.passed === true, reached: alarm?.reached ?? never, source };
+  }
+  const guarded = guardDeadline(0, runner.guardMs);
+  const guardAlarm = Number.isFinite(guarded.at) ? alarmAfter(guarded.at) : undefined;
+  const bound = bazelBudget();
+  if (bound === undefined) {
+    return {
+      passed: () => guardAlarm?.passed === true,
+      reached: guardAlarm?.reached ?? never,
+      source: guarded.source,
+    };
+  }
+  const budgetSource = budgetDeadline(bound, guarded, 0).source;
+  let first: string | undefined;
+  void bound.alarm.reached.then(() => {
+    first ??= budgetSource;
+  });
+  void guardAlarm?.reached.then(() => {
+    first ??= guarded.source;
+  });
+  return {
+    passed: () => bound.alarm.passed || guardAlarm?.passed === true,
+    reached: Promise.race([bound.alarm.reached, guardAlarm?.reached ?? never]),
+    get source() {
+      return first ?? (bound.alarm.passed ? budgetSource : guarded.source);
+    },
+  };
+}
+
+interface GuardDeadline extends Deadline {
+  /** The guard's words, for a deadline the Bazel budget sets before it. */
+  readonly guard: string;
+}
+
+/** The deadline the row's guard alone sets, for a wait that starts at `start`. */
+function guardDeadline(start: number, commandGuardMs: number): GuardDeadline {
+  const guard = rowGuardMs ?? commandGuardMs;
+  if (guard === 0) {
+    return {
+      at: Number.POSITIVE_INFINITY,
+      left: Number.POSITIVE_INFINITY,
+      source: "with no deadline (bun test --timeout 0)",
+      guard: "the row's guard, none under bun test --timeout 0",
+    };
+  }
+  const kind = rowGuardMs !== undefined ? "useRowGuard" : "bun test --timeout";
+  const margin = Math.max(1_000, guard / 20);
+  const counted =
+    newestMark === undefined
+      ? ", counted from the wait's own start because no row-deadline preload took a mark"
+      : "";
+  const at = (newestMark ?? start) + guard - margin;
+  return {
+    at,
+    // With no mark the wait counts from its own start, so its time left is exactly the guard
+    // less the margin: `at - start` would land a rounding step either side of it.
+    left: newestMark === undefined ? guard - margin : at - start,
+    source: `${margin} ms before the row's guard of ${guard} ms (${kind})${counted}`,
+    guard: `the row's guard of ${guard} ms (${kind}) less its margin of ${margin} ms`,
+  };
+}
+
+function budgetDeadline(bound: Budget, guarded: GuardDeadline, start: number): Deadline {
+  return {
+    at: bound.at,
+    left: bound.at - start,
+    source: `${bound.source}, before ${guarded.guard}`,
+  };
 }
 
 /**
@@ -247,36 +362,19 @@ export function realTimeDeadline(caller: string): {
  * Under `bun test` it is the newest mark plus the command's guard, less a margin of
  * `max(1000 ms, guard / 20)` in which the wait's failure is reported and the row's own cleanups
  * run before Bun's timeout would fire. With no mark (no row-deadline preload) the wait's own start
- * is the mark. Outside `bun test` it is `LEGION_PROOF_DEADLINE_MS`, epoch milliseconds that a
- * proof's script sets for its Bun drivers, and with neither there is no deadline to end by, so it
- * throws.
+ * is the mark. Under Bazel it is the end of the test's budget instead where that comes first,
+ * `LEGION_BUN_BUDGET_END_MS`, so the wait's failure is reported before Bazel's TERM ends the run
+ * as a timeout that names no wait. Outside `bun test` it is `LEGION_PROOF_DEADLINE_MS`, epoch
+ * milliseconds that a proof's script sets for its Bun drivers, and with neither there is no
+ * deadline to end by, so it throws.
  */
 export function deadlineFor(start: number, caller: string): Deadline {
   runner ??= runnerFrom(ownCommandLine(), declaredGuardMs);
   if (runner.inBunTest) {
-    const guard = rowGuardMs ?? runner.guardMs;
-    if (guard === 0) {
-      return {
-        at: Number.POSITIVE_INFINITY,
-        left: Number.POSITIVE_INFINITY,
-        source: "with no deadline (bun test --timeout 0)",
-      };
-    }
-    const margin = Math.max(1_000, guard / 20);
-    const counted =
-      newestMark === undefined
-        ? ", counted from the wait's own start because no row-deadline preload took a mark"
-        : "";
-    const at = (newestMark ?? start) + guard - margin;
-    return {
-      at,
-      // With no mark the wait counts from its own start, so its time left is exactly the guard
-      // less the margin: `at - start` would land a rounding step either side of it.
-      left: newestMark === undefined ? guard - margin : at - start,
-      source:
-        `${margin} ms before the row's guard of ${guard} ms ` +
-        `(${rowGuardMs !== undefined ? "useRowGuard" : "bun test --timeout"})${counted}`,
-    };
+    const guarded = guardDeadline(start, runner.guardMs);
+    const bound = bazelBudget();
+    if (bound === undefined || bound.at >= guarded.at) return guarded;
+    return budgetDeadline(bound, guarded, start);
   }
   const proof = process.env["LEGION_PROOF_DEADLINE_MS"];
   if (proof === undefined || proof === "") {

@@ -1,4 +1,6 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")
+load(":defs.bzl", "bun_test")
 
 exports_files(
     [
@@ -25,6 +27,47 @@ fi
 cp -L "$$work/node_modules/typescript/lib/typescript.js" $@
 """,
     visibility = ["//visibility:public"],
+)
+
+# The end of the Bazel test's budget the runner exports (budget-end.test.ts): the end of the
+# test's timeout that bazel/sh/test-path.sh exports, less the margin; from the runner's own start
+# where that end is empty (which test-path.sh keeps, as it keeps every value already set) or no
+# whole seconds; and, where an earlier end is already set, that one (deadline.sh's
+# LEGION_DEADLINE_END, here 1 s past the epoch).
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = ["budget-end.test.ts"],
+        env = env,
+        install = False,
+        script = None,
+    )
+    for name, env in [
+        ("budget_end_test", {}),
+        ("budget_end_empty_test", {
+            "BUDGET_END_FROM": "runner",
+            "LEGION_TEST_END": "",
+        }),
+        ("budget_end_invalid_test", {
+            "BUDGET_END_FROM": "runner",
+            "LEGION_TEST_END": "soon",
+        }),
+        ("budget_end_outer_test", {
+            "BUDGET_END_WANT": "1000",
+            "LEGION_DEADLINE_END": "1",
+        }),
+    ]
+]
+
+# runner.sh's budget end outside Bazel (runner-budget.test.sh): from LEGION_TEST_END, also under a
+# TEST_TIMEOUT that rules_itest's svcinit lowered, from the runner's start in whole seconds under a
+# date with no %N, and the refusal of an outer end that is not whole digits, which no bun_test can
+# show, since the runner then fails.
+harness_test(
+    name = "runner_budget_test",
+    src = "runner-budget.test.sh",
+    data = ["runner.sh"],
 )
 
 all_files()
