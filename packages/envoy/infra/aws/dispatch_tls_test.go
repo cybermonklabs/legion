@@ -58,6 +58,7 @@ func TestDispatchDatabaseTlsRequiresWhereNoRootCovers(t *testing.T) {
 
 func TestDispatchDatabaseTlsRequireKeepsPostgresScripts(t *testing.T) {
 	children := dispatchTLSChildren(t, "db.cluster-abc123.us-west-2.rds.amazonaws.com", "require")
+	require.Contains(t, dispatchTLSURL(t, children), "?sslmode=require")
 	for task, command := range map[string]string{"dispatch-restore-task": "psql", "dispatch-backup-task": "pg_dump"} {
 		containers := containerDefinitions(t, children, task)
 		script := containers[0]["command"].([]any)[0].(string)
