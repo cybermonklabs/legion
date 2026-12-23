@@ -32,15 +32,6 @@ func (e *Engine) closeRoot(ctx context.Context, tx pgx.Tx, fact intake.CloseRoot
 	return intake.Result{}, e.leave(ctx, tx, *root, "done", "its root architect (close_root)")
 }
 
-// CloseRootRefusal is the refusal the root architect's close_root fact meets as the daemon records
-// its root now, nil where the close is taken, and nil for an issue it does not record: the fences
-// every architect's request meets (requestRefusal), then the hold of a root for its plan's
-// unrecorded needs (sinksHeldCallOn, on the plan it reads once for the hold and the held root's
-// branches alike), as the fact meets them in the same order (Engine.apply), then every refusal of
-// closeRoot, read and never written, so the close_root route judges a close in a read-only
-// transaction before it writes anything in Dispatch, and the fact judges it again in its own. So a
-// root so held is answered PLAN_SINKS_HELD before its branches are read (api's refusedBeforeRead)
-// and never a refusal of its open worker or pull request.
 func (e *Engine) CloseRootRefusal(ctx context.Context, tx pgx.Tx, fact intake.CloseRoot) (*intake.Refusal, error) {
 	root, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || root == nil {
@@ -93,14 +84,14 @@ func (e *Engine) closeRootRefusal(ctx context.Context, tx pgx.Tx, root record.Is
 	}
 	if beneath := record.OpenBeneath(root, members); len(beneath) > 0 {
 		hold := acceptanceHold{code: signOffChildInWorkflow, names: strings.Join(beneath, ", ")}
-		refusal, _ := hold.refusal(actCloseRoot, root.Key, "")
+		refusal, _ := hold.refusal(root.Key)
 		return refusal.Refusal, nil
 	}
 	held, err := e.acceptanceHeldOver(ctx, tx, root, members)
 	if err != nil {
 		return nil, err
 	}
-	if refusal, refuses := held.refusal(actCloseRoot, root.Key, ""); refuses {
+	if refusal, refuses := held.refusal(root.Key); refuses {
 		return refusal.Refusal, nil
 	}
 	return unread, nil

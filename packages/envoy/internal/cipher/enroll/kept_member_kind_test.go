@@ -17,17 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// TestWhileDispatchCannotBeAskedAPersonKeptFullEnrolls is Create's member-kind rule on a Dispatch
-// client that keeps each answer in the service's own store (projectaccess.Client.Keep), as the
-// broker's does. While Dispatch answers, ines's machine login enrolls and outsider's, a restricted
-// member's, enrolls nothing; that client keeps both answers. Dispatch then goes down, and a client
-// of a broker process restarted since reads the kept kinds: ines's login enrolls again, with one
-// WARN line and one count labelled full, while outsider's, kept restricted, and uma's, never read,
-// enroll nothing (*projectaccess.MemberKindUncheckable, which the API answers 503
-// MEMBER_KIND_UNCHECKABLE), counted restricted and none.
-//
-// Control: a client with no keeper refuses ines's enrollment while Dispatch is down, so the outage
-// is real. The fault: MemberKind not reading the kept kind; ines's enrollment is refused.
 // If this test fails because it is brittle, delete it.
 func TestWhileDispatchCannotBeAskedAPersonKeptFullEnrolls(t *testing.T) {
 	const (

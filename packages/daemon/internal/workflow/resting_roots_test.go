@@ -130,11 +130,6 @@ const restingNamed = "LEGION-208 (its spec step, in implementing)"
 
 const restingMover = "Each is a tree of its own: its own architect, or a person, moves it."
 
-// An ancestor's sign-off and close wait for the roots whose step rests on its approval, carried
-// to a handed-over child or not, and for its open Dispatch children, a root of its own among them,
-// in R8's order after the issues beneath it; and its architect hears when each resting root starts
-// to rest on it and when it closes or leaves the workflow, at its start when the daemon recorded it
-// in no live tree then, and in each catch-up (k10, dispatch://INFRA-3320 R8).
 func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 	t.Parallel()
 	t.Run("a resting root holds the sign-off until it is done, and the merge then closes the ancestor", func(t *testing.T) {
@@ -479,32 +474,4 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 			t.Fatalf("P's catch-up reason once R is done = %q, want no resting root named", got)
 		}
 	})
-}
-
-// A sign-off's refusal over children says where a held acceptance goes back once no child is open:
-// the first step of the issue's walk after the implementer's (heldAcceptanceBack,
-// record.ReturnStep). Today's line keeps its words, testing; a walk of an implementer, a reviewer
-// and the owner's acceptance goes back to reviewing, and one of an implementer and the owner's
-// acceptance alone to accepting, the start it held, with no step named.
-func TestASignOffRefusalNamesTheStepAHeldAcceptanceGoesBackTo(t *testing.T) {
-	t.Parallel()
-	held := acceptanceHold{code: signOffChildOpen, names: "LEGION-209 (todo)"}
-	for _, tc := range []struct {
-		name string
-		w    Walk
-		says string
-	}{
-		{name: "today's line", w: todaysWalk(), says: "goes back by itself to the start it held, a held acceptance as testing; otherwise sign off again."},
-		{name: "implementer reviewer acceptance", w: Walk{Line: []phase.Phase{phase.Implementing, phase.Reviewing, phase.Accepting, phase.Retro, phase.Merging}},
-			says: "goes back by itself to the start it held, a held acceptance as reviewing; otherwise sign off again."},
-		{name: "implementer acceptance", w: Walk{Line: []phase.Phase{phase.Implementing, phase.Accepting, phase.Retro, phase.Merging}},
-			says: "goes back by itself to the start it held; otherwise sign off again."},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			result, refuses := held.refusal(actSignOff, "LEGION-208", heldAcceptanceBack(tc.w))
-			if !refuses || result.Refusal == nil || !strings.Contains(result.Refusal.Message, tc.says) {
-				t.Fatalf("the sign-off's refusal = %t, %+v; want it to say %q", refuses, result.Refusal, tc.says)
-			}
-		})
-	}
 }

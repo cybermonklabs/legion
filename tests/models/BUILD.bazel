@@ -9,24 +9,6 @@ ci_tools_excerpt(
     rows = ["quint"],
 )
 
-ci_tools_excerpt(
-    name = "model_tools_rows",
-    ci_tools = "//:.github/ci-tools.yaml",
-    registry = True,
-    rows = [
-        "quint",
-        "quint-aarch64",
-        "quint-evaluator",
-        "quint-evaluator-aarch64",
-        "apalache",
-        "temurin-jre",
-        "temurin-jre-aarch64",
-    ],
-    visibility = [
-        "//packages/envoy/modelreplay/roleepoch:__pkg__",
-    ],
-)
-
 _MANIFEST_READS = [
     ":manifest_paths",
     "//:bazel_pins",
@@ -58,6 +40,25 @@ filegroup(
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",
         "//packages/envoy/internal/mergestate:__pkg__",
     ],
+)
+
+# keep
+filegroup(
+    name = "delivery_promise_model_reads",
+    testonly = True,
+    srcs = _MANIFEST_READS + ["matrix-leg.sh"],
+    visibility = ["//packages/envoy/modelreplay/deliverypromise:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "role_epoch_model_reads",
+    testonly = True,
+    srcs = _MANIFEST_READS + [
+        "matrix-leg.sh",
+        "//packages/envoy/modelreplay/roleepoch:formal_model_go_srcs",
+    ],
+    visibility = ["//packages/envoy/modelreplay/roleepoch:__pkg__"],
 )
 
 with_tools_test(
@@ -113,8 +114,6 @@ exports_files(
 filegroup(
     name = "stall_notice_envoy",
     srcs = [
-        "manifest.json",
-        "stall-notice-envoy/README.md",
         "stall-notice-envoy/namespace_replay.qnt",
         "stall-notice-envoy/stall_notice_envoy.qnt",
         "stall-notice-envoy/stall_notice_envoy_checks.qnt",

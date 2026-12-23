@@ -67,7 +67,6 @@ export function exclusionsFromState(state: unknown): readonly BroadcastExclusion
   return Array.isArray(excluded) ? (excluded as BroadcastExclusion[]) : [];
 }
 
-/** What the retry controls depend on: the latest delivery and whether the agent answered. */
 function recipientVersion(recipient: BroadcastRecipient): string {
   const latest = recipient.message.deliveries?.at(-1);
   const answered = recipient.replies?.some((reply) => reply.author.kind === "session") ?? false;
@@ -100,8 +99,6 @@ function BroadcastRecipientRow({
         const refreshed = queryClient.getQueryData<BroadcastRead>(["broadcast", broadcastId]);
         if (refreshed === undefined) return;
         const next = refreshed.recipients?.find((row) => row.session_id === recipient.session_id);
-        // Keep the press live only for a changed read. A failed or unchanged read does not
-        // leave a draw hold on the retry controls.
         if (next === undefined || recipientVersion(next) !== version) holdUntilDrawn(press);
       });
       return holdThrough(read, press);

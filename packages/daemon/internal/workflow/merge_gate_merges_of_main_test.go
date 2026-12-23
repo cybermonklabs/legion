@@ -18,21 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// D implements, its reviewer approves its head h2 (head-d), and the owner's acceptance is its last
-// step before its merge. A merge of main lands on D's pull request at h3 with a
-// conflict-resolution edit in it, after or before the owner signs off. The pass of D's steps and
-// the owner's acceptance stand at h2 and at each later head to which only merges of main lead from
-// it, whatever such a merge changes, so the merge's gate takes D on once the forward-merge read of
-// h2 and h3 (Dispatch's base_merges_only) says so: D runs at its merge, the issue in merging, and
-// nothing returns it.
-//
-//   - The control: nothing lands after the approval, so D's pull request stays at h2, and the gate
-//     takes D on at its joined head.
-//   - A commit that is no merge of main lands at h3 after the sign-off. It makes the passes at h2
-//     stale, so D goes back to its implementation step, one pass counted, and its steps run again.
-//
-// The fault it catches: a gate that needs the pull request at D's joined head, with a push that
-// moves the pull request and leaves the joined head alone, keeps D waiting at the gate for good.
 func TestAPassCarriesAcrossAMergeOfMainToTheMergesGate(t *testing.T) {
 	t.Parallel()
 	const pushed = "h3"
@@ -84,14 +69,6 @@ func TestAPassCarriesAcrossAMergeOfMainToTheMergesGate(t *testing.T) {
 	}
 }
 
-// A merging observation of the same pair, queued and not yet run, does not stop the read D's pass
-// waits for. The merge's own read of a push in merging (From the reviewer's approved head) is fenced
-// out once the issue leaves merging, as when a merger moves the task back to accepting after merging
-// main forward; its row then finishes with no answer, and no fact follows to settle again. The pass
-// of D at its joined head waits for the read of the same pair, so the engine asks it at once as a
-// Carry read, which is retried until Dispatch reads it. The fault it catches: the engine skips a
-// pending observation of the pair while its row is queued, so D waits at its gate for good once the
-// fence drops that row.
 func TestAPendingMergingReadOfThePairDoesNotStopTheCarryRead(t *testing.T) {
 	t.Parallel()
 	f := approvedAcceptanceFixture(t)
@@ -127,12 +104,6 @@ func TestAPendingMergingReadOfThePairDoesNotStopTheCarryRead(t *testing.T) {
 	}
 }
 
-// A close and a same-head reopen while D's Carry read is owed ask that read again once its row
-// finished with no answer. The fence owes no read of a closed pull request, so the outbox finishes
-// the read's row with no answer when it runs while the pull request is closed; the settle after the
-// reopen then asks the read of head-d to h3 again. The control: where the row is still queued at the
-// reopen (it runs after it and is answered), the settle asks no second read. The fault it catches:
-// the engine skips any pending Carry read of the pair, so D waits at its gate until another push.
 func TestACloseAndSameHeadReopenAsksTheCarryReadAgain(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -212,10 +183,6 @@ func TestRepeatedSettleKeepsOneQueuedForwardRead(t *testing.T) {
 	}
 }
 
-// A passed task with no steps and an unreadable joined head falls through to its forward read even
-// while m verifies. The next settle asks again, but the pending Carry read keeps its identity and
-// one outbox row. The fault it catches is holding every forward read during verifying, or queuing
-// another row for a read that is already pending.
 func TestVerifyingKeepsOnePendingForwardReadAcrossSettles(t *testing.T) {
 	t.Parallel()
 	const joined, moved = "head-d", "head-d-forward"

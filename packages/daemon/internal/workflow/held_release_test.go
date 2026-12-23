@@ -17,37 +17,6 @@ import (
 )
 
 // If this test fails because it is brittle, delete it.
-// INFRA-6532. This file is the same on cybermonklabs/legion#10082 (0d2156a2) and on main
-// (6ad3bb3e). Its one helper that differs, heldReleaseDuePoints, lives in
-// held_release_points_test.go: on #10082 it runs each workflow core point of the issue that is due,
-// as the outbox's core-point lane does; main has no workflow core and no points, so there it runs
-// nothing.
-//
-// The case (INFRA-6532's held-release trace): on an attesting plan, task a, `implementer:x`, waits
-// for agent x on a held start, opened while h's step held x. h's step then leaves x with no fact of
-// the issue (seeded, as TestAHeldStartIsReleasedOnlyByTheCoresSettle seeds it on #10082), so no step
-// holds x. Task n, a tester's, stands at its one step waiting for attestation, with its tester's
-// pass written on its row (seeded too: no fact the test drives puts it there). The next settle
-// passes n (#10082: the core settle's settleAttestations, moveOn; main: the engine's
-// settleAttestations, transition), and that pass starts each ready task (#10082: runReady,
-// StartReady, inside the core settle's apply; main: startReady). One fact of the
-// issue that writes its record and nothing else (DeleteHandover) runs that settle. Then the test
-// runs every core point due within 4000 s after the fact (over the work, controller and outage
-// points of each obligation open then), and nothing else.
-//
-// Task u, `implementer:x`, is what the pass starts. It holds the issue's own branch: every task
-// waits when the fixture gives the branches, so the first given, u's, is the issue's
-// (AssignTaskBranch), and n, a and h then start by hand (heldReleaseStart).
-//   - With no needs, its first step waits for no join (joinsNeeds): the trace's case. u stands at
-//     its first step running with no wait while the settle hands on x, then its start finds a an
-//     earlier waiter on x and waits behind it.
-//   - Needing n, its first step waits for the join of its needs (joinsNeeds), so u holds no agent
-//     while the settle hands on x. After the settle the join's end, which the outbox's task_branch
-//     row brings, starts u.
-//
-// In each, a must have started by the end: its step waits for nothing and a start of it is queued.
-// Task z, needing the four and never started, is the plan's one task that no task needs, as intake
-// requires (record.HoldPlanSinks).
 func TestAHeldStartWhoseAgentAReadyTaskHeldIsStartedWhenTheAgentIsFree(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

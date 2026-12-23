@@ -37,10 +37,6 @@ func unregisterServer(address string) {
 	delete(servers, address)
 }
 
-// ServerAt is the server of this process whose URL is uri, found by the address uri names (its
-// relay's), from the server's start until the cleanup start registers, and nil when no server this
-// package started listens there: a test that holds only a URL asks whether a server of its own
-// process serves it.
 func ServerAt(uri string) *Server {
 	parsed, err := url.Parse(uri)
 	if err != nil {
@@ -57,57 +53,6 @@ type storedConsumer struct {
 	Pending                            uint64
 }
 
-// AwaitConsumerStored waits until the state file of consumer on stream holds the position the
-// consumer's JetStream info reports (its ack floor and last delivery, each as a consumer and a
-// stream sequence, and NumAckPending), on the server conn is connected to, in the account conn
-// belongs to. A test calls it right before it deletes a one-copy consumer that delivered or was
-// acked since its create, or before the step that makes the product delete one, when a consumer of
-// the same name is created after the delete.
-//
-// nats-server v2.15.1 writes that file from a goroutine of the consumer's own, its flusher
-// (consumerFileStore.flushLoop, server/filestore.go:13729-13782), at most every 100 ms after a
-// delivery or an ack changes the consumer's state, and its delete of the consumer does not wait
-// for a write under way. writeState (filestore.go:14156-14194) checks that the store is open,
-// then writes o.dat.tmp and renames it to o.dat with the store's lock released.
-// consumerFileStore.delete (filestore.go:14590-14621) marks the store closed and removes the
-// consumer's directory, and a write that passed the check before that goes on. A create of the
-// same name right after makes the directory again and writes its own o.dat.tmp at the same path,
-// from SetStarting (filestore.go:13785, called by selectStartingSeqNo, server/consumer.go:1402 and
-// 6485, for a one-copy consumer only: isR1, consumer.go:6482-6488). The late write's rename takes
-// the create's file, and the create fails: "rename .../obs/<name>/o.dat.tmp .../obs/<name>/o.dat:
-// no such file or directory" (code 500, err_code 10012). Once the file holds the position the
-// info reports, the write that carried it has been renamed, and the flusher writes again only
-// when the consumer's state changes.
-//
-// The file is <store>/jetstream/<account>/streams/<stream>/obs/<consumer>/o.dat, the account being
-// the one the server's Connz names for conn's client id ($G when it names none). It starts with
-// magic 22 and version 2, then the ack floor's consumer and stream sequence, the last delivery's,
-// and the count of pending messages, each an unsigned varint (encodeConsumerState,
-// server/store.go:478-504).
-//
-// nats-server v2.10.29 writes the file in place: its writeState (server/filestore.go:10080-10112)
-// writes through writeFileWithOptionalSync (:10704-10713), which is os.WriteFile, or through
-// writeFileWithSync (:10715-10730) under SyncAlways, and each opens o.dat itself with O_TRUNC and
-// then writes the state, with no temporary file and no rename. A read between the truncate and the
-// end of that write can find the file empty, or holding only the start of the state. A file that
-// ends inside its header or inside one of its five fields (errStateFileCut) has not caught up yet,
-// and the wait reads it again. A file whose first byte is not 22, or whose second is there and is
-// not 2, is another format: a partial write cannot change the bytes already there.
-//
-// It waits only for state the server already holds: an ack still on its way when the info is read
-// changes the state after the wait returns, so a caller first waits for the acks it sent to be
-// taken. And it compares those five fields alone, so a write that changes none of them - a
-// progress reply or a nak with a delay, which only restamp a pending message
-// (consumer.progressUpdate and processNak, server/consumer.go:2885 and 3250) - is not waited for.
-//
-// A consumer the stream does not hold, or a stream that is not there, returns at once: there is no
-// write to wait for. It fails the test when conn reaches no server this package started and
-// registered, when the server holds no connection by conn's client id, when the file is missing
-// or does not read that way (a consumer in memory storage, another format), naming the path, and
-// when the file has not caught up with the info by the end of a wait on a server's own fact
-// (until, testDeadline), whose failure prints the last position each held, or, when the last read
-// found the file not whole yet, that read's error, which names the path and where the file ended:
-// an earlier read may have found the file whole but behind the info.
 func AwaitConsumerStored(t testing.TB, conn *natsgo.Conn, stream, consumer string) {
 	t.Helper()
 	path := consumerStatePath(t, conn, stream, consumer)
@@ -215,32 +160,12 @@ func consumerStatePath(t testing.TB, conn *natsgo.Conn, stream, consumer string)
 	return filepath.Join(server.store, "jetstream", account, "streams", stream, "obs", consumer, "o.dat")
 }
 
-// ConnAccount is the account the server conn is connected to holds conn in, as that server's
-// Connz names it for conn's client id, "$G" where it names none: a test of where a hub placed a
-// client reads it here. It fails the test as connectedServer does.
 func ConnAccount(t testing.TB, conn *natsgo.Conn) string {
 	t.Helper()
 	_, _, account := connectedServer(t, conn)
 	return account
 }
 
-// AwaitNoSubscription waits until the server conn is connected to holds no subscription that a
-// message published on subject reaches, in the account conn belongs to: the server's own list of
-// subscriptions (Subsz, tested against subject), which is what it routes a publish by, and which
-// names them whichever connection holds them, so the wait needs no handle on the connection that
-// closed. A client that closed its connection stays a subscriber until the server reads the close:
-// until its read loop meets the end of the socket (nats-server v2.15.1, server/client.go:1566-1570),
-// both Connz and Subsz still list it, and a request on subject is delivered to it, into a socket no
-// one reads, so the request gets neither an answer nor the no-responders status. Once the server
-// reads the close, closeConnection marks the client closed (:6292) before it drops the connection
-// from Connz (removeClient, :6335) and its subscriptions from Subsz (clearAccountSubs, :6344), and
-// deliverMsg delivers nothing to a closed client (:4036), so from then on a request that reaches no
-// other subscriber gets the no-responders status. Once this returns, a request on subject that
-// conn sends reaches no subscriber that was gone by then.
-//
-// It fails the test when conn reaches no server this package started, or that server holds no
-// connection by conn's client id, and when a subscription on subject stays by the time the shared
-// wait gives up (testwait.Until), whose failure prints the subscriptions last listed.
 func AwaitNoSubscription(t testing.TB, conn *natsgo.Conn, subject string) {
 	t.Helper()
 	_, srv, account := connectedServer(t, conn)
@@ -250,12 +175,6 @@ func AwaitNoSubscription(t testing.TB, conn *natsgo.Conn, subject string) {
 	})
 }
 
-// Subscriptions is what the server conn is connected to lists, read once, as subscriptions a
-// message published on subject reaches, in the account conn belongs to: each as its subject and
-// the connection that holds it. It is the list AwaitNoSubscription waits on, for a test that knows
-// the server has processed every SUB it asks about, such as one read after a round trip on the
-// connection that sent them, and so reads the list at that moment rather than waiting for a
-// subscription to go. It fails the test as connectedServer does.
 func Subscriptions(t testing.TB, conn *natsgo.Conn, subject string) []string {
 	t.Helper()
 	_, srv, account := connectedServer(t, conn)

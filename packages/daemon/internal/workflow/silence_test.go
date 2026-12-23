@@ -230,10 +230,6 @@ func namesTheSilence(t *testing.T, reason string, outcome string, absent string)
 	}
 }
 
-// Every reading that says there is nothing to do leaves the record exactly as it stood: no
-// supervise row of the handler's and no notice at all. Each row changes one term of the told
-// case above; the claim's state and its update round are the rule's own rows in
-// silent_phase_worker_test.go.
 func TestASilenceTheRecordAnswersForChangesNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -347,12 +343,6 @@ func (s refusingStore) EnqueueStart(ctx context.Context, tx pgx.Tx, row record.O
 	return s.Store.EnqueueStart(ctx, tx, row)
 }
 
-// A repair the store refuses writes nothing at all, and the fact is not recorded as applied.
-// The notice, the start row and the mark that the fact was applied are one transaction
-// (intake.ApplyFact), so the handler returns the error rather than writing a notice over it:
-// nothing commits, and the next sweep's identical fact runs the handler again, which is the
-// retry. A notice written in its place would be the last word on this silence for ever, the
-// fact's identity being the claim token and a last step that does not move.
 func TestAStartRowTheStoreRefusesWritesNoNoticeAndLeavesTheFactUnapplied(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -381,14 +371,6 @@ func TestAStartRowTheStoreRefusesWritesNoNoticeAndLeavesTheFactUnapplied(t *test
 	}
 }
 
-// A worker whose own session has reported background work running for longer than the bound is
-// named to its architect, once, and sent nothing at all: no start row, no task, nothing. The
-// notice carries the record the daemon read — the issue, the role, the phase, the kinds the
-// session named, and since when and for how long it has reported the work running — and says
-// plainly that nothing was sent and nothing will be. That is R6 of dispatch://INFRA-3163: nothing
-// can tell a background job that hung from a long one, so the daemon tells and the architect
-// decides. Its session's newest report is ten minutes old, as one that reports at every turn's
-// end leaves it, and the notice counts from the first report of the stretch all the same.
 func TestAStalledBackgroundWorkerIsToldToItsArchitectAndSentNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -421,11 +403,6 @@ func TestAStalledBackgroundWorkerIsToldToItsArchitectAndSentNothing(t *testing.T
 	}
 }
 
-// The stretch moved between the sweep's read and this apply: the work the fact names stopped, the
-// session said so, and it reported work running again, a stretch that began after the one the
-// fact names. The record's own stretch is what the architect would be told about, so this fact
-// writes nothing, and the standing of the new stretch is for the fact the sweep mints under its
-// own start to carry.
 func TestABackgroundStretchTheSessionHasBegunAgainChangesNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -463,9 +440,6 @@ func TestABackgroundStretchTheSessionHasBegunAgainChangesNothing(t *testing.T) {
 	}
 }
 
-// Every reading that says there is nothing to tell leaves the record exactly as it stood: no
-// notice and no supervise row. Each row changes one term of the told case above: the report's
-// own terms, then one of the structural terms this handler shares with the silence handler.
 func TestABackgroundReportTheRecordAnswersForChangesNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -523,11 +497,6 @@ func TestABackgroundReportTheRecordAnswersForChangesNothing(t *testing.T) {
 	}
 }
 
-// A notice the store refuses leaves the fact unapplied, as a refused start row does for a
-// silence: the notice and the mark that the fact was applied are one transaction
-// (intake.ApplyFact), so the next sweep reads the same stretch and applies the identical fact,
-// which is the retry. The stretch's start does not move while the job hangs, so a fact marked
-// applied over a failed write would be the last word on that job for ever.
 func TestANoticeTheStoreRefusesLeavesTheBackgroundFactUnapplied(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -550,18 +519,6 @@ func TestANoticeTheStoreRefusesLeavesTheBackgroundFactUnapplied(t *testing.T) {
 	}
 }
 
-// The fact's identity is the start of the stretch it names (internal/daemon's
-// workerBackgroundEventID), which no later report of the same work moves, so a fact spent on a
-// refusal is the last word on that stretch: the next sweep's identical fact is skipped. The first
-// apply past the bound here finds the tester not tellable, holding a task it still works or with a
-// start queued for it. The fact is left unspent, and once the task or the start is gone the same
-// fact, under the same id the sweep mints again, tells the architect once and is spent. This is
-// the review probe of #11082, with its two controls.
-//
-// The controls: with no refusal, the first apply tells. Refused, then applied under a fresh id once
-// the task is gone, it tells too: what a same-id retry lacks is the id, not a tellable worker. And
-// a stretch that ended before the retry, as the session said nothing runs, tells nobody and is
-// spent, since a stretch that began again is a later fact's.
 func TestARefusedBackgroundStretchIsJudgedAgainUnderItsOwnID(t *testing.T) {
 	t.Parallel()
 	token := silenceToken(t, claim.RoleTester)
@@ -699,18 +656,6 @@ func silenceSpent(t *testing.T, pool *pgxpool.Pool, id string) bool {
 	return applied[id]
 }
 
-// R9 of dispatch://INFRA-2746, the silence handler's half. While the daemon records the issue as
-// waiting on another issue (record.Issue.ReleasedForWaitAt), the repair fact of its quiet worker
-// writes nothing at any length of quiet and is left unspent, since the start it would write
-// cannot be delivered before the issue holds a slot and holds the pod while it waits. Past
-// WaitSilenceBound the wait notice fact, an id of its own, tells the architect once, naming that
-// bound, and writes no start row; the next minute's sweep applies both facts again under their
-// ids and writes nothing more. Once admission gives the issue its slot back, which clears the
-// mark, the same repair fact writes the start row and the notice that names
-// `worker_silence_minutes`, and a wait notice applied after that writes nothing.
-//
-// The control is the same worker of an issue with no mark, which gets the start row and the
-// notice at the configured bound.
 func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherGetsNothingUntilADayOrTheWaitsEnd(t *testing.T) {
 	t.Parallel()
 	quietPastADay := silenceStep().Add(WaitSilenceBound + time.Hour)

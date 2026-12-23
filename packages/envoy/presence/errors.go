@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/kvpublish"
 )
 
-// Outage is a failure of an operation that asking again can clear: NATS down or the connection
-// closed, a request no answer reached within its context, a stream or consumer with no leader or
-// offline, a publish of Write no stream answered, and a delete of StopIf no stream answered while
-// a read of the bucket's stream does not show the bucket gone.
 type Outage struct {
 	Op  string
 	Err error
@@ -24,11 +20,6 @@ func (e *Outage) Error() string { return "presence: " + e.Op + ": " + e.Err.Erro
 
 func (e *Outage) Unwrap() error { return e.Err }
 
-// Refused is a failure of an operation that asking again cannot clear: a request the connection's
-// grant does not cover, which the server drops and reports to the connection as a permissions
-// violation; a request the server answers with a refusal, the bucket missing among them where a
-// read or a stream info shows it; and a request this package refuses before sending it, such as a
-// record the codec refuses.
 type Refused struct {
 	Op  string
 	Err error

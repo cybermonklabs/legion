@@ -130,9 +130,6 @@ type nativeTransport func(*http.Request) (*http.Response, error)
 
 func (f nativeTransport) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
 
-// The real shared emitter reproduces the reusable receipts, not a second test
-// accumulator. GraphQL reset changes outside the legacy drift bound discard no
-// native price, and two callers sharing one token remain separate.
 // If this test fails because it is brittle, delete it.
 func TestNativeReceiptEmitterUsesSharedFixturesAndRetainsResetDrift(t *testing.T) {
 	manifest, _, want := nativeFixture(t)
@@ -522,8 +519,6 @@ func TestNativeCostBoundaryAttribution(t *testing.T) {
 	}
 }
 
-// A census measures a leave by a clock of its own, such as the process's exit, so an orderly close
-// lands shortly before it.
 func TestNativeCostMembershipIncludesJoinsLeavesAndQuietProcesses(t *testing.T) {
 	const skew = 10 * time.Millisecond
 	want := ReadNativeCost("testdata/native/pass.json")
@@ -766,10 +761,6 @@ func TestNativeCostMalformedReceiptsStayUnknown(t *testing.T) {
 	}
 }
 
-// A linked person's user-token calls by the judged caller, one priced REST read and one GraphQL
-// read left unpriced, spend no installation's budget: the interval stays complete and its verdict
-// stands, and those calls are totalled apart. The same calls made with a token no registration
-// names still make it UNKNOWN.
 func TestNativeCostUserTokenCallsSpendNoInstallation(t *testing.T) {
 	for _, row := range []struct{ credential, verdict string }{{"user", "PASS"}, {"unknown", "UNKNOWN"}} {
 		t.Run(row.credential, func(t *testing.T) {

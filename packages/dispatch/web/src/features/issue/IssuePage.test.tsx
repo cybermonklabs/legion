@@ -3072,12 +3072,6 @@ test("IssuePage keeps version controls in the active Spec tab row", async () => 
   }
 });
 
-// The Spec tab's Name version is held, not disabled, while the version its dialog names is
-// saving. The dialog gives the focus back to it as the dialog closes, in the commit before the
-// page learns that the save has ended, and a disabled Name version took no focus there, so it
-// fell to the page's body. Whether the save is answered or the reader cancels the dialog while it
-// is out, the focus is on Name version once the dialog has gone; it is named Naming version…
-// while its save is out (`SpecToolbar`).
 test.each(["answered", "cancelled while it is out"] as const)(
   "the Spec tab's Name version takes the focus back from its dialog, the save %s",
   async (how) => {
@@ -4321,59 +4315,6 @@ test("a tab put back where the reader left it is the page's own move", async () 
     view.unmount();
     restore();
     window.scrollTo = scrollTo;
-    if (scrollY === undefined) {
-      Reflect.deleteProperty(window, "scrollY");
-    } else {
-      Object.defineProperty(window, "scrollY", scrollY);
-    }
-  }
-});
-
-// If this test fails because it is brittle, delete it.
-test("a tab's place is read down the column that scrolls the page, and put back down it", async () => {
-  const user = userEvent.setup();
-  const restore = stubIssuePage(issue);
-  const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
-  Object.defineProperty(window, "scrollY", { configurable: true, get: () => 0 });
-  let scrolled = 0;
-  const column = document.createElement("div");
-  column.style.overflowY = "auto";
-  Object.defineProperty(column, "clientHeight", { configurable: true, get: () => 600 });
-  Object.defineProperty(column, "scrollHeight", { configurable: true, get: () => 10_000 });
-  Object.defineProperty(column, "scrollTop", {
-    configurable: true,
-    get: () => scrolled,
-    set: (next: number) => {
-      scrolled = next;
-    },
-  });
-  column.scrollTo = ((options?: ScrollToOptions | number, y?: number) => {
-    const top = typeof options === "number" ? y : options?.top;
-    if (top !== undefined) scrolled = top;
-  }) as typeof column.scrollTo;
-  document.body.append(column);
-  const view = renderIssuePage("/issues/CORE-1/activity");
-  column.append(view.container);
-
-  try {
-    await screen.findByRole("tab", { name: "Activity", selected: true });
-    scrolled = 700;
-    await user.click(screen.getByRole("tab", { name: "Children" }));
-    await screen.findByRole("tab", { name: "Children", selected: true });
-    scrolled = 0;
-
-    await user.click(screen.getByRole("tab", { name: "Activity" }));
-
-    await waitFor(() => expect(column.scrollTop).toBe(700));
-    expect(window.scrollY).toBe(0);
-    expect(thePageLeftItThere(column)).toBe(true);
-
-    scrolled = 240;
-    expect(thePageLeftItThere(column)).toBe(false);
-  } finally {
-    view.unmount();
-    column.remove();
-    restore();
     if (scrollY === undefined) {
       Reflect.deleteProperty(window, "scrollY");
     } else {

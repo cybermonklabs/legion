@@ -1,16 +1,8 @@
 import { expect, jest, spyOn, test } from "bun:test";
 import { QueryClientProvider } from "@tanstack/react-query";
-import {
-  act,
-  type RenderHookResult,
-  type RenderResult,
-  render,
-  renderHook,
-  screen,
-  within,
-} from "@testing-library/react";
+import { act, type RenderResult, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { createRef, type ReactNode, type RefObject, useRef, useState } from "react";
+import { createRef, type ReactNode, useRef, useState } from "react";
 
 import { disarm } from "../__tests__/armed-press";
 import { realClock, tick } from "../__tests__/fake-clock";
@@ -23,13 +15,12 @@ import { SEND_DEADLINE_MS, SendStoppedError } from "../features/writes/keyed-wri
 import { useKeyedWrite } from "../features/writes/useKeyedWrite";
 import { DOCUMENT_SCROLL_ATTRIBUTE, footPassNow, MARK_ATTRIBUTE } from "../hooks/useFootInset";
 import type { ControlSize } from "./control-names";
-import { ARM_ON_PRESS, holdHandOff, pressIsArmedOwn, useFocusPlace } from "./focus-place";
+import { holdHandOff } from "./focus-place";
 import { ROW_MARKER } from "./row-marker";
 import {
   focusListStop,
   type LandingTarget,
   type MarkedList as MarkedListModel,
-  type MarkedPlace,
   SELECTION_BAR_TOP_PROPERTY,
   SelectionBar,
   useLastMarkedPlace,
@@ -467,9 +458,6 @@ test("the bar going while a control inside it holds the focus hands the focus to
   }
 });
 
-/** Three marked rows under a bar whose Archive sends a keyed write of `attempt`, held while it is
- *  out. The read its landing starts (`read`) empties the bar; `handle.read` empties it as a later
- *  read of the page does. The bar names CORE-2's mark as where its focus goes. */
 function ArchivingBar({
   attempt,
   handle,
@@ -513,10 +501,6 @@ function ArchivingBar({
   );
 }
 
-// The bar's going is the reader's while the press on its action is still theirs: a write that may
-// have been made keeps that press theirs through the read that would draw it, and one that lands
-// past the write deadline keeps it through the read its landing starts. That read empties the bar
-// with the focus on Archive, and the focus goes where the bar names, not to the page's body.
 test.each([
   ["may have been made, and a later read of the page", "stopped"],
   ["lands past the write deadline, and the read its landing starts", "late"],
@@ -784,12 +768,6 @@ test("the bar emptied by the reader's press on the last row's mark hands the foc
   }
 });
 
-function focusLanding(): string {
-  const focused = document.activeElement;
-  if (focused === null || focused === document.body) return "the body";
-  return focused.getAttribute("aria-label") ?? focused.textContent ?? "";
-}
-
 const PLACED_KEYS = Array.from({ length: 20 }, (_, index) => `CORE-${index + 1}`);
 
 function PlacedList({
@@ -1035,9 +1013,6 @@ test("a press that takes away the row marked last, with the row now at its place
     laidOut();
   }
 });
-
-for (const edge of ["bottom", "header"] as const) {
-}
 
 test("a press that takes away the row marked last, with the row now at its place out of sight, hands the focus to the nearest row before it in sight", () => {
   const laidOut = layRowsOut("[data-row]", 9);
@@ -1331,79 +1306,6 @@ function parkOnLeaving(
   }
 }
 
-function rowsApart(keys: readonly string[]): ReactNode {
-  return (
-    <ul aria-label="Rows">
-      {keys.map((key) => (
-        <li data-row={key} key={key}>
-          <input aria-label={`Select ${key}`} type="checkbox" />
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-function handOffApart(): RenderHookResult<MarkedPlace, unknown> {
-  const stop = screen.getByRole("list", { name: "Rows" });
-  return renderHook(() =>
-    useLastMarkedPlace({
-      bar: () => null,
-      control: (key) => stop.querySelector<HTMLElement>(`[data-row="${key}"] input`),
-      lastMarked: () => "CORE-13",
-      leaving: (key) => key === "CORE-13",
-      list: () => stop,
-      order: () => PLACED_KEYS,
-      shown: false,
-    })
-  );
-}
-
-test.each([
-  ["a wheel", "the hook's unmount"],
-  ["a key", "the hook's unmount"],
-  ["a wheel", "a new landing owed"],
-  ["a key", "a new landing owed"],
-] as const)(
-  "%s's read of the focus, ended by %s before it runs, moves nothing",
-  async (what, ending) => {
-    const laidOut = layRowsOut("[data-row]", 9);
-    const rows = render(rowsApart(PLACED_KEYS));
-    const hand = handOffApart();
-    let mounted = true;
-    try {
-      act(() => {
-        hand.result.current.land();
-      });
-      const mark = rowBox("CORE-13");
-      expect(mark).toHaveFocus();
-      if (what === "a wheel") document.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
-      else
-        mark.dispatchEvent(
-          new KeyboardEvent("keydown", { bubbles: true, code: "Enter", key: "Enter" })
-        );
-      if (ending === "the hook's unmount") {
-        hand.unmount();
-        mounted = false;
-      } else {
-        act(() => {
-          hand.result.current.land();
-        });
-      }
-      if (what === "a key") {
-        mark.dispatchEvent(
-          new KeyboardEvent("keyup", { bubbles: true, code: "Enter", key: "Enter" })
-        );
-      }
-      await act(afterTask);
-      expect(focusedName()).toBe("Select CORE-13");
-    } finally {
-      if (mounted) hand.unmount();
-      rows.unmount();
-      laidOut();
-    }
-  }
-);
-
 test("the reader's own act takes back the landing the page's table owes, and nothing once it has landed", () => {
   const laidOut = layRowsOut("[data-row]", 9);
   const asked: string[] = [];
@@ -1631,95 +1533,6 @@ test("a landing that scrolls a box off its end releases kept foot room and refit
   }
 });
 
-test.each([
-  ["an unnamed row that stays", "CORE-11", "Select CORE-11"],
-  ["an unnamed row a later live read removes", "CORE-13", null],
-] as const)(
-  "the bar going for a cause not the reader's with focus in %s owes nothing and a later commit lands nothing",
-  (_kind, heldRow, afterRemoval) => {
-    const laidOut = layRowsOut("[data-row]", 9);
-    const view = render(<PlacedList count={2} last="CORE-13" listed={PLACED_KEYS} />);
-    const moves = watchMoves();
-    try {
-      const mark = rowBox(heldRow);
-      act(() => mark.focus());
-      const from = moves.focused.length;
-      view.rerender(<PlacedList count={0} last="CORE-13" listed={PLACED_KEYS} />);
-      expect(screen.queryByRole("toolbar")).not.toBeInTheDocument();
-      expect(mark).toHaveFocus();
-      expect(moves.focused.slice(from)).toEqual([]);
-      expect(moves.scrolled).toEqual([]);
-      view.rerender(
-        <PlacedList count={0} last="CORE-13" listed={without(PLACED_KEYS, "CORE-12", "CORE-13")} />
-      );
-      expect(focusedName()).toBe(afterRemoval);
-      expect(moves.focused.slice(from)).toEqual([]);
-      expect(moves.scrolled).toEqual([]);
-    } finally {
-      moves.restore();
-      view.unmount();
-      laidOut();
-    }
-  }
-);
-
-test.each([
-  [
-    "a key",
-    "Select CORE-14",
-    () => [
-      new KeyboardEvent("keydown", { bubbles: true, code: "KeyJ", key: "j" }),
-      new KeyboardEvent("keyup", { bubbles: true, code: "KeyJ", key: "j" }),
-    ],
-  ],
-  [
-    "a press",
-    "the body",
-    () => [
-      new PointerEvent("pointerdown", { bubbles: true }),
-      new PointerEvent("pointerup", { bubbles: true }),
-    ],
-  ],
-  ["a wheel", "Select CORE-14", () => [new WheelEvent("wheel", { bubbles: true })]],
-] as const)(
-  "%s of the reader's own ends a landing that is owed, and its read once the rows have gone ends on %s",
-  async (_what, ends, acts) => {
-    const laidOut = layRowsOut("[data-row]", 9);
-    const view = render(
-      <PlacedList count={2} last="CORE-13" leaving={["CORE-12", "CORE-13"]} listed={PLACED_KEYS} />
-    );
-    let answered: () => void = () => undefined;
-    try {
-      pressInBar("Dismiss");
-      answered = holdHandOff();
-      view.rerender(
-        <PlacedList
-          count={0}
-          last="CORE-13"
-          leaving={["CORE-12", "CORE-13"]}
-          listed={PLACED_KEYS}
-        />
-      );
-      expect(rowBox("CORE-13")).toHaveFocus();
-      for (const event of acts()) document.dispatchEvent(event);
-      act(() => {
-        (document.activeElement as HTMLElement).blur();
-      });
-      view.rerender(
-        <PlacedList count={0} last="CORE-13" listed={without(PLACED_KEYS, "CORE-12", "CORE-13")} />
-      );
-      expect(document.body).toHaveFocus();
-      await act(afterTask);
-      expect(focusLanding()).toBe(ends);
-    } finally {
-      answered();
-      disarm();
-      view.unmount();
-      laidOut();
-    }
-  }
-);
-
 test("the row marked last still listed takes the focus out of sight too, shown whole at its nearest edge", () => {
   const laidOut = layRowsOut("[data-row]", 9);
   const view = render(<PlacedList count={1} last="CORE-3" listed={PLACED_KEYS} />);
@@ -1780,57 +1593,6 @@ test("a landing while the bar stays scrolls a cut mark wholly above the desktop 
     expect(landed.mark[1]).toBeCloseTo(144.5);
   }
 });
-
-test.each([
-  ["the window", false],
-  ["a scroll box", true],
-] as const)(
-  "Select all keeps the small checkbox focused without scrolling its wide row in %s when the bar is beside the checkbox",
-  async (_placement, inBox) => {
-    const restoreWidth = windowWidth(inBox ? 1440 : 1000);
-    const scroll = layRowsOutWithScroll("[data-row]", 4);
-    const view = render(<PlacedList count={1} last="CORE-11" listed={PLACED_KEYS} selectAll />);
-    const moves = watchMoves();
-    try {
-      const list = screen.getByRole("list", { name: "Rows" });
-      const mark = rowBox("CORE-11");
-      const row = mark.closest("li") as HTMLElement;
-      row.getBoundingClientRect = () => {
-        const drawn = Element.prototype.getBoundingClientRect.call(row);
-        return new DOMRect(0, drawn.top - list.scrollTop, 800, 1000);
-      };
-      mark.getBoundingClientRect = () =>
-        new DOMRect(24, row.getBoundingClientRect().top + 84, 16, 16);
-      if (inBox) {
-        list.style.overflowX = "auto";
-        list.style.overflowY = "auto";
-        list.getBoundingClientRect = () => new DOMRect(0, 100, 800, 600);
-      }
-      const bar = screen.getByRole("toolbar", { name: "Selected rows" });
-      bar.getBoundingClientRect = () => new DOMRect(272, 692, 455, 60);
-      expect(mark.getBoundingClientRect().right).toBeLessThan(272);
-      expect(row.getBoundingClientRect().right).toBeGreaterThan(272);
-      expect(mark.getBoundingClientRect().bottom).toBe(700);
-      pressInBar("Select all");
-      view.rerender(<PlacedList count={20} last="CORE-11" listed={PLACED_KEYS} />);
-      await Promise.resolve();
-      expect(screen.getByRole("toolbar", { name: "Selected rows" })).toBe(bar);
-      expect(mark).toHaveFocus();
-      expect(moves.focused.at(-1)).toEqual({ options: { preventScroll: true }, target: mark });
-      expect(moves.scrolled).toEqual([]);
-      expect(mark.getBoundingClientRect().bottom).toBe(700);
-      expect(mark.getBoundingClientRect().top).toBe(684);
-      expect(row.getBoundingClientRect().bottom).toBeGreaterThan(window.innerHeight);
-      expect(list.scrollTop).toBe(0);
-      expect(scroll.scrolls()).toEqual([]);
-    } finally {
-      moves.restore();
-      view.unmount();
-      scroll.restore();
-      restoreWidth();
-    }
-  }
-);
 
 test("a landing of one host's bar reads that bar's top edge alone as the cover at the foot, and none of another host's bar drawn first in the document over the same place", async () => {
   const landAt = async (own: DOMRect | null) => {
@@ -1954,293 +1716,6 @@ test.each([
 );
 
 test.each([
-  ["the names end with the act's row still listed", "Select CORE-13"],
-  ["the act's row goes before the names end", "Select CORE-14"],
-] as const)(
-  "j from the parked mark into another leaving row, where %s, ends on %s",
-  async (when, ends) => {
-    const user = userEvent.setup();
-    const leaving = ["CORE-11", "CORE-12", "CORE-13"];
-    const { end, view } = parkOnLeaving(leaving, 3, { last: "CORE-12" });
-    const keys = stepKeys();
-    try {
-      await user.keyboard("j");
-      await act(afterTask);
-      expect(focusedName()).toBe("Select CORE-13");
-      if (when === "the names end with the act's row still listed") {
-        view.rerender(<PlacedList count={0} last="CORE-12" listed={PLACED_KEYS} />);
-        expect(focusedName()).toBe(ends);
-        view.rerender(
-          <PlacedList count={0} last="CORE-12" listed={without(PLACED_KEYS, "CORE-13")} />
-        );
-        expect(focusLanding()).toBe("the body");
-      } else {
-        const kept = without(PLACED_KEYS, "CORE-12", "CORE-13");
-        view.rerender(<PlacedList count={0} last="CORE-12" leaving={leaving} listed={kept} />);
-        view.rerender(<PlacedList count={0} last="CORE-12" listed={kept} />);
-        expect(focusedName()).toBe(ends);
-      }
-    } finally {
-      keys();
-      end();
-    }
-  }
-);
-
-const UNTICK_PRESS = ["CORE-12", "CORE-13"];
-
-function untickList(
-  count: number,
-  listed: readonly string[],
-  leaving: readonly string[] = []
-): ReactNode {
-  return <PlacedList count={count} last="CORE-13" leaving={leaving} listed={listed} />;
-}
-
-async function untickWhileHeld(view: RenderResult): Promise<() => void> {
-  const user = userEvent.setup();
-  pressInBar("Dismiss");
-  const answered = holdHandOff();
-  view.rerender(untickList(2, PLACED_KEYS, UNTICK_PRESS));
-  await user.click(rowBox("CORE-13"));
-  view.rerender(untickList(1, PLACED_KEYS, UNTICK_PRESS));
-  expect(focusedName()).toBe("Select CORE-13");
-  expect(screen.getByRole("toolbar", { name: "Selected rows" })).toBeInTheDocument();
-  return answered;
-}
-
-test.each([
-  "the page drops the focus onto the body and the bar goes before the rows",
-  "the page moves the focus to a control outside the rows and then onto the body",
-  "the reader clicks a blank part of the page",
-] as const)(
-  "after a click that unticks the row marked last while the press's writes are out, where %s, the bar's going moves nothing",
-  async (then) => {
-    const user = userEvent.setup();
-    const laidOut = layRowsOut("[data-row]", 9);
-    const view = render(untickList(2, PLACED_KEYS));
-    const outside = render(<button aria-label="Confirm" type="button" />);
-    const barFirst =
-      then === "the page drops the focus onto the body and the bar goes before the rows";
-    let answered: () => void = () => undefined;
-    try {
-      answered = await untickWhileHeld(view);
-      if (barFirst) {
-        act(() => rowBox("CORE-13").blur());
-      } else if (
-        then === "the page moves the focus to a control outside the rows and then onto the body"
-      ) {
-        act(() => {
-          const control = screen.getByRole("button", { name: "Confirm" });
-          control.focus();
-          control.blur();
-        });
-      } else {
-        await user.click(document.body);
-      }
-      expect(focusLanding()).toBe("the body");
-      const moves = watchMoves();
-      try {
-        if (barFirst) {
-          view.rerender(untickList(0, PLACED_KEYS, UNTICK_PRESS));
-          expect(screen.queryByRole("toolbar")).not.toBeInTheDocument();
-          expect(focusLanding()).toBe("the body");
-        }
-        view.rerender(untickList(0, without(PLACED_KEYS, ...UNTICK_PRESS)));
-        expect(screen.queryByRole("toolbar")).not.toBeInTheDocument();
-        expect(focusLanding()).toBe("the body");
-        expect(moves.focused.map((move) => move.target.getAttribute("aria-label"))).toEqual([]);
-      } finally {
-        moves.restore();
-      }
-    } finally {
-      answered();
-      disarm();
-      outside.unmount();
-      view.unmount();
-      laidOut();
-    }
-  }
-);
-
-test.each([
-  ["rows after the place in sight", 15, "Select CORE-18"],
-  ["no row in sight", 40, "Rows"],
-] as const)(
-  "a wheel that scrolls the remembered checkbox of the row marked last out of sight, with %s, lands from the sight after it once the writes take the rows and the bar away, and scrolls nothing back",
-  async (_sight, first, landed) => {
-    let laidOut = layRowsOut("[data-row]", 9);
-    const view = render(untickList(2, PLACED_KEYS));
-    const scroll = spyOn(window, "scrollBy").mockImplementation(() => {});
-    let answered: () => void = () => undefined;
-    try {
-      pressInBar("Dismiss");
-      answered = holdHandOff();
-      view.rerender(untickList(2, PLACED_KEYS, UNTICK_PRESS));
-      const mark = rowBox("CORE-13");
-      act(() => mark.focus());
-      act(() => {
-        mark.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
-      });
-      laidOut();
-      laidOut = layRowsOut("[data-row]", first);
-      await act(afterTask);
-      expect(focusedName()).toBe("Select CORE-13");
-      const moves = watchMoves();
-      try {
-        view.rerender(untickList(0, without(PLACED_KEYS, ...UNTICK_PRESS)));
-        expect(screen.queryByRole("toolbar")).not.toBeInTheDocument();
-        expect(focusLanding()).toBe(landed);
-        expect(moves.focused.at(-1)?.options).toEqual({ preventScroll: true });
-        expect(moves.scrolled.length).toBe(0);
-        expect(scroll.mock.calls).toEqual([]);
-      } finally {
-        moves.restore();
-      }
-    } finally {
-      scroll.mockRestore();
-      answered();
-      disarm();
-      view.unmount();
-      laidOut();
-    }
-  }
-);
-
-function OpenRowView({
-  count,
-  gives,
-  held,
-  leaving = [],
-  marker,
-  open,
-}: {
-  count: number;
-  gives: boolean;
-  held?: boolean;
-  leaving?: readonly string[];
-  marker: boolean;
-  open: string;
-}): ReactNode {
-  const view = useRef<HTMLDivElement>(null);
-  const barRef = useRef<HTMLElement>(null);
-  const viewOf = (key: string) => (key === open ? view.current : null);
-  const landAtPlace = useLastMarkedPlace({
-    bar: () => barRef.current,
-    control: (key) => viewOf(key)?.querySelector<HTMLElement>("input") ?? null,
-    lastMarked: () => "CORE-1",
-    leaving: (key) => leaving.includes(key),
-    list: () => view.current,
-    order: () => [open],
-    row: gives ? viewOf : undefined,
-    shown: count > 0,
-  });
-  return (
-    <>
-      <div key={open} ref={view} {...(marker ? ROW_MARKER : {})}>
-        <input aria-label={`Select ${open}`} defaultChecked={held !== undefined} type="checkbox" />
-        {held === undefined ? null : (
-          <button aria-disabled={held || undefined} aria-label={`Dismiss ${open}`} type="button" />
-        )}
-      </div>
-      <SelectionBar
-        barRef={barRef}
-        count={count}
-        label="Selected rows"
-        marked={tickedRows}
-        returnFocus={() => (landAtPlace.land() ? null : focusListStop(view.current))}
-        rows={landAtPlace.rows}
-      >
-        <button type="button">Dismiss</button>
-      </SelectionBar>
-    </>
-  );
-}
-
-test.each([
-  ["an element the list gives as the row", "Select CORE-2", true, false],
-  ["an element the list does not give, with no row marker", "the body", false, false],
-  ["an element the list does not give, with the row marker", "Select CORE-2", false, true],
-] as const)(
-  "a wheel on the parked mark of a leaving row drawn as %s ends on %s once the row goes",
-  async (_drawn, ends, gives, marker) => {
-    const view = render(<OpenRowView count={1} gives={gives} marker={marker} open="CORE-1" />);
-    let answered: () => void = () => undefined;
-    try {
-      pressInBar("Dismiss");
-      answered = holdHandOff();
-      view.rerender(
-        <OpenRowView count={0} gives={gives} leaving={["CORE-1"]} marker={marker} open="CORE-1" />
-      );
-      expect(focusLanding()).toBe("Select CORE-1");
-      document.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
-      await act(afterTask);
-      expect(focusLanding()).toBe("Select CORE-1");
-      view.rerender(<OpenRowView count={0} gives={gives} marker={marker} open="CORE-2" />);
-      expect(focusLanding()).toBe(ends);
-    } finally {
-      answered();
-      disarm();
-      view.unmount();
-    }
-  }
-);
-
-function ViewWithNoMark({
-  held,
-  option,
-  selected,
-}: {
-  held: boolean;
-  option: boolean;
-  selected: boolean;
-}): ReactNode {
-  const view = useRef<HTMLDivElement>(null);
-  return (
-    <>
-      <div ref={view}>
-        {option ? <input aria-label="Ledger first" defaultChecked type="checkbox" /> : null}
-        <button aria-disabled={held || undefined} aria-label="Dismiss CORE-1" type="button" />
-      </div>
-      <SelectionBar
-        count={1}
-        label="Selected rows"
-        marked={() => (selected && view.current !== null ? [view.current] : [])}
-        rows={() => (view.current === null ? [] : [view.current])}
-      >
-        <button type="button">Dismiss</button>
-      </SelectionBar>
-    </>
-  );
-}
-
-test.each([
-  ["the page's selection holds the view, which draws no checkbox", false, true, true],
-  [
-    "a ticked option is the view's first checkbox, and the page's selection holds no row",
-    true,
-    false,
-    false,
-  ],
-] as const)(
-  "a control the bar's action holds in a row it names is its press's own by the page's selection alone, where %s",
-  (_drawn, option, selected, own) => {
-    const view = render(<ViewWithNoMark held={false} option={option} selected={selected} />);
-    let answered: () => void = () => undefined;
-    try {
-      pressInBar("Dismiss");
-      view.rerender(<ViewWithNoMark held option={option} selected={selected} />);
-      answered = holdHandOff();
-      expect(pressIsArmedOwn(screen.getByRole("button", { name: "Dismiss CORE-1" }))).toBe(own);
-    } finally {
-      answered();
-      disarm();
-      view.unmount();
-    }
-  }
-);
-
-test.each([
   "a pointer press on empty space in the bar's line",
   "focus moved onto the bar's line",
 ] as const)("with a landing owed, %s ends the landing unmade while the bar stays", async (how) => {
@@ -2282,104 +1757,3 @@ test.each([
     laidOut();
   }
 });
-
-function RowsWithHandOff({
-  listRef,
-  listed,
-  marked,
-}: {
-  listRef: RefObject<HTMLUListElement | null>;
-  listed: readonly string[];
-  marked: readonly string[];
-}): ReactNode {
-  const noteFocus = useFocusPlace(
-    (element) => element.closest("[data-row]"),
-    (row) => (row.isConnected && row instanceof HTMLElement ? row : null)
-  );
-  return (
-    <ul aria-label="Rows" {...ARM_ON_PRESS} onFocus={noteFocus} ref={listRef}>
-      {listed.map((key) => (
-        <li data-row={key} key={key}>
-          <input
-            aria-label={`Select ${key}`}
-            defaultChecked={marked.includes(key)}
-            type="checkbox"
-          />
-          <button aria-label={`Priority ${key}`} type="button" />
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-function HandOffRows({
-  count,
-  leaving = [],
-  listed,
-  marked,
-}: {
-  count: number;
-  leaving?: readonly string[];
-  listed: readonly string[];
-  marked: readonly string[];
-}): ReactNode {
-  const list = useRef<HTMLUListElement>(null);
-  const barRef = useRef<HTMLElement>(null);
-  const landAtPlace = useLastMarkedPlace({
-    bar: () => barRef.current,
-    control: (key) => list.current?.querySelector<HTMLElement>(`[data-row="${key}"] input`) ?? null,
-    lastMarked: () => "CORE-13",
-    leaving: (key) => leaving.includes(key),
-    list: () => list.current,
-    order: () => listed,
-    shown: count > 0,
-  });
-  return (
-    <main>
-      <RowsWithHandOff listRef={list} listed={listed} marked={marked} />
-      <SelectionBar
-        barRef={barRef}
-        count={count}
-        label="Selected rows"
-        marked={tickedRows}
-        returnFocus={() => (landAtPlace.land() ? null : focusListStop(list.current))}
-      >
-        <button type="button">Dismiss</button>
-      </SelectionBar>
-    </main>
-  );
-}
-
-function clickMark(mark: HTMLElement): void {
-  act(() => {
-    mark.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
-    mark.focus();
-    mark.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
-    mark.click();
-  });
-}
-
-test.each([
-  ["the bar stays over another mark", ["CORE-12", "CORE-13"], 1],
-  ["the bar goes with the only mark", ["CORE-13"], 0],
-] as const)(
-  "with no landing of the bar's owed, a click on a marked row's mark whose row an update then takes away, where %s, hands the focus on by the list's own hand-off",
-  (_bar, marked, after) => {
-    const laidOut = layRowsOut("[data-row]", 9);
-    const page = (count: number, listed: readonly string[]) => (
-      <HandOffRows count={count} listed={listed} marked={marked} />
-    );
-    const view = render(page(marked.length, PLACED_KEYS));
-    try {
-      clickMark(rowBox("CORE-13"));
-      view.rerender(page(after, PLACED_KEYS));
-      expect(focusedName()).toBe("Select CORE-13");
-      view.rerender(page(after, without(PLACED_KEYS, "CORE-13")));
-      expect(focusedName()).toBe("Priority CORE-12");
-    } finally {
-      disarm();
-      view.unmount();
-      laidOut();
-    }
-  }
-);

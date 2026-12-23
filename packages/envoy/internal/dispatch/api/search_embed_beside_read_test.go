@@ -136,9 +136,6 @@ func requireEmbeddingBesideRead(t *testing.T, record storedSearchRecord, outcome
 
 const embeddingHeldPastTheRead = 150 * time.Millisecond
 
-// A full search of the present makes its BM25 read while its query is being embedded, so the
-// embedder's time and the read's overlap rather than add: here the embedder answers only once the
-// read has answered, and the search answers by meaning, unmarked, from its one read.
 func TestAFullSearchReadsItsKeywordCandidatesWhileItsQueryIsEmbedded(t *testing.T) {
 	t.Parallel()
 	response, record := embedBesideRead(t, newGatedQueryEmbedder("sextant", nil), embeddingHeldPastTheRead)
@@ -153,9 +150,6 @@ func TestAFullSearchReadsItsKeywordCandidatesWhileItsQueryIsEmbedded(t *testing.
 	requireEmbeddingBesideRead(t, record, searchOutcomeOK, embeddingHeldPastTheRead)
 }
 
-// A full search whose query embedding fails once its BM25 read has answered answers by keywords
-// from that same read, marked embedder_unavailable as a search whose embedding failed always is,
-// rather than making the read a second time.
 func TestAFullSearchWhoseEmbeddingFailsAfterItsReadAnswersByKeywordsFromThatRead(t *testing.T) {
 	t.Parallel()
 	response, record := embedBesideRead(t, newGatedQueryEmbedder("sextant", errors.New("the model service refused the query")), 0)
@@ -240,11 +234,6 @@ func (h heldBM25Read) endRead(t *testing.T) {
 	})
 }
 
-// A search whose BM25 read Postgres ends falls back to a keyword read, and its record says
-// meaning_timeout, as a search whose meaning statement Postgres ended does: the embedding it made
-// beside the read, which it never collected, is a step of the record and decides neither its
-// fallback reason nor its embed_us, and no embed_wait step follows, since the search waited for no
-// vector. The test ends the waiting read (endRead), then lets the keyword read take the lock.
 func TestASearchWhoseBM25ReadTimedOutRecordsItsMeaningTimeoutNotItsEmbedding(t *testing.T) {
 	t.Parallel()
 	held := heldReadSearch(t)
@@ -265,9 +254,6 @@ func TestASearchWhoseBM25ReadTimedOutRecordsItsMeaningTimeoutNotItsEmbedding(t *
 	requireStepsWithinTotal(t, "a search whose BM25 read timed out", record)
 }
 
-// A search whose client leaves while its BM25 read waits still names its shape on its record, as
-// accesslog.NoteSearch promises for a search whose statement then fails or is closed: the shape is
-// noted before the read.
 func TestASearchItsClientLeavesDuringItsBM25ReadNamesItsShape(t *testing.T) {
 	t.Parallel()
 	held := heldReadSearch(t)

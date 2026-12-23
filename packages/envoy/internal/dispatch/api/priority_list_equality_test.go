@@ -19,30 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// TestAPriorityListAnswersAsTheMergeBaseAnswers checks that the optimized listing gives the
-// same bytes as the merge base's text. Each request runs over a small graph with component
-// attachments of every kind (seedListGraph). The listing statement it sends is run again with the
-// same arguments twice: in main's text at 8d354c25, the commit this comparison uses
-// (mainListing, frozen in testdata letter for letter, so no part of this change is on both
-// sides), on a connection that plans each run for its arguments, and in its own text on one
-// generic plan. The answer the server wrote, and the generic plan's answer encoded as the server
-// encodes it, must each be the bytes of main's answer. Both fills are done, so a request that
-// names an `advances` key sends the resolved text, which reads each row's repository, priority
-// and component owner from issue_resolved (listingResolved).
-//
-// The requests are the `advances` filter in every form the route takes (one id, two, none, any, a
-// keyword beside an id, the id of a priority that is gone and one no priority carries) and every
-// filter the listing comparison covers, unpaged and on two pages, plus a page past the end.
-// The fixture counts rule out comparisons that agree only because the filter matched nothing
-// or omitted some rows. A separate plan witness reads the production-size corpus.
-//
-// /api/v2's texts are written over its own filters, which main's frozen texts do not cover, so
-// its requests' stored and resolved texts are held to its walking text on the same arguments.
-// Last, an issue parentDepthCap+1 links below an issue that states the same priority is
-// added to the graph (seedOriginPastTheCap), which `own=true` must keep as main's text does, and a
-// chain of parentDepthCap+2 issues whose root alone holds a priority, a repository and a component
-// attachment (seedValuesPastTheCap), whose issue parentDepthCap links below the root takes all
-// three from it and whose issue one link deeper takes none, as main's walk answers.
 // If this test fails because it is brittle, delete it.
 func TestAPriorityListAnswersAsTheMergeBaseAnswers(t *testing.T) {
 	t.Parallel()
@@ -70,20 +46,12 @@ func TestAPriorityListAnswersAsTheMergeBaseAnswers(t *testing.T) {
 	})
 }
 
-// TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheResolvedFill is the same comparison over a
-// deployment whose fill of priority_members has recorded itself done and whose fill of
-// issue_resolved has not, so a request that names an `advances` key sends the stored text, which
-// takes the membership from priority_members and walks each row's chain for its other values: the
-// listing must answer the same bytes on either side of the second fill.
 // If this test fails because it is brittle, delete it.
 func TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheResolvedFill(t *testing.T) {
 	t.Parallel()
 	listAnswersAsTheMergeBaseAnswers(t, listingStored)
 }
 
-// TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill is the same comparison over a
-// deployment whose fills have not recorded themselves done, so the server sends the walking texts:
-// the listing must answer the same bytes on either side of the fills.
 // If this test fails because it is brittle, delete it.
 func TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill(t *testing.T) {
 	t.Parallel()
@@ -384,19 +352,6 @@ func seedOriginPastTheCap(t *testing.T, database *store.Store, priority string) 
 	return deepest, parent
 }
 
-// TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart holds that over issue keys, ranks and
-// priority ids that glibc en_US and byte order ("C") sort apart, the listing's order matches
-// main's text byte for byte on both plans, unpaged and paged, walking and resolved. Specifically:
-//   - Keys `AB-2` and `AB1-1` sort `AB-2 < AB1-1` in byte order (`-` < `1`) and `AB1-1 < AB-2`
-//     under en_US (punctuation ignored on the primary pass: `AB11` < `AB2`);
-//   - Ranks `a-b` and `ab`, and `U` and `u`, sort differently under en_US vs byte order (`issues.rank`
-//     is collate "C", so byte order governs rank while en_US governs key ties);
-//   - Priority ids `ci-fixes` and `cicd` sort `ci-fixes < cicd` in byte order and `cicd < ci-fixes`
-//     under en_US, and a row's own and inherited `advances` ids come back in byte order.
-//
-// The fills of priority_members and issue_resolved have run, so a request that names an
-// `advances` key sends the resolved text and one that names none the walking text, and each is
-// held to main's.
 // If this test fails because it is brittle, delete it.
 func TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart(t *testing.T) {
 	t.Parallel()

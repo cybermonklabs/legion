@@ -1614,10 +1614,11 @@ func setupSessionsTestOn(t *testing.T, uri string, interests map[string][]string
 	return setupSessionsTestAt(t, uri, clocktest.New(time.Now()), interests, live)
 }
 
-func setupSessionsTestAt(t *testing.T, uri string, clock *clocktest.Fake, interests map[string][]string, live []string) (*store.Registry, *session.SessionRegistry) {
+func setupSessionsTestAt(t *testing.T, uri string, clock *clocktest.Fake, interests map[string][]string, live []string, roleWatch ...kvwatch.Option) (*store.Registry, *session.SessionRegistry) {
 	t.Helper()
 	client := setupPublishTestClientOn(t, uri)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithClock(clock.Now))
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithClock(clock.Now),
+		store.WithRoleClaimWatch(roleWatch...))
 	if err != nil {
 		t.Fatalf("failed to create registry: %v", err)
 	}

@@ -139,26 +139,19 @@ func startReport(issue record.Issue, handoff record.PhaseRow, to priorReports) s
 	return text
 }
 
-func pullRequestNotes(issue record.Issue, at phase.Phase, pr *record.PullRequest) (string, error) {
+func pullRequestNotes(at phase.Phase, pr *record.PullRequest) string {
 	if pr == nil {
-		return "", nil
+		return ""
 	}
 	var text string
 	if at == phase.Retro && record.IssueMerged(pr) {
 		text += openMergedFindingsClause
 	}
-	if at == phase.Retro && record.MergedIntoIssueBranch(pr) {
-		topic, err := rootArchitectTopic(issue)
-		if err != nil {
-			return "", err
-		}
-		text += findingsClause(topic)
-	}
 	if at == phase.Merging && mergedForwardHead(*pr) {
 		text += fmt.Sprintf(" Head %s is a merge of %s forward, and it restarts no phase.", pr.HeadSHA, pr.MergeForward.Base) +
 			record.MergedHeadApproval("head "+pr.HeadSHA)
 	}
-	return text, nil
+	return text
 }
 
 func sentence(s string) string {
@@ -216,30 +209,6 @@ func resumeText(issue record.Issue, at Standing) string {
 	return taskOpening(issue, at) + at.lines + at.pull + " Resume the existing phase work." + at.owners
 }
 
-// ResumeTask is the resume task of the worker of the step of s's task, standing where the record
-// holds its work (standingPart): the working copy the runtime gives it (Config.WorkspaceDir) and,
-// for a run with plan rows, its task and its step. It is the one place every resume the engine sends
-// is composed: the promotion's start of a mid-phase worker (StartPromotedWorker, through
-// resumeTaskOn), an owed entry sent with no task (sendOwedEntry), the boot's resume by rule, the
-// boot's start of a phase owner the project release stopped (startStoppedClaim), the cutover's
-// repair of a merger, the catch-up's resume and the silence repair.
-//
-// It answers the task as a start sends it, with the base-merge sentence where issue is a parent in
-// testing (withBaseMergeRun): every testing task of a parent asks for the round on the head merged
-// with its base's tip, and the resume task is no exception, since each of those starts hands it to
-// a session that may have read none of the task that first asked. It reads the phase s's task's
-// worker works (TaskScope.workPhase) and not the role that works it: the architect's phases,
-// admitted and accepting, are not testing, so their resume task takes no sentence. A re-admitted
-// tree's promotion (StartPromotedWorker) composes the resume task alone (resumeTaskOn) and its
-// start decorates it (enter), and the admission pass's hold of a phase whose row holds no task it
-// can keep (entryWork) composes it alone too (resumeTaskOn), which the return decorates once.
-//
-// It is exported for the tests of other packages that hold a start's task to the resume task
-// (internal/admit's re-admission cases, internal/daemon's resume, move and repair cases), as
-// StartOrOwe is for the rows they queue, so that what those cases expect is the text production
-// composes. Production code outside this package adds no caller. It reads the issue's phases rows
-// itself where a step's reports need them (standingPart); a caller that has read them in this fact
-// hands them over instead (resumeTaskFrom).
 func (e *Engine) ResumeTask(ctx context.Context, tx pgx.Tx, s TaskScope) (string, error) {
 	return e.resumeTaskFrom(ctx, tx, s, nil)
 }

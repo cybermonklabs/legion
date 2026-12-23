@@ -93,6 +93,7 @@ type relaySockets struct {
 	clock                     clock.Clock
 	checkContext              func() (context.Context, context.CancelFunc)
 	writeControl              func(conn *websocket.Conn, messageType int, data []byte, deadline time.Time) error
+	newExpiryTimer            func(time.Duration) clock.Timer
 
 	mu      sync.Mutex
 	open    map[string]map[*relaySocket]struct{}
@@ -124,6 +125,7 @@ func newRelaySockets(client *bus.Client, brokers *brokerTokens, logger *logging.
 		clock:                 clock.Real(),
 		checkContext:          relaySocketCheckContext,
 		writeControl:          (*websocket.Conn).WriteControl,
+		newExpiryTimer:        clock.Real().NewTimer,
 		open:                  map[string]map[*relaySocket]struct{}{},
 		callers:               map[string]*relayCaller{},
 	}
@@ -644,9 +646,9 @@ func (socket *relaySocket) watch() {
 	defer ticks.Stop()
 	var expiry <-chan time.Time
 	if !socket.expires.IsZero() {
-		timer := time.NewTimer(socket.expires.Sub(socket.sockets.now()))
+		timer := socket.sockets.newExpiryTimer(socket.expires.Sub(socket.sockets.now()))
 		defer timer.Stop()
-		expiry = timer.C
+		expiry = timer.C()
 	}
 	for {
 		ticked := false

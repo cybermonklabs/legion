@@ -105,16 +105,6 @@ func namesResumedWork(t *testing.T, text, task string, at phase.Phase, step, ste
 	}
 }
 
-// Each step's task names its repository-qualified pull request in a resume as in a start.
-// Of the example plan a to e, the resumed merger of e names sjawhar/legion#5 and the resumed
-// reviewer of c names sjawhar/legion#3.
-// A resumed reviewer of a plan of one names sjawhar/legion#42 on the issue's own branch.
-// Each resume places its sole pull request after the task's steps and before the resume instruction.
-//
-// The fault it catches is a resumed merger told no number, which reads the pull request on
-// legion/<KEY>, a's, by the prompts' fallback (`prompts/go/worker-common.md`), and merges it (its
-// control: the resume task composed with no pull request, resumeText without Standing.pull, under
-// which the resumed merger names no number).
 func TestAResumedStepNamesItsTasksPullRequest(t *testing.T) {
 	t.Parallel()
 	done := func(at int) exampleStand { return exampleStand{state: record.TaskDone, place: stepPlace(at)} }
@@ -251,28 +241,6 @@ func countsPullReads(engine *Engine, key string) *pullReads {
 }
 
 // If this test fails because it is brittle, delete it.
-// A start reads the pull request of its task once in its transaction, up to the start it writes:
-// a handler that judged its move on that row hands it on (readPull), and the started step's task
-// names that row (Standing.pull) with no read of its own; a start whose handler read none reads it
-// once where its standing is composed (standingPart). Of the example plan, the implementer's
-// completion of c, which starts c's review through the transition, reads c's row once; so does the
-// tester's pass of an issue with no plan rows, which starts its review on the row of the issue's
-// merge; the retry of its held implementing, which starts its implementer again (retryPhase,
-// restart); and a person's todo on the root a plan of one task holds for its stopped task, which
-// restarts the task at its first step on the row the guard of open children read
-// (startAtFirstStep, childrenHoldingTaskStart). The release of the example plan's task that merges,
-// e, held for its children at its retro, reads e's row once, at its standing (StartHeldRetro, which
-// reads none of its own), and names e's #5, not a's #1 on the issue's own branch. Each start names
-// the row it read, once. The merge forward a move asks after its start reads the whole record of
-// that pull request again (mergeForwardOnEntry), which it writes; that read is the merge forward's,
-// after the start, and the count stops at the start.
-//
-// The fault it catches is a start that reads the row again for its text after its handler read
-// it, two reads of one row up to one start (its control: standingPart reading the row whatever its
-// caller read, under which the first four each read it twice), and a release of a held retro that
-// names the issue's own pull request in place of its task's (its control: StartHeldRetro reading the
-// pull request on the issue's own branch, record.Store.PullRequestRowOnBranch, and handing it to
-// its start, under which it reads twice and names #1).
 func TestAStartReadsItsTasksPullRequestOnce(t *testing.T) {
 	t.Parallel()
 	readsOnce := func(t *testing.T, who string, reads *pullReads, task string, number int) {

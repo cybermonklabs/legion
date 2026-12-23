@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/envoy/going/chips"
 )
 
-// MissingLinks is each item of links (Seed.Refs) that the answer does not link: an issue by its
-// key, a document, a spec or a session by its reference or by the dashboard's path to it, and a
-// comment, an ask or a message by the id Dispatch stores it under (ItemID), in the prose or in a
-// block's rows.
 func MissingLinks(links []string, answer string, blocks []json.RawMessage) []string {
 	var text strings.Builder
 	text.WriteString(answer)
@@ -66,9 +62,6 @@ func linked(text, ref string) bool {
 	return false
 }
 
-// MissingChartRows is each row of the chart's table that the answer does not show: no row of a
-// block it drew holds the label and the count, each in its column (inBlocks), and no line of its
-// prose holds the label with the count beside it.
 func MissingChartRows(rows []ChartRow, answer string, blocks []json.RawMessage) []string {
 	var drawn []drawnBlock
 	for _, block := range blocks {

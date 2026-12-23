@@ -6,10 +6,6 @@ import (
 	"testing"
 )
 
-// Each read is made while the post it gives the words of stands, and again after its author
-// deletes it. A comment's blocks read then says the comment is deleted and gives no block; the
-// related-item check and the document's citing rows no longer find the post at all, since the
-// delete took the words they found it by.
 func TestEveryReadThatGivesADeletedPostsWordsAsPartOfAnotherGivesNoneOfThem(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

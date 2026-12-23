@@ -2386,9 +2386,6 @@ test("in Details, Referenced by's Retry pressed at a count of 0 hands its focus 
   }
 });
 
-// Outside the new issue page Referenced by is as on every other page: a read that fails after the
-// list answered draws its line over that list, and Retry is held while the read it sent is out
-// (`aria-disabled`, never `disabled`, so it keeps its focus), as it is in Details.
 test("outside Details, Referenced by draws its line over the list it holds, and its Retry is held while the read it sent is out", async () => {
   const user = userEvent.setup();
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
@@ -3130,11 +3127,6 @@ test.each(LAST_REMOVED)(
   }
 );
 
-// The reader's removal of the last priority ends without Dispatch's verdict: its first attempt got
-// no answer, and Dispatch refused the attempt after it, so the first may have landed unseen. The
-// read that then draws the issue holding the set the write sent moves the line back beside Add,
-// and the focus the picker's trigger held goes on to the add control beside Add, as after a
-// removal that landed, rather than to the page's body.
 test("the last priority removed by a write that may have been made hands the focus from its picker's trigger to the add control beside Add when a read draws the row gone", async () => {
   const user = userEvent.setup();
   const { getIssue, patchIssue, restore } = stubIssueApi();

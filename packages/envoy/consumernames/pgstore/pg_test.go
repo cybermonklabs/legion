@@ -50,14 +50,6 @@ func tableKeys(t *testing.T, pool *pgxpool.Pool) []string {
 	return keys
 }
 
-// On a real Postgres, several families' stores share one database: two daemons whose projects
-// differ only where one holds a '_' (daemon/a_b and daemon/aXb, which a like prefix would confuse)
-// and Dispatch. Each reads and writes only its own sentinel and records, under its own keys, and
-// lists only its own records; p's convert writing done to p's sentinel leaves q's fixed reader at
-// "not done". The control is the single sentinel row every store shared before, written and read
-// with the statements the store ran then: q's sentinel cannot be written beside p's, q's fixed
-// reader reads p's sentinel as another family's, which it can never get past, and p's list holds
-// every family's records.
 func TestPGStoresOfSeveralFamiliesShareARealPostgresDatabase(t *testing.T) {
 	ctx := context.Background()
 	p, q := daemonFamily(t, "a_b"), daemonFamily(t, "aXb")

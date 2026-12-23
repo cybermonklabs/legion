@@ -96,9 +96,6 @@ func modelToken(t *testing.T, flags [][2]string) (code int, stdout, stderr strin
 	return legionIn(t, t.TempDir(), nil, "", args...)
 }
 
-// `legion model-token` is what Oh My Pi runs as the model apiKey: it prints the access token alone
-// on success, and on a refused sign-in prints nothing to stdout and exits 1 with Cognito's error
-// code, never the endpoint's own text, which can echo the pod's token.
 func TestModelTokenPrintsTheAccessTokenOrExitsWithTheReason(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -125,8 +122,6 @@ func TestModelTokenPrintsTheAccessTokenOrExitsWithTheReason(t *testing.T) {
 	}
 }
 
-// A malformed HTTP answer can quote the challenge answer in net/http's error, so the command must
-// replace it with its own fixed error before it reaches stderr.
 func TestModelTokenHidesTokenFromMalformedHTTPAnswer(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -159,7 +154,6 @@ func TestModelTokenHidesTokenFromMalformedHTTPAnswer(t *testing.T) {
 	}
 }
 
-// A required flag left out, or given empty, is refused by name before Cognito is called.
 func TestModelTokenRefusesAMissingFlagBeforeCallingCognito(t *testing.T) {
 	t.Parallel()
 	for _, missing := range []string{"region", "client-id", "username", "service-account-token-file"} {

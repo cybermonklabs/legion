@@ -1,3 +1,4 @@
+# gazelle:exclude move_fixture.go
 # gazelle:exclude prepush_fixture.go
 
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
@@ -70,7 +71,6 @@ go_library(
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/vwsclient",
         "//packages/daemon/internal/vwsclient/vwsv1",
-        "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workspace",
         "//packages/daemon/internal/xdgstate",
         "//packages/envoy/cipheraddr",
@@ -345,8 +345,11 @@ filegroup(
 # keep
 go_binary(
     name = "legion_test_nonetwork",
+    testonly = True,
+    srcs = ["move_fixture.go"],
     basename = "legion",
     embed = [":legion_lib"],
+    gotags = ["legion_move_fixture"],
     race = "off",
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",

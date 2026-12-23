@@ -30,8 +30,6 @@ import { KindWords } from "./ThreadRow";
 import { nodeLink, type ThreadRecord } from "./thread-records";
 import { nameOf, threadRow } from "./thread-row";
 
-/** Entry `id`'s control in `record` that `mark` marks, as the record draws it now: the entry's
- *  Reply (`data-entry-reply`) or its Edit (`data-entry-edit`). */
 function entryControl(
   record: HTMLElement | null,
   mark: "data-entry-edit" | "data-entry-reply",
@@ -120,9 +118,6 @@ export function OpenedRecord({
     threadId: record.thread,
   });
   const leave = () => setOpen(undefined);
-  // A reply box's own close - Cancel reply, Escape - takes it from under the entry it answers: the
-  // focus goes back to that entry's Reply, an entry's or the ask's. A send that lands hands the
-  // focus on itself (its held Send), so only the reader's own close is noted.
   const replyClosed = useRef(false);
   const replyBoxLeft = useFocusHandOff(
     (left) => entryControl(article.current, "data-entry-reply", left.dataset.threadBox),
@@ -132,11 +127,6 @@ export function OpenedRecord({
     replyClosed.current = byReader;
     leave();
   };
-  // The edit box's own close - Escape, Discard - draws the entry again with its Edit, which takes
-  // the focus. A closed issue draws no Edit, and the entry's Reply takes the focus then: an entry
-  // draws it whenever it is neither deleted nor edited. A save that lands hands the focus on
-  // itself, and the post deleted in another session takes the box away too, which no press of the
-  // reader's did, so only the reader's own close is noted.
   const editClosed = useRef(false);
   const editBoxLeft = useFocusHandOff((left) => {
     const id = left.dataset.threadEdit;
@@ -272,13 +262,6 @@ export function OpenedRecord({
       className="min-w-0 space-y-3"
       data-thread-record={record.id}
       onKeyDown={(event) => {
-        // A `MentionComposer` box takes Escape on its own form and marks it handled, so the
-        // page's keys never hear it: the record takes the caret out here, and marks the press
-        // handled so the page's Escape does not close the record on it as well. A field holds
-        // the caret where it takes typed text as the page's keys read it (`takesText`), so
-        // Escape on a checkbox or a button is the page's. A reply box's Escape ends the reply and
-        // takes the box away, whose close hands the caret on to the entry's Reply
-        // (`replyBoxLeft`), so the caret stays in the box for that.
         if (event.key !== "Escape" || inputMethodKey(event)) return;
         if (!(event.target instanceof HTMLElement) || !takesText(event.target)) return;
         event.preventDefault();

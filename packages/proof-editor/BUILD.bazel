@@ -4,6 +4,8 @@ load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
 _HARD_BREAK_TEST = "tests/hard-break-before-html.test.ts"
 
+_HARD_BREAK_GRID_FIRST_TEST = "tests/hard-break-before-html-grid-first.test.ts"
+
 _HARD_BREAK_GRID_TAIL_TEST = "tests/hard-break-before-html-grid-tail.test.ts"
 
 _HARD_BREAK_GRID_TAIL_2_TEST = "tests/hard-break-before-html-grid-tail-2.test.ts"
@@ -83,6 +85,7 @@ bun_test(
     srcs = glob(
         ["**/*.test.ts"],
         exclude = [
+            _HARD_BREAK_GRID_FIRST_TEST,
             _HARD_BREAK_GRID_TAIL_TEST,
             _HARD_BREAK_GRID_TAIL_2_TEST,
             _HARD_BREAK_GRID_TAIL_3_TEST,
@@ -155,6 +158,14 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_hard_break_before_html_grid_first",
+    size = "small",
+    srcs = [_HARD_BREAK_GRID_FIRST_TEST],
+    data = _EDITOR_TEST_DATA + _MARKS_EDITOR_TEST_DATA + [_HARD_BREAK_GRID],
+    tags = ["resources:memory:1200"],
+)
+
+bun_test(
     name = "bun_test_hard_break_before_html_grid_tail",
     size = "small",
     srcs = [_HARD_BREAK_GRID_TAIL_TEST],
@@ -219,6 +230,7 @@ test_suite(
     name = "bun_test",
     tests = [
         ":bun_test_hard_break_before_html",
+        ":bun_test_hard_break_before_html_grid_first",
         ":bun_test_hard_break_before_html_grid_tail",
         ":bun_test_hard_break_before_html_grid_tail_2",
         ":bun_test_hard_break_before_html_grid_tail_3",

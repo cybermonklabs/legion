@@ -396,10 +396,6 @@ test("Send hands the focus on once its write lands", async () => {
   }
 });
 
-// A reply that lands past the write deadline, where Send's own hold keeps the press live no
-// longer: the reads its landing starts, of the thread and of the reader's replies, keep the press
-// the reader's until they settle (`MentionComposerProps.onSent`), so the replies read that takes
-// the item away hands the focus on.
 test("Send whose reply lands past the write deadline hands the focus on once the replies read after it takes the item away", async () => {
   const user = userEvent.setup();
   const store = questions(0);
@@ -430,8 +426,6 @@ test("Send whose reply lands past the write deadline hands the focus on once the
     await userOnFakeClock().keyboard("{Enter}");
     await tick(SEND_DEADLINE_MS + 5_000, 5_000);
     expect(api.createComment).toHaveBeenCalledTimes(1);
-    // The deadline releases only the composer's focus hold: the reply is still out, so its draft
-    // and Send stay held while the press goes on to the landing.
     expect(within(item).getByRole("button", { name: "Stop trying" })).toBeTruthy();
     expect(within(item).getByRole("textbox")).toHaveAttribute("aria-disabled", "true");
     expect(within(item).getByRole("button", { name: "Sending…" })).toHaveAttribute(
@@ -470,8 +464,6 @@ test("Hand this question to hands the focus on once its write lands", async () =
   spies.push(spyOn(api, "listUsers").mockResolvedValue([{ login: "bob" }]), handOn);
   const stopFixup = emulateChromiumFocusFixup();
   try {
-    // The card hands its ask on from its menu: Hand this question to… opens the people, and a
-    // pick gives the focus back to More actions, which keeps it while the hand-on is out.
     const picker = await screen.findByRole("button", { name: "More actions" });
     await user.click(picker);
     await user.click(await screen.findByRole("menuitem", { name: "Hand this question to…" }));

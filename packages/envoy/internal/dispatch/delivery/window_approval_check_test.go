@@ -124,6 +124,12 @@ func windowTestQueryFilter(query, field string) windowTestFilter {
 func newApprovalCheckReconcile(t *testing.T) (*WindowReconcile, *windowTestGitHub) {
 	t.Helper()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	configureWindowApprovalCheck(t, r, fake)
+	return r, fake
+}
+
+func configureWindowApprovalCheck(t *testing.T, r *WindowReconcile, fake *windowTestGitHub) {
+	t.Helper()
 	r.WithApprovalCheck(windowTestApprovalCheck)
 	fake.app.handle("GET /repos/acme/widgets/rules/branches/main", func(w http.ResponseWriter, _ *http.Request) {
 		mustEncode(t, w, []any{
@@ -132,7 +138,6 @@ func newApprovalCheckReconcile(t *testing.T) (*WindowReconcile, *windowTestGitHu
 			map[string]any{"type": "code_scanning", "parameters": map[string]any{"code_scanning_tools": []any{map[string]any{"tool": "CodeQL"}}}},
 		})
 	})
-	return r, fake
 }
 
 func approvalCheckPull(t *testing.T, r *WindowReconcile, number int) (mergewindow.Snapshot, mergewindow.PullRequest) {

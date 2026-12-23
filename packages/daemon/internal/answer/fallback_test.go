@@ -18,8 +18,6 @@ func parsedFallbackChains(t testing.TB, raw, modelRoles string) FallbackChains {
 	return chains
 }
 
-// TestParseFallbackChainsRefusesInvalidObjects checks the complete chains object's boundary, not
-// just the first chain it could read. No refused input returns partial chains or role assignments.
 func TestParseFallbackChainsRefusesInvalidObjects(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -71,8 +69,6 @@ func TestParseFallbackChainsRefusesInvalidObjects(t *testing.T) {
 	}
 }
 
-// TestParseFallbackChainsRefusesInvalidModelRolesObjects checks the raw record's JSON boundary.
-// Even a fault after valid chains and role values returns no partial settings.
 func TestParseFallbackChainsRefusesInvalidModelRolesObjects(t *testing.T) {
 	for _, tc := range []struct {
 		name, raw string
@@ -113,8 +109,6 @@ func TestParseFallbackChainsRefusesInvalidModelRolesObjects(t *testing.T) {
 	}
 }
 
-// TestParseFallbackChainsKeepsBothObjectsInOrder checks that keys and assignments stay verbatim,
-// including an unrelated role and judge. Neither input is expanded or sorted.
 func TestParseFallbackChainsKeepsBothObjectsInOrder(t *testing.T) {
 	chains := parsedFallbackChains(t, `{"vision":[" anthropic/model:high","openai/*"],"default":[]}`,
 		`{"plan":" openai/model:high ","vision":"openai/model, anthropic/model","judge":"anthropic/judge","": "openai/empty-role"}`)
@@ -139,8 +133,6 @@ func TestParseFallbackChainsKeepsBothObjectsInOrder(t *testing.T) {
 	}
 }
 
-// TestParseFallbackChainsKeepsEveryRoleValue accepts every JSON value without normalization and
-// checks its YAML round trip, including strings whose Unicode line breaks YAML would normalize.
 func TestParseFallbackChainsKeepsEveryRoleValue(t *testing.T) {
 	for _, raw := range []string{
 		`"openai/model"`, `""`, `" \t\n"`, `"null"`, `"\u0085\u2028\u2029"`,
