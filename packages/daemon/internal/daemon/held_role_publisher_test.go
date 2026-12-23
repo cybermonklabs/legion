@@ -40,7 +40,7 @@ func TestTheOutboxPublishesNothingToTheRoleOfAClaimThatDoesNotHoldItsSession(t *
 
 	const noClaim = "a-topic-of-no-claim"
 	for _, role := range []string{string(unheld), string(held), string(retired), noClaim} {
-		row := leasedOutboxRow(t, runner.pool, record.NewStore(), mustOutboxRow(t, "LEGION-941", record.RoleMessage{Role: role, Body: "CI settled at head"}, time.Now()))
+		row := leasedOutboxRow(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-941", record.RoleMessage{Role: role, Body: "CI settled at head"}, time.Now()))
 		if err := runner.execute(ctx, row); err != nil {
 			t.Fatalf("execute the role message to %s: %v", role, err)
 		}
@@ -76,9 +76,8 @@ func TestTheOutboxKeepsNothingForTheRoleOfAClaimThatDoesNotHoldItsSession(t *tes
 	hook := record.HookPrompt{Hook: "back-to-implementing", Role: claim.RoleTester, From: phase.Testing, To: phase.Implementing,
 		Count: 1, Counts: map[string]int{"testing-implementing": 1}, Prompt: "Read the tester's thread before you write anything."}
 	for _, issue := range []string{"LEGION-942", "LEGION-941"} {
-		row := mustOutboxRow(t, issue, hook, time.Now())
+		row := leasedOutboxRow(t, runner.pool, runner.records, mustOutboxRow(t, issue, hook, time.Now()))
 		row.CreatedAt = time.Now()
-		row = leasedOutboxRow(t, runner.pool, record.NewStore(), row)
 		err := runner.execute(ctx, row)
 		if issue == "LEGION-942" {
 			if !errors.Is(err, wait.ErrWaiting) || !errors.Is(err, notify.ErrNoHolder) {
@@ -132,24 +131,22 @@ func TestAForgetWaitsUntilTheListenerNoLongerNamesTheSharedSession(t *testing.T)
 	if !ok {
 		t.Fatalf("no machine for %s", contained)
 	}
-	// Each label is one real row under its runner lease, and each turn settles its run as the
-	// runner does, so a row the gate's refusal finished undelivered leaves the outbox and does not
-	// hold the claim's other row back as an older role message to the role
-	// (OlderRoleMessageQueued). A finished row's later turn still meets the gate, which refuses it
-	// before anything reads the row's lease.
 	rows := map[int64]record.OutboxRow{}
-	message := func(label int64) {
+	message := func(id int64) {
 		t.Helper()
-		row, made := rows[label]
-		if !made {
-			row = leasedOutboxRow(t, runner.pool, record.NewStore(), mustOutboxRow(t, "LEGION-942", record.RoleMessage{Role: string(contained), Body: "CI settled at head"}, time.Now()))
-			rows[label] = row
+		row, queued := rows[id]
+		if !queued {
+			row = leasedOutboxRow(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-942", record.RoleMessage{Role: string(contained), Body: "CI settled at head"}, time.Now()))
+			rows[id] = row
 		}
-		err := runner.execute(ctx, row)
-		runner.settle(ctx, row, err)
-		if err != nil {
-			t.Fatalf("execute role message %d (row %d): %v", label, row.ID, err)
+		if err := runner.execute(ctx, row); err != nil {
+			t.Fatalf("execute role message %d: %v", id, err)
 		}
+		// The runner finishes a row whose run returned nil (settle), and a role message waits while
+		// an older role message of its issue to its role is still in the outbox
+		// (OlderRoleMessageQueued), so the row is finished here as the runner finishes it, or the
+		// next row of the claim would wait on it. A finished row run again finishes nothing.
+		runner.settle(ctx, row, nil)
 	}
 
 	forgot := m.Handle(ctx, supervise.RequestForgetSession{Claim: contained, Session: shared, By: supervise.SuspendedByOperator})
@@ -200,7 +197,8 @@ func TestTheControllerRoleTopicIsHeldOnlyToTheDaemonsOwnController(t *testing.T)
 	ctx := context.Background()
 	controller := claim.ControllerToken("legion")
 	notice := func(t *testing.T, runner *outbox) record.OutboxRow {
-		return leasedOutboxRow(t, runner.pool, record.NewStore(), mustOutboxRow(t, "LEGION-941", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now()))
+		return leasedOutboxRow(t, runner.pool, runner.records,
+			mustOutboxRow(t, "LEGION-941", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now()))
 	}
 	t.Run("controller: operator, a retired launched claim not holding its session", func(t *testing.T) {
 		t.Parallel()
@@ -310,12 +308,10 @@ func heldTopicsRig(t *testing.T, opts heldTopicsOptions, claims []supervise.Clai
 		}
 	}
 	publisher := &outboxPublisher{}
-	// The runner always has a store and a tree store, as the daemon's outbox does. Of the executors
-	// these tests run, only the controller notice reads the store, for the registered controller
-	// (controllerHolds): a role message publishes to the claim its row names, and a hook prompt to
-	// the claim its row names, else its role's own token (record.ClaimOrOwn), and neither reads a
-	// claim from the record. A role message the listener answers with no holder reads the claim's
-	// open resume from the tree store (wokenMessageOwed).
+	// The runner always has a store and a tree store, as the daemon's outbox does: every executor
+	// these tests run keeps its row's first publish in the store (firstPublish), and the controller
+	// notice reads the registered controller from it (controllerHolds). A role message the listener
+	// answers with no holder reads the claim's open resume from the tree store (wokenMessageOwed).
 	pool, records := isolatedOutboxPool(t), record.Store(record.NewStore())
 	if opts.controllerSession != "" {
 		registerProjectControllerAs(t, pool.Config().ConnString(), "LEGION", opts.controllerSession)

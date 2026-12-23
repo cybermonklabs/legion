@@ -5,11 +5,16 @@ publish request, saved beside the request that drew it. The requests carry
 `Authorization: Bearer`, a role topic (`notifications.role.<token>`), `message`, `payload`,
 `dedupe_key`, `keep: false` (`true` for the keep-failure fixtures) and `handoff: false`, and no `source_session`.
 
-The fixtures come from live listeners: 18 answers the listener at
+The fixtures come from live listeners: 14 answers the listener at
 `1917c68c619e8ead89046ff83011df4e392d5810` gives that request, the physical and relay-room 413s of
 the listener at `69d535656cbbd4b0138e0e5fd0f265ccd727a8bf`, the `receipt_timeout` 504 of
 the older listener at `d05a4bb416e691aafc56df0016894fd367116e2a`, which waited for its holder's
-receipt, and three answers of the listener at the commit each of their fixtures names as its
+receipt, `200-holder`, `200-duplicate`, `404-lapsed-unresponsive` and `404-lapsed-gone` of the
+listener at `e4228bc5e7bbd16c7dbdedd3633f7f91f5b7acc7`, which answers a role publish's first 200
+with the forward it stored, that forward's holder epoch (`holder_epoch`) included, and a lapsed
+holder's 404 with the epoch of the claim it names and the moment of the grant that wrote that
+claim (`claimed_at`), and three answers of the listener at
+`c06b521035b1ffa82e1833a7d34dd1851adacfe4`, the commit each of their fixtures also names as its
 `base`: its 409 `stream_refused` and its two 503s of a keep that failed on the bus. That is 24
 answers except `400-forward-refused`, which the route never gives it (below).
 Each is the answer as the listener gave it, saved by the capture program
@@ -79,7 +84,7 @@ own issue, so its own role: `ACME-9001` is the role a live holder holds.
 | `421-host` | A listener that takes no bearer, so it serves loopback and the names in `ENVOY_ALLOWED_HOSTS` alone (`capture.invalid`), sent the `Host` `192.0.2.1:19023`, a documentation address (RFC 5737), on a connection to `127.0.0.1` (the capture program's `-host`): the listener judges the request's `Host`. |
 | `413-body` | A payload of 4.5 MiB, past the 4 MiB the listener reads of a body. |
 | `200-holder` | A session registered with a consumer of its own and holding the role. |
-| `200-duplicate` | The same dedupe key again, to the same holder. |
+| `200-duplicate` | The same dedupe key again, to the same holder. The request names no session, so it may not read the stored forward, and is answered with the envelope it built itself, which carries no `holder_epoch`. |
 | `404-unclaimed` | A role nobody claimed, in a project that said it answers, whose registry names for the role a session that never registered (gone): without `"handoff": false` the publish would be handed off. |
 | `404-lapsed-unresponsive` | A holder that registered once and was read 330 s later: past the 5-minute live window, inside the 1-hour gone horizon. |
 | `404-lapsed-gone` | A holder whose session record `DELETE /v1/sessions/<id>` removed, in a project that says it answers and whose registry names it, as for `404-unclaimed`. |
@@ -112,7 +117,8 @@ beforehand.
 
 These fixtures were captured in a build Job by `capture.sh` at the commit each fixture's `base`
 names, from listeners built at the commits each fixture's `listener` names, with `CAPTURE_RUN`
-set to the placeholder `job/<capture-job>`. Every name in them is the script's own: the neutral
+set to the placeholder `job/<capture-job>`, except the four answers of `e4228bc5`, whose `run`
+names the build Job that captured them. Every other name in them is the script's own: the neutral
 key `ACME` (`ACME-9001`, `legion-acme-acme-9001-architect`), loopback addresses, and the
 documentation address `192.0.2.1` (RFC 5737) that `421-host`'s request sends as its `Host`.
 
@@ -181,7 +187,9 @@ makes every later answer it was given before it exits 1.
 That listener's `413-forward-too-large` is captured with its older diagnostic, not the committed
 one, so name the ids of each run, as the commands here do.
 To recapture another answer, name only that answer and the listener its fixture names;
-`504-receipt-timeout` still uses `d05a4bb416e691aafc56df0016894fd367116e2a`.
+`504-receipt-timeout` still uses `d05a4bb416e691aafc56df0016894fd367116e2a`, and `200-holder`,
+`200-duplicate`, `404-lapsed-unresponsive` and `404-lapsed-gone` use
+`e4228bc5e7bbd16c7dbdedd3633f7f91f5b7acc7`.
 It builds `packages/envoy/cmd/listener` at that commit in a worktree
 of its own, and in the same worktree that commit's `fixturebuckets` where its tree holds one
 (below), `nats-server` at the version that commit's `packages/envoy/go.mod` requires (v2.15.1 for

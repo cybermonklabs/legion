@@ -10,7 +10,6 @@ import (
 	"time"
 )
 
-// listCap is the most results GitHub's run list returns for one query, whatever its total_count.
 const listCap = 1000
 
 // GitHub lists a name's artifacts by id, newest first, and an artifact's created_at can be minutes
@@ -40,8 +39,6 @@ type NamedListing struct {
 	Disorder  time.Duration
 }
 
-// errUnsettled is a walk or a pair of walks that does not agree with what GitHub counts or with
-// itself: a new pair of walks can settle it.
 var errUnsettled = errors.New("the listing did not settle")
 
 // WorkflowRuns lists every run of the workflow file (its base name, ci.yaml) created in
@@ -51,7 +48,6 @@ func (c *Client) WorkflowRuns(ctx context.Context, workflow string, from, throug
 	if !from.Before(through) {
 		return nil, nil
 	}
-	// created's range is inclusive and counts whole seconds.
 	last := through.Add(-time.Second)
 	query := fmt.Sprintf("created=%s..%s", from.UTC().Format(time.RFC3339), last.UTC().Format(time.RFC3339))
 	var all []Run
@@ -165,7 +161,6 @@ func (c *Client) NamedArtifacts(ctx context.Context, name string, since time.Tim
 	return NamedListing{Disorder: disorder}, fmt.Errorf("GET /repos/%s/actions/artifacts?name=%s: %w", c.repo, url.QueryEscape(name), last)
 }
 
-// createdBefore are the sorted distinct ids of the artifacts created before t.
 func createdBefore(artifacts []Artifact, t time.Time) []int64 {
 	ids := map[int64]bool{}
 	for _, a := range artifacts {
@@ -176,14 +171,11 @@ func createdBefore(artifacts []Artifact, t time.Time) []int64 {
 	return slices.Sorted(maps.Keys(ids))
 }
 
-// walkNamed is one walk of the name's list: its artifacts created at or after since, each once, and
-// the largest disorder it saw, which an unsettled walk returns with its error. It stops after a
-// whole page created before since minus ListingMargin, or at the list's end.
 func (c *Client) walkNamed(ctx context.Context, name string, since time.Time) (NamedListing, error) {
 	var out NamedListing
 	seen := map[int64]bool{}
 	floor := since.Add(-ListingMargin)
-	var oldest time.Time // the oldest created_at on the pages read before this one
+	var oldest time.Time
 	for page := 1; ; page++ {
 		var list struct {
 			TotalCount int        `json:"total_count"`

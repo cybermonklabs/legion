@@ -1,19 +1,4 @@
 #!/usr/bin/env bash
-# Judges a day of the daemon's `trees: facts in flight over the last minute` lines, as
-# `gcloud logging read --format=json` prints them on stdin (INFRA-9065's c-production check):
-#   trees-in-flight-judge.sh --revision R --from S --to E [--consumers NAME,NAME,...]
-# E must be S + 24 h exactly (c-production's run line), else it refuses the window. It refuses a
-# line with a missing field or a field of the wrong type. Then it judges every rule and names each one
-# the day breaks: a line of another revision; a line whose minute ends at or before S (the minute the
-# daemon booted in, which starts before S, is allowed) or starts at or after E; a line that lacks a
-# consumer, each of the --consumers names, else the legion-go-<project>-dispatch, -github and -wake
-# groups of the one project the lines name; a consumer group with no whole-number applied, which is
-# never read as 0; fewer than 1,380 distinct minutes; a prefixLagSeconds above 300; an exclusive wait
-# above 5 s; no peak of 2 or more; and a whole hour [S + k h, S + (k + 1) h) in which one of those
-# consumers applied nothing (the sum of its applied over the hour's lines is 0). A line counts in the
-# hour its minute starts in, so a fact applied in the first seconds of hour k + 1 can fill hour k,
-# never more than one minute's line; the boot minute counts in hour 0. An empty log is UNKNOWN. It
-# prints one verdict line and exits 0 for PASS, 1 otherwise.
 set -euo pipefail
 revision= from= to= consumers=
 while [ "$#" -gt 0 ]; do
@@ -28,9 +13,6 @@ while [ "$#" -gt 0 ]; do
   shift 2
 done
 [ -n "$revision" ] && [ -n "$from" ] && [ -n "$to" ] || { echo 'FAIL: --revision, --from and --to are required' >&2; exit 2; }
-# Each bound as whole seconds and nanoseconds: a minute's start and end are whole seconds, so
-# "ends at or before S" is end <= S's seconds, and "starts at or after E" is start > E's seconds,
-# or start = E's seconds when E has no nanoseconds.
 from_s=$(date -u -d "$from" +%s) || { echo 'FAIL: invalid --from' >&2; exit 2; }
 to_s=$(date -u -d "$to" +%s) || { echo 'FAIL: invalid --to' >&2; exit 2; }
 to_ns=$((10#$(date -u -d "$to" +%N)))

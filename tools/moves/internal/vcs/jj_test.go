@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/vcs"
 )
 
-// jjHistory is gitHistory in a jj workspace: main is a bookmark on U, and @ is an empty commit
-// on H, as a branch owner's workspace stands when it takes main forward.
 func jjHistory(t *testing.T, colocate bool) history {
 	t.Helper()
 	dir := t.TempDir()
@@ -46,14 +44,11 @@ func jjHistory(t *testing.T, colocate bool) history {
 	return history{dir: root, base: base, head: head, upstream: upstream}
 }
 
-// dirRenameHistory is a jj workspace whose target U renames old/ to new/ while the branch H adds
-// old/c.txt, as jjHistory stands. With content, both sides also edit line 2 of f.txt.
 func dirRenameHistory(t *testing.T, colocate, content bool) history {
 	t.Helper()
 	return dirRenameHistoryAdding(t, colocate, content, "c.txt", "c by the branch\n")
 }
 
-// dirRenameHistoryAdding is dirRenameHistory with the branch adding old/<name> holding added.
 func dirRenameHistoryAdding(t *testing.T, colocate, content bool, name, added string) history {
 	t.Helper()
 	dir := t.TempDir()
@@ -92,7 +87,6 @@ func dirRenameHistoryAdding(t *testing.T, colocate, content bool, name, added st
 	return history{dir: root, base: base, head: head, upstream: upstream}
 }
 
-// noCarryLeftovers fails the test where a ref or bookmark the carry names is left behind.
 func noCarryLeftovers(t *testing.T, dir string) {
 	t.Helper()
 	ctx := context.Background()
@@ -161,6 +155,8 @@ func TestJJAdapter(t *testing.T) {
 			name = "colocate"
 		}
 		t.Run(name, func(t *testing.T) {
+			// Each mode uses its own temporary workspaces and the parent's read-only configuration.
+			t.Parallel()
 			t.Run("detects jj and starts from an empty working copy", func(t *testing.T) {
 				h := jjHistory(t, colocate)
 				co, err := vcs.Detect(ctx, h.dir)
@@ -270,9 +266,6 @@ func TestJJAdapter(t *testing.T) {
 				}
 			})
 
-			// git's merge-tree follows the target's rename of f.txt, whose line 2 it also edits,
-			// and conflicts at renamed.txt with the branch's edit of that line: jj holds the
-			// conflict, the branch's edit in it.
 			t.Run("WriteConflict holds a conflict git found through a rename, the branch's edit kept", func(t *testing.T) {
 				h := jjHistory(t, colocate)
 				testrepo.JJ(t, h.dir, "new", h.upstream)
@@ -304,10 +297,6 @@ func TestJJAdapter(t *testing.T) {
 				noCarryLeftovers(t, h.dir)
 			})
 
-			// The target renames old/ to new/ and the branch adds old/c.txt: git's merge-tree, with
-			// merge.directoryRenames=conflict, reports one stage, the branch's file at new/c.txt,
-			// which jj's merge of git's versions alone would take clean. jj holds it as a conflict,
-			// alone and beside a content conflict, exactly where git leaves one.
 			for _, content := range []bool{false, true} {
 				want := "new/c.txt"
 				if content {
@@ -336,9 +325,6 @@ func TestJJAdapter(t *testing.T) {
 				})
 			}
 
-			// The branch adds an empty old/.gitkeep under the directory the target renames: one
-			// stage at new/.gitkeep, an empty file. A forced base that were empty too would equal
-			// the branch's side and lose the file with no conflict.
 			t.Run("WriteConflict holds a one-stage empty file as a conflict", func(t *testing.T) {
 				h := dirRenameHistoryAdding(t, colocate, false, ".gitkeep", "")
 				co, _ := vcs.Detect(ctx, h.dir)
@@ -355,7 +341,6 @@ func TestJJAdapter(t *testing.T) {
 				noCarryLeftovers(t, h.dir)
 			})
 
-			// Three stages, one side empty: the branch empties f.txt and the target edits its line 2.
 			t.Run("WriteConflict holds a three-stage conflict with one empty side", func(t *testing.T) {
 				h := jjHistory(t, colocate)
 				testrepo.JJ(t, h.dir, "edit", h.head)

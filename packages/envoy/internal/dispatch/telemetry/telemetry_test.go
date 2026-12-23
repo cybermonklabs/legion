@@ -137,7 +137,11 @@ func startFake(t *testing.T, fake *fakeClickHouse) *Client {
 	t.Helper()
 	server := httptest.NewServer(fake)
 	t.Cleanup(server.Close)
-	return NewClient(server.URL, Login{User: "legion_schema", Password: "secret"})
+	client := NewClient(server.URL, Login{User: "legion_schema", Password: "secret"})
+	// A parallel test's server closes the default transport's idle connections on cleanup.
+	// Use this server's own transport so that cleanup cannot interrupt a migration POST here.
+	client.http.Transport = server.Client().Transport
+	return client
 }
 
 // Every statement of a run, the version table's own and the read of the recorded versions

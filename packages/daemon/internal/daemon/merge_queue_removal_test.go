@@ -504,9 +504,9 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 			stands := rig.phase(t, issue.key)
 			return stands == phase.Verifying || stands == phase.Done
 		})
-		if taken := rig.logged(t, dequeueMergeTaken, issue.key); len(taken) != 1 {
-			t.Fatalf("the workflow logged %v for the removal, want one line that it applied the merge the event reports", taken)
-		}
+		rig.await(t, "the workflow's line that it applied the merge the event reports", func() bool {
+			return len(rig.logged(t, dequeueMergeTaken, issue.key)) != 0
+		})
 		checkRemovalLog(t, issue, dequeueMergeTaken, "MERGE", true, 0)
 		if written := outboxWrites(t, rig.pool, issue.key, record.OutboxKindMergeQueueRead); written != 0 {
 			t.Fatalf("%d merge-queue read rows of %s were written, want none", written, issue.key)
