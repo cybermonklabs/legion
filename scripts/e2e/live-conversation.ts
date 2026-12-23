@@ -22,17 +22,9 @@ import {
 import { type Rig, waitFor } from "./lib/live-conversation-runtime";
 
 const mainRevision = "ea1a15a6dd7ff40fe98228008d979e5071fe235e";
-// The first `main` with the live view's Stop of a Claude Code turn, which the pin above predates:
-// the control of the focused Claude Code runs.
 const claudeMainRevision = "f038551e7c3440bf5c3a087b4471834a6b65f95a";
-// The first `main` whose sessions answer a view's "Load earlier turns" with history pages:
-// the control of the earlier-turns step.
 const historyMainRevision = "5f38fc74b966fd82f7a4f125c4661574a24e112e";
-// The `main` that deploys the Oh My Pi pin whose recoveries copy rows onto a new branch: the
-// control of the copied-rows step.
 const copiedRowsMainRevision = "47db61791228a58a99b917bcb3a630bedf5d3ede";
-// The head before the sender changes, which reads a row's sender from its words: the control of
-// c-sender-origin.
 const orderBaseRevision = "b34dd355564e06eb7cf59bc4b79bf778af1ff645";
 
 async function drive(): Promise<number> {
@@ -124,7 +116,6 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
   const focused = (
     ["claude-stop", "claude-commands", "history-page", "copied-rows"] as const
   ).filter((name) => values[name]);
-  // The proofs of a stack with a Codex session, in the order they run.
   const codexSteps = (["sender-origin", "send-order", "codex-history"] as const).filter(
     (name) => values[name]
   );
@@ -209,7 +200,6 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
   }
   const scratch = process.env.TMPDIR;
   if (!scratch) throw new Error("Set TMPDIR to the evidence and build volume");
-  // The merge base's own run of c-codex-old-plugin records the rows the head's run requires.
   const label =
     oldPlugin && values["older-dispatch"] ? "reference" : values.baseline ? "baseline" : "head";
   const steps = oldPlugin ? ["codex-old-plugin"] : [...focused, ...codexSteps];
@@ -276,23 +266,17 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
   if (profile !== undefined && values.baseline && rev !== mainRevision) {
     throw new Error(`The native attachment baseline uses ${mainRevision}`);
   }
-  // `main`'s own drawing of these plugins, which each case of a --main-reference run must match.
   let mainReference: InstanceType<typeof MainReference> | undefined;
   if (values["main-reference"] !== undefined) {
     const path = await realpath(values["main-reference"]);
     mainReference = new MainReference(path, JSON.parse(await readFile(path, "utf8")));
-    // A revision named by its id must be the reference's; the stack resolves any other name.
     const named = rev !== undefined && /^[0-9a-f]{7,40}$/.test(rev);
     if (named && !mainReference.revision.startsWith(rev)) {
       throw new Error(`${path} records the plugins of ${mainReference.revision}, not ${rev}`);
     }
   }
-  // The head's plugins on `main`'s server and web (c-old-clients step 2): Dispatch's log, read
-  // before the stack stops, must refuse nothing they or the view asked of it. c-codex-old-plugin
-  // reads its own step's part of the log the same way (`codexOldPluginScenario`).
   const checksDispatchLog = values["older-dispatch"] === true && !values.baseline && !oldPlugin;
   let dispatchRefusals: string[] | undefined;
-  // Keep the real Claude bridge's nested Unix socket path within sockaddr_un.
   const evidence = await mkdtemp(join(temp, "live-conv."));
   const work = join(evidence, "stack");
   await mkdir(work, { mode: 0o700 });
@@ -381,7 +365,6 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
         throw new Error("The fixture endpoints must be HTTP loopback origins");
     }
     for (const session of [rig.pi, rig.cc]) {
-      // Pi can register before it creates its journal. Its parent already belongs to the rig.
       const paths = [
         session.home,
         dirname(session.transcript),
@@ -395,8 +378,6 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
       }
       if (!(await stat(session.fifo)).isFIFO()) throw new Error("The fixture input is not a FIFO");
     }
-    // The bridge makes its inbox under the run's private runtime directory, which keeps the
-    // socket's path short (`cc_runtime_dir` in envoy-session-delivery.sh).
     const runtime = await realpath(rig.ccRuntime);
     const inbox = await realpath(rig.ccInbox);
     if (
@@ -439,8 +420,6 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
         if (codexSteps.length > 0) {
           const baseline = values.baseline === true;
           const reports: Report[] = [];
-          // The Claude Code pane restarts at the end of the sender proof and in the Send order's
-          // last case; the Codex history fills the Codex session last.
           if (codexSteps.includes("sender-origin")) {
             reports.push(
               ...(await senderOriginScenario(view, checkedRig, baseline, {
@@ -461,8 +440,6 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
         }
         if (focused.length > 0) {
           const reports: Report[] = [];
-          // The Stop first and the commands last: their model pick ends them, and no turn may run
-          // on the model it picked, as the pane turns of the history page would.
           if (focused.includes("claude-stop")) {
             reports.push(...(await claudeStopScenario(view, checkedRig, values.baseline === true)));
           }
@@ -498,7 +475,6 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
         }
         const terminalOptions = checkedRig.nativeModelUrl
           ? {
-              // The Claude mod socket cannot bind below the deeper stack fixture directory.
               scratch: temp,
               cli: join(work, "bin/claude"),
               plugin: join(work, "claude-envoy"),
@@ -514,7 +490,6 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
             terminalOptions
           );
           ({ cases, nativeInventory, provider: nativeMentionProvider } = mentions);
-          // Cover the shared terminal lifecycle without running the normal or Pi profiles.
           const resource = await nativeResourceScenario(
             view,
             values.baseline === true,
@@ -589,7 +564,6 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
       `${mainReference.path} records ${mainReference.untaken()} cases this run did not make`
     );
   }
-  // Against `main`'s own drawing (--main-reference) no baseline expectation decides a case.
   if (
     values.baseline &&
     mainReference === undefined &&
@@ -602,10 +576,6 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
   ) {
     failures.push("No baseline omission, misattribution or ordering defect was proved");
   }
-  // A row can arrive above a quick Send in the gap between Dispatch's answer and the reader's
-  // second scroll-up, so each case may check none. The held-turn Send draws its rows long after
-  // that gap, so a run with no checked row has proved nothing about the reader's place. A web
-  // older than event rows keeps its own place for a Send, so it is held to none of this.
   const sendWatches = cases.flatMap(({ sendWatch }) => (sendWatch ? [sendWatch] : []));
   if (
     !values.baseline &&
@@ -615,11 +585,6 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
   ) {
     failures.push("No row was drawn above a pending Send while the reader was scrolled up");
   }
-  // An older web's history support probe is answered 409 for a session with no history responder,
-  // which Chromium logs as a console error at the probe's address: the no-history answer two runs
-  // witness, a reference run, which still records its rows, and the baseline of --codex-history
-  // alone, whose `main` reads no page. Either may hold those errors as `historyProbeExcused` allows,
-  // and every other run, each head run among them, stays invalid on any browser error.
   const probeErrorsExcused = historyProbeExcused({
     errors: browserErrors,
     historyProbeErrors,

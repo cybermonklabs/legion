@@ -31,6 +31,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/plan",
         "//packages/daemon/internal/promptrefs",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
@@ -54,7 +55,7 @@ go_test(
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/claim",
-        "//packages/daemon/internal/promptrefs",
+        "//packages/daemon/internal/plan",
     ],
 )
 

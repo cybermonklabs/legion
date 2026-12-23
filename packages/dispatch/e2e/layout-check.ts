@@ -431,7 +431,7 @@ const NETWORK_CHANGED = "net::ERR_NETWORK_CHANGED";
  *  when its message says `net::ERR_NETWORK_CHANGED`, or when `documentFailure` - the failure of
  *  the load's own document request - does: Playwright reports some such loads only as a
  *  navigation to Chromium's error page that interrupted them. */
-export async function loadRetryingNetworkChange(
+async function loadRetryingNetworkChange(
   load: () => Promise<unknown>,
   documentFailure: () => Promise<string | undefined> = async () => undefined
 ): Promise<void> {
@@ -531,9 +531,8 @@ const RESIZED_WIDTHS: ReadonlySet<LayoutWidth> = new Set<LayoutWidth>([1440, 192
  * every one they asked for. Under the clock `checkLayout` pins (`setFixedTime`) the page's
  * `requestAnimationFrame` is Playwright's own timer, which runs frame callbacks in the order they
  * were asked for, so the frame keeps that order without being a frame the browser draws.
- * `e2e/__tests__/resize-drawn.test.ts` holds both waits.
  */
-export async function resizeDrawn(page: Page, width: number): Promise<void> {
+async function resizeDrawn(page: Page, width: number): Promise<void> {
   await page.evaluate(async (width) => {
     const drawn = Promise.withResolvers<void>();
     const observer = new ResizeObserver(() => {
@@ -595,7 +594,7 @@ export async function expectColumnFills(page: Page): Promise<void> {
 
 /** The groups a reading of `route` must mark: the route's own, and in a state the state's too,
  *  since a state draws on the page its route loads. */
-export function requiredGroupsOf(
+function requiredGroupsOf(
   route: Pick<LayoutRoute, "requiredGroups">,
   state?: Pick<LayoutState, "requiredGroups">
 ): string[] {

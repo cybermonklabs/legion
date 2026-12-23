@@ -31,7 +31,7 @@ import { stubSelection } from "./stub/selection";
 
 // Plain-HTTP origin and proxy specs run only in the plain-HTTP project because their first
 // assertion fails on loopback by design (e2e/README.md, "The Playwright configuration").
-const plainHttpSpecs = /plain-http-(origin|proxy)\.e2e\.ts$/;
+const plainHttpSpecs = /plain-http-origin\.e2e\.ts$/;
 // Matches whole-word title tags so `iphone`, `webkit` and `firefox` run only rows tagged for them
 // without matching longer tokens (e2e/README.md, "The Playwright configuration").
 const phoneTagged = tagged("phone");
@@ -316,9 +316,8 @@ const parallelProjects = [
   },
 ] satisfies Project[];
 
-// The complete nesting-layout specs in a project of their own, in the default selection so the
-// duplicate-row and no-browser listings still read them; the regular shards name their projects
-// and omit it (e2e/README.md, "The Playwright configuration").
+// The complete nesting-layout specs in a project of their own, in the default selection; the
+// regular shards name their projects and omit it (e2e/README.md, "The Playwright configuration").
 const nestingLayoutProject = {
   name: nestingLayoutProjectName,
   testMatch: nestingLayoutSpecs,
@@ -385,9 +384,24 @@ const busProjects = [
 
 /** Disables Chromium partial raster on visual projects so tile redraws produce one deterministic
  * baseline rendering (e2e/README.md, "The Playwright configuration"). */
-const VISUAL_CAPTURE = { args: ["--disable-partial-raster"] };
+const visualRuntime = process.env.DISPATCH_E2E_VISUAL_RUNTIME;
+const VISUAL_CAPTURE = {
+  args: ["--disable-partial-raster"],
+  ...(visualRuntime === undefined
+    ? {}
+    : {
+        env: {
+          ...process.env,
+          FONTCONFIG_FILE: "fonts.conf",
+          FONTCONFIG_PATH: "/etc/fonts",
+          FONTCONFIG_SYSROOT: visualRuntime,
+          LC_ALL: "C.UTF-8",
+          LD_LIBRARY_PATH: `${visualRuntime}/usr/lib/x86_64-linux-gnu`,
+        },
+      }),
+};
 
-/** Unconditional container visual-review projects with `workers: 1` and `retries: 0` so duplicate
+/** Both visual projects are unconditional, with `workers: 1` and `retries: 0`, so duplicate
  * checks see them and flaky shots fail (e2e/README.md, "The Playwright configuration"). */
 const visualProjects = [
   {
