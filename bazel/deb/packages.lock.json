@@ -1,6 +1,30 @@
 {
-  "comment": "Packages for Ubuntu 24.04 on both CI architectures, each unpacked without installation: PostgreSQL clients and their matching libpq, and tmux with libevent, libtinfo and libutempter. Each fallback must serve the same SHA-256. The repository records the digests of the remaining host libraries in host-runtime.json.",
+  "comment": "Packages for Ubuntu 24.04 on both CI architectures, each unpacked without installation: Debian bookworm's non-setuid bubblewrap, PostgreSQL clients and their matching libpq, and tmux with libevent, libtinfo and libutempter. Each fallback must serve the same SHA-256. The repository records the digests of the remaining host libraries in host-runtime.json.",
   "packages": {
+    "bubblewrap": {
+      "amd64": [
+        {
+          "name": "bubblewrap",
+          "version": "0.12.0-1~deb12u1",
+          "urls": [
+            "https://security.debian.org/debian-security/pool/updates/main/b/bubblewrap/bubblewrap_0.12.0-1~deb12u1_amd64.deb",
+            "https://snapshot.debian.org/archive/debian-security/20261221T043259Z/pool/updates/main/b/bubblewrap/bubblewrap_0.12.0-1~deb12u1_amd64.deb"
+          ],
+          "sha256": "08b08c593add4c5510f0198e4478b8a6aeff36df227d33d92bbf8317a4e22723"
+        }
+      ],
+      "arm64": [
+        {
+          "name": "bubblewrap",
+          "version": "0.12.0-1~deb12u1",
+          "urls": [
+            "https://security.debian.org/debian-security/pool/updates/main/b/bubblewrap/bubblewrap_0.12.0-1~deb12u1_arm64.deb",
+            "https://snapshot.debian.org/archive/debian-security/20261221T042303Z/pool/updates/main/b/bubblewrap/bubblewrap_0.12.0-1~deb12u1_arm64.deb"
+          ],
+          "sha256": "759183661aceed5ce6e644d041ea0adb7a2cc63eab4d88c10eab494006d26a8f"
+        }
+      ]
+    },
     "postgresql": {
       "amd64": [
         {
@@ -118,6 +142,30 @@
             "https://launchpad.net/ubuntu/+archive/primary/+files/libutempter0_1.2.1-3build1_arm64.deb"
           ],
           "sha256": "ba9c2f6b051d47fe3b34dbeac8fe34ac87853dd34eae1492aa034e56de511186"
+        }
+      ]
+    },
+    "zsh": {
+      "amd64": [
+        {
+          "name": "zsh",
+          "version": "5.9-6ubuntu2",
+          "urls": [
+            "https://archive.ubuntu.com/ubuntu/pool/main/z/zsh/zsh_5.9-6ubuntu2_amd64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/zsh_5.9-6ubuntu2_amd64.deb"
+          ],
+          "sha256": "bd5cc8dd3a01a6db38c0a815d75202c356a9c7f378674ba7bed9bc86dcba8af0"
+        }
+      ],
+      "arm64": [
+        {
+          "name": "zsh",
+          "version": "5.9-6ubuntu2",
+          "urls": [
+            "https://ports.ubuntu.com/ubuntu-ports/pool/main/z/zsh/zsh_5.9-6ubuntu2_arm64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/zsh_5.9-6ubuntu2_arm64.deb"
+          ],
+          "sha256": "3793dc77fa48800593cbef52339c6b3259faa845b0c2220bd64ea84861e548f6"
         }
       ]
     }

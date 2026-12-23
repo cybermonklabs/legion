@@ -29,7 +29,7 @@ type visibilityRewrite struct {
 
 func (f visibilityRewrite) RoundTrip(r *http.Request) (*http.Response, error) {
 	res, err := http.DefaultTransport.RoundTrip(r)
-	if err != nil || res.StatusCode != http.StatusOK || !strings.HasSuffix(r.URL.Path, "/projects/"+f.project) {
+	if err != nil || res.StatusCode != http.StatusOK || !strings.HasSuffix(r.URL.Path, "/projects/"+f.project+"/membership") {
 		return res, err
 	}
 	body, err := io.ReadAll(res.Body)

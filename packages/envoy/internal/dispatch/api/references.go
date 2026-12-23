@@ -676,83 +676,104 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// readQuestionMap is the question map of the source kind and id name, as getReferenceQuestions
-// describes it: the id resolved where it is written short, the document the source's text belongs
-// to, and that document's question blocks by block id. The source filter of GET /api/v2/asks
-// (listAsksV2) reads it once it has read kind and id off its own query; it answers no validator.
-// The map is read from the document's latest version, so a document its delete marked is refused
-// 410 ARTIFACT_DELETED, as every read of its text is, by artifactDeletedError over the mark the
-// map's own statement reads (refs.QuestionMapMeta's DeletedAt and DeletedBy), so the refusal costs
-// no statement of its own. Only a reader who may see the document is refused: the refusal names
-// it and says who deleted it and when, so a reader who may not see it is answered as for any
-// document hidden from them, deleted or not (questionMapTag), as an id no row holds is answered,
-// with no question. A document of a project caller does not read now (viewerReads) is answered as
-// one no row holds too: read by its id, a map with no question and no validator, and read through a
-// source of another kind, the 404 of a source on no document. caller is the request's credential as
-// optionalActor resolves it, whose recorded actor the map is read for and whose projects are read
-// once for the request (withRequestViewer). It writes a refusal itself and answers false.
-func (s *server) readQuestionMap(w http.ResponseWriter, r *http.Request, caller model.Actor, kind, id string, human bool) (referenceQuestions, bool) {
-	answer, _, ok := s.readQuestionMapWithTag(w, requestWithViewer(r, caller), caller, kind, id, human)
-	return answer, ok
-}
-
-// readQuestionMapWithTag is readQuestionMap with the state a 200's ETag seals (questionMapTag):
-// nil for a read by an id prefix and for a map that carries no tag. The projects of the caller r
-// carries (requestViewer) decide the short id and the map's document both.
+// readQuestionMapWithTag is the question map of the source kind and id name, as
+// getReferenceQuestions describes it, with the state a 200's ETag seals (questionMapTag): nil for a
+// read by an id prefix and for a map that carries no tag. The id is resolved where it is written
+// short (questionSourceID), the map is read and held to the grants the caller holds where it is
+// read (readSourceQuestionMap), and answered or refused as answerQuestionMap says. caller is the
+// request's credential as optionalActor resolves it, whose recorded actor the map is read for. It
+// writes a refusal itself and answers false.
 func (s *server) readQuestionMapWithTag(
 	w http.ResponseWriter, r *http.Request, caller model.Actor, kind, id string, human bool,
 ) (referenceQuestions, *questionMapTagState, bool) {
-	ctx := r.Context()
-	who := caller.Recorded()
 	isPrefix := mentions.IsIDPrefix(id)
-	if isPrefix {
-		// A prefix nothing carries is left as written, and the read below answers this route's
-		// own 404 for a source whose text belongs to no document.
-		projects, err := s.requestViewer(ctx)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return referenceQuestions{}, nil, false
-		}
-		whole, err := s.wholeID(ctx, kind, refs.Scope{}, id, who, refs.Viewer{Human: human, Origins: s.deps.Origins, Projects: projects})
-		if err != nil {
-			s.writeIDPrefixError(w, r, err)
-			return referenceQuestions{}, nil, false
-		}
-		if whole != "" {
-			id = whole
-		}
+	id, ok := s.questionSourceID(w, r, caller, kind, id, human)
+	if !ok {
+		return referenceQuestions{}, nil, false
 	}
-	scope, mapMeta, err := s.readSourceQuestionMap(ctx, who, kind, id)
+	scope, mapMeta, err := s.readSourceQuestionMap(r.Context(), caller.Recorded(), kind, id)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return referenceQuestions{}, nil, false
 	}
-	if mapMeta.ProjectKey != "" {
-		projects, err := s.requestViewer(ctx)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return referenceQuestions{}, nil, false
-		}
-		if !viewerReads(projects, mapMeta.ProjectKey) {
-			mapMeta = refs.QuestionMapMeta{}
-			if kind != "artifact" {
-				scope.Document = ""
-			}
-		}
-	}
-	if scope.Document == "" {
-		s.writeHandlerError(w, r, errorf(apicode.NotFound,
-			"the text of %s %s belongs to no document", kind, id))
+	answer, err := answerQuestionMap(kind, id, scope, mapMeta)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return referenceQuestions{}, nil, false
 	}
-	// The refusal names the document and its delete, so a document the reader may not see is not
-	// refused: it answers as any document hidden from them does (questionMapTag).
+	if isPrefix {
+		return answer, nil, true
+	}
+	return answer, questionMapTag(kind, scope, mapMeta), true
+}
+
+// questionSourceID is id, the id of a source of kind kind, written whole: an id written short
+// (mentions.IsIDPrefix) is resolved among the sources of its kind the caller sees, by the projects
+// of the request's read of what its caller sees (requestViewer), as the prefix layer resolves an id
+// in a path (resolveIDPrefixes), and a prefix nothing carries is left as written, so the map's read
+// answers the 404 of a source whose text belongs to no document. It reads on the pool, so a caller
+// calls it before it opens the snapshot it reads the map in: the pool gives a caller holding a
+// connection no second one. A short id that names a source of a project the caller lost since that
+// read names no map the caller is answered: the map is held to the grants read where the map is
+// read (readSourceQuestionMap, readQuestionMap). caller is the request's credential as
+// optionalActor resolves it. A prefix two sources carry, and a database that could not be read,
+// are refused here (writeIDPrefixError), and it answers false.
+func (s *server) questionSourceID(w http.ResponseWriter, r *http.Request, caller model.Actor, kind, id string, human bool) (string, bool) {
+	if !mentions.IsIDPrefix(id) {
+		return id, true
+	}
+	r = requestWithViewer(r, caller)
+	projects, err := s.requestViewer(r.Context())
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return "", false
+	}
+	whole, err := s.wholeID(r.Context(), kind, refs.Scope{}, id, caller.Recorded(), refs.Viewer{Human: human, Origins: s.deps.Origins, Projects: projects})
+	if err != nil {
+		s.writeIDPrefixError(w, r, err)
+		return "", false
+	}
+	if whole == "" {
+		return id, true
+	}
+	return whole, true
+}
+
+// readQuestionMap is the question map of the source kind and id name, its id written whole
+// (questionSourceID), read on q, a read-only repeatable-read snapshot its caller holds, for who,
+// and held to viewer, the grants of the caller read in that same snapshot (sourceQuestionMapIn),
+// then answered or refused as answerQuestionMap says. The source filter of GET /api/v2/asks
+// (listAsksV2) reads it in the snapshot it reads the asks in, held to the grants it holds the asks
+// to, so the request reads what its caller sees once there beside the sight gate's read; it
+// answers no validator. A refusal is its error, the 404 of a source on no document or the 410 of
+// a deleted document, for its caller to write.
+func (s *server) readQuestionMap(ctx context.Context, q store.Queryer, viewer model.Viewer, who model.Actor, kind, id string) (referenceQuestions, error) {
+	scope, mapMeta, err := s.sourceQuestionMapIn(ctx, q, viewer, who, kind, id)
+	if err != nil {
+		return referenceQuestions{}, err
+	}
+	return answerQuestionMap(kind, id, scope, mapMeta)
+}
+
+// answerQuestionMap is the answer for the map mapMeta of scope's document, read for the source of
+// kind kind and id id and held to the caller's grants (holdQuestionMapTo): the 404 of a source
+// whose text belongs to no document where scope names none, and otherwise the document and the
+// ask each of its question blocks declares, in block order. The map is read from the document's
+// latest version, so a document its delete marked is refused 410 ARTIFACT_DELETED, as every read
+// of its text is, by artifactDeletedError over the mark the map's own statement reads
+// (refs.QuestionMapMeta's DeletedAt and DeletedBy), so the refusal costs no statement of its own.
+// Only a reader who may see the document is refused: the refusal names it and says who deleted it
+// and when, so a reader who may not see it is answered as for any document hidden from them,
+// deleted or not (questionMapTag), as an id no row holds is answered, with no question.
+func answerQuestionMap(kind, id string, scope refs.ScopeMeta, mapMeta refs.QuestionMapMeta) (referenceQuestions, error) {
+	if scope.Document == "" {
+		return referenceQuestions{}, errorf(apicode.NotFound, "the text of %s %s belongs to no document", kind, id)
+	}
 	if mapMeta.Visible {
 		if err := artifactDeletedError(model.Artifact{
 			Slug: mapMeta.Slug, Name: mapMeta.Name, DeletedAt: mapMeta.DeletedAt, DeletedBy: mapMeta.DeletedBy,
 		}); err != nil {
-			s.writeHandlerError(w, r, err)
-			return referenceQuestions{}, nil, false
+			return referenceQuestions{}, err
 		}
 	}
 	answer := referenceQuestions{Document: scope.Document, Questions: make([]referenceQuestion, 0, len(mapMeta.Questions))}
@@ -764,39 +785,64 @@ func (s *server) readQuestionMapWithTag(
 	slices.SortFunc(answer.Questions, func(left, right referenceQuestion) int {
 		return strings.Compare(left.BlockID, right.BlockID)
 	})
-	if isPrefix {
-		return answer, nil, true
-	}
-	return answer, questionMapTag(kind, scope, mapMeta), true
+	return answer, nil
 }
 
-// readSourceQuestionMap reads the scope of the source kind and id name (refs.ScopeOf) and the
-// question map of its document (refs.QuestionMap, then refs.QuestionMapCopies where the map holds
-// a copy), every statement a tag's revisions and the body are read from in one snapshot. Its
-// scope's Document is "" only for an ask, comment or message source whose text belongs to no
-// document the caller may see (refs.ScopeOf), and for a kind=artifact id that is no whole uuid; a
-// whole-uuid kind=artifact keeps its own id as Document even when the document is missing or hidden
-// from the caller, and questionMapTag then returns nil so it answers 200 with [] and no ETag.
+// holdQuestionMapTo is scope and mapMeta, the map of scope's document read for a source of kind
+// kind, held to viewer, the grants of the caller it is read for: a document of a project viewer
+// does not read (viewerReads) is answered as one no row holds, read by its id a map with no
+// question and no validator, and read through a source of another kind the 404 of a source on no
+// document. A document of no project is left as it is read.
+func holdQuestionMapTo(viewer model.Viewer, kind string, scope refs.ScopeMeta, mapMeta refs.QuestionMapMeta) (refs.ScopeMeta, refs.QuestionMapMeta) {
+	if mapMeta.ProjectKey == "" || viewerReads(viewer, mapMeta.ProjectKey) {
+		return scope, mapMeta
+	}
+	if kind != "artifact" {
+		scope.Document = ""
+	}
+	return scope, refs.QuestionMapMeta{}
+}
+
+// readSourceQuestionMap reads the scope of the source kind and id name and the question map of
+// its document, held to the caller's grants (sourceQuestionMapIn), for GET
+// /api/v1/references/questions. Its scope's Document is "" only for an ask, comment or message
+// source whose text belongs to no document the caller may see (refs.ScopeOf, holdQuestionMapTo),
+// and for a kind=artifact id that is no whole uuid; a whole-uuid kind=artifact keeps its own id as
+// Document even when the document is missing or hidden from the caller, and questionMapTag then
+// returns nil so it answers 200 with [] and no ETag.
 //
 // A document is its own scope, and its map's own statement is sent on the pool alone: a map that
-// holds no copy is read in that one statement, with no transaction. A map that holds one is read
-// again, both statements in one read-only repeatable-read transaction, since the copy's ask is
-// read in a statement of its own. Any other source reads its scope and its map, and their copies,
-// in one such transaction.
+// holds no copy is read in that one statement, with no transaction, and held to the request's read
+// of what its caller sees (requestViewer), as every row a handler reads on the pool is. A map that
+// holds one is read again, both statements in one read-only repeatable-read transaction, since the
+// copy's ask is read in a statement of its own. Any other source reads its scope and its map, and
+// their copies, in one such transaction. A transaction reads the caller's grants first, in its own
+// snapshot (snapshotViewerOf), and holds the map to them: a caller who lost the document's project
+// after the sight gate's read, which judged the request before the snapshot opened, is answered as
+// for a document of a project it never read, whatever the snapshot holds of it.
 func (s *server) readSourceQuestionMap(ctx context.Context, who model.Actor, kind, id string) (refs.ScopeMeta, refs.QuestionMapMeta, error) {
-	hooks := s.questionMapHooks
-	var scope refs.ScopeMeta
 	if kind == "artifact" {
 		parsed, err := uuid.Parse(id)
 		if err != nil {
 			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, nil
 		}
-		scope.Document = parsed.String()
+		scope := refs.ScopeMeta{Document: parsed.String()}
 		mapMeta, err := refs.QuestionMap(ctx, s.deps.Store.Pool, who, scope.Document, s.questionBlocksCache)
-		if err != nil || !mapMeta.HasPendingCopies() {
-			return scope, mapMeta, err
+		if err != nil {
+			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 		}
-		if hooks != nil && hooks.beforeCopySnapshot != nil {
+		if !mapMeta.HasPendingCopies() {
+			if mapMeta.ProjectKey == "" {
+				return scope, mapMeta, nil
+			}
+			viewer, err := s.requestViewer(ctx)
+			if err != nil {
+				return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
+			}
+			scope, mapMeta = holdQuestionMapTo(viewer, kind, scope, mapMeta)
+			return scope, mapMeta, nil
+		}
+		if hooks := s.questionMapHooks; hooks != nil && hooks.beforeCopySnapshot != nil {
 			hooks.beforeCopySnapshot()
 		}
 	}
@@ -805,15 +851,43 @@ func (s *server) readSourceQuestionMap(ctx context.Context, who model.Actor, kin
 		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if kind != "artifact" {
-		if scope, err = refs.ScopeOf(ctx, tx, who, kind, id); err != nil || scope.Document == "" {
+	ctx, viewer, err := snapshotViewerOf(ctx, tx)
+	if err != nil {
+		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
+	}
+	scope, mapMeta, err := s.sourceQuestionMapIn(ctx, tx, viewer, who, kind, id)
+	if err != nil {
+		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
+	}
+	return scope, mapMeta, tx.Commit(ctx)
+}
+
+// sourceQuestionMapIn reads, on q, a read-only repeatable-read transaction, the scope of the
+// source kind and id name (refs.ScopeOf; a kind=artifact source is its own scope, and an id of it
+// that is no whole uuid names none) and the question map of its document (refs.QuestionMap, then
+// refs.QuestionMapCopies where the map holds a copy), every statement a tag's revisions and the
+// body are read from in that one snapshot, and holds the map to viewer (holdQuestionMapTo), the
+// grants of the caller read in the same snapshot, so no row the snapshot reads of a project the
+// caller no longer reads is answered.
+func (s *server) sourceQuestionMapIn(ctx context.Context, q store.Queryer, viewer model.Viewer, who model.Actor, kind, id string) (refs.ScopeMeta, refs.QuestionMapMeta, error) {
+	hooks := s.questionMapHooks
+	var scope refs.ScopeMeta
+	if kind == "artifact" {
+		parsed, err := uuid.Parse(id)
+		if err != nil {
+			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, nil
+		}
+		scope.Document = parsed.String()
+	} else {
+		var err error
+		if scope, err = refs.ScopeOf(ctx, q, who, kind, id); err != nil || scope.Document == "" {
 			return scope, refs.QuestionMapMeta{}, err
 		}
 		if hooks != nil && hooks.afterScope != nil {
 			hooks.afterScope()
 		}
 	}
-	mapMeta, err := refs.QuestionMap(ctx, tx, who, scope.Document, s.questionBlocksCache)
+	mapMeta, err := refs.QuestionMap(ctx, q, who, scope.Document, s.questionBlocksCache)
 	if err != nil {
 		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 	}
@@ -821,11 +895,12 @@ func (s *server) readSourceQuestionMap(ctx context.Context, who model.Actor, kin
 		if hooks != nil && hooks.beforeCopy != nil {
 			hooks.beforeCopy()
 		}
-		if mapMeta, err = refs.QuestionMapCopies(ctx, tx, who, mapMeta); err != nil {
+		if mapMeta, err = refs.QuestionMapCopies(ctx, q, who, mapMeta); err != nil {
 			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 		}
 	}
-	return scope, mapMeta, tx.Commit(ctx)
+	scope, mapMeta = holdQuestionMapTo(viewer, kind, scope, mapMeta)
+	return scope, mapMeta, nil
 }
 
 // questionMapTag is the state the ETag of a 200 seals for the map mapMeta of scope's document,
@@ -862,17 +937,14 @@ func questionMapTag(kind string, scope refs.ScopeMeta, mapMeta refs.QuestionMapM
 // first read after boot or a Reset would answer H = 0, and each later read stop at the previous
 // read's observation, however old. Await takes longer than an observation or two only while an
 // event write of this database holds the horizon back; past referencesSinceWait, with the request
-// still live, the read takes the horizon as an observation started after that finds it
-// (Horizon.Safe), and a mention above it waits for a later read. A
-// request that ends first answers Await's error.
+// still live, the read takes the horizon as an observation started after that finds it, and a
+// mention above it waits for a later read (Horizon.AwaitWithin). Either way the read answers only
+// once the persist write of each observation it started has ended, the one started before
+// referencesSinceWait passed included. A request that ends first answers its own cancellation.
 func (s *server) sinceHorizon(ctx context.Context) (int64, error) {
 	wait, cancel := s.clock().WithTimeout(ctx, referencesSinceWait)
-	safe, err := s.horizon().Await(wait)
-	cancel()
-	if err == nil || ctx.Err() != nil {
-		return safe, err
-	}
-	return s.horizon().Safe(ctx)
+	defer cancel()
+	return s.horizon().AwaitWithin(ctx, wait)
 }
 
 // blockReferenceNode is the block node ref names (query addresses it), with its whole current

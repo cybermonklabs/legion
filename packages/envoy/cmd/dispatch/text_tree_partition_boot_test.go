@@ -66,13 +66,15 @@ func TestDispatchServesWhileCoveringIndexesWaitForAnOldSnapshot(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	ctx := testwait.Context(t)
-	database := storetest.OpenFrom(t, "Dispatch v40.50.0 schema before deferred indexes", func(url string) error {
+	database := storetest.OpenFrom(t, "Dispatch serving schema without deferred indexes", func(url string) error {
 		db, err := store.Open(ctx, url)
 		if err != nil {
 			return err
 		}
 		defer db.Pool.Close()
-		if err := db.MigrateThrough(ctx, 20261221082654); err != nil {
+		// Finish unrelated concurrent index builds before taking the old
+		// snapshot. Only the deferred indexes should wait behind it.
+		if err := db.MigrateForServing(ctx); err != nil {
 			return err
 		}
 		_, err = db.BuildSearchIndexes(ctx)
@@ -126,18 +128,21 @@ func TestDispatchServesWhileCoveringIndexesWaitForAnOldSnapshot(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	testwait.Until(t, "all three deferred indexes built and recorded", func() (int, bool) {
+	testwait.Until(t, "all six deferred indexes built and recorded", func() (int, bool) {
 		var built int
 		if err := database.Pool.QueryRow(ctx, `select count(*)
 			from (values (20261221100612, 'user_threads_unread_covering'),
 			             (20261221120305, 'user_threads_dismissed_covering'),
-			             (20261221211037, 'legion_current_tree_above')) as wanted(version, name)
+			             (20261221211037, 'legion_current_tree_above'),
+			             (20261222175303, 'server_build_announcements_unpublished'),
+			             (20261222175305, 'issue_task_progress_rules_rule'),
+			             (20261222175310, 'server_processes_heartbeat_at')) as wanted(version, name)
 			join schema_migrations using (version)
 			join pg_index i on i.indexrelid = to_regclass(wanted.name)
 			where i.indisvalid and i.indisready and i.indislive`).Scan(&built); err != nil {
 			t.Fatal(err)
 		}
-		return built, built == 3
+		return built, built == 6
 	})
 }
 
