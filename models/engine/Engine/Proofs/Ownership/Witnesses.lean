@@ -424,7 +424,11 @@ private theorem idleFields (n : Nat) :
   | zero => exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
   | succ n ih =>
     obtain ⟨a, b, c, finalization, workers, failures⟩ := ih
-    refine ⟨a, b, c, ?_, ?_, ?_⟩
+    refine ⟨a, b, c, ?_, ?workerFrame, ?_⟩
+    case workerFrame =>
+      change ((trainIdle n).native.captureWorkerEnd _ _ .tick) = _
+      rw [RuleRunner.NativeState.captureWorkerEndTick]
+      exact workers
     all_goals
       unfold trainIdle at *
       simp only [ticks, tick, RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet]
