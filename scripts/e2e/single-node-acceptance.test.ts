@@ -1,3 +1,7 @@
+// single-node-acceptance.sh's container teardown, run against a stand-in docker: a container whose
+// id docker answered is gone once docker says so, and one whose create docker never answered, or a
+// compose project whose `up` never answered, fails the teardown with its outcome unknown, since
+// docker may still be making it.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,6 +18,7 @@ beforeAll(() => {
   dir = mkdtempSync(join(tmpdir(), "single-node-teardown-"));
   mkdirSync(join(dir, "bin"));
   mkdirSync(join(dir, "logs"));
+  // docker records its arguments and answers as a daemon that holds no container and no volume.
   writeFileSync(
     join(dir, "bin", "docker"),
     `#!/bin/sh
@@ -220,6 +225,8 @@ describe("remove_postgres", () => {
 
 describe("the teardown from the exit trap of a failed run", () => {
   test("a removed container still reads as removed, though the run's last command failed", () => {
+    // A bare `return` in a trap handler returns the status of the command before the trap, which
+    // in a failed run is the failure.
     const r = teardownPart(`trap 'remove_postgres; echo "trap status $?"' EXIT; exit 3`, {
       rig_postgres_id: "abc123",
     });
@@ -246,6 +253,9 @@ describe("remove_envoy", () => {
   });
 });
 
+// The agents' stop and the GitHub read-back, against stand-ins: tmux answers as TMUX_ANSWER says,
+// and gh lists the issue's refs as the file REFS holds at each call. The other teardown parts are
+// stubs that hold.
 function agentsPart(
   call: string,
   settings: Record<string, string>,
@@ -267,6 +277,7 @@ exit 0
 `,
     { mode: 0o755 }
   );
+  // gh's matching-refs list answers the next line of REFS at each call (empty past its end).
   writeFileSync(
     join(bin, "gh"),
     `#!/bin/sh
@@ -322,6 +333,7 @@ describe("the agents' stop and the GitHub read-back", () => {
   });
 
   test("a branch a late writer makes after the first read-back fails the teardown, read back after the sweep", () => {
+    // The first read-back finds no ref; one appears before the second.
     const r = agentsPart("teardown", {}, { REFS_LINES: "\nrefs/heads/legion/SN1-1.left\n" });
     expect(r.out).toContain("status 1");
     expect(r.err).toContain("legion/SN1-1.left");
