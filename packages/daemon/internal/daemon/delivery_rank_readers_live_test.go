@@ -302,8 +302,10 @@ func (p *deliveryRankProof) readersBot() {
 	issues := map[int]scratchIssue{}
 	inherits := map[string]string{}
 	var keys []string
+	pullSpecs := make([]rankBotIssue, 0, len(fx.Want))
 	for _, issue := range fx.Filed {
 		if issue.Pull != 0 {
+			pullSpecs = append(pullSpecs, issue)
 			issues[issue.Pull] = filed[issue.Name]
 			keys = append(keys, filed[issue.Name].Key)
 		}
@@ -325,7 +327,7 @@ func (p *deliveryRankProof) readersBot() {
 	getenv := func(name string) string { value, _ := env(name); return value }
 	log := quietLogger()
 	daemons := make(map[string]*dispatch.HTTPClient, len(projects))
-	for _, project := range projects {
+	for projectName, project := range projects {
 		cfg := project.cfg
 		cfg.DispatchTokenBroker = true
 		broker, _, err := tradeBrokerCredential(p.t.Context(), cfg, getenv, log)
@@ -336,15 +338,15 @@ func (p *deliveryRankProof) readersBot() {
 		if err != nil {
 			p.t.Fatal(err)
 		}
-		daemons[cfg.Project] = client
+		daemons[projectName] = client
 	}
 	var pulls []rankWindowPull
-	for _, number := range slices.Sorted(maps.Keys(issues)) {
-		issue := issues[number]
+	slices.SortFunc(pullSpecs, func(a, b rankBotIssue) int { return a.Pull - b.Pull })
+	for _, spec := range pullSpecs {
+		number, issue := spec.Pull, filed[spec.Name]
 		head := win.commit(win.base, issue.Key+" adds its file", map[string]string{issue.Key + ".txt": issue.Key + "\n"})
 		pulls = append(pulls, win.open(number, issue, head, "main", nil))
-		project, _, _ := strings.Cut(issue.Key, "-")
-		p.recordBotAcceptance(daemons[project], issue.Key, number, head)
+		p.recordBotAcceptance(daemons[spec.Project], issue.Key, number, head)
 	}
 	since := time.Now()
 	win.on("DISPATCH_MERGE_BOT_MODES="+rankWindowRepo+"=print", "DISPATCH_MERGE_BOT_GROUP_SIZES="+rankWindowRepo+"=2")
@@ -368,7 +370,7 @@ func (p *deliveryRankProof) readersBot() {
 }
 
 // recordBotAcceptance lets rank decide among ready pulls without bypassing the bot's acceptance
-// gate, which requires a daemon's pass at the pull request's head on a Legion branch.
+// gate, which requires a daemon's pass at a Legion pull request's head.
 func (p *deliveryRankProof) recordBotAcceptance(client *dispatch.HTTPClient, issue string, number int, head string) {
 	p.t.Helper()
 	ctx := p.t.Context()

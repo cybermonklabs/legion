@@ -171,17 +171,8 @@ func (p *deliveryRankProof) acrossScope() {
 	a1 := a.file("a1: between the two of B", 2, nil)
 	hidden := h.file(hiddenTitle, 2, map[string]any{"blocked_by": []string{b2.Key}})
 	board.order(hidden, b1, a1, b2)
-	// The browser owner is the positive control for the rank reads. H's daemon acts for a
-	// different person, who also needs access to read the label history at boot.
-	if _, err := board.pool.Exec(p.t.Context(), `
-		with private as (
-			update projects set visibility='private', owner='smoke' where key=$1 returning key
-		)
-		insert into project_access (project_key, principal_kind, principal, added_by)
-		select key, 'person', $2, '{"kind":"user","id":"smoke"}' from private
-	`, h.cfg.Project, scratchBrokerOperator); err != nil {
-		p.t.Fatal(err)
-	}
+	// The owner must see H's rank input, and H's daemon must read its own label history.
+	h.makePrivateForDaemon()
 	// Make the private input's sequence distinguishable from each visible sequence on the wire.
 	const hiddenSeq = 800001123
 	if _, err := board.pool.Exec(p.t.Context(), `update issues set last_seq=$1 where key=$2`, hiddenSeq, hidden.Key); err != nil {
