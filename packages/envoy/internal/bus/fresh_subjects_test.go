@@ -255,8 +255,9 @@ func addNewerSubject(t *testing.T, js nats.JetStreamContext) {
 // subjects and is held once it has them and before it keeps them (beforeSubjectsKept); a newer
 // build adds its subject; R2, a judgement of a topic only that subject captures
 // (SubjectsAsk.Uncaptured), reads the subjects again and keeps them; R1 then ends. The client
-// keeps R2's read, with the newer build's subject, and judges the topic captured. R2 waits for its
-// answer up to the test's give-up (answered).
+// keeps R2's read, with the newer build's subject, and judges the topic captured. R1 and R2 each
+// wait for their answers up to the test's give-up (R2 on answered), and so does the row's wait for
+// each of R1's moments.
 //
 // Before a read kept its answer only over one that started before it (keepSubjects), each read
 // kept its answer when it ended, so R1 put back the subjects as they stood before the newer
@@ -282,15 +283,12 @@ func TestASubjectsReadThatEndsAfterALaterOneKeepsTheLaterOnesSubjects(t *testing
 		}
 	}
 	r1 := make(chan struct{})
+	r1Wait := testwait.UntilGiveUp(t)
 	go func() {
 		defer close(r1)
-		client.readDeployedSubjects(context.Background(), conn, streamSubjectsRead)
+		client.readDeployedSubjects(context.Background(), conn, r1Wait)
 	}()
-	select {
-	case <-held:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the periodic read of the stream's subjects did not reach the moment before it keeps them")
-	}
+	testwait.Receive(t, "the periodic read of the stream's subjects to reach the moment before it keeps them", held)
 
 	addNewerSubject(t, js)
 	if client.AskDeployedSubjects().Uncaptured(context.Background(), topic) {
@@ -302,11 +300,7 @@ func TestASubjectsReadThatEndsAfterALaterOneKeepsTheLaterOnesSubjects(t *testing
 	}
 
 	releaseR1()
-	select {
-	case <-r1:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the periodic read did not end once released")
-	}
+	testwait.Receive(t, "the periodic read to end once released", r1)
 	if kept := client.deployedSubjects.Load(); kept != r2 {
 		t.Fatalf("after the periodic read that started first ended last, the client keeps %v (read %d), not the fresh read's %v (read %d)",
 			kept.subjects, kept.seq, r2.subjects, r2.seq)
