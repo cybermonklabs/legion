@@ -306,6 +306,79 @@ func TestFirstSessionMoveAssignmentUsesRegistrationOwner(t *testing.T) {
 	}
 }
 
+func TestSessionMoveAssignmentRechecksOwnerAfterListenerLookup(t *testing.T) {
+	t.Parallel()
+	issuer := newServiceTokenIssuer(t)
+	listener := httptest.NewUnstartedServer(nil)
+	t.Cleanup(listener.Close)
+	rig := newBrokerTokenRigOn(t, testServerOptions{
+		envoyURL: "http://" + listener.Listener.Addr().String(), oidc: issuer.verifier(t),
+		sessionMoveConsumers: []ServiceSubject{{Subject: sessionMoveWatch}},
+	})
+	const destination = "019a0000-1234-7000-8000-000000000003"
+	const reserved = "019a0000-1234-7000-8000-000000000004"
+	var lookups atomic.Int32
+	listener.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/registry/"+brokerTestSession || r.URL.Query().Get("view") != "live-move-registration" {
+			http.NotFound(w, r)
+			return
+		}
+		if lookups.Add(1) != 1 {
+			t.Error("a recorded move should not need a listener lookup")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		tx, err := rig.database.Pool.Begin(r.Context())
+		if err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		defer func() { _ = tx.Rollback(r.Context()) }()
+		var locked bool
+		err = tx.QueryRow(r.Context(), `select pg_try_advisory_xact_lock(hashtextextended('session-moves:' || $1, 0))`,
+			brokerTestSession).Scan(&locked)
+		if err != nil || !locked {
+			t.Errorf("cannot take the move lock during the listener lookup: locked=%t, err=%v", locked, err)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		if _, err := tx.Exec(r.Context(), `
+			insert into session_moves (session_id, person, source_machine, sandbox_uid, expires_at)
+			values ($1, 'bob@theorem.dev', 'box', $2, clock_timestamp() + interval '15 minutes')`,
+			brokerTestSession, reserved); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		if err := tx.Commit(r.Context()); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		WriteJSON(w, http.StatusOK, map[string]string{
+			"session_id": brokerTestSession, "registration_principal": "person:sami@theorem.dev",
+		})
+	})
+	listener.Start()
+
+	assign := agentRequest(t, rig.handler, http.MethodPost, "/api/v2/session-moves/assign",
+		map[string]string{"session_id": brokerTestSession, "sandbox_uid": destination,
+			"person": "sami", "generation": "2026-12-21T14:25:00.123456789Z"}, issuer.mintAs(t, sessionMoveWatch))
+	requireRefused(t, assign, http.StatusForbidden, "NOT_AUTHOR")
+	current, err := currentSessionMove(t.Context(), rig.database.Pool, brokerTestSession)
+	if err != nil || current.sandbox != "" {
+		t.Errorf("assignment after the competing reservation = %+v, err=%v; want no assignment", current, err)
+	}
+	assign = agentRequest(t, rig.handler, http.MethodPost, "/api/v2/session-moves/assign",
+		map[string]string{"session_id": brokerTestSession, "sandbox_uid": destination,
+			"person": "bob", "generation": "2026-12-21T14:25:00.123456789Z"}, issuer.mintAs(t, sessionMoveWatch))
+	requireTaken(t, "assign with the owner the competing reservation recorded", assign, http.StatusOK)
+	if got := decodeBody[sessionMoveConsumed](t, assign).Person; got != "bob@theorem.dev" {
+		t.Errorf("assigned person = %q, want the reservation's owner", got)
+	}
+}
+
 func TestAnOlderPendingReservationCannotReplaceAnAssignment(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)

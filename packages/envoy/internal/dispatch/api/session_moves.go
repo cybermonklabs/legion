@@ -370,15 +370,7 @@ func sessionMoveOwnerMatches(label, owner string) bool {
 	return owner != "" && (label == owner || label == local)
 }
 
-// initialSessionMoveOwner runs under the session move lock. A pending reservation already
-// records an owner; only a session with no move rows needs its Envoy registration read.
-func (s *server) initialSessionMoveOwner(ctx context.Context, tx pgx.Tx, sessionID string) (string, error) {
-	var person string
-	err := tx.QueryRow(ctx, `select person from session_moves where session_id = $1 and consumed_at is null`,
-		sessionID).Scan(&person)
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return person, err
-	}
+func (s *server) sessionMoveRegistryOwner(ctx context.Context, sessionID string) (string, error) {
 	if s.deps.Envoy == nil {
 		return "", errSessionMoveRegistry
 	}
@@ -446,6 +438,21 @@ func (s *server) assignSessionMove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	var hasMove bool
+	if err := s.deps.Store.Pool.QueryRow(ctx, `
+		select exists (select 1 from session_moves where session_id = $1 and consumed_at is not null)
+		    or exists (select 1 from session_moves where session_id = $1 and consumed_at is null)`,
+		input.SessionID).Scan(&hasMove); err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("read session moves before assignment: %w", err))
+		return
+	}
+	var registryOwner string
+	var registryErr error
+	if !hasMove {
+		// A move recorded during the lookup takes precedence over the listener's answer,
+		// even if the listener could not answer.
+		registryOwner, registryErr = s.sessionMoveRegistryOwner(ctx, input.SessionID)
+	}
 	micros := generation.Truncate(time.Microsecond)
 	submicro := int16(generation.Nanosecond() % 1000)
 	assignment := sessionMoveConsumed{SessionID: input.SessionID}
@@ -457,14 +464,25 @@ func (s *server) assignSessionMove(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		owner := model.CanonicalLogin(current.person)
+		owner := current.person
 		if current.sandbox == "" {
-			owner, err = s.initialSessionMoveOwner(ctx, tx, input.SessionID)
-			if err != nil {
+			err := tx.QueryRow(ctx, `select person from session_moves where session_id = $1 and consumed_at is null`,
+				input.SessionID).Scan(&owner)
+			switch {
+			case err == nil:
+			case !errors.Is(err, pgx.ErrNoRows):
 				return err
+			case hasMove:
+				// The preflight skipped the listener. Refuse rather than write without an owner.
+				return errSessionMoveRegistry
+			default:
+				if registryErr != nil {
+					return registryErr
+				}
+				owner = registryOwner
 			}
-			owner = model.CanonicalLogin(owner)
 		}
+		owner = model.CanonicalLogin(owner)
 		if !sessionMoveOwnerMatches(input.Person, owner) {
 			return errSessionMoveOwnerConflict
 		}
