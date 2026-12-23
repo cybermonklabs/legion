@@ -95,9 +95,9 @@ theorem recurringFreshExecutionGrantSettles {r : Runner Original} {n send id old
   obtain ⟨m, after, _, selected⟩ := exactService.1 key.issue (old + 1) (.executionGrant, id)
     ⟨id, .executionGrant, .a2, old⟩ (fence + 1) (by
       intro k bound
-      obtain ⟨t, later, event, next, matches, step, urgent⟩ := repeats k (by omega)
+      obtain ⟨t, later, event, next, chosen, step, urgent⟩ := repeats k (by omega)
       have uniform : r.policy t = Original := by simp [Runner.policy]
-      exact ⟨t, later, event, next, matches, uniform.symm ▸ step, uniform.symm ▸ urgent⟩)
+      exact ⟨t, later, event, next, chosen, uniform.symm ▸ step, uniform.symm ▸ urgent⟩)
   have later : fence < m := by omega
   exact freshPairedSwitchExit dutyDisposed sentBefore later sentStamp (scope m later selected) selected
 

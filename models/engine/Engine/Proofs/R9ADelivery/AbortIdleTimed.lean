@@ -38,9 +38,20 @@ private structure IdleFleet (f : TimedFleet.State) : Prop where
 
 private theorem idleFleet (merge : OpaqueMerge.State) (n : Nat) : IdleFleet (timed ((staleAbortTail merge).state n)) := by
   constructor <;> first | rfl | (intros; rfl)
+  case issues =>
+    funext id
+    by_cases same : id = 0
+    · subst id; rfl
+    · change put (put (put (put (put (fun _ => none) 0 (some _)) 0 (some _)) 0 (some _)) 0 (some _))
+        0 (some _) id = put (fun _ => none) 0 (some rootRow) id
+      simp [put, same]
+  case parents =>
+    intro i
+    change put (fun _ => none) 0 none i = none
+    by_cases same : i = 0 <;> simp [put, same]
 
-private theorem absent {α : Type} {a : Option α} (h : a = none) {x : α} (some : a = Option.some x) : False :=
-  Option.noConfusion (h.symm.trans some)
+private theorem absent {α : Type} {a : Option α} (h : a = none) {x : α} (some : a = Option.some x) : False := by
+  cases h.symm.trans some
 
 private theorem putOnly {α : Type} {a : Table Nat α} {key id : Nat} {value found : α}
     (base : a = put (fun _ => none) key (some value)) (known : a id = some found) : id = key := by
@@ -145,8 +156,8 @@ private theorem noWork {f : TimedFleet.State} {part : Part} {e : WorkAction} {t 
       obtain ⟨_, _, present, _⟩ := ‹(DispatchDuty.deliver report).effect.ready _›
       exact absent (idle.reports report) present
     | commit issue k =>
-      obtain ⟨_, _, _, authored, _, _, _⟩ := ‹(DispatchDuty.commit issue k).effect.ready _›
-      exact absent (idle.decisions k) authored
+      obtain ⟨id, _, _, _, _, _, _, _, authored, _⟩ := ‹(DispatchDuty.commit issue k).effect.ready _›
+      exact absent (idle.decisions id) authored
   all_goals exact absent (idle.workRequests _) (by assumption)
 
 private theorem notPending {s : TimedFleet.State} {id : Nat} {ticket : StartClock}
