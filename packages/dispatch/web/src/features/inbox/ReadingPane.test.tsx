@@ -4660,10 +4660,124 @@ test("a decision that is the second block of its section, below the column's foo
   }
 });
 
-// On a phone the column keeps the strip's band clear at its top as scroll padding: a card taller
-// than the column's visible box comes in by its top, which stands at the band's foot rather than
-// behind the strip. Laid out as above, with the card 400 px tall and a band of 44 px.
-test("in a column that keeps a band clear at its top, a decision card taller than the visible box is brought in with its top at the band's foot", async () => {
+// A decision card taller than the column's visible box comes in with its block's question, which
+// stands above the card, at the box's top: brought in by its own top, the card would leave the
+// question just above the view. Laid out as the first of these rows, with the card 400 px tall and
+// the block's question, its content's first block, 24 px tall and 40 px above the card.
+test("a placed decision whose card is taller than the column is brought in with its question at the column's top, not its card's", async () => {
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" })
+  );
+  const asks = mockAskReads([ask]);
+  const real = Element.prototype.getBoundingClientRect;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const scroller = globalThis.document.querySelector<HTMLElement>(
+      '[data-testid="inbox-pane-scroller"]'
+    );
+    const scrolled = scroller?.scrollTop ?? 0;
+    if (this === scroller) return new DOMRect(0, 0, 400, 300);
+    if (this.matches('[data-block-id="rollout"]')) return new DOMRect(0, 1000 - scrolled, 400, 24);
+    if (this.matches("[data-dispatch-ask-block] > [data-proof-block-content] > :first-child")) {
+      return new DOMRect(0, 1960 - scrolled, 400, 24);
+    }
+    if (this.matches(`[data-dispatch-ask-block] [data-ask-card="${ask.id}"]`)) {
+      return new DOMRect(0, 2000 - scrolled, 400, 400);
+    }
+    return real.call(this);
+  });
+  // The fake editor fills no content hole, so the block's question is drawn into it here, as the
+  // editor draws it.
+  const drawQuestionUnderHeading: (inner: CreateEditor) => CreateEditor =
+    (inner) => async (root, options) => {
+      const handle = await drawLiveAskBlock(SHIP_IT_BLOCK)(inner)(root, options);
+      const heading = globalThis.document.createElement("h2");
+      heading.dataset.blockId = "rollout";
+      heading.textContent = "Rollout";
+      root.prepend(heading);
+      const question = globalThis.document.createElement("p");
+      question.textContent = "Ship behind a flag?";
+      root
+        .querySelector("[data-dispatch-ask-block] > [data-proof-block-content]")
+        ?.append(question);
+      return handle;
+    };
+  const { runtime, view } = renderPane({
+    ask,
+    createEditor: drawQuestionUnderHeading,
+    seed: (client) => seedDocument(client, document()),
+  });
+  try {
+    await earlyDecision(view.container);
+    await placeDecision({ runtime, view }, ask.id);
+    const question = view.container.querySelector(
+      "[data-dispatch-ask-block] > [data-proof-block-content] > :first-child"
+    );
+    if (question === null) throw new Error("the placed block draws no question");
+    await waitFor(() => expect(question.getBoundingClientRect().top).toBe(0));
+  } finally {
+    view.unmount();
+    rect.mockRestore();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// A retired document's current text hides the block's content and draws the pane's question in
+// the block's header slot, above the card: a card taller than the visible box comes in with that
+// question at the box's top. Laid out as above, with the header's question 40 px above the card.
+test("a decision in a retired document whose card is taller than the column is brought in with the question its header draws at the column's top", async () => {
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf(retired("writable"))
+  );
+  const text = spyOn(api, "getArtifactTextWithBlocks").mockResolvedValue(
+    retiredText(`# Plan\n\n${SHIP_IT_BLOCK}`)
+  );
+  const asks = mockAskReads([ask]);
+  const headerQuestion = "[data-inbox-decision] > [data-dispatch-ask-header] [data-ask-question]";
+  const real = Element.prototype.getBoundingClientRect;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const scroller = globalThis.document.querySelector<HTMLElement>(
+      '[data-testid="inbox-pane-scroller"]'
+    );
+    const scrolled = scroller?.scrollTop ?? 0;
+    if (this === scroller) return new DOMRect(0, 0, 400, 300);
+    if (this.matches(headerQuestion)) return new DOMRect(0, 1960 - scrolled, 400, 24);
+    if (this.matches(`[data-ask-card="${ask.id}"], [data-ask-record="${ask.id}"]`)) {
+      return new DOMRect(0, 2000 - scrolled, 400, 400);
+    }
+    return real.call(this);
+  });
+  const { view } = renderPane({ ask, seed: (client) => seedDocument(client, document()) });
+  try {
+    await waitFor(() =>
+      expect(
+        view.container.querySelector(
+          `[data-inbox-retired-context] [data-block-id="ship_it"] [data-inbox-decision-footer="${ask.id}"]`
+        )
+      ).not.toBeNull()
+    );
+    const question = view.container.querySelector(headerQuestion);
+    if (question === null) throw new Error("the retired block's header draws no question");
+    await waitFor(() => expect(question.getBoundingClientRect().top).toBe(0));
+  } finally {
+    view.unmount();
+    rect.mockRestore();
+    readiness.mockRestore();
+    text.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// On a phone the column keeps the strip's band clear at its top as scroll padding: a decision card
+// taller than the column's visible box comes in with its question at the band's foot rather than
+// behind the strip. Laid out as above, with a band of 44 px.
+test("in a column that keeps a band clear at its top, a decision card taller than the visible box is brought in with its question at the band's foot", async () => {
   const band = 44;
   const ask = decisionAsk();
   const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
@@ -4680,23 +4794,31 @@ test("in a column that keeps a band clear at its top, a decision card taller tha
     const scrolled = scroller?.scrollTop ?? 0;
     if (this === scroller) return new DOMRect(0, 0, 400, 300);
     if (this.matches('[data-block-id="rollout"]')) return new DOMRect(0, 1000 - scrolled, 400, 24);
+    if (this.matches("[data-dispatch-ask-block] > [data-proof-block-content] > :first-child")) {
+      return new DOMRect(0, 1960 - scrolled, 400, 24);
+    }
     if (this.matches(`[data-dispatch-ask-block] [data-ask-card="${ask.id}"]`)) {
       return new DOMRect(0, 2000 - scrolled, 400, 400);
     }
     return real.call(this);
   });
-  const drawUnderHeading: (inner: CreateEditor) => CreateEditor =
+  const drawQuestionUnderHeading: (inner: CreateEditor) => CreateEditor =
     (inner) => async (root, options) => {
       const handle = await drawLiveAskBlock(SHIP_IT_BLOCK)(inner)(root, options);
       const heading = globalThis.document.createElement("h2");
       heading.dataset.blockId = "rollout";
       heading.textContent = "Rollout";
       root.prepend(heading);
+      const question = globalThis.document.createElement("p");
+      question.textContent = "Ship behind a flag?";
+      root
+        .querySelector("[data-dispatch-ask-block] > [data-proof-block-content]")
+        ?.append(question);
       return handle;
     };
   const { runtime, view } = renderPane({
     ask,
-    createEditor: drawUnderHeading,
+    createEditor: drawQuestionUnderHeading,
     seed: (client) => seedDocument(client, document()),
   });
   try {
@@ -4706,7 +4828,7 @@ test("in a column that keeps a band clear at its top, a decision card taller tha
     act(() => runtime.sync());
     await waitFor(() => expect(view.container.querySelector(placedFooter(ask.id))).not.toBeNull());
     const scroller = screen.getByTestId("inbox-pane-scroller");
-    await waitFor(() => expect(scroller.scrollTop).toBe(2000 - band));
+    await waitFor(() => expect(scroller.scrollTop).toBe(1960 - band));
   } finally {
     view.unmount();
     rect.mockRestore();
