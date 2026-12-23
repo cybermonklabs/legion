@@ -29,7 +29,11 @@ An unreadable document writes a WARN line: `dispatch: API document outside Proof
 A schema refusal from a tree the server produced is logged at ERROR instead.
 A document holding an unknown element writes a separate warning naming those elements; an unknown enum value is named by its block and attribute, not its text.
 The caller lookup of `POST /auth/logout`, `POST /api/v2/rum/forward` and `GET /api/github/rest/` writes a WARN line, `dispatch: caller lookup failed`, when it answers a `5xx`, with the route, the answer's `code` and the same structured error fields.
-A client that closes one of those requests during its caller lookup leaves no such line: its access-log line reads `499`, beside one DEBUG line.
+A client that closes one of those requests during its caller lookup leaves no such line: its access-log line reads `499`, and the close is logged at DEBUG.
+Under IAP sign-in, a close while the server reads IAP's key set is the exception: the request reads `401 NO_IDENTITY`, beside the WARN line `dispatch: IAP assertion refused`.
+After its caller lookup, `GET /api/github/rest/` reads whether its caller is a restricted member, and a failed read answers `500 INTERNAL` and writes an ERROR line, `dispatch: the GitHub proxy could not read whether its caller is a restricted member`, with the same structured error fields.
+A client that closes the request during that read leaves no such line: its access-log line reads `499`, and the close is logged at DEBUG.
+The server's own logger writes INFO and above (`prepareStartup` in `cmd/dispatch/startup_preflight.go`), so a running server does not write those DEBUG lines.
 
 Handler error lines never contain the error's message, which can quote private document text even after formatting loses the identifying error chain.
 [`docs.LoggedFault`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/docs/logged_fault.go) owns the structured error fields: fixed refusal and sentinel classes, SQLSTATE and constraint names without row values, and Go types in outermost-first order.
