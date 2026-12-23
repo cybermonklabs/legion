@@ -67,6 +67,8 @@ test.skipIf(skipped)(
     if (coldFirst === undefined) throw new Error("no turn 1");
     expect(listOf(coldFirst)).toBe(sessionAnswersFailureLine(deadline));
     heldNoLonger(cold, coldFirst, listOf(coldFirst));
+    // Dispose before starting the next session so it can seed its extension parse cache.
+    await dispose();
 
     const item = answer("ask_f", "Read before Dispatch hung.", 1);
     const cached = await runSession(binary(), [
@@ -82,6 +84,7 @@ test.skipIf(skipped)(
     expect(listOf(cachedSecond)).toBe(placed);
     expect(textOf(messagesOf(cachedSecond).at(-1))).toBe("Second question.");
     heldNoLonger(cached, cachedSecond, await hiddenFailure(cached.home));
+    await dispose();
 
     const { reply, subagent } = delegating("Delegate it.", (setRoute) =>
       setRoute({ kind: "hang" })
