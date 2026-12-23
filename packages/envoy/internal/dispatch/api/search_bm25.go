@@ -40,6 +40,7 @@ const searchTotalCap = contracts.SearchTotalCap
 
 type searchBM25Params struct {
 	words, must, status, author, since, until, seen, viewer, top, addIssue, count int
+	rerank                                                                        bool
 }
 
 func searchBM25ParamsFor(base, seen int, window searchWindow) searchBM25Params {
@@ -722,7 +723,7 @@ legs as (
 // (searchPresentPageAndTail). A search that leaves the issue kind out adds no issue.
 func searchBM25FusedPage(projects searchProjectScope, window searchWindow, kinds searchKinds, p searchBM25Params, missing store.SearchIndexSet) string {
 	addIssues := kinds&(1<<searchIssueKind) == 0
-	return searchBM25Fused(addIssues, window) + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p, missing) + searchPresentPageAndTail(p.seen)
+	return searchBM25Fused(addIssues, window) + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p, missing) + searchPresentPageAndTail(p.seen, p.rerank)
 }
 
 // searchBM25LegsUnique is one row of legs_unique for each hit, whatever lists hold it: the row

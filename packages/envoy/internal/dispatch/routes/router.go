@@ -261,6 +261,7 @@ type AppContextOptions struct {
 	ExclusionRosterReaders   map[string]string
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See api.Deps.SearchHedgeAfter.
 	SearchHedgeAfter time.Duration
+	SearchReranking  api.SearchReranking
 	// SearchItemsWorkerRuns says the process runs the search items worker. See
 	// api.Deps.SearchItemsWorkerRuns.
 	SearchItemsWorkerRuns bool
@@ -445,6 +446,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		ProjectRepositoryReaders: opts.ProjectRepositoryReaders,
 		ExclusionRosterReaders:   opts.ExclusionRosterReaders,
 		SearchHedgeAfter:         opts.SearchHedgeAfter,
+		SearchReranking:          opts.SearchReranking,
 		SearchItemsWorkerRuns:    opts.SearchItemsWorkerRuns,
 		Files:                    opts.Files,
 		LargeFileStorage:         opts.LargeFileStorage,

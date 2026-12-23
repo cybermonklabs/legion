@@ -326,6 +326,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.ProjectRepositoryReaders = boot.ProjectRepositoryReaders
 	built.ExclusionRosterReaders = boot.ExclusionRosterReaders
 	built.SearchHedgeAfter = boot.SearchHedgeAfter
+	built.SearchReranking = boot.Reranker
 	// main starts the search items worker (startStoreLoops, api.RunSearchItemsWorker) before it
 	// serves, in every process, so no search drains the queue itself (api.Deps.SearchItemsWorkerRuns).
 	built.SearchItemsWorkerRuns = true

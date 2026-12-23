@@ -3,6 +3,8 @@
     "TestConstructTakesAzureInputsFromAnotherResource",
     "TestConstructTakesAzureInputsFromAnotherResource/key",
     "TestConstructTakesAzureInputsFromAnotherResource/federation",
+    "TestConstructTakesRerankerInputsFromAnotherResource",
+    "TestDispatchRerankerRequiresFederationAndCompleteInputs",
     "TestDispatchGrantsTheAzureKeyAccessorOnlyWithTheKeyForm",
     "TestDispatchRegistersTheAzureKeySecretProviderClassOnlyWithTheKeyForm",
     "TestDispatchProjectsTheTokenForTheGivenAudience",

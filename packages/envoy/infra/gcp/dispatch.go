@@ -242,6 +242,10 @@ type DispatchArgs struct {
 	AzureEmbedDeployment      pulumi.StringInput `pulumi:"azureEmbedDeployment,optional"`
 	AzureEmbedTokensPerMinute *int               `pulumi:"azureEmbedTokensPerMinute,optional"`
 
+	AzureRerankEndpoint   pulumi.StringInput `pulumi:"azureRerankEndpoint,optional"`
+	AzureRerankDeployment pulumi.StringInput `pulumi:"azureRerankDeployment,optional"`
+	RerankTimeout         *string            `pulumi:"rerankTimeout,optional"`
+
 	AzureChatEndpoint        pulumi.StringInput `pulumi:"azureChatEndpoint,optional"`
 	AzureChatDeployment      pulumi.StringInput `pulumi:"azureChatDeployment,optional"`
 	AzureChatApiVersion      *string            `pulumi:"azureChatApiVersion,optional"`
@@ -513,6 +517,9 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	if args.AzureFederationAudience != nil && bus.HoldsSeed(*args.AzureFederationAudience) {
 		return "azureFederationAudience", true
 	}
+	if args.RerankTimeout != nil && bus.HoldsSeed(*args.RerankTimeout) {
+		return "rerankTimeout", true
+	}
 	if args.AzureChatApiVersion != nil && bus.HoldsSeed(*args.AzureChatApiVersion) {
 		return "azureChatApiVersion", true
 	}
@@ -655,13 +662,37 @@ type dispatchAzure struct {
 	key, keyless    bool
 	tokensPerMinute int
 	audience        string
+	rerankTimeout   time.Duration
 }
 
 func newDispatchAzure(args *DispatchArgs) (dispatchAzure, error) {
 	keyless := args.AzureTenantId != nil || args.AzureClientId != nil
 	azure := dispatchAzure{embedder: args.AzureEmbedEndpoint != nil, keyless: keyless}
-	if args.AzureEmbedEndpoint == nil && args.AzureChatEndpoint == nil {
-		if err := refuseDispatchInputsWithout("azureEmbedEndpoint or azureChatEndpoint", "the Azure sign-in is shared, read by whichever of the embedder and the answerer is on Azure", []dispatchInput{
+	if args.AzureRerankEndpoint == nil {
+		if err := refuseDispatchInputsWithout("azureRerankEndpoint", "the endpoint enables Azure reranking", []dispatchInput{
+			{"azureRerankDeployment", args.AzureRerankDeployment != nil},
+			{"rerankTimeout", args.RerankTimeout != nil},
+		}); err != nil {
+			return dispatchAzure{}, err
+		}
+	} else {
+		if args.AzureRerankDeployment == nil {
+			return dispatchAzure{}, core.InputErrorf("azureRerankDeployment", "azureRerankDeployment is required with azureRerankEndpoint")
+		}
+		if args.RerankTimeout == nil {
+			return dispatchAzure{}, core.InputErrorf("rerankTimeout", "rerankTimeout is required with azureRerankEndpoint")
+		}
+		timeout, err := time.ParseDuration(strings.TrimSpace(*args.RerankTimeout))
+		if err != nil || timeout <= 0 {
+			return dispatchAzure{}, core.InputErrorf("rerankTimeout", "rerankTimeout must be a positive Go duration")
+		}
+		if !keyless {
+			return dispatchAzure{}, core.InputErrorf("azureTenantId", "azureRerankEndpoint requires the shared federated sign-in: azureTenantId and azureClientId")
+		}
+		azure.rerankTimeout = timeout
+	}
+	if args.AzureEmbedEndpoint == nil && args.AzureChatEndpoint == nil && args.AzureRerankEndpoint == nil {
+		if err := refuseDispatchInputsWithout("azureEmbedEndpoint, azureChatEndpoint or azureRerankEndpoint", "the Azure sign-in is shared and needs an Azure service that reads it", []dispatchInput{
 			{"azureTenantId", args.AzureTenantId != nil},
 			{"azureClientId", args.AzureClientId != nil},
 			{"azureFederationAudience", args.AzureFederationAudience != nil},
@@ -948,6 +979,9 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"azureEmbedDeployment", args.AzureEmbedDeployment != nil},
 		{"azureEmbedTokensPerMinute", args.AzureEmbedTokensPerMinute != nil},
 		{"azureEmbedKeySecret", args.AzureEmbedKeySecret != nil},
+		{"azureRerankEndpoint", args.AzureRerankEndpoint != nil},
+		{"azureRerankDeployment", args.AzureRerankDeployment != nil},
+		{"rerankTimeout", args.RerankTimeout != nil},
 		{"azureTenantId", args.AzureTenantId != nil},
 		{"azureClientId", args.AzureClientId != nil},
 		{"azureFederationAudience", args.AzureFederationAudience != nil},

@@ -502,6 +502,7 @@ type bootConfig struct {
 	// present lets its meaning statement run before it starts its keyword statement beside it
 	// (api.Deps.SearchHedgeAfter). Zero, unset, is no hedge.
 	SearchHedgeAfter time.Duration
+	Reranker         api.SearchReranking
 	// MeaningVectorsFillPacing holds DISPATCH_MEANING_FILL_DUTY and
 	// DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND for the background meaning vector fill.
 	MeaningVectorsFillPacing api.MeaningVectorsPacing

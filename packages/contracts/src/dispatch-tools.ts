@@ -2933,6 +2933,7 @@ export const dispatchToolSpecs = [
       `and says so on a line of its own: "${SEARCH_BROADENED_NOTICE}" With that line, its hits are no proof that an item holds the phrase or lacks the word. ` +
       "Keyword matches and meaning matches are fused by rank into one list across every kind, " +
       "and an issue key searched alone lists that issue first. " +
+      "When a reranker is configured, full searches of the present can reorder the top 50. If the reranker fails or times out, Dispatch returns the fused order. " +
       "A live search lists an issue directly above the highest-ranked of its own documents that match, " +
       "unless it already ranks higher, and adds an issue that does not itself match there, unless the query " +
       "writes a quoted phrase, an excluded word or OR; where one or more of those documents are on the page, " +
@@ -2941,9 +2942,9 @@ export const dispatchToolSpecs = [
       "when, the options chosen and its text; a closed one says it was closed with no answer, or " +
       "shows the last answer it had. " +
       `The answer names how many items match: those that hold a word the query ranks by and meet its conditions, or, for a query that ranks by no word (the -ferry), those that meet its conditions, counted up to ${SEARCH_TOTAL_CAP}, with the reachable hits that count leaves out added, and a + after it where the count stopped at its cap; offset pages through the best ` +
-      `${SEARCH_KIND_DEPTH} of each kind, so narrow the query or name a project to reach the rest. Paging is exact only while the ` +
-      "corpus holds still: content added, changed, or removed between two offsets can shift rows " +
-      "across a page boundary, so one hit can come back twice and another never. " +
+      `${SEARCH_KIND_DEPTH} of each kind, so narrow the query or name a project to reach the rest. ` +
+      "If content or ranking changes between two offsets, a hit can move across a page boundary, " +
+      "so it can come back twice or never. " +
       `kind narrows the search to the kinds it names (${SEARCH_KINDS.join(", ")}), which are then ` +
       "the only kinds ranked, counted and paged; with no kind named every kind is searched. " +
       "Issues, asks and messages are also found by meaning; until comments and documents have " +

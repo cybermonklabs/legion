@@ -464,6 +464,32 @@ func TestConstructTakesAzureInputsFromAnotherResource(t *testing.T) {
 	}
 }
 
+func TestConstructTakesRerankerInputsFromAnotherResource(t *testing.T) {
+	t.Parallel()
+	inputs := dispatchConstructBaseInputs()
+	plain, _, err := constructDispatch(t, inputs, false)
+	require.NoError(t, err)
+	require.NotContains(t, appEnv(t, plain), "DISPATCH_RERANKER")
+	require.NotContains(t, appEnv(t, plain), "DISPATCH_AZURE_FEDERATED_TOKEN_FILE")
+
+	for key, value := range map[string]string{
+		"azureRerankEndpoint": "https://rerank.example.com", "azureRerankDeployment": "example-rerank",
+		"azureTenantId": azureTenantID, "azureClientId": azureClientID,
+	} {
+		inputs[key] = property.New(value).WithDependencies([]resource.URN{upstream})
+	}
+	inputs["rerankTimeout"] = property.New("500ms")
+	m, _, err := constructDispatch(t, inputs, false)
+	require.NoError(t, err)
+	env := appEnv(t, m)
+	require.Equal(t, "azure", env["DISPATCH_RERANKER"])
+	require.Equal(t, "https://rerank.example.com", env["DISPATCH_AZURE_RERANK_ENDPOINT"])
+	require.Equal(t, "example-rerank", env["DISPATCH_AZURE_RERANK_DEPLOYMENT"])
+	require.Equal(t, "500ms", env["DISPATCH_RERANK_TIMEOUT"])
+	require.Equal(t, "/var/run/secrets/azure-federation/token", env["DISPATCH_AZURE_FEDERATED_TOKEN_FILE"])
+	require.NotContains(t, env, "DISPATCH_AZURE_EMBED_KEY_FILE")
+}
+
 func TestConstructAcceptsUnknownAzureInputsUnderPreview(t *testing.T) {
 	t.Parallel()
 	for _, form := range azureConstructForms {
