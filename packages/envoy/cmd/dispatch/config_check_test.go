@@ -75,8 +75,13 @@ func requireConfigCheck(t *testing.T, env map[string]string, code int, want ...s
 
 func TestConfigCheckNamesEveryUnknownAndRemovedDispatchVariableInOneRun(t *testing.T) {
 	t.Parallel()
-	env := map[string]string{"DISPATCH_FOO": "secretvalue", "DISPATCH_PORT_FILE": "secretvalue"}
-	want := []string{"DISPATCH_FOO: unknown", "DISPATCH_PORT_FILE: unknown"}
+	env := map[string]string{
+		"DISPATCH_FOO": "secretvalue", "DISPATCH_PORT_FILE": "secretvalue",
+		"DISPATCH_MERGE_BOT_RETRY_RECORD": "secretvalue",
+	}
+	want := []string{
+		"DISPATCH_FOO: unknown", "DISPATCH_PORT_FILE: unknown", "DISPATCH_MERGE_BOT_RETRY_RECORD: unknown",
+	}
 	for _, row := range removedSettings {
 		env[row.Name] = "secretvalue"
 		want = append(want, row.Name+": removed", row.Replacement)
@@ -113,6 +118,8 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_CLICKHOUSE_READ_USER":                {"invalid-secret", nil},
 	"DISPATCH_LARGE_FILE_STORAGE":                  {"invalid-secret \x1b[2J", nil},
 	"DISPATCH_FILE_STORE_BUCKET":                   {"gs://bucket/hidden-path", nil},
+	"DISPATCH_DECISION_MODEL_ENDPOINT":             {"invalid-secret", map[string]string{"DISPATCH_DECISION_MODEL_TOKEN_FILE": "/fixture/decision"}},
+	"DISPATCH_DECISION_MODEL_TOKEN_FILE":           {"", map[string]string{"DISPATCH_DECISION_MODEL_ENDPOINT": "https://decide.example"}},
 	"DISPATCH_AGENT_TOKEN":                         {"duplicate duplicate", nil},
 	"DISPATCH_IDENTITY":                            {"invalid-secret", nil},
 	"DISPATCH_IAP_AUDIENCE":                        {"invalid-secret", map[string]string{"DISPATCH_IDENTITY": "iap", "DISPATCH_SIGNIN_DOMAIN": "example.com"}},
@@ -150,7 +157,6 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_BROKER_PROXY_URL":                    {"https://user:secret@proxy.example", map[string]string{"DISPATCH_BROKER_URL": "https://broker.example", "DISPATCH_BROKER_CA_FILE": "unread-on-purpose"}},
 	"DISPATCH_BROKER_CA_FILE":                      {"/nonexistent/invalid-secret.pem", map[string]string{"DISPATCH_BROKER_URL": "https://broker.example", "DISPATCH_BROKER_PROXY_URL": "https://proxy.example"}},
 	"DISPATCH_TEST_BROKER_IAM_URL":                 {"https://user:secret@iam.example", nil},
-	"DISPATCH_MERGE_BOT_RETRY_RECORD":              {"invalid-secret", nil},
 	"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK":         {"invalid-secret", nil},
 	"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID":        {"invalid-secret", map[string]string{"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK": "dispatch-approval"}},
 	"DISPATCH_MERGE_GROUP_CANCELS":                 {"invalid-secret", nil},
@@ -279,6 +285,19 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT":          {"http://outside.example", map[string]string{"DISPATCH_TEST_MODELS": "claude-haiku-5-5=anthropic", "DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE": "/var/run/model-gateway-key/key", "DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE": "40000"}},
 	"DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE":          {"", map[string]string{"DISPATCH_TEST_MODELS": "claude-haiku-5-5=anthropic", "DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT": gatewayEndpoint, "DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE": "40000"}},
 	"DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE": {"invalid-secret", map[string]string{"DISPATCH_TEST_MODELS": "claude-haiku-5-5=anthropic", "DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT": gatewayEndpoint, "DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE": "/var/run/model-gateway-key/key"}},
+
+	"DISPATCH_GITHUB_READ_BROKER_PROFILE": {"", map[string]string{
+		"DISPATCH_GITHUB_READ_REPOSITORY": comparisonTestRepo, "DISPATCH_GITHUB_READ_BROKER_SERVICE": comparisonTestService,
+		"DISPATCH_AGENT_SECRETS_URL": "https://broker.example", "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": "unused-projection",
+	}},
+	"DISPATCH_GITHUB_READ_REPOSITORY": {"invalid-secret", map[string]string{
+		"DISPATCH_GITHUB_READ_BROKER_PROFILE": comparisonTestProfile, "DISPATCH_GITHUB_READ_BROKER_SERVICE": comparisonTestService,
+		"DISPATCH_AGENT_SECRETS_URL": "https://broker.example", "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": "unused-projection",
+	}},
+	"DISPATCH_GITHUB_READ_BROKER_SERVICE": {"invalid-secret/service", map[string]string{
+		"DISPATCH_GITHUB_READ_BROKER_PROFILE": comparisonTestProfile, "DISPATCH_GITHUB_READ_REPOSITORY": comparisonTestRepo,
+		"DISPATCH_AGENT_SECRETS_URL": "https://broker.example", "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": "unused-projection",
+	}},
 }
 
 // groupWithout is group with the setting name left out, for a case that sets that setting itself.
@@ -299,6 +318,7 @@ DISPATCH_NATS_DISABLED ENVOY_TOKEN DISPATCH_NEW_ISSUE_LABEL DISPATCH_NEW_ISSUE_S
 DISPATCH_APP_CLIENT_ID DISPATCH_REVIEWER_APP_ID DISPATCH_APP_SLUG DISPATCH_APP_NAME
 DISPATCH_INSECURE_COOKIE DISPATCH_WEB_DIST DISPATCH_TEST_HOOKS
 DISPATCH_RUM_APPLICATION_ID DISPATCH_RUM_CLIENT_TOKEN DISPATCH_RUM_SITE DISPATCH_RUM_ENV
+DISPATCH_DECISION_MODEL
 DISPATCH_GITHUB_LINK_CLIENT_SECRET DISPATCH_LEGION_STATE_TOKEN_DIR DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD
 DISPATCH_CLICKHOUSE_READ_PASSWORD
 DISPATCH_SIGNIN_WORKSPACE_DOMAINS DISPATCH_NATIVE_REMOVAL_STEP DISPATCH_PUSH_VAPID_KEY

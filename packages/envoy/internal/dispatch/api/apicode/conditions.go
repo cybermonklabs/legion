@@ -624,6 +624,8 @@ var (
 	GoingRunModeUnknown = Condition{"going run mode unknown"}
 	// GoingRunMissing names a run that is missing or not the caller's.
 	GoingRunMissing = Condition{"going run missing"}
+	// GoingPlanMissing names an owned run that has not proposed a plan.
+	GoingPlanMissing = Condition{"going plan missing"}
 	// GoingRunPredecessorNotLatest is a follow-up naming an older run of its conversation.
 	GoingRunPredecessorNotLatest = Condition{"going run predecessor not latest"}
 	// GoingRunPredecessorNotEnded is a follow-up whose predecessor has not ended.

@@ -91,14 +91,6 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		err = mergeBotStacksWithoutRepos(env)
 	}
 	problems.invalid("DISPATCH_MERGE_BOT_STACKS", err)
-	switch value := env.get("DISPATCH_MERGE_BOT_RETRY_RECORD"); value {
-	case "", "off":
-		boot.MergeBotRetryRecord = "off"
-	case "on":
-		boot.MergeBotRetryRecord = "on"
-	default:
-		problems.invalid("DISPATCH_MERGE_BOT_RETRY_RECORD", errors.New("DISPATCH_MERGE_BOT_RETRY_RECORD must be off, on or unset"))
-	}
 	boot.MergeBotBroker = mergeBotBroker(env, boot.TestHooksEnabled, problems)
 	boot.MergeGroupCancels, err = mergeGroupCancels(env, boot.NATSDisabled)
 	problems.invalid("DISPATCH_MERGE_GROUP_CANCELS", err)
@@ -228,6 +220,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 			}
 		}
 	}
+	collectResultsGitHub(env, &boot, problems)
 	// The value is strict, as DISPATCH_DEV_SIGNIN's is: a misspelt `on` must refuse the boot, not
 	// leave a deployment that meant to refuse issue creation taking it.
 	boot.IssueCreateScope, err = strictOnOffSetting(env, "DISPATCH_ISSUE_CREATE_SCOPE")
@@ -248,6 +241,10 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		return boot
 	}
 	boot.Embedder = resolveEmbedder(env, problems)
+	if problems.stop() {
+		return boot
+	}
+	boot.Decision = resolveDecisionModel(env, problems)
 	if problems.stop() {
 		return boot
 	}

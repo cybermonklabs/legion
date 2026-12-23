@@ -26,7 +26,6 @@ func (p *Provider) verifier(audiences []string) issuerVerifiers {
 	}
 	verifiers := make(issuerVerifiers, 0, len(p.config.Issuers))
 	for _, issuer := range p.config.Issuers {
-		// NewWithKeysForOn refuses only an empty list, which is checked above.
 		verifier, _ := oidc.NewWithKeysForOn(issuer.URL, audiences, p.issuers.keys(issuer), p.config.Clock)
 		verifiers = append(verifiers, issuerVerifier{issuer: issuer, verifier: verifier})
 	}

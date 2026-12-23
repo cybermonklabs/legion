@@ -54,17 +54,12 @@ var Analyzer = &analysis.Analyzer{
 }
 
 const (
-	// apiPackage is the package whose source and test files the rule reads.
 	apiPackage = routes.APIPackage
-	// census is the test file's variable that names the lock sites.
-	census = "mentionSenderLockSites"
-	// sender is the type whose mutex field, mutex, the census is of.
-	sender = "mentionSender"
-	mutex  = "mu"
-	// parkSite is the test files' constant that names park's lock site, and laneSite the constant
-	// of a lock site that only a lane goroutine calls.
-	parkSite = "parkLockSite"
-	laneSite = "lockSiteLane"
+	census     = "mentionSenderLockSites"
+	sender     = "mentionSender"
+	mutex      = "mu"
+	parkSite   = "parkLockSite"
+	laneSite   = "lockSiteLane"
 )
 
 func run(pass *analysis.Pass) (any, error) {
@@ -140,16 +135,12 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// listedSite is one entry of the census: the function it names, where, and its lock site.
 type listedSite struct {
 	name  string
 	at    token.Pos
 	value ast.Expr
 }
 
-// censusEntries is each entry of the census, a map literal keyed by the functions' names. A
-// census or an entry in a form the rule cannot read is reported where it is, never passed over,
-// and ok is false when the census itself is such.
 func censusEntries(pass *analysis.Pass, rows ast.Expr) (listed []listedSite, ok bool) {
 	literal, ok := astread.Composite(pass, rows, census, "the functions it names")
 	if !ok {
@@ -161,8 +152,6 @@ func censusEntries(pass *analysis.Pass, rows ast.Expr) (listed []listedSite, ok 
 	return listed, true
 }
 
-// judgeLaneOfPark reports a census whose entry for park, the function parkLockSite names, is not
-// lockSiteLane: parkGate holds park's Lock as a lane goroutine's.
 func judgeLaneOfPark(pass *analysis.Pass, rows ast.Expr, listed []listedSite) {
 	park, parkOK := pass.Pkg.Scope().Lookup(parkSite).(*types.Const)
 	lane, laneOK := pass.Pkg.Scope().Lookup(laneSite).(*types.Const)
@@ -184,7 +173,6 @@ func judgeLaneOfPark(pass *analysis.Pass, rows ast.Expr, listed []listedSite) {
 	report.Reportf(pass, rows.Pos(), "parkGate holds the Lock of %q, which %s does not name as %s, a lane goroutine's", name, census, laneSite)
 }
 
-// senderMutexOf is the mu field of pkg's mentionSender, or nil.
 func senderMutexOf(pkg *types.Package) *types.Var {
 	named, ok := pkg.Scope().Lookup(sender).(*types.TypeName)
 	if !ok {
@@ -202,9 +190,6 @@ func senderMutexOf(pkg *types.Package) *types.Var {
 	return nil
 }
 
-// source is the package's non-test files as the rule reads them: each node's parent, every
-// selector and identifier in source order, every function literal, and the local variables that
-// hold the sender's mutex.
 type source struct {
 	info     *types.Info
 	pkg      *types.Package
@@ -256,7 +241,6 @@ func newSource(pass *analysis.Pass, files []*ast.File, senderMutex *types.Var) *
 	return s
 }
 
-// local is the local variable expr names, an assignment's or declaration's left side, or nil.
 func (s *source) local(expr ast.Expr) *types.Var {
 	ident, ok := expr.(*ast.Ident)
 	if !ok {
@@ -269,8 +253,6 @@ func (s *source) local(expr ast.Expr) *types.Var {
 	return variable
 }
 
-// isMutex is whether expr is the sender's mutex: a selection of the field, or a local variable
-// that holds it.
 func (s *source) isMutex(expr ast.Expr) bool {
 	switch expr := expr.(type) {
 	case *ast.SelectorExpr:
@@ -282,9 +264,6 @@ func (s *source) isMutex(expr ast.Expr) bool {
 	return false
 }
 
-// use is what an expression of the sender's mutex is used for: the call that locks it, the local
-// variable it is the value of, or, when escapes is false and neither is set, an Unlock or a write
-// of the field or the variable.
 type use struct {
 	lock    *ast.CallExpr
 	alias   *types.Var
@@ -328,7 +307,6 @@ func (s *source) usage(expr ast.Expr) use {
 	return use{escapes: true}
 }
 
-// enclosing is the function literal or declaration node is in, nil at the package level.
 func (s *source) enclosing(node ast.Node) ast.Node {
 	for node = s.parents[node]; node != nil; node = s.parents[node] {
 		switch node.(type) {
@@ -339,7 +317,6 @@ func (s *source) enclosing(node ast.Node) ast.Node {
 	return nil
 }
 
-// declared is the name of the declared function node is in.
 func (s *source) declared(node ast.Node) string {
 	for node = s.enclosing(node); node != nil; node = s.enclosing(node) {
 		if function, ok := node.(*ast.FuncDecl); ok {
@@ -349,9 +326,6 @@ func (s *source) declared(node ast.Node) string {
 	return "a package-level declaration"
 }
 
-// literalFrame is the last part of the compiler's name for literal, which the model reads as its
-// frame (cmCaller): funcN for the Nth literal of a declared function, N for the Nth of another
-// literal, counted in source order.
 func (s *source) literalFrame(literal *ast.FuncLit) string {
 	owner, n := s.enclosing(literal), 0
 	for _, other := range s.literals {
@@ -365,8 +339,6 @@ func (s *source) literalFrame(literal *ast.FuncLit) string {
 	return "func" + strconv.Itoa(n)
 }
 
-// frame is the declared function whose frame the model reads for a lock at call, or why it reads
-// none.
 func (s *source) frame(call *ast.CallExpr) (name, unnamed string) {
 	switch s.parents[call].(type) {
 	case *ast.DeferStmt:
@@ -404,8 +376,6 @@ func (s *source) frame(call *ast.CallExpr) (name, unnamed string) {
 	return "", "a Lock outside every function"
 }
 
-// isSignature is whether a value of type t is a function, which a range runs its body in as a
-// function of its own.
 func isSignature(t types.Type) bool {
 	_, ok := t.Underlying().(*types.Signature)
 	return ok

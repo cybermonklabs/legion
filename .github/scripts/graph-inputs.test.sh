@@ -19,9 +19,9 @@
 #                         that no test reads fails, naming it; the test file, which is its own
 #                         target's, does not;
 #   no executed file      an ExecutedByCI file that names nothing fails, saying so;
-#   directory file unheld a file under a directory spec-check guard reads whole that the guard
-#                         does not hold fails, naming the target and the file; a reader missing
-#                         from the graph fails, naming it;
+#   directory file unheld a file under the directory architecture_notes reads whole that it does
+#                         not hold fails, naming the target and the file; a reader missing from
+#                         the graph fails, naming it;
 #   reached through a     a directory file its reader holds through a filegroup, the output file
 #     generated file      in it and the rule that writes that file from it passes, and fails,
 #                         naming the target and the file, once that rule reads it no more; a
@@ -59,7 +59,6 @@ source "$script_dir/test-lib.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-GUARD=//packages/envoy/cmd/spec-check:guard_repository
 NOTES=//packages/envoy/cmd/architecture-check:architecture_notes
 
 # make_tree <dir>: a scratch checkout under <dir>, its files tracked by git.
@@ -200,11 +199,7 @@ placement_rules() {
 case_dir() {
   local dir=$work/$1
   mkdir -p "$dir"
-  printf '%s\n' "$NOTES //.dispatch/architecture:a.md" "$GUARD //.github/workflows:ci.yaml" \
-    "$GUARD //.github/actions:a/action.yml" "$GUARD //.github/scripts:s.sh" "$GUARD //.github/scripts:s.test.sh" \
-    "$GUARD //.github/scripts:graph_inputs.py" "$GUARD //.github/scripts:BUILD.bazel" "$GUARD //scripts:t.sh" \
-    "$GUARD //.github/scripts:ci-targets/targets.py" "$GUARD //.github/scripts:ci-leg.sh" \
-    "$GUARD //.github/scripts:graph-checks.sh" > "$dir/sources"
+  printf '%s\n' "$NOTES //.dispatch/architecture:a.md" > "$dir/sources"
   echo '//pkg:a_bun_test' > "$dir/bun"
   printf '%s' "$dir"
 }
@@ -276,50 +271,50 @@ check "it says the file names nothing" "$(contains "$(cat "$work/empty.out")" 'n
 
 echo "directory file unheld"
 dir=$(case_dir unheld)
-grep -v '//scripts:t.sh' "$dir/sources" > "$dir/sources.kept" && mv "$dir/sources.kept" "$dir/sources"
+printf '%s\n' "$NOTES //pkg:BUILD.bazel" > "$dir/sources"
 run unheld
 check "it fails" "$(is "$(cat "$work/unheld.status")" 1)"
 check "it names the target and the file" \
-  "$(contains "$(cat "$work/unheld.out")" "^::error::$GUARD: scripts/t.sh is no input of it, and it reads every file under scripts/")"
+  "$(contains "$(cat "$work/unheld.out")" "^::error::$NOTES: .dispatch/architecture/a.md is no input of it, and it reads every file under .dispatch/architecture/")"
 check "it names nothing else" "$(is "$(errors unheld)" 1)"
-grep -v "^$NOTES " "$dir/sources" > "$(case_dir no_reader)/sources"
+printf '%s\n' "//pkg:other //.dispatch/architecture:a.md" > "$(case_dir no_reader)/sources"
 run no_reader
 check "a reader missing from the graph fails, naming it" \
   "$(contains "$(cat "$work/no_reader.out")" "^::error::$NOTES: no such rule in the graph")"
 
 echo "reached through a generated file"
-# The guard holds scripts/t.sh only through //scripts:t_files, a filegroup of //scripts:t_copy.sh,
-# which //scripts:copy_t writes from scripts/t.sh.
-# through <inputs of //scripts:copy_t>: the case's sources and rules, for the case directory $dir.
+# The notes reader holds .dispatch/architecture/a.md only through //.dispatch/architecture:a_files, a
+# filegroup of //.dispatch/architecture:a_copy.md, which //.dispatch/architecture:copy_a writes from
+# .dispatch/architecture/a.md.
+# through <inputs of //.dispatch/architecture:copy_a>: the case's sources and rules, for the case directory $dir.
 through() {
-  grep -v '//scripts:t.sh' "$dir/sources" > "$dir/sources.kept" && mv "$dir/sources.kept" "$dir/sources"
-  echo "$GUARD //scripts:t_files" >> "$dir/sources"
+  printf '%s\n' "$NOTES //.dispatch/architecture:a_files" > "$dir/sources"
   {
-    graph_rule //scripts:t_files filegroup '["//scripts:t_copy.sh"]'
-    genrule //scripts:copy_t "$1" '["//scripts:t_copy.sh"]'
+    graph_rule //.dispatch/architecture:a_files filegroup '["//.dispatch/architecture:a_copy.md"]'
+    genrule //.dispatch/architecture:copy_a "$1" '["//.dispatch/architecture:a_copy.md"]'
   } > "$dir/rules"
 }
 dir=$(case_dir generated)
-through '["//scripts:t.sh"]'
+through '["//.dispatch/architecture:a.md"]'
 run generated
 check "it passes" "$(is "$(cat "$work/generated.status")" 0)"
 dir=$(case_dir generated_cut)
 through '[]'
 run generated_cut
-check "once the rule reads scripts/t.sh no more, it fails, naming the target and the file" \
-  "$(contains "$(cat "$work/generated_cut.out")" "^::error::$GUARD: scripts/t.sh is no input of it, and it reads every file under scripts/")"
+check "once the rule reads .dispatch/architecture/a.md no more, it fails, naming the target and the file" \
+  "$(contains "$(cat "$work/generated_cut.out")" "^::error::$NOTES: .dispatch/architecture/a.md is no input of it, and it reads every file under .dispatch/architecture/")"
 check "it names nothing else" "$(is "$(errors generated_cut)" 1)"
 dir=$(case_dir generated_label)
-genrule //scripts:make_t '[]' '["//scripts:t.sh"]' > "$dir/rules"
+genrule //.dispatch/architecture:make_a '[]' '["//.dispatch/architecture:a.md"]' > "$dir/rules"
 run generated_label
-check "a generated file whose label is scripts/t.sh's does not hold it" \
-  "$(contains "$(cat "$work/generated_label.out")" "^::error::$GUARD: scripts/t.sh is no input of it, and it reads every file under scripts/")"
+check "a generated file whose label is .dispatch/architecture/a.md's does not hold it" \
+  "$(contains "$(cat "$work/generated_label.out")" "^::error::$NOTES: .dispatch/architecture/a.md is no input of it, and it reads every file under .dispatch/architecture/")"
 check "it names nothing else" "$(is "$(errors generated_label)" 1)"
 dir=$(case_dir rule_label)
-graph_rule //scripts:t.sh filegroup '[]' > "$dir/rules"
+graph_rule //.dispatch/architecture:a.md filegroup '[]' > "$dir/rules"
 run rule_label
-check "a rule whose label is scripts/t.sh's does not hold it" \
-  "$(contains "$(cat "$work/rule_label.out")" "^::error::$GUARD: scripts/t.sh is no input of it, and it reads every file under scripts/")"
+check "a rule whose label is .dispatch/architecture/a.md's does not hold it" \
+  "$(contains "$(cat "$work/rule_label.out")" "^::error::$NOTES: .dispatch/architecture/a.md is no input of it, and it reads every file under .dispatch/architecture/")"
 check "it names nothing else" "$(is "$(errors rule_label)" 1)"
 
 echo "ignored and tracked"

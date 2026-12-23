@@ -7,7 +7,7 @@ Every entry script that sources this file differs from the others only in what i
 `left-session-claims.sh --base-commit <rev>` and `production-check-look-id.sh --base-commit <rev>` make it the same way.
 [`tasks.sh`](../tasks.md#taskssh) makes it once, in a subshell as its last command, so the script's own exit trap puts back the source edit that a control made.
 [`composed-workflows.sh`](../composed-workflows.md#composed-workflowssh) makes it once in a subshell rather than as its last command, under the label `composed workflows` or, for a pinned writer capture, `composed workflow writer capture`, since it then reads each named case's or form's line in the driver's output and its completion record.
-[`lib/live-rig.sh`](./live-rig.md#liblive-rigsh) sources this file too, and makes a run of its own rather than this one: it takes this file's `begin`, `note`, `pass`, `refuse` and `fail`, `build_daemon_driver`, `require_test_pg_dsn` and `require_nats_server` (below), and the helpers this file sources (`transcript_to`, `run_verdict`, `run_end` and `go_tests_passed`).
+[`lib/live-rig.sh`](./live-rig.md#liblive-rigsh) sources this file too, and makes a run of its own rather than this one: it takes this file's `begin`, `note`, `pass`, `refuse` and `fail`, `build_daemon_driver` and `require_test_pg_dsn` (below), and the helpers this file sources (`transcript_to`, `run_verdict`, `run_end`, `go_tests_passed`, and `lib/nats-server.sh`'s `require_nats_server`, below).
 
 ```sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"     # sourced, never run
@@ -33,9 +33,14 @@ The `driver` check builds with it, and so does a caller that builds the driver b
 `require_test_pg_dsn` and `require_nats_server` are the two parts of `prerequisites` that [`lib/live-rig.sh`](./live-rig.md#liblive-rigsh)'s run makes too, so both runs make them in the same words.
 Each caller hands `require_test_pg_dsn` its own list of the tools that must be on PATH, `python3` among them, since the loopback guard runs it.
 `require_test_pg_dsn TOOL...` refuses, through `refuse` (exit 2), a `LEGION_TEST_PG_DSN` that is unset, fails, through `fail` (exit 1), for each `TOOL` that is not on PATH, and then, once it has unset `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`, refuses one whose host is not loopback (`require_loopback_env`), in the order each run made those checks before.
-`require_nats_server` sets the caller's `nats_bin` to `LEGION_E2E_NATS_BIN`, or, when that names none, to `nats_version` put into the run's own `$work/bin`.
-Where `nats_version` is this file's own `nats_pin`, v2.15.4, it must be the version `packages/envoy` of the checkout the file was sourced from pins, even where a caller later sets `root` to a base tree, and it is built in that module from its go.mod and go.sum (`lib/nats-server.sh`'s `build_nats_server`); a caller that sets `nats_version` to another release gets the release the `nats-server` row of `.github/ci-tools.yaml` pins, fetched with `.github/scripts/fetch-ci-tool.sh` and refused where it is not that release (`fetch_nats_release`).
+`require_nats_server` is in `lib/nats-server.sh`, which this file sources, and which [`dispatch-session-settings.sh`](../dispatch-session-settings.md#dispatch-session-settingssh) sources for it too; it reads the caller's `work`, `nats_envoy` (this file sets it to its own checkout's `packages/envoy`) and `nats_version`, and the caller's `note` and `fail`.
+It sets the caller's `nats_bin` to `LEGION_E2E_NATS_BIN`, or, when that names none, to the nats-server `packages/envoy` of the checkout the file was sourced from links, even where a caller later sets `root` to a base tree, built into the run's own `$work/bin` in that module from its go.mod and go.sum (`lib/nats-server.sh`'s `build_nats_server`).
+That module must require `nats_version`, v2.15.4 unless the caller sets another.
 It fails, through `fail` (exit 1), when it can put none in place or `nats_bin` names no executable, and notes the server's `--version`.
+
+A Bazel target ([`lib/proofs.bzl`](./proofs.md#libproofsbzl)) hands the run what it would otherwise build: `LEGION_E2E_DRIVER` names the driver and stands for `DRIVER` where the caller gives none, `LEGION_E2E_NATS_BIN` the `nats-server`, and `LEGION_E2E_LOOPBACKHOST` the loopbackhost that `claim_nats_host` runs.
+Each may be a runfiles path, which `runfile` reads under `TEST_SRCDIR`.
+A run handed all three builds no Go program, so `prerequisites` needs no `go`; `parent-waits.sh` takes the handed driver for all nineteen of its runs.
 
 The caller sets `set -euo pipefail` and `root`, the checkout.
 `live_daemon_proof` starts the transcript ([`lib/transcript.sh`](./transcript.md#libtranscriptsh)) in the evidence directory, then runs the four checks each script's section lists
