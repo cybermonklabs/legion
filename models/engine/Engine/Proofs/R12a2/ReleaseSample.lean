@@ -48,7 +48,8 @@ theorem releaseSampleStep {rules : Rules} {s : RuleRunner.State}
       ends, pending, blockers, verdict, debt, choice, queued⟩
     cases limits <;> cases queued <;> cases phase : s.fleet.fleet.release <;>
       simp [releaseSample, NativeState.captureFleet, NativeState.afterFleet, NativeChoice.observesFleet,
-        NativeDuties.State.captureFleet, metering, drainFrame, phase]
+        NativeDuties.State.captureFleet, metering, drainFrame, phase] <;>
+      exact ⟨rfl, rfl⟩
   have keep : s.keepsMode s.fleet := by
     intro i missing
     rw [attachment] at missing

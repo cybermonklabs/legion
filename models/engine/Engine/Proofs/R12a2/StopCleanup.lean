@@ -141,7 +141,8 @@ theorem commitStop {rules : Rules} {s : RuleRunner.State} {x : Issue}
     subst id
     change (decide (8 = 8 ∧ (fleet s).finalReplies 8 = none ∧ t.fleet.finalReplies 8 = some .committed) &&
       ((fleet s).finalRequests 8).any (fun req => decide (req.key.issue = i))) = true at seen
-    have reads := (Bool.and_eq_true.mp seen).2
+    simp only [Bool.and_eq_true] at seen
+    have reads := seen.2
     rw [queued] at reads
     change decide (0 = i) = true at reads
     have same : i = 0 := (of_decide_eq_true reads).symm
