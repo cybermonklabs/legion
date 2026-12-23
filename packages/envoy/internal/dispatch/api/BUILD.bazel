@@ -244,7 +244,7 @@ go_test(
     race = "on",  # keep
     services = ["postgres"],  # keep
     shards = 48,  # keep
-    tags = ["resources:memory:9600"],  # keep
+    tags = ["merge-group-excluded", "resources:memory:9600"],  # keep
     tools = [
         "bun",
         "bun_checkout_lazy",
