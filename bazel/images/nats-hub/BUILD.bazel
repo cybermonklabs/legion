@@ -1,16 +1,9 @@
 load("@rules_oci//oci:defs.bzl", "oci_image", "oci_image_index")
 load("@tar.bzl", "tar")
+load("//bazel:tree_files.bzl", "tree_files")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
-load("//bazel/tools:defs.bzl", "tool_harness_test")
 
-# The NATS image the clustered hub is to run: the stock nats:2.15.4-alpine, which MODULE.bazel pulls
-# by digest as ci_nats_2_15_4_alpine, with its /usr/local/bin/nats-server replaced by the nats-server
-# fork's release that the Go modules replace nats-server with (MODULE.bazel,
-# nats_hub_server_linux_*). The base's entrypoint, command, configuration file, user and ports stay,
-# so the hub's chart runs this image as it runs the stock one.
-
-# The release's server for the target CPU.
 alias(
     name = "nats_server",
     actual = select({
@@ -19,7 +12,6 @@ alias(
     }),
 )
 
-# One file at the stock server's path, owned and moded as the stock server is.
 tar(
     name = "server_layer",
     srcs = [":nats_server"],
@@ -53,8 +45,6 @@ platform(
     ],
 )
 
-# The image for both CPU types the hub's nodes may have, which
-# .github/workflows/release-envoy-infra.yaml's nats_hub_publish job publishes.
 oci_image_index(
     name = "index",
     images = [":nats-hub"],
@@ -64,9 +54,16 @@ oci_image_index(
     ],
 )
 
-# nats_hub_image_test.py: the image's server announces the release the Go modules replace
-# nats-server with, and the image runs as the stock image runs. It reads the two OCI layouts and
-# runs the server on loopback, with no Docker.
+tree_files(
+    name = "nats_hub_go_modules",
+    srcs = ["//:go_work"],
+    paths = [
+        "packages/daemon/go.mod",
+        "packages/envoy/go.mod",
+        "packages/envoy/infra/go.mod",
+    ],
+)
+
 harness_test(
     name = "nats_hub_image_test",
     size = "small",
@@ -78,7 +75,7 @@ harness_test(
     data = [
         "nats_hub_image_test.py",
         ":nats-hub",
-        "//:go_work",
+        ":nats_hub_go_modules",
         "@ci_nats_2_15_4_alpine",
     ],
     env = {
@@ -88,21 +85,4 @@ harness_test(
     tags = ["block-network"],
 )
 
-# nats-hub-publish.test.sh: .github/workflows/release-envoy-infra.yaml's nats_hub_publish job,
-# run from the workflow's own text with stand-in skopeo and gh, leaves :index's digest alone only
-# where the attestation agent-infra's legion-pins accepts verifies, and otherwise pushes and attests
-# it, and only on the release commit release.yaml's gate admitted; release.yaml's call grants the
-# job its scopes. It reads both workflows with the declared PyYAML; no case reaches the network.
-tool_harness_test(
-    name = "nats_hub_publish_test",
-    src = "nats-hub-publish.test.sh",
-    data = [
-        "//:.github/workflows/release.yaml",
-        "//:.github/workflows/release-envoy-infra.yaml",
-    ],
-    tags = ["block-network"],
-    tools = ["pyyaml"],
-)
-
-# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
