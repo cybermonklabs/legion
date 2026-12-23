@@ -8316,13 +8316,13 @@ replay_db_cpu() {
 # replicas (the caller scales it up). The copy's DSN Secret and keys come from state.json
 # (manifest_values). It renders before kubectl runs, so a render refusal stops the run as one.
 apply_dispatch_fleet() {
-  local name=$1 image=$2 step=$3 ready=$4 values=() text manifest probe=("${READY_PROBE_HEALTHZ[@]}")
-  [ "$ready" != /readyz ] || probe=("${READY_PROBE_READYZ[@]}")
+  local name=$1 image=$2 step=$3 ready=$4 values=() text manifest ready_probe=("${READY_PROBE_HEALTHZ[@]}")
+  [ "$ready" != /readyz ] || ready_probe=("${READY_PROBE_READYZ[@]}")
   text=$(manifest_values) || die "replay-mix: reading state.json's values for the fleet build $name failed"
   mapfile -t values <<<"$text"
   manifest=$(render_manifest "$MANIFESTS/dispatch.yaml" "DISPATCH_NAME=$name" "DISPATCH_ROLE=dispatch" "DISPATCH_BUILD=$name" \
     "ENVOY_IMAGE=$image" "DISPATCH_MIGRATE_STEP=$step" "READY_PATH=$ready" \
-    "READY_DELAY=${probe[0]}" "READY_PERIOD=${probe[1]}" "READY_TIMEOUT=${probe[2]}" "${values[@]}") ||
+    "READY_DELAY=${ready_probe[0]}" "READY_PERIOD=${ready_probe[1]}" "READY_TIMEOUT=${ready_probe[2]}" "${values[@]}") ||
     die "replay-mix: rendering the fleet build $name from manifests/dispatch.yaml failed (above), so it was not applied"
   kube "${SSA[@]}" <<<"$manifest" >/dev/null || die "replay-mix: applying the fleet build $name failed"
 }
