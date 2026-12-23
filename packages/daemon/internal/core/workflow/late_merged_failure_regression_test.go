@@ -97,7 +97,7 @@ func TestALateFailureOfMergedWorkStandsWithoutMovingSteps(t *testing.T) {
 	}
 }
 
-func TestALateReviewNamingMergedWorkKeepsItsAttestationWait(t *testing.T) {
+func TestALateReviewNamingMergedWorkRejoinsOnSettle(t *testing.T) {
 	t.Parallel()
 	start := lateReportState(false, true)
 	changeTask(t, &start, "c", func(c *Task) {
@@ -106,25 +106,26 @@ func TestALateReviewNamingMergedWorkKeepsItsAttestationWait(t *testing.T) {
 	report := msReviewerReport("c", "c1", "rec-late")
 	report.FailedTasks = []string{"a"}
 	got, effects := Step(start, NewReport(200, report))
-	if want := []EffectKind{EffectRecordDefect, EffectReportStep}; !slices.Equal(effectKinds(effects), want) {
-		t.Fatalf("late review effects = %v, want %v", effectKinds(effects), want)
+	kinds := slices.DeleteFunc(effectKinds(effects), func(k EffectKind) bool { return k == EffectReadInputs })
+	if want := []EffectKind{EffectRecordDefect, EffectReportStep, EffectJoin}; !slices.Equal(kinds, want) {
+		t.Fatalf("late review effects = %v, want its defect, report and join: %v", kinds, want)
 	}
-	c := taskIn(t, got, "c")
-	if c.Wait != WaitAttestation || c.At != 1 || c.Pass != 0 || c.JoinAttempt != 1 {
-		t.Errorf("c after its late review = %+v, want the same wait and join attempt", c)
+	if joins := joinsOf(effects, "c"); len(joins) != 1 || joins[0].Place != 1 || joins[0].Attempt != 2 {
+		t.Fatalf("late review queued joins %+v, want C at its review step on attempt 2", joins)
 	}
 	if !slices.Equal(got.Evidence, start.Evidence) {
 		t.Errorf("the late review replaced evidence: got %+v, want %+v", got.Evidence, start.Evidence)
 	}
 	settled, effects := Step(got, NewSettle(300))
 	next := taskIn(t, settled, "c")
-	if next.At != c.At || next.Wait != c.Wait || next.Pass != c.Pass || next.JoinAttempt != c.JoinAttempt {
-		t.Errorf("the next settle moved c after its late failure: before %+v, after %+v, effects %v", c, next, effectKinds(effects))
+	if next.At != 1 || next.Wait != WaitJoin || next.Pass != 1 || next.JoinAttempt != 2 ||
+		slices.Contains(effectKinds(effects), EffectJoin) || slices.Contains(effectKinds(effects), EffectOweTask) {
+		t.Fatalf("settling the late report left C at %+v; want one rejoin at attempt 2, effects %v", next, effectKinds(effects))
 	}
-	for _, e := range effects {
-		switch e.Kind {
-		case EffectJoin, EffectOweTask, EffectEndStep:
-			t.Errorf("the next settle started or ended work after the late failure: %+v", e)
-		}
+	still, effects := Step(settled, NewSettle(400))
+	again := taskIn(t, still, "c")
+	if again.At != next.At || again.Wait != next.Wait || again.Pass != next.Pass || again.JoinAttempt != next.JoinAttempt ||
+		slices.Contains(effectKinds(effects), EffectJoin) || slices.Contains(effectKinds(effects), EffectOweTask) {
+		t.Fatalf("second settle moved C from %+v to %+v or started work: %v", next, again, effectKinds(effects))
 	}
 }

@@ -237,48 +237,9 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 				defects = append(defects, workflow.Defect{Role: string(defect.Role), Head: defect.Head, Why: defect.Text})
 			}
 		}
-		if len(defects) != 0 {
-			if err := loadEndedReports(ctx, tx, &s); err != nil {
-				return workflow.State{}, err
-			}
-		}
 		workflow.RestoreMergedFailures(&s, defects)
 	}
 	return s, nil
-}
-
-// The step-record outbox row is deleted on delivery. The committed report effect is the
-// durable receipt for the ended run, and remains after Dispatch receives the record.
-func loadEndedReports(ctx context.Context, tx pgx.Tx, state *workflow.State) error {
-	for _, row := range state.Rows {
-		if row.Verdict != workflow.VerdictFail || row.Record == "" {
-			continue
-		}
-		if !slices.ContainsFunc(state.Tasks, func(t workflow.Task) bool {
-			return t.ID == row.Task && t.At == row.Place && (t.Wait == workflow.WaitAttestation || t.Wait == workflow.WaitVerifying)
-		}) {
-			continue
-		}
-		for i := range state.Runs {
-			run := &state.Runs[i]
-			if run.Task != row.Task || run.Place != row.Place || run.Role != row.Role || run.Claim != row.Claim {
-				continue
-			}
-			var late bool
-			if err := tx.QueryRow(ctx, `select exists (select 1 from core_events
-				where core = $1 and subject = $2 and effects @> jsonb_build_array(jsonb_build_object(
-					'Workflow', jsonb_build_object('Kind', 'report_step', 'Step', jsonb_build_object(
-						'Task', $3::text, 'Place', $4::bigint, 'Role', $5::text, 'Claim', $6::text,
-						'Entry', $7::bigint, 'Record', $8::text)))))`,
-				Name, state.Issue, run.Task, run.Place, run.Role, run.Claim, run.Entry, row.Record).Scan(&late); err != nil {
-				return fmt.Errorf("read the ended report receipt of %s: %w", state.Issue, err)
-			}
-			if late {
-				run.EndedReport = row.Record
-			}
-		}
-	}
-	return nil
 }
 
 // mergeContract refuses tasks, the tasks of a loaded state, where one breaks a part of the core's

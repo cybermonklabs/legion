@@ -209,7 +209,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		return o.Task == entry.Task && o.Place == entry.Place && o.Role == r.Role && o.Entry == entry.Entry
 	}, core.Advanced)
 	if len(lateFailed) != 0 {
-		st.recordNamedMergedDefects(t, row, lateFailed)
+		st.recordDefectsOnMain(t, row, lateFailed)
 	} else if current && s.Attests {
 		st.keepAttestations(ti, r, kept)
 	}
@@ -233,9 +233,9 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		run, _ := reportedRun(s, r)
 		st.tellLateReview(ti, run.Entry, carried, row)
 		st.reportEndedStep(entry, row)
-		if len(lateFailed) == 0 {
-			st.settleAttestations()
-		}
+		// The late report's defect is not a current attestation. Give the ended review's
+		// task the usual chance to rejoin rather than waiting for an approval nobody owes.
+		st.settleAttestations()
 		return st.s, st.effects
 	}
 	// A later current report supersedes the earlier run's rejoin guard, not its report or defect.

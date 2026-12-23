@@ -401,11 +401,7 @@ func (st *stepping) recordMergedDefects(t Task, row Row) bool {
 }
 
 func (st *stepping) recordNamedMergedDefects(t Task, row Row, named []string) bool {
-	for _, id := range named {
-		if input, _ := taskOf(st.s.Tasks, id); onMain(input) {
-			st.recordDefect(t, row.Place, id, row.Role, defectHead(row.Commit, input), row.Summary, row.Record)
-		}
-	}
+	st.recordDefectsOnMain(t, row, named)
 	if !onMainFailure(st.s, named) {
 		return false
 	}
@@ -416,6 +412,14 @@ func (st *stepping) recordNamedMergedDefects(t Task, row Row, named []string) bo
 	row.MainFailureEntry, row.MainFailureAttempt = entry.Entry, t.JoinAttempt
 	st.s.Rows = putRow(st.s.Rows, row)
 	return true
+}
+
+func (st *stepping) recordDefectsOnMain(t Task, row Row, named []string) {
+	for _, id := range named {
+		if input, _ := taskOf(st.s.Tasks, id); onMain(input) {
+			st.recordDefect(t, row.Place, id, row.Role, defectHead(row.Commit, input), row.Summary, row.Record)
+		}
+	}
 }
 
 func (st *stepping) recordDefect(t Task, place int64, failed, role, head, summary, record string) {
@@ -446,9 +450,8 @@ func RestoreMergedFailures(s *State, defects []Defect) {
 				return d.Role == row.Role && d.Head == defectHead(row.Commit, input) && d.Why == why
 			})
 		}
-		var failed, current []string
+		var current []string
 		for _, id := range failedInputs(*s, t, row.Place, run.Entry) {
-			failed = append(failed, id)
 			evidence, _ := evidenceOf(s.Evidence, id, t.ID, row.Place)
 			if evidence.Report == row.Record {
 				current = append(current, id)
@@ -457,11 +460,7 @@ func RestoreMergedFailures(s *State, defects []Defect) {
 		switch {
 		case len(current) != 0 && !slices.ContainsFunc(current, func(id string) bool { return !matches(id) }):
 			row.FailedTasks = current
-		case ran && run.EndedReport == row.Record && len(current) == 0 && onMainFailure(*s, failed) &&
-			slices.ContainsFunc(failed, matches):
-			row.FailedTasks = failed
-		case len(attestedInputs(*s, t, row.Place)) == 0 && matches(t.ID) &&
-			(!ran || run.EndedReport == row.Record):
+		case len(current) == 0 && matches(t.ID):
 			row.FailedTasks = nil
 		default:
 			continue

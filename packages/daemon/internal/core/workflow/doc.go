@@ -605,8 +605,8 @@
 //     and FailedTasks, Completed t, and the Rating and Reason where r ends the retro; MovedAt is t;
 //     and the wait of a task still owed for entry, the run r reports on, closes as advanced.
 //     A late failure of work on main (14c) keeps the fail in the row, attaches the report to the
-//     ended run and emits record_defect for each named task on main. Where all named work is on
-//     main, the defect-backed mark keeps a later settle from rejoining because of this failure.
+//     ended run and emits record_defect for each named task on main. It writes no attestation
+//     for the current attempt, so an attester held after an ended review can rejoin normally.
 //     Otherwise, where current and Attests, the evidence rule 14c read is kept, each attestation
 //     replacing the step's own of no later attempt or entry, and where r.Read read a head, T's
 //     JoinedHead is r.Commit and its JoinedInputs the read's inputs, T's own left out. Not
@@ -640,7 +640,8 @@
 //     and kept the type review, a commit spelled as a head (forty lower-case hexadecimal
 //     characters) goes into Reviews under entry's Claim and Entry, replacing that claim's review,
 //     and becomes ReviewedHead.
-//     Last, the attestations settle (below), except for a late failure of work on main.
+//     Last, the attestations settle (below). A late failure of an earlier step leaves the current
+//     step alone; an ended review of the standing step can rejoin through the normal settle.
 //
 // To move on: on an attesting plan the pass is first recorded (below), and a pass the merge's gate
 // holds moves and tells nothing. T leaves its place: every task still owed to T at that place is

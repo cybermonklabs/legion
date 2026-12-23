@@ -237,16 +237,15 @@ type LineStep struct {
 }
 
 type Run struct {
-	Task        string
-	Place       int64
-	Role        string
-	Claim       string
-	Entry       int64
-	MovedBack   bool
-	Given       bool
-	Reviewed    string
-	EndedReport string
-	Phase       Phase
+	Task      string
+	Place     int64
+	Role      string
+	Claim     string
+	Entry     int64
+	MovedBack bool
+	Given     bool
+	Reviewed  string
+	Phase     Phase
 
 	ReviewType bool
 	BeforeWait bool

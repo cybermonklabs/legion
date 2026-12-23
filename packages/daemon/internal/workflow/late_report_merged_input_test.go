@@ -64,6 +64,10 @@ func TestALateReportOfAFailureOfMergedWorkIsTaken(t *testing.T) {
 		a.State = record.PullRequestMerged
 		seedPR(t, f.pool, a)
 		before := committedCoreState(t, f.pool, f.engine, f.issue.Key)
+		beforeC := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
+		if beforeC.Place != stepPlace(1) || beforeC.StepWait != record.StepWaitAttestation {
+			t.Fatalf("before the late report C is %+v, want the ended review's attestation wait", beforeC)
+		}
 		mustTake(t, "the ended reviewer names A", f.complete("c", claim.RoleReviewer, "rev-c", "", "late-review", "a"))
 		wantDefects(t, f.pool, f.issue.Key, mergedDefect{kind: record.DefectKindDefect, role: claim.RoleReviewer, head: mergedFailureHead,
 			text: "Step 1 (reviewer) of task c of LEGION-208 failed task a, whose work is already on main, so no return can take it back. Its report (record late-review): done"})
@@ -72,14 +76,22 @@ func TestALateReportOfAFailureOfMergedWorkIsTaken(t *testing.T) {
 			t.Fatalf("late report changed stored attestation evidence: before %+v, after %+v", before.Evidence, reloaded.Evidence)
 		}
 		settled, effects := coreworkflow.Step(reloaded, coreworkflow.NewSettle(reloaded.MovedAt+1))
+		var checked bool
 		for _, c := range settled.Tasks {
-			if c.ID == "c" && (c.At != 1 || c.Wait != coreworkflow.WaitAttestation || c.Pass != 0) {
-				t.Fatalf("settling the reloaded late report moved C: %+v; effects %+v", c, effects)
+			if c.ID == "c" {
+				checked = true
+				if c.At != 1 || c.Wait != coreworkflow.WaitJoin || c.Pass != int64(beforeC.Counts.Pass)+1 ||
+					c.JoinAttempt != int64(beforeC.JoinAttempt)+1 {
+					t.Fatalf("the reloaded late report left C at %+v; want one rejoin after %+v, effects %+v", c, beforeC, effects)
+				}
 			}
+		}
+		if !checked {
+			t.Fatal("C disappeared after the late report")
 		}
 		for _, effect := range effects {
 			if effect.Kind == coreworkflow.EffectJoin || effect.Kind == coreworkflow.EffectOweTask {
-				t.Fatalf("settling the reloaded late report started work: %+v", effect)
+				t.Fatalf("settling the reloaded late report duplicated work: %+v", effect)
 			}
 		}
 	})
