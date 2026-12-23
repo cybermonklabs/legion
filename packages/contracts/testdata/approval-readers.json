@@ -38,7 +38,7 @@
     },
     {
       "id": "G3",
-      "reads": "the review lists of both versions and the approval built from the latest review",
+      "reads": "the review lists of both versions and the approval built from the latest review; an open request for a person remains visible over a parent review",
       "anchors": [
         ["envoy/internal/dispatch/api/reviews.go", "func (s *server) loadReviews("],
         ["envoy/internal/dispatch/api/reviews.go", "func applyApprovals("],
@@ -53,7 +53,12 @@
         ["envoy/internal/dispatch/api/v2_documents.go", "func (s *server) listArtifactReviewsV2("]
       ],
       "mode": "go typed",
-      "held": [],
+      "held": [
+        [
+          "envoy/internal/dispatch/api/parent_approval_person_request_test.go",
+          "TestDocumentShowsOpenPersonRequestAlongsideParentApproval"
+        ]
+      ],
       "later": ["api#TestApprovalReadsUseTheCommonVerdict"]
     },
     {

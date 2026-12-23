@@ -54,9 +54,9 @@ function approvalAskSummary(ask: Json, documents: readonly Json[]): string {
  *  on a document that is not its issue's spec 409 NOT_SPEC_DOCUMENT (isSpecDocument); a document
  *  with no version 409 NO_VERSION (settledVersionNumber); with `include_verification`, an issue
  *  with no Verification document 409 NO_VERIFICATION_DOCUMENT, or one whose Verification
- *  document has no version 409 NO_VERSION (verificationDocumentFor); and, past the answer of a
- *  request every document of which stands approved, a renewal of the run's open request that
- *  brings a new summary or another document while it waits on the human 409
+ *  document has no version 409 NO_VERSION (verificationDocumentFor); a request that names
+ *  only versions a person has approved returns 200 with no ask. A renewal of an open request
+ *  that brings a new summary or another document while it waits on the human gets
  *  APPROVAL_WAITS_ON_HUMAN (renewApprovalAsk). Three refusals of the route the stand-in does not
  *  make, each standing on what it cannot decide: an actor the request's credential does not
  *  prove (requireActor: no capture holds a credential); a summary longer than the bound the
@@ -100,11 +100,12 @@ export function requestApproval(memory: RunMemory, id: string, input: Json, met:
   }));
   const actor = actorOf(input);
   const before = doc.approval;
-  // An approval of every document the request names, each at its version, needs no request
-  // (docs.NamedDocumentsApproved): the answer is the document's approval as it stands.
+  // A parent's review stands, but only a person can satisfy this request.
   const settled = named.every(
     ({ doc: each, version }) =>
-      each.approval?.state === "approved" && each.approval.version === version
+      each.approval?.kind === "person" &&
+      each.approval.state === "approved" &&
+      each.approval.version === version
   );
   // The open request is the run's open approval ask that names any document this one names
   // (docs.OpenApprovalAskForDocuments), stored on its issue alone, with no artifact_id
@@ -176,17 +177,17 @@ export function requestApproval(memory: RunMemory, id: string, input: Json, met:
   if (!stood) {
     // The request as Dispatch stores it (model.AskApproval): its documents, the first one's
     // artifact, name and versions leading them, and, on a request it opens, the approval a
-    // person gave the first one before (openApprovalAsk, docs.LatestApprovedReview), where the
-    // document's approval reads as that review's, approved or stale since; one whose latest
-    // review requested changes, or that an open request hides, may hold an earlier approval no
-    // capture tells, and carries none. Its question names them (docs.ApprovalQuestion).
+    // person gave the first one before (openApprovalAsk, docs.LatestApprovedReview). The capture
+    // only holds the latest review, so it cannot recover an older person review that a parent
+    // approval, a request for changes, or an open request hides.
     const [lead] = renewed;
     const approved =
       open !== undefined
         ? isJson(ask.approval)
           ? ask.approval.approved
           : undefined
-        : (before?.state === "approved" || before?.state === "stale") &&
+        : before?.kind === "person" &&
+            (before.state === "approved" || before.state === "stale") &&
             typeof before.version === "number" &&
             typeof before.at === "string" &&
             isJson(before.by)
@@ -204,9 +205,7 @@ export function requestApproval(memory: RunMemory, id: string, input: Json, met:
       ...(typeof issue.assignee === "string" ? { waiting_on_person: issue.assignee } : {}),
     };
     memory.storeAsk(doc.issueKey, ask);
-    // Each document the request names reads as awaiting it, unless it stands approved
-    // (api/reviews.go applyApprovals): who asked, the ask, whose turn it is, and, for a request
-    // naming more than one document, each of them (scanOpenApprovalRequests).
+    // Keep the parent review's fields while showing the open request on each document it names.
     for (const document of renewed) {
       const each = memory.document(String(document.artifact_id));
       if (each !== undefined) awaitApproval(memory, each, actor, ask, renewed);
@@ -228,7 +227,7 @@ export function requestApproval(memory: RunMemory, id: string, input: Json, met:
   });
 }
 
-/** Marks a document awaiting a stored approval ask, unless it stands approved. */
+/** Show the request unless the latest version stands approved by someone other than the parent. */
 function awaitApproval(
   memory: RunMemory,
   doc: HeldDocument,
@@ -236,7 +235,7 @@ function awaitApproval(
   ask: Json,
   documents: readonly Json[]
 ): void {
-  if (doc.approval?.state === "approved") return;
+  if (doc.approval?.state === "approved" && doc.approval.kind !== "parent_owner") return;
   const { documents: _documents, ...rest } = doc.approval ?? {};
   doc.approval = {
     ...rest,

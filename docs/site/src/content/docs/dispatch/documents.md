@@ -223,7 +223,7 @@ with the approval state:
 
 | Chip | Meaning |
 | --- | --- |
-| `Awaiting approval` | Approval was requested and nobody has reviewed this version yet. |
+| `Awaiting approval` | A request for a person's approval is open. A parent approval does not clear it. |
 | `Approved v12` | Version 12 is approved, and it is the latest version. |
 | `Approved v12 · changed since` | Version 12 was approved, then a later version changed the document, and Dispatch did not carry the approval to it (below). |
 | `Changes requested` | A reviewer asked for changes. |

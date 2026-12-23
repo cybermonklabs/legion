@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -74,6 +75,87 @@ func TestParentApprovalDoesNotSatisfyAPersonsApprovalRequest(t *testing.T) {
 				t.Fatalf("request after person approval = %+v, want no ask at version %d", settled, documents[0].Version)
 			}
 		})
+	}
+}
+
+func TestDocumentShowsOpenPersonRequestAlongsideParentApproval(t *testing.T) {
+	t.Parallel()
+	f := newParentApprovalFixture(t)
+	handler := f.rig.handler
+	child, verification := f.childWithParentApprovals(t)
+	documents := []model.AskApprovalDocument{
+		{ArtifactID: child.PrimaryArtifactID, Name: "spec.md", Version: 1, RequestedVersion: 1},
+		{ArtifactID: verification.Artifact.ID, Name: "verification.md", Version: 2, RequestedVersion: 2},
+	}
+
+	currentApproval := func(doc model.AskApprovalDocument) *model.ArtifactApproval {
+		t.Helper()
+		read := readDocument(t, handler, doc.ArtifactID)
+		if read.ID != doc.ArtifactID || read.Approval == nil {
+			t.Fatalf("GET /api/v1/artifacts/%s answered %s with approval %+v", doc.ArtifactID, read.ID, read.Approval)
+		}
+		return read.Approval
+	}
+	checkParentReview := func(where string, approval *model.ArtifactApproval, review model.ArtifactReview) {
+		t.Helper()
+		if approval.Kind != "parent_owner" || approval.LatestVersion != review.Version ||
+			approval.Version == nil || *approval.Version != review.Version ||
+			!reflect.DeepEqual(approval.By, &review.Actor) ||
+			approval.At == nil || *approval.At != review.CreatedAt.UTC().Format(time.RFC3339Nano) ||
+			!reflect.DeepEqual(approval.ContentSHA256, review.ContentSHA256) {
+			t.Errorf("%s for %s = %+v, want the version, kind, actor, time and checksum of the parent review %+v", where, review.ArtifactID, approval, review)
+		}
+	}
+	parentReviews := make([]model.ArtifactReview, len(documents))
+	for i, doc := range documents {
+		reviews := listReviews(t, handler, doc.ArtifactID)
+		if len(reviews) != 1 || reviews[0].State != "approved" || reviews[0].Kind != "parent_owner" ||
+			reviews[0].Version != doc.Version || reviews[0].Actor.Kind != "session" || reviews[0].Actor.ID != brokerTestSession ||
+			!reviews[0].Actor.Proven || reviews[0].CreatedAt.IsZero() || deref(reviews[0].ContentSHA256) == "" {
+			t.Fatalf("reviews of %s = %+v, want the parent architect's approval of v%d", doc.Name, reviews, doc.Version)
+		}
+		parentReviews[i] = reviews[0]
+		if approval := currentApproval(doc); approval.State != "approved" || approval.AskID != nil {
+			t.Fatalf("GET %s before the request = %+v, want approved without an ask", doc.Name, approval)
+		}
+	}
+
+	requested := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+child.PrimaryArtifactID+"/approval-requests",
+		map[string]any{"actor": sessionActor(), "include_verification": true})
+	requireTaken(t, "open a person approval request for both documents", requested, http.StatusCreated)
+	reply := decodeBody[approvalRequestResponse](t, requested)
+	if reply.Ask == nil || reply.Ask.ID == "" {
+		t.Fatalf("approval request opened no ask: %s", requested.Body)
+	}
+	open := requireOpenChildApprovalRequest(t, handler, reply.Ask.ID, documents...)
+	if open.WaitingOn != "human" || open.WaitingOnPerson != "alice" {
+		t.Fatalf("approval request waits on %q (%q), want Alice", open.WaitingOn, open.WaitingOnPerson)
+	}
+	if reply.Approval.State != "awaiting" || deref(reply.Approval.AskID) != open.ID || reply.Approval.WaitingOn != "human" {
+		t.Fatalf("request reply approval = %+v, want awaiting Alice on ask %s", reply.Approval, open.ID)
+	}
+	checkParentReview("request reply approval", &reply.Approval.ArtifactApproval, parentReviews[0])
+	for i, doc := range documents {
+		approval := currentApproval(doc)
+		if approval.State != "awaiting" || deref(approval.AskID) != open.ID || approval.WaitingOn != "human" ||
+			!slices.Equal(approval.Documents, documents) {
+			t.Errorf("GET /api/v1/artifacts/%s (%s) with the open request: state=%q ask_id=%q waiting_on=%q documents=%+v, want awaiting on ask %s for %+v",
+				doc.ArtifactID, doc.Name, approval.State, deref(approval.AskID), approval.WaitingOn, approval.Documents, open.ID, documents)
+		}
+		checkParentReview("GET approval with the open request", approval, parentReviews[i])
+	}
+
+	answered := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+open.ID+"/answer",
+		map[string]any{"selected": []string{"Approve"}, "expected_edited_at": open.EditedAt}, "alice")
+	requireTaken(t, "Alice approves both requested versions", answered, http.StatusOK)
+	requireAliceAnsweredChildApproval(t, readBlockAsk(t, handler, open.ID))
+	for _, doc := range documents {
+		approval := currentApproval(doc)
+		if approval.State != "approved" || approval.Kind != "person" || approval.Version == nil || *approval.Version != doc.Version ||
+			approval.By == nil || approval.By.Kind != "user" || approval.By.ID != "alice" ||
+			approval.WaitingOn != "" || approval.RequestedBy != nil || len(approval.Documents) != 0 {
+			t.Errorf("GET %s after the answer = %+v, want Alice's approval of v%d with no open request", doc.Name, approval, doc.Version)
+		}
 	}
 }
 

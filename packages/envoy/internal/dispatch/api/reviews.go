@@ -267,7 +267,8 @@ func applyApprovals(id string, latest int, retired bool, facts approvalFacts) *m
 			approval.State = "stale"
 		}
 	}
-	if request, ok := facts.requests[id]; ok && approval.State != "approved" {
+	// A parent review remains on the document but does not answer the person's request.
+	if request, ok := facts.requests[id]; ok && (approval.State != "approved" || approval.Kind == docs.ReviewKindParentOwner) {
 		author := request.author
 		askID := request.id
 		approval.State = "awaiting"
