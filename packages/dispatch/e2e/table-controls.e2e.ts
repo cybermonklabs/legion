@@ -6106,15 +6106,13 @@ test("the Delivery page's session-groups editor draws no count from the previous
 });
 
 // SLOW(>=2s): the project List opened with the registry's read held, and its Claimed by filter read before and after that read answers.
-// Before the registry answers, unknown sessions' claims still count as held. A premature
-// Nobody-or-lapsed count would omit the issue whose claimant has ended.
-test("the project List's Claimed by filter draws no count of the lapsed claims before the agent list answers", async ({
+test("the project List waits for the agent list before counting takeable claims and excludes omitted holders", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
   await createProject({ key: "CORE", name: "Core" });
   await createIssue({ project: "CORE", title: "Nobody holds this" });
-  const gone = await createIssue({ project: "CORE", title: "Held by a session that is gone" });
+  const gone = await createIssue({ project: "CORE", title: "Claim holder omitted from the list" });
   const token = await mintAgentToken("claim-lapsed", "alice");
   const holder = { session_id: "e2e-claim-lapsed", title: "Lapsed holder" };
   await setLiveSessions([holder]);
@@ -6157,7 +6155,7 @@ test("the project List's Claimed by filter draws no count of the lapsed claims b
   await expect.poll(() => held.length).toBeGreaterThan(0);
   holding = false;
   for (const route of held.splice(0)) await route.continue();
-  await expect.poll(claimOptions).toContain("Nobody or lapsed, 2 issues");
+  await expect.poll(claimOptions).toContain("Nobody or lapsed, 1 issue");
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 

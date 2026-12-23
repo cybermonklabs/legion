@@ -21,6 +21,7 @@ import {
   IDEMPOTENCY_KEY_HEADER,
   IDEMPOTENCY_KEY_IN_FLIGHT,
   IDEMPOTENCY_REPLAYED_HEADER,
+  KNOWN_SESSIONS_MAX,
   NO_ROUTE_MESSAGE_PREFIX,
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
   REFERENCE_TARGETS_MAX,
@@ -73,6 +74,7 @@ import { reachable, routeOf, unreachable } from "./reachability";
 import type {
   Actor,
   Agent,
+  AgentPodRow,
   AgentStateRow,
   ArtifactVersionContent,
   ArtifactVersionText,
@@ -2143,6 +2145,21 @@ export class DispatchApiClient {
       }
     }
     return statesOfList(await this.listAgents(), sessions, roles);
+  }
+
+  /** `GET /api/v1/agents/pods`: each named session's recorded pod, with its state, resource use,
+   *  last model call, spend and logs. One `id=` per session, in chunks of `KNOWN_SESSIONS_MAX`. */
+  async listAgentPods(sessions: readonly string[]): Promise<AgentPodRow[]> {
+    const rows: AgentPodRow[] = [];
+    for (let start = 0; start < sessions.length; start += KNOWN_SESSIONS_MAX) {
+      const page = await this.read(
+        "/api/v1/agents/pods",
+        {},
+        { id: sessions.slice(start, start + KNOWN_SESSIONS_MAX) }
+      );
+      rows.push(...(page.items ?? []));
+    }
+    return rows;
   }
 
   /** `GET /api/v1/agents/known`: which of `sessions` Dispatch holds any record of - listed in its

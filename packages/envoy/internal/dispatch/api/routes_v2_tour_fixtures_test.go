@@ -135,6 +135,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		projectRepositoryReaders: []ServiceSubject{{Subject: projectRepositoryReader}},
 		exclusionRosterReaders:   map[string]string{tourExclusionProject: tourExclusionService, "NOROSTER": tourExclusionService},
 		agentStream:              agentStream,
+		podView:                  &fakePodReader{},
 		rewriteDefine:            NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
 		dashboardAssets:          holdingSourceMap(tourSourceMap),
 		identity:                 principals,

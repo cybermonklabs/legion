@@ -47,6 +47,11 @@ func miscTourSteps() []tourStep {
 			Setup: asAlice(url.Values{"limit": {"5"}}),
 		},
 		{
+			// The tour's listener lists no session, so the read names no pod and answers no item.
+			Method: http.MethodGet, Pattern: "/agents/pods", Status: http.StatusOK,
+			Setup: asAlice(url.Values{"id": {tourRecipient}}),
+		},
+		{
 			// The tour's recipient session by id and a role no session holds; the tour's listener
 			// lists no session, so the read answers no item.
 			Method: http.MethodGet, Pattern: "/agents/states", Status: http.StatusOK,

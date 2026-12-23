@@ -85,25 +85,9 @@ function advancesLine(issue: {
 }
 
 /**
- * How every agent surface names a claim's holder and says whether the claim still holds. The
- * name is `actorLabel` from `@legion/contracts`, the same function the dashboard's header, List
- * rows and Board cards call, so a session reading `dispatch_read` and a human reading the issue
- * page see one name for one holder; without a registry it falls back to the title the session
- * stamped on the claim, as the dashboard's does. Whether it holds is `claimHolds`, the judgement
- * the dashboard's claim chip makes too: a session the loaded registry does not list reads
- * "· not running", as the chip does, and its issue is free to claim; with no registry (`agents`
- * undefined) a session's claim reads "· liveness unknown", since nothing can say whether that
- * session runs. A person's claim, and a session the registry lists as live, carry no marker.
- *
- * `read` is the issue read's own answer about the holder, which only `dispatch_read` has; a list
- * row has none and is judged by the holder's own registry row instead (`holderLiveness`). Either
- * way a holder that has missed its heartbeats without ending reads
- * "· unresponsive since <last seen>, takeable at <time>". An agent deciding whether to take the
- * issue reads exactly that - wait until the second time, or pick it up now - so both times are
- * named, and the second is `claimTakeableAt`, the moment the server's own refusal names.
- *
- * `name` prints the holder's label: a one-line row passes the guard it prints a title through,
- * since an agent writes a session's title and the label is that title.
+ * The issue read can confirm a holder is gone. The filtered agent list supplies evidence only
+ * about holders it lists, so an omitted holder otherwise reads "liveness unknown". Its label
+ * falls back to the title stamped on the claim.
  */
 export function claimText(
   claim: IssueClaim,
@@ -126,7 +110,7 @@ export function claimText(
     return `${name(actorLabel(claim.actor, titles))} since ${claim.at}${marker}`;
   }
   const liveness = holderLiveness(claim, agents, read);
-  const holding = claimHolds(claim, titles, liveness);
+  const holding = claimHolds(claim, titles?.has(claim.actor.id) ? titles : undefined, liveness);
   const takeableAt = claimTakeableAt(liveness);
   const unresponsive =
     liveness.holder_state === "unresponsive" && liveness.last_seen != null
@@ -143,14 +127,8 @@ export function claimText(
   return `${name(actorLabel(claim.actor, titles))} since ${claim.at}${marker}`;
 }
 
-/**
- * What a reader knows about a session claim's holder: the issue read's own answer wherever it
- * gave one, filled in from the holder's row in the live agent registry, which says the same
- * thing for a reader that has no such read. The registry lists an unresponsive session, because
- * an unresponsive session keeps its roles and its claims, so reading the list as membership
- * alone showed such a holder as plainly holding while `dispatch read` and the dashboard said
- * unresponsive (dispatch://INFRA-392, R5).
- */
+// Use the issue read's own answer where it gave one; a listed holder's row can supply
+// missing fields, including the heartbeat that dates an unresponsive claim's grace period.
 function holderLiveness(
   claim: IssueClaim,
   agents: LiveAgents | undefined,
@@ -177,24 +155,14 @@ function holderLiveness(
  * holder, and what that session's own row says about it, for judging one.
  */
 export interface LiveAgents {
-  /** Session titles by session id, as `actorLabel` and `claimHolds` read them. */
+  /** Session titles by session id. */
   readonly titles: ReadonlyMap<string, string>;
   /** Each listed session's state and last registration, by session id (`agentLiveness`). */
   readonly liveness: ReadonlyMap<string, ClaimHolderLiveness>;
 }
 
-/**
- * The registry behind one piece of output: at most one `GET /api/v1/agents` per tool call, never
- * per row, and none at all unless a session holds something being rendered — the same gate the
- * dashboard applies with `useAgents(holdsSession)`.
- *
- * `undefined` is no registry: none was needed, the agents request failed, or the read is at a cut
- * (`cut`), where the registry, which answers the present only, is not read and is left out. Names
- * then fall back to the title each session stamped on its write. A session's claim then reads
- * "liveness unknown" (`claimText`) rather than running or not running, and at a cut it reads
- * "liveness left out at <cut>". A holder the registry does not list is the ordinary case, a
- * session that has ended, whose claim the next agent may take.
- */
+// Read the filtered roster once per tool call, not per row. Historical reads leave it out
+// because it answers only for the present.
 export async function liveAgents(
   client: DispatchClient,
   needed: boolean,

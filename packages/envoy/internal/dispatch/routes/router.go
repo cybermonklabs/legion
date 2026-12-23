@@ -253,6 +253,8 @@ type AppContextOptions struct {
 	// Files is the uploaded-file store main built from DISPATCH_FILE_STORE_BUCKET; nil keeps
 	// files in Postgres. See api.DepsInput.
 	Files files.Store
+
+	PodView api.PodReader
 	// LargeFileStorage is DISPATCH_LARGE_FILE_STORAGE. See api.Deps.LargeFileStorage.
 	LargeFileStorage string
 	TestHooksEnabled bool
@@ -426,6 +428,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		SearchHedgeAfter:         opts.SearchHedgeAfter,
 		SearchItemsWorkerRuns:    opts.SearchItemsWorkerRuns,
 		Files:                    opts.Files,
+		PodView:                  opts.PodView,
 		LargeFileStorage:         opts.LargeFileStorage,
 		TestHooksEnabled:         opts.TestHooksEnabled,
 		RouteRosterTTL:           opts.RouteRosterTTL,

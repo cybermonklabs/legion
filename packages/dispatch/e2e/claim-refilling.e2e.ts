@@ -5,13 +5,8 @@ import { pickFilterOption } from "./filters";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
-// A session's claim lapses when its session is no longer running, and the claim chip and the
-// issues table's Claimed by filter - its "Nobody or lapsed" value, which `?unclaimed=1` also
-// sets - judge that against the live agent list. A list the Envoy listener refuses as
-// refilling (ENVOY_REFILLING) says nothing of whether the holder is gone, so neither view may
-// call the claim lapsed from it: the chip says it could not check, and the filter keeps the
-// claim as held and says why. A complete list that does not name the holder is the one answer
-// that lapses the claim, which the second test shows, picking the value in the column itself.
+// Only an authorized issue read can use a missing listener record to report that its holder
+// is gone. A filtered agent list gives the table no such evidence about an omitted holder.
 //
 // Dispatch passes the listener's `Retry-After` on with that refusal, and the shared retry policy
 // leaves a read that names a wait alone for it before each of its two retries, plus a random
@@ -99,23 +94,25 @@ test("a refilling agent list never lapses a session's claim on the chip or in th
   }
 });
 
-test("a complete agent list without the holder lapses its claim on the chip and in the Claimed by filter", async ({
+test("the issue read can confirm a stopped holder, but the filtered table cannot", async ({
   browser,
 }) => {
   const key = await seedSessionClaim();
+  const unclaimed = await createIssue({ project: "CORE", title: "Nobody holds this" });
   await setLiveSessions([]);
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${key}`);
     await expect(page.getByTestId("issue-claim")).toHaveAttribute("title", /no longer running/);
-    // Picked in the column, not through the link's parameter: the same rule, one place.
     await page.goto("/projects/CORE/issues");
+    const table = page.getByRole("table", { name: "Project issues table" });
+    const claimed = table.locator(`[data-issue-row="${key}"]`);
+    await expect(claimed.getByTestId("issue-claim")).toHaveAttribute("title", /Running state unknown/);
     await pickFilterOption(page, "Claimed by", "Nobody or lapsed");
     await expect(page).toHaveURL(/unclaimed=1/);
-    await expect(
-      page.getByRole("table", { name: "Project issues table" }).locator(`[data-issue-row="${key}"]`)
-    ).toHaveCount(1);
+    await expect(table.locator(`[data-issue-row="${unclaimed.key}"]`)).toBeVisible();
+    await expect(claimed).toHaveCount(0);
     await expect(page.getByTestId("unclaimed-unchecked")).toHaveCount(0);
   } finally {
     await alice.close();

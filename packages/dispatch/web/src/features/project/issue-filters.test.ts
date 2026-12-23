@@ -199,23 +199,26 @@ test("Roots only keeps the issues with no parent and lives in the address as roo
   }
 });
 
-// An agent looking for work asks for the issues nobody is working. A claim held by a running
-// session hides the issue; a claim whose session the registry no longer lists does not, because
-// that is exactly the claim the server hands to the next agent that asks for it.
-test("unclaimed keeps the issues nobody is working, a lapsed holder's included", async () => {
-  const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([agent("session-one")]));
+test("unclaimed excludes a claim whose holder is missing from the agent list", async () => {
   const running: IssueClaim["actor"] = { kind: "session", id: "session-one" };
-  const ended: IssueClaim["actor"] = { kind: "session", id: "session-gone" };
-  const hook = renderFilters("/projects/CORE?unclaimed=1", [heldBy(running), heldBy(ended)]);
+  const unlisted: IssueClaim["actor"] = { kind: "session", id: "session-hidden" };
+  const quiet: IssueClaim["actor"] = { kind: "session", id: "session-quiet" };
+  const agents = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([agent(running.id), { ...agent(quiet.id), state: "unresponsive" }])
+  );
+  const hook = renderFilters("/projects/CORE?unclaimed=1", [
+    heldBy(running),
+    heldBy(unlisted),
+    heldBy(quiet),
+  ]);
   try {
     expect(hook.result.current.unclaimed).toBe(true);
     expect(hook.result.current.activeFilterCount).toBe(1);
     expect(hook.result.current.activeFilters.map((filter) => filter.label)).toEqual(["Unclaimed"]);
     expect(hook.result.current.matches(issue(), 0)).toBe(true);
-    // Until the registry answers, every claim is somebody's: a list that has not loaded it must
-    // not advertise held work as free.
-    expect(hook.result.current.matches(heldBy(ended), 0)).toBe(false);
-    await waitFor(() => expect(hook.result.current.matches(heldBy(ended), 0)).toBe(true));
+    expect(hook.result.current.matches(heldBy(unlisted), 0)).toBe(false);
+    await waitFor(() => expect(hook.result.current.matches(heldBy(quiet), 0)).toBe(true));
+    expect(hook.result.current.matches(heldBy(unlisted), 0)).toBe(false);
     expect(hook.result.current.matches(heldBy(running), 0)).toBe(false);
     // A human's claim has no session to end, so it never lapses.
     expect(hook.result.current.matches(heldBy({ kind: "user", id: "alice" }), 0)).toBe(false);

@@ -18,11 +18,8 @@ export interface IssueFiltersState {
   readonly search: string;
   readonly needsYou: boolean;
   readonly unread: boolean;
-  /** Only issues an agent could pick up: nobody has claimed them, or the server would hand the
-   *  claim to the next agent that asks (`claimIsTakeable`) - its holder has gone, or has missed
-   *  its heartbeats for longer than the claim's grace. A holder that has missed its heartbeats
-   *  inside that grace keeps the issue, and the server refuses the take, so it stays out of
-   *  this list (dispatch://INFRA-392). */
+  /** Also includes a claim when a visible holder has missed its heartbeats past the grace period.
+   *  A holder missing from this filtered registry might still be running. */
   readonly unclaimed: boolean;
   /** Why the Unclaimed filter cannot tell which claims are takeable while it is on: the agent
    *  list is `refilling`, or its read failed (`unreachable`). Until it can, every session's

@@ -3144,7 +3144,7 @@ describe("executeDispatchTool", () => {
     );
   });
 
-  test("a claim reads by the holder's live title and says when its session is not running, or when nobody can tell", async () => {
+  test("a claim uses the live title of a listed holder but cannot judge an unlisted holder", async () => {
     const agentCalls: string[] = [];
     let registryAnswers = true;
     const claimOf = (id: string, stamped: string) => ({
@@ -3152,7 +3152,7 @@ describe("executeDispatchTool", () => {
       at: "2026-09-24T06:00:00Z",
     });
     const serve =
-      (claim: unknown) =>
+      (claim: unknown, holderState?: "gone") =>
       async (url: RequestInfo | URL): Promise<Response> => {
         const target = new URL(String(url));
         if (target.pathname === "/api/v1/agents") {
@@ -3173,6 +3173,7 @@ describe("executeDispatchTool", () => {
             priority: null,
             assignee: null,
             claim,
+            holder_state: holderState,
             components: {
               mode: "inherit",
               ids: [],
@@ -3201,7 +3202,7 @@ describe("executeDispatchTool", () => {
         }
         throw new Error(`unexpected request: ${target.pathname}`);
       };
-    const read = (claim: unknown) =>
+    const read = (claim: unknown, holderState?: "gone") =>
       executeDispatchTool({
         tool: "dispatch_read",
         args: { issue: "DSP-1" },
@@ -3210,7 +3211,7 @@ describe("executeDispatchTool", () => {
         config,
         env: {},
         exec: repoExec("owner/repo"),
-        fetchImpl: serve(claim) as typeof fetch,
+        fetchImpl: serve(claim, holderState) as typeof fetch,
       });
 
     // A session holds it: the live title wins over the one stamped on the claim, and a session
@@ -3220,13 +3221,18 @@ describe("executeDispatchTool", () => {
     expect(claimed.text).not.toContain("Stamped title");
     expect(agentCalls).toEqual(["/api/v1/agents"]);
 
-    // A holder the loaded registry does not list is named by its stamped title and reads as not
-    // running, as the dashboard's claim chip does: that claim is free to take.
-    const unlisted = await read(claimOf("session-gone", "Stamped title"));
+    const unlisted = await read(claimOf("session-hidden", "Stamped title"));
     expect(unlisted.text).toContain(
+      "Claimed by: Stamped title since 2026-09-24T06:00:00Z · liveness unknown\n"
+    );
+    expect(unlisted.text).not.toContain("not running");
+    expect(agentCalls).toHaveLength(2);
+
+    const stopped = await read(claimOf("session-hidden", "Stamped title"), "gone");
+    expect(stopped.text).toContain(
       "Claimed by: Stamped title since 2026-09-24T06:00:00Z · not running\n"
     );
-    expect(agentCalls).toHaveLength(2);
+    expect(agentCalls).toHaveLength(3);
 
     // A registry that cannot be read says nothing about any session: neither running nor not.
     registryAnswers = false;
@@ -3235,14 +3241,14 @@ describe("executeDispatchTool", () => {
       "Claimed by: Stamped title since 2026-09-24T06:00:00Z · liveness unknown\n"
     );
     expect(blind.text).not.toContain("not running");
-    expect(agentCalls).toHaveLength(3);
+    expect(agentCalls).toHaveLength(4);
 
     // Nothing a session holds: no registry request at all, and a person's claim never lapses.
     const unclaimed = await read(null);
     expect(unclaimed.text).toContain("Claimed by: nobody");
     const human = await read({ actor: { kind: "user", id: "alice" }, at: "2026-09-24T06:00:00Z" });
     expect(human.text).toContain("Claimed by: alice since 2026-09-24T06:00:00Z\n");
-    expect(agentCalls).toHaveLength(3);
+    expect(agentCalls).toHaveLength(4);
   });
 
   // The line an agent reads before it decides whether to take an issue. A holder that has

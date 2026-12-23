@@ -39,8 +39,8 @@ type OfferState =
  * The session a live agent holds this issue's claim with, or undefined where no such agent does:
  * no claim, a person's claim, a holder that has stopped or missed its heartbeats, or a registry
  * this browser could not read. It is the judgement the chip on the issue itself makes
- * (`claimHolding`), from the issue read's own verdict on the holder where it gave one and from
- * the live registry otherwise, so the bar and the chip never disagree about who is on the issue.
+ * (`claimHoldingFromRead`), from the issue read's own verdict where it gave one and from
+ * positive roster evidence otherwise.
  */
 function liveHolderOf(
   issue: IssueDetails | undefined,

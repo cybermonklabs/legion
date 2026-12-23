@@ -290,6 +290,8 @@ type testServerOptions struct {
 	// agentStream is the live agent conversation relay; nil is the deployment with no NATS,
 	// where an agent view is refused STREAM_UNAVAILABLE.
 	agentStream agentstream.Source
+	// podView reads the agents' pods (Deps.PodView); nil is the deployment that reads none.
+	podView PodReader
 	// agentPublisher queues a targeted message for a session no store of the listener's holds
 	// (Deps.AgentPublisher). Nil is a recorder of the server's own, as a deployment with NATS
 	// queues every such message; a test reads it through the Deps newTestServer answers
@@ -735,6 +737,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		AnswerModel:              options.answerModel,
 		GoingFrozenSearch:        options.goingFrozenSearch,
 		Files:                    options.files,
+		PodView:                  options.podView,
 		LargeFileStorage:         options.largeFileStorage,
 		DashboardEntry:           options.dashboardEntry,
 		RewriteDefine:            options.rewriteDefine,

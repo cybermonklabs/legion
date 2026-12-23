@@ -29,6 +29,7 @@ import { useTableLayout } from "../../components/table-layout";
 import { readLayout } from "../../components/table-storage";
 import { DOCUMENT_SCROLL_ATTRIBUTE, footPassNow, MARK_ATTRIBUTE } from "../../hooks/useFootInset";
 import { newSendKey } from "../../lib/send-key";
+import { runningAgent } from "../credentials/agent-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { answerStatusChanges, fixtureRefusal } from "../issue/parent-status/status-change-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -2774,23 +2775,23 @@ test("the row's filter panel turns Unclaimed on and the table narrows to it", as
   expect(within(listBar()).getByRole("button", { name: "Remove Unclaimed filter" })).toBeDefined();
 });
 
-// Unknown claimants still count as held, so a premature Nobody-or-lapsed count would omit ended
-// claimants. Nobody needs no registry answer because it counts only issues without a claim.
+// The combined count needs the registry to recognize takeable unresponsive claims. A filtered-out
+// holder stays excluded, and Nobody needs no registry answer because it only counts absent claims.
 test("Claimed by draws no count beside the values the agent registry decides until it answers, and Nobody's from the first", async () => {
   const user = userEvent.setup();
   const registry = Promise.withResolvers<Agent[]>();
-  const gone: IssueSummary["claim"] = {
-    actor: { kind: "session", id: "session-gone", origin: { session_title: "Gone holder" } },
+  const hidden: IssueSummary["claim"] = {
+    actor: { kind: "session", id: "session-hidden", origin: { session_title: "Hidden holder" } },
     at: "2026-09-10T00:00:00Z",
   };
-  table([issue("CORE-1"), issue("CORE-2", { claim: gone })], "", { agents: registry.promise });
+  table([issue("CORE-1"), issue("CORE-2", { claim: hidden })], "", { agents: registry.promise });
   await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
   await user.click(screen.getByRole("button", { name: /^Filter Claimed by/ }));
   const claims = () => optionNames(screen.getByRole("listbox", { name: "Claimed by options" }));
   expect(claims()).toHaveLength(3);
   expect(claims().filter((name) => /, \d+ issues?$/.test(name))).toEqual(["Nobody, 1 issue"]);
   registry.resolve([]);
-  await waitFor(() => expect(claims()).toContain("Nobody or lapsed, 2 issues"));
+  await waitFor(() => expect(claims()).toContain("Nobody or lapsed, 1 issue"));
 });
 
 /** One header filter's options, by the name each is read out as, with its panel shut after. */
@@ -2883,14 +2884,14 @@ test("a later read of a refused agent list keeps the counts it does not decide, 
 test("with Nobody or lapsed picked, no header filter draws a count while the agent registry is pending", async () => {
   const user = userEvent.setup();
   const registry = Promise.withResolvers<Agent[]>();
-  const gone: IssueSummary["claim"] = {
-    actor: { kind: "session", id: "session-gone", origin: { session_title: "Gone holder" } },
+  const quiet: IssueSummary["claim"] = {
+    actor: { kind: "session", id: "session-quiet", origin: { session_title: "Quiet holder" } },
     at: "2026-09-10T00:00:00Z",
   };
   table(
     [
       issue("CORE-1", { assignee: "alice", priority: 1 }),
-      issue("CORE-2", { assignee: "bob", claim: gone, priority: 2 }),
+      issue("CORE-2", { assignee: "bob", claim: quiet, priority: 2 }),
     ],
     "?unclaimed=1",
     { agents: registry.promise }
@@ -2901,7 +2902,7 @@ test("with Nobody or lapsed picked, no header filter draws a count while the age
     expect(names.length).toBeGreaterThan(0);
     for (const name of names) expect(name).not.toMatch(/, \d+ issues?$/);
   }
-  registry.resolve([]);
+  registry.resolve([runningAgent({ session_id: "session-quiet", state: "unresponsive" })]);
   await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
   expect(await headerOptions(user, "Assignee")).toEqual(["alice, 1 issue", "bob, 1 issue"]);
   expect(await headerOptions(user, "Priority")).toEqual(["P1, 1 issue", "P2, 1 issue"]);

@@ -927,7 +927,10 @@ const MOUNTS: readonly Mount[] = [
     node: () => (
       <>
         <ClaimChip claim={{ actor: { id: LIVE_SESSION, kind: "session" }, at: CLAIMED_AT }} />
-        <ClaimChip claim={{ actor: { id: GONE_SESSION, kind: "session" }, at: CLAIMED_AT }} />
+        <ClaimChip
+          claim={{ actor: { id: GONE_SESSION, kind: "session" }, at: CLAIMED_AT }}
+          liveness={{ holder_state: "gone" }}
+        />
         <ClaimChip
           claim={{ actor: { id: STALLED_SESSION, kind: "session" }, at: CLAIMED_AT }}
           liveness={{
@@ -1228,7 +1231,10 @@ const claimsAtFixedInstants: Mount = {
   node: () => (
     <>
       <ClaimChip claim={{ actor: { id: LIVE_SESSION, kind: "session" }, at: CLAIMED_AT }} />
-      <ClaimChip claim={{ actor: { id: GONE_SESSION, kind: "session" }, at: CLAIMED_AT }} />
+      <ClaimChip
+        claim={{ actor: { id: GONE_SESSION, kind: "session" }, at: CLAIMED_AT }}
+        liveness={{ holder_state: "gone" }}
+      />
       <ClaimChip
         claim={{ actor: { id: STALLED_SESSION, kind: "session" }, at: CLAIMED_AT }}
         liveness={{ holder_state: "unresponsive", last_seen: HEARD_AT, takeable_at: FREE_FROM }}

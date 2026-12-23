@@ -112,14 +112,12 @@ test("a claimed issue names its holder and releases the claim from the header", 
   }
 });
 
-// A claim whose session the registry no longer lists is the one any agent may take, and the
-// Unclaimed filter counts it as free: the chip has to say so, or a reader sees held work.
-test("a holder the registry no longer lists reads as not running", async () => {
+test("a holder confirmed gone by the issue read has a takeable claim", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const agents = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([runningAgent({ session_id: "session-two", title: "Someone else" })])
   );
-  const view = header({ ...base, claim });
+  const view = header({ ...base, claim }, { holder_state: "gone" });
   try {
     expect(await screen.findByText("not running")).toBeDefined();
     expect(screen.getByTitle(/no longer running, so anyone may claim it/)).toBeDefined();
@@ -387,8 +385,7 @@ test("claimIsTakeable follows the server's refusal: held inside the grace, takea
   ).toBe(true);
   // Nothing dates the silence, so nothing frees the claim.
   expect(claimIsTakeable(claim, stalledRegistry("session-one", undefined), now)).toBe(false);
-  // A session the latest successful read does not list at all has gone, and that claim is free.
-  expect(claimIsTakeable(claim, stalledRegistry("session-two", now), now)).toBe(true);
+  expect(claimIsTakeable(claim, stalledRegistry("session-two", now), now)).toBe(false);
   // A person's claim has no session to miss a heartbeat, and only a person releases it.
   expect(
     claimIsTakeable(
