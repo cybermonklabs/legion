@@ -2,6 +2,7 @@ package mergebot_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -121,15 +122,37 @@ func TestMergeBotLandingReadsGrowWithTheGroupNotItsSquare(t *testing.T) {
 }
 
 // changeHook is the stand-in GitHub of a landing with onChanges run at each read of a pull
-// request's change list, before the read answers.
+// request's change list, before the read answers: an error it answers is the read's.
 type changeHook struct {
 	*landingGitHub
-	onChanges func(number int)
+	onChanges func(number int) error
 }
 
 func (h changeHook) Changes(ctx context.Context, repo string, number int, head string) (mergebot.MemberChange, error) {
-	h.onChanges(number)
+	if err := h.onChanges(number); err != nil {
+		return mergebot.MemberChange{}, err
+	}
 	return h.landingGitHub.Changes(ctx, repo, number, head)
+}
+
+// A unit whose merge GitHub applied but whose answer the bot lost is the bot's own at the next
+// step, also where its change list can no longer be read: a merge already made needs no profile,
+// and the group lands at that step.
+func TestMergeBotLandingCountsAMergeDoneWithoutItsChangeList(t *testing.T) {
+	r, g := newLandingRig(t)
+	g.lose[1] = true
+	r.step(t)
+	r.b.StagingGitHub = changeHook{landingGitHub: g, onChanges: func(number int) error {
+		if number == 1 {
+			return errors.New("injected change list read failure")
+		}
+		return nil
+	}}
+	r.step(t)
+	want := []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}
+	if got := g.merges(); !slices.Equal(got, want) || !landed(t, r) {
+		t.Fatalf("merges=%v want %v staging=%+v failure=%q logs=%s", got, want, r.first(t), landingFailure(t, r), r.logs.String())
+	}
 }
 
 // A member that stops being ready in the middle of a step, after the step read the members ready
@@ -155,12 +178,13 @@ func TestMergeBotLandingStopsAMemberThatChangesMidStep(t *testing.T) {
 			}
 		}, false},
 		{"retargeted during its change list read", "member head, state or base changed", func(r *stagingRig, g *landingGitHub) {
-			r.b.StagingGitHub = changeHook{landingGitHub: g, onChanges: func(number int) {
+			r.b.StagingGitHub = changeHook{landingGitHub: g, onChanges: func(number int) error {
 				if number == 3 {
 					g.mu.Lock()
 					defer g.mu.Unlock()
 					g.pulls[3].base = "release"
 				}
+				return nil
 			}}
 		}, false},
 		{"head moved after its pull request read", "Head branch was modified", func(_ *stagingRig, g *landingGitHub) {
