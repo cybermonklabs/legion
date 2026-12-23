@@ -20,13 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// A rework round ends with that round's own implementer handoff. The implementer's pushes during
-// the round only synchronize the pull request: before this held, round 1's handoff commit stayed
-// on the implementer's row, so the first push of every later round moved the issue to testing and
-// started the tester on the old commit. Its handoff record is cleared with its commit when the
-// round starts, so neither reads as the new round's completion; the tester's task then names the
-// round's record with the command that reads that version, the commit the implementer reported
-// with it and the report itself.
 func TestReworkRoundAdvancesOnlyOnThatRoundsHandoff(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -66,17 +59,11 @@ func TestReworkRoundAdvancesOnlyOnThatRoundsHandoff(t *testing.T) {
 		t.Fatalf("read the tester's start task: %v", err)
 	}
 	assertNamesTheHandoff(t, task, "LEGION-208", "implement", 2)
-	// The daemon writes each record from its completion's report, so no worker writes a later
-	// version that could name another head: the task names the round's commit, its report and no
-	// such version.
 	if want := "\n```json implementer's report\n{\"head\":\"round-1\"}\n```\n Handoff commit: round-1."; !strings.Contains(task, want) || strings.Contains(task, "later version") {
 		t.Fatalf("tester task %q, want it to carry %q and name no later version", task, want)
 	}
 }
 
-// phase.Handoff's writer of each phase with a handoff is the role the workflow starts on it, the
-// role of that phase's step on today's line (recordtest.LineRole), so the route reads a record from
-// that role's completion alone, and the task line names each role's word (handoffWord).
 func TestTheHandoffWriterOfEachPhaseIsTheRoleTheWorkflowStartsOnIt(t *testing.T) {
 	t.Parallel()
 	handoffs := 0
@@ -95,16 +82,8 @@ func TestTheHandoffWriterOfEachPhaseIsTheRoleTheWorkflowStartsOnIt(t *testing.T)
 	}
 }
 
-// A completion the workflow does not act on is refused, not answered as though it applied: a role
-// the daemon has never started on the issue - no claim of its own, and no handoff on its row -
-// reporting a phase of it, and a file-backed phase's completion that carries no report, so names
-// no record the route wrote, which is refused unspent so the same completion with its report
-// applies. A role the issue has moved on without is the other case, and its completion is
-// recorded instead (the workflow core's leftItsPhase).
 func TestIgnoredCompletionsAreRefused(t *testing.T) {
 	t.Parallel()
-	// Each completion carries the claim of the worker the seed's runs name (seedAt), so it is
-	// judged by the phase and the record it reports, never refused as another claim's.
 	implementer, tester := wakeTokenOf(t, "LEGION-208", claim.RoleImplementer), wakeTokenOf(t, "LEGION-208", claim.RoleTester)
 	for _, tc := range []struct {
 		name    string
@@ -150,13 +129,6 @@ func TestIgnoredCompletionsAreRefused(t *testing.T) {
 	}
 }
 
-// R2: a worker's completion that arrives while its issue stands at admitted is refused and
-// records nothing, though the daemon started that worker on the issue and its row holds no
-// handoff, which is what records the completion of a worker the issue moved on without
-// (the workflow core's leftItsPhase). Admitted is the architect's own phase, which no step of a task's line
-// before every phase a worker works, so no worker's phase there is one the issue left, and
-// leftItsPhase records no completion while the issue stands there. The control is the same
-// completion with the issue in implementing, a phase the planner has left, where it is recorded.
 func TestArchitectUnchangedByAWorkersCompletionAtAdmitted(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -173,8 +145,6 @@ func TestArchitectUnchangedByAWorkersCompletionAtAdmitted(t *testing.T) {
 				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: tc.at, Generation: 1, Status: "in_progress", Rank: "U"}, tc.at)
 			seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact", LatestVersion: 1, ApprovedVersion: new(1)})
 			token := seedPhaseWorker(t, pool, "LEGION-208", claim.RolePlanner, "")
-			// The planner's ended run keeps its stored task identity even where the task now
-			// waits at admitted with no open run.
 			if tc.at == phase.Admitted {
 				seedDefaultPlan(t, pool, "LEGION-208", 1)
 			}
@@ -210,12 +180,6 @@ func TestArchitectUnchangedByAWorkersCompletionAtAdmitted(t *testing.T) {
 	}
 }
 
-// A role's completion of a file-backed phase is taken whether it names a commit or not: the planner, the
-// tester and the reviewer send one only when their record names a head, so a taken completion
-// can hold a record and no commit. Such a role has reported its phase. Once the issue has left
-// that phase, a further completion of the role - here the reviewer's, naming a newer record after
-// the request for changes moved the issue to implementing - is refused HANDOFF_NOT_CURRENT_PHASE,
-// and the row keeps the completion that was taken (the workflow core's leftItsPhase).
 func TestAFurtherCompletionOfALeftPhaseWhoseTakenCompletionNamedNoCommitIsRefused(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -255,9 +219,6 @@ func assertPhase(t *testing.T, pool *pgxpool.Pool, want phase.Phase) {
 	}
 }
 
-// The reviewer usually approves the head it was just shown, before CI settles on it. The approval
-// ends the round all the same, and the settlement that follows finds the issue in accepting and
-// moves nothing (dispatch://INFRA-714/spec R1).
 func TestAnApprovalBeforeTheChecksSettleAdvancesWithoutThem(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -281,11 +242,6 @@ func TestAnApprovalBeforeTheChecksSettleAdvancesWithoutThem(t *testing.T) {
 	assertPhase(t, pool, phase.Accepting)
 }
 
-// toSecondReviewRound takes LEGION-208, seeded in its first review round (seedReviewOf at head),
-// through that round by record — its reviewer's request for changes and completion — and through
-// implementing and testing, each completed by record, into its second review round, whose reviewer
-// has not completed. The implementer's push to head-2 arrives with its synchronize, so no head run
-// holds a red at head-2. The reviewer's row then holds no handoff record, report or session.
 func toSecondReviewRound(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()
 	applyRefusingNothing(t, pool, engine,
@@ -306,7 +262,6 @@ func toSecondReviewRound(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	}
 }
 
-// phaseRowOf is LEGION-208's row of role.
 func phaseRowOf(t *testing.T, pool *pgxpool.Pool, role claim.Role) record.PhaseRow {
 	t.Helper()
 	var row record.PhaseRow
@@ -322,11 +277,6 @@ func phaseRowOf(t *testing.T, pool *pgxpool.Pool, role claim.Role) record.PhaseR
 	return row
 }
 
-// A reviewer whose first round completed by record starts its second round not completed: the
-// record its first completion named is cleared with the round, and the round's own record is what
-// its second completion names. The push to head-2 took GitHub's answer with it, as every head move
-// does, so the approval of head-2 waits on the daemon's read of the merge state for that head and
-// the round ends there rather than at either completion.
 func TestASecondReviewRoundIsNotCompletedByTheFirstRoundsRecord(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -348,8 +298,6 @@ func TestASecondReviewRoundIsNotCompletedByTheFirstRoundsRecord(t *testing.T) {
 	assertPhase(t, pool, phase.Accepting)
 }
 
-// A tester whose first run completed by record is started again not completed: the record, its
-// report and its session are cleared with the run.
 func TestARerunTesterIsNotCompletedByItsLastRunsRecord(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -371,10 +319,6 @@ func TestARerunTesterIsNotCompletedByItsLastRunsRecord(t *testing.T) {
 	}
 }
 
-// The implementer's completion never moves its issue on a pull request closed without merging: it
-// is no pull request a tester can test, so the completion is refused HANDOFF_NO_PULL_REQUEST with
-// that reason, records nothing, and leaves the issue where it is, with no worker started and the
-// status unchanged.
 func TestAnImplementerHandoffOnAPullRequestClosedWithoutMergingLeavesTheIssueInImplementing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -401,9 +345,6 @@ func TestAnImplementerHandoffOnAPullRequestClosedWithoutMergingLeavesTheIssueInI
 	}
 }
 
-// A pull request merged can change no more, so it holds no completion: the implementer's completion at
-// another head than the merged one is refused HANDOFF_NO_PULL_REQUEST with words that name the merged
-// head, records nothing, and leaves the issue in implementing, with no worker started.
 func TestAnImplementerHandoffAtAnotherHeadThanTheMergedOneLeavesTheIssueInImplementing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -423,13 +364,6 @@ func TestAnImplementerHandoffAtAnotherHeadThanTheMergedOneLeavesTheIssueInImplem
 	assertOutboxKinds(t, pool, []string{})
 }
 
-// A held completion is held only while its pull request can still change. The implementer's
-// completion before any pull request is held. When the pull request then merges to main at another
-// head, the hold ends by applying the task's step as work on main: the issue moves to testing, the
-// task's passed head is the merged head, and the implementer's row keeps the held commit, on no
-// merged head, for the close's unmerged heads. A merge at the completion's own head applies it. A
-// close without merging ends the hold as the refusal the completion would have had, closed without
-// merging: the issue stays in implementing and the implementer is started again with those words.
 func TestAHeldCompletionEndsWhenItsPullRequestMergesOrCloses(t *testing.T) {
 	t.Parallel()
 	const handoff = "handoff"
@@ -501,10 +435,6 @@ func TestAHeldCompletionEndsWhenItsPullRequestMergesOrCloses(t *testing.T) {
 	})
 }
 
-// A pull request merged while its issue is in implementing tells the architect (pr-merged), and
-// the workflow runs on: the implementer's completion that follows moves the issue to testing on
-// the merged record, where holding it for an open pull request would stall it on a branch whose
-// pull request can never open again.
 func TestAnImplementerHandoffAfterAMergeInImplementingMovesTheIssueToTesting(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -530,11 +460,6 @@ func TestAnImplementerHandoffAfterAMergeInImplementingMovesTheIssueToTesting(t *
 	assertPhase(t, pool, phase.Testing)
 }
 
-// Two claims of one issue can hold the tester's role: key a's agent, `…-implementer`, which the
-// tester's open run names, and the tester's own claim of an earlier version of the plan. A
-// completion from the tester's own claim is no report of the step: it is refused, unspent, and
-// moves nothing; the phases row still names key a's agent, unreported, and the run keeps that
-// worker. Key a's agent's own completion is not refused for it.
 func TestACompletionFromAClaimThatDoesNotWorkTheStepIsRefused(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -567,8 +492,6 @@ func TestACompletionFromAClaimThatDoesNotWorkTheStepIsRefused(t *testing.T) {
 	}
 }
 
-// testerCompletes seeds both row shapes at testing with the tester's row as row and, for a step
-// row, its actual run holding the entry and worker. It checks the phase before reporting by token.
 func testerCompletes(t *testing.T, row record.PhaseRow, token claim.Token) intake.Result {
 	t.Helper()
 	pool := migratedPool(t)
@@ -596,8 +519,6 @@ func testerCompletes(t *testing.T, row record.PhaseRow, token claim.Token) intak
 	return result
 }
 
-// A phases row that names no claim on a step does not override the tester's own run claim. A row
-// that runs no step names no worker. In both cases the tester's own claim completes testing.
 func TestACompletionOnARowThatNamesNoClaimIsJudgedByItsRole(t *testing.T) {
 	t.Parallel()
 	for name, row := range map[string]record.PhaseRow{
@@ -610,8 +531,6 @@ func TestACompletionOnARowThatNamesNoClaimIsJudgedByItsRole(t *testing.T) {
 	}
 }
 
-// The role's own claim, where the run names it on its step, works the step: its completion is
-// not refused.
 func TestTheRolesOwnClaimTheRowNamesCompletesItsStep(t *testing.T) {
 	t.Parallel()
 	const own = claim.Token("legion-legion-legion-208-tester")
@@ -664,8 +583,6 @@ func TestAHandoffCompletionsResultNamesTheStartItQueued(t *testing.T) {
 					record.RunEntry{Entry: 1}, stepClock, true)
 			}
 			if tc.busy {
-				// z, needing x and y and not started, is the plan's one task that no task needs,
-				// as intake requires (record.HoldPlanSinks).
 				seedKeyed(t, pool, key, 1,
 					keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
 					keyedTask{id: "y", steps: []string{"planner", "implementer:k"}, state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
@@ -674,7 +591,6 @@ func TestAHandoffCompletionsResultNamesTheStartItQueued(t *testing.T) {
 					record.RunEntry{Entry: 1}, stepClock, true)
 			}
 			run := claimRunOf(t, pool, key, 1, token)
-			// A PR write names only the open runs on its branch, so use the stored run's branch.
 			pr := record.PullRequest{Issue: key, Repo: "sjawhar/legion", Number: 42, Branch: run.Branch, State: record.PullRequestOpen, HeadSHA: headOne}
 			if tc.merged {
 				pr.State, pr.MergeSHA = record.PullRequestMerged, "merged"

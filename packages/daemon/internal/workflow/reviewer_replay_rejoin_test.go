@@ -401,7 +401,7 @@ func TestRT6RoundStartExcludesClosedLinks(t *testing.T) {
 				}); err != nil {
 					return err
 				}
-				return engine.startReviewRound(ctx, tx, issue, "", readPull(own), false)
+				return engine.startReviewRound(ctx, tx, issue, "default", readPull(own), false)
 			})
 			want := "none"
 			if state == record.PullRequestOpen {
@@ -444,7 +444,7 @@ func recountLegacyFixture(t *testing.T, pool *pgxpool.Pool, engine *Engine, own 
 	t.Helper()
 	issue := issueOf(t, pool, engine, own.Issue)
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		s, err := engine.scopeOf(ctx, tx, issue, "")
+		s, err := engine.scopeOf(ctx, tx, issue, "default")
 		if err != nil {
 			return err
 		}

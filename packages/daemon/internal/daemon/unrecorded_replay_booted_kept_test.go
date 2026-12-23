@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// outboxWritten is how many outbox rows were written for the row's issue so far, the rows run and
-// deleted among them.
 func (r *replayRow) outboxWritten() int {
 	t := r.t()
 	t.Helper()
@@ -33,9 +31,6 @@ func (r *replayRow) outboxWritten() int {
 	return written
 }
 
-// replayKindRow is the row spec a kind of the matrix is kept for: its issue in merging for a
-// dequeue, so the dequeue writes the merge-queue read, and in reviewing with its reviewer's round
-// completed for every other.
 func replayKindRow(name, kind string) replayRowSpec {
 	if kind == "dequeue" {
 		return replayRowSpec{name: name, at: phase.Merging}
@@ -43,8 +38,6 @@ func replayKindRow(name, kind string) replayRowSpec {
 	return replayRowSpec{name: name, at: phase.Reviewing, reviewer: true}
 }
 
-// replayChanged says what kind's fact changed on the row's recorded pull request, or "" when it
-// changed it as it should.
 func replayChanged(rec replayRecord, kind string) string {
 	switch {
 	case kind == "synchronize" && rec.Head != "moved":
@@ -65,30 +58,6 @@ func replayChanged(rec replayRecord, kind string) string {
 	return ""
 }
 
-// c-unrecorded-replay's condition test, through startDaemon. At this head every fact still holds
-// the fact lock (C3 is not merged), so the scopes it asserts at step 2's head (the shared barrier,
-// no tree key, no legion.apply_fact) are C3's; this test holds what main can show.
-//
-//   - keeps only its fact: a synchronize, a close, a merge, a dequeue, a review and a check
-//     settlement of a pull request the daemon does not record, each delivered by the booted
-//     consumer, commit only their kept fact: no row of the pull request, no outbox row of its issue,
-//     and no handler applies it.
-//   - a linked close and a linked merge: where the issue links the pull request, the fact keeps
-//     itself and queues the read of its link (record.PullRequestLinkRead), the link's own read held
-//     unrun.
-//   - a kept review reads nothing until it applies: a person's review whose body GitHub truncated
-//     is kept with no read of its body or of its author's permission; once the link read records the
-//     pull request, both are read, once each.
-//   - recorded in its transaction: each kind is held at the start of its apply, after the consumer's
-//     read found its pull request unrecorded, while the link read records it; its read in its
-//     transaction then finds the pull request recorded, and it changes the record, keeping nothing.
-//     A review, which made no read of GitHub when it was found unrecorded, ends that attempt with no
-//     write and runs again from its read.
-//
-// Controls: let a fact whose read finds the pull request recorded commit its kept fact, and a kept
-// fact is left with no change on the record; let a linked close keep its fact with no link read,
-// and no read of its link is queued; read a review's body and its author's permission when it is
-// kept, and the stand-in for GitHub counts a read before the recording.
 func TestAKeptFactReadsItsConditionInItsTransaction(t *testing.T) {
 	t.Parallel()
 	b := newReplayBoot(t)
@@ -153,9 +122,6 @@ func TestAKeptFactReadsItsConditionInItsTransaction(t *testing.T) {
 			r.settle()
 		})
 	}
-	// A person's review is the one whose author's permission the daemon reads, and the review App's
-	// review, whose body the listener truncated, is read for nothing: the daemon reads no review's
-	// body, since no footer in a body decides anything. The subtest keeps one of each.
 	t.Run("a kept review reads nothing until it applies", func(t *testing.T) {
 		r := reads
 		r.runs(t)
@@ -214,9 +180,6 @@ func TestAKeptFactReadsItsConditionInItsTransaction(t *testing.T) {
 	t.Logf("the condition boot: boot %s: %s", b.bootTook.Round(time.Millisecond), replayRowTimes(b.rows))
 }
 
-// replayClock is the wall clock moved by an offset the test sets, so the daemon's own clock
-// (overrides.clock: the stamps the consumers keep facts at and the deletion pass's now) reads a
-// time the test chooses while every timer still runs on the wall clock.
 type replayClock struct{ offset atomic.Int64 }
 
 func (c *replayClock) Now() time.Time { return time.Now().Add(time.Duration(c.offset.Load())) }
@@ -233,10 +196,8 @@ func (c *replayClock) Sleep(ctx context.Context, d time.Duration) error {
 	return supervise.RealClock{}.Sleep(ctx, d)
 }
 
-// set moves the clock to at.
 func (c *replayClock) set(at time.Time) { c.offset.Store(int64(time.Until(at))) }
 
-// keptAt is when the kept fact of number with kind was kept, as the record stamps it.
 func (b *replayBoot) keptAt(t *testing.T, number int, kind string) time.Time {
 	t.Helper()
 	var at time.Time
@@ -246,7 +207,6 @@ func (b *replayBoot) keptAt(t *testing.T, number int, kind string) time.Time {
 	return at
 }
 
-// deletedCounts is the deleted count of each deletion line the daemon wrote, oldest first.
 func (b *replayBoot) deletedCounts() []float64 {
 	var counts []float64
 	for _, line := range strings.Split(b.logs.String(), "\n") {
@@ -260,22 +220,6 @@ func (b *replayBoot) deletedCounts() []float64 {
 	return counts
 }
 
-// c-unrecorded-replay's bound test, through startDaemon, with the daemon's clock under the test's
-// control (replayClock, overrides.clock) and its deletion pass run on the test's ticks
-// (overrides.keptSweepTicks): each tick is one pass, and the next tick is taken only once it ended.
-// A booted daemon whose stream's MaxAge is 72 hours keeps a close and a dequeue of a pull request no
-// path records; a pass at 72 hours less one minute after they were kept deletes nothing; a pass after
-// 72 hours deletes both, and its line counts 2 deleted kept facts; a kept fact of another pull
-// request, kept one hour later, remains. The same runs on a stream whose MaxAge is 1 hour, the other
-// fact kept half an hour later, and on one whose MaxAge is 0, which deletes nothing, where the kept
-// facts take their own bound of 72 hours (intake.KeptFactsBoundWithoutMaxAge). Each stream is a boot
-// of its own, since the consumers read the MaxAge when they open.
-//
-// Controls: leave out the deletion, and the kept facts remain after the bound; delete with no log
-// line, and the test finds no count; delete at the first pass whatever the age, and the pass at the
-// bound less one minute deletes both; fix the bound at 72 hours, and the 1-hour stream keeps the
-// facts after 1 hour and a pass; read a MaxAge of 0 as no bound, and the facts remain after 72 hours
-// and a pass.
 func TestKeptFactsOfAPullRequestNoPathRecordsAreDeletedAndCounted(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -344,17 +288,6 @@ func TestKeptFactsOfAPullRequestNoPathRecordsAreDeletedAndCounted(t *testing.T) 
 	}
 }
 
-// A recording reads only the kept reviews its own project kept: the reviews another project's
-// daemon kept for the same pull request in the shared database
-// are the ones the recording never takes (record.TakeKeptPullRequestFacts takes the recording
-// issue's project's), so their reads are not made, and one whose read fails holds nothing back.
-// Another project's kept review of the row's pull request, a person's, whose author's permission
-// the daemon would read before applying it, stands in the table, and GitHub's stand-in answers
-// every read of an author's permission on the repository 500. The row's opened records the pull
-// request with no permission read and no body read, and the other project's review stays kept.
-//
-// Control: read every project's kept reviews before the recording, and the other project's
-// review's failed read holds the recording back: the opened never records the pull request.
 func TestARecordingReadsOnlyItsOwnProjectsKeptReviews(t *testing.T) {
 	t.Parallel()
 	b := newReplayBoot(t)

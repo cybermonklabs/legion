@@ -19,18 +19,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// clockReads sets engine's clock to at for every fact it applies from here on. The test engine's
-// clock reads one moment (testEngine), where each fact of a live tree comes at a moment of its own,
-// and an entry is raised at the moment its start reads (record.Run.StartedAt, the run the start
-// opens from this clock). The review rule compares no such moment: a review moves the commit the
-// reviewer read by the entry its footer names.
 func clockReads(engine *Engine, at time.Time) {
 	engine.cfg.Clock = func() time.Time { return at }
 }
 
-// readmitsTheTree is the re-admission of LEGION-208's root LEGION-207 at at: the engine's clock
-// reads at from here on, and the tree's generation is cleared (Engine.ClearTreeGeneration), as
-// admission's re-admission clears it.
 func readmitsTheTree(t *testing.T, pool *pgxpool.Pool, engine *Engine, at time.Time) {
 	t.Helper()
 	clockReads(engine, at)
@@ -39,8 +31,6 @@ func readmitsTheTree(t *testing.T, pool *pgxpool.Pool, engine *Engine, at time.T
 	})
 }
 
-// promotesTheReviewer is the promotion's start of LEGION-208's reviewer, mid-phase, at at
-// (StartPromotedWorker), which raises the reviewer's entry at that moment.
 func promotesTheReviewer(t *testing.T, pool *pgxpool.Pool, engine *Engine, at time.Time) {
 	t.Helper()
 	clockReads(engine, at)
@@ -50,26 +40,12 @@ func promotesTheReviewer(t *testing.T, pool *pgxpool.Pool, engine *Engine, at ti
 	})
 }
 
-// mergeStateUnknown records GitHub's answer `unknown` for headOne, LEGION-208's head, which GitHub
-// gives while it computes the merge state: an approval of that head waits on GitHub's next answer
-// rather than ending its round (classify.RoundWaitsOnMergeState), so the issue stays in reviewing.
-// A re-admission keeps it, as it keeps the pull request's mergeability beside it
-// (record.Store.ClearTreeGeneration).
 func mergeStateUnknown(t *testing.T, apply func(string, intake.Fact) intake.Result) {
 	t.Helper()
 	apply("merge-state-unknown", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headOne,
 		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateUnknown})
 }
 
-// A review the reviewer's own session submitted before its tree's re-admission is a review of the
-// round the re-admission ended, however late it is applied, and it moves no commit
-// (record.PhaseRow.ReviewedHead): only a review of the round that stands does, so the first review
-// of the new generation reads the whole change. Here round 2's reviewer approves the pull
-// request's head, the re-admission clears the tree before the approval is applied, and the
-// approval is applied after the clear and before the promotion starts the reviewer, while the
-// reviewer's run holds no entry's task (record.Store.ClearTreeGeneration). The approval names the
-// session on the reviewer's claim and the same head. The prior entry still decides before
-// promotion, but has no current entry task to credit and gives the resumed reviewer no commit.
 func TestAReviewFromBeforeAReadmissionAppliedBeforeThePromotionMovesNoCommit(t *testing.T) {
 	t.Parallel()
 	pool, engine, apply := reviewedChild(t)
@@ -96,20 +72,10 @@ func TestAReviewFromBeforeAReadmissionAppliedBeforeThePromotionMovesNoCommit(t *
 	}
 }
 
-// The same review applied after the promotion started the reviewer moves no commit either: the
-// daemon recorded it at the entry the re-admission ended (record.SubmittedReview.Entry), and the
-// promotion raised the next one, so the review is of the round before it. A review the reviewer's
-// claim submitted at the promoted entry is a review of the round that stands and records its head,
-// though GitHub gives it the very moment the daemon raised that entry at: no time is compared, so a
-// review the daemon's clock would put at or before its entry still moves the commit. A person's
-// request for changes then ends the promoted round (it decides the round and moves no commit), and
-// the next round's task names the commit the row holds: none after the late review, the head
-// after the control.
 func TestAReviewFromBeforeAReadmissionAppliedAfterThePromotionMovesNoCommit(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// promoted is whether the review was submitted at the promoted entry rather than the one before.
+		name      string
 		promoted  bool
 		submitted time.Duration
 		want      string
@@ -166,20 +132,10 @@ func TestAReviewFromBeforeAReadmissionAppliedAfterThePromotionMovesNoCommit(t *t
 	}
 }
 
-// A carried hand-over keeps its rows (admit's readmit returns before the clear), and its
-// promotion raises the reviewer's entry in the middle of the round that stands. A review
-// submitted at the entry before the promotion moves no commit, whatever time GitHub gives it: the
-// commit stays where the round before left it, and the next round reads more, which is the safe
-// side. A review submitted at the promotion's entry records its head, though GitHub times it
-// before the daemon raised that entry. Two promotions in a row write the same task text, and a
-// review of the first, applied after the second, moves nothing: only the recorded entry tells the
-// two entries apart. Round 2 here stands at headTwo, and the commit round 1 read is headOne.
 func TestACarriedReviewersReviewMovesTheCommitOnlyWhenItNamesThePromotionsEntry(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// names is the entry the review's record names: "before" the promotion, the "promoted"
-		// one, or the "first" of two promotions.
+		name      string
 		names     string
 		submitted time.Duration
 		want      string
@@ -198,10 +154,6 @@ func TestACarriedReviewersReviewMovesTheCommitOnlyWhenItNamesThePromotionsEntry(
 			if before.ReviewedHead != headOne {
 				t.Fatalf("round 2's reviewer row reads the reviewed commit %q, want %s", before.ReviewedHead, headOne)
 			}
-			// The carried orphan's re-admission raises its generation and keeps its phase and its
-			// rows, as the subtest "a carried hand-over's promotion" of
-			// TestTheReviewedCommitSurvivesEachWayBackIntoReviewing stands it in, round 2's start
-			// delivered to the reviewer before it (deliveredToCore).
 			deliveredToCore(t, pool, engine, "LEGION-208")
 			carried := issueRecord(t, pool, "LEGION-208")
 			carried.Generation++
@@ -210,7 +162,6 @@ func TestACarriedReviewersReviewMovesTheCommitOnlyWhenItNamesThePromotionsEntry(
 			first := reviewerEntry(t, pool)
 			entry := map[string]int64{"before": beforeEntry.Entry.Entry, "promoted": first.Entry.Entry, "first": first.Entry.Entry}[tc.names]
 			if tc.names == "first" {
-				// The first promotion's start reached the reviewer before the second promotion.
 				deliveredToCore(t, pool, engine, "LEGION-208")
 				promotesTheReviewer(t, pool, engine, entered.Add(4*time.Hour))
 				second := reviewerEntry(t, pool)
@@ -239,29 +190,19 @@ func TestACarriedReviewersReviewMovesTheCommitOnlyWhenItNamesThePromotionsEntry(
 	}
 }
 
-// Only the reviewer's own deciding review submitted at the entry that stands moves the commit, in
-// either deciding state. A current review whose run holds no entry task can decide but moves no
-// commit; the log says why. A review of an older or missing entry cannot decide, and the
-// log names the entries. A review by another claim cannot decide either. Round 2 is at headTwo,
-// and the reviewer last read headOne. Round 1's entry is in the same generation. The App facts
-// carry no writer access, as when the daemon receives them from GitHub.
 func TestOnlyAReviewOfTheEntryThatStandsMovesTheCommit(t *testing.T) {
 	t.Parallel()
 	const why = "workflow: the reviewer's own review moves no reviewed commit: "
 	const earlier = "workflow: a review of a round that is over decides nothing: "
 	for _, tc := range []struct {
-		name  string
-		state string
-		// other is whether another claim than the reviewer's submitted the review; entry is the
-		// entry its record names: "standing", "first", or "none".
-		other bool
-		entry string
-		// taskless takes the entry's task off the reviewer's run before the review.
+		name     string
+		state    string
+		other    bool
+		entry    string
 		taskless bool
-		// decides is whether the review decides round 2.
-		decides bool
-		want    string
-		logged  func(first, standing int64) string
+		decides  bool
+		want     string
+		logged   func(first, standing int64) string
 	}{
 		{name: "an approval of the entry that stands", state: "approved", entry: "standing", decides: true, want: headTwo},
 		{name: "a request for changes of the entry that stands", state: "changes_requested", entry: "standing", decides: true, want: headTwo},
