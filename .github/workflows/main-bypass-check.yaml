@@ -4,27 +4,16 @@ name: CI (main bypass check)
 # direct push, a ruleset bypass. ci.yaml runs on no push to main, since the queue tests a tree
 # before it lands, and its daily scheduled run tests such a commit only when it next runs, and
 # GitHub can start that run hours after its cron time; it tests main's tip then; this check
-# tests it at its push. On every push to main this workflow reads the push's head alone and decides
-# whether the merge queue tested it, it ends a passing merge-train group's landing, it is the
-# squash commit of a pull request the merge bot landed, or it is the squash commit of a member of
-# a train or a staging whose run passed and merged it, as its Train-Run and Train-Member trailers
-# name them (.github/scripts/main-bypass-check.sh). Otherwise it dispatches ci.yaml on main's tip,
-# whose full route tests the push's head with the other commits on that tip. The job summary holds
-# what the check read of the head, and which of those counted it as tested.
+# tests it at its push. A passing group run that merged a member accounts for
+# that member's squash. Only a tree the group tested can release.
 #
 # Why the head alone answers for the push: a passing run of the tree the head names tested main
 # as the push leaves it, every commit the push carried included. The queue lands a group by
 # pushing that group's own tested head onto main. The merge train tests its group on a
 # force-march/ branch and squash-merges the group's pull requests onto main, so the landing's
 # commits name the trees of the group's merges, the last one the tree the group run passed. The
-# merge bot tests a staging ref of main and its batch, then squash-merges each pull request once
-# it has posted merge-bot, as its GitHub App, on that pull request's head. A train or a staging
-# can also land each member by an admin squash-merge whose message names, in two trailers, the
-# run that merged and tested it and the member. So a push from any of them carries nothing
-# untested, and a push carrying anything no run passed arrives with a head that is the head of no
-# passing merge-group run, ends no passing group's landing, is no landing of the merge bot and
-# names no passing run that merged it. The script's header sets that out, with what a group run,
-# a landing of the bot and a member's squash must be to count.
+# merge bot tests a staging ref of main and its batch. The bypass rules verify
+# those runs and the pull request GitHub merged at the push's head.
 #
 # A workflow_dispatch made with this job's GITHUB_TOKEN does create a run, unlike most events that
 # token causes (docs.github.com, "Triggering a workflow from a workflow"), and `actions: write` is
@@ -59,17 +48,11 @@ on:
 jobs:
   bypass-check:
     runs-on: ubuntu-24.04-arm
-    # The checkout, the decision's reads (two at the push's head, a page of its pull requests for
-    # each hundred, and a merge-bot read and a two-commit fetch at each one's head, a page of
-    # dispatch runs for each hundred, a ci-ok read for each run of the head's tree, an artifact
-    # download, a read of each attempt, for a re-run a read of its jobs, and a history
-    # fetch for each group dispatch, the head's own history, and, for a head whose message names
-    # one run in a Train-Run trailer, that run's read, its ci-ok read, for a group dispatch the same
-    # reads of its artifact, attempts and jobs, and its head's history and the push's head's, each
-    # fetched as deep as it takes them to meet, at most six fetches of each up to 3,200 commits
-    # without trees), and, if needed, the previous bypass dispatch's head, its ancestry and one
-    # dispatch.
+    # Each history fetch doubles its depth up to 3,200 commits. The decision
+    # reads the push's claims once. If CI is needed, use the previous dispatch
+    # to select its comparison base and start at most one run.
     timeout-minutes: 10
+    cache-mode: none
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     # The dispatch of ci.yaml needs `actions: write`, and `gh run list` and the read of the run a
@@ -85,8 +68,7 @@ jobs:
       checks: read
       pull-requests: read
     steps:
-      # The job reads nothing of the tree but .github/scripts/main-bypass-check.sh, so the
-      # .github cone is the whole checkout it needs; the commits it reads it fetches without trees.
+      # The decision reads scripts and commit metadata, not package files.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
@@ -113,6 +95,12 @@ jobs:
           # goes to; the decision names it when a run's history read to it holds no commit of main's.
           TRAIN_HISTORY_LIMIT: 3200
         run: |
+          # Leave time within the job for a CI dispatch if the evidence read stalls.
+          # Do not put the dispatch itself in the timed subprocess.
+          decision="$RUNNER_TEMP/bypass-dispatch"
+          export decision
+          rm -f "$decision"
+          cat > "$RUNNER_TEMP/bypass-proof.sh" <<'BYPASS_PROOF'
           # Every call below waits out a spent API budget within this job's limit, and fails by
           # name past it.
           source .github/scripts/gh-read.sh
@@ -129,11 +117,8 @@ jobs:
           CI_OK=$(gh_wait_reset gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/check-runs?check_name=ci-ok&filter=all&per_page=100" \
             --jq '[.check_runs[] | {name, conclusion}]')
           export CI_OK
-          # The pull requests GitHub associates with the head, for the merge bot's route and for a
-          # train squash's Train-Member trailer, each with every merge-bot check run at its own
-          # head and that head's parents, which name the member head of a pin the merge bot's
-          # lander merged from. The version is named because 2026-03-10 removed merge_commit_sha
-          # from pull requests, which the decision matches to the head.
+          # Read GitHub's merge record and the parent of a pinned pull-request head.
+          # The older API version exposes merge_commit_sha.
           HEAD_PULLS_FILE="$RUNNER_TEMP/main-bypass-head-pulls.json"
           head_pulls_rows="$RUNNER_TEMP/main-bypass-head-pulls.jsonl"
           : > "$head_pulls_rows"
@@ -144,18 +129,14 @@ jobs:
           while IFS= read -r pull; do
             [ -n "$pull" ] || continue
             pull_head=$(jq -r .headSha <<<"$pull")
-            merge_bot=$(gh_wait_reset gh api --paginate \
-              "repos/$GITHUB_REPOSITORY/commits/$pull_head/check-runs?check_name=merge-bot&filter=all&per_page=100" \
-              --jq '.check_runs[] | {id, name, conclusion, appId: .app.id}')
-            merge_bot=$(jq -sc . <<<"$merge_bot")
             # Two commits deep, so the head is no shallow edge and git names its parents; a head
             # GitHub no longer serves has none.
             head_parents='[]'
             if git fetch --quiet --no-tags --filter=tree:0 --depth=2 origin "$pull_head" </dev/null; then
               head_parents=$(git log -1 --format=%P "$pull_head" | jq -Rsc '[splits("\\s+") | select(. != "")]')
             fi
-            jq -nc --argjson pull "$pull" --argjson merge_bot "$merge_bot" --argjson parents "$head_parents" \
-              '$pull + {mergeBot: $merge_bot, headParents: $parents}' >> "$head_pulls_rows"
+            jq -nc --argjson pull "$pull" --argjson parents "$head_parents" \
+              '$pull + {headParents: $parents}' >> "$head_pulls_rows"
           done <<<"$pulls"
           jq -s '.' "$head_pulls_rows" > "$HEAD_PULLS_FILE"
           export HEAD_PULLS_FILE
@@ -255,11 +236,298 @@ jobs:
           # neither and does not count.
           TRAIN_RUN_FILE="$RUNNER_TEMP/main-bypass-train-run.json"
           echo null > "$TRAIN_RUN_FILE"
-          train_run_id=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C / interpret-trailers --parse --no-divider <<<"$HEAD_MESSAGE" |
-            jq -nRr '[inputs | capture("^Train-Run: (?<id>[0-9]+)$") | .id] | if length == 1 then .[0] else empty end')
+          # Batch the earlier pull requests so a pipelined train does not make one API
+          # request per earlier landing, per push.
+          read_landing_pulls() {
+            local claims=$1 roster=$2 query queries needs_future
+            queries=$(jq -nrc --slurpfile claims "$claims" --slurpfile roster "$roster" '
+              [($claims[0][1:][] | .number // empty), $roster[0][].number] | unique as $numbers |
+              range(0; $numbers | length; 40) as $i |
+              $numbers[$i:$i+40] | map(
+                "p\(.) : pullRequest(number: \(.) ) { state baseRefName mergedAt mergeCommit { oid } headRefOid commits(last: 1) { nodes { commit { oid parents(first: 3) { nodes { oid } } } } } }"
+              ) | join(" ")
+            ') || return 1
+            : > "$RUNNER_TEMP/prior-pulls.jsonl"
+            future_main="$RUNNER_TEMP/bypass-future-main.json"
+            [[ -e "$future_main" ]] || printf '{"older":[],"later":[]}\n' > "$future_main"
+            [[ -n "$queries" ]] || return 0
+            while IFS= read -r query; do
+              gh_wait_reset gh api graphql \
+                -f "owner=${GITHUB_REPOSITORY%/*}" -f "repo=${GITHUB_REPOSITORY#*/}" \
+                -f 'query=query($owner:String!, $repo:String!) { repository(owner:$owner, name:$repo) {'"$query"'} }' \
+                --jq '.data.repository' || return 1
+            done <<<"$queries" >> "$RUNNER_TEMP/prior-pulls.jsonl"
+            # The check can start after another member has merged. Only count it as
+            # outstanding at the push if its merge is proved later on main's spine.
+            needs_future=$(jq -n --slurpfile roster "$roster" --slurpfile main "$HEAD_HISTORY_FILE" \
+              --slurpfile batches "$RUNNER_TEMP/prior-pulls.jsonl" '
+              ($batches | add // {}) as $pulls |
+              ([$main[0][].sha] | map({key:., value:true}) | from_entries) as $history |
+              any($roster[0][]; $pulls["p\(.number)"] as $p |
+                $p.state == "MERGED" and $p.baseRefName == "main" and
+                $p.mergeCommit.oid != null and ($history[$p.mergeCommit.oid] | not))
+            ') || return 1
+            if [[ "$needs_future" == true && ! -e "$RUNNER_TEMP/fetched-bypass-main" ]]; then
+              local lineage_repo="$RUNNER_TEMP/bypass-main.git" origin_url
+              origin_url=$(git remote get-url origin) || return 1
+              # Main and staging have independent shallow boundaries. Never deepen
+              # or shorten the staging checkout while reading this window.
+              git init --quiet --bare "$lineage_repo" || return 1
+              git -C "$lineage_repo" fetch --quiet --no-tags --filter=tree:0 --depth="$TRAIN_HISTORY_LIMIT" \
+                "$origin_url" refs/heads/main </dev/null || return 1
+              git -C "$lineage_repo" log --first-parent -n "$TRAIN_HISTORY_LIMIT" --format=%H FETCH_HEAD |
+                jq -nRc --arg head "$HEAD_SHA" '
+                  [inputs] | index($head) as $at |
+                  if $at == null then {older:[],later:[]} else {older:.[$at:],later:.[:$at]} end
+                ' > "$future_main" || return 1
+              touch "$RUNNER_TEMP/fetched-bypass-main" || return 1
+            fi
+          }
+
+          landing_proof() {
+            jq -n --slurpfile landings "$1" --slurpfile roster "$2" --arg base "$train_base" --arg member "$train_member_head" \
+              --slurpfile main "$HEAD_HISTORY_FILE" --slurpfile future "$future_main" \
+              --slurpfile batches "$RUNNER_TEMP/prior-pulls.jsonl" --slurpfile rest "$HEAD_PULLS_FILE" '
+              def matches($l; $p; $index):
+                $p.commits.nodes[-1].commit as $pin |
+                ($pin.parents.nodes // [] | map(.oid)) as $parents |
+                $p.state == "MERGED" and $p.baseRefName == "main" and $p.mergeCommit.oid == $l.sha and
+                $index[$l.sha] != null and $index[$l.sha] < $index[$base] and
+                ($p.headRefOid == $l.head or
+                  ($pin.oid == $p.headRefOid and ($parents | length) == 2 and
+                   $parents[0] == $l.head and $index[$parents[1]] == $index[$l.sha] + 1));
+              ($batches | add // {}) as $pulls |
+              (reduce range(0; $main[0] | length) as $i ({}; .[$main[0][$i].sha] = $i)) as $index |
+              $landings[0][0] as $current |
+              $pulls["p\($current.number)"] as $current_pull |
+              any($roster[0][]; .head == $member and .number == $current.number) as $listed |
+              (first($rest[0][] | select((.number | tostring) == $current.number and
+                .mergedAt != null and .mergeCommitSha == $main[0][0].sha)) // null) as $rest_current |
+              ($listed and ($rest_current == null or $current_pull.state != "MERGED" or
+                $current_pull.baseRefName != "main" or
+                ($current_pull.mergedAt | type) != "string" or $current_pull.mergedAt == "" or
+                $current_pull.mergeCommit.oid != $rest_current.mergeCommitSha or
+                $current_pull.headRefOid != $rest_current.headSha)) as $bad_current |
+              [$roster[0][] | $pulls["p\(.number)"] as $p |
+                if $p.baseRefName != "main" then "unknown"
+                elif $p.state == "OPEN" and $p.mergedAt == null and $p.mergeCommit == null and .head == $p.headRefOid then "open"
+                elif $p.state == "CLOSED" and $p.mergedAt == null and $p.mergeCommit == null then "dropped"
+                elif $p.state != "MERGED" or ($p.mergedAt | type) != "string" or $p.mergedAt == "" or
+                  (($p.mergeCommit.oid // "") | if type == "string" then test("^[0-9a-f]{40}$") | not else true end) then "unknown"
+                elif $index[$p.mergeCommit.oid] != null or ($p.mergeCommit.oid | IN($future[0].older[])) then "landed"
+                elif ($p.mergeCommit.oid | IN($future[0].later[])) then "open"
+                else "unknown" end] as $states |
+              {priorVerified: all($landings[0][1:][]; . as $l | matches($l; $pulls["p\($l.number)"]; $index)),
+               memberListed: $listed, badCurrent: $bad_current,
+               rosterKnown: ($states | length > 0 and all(.[]; . != "unknown")),
+               rosterOpen: any($states[]; . == "open")}
+            '
+          }
+
+          run_fields='{id, path, event, headBranch: .head_branch, headSha: .head_sha, headTree: .head_commit.tree_id, conclusion, triggeringActor: .triggering_actor.login, runAttempt: .run_attempt, checkSuiteId: .check_suite_id}'
+
+          # An earlier named run must also be group CI. Its staging and the members it
+          # accounts for must occur in the tested graph. Read each distinct run once.
+          read_prior_runs() {
+            local claims=$1 id run older_head branch event name checks reads member ids members
+            ids=$(jq -r --arg run "$train_run_id" '[.[1:][] | .run | select(. != $run)] | unique[]' "$claims") || return 2
+            while IFS= read -r id; do
+              [[ -n "$id" ]] || continue
+              run=$(gh_wait_reset gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" \
+                --jq "$run_fields") || return 2
+              jq -e --arg id "$id" '
+                (.id | tostring) == $id and .path == ".github/workflows/ci.yaml" and .conclusion == "success" and
+                (.headSha | test("^[0-9a-f]{40}$")) and (.checkSuiteId | type == "number")
+              ' <<<"$run" >/dev/null || return "$?"
+              older_head=$(jq -r .headSha <<<"$run")
+              git merge-base --is-ancestor "$older_head" "$train_head" || return 1
+              members=$(jq -r --arg id "$id" '.[] | select(.run == $id) | .head' "$claims") || return 2
+              while IFS= read -r member; do
+                git merge-base --is-ancestor "$member" "$older_head" || return 1
+              done <<<"$members"
+              event=$(jq -r .event <<<"$run")
+              branch=$(jq -r .headBranch <<<"$run")
+              reads='{}'
+              case "$event:$branch" in
+                push:automation/merge-bot/*) name=ci-ok ;;
+                workflow_dispatch:force-march/*)
+                  name='ci-ok%20(dispatch)'
+                  reads=$(dispatch_reads "$id" "$(jq -r .runAttempt <<<"$run")") || return 2 ;;
+                *) return 1 ;;
+              esac
+              checks=$(gh_wait_reset gh api "repos/$GITHUB_REPOSITORY/commits/$older_head/check-runs?check_name=$name&filter=all&per_page=100" \
+                --jq "[.check_runs[] | select(.check_suite.id == $(jq -r .checkSuiteId <<<"$run")) | {name, conclusion}]") || return 2
+              jq -nc --argjson run "$run" --argjson reads "$reads" --argjson checks "$checks" \
+                '$run + $reads + {ciOk: $checks}' || return 2
+            done <<<"$ids"
+          }
+
+          # Follow the staging spine, not member branches. A verified bridge can
+          # move the spine onto the other parent without changing the tested tree.
+          hand_member_roster() {
+            local base=$2 cursor rows commit first second extra tree subject parents base_trees=''
+            local regular='^Merge #([1-9][0-9]*) into the group$'
+            local older='^train: merge #([1-9][0-9]*) \(sg[0-9]+\)$'
+            local pair='^train( [A-Za-z0-9-]+)?: (P0 )?#([1-9][0-9]*) (alone )?on (main |#)'
+            local plain_merge='^Merge #([1-9][0-9]*): '
+            local carried="^Merge #[1-9][0-9]*'s .* into the group \(carried by #([1-9][0-9]*)\)$"
+            local cutover="^Merge #([1-9][0-9]*)( |'s ).* into (the cutover batch|the landing stack's window tree)$"
+            local stack_top='^Merge the landing stack top ([0-9a-f]{7,40}) \(#([1-9][0-9]*)\) into window tree '
+            local p0='^P0 chain: merge #([1-9][0-9]*) \(([0-9a-f]{40})\)$'
+            local join="^Merge sg[0-9]+'s head ([0-9a-f]{7,40}) into the group"
+            local count=0 prefix
+            local -a work=("$1")
+            local -A seen=()
+            while ((${#work[@]})); do
+              cursor=${work[0]}
+              work=("${work[@]:1}")
+              rows=$(git log --first-parent --merges --format='%H%x09%P%x09%T%x09%s' "$cursor" "^$base") || return 1
+              [[ -n "$rows" ]] || continue
+              while IFS=$'\t' read -r commit parents tree subject; do
+                [[ -z ${seen[$commit]:-} ]] || break
+                seen[$commit]=1
+                ((++count <= TRAIN_HISTORY_LIMIT)) || return 1
+                read -r first second extra <<<"$parents"
+                if [[ -n "$extra" && "$subject" == 'train(cutover): '* ]]; then
+                  cutover_members "$commit" "$parents" || return 1
+                elif [[ -n "$extra" || -z "$second" ]]; then
+                  printf 'Cannot prove staging roster at %s: %s\n' "$commit" "$subject" >&2
+                  return 1
+                elif [[ "$subject" =~ $regular || "$subject" =~ $older || "$subject" =~ $carried || "$subject" =~ $cutover || "$subject" =~ $plain_merge ]]; then
+                  printf '%s\t%s\n' "${BASH_REMATCH[1]}" "$second"
+                elif [[ "$subject" =~ $pair ]]; then
+                  printf '%s\t%s\n' "${BASH_REMATCH[3]}" "$second"
+                elif [[ "$subject" =~ $p0 && "$second" == "${BASH_REMATCH[2]}" ]]; then
+                  printf '%s\t%s\n' "${BASH_REMATCH[1]}" "$second"
+                elif [[ "$subject" =~ $stack_top && "$second" == "${BASH_REMATCH[1]}"* ]]; then
+                  printf '%s\t%s\n' "${BASH_REMATCH[2]}" "$second"
+                elif [[ "$subject" =~ $join ]]; then
+                  # The actual second parent is authoritative; the subject labels the join.
+                  work+=("$second")
+                elif [[ "$subject" == reach:*"a test tree only (INFRA-7964)" ]]; then
+                  # The cutover labels its rehearsal dependencies explicitly.
+                  continue
+                elif [[ "$subject" == "Merge the P0 chain "* || "$subject" == "Merge the landing stack's tested line "* ||
+                  "$subject" == "Merge the landing stack's tested tree "* ||
+                  "$subject" == "Window "*" merged with window tree "* ]]; then
+                  prefix=${second:0:8}
+                  [[ "$subject" == *"$prefix"* ]] || return 1
+                  work+=("$second")
+                elif [[ "$subject" == "Merge main "*" into the cutover batch" ]] &&
+                  git log --first-parent -n "$TRAIN_HISTORY_LIMIT" --format=%H "${HEAD_SHA:-$base}" |
+                    jq -nRe --arg second "$second" '[inputs] | IN($second; .[])' >/dev/null; then
+                  continue
+                elif [[ "$subject" == Bridge:* || "$subject" == "Bridge the group's base "* || "$subject" == "train: bridge"* ]]; then
+                  if [[ $(git show -s --format=%T "$second") == "$tree" ]]; then
+                    if [[ -z "$base_trees" ]]; then
+                      base_trees=$(git log --first-parent -n "$TRAIN_HISTORY_LIMIT" --format=%T "$base") || return 1
+                    fi
+                    [[ $'\n'"$base_trees"$'\n' != *$'\n'"$tree"$'\n'* ]] || break
+                    work+=("$second")
+                    break
+                  fi
+                  if [[ $(git show -s --format=%T "$first") != "$tree" ]]; then
+                    printf 'Cannot prove staging roster at %s: bridge tree differs from both parents\n' "$commit" >&2
+                    return 1
+                  fi
+                elif [[ "$subject" == *" (no change)" && $(git show -s --format=%T "$first") == "$tree" ]]; then
+                  continue
+                else
+                  printf 'Cannot prove staging roster at %s: unrecognized merge subject %s\n' "$commit" "$subject" >&2
+                  return 1
+                fi
+              done <<<"$rows"
+            done
+          }
+
+          # The cutover's octopus merge lists each PR and its pinned parent in the body.
+          cutover_members() {
+            local commit=$1 parents=$2
+            git show -s --format=%B "$commit" | jq -nRer --arg parents "$parents" '
+              ($parents | split(" ") | .[1:]) as $heads |
+              [inputs | capture("^- #(?<pr>[1-9][0-9]*) at (?<prefix>[0-9a-f]{7,40}): ")] |
+              map(. as $member | {number: .pr, matches: [$heads[] | select(startswith($member.prefix))]}) |
+              select(length == ($heads | length) and all(.[]; (.matches | length) == 1)) |
+              select((map(.matches[0]) | unique | length) == ($heads | length)) |
+              .[] | [.number, .matches[0]] | @tsv
+            '
+          }
+
+          read_hand_members() {
+            local members
+            members=$(hand_member_roster "$@") || members=''
+            jq -nRc '[inputs | split("\t") | select(length == 2) | {number: .[0], head: .[1]}] | unique' <<<"$members"
+          }
+
+          verify_landing_sequence() {
+            local claims=$1 roster=$2 proof predecessor previous_run older_head older_roster older_proof
+            if ! read_landing_pulls "$claims" "$roster"; then
+              return 1
+            fi
+            proof=$(landing_proof "$claims" "$roster")
+            if jq -e .contiguous <<<"$member_evidence" >/dev/null &&
+              jq -e .priorVerified <<<"$proof" >/dev/null; then
+              if read_prior_runs "$claims" > "$RUNNER_TEMP/train-prior-runs.jsonl"; then
+                prior_runs=$(jq -sc . "$RUNNER_TEMP/train-prior-runs.jsonl")
+              elif [[ $? != 1 ]]; then
+                return 1
+              else
+                member_evidence=$(jq -c '.contiguous = false' <<<"$member_evidence")
+              fi
+            else
+              member_evidence=$(jq -c '.contiguous = false' <<<"$member_evidence")
+            fi
+            member_evidence=$(jq -c --argjson proof "$proof" '
+              if $proof.badCurrent then
+                .badCurrent = true
+              elif $proof.memberListed and $proof.rosterKnown then
+                .incomplete = $proof.rosterOpen
+              else . end
+            ' <<<"$member_evidence")
+            # A new group cannot carry an untested prefix from the preceding run
+            # unless it was built on that exact main base.
+            if predecessor=$(jq -en --arg run "$train_run_id" --arg before "$BASE_SHA" --arg base "$train_base" \
+              --slurpfile claims "$claims" --slurpfile main "$HEAD_HISTORY_FILE" '
+              $claims[0][1] as $previous | $main[0][1].tree as $tip |
+              select($previous.sha == $before and $previous.run != $run and
+                first($main[0][] | select(.sha == $base) | .tree) != $tip) |
+              {id: $previous.run, tree: $tip}
+            '); then
+              previous_run=$(jq -c --argjson p "$predecessor" '.[] | select((.id | tostring) == $p.id)' <<<"$prior_runs")
+              if [[ -z "$previous_run" ]]; then
+                previous_run=$(gh_wait_reset gh api "repos/$GITHUB_REPOSITORY/actions/runs/$(jq -r .id <<<"$predecessor")" \
+                  --jq '{id, path, headSha: .head_sha, headTree: .head_commit.tree_id, conclusion}') || return 1
+              fi
+              if jq -e --argjson p "$predecessor" '
+                (.id | tostring) == $p.id and .path == ".github/workflows/ci.yaml" and
+                .conclusion == "success" and .headTree == $p.tree
+              ' <<<"$previous_run" >/dev/null; then
+                return 0
+              fi
+              older_head=$(jq -r '.headSha // ""' <<<"$previous_run")
+              older_roster="$RUNNER_TEMP/older-staged-members.json"
+              if [[ "$older_head" =~ ^[0-9a-f]{40}$ ]]; then
+                if ! git cat-file -e "$older_head^{commit}"; then
+                  git fetch --quiet --no-tags --filter=tree:0 --depth="$TRAIN_HISTORY_LIMIT" origin "$older_head" </dev/null || return 1
+                fi
+                read_hand_members "$older_head" "$train_base" > "$older_roster"
+              else
+                printf '[]\n' > "$older_roster"
+              fi
+              read_landing_pulls "$claims" "$older_roster" || return 1
+              older_proof=$(landing_proof "$claims" "$older_roster")
+              if ! jq -e '.rosterKnown and (.rosterOpen | not)' <<<"$older_proof" >/dev/null; then
+                member_evidence=$(jq -c '.forced = true' <<<"$member_evidence")
+              fi
+            fi
+          }
+
+          train_trailers=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C / interpret-trailers --parse --no-divider <<<"$HEAD_MESSAGE")
+          train_run_id=$(jq -nRr '[inputs | capture("^Train-Run: (?<id>[0-9]+)$") | .id] | if length == 1 then .[0] else empty end' <<<"$train_trailers")
+          train_member_head=$(jq -nRr '[inputs | capture("^Train-Member: #[0-9]+ (?<sha>[0-9a-f]{40})$") | .sha] | if length == 1 then .[0] else empty end' <<<"$train_trailers")
           if [ -n "$train_run_id" ]; then
             if train_run=$(gh_wait_reset --stderr "$RUNNER_TEMP/train-run-read" gh api "repos/$GITHUB_REPOSITORY/actions/runs/$train_run_id" \
-              --jq '{id, path, event, headBranch: .head_branch, headSha: .head_sha, conclusion, triggeringActor: .triggering_actor.login, runAttempt: .run_attempt, checkSuiteId: .check_suite_id}'); then
+              --jq "$run_fields"); then
               cat "$RUNNER_TEMP/train-run-read" >&2
               train_head=$(jq -r .headSha <<<"$train_run")
               train_suite=$(jq -r .checkSuiteId <<<"$train_run")
@@ -274,6 +542,10 @@ jobs:
               fi
               train_history='[]'
               train_ci_ok='[]'
+              member_evidence=null
+              prior_runs='[]'
+              roster="$RUNNER_TEMP/staged-members.json"
+              printf '[]\n' > "$roster"
               # train_parents <n>: the run's head and the n - 1 commits under it, first parents
               # only, each with its parents, as JSON.
               train_parents() {
@@ -281,25 +553,92 @@ jobs:
                   jq -nRc '[inputs | split(" ") | map(select(. != "")) | {sha: .[0], parents: .[1:]}]'
               }
               if git fetch --quiet --no-tags --filter=tree:0 --depth=100 origin "$train_head" </dev/null; then
-                # The run's head's history is read down to the first commit the push's head's
-                # history holds, the train's base on main. The merges above that base are the
-                # run's members, one each, and the push's head is a member's squash above the
-                # same base, so the read goes as deep as the run's members are many, not a fixed
-                # 100. From 100, each round doubles both reads, the run's head's and the push's
-                # head's, until they meet, or until TRAIN_HISTORY_LIMIT commits, a train larger
-                # than any landed (a window holds about 220), past which no base is found and the
-                # push gets a run. A deeper fetch of either head also lifts any shallow edge an
-                # earlier fetch left on its line.
+                # A shallow fetch can reach the main base before it reaches a member on the
+                # other side of the staging bridge. Double both histories until the base and
+                # member are visible, or stop at TRAIN_HISTORY_LIMIT and leave the claim unproved.
                 depth=100
                 train_history=$(train_parents "$depth")
-                while ! jq -e --slurpfile main "$HEAD_HISTORY_FILE" \
-                  '[$main[0][].sha] as $on_main | any(.[]; .sha | IN($on_main[]))' <<<"$train_history" >/dev/null &&
-                  [ "$depth" -lt "$TRAIN_HISTORY_LIMIT" ]; do
+                while :; do
+                  train_base=$(jq -r --slurpfile main "$HEAD_HISTORY_FILE" '
+                    ($main[0] | map({key: .sha, value: true}) | from_entries) as $on_main |
+                    first(.[].sha | select($on_main[.])) // empty
+                  ' <<<"$train_history")
+                  if [[ -n "$train_base" ]]; then
+                    if [[ -z "$train_member_head" || $(jq -r .conclusion <<<"$train_run") != success ]]; then
+                      break
+                    fi
+                    git log --first-parent --format='%H%x09%(trailers:key=Train-Run,valueonly,separator=%x7c)%x09%(trailers:key=Train-Member,valueonly,separator=%x7c)' \
+                      "$HEAD_SHA" "^$train_base" |
+                      jq -nRc '
+                        [inputs | split("\t") | if (.[1] | test("^[1-9][0-9]*$")) then
+                          ((.[2] | capture("^#(?<number>[1-9][0-9]*) (?<head>[0-9a-f]{40})$")) + {sha: .[0], run: .[1]}) // null
+                        else null end]
+                      ' > "$RUNNER_TEMP/train-landing-members.json"
+                    # The merge window records its linear staging members in order.
+                    if [[ $(jq -r .event <<<"$train_run") == push ]] &&
+                      jq -e --arg base "$train_base" '
+                        (map(.sha) | index($base)) as $k |
+                        $k > 0 and all(.[0:$k][]; (.parents | length) == 1)
+                      ' <<<"$train_history" >/dev/null; then
+                      git log --first-parent --format='%P%x09%s' "$train_head" "^$train_base" |
+                        jq -nRc '[inputs | split("\t") | .[1] |
+                          capture("^merge bot staging: (?<head>[0-9a-f]{40}) \\(#(?<number>[1-9][0-9]*)\\)$") // null] | reverse' \
+                        > "$RUNNER_TEMP/bot-staged-members.json"
+                      if ! jq -e 'length > 0 and all(.[]; . != null)' "$RUNNER_TEMP/bot-staged-members.json" >/dev/null; then
+                        break
+                      fi
+                      cp "$RUNNER_TEMP/bot-staged-members.json" "$roster"
+                      member_evidence=$(jq -nc --arg base "$train_base" --arg run "$train_run_id" \
+                        --arg member "$train_member_head" \
+                        --slurpfile landing "$RUNNER_TEMP/train-landing-members.json" \
+                        --slurpfile staging "$RUNNER_TEMP/bot-staged-members.json" '
+                          ($landing[0] | reverse) as $landed |
+                          select(any($staging[0][]; .head == $member)) |
+                          {base: $base, member: $member, contiguous:
+                            (($landed | all(.[]; .run == $run)) and
+                             (($landed | map(del(.run, .sha))) == $staging[0][0:($landed | length)]))}
+                        ')
+                      break
+                    fi
+                    if ! jq -e --arg base "$train_base" '
+                      (map(.sha) | index($base)) as $k | any(.[0:$k][]; (.parents | length) > 1)
+                    ' <<<"$train_history" >/dev/null; then
+                      break
+                    fi
+                    git rev-list "$train_head" |
+                      jq -nRc --slurpfile landing "$RUNNER_TEMP/train-landing-members.json" '
+                        ($landing[0] | map(select(. != null) | {key: .head, value: true}) | from_entries) as $claimed |
+                        reduce inputs as $sha ({}; if $claimed[$sha] then .[$sha] = true else . end)
+                      ' > "$RUNNER_TEMP/train-ancestors.json"
+                    member_evidence=$(git log --merges --format=%P "$train_head" "^$train_base" |
+                      jq -nRc --arg base "$train_base" --arg member "$train_member_head" \
+                        --slurpfile landing "$RUNNER_TEMP/train-landing-members.json" \
+                        --slurpfile ancestors "$RUNNER_TEMP/train-ancestors.json" '
+                          [inputs | split(" ") | .[1:][]] as $merged |
+                          ($landing[0] | map(.head)) as $landed |
+                          $ancestors[0] as $tested_ancestry |
+                          select($member | IN($merged[])) |
+                          {base: $base, member: $member, contiguous:
+                            ($landed[0] == $member and ($landed | unique | length) == ($landed | length) and
+                             all($landed[]; $tested_ancestry[(. // "")] == true))}
+                        ')
+                    if [[ -n "$member_evidence" ]]; then
+                      read_hand_members "$train_head" "$train_base" > "$roster"
+                    fi
+                    if [[ -n "$member_evidence" ]] && { jq -e .contiguous <<<"$member_evidence" >/dev/null ||
+                      jq -e 'any(.[]; . == null)' "$RUNNER_TEMP/train-landing-members.json" >/dev/null; }; then
+                      break
+                    fi
+                  fi
+                  [ "$depth" -lt "$TRAIN_HISTORY_LIMIT" ] || break
                   depth=$((depth * 2 > TRAIN_HISTORY_LIMIT ? TRAIN_HISTORY_LIMIT : depth * 2))
                   git fetch --quiet --no-tags --filter=tree:0 --depth="$depth" origin "$train_head" "$HEAD_SHA" </dev/null || break
                   train_history=$(train_parents "$depth")
                   first_parents "$HEAD_SHA" "$depth" > "$HEAD_HISTORY_FILE"
                 done
+                if [[ -n "$member_evidence" && "$member_evidence" != null ]]; then
+                  verify_landing_sequence "$RUNNER_TEMP/train-landing-members.json" "$roster"
+                fi
                 train_ci_ok=$(gh_wait_reset gh api "repos/$GITHUB_REPOSITORY/commits/$train_head/check-runs?check_name=$train_ci_ok_name&filter=all&per_page=100" \
                   --jq "[.check_runs[] | select(.check_suite.id == $train_suite) | {name, conclusion}]")
               fi
@@ -307,8 +646,9 @@ jobs:
               # the 128 KiB Linux takes for one argument.
               printf '%s\n' "$train_history" > "$RUNNER_TEMP/main-bypass-train-history.json"
               jq -n --argjson run "$train_run" --argjson ci_ok "$train_ci_ok" --argjson reads "$train_reads" \
-                --slurpfile history "$RUNNER_TEMP/main-bypass-train-history.json" \
-                '$run + {ciOk: $ci_ok} + $reads + {history: $history[0]} | del(.checkSuiteId, .runAttempt)' > "$TRAIN_RUN_FILE"
+                --argjson member_evidence "${member_evidence:-null}" --slurpfile history "$RUNNER_TEMP/main-bypass-train-history.json" \
+                --argjson prior_runs "$prior_runs" \
+                '$run + {ciOk: $ci_ok} + $reads + {history: $history[0], memberEvidence: $member_evidence, priorRuns: $prior_runs} | del(.checkSuiteId, .runAttempt)' > "$TRAIN_RUN_FILE"
             elif grep -qF '(HTTP 404)' "$RUNNER_TEMP/train-run-read"; then
               cat "$RUNNER_TEMP/train-run-read" >&2
             else
@@ -332,10 +672,33 @@ jobs:
           [ "$decided" -eq 0 ] || exit "$decided"
 
           while read -r act sha; do
-            case $act in dispatch) ;; *) continue ;; esac
-            # GITHUB_TOKEN starts full bypass runs as github-actions[bot]. A job-named
-            # dispatch can run beside them without checking the whole range.
-            # Replaced pending runs can appear as completed/cancelled; never use their heads.
+            [[ "$act" == dispatch ]] || continue
+            printf '%s\n' "$sha" > "$decision"
+          done <<<"$tokens"
+          BYPASS_PROOF
+          if timeout --kill-after=5s "${BYPASS_PROOF_SECONDS:-480}s" \
+            bash --noprofile --norc -eo pipefail "$RUNNER_TEMP/bypass-proof.sh" </dev/null
+          then
+            [[ -s "$decision" ]] || exit 0
+            sha=$(cat "$decision")
+          else
+            proof_status=$?
+            sha=$HEAD_SHA
+            if [[ "$proof_status" == 124 || "$proof_status" == 137 ]]; then
+              reason="the train evidence read timed out"
+            else
+              reason="the train evidence read failed (exit $proof_status)"
+            fi
+            echo "::warning::$reason; dispatching main CI for $sha" >&2
+            printf '\n%s; dispatching main CI for `%s`.\n' "$reason" "$sha" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          # Resolve the range on both dispatch paths. If it cannot be read, leave any
+          # waiting run in place instead of replacing it with a narrower comparison.
+          cat > "$RUNNER_TEMP/bypass-comparison-base.sh" <<'COMPARISON_BASE'
+            source .github/scripts/gh-read.sh
+            sha=$1
+            # GITHUB_TOKEN starts full bypass runs as github-actions[bot]. Replaced
+            # pending runs can appear as completed/cancelled; do not use their heads.
             migration_base=$BASE_SHA
             for ((page = 1; ; page++)); do
               runs=$(gh_wait_reset gh api \
@@ -348,7 +711,6 @@ jobs:
               fi
             done
             if [ -n "$started_head" ] && [ "$started_head" != "$sha" ]; then
-              # Read only the merge-base SHA: the checkout can be too shallow to prove ancestry.
               compare_err="$RUNNER_TEMP/bypass-base-compare"
               if merge_base=$(gh_wait_reset --stderr "$compare_err" gh api \
                 "repos/$GITHUB_REPOSITORY/compare/$started_head...$sha?per_page=1" --jq '.merge_base_commit.sha'); then
@@ -358,13 +720,18 @@ jobs:
                 fi
               else
                 cat "$compare_err" >&2
-                grep -qF '(HTTP 404)' "$compare_err" || exit 1
+                grep -qF "(HTTP 404)" "$compare_err" || exit 1
               fi
             fi
-            gh_wait_reset gh workflow run ci.yaml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f migration-base="$migration_base"
-            echo "::notice::$sha reached $GITHUB_REF_NAME with no passing merge-group ci-ok, ending no passing group's landing, landed by no merge bot and naming no passing run that merged it, so ci.yaml was started on $GITHUB_REF_NAME, whose tip contains it"
-            {
-              echo
-              echo "Started \`ci.yaml\` on \`$GITHUB_REF_NAME\` for commit \`$sha\`, comparing from \`$migration_base\`."
-            } >>"$GITHUB_STEP_SUMMARY"
-          done <<<"$tokens"
+            printf "%s\n" "$migration_base"
+          COMPARISON_BASE
+          migration_base=$(timeout --kill-after=5s 60s bash --noprofile --norc -eo pipefail \
+            "$RUNNER_TEMP/bypass-comparison-base.sh" "$sha" </dev/null) || {
+            code=$?
+            echo "::error::The bypass could not determine the main CI comparison base (exit $code). No waiting run was replaced." >&2
+            exit "$code"
+          }
+          source .github/scripts/gh-read.sh
+          gh_wait_reset gh workflow run ci.yaml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f migration-base="$migration_base"
+          echo "::notice::$sha reached $GITHUB_REF_NAME without a passing queue or train verdict that covers this push, so ci.yaml was started on $GITHUB_REF_NAME"
+          printf '\nStarted `ci.yaml` on `%s` for commit `%s`, comparing from `%s`.\n' "$GITHUB_REF_NAME" "$sha" "$migration_base" >> "$GITHUB_STEP_SUMMARY"

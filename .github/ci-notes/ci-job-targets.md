@@ -54,8 +54,28 @@ There are no workflow-level path filters: every change starts the workflow and t
 A draft pull request runs `gate`, which cancels its older heads' runs and decides `draft`, `pr-title`, which checks no text and runs no lint that decides, and `ci-ok`, and skips `targets`, `build` and the test jobs; `ci-ok` posts `ci-ok (not tested: a draft)`, so no draft leaves a check named `ci-ok`. A label added to or removed from a draft starts the same run as a draft's push: one group holds every run of a head, so a label run that skipped its jobs would cancel the push run and post skipped checks that GitHub counts as passes.
 A pull request that is not a draft runs the cheap checks on each push and on each label added or removed: `gate`, `targets` and `pr-title`, and `build` and the test jobs where [the gate](#the-pull-request-gate) decides `check`; the merge queue or a train runs every required test again before the merge.
 An edit of a pull request's title or body is checked by pr-title.yaml without rerunning CI.
-The push trigger names the merge bot's branches alone (below): the merge queue or the bot's staging tests a tree before it merges, so a push to main starts no run.
-The bypass checker dispatches main with `migration-base` when a push's head has no passing merge-group verdict, ends no passing train group's landing, is not the squash commit of a pull request whose head carries the merge bot's passing `merge-bot` check, and is not a member's squash whose `Train-Run: <run id>` and `Train-Member: #<pull request> <member head sha>` trailers name a passing group-route run of `ci.yaml` that merged that member head (`.github/scripts/main-bypass-check.sh`).
+The push trigger names the merge bot's staging branches alone; `ci.yaml` does not run on a push to `main`.
+The bypass checker dispatches main with `migration-base` for an unverified push.
+For a named `Train-Run`, GitHub's merge record must verify the `Train-Member` and the group run must pass.
+Each hand-train squash since the base must claim a distinct member in the tested head's ancestry, which can include an earlier group.
+Bot squashes must match the staging run's recorded member prefix in order.
+The check reads merge window subjects in the form `merge bot staging: <full head> (#<PR number>)`.
+An abbreviated head cannot establish a member match.
+The hand train writes these trailers, and the merge bot writes the same pair at cutover.
+A trailer-free bot squash or stack follows the direct-merge path unless the queue or group tree already proves it tested.
+An interrupted group's verified members wait for the group's last landing when its staged member list is known.
+GitHub's merge records determine which staged pull requests have landed on main.
+The final-member check does not require those earlier commits to have train trailers.
+A member is pending only if it is open against main at its tested head, or its merge is proved later on main's first-parent history.
+The extra main-history read uses its own shallow repository and stops at 3,200 commits.
+A merge outside the history the workflow can prove cannot defer CI.
+A pull request closed without merging is removed from the members the group waits for.
+An off-main merge cannot defer main CI.
+The last verified landing reuses the passing run if its tree matches, even when the landing sequence was interrupted. Otherwise it dispatches main CI.
+An unproved landing does not use the named run to skip main CI.
+If a group stops early, the next train dispatches unless it tested from that main tip.
+If the train evidence cannot be read or the proof reaches its eight-minute deadline, the bypass logs why and proceeds to the comparison-base lookup.
+The release check tests tree equality separately: it does not infer that every member's squash has the group's tested tree.
 The daily schedule tests main's tip, including tests no recent change reached, and runs the daily cache comparison.
 A schedule uses `ci-schedule-<run id>` as its concurrency group so it cannot replace a pending bypass dispatch at the same commit.
 
@@ -326,6 +346,9 @@ It needs no selection artifact or job output; the report does not delay selectio
 A main dispatch must supply `migration-base`.
 The bypass checker uses the newest started full bypass run's head if it is an ancestor of the push's head, or the commit before the push otherwise.
 Queued and cancelled runs do not count, so the next run's range includes the commits of a replaced run.
+The bypass makes that lookup even when train evidence fails.
+If the compare API cannot find the earlier head (HTTP 404), the bypass logs it and uses the push base.
+On other lookup failures or a timeout, it fails the job without replacing a waiting run.
 The clone gate reads the same `inputs.migration-base` from the event payload.
 Each leg exports the result as `LEGION_BASE_SHA` and points origin/main there for tests that read that ref.
 A leg chooses no base of its own: `ci-leg.sh validate` checks that `base.txt`'s commit is in the leg's checkout and is an ancestor of the leg's HEAD, and fails the leg by name otherwise.

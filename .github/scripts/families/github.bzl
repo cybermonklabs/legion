@@ -156,6 +156,8 @@ def github_targets():
     harness_test(
         name = "main_bypass_check_test",
         src = "main-bypass-check.test.sh",
+        parts = "--list-parts",
+        shard_count = 2,
         data = native.glob(["testdata/main-bypass-check/**"]) + [
             "ci-route.sh",
             "gh-read.sh",

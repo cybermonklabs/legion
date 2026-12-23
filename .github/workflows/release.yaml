@@ -37,20 +37,22 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 # GOPROXY's `|` falls through to direct after any error, where `,` does only after a 404 or a 410,
 # and go.sum still checks what direct serves.
 on:
-  push:
-    branches: [main]
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
-    branches: ['automation/merge-bot/**', 'gh-readonly-queue/main/**']
   workflow_dispatch:
     inputs:
       request_id:
         description: The id `legion gh` gives a dispatch; leave empty for a manual run
         type: string
         default: ""
-      ci_run_id:
-        description: Actions run id of the full CI run relaying completion; leave empty otherwise
+      expected_sha:
+        description: Exact tested SHA from release-admission.yaml; leave empty for manual runs
+        type: string
+        default: ""
+      main_ci_run_id:
+        description: Main CI completion run ID from release-admission.yaml
+        type: string
+        default: ""
+      main_ci_attempt:
+        description: Main CI completion attempt from release-admission.yaml
         type: string
         default: ""
 
@@ -59,14 +61,8 @@ permissions: {}
 concurrency:
   group: >-
     ${{ github.ref == 'refs/heads/main' &&
-        (github.event_name != 'workflow_run' ||
-         (github.event.workflow_run.path == '.github/workflows/ci.yaml' &&
-          github.event.workflow_run.head_repository.full_name == github.repository &&
-          github.event.workflow_run.conclusion == 'success' &&
-          ((github.event.workflow_run.event == 'push' &&
-            startsWith(github.event.workflow_run.head_branch, 'automation/merge-bot/')) ||
-           (github.event.workflow_run.event == 'merge_group' &&
-            startsWith(github.event.workflow_run.head_branch, 'gh-readonly-queue/main/'))))) &&
+        (inputs.expected_sha == '' ||
+         (github.actor == 'github-actions[bot]' && inputs.expected_sha == github.sha)) &&
         'release-production' || format('release-ignored-{0}', github.run_id) }}
   cancel-in-progress: false
 
@@ -151,21 +147,31 @@ env:
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
+  stale_dispatch:
+    if: inputs.expected_sha != '' && github.actor == 'github-actions[bot]' && inputs.expected_sha != github.sha
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 2
+    permissions: {}
+    cache-mode: none
+    steps:
+      - name: Explain why the tested source did not enter production
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          printf 'Main moved before release dispatch: expected `%s`, received `%s`. No release queued.\n' \
+            "$EXPECTED_SHA" "$GITHUB_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+
   # A release is cut only from a main commit whose tree a passing CI run tested.
   # why: .github/scripts/release-tree-check.sh
   tree_tested:
     uses: ./.github/workflows/release-tree-tested.yaml
     with:
       relevant: >-
-        ${{ github.event_name != 'workflow_run' ||
-            (github.event.workflow_run.path == '.github/workflows/ci.yaml' &&
-             github.event.workflow_run.head_repository.full_name == github.repository &&
-             github.event.workflow_run.conclusion == 'success' &&
-             ((github.event.workflow_run.event == 'push' &&
-               startsWith(github.event.workflow_run.head_branch, 'automation/merge-bot/')) ||
-              (github.event.workflow_run.event == 'merge_group' &&
-               startsWith(github.event.workflow_run.head_branch, 'gh-readonly-queue/main/')))) }}
-      ci_run_id: ${{ inputs.ci_run_id }}
+        ${{ inputs.expected_sha == '' ||
+            (github.actor == 'github-actions[bot]' && inputs.expected_sha == github.sha) }}
+      main_ci_run_id: ${{ inputs.main_ci_run_id }}
+      main_ci_attempt: ${{ inputs.main_ci_attempt }}
     permissions:
       actions: read
       checks: read

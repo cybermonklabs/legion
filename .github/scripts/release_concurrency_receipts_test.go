@@ -24,6 +24,13 @@ case "${1-} ${2-}" in
     [[ $# = 9 && $3 =~ ^[0-9]+$ && $4 = --repo && $5 = "$GITHUB_REPOSITORY" &&
        $6 = -n && $7 = event-fields && $8 = -D && -n $9 ]] || reject "unrecorded command: $request"
     key="fields:$3" dir=$9 ;;
+  'workflow run')
+    [[ $# = 13 && $3 = release.yaml && $4 = --repo && $5 = "$GITHUB_REPOSITORY" &&
+       $6 = --ref && $7 = main && $8 = -f && $9 =~ ^expected_sha=([0-9a-f]{40})$ &&
+       ${10} = -f && ${11} =~ ^main_ci_run_id=[0-9]*$ &&
+       ${12} = -f && ${13} =~ ^main_ci_attempt=[0-9]*$ ]] || reject "unrecorded dispatch: $request"
+    printf 'dispatch:%s:%s:%s\n' "${9#*=}" "${11#*=}" "${13#*=}" >> "$GH_TRACE"
+    exit 0 ;;
   *)
     [[ ${1-} = api ]] || reject "unrecorded command: $request"
     shift
@@ -114,6 +121,7 @@ func newGitReceipts(t *testing.T, w workflows) gitReceipts {
 		"PATH": bin + ":/usr/bin:/bin", "HOME": home, "LANG": "C", "GIT_CONFIG_NOSYSTEM": "1", "GIT_ALLOW_PROTOCOL": "file",
 		"GITHUB_WORKSPACE": dir, "GITHUB_REPOSITORY": repository, "GITHUB_REPOSITORY_OWNER": "cybermonklabs",
 		"GITHUB_OUTPUT": filepath.Join(dir, "output"), "TMPDIR": dir, "GH_RECORDS": api, "GH_TRACE": trace,
+		"GITHUB_STEP_SUMMARY":   filepath.Join(dir, "summary"),
 		"RELEASE_TREE_CHECK_GH": gh,
 	}}
 	r.git(t, "init", "-q", "-b", "main")
@@ -254,6 +262,7 @@ type gateEvidence struct {
 	untestedTip, failedBypass, foreignBypass bool
 	nativeSuite                              string
 	finished, marker, bypassInputs           object
+	mainCIFields, mainCIRun                  object
 }
 
 func checkRow(suite int64, conclusion string) object {
@@ -284,9 +293,11 @@ func (r gitReceipts) records(t *testing.T, commit string, evidence gateEvidence)
 	addTree(staged, landed, 1002, "success")
 	inputs := evidence.bypassInputs
 	if inputs == nil {
-		inputs = object{}
+		inputs = object{"migration-base": r.seed}
 	}
-	records := object{fmt.Sprintf("fields:%d", bypassCI.id): object{"inputs": inputs}}
+	fields := object{"event_name": "workflow_dispatch", "sha": r.older, "ref": "refs/heads/main", "inputs": inputs}
+	maps.Copy(fields, evidence.mainCIFields)
+	records := object{fmt.Sprintf("fields:%d", bypassCI.id): fields}
 	if evidence.nativeSuite != "" {
 		row := nativeCI.at(r.newest).payload()
 		row["check_suite_id"], row["run_attempt"] = nativeCISuite, 1
@@ -311,16 +322,12 @@ func (r gitReceipts) records(t *testing.T, commit string, evidence gateEvidence)
 	for sha, runs := range checks {
 		records["checks:"+sha] = object{"check_runs": runs}
 	}
-	for _, source := range []recordedRun{bypassCI, bypassCancelled} {
-		run := source.at(r.older).payload()
-		run["status"], run["run_attempt"] = "completed", 1
-		run["repository"], run["actor"] = object{"full_name": repository}, object{"login": "github-actions[bot]"}
-		run["check_suite_id"] = 1001
-		if source.id == bypassCancelled.id {
-			run["check_suite_id"] = 1004
-		}
-		records[fmt.Sprintf("run:%d", source.id)] = run
-	}
+	run := bypassCI.at(r.older).payload()
+	run["status"], run["run_attempt"] = "completed", 1
+	run["repository"], run["actor"] = object{"full_name": repository}, object{"login": "github-actions[bot]"}
+	run["check_suite_id"] = 1001
+	maps.Copy(run, evidence.mainCIRun)
+	records[fmt.Sprintf("run:%d", bypassCI.id)] = run
 	finished := []object{}
 	if evidence.finished != nil {
 		finished = append(finished, evidence.finished)
@@ -366,7 +373,11 @@ func (r gitReceipts) preflight(t *testing.T, commit string, root object, evidenc
 		"GITHUB_EVENT_NAME": expressionText(github["event_name"]), "GITHUB_RUN_ID": expressionText(github["run_id"])}
 	doc := r.w.docs[treeGateFile]
 	job := jobNamed(t, doc, "check")
-	_, caller := oneCall(t, r.w.docs[packagesFile], treeGateFile)
+	file := packagesFile
+	if github["event_name"] != "workflow_dispatch" {
+		file = arrivalFile
+	}
+	_, caller := oneCall(t, r.w.docs[file], treeGateFile)
 	inputs := workflowInputs(t, doc.On["workflow_call"].Inputs, caller.With, root)
 	steps := object{}
 	ctx := with(with(root, "inputs", inputs), "steps", steps)
@@ -400,4 +411,34 @@ func (r gitReceipts) preflight(t *testing.T, commit string, root object, evidenc
 		outputs[key] = interpolate(t, value.Value, e)
 	}
 	return &decision{status: "success", outputs: outputs, steps: observed}
+}
+
+// Replay the real relay command. The GitHub substitute records the requested inputs; the
+// caller supplies the SHA GitHub would resolve main to when creating the dispatch.
+func (r gitReceipts) admitted(t *testing.T, ctx object, d *decision, id int64, receiving string) (slot, object) {
+	t.Helper()
+	doc := r.w.docs[arrivalFile]
+	if !receives(t, doc, ctx) {
+		return slot{}, nil
+	}
+	want(t, "arrival workflow does not take the production slot", readSlot(t, doc.Concurrency, ctx), slot{})
+	job := jobNamed(t, doc, "relay")
+	pinCtx := with(ctx, "needs", object{"tree_tested": d.context()})
+	want(t, "relay job does not take the production slot", readSlot(t, job.Concurrency, pinCtx), slot{})
+	if !jobEnabled(t, job, pinCtx) {
+		return slot{}, nil
+	}
+	step := oneStep(t, job, "release dispatch", func(step workflowStep) bool { return step.Run != "" })
+	source := expressionText(ctx["github"].(object)["sha"])
+	r.shellStep(t, step, source, true, nil, pinCtx)
+	trace := r.trace(t)
+	if len(trace) == 0 {
+		t.Fatal("relay ran without a dispatch receipt")
+	}
+	dispatch := strings.Split(trace[len(trace)-1], ":")
+	if len(dispatch) != 4 || dispatch[0] != "dispatch" {
+		t.Fatalf("no dispatch receipt in %v", trace)
+	}
+	return r.w.productionSlot(t, finalDispatch.at(receiving).as(id, "workflow_dispatch"), nil,
+		object{"expected_sha": dispatch[1], "main_ci_run_id": dispatch[2], "main_ci_attempt": dispatch[3]})
 }

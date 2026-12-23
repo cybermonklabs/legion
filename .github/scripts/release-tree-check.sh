@@ -4,14 +4,18 @@
 #
 # Staging and dispatch runs are matched by tree, not commit, because a tested group lands on main
 # as new squash commits, not as the commit its run tested.
+# A single Train-Run claim can qualify through its named run's tested tree.
+# If it does not, or the claim is split or invalid, only passing full main CI
+# on the receiving commit itself can qualify it.
 #
 # A dispatch's inputs are read from its event-fields artifact because no field the runs API serves
-# records its route, and a dispatch that named a job or two-builds-previous ran part of CI while
-# its ci-ok could still pass.
+# records its route. A named job, release comparison or deep formal-models
+# comparison can show a passing check without running the full suite.
 #
 # Under force-march/ the account of every attempt is read because each test job's `if:` and
 # ci-ok's read the account that started their attempt, so another account's re-run can skip a
 # failed leg that a later train attempt's ci-ok passes over; no job's `if:` reads it on main.
+# For any rerun the latest jobs must also account for successful test legs.
 #
 # The branch is compared exactly because ci.yaml's conditions ignore case and would read
 # Force-March/x as the train.
@@ -41,24 +45,50 @@ else
   _gh() { gh_wait_reset gh "$@"; }
 fi
 
+train_landing_claim() {
+  git show -s --format=%B "$1" |
+    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C / interpret-trailers --parse --no-divider |
+    jq -nRr '
+      [inputs] as $trailers |
+      [$trailers[] | select(test("^Train-Run:"; "i"))] as $runs |
+      [$trailers[] | select(test("^Train-Member:"; "i"))] as $members |
+      if ($runs + $members | length) == 0 then "none"
+      elif ($runs | length) == 1 and ($members | length) == 1 and
+        ($members[0] | test("^Train-Member: #[1-9][0-9]* [0-9a-f]{40}$")) then
+        ($runs[0] | capture("^Train-Run: (?<id>[1-9][0-9]*)$").id) // "direct"
+      else "direct" end'
+}
+
 # latest_attempt_miss <run id> <run attempt>: prints why a run does not count by its attempts, or
 # nothing when it has one attempt or its latest attempt passed every test job.
 latest_attempt_miss() {
-  local id=$1 attempts=$2 test_jobs
+  local id=$1 attempts=$2 jobs job class route
+  local -a test_jobs=()
   if ! [[ $attempts =~ ^[1-9][0-9]{0,3}$ ]]; then
     echo "has no attempt count to read"
   elif [ "$attempts" != 1 ]; then
-    if ! test_jobs=$(_gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?filter=latest&per_page=100" \
-      --jq '.jobs[] | select(.name | test("^test-(arm64|x86_64|browser)( |$)")) | {name, conclusion}'); then
+    if ! jobs=$(_gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?filter=latest&per_page=100" \
+      --jq '.jobs[] | {name, conclusion}') ||
+      ! jobs=$(jq -c '{name, conclusion, class: (.name | sub(" \\(.*\\)$"; ""))}' <<<"$jobs" 2>/dev/null); then
       echo "has $attempts attempts, and the jobs of its latest attempt could not be read"
     else
+      while IFS= read -r job; do
+        [[ -n "$job" ]] || continue
+        class=$(jq -r .class <<<"$job")
+        route=$(GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REF=refs/heads/release-tree-check \
+          GITHUB_TRIGGERING_ACTOR='' CI_JOB="$class" TWO_BUILDS_PREVIOUS='' \
+          "$script_dir/ci-route.sh" 2>/dev/null) || route=''
+        if [[ "$route" == named ]]; then
+          test_jobs+=("$job")
+        fi
+      done <<<"$jobs"
       jq -rs --arg attempts "$attempts" '
         if length == 0 then "has \($attempts) attempts, and its latest attempt lists no test job"
         else map(select(.conclusion != "success"))
           | if length == 0 then empty
             else "has \($attempts) attempts, and in its latest attempt \(map("\(.name) concluded \(.conclusion // "nothing yet")") | join(", "))"
             end
-        end' <<<"$test_jobs" 2>/dev/null || echo "has $attempts attempts, and the jobs of its latest attempt could not be read"
+        end' < <(printf '%s\n' "${test_jobs[@]}") 2>/dev/null || echo "has $attempts attempts, and the jobs of its latest attempt could not be read"
     fi
   fi
 }
@@ -92,26 +122,63 @@ COMMIT_TREE=${COMMIT_TREE:-$(git rev-parse --verify "$COMMIT_SHA^{tree}")}
 [[ $COMMIT_TREE =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || { echo "::error::COMMIT_TREE is no whole tree id: $COMMIT_TREE" >&2; exit 2; }
 
 echo "tree of $COMMIT_SHA is $COMMIT_TREE" >&2
+claim=none
+if [[ $resolve_main == true ]]; then
+  claim=$(train_landing_claim "$COMMIT_SHA")
+fi
 
 # The workflow-scoped endpoint identifies CI.
 since=$(date -u -d '3 days ago' +%F)
 tested=false
 fields_dir=$(mktemp -d)
 trap 'rm -rf "$fields_dir"' EXIT
-for event in merge_group push workflow_dispatch; do
-  if [[ "$event" == merge_group ]]; then
-    query="head_sha=$COMMIT_SHA"
-    match=".head_sha == \"$COMMIT_SHA\""
+case $claim in
+  none) sources=(merge_group push workflow_dispatch) ;;
+  direct) sources=(workflow_dispatch) ;;
+  *) sources=(named workflow_dispatch) ;;
+esac
+run_fields='{id, headBranch: .head_branch, headSha: .head_sha,
+  checkSuiteId: .check_suite_id, runAttempt: .run_attempt}'
+for source in "${sources[@]}"; do
+  event=$source
+  if [[ "$source" == named ]]; then
+    if named_run=$(_gh api "repos/$GITHUB_REPOSITORY/actions/runs/$claim" 2>"$fields_dir/named-run.err"); then
+      cat "$fields_dir/named-run.err" >&2
+    else
+      lookup_status=$?
+      cat "$fields_dir/named-run.err" >&2
+      [[ $(<"$fields_dir/named-run.err") == *"(HTTP 404)"* ]] || exit "$lookup_status"
+      continue
+    fi
+    event=$(jq -r --arg id "$claim" --arg tree "$COMMIT_TREE" '
+      select((.id | tostring) == $id and .path == ".github/workflows/ci.yaml" and
+        .status == "completed" and .conclusion == "success" and
+        .head_commit.tree_id == $tree and
+        ((.event == "push" and ((.head_branch // "") | startswith("automation/merge-bot/"))) or
+         (.event == "workflow_dispatch" and ((.head_branch // "") | startswith("force-march/"))))) |
+      .event' <<<"$named_run")
+    if [[ -z "$event" ]]; then
+      printf 'named CI run %s is not a successful group run on this tree\n' "$claim" >&2
+      continue
+    fi
+    listed=$(jq -c "$run_fields" <<<"$named_run")
   else
-    query="created=>=$since"
-    match=".head_commit.tree_id == \"$COMMIT_TREE\""
+    if [[ "$claim" != none ]]; then
+      # A split or invalid claim must not borrow another branch or commit's run.
+      query="head_sha=$COMMIT_SHA"
+      match=".head_branch == \"main\" and .head_sha == \"$COMMIT_SHA\" and .head_commit.tree_id == \"$COMMIT_TREE\""
+    elif [[ "$event" == merge_group ]]; then
+      query="head_sha=$COMMIT_SHA"
+      match=".head_sha == \"$COMMIT_SHA\""
+    else
+      query="created=>=$since"
+      match=".head_commit.tree_id == \"$COMMIT_TREE\""
+    fi
+    listed=$(_gh api --paginate \
+      "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yaml/runs?event=$event&status=success&$query&per_page=100" \
+      --jq ".workflow_runs[] | select(.event == \"$event\" and .conclusion == \"success\" and $match) | $run_fields")
+    listed=$(jq -c . <<<"$listed")
   fi
-  listed=$(_gh api --paginate \
-    "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yaml/runs?event=$event&status=success&$query&per_page=100" \
-    --jq ".workflow_runs[] | select(.event == \"$event\" and .conclusion == \"success\" and $match) |
-      {id, headBranch: .head_branch, headSha: .head_sha, checkSuiteId: .check_suite_id,
-       runAttempt: .run_attempt}")
-  listed=$(jq -c . <<<"$listed")
   while IFS= read -r run; do
     [ -n "$run" ] || continue
     id=$(jq -r .id <<<"$run")
@@ -136,15 +203,17 @@ for event in merge_group push workflow_dispatch; do
         elif (.job // "") != "" then "was dispatched with job \(.job), which runs one job alone"
         elif (.["two-builds-previous"] // "") != "" then
           "was dispatched with two-builds-previous \(.["two-builds-previous"]), which runs the release comparison alone"
+        elif (.["formal-models-deep"] // "false" | tostring) != "false" then
+          "was dispatched with formal-models-deep, which runs formal models alone"
         else empty end' <<<"${inputs:-null}")
       if [ -n "$why" ]; then
         echo "run $id on $branch $why: not counted" >&2
         continue
       fi
     fi
+    why=''
+    attempts=$(jq -r '.runAttempt // ""' <<<"$run")
     if [[ "$event" == workflow_dispatch && "$branch" != main ]]; then
-      why=''
-      attempts=$(jq -r '.runAttempt // ""' <<<"$run")
       if [[ $attempts =~ ^[1-9][0-9]{0,3}$ ]]; then
         for ((n = 1; n <= attempts; n++)); do
           account=$(_gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/attempts/$n" \
@@ -165,12 +234,12 @@ for event in merge_group push workflow_dispatch; do
       else
         why="has no attempt count to read"
       fi
-      if [ -n "$why" ]; then
-        echo "run $id on $branch $why: not counted" >&2
-        continue
-      fi
     fi
-    why=$(latest_attempt_miss "$id" "$(jq -r '.runAttempt // ""' <<<"$run")")
+    if [ -n "$why" ]; then
+      echo "run $id on $branch $why: not counted" >&2
+      continue
+    fi
+    why=$(latest_attempt_miss "$id" "$attempts")
     if [ -n "$why" ]; then
       echo "run $id on $branch $why: not counted" >&2
       continue
@@ -180,7 +249,7 @@ for event in merge_group push workflow_dispatch; do
       --jq ".check_runs[] | select(.check_suite.id == $suite and .name == \"$ci_ok_name\" and .conclusion == \"success\") | true")
     if [[ -n "$ci_ok" ]]; then
       tested=true
-      printf 'tested by %s CI run %s on %s\n' "$event" "$(jq -r .id <<<"$run")" "$branch" >&2
+      printf 'tested by %s CI run %s on %s\n' "$event" "$id" "$branch" >&2
       break 2
     fi
   done <<<"$listed"

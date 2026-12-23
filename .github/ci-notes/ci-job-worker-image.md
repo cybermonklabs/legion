@@ -14,9 +14,10 @@ four build arguments and no push, tagged `x86_64`.
 It is also tagged `requires-network` (and `no-sandbox`), which makes it `external`, so Bazel never serves its result from the cache.
 A `test-x86_64` leg builds it in every merge group, train and daily run, and on a dispatch of `main` or of `test-x86_64`, whatever the change, and never on a pull request, which leaves out every `external` test ([the pull-request selection](ci-job-targets.md#the-pull-request-selection)).
 The Dockerfile probes the image it built and then scans the completed filesystem for browser payloads.
-ci.yaml no longer calls worker-image.yaml: that workflow is the publishing build, which
-`release.yaml` calls on a push to main and a dispatch of worker-image.yaml runs on any branch, and
-neither ci.yaml route pushes or attests an image.
+`worker-image.yaml` is the publishing build.
+Release Packages calls it for an admitted main commit.
+A dispatch of `worker-image.yaml` itself can run on any branch.
+Neither CI route pushes or attests an image.
 
 The final probe runs the image's own `legion`, both Oh My Pi plugins and the Claude lane.
 A change that breaks any of them fails the leg that built it, and with it ci-ok, before it merges.
@@ -156,8 +157,8 @@ main's build.
 worker-image.yaml's push and its Record digest step require `inputs.publish`, and the `attest` job
 requires the same term alongside its build-result and `skip_attest` terms. Its callers keep the
 default true and push, or keep the image their commit's tag names, and attest only a digest they
-built and pushed: release.yaml's two calls, on a push to main or a dispatch of release.yaml, and a
-dispatch of worker-image.yaml itself, of main or of a branch. A dispatch with `publish: false`
+built and pushed: Release Packages' two calls, and a dispatch of `worker-image.yaml` itself,
+on main or another branch. A dispatch with `publish: false`
 builds and probes and pushes nothing.
 
 ## Why the build is grouped by commit and never cancelled
@@ -182,7 +183,7 @@ A probe pushes nothing and skips the kept step, so no build of its commit needs 
 In the commit's group it would hold a release build of the same commit behind it, or take that build's pending place.
 A probe's dispatch is titled `Worker Image probe` by the workflow's `run-name`, and `.github/scripts/dispatch-worker-image.sh` leaves a run of that title out: a probe that succeeded pushed no image for the kind proof to read.
 
-Two runs of one commit do share a group: release.yaml's build on a push to main, and a publishing
+Two runs of one commit do share a group: a Release Packages build, and a publishing
 dispatch of worker-image.yaml at that same commit. Such a dispatch at a commit another run is
 building waits for that build, and then keeps the image that build pushed without reading
 attestations or labels and without adding an attestation
@@ -344,7 +345,7 @@ Run 37187574912 confirmed the metadata logging even with `provenance: false` and
 The layer cache is the GitHub Actions cache under the image's own `worker-image` scope.
 The Envoy listener's build (`release-envoy-listener.yaml`, the default scope) therefore never replaces its index.
 Every build reads it, but only a build on main writes it.
-`release.yaml` calls this workflow on main pushes.
+Release Packages calls this workflow for admitted main commits.
 Off main, `cache-to` is empty, which passes no `--cache-to`.
 
 A branch's build, a dispatch of worker-image.yaml off main, reads the entries main wrote and writes none.
@@ -440,7 +441,7 @@ The proof job's `if:` is `!cancelled() && needs.select.result == 'success' && (n
 Every other proof skips that job and runs as it did, and a failure or a cancellation of that job holds the kind proof back, so it never starts on an image that no successful `build` job of its commit built.
 
 Only a row that is `dispatch_only` may carry the key, and the selector refuses it on any other row.
-The nightly runs main's head, passes over every `dispatch_only` row and builds no worker image; main's head may have no image yet, because release.yaml's automatic builds depend on the push's paths.
+The nightly runs main's head, passes over every `dispatch_only` row and builds no worker image; main's head may have no image until Release Packages admits it and detects a change to the image's inputs.
 
 Before it dispatches, the script reads worker-image.yaml's runs with `event=workflow_dispatch` and `head_sha=$SHA`, every page (`--paginate`, `per_page=100`), through `.github/scripts/gh-read.sh#gh_read`.
 Before selecting a reusable run, `.github/scripts/workflow-run-pages.jq` checks that every page gives the same nonnegative integer `total_count`, that the distinct run IDs account for that count, and that no ID occurs twice.

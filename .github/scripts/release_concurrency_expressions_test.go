@@ -15,7 +15,7 @@ type object = map[string]any
 
 var (
 	exprLex         = regexp.MustCompile(`^(?:('(?:[^']|'')*')|(-?(?:0[xX][0-9a-fA-F]+|[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?))|([A-Za-z_][A-Za-z0-9_-]*)|(==|!=|&&|\|\||<=|>=|[!<>()\[\],.]))`)
-	modelledContext = regexp.MustCompile(`(?i)^(?:github\.(?:event_name|ref|ref_name|sha|run_id|repository|workflow|actor|token|event\.(?:action|repository\.default_branch|workflow_run\.(?:id|path|event|head_branch|head_sha|conclusion|head_repository\.full_name)))|inputs\.[\w-]+|(?:needs|steps|jobs)\.[\w-]+\.(?:result|outcome|outputs(?:\.[\w-]+)?))$`)
+	modelledContext = regexp.MustCompile(`(?i)^(?:github\.(?:event_name|ref|ref_name|sha|run_id|repository|workflow|actor|token|event\.(?:action|repository\.default_branch|workflow_run\.(?:id|run_attempt|path|event|head_branch|head_sha|conclusion|head_repository\.full_name)))|inputs\.[\w-]+|(?:needs|steps|jobs)\.[\w-]+\.(?:result|outcome|outputs(?:\.[\w-]+)?))$`)
 	numericText     = regexp.MustCompile(`^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$`)
 	formatPart      = regexp.MustCompile(`\{\{|\}\}|\{([0-9]+)\}|[{}]`)
 )
@@ -468,7 +468,7 @@ func condition(t *testing.T, raw any, e evaluator) bool {
 func checkReplayExpressions(t *testing.T) {
 	e := evaluator{context: object{
 		"github": object{"ref": "refs/heads/main", "run_id": "42"},
-		"steps":  object{"relay": object{"outputs": object{}}},
+		"steps":  object{"pin": object{"outputs": object{}}},
 	}, failed: true}
 	for _, tc := range []struct {
 		expression string
@@ -477,7 +477,7 @@ func checkReplayExpressions(t *testing.T) {
 		{`github['REF'] == 'REFS/HEADS/MAIN' && format('release-{{{0}}}', github.run_id) || 'nope'`, "release-{42}"},
 		{`fromJSON(toJSON(fromJSON('[{"name":"Build"}]')))[0].name`, "Build"},
 		{`contains(fromJSON('["Build","Test"]'), 'test') && startsWith(123, '12')`, true},
-		{`false == '0' && 2 >= '2' && 'b' > 'A' && steps.relay.outputs.match == ''`, true},
+		{`false == '0' && 2 >= '2' && 'b' > 'A' && steps.pin.outputs.release_sha == ''`, true},
 		{`always() && failure() && !success() && !cancelled()`, true},
 	} {
 		got, _, err := e.evaluate(tc.expression)

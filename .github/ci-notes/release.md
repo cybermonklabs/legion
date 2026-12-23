@@ -14,6 +14,18 @@ Every job declares its own permissions; nothing runs under this
 workflow-level default, so it stays empty rather than becoming an unreviewed grant to a job
 added later with no block of its own.
 
+`tree_tested` pins the receiving `main` commit, not the current branch tip or the commit CI checked out.
+The hand-operated merge train tests pull requests together, then writes `Train-Run` and `Train-Member` on each squash.
+At cutover the Dispatch merge bot must write the same pair, naming its staging push CI run and the squashed member.
+Without the pair the release check cannot bind the squash to that specific run.
+
+A single named group run must have passed with its own `ci-ok` and tested the exact receiving tree.
+This is a tree check, not a check that the squash was last: if a group lands trees `X`, `Y`, `X` and tested `X`, both `X` commits qualify and `Y` does not.
+The main bypass check decides separately whether the train tested the pull request and whether to dispatch main CI.
+A stale, split, or unmatched claim cannot borrow a same-tree result from another commit.
+Full CI on `main` at the receiving commit can supply the proof even when the named run tested a different tree.
+The release check never combines partial runs.
+
 Each package is built by a build job of its own and published by the one publish job. A build job
 versions, installs, packs, builds and tests: it runs the dependencies' code and every third-party
 module it links, so it holds no write scope and no secret, uploads what it made as an artifact,
@@ -56,9 +68,15 @@ read through its empty outputs. check-release-credentials.sh rule 5 pins it.
 
 ## Why a run a newer one replaces loses nothing
 
-Only one run at a time by design, and a pending run GitHub replaces with a newer one loses
-nothing: each build releases every commit in its package's paths since that package's last tag,
-not this run's commit alone, so the next run releases every commit a replaced run would have.
+`release-admission.yaml` receives main pushes and qualifying CI completions without taking the production slot.
+Only an admitted arrival dispatches `release.yaml`.
+GitHub resolves `main` when it creates the dispatch; a moved tip cannot take the production slot or borrow the older tree's verdict.
+Release Packages reports both SHAs when that happens.
+
+The queue has one running production release and one pending release.
+An admitted replacement releases all changes in each package's paths since the last tag.
+The next tested arrival can release after a refused dispatch.
+An operator can also rerun an existing release at its original commit, or dispatch again at the current tested tip.
 
 ## What the version argument lists are, and the Envoy plugin's own
 

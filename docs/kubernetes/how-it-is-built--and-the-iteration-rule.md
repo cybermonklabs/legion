@@ -64,10 +64,16 @@ In a `release.yaml` run, `--failed` keeps the build jobs' recorded outputs, and 
 npm reuses a published version, the tag step accepts its own tag, and the release step reuses a published release.
 A dispatch or whole-run rerun skips builds only if a different run completed all three publishers for the exact same commit.
 A rerun cannot use its own earlier attempt as that receipt, so it can repeat builds; the worker-image job can still reuse an already attested digest.
-`release.yaml`'s production arrivals share one `release-production` concurrency group, which holds one running and one pending run; a newer arrival replaces the pending one.
+`release-admission.yaml` checks a main push or a qualifying CI completion before it dispatches Release Packages.
+`release.yaml` holds one running and one pending production release in `release-production`.
+An untested push cannot replace the pending release.
+If the automatic dispatch receives a different commit from the one admission checked, it reports both commit IDs and stays out of the production group.
 To release the commit of a replaced run, rerun it with `gh run rerun <run-id>`, which keeps its source commit.
-Its tree check (`.github/scripts/release-tree-check.sh`) counts a successful `ci.yaml` run with a passing `ci-ok` in its own check suite (`ci-ok (dispatch)` for a dispatch under `force-march/`): a merge-group run whose head is the commit, or a push or dispatch run whose head's tree is the commit's tree and that was created on or after the UTC date three days before the check.
-A dispatch run counts only on `main` or under `force-march/`, only when its event-fields artifact names no `job` and no `two-builds-previous`, and under `force-march/` only when `ci-route.sh` routes the account of every attempt as the train.
+The tree check counts only a passing `ci-ok` in the CI run's own check suite.
+A single `Train-Run` claim can use a successful group run that tested the receiving commit's exact tree.
+Full main CI at that commit can also qualify it, including when the claim is stale or names split runs.
+On other arrivals, the check can use the merge-group run at the receiving commit or a successful push or dispatch that tested its tree within the lookback window.
+A dispatch counts only when it ran full main or train CI, not a named job, release comparison, or deep formal-model comparison.
 
 The build has no prerequisites outside this repository.
 After the first push there is one human action:

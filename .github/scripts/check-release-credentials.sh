@@ -37,12 +37,12 @@
 # 3. Every `actions/checkout` (its owner and repository compared lower-cased, as GitHub resolves
 #    them) sets `persist-credentials: false` (the boolean), so no token is left in the checkout for
 #    a later step.
-# 4. Main pushes, relevant CI completions and main dispatches share one production queue. The
-#    packages workflow calls both other publishers with the successful intake's pin,
-#    only their existing scopes, and exactly the release Environment secrets their jobs read,
-#    each passed by its own name (an Environment secret a call does not pass is an empty string
-#    in the called job). The separate intake can read main and CI, never an
-#    Environment, secret, triggering checkout, cache or artifact.
+# 4. Automatic arrivals prove the exact receiving SHA outside the production queue. A separate job
+#    can only dispatch release.yaml on main with that SHA. The packages workflow gives only a
+#    matching automatic dispatch or a manual dispatch the production slot, and calls both other
+#    publishers with the successful intake's pin, only their existing scopes, and exactly the
+#    release Environment secrets their jobs read. The read-only intake has no Environment,
+#    secret, triggering checkout, or cache.
 # 5. A job's `if:` that calls `always()` tests `needs.<X>.result` for every X whose
 #    `needs.<X>.outputs` it reads; one that calls no `always()` belongs to a job with no skippable
 #    ancestor — no job upstream of it through `needs`, at any distance, carrying an `if:` of its
@@ -186,6 +186,7 @@ def _mapping_with_line(loader, node):
 LineLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapping_with_line)
 
 RELEASE = Path(".github/workflows/release.yaml")
+ADMISSION = Path(".github/workflows/release-admission.yaml")
 LISTENER = Path(".github/workflows/release-envoy-listener.yaml")
 INFRA = Path(".github/workflows/release-envoy-infra.yaml")
 CANDIDATE = Path(".github/workflows/image-candidate.yaml")
@@ -224,7 +225,7 @@ KEY_STEP = (
     "push-pin and an echo of ::warning:: lines"
 )
 # The workflows this check reads, in this order: a workflow joins the check here.
-WORKFLOWS = [RELEASE, LISTENER, INFRA, BACKFILL, CANDIDATE, TREE]
+WORKFLOWS = [RELEASE, ADMISSION, LISTENER, INFRA, BACKFILL, CANDIDATE, TREE]
 # A secret other than GITHUB_TOKEN, which a build job must not hold: `secrets.X` or `secrets['X']`
 # for any X but GITHUB_TOKEN, `toJSON(secrets)` (the context and functions are case-insensitive,
 # as are secret names), or a bare `secrets` inside a `${{ … }}` expression (`${{ secrets }}`,
@@ -988,18 +989,36 @@ def check_production() -> None:
     read_only = {"actions": "read", "checks": "read", "contents": "read"}
     pin = "${{ needs.tree_tested.outputs.release_sha }}"
     required_terms = {"needs.tree_tested.result == 'success'", "needs.tree_tested.outputs.release_sha != ''"}
+    automatic = (
+        "inputs.expected_sha == '' || "
+        "(github.actor == 'github-actions[bot]' && inputs.expected_sha == github.sha)"
+    )
     cue = (
-        "github.event_name != 'workflow_run' || "
+        "github.event_name == 'push' || "
         "(github.event.workflow_run.path == '.github/workflows/ci.yaml' && "
         "github.event.workflow_run.head_repository.full_name == github.repository && "
         "github.event.workflow_run.conclusion == 'success' && "
         "((github.event.workflow_run.event == 'push' && "
         "startsWith(github.event.workflow_run.head_branch, 'automation/merge-bot/')) || "
         "(github.event.workflow_run.event == 'merge_group' && "
-        "startsWith(github.event.workflow_run.head_branch, 'gh-readonly-queue/main/'))))"
+        "startsWith(github.event.workflow_run.head_branch, 'gh-readonly-queue/main/')) || "
+        "(github.event.workflow_run.event == 'workflow_dispatch' && "
+        "github.event.workflow_run.head_branch == 'main' && "
+        "github.event.workflow_run.head_sha == github.sha)))"
     )
+    def intake(path: Path, relevant: str, inputs: dict) -> None:
+        if found := required_job(path, "tree_tested", "must do read-only release intake"):
+            job, line = found
+            given = job.get("with") or {}
+            if (job.get("uses") != f"./{TREE}" or job.get("permissions") != read_only
+                    or any(key in job for key in ("secrets", "concurrency", "continue-on-error"))
+                    or " ".join(str(given.get("relevant", "")).split()) != "${{ " + relevant + " }}"
+                    or {key: value for key, value in given.items() if key != "relevant"} != inputs):
+                problem(path, line, "tree_tested must call the same-commit read-only intake with its CI receipt")
+
     for path, events in {
-        RELEASE: {"push", "workflow_run", "workflow_dispatch"},
+        RELEASE: {"workflow_dispatch"},
+        ADMISSION: {"push", "workflow_run"},
         LISTENER: {"workflow_call", "workflow_dispatch"},
         INFRA: {"workflow_call"},
         TREE: {"workflow_call"},
@@ -1015,28 +1034,58 @@ def check_production() -> None:
     if LISTENER in loaded:
         required_job(LISTENER, "release_publish", "must publish the tested Listener release")
 
+    if ADMISSION in loaded:
+        doc, jobs = loaded[ADMISSION]
+        on = doc.get("on", doc.get(True))
+        if not isinstance(on, Mapping) or on.get("push") != {"branches": ["main"]} or on.get("workflow_run") != {
+            "workflows": ["CI"], "types": ["completed"],
+            "branches": ["main", "automation/merge-bot/**", "gh-readonly-queue/main/**"],
+        }:
+            problem(ADMISSION, 1, "release intake must listen only for main pushes and eligible CI completions")
+        if doc.get("permissions") != {} or "env" in doc or set(jobs) != {"tree_tested", "relay"}:
+            problem(ADMISSION, 1, "admission must declare no workflow permissions or environment variables and contain only intake and relay")
+        main_ci = "github.event_name == 'workflow_run' && github.event.workflow_run.head_branch == 'main'"
+        receipt = {
+            "main_ci_run_id": "${{ " + main_ci + " && format('{0}', github.event.workflow_run.id) || '' }}",
+            "main_ci_attempt": "${{ " + main_ci + " && format('{0}', github.event.workflow_run.run_attempt) || '' }}",
+        }
+        intake(ADMISSION, cue, receipt)
+        if found := required_job(ADMISSION, "relay", "must dispatch only the checked source"):
+            job, line = found
+            steps = job.get("steps") or []
+            step = steps[0] if len(steps) == 1 and isinstance(steps[0], Mapping) else {}
+            environment = {
+                "GH_TOKEN": "${{ github.token }}",
+                "MAIN_CI_RUN_ID": receipt["main_ci_run_id"],
+                "MAIN_CI_ATTEMPT": receipt["main_ci_attempt"],
+            }
+            dispatch = ('gh workflow run release.yaml --repo "$GITHUB_REPOSITORY" --ref main '
+                        '-f expected_sha="$GITHUB_SHA" -f main_ci_run_id="$MAIN_CI_RUN_ID" '
+                        '-f main_ci_attempt="$MAIN_CI_ATTEMPT"')
+            if (needs_of(job) != ["tree_tested"]
+                    or job.get("if") != "always() && needs.tree_tested.result == 'success' && needs.tree_tested.outputs.release_sha == github.sha"
+                    or job.get("permissions") != {"actions": "write"} or job.get("cache-mode") != "none"
+                    or any(key in job for key in ("concurrency", "environment", "env", "secrets"))
+                    or set(step) - {"name", "env", "run"}
+                    or step.get("env") != environment
+                    or " ".join(str(step.get("run", "")).replace("\\\n", " ").split()) != dispatch
+                    or shell_of(step, job, doc)[0] not in SHELLS):
+                problem(ADMISSION, line, "relay must dispatch only the checked SHA on main, with actions: write and no checkout, secret or cache access")
+
     if RELEASE in loaded:
         doc, jobs = loaded[RELEASE]
-        on = doc.get("on", doc.get(True))
-        if not isinstance(on, Mapping) or on.get("workflow_run") != {
-            "workflows": ["CI"], "types": ["completed"],
-            "branches": ["automation/merge-bot/**", "gh-readonly-queue/main/**"],
-        }:
-            problem(RELEASE, 1, "release completion trigger must listen only for staging and native merge queue CI")
         concurrency = doc.get("concurrency") or {}
         group = (
-            "${{ github.ref == 'refs/heads/main' && (" + cue + ") && "
+            "${{ github.ref == 'refs/heads/main' && (" + automatic + ") && "
             "'release-production' || format('release-ignored-{0}', github.run_id) }}"
         )
         if (not isinstance(concurrency, Mapping) or " ".join(str(concurrency.get("group", "")).split()) != group
                 or concurrency.get("cancel-in-progress") is not False or "queue" in concurrency):
             problem(RELEASE, doc.lines.get("concurrency", 1),
                     "production concurrency must use release-production with cancel-in-progress: false and the default pending slot")
-        if found := required_job(RELEASE, "tree_tested", "must do read-only release intake"):
-            job, line = found
-            if (job.get("uses") != f"./{TREE}" or job.get("permissions") != read_only or "secrets" in job
-                    or " ".join(str((job.get("with") or {}).get("relevant", "")).split()) != "${{ " + cue + " }}"):
-                problem(RELEASE, line, "tree_tested must call the same-commit read-only intake for a main arrival, dispatch or relevant CI completion")
+        intake(RELEASE, automatic, {
+            field: f"${{{{ inputs.{field} }}}}" for field in ("main_ci_run_id", "main_ci_attempt")
+        })
         for name, file, cap, keys in (
             ("listener", LISTENER, {"actions", "attestations", "contents", "id-token", "packages"},
              ("DEPLOY_KEY", "PRIVATE_NAME_TERMS")),
