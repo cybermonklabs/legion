@@ -40,6 +40,10 @@ theorem activeInstalledWorkerNudgeEventuallyWritten (r : Runner Original) (boot 
         intro j lower _
         obtain ⟨_, _, _, _, native, _⟩ := (stays j lower).1
         exact native)
+      let era := ((r.state m).native.drain.ledger (timed (r.state m)) record.source.clock.key.issue).epoch
+      change (r.state m).native.dutyDrain.workerNudges (record.source.clock.key.issue, id) =
+        some ⟨worker, record.source, record.fence, some era⟩ ∧ record.fence ≤ era
+      dsimp only [era]
       rw [generation]
       exact ⟨kept.trans initial, afterFence⟩)
   exact absent ⟨m+1, Nat.le_trans later (Nat.le_succ _), stamp, stamped⟩

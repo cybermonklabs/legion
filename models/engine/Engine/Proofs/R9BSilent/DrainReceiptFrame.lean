@@ -37,7 +37,9 @@ private theorem lowerDrainKeepsReceipts {s t : NativeDrain.State} {f g : TimedFl
   cases move <;> try rfl
   case fleet => cases scope
   case finishSwitch | abortSwitch => exact NativeDrain.State.handoverGrantKeepsReceipts _ _ _ _ _ _
-  all_goals simp only [NativeDrain.State.setRows, NativeDrain.Rows.dispose]; split <;> rfl
+  all_goals
+    simp only [NativeDrain.State.setRows, NativeDrain.Rows.dispose]
+    split <;> first | rfl | (subst query; rfl)
 
 private theorem attachedKeepsReceipts (s : RuleRunner.NativeState) (f : TimedFleet.State)
     (owner query : Nat) (next : OpaqueModeDrain.State) (event : OpaqueModeDrain.Event) :
