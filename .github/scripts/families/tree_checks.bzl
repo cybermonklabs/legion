@@ -66,7 +66,8 @@ _FILE_CHECKS = {
 _WALK_CHECKS = {
     # "Check every Bun install reads .bun-version": every workflow and action file, Dockerfile and
     # tool-manager manifest (check-bun-version.sh, the lists its walk() feeds), the pin,
-    # .github/ci-images.yaml, whose rows say which Bun a base image carries, and MODULE.bazel; and
+    # .github/ci-images.yaml, whose rows say which Bun a base image carries, MODULE.bazel and the
+    # *.MODULE.bazel files it may include; and
     # ci_images.py, whose reference grammar it imports.
     "check_bun_version": {
         "data": ["ci_images.py"],
@@ -77,7 +78,10 @@ _WALK_CHECKS = {
                 ".mise",
             ],
             "name_prefixes": ["Dockerfile."],
-            "name_suffixes": [".Dockerfile"],
+            "name_suffixes": [
+                ".Dockerfile",
+                ".MODULE.bazel",
+            ],
             "names": [
                 ".mise.local.toml",
                 ".mise.toml",

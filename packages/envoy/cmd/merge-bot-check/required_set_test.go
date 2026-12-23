@@ -15,11 +15,8 @@ import (
 	"testing"
 )
 
-// ciWithoutMergeGroup names merge_group only in a job's condition, which is not a trigger.
 const ciWithoutMergeGroup = "on:\n  pull_request:\n    types: [opened, reopened, synchronize, ready_for_review]\n  workflow_dispatch:\njobs:\n  ci-ok:\n    # A condition that names merge_group is not a trigger.\n    if: github.event_name != 'merge_group'\n    runs-on: ubuntu-24.04\n    steps:\n      - run: \"true\""
 
-// runRequiredSet replays r. A non-nil raw edits the record's JSON before the replay, for a key the
-// record must lack, since a typed edit can only write null.
 func runRequiredSet(t *testing.T, r requiredSetRecord, raw func(map[string]any)) (int, string) {
 	t.Helper()
 	b, err := json.Marshal(r)
@@ -45,13 +42,10 @@ func runRequiredSet(t *testing.T, r requiredSetRecord, raw func(map[string]any))
 	return code, stdout.String() + stderr.String()
 }
 
-// withCI gives the record a ci.yaml text and the sha GitHub sends for it.
 func withCI(text string) func(*requiredSetRecord) {
 	return func(r *requiredSetRecord) { r.CIWorkflow.Text, r.CIWorkflow.SHA = text, gitBlobSHA(text) }
 }
 
-// editChecks edits the required checks of the ruleset and of main's rules alike, as GitHub
-// shows ruleset 12331919's checks in both.
 func editChecks(edit func([]requiredCheck) []requiredCheck) func(*requiredSetRecord) {
 	return func(r *requiredSetRecord) {
 		for i, rule := range r.Ruleset.Rules {
@@ -73,7 +67,6 @@ func withoutCheck(name string) func(*requiredSetRecord) {
 	})
 }
 
-// checkFrom takes the named check from app; a nil app takes it from any App.
 func checkFrom(name string, app *int64) func(*requiredSetRecord) {
 	return editChecks(func(checks []requiredCheck) []requiredCheck {
 		for i := range checks {
@@ -95,7 +88,6 @@ func withBypass(actors ...bypassActor) func(*requiredSetRecord) {
 	return func(r *requiredSetRecord) { r.Ruleset.BypassActors = actors }
 }
 
-// withProtection records main's classic branch protection as GitHub's answer raw gives it.
 func withProtection(raw string) func(*requiredSetRecord) {
 	return func(r *requiredSetRecord) {
 		r.MainProtection = &branchProtection{}
@@ -105,7 +97,6 @@ func withProtection(raw string) func(*requiredSetRecord) {
 	}
 }
 
-// rulesetRule is the index of the ruleset's rule of type kind.
 func rulesetRule(r *requiredSetRecord, kind string) int {
 	for i, rule := range r.Ruleset.Rules {
 		if rule.Type == kind {
@@ -122,7 +113,6 @@ func withoutRule(kind string) func(*requiredSetRecord) {
 	}
 }
 
-// appendJSON appends to list the element that raw decodes to.
 func appendJSON[E any](list []E, raw string) []E {
 	var element E
 	if err := json.Unmarshal([]byte(raw), &element); err != nil {
@@ -135,7 +125,6 @@ func withoutRulesetKey(key string) func(map[string]any) {
 	return func(m map[string]any) { delete(m["ruleset"].(map[string]any), key) }
 }
 
-// withoutParameter deletes key from the parameters of the ruleset's rule of type kind.
 func withoutParameter(kind, key string) func(map[string]any) {
 	return func(m map[string]any) {
 		for _, rule := range m["ruleset"].(map[string]any)["rules"].([]any) {
@@ -397,6 +386,7 @@ func TestRequiredSetReadsAnAbsentKeyAsUnknown(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestRequiredSetLiveRead(t *testing.T) {
 	t.Parallel()
 	const notProtected = `{"message":"Branch not protected","status":"404"}`
@@ -467,7 +457,6 @@ func TestRequiredSetLiveRead(t *testing.T) {
 			if recorded.MainRules == nil || len(*recorded.MainRules) != len(*fixture.MainRules) {
 				t.Fatalf("record lost main's rules: %+v", recorded.MainRules)
 			}
-			// The record's field name is part of its format, so read it as a reader of the file would.
 			var fields map[string]json.RawMessage
 			if err := json.Unmarshal(data, &fields); err != nil {
 				t.Fatal(err)

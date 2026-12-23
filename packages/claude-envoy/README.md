@@ -911,9 +911,9 @@ every third-party package they inline, written from Bun's metafile by
   `release-push.sh check-built` over it, the member checks a build must pass before the job
   extracts it into the checkout it packs. It writes no file of the checkout, so running it on a
   pull request's tree changes
-  nothing jj records; nothing a person runs locally writes `dist/` or `legion/`. The jobs that
-  run it are named in its header, and the jobs that extract the checked tar into their own CI
-  checkout in `release-push.sh`'s `extract-built` paragraph. Pull-request CI runs it, so a skill
+  nothing jj records; nothing a person runs locally writes `dist/` or `legion/`.
+  Pull-request CI runs `//packages/claude-envoy:verify_build`. The release job extracts the
+  checked tar with `release-push.sh extract-built`. This means a skill
   file that is executable but no script a skill runs by its path, a symlink or a file named with a
   space, or a bundle `BUNDLE_ENTRYPOINTS` no longer names, fails there instead of failing every
   release on main. The `//packages/claude-envoy:pack` target checks that the Claude Code tarball

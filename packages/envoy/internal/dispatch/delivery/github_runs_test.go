@@ -747,8 +747,7 @@ func TestAJobsCheckRunIsTheOneItsURLNames(t *testing.T) {
 // TestListWorkflowRunArtifactsReadsEveryPageOfTheName: the artifacts read asks for the run's
 // artifacts of the name given, GitHub's most to a page, reads every page up to the total GitHub
 // names, and gives each artifact's id, name, size, digest, expiry and run as GitHub's answer names
-// them, in the shape of a recorded listing
-// (packages/dispatch/e2e/__tests__/fixtures/shard-weights-run/run-46005406939-artifacts.json). A
+// them, in the shape of a recorded listing. A
 // null digest and a null run read as empty.
 func TestListWorkflowRunArtifactsReadsEveryPageOfTheName(t *testing.T) {
 	t.Parallel()

@@ -52,6 +52,7 @@ go_binary(
 
 go_test(
     name = "merge-bot-check_test",
+    size = "small",
     srcs = [
         "dispatch_test.go",
         "evidence_test.go",
@@ -97,7 +98,6 @@ go_test(
     ],
 )
 
-# Shared by the whole-process staging proof.
 # keep
 exports_files(
     ["testdata/staging/synthetic-pass.json"],
