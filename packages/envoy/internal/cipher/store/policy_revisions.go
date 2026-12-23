@@ -180,7 +180,7 @@ func (s *Store) CommitPolicyRevision(ctx context.Context, candidate policyrev.Ca
 	return committed, nil
 }
 
-// PolicyReplica is one broker process's row of policy_replicas (migration 0068): Process, the id
+// PolicyReplica is one broker process's row of policy_replicas (migration 0069): Process, the id
 // it drew at its start; Serves, the address callers reach it at, the origin of its
 // BROKER_PUBLIC_URL; the profile generation, profile-file digest and configuration digest of its
 // immutable profile file and configuration; SnapshotDigest, the snapshot digest of the complete

@@ -2,7 +2,7 @@ kind: Fixed
 body: |-
   `envoy-broker` commits a higher profile generation only once every address that serves the policy
   database has a process ready to serve the very snapshot it commits. `policy_addresses` (migration
-  `0068_policy_replicas`) records the scheme and host of each `BROKER_PUBLIC_URL` a process has
+  `0069_policy_replicas`) records the scheme and host of each `BROKER_PUBLIC_URL` a process has
   served at, until the new `envoy-broker policy-addresses --retire <address>` takes it off
   (`--force` for an address that still has a live process); `envoy-broker policy-addresses` lists
   each address with its live processes. Each process records its row in `policy_replicas` (its

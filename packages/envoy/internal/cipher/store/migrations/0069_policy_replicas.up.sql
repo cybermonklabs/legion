@@ -1,4 +1,4 @@
--- packages/envoy/internal/cipher/store/migrations/0068_policy_replicas.up.sql
+-- packages/envoy/internal/cipher/store/migrations/0069_policy_replicas.up.sql
 -- A commit of a higher profile generation than the head's moves every process still at a lower
 -- one behind a head it cannot reach, and such a process refuses every decision. Two Deployments
 -- in two clusters can share this database at two addresses and roll on their own schedules, so
