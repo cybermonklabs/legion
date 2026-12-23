@@ -623,6 +623,7 @@ theorem observedOpenSelectionControl :
   · exact withDeliveryStatus_at firstFleet firstKey firstIssue (some .open)
   · change issueAt (withDeliveryStatus firstFleet firstKey firstIssue none) firstKey.issue = some receiptIssue
     rw [withDeliveryStatus, withBasis_at, ite_eq_left (rfl : firstKey.issue = firstKey.issue)]
+    rfl
   · exact withDeliveryStatus_at selectedFleet firstKey receiptIssue (some .open)
   · intro fleet next after move
     cases move
@@ -647,9 +648,8 @@ theorem finalizationReceiptControl (key : DeliveryKey) (result : Result) :
   dsimp only
   intro same
   have found : issueAt selectedFleet key.issue = some receiptIssue := by
-    rw [same, selectedFleet, withDelivery, withBasis_at, ite_eq_left (rfl : firstKey.issue = firstKey.issue),
-      receiptIssue]
-    rfl
+    rw [same, selectedFleet, withDelivery, withDeliveryStatus, withBasis_at,
+      ite_eq_left (rfl : firstKey.issue = firstKey.issue), receiptIssue] <;> rfl
   have sel := StepWith.select (allowSelfPass := false) boot firstFleet firstKey firstIssue rfl
     (by simp [State.Selected, boot])
   refine ⟨sel, .outcome _ _ _ _ rfl, .record _ _ _ _ _ found (by simp [put]) rfl,
