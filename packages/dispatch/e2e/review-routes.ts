@@ -507,6 +507,16 @@ export const reviewRoutes: readonly ReviewRoute[] = [
   },
   {
     kind: "reviewed",
+    // Per-role browser evidence captures the different control sets. The shared accessibility
+    // scan checks the markup shown to its seeded reader.
+    layers: ["scan"],
+    name: "project-access",
+    path: (seed) => `/projects/${seed.project}/access`,
+    pattern: "/projects/:key/access",
+    ready: (page) => [page.getByRole("heading", { name: "People on the access list" })],
+  },
+  {
+    kind: "reviewed",
     layers: bothLayers,
     name: "project-document",
     path: (seed) => `/projects/${seed.project}/documents/${seed.projectDocumentSlug}`,
@@ -528,9 +538,8 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     // the review seed mints no personal token, so that is the empty list's line, drawn in the
     // table and in the cards alike. The page's heading is drawn while that read is still out, so
     // without this a run can shoot the page before the list and another after it, against the
-    // same baseline. The ready list does not wait on `GET /api/v1/whoami`: the one thing that
-    // read decides in this section, the Set P0 box, stands in the New token and Edit dialogs,
-    // which no shot opens.
+    // same baseline. The ready list does not wait for the membership read: that read changes
+    // the Members section and the token dialogs, which this shot does not exercise.
     ready: (page) => [
       page.getByRole("heading", { level: 1, name: "Settings" }),
       page.getByText("No agent tokens yet.", { exact: true }),
