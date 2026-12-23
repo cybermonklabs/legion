@@ -16,11 +16,11 @@
 #               command, and the verdict's two allocation bounds are mandatory at the head.
 #
 # Both trees are fetched from the public repository by SHA, with no credential. Every file the head
-# ADDED that is a _test.go file or sits under a testdata/ directory, in the four packages
-# copyAdded names, is copied onto the base tree, less the files copySkipped names by hand, which
-# are the unit tests of production code the head adds and are written to out/skipped.txt; a
-# production file and a file the head only modified are not copied either, so a test helper the
-# head changed in place stays the base's at the base.
+# ADDED since its merge base with the base that is a _test.go file or sits under a testdata/
+# directory, in the four packages copyAdded names, is copied onto the base tree, less the files
+# copySkipped names by hand, which are the unit tests of production code the head adds and are
+# written to out/skipped.txt; a production file and a file the head only modified are not copied
+# either, so a test helper the head changed in place stays the base's at the base.
 #
 # Environment: TAGS supplies complete build-tag flags; OMP_SESSION_ID labels the submitted Job.
 # OUT_BUCKET is required by render; run uploads only when OUT_BUCKET and POD are nonempty, under
@@ -265,14 +265,29 @@ skipCopy() {
   return 1
 }
 
-# copyAdded copies onto the base tree every file the head added that is a test file or a fixture of
-# the four packages its first case names, less the files copySkipped names: never a production
-# file, and never a file the head only modified. The head commit comes from the head tree already
-# fetched, so the base tree makes no second network fetch.
+# copyAdded copies onto the base tree every file the head added since its merge base with the base
+# that is a test file or a fixture of the four packages its first case names, less the files
+# copySkipped names: never a production file, and never a file the head only modified. The base
+# need not be an ancestor of the head, and a diff from the base itself would count each file the
+# base deleted or renamed after the merge base as one the head added. Both trees are fetched at
+# depth 1, so the merge base is found in a repository of the two commits' history without trees or
+# blobs, and the base tree then fetches the merge base's commit and trees without blobs; the blobs
+# the diff's rename detection reads are fetched as it reads them. The head commit comes from the
+# head tree already fetched.
 copyAdded() {
-  local path copied=0 skipped=0
+  local path copied=0 skipped=0 since history="$WORK/history.git"
+  rm -rf "$history"
+  git init -q --bare "$history"
+  git -C "$history" remote add origin "$repository"
+  git -C "$history" fetch -q --filter=tree:0 --no-tags origin "$base" "$head"
+  since=$(git -C "$history" merge-base "$base" "$head") || {
+    printf 'the base %s and the head %s have no merge base\n' "$base" "$head" >&2
+    exit 1
+  }
+  say "the head's added files are those it added since the merge base $since"
   git -C "$SRC/base" fetch -q --depth 1 "file://$SRC/head" "$head"
-  git -C "$SRC/base" diff --name-only --diff-filter=A "$base" "$head" > "$OUT/added.txt"
+  git -C "$SRC/base" fetch -q --depth 1 --filter=blob:none origin "$since"
+  git -C "$SRC/base" diff --name-only --diff-filter=A "$since" "$head" > "$OUT/added.txt"
   while IFS= read -r path; do
     case "$path" in
       packages/envoy/internal/dispatch/docs/* | packages/envoy/internal/dispatch/pmdoc/* | packages/envoy/internal/dispatch/api/* | packages/envoy/cmd/dispatch/*) ;;
