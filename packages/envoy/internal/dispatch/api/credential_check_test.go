@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -1264,9 +1265,9 @@ func (tr *slowIntrospectTransport) RoundTrip(r *http.Request) (*http.Response, e
 	return http.DefaultTransport.RoundTrip(r)
 }
 
-// heldUpgrade is a live socket's upgrade a row dials while the broker holds the upgrade's
-// introspection (dialHeld): answered closes once the dial has returned, and conn, response and err
-// are what it returned, read only after that close.
+// heldUpgrade is a socket's upgrade a row dials while something the upgrade waits on is held
+// (dialHeld): answered closes once the dial has returned, and conn, response and err are what it
+// returned, read only after that close.
 type heldUpgrade struct {
 	answered chan struct{}
 	conn     *gws.Conn
@@ -1274,11 +1275,11 @@ type heldUpgrade struct {
 	err      error
 }
 
-// dialHeld dials the live socket at url with header on a goroutine of its own, for a row that
-// moves the server's clock while the upgrade's verification waits for the broker, with no
-// handshake timeout of the dialer's own, as dialLive dials. The dial's connection closes when the
-// test ends, which also ends a handshake still waiting for the server's answer, and the cleanup
-// waits for the dial to return.
+// dialHeld dials the socket at url, the live socket or a document socket, with header on a
+// goroutine of its own, for a row that moves the server's clock while the upgrade waits for the
+// broker, with no handshake timeout of the dialer's own, as dialLive dials. The dial's connection
+// closes when the test ends, which also ends a handshake still waiting for the server's answer, and
+// the cleanup waits for the dial to return.
 func dialHeld(t *testing.T, url string, header http.Header) *heldUpgrade {
 	t.Helper()
 	ctx, stop := context.WithCancel(context.Background())
@@ -1901,9 +1902,7 @@ func TestABrokerSocketWhoseKeptEndNoCheckRefreshesIsCheckedOnceNotInASpin(t *tes
 		t.Helper()
 		checked := rig.served.heartbeatChecks.Load()
 		fake.Set(at)
-		waitUntil(t, "the socket's check at "+at.Format(time.RFC3339Nano)+" to return", func() bool {
-			return rig.served.heartbeatChecks.Load() > checked
-		})
+		checksReturn(t, rig.served, "the socket's check at "+at.Format(time.RFC3339Nano)+" to return", checked, 1, nil)
 		if armed, after := fake.Armed(), at.Add(check); !slices.ContainsFunc(armed, after.Equal) {
 			t.Fatalf("once the socket's check at %s returned the server's clock has timers armed for %v, want one at %s: the check after it a whole check later, not at once",
 				at.Format(time.RFC3339Nano), armed, after.Format(time.RFC3339Nano))
@@ -2006,8 +2005,9 @@ func TestASignInsLiveUpgradeIsCheckedWhileItsViewerGateWaits(t *testing.T) {
 // the token, whose check refuses it, and the upgrade is refused 401 TOKEN_REVOKED, what a request
 // with the token is answered.
 //
-// Control: socketCheckRefusal answering every check's refusal but a sign-in's (ErrNoIdentity) as
-// errCheckPastBound answers 500 INTERNAL, which the sign-in and broker-token rows do not see.
+// Control: socketCheckRefusal answering every end but a sign-in's (ErrNoIdentity) as
+// errCheckPastBound, planted after its brokerTokenRefusal case and before its last return, answers
+// 500 INTERNAL, which the sign-in and broker-token rows do not see.
 func TestAPersonalTokensLiveUpgradeIsCheckedWhileItsViewerGateWaits(t *testing.T) {
 	t.Parallel()
 	const check = time.Second
@@ -2137,7 +2137,7 @@ func TestALiveUpgradeCheckedWhileItsViewerGateWaitsOpensOnTheChecksAnswer(t *tes
 	socketChecksResolve(t, rig.served, fake, rig.verifierClock, opened.Add(check), kept, check, nil, "the broker token's live upgrade")
 	checked, asked := rig.served.heartbeatChecks.Load(), rig.broker.Count()
 	fake.Set(kept)
-	waitUntil(t, "the check at the kept end to return", func() bool { return rig.served.heartbeatChecks.Load() > checked })
+	checksReturn(t, rig.served, "the check at the kept end to return", checked, 1, nil)
 	if got := rig.broker.Count() - asked; got != 1 {
 		t.Fatalf("the check at the kept end sent %d introspections to the broker, want 1", got)
 	}
@@ -2190,20 +2190,22 @@ func (s *heldProofStore) holdNext(t *testing.T) (release func()) {
 	return release
 }
 
-// A broker token's live socket whose kept answer ends while its upgrade spends its proof is
-// checked at once: the upgrade's verification read the answer the broker gave it, kept until U,
-// and the socket keeps that end, passed by the time the upgrade is admitted, so its first check
-// asks the broker then rather than one check later with nothing asked for a second. That check
-// still waits a whole check for the broker, however long before the admission U passed. The
-// verifier's clock moves to U, or to two checks past U, while the proof store holds the upgrade's
-// spend (heldProofStore); let go, the upgrade is answered 101, and with the clock still there one
-// check asks the broker, whose fresh answer moves the socket's kept end five seconds on.
+// A broker token's live upgrade whose kept answer ends while it spends its proof is admitted on
+// the broker's fresh answer: the upgrade's verification read the answer the broker gave it, kept
+// until U, and the socket keeps that end, passed by the time the upgrade has resolved its caller,
+// so the sight gate asks the broker afresh before it answers (brokerTokenLiveAtUpgrade), waiting a
+// whole check for that answer however long before then U passed, and a sound token is admitted.
+// The verifier's clock moves to U, or to two checks past U, while the proof store holds the
+// upgrade's spend (heldProofStore); let go, the upgrade is answered 101 once one introspection has
+// asked the broker, whose fresh answer has moved the socket's kept end five seconds on, and the
+// socket's first check is armed one check after the upgrade.
 //
 // Control: brokerTokenActor setting the socket's kept end to the zero time, as a read of the
-// verifier's cache after the spend finds when the answer has ended there, arms the first check one
-// check after the upgrade, and both subtests give up waiting for the fresh kept end. Control:
-// brokerTokenStillLive bounding the wait one check past a kept end that has passed leaves the
-// first check two checks past U no time to ask, and that upgrade is answered 500 INTERNAL.
+// verifier's cache after the spend finds when the answer has ended there, admits both upgrades
+// with nothing asked, and both subtests fail at the count of introspections. Control:
+// brokerTokenLiveAtUpgrade asking through brokerTokenStillLive, whose wait ends one check past the
+// kept end, in place of one check from now, asks nothing two checks past U, and that upgrade is
+// answered 500 INTERNAL.
 func TestABrokerSocketWhoseKeptAnswerEndsDuringItsUpgradesSpendIsCheckedAtOnce(t *testing.T) {
 	t.Parallel()
 	const check = time.Second
@@ -2236,19 +2238,260 @@ func TestABrokerSocketWhoseKeptAnswerEndsDuringItsUpgradesSpendIsCheckedAtOnce(t
 			if upgrade.err != nil {
 				t.Fatalf("the upgrade whose kept answer ended %s before its spend returned was answered %s (%v), want 101", row.past, upgrade.answer(), upgrade.err)
 			}
+			if got := rig.broker.Count() - asked; got != 1 {
+				t.Fatalf("the upgrade whose kept answer ended %s before its spend returned was answered 101 after %d introspections since the spend, want 1: the broker's fresh answer before the 101", row.past, got)
+			}
 			client := newSocketClient(upgrade.conn).read()
 			socket := registeredLiveSocket(t, rig)
-			awaitSocketKeptEnd(t, socket, admitted.Add(ciphertoken.AffirmativeCacheTTL), "the socket's first check, at the upgrade's admission, to take the broker's fresh answer")
-			if ended(socket.ctx.Done()) {
-				t.Fatalf("the live socket ended (%v) at its first check, want it open on the broker's fresh answer", context.Cause(socket.ctx))
+			kept, ok := socket.ctx.Value(brokerSocketKeptKey{}).(*brokerSocketKept)
+			if !ok {
+				t.Fatal("the live socket's context carries no brokerSocketKept")
 			}
-			if got := rig.broker.Count() - asked; got != 1 {
-				t.Fatalf("the socket's first check sent %d introspections to the broker, want 1", got)
+			if got, fresh := kept.get(), admitted.Add(ciphertoken.AffirmativeCacheTTL); !got.Equal(fresh) {
+				t.Fatalf("the live socket opened with its kept end at %s, want %s, the end of the broker's fresh answer at the upgrade", got.Format(time.RFC3339Nano), fresh.Format(time.RFC3339Nano))
 			}
-			awaitArmedAt(t, fake, "the check one check after the first", admitted.Add(check))
+			awaitArmedAt(t, fake, "the socket's first check, one check after the upgrade", admitted.Add(check))
 			if !client.open() {
-				t.Fatalf("the page's live socket closed at its first check: %v", client.err)
+				t.Fatalf("the page's live socket closed before its first check: %v", client.err)
 			}
 		})
+	}
+}
+
+// pastKeptEndUpgrade is a broker token's upgrade of one socket held in its fresh ask of the broker
+// (upgradeAskingAfresh): its rig, the server's and the verifier's clock, the token, the upgrade,
+// the moment the upgrade resolved its caller, and the release of the broker's hold on the ask.
+type pastKeptEndUpgrade struct {
+	rig      *documentSocketTokenRig
+	fake     *clocktest.Fake
+	token    string
+	upgrade  *heldUpgrade
+	resolved time.Time
+	answer   func()
+}
+
+// upgradeAskingAfresh dials a broker token's upgrade of the live socket, or of the document socket
+// of a spec it creates where document holds, on a rig whose proof store holds the spend holdNext
+// arms (heldProofStore) and whose broker holds the introspections hold arms
+// (slowIntrospectTransport), with an hour's bound on a check (socketCheckBound) so that only the
+// server's clock ends one. The upgrade goes to a server of the rig's mux of its own, which reads
+// the id of the goroutine that serves it (goroutinetest.ID). The proof store holds the upgrade's
+// spend while the clock moves half a check past U, the end of the answer the upgrade's
+// verification read, so the upgrade resolves its caller with that end passed; the broker then
+// holds every introspection, and the spend is let go. It returns once an ask has reached the
+// broker and the upgrade's goroutine is parked in its wait for its fresh ask
+// (brokerTokenLiveAtUpgrade), which it leaves only with that ask's answer: an upgrade answered
+// before it parks there was admitted with no fresh answer, and fails the row at once.
+func upgradeAskingAfresh(t *testing.T, check time.Duration, document bool) *pastKeptEndUpgrade {
+	t.Helper()
+	fake := clocktest.New(time.Now())
+	opened := fake.Now()
+	spends, transport := newHeldProofStore(), &slowIntrospectTransport{}
+	rig := newDocumentSocketTokenRig(t, check, fake, brokerTokenOptions(func(o *ciphertoken.Options) {
+		o.Replay = spends
+		o.HTTP = &http.Client{Transport: transport}
+	}))
+	rig.served.socketCheckBound = time.Hour
+	path := liveSocketPattern
+	if document {
+		rig.createSpec(t)
+		path = "/ws/doc/" + rig.artifactID
+	}
+	goroutines := make(chan uint64, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		goroutines <- goroutinetest.ID()
+		rig.api.ServeHTTP(w, r)
+	}))
+	testcleanup.Add(t, server.Close)
+	caller := newBrokerCaller(t)
+	const token = "a-token-whose-kept-answer-ends-before-its-upgrade-resolves-its-caller"
+	rig.broker.Says(token, liveNamedTokenAt(caller.jkt, opened))
+	releaseSpend := spends.holdNext(t)
+	upgrade := dialHeld(t, "ws"+strings.TrimPrefix(server.URL, "http")+path,
+		presentedHeaders(caller.presenting(t, http.MethodGet, path, token, nil)))
+	served := testwait.Receive(t, "the upgrade's goroutine to start", goroutines)
+	testwait.Receive(t, "the upgrade's spend of its proof", spends.entered)
+	resolved := opened.Add(ciphertoken.AffirmativeCacheTTL + check/2)
+	fake.Set(resolved)
+	started, answer := transport.hold(t)
+	releaseSpend()
+	testwait.Receive(t, "an ask of the broker once the upgrade's spend returned", started)
+	awaitParked(t, "the upgrade's goroutine", served, "chan receive", "api.(*server).brokerTokenLiveAtUpgrade", func() string {
+		if ended(upgrade.answered) {
+			return fmt.Sprintf("the upgrade whose kept answer ended before it resolved its caller was answered %s (%v) while the broker held an ask, want it held for the broker's fresh answer", upgrade.answer(), upgrade.err)
+		}
+		return ""
+	})
+	return &pastKeptEndUpgrade{rig: rig, fake: fake, token: token, upgrade: upgrade, resolved: resolved, answer: answer}
+}
+
+// A broker token's upgrade whose kept answer U ended before it resolved its caller, as where its
+// proof's spend outlasted it, is refused 401 BROKER_TOKEN_NOT_ACTIVE, the refusal a request with
+// the token gets, once the broker's fresh answer says the token is no longer live: the upgrade
+// waits for that answer before anything admits it (brokerTokenLiveAtUpgrade), so no 101 and no
+// frame goes out on the answer that ended. Each socket's upgrade is held in its fresh ask
+// (upgradeAskingAfresh), and the broker then answers that it no longer holds the token live, the
+// one introspection since the spend.
+//
+// Control: an upgrade admitted with no fresh ask (brokerTokenLiveAtUpgrade asking nothing), whose
+// socket's first check asks the broker at once beside the gate, is answered 101 while the broker
+// holds that check, and both subtests fail at their wait for the park.
+func TestABrokerUpgradeWhoseKeptAnswerEndedBeforeItsCallerResolvedIsRefusedOnTheBrokersRevoke(t *testing.T) {
+	t.Parallel()
+	const check = time.Second
+	for _, socket := range []struct {
+		name     string
+		document bool
+	}{{"the live socket", false}, {"the document socket", true}} {
+		t.Run(socket.name, func(t *testing.T) {
+			t.Parallel()
+			held := upgradeAskingAfresh(t, check, socket.document)
+			asked := held.rig.broker.Count()
+			held.rig.broker.Says(held.token, ciphertoken.Introspection{Active: false})
+			held.answer()
+			testwait.Receive(t, "the upgrade's answer once the broker answered its fresh ask", held.upgrade.answered)
+			requireUpgradeRefused(t, held.rig.served, held.upgrade, http.StatusUnauthorized, "BROKER_TOKEN_NOT_ACTIVE", "the upgrade on a token the broker revoked")
+			if got := held.rig.broker.Count() - asked; got != 1 {
+				t.Fatalf("the upgrade on a token the broker revoked sent %d introspections to the broker once its spend returned, want 1, its fresh ask", got)
+			}
+		})
+	}
+}
+
+// A broker token's upgrade whose kept answer U ended before it resolved its caller is refused
+// 500 INTERNAL, a fault of the server's, once one check has passed on the server's clock from its
+// resolution with no fresh answer from the broker, and is held until then: no 101 and no frame
+// goes out while the broker is asked (brokerTokenLiveAtUpgrade). Each socket's upgrade is held in
+// its fresh ask (upgradeAskingAfresh), and the server's clock moves one check past the upgrade's
+// resolution with the broker still holding that ask.
+//
+// Control: an upgrade admitted with no fresh ask (brokerTokenLiveAtUpgrade asking nothing), whose
+// socket's first check asks the broker at once beside the gate, is answered 101 while the broker
+// holds that check, and both subtests fail at their wait for the park.
+func TestABrokerUpgradeWhoseKeptAnswerEndedBeforeItsCallerResolvedIsRefused500WithNoFreshAnswer(t *testing.T) {
+	t.Parallel()
+	const check = time.Second
+	for _, socket := range []struct {
+		name     string
+		document bool
+	}{{"the live socket", false}, {"the document socket", true}} {
+		t.Run(socket.name, func(t *testing.T) {
+			t.Parallel()
+			held := upgradeAskingAfresh(t, check, socket.document)
+			held.fake.Set(held.resolved.Add(check))
+			testwait.Receive(t, "the upgrade's answer once one check passed from its resolution with the broker held", held.upgrade.answered)
+			requireUpgradeRefused(t, held.rig.served, held.upgrade, http.StatusInternalServerError, "INTERNAL", "the upgrade whose fresh ask had no answer")
+		})
+	}
+}
+
+// A broker token's open socket whose check at its kept end U fires late closes once the server's
+// clock reaches U plus one check, not one check after the late check began: a check's wait for the
+// broker ends one check past the kept end however late it starts (brokerTokenStillLive). The
+// server reads its clock half a check past the fake its timers run on (serverReadsAhead), as a
+// real clock is read some time after the timer that woke it fell due, so its check at U begins at
+// U + 0.5 s by its own reading. The broker holds that check's introspection, and the socket closes
+// for a reopen (4001) with no frame once the fake reaches U + 1 s.
+//
+// Control: the check's wait ending one check from its own start where the kept end has passed
+// leaves the socket open at U + 1 s with that wait's deadline armed for U + 1.5 s, and the row
+// fails there.
+func TestABrokerSocketsCheckThatFiresLateClosesItOneCheckPastItsKeptEnd(t *testing.T) {
+	t.Parallel()
+	const check = time.Second
+	fake := clocktest.New(time.Now())
+	opened := fake.Now()
+	transport := &slowIntrospectTransport{}
+	rig := newDocumentSocketTokenRig(t, check, fake, serverReadsAhead(check/2), brokerTokenOptions(func(o *ciphertoken.Options) {
+		o.HTTP = &http.Client{Transport: transport}
+	}))
+	rig.served.socketCheckBound = time.Hour
+	caller := newBrokerCaller(t)
+	const token = "a-token-whose-check-at-its-kept-end-fires-late"
+	rig.broker.Says(token, liveNamedTokenAt(caller.jkt, opened))
+	client := rig.openLiveSocket(t, caller, token)
+	socket := registeredLiveSocket(t, rig)
+	kept := opened.Add(ciphertoken.AffirmativeCacheTTL)
+	socketChecksResolve(t, rig.served, fake, rig.verifierClock, opened.Add(check), kept, check, client.open, "the broker token's live socket")
+	started, _ := transport.hold(t)
+	fake.Set(kept)
+	testwait.Receive(t, "the late check's introspection to reach the held broker", started)
+	deadline := kept.Add(check)
+	fake.Set(deadline)
+	armed := testwait.Until(t, "the socket's end at its kept end plus one check, or its check's deadline armed past it (the deadlines armed)", func() ([]time.Time, bool) {
+		armed := fake.Armed()
+		return armed, ended(socket.ctx.Done()) || slices.ContainsFunc(armed, func(at time.Time) bool { return at.After(deadline) && at.Before(deadline.Add(check)) })
+	})
+	if !ended(socket.ctx.Done()) {
+		t.Fatalf("the live socket is open at its kept end plus one check, %s, with its late check still waiting for the broker (deadlines armed: %v), want it closed there",
+			deadline.Format(time.RFC3339Nano), armed)
+	}
+	if code, messages := client.closeCode(t); code != contracts.LiveSocketMaxAgeClose || messages != 0 {
+		t.Fatalf("the live socket whose late check had no answer closed with %d after %d frames, want %d after 0 frames", code, messages, contracts.LiveSocketMaxAgeClose)
+	}
+}
+
+// A broker token's open socket whose check begins before its kept end U and finds the verifier's
+// answer already gone waits for the broker until U plus one check, not one check from its own
+// start: a check's wait ends one check past the kept end however the check began
+// (brokerTokenStillLive). The verifier reads a clock of its own, kept half a check ahead of the
+// server's, as the row of the slow broker in another request's flight does
+// (TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds), so the answer the upgrade's
+// verification read ends at U on it while the server's check falls at U - 0.5 s. That check
+// misses the verifier's cache and asks the broker, which holds it while the server's clock moves
+// to U + 0.75 s, past the check's start plus one check, and then answers that the token is live:
+// the socket stays open and takes that answer's end as its kept end.
+//
+// Control: the check's wait ending one check from its own start whatever its kept end
+// (brokerTokenStillLive asking from now) closes the socket at U + 0.5 s, and the row fails there.
+func TestABrokerSocketsCheckThatMissesTheCacheBeforeItsKeptEndWaitsUntilOneCheckPastIt(t *testing.T) {
+	t.Parallel()
+	const check = time.Second
+	fake := clocktest.New(time.Now())
+	opened := fake.Now()
+	cacheClock := &verifierClock{fake: clocktest.New(opened.Add(check / 2))}
+	transport := &slowIntrospectTransport{}
+	rig := newDocumentSocketTokenRig(t, check, fake, brokerTokenOptions(func(o *ciphertoken.Options) {
+		o.HTTP = &http.Client{Transport: transport}
+		o.Now = cacheClock.now
+	}))
+	rig.served.socketCheckBound = time.Hour
+	caller := newBrokerCaller(t)
+	const token = "a-token-whose-check-misses-the-cache-before-its-kept-end"
+	rig.broker.Says(token, liveNamedTokenAt(caller.jkt, cacheClock.fake.Now()))
+	client := rig.openLiveSocket(t, caller, token)
+	socket := registeredLiveSocket(t, rig)
+	kept := cacheClock.fake.Now().Add(ciphertoken.AffirmativeCacheTTL)
+	awaitSocketKeptEnd(t, socket, kept, "the kept end the upgrade's verification read")
+	began := kept.Add(-check / 2)
+	for at := opened.Add(check); at.Before(began); at = at.Add(check) {
+		awaitArmedAt(t, fake, "the socket's check that reads the kept answer", at)
+		checked := rig.served.heartbeatChecks.Load()
+		cacheClock.fake.Set(at.Add(check / 2))
+		fake.Set(at)
+		checksReturn(t, rig.served, "the socket's check at "+at.Format(time.RFC3339Nano)+" to return", checked, 1, nil)
+	}
+	awaitArmedAt(t, fake, "the socket's check half a check before its kept end", began)
+	cacheClock.fake.Set(kept)
+	started, release := transport.hold(t)
+	fake.Set(began)
+	testwait.Receive(t, "the check's introspection to reach the held broker", started)
+	answered, deadline := kept.Add(check*3/4), kept.Add(check)
+	fake.Set(answered)
+	armed := testwait.Until(t, "the check's deadline armed for its kept end plus one check, or the socket's end (the deadlines armed)", func() ([]time.Time, bool) {
+		armed := fake.Armed()
+		return armed, ended(socket.ctx.Done()) || slices.ContainsFunc(armed, deadline.Equal)
+	})
+	if ended(socket.ctx.Done()) {
+		t.Fatalf("the live socket closed (%v) at %s with its check, begun at %s, still waiting for the broker (deadlines armed: %v), want it open until its kept end plus one check, %s",
+			context.Cause(socket.ctx), answered.Format(time.RFC3339Nano), began.Format(time.RFC3339Nano), armed, deadline.Format(time.RFC3339Nano))
+	}
+	release()
+	awaitSocketKeptEnd(t, socket, kept.Add(ciphertoken.AffirmativeCacheTTL), "the check to take the broker's answer before its kept end plus one check")
+	if ended(socket.ctx.Done()) {
+		t.Fatalf("the live socket closed (%v) once the broker answered its check before its kept end plus one check, want it open", context.Cause(socket.ctx))
+	}
+	if !client.open() {
+		t.Fatalf("the page's live socket closed once the broker answered its check before its kept end plus one check: %v", client.err)
 	}
 }

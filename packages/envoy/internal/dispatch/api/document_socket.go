@@ -44,7 +44,8 @@ const docSocketCredentialRefusal = "the document socket takes a sign-in, or an a
 //   - the parameter check (refuseUnstorableParameters), so no room Postgres refuses as text
 //     reaches a read;
 //   - the token's caller (decideDocumentSocketCaller), which hands the document service the
-//     session a broker-issued token names;
+//     session a broker-issued token names, once the broker has answered afresh for a token whose
+//     kept answer has ended by then (brokerTokenLiveAtUpgrade);
 //   - the end of the upgrade's authentication (observeUpgradeAuth), which observes its time once
 //     the caller is decided, since the upgraded request runs for the socket's whole life;
 //   - the checks (whileCallerResolves), which ask each CredentialCheck, a second, whether the
@@ -228,6 +229,11 @@ func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.Hand
 // asks again, once each roomReadInterval, whether the socket still reads its room
 // (documentSocketStillReadsRoom).
 //
+// A token whose kept answer, the one its verification read, has ended by the time its caller is
+// decided is handed on only on the broker's fresh answer (brokerTokenLiveAtUpgrade), asked before
+// the socket's checks start: its refusal is written as the live socket's gate writes the same
+// refusal, 401 with the broker's code, or 500 INTERNAL where the broker gave no answer in time.
+//
 // It decides no write. The document service admits a connection writable only for a person's
 // caller (docs.SocketCaller), so a token's connection is read-only for its whole life, its token
 // message included, whatever the token may write through the API: a program writes a document
@@ -241,6 +247,10 @@ func (s *server) decideDocumentSocketCaller(next http.HandlerFunc) http.HandlerF
 		caller, _, err := s.optionalActor(r)
 		if err != nil {
 			s.writeAuthenticationError(w, r, err)
+			return
+		}
+		if err := s.brokerTokenLiveAtUpgrade(r); err != nil {
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		noted := r
