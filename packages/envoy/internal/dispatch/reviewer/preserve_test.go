@@ -213,7 +213,7 @@ func TestADecisionBlockKeepsTheOptionLinesItsDocumentHolds(t *testing.T) {
 func TestARewriteThatHoldsTheRecordsTagsIsNotApplied(t *testing.T) {
 	body := "The store keeps one row for each run, and the test waits for the store to answer."
 	for _, test := range []struct{ name, rewrite, reason string }{
-		{"the whole record", body + "\n\n" + askRecord().input(extra{readerWords: true}),
+		{"the whole record", body + "\n\n" + askRecord().message(extra{readerWords: true}),
 			`the rewrite holds "<text>", a tag of the record, which the text does not hold`},
 		{"the issue", body + "\n\n<issue key=\"PRJ-1\">\nShip the reviewer\n</issue>",
 			`the rewrite holds "<issue>", a tag of the record, which the text does not hold`},
@@ -264,7 +264,7 @@ func TestRecordTagsAreTheTagsOfTheInput(t *testing.T) {
 	issue := Record{Text: Text{Kind: KindIssue, Title: "Land it", Body: "The spec."}}
 	opening := regexp.MustCompile(`<([a-z_]+)[\s>]`)
 	written := map[string]bool{}
-	for _, input := range []string{full.input(x), issue.input(extra{})} {
+	for _, input := range []string{full.message(x), issue.message(extra{})} {
 		for _, match := range opening.FindAllStringSubmatch(input, -1) {
 			written[match[1]] = true
 		}
