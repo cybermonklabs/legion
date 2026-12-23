@@ -592,7 +592,9 @@ func inventoryWebhooks(t *testing.T) {
 }
 
 // subjectWatch observes all watched subjects through one subscription, so the control message
-// orders every earlier publish on conn, including reads, probes and wake reports.
+// orders every earlier publish on conn, including reads, probes and wake reports. A connection
+// probe is recorded as its subject with " (probe)" after it: it carries no message, so a check
+// that no message reached a session's subject reads past it.
 type subjectWatch struct {
 	control  string
 	patterns []string
@@ -610,8 +612,12 @@ func watchSubjects(t *testing.T, url string, subjects ...string) *subjectWatch {
 		if msg.Subject != w.control && !slices.ContainsFunc(w.patterns, func(pattern string) bool { return subjectMatches(pattern, msg.Subject) }) {
 			return
 		}
+		subject := msg.Subject
+		if msg.Header.Get(bus.ConnectionProbeHeader) != "" {
+			subject += " (probe)"
+		}
 		w.mu.Lock()
-		w.seen = append(w.seen, msg.Subject)
+		w.seen = append(w.seen, subject)
 		w.mu.Unlock()
 	})
 	if err != nil {
