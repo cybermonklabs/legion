@@ -558,8 +558,8 @@ export function createWorkReporter() {
   ) {
     const { op: _op, ...report } = ReportArguments.parse(parameters);
     const { LEGION_SESSION_REQUEST_ID: request, LEGION_SESSION_ATTEMPT: attempt } = env;
-    const runEpoch = Number(env.LEGION_RUN_EPOCH);
-    const modeEpoch = Number(env.LEGION_MODE_EPOCH);
+    const runEpoch = Number(env["LEGION_RUN_EPOCH"]);
+    const modeEpoch = Number(env["LEGION_MODE_EPOCH"]);
     if (
       !request ||
       !attempt ||

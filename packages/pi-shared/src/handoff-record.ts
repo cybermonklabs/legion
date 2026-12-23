@@ -9,7 +9,7 @@ import { staleGitLockNote } from "./git-lock";
  * What a `handoff_complete` sends beside its summary, worked out in the pane before anything is
  * posted: the handoff report the agent gave (`report`, the text of one JSON object), which the
  * daemon writes as the phase's Dispatch handoff record under the claim's session, and the commit
- * the completion is of. Nothing is read from Dispatch.
+ * the completion is of. For a deleted branch it reads the final head from Dispatch.
  *
  * The phase a completion is of is the one the daemon's record of the issue names for the
  * session's claim (`completionPhase`: the phase of the stored run that claim runs or last ran,
@@ -48,9 +48,9 @@ import { staleGitLockNote } from "./git-lock";
  * `@-` alone. A pushed `@-` the report does not name is refused naming the head to set: a head
  * other than the commit the round's work stands on is not the head that work was done against,
  * whether the branch carries it or not. A branch GitHub deleted is the one exception: where the
- * daemon's record holds the pull request of the step's branch merged at a head
- * (`StepCopy.pullRequest`) and that branch is on origin at no commit at all, that head is the
- * round's commit, since no push to a deleted branch reaches the pull request. A workspace standing
+ * Dispatch records the step's branch merged at a head and the branch is on origin at no
+ * commit at all, that head is the round's commit. Older daemon contracts still carry
+ * `StepCopy.pullRequest`. A workspace standing
  * on it whose report names it sends it; a workspace standing on another commit is refused naming
  * the merged head, and one standing on it whose report names another head is told to set the
  * report's head to that head, with no push, since a
@@ -91,6 +91,8 @@ import { staleGitLockNote } from "./git-lock";
  * throws on a non-zero exit. */
 export type JjRunner = (args: readonly string[], cwd: string) => Promise<string>;
 
+export type MergedHeadReader = (issue: string, branch: string) => Promise<string | undefined>;
+
 /** The fields a completion adds to its request (`LegionHandoffCompleteRequest`), each present only
  * when the completion carries it. */
 export interface HandoffReport {
@@ -116,6 +118,8 @@ export interface HandoffReportInput {
   /** The pull request of the step's branch as the daemon's record holds it, absent where the
    * record holds none. A supplied `step` carries its own pull request instead. */
   readonly pullRequest?: StepCopy["pullRequest"];
+  /** The current contract does not carry pull request facts in the daemon's record. */
+  readonly readMergedHead?: MergedHeadReader;
   /** The pane's environment: `LEGION_WORKSPACE` and `LEGION_ISSUE`. */
   readonly env: NodeJS.ProcessEnv;
   /** The handoff report the agent gave (`handoff_complete`'s `report`): the text of one JSON
@@ -125,11 +129,10 @@ export interface HandoffReportInput {
   readonly jj?: JjRunner;
 }
 
-/** The daemon's completion phase remains authoritative; step selects only task-local state. */
 export type HandoffRecordFields = Pick<
   HandoffReportInput,
   "phase" | "completionPhase" | "pullRequest" | "step"
->;
+> & Pick<LegionIssue, "generation" | "runEpoch">;
 
 export type HandoffReporter = (
   issue: HandoffRecordFields,
@@ -172,12 +175,18 @@ export const pathJj: JjRunner = async (args, cwd) => {
 
 /** Builds this session's report from the daemon's completion phase and the report the agent gave,
  * with the pane's environment and PATH's jj. */
-export function paneHandoffReport(env: NodeJS.ProcessEnv): HandoffReporter {
+export function paneHandoffReport(
+  env: NodeJS.ProcessEnv,
+  readMergedHead?: MergedHeadReader
+): HandoffReporter {
   return (issue, role, report) =>
     findHandoffReport({
       phase: issue.phase,
       completionPhase: issue.completionPhase,
       pullRequest: issue.pullRequest,
+      ...(readMergedHead !== undefined && (issue.runEpoch !== undefined || issue.generation === undefined)
+        ? { readMergedHead }
+        : {}),
       ...(issue.step === undefined ? {} : { step: issue.step }),
       role,
       env,
@@ -446,16 +455,22 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
   if (tip === "") {
     // The module doc's deleted-branch exception.
     const pullRequest = (input.step ?? input).pullRequest;
-    const merged =
+    const legacyHead =
       pullRequest?.state === "merged" &&
       pullRequest.head !== undefined &&
       RECORD_HEAD.test(pullRequest.head)
         ? pullRequest.head
         : undefined;
     const mergedHead =
-      merged !== undefined && (await readPushedBranch(jj, bookmark, workspace)) === ""
-        ? merged
+      (input.readMergedHead !== undefined || legacyHead !== undefined) &&
+      (await readPushedBranch(jj, bookmark, workspace)) === ""
+        ? input.readMergedHead === undefined
+          ? legacyHead
+          : await input.readMergedHead(issue, bookmark)
         : undefined;
+    const stored = input.readMergedHead === undefined
+      ? `as the daemon's record of ${issue} holds it`
+      : `as Dispatch records for ${issue}`;
     if (mergedHead !== undefined) {
       if (stands !== mergedHead) {
         const copy = copyArg === "" ? '"$LEGION_WORKSPACE"' : copyArg.slice(" -R ".length);
@@ -467,13 +482,13 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
         // Bookmark the working copy first so the role can find its changes after `jj new` moves
         // away. A bookmark on `@` reaches `@-` too; the read ignores an empty, undescribed `@`.
         throw new Error(
-          `the pull request on ${bookmark} merged at ${mergedHead}, as the daemon's record of ${issue} holds it, and ${bookmark} is not on origin, so this round's commit is ${mergedHead}, not the commit this workspace stands on, ${stands}. Work beyond ${mergedHead} does not reach the default branch through this pull request: first keep every change of this workspace on a bookmark of its own with \`jj -R ${copy} bookmark create <name> -r @\`, which holds the working copy and every commit under it, and carry any work of yours there in a new pull request from the default branch. Then stand on ${mergedHead} with no push of ${bookmark}: fetch it into a local tag with \`git -C ${copy} fetch origin +${mergedHead}:refs/tags/legion-merged/${bookmark.slice("legion/".length)}\` and run \`jj -R ${copy} new ${mergedHead}\`; then complete again with your report's \`head\` set to ${mergedHead}`
+          `the pull request on ${bookmark} merged at ${mergedHead}, ${stored}, and ${bookmark} is not on origin, so this round's commit is ${mergedHead}, not the commit this workspace stands on, ${stands}. Work beyond ${mergedHead} does not reach the default branch through this pull request: first keep every change of this workspace on a bookmark of its own with \`jj -R ${copy} bookmark create <name> -r @\`, which holds the working copy and every commit under it, and carry any work of yours there in a new pull request from the default branch. Then stand on ${mergedHead} with no push of ${bookmark}: fetch it into a local tag with \`git -C ${copy} fetch origin +${mergedHead}:refs/tags/legion-merged/${bookmark.slice("legion/".length)}\` and run \`jj -R ${copy} new ${mergedHead}\`; then complete again with your report's \`head\` set to ${mergedHead}`
         );
       }
       // No push: it would make again the branch GitHub deleted, so the report alone changes.
       if (head !== mergedHead) {
         throw new Error(
-          `your ${handoff.word} report names ${head} as its head, not the merged head this workspace stands on, ${mergedHead}, at which the pull request on ${bookmark} merged, as the daemon's record of ${issue} holds it: complete again with the report's \`head\` set to ${mergedHead}`
+          `your ${handoff.word} report names ${head} as its head, not the merged head this workspace stands on, ${mergedHead}, at which the pull request on ${bookmark} merged, ${stored}: complete again with the report's \`head\` set to ${mergedHead}`
         );
       }
       return { commit: mergedHead, report };

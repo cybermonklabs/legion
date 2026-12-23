@@ -3752,7 +3752,13 @@ export async function runEnvoyChannelServer(): Promise<void> {
         // The pane's own environment and PATH's jj: the report the call gives goes to the daemon,
         // which writes the handoff record.
         env: process.env,
-        handoffReport: paneHandoffReport(process.env),
+        handoffReport: paneHandoffReport(process.env, async (issue, branch) => {
+          const dispatch = await userTurnDispatchClient(identity, configFile, 10_000)
+          if (dispatch === undefined) {
+            throw new Error(`Dispatch is not configured for the report on ${issue}`)
+          }
+          return dispatch.issueMergedHead(issue, branch)
+        }),
         branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
       }
       // The request's signal aborts on the client's notifications/cancelled, which ends a wait
