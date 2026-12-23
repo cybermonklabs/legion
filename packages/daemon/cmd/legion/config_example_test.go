@@ -48,9 +48,6 @@ func TestCheckConfigPrintsTheListedModels(t *testing.T) {
 	}
 }
 
-// stageShippedExample writes the shipped example as edit leaves it beside the files it names,
-// and answers the configuration's path, ready for `legion config check` to be run over
-// it (checkShippedExample).
 func stageShippedExample(t *testing.T, edit func(string) string) string {
 	t.Helper()
 	legionState(t)
@@ -70,7 +67,6 @@ func stageShippedExample(t *testing.T, edit func(string) string) string {
 		"operator-token": "operator\n",
 		"dispatch-token": "dispatch\n",
 		"envoy-token":    "envoy\n",
-		// The context the example names, and nothing the check would dial.
 		"kubeconfig": `apiVersion: v1
 kind: Config
 clusters: [{name: example, cluster: {server: "https://192.0.2.20:6443"}}]
@@ -89,16 +85,11 @@ current-context: legion-daemon
 	return config
 }
 
-// shippedExampleCheckOK is the whole stdout of `legion config check` on the shipped
-// example, the same under either session store the example shows.
 var shippedExampleCheckOK = "Config OK: project=WIDGETS design-gate-steps=spec\n" +
 	productionCheckTesterLine("WIDGETS") + defaultStepsTodayLine("WIDGETS") + modelsNoneLine +
 	defaultCacheLine +
 	"plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
 
-// checkShippedExample runs `legion config check` on the shipped example as edit leaves
-// it, beside the files it names, and answers the file's path. It logs the command's exit code,
-// stdout and stderr, so a `-v` run shows what the check printed for each edit of the example.
 func checkShippedExample(t *testing.T, edit func(string) string) string {
 	t.Helper()
 	config := stageShippedExample(t, edit)

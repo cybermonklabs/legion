@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
-// ghCanaryRows are the rows of every refusal path of this package's gh*.go (ghOwnSource), each
-// one call with ghroutetest.Canary in its slots, keyed as ghroutetest.RequireCanaryRows keys a
-// call of ghroute.Shown: the function that makes it and the source of the place it names the
-// value by. internal/ghroute's paths have rows of their own, which internal/ghroute's
-// TestNoRefusalPathPrintsACanary holds to its source: ghroutetest.CanaryRows.
 var ghCanaryRows = map[string][]ghroutetest.CanaryRun{
 	`withGitHubUseHTTPPath: "a value that is not printed"`: {
 		{Run: func() error {
@@ -28,9 +23,6 @@ var ghCanaryRows = map[string][]ghroutetest.CanaryRun{
 	},
 }
 
-// ghOwnSource is this package's gh*.go, the non-test files of legion gh itself, which the source
-// walk of its refusal paths reads alone (TestNoRefusalPathPrintsACanary): internal/ghroute
-// holds its own source to tables of its own.
 const ghOwnSource = "gh*.go"
 
 // If this test fails because it is brittle, delete it.

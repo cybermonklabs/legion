@@ -245,9 +245,7 @@ func TestTheMergeOfTheTaskThatMergesCarriesAWaitOnANeededTasksBranch(t *testing.
 	const root, child, repo, task = "ACME-0", "ACME-1", "acme/widgets", "legion/ACME-0.b"
 	childAt := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
-		name string
-		// base is where #43 merges; joinedAt is when #44 merges into its join branch, after
-		// childAt; opens says #45's merge, two minutes after childAt, opens the check.
+		name     string
 		base     string
 		joinedAt time.Duration
 		opens    bool
@@ -296,10 +294,6 @@ func TestTheMergeOfTheTaskThatMergesCarriesAWaitOnANeededTasksBranch(t *testing.
 	}
 }
 
-// stackedJoinTree seeds ACME-0, a root, and its child ACME-1 in merging, with their architects, on
-// an engine that checks production, and answers the pool and the apply of a fact. With no tasks
-// ACME-0 stands implementing on no plan rows (seedAt); with tasks it stands where their plan puts
-// it (seedTasks).
 func stackedJoinTree(t *testing.T, tasks ...planTask) (*pgxpool.Pool, func(string, intake.Fact)) {
 	t.Helper()
 	const root, child, repo = "ACME-0", "ACME-1", "acme/widgets"
@@ -329,15 +323,11 @@ func stackedJoinTree(t *testing.T, tasks ...planTask) (*pgxpool.Pool, func(strin
 	return pool, apply
 }
 
-// mergeChildAndClose merges ACME-1's own #43 into base at childAt, at merge-43, and closes ACME-1,
-// whose production check then waits for base.
 func mergeChildAndClose(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact), base string, childAt time.Time) {
 	t.Helper()
 	mergeChildAtAndClose(t, pool, apply, base, "merge-43", childAt)
 }
 
-// mergeChildAtAndClose is mergeChildAndClose with the merge commit GitHub's event names, "" for
-// none.
 func mergeChildAtAndClose(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact), base, mergeSHA string, childAt time.Time) {
 	t.Helper()
 	const root, child, repo = "ACME-0", "ACME-1", "acme/widgets"
@@ -345,7 +335,6 @@ func mergeChildAtAndClose(t *testing.T, pool *pgxpool.Pool, apply func(string, i
 	apply("child-done", intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: 2, Type: "issue.closed",
 		Status: record.DoneStatus, Title: "child", Parent: root, Rank: "B", ActorSession: "session-" + root})
 	closed := storedIssue(t, pool, child)
-	// The admission stub does not record the Dispatch observation.
 	closed.Status, closed.DispatchStatus, closed.LastDispatchSeq = record.DoneStatus, record.DoneStatus, 2
 	seedIssue(t, pool, closed)
 	assertWaitOf(t, pool, child, base, childAt)

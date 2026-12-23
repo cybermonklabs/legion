@@ -18,9 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// seedTaskBranch writes branch on the row of task of key's plan at the issue's generation, as the
-// task's first start gives it one (record.Store.AssignTaskBranch), and fails the test where the
-// plan holds no such task.
 func seedTaskBranch(t *testing.T, pool *pgxpool.Pool, key, task, branch string) {
 	t.Helper()
 	tag, err := pool.Exec(t.Context(), `update plan_tasks t set branch = $3 from issues i
@@ -30,8 +27,6 @@ func seedTaskBranch(t *testing.T, pool *pgxpool.Pool, key, task, branch string) 
 	}
 }
 
-// pullRequestsOf is each pull request of key as the store reads it back whole
-// (record.Store.TaskPullRequests), by its number.
 func pullRequestsOf(t *testing.T, pool *pgxpool.Pool, key string) map[int]record.PullRequest {
 	t.Helper()
 	var prs []record.PullRequest
@@ -46,8 +41,6 @@ func pullRequestsOf(t *testing.T, pool *pgxpool.Pool, key string) map[int]record
 	return byNumber
 }
 
-// assertOtherRowsKept fails unless each pull request of before but number stands in after as it
-// stood in before: a fact of pull request number writes its own row and no other task's.
 func assertOtherRowsKept(t *testing.T, what string, number int, before, after map[int]record.PullRequest) {
 	t.Helper()
 	for other, was := range before {
@@ -200,7 +193,6 @@ func TestAReviewOfOneTasksPullRequestMovesThatTask(t *testing.T) {
 	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(2))
 }
 
-// assertOpen fails unless key stands short of done and out of status done: no fact closed it.
 func assertOpen(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, after string) {
 	t.Helper()
 	if issue := issueOf(t, pool, engine, key); issue.Phase == phase.Done || issue.Status == "done" {

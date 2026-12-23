@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// legionFixtureDir holds the CLI fixture and its wait bounds. TestMain owns it.
 var legionFixtureDir string
 
 func fixturePath(variable string) (string, error) {
@@ -75,8 +74,6 @@ var legionFixture = sync.OnceValues(func() (string, error) {
 	return path, nil
 })
 
-// Copy into the private directory so os.Executable and any re-exec of the
-// command name the same executable and its adjacent wait bounds file.
 func copyFixtureExecutable(from, to string) error {
 	src, err := os.Open(from)
 	if err != nil {
@@ -95,7 +92,6 @@ func buildLegion(t *testing.T) string {
 	return path
 }
 
-// legionCommands lists the visible commands clitest exercises, including groups.
 var legionCommands = [][]string{
 	{"version"},
 	{"config"}, {"config", "check"}, {"config", "reference"},
@@ -116,8 +112,6 @@ var legionCommands = [][]string{
 	{"working-copy"},
 }
 
-// legionHidden lists commands for programs rather than people. The test checks that their
-// groups' help and completion omit them.
 var legionHidden = [][]string{
 	{"worker-shim"}, {"worker-shim", "host"},
 	{"launcher"}, {"launcher", "pack-refs"}, {"launcher", "role-init"}, {"launcher", "volume-trim-delete"}, {"launcher", "watchman"}, {"launcher", "workspace-read"},
@@ -147,7 +141,6 @@ func TestLegionConformance(t *testing.T) {
 		Server:   recorder,
 	})
 	t.Run("hidden", func(t *testing.T) {
-		// Each group holding a hidden command, with the names of those commands.
 		var groups [][]string
 		names := map[string][]string{}
 		for _, command := range legionHidden {
@@ -224,8 +217,6 @@ func TestPassThroughCommandsParseNoFlags(t *testing.T) {
 	t.Parallel()
 	legion := buildLegion(t)
 	t.Run("git", func(t *testing.T) {
-		// A tmux pane's git (trailerWrapperDir's shape, around the built binary) runs the next git
-		// on PATH, here a script that records its arguments and then runs a real git.
 		git := fixturegit.CompiledGit(t)
 		bin := trailerWrapperDir(t, legion)
 		host := t.TempDir()
@@ -245,15 +236,6 @@ func TestPassThroughCommandsParseNoFlags(t *testing.T) {
 		}
 	})
 	t.Run("gh", func(t *testing.T) {
-		// A pod's gh (packages/daemon/docker/gh's shape) runs `legion gh`, which runs the real gh
-		// (LEGION_GH_PATH), here a stand-in that prints its arguments.
-		//
-		// The guard's reads of acme/widgets stay on this machine. When the guard's REST read
-		// through the stand-in gh fails on its connection, or its bound stops it, the guard reads
-		// through curl, and then with ls-remote. The CLI fixture has no curl, and a
-		// stand-in git answers the ls-remote. A guard that reads through curl first asks `gh auth
-		// git-credential get` for the token, and `legion gh` writes each such request to its call
-		// log. So the row reads that the log holds none.
 		root, defaultDir := gitCredentialBundle(t)
 		help, err := filepath.Abs(ghHelpDir)
 		if err != nil {
@@ -300,7 +282,6 @@ func TestPassThroughCommandsParseNoFlags(t *testing.T) {
 	})
 }
 
-// stderrOf is what a run that failed printed on stderr, as exec.Cmd.Output keeps it.
 func stderrOf(err error) string {
 	if exit, ok := err.(*exec.ExitError); ok {
 		return string(exit.Stderr)

@@ -18,12 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// intakeOperatorToken is the bearer of the daemons the `legion intake` tests reach.
 const intakeOperatorToken = "intake-operator-bearer-for-tests"
 
-// intakeDaemon is the daemon's HTTP surface as `legion intake` reaches it: the real api.NewServer,
-// serving the give-up routes over giveUps, on a loopback port, with every request that reached it
-// recorded.
 type intakeDaemon struct {
 	*recordingDaemon
 	t         *testing.T
@@ -40,8 +36,6 @@ func newIntakeDaemon(t *testing.T, giveUps api.GiveUps) *intakeDaemon {
 	return d
 }
 
-// intake runs `legion intake <args>` against the daemon, with the flags that reach it, and holds
-// it to the rule every operator command keeps: the operator token is in neither stream.
 func (d *intakeDaemon) intake(args ...string) (int, string, string) {
 	d.t.Helper()
 	var out, errb bytes.Buffer
@@ -56,8 +50,6 @@ func (d *intakeDaemon) intake(args ...string) (int, string, string) {
 	return code, out.String(), errb.String()
 }
 
-// standInGiveUps is a stand-in for the replay and the discard: it records what each call was
-// handed and answers what the test set.
 type standInGiveUps struct {
 	mu      sync.Mutex
 	calls   []string
@@ -119,8 +111,6 @@ func TestIntakeReplayPrintsEachOutcomeAndExitsOneOnAFailure(t *testing.T) {
 			t.Fatalf("legion intake replay = %d, stdout %q, stderr %q; want 0 and %q", code, out, errb, want)
 		}
 	})
-	// A replay's error can carry a publisher's text, and the terminal shows its control
-	// characters as escapes, as it shows a give-up's in `legion state`.
 	t.Run("an error with control characters", func(t *testing.T) {
 		d := newIntakeDaemon(t, &standInGiveUps{replay: intake.ReplayAnswer{Replayed: []intake.ReplayedGiveUp{
 			{ID: 44, Consumer: consumer, StreamSeq: 40, Outcome: intake.ReplayFailed, Error: "decode \x1b[2J envelope\x07\nsecond line"},

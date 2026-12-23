@@ -20,57 +20,30 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 )
 
-// This file holds the fixture of the tests of the step that runs before every `jj git push`
-// (jj_push_test.go, whose comment describes the two forms of Legion's jj a push runs through): the
-// forms, the repository a role pushes from, the recording jj, and the checks of what a push
-// leaves. The other jj_push_*_test.go files, jj_expand_test.go, jj_expand_read_test.go and
-// jj_warnings_test.go use it too. As jj_push_test.go does, it names nothing the step's change adds.
-
-// rolePushVariable is the table of every role's identity that the daemon writes into a role
-// process's environment.
 const rolePushVariable = "LEGION_ROLE_IDENTITIES"
 
-// rolePushBoundVariable is the variable that this package's test binary, run as legion, reads as
-// the step's bound, in bytes, of a word it builds of ids; the legion binary reads no such variable.
 const rolePushBoundVariable = "LEGION_TEST_JJ_WORD_BOUND"
 
-// rolePushRevisionBound is the step's own bound of a word of ids, in bytes, which a push keeps
-// where its environment holds no rolePushBoundVariable: the bound under which the step keeps the
-// word of a revision argument that it gives the push as the ids of its commits, which each line of
-// those ids names. The tests of every jj_push_*_test.go file share it.
 const rolePushRevisionBound = 100_000
 
-// rolePushArgMaxVariable is the variable that this package's test binary, run as legion, reads as
-// the step's limit, in bytes, of the push's command and of each metaedit's; the legion binary reads
-// no such variable.
 const rolePushArgMaxVariable = "LEGION_TEST_JJ_ARG_MAX"
 
-// rolePushIdentity is the identity a role's process has, its JJ_USER and JJ_EMAIL.
 type rolePushIdentity struct{ name, email string }
 
-// The two roles these tests stand for, with the names and addresses of the GitHub Apps they work
-// as: a name with brackets in it is what a deployment's identity is, and what a `--config
-// user.name=…` must still carry whole.
 var (
 	rolePushImplementer = rolePushIdentity{"legion-implementer[bot]", "100000001+legion-implementer[bot]@users.noreply.github.com"}
 	rolePushReviewer    = rolePushIdentity{"legion-reviewer[bot]", "100000002+legion-reviewer[bot]@users.noreply.github.com"}
-	// rolePushNobody is no identity at all: jj makes a commit with an empty author under it.
-	rolePushNobody = rolePushIdentity{}
+	rolePushNobody      = rolePushIdentity{}
 )
 
-// rolePushTable is the table of the two roles, as the daemon writes it: one JSON object, keys
-// sorted.
 const rolePushTable = `{"implementer":{"name":"legion-implementer[bot]","email":"100000001+legion-implementer[bot]@users.noreply.github.com"},"reviewer":{"name":"legion-reviewer[bot]","email":"100000002+legion-reviewer[bot]@users.noreply.github.com"}}`
 
-// rolePushBookmark is the push most rows make: the role's bookmark, by name.
 var rolePushBookmark = []string{"git", "push", "--bookmark", "legion/K-1"}
 
-// rolePushMessage is a description whose trailer block names role.
 func rolePushMessage(title, role string) string {
 	return title + "\n\nLegion-Role: " + role + "\n"
 }
 
-// rolePushForm is a form of Legion's jj a test pushes through.
 type rolePushForm string
 
 const (
@@ -80,35 +53,6 @@ const (
 
 var rolePushForms = []rolePushForm{rolePushPod, rolePushTmux}
 
-// What a form changes, and what it does not (newRolePushWrapper, podDir, install). A role's `jj
-// <args>` reaches the push step through the form's jj, first on PATH:
-//   - pod: packages/daemon/docker/jj, a shell script. It expands the line as jj does (aliases,
-//     ui.default-command) by its own reads of jj's configuration, refuses a git jj's configuration
-//     names other than the git wrapper, filters the warnings its reads print (once_only), puts
-//     `--config=git.executable-path="<git wrapper>"` in front of the line and a second such layer
-//     at the end of the deepest level that holds a --config of the role's, or in front of the
-//     command word (podForces), and hands a line it read as a push to `legion jj --real <next jj>`.
-//   - tmux: workerbin.Install's bin/jj, `legion jj --after <bin> -- <args>`: legion jj expands the
-//     line itself, in Go (expandJJ, whose jjCommandWord skips the global options of jjWordValues
-//     and jjWordFlags, the pod's wrapper's lists),
-//     reads the push's configuration itself (readConfiguration), and runs the next jj on PATH after
-//     bin.
-// Each form then runs the same step, cmd/legion/jj.go's, on the push line it was handed: the
-// trailer and author rules, the rewrite of a revision argument to the commits it named, the bounds
-// of a word and of a command, the snapshot, the dry run and its reading, the retries. The line
-// differs: the pod's carries its git.executable-path layers, global options readJJPush keeps
-// (options, which every step command carries first) and whose level-0 --config moves configEnd, so
-// the dry run puts its own --config ui.quiet=false in front of `git` in a pod and, on a line with
-// no --config of the role's, in front of --dry-run in a pane. The step's environment comes from the
-// form, whose PATH differs: the step's git reads (gitMoved) run the first git on it, the git
-// wrapper in a pod and bin/git in a pane. So a case that tests the expansion (a global flag in
-// front of the command word among it), the wrappers' refusals, their filtering of warnings, which
-// jj or git a form runs, the dry run's placement of its quiet layer, or a form's own command (help,
-// a jj that jj starts) runs in both forms (rolePushEachForm), and a case of the step's own logic
-// runs in one (rolePushStepLogic), with one case of each family of that logic still in both as the
-// check that the forms agree.
-
-// rolePushEachForm runs test under each form, each in a parallel subtest named for the form.
 func rolePushEachForm(t *testing.T, test func(t *testing.T, form rolePushForm)) {
 	for _, form := range rolePushForms {
 		t.Run(string(form), func(t *testing.T) {
@@ -118,12 +62,8 @@ func rolePushEachForm(t *testing.T, test func(t *testing.T, form rolePushForm)) 
 	}
 }
 
-// rolePushStepForm is the one form a case of the step's own logic runs in: the pod's, a Legion
-// pod's, whose line also carries the git.executable-path words the step skips.
 const rolePushStepForm = rolePushPod
 
-// rolePushStepLogic runs test under rolePushStepForm alone, in a parallel subtest named for it, for
-// a case of the step's own logic (above).
 func rolePushStepLogic(t *testing.T, test func(t *testing.T, form rolePushForm)) {
 	t.Run(string(rolePushStepForm), func(t *testing.T) {
 		t.Parallel()
@@ -131,8 +71,6 @@ func rolePushStepLogic(t *testing.T, test func(t *testing.T, form rolePushForm))
 	})
 }
 
-// rolePushForEach runs test under each form where both is true, the case that checks a family of
-// the step's logic in both forms, and under rolePushStepForm alone where it is false.
 func rolePushForEach(t *testing.T, both bool, test func(t *testing.T, form rolePushForm)) {
 	if both {
 		rolePushEachForm(t, test)
@@ -141,10 +79,6 @@ func rolePushForEach(t *testing.T, both bool, test func(t *testing.T, form roleP
 	rolePushStepLogic(t, test)
 }
 
-// rolePushRealJJ is the first jj on the test process's PATH that is a compiled program
-// (lookpath.Kind): in a Legion pod the first jj, /opt/legion/bin/jj, is the image's wrapper script,
-// which fixtureenv.MustGuard has already taken off PATH, and a script there would be passed over
-// all the same.
 func rolePushRealJJ(t testing.TB) string {
 	t.Helper()
 	found, _ := lookpath.Others(os.Getenv("PATH"), "jj", "")
@@ -157,32 +91,14 @@ func rolePushRealJJ(t testing.TB) string {
 	return ""
 }
 
-// The recording jj's behaviours: shell that its script runs before the real jj, with is_metaedit,
-// is_push, is_dry, is_log, is_set, is_ignoring and is_quiet telling whether the command holds the
-// word metaedit, push, --dry-run or log, a revset that names remote_bookmarks (the step's read of
-// the set), --ignore-working-copy, or --quiet. A behaviour that sets ran answers the command
-// itself, with status.
 const (
-	// rolePushRecords runs every command on the real jj.
-	rolePushRecords = ":"
-	// rolePushFailsMetaedit fails every metaedit, as jj fails, before it changes anything.
-	rolePushFailsMetaedit = `if [ -n "$is_metaedit" ]; then echo 'Error: legion test: this metaedit fails' >&2; status=1; ran=1; fi`
-	// rolePushFailsSetRead fails the read of the commits the push sends.
-	rolePushFailsSetRead = `if [ -n "$is_log" ] && [ -n "$is_set" ]; then echo 'Error: legion test: this read of the set fails' >&2; status=1; ran=1; fi`
-	// rolePushFailsSnapshot fails every command that is no push and that holds no
-	// --ignore-working-copy, the step's snapshot, as jj fails, before it changes anything.
-	rolePushFailsSnapshot = `if [ -z "$is_push" ] && [ -z "$is_ignoring" ]; then echo 'Error: legion test: this snapshot fails' >&2; status=1; ran=1; fi`
-	// rolePushSnapshotPrints prints rolePushSnapshotLine on standard error from every command that
-	// takes a snapshot of the working copy and does not run with --quiet, every command that holds
-	// neither --ignore-working-copy nor --quiet, the step's snapshot and a real push without that
-	// flag alike, then runs it on the real jj: a stand-in for jj's line of the descendants of @ that
-	// a snapshot rebased, which jj 0.38 and 0.45 alike print on standard error, and which --quiet
-	// silences. The step's dry run holds --ignore-working-copy, and prints no such line.
-	rolePushSnapshotPrints = `if [ -z "$is_ignoring" ] && [ -z "$is_quiet" ]; then echo '` + rolePushSnapshotLine + `' >&2; fi`
-	// rolePushMetaeditFillsNothing answers every metaedit with success and changes nothing.
+	rolePushRecords              = ":"
+	rolePushFailsMetaedit        = `if [ -n "$is_metaedit" ]; then echo 'Error: legion test: this metaedit fails' >&2; status=1; ran=1; fi`
+	rolePushFailsSetRead         = `if [ -n "$is_log" ] && [ -n "$is_set" ]; then echo 'Error: legion test: this read of the set fails' >&2; status=1; ran=1; fi`
+	rolePushFailsSnapshot        = `if [ -z "$is_push" ] && [ -z "$is_ignoring" ]; then echo 'Error: legion test: this snapshot fails' >&2; status=1; ran=1; fi`
+	rolePushSnapshotPrints       = `if [ -z "$is_ignoring" ] && [ -z "$is_quiet" ]; then echo '` + rolePushSnapshotLine + `' >&2; fi`
 	rolePushMetaeditFillsNothing = `if [ -n "$is_metaedit" ]; then ran=1; fi`
-	// rolePushUnreadableDryRun adds a line of neither shape to every block of a dry run.
-	rolePushUnreadableDryRun = `if [ -n "$is_push" ] && [ -n "$is_dry" ]; then
+	rolePushUnreadableDryRun     = `if [ -n "$is_push" ] && [ -n "$is_dry" ]; then
   out=$(mktemp)
   "$real" "$@" 2>"$out"
   status=$?
@@ -193,13 +109,8 @@ const (
   rm -f "$out"
   ran=1
 fi`
-	// rolePushDryRunWithNoBlock makes every dry run exit as jj exits, having printed nothing.
 	rolePushDryRunWithNoBlock = `if [ -n "$is_push" ] && [ -n "$is_dry" ]; then "$real" "$@" 2>/dev/null; status=$?; ran=1; fi`
-	// rolePushShortensDryRun shortens each commit id of 12 hex digits on a dry run's standard
-	// error, in a block's line of either release's shape and in jj's refusal of a commit with no
-	// author alike, to its first digit: a stand-in for an id that jj prints short and that the
-	// id of another commit of the repository's starts with too.
-	rolePushShortensDryRun = `if [ -n "$is_push" ] && [ -n "$is_dry" ]; then
+	rolePushShortensDryRun    = `if [ -n "$is_push" ] && [ -n "$is_dry" ]; then
   out=$(mktemp)
   "$real" "$@" 2>"$out"
   status=$?
@@ -207,21 +118,13 @@ fi`
   rm -f "$out"
   ran=1
 fi`
-	// rolePushMeasuresMetaedit appends the environment of every metaedit, as execve(2) handed it
-	// to the recording jj (/proc/<pid>/environ), then \036, which no variable holds, to the file
-	// of the recording jj's path with `.environ` after it (metaeditSizes).
 	rolePushMeasuresMetaedit = `if [ -n "$is_metaedit" ]; then { cat /proc/$$/environ; printf '\036'; } >>"$0.environ"; fi`
 )
 
-// rolePushUnreadableLine is the line rolePushUnreadableDryRun adds.
 const rolePushUnreadableLine = "legion test: a line of neither shape"
 
-// rolePushSnapshotLine is the line rolePushSnapshotPrints prints.
 const rolePushSnapshotLine = "legion test: this snapshot prints on standard error"
 
-// rolePushRecorder is a recording jj in front of real: it runs behaviour, then the real jj unless
-// behaviour answered, and appends to log the time it started and ended, its status and its
-// arguments, each field ended by \037 and each record by \036, which no argument holds.
 func rolePushRecorder(real, log, behaviour string) string {
 	return "#!/bin/sh\n" +
 		"real='" + real + "'\n" +
@@ -248,7 +151,6 @@ func rolePushRecorder(real, log, behaviour string) string {
 		"exit \"$status\"\n"
 }
 
-// rolePushCall is one command the recording jj ran.
 type rolePushCall struct {
 	start, end int64
 	status     int
@@ -257,13 +159,8 @@ type rolePushCall struct {
 
 func (c rolePushCall) has(word string) bool { return slices.Contains(c.args, word) }
 
-// rolePushGlobalValues are jj's global options whose value may be the next word, which legion jj's
-// reading of a push (readJJPush, jjGlobalValues) skips to find a command's subcommand pair.
 var rolePushGlobalValues = []string{"-R", "--repository", "--at-operation", "--at-op", "--color", "--config", "--config-file", "--config-toml"}
 
-// pair is the call's subcommand pair, as legion jj's reading of a push finds it in a line jj has
-// no alias left to expand in: its first two words that are no option and no value of one of
-// rolePushGlobalValues.
 func (c rolePushCall) pair() [2]string {
 	var pair [2]string
 	n := 0
@@ -279,48 +176,29 @@ func (c rolePushCall) pair() [2]string {
 	return pair
 }
 
-// realPush is whether the call is a push that sends: a `jj git push`, by its subcommand pair, with
-// no --dry-run. A command that starts a push, as `jj util exec -- jj git push …` does, is none.
 func (c rolePushCall) realPush() bool {
 	return c.pair() == [2]string{"git", "push"} && !c.has("--dry-run")
 }
 
-// rolePushChange is one commit: its change id and its commit id.
 type rolePushChange struct{ change, commit string }
 
-// rolePushFixture is one row's repository and the form of Legion's jj its push goes through.
 type rolePushFixture struct {
-	t      *testing.T
-	form   rolePushForm
-	real   string
-	git    string
-	root   string
-	home   string
-	tmp    string
-	legion string
-	// next is the jj the form runs: the recording jj, or the real one when there is none.
-	next string
-	// formDir is the directory whose jj is the form's: the pod's directory of wrappers, or the
-	// tmux form's bin.
-	formDir string
-	// podForces holds, for the git of each directory podDir wrote, the word that names it in each
-	// layer the pod's jj writes into a line it runs: `--config=git.executable-path="<git>"`.
-	podForces []string
-	// after is the PATH after formDir: the recording jj and the real one for tmux, the system's
-	// directories for the pod, whose wrapper runs its jj by its full path.
-	after string
-	path  string
-	// setupPath is the PATH of the commands that make the repository, which run the real jj by its
-	// full path and push with the real git.
-	setupPath string
-	// timestamp is JJ_TIMESTAMP in every command's environment, or "" to leave it unset: a test
-	// that sets it (rolePushFixedTimestamp) before its setup has every commit that jj makes for it,
-	// in the setup and in the push alike, carry that one time, as commands within one second do.
-	timestamp string
-	// table is LEGION_ROLE_IDENTITIES in every command's environment, or nil to leave it unset.
-	table *string
-	// bound and argMax are rolePushBoundVariable and rolePushArgMaxVariable in every command's
-	// environment, each in bytes, or 0 to leave it unset.
+	t             *testing.T
+	form          rolePushForm
+	real          string
+	git           string
+	root          string
+	home          string
+	tmp           string
+	legion        string
+	next          string
+	formDir       string
+	podForces     []string
+	after         string
+	path          string
+	setupPath     string
+	timestamp     string
+	table         *string
 	bound, argMax int
 	log           string
 	bare          string
@@ -329,8 +207,6 @@ type rolePushFixture struct {
 	files         int
 }
 
-// newRolePushWrapper makes the form's jj for a test, with a recording jj between it and the real
-// one when behaviour is not "", and no repository.
 func newRolePushWrapper(t *testing.T, form rolePushForm, behaviour string) *rolePushFixture {
 	t.Helper()
 	root := t.TempDir()
@@ -367,8 +243,6 @@ func newRolePushWrapper(t *testing.T, form rolePushForm, behaviour string) *role
 	return f
 }
 
-// newRolePushFixture is newRolePushWrapper with the repository a role pushes from: a colocated
-// clone of a local bare remote, made as provisioning makes one, with main tracked.
 func newRolePushFixture(t *testing.T, form rolePushForm, behaviour string) *rolePushFixture {
 	t.Helper()
 	f := newRolePushWrapper(t, form, behaviour)
@@ -389,7 +263,6 @@ func newRolePushFixture(t *testing.T, form rolePushForm, behaviour string) *role
 	return f
 }
 
-// script writes an executable script named name into dir and answers its path.
 func (f *rolePushFixture) script(dir, name, body string) string {
 	f.t.Helper()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -402,10 +275,6 @@ func (f *rolePushFixture) script(dir, name, body string) string {
 	return path
 }
 
-// podDir writes the pod's wrappers into dir, as the image's /opt/legion/bin holds them: a git that
-// runs the real git, and packages/daemon/docker/jj with real= naming the form's next jj, wrapper=
-// naming that git, and legion=, where the script has that line, naming this test binary run as
-// legion. It adds that git's layer word to podForces, and answers dir.
 func (f *rolePushFixture) podDir(dir string) string {
 	f.t.Helper()
 	git := f.script(dir, "git", "#!/bin/sh\nexec '"+f.git+"' \"$@\"\n")
@@ -436,8 +305,6 @@ func (f *rolePushFixture) podDir(dir string) string {
 	return dir
 }
 
-// install runs workerbin.Install for this test's legion with path as the PATH its agents inherit,
-// under a new state directory, and answers its bin.
 func (f *rolePushFixture) install(path string) string {
 	f.t.Helper()
 	state, err := os.MkdirTemp(f.root, "state-")
@@ -450,10 +317,6 @@ func (f *rolePushFixture) install(path string) string {
 	return workerbin.LauncherDir(state)
 }
 
-// env is the whole environment of one of a role's commands: the PATH given, a home, a temporary
-// directory and a jj configuration of the test's own, no git configuration of the host's, the
-// role's identity, the table, and the row's bounds of the step and fixed timestamp where it set
-// them. Nothing is inherited, so no variable of the pod's reaches it.
 func (f *rolePushFixture) env(path string, as rolePushIdentity) []string {
 	env := []string{
 		"PATH=" + path, "TMPDIR=" + f.tmp,
@@ -478,38 +341,30 @@ func (f *rolePushFixture) env(path string, as rolePushIdentity) []string {
 	return env
 }
 
-// runner runs commands under env of path and as.
 func (f *rolePushFixture) runner(path string, as rolePushIdentity) fixturegit.Runner {
 	return fixturegit.Runner{TB: f.t, Env: f.env(path, as)}
 }
 
-// jj runs the real jj in the repository as the role whose identity as is, failing the test when it
-// fails, and answers what it printed on standard output.
 func (f *rolePushFixture) jj(as rolePushIdentity, args ...string) string {
 	f.t.Helper()
 	return f.jjIn(f.repo, as, args...)
 }
 
-// jjIn is jj in dir.
 func (f *rolePushFixture) jjIn(dir string, as rolePushIdentity, args ...string) string {
 	f.t.Helper()
 	return f.runner(f.setupPath, as).Out(dir, append([]string{f.real}, args...)...)
 }
 
-// push runs `jj <args>` as a role's shell runs it, by name, through the form's jj first on PATH.
 func (f *rolePushFixture) push(as rolePushIdentity, args ...string) (code int, stdout, stderr string) {
 	f.t.Helper()
 	return f.pushOn(f.path, as, args...)
 }
 
-// pushOn is push with path as the PATH.
 func (f *rolePushFixture) pushOn(path string, as rolePushIdentity, args ...string) (code int, stdout, stderr string) {
 	f.t.Helper()
 	return f.runIn(path, f.repo, as, nil, args...)
 }
 
-// runIn runs `jj <args>` as a role's shell runs it, by name through the first jj on path, as the
-// role whose identity as is, in dir, with extra variables after the role's environment.
 func (f *rolePushFixture) runIn(path, dir string, as rolePushIdentity, extra []string, args ...string) (code int, stdout, stderr string) {
 	f.t.Helper()
 	sh, err := exec.LookPath("sh")
@@ -519,21 +374,16 @@ func (f *rolePushFixture) runIn(path, dir string, as rolePushIdentity, extra []s
 	return trailerRun(f.t, dir, append(f.env(path, as), extra...), "", sh, append([]string{"-c", `exec jj "$@"`, "jj"}, args...)...)
 }
 
-// alone runs the real jj by itself, with no form of Legion's in front of it.
 func (f *rolePushFixture) alone(as rolePushIdentity, args ...string) (code int, stdout, stderr string) {
 	f.t.Helper()
 	return f.aloneIn(f.repo, as, nil, args...)
 }
 
-// aloneIn is alone in dir, with extra variables after the role's environment.
 func (f *rolePushFixture) aloneIn(dir string, as rolePushIdentity, extra []string, args ...string) (code int, stdout, stderr string) {
 	f.t.Helper()
 	return trailerRun(f.t, dir, append(f.env(f.setupPath, as), extra...), "", f.real, args...)
 }
 
-// aloneSends is what the real jj by itself says the push of args would do: its dry run's status,
-// and the remotes of the blocks it printed. A row whose push jj's releases treat differently
-// expects what the jj under test does alone.
 func (f *rolePushFixture) aloneSends(args []string) (code int, remotes []string) {
 	f.t.Helper()
 	code, _, stderr := f.alone(rolePushImplementer, append(slices.Clone(args), "--dry-run", "--ignore-working-copy")...)
@@ -545,7 +395,6 @@ func (f *rolePushFixture) aloneSends(args []string) (code int, remotes []string)
 	return code, remotes
 }
 
-// write writes a file of its own into the working copy, with no jj command after it.
 func (f *rolePushFixture) write() {
 	f.files++
 	f.writeFile(filepath.Join(f.repo, "change-"+strconv.Itoa(f.files)+".txt"), "change "+strconv.Itoa(f.files)+"\n")
@@ -558,7 +407,6 @@ func (f *rolePushFixture) writeFile(path, content string) {
 	}
 }
 
-// read is the one commit rev names, read with no snapshot.
 func (f *rolePushFixture) read(rev string) rolePushChange {
 	f.t.Helper()
 	fields := strings.Fields(f.jj(rolePushImplementer, "--ignore-working-copy", "log", "-r", rev, "--no-graph", "-T", `change_id ++ " " ++ commit_id ++ "\n"`))
@@ -568,7 +416,6 @@ func (f *rolePushFixture) read(rev string) rolePushChange {
 	return rolePushChange{change: fields[0], commit: fields[1]}
 }
 
-// changeOf is the change id of commit, or "" when jj finds no such commit.
 func (f *rolePushFixture) changeOf(commit string) string {
 	f.t.Helper()
 	out, err := f.runner(f.setupPath, rolePushImplementer).Try(f.repo, f.real, "--ignore-working-copy", "log", "-r", commit, "--no-graph", "-T", "change_id")
@@ -578,9 +425,6 @@ func (f *rolePushFixture) changeOf(commit string) string {
 	return strings.TrimSpace(out)
 }
 
-// commitOn makes a commit on parent as a role's shell does: maker's `jj new`, which makes it its
-// author, a file of its own, and describer's `jj commit -m message`, which leaves @ a new empty
-// commit on it.
 func (f *rolePushFixture) commitOn(maker, describer rolePushIdentity, parent, message string) rolePushChange {
 	f.t.Helper()
 	f.jj(maker, "new", parent)
@@ -589,32 +433,27 @@ func (f *rolePushFixture) commitOn(maker, describer rolePushIdentity, parent, me
 	return f.read("@-")
 }
 
-// bookmark points name at rev, making it where there is none.
 func (f *rolePushFixture) bookmark(name, rev string) {
 	f.t.Helper()
 	f.jj(rolePushImplementer, "bookmark", "set", name, "-r", rev)
 }
 
-// track makes name a bookmark that origin holds and that jj tracks, at main.
 func (f *rolePushFixture) track(name string) {
 	f.t.Helper()
 	f.bookmark(name, "main")
 	f.jj(rolePushImplementer, "git", "push", "--bookmark", name)
 }
 
-// op is the id of the repository's current operation.
 func (f *rolePushFixture) op() string {
 	f.t.Helper()
 	return strings.TrimSpace(f.jj(rolePushImplementer, "--ignore-working-copy", "op", "log", "-n", "1", "--no-graph", "-T", "id"))
 }
 
-// ops is the number of operations in the repository's log.
 func (f *rolePushFixture) ops() int {
 	f.t.Helper()
 	return strings.Count(f.jj(rolePushImplementer, "--ignore-working-copy", "op", "log", "--no-graph", "-T", `"o\n"`), "\n")
 }
 
-// metaedits is the number of `jj metaedit` operations in the repository's log.
 func (f *rolePushFixture) metaedits() int {
 	f.t.Helper()
 	count := 0
@@ -626,7 +465,6 @@ func (f *rolePushFixture) metaedits() int {
 	return count
 }
 
-// divergence is the number of visible commits of each divergent change.
 func (f *rolePushFixture) divergence() map[string]int {
 	f.t.Helper()
 	counts := map[string]int{}
@@ -636,9 +474,6 @@ func (f *rolePushFixture) divergence() map[string]int {
 	return counts
 }
 
-// diverge describes c's one commit twice from one operation, as two roles' commands that run at
-// the same moment do, and answers the two commits of the divergent change that leaves, in the
-// order of the two descriptions. The first line of each description names its commit.
 func (f *rolePushFixture) diverge(c rolePushChange, first, second string) (rolePushChange, rolePushChange) {
 	f.t.Helper()
 	op := f.op()
@@ -648,7 +483,6 @@ func (f *rolePushFixture) diverge(c rolePushChange, first, second string) (roleP
 	return f.titled(c.change, first), f.titled(c.change, second)
 }
 
-// titled is the visible commit of change whose description starts with the first line of message.
 func (f *rolePushFixture) titled(change, message string) rolePushChange {
 	f.t.Helper()
 	title, _, _ := strings.Cut(message, "\n")
@@ -661,12 +495,8 @@ func (f *rolePushFixture) titled(change, message string) rolePushChange {
 	return rolePushChange{}
 }
 
-// rolePushPlaceholder is a word of a row's arguments that names what the setup made:
-// {commit:<rev>} and {change:<rev>} the commit id and the change id of rev, {op:@} the current
-// operation.
 var rolePushPlaceholder = regexp.MustCompile(`\{(commit|change|op):([^}]*)\}`)
 
-// resolve is args with each placeholder replaced.
 func (f *rolePushFixture) resolve(args []string) []string {
 	f.t.Helper()
 	resolved := make([]string, len(args))
@@ -685,7 +515,6 @@ func (f *rolePushFixture) resolve(args []string) []string {
 	return resolved
 }
 
-// calls is every command the recording jj ran, in the order they ended.
 func (f *rolePushFixture) calls() []rolePushCall {
 	f.t.Helper()
 	data, err := os.ReadFile(f.log)
@@ -712,9 +541,6 @@ func (f *rolePushFixture) calls() []rolePushCall {
 	return calls
 }
 
-// forgetCalls empties the recording jj's log, so that calls reads only the commands that run after
-// it: a test that pushes again through the form's jj, after a push the remote refused or after one
-// that sent, checks the second push as one real push of its own.
 func (f *rolePushFixture) forgetCalls() {
 	f.t.Helper()
 	if err := os.Remove(f.log); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -722,7 +548,6 @@ func (f *rolePushFixture) forgetCalls() {
 	}
 }
 
-// remote is the bare repository of the remote named name; origin when name is "".
 func (f *rolePushFixture) remote(name string) string {
 	if name == "" || name == "origin" {
 		return f.bare
@@ -730,7 +555,6 @@ func (f *rolePushFixture) remote(name string) string {
 	return filepath.Join(f.root, name+".git")
 }
 
-// addRemote makes a second bare remote, name, and adds it to the repository.
 func (f *rolePushFixture) addRemote(name string) {
 	f.t.Helper()
 	bare := f.remote(name)
@@ -738,11 +562,8 @@ func (f *rolePushFixture) addRemote(name string) {
 	f.jj(rolePushImplementer, "git", "remote", "add", name, bare)
 }
 
-// rolePushRemoteCommit is one commit a remote holds, as git reads it there.
 type rolePushRemoteCommit struct{ id, name, email string }
 
-// remoteCommits is each commit of ref in bare above the seed, the tip first, as git reads them in
-// the remote; ok is whether bare holds ref at all.
 func (f *rolePushFixture) remoteCommits(bare, ref string) (commits []rolePushRemoteCommit, ok bool) {
 	f.t.Helper()
 	run := f.runner(f.setupPath, rolePushImplementer)
@@ -759,123 +580,77 @@ func (f *rolePushFixture) remoteCommits(bare, ref string) (commits []rolePushRem
 	return commits, true
 }
 
-// rolePushWant is what a row's push must leave.
 type rolePushWant struct {
-	by   rolePushIdentity
-	exit int
-	refs []rolePushRef
-	// rewrites are the commits the step rewrites, one printed line each.
-	rewrites []rolePushRewrite
-	// others is whether the step may also print rewrites of commits that the row does not name,
-	// which a test of what stays does not read.
-	others bool
-	// same is each commit id that stays visible, with the author it keeps.
-	same map[string]rolePushIdentity
-	// diverges is whether the push may add a visible commit to a divergent change.
-	diverges bool
-	// metaedits, when not zero, is the number of metaedit operations the push adds.
-	metaedits int
-	// table is whether the step prints the one line of a table it cannot use.
-	table bool
-	// cannotRead is how many lines `legion jj: could not read what the push sends: …` the push may
-	// print, and cannotReadNames what such a line holds.
+	by              rolePushIdentity
+	exit            int
+	refs            []rolePushRef
+	rewrites        []rolePushRewrite
+	others          bool
+	same            map[string]rolePushIdentity
+	diverges        bool
+	metaedits       int
+	table           bool
 	cannotRead      rolePushCannotRead
 	cannotReadNames string
-	// cannotSet is how many lines `legion jj: could not set the author: …` the push prints, and
-	// cannotSetNames what each holds.
-	cannotSet      int
-	cannotSetNames string
-	// noMetaedit is whether the recording jj must see no metaedit.
-	noMetaedit bool
-	// ids are the lines `legion jj: revision `<argument>` names other commits after the step; …`
-	// the push prints, in order, and no other: each line of an argument the step gives as the ids
-	// of its commits, or as none() (rolePushIDs).
-	ids []rolePushIDs
-	// snapshots is how many snapshots of the working copy the step takes: the commands of the
-	// step's that a recording jj ahead of the real one sees run with no --ignore-working-copy
-	// before the real push. check reads the real push's --ignore-working-copy (checkIgnoring), and
-	// the ending of each line of a step that gave up, by what it sees there, whatever snapshots says.
-	snapshots rolePushSnapshots
-	// pushed, when not nil, checks the words of the real push, which a recording jj ahead of the
-	// real one saw (oneRealPush).
-	pushed func(words []string)
+	cannotSet       int
+	cannotSetNames  string
+	noMetaedit      bool
+	ids             []rolePushIDs
+	snapshots       rolePushSnapshots
+	pushed          func(words []string)
 }
 
-// rolePushSnapshots is how many snapshots of the working copy a row expects the step to take.
 type rolePushSnapshots int
 
 const (
-	rolePushSnapshotsUnread  rolePushSnapshots = iota // not read
-	rolePushTakesNoSnapshot                           // none
-	rolePushTakesOneSnapshot                          // exactly one
+	rolePushSnapshotsUnread rolePushSnapshots = iota
+	rolePushTakesNoSnapshot
+	rolePushTakesOneSnapshot
 )
 
-// rolePushCannotRead is how many lines of a dry run the step cannot read a row expects.
 type rolePushCannotRead int
 
 const (
-	rolePushReadsAll     rolePushCannotRead = iota // none
-	rolePushMayNotRead                             // none or one: jj's own refusal of the push
-	rolePushCannotReadIt                           // exactly one
+	rolePushReadsAll rolePushCannotRead = iota
+	rolePushMayNotRead
+	rolePushCannotReadIt
 )
 
-// rolePushRef is a ref a remote holds afterwards.
 type rolePushRef struct {
-	remote string // the remote; origin when ""
-	ref    string
-	absent bool
-	// commits are the ref's commits above the seed, the tip first.
+	remote  string
+	ref     string
+	absent  bool
 	commits []rolePushCommit
 }
 
-// rolePushCommit is a commit a remote holds.
 type rolePushCommit struct {
-	change string
-	// author is its author; the zero identity leaves it unread.
-	author rolePushIdentity
-	// commit is its commit id, where it must be that one commit.
-	commit string
-	// file and content are a file its tree holds.
+	change        string
+	author        rolePushIdentity
+	commit        string
 	file, content string
-	// lacks is a file its tree does not hold, where it is not "".
-	lacks string
+	lacks         string
 }
 
-// rolePushRewrite is a commit the step rewrites, with the line it prints for it.
 type rolePushRewrite struct {
-	role   string
-	author rolePushIdentity
-	change string
-	old    string
-	// rebased is whether an earlier metaedit of the same step rebases it first, so the old id
-	// printed may be a later commit of its change.
-	rebased bool
-	// snapshotted is whether it is @ with a write no command has snapshotted, which the step's
-	// one snapshot takes before its rewrite, so the old id printed is the commit that snapshot
-	// made of it, a later commit of its change.
+	role        string
+	author      rolePushIdentity
+	change      string
+	old         string
+	rebased     bool
 	snapshotted bool
 }
 
-// rolePushPrinted is one line `legion jj: <role>: <old> -> <new>`.
 type rolePushPrinted struct{ role, old, new string }
 
 var rolePushRewriteLine = regexp.MustCompile(`^legion jj: ([a-z]+): ([0-9a-f]{40}) -> ([0-9a-f]{40})$`)
 
-// rolePushFullID is a full commit id.
 var rolePushFullID = regexp.MustCompile(`[0-9a-f]{40}`)
 
-// rolePushIDs is one line `legion jj: revision `<argument>` names other commits after the step;
-// the push gets the <n> commit(s) … by their ids, in <k> word(s) of its option, each under <bound>
-// bytes`: the argument, n, k and the bound; or one line `legion jj: revision `<argument>` names
-// other commits after the step; it named no commit before the step, so the push gets none()`: the
-// argument alone, with no number.
 type rolePushIDs struct {
 	argument              string
 	commits, words, bound int
 }
 
-// rolePushOneIDLine is the line of argument whose real push gets the id of the one commit it named
-// before the step, in one word under rolePushRevisionBound bytes.
 func rolePushOneIDLine(argument string) rolePushIDs {
 	return rolePushIDs{argument: argument, commits: 1, words: 1, bound: rolePushRevisionBound}
 }
@@ -885,7 +660,6 @@ var (
 	rolePushNoneLine = regexp.MustCompile(`^legion jj: revision ` + "`(.*)`" + ` names other commits after the step; it named no commit before the step, so the push gets none\(\)$`)
 )
 
-// rolePushNumbers is each of parts as a number; each is digits alone (rolePushIDsLine).
 func rolePushNumbers(parts ...string) []int {
 	numbers := make([]int, len(parts))
 	for i, part := range parts {
@@ -895,17 +669,14 @@ func rolePushNumbers(parts ...string) []int {
 }
 
 const (
-	rolePushCannotReadPrefix = "legion jj: could not read what the push sends: "
-	rolePushCannotSetPrefix  = "legion jj: could not set the author: "
-	rolePushAsWrittenSuffix  = "; the push runs as written"
-	// rolePushAsWrittenIgnoringSuffix ends the line of a step that took its snapshot before it
-	// gave up: the push runs as written with --ignore-working-copy.
+	rolePushCannotReadPrefix        = "legion jj: could not read what the push sends: "
+	rolePushCannotSetPrefix         = "legion jj: could not set the author: "
+	rolePushAsWrittenSuffix         = "; the push runs as written"
 	rolePushAsWrittenIgnoringSuffix = rolePushAsWrittenSuffix + ", with --ignore-working-copy"
 	rolePushTablePrefix             = "legion jj: " + rolePushVariable + " is "
 	rolePushTableSuffix             = "; the push runs with no author step"
 )
 
-// rolePushLines is each line of legion jj's on a push's standard error, by kind.
 type rolePushLines struct {
 	rewrites   []rolePushPrinted
 	ids        []rolePushIDs
@@ -949,11 +720,6 @@ func rolePushStepLines(stderr string) rolePushLines {
 	return lines
 }
 
-// rolePushRow is one row of a test: the push's arguments, with placeholders (resolve), and the
-// setup that makes the repository it pushes from and says what the push must leave. bothForms runs
-// it in each form (rolePushForEach): a row whose line holds a configuration layer, an alias or a
-// `--` of the role's, which the pod's wrapper reads itself, or the row that checks its family of
-// the step's logic in both forms.
 type rolePushRow struct {
 	name      string
 	args      []string
@@ -961,9 +727,6 @@ type rolePushRow struct {
 	bothForms bool
 }
 
-// rolePushRun runs each row in its forms (bothForms), each in a repository of its own, with a
-// recording jj ahead of the real one (rolePushRecords), so that check reads each real push's
-// --ignore-working-copy (checkIgnoring).
 func rolePushRun(t *testing.T, rows []rolePushRow) {
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -977,17 +740,12 @@ func rolePushRun(t *testing.T, rows []rolePushRow) {
 	}
 }
 
-// rolePushArgsRow is one row of a test whose push's arguments name what its setup made: the setup
-// makes the repository the push goes from, and answers the push's arguments and what the push
-// must leave. bothForms is rolePushRow's.
 type rolePushArgsRow struct {
 	name      string
 	setup     func(f *rolePushFixture) ([]string, rolePushWant)
 	bothForms bool
 }
 
-// rolePushRunArgs runs each row in its forms (bothForms), each in a repository of its own, with a
-// recording jj of behaviour ahead of the real one where behaviour is not "".
 func rolePushRunArgs(t *testing.T, behaviour string, rows []rolePushArgsRow) {
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -1001,8 +759,6 @@ func rolePushRunArgs(t *testing.T, behaviour string, rows []rolePushArgsRow) {
 	}
 }
 
-// onlyRefs checks that origin holds no ref but main and those of want's refs on origin that it
-// holds.
 func (f *rolePushFixture) onlyRefs(want rolePushWant) {
 	f.t.Helper()
 	named := map[string]bool{"refs/heads/main": true}
@@ -1018,13 +774,6 @@ func (f *rolePushFixture) onlyRefs(want rolePushWant) {
 	}
 }
 
-// rolePushNamedRow is a push that a test may check against jj alone (rolePushRunNamed): one of a
-// revision argument that a rewrite of the step can make name other commits than it named before
-// the step (jj_push_revision_test.go), one whose command would pass the step's limit
-// (jj_push_bound_test.go), or one of a descendant of the working copy. setup makes the state it
-// runs on, and answers the push's arguments, what the push through the form's jj must leave, and
-// what jj alone must leave on a twin state made the same way, which the row checks where alone is
-// true. bothForms is rolePushRow's.
 type rolePushNamedRow struct {
 	name      string
 	alone     bool
@@ -1032,10 +781,6 @@ type rolePushNamedRow struct {
 	bothForms bool
 }
 
-// rolePushRunNamed runs each row in its forms (bothForms): where alone is true, jj alone on a twin
-// state first, which must leave what the row's alone says and no other ref beside main on origin;
-// then the push through the form's jj, with a recording jj ahead of the real one, which must leave
-// what the row's want says and no other ref beside main on origin.
 func rolePushRunNamed(t *testing.T, rows []rolePushNamedRow) {
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -1058,7 +803,6 @@ func rolePushRunNamed(t *testing.T, rows []rolePushNamedRow) {
 	}
 }
 
-// pushAndCheck pushes args through the form's jj and checks what the push left against want.
 func (f *rolePushFixture) pushAndCheck(args []string, want rolePushWant) {
 	f.t.Helper()
 	by := want.by
@@ -1074,15 +818,6 @@ func (f *rolePushFixture) pushAndCheck(args []string, want rolePushWant) {
 	f.check(want, resolved, code, stderr, divergent, edits)
 }
 
-// check checks what a push of args, the role's words, that exited code and printed stderr left
-// against want. divergent is divergence before the push, and edits is metaedits before it: check
-// reads edits only where want sets metaedits, and a caller whose want sets none passes 0. Where a
-// recording jj ahead of the real one ran a real push, check reads that push's
-// --ignore-working-copy against args and the snapshots the step took before it (checkIgnoring),
-// under the pod's form the git wrapper's first layer that push carries (checkPodLayer), and the
-// ending of each line of a step that gave up against those snapshots, whatever want says; a push
-// whose step failed before any real push has none to read. It reads the recording jj's log once,
-// after the push.
 func (f *rolePushFixture) check(want rolePushWant, args []string, code int, stderr string, divergent map[string]int, edits int) {
 	t := f.t
 	t.Helper()
@@ -1157,8 +892,6 @@ func (f *rolePushFixture) check(want rolePushWant, args []string, code int, stde
 				t.Errorf("the step ran %q with no --ignore-working-copy, want %d such command(s), each a snapshot of the working copy", taken, n)
 			}
 		}
-		// The line of a step that gave up says --ignore-working-copy where the step took its
-		// snapshot, and only there.
 		suffix := rolePushAsWrittenSuffix
 		if len(taken) > 0 {
 			suffix = rolePushAsWrittenIgnoringSuffix
@@ -1178,11 +911,6 @@ func (f *rolePushFixture) check(want rolePushWant, args []string, code int, stde
 	}
 }
 
-// checkIgnoring checks pushed, the words of the real push, against args, the role's words, after
-// snapshots commands of the step's that took a snapshot of the working copy: after the step's
-// snapshot the push's first word is --ignore-working-copy, which it carries once, so that it takes
-// no snapshot of its own; where the step took none, the push carries that flag as many times as
-// the role wrote it.
 func (f *rolePushFixture) checkIgnoring(args, pushed []string, snapshots int) {
 	f.t.Helper()
 	count := func(words []string) int {
@@ -1202,9 +930,6 @@ func (f *rolePushFixture) checkIgnoring(args, pushed []string, snapshots int) {
 	}
 }
 
-// pushedAfterSnapshot is a check of the words of a real push (rolePushWant.pushed) that runs after
-// the step's snapshot: the --ignore-working-copy that the snapshot gives it, then args, the role's
-// own words, every byte, beside the pod's jj's own layers (written).
 func (f *rolePushFixture) pushedAfterSnapshot(args []string) func(words []string) {
 	return func(words []string) {
 		if written := slices.Concat([]string{"--ignore-working-copy"}, args); !slices.Equal(f.written(words), written) {
@@ -1213,12 +938,6 @@ func (f *rolePushFixture) pushedAfterSnapshot(args []string) func(words []string
 	}
 }
 
-// written is words, the arguments of a command the recording jj ran, without the git wrapper's two
-// layers that the pod's jj writes into a line it runs (packages/daemon/docker/jj): the first, a
-// podForces word then `--config-file=/dev/null`, and the last, `--config-file=/dev/null` then a
-// podForces word. Of the two layers' four words it takes those alone: a podForces word with no
-// `--config-file=/dev/null` on the side its layer has it stays, as does every other word. Under the
-// tmux form, which writes no layer, words come back as they are.
 func (f *rolePushFixture) written(words []string) []string {
 	kept := make([]string, 0, len(words))
 	first := true
@@ -1242,9 +961,6 @@ func (f *rolePushFixture) written(words []string) []string {
 	return kept
 }
 
-// checkPodLayer checks that pushed, the words of a real push under the pod's form, carry the git
-// wrapper's first layer as the pod's jj writes it, after the step's --ignore-working-copy where
-// the push has it: a podForces word, then `--config-file=/dev/null`.
 func (f *rolePushFixture) checkPodLayer(pushed []string) {
 	f.t.Helper()
 	words := pushed
@@ -1256,8 +972,6 @@ func (f *rolePushFixture) checkPodLayer(pushed []string) {
 	}
 }
 
-// oneRealPush is the index among calls, the commands the recording jj ran, of its real push; it
-// fails the test where calls hold no real push, or more than one.
 func (f *rolePushFixture) oneRealPush(calls []rolePushCall) int {
 	f.t.Helper()
 	push := slices.IndexFunc(calls, rolePushCall.realPush)
@@ -1267,7 +981,6 @@ func (f *rolePushFixture) oneRealPush(calls []rolePushCall) int {
 	return push
 }
 
-// checkRef checks what a remote holds of ref, and adds each commit it holds to landed, by change.
 func (f *rolePushFixture) checkRef(ref rolePushRef, landed map[string][]rolePushRemoteCommit, stderr string) {
 	t := f.t
 	t.Helper()
@@ -1314,7 +1027,6 @@ func (f *rolePushFixture) checkRef(ref rolePushRef, landed map[string][]rolePush
 	}
 }
 
-// checkRewrites checks the printed rewrites against want's, each line matched once.
 func (f *rolePushFixture) checkRewrites(want rolePushWant, printed []rolePushPrinted, landed map[string][]rolePushRemoteCommit, stderr string) {
 	t := f.t
 	t.Helper()
@@ -1348,7 +1060,6 @@ func (f *rolePushFixture) checkRewrites(want rolePushWant, printed []rolePushPri
 	}
 }
 
-// checkSame checks that commit is still visible with author.
 func (f *rolePushFixture) checkSame(commit string, author rolePushIdentity) {
 	f.t.Helper()
 	got := f.jj(rolePushImplementer, "--ignore-working-copy", "log", "-r", commit, "--no-graph", "-T", `hidden ++ "\n" ++ author.name() ++ "\n" ++ author.email() ++ "\n"`)
@@ -1357,9 +1068,6 @@ func (f *rolePushFixture) checkSame(commit string, author rolePushIdentity) {
 	}
 }
 
-// rolePushSends is what a push of one commit c to ref leaves: the remote holds c with the author
-// of role, and the step printed c's rewrite. A row whose argument names c by a commit id that the
-// step's rewrite hid lists the one line of that argument's ids itself (rolePushWant.ids).
 func rolePushSends(ref string, c rolePushChange, role string, author rolePushIdentity) rolePushWant {
 	return rolePushWant{
 		refs:     []rolePushRef{{ref: "refs/heads/" + ref, commits: []rolePushCommit{{change: c.change, author: author}}}},
@@ -1367,9 +1075,6 @@ func rolePushSends(ref string, c rolePushChange, role string, author rolePushIde
 	}
 }
 
-// rolePushWaitingForm is a push that sends @ with a write no command has snapshotted: its
-// arguments, the bookmark name it sends @ under ("" for -c's own), whether the setup puts
-// legion/K-1 on @, and whether that bookmark is a tracked one.
 type rolePushWaitingForm struct {
 	name              string
 	args              []string
@@ -1377,25 +1082,18 @@ type rolePushWaitingForm struct {
 	bookmark, tracked bool
 }
 
-// rolePushWaitingChange is the waiting form that sends @ by itself, under a bookmark of -c's own.
 var rolePushWaitingChange = rolePushWaitingForm{name: "-c @", args: []string{"git", "push", "-c", "@"}}
 
 var rolePushWaitingForms = []rolePushWaitingForm{
 	{name: "--bookmark on @", args: rolePushBookmark, ref: "legion/K-1", bookmark: true},
 	rolePushWaitingChange,
 	{name: "--named x=@", args: []string{"git", "push", "--named", "x=@"}, ref: "x"},
-	// -r sends a bookmark that points at the commit, and jj refuses to make a remote bookmark for
-	// one that tracks nothing.
 	{name: "-r @ with a bookmark on @", args: []string{"git", "push", "-r", "@"}, ref: "legion/K-1", bookmark: true, tracked: true},
 	{name: "no argument with the tracked bookmark on @", args: []string{"git", "push"}, ref: "legion/K-1", bookmark: true, tracked: true},
 }
 
-// rolePushWaitingContent is the write that waits in @.
 const rolePushWaitingContent = "a write no command has snapshotted\n"
 
-// rolePushWaitingRow is the row of a waiting form: @ made by the other role's jj new, or by the
-// implementer's when rewrite is false, described by the implementer, and a write on disk that no
-// command has snapshotted (rolePushFixture.waiting).
 func rolePushWaitingRow(form rolePushWaitingForm, rewrite bool) rolePushRow {
 	row := "@ by the other role with a waiting write, " + form.name
 	if !rewrite {
@@ -1407,14 +1105,6 @@ func rolePushWaitingRow(form rolePushWaitingForm, rewrite bool) rolePushRow {
 	}}
 }
 
-// waiting makes @ for a push of form: a commit on main that the other role's jj new made, or the
-// implementer's when rewrite is false, and that the implementer described, with a write on disk
-// that no command has snapshotted. It answers @ as the step reads it before its snapshot, and what
-// the push leaves: the remote holds @'s change under form's ref with the write and the
-// implementer's author, and the step printed its rewrite of @, the commit its snapshot made of @,
-// when rewrite is true. A form with --ignore-working-copy takes no snapshot
-// (rolePushWaitingIgnoredForms): the remote holds @'s change without the write, and the step's
-// rewrite is of @ as it read it.
 func (f *rolePushFixture) waiting(form rolePushWaitingForm, rewrite bool) (rolePushChange, rolePushWant) {
 	f.t.Helper()
 	maker := rolePushReviewer
@@ -1447,9 +1137,6 @@ func (f *rolePushFixture) waiting(form rolePushWaitingForm, rewrite bool) (roleP
 	return c, want
 }
 
-// rolePushHostJJ is a host's jj wrapper that runs jj by PATH, which comes back into the first jj
-// on PATH; it gives up after three runs in one chain, so a chain that never ends fails the row
-// rather than the test's time.
 const rolePushHostJJ = `#!/bin/sh
 depth=${HOST_JJ_DEPTH:-0}
 if [ "$depth" -ge 3 ]; then
@@ -1461,7 +1148,6 @@ export HOST_JJ_DEPTH
 exec jj "$@"
 `
 
-// rolePushHostPath is the PATH of a host's jj script that calls jj by PATH, after the form's jj.
 func rolePushHostPath(f *rolePushFixture) string {
 	host := filepath.Join(f.root, "host")
 	f.script(host, "jj", rolePushHostJJ)

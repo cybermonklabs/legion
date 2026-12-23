@@ -9,37 +9,12 @@ import (
 	"testing"
 )
 
-// The tests in this file are more of the step's (jj_push_test.go): pushes of a word of ids or a
-// command past the step's bound or limit, or under that limit only as the step counts it, with the
-// bounds and limits they set and the helpers that only they use. As jj_push_test.go does, the file
-// names nothing the step's change adds, so it compiles and runs at the base too.
-
-// rolePushLowArgMax is the step's limit of a command, in bytes, that the rows of
-// TestAPushPastTheLimitOfACommandSetsNoAuthor set (rolePushArgMaxVariable): under the environment
-// alone of any push of these tests, which holds the table, a PATH of temporary directories and the
-// role's identity.
 const rolePushLowArgMax = 1000
 
-// rolePushGapBound is the step's bound of a word of ids, in bytes, that a row of
-// TestAPushUnderTheLimitWithEachArgumentAtItsIDsSetsEveryAuthor sets (rolePushBoundVariable), and
-// how many bytes over the push's environment its limit of a command is (rolePushArgMaxVariable).
-// That is over what the push's command takes beside that environment with the argument as the
-// role wrote it or as the ids of its three commits, each some 130 bytes: with the push's other
-// words, the dry run's flags, the jj it runs and the variables that the form's jj and legion jj
-// add, some 800 bytes. A word of the bound in place of the argument takes more than the bound
-// alone, so the command with it would be over the limit.
 const rolePushGapBound = 4096
 
-// rolePushIDsHistory is how many commits a history past the bound has: enough that their ids, joined by
-// ` | `, are over rolePushRevisionBound bytes, 103,197 of them, which two words keep under it, and
-// so that the shortest primary form of an argument naming them all, which holds each id twice, is
-// over the bound too.
 const rolePushIDsHistory = 2400
 
-// checkOptionWords checks that words, the arguments of a command the recording jj ran (what), give
-// the revision argument of option in count words, each under bound bytes with option where option
-// is attached to its value (it ends with `=`), and answers the ids those words hold, which must be
-// n full commit ids, each once.
 func (f *rolePushFixture) checkOptionWords(what string, words []string, option string, count, n, bound int) []string {
 	f.t.Helper()
 	attached := strings.HasSuffix(option, "=")
@@ -82,8 +57,6 @@ func (f *rolePushFixture) checkOptionWords(what string, words []string, option s
 	return ids
 }
 
-// checkIDsHistory checks what the -r push leaves of the history: origin holds each commit with
-// author under legion/K-1, and no other ref beside main.
 func (f *rolePushFixture) checkIDsHistory(author rolePushIdentity) {
 	f.t.Helper()
 	run := f.runner(f.setupPath, rolePushImplementer)
@@ -117,18 +90,10 @@ func (f *rolePushFixture) checkIDsHistory(author rolePushIdentity) {
 	}
 }
 
-// rolePushPastTheLimit is what the line `legion jj: could not set the author: …; the push runs as
-// written` says of a push whose command, with revision argument as the ids of its n commits, would
-// not be under limit bytes.
 func rolePushPastTheLimit(argument string, n, limit int) string {
 	return "revision `" + argument + "` would go to the push as the ids of its " + strconv.Itoa(n) + " commits, and the push's arguments and environment would not be under " + strconv.Itoa(limit) + " bytes"
 }
 
-// reviewed makes n commits on main, each of which the reviewer made with the implementer's
-// trailer, and answers them and what a push of each under a bookmark of -c's own must leave:
-// want, where the step rewrites each, with the implementer's author (rolePushSends), and alone,
-// where nothing rewrites them, as jj alone leaves them, each as it was, with the reviewer's
-// author.
 func (f *rolePushFixture) reviewed(n int) (cs []rolePushChange, want, alone rolePushWant) {
 	f.t.Helper()
 	impl, rev := rolePushImplementer, rolePushReviewer
@@ -146,7 +111,6 @@ func (f *rolePushFixture) reviewed(n int) (cs []rolePushChange, want, alone role
 	return cs, want, alone
 }
 
-// rolePushCommitIDs is the commit id of each of cs, in order.
 func rolePushCommitIDs(cs []rolePushChange) []string {
 	ids := make([]string, len(cs))
 	for i, c := range cs {
@@ -189,9 +153,6 @@ func rolePushCommitIDs(cs []rolePushChange) []string {
 func TestAPushPastTheLimitOfACommandSetsNoAuthor(t *testing.T) {
 	t.Parallel()
 	impl, rev := rolePushImplementer, rolePushReviewer
-	// asWritten makes n commits on main that the reviewer made with the implementer's trailer
-	// (rolePushFixture.reviewed), under the limit f sets, and answers the push `-c "<C1> | … |
-	// <Cn>"`, what that push must leave, and what jj alone leaves.
 	asWritten := func(f *rolePushFixture, n int) ([]string, rolePushWant, rolePushWant) {
 		cs, _, alone := f.reviewed(n)
 		args := []string{"git", "push", "-c", strings.Join(rolePushCommitIDs(cs), " | ")}
@@ -276,10 +237,6 @@ func TestAPushPastTheLimitOfACommandSetsNoAuthor(t *testing.T) {
 func TestAPushUnderTheLimitWithEachArgumentAtItsIDsSetsEveryAuthor(t *testing.T) {
 	t.Parallel()
 	impl := rolePushImplementer
-	// arguments makes n commits on main that the reviewer made with the implementer's trailer
-	// (rolePushFixture.reviewed), and answers the push of each of words, a function of their ids,
-	// under -c, what that push must leave, the ids of the commits each of words names in one word
-	// under bound bytes, and what jj alone leaves.
 	arguments := func(f *rolePushFixture, n, bound int, words func(ids []string) []string) ([]string, rolePushWant, rolePushWant) {
 		cs, want, alone := f.reviewed(n)
 		args := []string{"git", "push"}
@@ -301,20 +258,10 @@ func TestAPushUnderTheLimitWithEachArgumentAtItsIDsSetsEveryAuthor(t *testing.T)
 	})
 }
 
-// Each `-r <id>` takes about 60 bytes. The whole history exceeds the room
-// for one metaedit, without making the fixture write hundreds of commits.
 const rolePushPartsHistory = 80
 
-// rolePushPartsRoom is how many bytes over the push's environment the step's limit of a command in
-// TestAMetaeditPastTheLimitOfACommandRunsInParts is: over what a metaedit of the step's adds to
-// that environment, its words but its `-r <id>` and the variables legion jj and the form's jj set,
-// some hundreds of bytes, and so room for dozens of commits in each part.
 const rolePushPartsRoom = 4096
 
-// metaeditSizes is the bytes that Linux counted against its limit (execve(2)) for each metaedit
-// that the recording jj of rolePushMeasuresMetaedit ran, in order: each string of its arguments,
-// the recording jj's path first, and of its environment, with the NUL that ends it and the 8-byte
-// pointer to it.
 func (f *rolePushFixture) metaeditSizes() []int {
 	f.t.Helper()
 	data, err := os.ReadFile(f.next + ".environ")
@@ -339,9 +286,6 @@ func (f *rolePushFixture) metaeditSizes() []int {
 	return sizes
 }
 
-// rolePushSize is the bytes that Linux counts against its limit (execve(2)) for words, strings of
-// a command's arguments or environment: each with the NUL that ends it and the 8-byte pointer to
-// it.
 func rolePushSize(words ...string) int {
 	size := 0
 	for _, word := range words {
@@ -358,8 +302,6 @@ func rolePushSize(words ...string) int {
 func TestAMetaeditPastTheLimitOfACommandRunsInParts(t *testing.T) {
 	t.Parallel()
 	impl := rolePushImplementer
-	// The limit of a command's check that the two forms agree: the pod's line carries the
-	// git.executable-path words and each form's environment its own PATH, all of it in the size.
 	rolePushEachForm(t, func(t *testing.T, form rolePushForm) {
 		f := newRolePushFixture(t, form, rolePushMeasuresMetaedit)
 		f.mutableHistory(rolePushPartsHistory)

@@ -37,9 +37,6 @@ import (
 //nolint:paralleltest // each row gives the run op a bound of its own (paneusertest.Bound).
 func TestTheRealSwitchEndsAHelperThatWillNotStop(t *testing.T) {
 	account, sudo, legion := paneUserForTheSwitch(t)
-	// One directory for the rows' files, which the helper must be able to walk into: testtmp.Dir
-	// makes it 0700, the test user's own, and under the Job's sudo the helper is another user.
-	// Nothing under it is a socket, so it asks for no room.
 	under := testtmp.Dir(t, "")
 	if err := os.Chmod(under, 0o755); err != nil {
 		t.Fatal(err)
@@ -57,9 +54,7 @@ func TestTheRealSwitchEndsAHelperThatWillNotStop(t *testing.T) {
 	}
 
 	for i, row := range []struct {
-		name string
-		// child is what the run's child does once it has written its parent's pid and its own
-		// to the file "$1" names: $PPID is the helper.
+		name  string
 		child string
 	}{
 		{"a process of the pane user's stops the helper", `kill -STOP "$PPID"; exec sleep 86400`},
@@ -76,16 +71,10 @@ func TestTheRealSwitchEndsAHelperThatWillNotStop(t *testing.T) {
 				done <- host.Host(context.Background(), paneuser.OpRun, paneuser.RunRequest{Argv: argv, Dir: where}, func([]byte) error { return nil })
 			}()
 			testwait.Eventually(t, "the run's child to write the helper's pid and its own", func() bool { return len(pidsIn(t, pids)) >= 2 })
-			// A run that waits on a helper of the pane user's past the op's bound waits for ever,
-			// which testwait.Receive catches; how long its end took is the machine's.
 			err := testwait.Receive(t, "the run's answer", done)
-			// The answer names whether the end of the helper failed, and why, which a row whose
-			// processes outlive it needs in its log.
 			t.Logf("the run answered: %v", err)
 			paneusertest.NamesTheBound(t, err, paneuser.OpRun)
 			left := pidsIn(t, pids)
-			// A pid that outlives the end is named with its state, parent and user, so a zombie no
-			// process reaps reads apart from a process the end missed.
 			t.Cleanup(func() {
 				if !t.Failed() {
 					return
@@ -157,9 +146,6 @@ func TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails(t *testing.T) {
 	paneusertest.Bound(t, paneuser.OpEnd, 2*time.Second)
 	where := paneDir(t, under, "row", 0o777)
 	pids := filepath.Join(where, "pids")
-	// The helper ($PPID), the shell that becomes `sleep 86400` ignoring SIGTERM, and the stopper,
-	// which runs for a minute at the most. Its pattern holds `[e]nd`, so it names no process whose
-	// command line holds the pattern itself, the stopper's own among them.
 	stopper := `me=$(id -u); until=$(($(date +%s) + 60)); while [ "$(date +%s)" -lt "$until" ]; do ` +
 		`kill -STOP "$1" 2>/dev/null; pkill -STOP -u "$me" -f "worker-shim host [e]nd"; sleep 0.02; done`
 	argv := []string{"sh", "-c", `echo "$PPID" >"$1"; echo "$$" >>"$1"; ` +
@@ -177,24 +163,18 @@ func TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails(t *testing.T) {
 		done <- host.Host(context.Background(), paneuser.OpRun, paneuser.RunRequest{Argv: argv, Dir: where}, func([]byte) error { return nil })
 	}()
 	testwait.Eventually(t, "the run's child to write the helper's pid, its own and the stopper's", func() bool { return len(pidsIn(t, pids)) >= 3 })
-	// A run that waits on a helper of the pane user's, or on the daemon's own sudo, past the op's
-	// bound waits for ever, which testwait.Receive catches.
 	err = testwait.Receive(t, "the run's answer", done)
 	t.Logf("the run answered: %v", err)
 	paneusertest.NamesTheBound(t, err, paneuser.OpRun)
 	if !strings.Contains(err.Error(), "could not be ended") {
 		t.Errorf("the run answered %q, want it to say the helper could not be ended: its end failed at its bound", err)
 	}
-	// finish reaps a killed sudo whenever it ends where its exit outlasts the stop's delay, so the
-	// row waits for the processes the act started to go, with testwait.Until.
 	testwait.Until(t, "the processes the act started to be continued, killed where they did not exit, and reaped (the last read lists those still there)", func() (string, bool) {
 		left := childrenOfThisProcess(t, "worker-shim")
 		return strings.Join(left, "; "), len(left) == 0
 	})
 }
 
-// childrenOfThisProcess is each child of this test process whose command line holds word, in any
-// state, a zombie no wait has reaped among them, as its pid, its state and its command line.
 func childrenOfThisProcess(t *testing.T, word string) []string {
 	t.Helper()
 	entries, err := os.ReadDir("/proc")
@@ -211,7 +191,6 @@ func childrenOfThisProcess(t *testing.T, word string) []string {
 		if err != nil {
 			continue
 		}
-		// The state and the parent follow the process's name (paneusertest.StateOf).
 		fields := strings.Fields(paneusertest.StateOf(stat))
 		if len(fields) < 2 || fields[1] != self {
 			continue

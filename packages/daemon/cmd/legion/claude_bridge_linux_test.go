@@ -52,7 +52,6 @@ func TestClaudeBridgeEndsAClaudeCodeItIsBlockedWritingTo(t *testing.T) {
 // signal, ends Claude Code, and the bridge exits and removes its inbox.
 func TestClaudeBridgeEndsWithItsInputWhileBlockedWritingToClaudeCode(t *testing.T) {
 	t.Parallel()
-	// The input grace is this test's subject, so the copy keeps the product's timers.
 	p := startClaudeBridge(t, "touch \"$CLAUDE_STANDIN_READY\"\nexec sleep 86400\n", goneShim(t), productBoundsEnv)
 	p.blockOnAPrompt()
 	p.send(shimwire.GetState{ID: "s1"})
@@ -77,15 +76,12 @@ func TestClaudeBridgeEndsWithItsFramesUnread(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer shim.Close()
-	// A tool call whose input a pipe cannot hold: the bridge shows it on the pane with a frame of
-	// its size.
 	toolCall := filepath.Join(t.TempDir(), "tool-call.json")
 	line := `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Write","input":{"content":"` +
 		strings.Repeat("x", 256<<10) + `"}}]}}` + "\n"
 	if err := os.WriteFile(toolCall, []byte(line), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// This test waits for the product's flush timeout to leave the unread frame.
 	p := startClaudeBridge(t, "cat "+shellprefix.Literal(toolCall)+"\ntouch \"$CLAUDE_STANDIN_READY\"\nexec sleep 86400\n", stdout, productBoundsEnv)
 	p.awaitFull("the bridge's stdout full, the shim reading none of it", shim)
 	state, left := p.hangUp()
@@ -136,7 +132,6 @@ func TestClaudeBridgeHoldsClaudeCodeWhileTheShimPauses(t *testing.T) {
 	p.awaitFull("Claude Code's stdout full, the bridge taking none of it", claudeOut)
 	_ = claudeOut.Close()
 
-	// The shim reads again.
 	next, reader := 0, bufio.NewReader(shim)
 	for {
 		line, err := reader.ReadBytes('\n')
@@ -174,8 +169,6 @@ func TestClaudeBridgeHoldsClaudeCodeWhileTheShimPauses(t *testing.T) {
 	}
 }
 
-// blockOnAPrompt sends the bridge a prompt larger than a pipe holds, for a Claude Code that reads
-// none of its stdin, and waits until the bridge's write of it into Claude Code's stdin is blocked.
 func (p *claudeBridgeProcess) blockOnAPrompt() {
 	p.t.Helper()
 	p.send(shimwire.Prompt{ID: "p1", DeliveryID: "d-p1", Message: strings.Repeat("x", 256<<10)})
@@ -189,7 +182,6 @@ func (p *claudeBridgeProcess) blockOnAPrompt() {
 
 var startedPID = regexp.MustCompile(`\(pid (\d+)\)`)
 
-// claudePID is Claude Code's pid, as the bridge logs it once it has started it.
 func (p *claudeBridgeProcess) claudePID() int {
 	p.t.Helper()
 	p.await("the bridge logging Claude Code's pid", func() bool { return startedPID.MatchString(p.logged()) })
@@ -201,9 +193,6 @@ func (p *claudeBridgeProcess) claudePID() int {
 	return pid
 }
 
-// awaitFull waits until the pipe whose read end is pipe holds all it can, so a write into it that
-// has more to write is blocked. A pipe is a ring of page-sized slots and only the slot at its
-// reader's head can be part read, so a full pipe holds more than its size less a page.
 func (p *claudeBridgeProcess) awaitFull(what string, pipe *os.File) {
 	p.t.Helper()
 	fd := int(pipe.Fd())

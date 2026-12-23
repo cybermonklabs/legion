@@ -13,14 +13,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// headSettled is #42's settlement of head: ci, run id, at the listener's generation, failing the
-// checks named.
 func headSettled(head string, id, generation int64, failing ...string) intake.PullRequestChecks {
 	return intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 42, HeadSHA: head, CheckRuns: []record.AttemptRun{{Name: "ci", ID: id}},
 		Generation: generation, Snapshot: fmt.Sprintf("%s-%d", head, generation), Failing: append([]string{}, failing...), Cancelled: []string{}}
 }
 
-// settledHeadKinds is how many rows of each kind pull_request_settled_heads holds.
 func settledHeadKinds(t *testing.T, pool *pgxpool.Pool) map[string]int {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select kind, count(*) from pull_request_settled_heads group by kind`)
@@ -43,10 +40,6 @@ func settledHeadKinds(t *testing.T, pool *pgxpool.Pool) map[string]int {
 	return kinds
 }
 
-// twoHeadsSettledAndARunOpen seeds LEGION-208 in testing with #42 open at head, and applies
-// head's settlement, the branch's move to head-2 with its push, head-2's settlement, and a move to
-// head-3 whose push is not known: the pull request then remembers the fences of head and head-2,
-// and the head run the move opened remembers both as well.
 func twoHeadsSettledAndARunOpen(t *testing.T) (*pgxpool.Pool, func(string, intake.Fact)) {
 	t.Helper()
 	const dev = "legion-implementer[bot]"
