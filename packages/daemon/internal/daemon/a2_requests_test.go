@@ -46,6 +46,9 @@ func applyEngineRequestAndStart(t *testing.T, ctx context.Context, w *workflowRu
 	if err := w.applyA2SessionRequest(ctx, fact); err != nil {
 		t.Fatal(err)
 	}
+	if err := w.settleEngineStarts(ctx); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestA2StartsOnlyRequestedSessions(t *testing.T) {

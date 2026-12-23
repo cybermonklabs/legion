@@ -1,0 +1,5 @@
+kind: Added
+body: A typed wait can name a Dispatch ask by ID or a child issue by key. The matching answer or status change wakes the wait.
+time: 2026-12-23T13:13:45Z
+custom:
+    Issue: INFRA-3570

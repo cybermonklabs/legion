@@ -22,12 +22,12 @@ type SessionAttempt struct {
 	Revision, RunEpoch, ModeEpoch                                                       int64
 	LaunchGeneration                                                                    uint64
 	IntentAt                                                                            time.Time
-	ReceiptAt, EndedAt                                                                  *time.Time
+	ReceiptAt, EndedAt, CancelDueAt                                                     *time.Time
 }
 
 const sessionAttemptColumns = `attempt_id::text, issue_key, revision, run_epoch, mode_epoch,
 	role, agent_key, coalesce(request_id::text, ''), runtime_handle, claim_token, launch_generation,
-	session_id, state, cause, intent_at, receipt_at, ended_at`
+	session_id, state, cause, intent_at, receipt_at, ended_at, cancel_due_at`
 
 const liveSessionAttempt = `state in ('wanted', 'starting', 'running', 'waiting')`
 
@@ -35,7 +35,7 @@ func readSessionAttempt(row pgx.Row) (SessionAttempt, bool, error) {
 	var a SessionAttempt
 	err := row.Scan(&a.ID, &a.Issue, &a.Revision, &a.RunEpoch, &a.ModeEpoch, &a.Role, &a.AgentKey,
 		&a.RequestID, &a.RuntimeHandle, &a.Claim, &a.LaunchGeneration, &a.SessionID, &a.State,
-		&a.Cause, &a.IntentAt, &a.ReceiptAt, &a.EndedAt)
+		&a.Cause, &a.IntentAt, &a.ReceiptAt, &a.EndedAt, &a.CancelDueAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SessionAttempt{}, false, nil
 	}
@@ -74,8 +74,8 @@ func ReadSessionAttempt(ctx context.Context, tx pgx.Tx, id string) (SessionAttem
 // without changing the attempt or its reserved session. Receipt checks still require an exact generation.
 func StartSessionAttempt(ctx context.Context, tx pgx.Tx, id string, generation uint64, session string) (SessionAttempt, bool, error) {
 	return readSessionAttempt(tx.QueryRow(ctx, `update session_attempts set state = 'starting',
-		launch_generation = $2, session_id = $3 where attempt_id = $1 and
-		(state = 'wanted' or (state = 'starting' and receipt_at is null
+		launch_generation = $2, session_id = $3 where attempt_id = $1 and cancel_due_at is null
+		and (state = 'wanted' or (state = 'starting' and receipt_at is null
 		  and launch_generation <= $2 and session_id = $3))
 		returning `+sessionAttemptColumns, id, generation, session))
 }
@@ -84,6 +84,7 @@ func RunSessionAttempt(ctx context.Context, tx pgx.Tx, id string, generation uin
 	return readSessionAttempt(tx.QueryRow(ctx, `update session_attempts set state = 'running',
 		agent_key = coalesce(nullif(agent_key, ''), 'fresh:' || attempt_id::text), receipt_at = $4
 		where attempt_id = $1 and launch_generation = $2 and session_id = $3 and state = 'starting'
+		and cancel_due_at is null
 		returning `+sessionAttemptColumns, id, generation, session, at))
 }
 
@@ -101,6 +102,7 @@ func ReadyEngineFirstTurns(ctx context.Context, tx pgx.Tx, project string) ([]En
 		join engine_issues i on i.issue_key = a.issue_key and i.project = $1 and i.mode = 'a2'
 		  and i.run_epoch = a.run_epoch and i.mode_epoch = a.mode_epoch
 		where a.state = 'running' and a.request_id is not null and a.first_turn_sent_at is null
+		  and a.cancel_due_at is null
 		  and a.receipt_at is not null and a.session_id <> ''
 		  and i.status not in ('backlog', 'icebox', 'done')
 		order by a.receipt_at, a.attempt_id`, project)

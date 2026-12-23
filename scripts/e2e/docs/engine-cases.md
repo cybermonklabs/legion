@@ -19,3 +19,7 @@ Use the last printed event's `event_seq` to read the next page.
 The command prints one event per line and exits non-zero without printing the page if an event cannot be decoded.
 
 Use `scripts/e2e/engine-cases.sh engine-events --source <checkout>` with Go and the [single-node rig inputs](single-node-acceptance.md). The command uses the rig daemon's broker identity, not the driver's. The evidence directory retains the command's JSON Lines and the NATS control: the daemon's NATS user and the monitor receive the same event ID, while the equivalent daemon user without the engine subscription grant gets a permission error.
+
+Run `scripts/e2e/engine-cases.sh v-engine-wait-order` with `LEGION_TEST_PG_DSN` to check that matching engine events wake registered waits before their deadlines and unrelated events do not.
+Use `--person-answer` to have a scratch Dispatch commit a person's answer between declaring and checking the architect's wait.
+Use `--test-first` to check readiness before declaring that wait; the control must print `FAIL` after the answer is delivered.

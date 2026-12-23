@@ -1,0 +1,5 @@
+kind: Added
+body: A2 sessions can declare waits on typed Dispatch events from the Legion tool. The daemon wakes those waits, not unrelated messages received by the plugin.
+time: 2026-12-23T13:24:42Z
+custom:
+    Issue: INFRA-3570

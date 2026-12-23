@@ -52,7 +52,8 @@ func (w *workflowRuntime) runEngineFeed(ctx context.Context) error {
 		event, err = applyEngineFeedEvent(work, w.pool, w.dispatchProject, message.Data())
 		if err == nil {
 			switch fact := event.Value.(type) {
-			case *engineevent.WorkObligationOpenedEngine:
+			case *engineevent.WorkObligationOpenedEngine, *engineevent.AskAnsweredEngine,
+				*engineevent.IssueStatusChangedEngine, *engineevent.WorkSessionCancelledEngine, *engineevent.WorkSessionCancelDeliveredEngine:
 				w.signalEngineWait()
 			case *engineevent.WorkSessionRequestedEngine:
 				err = w.applyA2SessionRequest(work, fact)
@@ -106,7 +107,8 @@ func applyEngineFeedEvent(ctx context.Context, pool store.TxPool, project string
 	case *engineevent.IssueStatusChangedEngine, *engineevent.IssueLabelsChangedEngine,
 		*engineevent.IssueModeChangedEngine, *engineevent.IssueParentChangedEngine,
 		*engineevent.WorkObligationOpenedEngine, *engineevent.WorkObligationDecidedEngine,
-		*engineevent.WorkObligationCancelledEngine:
+		*engineevent.WorkObligationCancelledEngine, *engineevent.AskAnsweredEngine,
+		*engineevent.WorkSessionCancelledEngine, *engineevent.WorkSessionCancelDeliveredEngine:
 	default:
 		return event, nil
 	}
@@ -125,8 +127,17 @@ func projectEngineEvent(ctx context.Context, tx pgx.Tx, event intake.EngineEvent
 	switch fact := event.Value.(type) {
 	case *engineevent.IssueStatusChangedEngine:
 		issue.Status = fact.Payload.NewStatus
-		_, err := record.ApplyEngineIssueStatus(ctx, tx, issue)
-		return err
+		changed, err := record.ApplyEngineIssueStatus(ctx, tx, issue)
+		if err != nil || !changed {
+			return err
+		}
+		return record.PutEngineWaitSignal(ctx, tx, issue, event.Type, "")
+	case *engineevent.AskAnsweredEngine:
+		return record.PutEngineWaitSignal(ctx, tx, issue, event.Type, fact.Payload.AskID)
+	case *engineevent.WorkSessionCancelledEngine:
+		return scheduleEngineCancellation(ctx, tx, event, fact.Payload.RequestID, fact.CommittedAt, engineCancelGrace)
+	case *engineevent.WorkSessionCancelDeliveredEngine:
+		return scheduleEngineCancellation(ctx, tx, event, fact.Payload.RequestID, fact.CommittedAt, 0)
 	case *engineevent.IssueLabelsChangedEngine:
 		issue.Legion = fact.Payload.Legion
 		_, err := record.ApplyEngineIssueLabels(ctx, tx, issue)

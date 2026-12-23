@@ -76,7 +76,16 @@ func (s *server) wait(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if req.EndsOn != nil {
+	typed := req.EndsOn != nil
+	if !typed {
+		typed, err = record.EngineOwnsIssue(r.Context(), s.pool, held.Issue)
+		if err != nil {
+			s.logRequestFailure(r, err, "api: a wait request failed", "route", r.URL.Path, "claim", held.Token, "code", "WAIT_READ_FAILED")
+			s.writeFailure(w, r, http.StatusInternalServerError, "WAIT_READ_FAILED", "could not read the claim's issue mode")
+			return
+		}
+	}
+	if typed {
 		s.waitForEngineEvents(w, r, held, req, wakeAt)
 		return
 	}

@@ -1085,16 +1085,18 @@ export async function executePhaseOp(
     case "read_release_records":
       return releaseRecords(runtime, args.since);
     case "declare_wait": {
+      const typed =
+        args.ends_on !== undefined || (runtime.env ?? process.env).LEGION_ISSUE_MODE === "a2";
       const answer = await daemon.declareWait({
         claimToken: claim.claimToken,
         sessionId: claim.sessionID,
         secret: claim.secret,
         waitingOn: args.waiting_on,
         wakeAt: args.wake_at,
-        ...(args.ends_on === undefined ? {} : { ends_on: args.ends_on }),
+        ...(typed ? { ends_on: args.ends_on ?? [] } : {}),
         ...(args.wait_id === undefined ? {} : { wait_id: args.wait_id }),
       });
-      await runtime.onWaitDeclared?.(answer.wait.id);
+      if (!typed) await runtime.onWaitDeclared?.(answer.wait.id);
       return answer;
     }
     case "handoff_complete": {
