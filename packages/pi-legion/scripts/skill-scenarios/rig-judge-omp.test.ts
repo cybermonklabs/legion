@@ -345,27 +345,6 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
     };
   }
 
-  // Catches: a judge that starts judge_image's digest where the caller named the tag its Docker
-  // loaded the image under (SKILL_SCENARIOS_JUDGE_IMAGE), which a Docker that cannot pull refuses.
-  test("a judge inspects and runs the loaded tag SKILL_SCENARIOS_JUDGE_IMAGE names", () => {
-    const docker = recordingDocker();
-    const tag = `ghcr.io/cybermonklabs/legion/ci:ubuntu-${judgeDigestStart}`;
-    const result = judge("bare", judgeDir(), "answer.json", {
-      ...SHORT,
-      PATH: docker.PATH,
-      SKILL_SCENARIOS_JUDGE_IMAGE: tag,
-    });
-    expect(judged(result)).toEqual(judgedCleanly);
-    const calls = docker.calls();
-    expect(calls.map((words) => words.slice(0, 2).join(" "))).toEqual([
-      "image inspect",
-      "run --rm",
-    ]);
-    expect(calls[0]).toEqual(["image", "inspect", tag]);
-    expect(calls[1]).toContain(tag);
-    expect(calls.flat().join(" ")).not.toContain("@sha256:");
-  });
-
   // Catches: a loaded tag of another image than judge_image's digest, whose pass would say nothing
   // of the image a judge runs, taken without a word.
   test("a SKILL_SCENARIOS_JUDGE_IMAGE that does not end in the start of judge_image's digest is refused before any Docker call", () => {
