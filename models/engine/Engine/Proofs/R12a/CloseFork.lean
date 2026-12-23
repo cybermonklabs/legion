@@ -194,7 +194,8 @@ private theorem answerReady (merge : OpaqueMerge.State) (bad : Bool) :
     .close _ root 0 0 3 verifiedRow rfl rfl (Or.inl rfl) rfl basisHolds rfl rfl ⟨rfl, rfl⟩
   have effect : Audit.MoveWith (rules bad).fleet s.fleet .dispatch (.base (.terminal (.answer 2))) t.fleet := by
     cases bad
-    · exact .native (.base _ _ _ _ (.terminal _ _ _ _ (.accept _ 2 request _ rfl rfl commit) trivial) trivial trivial)
+    · have terminal := TerminalStep.accept (fleet s).terminal 2 request (closeWorld (world s)) rfl rfl commit
+      exact .native (.base _ _ _ _ (.terminal (fleet s) _ _ _ terminal trivial) trivial trivial)
     · exact .refusesReadyClose _ 2 request rfl rfl rfl (isReady merge)
   have drain : (rules bad).permitsDrainFleet s (.base (.terminal (.answer 2))) t.fleet := by
     cases bad
