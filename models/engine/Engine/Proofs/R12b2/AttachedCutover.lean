@@ -540,7 +540,8 @@ private theorem opaqueOtherControl (fault : Bool) (merge : OpaqueMerge.State) (n
       cases recover <;> cases fault <;>
         simp [opaqueStaleSettled, opaqueStaleState, reboot, crash, attach, finish, fenced,
           queued, cancel, commit, followingTick, RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterAttachedMode,
-          NativeDrain.State.switchAttachedGrants, NativeDrain.State.handoverGrants, NativeDrain.State.followAttached,
+          NativeDrain.State.switchAttachedGrantsKeepsControl, NativeDrain.State.handoverGrantsKeepsControl,
+          NativeDrain.State.followAttached,
           NativeDrain.mirrorsControl, NativeDrain.State.setControl, NativeDrain.State.afterFleet,
           RuleRunner.NativeState.afterFleet, created, bootState, put, h]
 
@@ -1046,10 +1047,10 @@ private theorem nativeRefuseStep (v : Variant) (fault : Bool) (merge : OpaqueMer
     change (0 : Nat) = x.modeEpoch at epoch
     omega
   have step : TimedFleet.Step s.fleet .dispatch refuseNative t := by
-    exact .base s.fleet .dispatch (.terminal (.answer 6)) _
-      (.terminal _ .dispatch (.answer 6) _
-        (.refuse s.fleet.fleet.terminal 6 nativeRequest (by cases fault <;> rfl)
-          (by cases fault <;> rfl) notReady) trivial) trivial trivial
+    cases fault <;>
+      exact .base s.fleet .dispatch (.terminal (.answer 6)) _
+        (.terminal _ .dispatch (.answer 6) _
+          (.refuse s.fleet.fleet.terminal 6 nativeRequest rfl rfl notReady) trivial) trivial trivial
   have keep : s.keepsMode t := by
     intro i attached
     have same : i = 0 := by cases fault <;> exact (Option.some.inj attached).symm

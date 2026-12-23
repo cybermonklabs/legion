@@ -49,7 +49,8 @@ private theorem fence (rules : Rules) (merge : OpaqueMerge.State) :
     split <;> rfl
   have step := RuleRunner.Step.drain (rules := rules) s rfl underlying
     (by intro i h; cases h) (Or.inr (Or.inr (by intro h; cases h)))
-  simpa only [same, ite_true] using step
+  simp only [same, ite_true] at step
+  exact step
 
 private theorem actualSend (merge : OpaqueMerge.State) :
     TimedFleet.Step (fenced merge).fleet .daemon (.send 3) (sent merge) :=
@@ -582,21 +583,19 @@ private theorem finishNativeAfterDispositions (rules : Rules) {s : RuleRunner.St
             ((s.native.drain.ledger s.fleet 0).epoch - 1))
     rw [draining, epoch, typedEmpty]
     exact Or.inr (Or.inr (emptyDutyCoverage s.fleet 0 0 noSource))
-  have keepDuties : rules.afterNativeDutyDrain s 0 (switched s).fleet (.finishSwitch 0 1 .a1) =
-      s.native.dutyDrain := by
-    change (if (s.native.limits.isNone || rules.dropsDutyHandover) = true then s.native.dutyDrain else
-      match (s.native.drain.ledger s.fleet 0).phase with
-      | .active _ => s.native.dutyDrain
-      | .draining old _ => s.native.dutyDrain.conclude s.fleet 0 old
-          ((s.native.drain.ledger s.fleet 0).epoch - 1) .a1 ((s.native.drain.ledger s.fleet 0).epoch)) =
-      s.native.dutyDrain
+  have keepDuties : rules.afterNativeDutyDrain s 0 (NativeDrain.reflect s.fleet 0 fencedRow .a1 1)
+      (.finishSwitch 0 1 .a1) = s.native.dutyDrain := by
+    change rules.afterDutyDrain s 0 (s.native.drain.ledger s.fleet 0).phase
+      (s.native.drain.ledger s.fleet 0).epoch (some (some .a1)) = s.native.dutyDrain
     rw [draining, epoch, typedEmpty]
+    unfold RuleRunner.Rules.afterDutyDrain
     split
     · rfl
     · exact emptyDutyConclusion _ _ _ _ _
   have step := RuleRunner.Step.drain s rfl edge (fun i h => by rw [notAttached] at h; cases h)
     (Or.inr (Or.inr (by rw [notAttached]; intro h; cases h))) duties
-  simpa only [keepDuties, ite_true] using step
+  simp only [keepDuties, ite_true] at step
+  exact step
 
 private theorem noGrantLeftPending (fault : Bool) (merge : OpaqueMerge.State) :
     ∀ id, ¬ NativeDrain.HeldPendingGrant
@@ -620,14 +619,15 @@ private theorem effectsAreKnown (fault : Bool) (merge : OpaqueMerge.State) (a : 
   cases kind <;> try (cases fault <;> cases saved)
   case start =>
     by_cases atId : id = 3
-    · exact Or.inl (congrArg (fun i => (.start, i)) atId)
+    · subst id
+      exact Or.inl rfl
     · let s := RuleRunner.grantLaunchState merge 4
       have unsupported :
           NativeDrain.captureQueue s.native.drain s.fleet (before merge).fleet (.start key 3) 0 (.start, id) = none := by
         change (if decide (3 = id ∧ key.issue = 0 ∧ s.fleet.starts id = none) &&
           ((before merge).fleet.starts id).any (fun t => decide (t.key = key)) then
           ((NativeDrain.world s.fleet).dispatch.issues 0).map
-            (fun x => ⟨id, .start, NativeDrain.issueMode x, x.modeEpoch⟩) else none) = none
+            (fun x => (⟨id, .start, NativeDrain.issueMode x, x.modeEpoch⟩ : OpaqueModeDrain.Effect)) else none) = none
         simp [Ne.symm atId]
       cases fault <;>
         change (NativeDrain.captureQueue s.native.drain s.fleet (before merge).fleet (.start key 3)
@@ -637,7 +637,8 @@ private theorem effectsAreKnown (fault : Bool) (merge : OpaqueMerge.State) (a : 
     cases fault
     · cases saved
     · by_cases atId : id = 3
-      · exact Or.inr (Or.inr ⟨rfl, congrArg (fun i => (.executionGrant, i)) atId⟩)
+      · subst id
+        exact Or.inr (Or.inr ⟨rfl, rfl⟩)
       · let s := fenced merge
         have unsupported :
             NativeDrain.captureQueue s.native.drain s.fleet (sent merge) (.send 3) 0 (.executionGrant, id) = none := by
@@ -661,7 +662,8 @@ private theorem effectsAreKnown (fault : Bool) (merge : OpaqueMerge.State) (a : 
           (t.fleet.fleet.grants id).any (fun r => decide (r.key.issue = 0)) &&
           ((NativeDrain.world s.fleet).dispatch.issues 0).any (fun x => decide (x.modeEpoch = gen)) then
           ((NativeDrain.world s.fleet).dispatch.issues 0).map
-            (fun x => ⟨id, .admissionGrant gen, NativeDrain.issueMode x, x.modeEpoch⟩) else none) = none
+            (fun x => (⟨id, .admissionGrant gen, NativeDrain.issueMode x, x.modeEpoch⟩ : OpaqueModeDrain.Effect))
+          else none) = none
         rw [oldRow]
         by_cases atId : id = 3
         · have neGen : 0 ≠ gen := fun h => same ⟨atId, h.symm⟩
@@ -1118,7 +1120,7 @@ private theorem finishedFacts (fault : Bool) (merge : OpaqueMerge.State) (n : Na
       subst id
       cases fault <;> cases blank
     all_goals cases fault <;> intros <;> first | rfl | contradiction
-  all_goals cases fault <;> intros <;> first | rfl | contradiction | (rename_i h; cases h)
+  all_goals cases fault <;> first | (intros; rfl) | (intro h; cases h)
 
 private def tailTime (fault : Bool) (n : Nat) : Nat := (if fault then 0 else 2) + n
 
@@ -1244,15 +1246,17 @@ theorem exactNativeStaleSend (merge : OpaqueMerge.State) : r12_26_oldFleetEffect
     all_goals first | exact ⟨saved.2.2.1.trans saved.2.2.2.1.symm, saved.1.trans saved.2.1.symm,
       saved.2.2.2.2.1.trans saved.2.2.2.2.2.symm⟩ | omega
   · have fromGood : a.state 6 = fenced merge := (states 6 (by decide)).1
-    exact ⟨(by change (ProjectedModeLedger a 6 0).effects (.start, 3) = some intent
-        unfold ProjectedModeLedger
-        rw [fromGood]
-        rfl),
+    have oldEffect : (ProjectedModeLedger a 6 0).effects (.start, 3) = some intent := by
+      unfold ProjectedModeLedger
+      rw [fromGood]
+      rfl
+    exact ⟨oldEffect,
       rfl, fencedRow, (by rw [fromGood]; rfl), Nat.lt_succ_self 0⟩
-  · exact ⟨(by change (ProjectedModeLedger b 6 0).effects (.start, 3) = some intent
-        unfold ProjectedModeLedger
-        rw [fromBad]
-        rfl),
+  · have oldEffect : (ProjectedModeLedger b 6 0).effects (.start, 3) = some intent := by
+      unfold ProjectedModeLedger
+      rw [fromBad]
+      rfl
+    exact ⟨oldEffect,
       rfl, fencedRow, (by rw [fromBad]; rfl), Nat.lt_succ_self 0⟩
   · intro wrong
     rcases wrong with ⟨_, _, _, _, send⟩ | ⟨badKind, _⟩ | ⟨_, badKind, _⟩ | ⟨badKind, _⟩ |
