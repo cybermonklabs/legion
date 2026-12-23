@@ -40,6 +40,9 @@ export const roundsRoute: Route = {
     const to = Date.parse(input.data.to);
     if (to <= from || to - from > 31 * 86_400_000)
       throw new RequestError(400, "Choose a rounds window of at most 31 days.");
+    const requested = url.searchParams.get("pull");
+    if (requested && !/^[\w.-]+\/[\w.-]+\/[1-9]\d*$/.test(requested))
+      throw new RequestError(400, "Use pull=owner/repo/number to choose a pull request.");
     const scope = await tree(store, url.searchParams, request.signal);
     const keys = scope.nodes.map(({ key }) => key);
     const scopeKeys = new Set(keys);
@@ -52,8 +55,9 @@ export const roundsRoute: Route = {
           Number(b.state === "open") - Number(a.state === "open") ||
           (b.recorded_at_ms ?? 0) - (a.recorded_at_ms ?? 0)
       );
-    const requested = url.searchParams.get("pull");
     let pull = requested ? pulls.find((p) => `${p.repo}/${p.number}` === requested) : undefined;
+    if (requested && !pull)
+      throw new RequestError(404, "The selected pull request has no recorded credit in this tree.");
     if (!pull && pulls.length > 1) {
       const [latest] = await store.query<Pick<RoundReceipt, "repo" | "number">>(
         "rounds/latest",

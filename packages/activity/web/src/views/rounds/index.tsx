@@ -184,6 +184,10 @@ const columns: ColumnDef<RoundRow>[] = [
 ];
 
 export function RoundsView(props: ViewProps) {
+  return <RoundsDetail key={JSON.stringify([props.rootKey, props.tree.relatedRoots])} {...props} />;
+}
+
+function RoundsDetail(props: ViewProps) {
   const window = useTimeWindow();
   const [choice, setChoice] = useState(
     () => new URLSearchParams(globalThis.location.search).get("pull") ?? ""

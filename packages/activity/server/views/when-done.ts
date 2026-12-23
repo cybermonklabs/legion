@@ -1,5 +1,6 @@
 import type { Route } from "../routes";
 import type { Store } from "../store";
+import { type DependencyRecord, type OpenDependencies, openDependencies } from "./dependencies";
 import {
   forecastThroughput,
   issueState,
@@ -19,6 +20,10 @@ const durationsSql = await Bun.file(
 
 const throughputSql = await Bun.file(
   new URL("../sql/when-done/throughput.sql", import.meta.url)
+).text();
+
+const dependenciesSql = await Bun.file(
+  new URL("../sql/when-done/dependencies.sql", import.meta.url)
 ).text();
 
 export async function readThroughput(
@@ -45,6 +50,7 @@ export interface WhenDoneResponse {
   treeRangeMs: [number, number] | null;
   issues: OpenIssueDuration[];
   throughput: ThroughputForecast & { matchesScope: boolean };
+  dependencies: OpenDependencies;
 }
 
 export const whenDoneRoute: Route = {
@@ -83,10 +89,21 @@ export const whenDoneRoute: Route = {
       throughput.scopeCount === keys.length &&
       throughput.unobservedCount === 0 &&
       throughput.openCount === open.length;
+    const recorded = await store.query<DependencyRecord>(
+      "when-done/dependencies",
+      dependenciesSql,
+      { keys, atMs: at },
+      { limit: 2000, signal: request.signal }
+    );
+    const dependencies = openDependencies(
+      new Map(scope.nodes.map(({ key, status }) => [key, status])),
+      recorded
+    );
     return Response.json({
       readAt: Date.now(),
       minimumSamples,
       ...estimate(open, at),
+      dependencies,
       throughput: {
         ...throughput,
         matchesScope,
