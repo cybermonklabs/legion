@@ -189,6 +189,14 @@ The three share one module, which pins their dependency versions, and one image;
   Until it does, `api.Register` refuses to start the server and names each graph, node kind and visibility that splits a project's readers (`meaningGraphsSplittingReaders`, `internal/dispatch/api/meaning_graph_readers.go`); `TestNoMeaningGraphKindAdmitsAVisibilityItsGraphDoesNotLeaveOut` starts a server with such a visibility admitted and sees it refused.
   The ask and comment arms read the windows of no project exactly, under their owner's rule, before their limit; an arm at a past time tests the cut inside its walk, before its limit.
 
+- Each Dispatch process has one extended-budget place for filtered meaning work, `filtered` in the API's `meaningSlots` (`internal/dispatch/api/server.go`); the search's own meaning queue bounds that work's time, and no other component or scheduler admits or runs it.
+  A search of the present filtered by status, author or a written time, with a document or comment slice above its kind's exact-read bound, tries to take the place once, without waiting, before its first count pass, and that one try serves both kinds.
+  The search gives the place back only once its meaning queue has stopped (`meaningQueue.stop`), whatever ended the search: every helper has returned and given back its connection, so no filtered work of the search still runs in the process.
+  A cancelled helper's backend can still run its statement until PostgreSQL finds the closed socket, so the place bounds the search's work in the process, not in the database.
+  A search refused the place runs no count pass: it walks each such slice only within that slice's share of the search's time left, marked `filter_budget`, or leaves it out, marked.
+  The place adds no meaning slot and no helper connection.
+  It exists because a filtered search spends up to 1 s on documents and 4 s on comments while it holds a meaning slot and its helpers' connections, so a few such searches at once would hold every slot.
+
 ## Delegated credentials
 
 - The secrets broker keeps verified pod-account evidence with each permanent session-to-registrar binding: the account and the URL of the issuer whose token verified it.

@@ -47,7 +47,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"kind is missing; absent where the read failed before it " +
 			"chose one, and in a record an older build stored); a cold_dropped step holds dropped {count, sample}, " +
 			"the full number of meaning items dropped before their walk because the cold budget ended, and at most " +
-			strconv.Itoa(searchRecordProjectKeys) + " pairs [kind, project] sampled from those items; total_us, embed_us (the time " +
+			strconv.Itoa(searchRecordProjectKeys) + " pairs [kind, project] sampled from those items; a filtered_pass step, " +
+			"one for each kind whose count pass ended in a search filtered by status, author or a written time that " +
+			"held the process's extended-budget place, holds path besides (document or comment), its us the pass's " +
+			"time, and its outcome ok (a complete count), row_bound (it read past its row bound), timed_out (its " +
+			"time bound ended it) or indexes_missing (one of its indexes was not valid, ready and live); total_us, " +
+			"embed_us (the time " +
 			"of the query embedding it waited for, null where none ran or where it ended before collecting it; a " +
 			"search of the present embeds beside its bm25_read step, so the two overlap, and its embed_wait step " +
 			"is how long it then waited for the embedding), " +

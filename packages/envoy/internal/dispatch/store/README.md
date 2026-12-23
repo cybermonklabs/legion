@@ -539,7 +539,9 @@ The worker stores nothing while the triggers and the functions they and the coun
 Rolled back past the release that added them, the triggers stay and write marks no worker takes.
 
 **The search indexes are built after the migrations, not by one.**
-The eleven indexes a search of the present reads on `search_items`, the nine `bm25` indexes, the GIN index `search_items_search` and the btree index `search_items_kind_written_at`, are a list in Go (`search_indexes.go`, `searchIndexes`), each with its definition as `pg_get_indexdef` writes it, from which the builder writes its `create index concurrently if not exists` statement, and `store.BuildSearchIndexes` builds them.
+The eleven indexes a search of the present reads on `search_items`, the nine `bm25` indexes, the GIN index `search_items_search` and the btree index `search_items_kind_written_at`, and the three btree indexes the count pass of a filtered document or comment search reads there, `search_items_project_kind_author`, `search_items_project_kind_written_at` and `search_items_project_kind_issue_key` (Meaning vectors, "Filtered document and comment slices"), are two lists in Go (`search_indexes.go`, `searchIndexesOfThePresent` and `searchFilteredPassIndexes`), each index with its definition as `pg_get_indexdef` writes it, from which the builder writes its `create index concurrently if not exists` statement, and `store.BuildSearchIndexes` builds all fourteen (`searchIndexes`).
+`store.SearchIndexesReady` reads all fourteen, but `store.MissingSearchIndexes` and the bits of a `store.SearchIndexSet` read the eleven alone, so a pass index that is missing marks no search `indexes_building`: the pass reads whether its indexes are valid, ready and live in its own statement (`store.FilteredPassIndexesCurrentSQL`).
+The pass's fourth index, `issues_project_status` on `issues (project_key, status)`, is built by migration `20261223213700_issues_project_status`, since the builder builds indexes of `search_items` alone.
 `search_items_search` is `gin (project_key, kind, search)` (`btree_gin`, migration `20261125125703`), so a lookup of a word in one project's rows of one kind, as the near-copy gate and the related-item check make, reads that project's entries alone.
 Built by the migration runner they held the boot:
 at production's volume, 3.84 GB of text in 696,000 rows, through `store.Migrate` with its 1 GB `maintenance_work_mem` and no parallel maintenance worker, the ten builds of the `bm25` and GIN indexes took 18 min 22 s on a fast host (the `bm25` index over every kind 498.6 s, the documents' 350.0 s, the comments' 105.6 s, the GIN index 98.6 s, the issues' 36.5 s, the rest seconds), past the 10 minutes pulumi-kubernetes waits for the app Deployment's rollout.
@@ -569,7 +571,8 @@ A later call that finds the new index valid under `<name>_next` finishes the swa
 The returned `SearchIndexBuildResult` names each completed index and its outcome: `built` for a fresh or repeated build, including one followed by a swap, and `swap_finished` when it reused a valid temporary index without building it again.
 Already-correct indexes and leftover-only cleanup add no result; a failure keeps the results completed before it.
 Two `bm25` indexes of one column stand valid together only between the new one's build and the swap's commit, where pg_textsearch refuses a read whose planner chose the other (SQLSTATE 42809).
-The list's order is the order a search of the present gets the indexes back in, cheapest first: the btree index of each kind's newest items, the three name indexes, the asks', the messages', the issues', the comments' and the documents' text indexes, the GIN index, and last the `bm25` index over every kind's text.
+The order of the eleven is the order a search of the present gets them back in, cheapest first: the btree index of each kind's newest items, the three name indexes, the asks', the messages', the issues', the comments' and the documents' text indexes, the GIN index, and last the `bm25` index over every kind's text.
+The three pass indexes follow them, since no search of the present reads them, so each of the eleven keeps its place and its bit in a `SearchIndexSet`.
 No two builds run at once: each takes `SHARE UPDATE EXCLUSIVE`, which conflicts with itself.
 Each build has the runner's build settings (`statement_timeout` and `transaction_timeout` at 0 among them, whatever a role or database default says), each lock wait bounded at 5 minutes, and an `INVALID` index of the same name dropped first with `DROP INDEX CONCURRENTLY`, the leftover of a build that failed.
 It logs `dispatch: building a search index` and `dispatch: built a search index` with how long the build took, and frees the lock before it closes the connection.
@@ -1011,6 +1014,75 @@ Its cross-project leg runs, on the leg's own connection, the ask items of each o
 Exact reads of small projects: sorting the first N of INFRA's comment copies by their full distance, 20 queries after a warm pass, took 22.0 ms at the median and 25.3 ms at the p95 for 5,000, 42.9 and 55.6 ms for 10,000, 193.9 and 224.2 ms for 20,000, and 748.7 and 790.3 ms for 80,000 (2026-12-19, on the loaded dev box at a load average of about 1,100 on 288 CPUs; to be confirmed on a quiet bed).
 So the exact-read bound of the document and comment kinds is 10,000 copies.
 
+### Filtered document and comment slices
+
+A search of the present that sets `status`, `author` or a written-time window (`since` or `until`) and ranks documents or comments reads each slice of those kinds above the exact-read bound, 10,000 copies, through one count pass per kind (`internal/dispatch/api/search_meaning_filtered.go`); every such slice of the search, a dependent slice, shares its kind's pass.
+A walk with the filter inside it can end long before its limit where few windows pass, and no filter field is copied onto `meaning_vectors` for a graph to serve.
+An unfiltered search, and a slice within the bound, read as "The meaning queue" says.
+
+Each kind has a filtered allowance A_f, the fraction f of it that the pass takes, and two row bounds sized from the largest warm measured cost, rounded up, of a live row the pass reads (c_pass) and of a window the code read ranks (c_code): the pass reads at most R = ⌊f·A_f/c_pass⌋ live rows, and the code read ranks at most T = ⌊(1−f)·A_f/c_code⌋ windows (`meaningFilteredSizing`).
+A search of one project and a search of every project take the same values:
+
+| kind | A_f | f | c_pass | c_code | R | T |
+| --- | --- | --- | --- | --- | --- | --- |
+| document | 1 s | 3/4 | 404 µs | 5 µs | 1,856 | 50,000 |
+| comment | 4 s | 7/8 | 108 µs | 7 µs | 32,407 | 71,428 |
+
+**One place per process.**
+Before any pass, the search tries once, without waiting, to take the process's one extended-budget place (`meaningSlots.tryFilteredPlace`, from `meaningQueue.build`), and that one try serves both kinds; a search with no dependent slice tries none.
+A search that holds the place gives it back only once its meaning queue has stopped (`meaningQueue.stop`), after every helper has returned and given back its connection, whatever ended the search.
+A search refused the place runs no pass: each dependent slice whose graph is recorded warm takes a first-search walk (below) within its share of the time left, and a cold or missing one is left out, marked `graph_cold` or `graph_missing`.
+The place adds no meaning slot and no helper connection.
+It exists because a filtered search spends up to 1 s on documents and 4 s on comments while it holds a meaning slot and its helpers' connections, so a few such searches at once would otherwise hold every slot.
+
+**The pass.**
+A kind's pass is one item of the queue over its dependent slices' projects alone, in the search's snapshot (`meaningItemArm.passStatement`).
+It first reads whether each of its four indexes is valid, ready and live, the three on `search_items` and `issues_project_status` ("The search indexes are built after the migrations, not by one", above), and every later step runs only where they are.
+It reads the kind's rows of `search_items` that pass every filter the search sets, through the index of the first it sets of `status`, `author` and the written time, and tests the others on each row: for `status`, the projects' issues in that status through `issues_project_status`, then their items through `search_items_project_kind_issue_key`; for `author`, `search_items_project_kind_author`; for the written time, `search_items_project_kind_written_at`.
+It keeps an item only where its owner is live as the arm tests it, a comment with no `deleted_at` and a document whose artifact has no deletion mark, so it reads a deleted passing row and does not count it, and it stops at R + 1 live rows, each issue a `status` pass reads counted among them.
+Within R, it reads each kept item's windows of the kind by `meaning_vectors_owner_idx (kind, owner_id)` in the dependent projects, and keeps each window that has a code, its kind's bits column not null, so a window marked `text_repeat` is not counted, and that passes every test of the walk.
+It answers each project's window count, with the windows' ids where the count is at most the larger of T and the walk's depth (`meaningQueue.recordPass`).
+It ends `ok`, a complete count; `row_bound`, its read passed R; `indexes_missing`, one of its indexes was not valid, ready and live; or `timed_out`, its deadline ended it (below), with its partial count discarded.
+Only a complete count proves a slice's windows.
+In a filtered search the first helper also takes `ACCESS SHARE` on `search_items` (`meaningQueue.lockRelations`).
+
+**The path of each slice.**
+Once its kind's pass has ended, each dependent slice takes one item (`meaningQueue.queueDependents`):
+
+- A code read, where the complete count is at most T, whatever the state of the slice's graph.
+  It reads the counted windows by the partition's primary key and keeps the walk's depth of them nearest the query's bits by Hamming distance, ordered by the distance plus 0, an expression no graph serves, so the read stays exact; it tests nothing again, since the pass tested every window on the same snapshot (`meaningItemArm.codeStatement`).
+  Its rows join the kind's walk rows, so the merge keeps D of them and the candidate statement reranks them by key.
+
+- A walk, where the complete count is above T, the pass stopped at R or one of its indexes was missing: the slice's graph walked with the filter before its limit, where the graph is recorded warm; a cold or missing graph leaves the slice out, marked `graph_cold` or `graph_missing`.
+
+- A fallback walk, where the pass timed out: the same walk, where the graph is recorded warm.
+
+Every filtered walk, a fallback and a first-search walk among them, sets `hnsw.max_scan_tuples` to 1 after any test's setting, so no test raises it, and back to pgvector's default of 20,000 after the walk in the same batch: the walk keeps what its graph's first search finds that passes the filter and scans no further, so its time bound, not a visit cap, limits it.
+Its `hnsw.ef_search`, L and D are an unfiltered walk's, and a walk whose graph a rebuild swapped is left out, marked `graph_held`.
+
+**Time.**
+Each item's work starts within its share of the search's time left: the time left less 1 s, divided by ⌈items not yet started, this one among them, ÷ connections taking items⌉, at most the time left (`meaningQueue.shareLocked`), read at every start.
+The pass's statements, a retry among them, run to one deadline, fixed at its first start at f × min(A_f, share) from then and moved earlier, never later, by the share at each retry; its time P runs from its first statement's start to its end, and is 0 where none started.
+A dependent slice's statements, a retry, a hand-off to another connection and a fallback among them, run to one deadline, fixed at its first start at max(0, min(A_f − P, share)) from then, or at max(0, share) for a first-search walk, and moved earlier, never later, by the share at each later start (`meaningQueue.filteredTimeout`).
+So the pass's time counts once against each slice, and waiting before a slice's first start spends the search's time, not the slice's allowance.
+Work that finds no time left before its deadline starts nothing.
+Each statement runs under a `statement_timeout` of what is left to its deadline, in a savepoint on whichever connection runs it, and one that bound ends before the search's deadline rolls back to its savepoint while its connection goes on (`meaningQueue.filteredTimedOut`).
+A pass that ends so, or finds no time to start, ends `timed_out`, and each dependent slice takes a fallback walk, which starts only where its own deadline leaves it time.
+A slice's read that ends so, or finds no time to start, is discarded, and the slice is left out, marked `filter_budget`, with no fallback.
+A statement ended at the search's own deadline still ends the search, and a caller's cancellation ends it first.
+
+**The marks.**
+A completed code read is unmarked, also where the slice's graph is cold, missing or held.
+A completed filtered walk keeps its rows, and marks the answer `degraded: meaning_partial` with cause `filter_budget` (`meaningQueue.markFiltered`):
+
+- always after a pass that timed out, and in a search refused the place, whatever it finds;
+
+- after a complete count above T, a pass stopped at R or a missing pass index, only where it hands up fewer rows than its depth and no complete count proves that it holds every counted window: the test compares the ids the pass counted with the walk's, since equal counts prove no equal rows.
+  At the values above, T is larger than every walk's depth, so the pass keeps no ids for a count above T, and a short walk after one is marked.
+
+A walk the pass chose that fills its depth is unmarked.
+A search that held the place records one `filtered_pass` step for each kind whose pass ended, with its graph kind, P and its end ([Search](../../../../../docs/site/src/content/docs/dispatch/server/search.md), "Search records").
+
 ### The prewarm
 
 A walk is fast only while its graph and the relations it reads beside it are in shared buffers, so a search walks a graph above its kind's exact-read bound only once the prewarm has recorded it warm, and walks one it has not only within a budget ("A cold or missing graph", below).
@@ -1053,6 +1125,7 @@ A slice above its kind's exact-read bound whose graph is valid, ready and live b
 - An issue, ask or message slice whose graph is missing is read exactly, and the answer is not marked.
 
 - A document or comment slice whose graph is cold is left out, marked `graph_cold`, and one whose graph is missing is left out, marked `graph_missing`; its documents and comments take the meaning of their own windows where their keyword arms keep them.
+  A filtered slice whose complete count is at most T is read by its windows' codes whatever its graph's state, and that read, once completed, is unmarked ("Filtered document and comment slices", above).
 
 An exact read, and a short read after a cold walk, run under the time left, so a cold graph's budget does not bound them.
 A reach read that fails on the first helper is read again on conn 0, and one that fails there too leaves every slice out, marked `reach_failed`, and logs `dispatch search: reading how the meaning arms reach their projects failed, so the search ranks without them, marked degraded`.
