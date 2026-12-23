@@ -269,6 +269,14 @@ private theorem launch (merge : OpaqueMerge.State) (n : Nat) (within : n ≤ 6) 
   | zero => exact .initial
   | succ n ih => exact .next (ih (by omega)) (grantLaunchStep merge n (by omega))
 
+def architectReadyState (merge : OpaqueMerge.State) : RuleRunner.State := running merge
+
+theorem architectReadyFromBoot (merge : OpaqueMerge.State) :
+    RuleRunner.Path Original (grantLaunchState merge 0) (architectReadyState merge) :=
+  .next (.next (launch merge 6 (by decide)) (intakeReady Original merge)) (takeReady Original merge)
+
+#print axioms architectReadyFromBoot
+
 private theorem reachesStop (merge : OpaqueMerge.State) :
     RuleRunner.Path Original (grantLaunchState merge 0) (submitted merge) :=
   .next (.next (.next (.next (.next (.next (launch merge 6 (by decide)) (intakeReady Original merge))

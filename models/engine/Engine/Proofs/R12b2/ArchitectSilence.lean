@@ -1,0 +1,147 @@
+import Engine.Proofs.R12b2.Cascade
+
+namespace Engine.V7.Proofs.R12b2.ArchitectSilence
+
+open Engine.V6 Contracts TimedFleet
+open RuleRunner (grantLaunchState)
+
+private def key : EscalationKey := ⟨0, 0⟩
+private def row : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
+private def owed : OwedRecord := ⟨key, 0, 1⟩
+private def nudgeLabel : TimedFleet.Event := .base (.engine (.engine (.nudgeArchitect 9)))
+private def silentRules : Rules := { fleet := .dropsSilentReplacement }
+
+private theorem noChoiceWithoutAuthority {f : TimedFleet.State}
+    (missing : (NativeChoice.world f).daemon.architectAuthority key = none) : ¬ NativeChoice.ready f key := by
+  rintro ⟨_, attempt, current, _⟩
+  rw [missing] at current
+  cases current
+
+private theorem captureNoChoice (choice : NativeChoice.State) (before after : TimedFleet.State)
+    (noneBefore : ∀ at_, ¬ choice.candidate key at_) (inactive : ¬ NativeChoice.ready after key) :
+    ∀ at_, ¬ (choice.capture before after).candidate key at_ := by
+  rintro at_ (⟨known, _⟩ | ⟨ready, _⟩)
+  · exact noneBefore at_ known
+  · exact inactive ready
+
+private theorem noChoiceBeforeReady (merge : OpaqueMerge.State) :
+    ∀ at_, ¬ (grantLaunchState merge 6).native.choice.candidate key at_ := by
+  have zero : ∀ at_, ¬ (grantLaunchState merge 0).native.choice.candidate key at_ := fun _ h => h
+  have one : ∀ at_, ¬ (grantLaunchState merge 1).native.choice.candidate key at_ :=
+    captureNoChoice (grantLaunchState merge 0).native.choice (grantLaunchState merge 0).fleet
+      (grantLaunchState merge 1).fleet zero (noChoiceWithoutAuthority rfl)
+  have two : ∀ at_, ¬ (grantLaunchState merge 2).native.choice.candidate key at_ :=
+    captureNoChoice (grantLaunchState merge 1).native.choice (grantLaunchState merge 1).fleet
+      (grantLaunchState merge 2).fleet one (noChoiceWithoutAuthority rfl)
+  have three : ∀ at_, ¬ (grantLaunchState merge 3).native.choice.candidate key at_ :=
+    captureNoChoice (grantLaunchState merge 2).native.choice (grantLaunchState merge 2).fleet
+      (grantLaunchState merge 3).fleet two (noChoiceWithoutAuthority rfl)
+  have four : ∀ at_, ¬ (grantLaunchState merge 4).native.choice.candidate key at_ :=
+    captureNoChoice (grantLaunchState merge 3).native.choice (grantLaunchState merge 3).fleet
+      (grantLaunchState merge 4).fleet three (noChoiceWithoutAuthority rfl)
+  exact four
+
+private theorem liveChoice (merge : OpaqueMerge.State) : NativeChoice.ready (Cascade.architectReadyState merge).fleet key := by
+  refine ⟨⟨⟨row, rfl, rfl, Or.inl rfl⟩, ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩,
+    ?_, ?_, ?_⟩, 3, rfl, rfl⟩
+  · intro id ask noWait; cases noWait
+  · intro id req noReq; cases noReq
+  · intro duty openDuty
+    cases duty with
+    | work id => obtain ⟨d, found, _⟩ := openDuty; cases found
+    | refusal id => obtain ⟨d, found, _⟩ := openDuty; cases found
+    | parent id => obtain ⟨_, _, d, found, _⟩ := openDuty; cases found
+
+private def opened (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := Cascade.architectReadyState merge
+  { s with
+    fleet := NativeChoice.openOwed s.fleet key 9 0 1
+    native := { s.native with choice := s.native.choice.openChoice key 9 } }
+
+private theorem openStep (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (Cascade.architectReadyState merge) .dispatch (.openChoice key 9) (opened merge) := by
+  let s := Cascade.architectReadyState merge
+  have candidate : s.native.choice.candidate key 0 :=
+    Or.inr ⟨liveChoice merge, noChoiceWithoutAuthority (f := (grantLaunchState merge 6).fleet) rfl,
+      noChoiceBeforeReady merge, rfl⟩
+  exact .openChoice _ key 9 0 {} rfl candidate (liveChoice merge) ⟨rfl, rfl⟩ rfl
+
+private def captured (s : RuleRunner.State) (e : TimedFleet.Event) (f : TimedFleet.State) : RuleRunner.State :=
+  { s with fleet := f, native := s.native.captureFleet s.fleet e f }
+
+private def ticked (s : RuleRunner.State) : RuleRunner.State :=
+  captured s .tick { s.fleet with now := s.fleet.now + 1 }
+
+private def atDeadline (merge : OpaqueMerge.State) : RuleRunner.State := ticked (opened merge)
+
+private def nudged (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := atDeadline merge
+  captured s nudgeLabel (NativeTiming.mapDaemon s.fleet fun d => { d with nudged := put d.nudged 9 (some 1) })
+
+private def delivered (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := nudged merge
+  let next := { s.native.duties with reads := put s.native.duties.reads (.work 9, 3) (some key) }
+  { s with native := s.native.captureDutyInput next s.native.finalization (.work 9) 3 1 }
+
+private def replacementCut (merge : OpaqueMerge.State) : RuleRunner.State := ticked (delivered merge)
+
+private theorem tickStep {s : RuleRunner.State} (configured : s.native.limits = some {})
+    (quiet : s.native.pendingInput = none) (gap : s.gap = none) (unattached : s.modeIssue = none) :
+    RuleRunner.Step Original s .daemon (.fleet .tick) (ticked s) := by
+  have mode : Original.permitsNativeFleet s .tick (ticked s).fleet := by
+    simp [RuleRunner.Rules.permitsNativeFleet, configured, RuleRunner.Rules.allowsNormal, quiet]
+  have drain : Original.permitsDrainFleet s .tick (ticked s).fleet := by
+    unfold RuleRunner.Rules.permitsDrainFleet
+    rw [configured]
+    refine ⟨fun _ x h => ⟨x, h, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ no; cases kind <;> cases no
+    · rintro _ ⟨kind, _⟩ no; cases kind <;> cases no
+  exact .fleet s (.native (.tick _)) (by intro i h; rw [unattached] at h; cases h) gap trivial (Or.inl rfl) mode drain
+
+private theorem nudgeStep (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (atDeadline merge) .daemon (.fleet nudgeLabel) (nudged merge) := by
+  let s := atDeadline merge
+  have actual : TimedFleet.Step s.fleet .daemon nudgeLabel (nudged merge).fleet :=
+    .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _
+      (.nudgeArchitect _ 9 1 owed 3 rfl rfl (Nat.le_refl 1) rfl rfl) rfl) trivial trivial) trivial trivial
+  have drain : Original.permitsDrainFleet s nudgeLabel (nudged merge).fleet := by
+    refine ⟨fun _ x h => ⟨x, h, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ impossible; cases kind <;> cases impossible
+    · rintro _ ⟨kind, _⟩ impossible; cases kind <;> cases impossible
+  exact .fleet _ (.native actual) (by intro i h; cases h) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ drain
+
+private theorem deliverStep (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (nudged merge) .daemon (.dutyInput (.work 9) 3) (delivered merge) :=
+  .dutyInput _ (.deliver (.delivery _ _ _ _ _ key ⟨owed, rfl, rfl, rfl⟩ ⟨row, rfl, rfl, Or.inl rfl⟩
+    ⟨rfl, rfl⟩ ⟨rfl, trivial⟩)) (by intro i h; cases h)
+
+/-- A real architect gets an idle choice, a real nudge and an exact duty
+receipt. Replacement becomes lawful; only the chosen fault removes it. -/
+theorem bootedSilentReplacement (merge : OpaqueMerge.State) :
+    ∃ before atLimit after : RuleRunner.State, ∃ probe : ClockProbe,
+      RuleRunner.Path Original (grantLaunchState merge 0) before ∧
+      (world before).dispatch.obligations probe.obligation = some probe.duty ∧
+      (world before).currentArchitect probe.duty.key probe.attempt ∧
+      probe.duty.deadline ≤ (timed before).now ∧
+      RuleRunner.Step Original before .daemon (.fleet nudgeLabel) (nudged merge) ∧
+      RuleRunner.Step Original (nudged merge) .daemon (.dutyInput (.work 9) 3) (delivered merge) ∧
+      RuleRunner.Step Original (delivered merge) .daemon (.fleet .tick) atLimit ∧
+      RuleRunner.Step Original atLimit .daemon (.replaceSilent probe.obligation probe.attempt) after ∧
+      (world after).daemon.attempts probe.attempt = some ⟨probe.duty.key, .architect, .ended⟩ ∧
+      (∀ p next, ¬ RuleRunner.Step silentRules atLimit p (.replaceSilent probe.obligation probe.attempt) next) := by
+  have noWait : ¬ (world (replacementCut merge)).openPersonWait key := by
+    rintro ⟨id, ask, registered, _⟩
+    cases registered
+  have replacement : RuleRunner.Step Original (replacementCut merge) .daemon (.replaceSilent 9 3) _ :=
+    .replaceSilent _ 9 3 owed {} 1 rfl rfl rfl ⟨row, rfl, rfl, Or.inl rfl⟩ ⟨rfl, rfl⟩ rfl noWait
+      (Or.inl ⟨1, rfl, rfl, Nat.le_refl 2⟩) rfl
+  refine ⟨atDeadline merge, replacementCut merge, _, ⟨9, owed, 3⟩, ?_, rfl, ⟨rfl, rfl⟩, Nat.le_refl 1,
+    nudgeStep merge, deliverStep merge, tickStep rfl rfl rfl rfl, replacement, rfl, ?_⟩
+  · exact .next (.next (Cascade.architectReadyFromBoot merge) (openStep merge)) (tickStep rfl rfl rfl rfl)
+  · intro p next step
+    cases step
+    exact (by assumption : False)
+
+#print axioms bootedSilentReplacement
+
+end Engine.V7.Proofs.R12b2.ArchitectSilence
