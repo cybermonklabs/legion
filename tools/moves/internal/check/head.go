@@ -81,8 +81,6 @@ func MergedRange(ctx context.Context, r *gitx.Repo, headRef, baseRef string) (_ 
 	first, _, _ := strings.Cut(firstParent, "\n")
 	parts := strings.Fields(first)
 	if len(parts) == 1 {
-		// Traversal omits the parent of a shallow boundary, but its commit object
-		// still records that parent. A real root has no parent even in a shallow checkout.
 		object, readErr := r.Line(ctx, "cat-file", "commit", parts[0])
 		headers, _, _ := strings.Cut(object, "\n\n")
 		if readErr != nil || strings.Contains(headers, "\nparent ") {

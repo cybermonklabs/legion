@@ -2,7 +2,7 @@
 // the roles those steps name, and the two checks a plan passes before Legion takes it — Validate,
 // what Legion cannot carry out in any release, and Supported, what this release does not carry
 // out yet. It reads the blocks of one version of the plan document, each task block in its place
-// and each need as the task it names (FromBlocks, Places), compares two versions (ChangedTasks),
+// and each need as the task it names (FromBlocks, Places), compares two versions (CompareTasks),
 // judges a later version's change of a running task (RunningChange), and judges whether the one
 // that gives a version writes each task it changes (OwnershipRefusals); it holds no store and
 // calls nothing.
@@ -131,8 +131,8 @@ const DefaultTask = "default"
 // Task is one `plan_task` block of a plan that Legion carries out, a task at the top or a part of a
 // task (Places), as FromBlocks reads it.
 type Task struct {
-	// ID is the block's id, which every record of the task's steps names.
-	ID string
+	// ID is the task's slug. BlockID identifies the particular occurrence of that slug in Dispatch.
+	ID, BlockID string
 	// Needs are the tasks this task needs, each by its id, in the order the block writes them:
 	// FromBlocks reads each `needs` word, a reference to a block or a word, as the id of the task
 	// it names, moves a word that names an element to ElementNeeds, keeps a reference into another
@@ -175,7 +175,7 @@ type Task struct {
 	// no `steps`, and then the task runs the project's default steps (StepsOf).
 	Steps []Step
 	// Text is the block's text, which says what each step must do and which a later version
-	// changes a task by (ChangedTasks).
+	// changes a task by (CompareTasks).
 	Text string
 }
 
