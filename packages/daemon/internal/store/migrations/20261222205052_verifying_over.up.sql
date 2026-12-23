@@ -1,0 +1,23 @@
+-- 20261222205052_verifying_over.up.sql — the task an issue's verifying stands over.
+--
+-- plan_tasks.verifying_over names, among the tasks of a generation, the one task the issue's
+-- verifying stands over. An issue with a plan writes it on entry into verifying
+-- (record.Store.MarkVerifyingOver). The workflow core reads that task as verifying while the
+-- issue's own state is verifying, even if a later version moves the plan's sink. A carry of the
+-- plan into a new generation copies no mark (record's CarryPlan). Every row before this migration
+-- reads false, and so does a row a daemon of the release before writes after it, since that release
+-- names its columns of plan_tasks in each read and write and its writes take the default.
+-- Where no task of a generation is named,
+-- the loader reads the verifying over the task done at its merge place, the task whose own pull
+-- request merged as the issue's work, or the plan's sink; and the engine names a task before it
+-- writes a version of the plan (workflow's planGiven, corerun/workflowcore's NameVerifyingTask):
+-- that task, or, where the loader reads none, the one done task no other done task needs. So an
+-- ended change's rows hold the verifying once a version moves the sink.
+--
+-- The way back, the paragraph below, run with the daemon stopped, drops the column and deletes this
+-- migration's version row. The release before reads the verifying over the plan's sink alone, so
+-- after a version that adds a task needing the task that merged, no task of the issue verifies.
+--
+-- alter table if exists plan_tasks drop column if exists verifying_over;
+-- delete from schema_version where version = 20261222205052;
+alter table plan_tasks add column verifying_over boolean not null default false;

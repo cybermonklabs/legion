@@ -149,6 +149,7 @@ type Store interface {
 	TreeTakesRetroWake(ctx context.Context, tx pgx.Tx, tree string, now time.Time) (bool, error)
 	RetrosOfTreeEndedSince(ctx context.Context, tx pgx.Tx, tree string, since time.Time) ([]RunRetro, error)
 	CarryRunRetro(ctx context.Context, tx pgx.Tx, issue string, fromGen, toGen uint64, toTree string) error
+	CarryRunRules(ctx context.Context, tx pgx.Tx, issue string, from, to uint64) error
 	SessionClaimsTree(ctx context.Context, tx pgx.Tx, tree, session string) (bool, error)
 	ArchitectIssueOfSession(ctx context.Context, tx pgx.Tx, tree, session string) (string, bool, error)
 	SessionOfTree(ctx context.Context, tx pgx.Tx, tree, session string) (bool, error)
@@ -285,6 +286,8 @@ type Store interface {
 	TasksAdded(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (map[string]int, error)
 	EarlierPlanTasks(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]PlanTask, error)
 	CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error
+	MarkEndedUnmerged(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tasks []string) error
+	MarkVerifyingOver(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) error
 	DeletePlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
 	DeleteTasks(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tasks []string) error
 	RunningSteps(ctx context.Context, tx pgx.Tx, issue Issue, stands PhaseCopy) ([]RunningStep, error)

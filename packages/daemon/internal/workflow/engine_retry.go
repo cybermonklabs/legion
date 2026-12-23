@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -47,7 +48,14 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 		}
 		holds = []TaskScope{s}
 	}
+	verifies := false
+	if released.OwnState == record.IssueVerifying {
+		if verifies, err = e.coreEvents.TaskVerifies(ctx, tx, released.Key); err != nil {
+			return err
+		}
+	}
 	var ended phase.Phase
+	var kept []string
 	retried := 0
 	for i, s := range holds {
 		if i > 0 {
@@ -88,6 +96,9 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 		default:
 			lost, isLost := w.lostFrom(1, e.cfg.Deployment)
 			switch {
+			case verifies:
+				err = e.keepStopWhileVerifying(ctx, tx, s)
+				kept = append(kept, w.Task)
 			case isLost:
 				err = e.keepLostStop(ctx, tx, s, lost, fact)
 			case !w.Place.Started():
@@ -100,6 +111,11 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 			}
 		}
 	}
+	if len(kept) > 0 {
+		if err := e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(issue.Status, fact.Status, stoppedWhileVerifying(issue.Key, kept))); err != nil {
+			return err
+		}
+	}
 	switch {
 	case retried == 0:
 		return nil
@@ -109,6 +125,21 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 		}
 	}
 	return e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(PhaseStatus(ended), fact.Status, ""))
+}
+
+func (e *Engine) keepStopWhileVerifying(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+	e.logOnCommit(ctx, "workflow: a todo leaves a task stopped while a task of its issue verifies", "issue", s.issue.Key, "tree", s.issue.Tree,
+		"task", s.walk.Task)
+	_, err := e.putScope(ctx, tx, &s)
+	return err
+}
+
+func stoppedWhileVerifying(key string, tasks []string) string {
+	subject := "task " + tasks[0] + " of " + key + " stays"
+	if len(tasks) > 1 {
+		subject = "tasks " + strings.Join(tasks, ", ") + " of " + key + " stay"
+	}
+	return fmt.Sprintf("%s stopped: the merged work of %s verifies, and no task of it starts at the generation whose work merged", subject, key)
 }
 
 const releaseReason = "the issue was set to todo while its phase was held"

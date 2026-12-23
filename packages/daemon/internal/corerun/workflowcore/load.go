@@ -253,7 +253,14 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	if err != nil {
 		return workflow.Task{}, err
 	}
-	t := l.inputTask(issue)
+	var pr *record.PullRequest
+	if l.planned {
+		if pr, err = c.store.PullRequestRowOfTask(ctx, tx, l.task.ID); err != nil {
+			return workflow.Task{}, err
+		}
+	}
+	merged := pr != nil && pr.State == record.PullRequestMerged
+	t := l.inputTask(issue, merged)
 	t.Line = steps
 	if !l.planned {
 		return t, nil
@@ -267,10 +274,6 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 			return workflow.Task{}, err
 		}
 		t.JoinUnqueued = !queued
-	}
-	pr, err := c.store.PullRequestRowOfTask(ctx, tx, l.task.ID)
-	if err != nil {
-		return workflow.Task{}, err
 	}
 	if pr != nil {
 		t.PullState, t.PullHead, t.PullMergeForward = string(pr.State), pr.HeadSHA, mergeForwardOf(pr.MergeForward)

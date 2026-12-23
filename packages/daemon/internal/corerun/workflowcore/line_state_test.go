@@ -50,10 +50,10 @@ var loadedFour = []workflow.TaskState{workflow.TaskRunning, workflow.TaskPassed,
 
 var loadedHolds = []workflow.TaskState{workflow.TaskHeld, workflow.TaskHeldForChildren, workflow.TaskAwaitingChildren}
 
-func loadedStateFaults(state func(line, record.Issue) workflow.TaskState) []string {
+func loadedStateFaults(state func(line, record.Issue, bool) workflow.TaskState) []string {
 	var faults []string
 	for _, c := range loadedStateCases() {
-		got := state(c.l, c.issue)
+		got := state(c.l, c.issue, false)
 		if !slices.Contains(loadedFour, got) && !slices.Contains(loadedHolds, got) {
 			faults = append(faults, fmt.Sprintf("%s: loads as %q, neither one of the core's four nor a hold", c.name, got))
 			continue
@@ -69,20 +69,20 @@ func TestEveryRecordTaskStateLoadsAsOneOfTheCoresFourOrAHold(t *testing.T) {
 	if faults := loadedStateFaults(line.state); len(faults) != 0 {
 		t.Fatalf("the loader gives a task a state its record does not hold:\n%v", faults)
 	}
-	passedRuns := func(l line, issue record.Issue) workflow.TaskState {
+	passedRuns := func(l line, issue record.Issue, merged bool) workflow.TaskState {
 		if l.planned && l.task.State == record.TaskPassed {
 			return workflow.TaskRunning
 		}
-		return l.state(issue)
+		return l.state(issue, merged)
 	}
 	if got, want := loadedStateFaults(passedRuns), []string{`passed: loads as "running", want "passed"`}; !slices.Equal(got, want) {
 		t.Fatalf("the plant that loads a passed task as running: faults %v, want %v", got, want)
 	}
-	leftNone := func(l line, issue record.Issue) workflow.TaskState {
+	leftNone := func(l line, issue record.Issue, merged bool) workflow.TaskState {
 		if l.planned && l.task.State == record.TaskLeft {
 			return ""
 		}
-		return l.state(issue)
+		return l.state(issue, merged)
 	}
 	if got, want := loadedStateFaults(leftNone), []string{`left: loads as "", neither one of the core's four nor a hold`}; !slices.Equal(got, want) {
 		t.Fatalf("the plant that loads a left task as no state: faults %v, want %v", got, want)

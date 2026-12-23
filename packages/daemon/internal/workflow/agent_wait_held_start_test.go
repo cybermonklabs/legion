@@ -26,6 +26,8 @@ const legacyWaitConversionStamp = 20261218200127
 
 const attestationBlockIdentityStamp = 20261222161400
 
+var seedReadColumns = map[int]bool{20261222205043: true, 20261222205052: true, 20261222205125: true}
+
 func missingHeldStarts(t *testing.T, pool *pgxpool.Pool, key string, s coreworkflow.State) []string {
 	t.Helper()
 	var missing []string
@@ -80,6 +82,7 @@ func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Stor
 	widened := false
 	for _, migration := range all {
 		if migration.Version >= legacyWaitConversionStamp && migration.Version != attestationBlockIdentityStamp &&
+			!seedReadColumns[migration.Version] &&
 			!strings.HasSuffix(migration.Name, "_start_fresh.up.sql") {
 			continue
 		}

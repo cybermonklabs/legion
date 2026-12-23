@@ -167,6 +167,7 @@ type Task struct {
 	RetroHeldMovedBack  bool
 
 	PassedHeadOnMain  bool
+	EndedUnmerged     bool
 	ReadCompared      []Input
 	ReadComparedKnown bool
 	PullRepo          string

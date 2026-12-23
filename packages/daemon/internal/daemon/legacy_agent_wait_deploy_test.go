@@ -43,7 +43,8 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	widened := false
 	for _, migration := range all {
 		if migration.Version >= legacyAgentWaitsMigration && migration.Version != attestationBlockIdentityStamp &&
-			migration.Version != dismissedReviewsStamp && !strings.HasSuffix(migration.Name, "_start_fresh.up.sql") {
+			migration.Version != dismissedReviewsStamp && !planColumnMigrations[migration.Version] &&
+			!strings.HasSuffix(migration.Name, "_start_fresh.up.sql") {
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -67,6 +68,8 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	}
 	return st
 }
+
+var planColumnMigrations = map[int]bool{20261222205043: true, 20261222205052: true, 20261222205125: true}
 
 func TestALegacyWaitForAnAgentIsHeldOverTheDeployAndStartsOnceItsAgentIsFree(t *testing.T) {
 	t.Parallel()

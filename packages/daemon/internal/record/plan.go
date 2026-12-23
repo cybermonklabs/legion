@@ -182,6 +182,22 @@ type PlanTask struct {
 	JoinedInputs map[string]string
 	JoinReported []int
 	JoinReturnTo int
+	// EndedUnmerged says that the task was carried into the issue's next change from the run before
+	// it, which ended, and that its work did not merge there: its passed head was empty, or its own
+	// pull request had not merged as the issue's work (workflow's versionChange, read before the
+	// change's clear deletes that run's pull request rows). A join reads such a task as no input
+	// once its steps passed (JoinInputs, the daemon's task_branch join): a task that needs it joins
+	// only what merged. A carry that carries its run copies it (CarryPlan); a new task, and a copy
+	// that starts its plan from its start, holds none. The task's return to its own work, a move to
+	// running (MoveTask), ends it: what the task passes from then on is its change's work.
+	EndedUnmerged bool
+	// VerifyingOver says that the issue's verifying stands over this task, one task of its
+	// generation. Every entry into verifying with a plan writes it (MarkVerifyingOver), so the
+	// task still reads as the one the close waits over once a version makes another task the
+	// plan's sink. Where rows name none (a release before the name, or an older daemon after its
+	// migration), the engine names the task the loader reads as verifying before it writes a version
+	// (workflow's planGiven). A carry to a new generation copies no mark (CarryPlan).
+	VerifyingOver bool
 }
 
 type WaitedStart struct {
@@ -380,6 +396,21 @@ func MergingTaskOf(tasks []PlanTask) (string, bool) {
 		}
 	}
 	return merging, merging != ""
+}
+
+func (p *StoredPlan) VerifyingTask() (string, bool) {
+	named := slices.ContainsFunc(p.Tasks, func(task PlanTask) bool { return task.VerifyingOver })
+	merging, one := p.MergingTask()
+	for _, over := range []func(PlanTask) bool{
+		func(task PlanTask) bool { return task.VerifyingOver },
+		func(task PlanTask) bool { return task.Place.Kind == PlaceMerge },
+		func(task PlanTask) bool { return !named && one && task.Task == merging },
+	} {
+		if at := slices.IndexFunc(p.Tasks, func(task PlanTask) bool { return task.State == TaskDone && over(task) }); at >= 0 {
+			return p.Tasks[at].Task, true
+		}
+	}
+	return "", false
 }
 
 func (p StoredPlan) BaseOf(issue Issue, id string) (string, error) {
@@ -746,8 +777,13 @@ const planVersionColumns = `issue, generation, version, source, artifact_id, giv
 const planRetroBesideMerge = `coalesce((select run_retros.retro_beside_merge from run_retros
 	where run_retros.issue = issue_plans.issue and run_retros.generation = issue_plans.generation), false)`
 
+// planTaskAttestations is the run's completion rules, which Plan and PlansOf both read: its row's,
+// else, for a run with no row yet, the rules a next change carried onto its plan from the run before
+// (CarryRunRules, issue_plans.carried_task_attestations), else none.
 const planTaskAttestations = `coalesce((select run_retros.task_attestations from run_retros
-	where run_retros.issue = issue_plans.issue and run_retros.generation = issue_plans.generation), false)`
+	where run_retros.issue = issue_plans.issue and run_retros.generation = issue_plans.generation),
+	(select bool_or(carried.carried_task_attestations) from issue_plans carried
+		where carried.issue = issue_plans.issue and carried.generation = issue_plans.generation), false)`
 
 func (s *Postgres) AddPlanGiver(ctx context.Context, tx pgx.Tx, issue string, generation uint64, version int, giver claim.Token, at time.Time) (bool, error) {
 	tag, err := tx.Exec(ctx, `update issue_plans set earlier_givers = earlier_givers || given_by, given_by = $4, given_at = $5
@@ -1010,7 +1046,7 @@ const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.tas
 	plan_tasks.start_pull_known, plan_tasks.start_pull_repo, plan_tasks.start_pull_number, plan_tasks.start_first,
 	plan_tasks.join_unmerged, plan_tasks.join_attempt, plan_tasks.passed_head, plan_tasks.joined_head, plan_tasks.joined_inputs,
 	plan_tasks.join_reported, plan_tasks.join_return_to, plan_tasks.agent_wait_effect, plan_tasks.block_id,
-	plan_tasks.start_fresh`
+	plan_tasks.start_fresh, plan_tasks.ended_unmerged, plan_tasks.verifying_over`
 
 func scanPlanTasks(rows pgx.Rows) ([]PlanTask, error) {
 	defer rows.Close()
@@ -1050,7 +1086,8 @@ func (s *planTaskScan) targets() []any {
 		&task.StepWaitFrom, &task.StartReport, &task.StartTask, &task.StartMovedBack, &s.startReadmission,
 		&task.StartPull.Known, &task.StartPull.Repo, &task.StartPull.Number, &task.StartFirst,
 		&task.JoinUnmerged, &task.JoinAttempt, &task.PassedHead, &task.JoinedHead, &s.inputs,
-		&task.JoinReported, &task.JoinReturnTo, &task.AgentWaitEffect, &task.BlockID, &task.StartFresh}
+		&task.JoinReported, &task.JoinReturnTo, &task.AgentWaitEffect, &task.BlockID, &task.StartFresh,
+		&task.EndedUnmerged, &task.VerifyingOver}
 }
 
 func (s *planTaskScan) task() (PlanTask, error) {
@@ -1207,14 +1244,14 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_fresh, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs,
-			join_reported, join_return_to, block_id)
+			join_reported, join_return_to, block_id, ended_unmerged)
 			select issue, $3, task, plan_version, block_text, needs, merges, steps_by_default,
 			state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass,
 			backward_moves, branch, join_conflicts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_fresh, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs,
-			join_reported, join_return_to, block_id
+			join_reported, join_return_to, block_id, ended_unmerged
 			from plan_tasks where issue = $1 and generation = $2`
 		names = []string{`insert into plan_branches (issue, generation, branch, one_task)
 			select issue, $3, branch, one_task from plan_branches where issue = $1 and generation = $2 on conflict do nothing`}
@@ -1250,6 +1287,47 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 				return fmt.Errorf("%s: %w", describe, err)
 			}
 		}
+	}
+	noteRecordWrite(ctx)
+	return nil
+}
+
+func (s *Postgres) MarkEndedUnmerged(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tasks []string) error {
+	if len(tasks) == 0 {
+		return nil
+	}
+	describe := fmt.Sprintf("mark the tasks %v of %s at generation %d as carried unmerged from the ended change", tasks, issue, generation)
+	rows, err := tx.Query(ctx, `update plan_tasks set ended_unmerged = true
+		where issue = $1 and generation = $2 and task = any($3) returning task`, issue, int64(generation), tasks)
+	if err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
+	marked, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
+	for _, task := range tasks {
+		if !slices.Contains(marked, task) {
+			return fmt.Errorf("%s: its plan holds no task %s", describe, task)
+		}
+	}
+	noteRecordWrite(ctx)
+	return nil
+}
+
+func (s *Postgres) MarkVerifyingOver(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) error {
+	describe := fmt.Sprintf("name task %s of %s at generation %d as the task its verifying stands over", task, issue, generation)
+	var held bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from plan_tasks where issue = $1 and generation = $2 and task = $3)`,
+		issue, int64(generation), task).Scan(&held); err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
+	if !held {
+		return fmt.Errorf("%s: its plan holds no task %s", describe, task)
+	}
+	if _, err := tx.Exec(ctx, `update plan_tasks set verifying_over = (task = $3)
+		where issue = $1 and generation = $2 and verifying_over <> (task = $3)`, issue, int64(generation), task); err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
 	}
 	noteRecordWrite(ctx)
 	return nil
@@ -1315,6 +1393,7 @@ func (s *Postgres) MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place T
 	}
 	tag, err := tx.Exec(ctx, `update plan_tasks set running_kind = $4, position = $5, state = $6,
 		stopped_reason = case when $6 = 'left' then stopped_reason else '' end, hold_reason = '', hold_origin_unknown = false,
+		ended_unmerged = ended_unmerged and $6 <> 'running',
 		`+endsStepWait+`, `+endsJoin+`
 		where issue = $1 and generation = $2 and task = $3 and state <> 'left'
 		and ($4 <> 'step' or exists (select 1 from plan_steps where plan_steps.issue = $1 and plan_steps.generation = $2

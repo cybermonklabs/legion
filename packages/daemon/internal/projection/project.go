@@ -330,8 +330,8 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			waitPR := roundPullRequest(set, merge)
 			view.MergeWait = mergeWaitView(issue, reviewerOn(reviewer, waitPR, merge), waitPR)
 		} else {
-			var merging string
-			var merges, mergingRead bool
+			var merging, verifying string
+			var merges, mergingRead, verifies, verifyingRead bool
 			view.Tasks = make([]api.TaskView, len(tasks))
 			for i := range tasks {
 				task := &tasks[i]
@@ -340,17 +340,26 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 					shown := &view.Tasks[i]
 					shown.PhaseEntry, shown.GivenEntry, shown.PhaseEntryRole = taskEntry(&issue, task.Task, rows, issueRuns, claimsByToken, projectToken)
 				}
-				if view.Tasks[i].MergeWait != nil || view.Tasks[i].Wait == string(record.StepWaitVerifying) {
+				// A task held for a verifying, passed or running, names the task whose verifying holds
+				// it: the task the issue's verifying stands over (record.StoredPlan.VerifyingTask), not
+				// the plan's sink, which a version that adds a task needing that task moves.
+				if view.Tasks[i].Wait == string(record.StepWaitVerifying) {
+					if !verifyingRead {
+						verifying, verifies = (&record.StoredPlan{Tasks: tasks}).VerifyingTask()
+						verifyingRead = true
+					}
+					if verifies {
+						view.Tasks[i].WaitsFor = &api.AgentStepView{Task: verifying}
+					}
+				}
+				if view.Tasks[i].MergeWait != nil {
 					if !mergingRead {
 						merging, merges = (&record.StoredPlan{Tasks: tasks}).MergingTask()
 						mergingRead = true
 					}
-				}
-				if view.Tasks[i].Wait == string(record.StepWaitVerifying) && merges {
-					view.Tasks[i].WaitsFor = &api.AgentStepView{Task: merging}
-				}
-				if view.Tasks[i].MergeWait != nil && merges && task.Task == merging {
-					view.MergeWait = view.Tasks[i].MergeWait
+					if merges && task.Task == merging {
+						view.MergeWait = view.Tasks[i].MergeWait
+					}
 				}
 			}
 		}

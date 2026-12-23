@@ -181,6 +181,9 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 		}
 		return intake.Result{Refusal: intake.TaskNotFound(issue.Key, fact.Task, tasks)}, nil
 	}
+	if refusal, err := e.stopWhileVerifyingRefusal(ctx, tx, *issue, fact.Task); err != nil || refusal != nil {
+		return intake.Result{Refusal: refusal}, err
+	}
 	var first *firstPlanChoice
 	switch {
 	case !target.walk.Stored && beforeItsWork(*issue):
@@ -255,6 +258,21 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 		notice.Reason += fmt.Sprintf(". Tasks %s need it and wait; each other task goes on.", strings.Join(waiting, ", "))
 	}
 	return intake.Result{}, e.notice(ctx, tx, issue.Key, notice)
+}
+
+func (e *Engine) verifyingBlocksStop(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
+	if issue.OwnState != record.IssueVerifying {
+		return false, nil
+	}
+	return e.coreEvents.TaskVerifies(ctx, tx, issue.Key)
+}
+
+func (e *Engine) stopWhileVerifyingRefusal(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (*intake.Refusal, error) {
+	blocks, err := e.verifyingBlocksStop(ctx, tx, issue)
+	if err != nil || !blocks {
+		return nil, err
+	}
+	return intake.TaskWhileWorkVerifies(issue.Key, task), nil
 }
 
 func othersRun(key string, stored *record.StoredPlan, task string) bool {

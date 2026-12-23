@@ -559,8 +559,15 @@ func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (b
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return false, err
 	}
+	carry, err := e.pendingVersion(ctx, tx, *issue)
+	if err != nil {
+		return false, err
+	}
 	started, err := e.StartNextChange(ctx, tx, *issue, reasons, ChangeInPlace(*issue))
-	return started != nil, err
+	if err != nil || started == nil {
+		return started != nil, err
+	}
+	return true, e.carryVersion(ctx, tx, issue.Key, carry, started)
 }
 
 func (e *Engine) judgeOpenChange(ctx context.Context, tx pgx.Tx, issue record.Issue, withdrawn []record.WaitWithdrawal, workFinished bool) error {
