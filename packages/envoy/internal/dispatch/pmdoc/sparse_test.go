@@ -267,6 +267,13 @@ func sparseOperationRows(whole *Node, index int) []sparseOperationRow {
 				_, err := valid.BlockBoundary(text, true)
 				return nil, false, err
 			}},
+			sparseOperationRow{name: fmt.Sprintf("insert a paragraph at the block boundary after %d-%d", text.From, text.To), fills: fills, run: func(valid ValidDocument) (*Node, bool, error) {
+				boundary, err := valid.BlockBoundary(text, true)
+				if err != nil {
+					return nil, false, err
+				}
+				return applied(valid.InsertAt(boundary, document(paragraphOf(textOf("inserted")))))
+			}},
 			sparseOperationRow{name: fmt.Sprintf("the list boundary after %d-%d", text.From, text.To), fills: fills, run: func(valid ValidDocument) (*Node, bool, error) {
 				_, err := valid.ListBoundary(text, true)
 				return nil, false, err

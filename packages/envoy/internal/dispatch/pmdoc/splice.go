@@ -130,21 +130,39 @@ type Boundary struct {
 // which a block enclosing it can carry too. Splice validates with as a document of its own, where
 // a block that stands only inside its parent - a decision's reading - stands nowhere; InsertAt
 // writes with's blocks as the Holder's children, where such a block stands. Whether the Holder's
-// content rule holds them there is the caller's to judge (IntroducedContentBreak); the tree is
-// validated whole, as SetBlockBody's is. The zero ValidDocument wants a document.
+// content rule holds them there is the caller's to judge (IntroducedContentBreak). The copy is a
+// path copy to the Holder, so a sparse document's stand-ins stay what they are, and only the
+// top-level blocks the insert changed are validated, as SetBlockBody's are
+// (validateChangedTransform). The zero ValidDocument wants a document.
 func (d ValidDocument) InsertAt(boundary Boundary, with *Node) (*Node, error) {
 	if d.doc == nil {
 		return nil, wantsDocument("InsertAt")
 	}
-	out := cloneNode(d.doc)
-	holder := nodeAtPath(out, boundary.path)
+	holder := nodeAtPath(d.doc, boundary.path)
 	children := make([]*Node, 0, len(holder.Children)+len(with.Children))
 	children = append(children, holder.Children[:boundary.Index]...)
 	for _, child := range with.Children {
 		children = append(children, cloneNode(child))
 	}
-	holder.Children = append(children, holder.Children[boundary.Index:]...)
-	if err := validateTransformed(out, d.doc, d.layout); err != nil {
+	children = append(children, holder.Children[boundary.Index:]...)
+	var out *Node
+	from, to := boundary.Index, boundary.Index+len(with.Children)
+	if depth := len(boundary.path); depth == 0 {
+		out = copyHolding(d.doc, children)
+	} else {
+		var parent *Node
+		out, parent = pathCopy(d.doc, boundary.path[:depth-1])
+		parent.Children[boundary.path[depth-1]] = copyHolding(holder, children)
+		from, to = boundary.path[0], boundary.path[0]+1
+	}
+	changed := make([]int, 0, to-from)
+	for index := from; index < to; index++ {
+		changed = append(changed, index)
+	}
+	if err := validateChanged(out, changed...); err != nil {
+		return nil, err
+	}
+	if err := refuseUncreatableIn(out.Children[from:to], func() *Node { return d.doc }, func() []*Node { return out.Children }, d.layout); err != nil {
 		return nil, err
 	}
 	return out, nil
