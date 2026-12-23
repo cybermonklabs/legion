@@ -1,5 +1,4 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
-load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
 # gazelle:resolve go github.com/bazel-contrib/bazel-gazelle/v2/rule @gazelle//v2/rule
@@ -71,7 +70,7 @@ filegroup(
         "pinned/nats-server-config-reloader/go.mod",
         "pinned/nats-server-config-reloader/go.sum",
     ],
-    visibility = ["//packages/envoy/infra/gcp:__pkg__"],
+    visibility = ["//bazel/tools:__pkg__"],
 )
 
 # keep
@@ -99,14 +98,6 @@ filegroup(
         "bazelci/testdata/uploads/build/results/bep.json",
     ]),
     visibility = ["//.github/scripts:__pkg__"],
-)
-
-# keep
-tree_files(
-    name = "gofmt_files",
-    srcs = [":tree"],
-    name_suffixes = [".go"],
-    visibility = ["//packages/envoy/testwait:__pkg__"],
 )
 
 sh_binary(
