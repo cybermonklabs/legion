@@ -34,7 +34,7 @@ private theorem completeLaunch (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (fenced merge) .dispatch (.drain (.complete 0 startAddr))
       (dispose (fenced merge) startAddr .completed) :=
   .drain _ rfl (.complete _ _ 0 startAddr ⟨3, .start, .a2, 0⟩ 0
-    ⟨by decide, .a2, .a1, rfl⟩ ⟨rfl, rfl, rfl, by decide⟩ rfl (by decide))
+    ⟨by intro h; cases h, .a2, .a1, rfl⟩ ⟨rfl, rfl, rfl, by decide⟩ rfl (Nat.zero_lt_succ 0))
     (by intro i h; cases h) (Or.inr (Or.inl rfl)) trivial
 
 private def startCompleted (merge : OpaqueMerge.State) := dispose (fenced merge) startAddr .completed
@@ -43,7 +43,7 @@ private theorem cancelUnconsumedGrant (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (startCompleted merge) .dispatch (.drain (.cancel 0 readyAddr))
       (dispose (startCompleted merge) readyAddr .cancelled) :=
   .drain _ rfl (.cancel _ _ 0 readyAddr ⟨3, .executionGrant, .a2, 0⟩
-    ⟨by decide, .a2, .a1, rfl⟩ ⟨⟨rfl, rfl, rfl, by decide⟩, rfl⟩
+    ⟨by intro h; cases h, .a2, .a1, rfl⟩ ⟨⟨rfl, rfl, rfl, by decide⟩, rfl⟩
     (by intro h; cases h) (by intro generation h; cases h))
     (by intro i h; cases h) (Or.inr (Or.inl rfl)) trivial
 
@@ -53,7 +53,7 @@ private theorem completeAdmissionGrant (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (readyCancelled merge) .dispatch (.drain (.complete 0 grantAddr))
       (dispose (readyCancelled merge) grantAddr .completed) :=
   .drain _ rfl (.complete _ _ 0 grantAddr ⟨3, .admissionGrant 0, .a2, 0⟩ 0
-    ⟨by decide, .a2, .a1, rfl⟩ ⟨rfl, rfl, rfl, by decide⟩ rfl (by decide))
+    ⟨by intro h; cases h, .a2, .a1, rfl⟩ ⟨rfl, rfl, rfl, by decide⟩ rfl (Nat.zero_lt_succ 0))
     (by intro i h; cases h) (Or.inr (Or.inl rfl)) trivial
 
 /-- An original path from empty boot records the start's disposition as
@@ -68,12 +68,12 @@ theorem sentStartCompletesWithNoTicketResult (merge : OpaqueMerge.State) :
       ∃ u v, RuleRunner.Step Original t .dispatch (.drain (.cancel 0 readyAddr)) u ∧
         RuleRunner.Step Original u .dispatch (.drain (.complete 0 grantAddr)) v ∧
         (timed v).pending 3 ticket := by
-  have prefix (n : Nat) (bound : n ≤ 6) :
+  have bootPath (n : Nat) (bound : n ≤ 6) :
       RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) (RuleRunner.grantLaunchState merge n) := by
     induction n with
     | zero => exact .initial
     | succ n previous => exact .next (previous (by omega)) (RuleRunner.grantLaunchStep merge n (by omega))
-  exact ⟨_, _, (prefix 6 (by decide)).next (fenceAfterSend merge), completeLaunch merge, rfl, rfl,
+  exact ⟨_, _, (bootPath 6 (by decide)).next (fenceAfterSend merge), completeLaunch merge, rfl, rfl,
     ⟨rfl, rfl, rfl⟩, ⟨rfl, rfl, rfl⟩, rfl, _, _, cancelUnconsumedGrant merge, completeAdmissionGrant merge,
     ⟨rfl, rfl, rfl⟩⟩
 
@@ -160,12 +160,12 @@ theorem sentStartCanCrossFinishStillPending (merge : OpaqueMerge.State) :
       (s.native.drain.rows 0).dispositions startAddr = some .completed ∧
       (s.native.drain.rows 0).dispositions readyAddr = some .cancelled ∧
       (timed s).pending 3 ticket ∧ (timed t).pending 3 ticket ∧ (timed t).sent 3 = some () := by
-  have prefix (n : Nat) (bound : n ≤ 6) :
+  have bootPath (n : Nat) (bound : n ≤ 6) :
       RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) (RuleRunner.grantLaunchState merge n) := by
     induction n with
     | zero => exact .initial
     | succ n previous => exact .next (previous (by omega)) (RuleRunner.grantLaunchStep merge n (by omega))
-  exact ⟨_, _, ((((prefix 6 (by decide)).next (fenceAfterSend merge)).next
+  exact ⟨_, _, ((((bootPath 6 (by decide)).next (fenceAfterSend merge)).next
     (completeLaunch merge)).next (cancelUnconsumedGrant merge)).next (completeAdmissionGrant merge),
     switchWhileTicketPending merge, rfl, rfl, ⟨rfl, rfl, rfl⟩, ⟨rfl, rfl, rfl⟩, rfl⟩
 
@@ -239,16 +239,18 @@ theorem completedSentStartTimesOutInReverseDrain (merge : OpaqueMerge.State) :
       IssueDrainPhase v 0 .a1 .a2 ∧ IssueDrainPhase w 0 .a1 .a2 ∧
       (timed v).pending 3 ticket ∧ (timed v).sent 3 = some () ∧
       (timed w).results 3 = some (.timedOut (timed v).now) := by
-  have prefix (n : Nat) (bound : n ≤ 6) :
+  have bootPath (n : Nat) (bound : n ≤ 6) :
       RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) (RuleRunner.grantLaunchState merge n) := by
     induction n with
     | zero => exact .initial
     | succ n previous => exact .next (previous (by omega)) (RuleRunner.grantLaunchStep merge n (by omega))
-  exact ⟨_, _, _, _, _, ((((prefix 6 (by decide)).next (fenceAfterSend merge)).next
+  exact ⟨_, _, _, _, _, ((((bootPath 6 (by decide)).next (fenceAfterSend merge)).next
     (completeLaunch merge)).next (cancelUnconsumedGrant merge)).next (completeAdmissionGrant merge),
     switchWhileTicketPending merge, reverseWhilePending merge, tickInReverseDrain merge, timeoutInReverseDrain merge,
     rfl, rfl, rfl, rfl, ⟨rfl, rfl, rfl⟩, rfl, rfl⟩
 
 #print axioms completedSentStartTimesOutInReverseDrain
+
+end
 
 end Engine.V7.Contracts.Proofs.R9
