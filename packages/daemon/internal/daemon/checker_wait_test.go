@@ -91,7 +91,7 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 				Key string `json:"key"`
 			}
 			dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/issues", map[string]any{
-				"project": r.cfg.Project, "title": issue.name, "spec": "# Checker wait\n\nKeep the saved checking session reachable.\n",
+				"project": r.cfg.Project, "title": issue.name, "spec": issue.name + "\n",
 			}, &made, asPerson)
 			if made.Key != issue.key {
 				t.Fatalf("Dispatch made %s, want the rig's issue %s", made.Key, issue.key)
@@ -436,7 +436,7 @@ func checkerWaitSend(t *testing.T, r *idleWakeRig, d *scratchDispatch, issue idl
 			"source": "agent", "source_session": idleRigSender, "idempotency_key": message})
 	case "dispatch":
 		dispatchCallAs(t, d.base, http.MethodPost, "/api/v1/issues/"+issue.key+"/comments", map[string]any{
-			"anchor": map[string]string{"artifact": "spec", "quote": "Keep the saved checking session reachable."}, "body": message,
+			"anchor": map[string]string{"artifact": "spec", "quote": issue.name}, "body": message,
 		}, nil, asPerson)
 		return
 	default:
