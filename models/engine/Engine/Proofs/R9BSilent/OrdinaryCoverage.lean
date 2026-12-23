@@ -47,7 +47,8 @@ theorem admittedDrainGetsOrdinaryCoverage (r : Runner Original) (boot : Boots r)
       ((r.state m).native.drain.ledger (timed (r.state m)) key.issue).epoch = epoch)
     (slot : ∀ m ≥ fence+1, (fleet (r.state m)).hasAdmittedSlot key)
     (noExit : ∀ m ≥ fence+1, ¬ Outbox.DrainExitLabel (r.state m) (r.event m) key.issue)
-    (mode : ∀ m ≥ fence+1, (r.state m).keepsMode (timed (r.state m))) :
+    (mode : ∀ m ≥ fence+1, (r.state m).keepsMode (timed (r.state m)))
+    (workers : ∃ k ≥ fence+1, ∀ m ≥ k, (r.state m).native.drain.workerCovered (timed (r.state m)) key.issue) :
     ∃ k ≥ fence+1, ∀ m ≥ k,
       (r.state m).native.drain.coveredAtSwitch (timed (r.state m)) key.issue (epoch + 1) := by
   have frozen (m : Nat) (after : fence + 1 ≤ m) :
@@ -57,7 +58,7 @@ theorem admittedDrainGetsOrdinaryCoverage (r : Runner Original) (boot : Boots r)
       (fenceKeepsOrdinaryQueue r fence key.issue target fenced)
   obtain ⟨support, enumerated⟩ := Outbox.bootedFiniteNativeQueue r boot limits (config 0) fence key.issue
   let exactSupport := support.filter fun addr => (((r.state fence).native.drain.rows key.issue).effects addr).isSome
-  refine R9.finiteNativeDrainCoverage r key.issue (epoch + 1) (fence + 1) exactSupport ?_ ?_ ?_
+  refine R9.finiteNativeDrainCoverage r key.issue (epoch + 1) (fence + 1) exactSupport ?_ ?_ ?_ workers
   · intro m later addr effect stored
     have before := (congrFun (frozen m later) addr).symm.trans stored
     exact List.mem_filter.mpr ⟨enumerated addr effect before, by rw [before]; rfl⟩

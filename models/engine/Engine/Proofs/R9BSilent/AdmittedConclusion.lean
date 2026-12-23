@@ -81,6 +81,8 @@ theorem admittedDrainEventuallyConcludes (r : Runner Original) (boot : Boots r) 
     (mode : ∀ m ≥ fence+1, (r.state m).keepsMode (timed (r.state m)))
     (notReplaced : ∀ m ≥ fence+1, (∀ j, fence+1 ≤ j → j < m → ¬ Outbox.DrainExitLabel (r.state j) (r.event j) key.issue) →
       ¬ IssueReplaced r m key)
+    (workers : (∀ m ≥ fence+1, ¬ Outbox.DrainExitLabel (r.state m) (r.event m) key.issue) →
+      ∃ k ≥ fence+1, ∀ m ≥ k, (r.state m).native.drain.workerCovered (timed (r.state m)) key.issue)
     (typed : (∀ m ≥ fence+1, ¬ Outbox.DrainExitLabel (r.state m) (r.event m) key.issue) →
       ∀ duty debt, (r.state (fence+1)).native.dutyDrain.snapshots (key.issue, epoch, duty) = some debt →
       (∀ m ≥ fence+1, ∀ record,
@@ -108,7 +110,7 @@ theorem admittedDrainEventuallyConcludes (r : Runner Original) (boot : Boots r) 
       fence (epoch+1) key .a2 .a1 fenced (fun after found => by
         have eq := Option.some.inj (found.symm.trans seen)
         subst after
-        rw [rowEpoch]) window (fun m later => (sameRun m later).2.2.2) noExit mode
+        rw [rowEpoch]) window (fun m later => (sameRun m later).2.2.2) noExit mode (workers noExit)
     obtain ⟨typedAt, typedLower, typedCovered⟩ := typedDrainGetsFiniteCoverage r boot service.2.1 limits config
       fence key.issue epoch row seen rowEpoch activeBefore stamped fenced window mode
       (typed noExit)
