@@ -554,7 +554,6 @@ var (
 	ResultCountsContradict = Condition{"result counts contradict its verdict"}
 	ResultOfCICheck        = Condition{"result of a check CI proves"}
 	ResultCIUndecided      = Condition{"whether the named CI job runs could not be decided"}
-	ResultCIFallbackOff    = Condition{"agent results for absent CI jobs are not enabled in this deployment"}
 	// ResultPassWithoutNegativeControl is a pass of a before_merge check whose negative_control is
 	// absent, empty or whitespace alone.
 	ResultPassWithoutNegativeControl = Condition{"pass of a before_merge check with no negative control"}

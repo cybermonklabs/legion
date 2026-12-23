@@ -828,14 +828,14 @@ const SPEC_WRITING_POINTER = "Write a spec as skill://dispatch-writing-specs say
  *  whose ci_check, ci_repo, run, when or negative_control it changes. */
 const CI_CHECK_RULE =
   "A check block whose ci_check names the CI check run that proves it names neither merge-bot nor " +
-  "merge-window, whose runs prove no check, carries no run, keeps when before_merge, names its " +
-  "negative_control, and holds no recorded result. Its ci_check names the job that runs the check, " +
+  "merge-window, whose runs prove no check, carries no run, keeps when before_merge, and names its " +
+  "negative_control. Its ci_check names the job that runs the check, " +
   "never ci-ok (or ci-ok (<why>)), which judges every job of a run and passes on a run that tested " +
   "nothing; a check the document already holds with ci-ok keeps it. A write that adds a " +
   "check block, or changes a check's ci_check, ci_repo, run, when or negative_control, so that it " +
   "breaks one of those rules is refused with 400 INVALID_CI_CHECK, which names the block and the " +
-  "rule. A check that already holds a result never becomes CI's: write a new check block under a " +
-  "new id. " +
+  "rule. To add or change ci_check on a check with a recorded result, write a new check block under a new id, " +
+  "or reuse the block if Dispatch recorded the result for a job it treated as absent. " +
   'A check may carry ci_repo="<owner>/<repo>". It names the GitHub repository at whose pull ' +
   "request heads Dispatch reads that check. For a CI-derived check, name the repository whose " +
   "CI runs ci_check. Give ci_repo when the issue has pull requests in more than one repository " +
@@ -866,11 +866,12 @@ const PLAN_TASK_WRITE_RULES =
   "Dispatch reads attests and pull_request from block schema 20 and workspace from 22; it refuses to introduce pull_request before schema 23, and attests and workspace before schema 24. " +
   PLAN_ROLE_WRITE_RULE;
 
-/** Which check CI proves, written once for the two tools that record and read results, each
- *  ending it with its own punctuation. */
+/** When Dispatch accepts and counts an agent result for a CI check, shared by both result tools. */
 const CHECK_PROVED_BY_CI =
-  "A check whose ci_check names a CI check run other than merge-bot or merge-window, and that holds " +
-  "no recorded result, is proved by CI";
+  "Dispatch records your result for a check with `ci_check` only if it verifies that the named job had " +
+  "no runs or only skipped runs at the repository and commit you tested. Dispatch ignores runs of the `ci` job in " +
+  "`cybermonklabs/legion` and can record your result even when that job runs. For any other named job, " +
+  "Dispatch uses a non-skipped run there instead, even if it finds the run after you record your result";
 
 /**
  * The `images` argument of the three tools that write text a person reads: local picture files,
@@ -2594,8 +2595,6 @@ export const dispatchToolSpecs = [
       "409 CHECK_AMBIGUOUS names both documents. An id no Verification document of the issue " +
       "or of an issue above it holds is 400 UNKNOWN_CHECK. " +
       `${CHECK_PROVED_BY_CI}. ` +
-      "Dispatch reads its result from that run, so a record for it is 409 " +
-      "CHECK_PROVED_BY_CI from every role, which names the check and the run. " +
       "A pass that counts a failed, a skipped or an excluded case contradicts itself, and is " +
       "400 RESULT_CONTRADICTS. " +
       "Dispatch asks GitHub whether the repository of the check's issue holds the commit. If " +
@@ -2892,12 +2891,13 @@ export const dispatchToolSpecs = [
       "result names a role and a session, the time is followed by the recording session. " +
       "A result nobody gave a reading says so. A retracted result prints as retracted, with " +
       "the reason and the caller that retracted it. A check with no result says so. " +
-      `${CHECK_PROVED_BY_CI}: ` +
-      "no role records its result. Dispatch reads GitHub at the heads where the check's pass " +
+      `${CHECK_PROVED_BY_CI}. ` +
+      "Dispatch reads GitHub at the heads where the check's pass " +
       "must stand, each in that pull request's own repository, and derives one result from the " +
       "run that its ci_check names at each head it reads. It reads none at the head of a pull " +
       "request the check does not apply to. Where the issue has no open or merged pull request " +
-      "in a check's ci_repo, that check reads no_head. The derived result at the open pull request of the highest " +
+      "in a check's ci_repo, that check reads no_head. " +
+      "The derived result at the open pull request of the highest " +
       "number prints as `- <id> (before_merge): <verdict> at " +
       "<commit> by ci (CI run <name>, <conclusion>), <where that commit stands>. <the check's " +
       "words>`, then the `A pass stands:` line a recorded check prints, then the line of each " +
