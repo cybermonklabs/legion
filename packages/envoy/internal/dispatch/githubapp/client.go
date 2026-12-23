@@ -35,7 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/githubappjwt"
 )
@@ -135,7 +135,7 @@ func (c *Client) limitRecordContext(ctx context.Context) (context.Context, conte
 // does on any failed read. Unlike the write, the read keeps the caller's cancel: a read for a
 // caller that has gone serves nobody. It is armed on the real clock, not on limitClock, so a
 // test's fake limit clock, which moves only where the test moves it, never cuts a live read short.
-func (c *Client) limitInForce(ctx context.Context, scope string) (ratelimit.Limit, bool, error) {
+func (c *Client) limitInForce(ctx context.Context, scope string) (limitstate.Limit, bool, error) {
 	read, cancel := clock.Real().WithTimeout(ctx, LimitRecordTimeout)
 	defer cancel()
 	return c.limits.InForce(read, scope)
@@ -143,7 +143,7 @@ func (c *Client) limitInForce(ctx context.Context, scope string) (ratelimit.Limi
 
 // limitsHeld reads the limits in force on scope and on its windows from the shared ledger
 // (Limits.Held), bounded as limitInForce's read is, for heldRoute.
-func (c *Client) limitsHeld(ctx context.Context, scope string) ([]ratelimit.Limit, error) {
+func (c *Client) limitsHeld(ctx context.Context, scope string) ([]limitstate.Limit, error) {
 	read, cancel := clock.Real().WithTimeout(ctx, LimitRecordTimeout)
 	defer cancel()
 	return c.limits.Held(read, scope)
@@ -339,16 +339,16 @@ type Limits interface {
 	// latest-ending first: the one read the REST transport makes before each call (heldRoute). A
 	// window's row holds only the calls whose route last answered on that window, which the
 	// caller tells from its own memory of each route (githubrate.Counter.MatchesWindow).
-	Held(ctx context.Context, scope string) ([]ratelimit.Limit, error)
+	Held(ctx context.Context, scope string) ([]limitstate.Limit, error)
 	// InForce returns the latest-ending active limit on the exact scopes named, if any.
-	InForce(ctx context.Context, scopes ...string) (limit ratelimit.Limit, found bool, err error)
+	InForce(ctx context.Context, scopes ...string) (limit limitstate.Limit, found bool, err error)
 	// Record records that GitHub asked for wait before the next request under scope and returns
 	// the committed row, which may end later if another process recorded a longer hold.
-	Record(ctx context.Context, scope string, wait time.Duration) (ratelimit.Limit, error)
+	Record(ctx context.Context, scope string, wait time.Duration) (limitstate.Limit, error)
 	// Strike records a secondary limit under scope and returns the committed row. Its wait
 	// doubles with each refusal before an hour of quiet. A primary limit uses Record because
 	// GitHub sets its reset.
-	Strike(ctx context.Context, scope string, wait time.Duration) (ratelimit.Limit, error)
+	Strike(ctx context.Context, scope string, wait time.Duration) (limitstate.Limit, error)
 }
 
 // graphQLSlots serializes reads across processes in each lane of an installation.

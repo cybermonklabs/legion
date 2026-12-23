@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -648,30 +648,30 @@ type stallingLimits struct {
 	released chan struct{}
 }
 
-func (l *stallingLimits) InForce(ctx context.Context, _ ...string) (ratelimit.Limit, bool, error) {
+func (l *stallingLimits) InForce(ctx context.Context, _ ...string) (limitstate.Limit, bool, error) {
 	if !l.stall.Load() {
-		return ratelimit.Limit{}, false, nil
+		return limitstate.Limit{}, false, nil
 	}
 	select {
 	case <-ctx.Done():
-		return ratelimit.Limit{}, false, ctx.Err()
+		return limitstate.Limit{}, false, ctx.Err()
 	case <-l.released:
-		return ratelimit.Limit{}, false, nil
+		return limitstate.Limit{}, false, nil
 	}
 }
 
 // Held stalls as InForce does.
-func (l *stallingLimits) Held(ctx context.Context, scope string) ([]ratelimit.Limit, error) {
+func (l *stallingLimits) Held(ctx context.Context, scope string) ([]limitstate.Limit, error) {
 	_, _, err := l.InForce(ctx, scope)
 	return nil, err
 }
 
-func (*stallingLimits) Record(context.Context, string, time.Duration) (ratelimit.Limit, error) {
-	return ratelimit.Limit{}, nil
+func (*stallingLimits) Record(context.Context, string, time.Duration) (limitstate.Limit, error) {
+	return limitstate.Limit{}, nil
 }
 
-func (*stallingLimits) Strike(context.Context, string, time.Duration) (ratelimit.Limit, error) {
-	return ratelimit.Limit{}, nil
+func (*stallingLimits) Strike(context.Context, string, time.Duration) (limitstate.Limit, error) {
+	return limitstate.Limit{}, nil
 }
 
 // No caller's cancellation ends a shared read, so the read ends at a bound of its own: one stalled

@@ -17,7 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -33,34 +33,34 @@ type stalledLimits struct {
 	stalled atomic.Bool
 }
 
-func (l *stalledLimits) InForce(ctx context.Context, scopes ...string) (ratelimit.Limit, bool, error) {
+func (l *stalledLimits) InForce(ctx context.Context, scopes ...string) (limitstate.Limit, bool, error) {
 	match := false
 	for _, scope := range scopes {
 		match = match || scope == l.scope
 	}
 	if !match || !l.stalled.CompareAndSwap(false, true) {
-		return ratelimit.Limit{}, false, nil
+		return limitstate.Limit{}, false, nil
 	}
 	select {
 	case <-ctx.Done():
-		return ratelimit.Limit{}, false, ctx.Err()
+		return limitstate.Limit{}, false, ctx.Err()
 	case <-l.torn:
-		return ratelimit.Limit{}, false, errors.New("the row ended with the limit read still stalled")
+		return limitstate.Limit{}, false, errors.New("the row ended with the limit read still stalled")
 	}
 }
 
 // Held stalls on the first read of scope as InForce does.
-func (l *stalledLimits) Held(ctx context.Context, scope string) ([]ratelimit.Limit, error) {
+func (l *stalledLimits) Held(ctx context.Context, scope string) ([]limitstate.Limit, error) {
 	_, _, err := l.InForce(ctx, scope)
 	return nil, err
 }
 
-func (l *stalledLimits) Record(context.Context, string, time.Duration) (ratelimit.Limit, error) {
-	return ratelimit.Limit{}, nil
+func (l *stalledLimits) Record(context.Context, string, time.Duration) (limitstate.Limit, error) {
+	return limitstate.Limit{}, nil
 }
 
-func (l *stalledLimits) Strike(_ context.Context, scope string, wait time.Duration) (ratelimit.Limit, error) {
-	return ratelimit.Limit{Scope: scope, Wait: wait}, nil
+func (l *stalledLimits) Strike(_ context.Context, scope string, wait time.Duration) (limitstate.Limit, error) {
+	return limitstate.Limit{Scope: scope, Wait: wait}, nil
 }
 
 // memoryGitHub answers the client's calls in memory from a limitGitHub, and refuses a call whose

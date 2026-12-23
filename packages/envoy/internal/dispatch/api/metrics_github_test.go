@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -788,26 +788,26 @@ type quotaTestHold struct {
 	until time.Time
 }
 
-func (h *quotaTestHold) InForce(_ context.Context, scopes ...string) (ratelimit.Limit, bool, error) {
+func (h *quotaTestHold) InForce(_ context.Context, scopes ...string) (limitstate.Limit, bool, error) {
 	if h.wait > 0 && slices.Contains(scopes, h.scope) {
-		return ratelimit.Limit{Scope: h.scope, Wait: h.wait, Until: h.until}, true, nil
+		return limitstate.Limit{Scope: h.scope, Wait: h.wait, Until: h.until}, true, nil
 	}
-	return ratelimit.Limit{}, false, nil
+	return limitstate.Limit{}, false, nil
 }
 
-func (h *quotaTestHold) Held(ctx context.Context, scope string) ([]ratelimit.Limit, error) {
+func (h *quotaTestHold) Held(ctx context.Context, scope string) ([]limitstate.Limit, error) {
 	limit, found, err := h.InForce(ctx, scope)
 	if found {
-		return []ratelimit.Limit{limit}, nil
+		return []limitstate.Limit{limit}, nil
 	}
 	return nil, err
 }
 
-func (h *quotaTestHold) Record(_ context.Context, scope string, wait time.Duration) (ratelimit.Limit, error) {
+func (h *quotaTestHold) Record(_ context.Context, scope string, wait time.Duration) (limitstate.Limit, error) {
 	h.scope, h.wait, h.until = scope, wait, time.Now().Add(wait)
-	return ratelimit.Limit{Scope: scope, Wait: wait, Until: h.until}, nil
+	return limitstate.Limit{Scope: scope, Wait: wait, Until: h.until}, nil
 }
 
-func (*quotaTestHold) Strike(context.Context, string, time.Duration) (ratelimit.Limit, error) {
+func (*quotaTestHold) Strike(context.Context, string, time.Duration) (limitstate.Limit, error) {
 	panic("fixture only answers primary refusals")
 }

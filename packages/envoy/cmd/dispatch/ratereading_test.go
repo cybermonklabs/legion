@@ -28,7 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -1512,28 +1512,28 @@ type heldInstallation struct{ scope string }
 
 // Held answers a limit on h.scope, in force for the next half hour, and none on
 // any other scope. Its Recorded is zero: a Limit's record time is the store's alone to set.
-func (h heldInstallation) Held(_ context.Context, scope string) ([]ratelimit.Limit, error) {
+func (h heldInstallation) Held(_ context.Context, scope string) ([]limitstate.Limit, error) {
 	if scope != h.scope {
 		return nil, nil
 	}
-	return []ratelimit.Limit{{Scope: h.scope, Until: time.Now().Add(30 * time.Minute), Wait: 30 * time.Minute}}, nil
+	return []limitstate.Limit{{Scope: h.scope, Until: time.Now().Add(30 * time.Minute), Wait: 30 * time.Minute}}, nil
 }
 
-func (h heldInstallation) InForce(_ context.Context, scopes ...string) (ratelimit.Limit, bool, error) {
+func (h heldInstallation) InForce(_ context.Context, scopes ...string) (limitstate.Limit, bool, error) {
 	for _, scope := range scopes {
 		if scope == h.scope {
-			return ratelimit.Limit{Scope: scope, Until: time.Now().Add(30 * time.Minute), Wait: 30 * time.Minute}, true, nil
+			return limitstate.Limit{Scope: scope, Until: time.Now().Add(30 * time.Minute), Wait: 30 * time.Minute}, true, nil
 		}
 	}
-	return ratelimit.Limit{}, false, nil
+	return limitstate.Limit{}, false, nil
 }
 
-func (h heldInstallation) Record(context.Context, string, time.Duration) (ratelimit.Limit, error) {
-	return ratelimit.Limit{}, nil
+func (h heldInstallation) Record(context.Context, string, time.Duration) (limitstate.Limit, error) {
+	return limitstate.Limit{}, nil
 }
 
-func (h heldInstallation) Strike(context.Context, string, time.Duration) (ratelimit.Limit, error) {
-	return ratelimit.Limit{}, nil
+func (h heldInstallation) Strike(context.Context, string, time.Duration) (limitstate.Limit, error) {
+	return limitstate.Limit{}, nil
 }
 
 // The rate reading as the real envoy-dispatch binary runs it: main starts it with the App's key,

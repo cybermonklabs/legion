@@ -26,6 +26,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -42,38 +43,15 @@ func (s *Store) TakeGraphQLSlot(ctx context.Context, installation int64, bulk bo
 	return s.pool.TakeGraphQLSlot(ctx, installation, bulk)
 }
 
-// Limit is one scope's row as it was read or written.
-type Limit struct {
-	Scope string
-	// Until is when a request under Scope may be sent again, by the database's clock.
-	Until time.Time
-	// Wait is Until less the database's now() when the row was read or written: how long the limit
-	// had left then, zero or less once it has passed.
-	Wait time.Duration
-	// Strikes counts the limits Strike recorded with no Clear and no StrikeReset of quiet in
-	// between: the run the doubling wait is taken from.
-	Strikes int
-	// StruckAt is struck_at, when Strike last struck the row or Carry carried a strike into it,
-	// zero where nothing has.
-	StruckAt time.Time
-	// updatedAt is the database's now() at the row's last write (every Record and Strike, and every
-	// Carry that changed the row), which Clear matches so it deletes only the row as read, and which
-	// Wait answers as the limit's identity.
-	updatedAt time.Time
-}
-
-// Recorded is the database's now() at the row's last write: the limit's identity, the time a held
-// call's error names (githubapp.RateLimitError.Recorded).
-func (l Limit) Recorded() time.Time { return l.updatedAt }
-
 // columns is what every read and write returns, in Limit's order.
 const columns = `scope, until, extract(epoch from until - now()), strikes, struck_at, updated_at`
 
-func scan(row pgx.Row) (Limit, error) {
-	var limit Limit
+func scan(row pgx.Row) (limitstate.Limit, error) {
+	var limit limitstate.Limit
 	var seconds float64
 	var struckAt *time.Time
-	err := row.Scan(&limit.Scope, &limit.Until, &seconds, &limit.Strikes, &struckAt, &limit.updatedAt)
+	var recorded time.Time
+	err := row.Scan(&limit.Scope, &limit.Until, &seconds, &limit.Strikes, &struckAt, &recorded)
 	if struckAt != nil {
 		limit.StruckAt = *struckAt
 	}
@@ -88,6 +66,7 @@ func scan(row pgx.Row) (Limit, error) {
 	default:
 		limit.Wait = time.Duration(nanos)
 	}
+	limit.SetRecorded(recorded)
 	return limit, err
 }
 
@@ -98,12 +77,12 @@ func (s *Store) Wait(ctx context.Context, scope string) (wait time.Duration, rec
 	if err != nil || !found {
 		return 0, time.Time{}, err
 	}
-	return limit.Wait, limit.updatedAt, nil
+	return limit.Wait, limit.Recorded(), nil
 }
 
 // InForce returns, of the limits in force on scopes, the one that ends last; found is false when
 // none is.
-func (s *Store) InForce(ctx context.Context, scopes ...string) (limit Limit, found bool, err error) {
+func (s *Store) InForce(ctx context.Context, scopes ...string) (limit limitstate.Limit, found bool, err error) {
 	limit, err = scan(s.pool.QueryRow(ctx, `
 		select `+columns+` from github_rate_limits
 		where scope = any($1) and until > now()
@@ -111,10 +90,10 @@ func (s *Store) InForce(ctx context.Context, scopes ...string) (limit Limit, fou
 		limit 1
 	`, scopes))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Limit{}, false, nil
+		return limitstate.Limit{}, false, nil
 	}
 	if err != nil {
-		return Limit{}, false, fmt.Errorf("read the GitHub rate limit of %v: %w", scopes, err)
+		return limitstate.Limit{}, false, fmt.Errorf("read the GitHub rate limit of %v: %w", scopes, err)
 	}
 	return limit, true, nil
 }
@@ -124,7 +103,7 @@ func (s *Store) InForce(ctx context.Context, scopes ...string) (limit Limit, fou
 // read githubapp.Client's REST transport makes before every request it sends. The prefix carries
 // its "/" so that one scope's windows are never another scope's: app holds
 // none of app:<id>'s, and installation:7 none of installation:77's.
-func (s *Store) Held(ctx context.Context, scope string) ([]Limit, error) {
+func (s *Store) Held(ctx context.Context, scope string) ([]limitstate.Limit, error) {
 	rows, err := s.pool.Query(ctx, `
 		select `+columns+` from github_rate_limits
 		where (scope = $1 or starts_with(scope, $1 || '/')) and until > now()
@@ -133,7 +112,7 @@ func (s *Store) Held(ctx context.Context, scope string) ([]Limit, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the GitHub rate limits of %s and its windows: %w", scope, err)
 	}
-	limits, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Limit, error) { return scan(row) })
+	limits, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (limitstate.Limit, error) { return scan(row) })
 	if err != nil {
 		return nil, fmt.Errorf("read the GitHub rate limits of %s and its windows: %w", scope, err)
 	}
@@ -142,13 +121,13 @@ func (s *Store) Held(ctx context.Context, scope string) ([]Limit, error) {
 
 // Get returns scope's row whether or not its limit is still in force; found is false when scope
 // has none.
-func (s *Store) Get(ctx context.Context, scope string) (limit Limit, found bool, err error) {
+func (s *Store) Get(ctx context.Context, scope string) (limit limitstate.Limit, found bool, err error) {
 	limit, err = scan(s.pool.QueryRow(ctx, `select `+columns+` from github_rate_limits where scope = $1`, scope))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Limit{}, false, nil
+		return limitstate.Limit{}, false, nil
 	}
 	if err != nil {
-		return Limit{}, false, fmt.Errorf("read the GitHub rate limit of %s: %w", scope, err)
+		return limitstate.Limit{}, false, fmt.Errorf("read the GitHub rate limit of %s: %w", scope, err)
 	}
 	return limit, true, nil
 }
@@ -165,10 +144,10 @@ func (s *Store) Get(ctx context.Context, scope string) (limit Limit, found bool,
 // met. No other row is deleted: an App's or an installation's row is written again by its next
 // limit, and the redelivery sweep reads its strikes back. The deletion is no part of the record:
 // if it fails, the failure is logged and a later record can retry the cleanup.
-func (s *Store) Record(ctx context.Context, scope string, wait time.Duration) (Limit, error) {
+func (s *Store) Record(ctx context.Context, scope string, wait time.Duration) (limitstate.Limit, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return Limit{}, fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)
+		return limitstate.Limit{}, fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)
 	}
 	defer tx.Rollback(ctx)
 	limit, err := scan(tx.QueryRow(ctx, `
@@ -178,10 +157,10 @@ func (s *Store) Record(ctx context.Context, scope string, wait time.Duration) (L
 		returning `+columns+`
 	`, scope, wait.Seconds()))
 	if err != nil {
-		return Limit{}, fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)
+		return limitstate.Limit{}, fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return Limit{}, fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)
+		return limitstate.Limit{}, fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)
 	}
 	if _, err := s.pool.Exec(ctx, `delete from github_rate_limits where position('/' in scope) > 0 and until < now() - interval '1 day'`); err != nil {
 		slog.Warn("dispatch ratelimit: the GitHub rate limit was recorded, and the window rows that ended a day ago were not deleted; the next record deletes them",
@@ -240,18 +219,18 @@ const strike = `
 // before a Clear or before StrikeReset of quiet, as GitHub asks of a request that keeps failing on
 // a secondary limit. It returns the committed row so callers keep the database's deadline and
 // record identity.
-func (s *Store) Strike(ctx context.Context, scope string, wait time.Duration) (Limit, error) {
+func (s *Store) Strike(ctx context.Context, scope string, wait time.Duration) (limitstate.Limit, error) {
 	limit, err := scan(s.pool.QueryRow(ctx, strike, scope, wait.Seconds(), StrikeReset.Seconds()))
 	if err != nil {
-		return Limit{}, fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)
+		return limitstate.Limit{}, fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)
 	}
 	return limit, nil
 }
 
 // Clear deletes limit's row only if nothing has written it since it was read: a limit another
 // process recorded meanwhile stands.
-func (s *Store) Clear(ctx context.Context, limit Limit) error {
-	if _, err := s.pool.Exec(ctx, `delete from github_rate_limits where scope = $1 and updated_at = $2`, limit.Scope, limit.updatedAt); err != nil {
+func (s *Store) Clear(ctx context.Context, limit limitstate.Limit) error {
+	if _, err := s.pool.Exec(ctx, `delete from github_rate_limits where scope = $1 and updated_at = $2`, limit.Scope, limit.Recorded()); err != nil {
 		return fmt.Errorf("clear the GitHub rate limit of %s: %w", limit.Scope, err)
 	}
 	return nil

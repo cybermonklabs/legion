@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/githubrate/githubratetest"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -374,14 +375,14 @@ type rowsLimits struct {
 	ends map[string]time.Duration
 }
 
-func (l *rowsLimits) Held(context.Context, string) ([]ratelimit.Limit, error) {
-	held := make([]ratelimit.Limit, 0, len(l.rows))
+func (l *rowsLimits) Held(context.Context, string) ([]limitstate.Limit, error) {
+	held := make([]limitstate.Limit, 0, len(l.rows))
 	for _, row := range l.rows {
 		left := time.Hour
 		if end, named := l.ends[row]; named {
 			left = end
 		}
-		held = append(held, ratelimit.Limit{Scope: row, Until: time.Now().Add(left), Wait: left})
+		held = append(held, limitstate.Limit{Scope: row, Until: time.Now().Add(left), Wait: left})
 	}
 	return held, nil
 }

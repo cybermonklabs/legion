@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -87,8 +88,8 @@ func TestEachGitHubLimitAnswerIsClassifiedAndWaitedAsGitHubAsks(t *testing.T) {
 
 type refusingLimitWrite struct{ Limits }
 
-func (refusingLimitWrite) Record(context.Context, string, time.Duration) (ratelimit.Limit, error) {
-	return ratelimit.Limit{}, errors.New("test: ledger write refused")
+func (refusingLimitWrite) Record(context.Context, string, time.Duration) (limitstate.Limit, error) {
+	return limitstate.Limit{}, errors.New("test: ledger write refused")
 }
 
 func TestARefusalWithoutARecordedRowKeepsTheClassificationDeadline(t *testing.T) {

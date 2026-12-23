@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -139,7 +140,7 @@ type windowTestSlot struct {
 	takes *int
 }
 
-func (s windowTestSlot) InForce(ctx context.Context, scopes ...string) (ratelimit.Limit, bool, error) {
+func (s windowTestSlot) InForce(ctx context.Context, scopes ...string) (limitstate.Limit, bool, error) {
 	s.clock.Advance(2 * time.Second)
 	return s.Limits.InForce(ctx, scopes...)
 }

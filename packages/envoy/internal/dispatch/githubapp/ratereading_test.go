@@ -13,7 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -544,24 +544,24 @@ type holdingLimits struct {
 	waits    map[string]time.Duration
 }
 
-func (l *holdingLimits) InForce(_ context.Context, scopes ...string) (ratelimit.Limit, bool, error) {
+func (l *holdingLimits) InForce(_ context.Context, scopes ...string) (limitstate.Limit, bool, error) {
 	for _, scope := range scopes {
 		if scope == l.held {
-			return ratelimit.Limit{Scope: scope, Until: time.Now().Add(30 * time.Minute), Wait: 30 * time.Minute}, true, nil
+			return limitstate.Limit{Scope: scope, Until: time.Now().Add(30 * time.Minute), Wait: 30 * time.Minute}, true, nil
 		}
 	}
-	return ratelimit.Limit{}, false, nil
+	return limitstate.Limit{}, false, nil
 }
 
 // Held supplies the same row as InForce to the REST transport.
-func (l *holdingLimits) Held(_ context.Context, scope string) ([]ratelimit.Limit, error) {
+func (l *holdingLimits) Held(_ context.Context, scope string) ([]limitstate.Limit, error) {
 	if scope == l.held {
-		return []ratelimit.Limit{{Scope: scope, Until: time.Now().Add(30 * time.Minute), Wait: 30 * time.Minute}}, nil
+		return []limitstate.Limit{{Scope: scope, Until: time.Now().Add(30 * time.Minute), Wait: 30 * time.Minute}}, nil
 	}
 	return nil, nil
 }
 
-func (l *holdingLimits) Record(_ context.Context, scope string, wait time.Duration) (ratelimit.Limit, error) {
+func (l *holdingLimits) Record(_ context.Context, scope string, wait time.Duration) (limitstate.Limit, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.recorded = append(l.recorded, scope)
@@ -569,10 +569,10 @@ func (l *holdingLimits) Record(_ context.Context, scope string, wait time.Durati
 		l.waits = map[string]time.Duration{}
 	}
 	l.waits[scope] = wait
-	return ratelimit.Limit{Scope: scope, Until: time.Now().Add(wait), Wait: wait}, nil
+	return limitstate.Limit{Scope: scope, Until: time.Now().Add(wait), Wait: wait}, nil
 }
 
-func (l *holdingLimits) Strike(ctx context.Context, scope string, wait time.Duration) (ratelimit.Limit, error) {
+func (l *holdingLimits) Strike(ctx context.Context, scope string, wait time.Duration) (limitstate.Limit, error) {
 	return l.Record(ctx, scope, wait)
 }
 

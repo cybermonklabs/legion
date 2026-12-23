@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -191,29 +191,29 @@ func TestTheAccessLineCountsTheRequestsGitHubCalls(t *testing.T) {
 // the App's scope for the next hour and on no other scope, and that records nothing.
 type appHeld struct{}
 
-func (appHeld) InForce(_ context.Context, scopes ...string) (ratelimit.Limit, bool, error) {
+func (appHeld) InForce(_ context.Context, scopes ...string) (limitstate.Limit, bool, error) {
 	for _, scope := range scopes {
 		if scope == githubapp.AppScope {
-			return ratelimit.Limit{Scope: scope, Until: time.Now().Add(time.Hour), Wait: time.Hour}, true, nil
+			return limitstate.Limit{Scope: scope, Until: time.Now().Add(time.Hour), Wait: time.Hour}, true, nil
 		}
 	}
-	return ratelimit.Limit{}, false, nil
+	return limitstate.Limit{}, false, nil
 }
 
 // Held answers a limit on the App's scope as InForce does, and none on any other scope.
 // Its Recorded is zero: a Limit's record time is the
 // store's alone to set.
-func (appHeld) Held(_ context.Context, scope string) ([]ratelimit.Limit, error) {
+func (appHeld) Held(_ context.Context, scope string) ([]limitstate.Limit, error) {
 	if scope == githubapp.AppScope {
-		return []ratelimit.Limit{{Scope: scope, Until: time.Now().Add(time.Hour), Wait: time.Hour}}, nil
+		return []limitstate.Limit{{Scope: scope, Until: time.Now().Add(time.Hour), Wait: time.Hour}}, nil
 	}
 	return nil, nil
 }
 
-func (appHeld) Record(context.Context, string, time.Duration) (ratelimit.Limit, error) {
-	return ratelimit.Limit{}, nil
+func (appHeld) Record(context.Context, string, time.Duration) (limitstate.Limit, error) {
+	return limitstate.Limit{}, nil
 }
 
-func (appHeld) Strike(context.Context, string, time.Duration) (ratelimit.Limit, error) {
-	return ratelimit.Limit{}, nil
+func (appHeld) Strike(context.Context, string, time.Duration) (limitstate.Limit, error) {
+	return limitstate.Limit{}, nil
 }

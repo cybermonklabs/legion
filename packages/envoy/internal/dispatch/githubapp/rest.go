@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
 
@@ -402,7 +402,7 @@ func (c *Client) heldRoute(ctx context.Context, scope, route string) *RateLimitE
 		slog.Warn("dispatch githubapp: the shared GitHub rate limit was not read; the request is sent", "scope", scope, "error", err)
 		return nil
 	}
-	var held *ratelimit.Limit
+	var held *limitstate.Limit
 	for i := range limits {
 		limit := &limits[i]
 		if limit.Wait > 0 && c.routeHolds(scope, route, limit.Scope) && (held == nil || limit.Until.After(held.Until)) {
@@ -415,7 +415,7 @@ func (c *Client) heldRoute(ctx context.Context, scope, route string) *RateLimitE
 	return heldRateLimit(*held)
 }
 
-func heldRateLimit(row ratelimit.Limit) *RateLimitError {
+func heldRateLimit(row limitstate.Limit) *RateLimitError {
 	return &RateLimitError{Wait: row.Wait, Until: row.Until, Scope: row.Scope, Held: true, Recorded: row.Recorded()}
 }
 

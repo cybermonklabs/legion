@@ -14,7 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 	"github.com/sjawhar/envoy/internal/nettimeout"
 )
 
@@ -213,7 +213,7 @@ type RateLimitError struct {
 	reset    time.Time
 }
 
-func (e *RateLimitError) useRecordedLimit(row ratelimit.Limit) {
+func (e *RateLimitError) useRecordedLimit(row limitstate.Limit) {
 	e.Until = row.Until
 	e.Wait = max(e.Wait, row.Wait)
 }

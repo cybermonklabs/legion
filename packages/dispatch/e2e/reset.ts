@@ -425,19 +425,20 @@ const storeDeletes = [
   },
 ].map(({ table, keep }) => ({ table, rows: `${table} WHERE NOT (${keep})` }));
 
-// The singleton rows the reset keeps and writes back to the value their migration seeded, because
-// that value names a place in the event log this reset restarts. The suggestion outcome sweep's
-// cursor (migration 0154) is the highest event id a pass judged, and a pass reads only the events
-// above it (internal/dispatch/api/suggestion_outcomes.go): left where an earlier scenario moved it,
-// it would pass over every event of the next one below that id. Its pass needs the row, so it is
-// written back rather than deleted, and it is locked beside the tables the reset empties, so a pass
-// holding it waits for the reset rather than meeting it in a cycle.
-const rewrites = [{ table: "suggestion_outcome_cursor", set: "event_id = NULL" }];
+// Keep the migration's singleton rows, but clear positions in data the reset empties.
+// The suggestion sweep needs its cursor row; a deploy cutoff left at an earlier scenario's
+// completion would make the next scenario's deploys look like history.
+const rewrites = [
+  { table: "suggestion_outcome_cursor", set: "event_id = NULL" },
+  { table: "delivery_deploy_cutover", set: "completed_through = NULL" },
+];
 
-// The tables the reset touches beside the closure: the store's two and the write-backs. The reset
-// locks them (`resetDatabaseOnce`), and the schema check counts them as covered
-// (`tablesTheResetMisses`).
-const scopedTables = [...storeDeletes, ...rewrites].map((entry) => entry.table);
+// Lock these beside the closure and count them as covered. A rewrite's table may be absent
+// only if the older server has not applied its creating migration.
+function scopedTables(): string {
+  const store = storeDeletes.map((entry) => sqlLiteral(entry.table)).join(", ");
+  return `ARRAY[${store}]::regclass[] || ${recordedTables(rewrites.map((entry) => entry.table))}`;
+}
 
 // The partitioned tables the reset empties under ROW EXCLUSIVE rather than ACCESS EXCLUSIVE, each
 // with every partition it holds: meaning_vectors (migration 20261212052520), whose DELETE empties
@@ -703,7 +704,7 @@ async function resetDatabaseOnce(): Promise<void> {
         -- theirs, and no pass reads a cursor between the log's delete and its write-back. The
         -- tables of rowLocked, which the deletes below empty too, take ROW EXCLUSIVE instead
         -- (rowLocked, above this function, says why).
-        locked := targets || ARRAY[${scopedTables.map(sqlLiteral).join(", ")}]::regclass[];
+        locked := targets || ${scopedTables()};
         LOOP
           tries := tries + 1;
           -- A failed try rolls back this block, releasing every lock it took.
@@ -815,7 +816,11 @@ ${storeDeletes
 ${rewrites
   .map(
     (entry) =>
-      `        UPDATE ${entry.table} SET ${entry.set};\n        RAISE LOG 'reset: ${entry.table} % ms', ${elapsedMs};\n        phase_start := clock_timestamp();`
+      `        IF to_regclass(${sqlLiteral(entry.table)}) = ANY (locked) THEN
+          UPDATE ${entry.table} SET ${entry.set};
+          RAISE LOG 'reset: ${entry.table} % ms', ${elapsedMs};
+          phase_start := clock_timestamp();
+        END IF;`
   )
   .join("\n")}
         -- What RESTART IDENTITY did, for the tables that were emptied: the sequences their own
@@ -931,8 +936,8 @@ export async function resetDatabase(): Promise<void> {
  * empties each of its partitions, and a kept table's reason holds for each of its partitions, which
  * the server attaches under names it makes at run time (meaning_vectors_p_<project>,
  * text_trees_v<version>), so no list can name them. Whether a table holds rows now does not
- * matter: an empty table is one the next scenario can write. Direct store and write-back targets
- * stay mandatory even on an older server, since the reset touches them without a migration guard.
+ * matter: an empty table is one the next scenario can write. The two store tables stay mandatory
+ * even on an older server.
  * e2e/reset.e2e.ts holds the reset to an empty answer.
  */
 export async function tablesTheResetMisses(): Promise<string[]> {
@@ -943,8 +948,7 @@ export async function tablesTheResetMisses(): Promise<string[]> {
         SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
           WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
             AND c.oid NOT IN (SELECT rel::oid FROM truncated)
-            AND c.oid <> ALL ((ARRAY[${scopedTables.map(sqlLiteral).join(", ")}]::regclass[]
-              || ${emptiedParents} || ${keptTables})::oid[])
+            AND c.oid <> ALL ((${scopedTables()} || ${emptiedParents} || ${keptTables})::oid[])
             AND NOT EXISTS (SELECT 1 FROM pg_partition_ancestors(c.oid::regclass) ancestor
               WHERE ancestor.relid <> c.oid::regclass
                 AND (ancestor.relid IN (SELECT rel FROM truncated) OR ancestor.relid = ANY (${emptiedParents})

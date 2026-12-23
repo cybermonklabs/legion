@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -164,7 +165,7 @@ func (h *handoff) bucketHold() redeliver.Hold {
 }
 
 // row is scope's row of the ledger, and whether it has one.
-func (h *handoff) row(scope string) (ratelimit.Limit, bool) {
+func (h *handoff) row(scope string) (limitstate.Limit, bool) {
 	h.t.Helper()
 	limit, found, err := h.limits.Get(h.t.Context(), scope)
 	if err != nil {
@@ -218,7 +219,7 @@ func (h *handoff) age(scope string, d time.Duration) {
 // packages/envoy/internal/dispatch/redeliver/sweep.go, Sweeper.limitHeld). That build's loop runs a
 // sweep at most redeliver.Interval, two minutes, after the one before (Sweeper.Run there), so it
 // asks GitHub again within two minutes of the moment this answers false.
-func (h *handoff) earlierDispatchHeld() (ratelimit.Limit, bool) {
+func (h *handoff) earlierDispatchHeld() (limitstate.Limit, bool) {
 	h.t.Helper()
 	limit, found, err := h.limits.InForce(h.t.Context(), ratelimit.RedeliveryScope(h.hook), githubapp.AppScope, githubapp.AppScope)
 	if err != nil {

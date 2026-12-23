@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/githubrate/githubratetest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -515,7 +516,7 @@ func TestAnAnsweredRefusalReturnsTheLedgersDeadline(t *testing.T) {
 			}
 			const scope, path = "installation:7", "/repos/acme/web/pulls/1"
 			type writeResult struct {
-				row ratelimit.Limit
+				row limitstate.Limit
 				err error
 			}
 			planted := make(chan writeResult, 1)
@@ -532,7 +533,7 @@ func TestAnAnsweredRefusalReturnsTheLedgersDeadline(t *testing.T) {
 			}
 			fake.mu.Unlock()
 			body, status, header, err := client.ReadLimited(ctx, token, path)
-			var prior ratelimit.Limit
+			var prior limitstate.Limit
 			if existing {
 				select {
 				case result := <-planted:
@@ -1374,7 +1375,7 @@ type endingLimits struct {
 	end context.CancelFunc
 }
 
-func (l endingLimits) Record(ctx context.Context, scope string, wait time.Duration) (ratelimit.Limit, error) {
+func (l endingLimits) Record(ctx context.Context, scope string, wait time.Duration) (limitstate.Limit, error) {
 	l.end()
 	return l.Limits.Record(ctx, scope, wait)
 }

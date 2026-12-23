@@ -403,7 +403,7 @@ func (s *stop) endedThe(what string) error {
 // given, nil when none is. A read that fails leaves the pass to GitHub's own answers, as
 // githubapp.Client's own read before every request does: the limits are the database's, and
 // GitHub still answers each process's requests with the limit. The stop ends the row's wait left
-// (ratelimit.Limit.Wait, the database's own reckoning) after the Reconciler's clock (clock), as
+// (the database's own reckoning) after the Reconciler's clock (clock), as
 // every stop does (stopAt), so a head the row holds is read again on the clock every wait of the
 // Reconciler keeps, a test's included.
 func (r *Reconciler) limited(ctx context.Context, under ...string) *stop {

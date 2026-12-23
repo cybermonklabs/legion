@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -36,7 +37,7 @@ func quiet(t *testing.T, store *Store, age time.Duration) {
 
 // strikeNow is one strike with no wait of GitHub's own, so the wait the row carries is the
 // doubling alone. It answers the row as the strike left it.
-func strikeNow(t *testing.T, store *Store) Limit {
+func strikeNow(t *testing.T, store *Store) limitstate.Limit {
 	t.Helper()
 	strike, err := store.Strike(t.Context(), scope, 0)
 	if err != nil {
@@ -227,8 +228,8 @@ func TestACarryShortensNoLimitAndWritesNothingItDoesNotChange(t *testing.T) {
 	if err != nil || wrote {
 		t.Fatalf("the same carry again wrote %v (%v), want nothing written", wrote, err)
 	}
-	if again, _, err := store.Get(t.Context(), scope); err != nil || !again.updatedAt.Equal(carried.updatedAt) {
-		t.Fatalf("the same carry again moved updated_at from %s to %s (%v)", carried.updatedAt, again.updatedAt, err)
+	if again, _, err := store.Get(t.Context(), scope); err != nil || !again.Recorded().Equal(carried.Recorded()) {
+		t.Fatalf("the same carry again moved updated_at from %s to %s (%v)", carried.Recorded(), again.Recorded(), err)
 	}
 
 	const ended = "redelivery.ended"
