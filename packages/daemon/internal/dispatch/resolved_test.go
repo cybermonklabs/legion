@@ -11,6 +11,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
 // The files under testdata/resolved are the bodies Dispatch serves for the three reads the daemon
@@ -179,7 +181,7 @@ func TestTheClientReadsResolvedPriorityFromEachBodyDispatchServes(t *testing.T) 
 					_, _ = w.Write(body)
 				}))
 				defer server.Close()
-				client := New(server.URL, BearerTransport(dispatchToken, nil))
+				client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
 
 				var got Issue
 				var err error
@@ -319,7 +321,7 @@ func decodedRead(t *testing.T, read string, body []byte) any {
 		_, _ = w.Write(body)
 	}))
 	defer server.Close()
-	client := New(server.URL, BearerTransport(dispatchToken, nil))
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
 	ctx := context.Background()
 	switch read {
 	case "listing":

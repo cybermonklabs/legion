@@ -34,6 +34,8 @@ type Mocks struct {
 	// Computed, when not nil, returns what a resource's provider would compute: its id, "" for
 	// <name>-id, and the outputs it adds to the resource's state.
 	Computed func(args pulumi.MockResourceArgs) (id string, outputs resource.PropertyMap)
+	// RegistrationError refuses a recorded registration before the mock returns its state.
+	RegistrationError func(args pulumi.MockResourceArgs) error
 	// CallResult, when not nil, answers an invoke as the resource provider would.
 	CallResult func(args pulumi.MockCallArgs) (resource.PropertyMap, error)
 	// Preview, when set, makes Run a preview (DryRun) and answers every registration as a preview
@@ -51,6 +53,11 @@ func (m *Mocks) NewResource(args pulumi.MockResourceArgs) (string, resource.Prop
 	m.registered = append(m.registered, Registration{
 		Type: args.TypeToken, Name: args.Name, ID: args.ID, Inputs: args.Inputs, RPC: args.RegisterRPC, ReadRPC: args.ReadRPC,
 	})
+	if m.RegistrationError != nil && args.RegisterRPC != nil {
+		if err := m.RegistrationError(args); err != nil {
+			return "", nil, err
+		}
+	}
 	state := resource.PropertyMap{}
 	for k, v := range args.Inputs {
 		if !v.ContainsUnknowns() {

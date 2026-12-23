@@ -43,9 +43,10 @@ const TMUX_PANE_FORMAT = [
   "#{pane_pid}",
 ].join("\t")
 
-/** Bounds the one tmux call the server makes as it starts. A timer bounds it, not a synchronous
- *  spawn's `timeout`: Bun 1.3.14's `spawnSync` and `execFileSync` can let a child that outlives the
- *  timeout run to its end, holding the server's start as long as tmux hangs. */
+/** Bounds each tmux call, and the two ps calls of the foreground lookup together, unless its
+ *  caller names a bound of its own; `runCommand` takes it by default. A timer bounds it, not a
+ *  synchronous spawn's `timeout`: Bun 1.3.14's `spawnSync` and `execFileSync` can let a child that
+ *  outlives the timeout run to its end, holding the server's start as long as tmux hangs. */
 const TMUX_TIMEOUT_MS = 1_000
 const SHORT_ID_LENGTH = 8
 
@@ -79,26 +80,28 @@ function visible(value: string): boolean {
 }
 
 /**
- * `tmux -u -S <socket> display-message -p -t <pane> <format>`; undefined when tmux is missing, slow
- * or refuses, or prints nothing: a running tmux server answers a pane it does not have with an
- * empty line and exit status 0 (tmux 3.7b), not an error. `-u`, because the format's fields are
- * tab-separated, and tmux prints a tab as `_` to a client that has neither `TMUX` nor a UTF-8
- * locale in its environment; the daemon's `utf8Argv` passes it for the same reason.
+ * `tmux -u -S <socket> display-message -p -t <pane> <format>`; undefined when tmux is missing, slower
+ * than `timeoutMs` or refuses, or prints nothing: a running tmux server answers a pane it does not
+ * have with an empty line and exit status 0 (tmux 3.7b), not an error. `-u`, because the format's
+ * fields are tab-separated, and tmux prints a tab as `_` to a client that has neither `TMUX` nor a
+ * UTF-8 locale in its environment; the daemon's `utf8Argv` passes it for the same reason.
  */
 export function queryTmux(
   socket: string,
   pane: string,
   format: string,
+  timeoutMs = TMUX_TIMEOUT_MS,
 ): Promise<string | undefined> {
-  return runTmux(socket, ["display-message", "-p", "-t", pane, format])
+  return runTmux(socket, ["display-message", "-p", "-t", pane, format], undefined, timeoutMs)
 }
 
 async function runTmux(
   socket: string,
   args: readonly string[],
   signal?: AbortSignal,
+  timeoutMs = TMUX_TIMEOUT_MS,
 ): Promise<string | undefined> {
-  return runCommand(["tmux", "-u", "-S", socket, ...args], signal)
+  return runCommand(["tmux", "-u", "-S", socket, ...args], signal, timeoutMs)
 }
 
 async function runCommand(
@@ -280,6 +283,10 @@ export function tmuxPaneInput(
   sources: {
     readonly ownPane?: (pid: string) => boolean
     readonly foreground?: ForegroundSources
+    /** The bound of each of its tmux calls, read as the call starts; one second by default. A
+     *  test passes its row's time left, since a loaded runner can take a spawn alone past a fixed
+     *  second. */
+    readonly tmuxTimeoutMs?: () => number
   } = {},
 ): TmuxPaneInput | undefined {
   const { socket, serverPid } = tmuxServer(configuredValue(environment.TMUX))
@@ -301,6 +308,7 @@ export function tmuxPaneInput(
       socket,
       ["display-message", "-p", "-t", pane, PANE_INPUT_FORMAT],
       signal,
+      sources.tmuxTimeoutMs?.(),
     )
     const [pid, id, panePid, mode, command] = answer?.trimEnd().split("\t") ?? []
     if (
@@ -360,6 +368,7 @@ export function tmuxPaneInput(
           `send-keys -t ${pane} ${key} ; display-message -p -t ${pane} sent`,
         ],
         signal,
+        sources.tmuxTimeoutMs?.(),
       )
       if (result?.trim() !== "sent") throw new Error("tmux did not write to the verified pane")
       return true

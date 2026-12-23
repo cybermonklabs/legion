@@ -282,8 +282,9 @@ func TestTheBrokerBootsWithAnIssuerItCannotRead(t *testing.T) {
 // Retry-After at enrollment and at the token login, and fifty tokens of B sent within 5 seconds
 // cost B's issuer at most two key-set requests. Once the key set answers, a token of B passes both
 // routes within 15 seconds.
+//
+//nolint:paralleltest // it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (`elapsed >= 5*time.Second`).
 func TestAKeySetTheBrokerCannotReadIsAnswered503(t *testing.T) {
-	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (`elapsed >= 5*time.Second`).
 	a, b := oidctest.New(t), oidctest.New(t)
 	aKey, bKey := a.PublishKey(t, "a-key"), b.PublishKey(t, "b-key")
 	b.FailKeys(http.StatusServiceUnavailable)

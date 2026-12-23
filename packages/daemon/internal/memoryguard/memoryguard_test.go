@@ -687,7 +687,7 @@ func (h *harness) nextWait() fakeWait {
 	select {
 	case w := <-h.clock.waits:
 		if !h.scansHeld {
-			h.g.scans.Wait()
+			testwait.Returns(h.t, "the guard's scans to end after its reading", h.g.scans.Wait)
 		}
 		return w
 	case <-h.done:

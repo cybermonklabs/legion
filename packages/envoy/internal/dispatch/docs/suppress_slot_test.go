@@ -68,9 +68,9 @@ func TestEachUpdateTakesItsOwnWritersSuppressionSlot(t *testing.T) {
 // removed the class the repair's writer had yet to read (errUnclassifiedRepair). The test sees the
 // worker's call parked on a slot before it finishes the repair's slot, so a call that waits for
 // nothing fails it.
+//
+//nolint:paralleltest // it reads every goroutine's stack in the process (goroutinesIn), where another test's goroutines would count as its own.
 func TestARepairsUpdateWaitsForItsOwnWriterBehindAnotherWritersSlot(t *testing.T) {
-	// Not parallel: it reads every goroutine's stack in the process (goroutinesIn), where another
-	// test's goroutines would count as its own.
 	service := &Service{}
 	published, repaired := []byte("a published write's update"), []byte("a repair's update")
 	ahead, own := service.prepareSuppressedPersistence("room"), service.prepareSuppressedPersistence("room")
@@ -91,9 +91,9 @@ func TestARepairsUpdateWaitsForItsOwnWriterBehindAnotherWritersSlot(t *testing.T
 // until that slot's writer has finished, and then goes by as no slot's, taking neither slot. Two
 // writers' slots stand queued, neither finished: finishing the second leaves the call waiting, and
 // finishing the first lets it go by with both slots still queued for their own writers' updates.
+//
+//nolint:paralleltest // it reads every goroutine's stack in the process (goroutinesIn), where another test's goroutines would count as its own.
 func TestABrowsersUpdateWaitsOnTheFirstSlotAndTakesNone(t *testing.T) {
-	// Not parallel: it reads every goroutine's stack in the process (goroutinesIn), where another
-	// test's goroutines would count as its own.
 	service := &Service{}
 	firstUpdate, secondUpdate := []byte("the first writer's update"), []byte("the second writer's update")
 	first, second := service.prepareSuppressedPersistence("room"), service.prepareSuppressedPersistence("room")

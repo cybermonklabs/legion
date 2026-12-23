@@ -294,11 +294,10 @@ describe("parseAsOfAbsent", () => {
   });
 });
 
-// The ten-member place object, written once on this side of the wire. The same literal is the
-// one GET /api/v1/agents must answer key for key in
-// packages/envoy/internal/dispatch/api/agents_test.go (tmuxPlaceWire, asserted there as an exact
-// key set), so the two sides can only agree on these names: a member renamed here alone fails
-// this file's typecheck, and one renamed in Go alone fails that test. Keep the two identical.
+// The ten-member place object, written once on this side of the wire. The Go side's names are the
+// bytes of packages/envoy/internal/dispatch/api/testdata/agents_list.json, which
+// TestTheAgentsListAnswersTheSameBytes holds: a member renamed here alone fails this file's
+// typecheck, and one renamed in Go alone changes those bytes. Keep the two identical.
 test("carries a session's whole tmux place", () => {
   const agent = {
     capabilities: ["btw"],
@@ -1037,6 +1036,25 @@ test("models Dispatch's announcement of its fleet's build and the subject it is 
   expect(
     DispatchServerStartedPayloadSchema.safeParse({ ...payload, started_at: "noon" }).success
   ).toBe(false);
+  // A build says what it emits: the step and plan events it publishes, and the fields it adds to
+  // events that existed before it. A list left out, null or empty names none.
+  const emitting = {
+    ...payload,
+    emits: ["step.recorded", "plan.recorded"],
+    emits_fields: ["result.recorded:observed"],
+  };
+  expect(DispatchServerStartedPayloadSchema.parse(emitting)).toEqual(emitting);
+  for (const none of [{ emits_fields: [] }, { emits: null, emits_fields: null }, { emits: [] }]) {
+    expect(DispatchServerStartedPayloadSchema.safeParse({ ...payload, ...none }).success).toBe(
+      true
+    );
+  }
+  // A field is named by its event type and its name.
+  for (const field of ["observed", "result.recorded:", ":observed", "result.recorded: observed"]) {
+    expect(
+      DispatchServerStartedPayloadSchema.safeParse({ ...payload, emits_fields: [field] }).success
+    ).toBe(false);
+  }
 });
 
 test("the envelope Dispatch publishes for an announcement carries a payload this schema reads", async () => {
@@ -1050,6 +1068,8 @@ test("the envelope Dispatch publishes for an announcement carries a payload this
   expect(envelope.topic).toBe(DISPATCH_SERVER_STARTED_SUBJECT);
   expect(DispatchServerStartedPayloadSchema.parse(JSON.parse(envelope.payload))).toEqual({
     commit: "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c",
+    emits: ["step.recorded", "plan.recorded"],
+    emits_fields: [],
     started_at: "2026-10-27T12:00:00Z",
   });
 });
