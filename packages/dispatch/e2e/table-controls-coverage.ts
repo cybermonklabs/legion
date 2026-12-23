@@ -133,6 +133,7 @@ const CHECKS = [
   "no item stands outside the bar or over another",
   "the Filter panel lists the agent narrowing",
   "the compact Filter lists each active value and its native option removes it",
+  "Clear filters is inside the Filter panel",
 ] as const;
 type Check = (typeof CHECKS)[number];
 
