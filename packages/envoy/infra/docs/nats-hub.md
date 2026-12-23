@@ -74,6 +74,34 @@ saved inputs. `deleted_stream_unverified` means the consumer was retired but the
 failed. Do not send another delete after that result or after `delete_unconfirmed`. If the name
 belongs to a new consumer, the command does not delete it again.
 
+An open generation-1 give-up remains in the audit history even if generation 2 handles the same
+wake. The daemon refuses to replay the old give-up. After verifying generation 2 applied the
+same message (match the stream identity, sequence and broker timestamp), find the old give-up ID
+in `legion state` and close that record only:
+
+```sh
+legion intake discard --operator-token-file "$OPERATOR_TOKEN_FILE" \
+  --give-up "$OLD_GIVE_UP_ID" --reason 'Generation 2 applied the same stored wake'
+```
+
+Do not discard by consumer or sequence range. A superseded wake that was not applied is not a
+duplicate; retain its give-up for investigation.
+
+Do not downgrade to a daemon that cannot read wake generations after a supersession. Before
+selecting an older release, read the project's database. Reject that release if this query
+returns true, or if the read cannot establish that the database has no supersession:
+
+```sql
+select exists (select 1 from wake_trust where record_generation > 1)
+    or exists (select 1 from wake_trust_history);
+```
+
+The database way back rejects the same two states. This check is manual because
+[`Migrate`](../../../daemon/internal/platform/pg/migrate.go#L30-L58) applies known missing migrations
+but does not reject unknown recorded versions; old pods can meet a newer schema during a rolling
+deploy. Do not bypass the check by changing only the image. After a supersession, keep the schema
+and reject every downgrade below the release that supports wake generations.
+
 ## What `gcp:NatsHub` deploys
 
 A hub whose `hostname` is `<h>` registers these resources, each a child of the hub and named after

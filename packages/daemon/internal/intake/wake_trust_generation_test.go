@@ -148,8 +148,19 @@ func TestFixedWakeTrustWaitsForRetirementAfterAStreamRollback(t *testing.T) {
 	}) {
 		t.Fatal("the running daemon read or replaced the stale durable before retirement")
 	}
-	// A further mount change is not authorized by the restart that committed generation 2.
-	writeWakeTrustRecord(t, spec.WakeTrustFile, wakeRollbackRecord(next, 0))
+	// The changed file is a valid first supersession, but names a different boundary.
+	writeWakeTrustRecord(t, spec.WakeTrustFile, wakeRollbackRecord(prior, 0))
+	// A fresh lookup of that file locks the committed row to compare its contents. Hold the
+	// row ourselves so that only an open using startup's cached record can finish the retry.
+	lock, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Rollback(context.Background())
+	if err := lock.QueryRow(ctx, `select record_generation from wake_trust
+		where project = $1 and stream_id = $2 for update`, spec.Project, wakeTestStreamID).Scan(&generation); err != nil || generation != 2 {
+		t.Fatalf("lock the startup-authorized generation: got %d, %v", generation, err)
+	}
 	// This is the operator's credential, not a delete by the daemon.
 	if err := stream.DeleteConsumer(ctx, wakeTestProject); err != nil {
 		t.Fatal(err)
@@ -158,7 +169,10 @@ func TestFixedWakeTrustWaitsForRetirementAfterAStreamRollback(t *testing.T) {
 		held := heldInfo(t, stream, wakeTestProject)
 		return held != nil && !held.Created.Equal(old.CachedInfo().Created) && held.Config.OptStartSeq == first.Sequence
 	}) {
-		t.Fatal("the running daemon did not recreate the retired project wake durable within its next retry")
+		t.Fatal("the running daemon did not recreate the retired project wake durable within its next retry while the authorized row was locked")
+	}
+	if err := lock.Rollback(ctx); err != nil {
+		t.Fatal(err)
 	}
 	assertAcknowledgedThrough(t, stream, wakeTestProject, last)
 	for _, report := range reports {

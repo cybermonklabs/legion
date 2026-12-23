@@ -471,6 +471,48 @@ func TestIntakeGiveUpUsesItsOwnWakeGenerationAndSettlesOlderOpenFailures(t *test
 	}
 }
 
+func TestFailureFallbackSelectsTheDeliveredWakeGeneration(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := migratedStore(t)
+	records := NewStore()
+	message := failingMessage("LEGION", 83)
+	message.Consumer, message.Subject = "legion-go-LEGION-wake-project", "notifications.legion.legion.wake"
+	message.WakeStreamID = "restored-stream"
+	var given [2]IntakeFailure
+	for i := range given {
+		message.WakeRecordGeneration = int64(i + 1)
+		inTx(t, st, func(tx pgx.Tx) {
+			var wrote bool
+			var err error
+			given[i], wrote, err = records.RecordUndecodable(ctx, tx, message, 1, "the wake did not decode", message.StoredAt)
+			must(t, err)
+			if !wrote || given[i].WakeRecordGeneration != message.WakeRecordGeneration || !given[i].GivenUp() {
+				t.Fatalf("seed generation %d's give-up: wrote=%t row=%+v", message.WakeRecordGeneration, wrote, given[i])
+			}
+		})
+	}
+	if given[0].ID == given[1].ID {
+		t.Fatal("the fixture needs two different given-up rows with the same broker key")
+	}
+	for _, want := range given {
+		message.WakeRecordGeneration = want.WakeRecordGeneration
+		inTx(t, st, func(tx pgx.Tx) {
+			later := message.StoredAt.Add(time.Minute)
+			redelivered, err := records.NoteRedelivery(ctx, tx, message, 2, later)
+			must(t, err)
+			failed, err := records.NoteFailure(ctx, tx, message, 2, "the handler failed", later)
+			must(t, err)
+			if redelivered.ID != want.ID || redelivered.WakeRecordGeneration != want.WakeRecordGeneration ||
+				failed.ID != want.ID || failed.WakeRecordGeneration != want.WakeRecordGeneration {
+				t.Fatalf("failure fallback selected the wrong generation: want %d/%d, redelivery %d/%d, failure %d/%d",
+					want.WakeRecordGeneration, want.ID, redelivered.WakeRecordGeneration, redelivered.ID,
+					failed.WakeRecordGeneration, failed.ID)
+			}
+		})
+	}
+}
+
 func TestWakeSweepSkipsAnOlderDuplicateAndClearKeepsOtherStreams(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

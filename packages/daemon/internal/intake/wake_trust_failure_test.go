@@ -107,6 +107,61 @@ func TestPostRestoreWakeFailureCanBeReplayedInTheNewGeneration(t *testing.T) {
 	}
 }
 
+func TestSuccessfulProjectWakeDeliveryClearsOpenFailuresFromBothGenerations(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	js := testnats.InProcessJetStream(t)
+	stream := testnats.CreateStream(t, js, wakeTestConfig())
+	pool := migratedPool(t)
+	spec := consumerSpec(&lockedBuffer{})
+	spec.WakeTrustFile = filepath.Join(t.TempDir(), "wake-trust.json")
+	before := publish(t, js, "notifications.rollback-fixture", []byte("{}"))
+	prior := wakeTestRecord(4)
+	for seq := before.Sequence; seq < prior.Sequence; seq++ {
+		publish(t, js, "notifications.rollback-fixture", []byte("{}"))
+	}
+	wake := publishWakeTestFact(t, js, wakeTestPrivate, "wake-that-succeeds")
+	info, err := stream.Info(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeWakeTrustRecord(t, spec.WakeTrustFile, prior)
+	if _, err := wakeTrustFor(ctx, testpg.ForProject(pool), prior.Project, spec.WakeTrustFile, info, true, true); err != nil {
+		t.Fatal(err)
+	}
+	writeWakeTrustRecord(t, spec.WakeTrustFile, wakeRollbackRecord(prior, before.Sequence))
+	stored, err := stream.GetMsg(ctx, wake.Sequence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		for _, generation := range []int64{1, 2} {
+			if _, err := records.NoteFailure(ctx, tx, record.IntakeMessage{
+				Project: spec.Project, Consumer: wakeTestProject, Subject: wakeTestPrivate,
+				StreamSeq: wake.Sequence, StoredAt: stored.Time, WakeStreamID: wakeTestStreamID,
+				WakeRecordGeneration: generation, Payload: stored.Data,
+			}, 1, "prior failed delivery", spec.Clock.Now()); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	readers := openIntake(t, js, pool, spec)
+	if p := readers.projectWake.Load(); p == nil || p.trust.RecordGeneration != 2 {
+		t.Fatal("the test must open the generation-2 project reader")
+	}
+	applied := make(chan string, 1)
+	runConsumers(t, readers, wakeTestHandler(applied))
+	requireWakeTestFact(t, applied, "wake-that-succeeds")
+	assertAcknowledgedThrough(t, stream, wakeTestProject, wake)
+	if rows := intakeRecords(t, pool); len(rows) != 0 {
+		t.Fatalf("successful project wake delivery left open failures: %+v", rows)
+	}
+}
+
 func TestWakeSweepReportsObsoleteFailuresButNotDuplicates(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
