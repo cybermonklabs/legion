@@ -45,7 +45,7 @@ func proveReviewRound(t *testing.T, implementer string, independent bool, scenar
 		head = strings.Repeat("e", 40)
 	}
 	set := engineevent.EngineDeliverySetRequest{RequestID: uuid.NewString(), RunEpoch: 1, ModeEpoch: 1, ExpectedRevision: revision,
-		AuthorityEpoch: 1, VerificationVersion: 1, Delivers: "Original code", PullRequests: []engineevent.EngineDeliveryPullRequest{{Repo: repo, Number: 31, TaskID: "build", CarrierIssue: key}}}
+		AuthorityEpoch: 1, VerificationVersion: 1, Delivers: "repository", PullRequests: []engineevent.EngineDeliveryPullRequest{{Repo: repo, Number: 31, TaskID: "build", CarrierIssue: key}}}
 	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPut, path+"/work-record/delivery-set", "architect", set)), http.StatusOK)
 	body := workLedgerBody(revision)
 	body["expected_record_revision"] = 1

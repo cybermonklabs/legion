@@ -18,7 +18,7 @@ func (h *mergeBotRuntime) seedEngineAcceptanceTwin(oldSecondHead string) {
 		h.t.Fatal(err)
 	}
 	if _, err := h.database.Pool.Exec(h.t.Context(), `insert into work_delivery_sets(issue_key,record_revision,verification_version,delivers,pull_requests)
-		values ('ACME-1',1,1,'Two original tasks',jsonb_build_array(
+		values ('ACME-1',1,1,'repository',jsonb_build_array(
 		    jsonb_build_object('repo',$1::text,'number',1,'task_id','first','carrier_issue','ACME-1'),
 		    jsonb_build_object('repo',$1::text,'number',2,'task_id','second','carrier_issue','ACME-1')))`, runtimeRepo); err != nil {
 		h.t.Fatal(err)

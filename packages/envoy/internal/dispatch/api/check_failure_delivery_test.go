@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -40,6 +41,7 @@ func TestACIFailureReachesTheAssignedTesterAndTheHandleInputs(t *testing.T) {
 	}))
 	t.Cleanup(listener.Close)
 	rig.settler.messages.deps.Envoy = envoy.New(listener.URL, envoy.WithAccountTokenFile(testEnvoyAccountTokenFile(t, listener.URL)))
+	runRelayBeside(t, rig.settler.messages)
 	ctx := t.Context()
 	repo := ciJobRepository
 	owner, name, _ := strings.Cut(repo, "/")
@@ -68,6 +70,15 @@ func TestACIFailureReachesTheAssignedTesterAndTheHandleInputs(t *testing.T) {
 	}
 	settled := record(first, 501)
 	wantEvents(t, "CI job failed at the current head", eventsOfCheck(settled, "k3", first), stateWant{"k3", first, "no", "fail"})
+	testwait.Until(t, "the CI failure listener receipt to be persisted", func() (int, bool) {
+		var sent int
+		if err := rig.database.Pool.QueryRow(ctx, `select count(*) from message_deliveries d join messages m on m.id=d.message_id
+			where m.target='session:assigned-tester' and position($1 in m.body)>0
+			and d.envelope_id='ci-failure-taken' and d.session_id='assigned-tester'`, firstLog).Scan(&sent); err != nil {
+			t.Fatal(err)
+		}
+		return sent, sent == 1
+	})
 	select {
 	case sent := <-sends:
 		if sent.TargetSession != "assigned-tester" || !strings.Contains(sent.Message, firstLog) {

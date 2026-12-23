@@ -36,7 +36,7 @@ func TestEngineAcceptancesFollowTheBoundPullRequestHead(t *testing.T) {
 	push(12, second, &now)
 	set := engineevent.EngineDeliverySetRequest{
 		RequestID: uuid.NewString(), RunEpoch: 1, ModeEpoch: 1, ExpectedRevision: revision, AuthorityEpoch: 1, VerificationVersion: 1,
-		Delivers: "Two tasks", PullRequests: []engineevent.EngineDeliveryPullRequest{
+		Delivers: "repository", PullRequests: []engineevent.EngineDeliveryPullRequest{
 			{Repo: repo, Number: 11, TaskID: "backend", CarrierIssue: key},
 			{Repo: repo, Number: 12, TaskID: "frontend", CarrierIssue: key},
 		},
@@ -153,35 +153,60 @@ func TestEngineAcceptancesFollowTheBoundPullRequestHead(t *testing.T) {
 
 func TestFormerHeadAcceptanceDoesNotDisplaceAcceptedWork(t *testing.T) {
 	t.Parallel()
+	for _, order := range []string{"ordinary", "repeated head", "out of order"} {
+		t.Run(order, func(t *testing.T) { testFormerHeadAcceptance(t, order) })
+	}
+}
+
+func testFormerHeadAcceptance(t *testing.T, order string) {
+	t.Helper()
 	rig, caller, key, revision := newWorkLedgerRig(t)
 	path := "/api/v2/issues/" + key
 	const repo = "example/project"
 	const number = 11
 	first, second, third, base := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40), strings.Repeat("d", 40)
 	now := time.Now()
-	pushHead(t, rig.database, repo, number, "", first, key, now)
-	pushHead(t, rig.database, repo, number, first, second, key, now.Add(time.Second))
+	switch order {
+	case "ordinary":
+		pushHead(t, rig.database, repo, number, "", first, key, now)
+		pushHead(t, rig.database, repo, number, first, second, key, now.Add(time.Second))
+	case "repeated head", "out of order":
+		pushHead(t, rig.database, repo, number, "", second, key, now)
+		if order == "repeated head" {
+			pushHead(t, rig.database, repo, number, second, first, key, now.Add(time.Second))
+		}
+		pushHead(t, rig.database, repo, number, first, second, key, now.Add(2*time.Second))
+		if order == "out of order" {
+			pushHead(t, rig.database, repo, number, second, first, key, now.Add(time.Second))
+		}
+	}
 	set := engineevent.EngineDeliverySetRequest{
 		RequestID: uuid.NewString(), RunEpoch: 1, ModeEpoch: 1, ExpectedRevision: revision, AuthorityEpoch: 1, VerificationVersion: 1,
-		Delivers: "Accepted work", PullRequests: []engineevent.EngineDeliveryPullRequest{{Repo: repo, Number: number, TaskID: "build", CarrierIssue: key}},
+		Delivers: "repository", PullRequests: []engineevent.EngineDeliveryPullRequest{{Repo: repo, Number: number, TaskID: "build", CarrierIssue: key}},
 	}
 	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPut, path+"/work-record/delivery-set", "architect", set)), http.StatusOK)
-	accept := func(commit string) {
+	accept := func(commit, want string) string {
 		t.Helper()
 		request := engineevent.EngineAcceptanceRequest{RequestID: uuid.NewString(), RunEpoch: 1, ModeEpoch: 1, ExpectedRevision: revision,
 			AuthorityEpoch: new(int64(1)), TaskID: "build", WorkRound: 1, AcceptedCommit: commit}
-		requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPost, path+"/acceptances", "architect", request)), http.StatusOK)
+		resp := rig.serve(caller.presenting(t, http.MethodPost, path+"/acceptances", "architect", request))
+		requireWorkEngineStatus(t, resp, http.StatusOK)
+		var result engineevent.EngineRequestAcceptanceResult
+		if err := json.Unmarshal(decodeBody[engineevent.EngineHTTPAnswer](t, resp).Result, &result); err != nil || result.EvidenceID == nil || result.Standing != want {
+			t.Fatalf("acceptance of %s: want evidence ID and %s, got %s (%v)", commit, want, resp.Body, err)
+		}
+		return *result.EvidenceID
 	}
-	accept(second)
-	accept(first)
+	currentID := accept(second, "holds")
+	lateID := accept(first, "unread")
 
 	standing := func(want string) {
 		t.Helper()
 		resp := rig.serve(caller.presenting(t, http.MethodGet, path+"/acceptance-standing", "architect", nil))
 		requireWorkEngineStatus(t, resp, http.StatusOK)
 		got := decodeBody[[]engineevent.EngineAcceptanceStanding](t, resp)
-		if len(got) != 1 || got[0].AcceptedCommit == nil || *got[0].AcceptedCommit != second || got[0].Standing != want {
-			t.Errorf("standing must be %s for the most recently current accepted head: %s", want, resp.Body)
+		if len(got) != 1 || got[0].EvidenceID == nil || *got[0].EvidenceID != currentID || got[0].AcceptedCommit == nil || *got[0].AcceptedCommit != second || got[0].Standing != want {
+			t.Errorf("standing must be %s for the accepted work: %s", want, resp.Body)
 		}
 	}
 	checkGate := func(gate *GateReader, head string) {
@@ -193,41 +218,86 @@ func TestFormerHeadAcceptanceDoesNotDisplaceAcceptedWork(t *testing.T) {
 	standing("holds")
 	checkGate(NewGateReader(Deps{Store: rig.database}, nil), second)
 
-	pushHead(t, rig.database, repo, number, second, third, key, now.Add(2*time.Second))
+	pushHead(t, rig.database, repo, number, second, third, key, now.Add(3*time.Second))
 	if _, err := rig.database.Pool.Exec(t.Context(), `update pull_request_heads set base_ref=$1 where repo=$2 and number=$3`, base, repo, number); err != nil {
 		t.Fatal(err)
 	}
-	settle := func(settler *checkStatesSettler) {
+	settle := func(settler *checkStatesSettler) map[string]string {
 		t.Helper()
 		var computed checkStatesComputed
 		if err := settler.prepareEngineCheckStateHooks(t.Context(), key, &computed); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := settler.publish(t.Context(), key, nil, 0, computed); err != nil {
+		written, err := settler.publish(t.Context(), key, nil, 0, computed)
+		if err != nil {
 			t.Fatal(err)
 		}
+		states := make(map[string]string)
+		for _, event := range written {
+			if evidence, ok := event.Engine.(engineevent.EvidenceStandingChangedEngine); ok {
+				states[evidence.Payload.EvidenceID] = evidence.Payload.Standing
+			}
+		}
+		return states
 	}
 	deps := Deps{Store: rig.database, Events: events.NewBroker()}
 	withoutWorker := newCheckStatesSettler(&server{deps: deps}, nil, checkStatesSchedule{}, checkStatesHooks{})
 	settle(withoutWorker)
+	if ok, err := withoutWorker.standing.acceptanceAt(t.Context(), key, third, repo, base, number, "work"); err == nil || ok {
+		t.Errorf("merge gate accepted an unclassified head: %t (%v)", ok, err)
+	}
 	standing("unread")
 
 	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in conflicts.ForwardMergeRequest
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Repo != repo || in.Base != base ||
-			len(in.Pairs) != 1 || in.Pairs[0].To != third || (in.Pairs[0].From != first && in.Pairs[0].From != second) {
+			len(in.Pairs) == 0 {
 			t.Errorf("unexpected carry request: %+v (%v)", in, err)
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(conflicts.ForwardMergeResponse{Answers: []conflicts.ForwardMergeAnswer{{
-			Pair: in.Pairs[0], BaseMergesOnly: in.Pairs[0].From == second, ConflictMerges: []string{},
-		}}})
+		var answers []conflicts.ForwardMergeAnswer
+		for _, pair := range in.Pairs {
+			if pair.To != third || (pair.From != first && pair.From != second) {
+				t.Errorf("unexpected carry pair: %+v", pair)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			answers = append(answers, conflicts.ForwardMergeAnswer{Pair: pair, BaseMergesOnly: pair.From == second, ConflictMerges: []string{}})
+		}
+		_ = json.NewEncoder(w).Encode(conflicts.ForwardMergeResponse{Answers: answers})
 	}))
 	t.Cleanup(worker.Close)
 	deps.ConflictWorker = conflicts.NewClient(worker.URL, nil)
 	settler := newCheckStatesSettler(&server{deps: deps}, nil, checkStatesSchedule{}, checkStatesHooks{})
 	settler.standing.contents = map[string]gateContentsToken{repo: {value: "test-only-fixture", expires: now.Add(time.Hour)}}
+	settled := settle(settler)
+	for id, want := range map[string]string{currentID: "holds", lateID: "stale"} {
+		var stored string
+		err := rig.database.Pool.QueryRow(t.Context(), `select standing from work_acceptance_receipts where evidence_id=$1`, id).Scan(&stored)
+		if err != nil || stored != want || settled[id] != want {
+			t.Errorf("receipt %s: want persisted and published %s, got row=%q event=%q (%v)", id, want, stored, settled[id], err)
+		}
+	}
+	standing("holds")
+	checkGate(settler.standing, third)
+	finalized := now.Add(4 * time.Second)
+	if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, deps.Events, delivery.PullRequestHead{
+		Repo: repo, Number: number, HeadSHA: third, HeadRef: "legion/work", BaseRef: base, State: "merged",
+		IssueKey: &key, AttributionSource: "title", AttributionComplete: true, MergeCommitSHA: strings.Repeat("e", 40),
+		EventAt: &finalized, MergedAt: &finalized, FromEvent: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var head, state string
+	var former int
+	if err := rig.database.Pool.QueryRow(t.Context(), `select head_sha,state,
+		(select count(*) from pull_request_former_heads f where f.repo=h.repo and f.number=h.number)
+		from pull_request_heads h where h.repo=$1 and h.number=$2`, repo, number).Scan(&head, &state, &former); err != nil ||
+		head != third || state != "merged" || former != 0 {
+		t.Fatalf("finalization did not keep H3 and remove former heads: %s %s %d (%v)", head, state, former, err)
+	}
+	standing("holds")
 	settle(settler)
 	standing("holds")
 	checkGate(settler.standing, third)

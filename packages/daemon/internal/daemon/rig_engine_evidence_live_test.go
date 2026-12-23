@@ -142,7 +142,7 @@ func testEngineEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	set := engineevent.EngineDeliverySetRequest{RequestID: uuid.NewString(), RunEpoch: 1, ModeEpoch: 1, ExpectedRevision: revision, AuthorityEpoch: 1,
-		VerificationVersion: 1, Delivers: "Independent PRs", PullRequests: []engineevent.EngineDeliveryPullRequest{
+		VerificationVersion: 1, Delivers: "repository", PullRequests: []engineevent.EngineDeliveryPullRequest{
 			{Repo: repo, Number: 41, TaskID: "first", CarrierIssue: key}, {Repo: repo, Number: 42, TaskID: "sibling", CarrierIssue: key},
 		}}
 	send(http.MethodPut, path+"/work-record/delivery-set", set, architect)
