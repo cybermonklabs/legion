@@ -45,8 +45,15 @@ class Store:
         proc = subprocess.run(['gcloud', 'storage', 'cat', uri], capture_output=True, timeout=120, check=False)
         if proc.returncode == 0:
             return proc.stdout
-        if not proc.stdout and proc.stderr.strip() == b'ERROR: (gcloud.storage.cat) One or more URLs matched no objects.':
-            return None
+        if proc.returncode == 1 and not proc.stdout:
+            error = proc.stderr.strip()
+            if error == b'ERROR: (gcloud.storage.cat) One or more URLs matched no objects.':
+                return None
+            if error.splitlines() == [
+                b'ERROR: (gcloud.storage.cat) The following URLs matched no objects or files:',
+                uri.encode(),
+            ]:
+                return None
         raise SourceError('read of protected weekly object failed')
 
     def create(self, name, data):

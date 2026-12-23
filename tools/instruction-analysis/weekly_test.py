@@ -180,6 +180,27 @@ class WeeklyCommandTest(unittest.TestCase):
         self.assertEqual(result, {})
         self.assertEqual(coverage['k']['second_definite'], 1)
 
+    def test_uncreated_cloud_object_is_missing_but_access_error_is_not(self):
+        from sources import SourceError
+        from weekly_store import Store
+
+        root = 'gs://weekly-fixture/results'
+        uri = root + '/inputs.json'
+        command = ['gcloud', 'storage', 'cat', uri]
+        missing_header = b'ERROR: (gcloud.storage.cat) The following URLs matched no objects or files:\n'
+        with patch('weekly_store.subprocess.run') as run:
+            run.return_value = subprocess.CompletedProcess(command, 1, b'', missing_header + uri.encode() + b'\n')
+            self.assertIsNone(Store(root).read('inputs.json'))
+            run.assert_called_once_with(command, capture_output=True, timeout=120, check=False)
+            for stderr in (
+                missing_header + b'gs://another-bucket/other.json\n',
+                b'ERROR: (gcloud.storage.cat) HTTPError 403: Access denied.\n',
+            ):
+                with self.subTest(stderr=stderr):
+                    run.return_value = subprocess.CompletedProcess(command, 1, b'', stderr)
+                    with self.assertRaisesRegex(SourceError, 'read of protected weekly object failed'):
+                        Store(root).read('inputs.json')
+
     def test_weekly_passage_probe_uses_the_fenced_gateway_and_never_inserts(self):
         from weekly_job import _transcript_status
 
