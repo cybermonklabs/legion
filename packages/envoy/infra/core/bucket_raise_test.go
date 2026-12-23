@@ -61,7 +61,7 @@ func TestListenerPermissionsRaiseABucketOnACluster(t *testing.T) {
 	_, err = bus.EnsureKeyValue(t.Context(), listener, listenerJS, bucket(3))
 	require.NoError(t, err, "a client holding ListenerPermissions could not raise the bucket")
 	testnats.AwaitStreamCopies(t, adminJS, bucketStream, 3)
-	require.NoError(t, listener.Flush())
+	require.NoError(t, listener.FlushWithContext(testnats.Context(t)))
 	select {
 	case err := <-listenerErrs:
 		t.Fatalf("the server refused the listener's grant something: %v", err)
