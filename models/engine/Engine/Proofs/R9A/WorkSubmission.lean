@@ -40,7 +40,7 @@ private theorem noWorkMove {s t : Fleet.State} {p event} (move : Fleet.Step s p 
         have distinct : j ≠ id := fun eq => other (congrArg some eq.symm)
         refine ⟨?_, rfl⟩
         change put _ id (some duty) j = _
-        rw [put, ite_eq_right distinct]
+        rw [put, ite_eq_right distinct] <;> rfl
     case execute =>
       expose_names
       refine ⟨?_, ?_⟩
@@ -50,8 +50,8 @@ private theorem noWorkMove {s t : Fleet.State} {p event} (move : Fleet.Step s p 
         change some id ≠ some j at other
         have distinct : j ≠ id := fun eq => other (congrArg some eq.symm)
         refine ⟨rfl, ?_⟩
-        change put _ id (some .committed) j = _
-        rw [put, ite_eq_right distinct]
+        change put _ id (some WorkReply.committed) j = _
+        rw [put, ite_eq_right distinct] <;> rfl
     case replay =>
       expose_names
       refine ⟨?_, ?_⟩
@@ -61,8 +61,8 @@ private theorem noWorkMove {s t : Fleet.State} {p event} (move : Fleet.Step s p 
         change some id ≠ some j at other
         have distinct : j ≠ id := fun eq => other (congrArg some eq.symm)
         refine ⟨rfl, ?_⟩
-        change put _ id (some .committed) j = _
-        rw [put, ite_eq_right distinct]
+        change put _ id (some WorkReply.committed) j = _
+        rw [put, ite_eq_right distinct] <;> rfl
     case refuse =>
       expose_names
       refine ⟨?_, ?_⟩
@@ -72,8 +72,8 @@ private theorem noWorkMove {s t : Fleet.State} {p event} (move : Fleet.Step s p 
         change some id ≠ some j at other
         have distinct : j ≠ id := fun eq => other (congrArg some eq.symm)
         refine ⟨rfl, ?_⟩
-        change put _ id (some .preconditionFailed) j = _
-        rw [put, ite_eq_right distinct]
+        change put _ id (some WorkReply.preconditionFailed) j = _
+        rw [put, ite_eq_right distinct] <;> rfl
     case rejectDecision =>
       expose_names
       refine ⟨?_, ?_⟩
@@ -83,8 +83,8 @@ private theorem noWorkMove {s t : Fleet.State} {p event} (move : Fleet.Step s p 
         change some transport ≠ some j at other
         have distinct : j ≠ transport := fun eq => other (congrArg some eq.symm)
         refine ⟨rfl, ?_⟩
-        change put _ transport (some .preconditionFailed) j = _
-        rw [put, ite_eq_right distinct]
+        change put _ transport (some WorkReply.preconditionFailed) j = _
+        rw [put, ite_eq_right distinct] <;> rfl
 
 private theorem timedWorkFrame {s t : TimedFleet.State} {p event} (step : TimedFleet.Step s p event t) :
     WorkFrame s.fleet t.fleet (some event) := by

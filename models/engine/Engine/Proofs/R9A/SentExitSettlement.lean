@@ -12,29 +12,33 @@ open Engine.V6 TimedFleet
 private theorem configuredConnectedLabel {s t : RuleRunner.State} {p e id limits}
     (cfg : s.native.limits = some limits) (move : RuleRunner.Step Original s p e t)
     (label : timedEvent e = some (.connected id)) : e = .acceptReady id ∨ e = .recoverReady id := by
+  have noPlain {next : RuleRunner.State} {owner : Part} (taken : RuleRunner.Step Original s owner (.fleet (.connected id)) next) :
+      False := by
+    cases taken <;>
+      obtain ⟨t, gate⟩ : ∃ t, Original.permitsNativeFleet s (.connected id) t := ⟨_, by assumption⟩ <;>
+      exact (show Original.allowsNormal s.native ∧ False by
+        simpa only [RuleRunner.Rules.permitsNativeFleet, cfg] using gate).2
+  have noGap {next : RuleRunner.State} {owner : Part} (taken : RuleRunner.Step Original s owner (.gap (.fleet (.connected id))) next) :
+      False := by
+    cases taken
+    obtain ⟨t, gate⟩ : ∃ t, Original.permitsNativeGap s (.fleet (.connected id)) t := ⟨_, by assumption⟩
+    exact (show Original.allowsNormal s.native ∧ False by
+      simpa only [RuleRunner.Rules.permitsNativeGap, RuleRunner.Rules.permitsNativeFleet, cfg] using gate).2
   cases e <;> try contradiction
   case fleet e =>
     cases Option.some.inj label
-    cases move <;> first
-    | have gate : Original.permitsNativeFleet s (.connected id) _ := by assumption
-      have none : Original.allowsNormal s.native ∧ False := by
-        simpa only [RuleRunner.Rules.permitsNativeFleet, cfg] using gate
-      exact none.2.elim
-    | cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
+    exact (noPlain move).elim
   case gap e =>
     cases e <;> try contradiction
     cases Option.some.inj label
-    cases move
-    case gap =>
-      have gate : Original.permitsNativeGap s (.fleet (.connected id)) _ := by assumption
-      have none : Original.allowsNormal s.native ∧ False := by
-        simpa only [RuleRunner.Rules.permitsNativeGap, RuleRunner.Rules.permitsNativeFleet, cfg] using gate
-      exact none.2.elim
-    case gapDropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
+    exact (noGap move).elim
   case acceptReady other => exact Or.inl (congrArg RuleRunner.Event.acceptReady (TimedFleet.Event.connected.inj (Option.some.inj label)))
   case recoverReady other => exact Or.inr (congrArg RuleRunner.Event.recoverReady (TimedFleet.Event.connected.inj (Option.some.inj label)))
   case dutyInput duty attempt => cases duty <;> cases label
-  case duties e => cases e <;> try cases label; cases ‹NativeDuties.Duty› <;> cases label
+  case duties e =>
+    cases e with
+    | delivery duty attempt => cases duty <;> cases label
+    | _ => cases label
   case eligibility => simp [timedEvent, RuleRunner.Event.capturedFleet, RuleRunner.EligibilityVerdict.event] at label
 
 private theorem timeoutRequiresSent {s t : RuleRunner.State} {p e id limits}
@@ -55,12 +59,24 @@ private theorem timeoutRequiresSent {s t : RuleRunner.State} {p e id limits}
     case gap =>
       obtain ⟨next, gate⟩ : ∃ next, Original.permitsNativeGap s (.fleet (.timeout id)) next := ⟨_, by assumption⟩
       exact sent (by simpa only [RuleRunner.Rules.permitsNativeGap, cfg] using gate)
-    case gapDropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
   case acceptReady => cases label
   case recoverReady => cases label
   case dutyInput duty attempt => cases duty <;> cases label
-  case duties e => cases e <;> try cases label; cases ‹NativeDuties.Duty› <;> cases label
+  case duties e =>
+    cases e with
+    | delivery duty attempt => cases duty <;> cases label
+    | _ => cases label
   case eligibility => simp [timedEvent, RuleRunner.Event.capturedFleet, RuleRunner.EligibilityVerdict.event] at label
+
+private theorem readyHandlerHasSent {rules : Rules} {s t : RuleRunner.State} {p e id}
+    (step : RuleRunner.Step rules s p e t) (exact : e = .acceptReady id ∨ e = .recoverReady id) :
+    s.fleet.sent id = some () := by
+  rcases exact with rfl | rfl
+  · cases step
+    assumption
+  · cases step
+    expose_names
+    exact live.2.1
 
 private theorem originalStepForTimedLabel (r : Runner Original) (n : Nat) {label : TimedFleet.Event}
     (seen : Seen r n label) : RuleRunner.Step Original (r.state n) (r.owner n) (r.event n) (r.state (n + 1)) := by
@@ -85,15 +101,7 @@ theorem unsentPendingExactExitSettles (r : Runner Original) (input : InputTrace)
     rcases exit with ⟨e, label, exact⟩ | expired | older | ⟨stop, applied, retires⟩ | ⟨issue, cancelled⟩
     · rcases exact with rfl | rfl | rfl | rfl
       · have handler := configuredConnectedLabel ((r.configurationIsImmutable n).trans cfg) (originalStepForTimedLabel r n label) label
-        rcases handler with accepted | recovered
-        · have step := r.nativeStepAt n _ accepted (by intro _ no; cases no)
-          cases step
-          have sent : (timed (r.state n)).sent id = some () := by assumption
-          cases neverSent.symm.trans sent
-        · have step := r.nativeStepAt n _ recovered (by intro _ no; cases no)
-          cases step
-          expose_names
-          cases neverSent.symm.trans live.2.1
+        cases neverSent.symm.trans (readyHandlerHasSent (originalStepForTimedLabel r n label) handler)
       · cases neverSent.symm.trans (timeoutRequiresSent ((r.configurationIsImmutable n).trans cfg)
           (originalStepForTimedLabel r n label) label)
       · cases neverSent.symm.trans (runtimeRefusalWasSent r n id label)

@@ -34,7 +34,7 @@ theorem architectFailureProgress (r : Runner Original) (input : InputTrace) (boo
           intro ended
           simp_all
         exact same ((liveArchitectUnique r input boot cfg n id other key ⟨key, .architect, .pending⟩ a
-          pending foundBefore rfl keyed rfl role (by decide) neqPhase).symm)
+          pending foundBefore rfl keyed rfl role (by intro eq; cases eq) neqPhase).symm)
   · rw [runsNotExhausted r boot (n+1)]
     exact List.not_mem_nil
 

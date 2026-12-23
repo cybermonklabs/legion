@@ -42,8 +42,8 @@ theorem persistentUnsentFenceSettles (r : Runner Original) (input : InputTrace) 
     (drain : ∀ m ≥ n, (∃ old target, ((r.state m).native.drain.ledger (timed (r.state m)) ticket.key.issue).phase =
       .draining old target) ∧ ((r.state m).native.drain.ledger (timed (r.state m)) ticket.key.issue).epoch = epoch)
     (openRow : ∀ m ≥ n, NativeDrain.Uncommitted (r.state m).native.drain ticket.key.issue (.start, id) effect)
-    (authorization : ∀ m ≥ n, (r.state m).native.drain.rows ticket.key.issue |>.startCancellation id = none ∨
-      (r.state m).native.drain.rows ticket.key.issue |>.startCancellation id = some epoch)
+    (authorization : ∀ m ≥ n, ((r.state m).native.drain.rows ticket.key.issue).startCancellation id = none ∨
+      ((r.state m).native.drain.rows ticket.key.issue).startCancellation id = some epoch)
     (retain : ∀ k m, n ≤ k → k ≤ m →
       ((r.state k).native.drain.rows ticket.key.issue).startCancellation id = some epoch →
       ((r.state m).native.drain.rows ticket.key.issue).startCancellation id = some epoch) :
