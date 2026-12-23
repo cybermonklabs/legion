@@ -1,4 +1,5 @@
 import Engine.RuleRunner
+import Engine.DeparturePrefix
 
 namespace Engine.V7.RuleRunner.DutyDrainControl
 
@@ -449,6 +450,85 @@ theorem proposedCarryStopsWithoutSuccessor (merge : OpaqueMerge.State) :
     finish {} (stopped merge) stoppedChild rfl rfl (stoppedAt merge) rfl
       (show Process.running ≠ .crashed by decide) rfl rfl rfl (noSlot _ rfl) (Or.inr (Or.inr (stoppedCoverage merge))),
     finalize.1, finalize.2⟩
+
+private abbrev nudgeLabel : TimedFleet.Event := .base (.engine (.engine (.nudgeArchitect 4)))
+
+private theorem quietNudge {s : State} (owed : OwedRecord)
+    (stored : (NativeDuties.world s.fleet).dispatch.obligations 4 = some owed)
+    (pending : (NativeDuties.world s.fleet).dispatch.decided 4 = none)
+    (fresh : (NativeDuties.world s.fleet).daemon.nudged 4 = none)
+    (running : (NativeDuties.world s.fleet).daemon.attempts 3 =
+      some ⟨owed.key, .architect, .running⟩)
+    (due : owed.deadline ≤ s.fleet.now)
+    (untracked : s.gap = none) (unattached : s.modeIssue = none)
+    (permitted : ∀ t, Rules.permitsNativeFleet {} s nudgeLabel t) :
+    ∃ t, Step {} s .daemon (.fleet nudgeLabel) t ∧
+      (NativeDuties.world t.fleet).daemon.nudged 4 = some s.fleet.now := by
+  let w := NativeDuties.world s.fleet
+  let after := { w with daemon := { w.daemon with nudged := put w.daemon.nudged 4 (some s.fleet.now) } }
+  let next := { s.fleet.fleet with engine := { s.fleet.fleet.engine with world := after } }
+  let t := s.fleet.afterBase (.engine (.engine (.nudgeArchitect 4))) next
+  have move : TimedFleet.Step s.fleet .daemon nudgeLabel t :=
+    .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _
+      (.nudgeArchitect _ 4 s.fleet.now owed 3 stored pending due fresh running) rfl) trivial trivial)
+      trivial trivial
+  have keep : s.keepsMode t := by
+    intro i bound
+    rw [unattached] at bound
+    cases bound
+  have drain : Rules.permitsDrainFleet {} s nudgeLabel t := by
+    unfold Rules.permitsDrainFleet
+    split
+    · trivial
+    · refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+      · rintro _ ⟨kind, _⟩ _ impossible
+        cases kind <;> cases impossible
+      · rintro _ ⟨kind, _⟩ impossible
+        cases kind <;> cases impossible
+  exact ⟨_, .fleet s (.native move) (State.keepsModeAtOfKeepsMode keep)
+    untracked trivial (Or.inl rfl) (permitted t) drain, by simp [t, next, after, put]⟩
+
+private theorem reachablePrefix (merge : OpaqueMerge.State) (n : Nat) (beforeEnd : n ≤ 10) :
+    Path {} (Contracts.Proofs.R9.dutyDepartureState merge 0) (Contracts.Proofs.R9.dutyDepartureState merge n) := by
+  induction n with
+  | zero => exact .initial
+  | succ n ih =>
+    have edge := Contracts.Proofs.R9.dutyDeparturePrefixEdge merge n (by omega)
+    exact .next (ih (by omega)) edge.1
+
+private def stepTarget {s t : State} {p : Part} {e : Event} (_ : Step {} s p e t) : State := t
+
+/-- The old runner can nudge a fenced duty even though the same live reader
+has lost native ownership. Both branches use the same boot-reachable debt. -/
+theorem postFenceNudgeBeforeGuard (merge : OpaqueMerge.State) :
+    ∃ due fenced activeNudge fencedNudge : State,
+      Path {} (grantLaunchState merge 0) due ∧
+      Step {} due .dispatch (.drain (.fence 0 .a1)) fenced ∧
+      Step {} due .daemon (.fleet nudgeLabel) activeNudge ∧
+      Step {} fenced .daemon (.fleet nudgeLabel) fencedNudge ∧
+      (NativeDuties.world fenced.fleet).daemon.nudged 4 = none ∧
+      (NativeDuties.world fencedNudge.fleet).daemon.nudged 4 = some 1 := by
+  let s := Contracts.Proofs.R9.dutyDepartureState merge 10
+  have tick := Step.fleet (rules := {}) s (.native (.tick s.fleet))
+    (State.keepsModeAtOfKeepsMode (by intro _ h; cases h)) rfl trivial
+    (Or.inr trivial) ⟨trivial, trivial⟩
+    ⟨fun _ x found => ⟨x, found, rfl, rfl⟩,
+      fun _ ⟨kind, _⟩ _ no => by cases kind <;> cases no,
+      fun _ ⟨kind, _⟩ no => by cases kind <;> cases no⟩
+  let due := stepTarget tick
+  let issue := ((NativeDuties.world due.fleet).dispatch.issues 0).getD row
+  have fence := Step.drain (rules := {}) due rfl
+    (.fence _ _ 0 issue .a2 .a1 rfl (by decide) rfl rfl rfl (by decide))
+    (by intro _ h; cases h)
+  let fenced := stepTarget fence
+  obtain ⟨active, activeStep, _⟩ := quietNudge (s := due) ⟨key, 0, 1⟩
+    rfl rfl rfl rfl (by decide) rfl rfl fun _ => ⟨trivial, trivial⟩
+  obtain ⟨later, laterStep, wrote⟩ := quietNudge (s := fenced) ⟨key, 0, 1⟩
+    rfl rfl rfl rfl (by decide) rfl rfl fun _ => ⟨trivial, trivial⟩
+  exact ⟨due, fenced, active, later, .next (reachablePrefix merge 10 (by decide)) tick,
+    fence, activeStep, laterStep, rfl, wrote⟩
+
+#print axioms postFenceNudgeBeforeGuard
 
 #print axioms proposedCarryStopsWithoutSuccessor
 #print axioms staleReaderDoesNotConsumeCarriedDuty
