@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -51,8 +52,8 @@ func TestClickHouseDurableIsCreatedOnceWithEveryDeclaredFilter(t *testing.T) {
 	logs := captureLogs()
 	client := startClickHouseOwner(t, logs)
 	declared := slices.Sorted(slices.Values(ClickHouseFilters()))
-	if len(declared) != 5 {
-		t.Fatalf("the declaration holds %d filters %v, want the five", len(declared), declared)
+	if len(declared) != 6 {
+		t.Fatalf("the declaration holds %d filters %v, want the six", len(declared), declared)
 	}
 	if err := client.EnsureClickHouseDurable(t.Context()); err != nil {
 		t.Fatalf("ensure the durable: %v", err)
@@ -73,6 +74,57 @@ func TestClickHouseDurableIsCreatedOnceWithEveryDeclaredFilter(t *testing.T) {
 	}
 	if warned := logs.recordsWithMsg(t, "ClickHouse's durable differs from this build's declaration and is left as it is"); len(warned) != 0 {
 		t.Fatalf("the durable this build created was logged as differing: %v", warned)
+	}
+}
+
+// A github_rate message a program publishes (PublishGithubRate) reaches ClickHouse's durable: the
+// stream carries notifications.envoy.github_rate.> and the durable's filters take it, and the
+// copy it hands over carries the message id, the envelope's source_event_id, as its Nats-Msg-Id.
+// The control is a durable of the same declaration less that one filter, which the same message
+// does not reach.
+func TestAGithubRateMessageReachesClickHousesDurable(t *testing.T) {
+	t.Parallel()
+	client := startClickHouseOwner(t, captureLogs())
+	if err := client.EnsureClickHouseDurable(t.Context()); err != nil {
+		t.Fatalf("ensure the durable: %v", err)
+	}
+	const without = "clickhouse-without-github-rate"
+	control := ClickHouseDurableConfig()
+	control.Durable = without
+	control.FilterSubjects = slices.DeleteFunc(control.FilterSubjects, func(filter string) bool {
+		return filter == contracts.GithubRateTopicPrefix+">"
+	})
+	if len(control.FilterSubjects) != len(ClickHouseFilters())-1 {
+		t.Fatalf("the control's filters %v hold no fewer than the declaration's %v", control.FilterSubjects, ClickHouseFilters())
+	}
+	if _, err := client.JS().AddConsumer(Stream, &control); err != nil {
+		t.Fatalf("create the control durable: %v", err)
+	}
+	const id = "github-rate.dispatch.d.p/1.1.none.dispatch.1"
+	item := contracts.GithubRateEnvelope("dispatch", id, contracts.GithubRateSubject(contracts.GithubRateScopeNone, "dispatch", ""),
+		contracts.GithubRateSummary("dispatch", contracts.GithubRateScopeNone, "dispatch", 1, 0, 0), []byte(`{}`))
+	if _, err := client.PublishGithubRate(t.Context(), item); err != nil {
+		t.Fatalf("publish the github_rate message: %v", err)
+	}
+	for durable, want := range map[string]uint64{ClickHouseDurable: 1, without: 0} {
+		info, err := client.JS().ConsumerInfo(Stream, durable)
+		if err != nil {
+			t.Fatalf("read %s: %v", durable, err)
+		}
+		if info.NumPending != want {
+			t.Errorf("%s holds %d pending messages, want %d", durable, info.NumPending, want)
+		}
+	}
+	subscription, err := client.JS().PullSubscribe("", ClickHouseDurable, nats.Bind(Stream, ClickHouseDurable))
+	if err != nil {
+		t.Fatalf("bind the durable: %v", err)
+	}
+	messages, err := subscription.Fetch(1, nats.Context(t.Context()))
+	if err != nil || len(messages) != 1 {
+		t.Fatalf("fetch from the durable: %d messages, %v", len(messages), err)
+	}
+	if got := messages[0]; got.Subject != item.Topic || got.Header.Get(nats.MsgIdHdr) != id {
+		t.Fatalf("the durable handed over %s with Nats-Msg-Id %q, want %s with %q", got.Subject, got.Header.Get(nats.MsgIdHdr), item.Topic, id)
 	}
 }
 

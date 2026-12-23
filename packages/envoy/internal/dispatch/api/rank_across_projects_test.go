@@ -23,32 +23,40 @@ import (
 
 func TestRankAcrossProjects(t *testing.T) {
 	t.Parallel()
-	t.Run("a", testCrossRankConcurrentGap)
-	t.Run("b", testCrossRankEqualRun)
-	t.Run("c", testCrossRankOwnLock)
-	t.Run("d", testCrossRankProjectOrders)
-	t.Run("e", testCrossRankEvents)
-	t.Run("f", testCrossRankScalePlan)
-	t.Run("g", testCrossRankOneNeighbour)
-	t.Run("h", testCrossRankRestarts)
-	t.Run("i", testCrossRankWaitsForCreate)
-	t.Run("j", testCrossRankLists)
-	t.Run("k", testCrossRankCollidingKeys)
-	t.Run("l", testCrossRankHiddenRun)
-	t.Run("m", testCrossRankEarlierProcess)
-	t.Run("n", testCrossRankContention)
-	t.Run("o", testCrossRankOwnPrivateProject)
-	t.Run("p", testCrossRankKeyCollation)
-	t.Run("equal run versus a same-project move", testCrossRankEqualVersusOrdinary)
-	t.Run("equal run stays visible to incremental reads after a lock wait", testCrossRankUpdatedSince)
-	t.Run("equal move with a parent change versus a dependency write", func(t *testing.T) {
+	// Each case opens its own database and server. The lock witnesses need no state
+	// from a neighboring case, so they do not wait for the scale fixture or for each other.
+	run := func(name string, check func(*testing.T)) {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			check(t)
+		})
+	}
+	run("a", testCrossRankConcurrentGap)
+	run("b", testCrossRankEqualRun)
+	run("c", testCrossRankOwnLock)
+	run("d", testCrossRankProjectOrders)
+	run("e", testCrossRankEvents)
+	run("f", testCrossRankScalePlan)
+	run("g", testCrossRankOneNeighbour)
+	run("h", testCrossRankRestarts)
+	run("i", testCrossRankWaitsForCreate)
+	run("j", testCrossRankLists)
+	run("k", testCrossRankCollidingKeys)
+	run("l", testCrossRankHiddenRun)
+	run("m", testCrossRankEarlierProcess)
+	run("n", testCrossRankContention)
+	run("o", testCrossRankOwnPrivateProject)
+	run("p", testCrossRankKeyCollation)
+	run("equal run versus a same-project move", testCrossRankEqualVersusOrdinary)
+	run("equal run stays visible to incremental reads after a lock wait", testCrossRankUpdatedSince)
+	run("equal move with a parent change versus a dependency write", func(t *testing.T) {
 		testCrossRankEqualVersusDependencyWrite(t, "parent")
 	})
-	t.Run("equal move with a priority change versus a dependency write", func(t *testing.T) {
+	run("equal move with a priority change versus a dependency write", func(t *testing.T) {
 		testCrossRankEqualVersusDependencyWrite(t, "priority")
 	})
-	t.Run("equal move lock order", testCrossRankEqualMoveLockOrder)
-	t.Run("a move naming one neighbour holds the issue on its other side", testCrossRankLoneNeighbourVersusEqualRun)
+	run("equal move lock order", testCrossRankEqualMoveLockOrder)
+	run("a move naming one neighbour holds the issue on its other side", testCrossRankLoneNeighbourVersusEqualRun)
 }
 
 // (a) Two moves at once, of two projects, into the gap between two issues of a third: both are

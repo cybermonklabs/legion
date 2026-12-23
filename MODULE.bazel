@@ -212,6 +212,21 @@ ci_tools_archive(
     strip_prefix = "nats-server-v{version}-linux-arm64",
 )
 
+# The exporter used by the clustered NATS hub live tests.
+ci_tools_archive(
+    name = "prometheus_nats_exporter_linux_amd64",
+    build_file_content = 'exports_files(["prometheus-nats-exporter"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "prometheus-nats-exporter",
+)
+
+ci_tools_archive(
+    name = "prometheus_nats_exporter_linux_arm64",
+    build_file_content = 'exports_files(["prometheus-nats-exporter"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "prometheus-nats-exporter-aarch64",
+)
+
 ci_tools_archive(
     name = "jj_linux_amd64",
     build_file_content = 'exports_files(["jj"])',
@@ -491,6 +506,39 @@ ci_tools_archive(
     ci_tools = "//:.github/ci-tools.yaml",
     output = "rust-evaluator-v{version}",
     row = "quint-evaluator-aarch64",
+)
+
+# Apalache is architecture-independent; the JVM used by the model comes from the matching host.
+ci_tools_archive(
+    name = "apalache_linux_amd64",
+    build_file_content = 'filegroup(name = "dist", srcs = glob(["apalache-dist-{version}/**"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    output = "apalache-dist-{version}",
+    row = "apalache",
+)
+
+ci_tools_archive(
+    name = "apalache_linux_arm64",
+    build_file_content = 'filegroup(name = "dist", srcs = glob(["apalache-dist-{version}/**"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    output = "apalache-dist-{version}",
+    row = "apalache",
+)
+
+ci_tools_archive(
+    name = "temurin_jre_linux_amd64",
+    build_file_content = 'exports_files(["release"])\nfilegroup(name = "jre", srcs = glob(["**"], exclude = ["BUILD.bazel", "ci_tools_row.txt"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "temurin-jre",
+    strip_prefix = "jdk-{version}+2-jre",
+)
+
+ci_tools_archive(
+    name = "temurin_jre_linux_arm64",
+    build_file_content = 'exports_files(["release"])\nfilegroup(name = "jre", srcs = glob(["**"], exclude = ["BUILD.bazel", "ci_tools_row.txt"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "temurin-jre-aarch64",
+    strip_prefix = "jdk-{version}+2-jre",
 )
 
 ci_tools_archive(
@@ -1010,6 +1058,15 @@ registry_inputs = use_repo_rule("//tools/moves/registry:inputs.bzl", "registry_i
 
 registry_inputs(name = "registry_inputs")
 
+# The paths the checkout's git index tracks, with their modes and link targets
+# (bazel/tracked_files.bzl), which the source_tree_tracked tool (bazel/tools/defs.bzl) makes the
+# index of a test's declared tree, so a check over every tracked file runs in the sandbox. Bazel
+# fetches it again when the index changes or a directory holding a tracked path gains or loses an
+# entry; the listing leaves out a path with nothing at it, such as an uncommitted removal.
+tracked_files = use_repo_rule("//bazel:tracked_files.bzl", "tracked_files")
+
+tracked_files(name = "tracked_files")
+
 # Ubuntu 24.04's tmux with its pinned libevent, libtinfo and libutempter packages.
 deb_package(
     name = "tmux",
@@ -1028,6 +1085,12 @@ alpine_tools(
 alpine_tools(
     name = "alpine_tools_linux_arm64",
     arch = "aarch64",
+)
+
+deb_package(
+    name = "zsh",
+    executables = {"zsh": "bin/zsh"},
+    package = "zsh",
 )
 
 # The commits of the earlier Dispatch builds the two-build tests run beside this tree, as

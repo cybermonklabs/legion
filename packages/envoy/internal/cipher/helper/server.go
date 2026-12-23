@@ -55,11 +55,11 @@ type Server struct {
 	Clock clock.Clock
 	// ExchangeBound replaces DefaultExchangeBound for each connection's exchange (see
 	// DefaultExchangeBound for what it covers); zero, which cmd/cipher-helper leaves it, means
-	// DefaultExchangeBound (5 s). A broker-call op's connection takes the deadline brokerCall
-	// sets once its request is read, whatever this field is. A wall-clock test rig sets it to
-	// the shared test give-up span before serving, so a client held between connect and write
-	// does not lose its call. A rig on a fake leaves it zero, since no stall of the host moves
-	// the fake.
+	// DefaultExchangeBound (5 s), and a bound over maxExchangeBound (an hour) counts as that hour.
+	// A broker-call op's connection takes the deadline brokerCall sets once its request is read,
+	// whatever this field is. A wall-clock test rig sets it to the shared test give-up span before
+	// serving, so a client held between connect and write does not lose its call. A rig on a fake
+	// leaves it zero, since no stall of the host moves the fake.
 	ExchangeBound time.Duration
 	// calls counts the connections Serve accepted that may still owe a broker call's answer, and
 	// pending is the same count as a number, for the "connections" attribute of the line Serve
@@ -107,7 +107,7 @@ func (s *Server) clock() clock.Clock {
 
 func (s *Server) exchangeBound() time.Duration {
 	if s.ExchangeBound > 0 {
-		return s.ExchangeBound
+		return min(s.ExchangeBound, maxExchangeBound)
 	}
 	return DefaultExchangeBound
 }
@@ -228,6 +228,11 @@ func (s *Server) handle(ctx context.Context, conn *net.UnixConn) {
 	switch req.Op {
 	case "register":
 		// A new session keeps its pidfd; every other path closes it before returning.
+		if req.WaitSeconds < 0 || int64(req.WaitSeconds) > MaxWaitSeconds {
+			peer.Close()
+			resp = Response{Code: CodeBadRequest, Error: fmt.Sprintf("wait_seconds is out of range: a register waits 0 to %d seconds", MaxWaitSeconds)}
+			break
+		}
 		wait := time.Duration(req.WaitSeconds) * time.Second
 		if wait > 0 {
 			deadline.set(wait + s.exchangeBound())
