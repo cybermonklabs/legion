@@ -8,7 +8,7 @@ namespace Engine.V7.Contracts.Proofs.R9BSilent
 open Engine.V6 TimedFleet
 open OpaqueModeDrain (Mode)
 
-private def originalDebt (entry : NativeDutyDrain.InheritedWorkerNudge) : NativeDutyDrain.Debt :=
+def originalDebt (entry : NativeDutyDrain.InheritedWorkerNudge) : NativeDutyDrain.Debt :=
   ⟨entry.source.clock.key, entry.source.clock.since, entry.source.clock.deadline, none⟩
 
 private theorem uncapturedAddressHasNoConclusion (s : NativeDutyDrain.State) (f : TimedFleet.State)

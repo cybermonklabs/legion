@@ -6,9 +6,6 @@ namespace Engine.V7.Contracts.Proofs.R9BSilent
 open Engine.V6 TimedFleet
 open OpaqueModeDrain (Mode)
 
-private def inheritedDebt (entry : NativeDutyDrain.InheritedWorkerNudge) : NativeDutyDrain.Debt :=
-  ⟨entry.source.clock.key, entry.source.clock.since, entry.source.clock.deadline, none⟩
-
 private theorem fenceLabelNotExit {s : RuleRunner.State} {e : RuleRunner.Event} {i : Nat} {target : Mode}
     (fence : Outbox.FenceLabel s e i target) : ¬ Outbox.DrainExitLabel s e i := by
   intro exit
@@ -36,7 +33,7 @@ theorem onwardInheritedNudgeInstallationIsExact (r : Runner Original) (boot : Bo
       some {entry with installed := some (if abort then epoch+2 else epoch+1)} := by
   let key := entry.source.clock.key
   let issue := key.issue
-  let debt := inheritedDebt entry
+  let debt := originalDebt entry
   let duty := DutyId.work owed
   let generation := if abort then epoch+2 else epoch+1
   let owner := if abort then old else target
@@ -55,7 +52,7 @@ theorem onwardInheritedNudgeInstallationIsExact (r : Runner Original) (boot : Bo
       NativeDutyDrain.source (timed (r.state k)) (.work owed) = some debt := by
     change ((world (r.state k)).dispatch.obligations owed).map _ = _
     rw [saved k lo]
-    simp [debt, inheritedDebt, unwritten k lo hi]
+    simp [debt, originalDebt, unwritten k lo hi]
   have openWork (k : Nat) (lo : fence ≤ k) (hi : k ≤ install) : DutyOpen (r.state k) key duty :=
     ⟨entry.source.clock, saved k lo, rfl, pending k lo hi⟩
   have before := (inheritedNudgeKeepsEntryBeforeInstall r fence install issue owed entry.source.clock originalClock
@@ -103,7 +100,8 @@ theorem onwardInheritedNudgeInstallationIsExact (r : Runner Original) (boot : Bo
           by_cases same : j = fence
           · subst j
             exact OpaqueModeDrain.Phase.noConfusion (actualFence.1.symm.trans pr)
-          · exact OpaqueModeDrain.Phase.noConfusion (((window j (by omega) (Nat.le_of_lt upper)).1).symm.trans pr)
+          · have clashes := OpaqueModeDrain.Phase.draining.inj (((window j (by omega) (Nat.le_of_lt upper)).1).symm.trans pr)
+            cases clashes.1
       have noClosed : ∀ row, (world (r.state install)).dispatch.issues issue = some row → row.closed ≠ some key := by
         intro row found closed
         exact unreplaced install (Nat.le_of_lt later) (Nat.le_refl _) ⟨row, found, Or.inl closed⟩
@@ -118,8 +116,9 @@ theorem onwardInheritedNudgeInstallationIsExact (r : Runner Original) (boot : Bo
         (pending install (Nat.le_of_lt later) (Nat.le_refl _)) (present install (Nat.le_of_lt later) (Nat.le_refl _))
         noClosed noStopped noFinal noSuccessor
     | a2 =>
-      have eligible := NativeDutyDrain.eligibleOfSource (exactSource fence (Nat.le_refl _) (Nat.le_of_lt later)) rfl
-        (present fence (Nat.le_refl _) (Nat.le_of_lt later)) (openWork fence (Nat.le_refl _) (Nat.le_of_lt later))
+      have eligible : NativeDutyDrain.eligible (timed (r.state fence)) issue (.work owed) = some debt :=
+        NativeDutyDrain.eligibleOfSource (exactSource fence (Nat.le_refl _) (Nat.le_of_lt later)) rfl
+          (present fence (Nat.le_refl _) (Nat.le_of_lt later)) (openWork fence (Nat.le_refl _) (Nat.le_of_lt later))
       have captured : (r.state (fence+1)).native.dutyDrain.snapshots (issue, epoch, .work owed) = some debt := by
         rw [write]
         simp [NativeDutyDrain.State.fence, eligible]
@@ -143,8 +142,9 @@ theorem onwardInheritedNudgeInstallationIsExact (r : Runner Original) (boot : Bo
   exact actualOnwardCASRestampsNudge r install issue (epoch+1) owed old target abort limits (config install) conclusion entry
     before (by simpa only [Nat.add_sub_cancel] using installed) rfl (saved install (Nat.le_of_lt later))
     (pending install (Nat.le_of_lt later) (Nat.le_refl _)) (unwritten install (Nat.le_of_lt later) (Nat.le_refl _))
-    (by simpa only [Nat.add_sub_cancel] using noSuccessor) (by simpa only [Nat.add_sub_cancel] using exactRows.2)
-    (by simpa only [Nat.add_sub_cancel] using exactRows.1)
+    (by simpa only [Nat.add_sub_cancel] using noSuccessor)
+    (by simpa only [Nat.add_sub_cancel, debt, owner, generation] using exactRows.2)
+    (by simpa only [Nat.add_sub_cancel, debt] using exactRows.1)
 
 #print axioms onwardInheritedNudgeInstallationIsExact
 
