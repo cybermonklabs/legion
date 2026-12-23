@@ -1,0 +1,196 @@
+import Engine.Proofs.R9.WakeSelected
+
+namespace Engine.V7.Contracts.Proofs.R9
+
+open Engine.V6 TimedFleet
+
+private theorem noModeAttachment {s : RuleRunner.State} (unattached : s.modeIssue = none)
+    (f : TimedFleet.State) : s.keepsMode f := by
+  intro i bound
+  rw [unattached] at bound
+  cases bound
+
+private noncomputable def drainResult (s : RuleRunner.State) (i : IssueId) (event : NativeDrain.Event)
+    (d : NativeDrain.State) (f : TimedFleet.State) : RuleRunner.State :=
+  { s with fleet := f, native := { s.native with
+      drain := d
+      dutyDrain := Original.afterNativeDutyDrain s i f event
+      choice := match event with | .transfer .. => s.native.captureChoice s.fleet f | _ => s.native.choice }
+    gap := s.gap.map fun cursor => { cursor with published := cursor.published + 1 } }
+
+private noncomputable def fenceFrom (s : RuleRunner.State) (i : IssueId) (x : Issue) : RuleRunner.State :=
+  drainResult s i (.fence i .a1)
+    (s.native.drain.setControl i { phase := .draining .a2 .a1, epoch := x.modeEpoch + 1 })
+    (NativeDrain.reflect s.fleet i x .a2 (x.modeEpoch + 1))
+
+private theorem fencesWhileOffline (s : RuleRunner.State) (i : IssueId) (x : Issue)
+    (found : (world s).dispatch.issues i = some x) (unattached : s.modeIssue = none)
+    (active : (s.native.drain.ledger s.fleet i).phase = .active .a2)
+    (live : (s.native.drain.ledger s.fleet i).process ≠ .crashed)
+    (mode : NativeDrain.issueMode x = .a2) (epoch : (s.native.drain.ledger s.fleet i).epoch = x.modeEpoch) :
+    RuleRunner.Step Original s .dispatch (.drain (.fence i .a1)) (fenceFrom s i x) := by
+  have edge := NativeDrain.Step.fence s.native.drain s.fleet i x .a2 .a1 found live active mode epoch (by decide)
+  exact .drain s rfl edge (noModeAttachment unattached _) (Or.inr (Or.inr (by simp [unattached]))) trivial
+
+private def changesCursor (s : RuleRunner.State) (event : GapControls.Event) (g : GapControls.State) : RuleRunner.State :=
+  { s with fleet := g.fleet, gap := some g.cursor, native := s.native.captureGap s.fleet event g.fleet }
+
+private def connectedAt (s : RuleRunner.State) (cursor : GapControls.Cursor) : RuleRunner.State :=
+  changesCursor s (.reconnect cursor.published) (cursor.withFleet s.fleet).reconcile
+
+private theorem reconnectsInsideDrain (s : RuleRunner.State) (cursor : GapControls.Cursor)
+    (tracked : s.gap = some cursor) (unattached : s.modeIssue = none) (offline : cursor.connected = false)
+    (limits : Limits) (config : s.native.limits = some limits) :
+    RuleRunner.Step Original s .daemon (.gap (.reconnect cursor.published)) (connectedAt s cursor) := by
+  refine .gap s tracked (.reconnect (cursor.withFleet s.fleet) (Or.inl offline))
+    (RuleRunner.State.keepsModeAtOfKeepsMode (noModeAttachment unattached _)) trivial ?_ ?_
+  · simp [RuleRunner.Rules.permitsNativeGap, config]
+  · simp [RuleRunner.Rules.permitsDrainGap, config]
+
+private def offlineAgain (s : RuleRunner.State) (cursor : GapControls.Cursor) : RuleRunner.State :=
+  changesCursor s .disconnect { cursor.withFleet s.fleet with connected := false }
+
+private theorem disconnectsInsideDrain (s : RuleRunner.State) (cursor : GapControls.Cursor)
+    (tracked : s.gap = some cursor) (unattached : s.modeIssue = none) (online : cursor.connected = true)
+    (limits : Limits) (config : s.native.limits = some limits) :
+    RuleRunner.Step Original s .daemon (.gap .disconnect) (offlineAgain s cursor) := by
+  refine .gap s tracked (.disconnect (cursor.withFleet s.fleet) online)
+    (RuleRunner.State.keepsModeAtOfKeepsMode (noModeAttachment unattached _)) trivial ?_ ?_
+  · simp [RuleRunner.Rules.permitsNativeGap, config]
+  · simp [RuleRunner.Rules.permitsDrainGap, config]
+
+private noncomputable def abortFrom (s : RuleRunner.State) (i : IssueId) (x : Issue) : RuleRunner.State :=
+  let d := (s.native.drain.handoverGrants s.fleet i .a2 (x.modeEpoch + 1)).setControl i
+    { phase := .active .a2, epoch := x.modeEpoch + 1 }
+  drainResult s i (.abortSwitch i x.modeEpoch) d (NativeDrain.reflect s.fleet i x .a2 (x.modeEpoch + 1))
+
+private theorem abortsWhileOffline (s : RuleRunner.State) (i : IssueId) (x : Issue)
+    (found : (world s).dispatch.issues i = some x) (unattached : s.modeIssue = none)
+    (active : (s.native.drain.ledger s.fleet i).phase = .draining .a2 .a1)
+    (live : (s.native.drain.ledger s.fleet i).process ≠ .crashed)
+    (epoch : (s.native.drain.ledger s.fleet i).epoch = x.modeEpoch)
+    (ordinary : s.native.drain.coveredAtSwitch s.fleet i (x.modeEpoch + 1))
+    (typed : s.native.dutyDrain.covered s.fleet i .a2 (x.modeEpoch - 1)) :
+    RuleRunner.Step Original s .dispatch (.drain (.abortSwitch i x.modeEpoch)) (abortFrom s i x) := by
+  have edge := NativeDrain.Step.abortSwitch s.native.drain s.fleet i x .a2 .a1 x.modeEpoch
+    found live active epoch rfl ordinary
+  refine .drain s rfl edge (noModeAttachment unattached _) (Or.inr (Or.inr (by simp [unattached]))) ?_
+  change Original.permitsDutyConclusion s i _ _
+  rw [active, epoch]
+  exact Or.inr (Or.inr typed)
+
+/-- A real reconnect can be followed by disconnect while the same native
+cutover is draining. Neither edge installs native mode. This is a local
+cycle leg; it does not assert that a booted fair continuation follows it. -/
+theorem actualDrainReplayLeg (s : RuleRunner.State) (cursor : GapControls.Cursor) (i epoch : Nat)
+    (limits : Limits) (configured : s.native.limits = some limits) (noAttachment : s.modeIssue = none)
+    (tracked : s.gap = some cursor) (offline : cursor.connected = false)
+    (draining : DutyDrainAt s i epoch) :
+    ∃ up down : RuleRunner.State,
+      RuleRunner.Step Original s .daemon (.gap (.reconnect cursor.published)) up ∧ DutyDrainAt up i epoch ∧
+      (∃ c, up.gap = some c ∧ c.connected = true) ∧ RuleRunner.Step Original up .daemon (.gap .disconnect) down ∧
+      DutyDrainAt down i epoch ∧ ∃ c, down.gap = some c ∧ c.connected = false := by
+  let up := connectedAt s cursor
+  let online := (cursor.withFleet s.fleet).reconcile.cursor
+  have upConfig : up.native.limits = some limits := by
+    simp [up, connectedAt, changesCursor, RuleRunner.NativeState.captureGap, configured, RuleRunner.NativeState.afterFleet]
+  have upLedger : up.native.drain = s.native.drain := by
+    simp [up, connectedAt, changesCursor, RuleRunner.NativeState.captureGap, configured, RuleRunner.NativeState.afterFleet]
+  have downLedger : (offlineAgain up online).native.drain = up.native.drain := by
+    simp [offlineAgain, changesCursor, RuleRunner.NativeState.captureGap, upConfig, RuleRunner.NativeState.afterFleet]
+  exact ⟨up, offlineAgain up online, reconnectsInsideDrain s cursor tracked noAttachment offline limits configured,
+    (by unfold DutyDrainAt at draining ⊢; rw [upLedger]; exact draining), ⟨online, rfl, rfl⟩,
+    disconnectsInsideDrain up online rfl noAttachment rfl limits upConfig,
+    (by unfold DutyDrainAt at draining ⊢; rw [downLedger, upLedger]; exact draining), ⟨_, rfl, rfl⟩⟩
+
+private def recordCarry (s : RuleRunner.State) (i epoch : Nat) (duty : NativeDuties.Duty)
+    (debt : NativeDutyDrain.Debt) : RuleRunner.State :=
+  { s with native := { s.native with dutyDrain := s.native.dutyDrain.record i epoch duty ⟨debt, .carry⟩ } }
+
+/-- The actual runner permits a fence, reconnect, carry, disconnect, and
+abort in that order. Coverage is checked on the exact post-carry cut. -/
+theorem wakeReplayCycleEdges (s : RuleRunner.State) (cursor : GapControls.Cursor) (i : IssueId) (x : Issue)
+    (duty : NativeDuties.Duty) (debt : NativeDutyDrain.Debt) (limits : Limits)
+    (config : s.native.limits = some limits) (unattached : s.modeIssue = none) (tracked : s.gap = some cursor)
+    (found : (world s).dispatch.issues i = some x) (stamped : NativeDrain.issueMode x = .a2)
+    (active : (s.native.drain.ledger s.fleet i).phase = .active .a2)
+    (live : (s.native.drain.ledger s.fleet i).process ≠ .crashed)
+    (epoch : (s.native.drain.ledger s.fleet i).epoch = x.modeEpoch)
+    (offline : cursor.connected = false) :
+    let fence := fenceFrom s i x
+    let advancedCursor := { cursor with published := cursor.published + 1 }
+    let up := connectedAt fence advancedCursor
+    let observed := (advancedCursor.withFleet fence.fleet).reconcile.cursor
+    let carried := recordCarry up i x.modeEpoch duty debt
+    let down := offlineAgain carried observed
+    let row : Issue := { x with modeEpoch := x.modeEpoch + 1, stepless := true }
+    up.dutyDrainMayRecord i x.modeEpoch duty ⟨debt, .carry⟩ →
+    down.native.drain.coveredAtSwitch down.fleet i (x.modeEpoch + 2) →
+    down.native.dutyDrain.covered down.fleet i .a2 x.modeEpoch →
+    RuleRunner.Step Original s .dispatch (.drain (.fence i .a1)) fence ∧
+    RuleRunner.Step Original fence .daemon (.gap (.reconnect advancedCursor.published)) up ∧
+    RuleRunner.Step Original up .dispatch (.dutyDrain i x.modeEpoch duty ⟨debt, .carry⟩) carried ∧
+    RuleRunner.Step Original carried .daemon (.gap .disconnect) down ∧
+    RuleRunner.Step Original down .dispatch (.drain (.abortSwitch i (x.modeEpoch + 1))) (abortFrom down i row) := by
+  dsimp only
+  let fence := fenceFrom s i x
+  let advancedCursor := { cursor with published := cursor.published + 1 }
+  let up := connectedAt fence advancedCursor
+  let observed := (advancedCursor.withFleet fence.fleet).reconcile.cursor
+  let carried := recordCarry up i x.modeEpoch duty debt
+  let down := offlineAgain carried observed
+  let row : Issue := { x with modeEpoch := x.modeEpoch + 1, stepless := true }
+  intro carry ordinary typed
+  have gapAtFence : fence.gap = some advancedCursor := by
+    change s.gap.map _ = some advancedCursor
+    rw [tracked]
+    rfl
+  have carriedConfig : carried.native.limits = some limits := by
+    change up.native.limits = some limits
+    simp [up, connectedAt, changesCursor, RuleRunner.NativeState.captureGap,
+      show fence.native.limits = some limits from config, RuleRunner.NativeState.afterFleet]
+  have ledger : (down.native.drain.ledger down.fleet i).toControl =
+      ⟨.draining .a2 .a1, x.modeEpoch + 1, .running⟩ := by
+    have afterDisconnect : down.native.drain = carried.native.drain := by
+      simp [down, offlineAgain, changesCursor, RuleRunner.NativeState.captureGap, carriedConfig,
+        RuleRunner.NativeState.afterFleet]
+    have afterReconnect : carried.native.drain = fence.native.drain := by
+      change up.native.drain = fence.native.drain
+      simp [up, connectedAt, changesCursor, RuleRunner.NativeState.captureGap,
+        show fence.native.limits = some limits from config, RuleRunner.NativeState.afterFleet]
+    rw [afterDisconnect, afterReconnect]
+    change (put s.native.drain.control i _ i).getD _ = _
+    simp [put]
+  have exactRow : (world down).dispatch.issues i = some row := by
+    change put (world s).dispatch.issues i (some row) i = some row
+    simp [put]
+  exact ⟨fencesWhileOffline s i x found unattached active live stamped epoch,
+    reconnectsInsideDrain fence advancedCursor gapAtFence unattached offline limits config,
+    .dutyDrain _ _ _ _ _ carry, disconnectsInsideDrain carried observed rfl unattached rfl limits carriedConfig,
+    abortsWhileOffline down i row exactRow unattached (congrArg NativeDrain.Control.phase ledger)
+      (by change (down.native.drain.ledger down.fleet i).toControl.process ≠ .crashed; rw [ledger]; decide)
+      (congrArg NativeDrain.Control.epoch ledger)
+      ordinary (by simpa only [row, Nat.add_sub_cancel] using typed)⟩
+
+#print axioms wakeReplayCycleEdges
+
+/-- Either side of the disjoint phase blocks the same-ask wake. This
+applies to actual offers, not just labels a scheduler chooses. -/
+theorem disconnectedOrDrainingRejectsWake (s : RuleRunner.State) (limits : Limits)
+    (configured : s.native.limits = some limits) (key : EscalationKey) (ask : Nat)
+    (waiting : CurrentWait s key ask)
+    (phase : (∃ c, s.gap = some c ∧ c.connected = false) ∨ ∃ epoch, DutyDrainAt s key.issue epoch) :
+    ∀ e t, timedEvent e = some (.base (.engine (.engine (.wakePersonWait key.issue)))) →
+      ¬ RuleRunner.Step Original s .daemon e t := by
+  intro e t label step
+  obtain ⟨owns, online⟩ := offeredWakeNeedsJointCut limits configured key ask waiting step label
+  rcases phase with ⟨cursor, tracked, offline⟩ | ⟨epoch, _, target, drained⟩
+  · exact Bool.noConfusion (offline.symm.trans (online cursor tracked))
+  · obtain ⟨_, _, _, _, active, _⟩ := owns
+    cases active.symm.trans drained
+
+#print axioms disconnectedOrDrainingRejectsWake
+
+#print axioms actualDrainReplayLeg
+
+end Engine.V7.Contracts.Proofs.R9
