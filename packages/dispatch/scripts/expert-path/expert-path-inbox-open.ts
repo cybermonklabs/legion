@@ -141,6 +141,14 @@ export function aboveByLowerBound(event: Pick<InboxEvent, "missedPaint">, target
   return bound?.kept_view === true && bound.ms > target;
 }
 
+/** Whether a missing observation's reader left it while a hold still held, at or before `target`
+ *  after the press: they waited no longer than the target for a result not yet complete, so the
+ *  open says nothing of the target either way and is no open of the population. */
+export function leftBeforeTarget(event: Pick<InboxEvent, "missedPaint">, target: number): boolean {
+  const missed = event.missedPaint;
+  return missed?.left?.holding === true && missed.lower_bound.ms <= target;
+}
+
 function time(event: InboxEvent, unknown: number): number {
   return event.observation === "native"
     ? (event.ms ?? unknown)
@@ -193,8 +201,9 @@ function judgeInboxCohort(
   minimum: number,
   target: number
 ): InboxCohort {
-  const eligible = events.filter((event) => event.provenance !== "pre-repair");
-  const known = events.filter(inboxJudged);
+  const population = events.filter((event) => !leftBeforeTarget(event, target));
+  const eligible = population.filter((event) => event.provenance !== "pre-repair");
+  const known = population.filter(inboxJudged);
   const native = known.filter((event) => event.observation === "native").length;
   const lower = thresholdExtremeP90(eligible, true, target);
   const upper = thresholdExtremeP90(eligible, false, target);
@@ -235,7 +244,8 @@ function judgeInboxCohort(
       return named !== undefined && named.before_paint !== true;
     }).length;
   return {
-    total: events.length,
+    total: population.length,
+    leftBeforeTarget: events.length - population.length,
     judged: known.length,
     native,
     credited: known.filter(
@@ -246,7 +256,7 @@ function judgeInboxCohort(
     readerScroll: caused((missed) => missed.reader_scroll),
     readerResize: caused((missed) => missed.reader_resize),
     ambiguousScroll: caused((missed) => missed.ambiguous_scroll),
-    preRepair: events.length - eligible.length,
+    preRepair: population.length - eligible.length,
     uncertain: eligible.filter((event) => event.provenance === "unknown").length,
     unknownTime: eligible.filter(
       (event) => event.observation !== "native" && event.observation !== "bound"
@@ -258,7 +268,7 @@ function judgeInboxCohort(
       .length,
     unexplainedBounds,
     ownerListReads,
-    measuredP90: measured(events, minimum).p90,
+    measuredP90: measured(population, minimum).p90,
     favourableP90: reported(lower),
     unfavourableP90: reported(upper),
     verdict,
@@ -274,6 +284,7 @@ export function summarizeInbox(
   target: number
 ): InboxReport {
   const inScope = events.filter((event) => inWindow(event.at, window));
+  const population = inScope.filter((event) => !leftBeforeTarget(event, target));
   const cohorts = {
     configured: judgeInboxCohort(
       inScope.filter((event) => event.configured),
@@ -286,12 +297,12 @@ export function summarizeInbox(
   };
   const assets = [
     ...new Set(
-      inScope.filter((event) => event.provenance === "repaired").map((event) => event.asset)
+      population.filter((event) => event.provenance === "repaired").map((event) => event.asset)
     ),
   ]
     .sort()
     .map((browser) => {
-      const own = inScope.filter((event) => event.asset === browser);
+      const own = population.filter((event) => event.asset === browser);
       return {
         browser,
         ...measured(own, minimum),
@@ -305,7 +316,7 @@ export function summarizeInbox(
       };
     });
   const browserCounts = new Map<string, { browser: string; support: string; count: number }>();
-  for (const event of inScope) {
+  for (const event of population) {
     const key = `${event.browser}\n${event.support}`;
     const count = browserCounts.get(key);
     if (count === undefined)

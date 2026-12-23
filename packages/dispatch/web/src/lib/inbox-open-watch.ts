@@ -597,6 +597,7 @@ function missedPaint(open: OpenWatch): InboxOpenWatchRecord | undefined {
     ...(entries.more > 0 ? { entries_more: entries.more } : {}),
     incomplete: last.check,
     layout_changes: open.draws.layoutChanges - journal.layoutFrom,
+    ...(open.isCurrent() ? {} : { left: { holding: open.holding !== undefined } }),
     lower_bound: {
       hold: bound.hold,
       kept_view: KEPT_VIEW[bound.hold],

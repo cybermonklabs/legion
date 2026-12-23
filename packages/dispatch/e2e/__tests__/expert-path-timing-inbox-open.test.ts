@@ -516,6 +516,7 @@ test("a missing observation keeps its page's missed-paint record as event eviden
     ambiguous_scroll: { at_ms: 80, limit: "mixed_frame" as const },
   };
   const moved = { ...missedPaint, moved_unpainted: ["body"] };
+  const left = { ...missedPaint, left: { holding: false } };
   const garbled = [
     { ...missedPaint, incomplete: "elsewhere" },
     { ...missedPaint, lower_bound: undefined },
@@ -527,6 +528,8 @@ test("a missing observation keeps its page's missed-paint record as event eviden
     { ...missedPaint, ambiguous_scroll: { at_ms: "soon", limit: "first_scroll" } },
     { ...missedPaint, moved_unpainted: "body" },
     { ...moved, moved_unpainted_more: -1 },
+    { ...missedPaint, left: { holding: "yes" } },
+    { ...missedPaint, left: true },
   ];
   const marks = [
     ...fast(),
@@ -535,6 +538,7 @@ test("a missing observation keeps its page's missed-paint record as event eviden
     open("resized", { ...estimate, missed_paint: resized }),
     open("ambiguous", { ...estimate, missed_paint: ambiguous }),
     open("moved", { ...estimate, missed_paint: moved }),
+    open("left", { ...estimate, missed_paint: left }),
     ...garbled.map((record, i) => open(`garbled-${i}`, { ...estimate, missed_paint: record })),
     open("native", { missed_paint: missedPaint }),
     open("unsupported", { ...estimate, element_timing: "unsupported", missed_paint: missedPaint }),
@@ -547,9 +551,10 @@ test("a missing observation keeps its page's missed-paint record as event eviden
   expect(kept.get("resized")).toEqual(resized);
   expect(kept.get("ambiguous")).toEqual(ambiguous);
   expect(kept.get("moved")).toEqual(moved);
+  expect(kept.get("left")).toEqual(left);
   for (const id of [...garbled.map((_, i) => `garbled-${i}`), "native", "unsupported"])
     expect(kept.get(id)).toBeUndefined();
-  expect(result.cohorts.configured).toMatchObject({ missing: 15, native: 21, unsupported: 1 });
+  expect(result.cohorts.configured).toMatchObject({ missing: 18, native: 21, unsupported: 1 });
   const markdown = renderReport(summary, [], []);
   const lines = markdown.split("\n");
   const line = required(lines.find((each) => each.startsWith("Inbox missing observation missed:")));
@@ -582,6 +587,7 @@ test("a missing observation keeps its page's missed-paint record as event eviden
     ['"reader_scroll":{"at_ms":60}', '"reader_scroll":{"at_ms":"60"}'],
     ['"reader_resize":{"at_ms":70}', '"reader_resize":{"at_ms":"70"}'],
     ['"limit":"mixed_frame"', '"limit":"elsewhere"'],
+    ['"left":{"holding":false}', '"left":{"holding":"false"}'],
   ])
     expect(() => checkRecord(markdown.replace(from, to))).toThrow(/missed-paint record/);
 });
@@ -654,6 +660,152 @@ test("a lower bound of 200 ms or less, or one whose hold only delayed the mark, 
       measuredP90: 100,
     });
   }
+});
+
+/** A missing observation with `lower_bound` whose reader left it, a hold still holding then where
+ *  `holding` says so; one with no `left`, as a page before that field writes it, where `holding`
+ *  is undefined. */
+function leftOpen(id: string, lower_bound: InboxOpenMissedPaint["lower_bound"], holding?: boolean) {
+  return frameEstimate(id, {
+    ...missedPaint,
+    lower_bound,
+    ...(holding === undefined ? {} : { left: { holding } }),
+  });
+}
+const leftEarly = [
+  leftOpen("left-1", { hold: "pending_markdown", kept_view: true, ms: 200 }, true),
+  leftOpen("left-2", { hold: "names_pending", kept_view: false, ms: 150 }, true),
+  leftOpen("left-3", { hold: "later_shown", kept_view: true, ms: 80 }, true),
+];
+
+// A reader who left an open while a hold still held, by the 200 ms target, waited no longer than
+// the target for a result never complete: the open says nothing of the target either way. One
+// left later while a hold kept the view waited past the target, and one left once its result was
+// complete is a completed open of unknown time.
+//
+// Control: judgeInboxCohort without its left-before-target rule counts the first row's opens as
+// missing observations of unknown time, so its verdict is unknown, not pass.
+test.each([
+  {
+    case: "its reader left while a hold still held, at or before 200 ms, leaves the population and is counted apart",
+    opens: leftEarly,
+    want: {
+      verdict: "pass",
+      total: 20,
+      missing: 0,
+      unknownTime: 0,
+      byLowerBound: 0,
+      leftBeforeTarget: 3,
+      favourableP90: 100,
+      unfavourableP90: 100,
+    },
+  },
+  {
+    case: "its reader left while a hold kept its view past 200 ms counts above the target",
+    opens: [1, 2, 3].map((i) =>
+      leftOpen(`left-${i}`, { hold: "pending_markdown", kept_view: true, ms: 201 }, true)
+    ),
+    want: {
+      verdict: "miss",
+      total: 23,
+      missing: 3,
+      unknownTime: 3,
+      byLowerBound: 3,
+      leftBeforeTarget: 0,
+      favourableP90: "unbounded",
+      unfavourableP90: "unbounded",
+    },
+  },
+  {
+    case: "its reader left once its result was complete keeps unknown time",
+    opens: [1, 2, 3].map((i) =>
+      leftOpen(`left-${i}`, { hold: "pending_markdown", kept_view: true, ms: 150 }, false)
+    ),
+    want: {
+      verdict: "unknown",
+      total: 23,
+      missing: 3,
+      unknownTime: 3,
+      byLowerBound: 0,
+      leftBeforeTarget: 0,
+      favourableP90: 100,
+      unfavourableP90: "unbounded",
+    },
+  },
+  {
+    case: "whose page names no end reason keeps unknown time at a lower bound of 200 ms or less",
+    opens: [1, 2, 3].map((i) =>
+      leftOpen(`left-${i}`, { hold: "pending_markdown", kept_view: true, ms: 200 })
+    ),
+    want: {
+      verdict: "unknown",
+      total: 23,
+      missing: 3,
+      unknownTime: 3,
+      byLowerBound: 0,
+      leftBeforeTarget: 0,
+      favourableP90: 100,
+      unfavourableP90: "unbounded",
+    },
+  },
+])("a missing observation $case", ({ opens, want }) => {
+  const summary = makeReport(input([...fast(), ...opens]));
+  for (const cohort of ["configured", "all"] as const)
+    expect(required(summary.inboxOpen).cohorts[cohort]).toMatchObject({
+      ...want,
+      judged: 20,
+      native: 20,
+      measuredP90: 100,
+    });
+  checkRecord(renderReport(summary, [], []));
+});
+
+test("each cohort's record gives how many opens left before the target it leaves out of the population, and each such open's line says so", () => {
+  const summary = makeReport(input([...fast(), ...leftEarly]));
+  expect(required(summary.inboxOpen).events.map((event) => event.id)).toEqual(
+    expect.arrayContaining(["left-1", "left-2", "left-3"])
+  );
+  const markdown = renderReport(summary, [], []);
+  const lines = markdown.split("\n");
+  for (const cohort of ["configured", "all"]) {
+    expect(lines).toContain(
+      `Inbox open ${cohort} opens left before the target: 3 missing observations their reader left while a hold still held, at or before 200 ms after the press, each out of the population.`
+    );
+    expect(
+      lines.find((line) => line.startsWith(`Inbox open ${cohort} lower bounds and view changes:`))
+    ).toContain("0 of 20 eligible opens scrolled by the reader");
+  }
+  expect(lines.find((line) => line.startsWith("Inbox missing observation left-1:"))).toEndWith(
+    "Its reader left it while pending_markdown still held, at or before the 200 ms target, so it is out of the population."
+  );
+  checkRecord(markdown);
+  expect(() =>
+    checkRecord(markdown.replace("before the target: 3 missing", "before the target: 0 missing"))
+  ).toThrow(/Inbox open opens left before the target/);
+});
+
+test("a missing observation's line names its reader's leaving, with the hold still holding or after its result was complete", () => {
+  const markdown = renderReport(
+    makeReport(
+      input([
+        ...fast(),
+        leftOpen("held-left", { hold: "pending_markdown", kept_view: true, ms: 300 }, true),
+        leftOpen("complete-left", { hold: "pending_markdown", kept_view: true, ms: 150 }, false),
+      ])
+    ),
+    [],
+    []
+  );
+  const line = (id: string) =>
+    required(
+      markdown.split("\n").find((each) => each.startsWith(`Inbox missing observation ${id}:`))
+    );
+  expect(line("held-left")).toContain(
+    "Its reader left it while pending_markdown still held. Its lower bound counts it above the 200 ms target in the p90 verdict only; its time is unknown."
+  );
+  expect(line("complete-left")).toContain(
+    "Its reader left it once its result was complete. Its time is unknown."
+  );
 });
 
 /** The mark the app sends for an open it estimated in the last second before the press bound: its
@@ -860,17 +1012,23 @@ test("a credited end counts as a native end, and each cohort's record gives how 
   ).toThrow(/Inbox open credited ends/);
 });
 
-test("a record written before the lower-bound and credited-ends lines still checks while none of its ends is credited, and fails once one is", () => {
+test("a record written before the lower-bound, credited-ends and left-before-target lines still checks while none of its ends is credited and none of its opens is left out, and fails once one is", () => {
   const older = (marks: ReturnType<typeof fast>) =>
     renderReport(makeReport(input(marks)), [], [])
       .split("\n")
       .filter(
-        (line) => !/^Inbox open \w+ (lower bounds and view changes|credited ends): /.test(line)
+        (line) =>
+          !/^Inbox open \w+ (lower bounds and view changes|credited ends|opens left before the target): /.test(
+            line
+          )
       )
       .join("\n");
   expect(() => checkRecord(older(fast()))).not.toThrow();
   expect(() => checkRecord(older([...fast(19), credited("credited-1")]))).toThrow(
     /Inbox open credited ends/
+  );
+  expect(() => checkRecord(older([...fast(), ...leftEarly]))).toThrow(
+    /Inbox open opens left before the target/
   );
 });
 
