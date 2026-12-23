@@ -397,7 +397,10 @@
           "const latestVerificationApprovalSQL ="
         ],
         ["envoy/internal/dispatch/api/results.go", "func indexedCheckBlock("],
-        ["envoy/internal/dispatch/api/check_states.go", "func (c *checkStatesSettler) beforeMergeChecks("]
+        [
+          "envoy/internal/dispatch/api/check_states.go",
+          "func (c *checkStatesSettler) beforeMergeChecks("
+        ]
       ],
       "mode": "go typed",
       "held": [
