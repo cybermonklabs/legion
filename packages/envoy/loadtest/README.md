@@ -407,7 +407,7 @@ A measure the run cannot read is *unmeasured*, never a pass.
 | --- | --- |
 | `family.<family>.<kind>.p95`, `family.<family>.<kind>.p99` | For each family and kind (reads or writes) the run's plan sent: at most 1 s and 2.5 s for search, 0.3 s and 1 s for a read, and 0.5 s and 2 s for a write, gated; unmeasured with no request in the window. |
 | `family.<family>.<kind>.5xx_rate` | At most 1 answer in 1,000 a 5xx, for each family and kind the run's plan sent, gated. |
-| `route.<method> <pattern>.p95`, `route.<method> <pattern>.p99`, `route.<method> <pattern>.5xx_rate` | The limits of the route's family and kind and at most 1 answer in 1,000 a 5xx, alone, for each route the run's plan sends at more than 1,000 requests a day of the named day but `GET /api/v1/projects/{key}/artifacts`, gated. |
+| `route.<method> <pattern>.p95`, `route.<method> <pattern>.p99`, `route.<method> <pattern>.5xx_rate` | The limits of the route's family and kind and at most 1 answer in 1,000 a 5xx, alone, for each route but `GET /api/v1/projects/{key}/artifacts` the run's plan sends over 1,000 times a day of the named day, gated. |
 | `errors.all.5xx_rate` | At most 1 answer in 2,000 a 5xx over every request the server timed, gated. |
 | `live.<path>.p99` | At most 1 s from an event's commit to its delivery on each path the server times (`events.DeliveryPaths`: a live socket's fresh frame, `socket`, and Envoy's bus acknowledging its publish, `bus`), gated; unmeasured with no delivery in the window. |
 | `results.p95`, `results.p99` | At most 0.3 s and 1 s over the results family (`GET /api/v1/issues/{key}/results` and `GET /api/v2/issues/{key}/checks` together), gated; unmeasured under 1,000 requests; each route's p95 and p99 are reported. |
@@ -420,7 +420,7 @@ A measure the run cannot read is *unmeasured*, never a pass.
 | `github.fake.unhandled` | At most 0 requests the fake answered 501 since it started, the server's start included, gated, in a run that names the fake; unmeasured when the run did not read the fake's counts at both ends of a measured window. |
 | `copy.snapshot_to_build_hours`, `run.ready_to_start_hours` | At most 24 h from snapshot to build start and from copy ready to run start, gated under `-floors tenfold`. |
 | `load.rate_multiple` | The run's rate multiple at least R2's of the kept mix, the one at which the busiest hour of the lines the replay offers reaches 3,340 requests a second, rounded up to one decimal (`loadgen replay-plan -source mix` prints it as `tenfold`), gated under `-floors tenfold`. |
-| `load.peak_offered_rps`, `load.day_rps`, `load.live_sessions` | At least 3,340 requests/s over the measured hour, 1,819/s over the day, and 22,890 mix sessions: the listener's `envoy_active_sessions` less `pr-subscribers` sessions. Gated under `-floors tenfold`; sessions unmeasured if either required count is missing. |
+| `load.peak_offered_rps`, `load.day_rps`, `load.live_sessions` | At least 3,340 requests/s over the measured hour, 1,819/s over the day, and 22,890 mix sessions: the listener's `envoy_active_sessions` less `pr-subscribers` sessions. Gated under `-floors tenfold`; sessions unmeasured if either count is missing. |
 | `load.sent_over_offered`, `load.live_sessions_over_scheduled` | At least 0.95 of the schedule sent, and at least 0.95 of the scheduled live sessions held, gated under `-floors tenfold`. |
 | `db.cpu.p95_1m`, `db.cpu.max_1m` | The database's CPU over its limit in 1-minute means, p95 at most 0.65 and the highest at most 0.85, from *db-cpu.json* (the Postgres pod's samples) or *cloudsql-cpu.json* (Cloud Monitoring, for a database outside the pod), gated; unmeasured with no CPU file, no sample, or samples of under 90% of the window's minutes. |
 | `deploy.write.p95`, `deploy.write.p99` | At most 0.5 s and 2 s over `POST /api/v1/deploys` and `POST /api/v2/deploys` together, gated; unmeasured under 100 writes. |
@@ -429,10 +429,10 @@ A measure the run cannot read is *unmeasured*, never a pass.
 | `hub.dirty_age.p99`, `hub.recompute.p95`, `hub.recompute.p99` | At most 3 s, 0.3 s and 1 s, from the live hub's dirty-age and recompute series, gated; each unmeasured under 100 observations. The recompute series leaves out the hub's expiry of a view, which sends it with no recompute. |
 | `hub.merges.unacked` | At most 0 refused, failed or unacknowledged envelopes, including merges the fake refused; a pending envelope gets one minute after the last merge. Gated; unmeasured if the driver made no envelope. |
 | `hub.views`, `hub.github_requests_per_changed_head` | The delivery views the run opened (`-merge-views`), with how many a snapshot answered; and the requests the fake answered in the window over the merges published, unmeasured without the fake's counts at both ends of the window or with no merge; both reported. |
-| `pods.restarts` | At most 0 container restarts over the window, gated. An observed restart fails; otherwise a missing or unread listing is unmeasured, and so is a pod gone before the end listing unless *pods-window-deleted.json*, a complete watch from the start listing's resourceVersion, holds its DELETED event in the window with the same UID. |
-| `nats.store.<pod>.peak` | Each hub pod's peak use of its claim in GiB, at most the store watch's 80% stop line, reported, in a run whose `summary.json` names `hub_store`. |
+| `pods.restarts` | At most 0 container restarts over the window, gated. An observed restart fails; otherwise a missing or unread listing is unmeasured, as is a pod gone before the end listing unless *pods-window-deleted.json*, a complete watch from the start listing's resourceVersion, holds its DELETED event in the window with the same UID. |
+| `nats.store.<pod>.peak` | Each hub pod's peak use of its claim in GiB, at most the store watch's 80% stop line, reported, in a run that declares `hub_store`. |
 | `delivery.attribution_pass` (`.largest_lane`, `.send_p50`, `.commit_to_last_ack`) | On a seed: each window attribution pass, as the load test's staging, against 110 events; its largest lane against 100; a send's median and the slowest commit-to-ack, unmeasured without their server signals. Reported. |
-| `bus.stream` | The bus stream's `allow_atomic` and `dispatch.stream-generation`, or absent. Reported. |
+| `bus.stream` | The bus stream's `allow_batched` (set by `up --bus-allow-batched` or as made), `allow_atomic` and `dispatch.stream-generation`, or absent. Reported. |
 | `effects.lost`, `effects.doubled`, `effects.number_gaps`, `effects.cross_project_cycles`, `effects.out_of_order`, `effects.missed_frames` | Each acknowledged write stored once, dense issue numbers, no cross-project cycle, and complete ordered subscriber frames: at most 0, gated (`loadgen effects -h`). Missing evidence is unmeasured; the cycle line is reported when no link was created. |
 | `probe.<family>.leaks` | At most 0 forbidden items, counts, ranks or events per family, gated. No read, failed control or unread count/rank is unmeasured; sockets also need both probe writes answered 2xx. |
 | `standin.<key>.served` | Each stand-in the run started passes when alive at the window's start and end, with at least one answer and no refusal, abandoned call or failed publish; otherwise, or with a sample not of the mix's day, it is unmeasured. Gated. |
@@ -472,8 +472,8 @@ For the generator examples, run the local setup first to build its binary.
 | cluster/render-nats.sh | `cluster/render-nats.sh --help` |
 | vm/vm.sh | `vm/vm.sh --help` |
 | vm/sample.sh | `vm/sample.sh --help` |
-| [common.sh](common.sh) | Sourced, not executable. Its header documents shared setup, locking, CPU checks and step-window helpers. |
-| [replay.sh](replay.sh) | Sourced, not executable. Its header documents replay helpers. `./stack.sh --help` lists the replay entry points. |
+| [common.sh](common.sh) | Sourced, not executable; its header documents shared setup, locking, CPU checks and step-window helpers. |
+| [replay.sh](replay.sh) | Sourced, not executable; its header documents replay helpers and `./stack.sh --help` lists their entry points. |
 
 ## Standing inputs
 
@@ -509,13 +509,13 @@ For the generator examples, run the local setup first to build its binary.
   Without it, the copy has no GitHub App, no fake and no seeded pull request heads.
   `--merges-per-day` has `loadgen delivery-settings` give a copy lacking delivery settings agent-infra's.
 
-- Outside services are stand-ins, never production endpoints. Rewrite returns its input and Define a fixed sentence. Sampled service timings exclude recorded database waits; they remain upper bounds on service time.
+- Outside services are stand-ins, never production endpoints. Rewrite returns its input and Define a fixed sentence. Sampled service timings exclude recorded database waits and remain upper bounds on service time.
   `--file-store-sample` uses request lines of routes that can call storage, which do not distinguish stored bytes from database-held bytes.
   Embedding queries use their sample; document batches, which have no per-call record, take the positive `--stub-embed-documents-latency`.
   Legion replays failed reads as failures and holds publishing during the stopped-worker phase except its M-fold step-3 schedule.
 
 - Service tokens use the copy's issuer and audience. The boot gives the stand-in's refusal of each refresh token the dump masks 30 s, and goes on.
-  People sign in before the window, so their hourly confirmations come in one burst at the hour's end, not spread over it as production's are.
+  People sign in before the window, so their hourly confirmations come in one burst at the hour's end, not spread as production's are.
 
 - Test identities and session delivery approximate real clients. Simulated dashboard streams do not hold a browser's query cache. Document editors run only when requested and simulate no formatting, deletions or awareness updates.
 

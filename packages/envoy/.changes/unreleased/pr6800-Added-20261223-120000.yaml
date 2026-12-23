@@ -15,8 +15,13 @@ body: |-
   commit to the bus's acknowledgement (`max_commit_to_ack_ms`, `max_commit_to_ack_id`) and how many
   of them had no commit stamp yet (`commit_to_ack_unstamped`). Each `replay-mix` step records its
   bus stream's info as the copy's NATS gives it once the copy is up (`bus-stream.json`, the
-  `bus_stream` part), and the judge reports `bus.stream`: the stream's name, its `allow_atomic` and
-  its `dispatch.stream-generation` metadata, each absent where the stream holds none.
+  `bus_stream` part), and the judge reports `bus.stream`: the stream's name, its `allow_batched`
+  and how it was set, its `allow_atomic` and its `dispatch.stream-generation` metadata, each absent
+  where the stream holds none. `cluster.sh up --bus-allow-batched` (also taken by `tenfold`, refused
+  with `--database cloudsql`) sets `allow_batched` true on `ENVOY_NOTIFICATIONS` each time the
+  listener makes it, before Dispatch starts (`nats stream edit --allow-fast` through nats-box,
+  leaving `allow_atomic` as made), and stops the run before any load where the stream does not read
+  it back true; the line then says the run's setup set it, and "as made" otherwise.
 time: 2026-12-23T12:00:00Z
 custom:
     Issue: pr6800

@@ -442,11 +442,13 @@ func TestTheHubStoreLinesGiveEachClaimsPeakReportedNotGated(t *testing.T) {
 	}
 }
 
-// The bus_stream part's line, reported, names the run's bus stream, its allow_atomic and its
-// dispatch.stream-generation metadata as the copy's NATS gave them: true and 9 from a stream info
-// that holds them, absent from one that holds neither, never false; a step without bus-stream.json
-// has the line unmeasured, naming the file.
-func TestTheBusStreamLineNamesAllowAtomicAndTheGeneration(t *testing.T) {
+// The bus_stream part's line, reported, names the run's bus stream, its allow_batched and how it was
+// set, its allow_atomic and its dispatch.stream-generation metadata as the copy's NATS gave them:
+// each as the stream info holds it, and absent, never false, where it holds none; allow_batched
+// "set by the run's setup" where bus-stream.json says up --bus-allow-batched set it
+// (allow_batched_set_by_setup), "as made" otherwise, true included. A step without
+// bus-stream.json has the line unmeasured, naming the file.
+func TestTheBusStreamLineNamesAllowBatchedAndHowItWasSet(t *testing.T) {
 	t.Parallel()
 	dir := judgeInputFixture(t)
 	writeJudgeStepJSON(t, dir, summaryFileName, summary{Mix: &mixRecord{Entries: []mixEntryRecord{issueReadPlanned}}, Parts: []string{partBusStream}})
@@ -469,11 +471,16 @@ func TestTheBusStreamLineNamesAllowAtomicAndTheGeneration(t *testing.T) {
 		}
 		return measureByID(t, ms, measureBusStream)
 	}
+	const of = "the bus stream ENVOY_NOTIFICATIONS as the copy's NATS gave it once the copy was up: "
 	for _, c := range []struct{ raw, want string }{
-		{`{"config":{"name":"ENVOY_NOTIFICATIONS","num_replicas":3,"allow_atomic":true,"metadata":{"dispatch.stream-generation":"9","_nats.ver":"2.12.0"}},"state":{"messages":4}}`,
-			"the bus stream ENVOY_NOTIFICATIONS as the copy's NATS gave it once the copy was up: allow_atomic true; dispatch.stream-generation 9"},
+		{`{"config":{"name":"ENVOY_NOTIFICATIONS","num_replicas":3,"allow_batched":true,"metadata":{"dispatch.stream-generation":"9","_nats.ver":"2.15.4"}},"state":{"messages":4},"allow_batched_set_by_setup":true}`,
+			of + "allow_batched true, set by the run's setup; allow_atomic absent; dispatch.stream-generation 9"},
+		{`{"config":{"name":"ENVOY_NOTIFICATIONS","num_replicas":3,"allow_batched":true,"allow_atomic":false,"metadata":{"dispatch.stream-generation":"9"}},"state":{"messages":4}}`,
+			of + "allow_batched true, as made; allow_atomic false; dispatch.stream-generation 9"},
+		{`{"config":{"name":"ENVOY_NOTIFICATIONS","num_replicas":3,"allow_batched":false,"allow_atomic":true,"metadata":{"dispatch.stream-generation":"9"}},"state":{"messages":4}}`,
+			of + "allow_batched false, as made; allow_atomic true; dispatch.stream-generation 9"},
 		{`{"config":{"name":"ENVOY_NOTIFICATIONS","num_replicas":3},"state":{"messages":4}}`,
-			"the bus stream ENVOY_NOTIFICATIONS as the copy's NATS gave it once the copy was up: allow_atomic absent; dispatch.stream-generation absent"},
+			of + "allow_batched absent, as made; allow_atomic absent; dispatch.stream-generation absent"},
 	} {
 		if m := line(c.raw); m.Gated || m.State != measurePass || m.Reason != c.want {
 			t.Errorf("from %s the line is %+v, want reported: %q", c.raw, m, c.want)

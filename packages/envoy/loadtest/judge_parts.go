@@ -201,22 +201,28 @@ func unwrittenPartLines(part, reason string) []measure {
 const busStreamGenerationKey = "dispatch.stream-generation"
 
 // busStreamReading is what judge-input reads of busStreamFile: the stream's name, whether its
-// configuration allows atomic batch publishes, and its generation (busStreamGenerationKey), each of
-// the last two nil where the configuration holds none.
+// configuration allows fast batch publishes (AllowBatched) and atomic batch publishes, and its
+// generation (busStreamGenerationKey), each of the last three nil where the configuration holds
+// none; and whether up --bus-allow-batched set allow_batched (AllowBatchedBySetup), which
+// replay-mix writes beside the stream info as allow_batched_set_by_setup.
 type busStreamReading struct {
-	Name        string  `json:"name"`
-	AllowAtomic *bool   `json:"allow_atomic,omitempty"`
-	Generation  *string `json:"stream_generation,omitempty"`
+	Name                string  `json:"name"`
+	AllowBatched        *bool   `json:"allow_batched,omitempty"`
+	AllowBatchedBySetup bool    `json:"allow_batched_set_by_setup,omitempty"`
+	AllowAtomic         *bool   `json:"allow_atomic,omitempty"`
+	Generation          *string `json:"stream_generation,omitempty"`
 }
 
 // readStepBusStream reads the step's busStreamFile, nil for a step that holds none.
 func readStepBusStream(step string) (*busStreamReading, error) {
 	info, found, err := readStepFile[struct {
 		Config *struct {
-			Name        string            `json:"name"`
-			AllowAtomic *bool             `json:"allow_atomic"`
-			Metadata    map[string]string `json:"metadata"`
+			Name         string            `json:"name"`
+			AllowBatched *bool             `json:"allow_batched"`
+			AllowAtomic  *bool             `json:"allow_atomic"`
+			Metadata     map[string]string `json:"metadata"`
 		} `json:"config"`
+		AllowBatchedBySetup bool `json:"allow_batched_set_by_setup"`
 	}](filepath.Join(step, busStreamFile), "bus stream info", "a stream info", true)
 	if err != nil || !found {
 		return nil, err
@@ -224,25 +230,34 @@ func readStepBusStream(step string) (*busStreamReading, error) {
 	if info.Config == nil || info.Config.Name == "" {
 		return nil, fmt.Errorf("%s holds no stream configuration", busStreamFile)
 	}
-	r := &busStreamReading{Name: info.Config.Name, AllowAtomic: info.Config.AllowAtomic}
+	r := &busStreamReading{Name: info.Config.Name, AllowBatched: info.Config.AllowBatched,
+		AllowBatchedBySetup: info.AllowBatchedBySetup, AllowAtomic: info.Config.AllowAtomic}
 	if g, ok := info.Config.Metadata[busStreamGenerationKey]; ok {
 		r.Generation = &g
 	}
 	return r, nil
 }
 
-// busStreamMeasure is the bus_stream part's line, reported: it names the stream, its allow_atomic
-// and its generation, each absent where its configuration holds none.
+// busStreamMeasure is the bus_stream part's line, reported: it names the stream, its allow_batched
+// and how it was set (by the run's setup, or as the stream was made), its allow_atomic and its
+// generation, each absent where its configuration holds none.
 func busStreamMeasure(r busStreamReading) measure {
-	atomic, generation := "absent", "absent"
-	if r.AllowAtomic != nil {
-		atomic = strconv.FormatBool(*r.AllowAtomic)
+	flag := func(b *bool) string {
+		if b == nil {
+			return "absent"
+		}
+		return strconv.FormatBool(*b)
+	}
+	how, generation := "as made", "absent"
+	if r.AllowBatchedBySetup {
+		how = "set by the run's setup"
 	}
 	if r.Generation != nil {
 		generation = *r.Generation
 	}
 	return measure{ID: measureBusStream, State: measurePass,
-		Reason: fmt.Sprintf("the bus stream %s as the copy's NATS gave it once the copy was up: allow_atomic %s; %s %s", r.Name, atomic, busStreamGenerationKey, generation)}
+		Reason: fmt.Sprintf("the bus stream %s as the copy's NATS gave it once the copy was up: allow_batched %s, %s; allow_atomic %s; %s %s",
+			r.Name, flag(r.AllowBatched), how, flag(r.AllowAtomic), busStreamGenerationKey, generation)}
 }
 
 // hubStorePods are the cluster copy's hub pods, the StatefulSet nats of cluster/nats-values.yaml,

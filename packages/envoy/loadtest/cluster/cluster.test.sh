@@ -107,12 +107,16 @@
 # the run, from before the run, or of a stop, nor a Job's pod Failed by its own exit; with the pod
 # events refused, the pods' statuses and the refusal; with the pod listing refused, no record and a
 # line that says so; and down, before it deletes anything, records them into the run's last
-# replay-mix step that wrote none (disturbed-pods).
+# replay-mix step that wrote none (disturbed-pods); (fff) up --bus-allow-batched edits
+# ENVOY_NOTIFICATIONS with nats stream edit --allow-fast after the listener makes it and before
+# Dispatch starts, reads allow_batched true back into state.json, and replay-mix's bus-stream.json
+# says the run's setup set it; a read-back of false stops the run before Dispatch starts, and
+# --database cloudsql refuses the flag (bus-allow-batched).
 set -euo pipefail
 
 readonly -a cluster_test_parts=(refusals path typing open-docs units daemons waits rollout runner-job cloudsql-up github-fake-up cloudsql-broker cloudsql-no-dispatch copy copy-broker copy-resumes restore copy-pod replay-mix replay-mix-pod replay-mix-fault-delay replay-mix-fault-plant replay-mix-kill replay-mix-kill-outbox-holder replay-mix-rollout replay-mix-fleet replay-mix-rollback-after-ddl replay-mix-creds run-job incluster-up incluster-replay-mix-fleet reuse reuse-foreign tenfold tenfold-reuse tenfold-github-fake github-fake-heads tenfold-seed migrate-order migrate-failed migrate-absent start-sites layout-split layout-samples layout-json stand-ins stand-ins-refusals stand-ins-legion-file-store sign-in background prewindow rollout-split merge-group-cancel
   replay-prepare-migrate copy-rank-migrate rolling-updates errexit-gaps render-refusals all-flags run-job-files-sum replay-mix-window-pods disturbed-pods
-  apply-render-refusals hub-store hub-claims)
+  apply-render-refusals hub-store hub-claims bus-allow-batched)
 readonly cluster_test_part=${1-}
 if [ "$#" -eq 1 ] && [ "$cluster_test_part" = --parts ]; then
   printf '%s\n' "${cluster_test_parts[@]}"
@@ -938,10 +942,14 @@ case $verb in
           done
         fi
         ;;
-      # The run's bus stream holds allow_atomic and its generation, which replay-mix records.
+      # The run's bus stream holds allow_atomic and its generation, which replay-mix records, and
+      # allow_batched once a stream edit set it: true, or FAKE_ALLOW_BATCHED_READBACK's value.
       "nats --server nats://nats.$FAKE_NS.svc:4222 stream info ENVOY_NOTIFICATIONS --json")
-        echo '{"config":{"name":"ENVOY_NOTIFICATIONS","num_replicas":3,"allow_atomic":true,"metadata":{"dispatch.stream-generation":"9"}},"state":{"messages":0}}'
+        batched=""
+        [ ! -f "$FAKE_DIR/allow-batched" ] || batched=",\"allow_batched\":${FAKE_ALLOW_BATCHED_READBACK:-true}"
+        printf '{"config":{"name":"ENVOY_NOTIFICATIONS","num_replicas":3,"allow_atomic":true%s,"metadata":{"dispatch.stream-generation":"9"}},"state":{"messages":0}}\n' "$batched"
         ;;
+      "nats --server nats://nats.$FAKE_NS.svc:4222 stream edit ENVOY_NOTIFICATIONS --allow-fast --force") : >"$FAKE_DIR/allow-batched" ;;
       "nats --server nats://nats.$FAKE_NS.svc:4222 stream info "*" --json") echo '{"config":{"num_replicas":3}}' ;;
       # The fixture's marker stream is listed while the fake fixturebuckets has made it and no stream
       # rm has removed it since.
@@ -1904,7 +1912,7 @@ reset_fake() {
     "$fake/sleep.log" "$fake/replay-template" "$fake/pod-dump" \
     "$fake/stored-order.log" "$fake/go-dispatch.log" "$fake/go-browsertype.log" "$fake/git.log" \
     "$fake/go-dispatch-tree.log" "$fake/go-subcommands.go" "$fake/runner-exec-fail" "$fake/pg-df-started" "$fake/pg-df-go" "$fake/lock-get-started" "$fake/lock-get-go" \
-    "$fake/fixturebuckets.log" "$fake/fixture-marker" "$fake/applies-ok.log" \
+    "$fake/fixturebuckets.log" "$fake/fixture-marker" "$fake/applies-ok.log" "$fake/allow-batched" \
     "$fake/identity-probes" "$fake/identity-probe-times" "$fake/identity-answers" "$fake/mint-help.log" "$fake/clock" \
     "$fake"/served-* "$fake/legion-settings-runs" "$fake/legion-publishing" "$fake/delivery-settings-runs" \
     "$fake/naps.log" "$fake/daemon-start-holds" "$fake/daemon-start-releases" \
@@ -4484,8 +4492,9 @@ grep -q '^pg-smoke .*/work/loadgen pg-statements -step /work/steps/smoke -meta /
 # into the step and the runner's step directory, declares the bus_stream part and ships the file.
 bus=$(rline 'stream info ENVOY_NOTIFICATIONS --json')
 { [ -n "$bus" ] && ((bus < run_at)); } || fail "replay-mix did not read its bus stream's info before the run (kubectl.log lines ${bus:-none}, run $run_at)"
-jq -e '.config.name == "ENVOY_NOTIFICATIONS" and .config.allow_atomic == true and .config.metadata["dispatch.stream-generation"] == "9"' "$run_dir/steps/smoke/bus-stream.json" >/dev/null ||
-  fail "replay-mix wrote no bus-stream.json of the stream's info: $(cat "$run_dir/steps/smoke/bus-stream.json" 2>/dev/null)"
+jq -e '.config.name == "ENVOY_NOTIFICATIONS" and .config.allow_atomic == true and .config.metadata["dispatch.stream-generation"] == "9" and (.config | has("allow_batched") | not) and (has("allow_batched_set_by_setup") | not)' "$run_dir/steps/smoke/bus-stream.json" >/dev/null ||
+  fail "replay-mix wrote no bus-stream.json of the stream's info as made, with no allow_batched and no mark of the run's setup: $(cat "$run_dir/steps/smoke/bus-stream.json" 2>/dev/null)"
+! grep -q 'stream edit ENVOY_NOTIFICATIONS' "$fake/kubectl.log" || fail "a run without --bus-allow-batched edited ENVOY_NOTIFICATIONS"
 cmp -s "$run_dir/steps/smoke/bus-stream.json" "$fake/runner/work/steps/smoke/bus-stream.json" || fail "replay-mix did not put bus-stream.json into the runner's step directory"
 grep '^replay-mix-smoke ' "$fake/runner-starts" | grep -qF -- ',stand_ins,bus_stream ' || fail "replay-mix's run does not declare the bus_stream part: $(grep '^replay-mix-smoke ' "$fake/runner-starts")"
 grep -qE 'job-files .*bus-stream.json' "$fake/kubectl.log" || fail "job-files did not ship bus-stream.json"
@@ -6194,7 +6203,7 @@ part_tenfold_seed() {
 # ---- tenfold --seed: the harness's seed in place of the dump, in-cluster, nothing of production ---
 
 local incluster_loadgen=$tmp/incluster-loadgen incluster_fixturebuckets=$tmp/incluster-fixturebuckets
-local envimg oldimg mix_args incluster_env incluster_args seed_fake_args bad flags run_dir created seedfin_at mult_at run_at
+local envimg oldimg mix_args incluster_env incluster_args seed_fake_args bad seed_flags flags run_dir created seedfin_at mult_at run_at
 local seed_create head_create head_complete head_scale readyz
 # The image's baked static loadgen and fixturebuckets, which in-cluster up installs in place of a go
 # build (as part incluster-up builds them).
@@ -6236,8 +6245,8 @@ done
 # A seed's run whose copy would hold no GitHub App or no delivery settings, so that no pass takes
 # what its replay stages, is refused before anything is created, naming both flags.
 for flags in "" "--github-fake sample --github-fake-image ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})"; do
-  read -r -a bad <<<"$flags"
-  run_cluster tenfold "${incluster_args[@]}" --merge-window-no-record "the test's merge window worker has no record of the day" ${bad[@]+"${bad[@]}"} --seed "${mix_args[@]}"
+  read -r -a seed_flags <<<"$flags"
+  run_cluster tenfold "${incluster_args[@]}" --merge-window-no-record "the test's merge window worker has no record of the day" ${seed_flags[@]+"${seed_flags[@]}"} --seed "${mix_args[@]}"
   { ((RC != 0)) && grep -qF -- "tenfold: --seed stages stored pull requests for delivery reconcile's attribution pass in the window, which runs only on a copy with a GitHub App and delivery settings: give --github-fake and --merges-per-day" "$tmp/out"; } ||
     fail "tenfold --seed ${flags:-with neither} was not refused naming --github-fake and --merges-per-day: $(tail -n 3 "$tmp/out")"
   no_create || fail "tenfold created something before refusing --seed ${flags:-with neither}"
@@ -7107,6 +7116,56 @@ run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after up exited $RC: $(cat "$tmp/out")"
 pass "up reads the run's hub claims after its applies and, with any missing after 120 s, dies naming them, their size and the run's sum of claims before any rollout wait; with every claim there it reads them once and goes on"
+}
+
+part_bus_allow_batched() {
+# ---- up --bus-allow-batched: allow_batched on the bus stream, read back, before Dispatch starts ----
+
+local listener_at edit_at dispatch_at sdir
+reset_fake
+# shellcheck disable=SC2031 # this export is the calling shell's own; the subshell shellcheck ties it to is an earlier part's ( … ) group
+export LOADTEST_CLUSTER_ROOT=$tmp/root-bus-allow-batched FAKE_FAST_SLEEP='70 30'
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --bus-allow-batched
+((RC == 0)) || fail "up --bus-allow-batched exited $RC: $(tail -n 5 "$tmp/out")"
+run=$(jq -r .data.run "$fake/lock.json")
+run_dir=$LOADTEST_CLUSTER_ROOT/$run
+# The edit comes once the listener has made the stream and before Dispatch starts, and sets
+# allow_batched alone (--allow-fast), leaving allow_atomic (--allow-batch) as the listener made it.
+listener_at=$(grep -n -m1 -- 'scale deployment listener --replicas 1' "$fake/kubectl.log" | cut -d: -f1)
+edit_at=$(grep -n -m1 -- 'stream edit ENVOY_NOTIFICATIONS' "$fake/kubectl.log" | cut -d: -f1)
+dispatch_at=$(grep -n -m1 -- 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" | cut -d: -f1)
+{ [ -n "$listener_at" ] && [ -n "$edit_at" ] && [ -n "$dispatch_at" ] && ((listener_at < edit_at && edit_at < dispatch_at)); } ||
+  fail "up --bus-allow-batched did not edit ENVOY_NOTIFICATIONS after the listener started and before Dispatch did (kubectl.log lines ${listener_at:-none}, ${edit_at:-none}, ${dispatch_at:-none})"
+sed -n "${edit_at}p" "$fake/kubectl.log" | grep -q -- 'stream edit ENVOY_NOTIFICATIONS --allow-fast --force$' ||
+  fail "up's stream edit is not nats stream edit ENVOY_NOTIFICATIONS --allow-fast --force: $(sed -n "${edit_at}p" "$fake/kubectl.log")"
+jq -e '.bus_allow_batched == true and .bus_allow_batched_set == true' "$run_dir/state.json" >/dev/null ||
+  fail "state.json does not record that the run's setup set allow_batched: $(jq -c '{bus_allow_batched, bus_allow_batched_set}' "$run_dir/state.json")"
+# The step's file carries the stream as it reads and that the run's setup set allow_batched, which
+# the report's bus.stream line names as "set by the run's setup" (loadgen's bus stream line test).
+run_cluster replay-mix --namespace "$ns" bab --mix "$replay_mix_file" "${embed_args[@]}" \
+  --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m
+((RC == 0)) || fail "replay-mix after up --bus-allow-batched exited $RC: $(tail -n 5 "$tmp/out")"
+sdir=$run_dir/steps/bab
+jq -e '.config.allow_batched == true and .allow_batched_set_by_setup == true' "$sdir/bus-stream.json" >/dev/null ||
+  fail "the step's bus-stream.json does not say the run's setup set allow_batched true: $(cat "$sdir/bus-stream.json" 2>/dev/null)"
+cmp -s "$sdir/bus-stream.json" "$fake/runner/work/steps/bab/bus-stream.json" || fail "replay-mix did not put the marked bus-stream.json into the runner"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after up --bus-allow-batched exited $RC: $(cat "$tmp/out")"
+# A stream that reads back allow_batched false after the edit stops the run before any load.
+reset_fake
+FAKE_ALLOW_BATCHED_READBACK=false run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --bus-allow-batched
+{ ((RC != 0)) && grep -qF -- "--bus-allow-batched: ENVOY_NOTIFICATIONS reads back allow_batched false after nats stream edit --allow-fast, so the run stops before any load" "$tmp/out"; } ||
+  fail "up --bus-allow-batched on a stream that reads back allow_batched false did not stop naming it (exit $RC): $(tail -n 5 "$tmp/out")"
+! grep -q -- 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" || fail "Dispatch started after allow_batched read back false"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after the stopped up exited $RC: $(cat "$tmp/out")"
+# The flag sets the stream where up starts the listener: the in-cluster database alone.
+reset_fake
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" --bus-allow-batched
+{ ((RC != 0)) && grep -qF "up: --bus-allow-batched sets allow_batched once the listener has made ENVOY_NOTIFICATIONS and before Dispatch starts, which up does only with --database incluster" "$tmp/out"; } ||
+  fail "up --database cloudsql --bus-allow-batched was not refused naming why (exit $RC): $(tail -n 5 "$tmp/out")"
+! grep -q -- ' apply ' "$fake/kubectl.log" 2>/dev/null || fail "up --database cloudsql --bus-allow-batched applied something before it refused"
+pass "up --bus-allow-batched edits ENVOY_NOTIFICATIONS with --allow-fast after the listener makes it and before Dispatch starts, reads allow_batched true back, records it in state.json, and replay-mix's bus-stream.json says the run's setup set it; a read-back of false stops the run before Dispatch starts; --database cloudsql refuses the flag"
 }
 
 # shellcheck source=packages/envoy/loadtest/cluster/test-standins.sh disable=SC1091 # followed under shellcheck -x

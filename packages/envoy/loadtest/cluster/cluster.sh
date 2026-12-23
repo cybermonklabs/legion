@@ -13,7 +13,7 @@
 #                 [--listener-image REF]
 #                 [--stored-order-source SHA | --stored-order-checker-commit SHA]
 #                 [--browsertype-commit SHA] [--dispatch-memory 32Gi]
-#                 [--grace-seconds 35] [--prestop-seconds 5] [--no-migrate-job]
+#                 [--grace-seconds 35] [--prestop-seconds 5] [--no-migrate-job] [--bus-allow-batched]
 #                 [--layout all | --layout split [--api-replicas 1] [--api-cpu 16] [--api-memory GI]
 #                  [--api-pools SETTING=N,...] [--worker-replicas 1] [--worker-cpu 16]
 #                  [--worker-memory GI] [--worker-pools SETTING=N,...]]
@@ -146,6 +146,15 @@
 #       stub-merge-window (Deployment and Service stub-merge-window) in place of its worker, and
 #       the copy's listener runs production's GitHub route with ENVOY_CI_VERIFY=on and a throwaway
 #       webhook secret.
+#   cluster.sh up ... --bus-allow-batched
+#       The copy's ENVOY_NOTIFICATIONS takes JetStream fast batch publishes: each time the listener
+#       has made the stream (up, and each reset of NATS after it), before Dispatch starts, up sets
+#       allow_batched true on it (nats stream edit --allow-fast --force through nats-box; allow_atomic
+#       stays as the listener made it) and reads it back. A stream that does not read back
+#       allow_batched true stops the run before any load, naming what it read. state.json's
+#       bus_allow_batched_set then records that the run's setup set it, which each replay-mix step's
+#       bus-stream.json carries (allow_batched_set_by_setup) to the report's bus.stream line. Off by
+#       default.
 #   cluster.sh up ... --chat-sample FILE | --chat-no-record WHY, --gateway-sample FILE | --gateway-no-record WHY,
 #                     --broker-sample FILE | --broker-no-record WHY [--merge-window-sample FILE | --merge-window-no-record WHY]
 #                     --identity-sample FILE | --identity-no-record WHY
@@ -540,7 +549,7 @@
 #       heartbeat renews the lock with no command of the run running, so no other worker's up
 #       calls it stale. Refused when no run is up.
 #   cluster.sh all --namespace NS <up's flags except --dispatch-image, the layout flags, --github-fake,
-#                  --github-fake-image, --ci-revisions-seed, --merge-window-sample,
+#                  --github-fake-image, --ci-revisions-seed, --bus-allow-batched, --merge-window-sample,
 #                  --merge-window-no-record and --mix> --profile quick|full [--manifest FILE]
 #                  [--upload-issue KEY] [--keep [--keep-for DURATION]]
 #       up, seed, the series, the refinement (full only), soak, replay-prepare, replay r16,
@@ -927,8 +936,10 @@
 # sessions (see `loadgen pr-subscribers -h`), under --github-fake; on a copy of a seed,
 # attribution-passes.json, the window's attribution passes and the staging (see `loadgen
 # attribution-passes -h`); bus-stream.json, `nats stream info ENVOY_NOTIFICATIONS --json` read
-# through nats-box once the copy is up, whose allow_atomic and dispatch.stream-generation metadata
-# the report names (a failed read leaves none, which the judge finds unmeasured);
+# through nats-box once the copy is up, whose allow_batched, allow_atomic and
+# dispatch.stream-generation metadata the report names, with allow_batched_set_by_setup: true where
+# up --bus-allow-batched set allow_batched (a failed read leaves none, which the judge finds
+# unmeasured);
 # stand-ins.json, each stand-in's answer time and what it served in the window (replay_stand_ins:
 # merge_window, chat, model_gateway, identity, secrets_broker, embed, embed_documents, legion and
 # file_store, each {answer_time: "sample", day, source, answers, p50_seconds, p95_seconds} or
@@ -3360,6 +3371,27 @@ wait_notification_stream() {
   done
 }
 
+# bus_allow_batched: under up --bus-allow-batched (state.json's bus_allow_batched), allow_batched
+# true on the ENVOY_NOTIFICATIONS the listener just made, through nats-box (nats stream edit
+# --allow-fast --force, leaving allow_atomic as it is), then read back: a stream that does not read
+# back allow_batched true stops the run before Dispatch starts, so before any load. The listener
+# makes the stream without the field each time it starts on a purged NATS, so every such start
+# (start_copy, replay-prepare) sets it again. state.json's bus_allow_batched_set records that the
+# run's setup set it, for replay_bus_stream.
+bus_allow_batched() {
+  state_is '.bus_allow_batched // false' || return 0
+  local info got
+  nats_box stream edit ENVOY_NOTIFICATIONS --allow-fast --force >/dev/null ||
+    die "--bus-allow-batched: nats stream edit ENVOY_NOTIFICATIONS --allow-fast failed through nats-box, so the run stops before any load"
+  info=$(nats_box stream info ENVOY_NOTIFICATIONS --json) ||
+    die "--bus-allow-batched: reading ENVOY_NOTIFICATIONS back through nats-box failed, so the run stops before any load"
+  got=$(jq -r '.config.allow_batched | if . == null then "absent" else tostring end' <<<"$info")
+  [ "$got" = true ] ||
+    die "--bus-allow-batched: ENVOY_NOTIFICATIONS reads back allow_batched $got after nats stream edit --allow-fast, so the run stops before any load"
+  state_set '.bus_allow_batched_set = true'
+  note "ENVOY_NOTIFICATIONS takes fast batch publishes: allow_batched read back true after nats stream edit --allow-fast (allow_atomic $(jq -r '.config.allow_atomic | if . == null then "absent" else tostring end' <<<"$info"))"
+}
+
 # check_stream_replicas: ENVOY_NOTIFICATIONS must run on 3 replicas, else no step starts.
 check_stream_replicas() {
   local info n
@@ -3451,6 +3483,7 @@ start_copy() {
   nats_provision
   scale_to listener 1
   wait_notification_stream
+  bus_allow_batched
   dispatch_start
   check_stream_replicas
 }
@@ -6526,6 +6559,7 @@ replay_prepare_run() {
   nats_provision
   scale_to listener 1
   wait_notification_stream
+  bus_allow_batched
   note "starting Dispatch at $(state .dispatch_commit) on the seed (migration $before); it migrates it forward"
   replay_prepare_start_dispatch 1800
   wait_dispatch_healthy 1800
@@ -6963,7 +6997,7 @@ resolve_runner_pod() {
 UP_LAYOUT_FLAGS="layout api-replicas api-cpu api-memory api-pools worker-replicas worker-cpu worker-memory worker-pools"
 UP_SAMPLE_FLAGS="chat-sample gateway-sample broker-sample merge-window-sample identity-sample legion-sample file-store-sample"
 UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
-UP_BOOLEAN_FLAGS="ci-revisions-seed no-migrate-job"
+UP_BOOLEAN_FLAGS="ci-revisions-seed no-migrate-job bus-allow-batched"
 REPLAY_MIX_VALUE_FLAGS="mix rate-multiple session-multiple mix-hour duration probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record"
 
 # layout_opts MEMORY: --layout and its Deployments' flags into LAYOUT and LAYOUT_DEPLOYMENTS
@@ -7041,7 +7075,10 @@ cloudsql_opts() {
       done
       return 0
       ;;
-    cloudsql) ;;
+    cloudsql)
+      [ -z "${OPT[bus-allow-batched]:-}" ] ||
+        die "up: --bus-allow-batched sets allow_batched once the listener has made ENVOY_NOTIFICATIONS and before Dispatch starts, which up does only with --database incluster; under --database cloudsql up starts neither"
+      ;;
     *) die "up: --database '$DATABASE' is not incluster or cloudsql" ;;
   esac
   CS_HOST=${OPT[db-host]:-} CS_PORT=${OPT[db-port]:-5432} CS_INSTANCE=${OPT[db-instance]:-}
@@ -7278,7 +7315,7 @@ up_run() {
     --arg repo "$PRODUCTION_REPO" --arg incluster "$IN_CLUSTER" --arg created "$(utc_now)" --arg holder "$HOLDER_POD" --arg pidns "$(pid_ns)" \
     --arg session "$RUN_SESSION" --arg dispatch_memory "$dispatch_memory" --arg database "$DATABASE" \
     --arg layout "$LAYOUT" --argjson deployments "$LAYOUT_DEPLOYMENTS" --argjson grace "$grace" --argjson prestop "$prestop" \
-    --arg no_migrate_job "${OPT[no-migrate-job]:-}" --arg seed_image "${OPT[seed-image]:-}" \
+    --arg no_migrate_job "${OPT[no-migrate-job]:-}" --arg seed_image "${OPT[seed-image]:-}" --arg bus_allow_batched "${OPT[bus-allow-batched]:-}" \
     --arg csh "${CS_HOST:-}" --arg csp "${CS_PORT:-}" --arg csi "${CS_INSTANCE:-}" --arg csl "${CS_LOGIN_SECRET:-}" \
     --arg csa "${CS_PROD_ADDRESS:-}" --arg csx "${CS_INSTANCE_PREFIX:-}" \
     --arg dispatch "$dispatch_image" --arg listener "$listener_image" --arg listener_ref "$listener_ref" \
@@ -7297,6 +7334,7 @@ up_run() {
       image_sources: {listener: $listener_ref}, postgres: $tier, dispatch_memory: $dispatch_memory, stored_order: $stored_order, browsertype: null,
       layout: $layout, deployments: $deployments, grace_seconds: $grace, prestop_seconds: $prestop,
       migrate_job: ($no_migrate_job == ""), migrate_step: null, seed_image: (if $seed_image == "" then null else $seed_image end),
+      bus_allow_batched: ($bus_allow_batched != ""),
       stub_chat: $chat_answers.chat, stub_model_gateway: $chat_answers.model_gateway, stub_broker: $broker_answer,
       stub_merge_window: (if $stub_merge_window == "" then null else ($stub_merge_window | fromjson) end),
       stub_identity: $identity_answer,
@@ -8426,16 +8464,21 @@ replay_mix_fleet_up() {
 
 # replay_bus_stream NAME DIR: the run's bus stream's info, ENVOY_NOTIFICATIONS on the copy's NATS
 # read through nats-box once the copy is up (nats stream info --json), into DIR/bus-stream.json and
-# the runner's step directory, the bus_stream part's file, whose allow_atomic and
-# dispatch.stream-generation metadata judge-input reads; a read that fails is noted and leaves no
-# file, which the judge finds unmeasured.
+# the runner's step directory, the bus_stream part's file, whose allow_batched, allow_atomic and
+# dispatch.stream-generation metadata judge-input reads; where the run's setup set allow_batched
+# (state.json's bus_allow_batched_set), the file also says so (allow_batched_set_by_setup). A read
+# that fails is noted and leaves no file, which the judge finds unmeasured.
 replay_bus_stream() {
   local name=$1 dir=$2
   isolated nats_box stream info ENVOY_NOTIFICATIONS --json >"$dir/bus-stream.json"
+  if ((ISOLATED_RC == 0)) && state_is '.bus_allow_batched_set // false'; then
+    jq '. + {allow_batched_set_by_setup: true}' "$dir/bus-stream.json" >"$dir/bus-stream.json.new" &&
+      mv -- "$dir/bus-stream.json.new" "$dir/bus-stream.json" || ISOLATED_RC=1
+  fi
   if ((ISOLATED_RC == 0)); then
     runner_put "$dir/bus-stream.json" "/work/steps/$name/bus-stream.json"
   else
-    rm -f -- "$dir/bus-stream.json"
+    rm -f -- "$dir/bus-stream.json" "$dir/bus-stream.json.new"
     note "replay-mix $name: nats stream info ENVOY_NOTIFICATIONS failed through nats-box, so the step holds no bus-stream.json and the judge finds the bus stream unmeasured"
   fi
 }
