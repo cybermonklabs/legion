@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags recordproofs
+
 go_library(
     name = "jws",
     srcs = ["jws.go"],
@@ -10,7 +12,10 @@ go_library(
 
 go_test(
     name = "jws_test",
-    srcs = ["jws_test.go"],
+    srcs = [
+        "jws_test.go",
+        "recordproofs_test.go",
+    ],
     check = "//packages/envoy/scripts:database_skips_check",
     data = glob(["testdata/**"]),
     deps = [
@@ -18,6 +23,8 @@ go_test(
         "//packages/envoy/internal/cipher/jws/jwstest",
         "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/dpopproof",
+        "//packages/envoy/internal/oidc/oidctest",
         "@com_github_go_jose_go_jose_v4//:go-jose",
     ],
 )

@@ -40,9 +40,6 @@ UNDECLARED = {
     "cipher_test_time_unit": ("packages/envoy/cmd",),
     # Files `go run` executes by their paths, which no package compiles.
     "ignore": ("scripts/e2e/lib", "tools/moves/gosplit"),
-    # The program that writes the proof serialization fixtures of internal/cipher/jws by hand
-    # (bazel/test-inventory.sh says why).
-    "recordproofs": ("packages/envoy/internal/cipher/jws",),
 }
 # Go's ports (go tool dist list), the names Go matches beside them, and the tags Gazelle ignores.
 NOT_GENERIC = {
