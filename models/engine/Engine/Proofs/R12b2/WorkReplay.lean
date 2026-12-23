@@ -27,7 +27,7 @@ private theorem normalRetag (fault : WorkFault) (s : RuleRunner.NativeState)
   cases waiting : s.pendingInput with
   | none => simp [RuleRunner.Rules.allowsNormal, waiting]
   | some input => cases input <;> cases fault <;>
-      simp [RuleRunner.Rules.allowsNormal, waiting, Original] at normal
+      simp [RuleRunner.Rules.allowsNormal, waiting] at normal
 
 set_option linter.unusedSimpArgs false in
 private theorem nativeFleetRetag (fault : WorkFault) {s : RuleRunner.State} {e : TimedFleet.Event} {t}
@@ -39,9 +39,9 @@ private theorem nativeFleetRetag (fault : WorkFault) {s : RuleRunner.State} {e :
     refine ⟨normalRetag fault s.native original.1, ?_⟩
     have action := original.2
     cases fault <;> cases e <;> try
-      simpa [WorkFault.rules, WorkFault.profile, Original, RuleRunner.Rules.permitsCompetingStart,
+      (simp [WorkFault.rules, WorkFault.profile, Original, RuleRunner.Rules.permitsCompetingStart,
         RuleRunner.Rules.permitsEpoch, RuleRunner.Rules.authorizesStartAction,
-        RuleRunner.Rules.permitsReleaseBegin] using action
+        RuleRunner.Rules.permitsReleaseBegin] at action ⊢ <;> exact action)
     all_goals
       rename_i base
       cases base <;> try exact action

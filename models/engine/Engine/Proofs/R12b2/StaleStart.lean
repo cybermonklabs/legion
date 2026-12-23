@@ -1115,6 +1115,8 @@ private theorem finishedFacts (fault : Bool) (merge : OpaqueMerge.State) (n : Na
         rcases invalid with invalid | invalid | invalid | invalid | invalid
         · exact invalid rfl
         all_goals cases invalid
+    case noWorkOffer =>
+      cases fault <;> exact Contracts.Proofs.R12b2.noWorkReadyWithoutSources _ (fun _ => rfl) (fun _ => rfl)
     case grantsSettled =>
       intro id res found blank
       have same := finishedGrant fault merge n id (fun h => by cases h.symm.trans found)

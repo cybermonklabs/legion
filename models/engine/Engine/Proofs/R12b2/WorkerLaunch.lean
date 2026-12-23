@@ -1,5 +1,6 @@
 import Engine.Proofs.R12b2.WorkCommit
 import Engine.Proofs.R12b2.WorkReplay
+import Engine.Proofs.R12b2.WorkStop
 
 namespace Engine.V7.Proofs.R12b2.WorkerLaunch
 
@@ -283,6 +284,47 @@ def duplicateAppliedPrefix (merge : OpaqueMerge.State) : Prefix redelivers 18 :=
   appendNative replayCut .daemon (.redeliverReady 7) (replayApplied merge) (repeatsDuplicate merge) rfl
 
 #print axioms duplicateAppliedPrefix
+
+private def duplicateEnd (fault : Bool) (merge : OpaqueMerge.State) : RuleRunner.State :=
+  if fault then replayApplied merge else replayDiscarded merge
+
+private theorem duplicateStopReady (fault : Bool) (merge : OpaqueMerge.State) :
+    WorkStop.CanSubmit (duplicateEnd fault merge) := by
+  cases fault <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩⟩
+
+private theorem duplicateAnswerReady (fault : Bool) (merge : OpaqueMerge.State) :
+    WorkStop.CanAnswer (WorkStop.submitted (duplicateEnd fault merge)) := by
+  have onlyRoot : ∀ i, i ≠ 0 → (world (WorkStop.submitted (duplicateEnd fault merge))).dispatch.issues i = none := by
+    intro i other
+    cases fault <;>
+      change put (put (fun _ => none) 0 (some ({ row := ⟨.todo, true, ⟨1, 0⟩⟩ } : Issue))) 0 (some row) i = none <;>
+      simp [put, other]
+  cases fault <;> exact ⟨rfl, rfl, rfl, rfl, rfl, onlyRoot, rfl, rfl, rfl, rfl, rfl,
+    ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩⟩
+
+noncomputable def duplicateOriginalRetiredPrefix (merge : OpaqueMerge.State) : Prefix Original 22 :=
+  WorkStop.appendStop .original (duplicateDiscardPrefix merge)
+    (duplicateStopReady false merge) (duplicateAnswerReady false merge)
+
+noncomputable def duplicateMutantRetiredPrefix (merge : OpaqueMerge.State) : Prefix redelivers 22 :=
+  WorkStop.appendStop .redeliversWorkerFirstTurn (duplicateAppliedPrefix merge)
+    (duplicateStopReady true merge) (duplicateAnswerReady true merge)
+
+#print axioms duplicateOriginalRetiredPrefix
+#print axioms duplicateMutantRetiredPrefix
+
+noncomputable def duplicateOriginalSettledPrefix (merge : OpaqueMerge.State) : Prefix Original 29 :=
+  WorkStop.appendExit .original (duplicateOriginalRetiredPrefix merge)
+    ⟨rfl, rfl, rfl, rfl, List.mem_cons_self .., rfl⟩
+    ⟨(by intro h; cases h), rfl, (by intro h; cases h), rfl⟩ rfl
+
+noncomputable def duplicateMutantSettledPrefix (merge : OpaqueMerge.State) : Prefix redelivers 29 :=
+  WorkStop.appendExit .redeliversWorkerFirstTurn (duplicateMutantRetiredPrefix merge)
+    ⟨rfl, rfl, rfl, rfl, List.mem_cons_self .., rfl⟩
+    ⟨(by intro h; cases h), rfl, (by intro h; cases h), rfl⟩ rfl
+
+#print axioms duplicateOriginalSettledPrefix
+#print axioms duplicateMutantSettledPrefix
 
 #print axioms runningWorkerFromBoot
 

@@ -11,9 +11,8 @@ settled. Each field excludes an actual precondition of a queued service. -/
 structure NoQueuedFleetWork (f : TimedFleet.State) where
   attemptsEnded : ∀ id attempt, f.fleet.engine.world.daemon.attempts id = some attempt → attempt.phase = .ended
   waiters : ∀ issue, (f.fleet.engine.world).daemon.personWaits issue = none
-  obligations : ∀ id, (f.fleet.engine.world).dispatch.obligations id = none
+  noWorkOffer : ∀ duty : DispatchDuty, ¬ duty.effect.ready f.fleet.engine.world
   askIntents : ∀ id, (f.fleet.engine.world).agents.personAskIntents id = none
-  authored : ∀ id, (f.fleet.engine.world).agents.reports id = none
   noCandidate : ∀ issue row route, ¬ f.fleet.admission.candidate issue row route
   noEligibleSince : ∀ key, f.fleet.engine.eligibleSince key = none
   noFailedChild : ∀ (key : ParentDutyKey) retry, f.fleet.engine.retries key.child = some retry →
@@ -29,7 +28,7 @@ structure NoQueuedFleetWork (f : TimedFleet.State) where
           x.row.status = .icebox ∨ x.row.status = .triage))
   noReleaseActor : f.releaseActor = none
   grantsSettled : ∀ id res, f.fleet.grants id = some res → f.fleet.grantReplies id ≠ none
-  noWork : ∀ id, f.fleet.workRequests id = none
+  workSettled : ∀ id req, f.fleet.workRequests id = some req → f.fleet.workReplies id ≠ none
   terminalSettled : ∀ id req, f.fleet.finalRequests id = some req → f.fleet.finalReplies id ≠ none
 
 def DaemonFleetNeed (e : TimedFleet.Event) : Prop :=
@@ -55,16 +54,17 @@ private theorem noPendingAt {f : TimedFleet.State} (empty : NoQueuedFleetWork f)
   have ended := empty.attemptsEnded id _ pending.2.2
   cases ended
 
-private theorem noWorkAt {f : TimedFleet.State} (empty : NoQueuedFleetWork f) (duty : DispatchDuty) :
-    ¬ duty.effect.ready f.fleet.engine.world := by
+theorem noWorkReadyWithoutSources (w : World) (noReport : ∀ id, w.agents.reports id = none)
+    (noOwed : ∀ id, w.dispatch.obligations id = none) (duty : DispatchDuty) :
+    ¬ duty.effect.ready w := by
   cases duty with
   | deliver id =>
     rintro ⟨_, _, wrote, _⟩
-    rw [empty.authored] at wrote
+    rw [noReport] at wrote
     cases wrote
   | commit i req =>
     rintro ⟨_, _, _, _, _, found, _⟩
-    rw [empty.obligations] at found
+    rw [noOwed] at found
     cases found
 
 private theorem noDaemonBase {f : TimedFleet.State} (empty : NoQueuedFleetWork f)
@@ -86,7 +86,7 @@ private theorem noDaemonBase {f : TimedFleet.State} (empty : NoQueuedFleetWork f
     cases action <;> try simp [DaemonFleetNeed, DaemonHandler] at selected
     cases move
     cases ‹WorkStep _ _ _ _›
-    exact noWorkAt empty _ (by assumption)
+    exact empty.noWorkOffer _ (by assumption)
   case engine action =>
     cases action <;> try simp [DaemonFleetNeed, DaemonHandler] at selected
     case enqueue =>
@@ -105,10 +105,10 @@ private theorem noDaemonBase {f : TimedFleet.State} (empty : NoQueuedFleetWork f
         cases move
         cases ‹V7.Step _ _ _ _›
         cases ‹Move _ _ _ _›
-        obtain ⟨_, _, found⟩ : ∃ id owed, f.fleet.engine.world.dispatch.obligations id = some owed :=
+        obtain ⟨attempt, key, running⟩ :
+            ∃ id key, f.fleet.engine.world.daemon.attempts id = some ⟨key, .architect, .running⟩ :=
           ⟨_, _, by assumption⟩
-        rw [empty.obligations] at found
-        cases found
+        cases empty.attemptsEnded attempt _ running
 
 theorem noNeededDaemonFleetStep {f t : TimedFleet.State} (empty : NoQueuedFleetWork f)
     {e : TimedFleet.Event} (move : TimedFleet.Step f .daemon e t)
@@ -139,8 +139,7 @@ private theorem noDispatchBase {f : TimedFleet.State} (empty : NoQueuedFleetWork
   case work action =>
     cases action <;> try simp [DispatchFleetNeed, DispatchHandler] at selected
     cases move
-    cases ‹WorkStep _ _ _ _› <;> expose_names <;>
-      have impossible := (empty.noWork id).symm.trans sent <;> cases impossible
+    cases ‹WorkStep _ _ _ _› <;> expose_names <;> exact empty.workSettled id _ sent pending
   case terminal action =>
     cases action <;> try simp [DispatchFleetNeed, DispatchHandler] at selected
     cases move
@@ -306,8 +305,7 @@ theorem noNeededNativeStep {v} (s : RuleRunner.State) (empty : NoQueuedNativeWor
     cases (empty.attemptsEnded id _ h)
   | silent id attempt =>
     subst e; cases move; expose_names
-    rw [empty.obligations] at duty
-    cases duty
+    cases empty.attemptsEnded attempt _ architect.2
   | cancel issue attempt | authorizeCancel issue attempt =>
     subst e; cases move; cases ‹NativeDrain.Step _ _ _ _ _ _›
     exact noPendingAt empty.toNoQueuedFleetWork attempt _ (by assumption)
@@ -357,6 +355,7 @@ theorem noNeededNativeStep {v} (s : RuleRunner.State) (empty : NoQueuedNativeWor
     exact empty.noChoice key _ (by assumption)
 
 #print axioms noCandidateWithoutEligibility
+#print axioms noWorkReadyWithoutSources
 #print axioms noLaunchWithNoSlot
 #print axioms noNeededNativeStep
 

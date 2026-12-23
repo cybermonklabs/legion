@@ -72,16 +72,23 @@ theorem noSenderWithoutRequests {rules : Rules} (s : RuleRunner.State)
     expose_names
     cases offered
 
-theorem noSenderAfterSettlingRequests {rules : Rules} (s : RuleRunner.State) (sender : RuleRunner.SenderState)
+theorem noSenderAfterSettlingNonWorkRequests {rules : Rules} (s : RuleRunner.State) (sender : RuleRunner.SenderState)
     (quiet : ∀ req, sender.offered req = none)
-    (settled : ∀ req, RuleRunner.RequestRecorded s req → sender.reply req ≠ none)
+    (settled : ∀ req, (∀ id, req ≠ .work id) → RuleRunner.RequestRecorded s req → sender.reply req ≠ none)
     {part action} : ¬ SenderOffer rules ⟨s, sender⟩ part action := by
   rintro ⟨_, move, _⟩
   cases move <;> expose_names
   all_goals first
-    | exact settled _ recorded fresh
+    | exact settled _ nonWork recorded fresh
     | (rw [quiet] at offered; cases offered)
 
+theorem noSenderAfterSettlingRequests {rules : Rules} (s : RuleRunner.State) (sender : RuleRunner.SenderState)
+    (quiet : ∀ req, sender.offered req = none)
+    (settled : ∀ req, RuleRunner.RequestRecorded s req → sender.reply req ≠ none)
+    {part action} : ¬ SenderOffer rules ⟨s, sender⟩ part action :=
+  noSenderAfterSettlingNonWorkRequests s sender quiet (fun req _ => settled req)
+
+#print axioms noSenderAfterSettlingNonWorkRequests
 #print axioms noSenderAfterSettlingRequests
 
 #print axioms noSenderWithoutRequests

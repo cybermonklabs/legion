@@ -579,6 +579,7 @@ private theorem opaqueSettlementFacts (fault : Bool) (merge : OpaqueMerge.State)
     fun i => (settledNativeNotDrained fault merge n i recover).1, ?_⟩
   · cases recover <;> cases fault <;> constructor <;>
       first | exact Contracts.Proofs.R12b2.noCandidateWithoutEligibility (fun _ => rfl)
+            | exact Contracts.Proofs.R12b2.noWorkReadyWithoutSources _ (fun _ => rfl) (fun _ => rfl)
             | (intros; first | rfl | contradiction)
   all_goals cases recover <;> cases fault <;> first | rfl | (intro _; rfl) | (intro _ _; rfl) | (intro h; cases h)
 
@@ -1291,6 +1292,7 @@ private theorem terminalSettledWork (fault : Bool) (merge : OpaqueMerge.State) (
   · constructor
     all_goals try (cases fault <;>
       first | exact Contracts.Proofs.R12b2.noCandidateWithoutEligibility (fun _ => rfl)
+            | exact Contracts.Proofs.R12b2.noWorkReadyWithoutSources _ (fun _ => rfl) (fun _ => rfl)
             | (intros; first | rfl | contradiction))
     intro id req stored
     by_cases this : id = 6

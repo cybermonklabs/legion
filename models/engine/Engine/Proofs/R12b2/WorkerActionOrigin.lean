@@ -106,6 +106,7 @@ theorem coreDispatchUsesPendingWorker {before after : World} {p e issue request}
         · simpa only [idEq] using intent
         · rw [idEq]
           simp [put]
+          exact role.symm
 
 private def NonPending (s t : Table SessionId Attempt) : Prop :=
   ∀ id a, s id = some a → a.phase ≠ .pending →

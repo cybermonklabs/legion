@@ -224,4 +224,46 @@ def reportAcceptedPrefix (merge : OpaqueMerge.State) : Prefix mutant 20 :=
 
 #print axioms reportAcceptedPrefix
 
+private def reportEnd (fault : Bool) (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := ended merge
+  capture s answerLabel (if fault then committed s.fleet else denied s.fleet)
+
+private theorem reportStopReady (fault : Bool) (merge : OpaqueMerge.State) :
+    WorkStop.CanSubmit (reportEnd fault merge) := by
+  cases fault <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩⟩
+
+private theorem reportAnswerReady (fault : Bool) (merge : OpaqueMerge.State) :
+    WorkStop.CanAnswer (WorkStop.submitted (reportEnd fault merge)) := by
+  have onlyRoot : ∀ i, i ≠ 0 → (world (WorkStop.submitted (reportEnd fault merge))).dispatch.issues i = none := by
+    intro i other
+    cases fault <;>
+      change put (put (fun _ => none) 0 (some ({ row := ⟨.todo, true, ⟨1, 0⟩⟩ } : Issue))) 0 (some row) i = none <;>
+      simp [put, other]
+  cases fault <;> exact ⟨rfl, rfl, rfl, rfl, rfl, onlyRoot, rfl, rfl, rfl, rfl, rfl,
+    ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩⟩
+
+noncomputable def reportOriginalRetiredPrefix (merge : OpaqueMerge.State) : Prefix Original 24 :=
+  WorkStop.appendStop .original (reportRefusalPrefix merge)
+    (reportStopReady false merge) (reportAnswerReady false merge)
+
+noncomputable def reportMutantRetiredPrefix (merge : OpaqueMerge.State) : Prefix mutant 24 :=
+  WorkStop.appendStop .acceptsUnapprovedLateReport (reportAcceptedPrefix merge)
+    (reportStopReady true merge) (reportAnswerReady true merge)
+
+#print axioms reportOriginalRetiredPrefix
+#print axioms reportMutantRetiredPrefix
+
+noncomputable def reportOriginalSettledPrefix (merge : OpaqueMerge.State) : Prefix Original 31 :=
+  WorkStop.appendExit .original (reportOriginalRetiredPrefix merge)
+    ⟨rfl, rfl, rfl, rfl, List.mem_cons_self .., rfl⟩
+    ⟨(by intro h; cases h), rfl, (by intro h; cases h), rfl⟩ rfl
+
+noncomputable def reportMutantSettledPrefix (merge : OpaqueMerge.State) : Prefix mutant 31 :=
+  WorkStop.appendExit .acceptsUnapprovedLateReport (reportMutantRetiredPrefix merge)
+    ⟨rfl, rfl, rfl, rfl, List.mem_cons_self .., rfl⟩
+    ⟨(by intro h; cases h), rfl, (by intro h; cases h), rfl⟩ rfl
+
+#print axioms reportOriginalSettledPrefix
+#print axioms reportMutantSettledPrefix
+
 end Engine.V7.Proofs.R12b2.LateReport
