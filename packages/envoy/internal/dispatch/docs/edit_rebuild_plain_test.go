@@ -217,8 +217,11 @@ func TestAnEditsRebuildIsRefusedByAMemberSilentPastTheWait(t *testing.T) {
 	}
 }
 
+// applyEditPastDecodeCap adds its items as hard breaks of one paragraph rather than as paragraphs:
+// a settlement writes graph tuples for each block, and Shutdown settles the rebuilt document within
+// its drain budget, which thousands of blocks outlast.
 func applyEditPastDecodeCap(service *Service, artifactID string, precondition *model.EditPrecondition) (EditOutcome, error) {
-	ops := []model.EditOp{{Op: "replace", Find: editBefore, With: editAfter + "\n\n" + strings.Repeat("z\n\n", 8192)}}
+	ops := []model.EditOp{{Op: "replace", Find: editBefore, With: editAfter + "\n\n" + strings.Repeat("z\\\n", 8192) + "z"}}
 	var outcome EditOutcome
 	err := joinedWrite(service, func(ctx context.Context) (err error) {
 		outcome, err = service.ApplyOps(ctx, artifactID, ops, model.Actor{Kind: "user", ID: "alice"}, precondition)
