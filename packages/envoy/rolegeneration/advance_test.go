@@ -244,8 +244,6 @@ func TestAdvanceClearsFromAndStamp(t *testing.T) {
 	checkMovingBody(t, raw, 8, "B")
 }
 
-// rigWithCompetingAdvance is a rig holding {4, A} whose first upload finds {5, recoveryID} landed
-// just before it, as another advance's write would; it also answers {4, A}'s object generation.
 func rigWithCompetingAdvance(t *testing.T, recoveryID string) (rig, int64) {
 	t.Helper()
 	r := newRig(t)
