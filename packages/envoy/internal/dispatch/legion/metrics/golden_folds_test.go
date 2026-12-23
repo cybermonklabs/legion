@@ -134,7 +134,13 @@ const (
 func TestTheLegionFoldsAnswerTheBaseHeadsReports(t *testing.T) {
 	windows := readGoldenReports(t)
 	spec := windows[0].Spec
-	fixture, built := seedGoldenHistory(t, windows)
+	database := storetest.Open(t)
+	fixture := legiontest.Seed(t, database.Pool, legiontest.Spec{Project: spec.Project, Trees: spec.Trees, Now: spec.Now})
+	population, err := ReadProject(t.Context(), database.Pool, fixture.Project, spec.Now)
+	if err != nil {
+		t.Fatalf("read %s: %v", fixture.Project, err)
+	}
+	built := windowOf(population, ScopeAll)
 
 	check := compareGoldenWindows(built, windows, nil)
 	failGoldenDifferences(t, check)
@@ -144,18 +150,6 @@ func TestTheLegionFoldsAnswerTheBaseHeadsReports(t *testing.T) {
 		len(windows), len(windows[0].Scopes), check.folded, check.listed, len(check.finished), len(check.differ))
 
 	goldenControl(t, built, windows)
-}
-
-func seedGoldenHistory(t *testing.T, windows []goldenReports) (legiontest.Fixture, window) {
-	t.Helper()
-	spec := windows[0].Spec
-	database := storetest.Open(t)
-	fixture := legiontest.Seed(t, database.Pool, legiontest.Spec{Project: spec.Project, Trees: spec.Trees, Now: spec.Now})
-	population, err := ReadProject(t.Context(), database.Pool, fixture.Project, spec.Now)
-	if err != nil {
-		t.Fatalf("read %s: %v", fixture.Project, err)
-	}
-	return fixture, windowOf(population, ScopeAll)
 }
 
 // goldenControl is the negative control of a comparison that found no number to differ: with the
