@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -21,12 +22,13 @@ const storedMessageWait = 10 * time.Second
 // published under (empty for one published under none). Keep holds the requested keep time
 // and the send's dedupe key (KeepOf). Readers use the default window when Keep is zero.
 type StoredMessage struct {
-	Sequence uint64
-	Subject  string
-	Time     time.Time
-	Data     []byte
-	MsgID    string
-	Keep     Keep
+	Sequence      uint64
+	Subject       string
+	Time          time.Time
+	Data          []byte
+	MsgID         string
+	Keep          Keep
+	serverWritten bool
 }
 
 // NextStoredMessage reads the first message the notification stream holds at or after sequence seq
@@ -266,6 +268,9 @@ func (c *Client) storedMessage(ctx context.Context, request any) (StoredMessage,
 		if header, err := nats.DecodeHeadersMsg(message.Header); err == nil {
 			stored.MsgID = header.Get(nats.MsgIdHdr)
 			stored.Keep = KeepOf(header)
+			if strings.HasPrefix(message.Subject, DirectSendReceiptPrefix) {
+				stored.serverWritten = serverWroteHeaders(header)
+			}
 		}
 	}
 	return stored, nil

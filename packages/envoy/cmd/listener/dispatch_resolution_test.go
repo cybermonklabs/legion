@@ -713,6 +713,15 @@ func (rig *dispatchRig) asSession(
 	return rig.request(t, method, target, body, "Authorization", "Bearer "+rigAgentToken)
 }
 
+func (rig *dispatchRig) asSessionKeyed(t *testing.T, method, target, key string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	request := dispatchRequest(t, method, target, body, "Authorization", "Bearer "+rigAgentToken)
+	request.Header.Set(contracts.IdempotencyKeyHeader, key)
+	recorder := httptest.NewRecorder()
+	rig.dispatch.ServeHTTP(recorder, request)
+	return recorder
+}
+
 func (rig *dispatchRig) request(
 	t *testing.T, method, target string, body any, header, value string,
 ) *httptest.ResponseRecorder {
