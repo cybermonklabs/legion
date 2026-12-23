@@ -586,6 +586,11 @@ type Service struct {
 	// the room's document (bootstrapLoadedState). Nil outside tests; tests use it to count the
 	// decodes a room's load makes and to see which state each decodes.
 	bootstrapping func(room string, state []byte)
+	// treeDecoding runs as a read of a document's tree decodes the stored state it read into a
+	// document of its own (loadDecodedTree): a cold socket's admission, whose document the room's
+	// load takes as the room's (LoadDocument). Nil outside tests; tests use it with bootstrapping
+	// to count the decodes of the stored state one cold socket's open makes.
+	treeDecoding func(room string, state []byte)
 	// inServiceTransaction runs first in every transaction a service mutation makes through
 	// Server.Apply (serviceTransact). Nil outside tests; tests use it to change the live document
 	// between the mutation's read of it and its write, where a peer's update can land: Apply runs
@@ -689,9 +694,10 @@ type Service struct {
 	// durable history behind it (*roomInstance): the updates whose writes can have recorded a
 	// pending author, and the durable version the instance stands at, keyed by a weak pointer to
 	// the document (keepInstance). roomLoads holds what each room's load records between its read
-	// of the store (servicePersistenceAdapter.LoadDoc) and the instance the hook ygo calls next on
+	// of the store (servicePersistenceAdapter.readRoom) and the instance the hook ygo calls next on
 	// the same goroutine starts (onLoadDocument): the head that read saw, the state it read, which
-	// that hook decodes into the room's document (bootstrapLoadedState), and every version this process
+	// that hook decodes into the room's document (bootstrapLoadedState) unless the load handed ygo
+	// the document a socket's admission decoded it into (LoadDocument), and every version this process
 	// appended while the load ran, which reaches no instance of its own (roomLoad).
 	instances sync.Map
 	roomLoads sync.Map

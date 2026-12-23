@@ -83,7 +83,7 @@ type roomInstance struct {
 }
 
 // roomLoad is one room load's record of the durable history behind the room it loads, kept from
-// before the load reads the store (servicePersistenceAdapter.LoadDoc) until the instance that
+// before the load reads the store (servicePersistenceAdapter.readRoom) until the instance that
 // load leaves behind stands in its place (keepInstance, which onLoadDocument calls on the same
 // goroutine, ygo's loadRoom). ygo publishes no document for a room while it loads (Server.GetDoc
 // reports a loading room as absent), so a version this process appends in that window reaches no
@@ -97,7 +97,8 @@ type roomLoad struct {
 	head int64
 	// state is the durable state the load read (read), until the room's load hook takes it
 	// (takeState, takeLoadedState) and decodes it itself (bootstrapLoadedState) rather than ygo:
-	// nil once taken, and for a load that read an empty history.
+	// nil once taken, for a load that read an empty history, and for one that handed ygo the
+	// document a socket's admission decoded the state into (LoadDocument).
 	state []byte
 	// guarded is restored only in OnRoomReady, after persistence and relay observers exist.
 	guarded []byte
@@ -113,6 +114,9 @@ type roomLoad struct {
 	// the store itself.
 	size     int
 	rendered admissionRendering
+	// readForLoadDoc is set where LoadDocument made the load's read and handed ygo no document,
+	// until the LoadDoc ygo calls next takes it and reads nothing again (takeReadForLoadDoc).
+	readForLoadDoc bool
 }
 
 // beginRoomLoad records that room is loading, before the load reads the store: every version
@@ -120,7 +124,7 @@ type roomLoad struct {
 // record of the room's last load, which ygo has finished with - one room loads at a time
 // (getOrCreateRoom) - so the records never outnumber the documents this process has loaded. A
 // record goes when the document of the load that left it is collected (keepInstance), or, for a
-// load that left none, where the failure that ended it was met (LoadDoc, onLoadDocument).
+// load that left none, where the failure that ended it was met (readRoom, onLoadDocument).
 func (s *Service) beginRoomLoad(room string) *roomLoad {
 	load := &roomLoad{}
 	s.roomLoads.Store(room, load)
@@ -169,9 +173,26 @@ func (load *roomLoad) takeLoaded() (size int, rendered admissionRendering) {
 	return size, rendered
 }
 
-// takeLoadedState is the state room's load read (servicePersistenceAdapter.LoadDoc), taken off its
-// record (roomLoad.takeState): nil for a room ygo loads without that read, and for an empty
-// history.
+// markReadForLoadDoc records that LoadDocument made this load's read and handed ygo no document.
+func (load *roomLoad) markReadForLoadDoc() {
+	load.mu.Lock()
+	defer load.mu.Unlock()
+	load.readForLoadDoc = true
+}
+
+// takeReadForLoadDoc is whether LoadDocument made this load's read (markReadForLoadDoc), once: the
+// LoadDoc that ygo calls after it takes it.
+func (load *roomLoad) takeReadForLoadDoc() bool {
+	load.mu.Lock()
+	defer load.mu.Unlock()
+	read := load.readForLoadDoc
+	load.readForLoadDoc = false
+	return read
+}
+
+// takeLoadedState is the state room's load read (servicePersistenceAdapter.readRoom), taken off its
+// record (roomLoad.takeState): nil for a room ygo loads without that read, for an empty history,
+// and for a load that handed ygo the document a socket's admission decoded (LoadDocument).
 func (s *Service) takeLoadedState(room string) []byte {
 	if loading, ok := s.roomLoads.Load(room); ok {
 		return loading.(*roomLoad).takeState()

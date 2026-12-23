@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	gws "github.com/gorilla/websocket"
+	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -37,11 +38,14 @@ type admissionRendering struct {
 }
 
 // preloadedDocument is the durable state a document socket's admission check decoded, kept for the
-// load ygo makes of the room next (servicePersistenceAdapter.LoadDoc), so a cold connection reads
-// and decodes the history once, and what that check made of that state (admissionRendering), which
-// the room's load takes in place of reading and rendering the room again (onLoadDocument) and
+// load ygo makes of the room next (servicePersistenceAdapter.LoadDocument), so a cold connection
+// reads and decodes the history once, and what that check made of that state (admissionRendering),
+// which the room's load takes in place of reading and rendering the room again (onLoadDocument) and
 // keeps as the room's first rendering (keepRendering), so a cold connection renders the document
-// once too. The map holds the first socket's offer of a room
+// once too. doc is the document the check decoded that state into (loadDecodedTree), which the
+// room's load takes as the room's own document, so the room decodes nothing (LoadDocument); nil for
+// an empty history, and for a state with a guarded landing, whose judged scratch part the room
+// restores itself. The map holds the first socket's offer of a room
 // (offerPreload): a socket whose offer loses keeps no reference to its own, and an entry ends at
 // the room's load whether or not that load took it - the load takes it (takePreload) or, for one
 // offered while it ran, sweeps it (onLoadDocument), and an offer made once the room is loaded here
@@ -49,35 +53,38 @@ type admissionRendering struct {
 type preloadedDocument struct {
 	loaded   guardedLoadResult
 	rendered admissionRendering
+	doc      *crdt.Doc
 }
 
 // release empties the preload and returns what it held, so a socket whose withdraw closure still
-// points at it keeps neither the loaded history nor its admission rendering alive.
-func (p *preloadedDocument) release() (guardedLoadResult, admissionRendering) {
-	loaded, rendered := p.loaded, p.rendered
-	p.loaded, p.rendered = guardedLoadResult{}, admissionRendering{}
-	return loaded, rendered
+// points at it keeps neither the loaded history, nor its admission rendering, nor the decoded
+// document alive, and a document the room's load took is reachable through the room alone.
+func (p *preloadedDocument) release() (guardedLoadResult, admissionRendering, *crdt.Doc) {
+	loaded, rendered, doc := p.loaded, p.rendered, p.doc
+	p.loaded, p.rendered, p.doc = guardedLoadResult{}, admissionRendering{}, nil
+	return loaded, rendered, doc
 }
 
 // takePreload is the update a socket's admission check loaded for room, with what that check read
-// and rendered of it (admissionRendering, whose rendering is nil for an empty history), while the
-// durable head is still the one it loaded: every write that changes a document's stored state
-// raises its head (an append, a rebuild), and compaction keeps both the head and the state. The
-// head is read from the store, one query. A stale or absent preload is no answer, and the caller
-// loads the room itself. Either way the entry gives up the state it held, and no preload outlives
-// this load of the room: one offered while the load runs is swept where the load records itself
-// (onLoadDocument), and one offered after is not stored (offerPreload).
-func (s *Service) takePreload(room string) (guardedLoadResult, admissionRendering, bool) {
+// and rendered of it (admissionRendering, whose rendering is nil for an empty history) and the
+// document it decoded it into (preloadedDocument.doc), while the durable head is still the one it
+// loaded: every write that changes a document's stored state raises its head (an append, a
+// rebuild), and compaction keeps both the head and the state. The head is read from the store, one
+// query. A stale or absent preload is no answer, and the caller loads the room itself. Either way
+// the entry gives up the state it held, and no preload outlives this load of the room: one offered
+// while the load runs is swept where the load records itself (onLoadDocument), and one offered
+// after is not stored (offerPreload).
+func (s *Service) takePreload(room string) (guardedLoadResult, admissionRendering, *crdt.Doc, bool) {
 	value, ok := s.preloads.LoadAndDelete(room)
 	if !ok {
-		return guardedLoadResult{}, admissionRendering{}, false
+		return guardedLoadResult{}, admissionRendering{}, nil, false
 	}
-	loaded, rendered := value.(*preloadedDocument).release()
+	loaded, rendered, doc := value.(*preloadedDocument).release()
 	head, err := s.persistence.Head(context.Background(), room)
 	if err != nil || head != loaded.Version {
-		return guardedLoadResult{}, admissionRendering{}, false
+		return guardedLoadResult{}, admissionRendering{}, nil, false
 	}
-	return loaded, rendered, true
+	return loaded, rendered, doc, true
 }
 
 // documentSchemaCloseCode closes a document websocket whose room is outside the Proof schema
@@ -570,8 +577,9 @@ func (c *processHeaderConn) Write(p []byte) (int, error) {
 // rendered here. The tree is read either way, since the document's since is
 // read off it and no rendering records it; for a resident room that read holds the room's own
 // document and makes no query of the stored history (heldTree). A cold socket offers the state it
-// read, and what it rendered of it, to the room's load (offerPreload), and withdraw is what the
-// socket's end runs to take that offer back.
+// read, the document it decoded that state into and what it rendered of it, to the room's load
+// (offerPreload), and withdraw is what the socket's end runs to take that offer back. An admission
+// that refuses the socket or fails offers nothing.
 func (s *Service) admitDocument(ctx context.Context, room string) (withdraw func(), documentSince int, err error) {
 	verdict, err := s.residentVerdict(ctx, room)
 	if err != nil {
@@ -580,7 +588,7 @@ func (s *Service) admitDocument(ctx context.Context, room string) (withdraw func
 	if verdict == verdictOutsideSchema {
 		return nil, 0, ErrDocOutsideSchema
 	}
-	tree, loaded, err := s.loadTree(ctx, room)
+	tree, loaded, doc, err := s.loadDecodedTree(ctx, room)
 	rendered := admissionRendering{tree: tree}
 	if err == nil && tree != nil && verdict != verdictInsideSchema {
 		if s.admissionRendered != nil {
@@ -600,29 +608,32 @@ func (s *Service) admitDocument(ctx context.Context, room string) (withdraw func
 		return func() {}, documentSince, nil
 	}
 	if len(loaded.guarded) > 0 {
-		// The admission's tree may include a judged scratch landing. The room must render its
-		// kept state itself, before OnRoomReady commits and measures the persisted landing.
-		rendered = admissionRendering{}
+		// The admission's tree and document may include a judged scratch landing. The room must
+		// decode and render its kept state itself, before OnRoomReady commits and measures the
+		// persisted landing.
+		rendered, doc = admissionRendering{}, nil
 	}
-	return s.offerPreload(room, loaded, rendered), documentSince, nil
+	return s.offerPreload(room, loaded, rendered, doc), documentSince, nil
 }
 
-// offerPreload offers loaded, the durable state a cold socket's admission read for room, and
+// offerPreload offers loaded, the durable state a cold socket's admission read for room,
 // rendered, the tree it read from that state with what it rendered of that tree (whose rendering is
 // nil when the render failed for a reason other than the schema, which the room's load then renders
-// again), to the room's load (takePreload). A preload is of use only until its room is loaded on
-// this process, so an offer to a room loaded here, or one whose earlier load's unload has not
-// arrived yet (roomLoadedHere), is dropped on the spot, holds nothing and leaves the socket's end
-// nothing to withdraw. The offer is decided under the room's state record (lockState), where the
-// load that overtakes an offer stored before it counted itself sweeps that offer (onLoadDocument),
-// so an offer and a load that race leave no preload behind. Of the offers to a room not yet loaded
+// again), and doc, the document it decoded that state into, to the room's load (takePreload). The
+// admission keeps no other reference to doc, so once a load takes it nothing but the room reaches
+// it. A preload is of use only until its room is loaded on this process, so an offer to a room
+// loaded here, or one whose earlier load's unload has not arrived yet (roomLoadedHere), is dropped
+// on the spot, holds nothing and leaves the socket's end nothing to withdraw. The offer is decided
+// under the room's state record (lockState), where the load that overtakes an offer stored before
+// it counted itself sweeps that offer (onLoadDocument), so an offer and a load that race leave no
+// preload behind. Of the offers to a room not yet loaded
 // the first stands (LoadOrStore): every offer is of a state the load checks against the head before
 // it takes it, and a socket whose offer lost keeps no reference to it, so its whole history is
 // released at once rather than when the socket ends, which can be hours later. It returns what the
 // socket's end runs: withdraw its own offer if no load took or swept it. A withdraw whose preload
 // has gone finds the entry no longer its own (CompareAndDelete) and withdraws nothing.
-func (s *Service) offerPreload(room string, loaded *guardedLoadResult, rendered admissionRendering) (withdraw func()) {
-	preload := &preloadedDocument{loaded: *loaded, rendered: rendered}
+func (s *Service) offerPreload(room string, loaded *guardedLoadResult, rendered admissionRendering, doc *crdt.Doc) (withdraw func()) {
+	preload := &preloadedDocument{loaded: *loaded, rendered: rendered, doc: doc}
 	state := s.lockState(room)
 	resident := s.roomLoadedHere(room)
 	var lost bool

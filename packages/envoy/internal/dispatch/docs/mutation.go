@@ -2109,39 +2109,53 @@ func (s *Service) heldDocument(ctx context.Context, artifactID string, mode docu
 	return nil, tree, true, err
 }
 
-// loadTree is the tree of the document a socket's admission check reads (heldTree, else the stored
-// document decoded), with the durable state it decoded the document from, nil when this server
-// holds the document. A durable history that does not decode is ErrDocumentUnloadable and fails
-// the room, as ygo's own load of it would.
+// loadTree is loadDecodedTree for a reader that keeps the tree alone.
 func (s *Service) loadTree(ctx context.Context, artifactID string) (*pmdoc.Node, *guardedLoadResult, error) {
+	tree, loaded, _, err := s.loadDecodedTree(ctx, artifactID)
+	return tree, loaded, err
+}
+
+// loadDecodedTree is the tree of the document a socket's admission check reads (heldTree, else the
+// stored document decoded), with the durable state it decoded the document from, nil when this
+// server holds the document, and the document it decoded that state into, nil where it decoded
+// none. A durable history that does not decode is ErrDocumentUnloadable and fails the room, as the
+// room's own load of it would. The decode is the one the room's load makes (bootstrapLoadedState):
+// into a fresh document with a random client of its own, under the room's pending cap
+// (Service.maxPendingItems, which ygo sets on the room's document) and with ygo's format cleanup
+// off. So a cold socket's admission can hand that document to the room's load as the room's own
+// (LoadDocument), which then decodes nothing.
+func (s *Service) loadDecodedTree(ctx context.Context, artifactID string) (*pmdoc.Node, *guardedLoadResult, *crdt.Doc, error) {
 	tree, held, err := s.heldTree(ctx, artifactID)
 	if err != nil || held {
-		return tree, nil, err
+		return tree, nil, nil, err
 	}
 	loaded, err := loadRoomHistory(ctx, s.persistence, artifactID)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		s.failRoom(artifactID, err)
-		return nil, nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
+		return nil, nil, nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
 	}
 	if len(loaded.Update) == 0 && len(loaded.guarded) == 0 {
-		return nil, &loaded, nil
+		return nil, &loaded, nil, nil
 	}
-	doc := newDocumentCopy()
+	if s.treeDecoding != nil {
+		s.treeDecoding(artifactID, loaded.Update)
+	}
+	doc := newCappedDocumentCopy(s.maxPendingItems)
 	if err := decodeStoredState(doc, loaded.Update); err != nil {
 		// The room carries the decode failure as its cause, which a reader that meets the
 		// failed room answers as DOC_SERVICE_UNAVAILABLE; this read met the history itself.
 		s.failRoom(artifactID, fmt.Errorf("decode live document: %w", err))
-		return nil, nil, fmt.Errorf("%w: decode live document: %w", ErrDocumentUnloadable, err)
+		return nil, nil, nil, fmt.Errorf("%w: decode live document: %w", ErrDocumentUnloadable, err)
 	}
 	if err := restoreGuardedScratch(doc, loaded.guarded); err != nil {
-		return nil, nil, fmt.Errorf("judge the stored document's guarded part: %w", err)
+		return nil, nil, nil, fmt.Errorf("judge the stored document's guarded part: %w", err)
 	}
 	countWholeRead("treeOf")
 	tree, err = treeOf(doc)
-	return tree, &loaded, err
+	return tree, &loaded, doc, err
 }
 
 func renderTokenTree(tree *pmdoc.Node) (string, string, error) {

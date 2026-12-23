@@ -547,6 +547,7 @@ go_test(
         "shadow_test.go",
         "short_row_suggestion_test.go",
         "shutdown_test.go",
+        "socket_admission_decode_test.go",
         "socket_admission_test.go",
         "socket_caller_test.go",
         "socket_end_awareness_test.go",
