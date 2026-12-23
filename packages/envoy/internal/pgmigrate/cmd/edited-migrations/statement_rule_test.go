@@ -11,23 +11,17 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// The base migration each store's directory holds in a storeRepository.
-const firstName, firstText = "0001_first.up.sql", "create table first (id integer);\n"
-
-// storeRepository is a repository of a test's own, whose base commit holds firstText as firstName
-// in each store's directory (stores). The test runs from its root, as the check runs from the
-// checkout, and the command reads the working tree as this tree's.
-type storeRepository struct {
-	t          *testing.T
-	root, base string
-}
-
-// newStoreRepository makes a storeRepository. It takes every GIT_ variable out of the process's
-// environment and names no configuration file (fixtureenv.Unset, t.Setenv), so that neither its
-// own git nor run's reads the repository or the settings of the machine it runs on, and it calls
-// t.Chdir, since run finds the repository from the process's working directory.
-func newStoreRepository(t *testing.T) *storeRepository {
-	t.Helper()
+// TestTheBrokersStoreKeepsTheReplacesRule runs the command over a repository of the test's own,
+// whose base commit holds one migration in each store's directory (stores). A tree that changes the
+// statement of each, with the replaces line that names the base's file, makes the command exit 1:
+// it refuses Dispatch's file under the statement rule, naming the token, and counts the broker's
+// file edited accepting what the base records under the replaces rule. With the broker's edit
+// alone, the command exits 0.
+func TestTheBrokersStoreKeepsTheReplacesRule(t *testing.T) {
+	// Not parallel: run finds the repository from the process's working directory, which t.Chdir
+	// sets, and the test takes every GIT_ variable out of the process's environment and names no
+	// configuration file (fixtureenv.Unset, t.Setenv), so that neither its own git nor run's reads
+	// the repository or the settings of the machine it runs on.
 	var gitVariables []string
 	for _, variable := range os.Environ() {
 		if name, _, _ := strings.Cut(variable, "="); strings.HasPrefix(name, "GIT_") {
@@ -38,91 +32,70 @@ func newStoreRepository(t *testing.T) *storeRepository {
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 
-	r := &storeRepository{t: t, root: t.TempDir()}
+	repository := t.TempDir()
 	git := func(args ...string) string {
 		t.Helper()
 		cmd := exec.Command("git", append([]string{"-c", "user.name=ACME", "-c", "user.email=ci@example.com",
 			"-c", "core.hooksPath=" + os.DevNull, "-c", "commit.gpgsign=false"}, args...)...)
-		cmd.Dir = r.root
+		cmd.Dir = repository
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
 		}
 		return strings.TrimSpace(string(out))
 	}
-	git("init", "-q")
-	for _, store := range stores {
-		r.write(store.name, firstName, firstText)
+	const name, baseText = "0001_first.up.sql", "create table first (id integer);\n"
+	write := func(store, text string) {
+		t.Helper()
+		for _, each := range stores {
+			if each.name == store {
+				dir := filepath.Join(repository, filepath.FromSlash(each.dir))
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+		}
+		t.Fatalf("stores holds no store %s", store)
 	}
+	git("init", "-q")
+	write("dispatch", baseText)
+	write("broker", baseText)
+	write("events", baseText)
 	git("add", "-A")
 	git("commit", "-q", "-m", "base")
-	r.base = git("rev-parse", "HEAD")
-	t.Chdir(r.root)
-	return r
-}
-
-// path is the path of the file name in store's directory.
-func (r *storeRepository) path(store, name string) string {
-	r.t.Helper()
-	for _, each := range stores {
-		if each.name == store {
-			return filepath.Join(r.root, filepath.FromSlash(each.dir), name)
+	base := git("rev-parse", "HEAD")
+	t.Chdir(repository)
+	check := func(wantCode int, want ...string) {
+		t.Helper()
+		var stdout, stderr strings.Builder
+		code := run([]string{"--base", base}, &stdout, &stderr)
+		t.Logf("edited-migrations exited %d:\n%s%s", code, stdout.String(), stderr.String())
+		if code != wantCode {
+			t.Errorf("run exited %d; want %d", code, wantCode)
+		}
+		for _, line := range want {
+			if !strings.Contains(stdout.String(), line+"\n") {
+				t.Errorf("stdout = %q; want it to hold the line %q", stdout.String(), line)
+			}
 		}
 	}
-	r.t.Fatalf("stores holds no store %s", store)
-	return ""
-}
 
-// write writes text as the file name in store's directory.
-func (r *storeRepository) write(store, name, text string) {
-	r.t.Helper()
-	file := r.path(store, name)
-	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-		r.t.Fatal(err)
-	}
-	if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
-		r.t.Fatal(err)
-	}
-}
-
-// check runs the command against the base and requires it to exit wantCode with each of want as a
-// line of its standard output.
-func (r *storeRepository) check(wantCode int, want ...string) {
-	r.t.Helper()
-	var stdout, stderr strings.Builder
-	code := run([]string{"--base", r.base}, &stdout, &stderr)
-	r.t.Logf("edited-migrations exited %d:\n%s%s", code, stdout.String(), stderr.String())
-	if code != wantCode {
-		r.t.Errorf("run exited %d; want %d", code, wantCode)
-	}
-	for _, line := range want {
-		if !strings.Contains(stdout.String(), line+"\n") {
-			r.t.Errorf("stdout = %q; want it to hold the line %q", stdout.String(), line)
-		}
-	}
-}
-
-// TestTheBrokersStoreKeepsTheReplacesRule runs the command over a storeRepository. A tree that
-// changes the statement of each store's migration, with the replaces line that names the base's
-// file, makes the command exit 1: it refuses Dispatch's file under the statement rule, naming the
-// token, and counts the broker's file edited accepting what the base records under the replaces
-// rule. With the broker's edit alone, the command exits 0.
-func TestTheBrokersStoreKeepsTheReplacesRule(t *testing.T) {
-	// Not parallel: newStoreRepository calls t.Chdir and t.Setenv, since run finds the repository
-	// from the process's working directory and git reads the process's environment.
-	r := newStoreRepository(t)
-	edited := "create table first (id bigint);\n-- replaces: " + firstName + " sha256:" + pgmigrate.Checksum([]byte(firstText)) + "\n"
+	edited := "create table first (id bigint);\n-- replaces: " + name + " sha256:" + pgmigrate.Checksum([]byte(baseText)) + "\n"
 	brokerDeclared := "edited-migrations: broker: replaces rule: compared the 1 migrations the base holds: 0 unchanged, 1 edited accepting what the base records, 0 refused"
-	r.write("dispatch", firstName, edited)
-	r.write("broker", firstName, edited)
-	r.check(1,
+	write("dispatch", edited)
+	write("broker", edited)
+	check(1,
 		"edited-migrations: dispatch: statement rule: compared the 1 migrations the base holds: 0 unchanged, 0 edited accepting what the base records, 1 refused",
 		`edited-migrations: dispatch: statement rule: REFUSED 0001_first.up.sql changes a statement of a landed migration: its line 1 has the token "bigint" where the base's line 1 has "integer"; a database that applied the base's text keeps what that text made, while a fresh database applies this head's, and no replaces line makes the two agree: leave the file as the base has it, and write the change as a new migration`,
 		brokerDeclared,
 		"edited-migrations: NOT OK")
 
-	r.write("dispatch", firstName, firstText)
-	r.check(0,
+	write("dispatch", baseText)
+	check(0,
 		"edited-migrations: dispatch: statement rule: compared the 1 migrations the base holds: 1 unchanged, 0 edited accepting what the base records, 0 refused",
 		brokerDeclared,
 		"edited-migrations: ok")

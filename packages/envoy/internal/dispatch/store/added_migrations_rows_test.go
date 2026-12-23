@@ -147,6 +147,7 @@ func TestAddedMigrationsHoldEachFormToTheRule(t *testing.T) {
 		{name: "a waived volatile default on a table the change fills", added: one(fillW + addedWaiver + "alter table w add column v uuid default gen_random_uuid();\n")},
 		{name: "a column added with a volatile default to w, which holds no row, with no waiver", added: one("create table w (c int);\nalter table w add column v uuid default gen_random_uuid();\n"),
 			refused: []string{added + ` runs "alter table w add column v uuid default gen_random_uuid()", after which PostgreSQL holds w in a new file`, waiverRoute}},
+		{name: "the same column added to w, which holds no row, under the waiver", added: one("create table w (c int);\n" + addedWaiver + "alter table w add column v uuid default gen_random_uuid();\n")},
 		{name: "a cluster of w, which holds no row, with no waiver", added: one("create table w (c int);\ncreate index w_c on w (c);\ncluster w using w_c;\n"),
 			refused: []string{added + " runs cluster on w", waiverRoute}},
 		{name: "a waived cluster of w", added: one("create table w (c int);\ncreate index w_c on w (c);\n" + addedWaiver + "cluster w using w_c;\n")},
@@ -578,28 +579,30 @@ func TestAddedMigrationsAskTheWaiverOfADomainColumnsRewrite(t *testing.T) {
 	})
 }
 
-// A fill counts wherever PostgreSQL routes or reads the rows: a partition the change creates that
-// a fill through its parent reaches holds a row, as one filled by name does, and so does a table a
-// create table … as or an insert … select fills from public.t beside a with query named t, which
-// PostgreSQL reads as the table; a table filled by a do body's execute of a template's insert into
-// %I, or through a view of it, holds the rows too. Each plain build on such a table is refused.
+// A fill counts by the relation PostgreSQL resolves its written target to, whatever names the text
+// writes, and each fill here is filtered so that no seeded row passes, so the table holds no row
+// and counts only by the fill: a partition the change creates that a fill through its parent
+// reaches, as one filled by name; a table a create table … as or an insert … select fills from
+// public.t beside a with query named t, which PostgreSQL reads as the table; a table filled by a do
+// body's execute of a template's insert into %I, which the rule cannot resolve, so every table the
+// change created counts; and a table filled through a view of it. Each plain build on such a
+// table is refused.
 func TestAddedMigrationsCountAFillWherePostgreSQLWritesIt(t *testing.T) {
 	t.Parallel()
-	base := newFixtureBase(t, craftedSet(map[string]string{"0001_l.up.sql": "create table t (c int, k int);\ncreate table l (c int);\ncreate table lm (c int not null) partition by list (c);\ncreate table lm1 partition of lm for values in (1, 2);\n"}), nil)
+	base := newFixtureBase(t, craftedSet(map[string]string{"0001_l.up.sql": "create table t (c int, k int);\ncreate table l (c int);\n"}), nil)
 	refused := func(table string) []string {
 		return []string{added + " runs create index " + table + "_c on " + table + ", a relation of its base", markedBuildRoute}
 	}
 	requireAddedRows(t, base, []addedRow{
-		{name: "a partition of a base table, filled from l through the parent, then a plain build", added: one(addedWaiver + "create table lm2 partition of lm for values in (3);\ninsert into lm select c from l where c = 3;\ncreate index lm2_c on lm2 (c);\n"), refused: refused("lm2")},
-		{name: "a partition of a partitioned table the change creates, filled from l through the parent, then a plain build", added: one("create table p (c int) partition by list (c);\n" + addedWaiver + "create table p1 partition of p for values in (1);\ninsert into p select c from l where c = 1;\ncreate index p1_c on p1 (c);\n"), refused: refused("p1")},
-		{name: "control: the insert written into the partition", added: one(addedWaiver + "create table lm2 partition of lm for values in (3);\ninsert into lm2 select c from l where c = 3;\ncreate index lm2_c on lm2 (c);\n"), refused: refused("lm2")},
-		{name: "create table as of public.t in a with body after a with query named t", added: one("create table w as with t as (select 1 as c), y as (select c from public.t) select c from y;\ncreate index w_c on w (c);\n"), refused: refused("w")},
-		{name: "insert … select of the same", added: one("create table w (c int);\ninsert into w with t as (select 1 as c), y as (select c from public.t) select c from y;\ncreate index w_c on w (c);\n"), refused: refused("w")},
-		{name: "a recursive with query named t that reads public.t", added: one("create table w as with recursive t as (select c from public.t) select c from t;\ncreate index w_c on w (c);\n"), refused: refused("w")},
-		{name: "control: the body with no with query of the name", added: one("create table w as with y as (select c from public.t) select c from y;\ncreate index w_c on w (c);\n"), refused: refused("w")},
-		{name: "an execute template's insert into a placeholder from t, then a plain build on u", added: one("create table u (c int);\ndo $$ begin execute format('insert into %I select c from t', 'u'); end $$;\ncreate index u_c on u (c);\n"), refused: refused("u")},
-		{name: "an insert into a view of u from t, then a plain build on u", added: one("create table u (c int);\ncreate view uv as select c from u;\ninsert into uv select c from t;\ncreate index u_c on u (c);\n"), refused: refused("u")},
-		{name: "control: the insert into u at top level", added: one("create table u (c int);\ninsert into u select c from t;\ncreate index u_c on u (c);\n"), refused: refused("u")},
+		{name: "a partition of a partitioned table the change creates, filled from l through the parent, then a plain build", added: one("create table p (c int) partition by list (c);\n" + addedWaiver + "create table p1 partition of p for values in (1);\ninsert into p select c from l where c = 12345;\ncreate index p1_c on p1 (c);\n"), refused: refused("p1")},
+		{name: "control: the insert written into the partition", added: one("create table p (c int) partition by list (c);\n" + addedWaiver + "create table p1 partition of p for values in (1);\ninsert into p1 select c from l where c = 12345;\ncreate index p1_c on p1 (c);\n"), refused: refused("p1")},
+		{name: "create table as of public.t in a with body after a with query named t", added: one("create table w as with t as (select 1 as c), y as (select c from public.t where c = 12345) select c from y;\ncreate index w_c on w (c);\n"), refused: refused("w")},
+		{name: "insert … select of the same", added: one("create table w (c int);\ninsert into w with t as (select 1 as c), y as (select c from public.t where c = 12345) select c from y;\ncreate index w_c on w (c);\n"), refused: refused("w")},
+		{name: "a recursive with query named t that reads public.t", added: one("create table w as with recursive t as (select c from public.t where c = 12345) select c from t;\ncreate index w_c on w (c);\n"), refused: refused("w")},
+		{name: "control: the body with no with query of the name", added: one("create table w as with y as (select c from public.t where c = 12345) select c from y;\ncreate index w_c on w (c);\n"), refused: refused("w")},
+		{name: "an execute template's insert into a placeholder from t, then a plain build on u", added: one("create table u (c int);\ndo $$ begin execute format('insert into %I select c from t where c = 12345', 'u'); end $$;\ncreate index u_c on u (c);\n"), refused: refused("u")},
+		{name: "an insert into a view of u from t, then a plain build on u", added: one("create table u (c int);\ncreate view uv as select c from u;\ninsert into uv select c from t where c = 12345;\ncreate index u_c on u (c);\n"), refused: refused("u")},
+		{name: "control: the insert into u at top level", added: one("create table u (c int);\ninsert into u select c from t where c = 12345;\ncreate index u_c on u (c);\n"), refused: refused("u")},
 	})
 }
 
@@ -660,4 +663,119 @@ func TestAddedMigrationsRefuseAListedTemplatesPlaceholderForAName(t *testing.T) 
 		rows = append(rows, addedRow{name: name, added: one(text), admitted: entry(text), count: -1, refused: []string{"migration " + added + ": ", anySize}})
 	}
 	requireAddedRows(t, base, rows)
+}
+
+// A fill counts where the statement that reads the base runs its write in a body: the body of a
+// function the calling migration defines, or redefines, read as the catalog holds it at the call,
+// as of one an earlier added migration defines; and an execute template's insert into %I, whose
+// table the rule cannot resolve, its name given as a literal or a variable, so every table the
+// change created counts. Each fill is filtered so that no seeded row passes.
+func TestAddedMigrationsCountAFillThroughACalledBodyOrATemplate(t *testing.T) {
+	t.Parallel()
+	base := newFixtureBase(t, craftedSet(map[string]string{"0001_t.up.sql": "create table t (c int, k int);\n"}), nil)
+	refused := func(migration, table string) []string {
+		return []string{migration + " runs create index " + table + "_c on " + table + ", a relation of its base", markedBuildRoute}
+	}
+	const fill = "create function ib_fill() returns void language plpgsql as $f$ begin insert into w select c from t where c = 12345; end $f$;\n"
+	requireAddedRows(t, base, []addedRow{
+		{name: "a function the migration defines fills w from t, then a plain build on w", added: one("create table w (c int);\n" + fill + "select ib_fill();\ncreate index w_c on w (c);\n"), refused: refused(added, "w")},
+		{name: "a function an earlier added migration defines, redefined in the calling migration to fill w", added: map[string]string{
+			"0002_f.up.sql":    "create table s0 (c int);\ncreate function ib_fill() returns void language plpgsql as $f$ begin insert into s0 select c from t where c = 12345; end $f$;\n",
+			"0003_call.up.sql": "create table w (c int);\ncreate or replace function ib_fill() returns void language plpgsql as $f$ begin insert into w select c from t where c = 12345; end $f$;\nselect ib_fill();\ncreate index w_c on w (c);\n"},
+			refused: refused("0003_call.up.sql", "w")},
+		{name: "control: the function in an earlier added migration, the call and the build in a later one", added: map[string]string{"0002_f.up.sql": "create table w (c int);\n" + fill, "0003_call.up.sql": "select ib_fill();\ncreate index w_c on w (c);\n"},
+			refused: refused("0003_call.up.sql", "w")},
+		{name: "a template's filtered insert into %I of a literal, then a plain build", added: one("create table u2 (c int);\ndo $$ begin execute format('insert into %I select c from t where c = 12345', 'u2'); end $$;\ncreate index u2_c on u2 (c);\n"), refused: refused(added, "u2")},
+		{name: "the same with the name in a variable", added: one("create table u2 (c int);\ndo $$ declare n text := 'u2'; begin execute format('insert into %I select c from t where c = 12345', n); end $$;\ncreate index u2_c on u2 (c);\n"), refused: refused(added, "u2")},
+		{name: "control: the filtered insert written at top level", added: one("create table u2 (c int);\ninsert into u2 select c from t where c = 12345;\ncreate index u2_c on u2 (c);\n"), refused: refused(added, "u2")},
+	})
+}
+
+// A statement after which a pinned setting differs from its pin is refused, however it moved it: a
+// set_config inside the query string query_to_xml runs, which the statement reader cannot see, or
+// an update of a view of pg_settings, whose rule calls set_config. A statement after it counts
+// what it writes, since its scans need not show, so the filtered fill after it is refused too. A
+// set_config written at top level is refused at any size.
+func TestAddedMigrationsRefuseAStatementAfterWhichAPinnedSettingDiffers(t *testing.T) {
+	t.Parallel()
+	base := newFixtureBase(t, craftedSet(map[string]string{"0001_t.up.sql": "create table t (c int, k int);\n" +
+		"create table text_trees (sum bytea not null, mode smallint not null, version integer not null, tree bytea not null) partition by range (version);\n" +
+		"create table text_trees_legacy partition of text_trees for values from (minvalue) to (100);\n"}), nil)
+	moved := func(setting, value, pin string) string {
+		return fmt.Sprintf("after which %s is %q where CI pins it to %s", setting, value, pin)
+	}
+	requireAddedRows(t, base, []addedRow{
+		{name: "pruning turned on inside query_to_xml's query, then the filtered fill from text_trees and a plain build",
+			added: one("select pg_catalog.query_to_xml('select pg_catalog.set_config(''enable_partition_pruning'', ''on'', true)', true, false, '');\n" +
+				"create table w (version integer);\ninsert into w select version from text_trees where version >= 100;\ncreate index w_version on w (version);\n"),
+			count: 2, refused: []string{added + ` runs "select pg_catalog.query_to_xml(`, moved("enable_partition_pruning", "on", "off"), added + " runs create index w_version on w, a relation of its base"}},
+		{name: "debug_parallel_query turned on inside query_to_xml's query, then a filtered create table as of t and a plain build",
+			added: one("select pg_catalog.query_to_xml('select pg_catalog.set_config(''debug_parallel_query'', ''on'', true)', true, false, '');\ncreate table w as select c from t where c = 12345;\ncreate index w_c on w (c);\n"),
+			count: 2, refused: []string{moved("debug_parallel_query", "on", "off"), added + " runs create index w_c on w, a relation of its base"}},
+		{name: "an update of a view of pg_settings", added: one("create view ib_settings as select * from pg_settings;\nupdate ib_settings set setting = 'on' where name = 'enable_partition_pruning';\n"),
+			refused: []string{added + ` runs "update ib_settings`, moved("enable_partition_pruning", "on", "off")}},
+		{name: "control: the set_config written at top level", added: one("select pg_catalog.set_config('enable_partition_pruning', 'on', true);\n"), count: -1, refused: []string{"enable_partition_pruning", anySize}},
+	})
+}
+
+// A rewrite is judged by what PostgreSQL did: a type change to a binary-coercible type that
+// rewrites nothing and rebuilds no index passes with no waiver, while one that gives t a new file,
+// or gives an index of t new storage, as a new collation of its column does, needs it. A truncate
+// and refill in a called function or in a trigger function, as in a do body, is no rewrite. A
+// virtual generated column rewrites nothing, while a stored one does. A default that calls a
+// pg_catalog function that runs a query or reads a relation it is given counts as volatile, so the
+// column needs the waiver though PostgreSQL stores the default's one value and writes no new file.
+func TestAddedMigrationsJudgeARewriteByWhatPostgreSQLDid(t *testing.T) {
+	t.Parallel()
+	base := newFixtureBase(t, craftedSet(map[string]string{"0001_t.up.sql": "create table t (c int, k int not null, v varchar(10), x text);\ncreate index t_k_idx on t (k);\ncreate index t_x_idx on t (x);\n" +
+		"create table l (c int);\ncreate table u (c int);\n"}), nil)
+	requireAddedRows(t, base, []addedRow{
+		{name: "varchar(10) to text of a column no index names, with no waiver", added: one("alter table t alter column v type text;\n")},
+		{name: "int to bigint, with no waiver", added: one("alter table t alter column c type bigint;\n"),
+			refused: []string{added + " runs alter column c type int8 on t, after which PostgreSQL holds t in a new file", waiverRoute}},
+		{name: "a new collation of a column an index names, with no waiver", added: one("alter table t alter column x type text collate \"C\";\n"),
+			refused: []string{added + " runs alter column x type text on t, after which PostgreSQL holds the index t_x_idx of t in new storage", waiverRoute}},
+		{name: "the new collation under the waiver", added: one(addedWaiver + "alter table t alter column x type text collate \"C\";\n")},
+		{name: "a called function truncates u and writes a row into it", added: one("create function ib_refill() returns void language plpgsql as $f$ begin truncate u; insert into u values (1); end $f$;\nselect ib_refill();\n")},
+		{name: "a trigger function truncates u and writes a row into it", added: one("create function ib_refill_t() returns trigger language plpgsql as $f$ begin truncate u; insert into u values (1); return new; end $f$;\n" +
+			"create trigger ib_rt after insert on l for each row execute function ib_refill_t();\ninsert into l values (1);\n")},
+		{name: "control: the same in a do body", added: one("do $$ begin truncate u; insert into u values (1); end $$;\n")},
+		{name: "a virtual generated column, with no waiver", added: one("alter table t add column g int generated always as (k * 2) virtual;\n")},
+		{name: "control: a stored generated column, with no waiver", added: one("alter table t add column g int generated always as (k * 2) stored;\n"), refused: []string{added + " adds the column g stored generated to t", waiverRoute}},
+		{name: "a column added to t with a default of pg_catalog.table_to_xml, with no waiver", added: one("alter table t add column z xml default pg_catalog.table_to_xml('t', true, false, '');\n"),
+			refused: []string{added + ` runs "alter table t add column z xml default pg_catalog.table_to_xml(`, "whose default calls pg_catalog.table_to_xml", waiverRoute}},
+		{name: "control: the same with pg_catalog.query_to_xml", added: one("alter table t add column z xml default pg_catalog.query_to_xml('select c from public.t', true, false, '');\n"),
+			refused: []string{added + ` runs "alter table t add column z xml default pg_catalog.query_to_xml(`, waiverRoute}},
+		{name: "control: the table_to_xml default under the waiver", added: one(addedWaiver + "alter table t add column z xml default pg_catalog.table_to_xml('t', true, false, '');\n")},
+	})
+}
+
+// A table of the base that gains an index needs the waiver however it gains it: a marked build
+// whose expression calls public.imm, which the step records owed on a table of the base, so the
+// rule builds it in a transaction it rolls back to read what it stores, as where the step builds
+// it on a table the change creates; and a child of t made with a unique constraint of its own,
+// which needs the waiver as one added after it does, or with t's indexes copied by like, which no
+// waiver admits, as a plain build of t's child. A copy by like with no inherits is the change's own
+// table.
+func TestAddedMigrationsJudgeAnIndexATableOfTheBaseGains(t *testing.T) {
+	t.Parallel()
+	base := newFixtureBase(t, craftedSet(map[string]string{"0001_t.up.sql": "create table t (c int, k int not null, v varchar(10));\ncreate index t_k_idx on t (k);\n"}), nil)
+	const imm = "create function imm(integer) returns integer language sql immutable as $f$ select $1 $f$;\n"
+	requireAddedRows(t, base, []addedRow{
+		{name: "a marked build of t whose expression calls public.imm, with no waiver",
+			added:   map[string]string{"0002_imm.up.sql": imm, "0003_t_imm.up.sql": marker + "create index concurrently if not exists t_imm on t ((public.imm(c)));\n"},
+			refused: []string{"0003_t_imm.up.sql runs create index t_imm on t, after which index t_imm depends on function imm(integer)", functionRoute}},
+		{name: "the same marked build under the waiver", added: map[string]string{"0002_imm.up.sql": imm, "0003_t_imm.up.sql": marker + addedWaiver + "create index concurrently if not exists t_imm on t ((public.imm(c)));\n"}},
+		{name: "control: the same marked build on w, a table the change creates",
+			added:   map[string]string{"0002_imm.up.sql": imm + "create table w (c int);\n", "0003_w_imm.up.sql": marker + "create index concurrently if not exists w_imm on w ((public.imm(c)));\n"},
+			refused: []string{"0003_w_imm.up.sql runs create index w_imm on w, after which index w_imm depends on function imm(integer)", functionRoute}},
+		{name: "a child of t made with a unique constraint, with no waiver", added: one("create table x (c int, k int not null, constraint x_k unique (k)) inherits (t);\n"),
+			refused: []string{added + ` runs "create table x`, "after which x, a relation of its base, holds the new unique index x_k", uniqueBuildRoute}},
+		{name: "the same child under the waiver", added: one(addedWaiver + "create table x (c int, k int not null, constraint x_k unique (k)) inherits (t);\n")},
+		{name: "a child of t made with t's indexes by like, under the waiver", added: one(addedWaiver + "create table x (like t including indexes) inherits (t);\n"),
+			refused: []string{added + ` runs "create table x`, "after which x, a relation of its base, holds the new index x_k_idx, which no waiver admits", markedBuildRoute}},
+		{name: "control: the child made first, its unique constraint added after", added: one("create table x () inherits (t);\nalter table x add constraint x_k unique (k);\n"),
+			refused: []string{added + " adds a unique constraint x_k to x, a relation of its base", uniqueBuildRoute}},
+		{name: "control: the like copy with no inherits", added: one("create table x (like t including indexes);\n")},
+	})
 }

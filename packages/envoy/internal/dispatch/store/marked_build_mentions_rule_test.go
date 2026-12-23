@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -27,11 +28,11 @@ import (
 const storeTaskFirst = "a store task runs such a statement once the catalog reads the index valid, never a migration"
 
 // laterCase is one run of the rule: files, each an added migration (named addedName), after the
-// embedded set on a copy of seededEmbeddedTemplate where onEmbedded, else after base, each a
-// migration of its own (named baseName) that an empty database applies before the rule runs; the
-// retired list and the list of indexes no longer owed it reads beside the release's own; and
-// listed, each added file, counted from 1, whose text the guard's list of admitted texts holds, with
-// the entry's reason.
+// embedded set on a copy of its seeded template where onEmbedded, else after base, each a migration
+// of its own (named baseName) that an empty database applies before the rule runs, with madeKeys
+// reading which statement made each key; the retired list and the list of indexes no longer owed it
+// reads beside the release's own; and listed, each added file, counted from 1, whose text the
+// guard's list of admitted texts holds, with the entry's reason.
 type laterCase struct {
 	files                 []string
 	onEmbedded            bool
@@ -55,17 +56,25 @@ func laterRefusals(t *testing.T, c laterCase) []string {
 	}
 	var database *Store
 	var err error
+	var made map[uint32]string
 	switch {
 	case c.onEmbedded:
-		database = openTemplateCopy(t, adminDatabaseURL(t), seededEmbeddedTemplate(t))
+		template := seededEmbeddedTemplate(t)
+		database, made = openTemplateCopy(t, adminDatabaseURL(t), template.name), template.made
 	default:
 		database = openEmptyTestStore(t)
 		if len(c.base) > 0 {
 			if database.migrations, err = pgmigrate.LoadBuilt(fsys, "."); err != nil {
 				t.Fatalf("load the base: %v", err)
 			}
+			check := &madeKeys{}
+			database.statementCheck = check
 			if err := database.Migrate(ctx); err != nil {
 				t.Fatalf("apply the base: %v", err)
+			}
+			database.statementCheck = nil
+			if made, err = check.keys(ctx, database.Pool); err != nil {
+				t.Fatal(err)
 			}
 		}
 	}
@@ -87,7 +96,7 @@ func laterRefusals(t *testing.T, c laterCase) []string {
 	if c.onEmbedded {
 		oweStanding(t, ctx, database)
 	}
-	return laterMigrationRefusals(t, ctx, database, c.retired, c.noLongerOwed)
+	return laterMigrationRefusals(t, ctx, database, c.retired, c.noLongerOwed, made)
 }
 
 // oweStanding drops each index of database's owed set (Store.OwableIndexes) that stands, and keeps
@@ -114,18 +123,20 @@ func oweStanding(t *testing.T, ctx context.Context, database *Store) {
 func TestAddedMigrationsOfTheChangeKeepOffTheOwedIndexes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := openTemplateCopy(t, adminDatabaseURL(t), seededChangeBaseTemplate(t).name)
+	template := seededChangeBaseTemplate(t)
+	database := openTemplateCopy(t, adminDatabaseURL(t), template.name)
 	oweStanding(t, ctx, database)
-	if got := laterMigrationRefusals(t, ctx, database, nil, nil); len(got) != 0 {
+	if got := laterMigrationRefusals(t, ctx, database, nil, nil, template.made); len(got) != 0 {
 		t.Errorf("the change's added migrations: %d refusals, want none:\n%s", len(got), strings.Join(got, "\n"))
 	}
 }
 
 // laterMigrationRefusals runs the rule on database, whose set (Store.migrationSet) adds to what the
-// database records the migrations the rule judges, and answers each refusal, which names an added
+// database records the migrations the rule judges, with made, each key of the base that its
+// baseline or a create table made (madeKeys), and answers each refusal, which names an added
 // migration, and its line where a statement decides it, or the retired list, and the index:
 //
-//   - The written-target rule (MarkedBuildRefusals) over the whole set.
+//   - The written-target rule (markedBuildRefusals) over the whole set.
 //   - The runner applies each added migration, a transactional one a top-level statement at a
 //     time, with each marked build recorded as owed (markedBuildBytes above the bound), and the
 //     rule's statement check reads the catalog around each statement (laterCheck).
@@ -134,7 +145,7 @@ func TestAddedMigrationsOfTheChangeKeepOffTheOwedIndexes(t *testing.T) {
 //   - Once every added migration is applied, the job's build path (BuildOwedIndexes) builds the
 //     owed set, and each build it refuses for good is refused.
 //   - Each entry of retired that a marked build declares and noLongerOwed leaves out is refused.
-func laterMigrationRefusals(t *testing.T, ctx context.Context, database *Store, retired, noLongerOwed []string) []string {
+func laterMigrationRefusals(t *testing.T, ctx context.Context, database *Store, retired, noLongerOwed []string, made map[uint32]string) []string {
 	t.Helper()
 	set, err := database.migrationSet()
 	if err != nil {
@@ -146,8 +157,8 @@ func laterMigrationRefusals(t *testing.T, ctx context.Context, database *Store, 
 	}
 	retired = slices.Concat(RetiredIndexes(), retired)
 	noLongerOwed = slices.Concat(NoLongerOwedIndexes(), noLongerOwed)
-	check := newLaterCheck(set, func(version int) bool { return !recorded[version] }, retired, noLongerOwed)
-	refusals := MarkedBuildRefusals(set, retired, noLongerOwed)
+	check := newLaterCheck(set, func(version int) bool { return !recorded[version] }, retired, noLongerOwed, made)
+	refusals := markedBuildRefusals(set, retired, noLongerOwed)
 	database.statementCheck = check
 	database.markedBuildBytes = func(context.Context, pgmigrate.Querier, string) (int64, error) {
 		return database.LargeTableBytes() + 1, nil
@@ -194,19 +205,25 @@ func (k indexKey) same(relid uint32, columns []int16) bool {
 //     name, where no relation holds that name, by its table's oid and its columns' attnums, so a
 //     rename of the table or a column reaches it, then the statement. A foreign key the trial
 //     makes whose referenced key is that key, and a constraint that takes such an index (using
-//     index), rely on the build. So does each insert … on conflict the statement runs, at top
-//     level, in a do body or an execute, in the body of a function or trigger function it
-//     defines, or in the body of a function it calls (pgmigrate.DefinedBelow and FollowCalls):
-//     PostgreSQL resolves its table, through a view to its base table, and its arbiters
-//     (explain), and an arbiter of that key, or no conflict target on the build's table, relies
-//     on the build; one the catalog cannot resolve relies on each such build. A key that a primary
-//     key or unique constraint written in its table's own create table holds, in the base
-//     (createdKeysIn) or in the run, is no reliance;
-//   - after each statement, each such constraint the statement made with its table;
-//   - after a marked unique build, its key, from its statement run without concurrently in a
-//     savepoint it rolls back;
-//   - after each migration, each build owed before it, run without concurrently in a savepoint it
-//     rolls back: the first migration after which one fails is refused.
+//     index), rely on the build. So does each insert … on conflict (pgmigrate.DML's Conflicts) of
+//     each statement the reader places in the statement, at top level, in a do body or an execute
+//     template, in the body of a function or trigger function it defines (pgmigrate.ReadPieces),
+//     or in the body of a function it calls (pgmigrate.DefinedBelow and FollowCalls): PostgreSQL
+//     resolves its table, through a view to its base table, and its arbiters (explain), and an
+//     arbiter of that key, or no conflict target on the build's table, relies on the build; one
+//     the catalog cannot resolve relies on each such build. A key that a primary key or unique
+//     constraint holds that no guard can refuse is no reliance while that constraint, by its oid,
+//     stands: one that the base's baseline made, or that a create table made with its table, in
+//     the base or in the change (madeKeys). A key that an alter table adds, in the change or in
+//     any migration after the baseline, holds it for nobody, since the guard can refuse it on a
+//     table above the bound and a superseded entry then leaves only the marked build;
+//   - after each statement, each primary key and unique constraint the statement made with its
+//     table;
+//   - after a marked build, its declaration (declare);
+//   - after each migration, each build owed through it, run without concurrently in a savepoint it
+//     rolls back, and its table and columns read by oid and attnum against its declaration
+//     (moved): the first migration after which one fails, or after which its table or a column
+//     its statement names is not the one it declared, is refused.
 type laterCheck struct {
 	set                   []pgmigrate.Migration
 	added                 func(version int) bool
@@ -214,9 +231,8 @@ type laterCheck struct {
 	builds                []*markedBuild
 	calls                 *callLookup
 	keys                  map[*markedBuild]indexKey
-	tables                map[*markedBuild]uint32 // each build's table's oid, read where the build was declared
-	held                  []uint32
-	prior                 struct{ constraints, relations []uint32 } // the keys and tables before the statement the run is in
+	declared              map[*markedBuild]declared
+	made                  madeKeys
 	failed                map[*markedBuild]bool
 	started               bool
 	at                    struct {
@@ -227,10 +243,22 @@ type laterCheck struct {
 	err      error
 }
 
-func newLaterCheck(set []pgmigrate.Migration, added func(version int) bool, retired, noLongerOwed []string) *laterCheck {
+// declared is what the check read of a marked build where the build was declared: its table's oid,
+// 0 where no table of its name stood, and the attnum and name of each column of that table its
+// statement names.
+type declared struct {
+	relid   uint32
+	attnums []int16
+	names   []string
+}
+
+// newLaterCheck is the check of set, of which added says which versions the run adds, with made,
+// each key of the base that holds its key for sure, by oid, and the statement that made it
+// (madeKeys), which the check copies before it adds the change's.
+func newLaterCheck(set []pgmigrate.Migration, added func(version int) bool, retired, noLongerOwed []string, made map[uint32]string) *laterCheck {
 	ordered := inVersionOrder(set)
 	return &laterCheck{set: ordered, added: added, retired: retired, noLongerOwed: noLongerOwed, builds: markedBuildsOf(ordered), calls: newCallLookup(ordered),
-		keys: map[*markedBuild]indexKey{}, tables: map[*markedBuild]uint32{}, failed: map[*markedBuild]bool{}}
+		keys: map[*markedBuild]indexKey{}, declared: map[*markedBuild]declared{}, made: madeKeys{made: maps.Clone(made), started: true}, failed: map[*markedBuild]bool{}}
 }
 
 // fault records err, a failure of the rule's own read, which fails the run and the test.
@@ -261,7 +289,7 @@ func (c *laterCheck) lastAdded() string {
 
 // owed says whether b's index is owed before the migration of version runs (owedBefore).
 func (c *laterCheck) owed(b *markedBuild, version int) bool {
-	return owedBefore(c.set, b, version, c.retired, c.noLongerOwed)
+	return owedBefore(b, version, c.retired, c.noLongerOwed)
 }
 
 func (c *laterCheck) before(ctx context.Context, q pgmigrate.Querier, migration pgmigrate.Migration, piece int) error {
@@ -276,10 +304,8 @@ func (c *laterCheck) before(ctx context.Context, q pgmigrate.Querier, migration 
 		}
 	}
 	c.at.migration, c.at.piece = migration, piece
-	if err := conn.QueryRow(ctx, `select array(select oid from pg_constraint where contype in ('p', 'u')),
-			array(select oid from pg_class where relkind in ('r', 'p'))`, pgx.QueryExecModeSimpleProtocol).
-		Scan(&c.prior.constraints, &c.prior.relations); err != nil {
-		return c.fault(fmt.Errorf("read the constraints and tables before %s's statement %d: %w", migration.Name, piece, err))
+	if err := c.made.before(ctx, conn, migration, piece); err != nil {
+		return c.fault(err)
 	}
 	if migration.NonTransactional || len(c.uniqueBefore(migration.Version)) == 0 {
 		return nil
@@ -292,26 +318,13 @@ func (c *laterCheck) after(ctx context.Context, q pgmigrate.Querier, migration p
 	if !ok {
 		return c.fault(fmt.Errorf("the runner hands the statement check a %T, which begins no savepoint", q))
 	}
-	rows, err := conn.Query(ctx, `select oid from pg_constraint where contype in ('p', 'u') and not condeferrable
-		and oid <> all($1::oid[]) and conrelid <> all($2::oid[])`, pgx.QueryExecModeSimpleProtocol, c.prior.constraints, c.prior.relations)
-	if err == nil {
-		var made []uint32
-		if made, err = pgx.CollectRows(rows, pgx.RowTo[uint32]); err == nil {
-			c.held = append(c.held, made...)
-		}
-	}
-	if err != nil {
-		return c.fault(fmt.Errorf("read the keys %s's statement %d made with their tables: %w", migration.Name, piece, err))
+	if err := c.made.after(ctx, conn, migration, piece); err != nil {
+		return c.fault(err)
 	}
 	if migration.NonTransactional {
 		if i := slices.IndexFunc(c.builds, func(b *markedBuild) bool { return b.Version == migration.Version }); i >= 0 {
-			if err := c.readTable(ctx, conn, c.builds[i]); err != nil {
+			if err := c.declare(ctx, conn, c.builds[i]); err != nil {
 				return c.fault(err)
-			}
-			if c.builds[i].Unique {
-				if err := c.resolveKey(ctx, conn, c.builds[i]); err != nil {
-					return c.fault(err)
-				}
 			}
 		}
 	} else if piece < len(readLater(migration.SQL).pieces)-1 {
@@ -320,44 +333,124 @@ func (c *laterCheck) after(ctx context.Context, q pgmigrate.Querier, migration p
 	return c.fault(c.tryOwedBuilds(ctx, conn, migration))
 }
 
-// start reads, before the first added migration, each primary key and unique constraint that a
-// create table of the base wrote in its table's own element list (createdKeysIn), which holds its
-// key for sure, matched in the catalog by its table's oid and its key's columns; and the table of
-// each marked build of the base and the key of each unique one. A base table or column renamed
-// since its create table matches no key, so its constraint holds none.
-func (c *laterCheck) start(ctx context.Context, conn laterConn) error {
-	for _, m := range c.set {
-		if c.added(m.Version) {
-			continue
-		}
-		for _, key := range createdKeysIn(m.SQL) {
-			rows, err := conn.Query(ctx, `select c.oid from pg_constraint c
-				where c.contype in ('p', 'u') and not c.condeferrable and c.conrelid = to_regclass($1)
-					and cardinality(c.conkey) = cardinality($2::text[])
-					and array(select k from unnest(c.conkey) k order by k) = array(select a.attnum from pg_attribute a
-						where a.attrelid = c.conrelid and a.attname = any($2::text[]) and not a.attisdropped order by a.attnum)`,
-				pgx.QueryExecModeSimpleProtocol, pgx.Identifier{cmp.Or(key.table.Schema, migrationSchema), key.table.Name}.Sanitize(), key.columns)
-			if err != nil {
-				return fmt.Errorf("read the key %s's create table writes: %w", m.Name, err)
-			}
-			held, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
-			if err != nil {
-				return fmt.Errorf("read the key %s's create table writes: %w", m.Name, err)
-			}
-			c.held = append(c.held, held...)
+// madeKeys is the statement check that reads which statement made each primary key and unique
+// constraint that is not deferrable as a run applies a set to an empty database, since
+// pg_constraint keeps no such record: one that stands before the run's first checked statement, or
+// after the run where it checked none, which the baseline made (it runs without the check), or the
+// runner with its own tables; and one that a top-level create table (pgmigrate.CreateTable) made
+// with the table it created. Each holds its key for sure (laterCheck) while it stands, by its oid:
+// the guard refuses neither the baseline nor a create table, while it can refuse a key an alter
+// table adds on a large table. A database copied from the run's database with file_copy keeps the
+// oids.
+type madeKeys struct {
+	started bool
+	prior   struct{ constraints, relations []uint32 } // the keys and tables before the statement the run is in
+	made    map[uint32]string                         // each such key, by oid, and the statement that made it
+}
+
+// keys is each key k read, by oid, and the statement that made it, once the run k checked has
+// ended.
+func (k *madeKeys) keys(ctx context.Context, q pgmigrate.Querier) (map[uint32]string, error) {
+	if err := k.baseline(ctx, q); err != nil {
+		return nil, err
+	}
+	return k.made, nil
+}
+
+// held is each key k read, by oid.
+func (k *madeKeys) held() []uint32 {
+	return slices.Collect(maps.Keys(k.made))
+}
+
+// baseline reads, where k has read nothing yet, each key standing: what the baseline made.
+func (k *madeKeys) baseline(ctx context.Context, q pgmigrate.Querier) error {
+	if k.started {
+		return nil
+	}
+	k.started = true
+	rows, err := q.Query(ctx, `select oid from pg_constraint where contype in ('p', 'u') and not condeferrable`, pgx.QueryExecModeSimpleProtocol)
+	if err == nil {
+		var made []uint32
+		if made, err = pgx.CollectRows(rows, pgx.RowTo[uint32]); err == nil {
+			k.add(made, "the baseline, or the runner with its own tables")
 		}
 	}
+	if err != nil {
+		return fmt.Errorf("read the keys the baseline made: %w", err)
+	}
+	return nil
+}
+
+func (k *madeKeys) add(oids []uint32, statement string) {
+	if k.made == nil {
+		k.made = map[uint32]string{}
+	}
+	for _, oid := range oids {
+		k.made[oid] = statement
+	}
+}
+
+func (k *madeKeys) before(ctx context.Context, q pgmigrate.Querier, migration pgmigrate.Migration, piece int) error {
+	if err := k.baseline(ctx, q); err != nil {
+		return err
+	}
+	if err := q.QueryRow(ctx, `select array(select oid from pg_constraint where contype in ('p', 'u')),
+			array(select oid from pg_class where relkind in ('r', 'p'))`, pgx.QueryExecModeSimpleProtocol).
+		Scan(&k.prior.constraints, &k.prior.relations); err != nil {
+		return fmt.Errorf("read the constraints and tables before %s's statement %d: %w", migration.Name, piece, err)
+	}
+	return nil
+}
+
+func (k *madeKeys) after(ctx context.Context, q pgmigrate.Querier, migration pgmigrate.Migration, piece int) error {
+	if !createsTable(migration.SQL, piece) {
+		return nil
+	}
+	rows, err := q.Query(ctx, `select oid from pg_constraint where contype in ('p', 'u') and not condeferrable
+		and oid <> all($1::oid[]) and conrelid <> all($2::oid[])`, pgx.QueryExecModeSimpleProtocol, k.prior.constraints, k.prior.relations)
+	if err == nil {
+		var made []uint32
+		if made, err = pgx.CollectRows(rows, pgx.RowTo[uint32]); err == nil {
+			k.add(made, fmt.Sprintf("%s line %d", migration.Name, readLater(migration.SQL).pieces[piece].line))
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("read the keys %s's statement %d made with their tables: %w", migration.Name, piece, err)
+	}
+	return nil
+}
+
+// createTableReadings keeps, for each text, whether each of its top-level statements is itself a
+// create table (pgmigrate.CreateTable placed in no body).
+var createTableReadings memo[[]bool]
+
+// createsTable says whether the top-level statement piece of sql is a create table.
+func createsTable(sql string, piece int) bool {
+	creates := createTableReadings.get(sql, func(sql string) []bool {
+		read, err := pgmigrate.ReadPieces(sql)
+		if err != nil {
+			return nil
+		}
+		creates := make([]bool, len(read.Pieces))
+		for i, p := range read.Pieces {
+			creates[i] = slices.ContainsFunc(p.Placed, func(placed pgmigrate.Placed) bool {
+				_, ok := placed.Statement.(pgmigrate.CreateTable)
+				return ok && !placed.InBody
+			})
+		}
+		return creates
+	})
+	return piece < len(creates) && creates[piece]
+}
+
+// start declares, before the first added migration, each marked build of the base (declare).
+func (c *laterCheck) start(ctx context.Context, conn laterConn) error {
 	for _, b := range c.builds {
 		if c.added(b.Version) {
 			continue
 		}
-		if err := c.readTable(ctx, conn, b); err != nil {
+		if err := c.declare(ctx, conn, b); err != nil {
 			return err
-		}
-		if b.Unique {
-			if err := c.resolveKey(ctx, conn, b); err != nil {
-				return err
-			}
 		}
 	}
 	return nil
@@ -375,103 +468,143 @@ func (c *laterCheck) uniqueBefore(version int) []*markedBuild {
 	return builds
 }
 
-// buildText is b's statement without concurrently, which runs inside a transaction.
-func (c *laterCheck) buildText(b *markedBuild) (string, error) {
+// buildText is b's statement without concurrently, which runs inside a transaction, written from
+// the statement reader's reading of it (pgmigrate.IndexBuildStatement).
+func (c *laterCheck) buildText(b *markedBuild) string {
 	i := slices.IndexFunc(c.set, func(m pgmigrate.Migration) bool { return m.Version == b.Version })
-	tokens, err := pgmigrate.SignificantTokens(c.set[i].SQL)
-	if err != nil {
-		return "", fmt.Errorf("read %s: %w", b.Migration, err)
+	build := indexReadings.get(c.set[i].SQL, readIndexes).build
+	var unique, only string
+	if build.Unique {
+		unique = "unique "
 	}
-	texts := make([]string, 0, len(tokens))
-	cut := false
-	for _, token := range tokens {
-		if !cut && token.Kind == pgmigrate.TokenWord && token.Value == "concurrently" {
-			cut = true
-			continue
-		}
-		texts = append(texts, token.Text)
+	if build.Only {
+		only = "only "
 	}
-	return strings.Join(texts, " "), nil
+	return fmt.Sprintf("create %sindex if not exists %s on %s%s %s", unique, pgx.Identifier{b.Index}.Sanitize(), only, sqlName(b.table), build.Definition)
 }
 
-// resolveKey reads b's key from its statement run without concurrently in a savepoint it rolls
-// back: the key of the index of b's name on b's table then, which a plain unique build of that name
-// holds where one stands. A statement that fails there leaves the key unread.
-func (c *laterCheck) resolveKey(ctx context.Context, conn laterConn, b *markedBuild) error {
-	text, err := c.buildText(b)
-	if err != nil {
-		return err
+// sqlName is n written for a statement: each part quoted, its schema only where the statement
+// wrote one other than public.
+func sqlName(n pgmigrate.RelationName) string {
+	if n.Schema == "" {
+		return pgx.Identifier{n.Name}.Sanitize()
 	}
+	return pgx.Identifier{n.Schema, n.Name}.Sanitize()
+}
+
+// declare reads b's declaration (declared): the oid of its table, by its name as the build writes
+// it; and, from b's statement run without concurrently in a savepoint it rolls back, each column of
+// that table the index of b's name then names, as its key, its include list or an expression or
+// its predicate (pg_depend), and, for a unique build, its key, which a plain unique build of that
+// name holds where one stands. A statement that fails there leaves the columns and the key unread.
+func (c *laterCheck) declare(ctx context.Context, conn laterConn, b *markedBuild) error {
+	var relid *uint32
+	if err := conn.QueryRow(ctx, `select to_regclass(format('%I.%I', $1::text, $2::text))::oid`, pgx.QueryExecModeSimpleProtocol, b.Schema, b.Table).Scan(&relid); err != nil {
+		return fmt.Errorf("read the table of %s: %w", b.index, err)
+	}
+	var d declared
+	if relid != nil {
+		d.relid = *relid
+	}
+	c.declared[b] = d
 	trial, err := conn.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("begin the read of %s's key: %w", b.index, err)
+		return fmt.Errorf("begin the read of %s's declaration: %w", b.index, err)
 	}
 	defer func() { _ = trial.Rollback(ctx) }()
-	if _, err := trial.Exec(ctx, text); err != nil {
+	if _, err := trial.Exec(ctx, c.buildText(b)); err != nil {
 		return nil
 	}
 	var key indexKey
-	err = trial.QueryRow(ctx, `select i.indrelid, array(select k from unnest(i.indkey::int2[]) with ordinality u (k, n) where n <= i.indnkeyatts order by n)
+	err = trial.QueryRow(ctx, `select i.indrelid, array(select k from unnest(i.indkey::int2[]) with ordinality u (k, n) where n <= i.indnkeyatts order by n),
+			coalesce(array_agg(a.attnum order by a.attnum) filter (where a.attnum is not null), '{}'),
+			coalesce(array_agg(a.attname::text order by a.attnum) filter (where a.attnum is not null), '{}')
 		from pg_index i join pg_class x on x.oid = i.indexrelid join pg_namespace s on s.oid = x.relnamespace
-		where s.nspname = $1 and x.relname = $2`, pgx.QueryExecModeSimpleProtocol, b.Schema, b.Index).Scan(&key.relid, &key.columns)
+			left join pg_attribute a on a.attrelid = i.indrelid and a.attnum > 0 and not a.attisdropped
+				and (a.attnum = any(i.indkey::int2[]) or exists (select from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = i.indexrelid
+					and d.refclassid = 'pg_class'::regclass and d.refobjid = i.indrelid and d.refobjsubid = a.attnum))
+		where s.nspname = $1 and x.relname = $2
+		group by i.indexrelid, i.indrelid, i.indkey, i.indnkeyatts`, pgx.QueryExecModeSimpleProtocol, b.Schema, b.Index).Scan(&key.relid, &key.columns, &d.attnums, &d.names)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return nil
 	case err != nil:
-		return fmt.Errorf("read %s's key: %w", b.index, err)
+		return fmt.Errorf("read %s's declaration: %w", b.index, err)
 	}
-	c.keys[b] = key
+	if key.relid == d.relid {
+		c.declared[b] = d
+	}
+	if b.Unique {
+		c.keys[b] = key
+	}
 	return nil
 }
 
 // tryOwedBuilds runs each build owed through migration, migration's own included, without
-// concurrently, each in a savepoint it rolls back, and refuses migration for each that fails for
-// the first time. A build whose table is gone, neither its oid nor its name standing, fails for no
-// fault: the owed set leaves out an index whose table no longer exists, until a table of the name
-// stands again.
+// concurrently, each in a savepoint it rolls back, and reads what became of its declaration
+// (moved), and refuses migration for each that fails, or whose table or a column its statement
+// names is not the one it declared, for the first time. A build whose table is gone, neither its
+// oid nor its name standing, fails for no fault: the owed set leaves out an index whose table no
+// longer exists, until a table of the name stands again.
 func (c *laterCheck) tryOwedBuilds(ctx context.Context, conn laterConn, migration pgmigrate.Migration) error {
 	for _, b := range c.builds {
 		if c.failed[b] || b.Version > migration.Version || !c.owed(b, migration.Version+1) {
 			continue
 		}
-		text, err := c.buildText(b)
-		if err != nil {
-			return err
-		}
 		trial, err := conn.Begin(ctx)
 		if err != nil {
 			return fmt.Errorf("begin the trial build of %s: %w", b.index, err)
 		}
-		_, built := trial.Exec(ctx, text)
+		_, built := trial.Exec(ctx, c.buildText(b))
 		if err := trial.Rollback(ctx); err != nil {
 			return fmt.Errorf("roll back the trial build of %s: %w", b.index, err)
 		}
-		if built == nil {
-			continue
-		}
-		var gone bool
-		if err := conn.QueryRow(ctx, `select not exists (select from pg_class where oid = $1) and to_regclass(format('%I.%I', $2::text, $3::text)) is null`,
-			pgx.QueryExecModeSimpleProtocol, c.tables[b], b.Schema, b.Table).Scan(&gone); err != nil {
-			return fmt.Errorf("read whether the table of %s stands: %w", b.index, err)
-		}
-		if !gone {
+		gone, how, err := c.moved(ctx, conn, b)
+		switch {
+		case err != nil:
+			return err
+		case gone:
+		case built != nil:
 			c.failed[b] = true
 			c.refuse(migration, 0, fmt.Sprintf("after it, the build of the owed index %s fails (%v), so the job could not build it and the overdue check would report it; %s", b.described(), built, listFirst))
+		case how != "":
+			c.failed[b] = true
+			c.refuse(migration, 0, fmt.Sprintf("after it, a table or a column that the owed index %s names is not the one its build declared (%s), so the job would build the index on what no build declared; %s", b.described(), how, listFirst))
 		}
 	}
 	return nil
 }
 
-// readTable reads the oid of b's table, by its name as the build writes it.
-func (c *laterCheck) readTable(ctx context.Context, conn laterConn, b *markedBuild) error {
-	var oid *uint32
-	if err := conn.QueryRow(ctx, `select to_regclass(format('%I.%I', $1::text, $2::text))::oid`, pgx.QueryExecModeSimpleProtocol, b.Schema, b.Table).Scan(&oid); err != nil {
-		return fmt.Errorf("read the table of %s: %w", b.index, err)
+// moved reads what became of b's declaration (declared): gone, where neither its table's oid nor a
+// relation of its name stands; or how its table or a column its statement names is not the one the
+// build declared, the oid under another name or replaced by another relation of its name, an
+// attnum dropped or under another name; or "".
+func (c *laterCheck) moved(ctx context.Context, conn laterConn, b *markedBuild) (gone bool, how string, err error) {
+	d := c.declared[b]
+	var now *string
+	var renamed, named bool
+	var columns []string
+	if err := conn.QueryRow(ctx, `select n.now, coalesce(n.now <> format('%I.%I', $2::text, $3::text), false), to_regclass(format('%I.%I', $2::text, $3::text)) is not null,
+			array(select case when a.attnum is null then format('the column %s is dropped', u.name) else format('the column %s is now %s', u.name, a.attname) end
+				from unnest($4::int2[], $5::text[]) u (attnum, name)
+				left join pg_attribute a on a.attrelid = $1 and a.attnum = u.attnum and not a.attisdropped
+				where a.attname is distinct from u.name order by u.attnum)
+		from (select (select format('%I.%I', s.nspname, t.relname) from pg_class t join pg_namespace s on s.oid = t.relnamespace where t.oid = $1) as now) n`,
+		pgx.QueryExecModeSimpleProtocol, d.relid, b.Schema, b.Table, d.attnums, d.names).Scan(&now, &renamed, &named, &columns); err != nil {
+		return false, "", fmt.Errorf("read what became of the table and the columns of %s: %w", b.index, err)
 	}
-	if oid != nil {
-		c.tables[b] = *oid
+	table := b.Schema + "." + b.Table
+	switch {
+	case now == nil && !named:
+		return true, "", nil
+	case now == nil:
+		return false, fmt.Sprintf("its table %s is gone and another relation of its name stands", table), nil
+	case renamed:
+		return false, fmt.Sprintf("its table %s is now %s", table, *now), nil
+	case len(columns) > 0:
+		return false, fmt.Sprintf("of its table %s, %s", table, strings.Join(columns, ", ")), nil
 	}
-	return nil
+	return false, "", nil
 }
 
 // trial is the trial of migration's statement piece (laterCheck).
@@ -512,12 +645,17 @@ func (c *laterCheck) trial(ctx context.Context, conn laterConn, migration pgmigr
 	} else if err := statement.Rollback(ctx); err != nil {
 		return fmt.Errorf("roll back the trial of %s's statement %d: %w", migration.Name, piece, err)
 	}
-	texts := []string{p.text}
-	texts = append(texts, c.calls.calledBodies(p.calls, migration.Version)...)
-	for _, text := range texts {
-		var sites []conflictSite
-		_ = eachText(text, func(tokens []pgmigrate.Token) { sites = append(sites, conflictSitesIn(tokens)...) })
-		for _, site := range sites {
+	statements := make([]pgmigrate.Statement, len(p.statements))
+	for i, st := range p.statements {
+		statements[i] = st.statement
+	}
+	followed, _ := c.calls.follow(p.calls, migration.Version)
+	for _, st := range slices.Concat(statements, followed) {
+		dml, ok := st.(pgmigrate.DML)
+		if !ok {
+			continue
+		}
+		for _, site := range dml.Conflicts {
 			if err := c.judgeConflict(ctx, trial, migration, p.line, site, unique); err != nil {
 				return err
 			}
@@ -564,14 +702,14 @@ func (c *laterCheck) buildKey(ctx context.Context, q pgx.Tx, b *markedBuild) (ui
 }
 
 // heldFor says whether a primary key or unique constraint that holds its key for sure (laterCheck)
-// still has key's columns on key's table.
+// still stands, by its oid, with key's columns on key's table.
 func (c *laterCheck) heldFor(ctx context.Context, q pgmigrate.Querier, key indexKey) (bool, error) {
 	var held bool
 	err := q.QueryRow(ctx, `select exists (select from pg_constraint c where c.oid = any($1::oid[]) and c.conrelid = $2
 		and array(select k from unnest(c.conkey) k order by k) = array(select k from unnest($3::int2[]) k order by k))`,
-		pgx.QueryExecModeSimpleProtocol, c.held, key.relid, key.columns).Scan(&held)
+		pgx.QueryExecModeSimpleProtocol, c.made.held(), key.relid, key.columns).Scan(&held)
 	if err != nil {
-		return false, fmt.Errorf("read whether a key of the table's own create table holds a key: %w", err)
+		return false, fmt.Errorf("read whether a key that holds it for sure holds a key: %w", err)
 	}
 	return held, nil
 }
@@ -623,95 +761,20 @@ func (c *laterCheck) judgeConstraints(ctx context.Context, q pgx.Tx, migration p
 	return nil
 }
 
-// conflictSite is an insert … on conflict as written: its relation and its conflict target, each
-// its tokens' text.
-type conflictSite struct{ relation, target string }
-
-// conflictSitesIn is each insert … on conflict of tokens.
-func conflictSitesIn(tokens []pgmigrate.Token) []conflictSite {
-	var sites []conflictSite
-	for i := range tokens {
-		if !isWord(tokens, i, "insert") || !isWord(tokens, i+1, "into") || !isName(tokens, i+2) {
-			continue
-		}
-		relation, k := tokens[i+2].Text, i+3
-		if isPunct(tokens, k, ".") && isName(tokens, k+1) {
-			relation, k = relation+"."+tokens[k+1].Text, k+2
-		}
-		if target, ok := conflictTarget(tokens, k); ok {
-			sites = append(sites, conflictSite{relation: relation, target: target})
-		}
-	}
-	return sites
-}
-
-// conflictTarget is the text of the conflict target of the insert whose rest starts at tokens[from],
-// up to its statement's end, an empty one where it names none, and whether it has an on conflict.
-func conflictTarget(tokens []pgmigrate.Token, from int) (string, bool) {
-	depth := 0
-	for k := from; k < len(tokens); k++ {
-		switch {
-		case isPunct(tokens, k, "("), isPunct(tokens, k, "["):
-			depth++
-		case isPunct(tokens, k, ")"), isPunct(tokens, k, "]"):
-			if depth--; depth < 0 {
-				return "", false
-			}
-		case depth == 0 && isPunct(tokens, k, ";"):
-			return "", false
-		case depth == 0 && isWord(tokens, k, "on") && isWord(tokens, k+1, "conflict"):
-			var target []string
-			inner := 0
-			for j := k + 2; j < len(tokens); j++ {
-				switch {
-				case isPunct(tokens, j, "("):
-					inner++
-				case isPunct(tokens, j, ")"):
-					inner--
-				case inner == 0 && isWord(tokens, j, "do"):
-					return strings.Join(target, " "), true
-				}
-				target = append(target, tokens[j].Text)
-			}
-			return "", false
-		}
-	}
-	return "", false
-}
-
-// calledBodies is the body of each function calls names that a migration below version defines, and
-// of each function those bodies call, each once.
-func (c *callLookup) calledBodies(calls []pgmigrate.RelationName, version int) []string {
-	type identity struct{ schema, name, args string }
-	kept := map[identity]bool{}
-	var bodies []string
-	_, _ = c.bodies.FollowCalls(calls, func(call pgmigrate.RelationName) []pgmigrate.CreateFunction {
-		found := c.define(call, version)
-		for _, f := range found {
-			if key := (identity{f.Name.Schema, f.Name.Name, f.Args}); !kept[key] {
-				kept[key] = true
-				bodies = append(bodies, f.Body)
-			}
-		}
-		return found
-	})
-	return bodies
-}
-
 // judgeConflict refuses migration, at line, for each build of unique that site relies on, as
-// PostgreSQL resolves it on q (laterCheck): explain plans an insert into site's relation with site's
+// PostgreSQL resolves it on q (laterCheck): explain plans an insert into site's table with site's
 // conflict target, and names the table it writes and its arbiters.
-func (c *laterCheck) judgeConflict(ctx context.Context, q pgx.Tx, migration pgmigrate.Migration, line int, site conflictSite, unique []*markedBuild) error {
+func (c *laterCheck) judgeConflict(ctx context.Context, q pgx.Tx, migration pgmigrate.Migration, line int, site pgmigrate.Conflict, unique []*markedBuild) error {
 	plan, err := q.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin the plan of an on conflict of %s: %w", migration.Name, err)
 	}
 	defer func() { _ = plan.Rollback(ctx) }()
 	var text []byte
-	if err := plan.QueryRow(ctx, "explain (verbose, format json) insert into "+site.relation+" default values on conflict "+site.target+" do nothing",
+	if err := plan.QueryRow(ctx, "explain (verbose, format json) insert into "+sqlName(site.Table)+" default values on conflict "+site.Target+" do nothing",
 		pgx.QueryExecModeSimpleProtocol).Scan(&text); err != nil {
 		for _, b := range unique {
-			c.refuse(migration, line, fmt.Sprintf("the catalog cannot resolve its insert … on conflict into %s (%v), so no check can tell whether it relies on the unique index %s, which is not valid while it is owed; %s", site.relation, err, b.described(), storeTaskFirst))
+			c.refuse(migration, line, fmt.Sprintf("the catalog cannot resolve its insert … on conflict into %s (%v), so no check can tell whether it relies on the unique index %s, which is not valid while it is owed; %s", site.Table.String(), err, b.described(), storeTaskFirst))
 		}
 		return nil
 	}

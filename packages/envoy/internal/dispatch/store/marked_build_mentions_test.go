@@ -14,13 +14,15 @@ import (
 // whose statement names the column asserted in its include list.
 const graphEdgeIndex = "public.graph_tuples_current_in"
 
-// The tables, the marked unique build of ib_t_ab on ib_t (a, b) and the waiver of the rows that read
-// a later migration's reliance on a marked unique build's key.
+// The tables, the marked unique build of ib_t_ab on ib_t (a, b), the waiver of the rows that read
+// a later migration's reliance on a marked unique build's key, and a PL/pgSQL body that runs an
+// insert … on conflict on that key.
 const (
-	ibTables = "create table ib_t (a int, b int);\ncreate table ib_u (x int, y int)"
-	ibBuild  = "-- pgmigrate:non-transactional\ncreate unique index concurrently if not exists ib_t_ab on ib_t (a, b)"
-	ibWaived = "-- pgmigrate:large-table-reviewed ib_t stays below the bound\n"
-	ibIndex  = "public.ib_t_ab"
+	ibTables     = "create table ib_t (a int, b int);\ncreate table ib_u (x int, y int)"
+	ibBuild      = "-- pgmigrate:non-transactional\ncreate unique index concurrently if not exists ib_t_ab on ib_t (a, b)"
+	ibWaived     = "-- pgmigrate:large-table-reviewed ib_t stays below the bound\n"
+	ibIndex      = "public.ib_t_ab"
+	ibUpsertBody = "begin insert into ib_t (a, b) values (1, 2) on conflict (a, b) do nothing; end"
 )
 
 // What each kind of refusal says.
@@ -34,6 +36,7 @@ const (
 	saysTakes     = "takes the index"
 	saysGuard     = "the guard refuses it on every database"
 	saysBuildPath = "the background job's build path refuses the owed index"
+	saysRemade    = "not the one its build declared"
 )
 
 // addedName is the name of the nth file a test adds after the embedded set, counted from 1.
@@ -149,13 +152,79 @@ func renamingCall() []string {
 	}
 }
 
+// loadFiles is each of files as a migration of its own, in order, as Load reads them, with no
+// embedded migration before them.
+func loadFiles(t *testing.T, files ...string) []pgmigrate.Migration {
+	t.Helper()
+	fsys := fstest.MapFS{}
+	for i, sql := range files {
+		fsys[addedName(i+1)] = &fstest.MapFile{Data: []byte(sql)}
+	}
+	set, err := pgmigrate.Load(fsys, ".")
+	if err != nil {
+		t.Fatalf("load the files: %v", err)
+	}
+	return set
+}
+
+// baselineCovering is a baseline (baselineText) that covers each of covered, as Load reads it
+// under name, and holds body.
+func baselineCovering(t *testing.T, name func(n int) string, covered []string, body string) string {
+	t.Helper()
+	fsys := fstest.MapFS{}
+	for i, sql := range covered {
+		fsys[name(i+1)] = &fstest.MapFile{Data: []byte(sql)}
+	}
+	set, err := pgmigrate.Load(fsys, ".")
+	if err != nil {
+		t.Fatalf("load the files a baseline covers: %v", err)
+	}
+	covers := make([]pgmigrate.Covered, len(set))
+	for i, m := range set {
+		covers[i] = pgmigrate.CoveredRecord(m)
+	}
+	return baselineText(covers, body)
+}
+
+// setWithBaseline is covered, then a baseline that covers each of them and holds body, then later,
+// each a migration of its own, as Load reads them.
+func setWithBaseline(t *testing.T, covered []string, body string, later ...string) []pgmigrate.Migration {
+	t.Helper()
+	set := loadFiles(t, slices.Concat(covered, []string{baselineCovering(t, addedName, covered, body)}, later)...)
+	if baseline := set[len(covered)]; baseline.Baseline == nil {
+		t.Fatalf("%s loads as no baseline", baseline.Name)
+	}
+	return set
+}
+
+// baselineRows holds rule, which reads a set and answers its refusals that say words, to reading no
+// text of a baseline: a baseline runs only on a database that records no version (pgmigrate.PlanRun),
+// never on one where a marked build is owed. The baseline, the third file, covers ib_t and the
+// marked build of ib_t_a and drops that index, so a rule that reads it refuses the drop, and one
+// that reads it while it judges whether the index is owed leaves the alter index after it.
+func baselineRows(t *testing.T, rule func(set []pgmigrate.Migration) []string, words string) {
+	t.Helper()
+	covered := []string{"create table ib_t (a int)", "-- pgmigrate:non-transactional\ncreate index concurrently if not exists ib_t_a on ib_t (a)"}
+	const drop = "drop index if exists ib_t_a"
+	t.Run("takes a baseline's text", func(t *testing.T) {
+		t.Parallel()
+		checkRefusals(t, rule(setWithBaseline(t, covered, drop)), 3, nil, words)
+	})
+	t.Run("refuses an alter index of an index a baseline's text drops", func(t *testing.T) {
+		t.Parallel()
+		set := setWithBaseline(t, covered, drop, "alter index ib_t_a set (fillfactor = 90)")
+		checkRefusals(t, rule(set), 4, []wantRefusal{atLine(4, 1, "public.ib_t_a")}, words)
+	})
+}
+
 // A later migration drops or changes a marked build's index only by its retirement, since a
-// database where the build is owed does not hold the index: MarkedBuildRefusals refuses, over the
+// database where the build is owed does not hold the index: markedBuildRefusals refuses, over the
 // embedded set with no database, each drop, rename, alter, reindex, cluster or using index whose
 // written target is an owed index, at top level, in a do body, in a function's body and in the body
 // of a function a later migration calls, and each statement whose target no check can read. The
 // four landed drops are its exceptions, and the list of indexes no longer owed or the retired list
-// lifts it. A retirement is refused unless the list of indexes no longer owed holds the index too.
+// lifts it. A retirement is refused unless the list of indexes no longer owed holds the index too,
+// and a baseline's text is never read.
 func TestALaterMigrationKeepsOffAMarkedBuildsIndex(t *testing.T) {
 	t.Parallel()
 	set, err := embeddedMigrations()
@@ -163,7 +232,7 @@ func TestALaterMigrationKeepsOffAMarkedBuildsIndex(t *testing.T) {
 		t.Fatalf("load the embedded migrations: %v", err)
 	}
 	refusals := func(set []pgmigrate.Migration, retired, noLongerOwed []string) []string {
-		return append(MarkedBuildRefusals(set, retired, noLongerOwed), retirementRefusals(markedBuildsOf(inVersionOrder(set)), retired, noLongerOwed, listFirst)...)
+		return append(markedBuildRefusals(set, retired, noLongerOwed), retirementRefusals(markedBuildsOf(inVersionOrder(set)), retired, noLongerOwed, listFirst)...)
 	}
 	if got := refusals(set, RetiredIndexes(), NoLongerOwedIndexes()); len(got) != 0 {
 		t.Fatalf("the embedded set: %d refusals, want none:\n%s", len(got), strings.Join(got, "\n"))
@@ -210,6 +279,10 @@ func TestALaterMigrationKeepsOffAMarkedBuildsIndex(t *testing.T) {
 			checkRefusals(t, refusals(setWith(t, row.files...), row.retired, row.noLongerOwed), len(row.files), row.want, row.words)
 		})
 	}
+	t.Run("reads no baseline", func(t *testing.T) {
+		t.Parallel()
+		baselineRows(t, func(set []pgmigrate.Migration) []string { return refusals(set, nil, nil) }, saysWritten)
+	})
 }
 
 // The owed set is read by an index's name and table, so a later migration that renames or moves a
@@ -302,10 +375,13 @@ func TestAddedMigrationsLeaveEachOwedBuildBuildable(t *testing.T) {
 // key's target or a conflict's arbiter. The rule's trial reads each from the catalog, through a
 // view to its base table, whatever other unique key of the set holds the key, before or after the
 // build, a waived unique build, unique constraint or primary key included, since the guard can
-// refuse that other key and a superseded entry then leaves only the marked one; only a primary key
-// or a unique constraint in the table's own create table holds it. A unique key that no marked
-// build declares counts. Each row runs alone on an empty database, and a function whose body
-// renames a build's table is refused by the guard at any size, whoever calls it.
+// refuse that other key and a superseded entry then leaves only the marked one. Only a key no guard
+// can refuse holds it, while the same constraint, by oid, stands: a primary key or a unique
+// constraint that a baseline made, or that a create table made with its table, in the base or in
+// the change; one an alter table adds, after the baseline or in the change, holds it for nobody. A
+// unique key that no marked build declares counts. Each row runs alone on an empty database, and a
+// function whose body renames a build's table is refused by the guard at any size, whoever calls
+// it.
 func TestAddedMigrationsRelyOnNoMarkedUniqueBuildsKey(t *testing.T) {
 	t.Parallel()
 	runLaterRows(t, []laterRow{{name: "an earlier function's body that renames a build's table", laterCase: files(renamingCall()...), want: []wantRefusal{inFile(1, "")}, words: saysGuard}})
@@ -315,6 +391,12 @@ func TestAddedMigrationsRelyOnNoMarkedUniqueBuildsKey(t *testing.T) {
 		const upsert = "insert into ib_t (a, b) values (1, 2) on conflict (b, a) do nothing"
 		const view = "create view ib_tv as select a, b from ib_t"
 		const viewUpsert = "insert into ib_tv (a, b) values (1, 2) on conflict (a, b) do nothing"
+		const created = "create table ib_t (a int, b int, constraint ib_t_ab_key unique (a, b));\ncreate table ib_u (x int, y int)"
+		const dumped = "create table public.ib_t (a integer, b integer);\ncreate table public.ib_u (x integer, y integer)"
+		const altered = "alter table ib_t add constraint ib_t_ab_key unique (a, b)"
+		const readded = "alter table ib_t drop constraint ib_t_ab_key;\n" + altered
+		baselineKey := baselineCovering(t, baseName, []string{ibTables + ";\n" + altered}, dumped+";\nalter table only public.ib_t add constraint ib_t_ab_key unique (a, b)")
+		baselineTables := baselineCovering(t, baseName, []string{ibTables}, dumped)
 		runLaterRows(t, []laterRow{
 			{name: "a foreign key on the build's key", laterCase: files(ibTables, ibBuild, fk), want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysTarget},
 			{name: "its columns in another order", laterCase: files(ibTables, ibBuild, "alter table ib_u add foreign key (y, x) references ib_t (b, a)"), want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysTarget},
@@ -323,11 +405,20 @@ func TestAddedMigrationsRelyOnNoMarkedUniqueBuildsKey(t *testing.T) {
 				laterCase: files("create table ib_t (a int, b int, constraint ib_t_ab_key unique (a, b));\ncreate table ib_u (x int, y int)", ibBuild, "alter table ib_t drop constraint ib_t_ab_key;\n"+fk),
 				want:      []wantRefusal{atLine(3, 2, ibIndex)}, words: saysTarget},
 			{name: "takes a primary key of the key in its table's own create table", laterCase: files("create table ib_t (a int, b int, primary key (a, b));\ncreate table ib_u (x int, y int)", ibBuild, fk)},
-			{name: "a unique constraint of the key that the base adds by alter table, then the build and a foreign key",
-				laterCase: laterCase{base: []string{ibTables, "alter table ib_t add constraint ib_t_ab_key unique (a, b)"}, files: []string{ibBuild, fk}},
+			{name: "takes a unique constraint of the key that the base's baseline made, then the build and a foreign key",
+				laterCase: laterCase{base: []string{ibTables + ";\n" + altered, baselineKey}, files: []string{ibBuild, fk}}},
+			{name: "takes a unique constraint of the key that a create table of the base writes, then the build and a foreign key",
+				laterCase: laterCase{base: []string{created}, files: []string{ibBuild, fk}}},
+			{name: "a unique constraint of the key that an alter table after the base's baseline adds, then the build and a foreign key",
+				laterCase: laterCase{base: []string{ibTables, baselineTables, altered}, files: []string{ibBuild, fk}},
 				want:      []wantRefusal{atLine(2, 1, ibIndex)}, words: saysTarget},
-			{name: "takes a unique constraint of the key that the base's create table writes, then the build and a foreign key",
-				laterCase: laterCase{base: []string{"create table ib_t (a int, b int, constraint ib_t_ab_key unique (a, b));\ncreate table ib_u (x int, y int)"}, files: []string{ibBuild, fk}}},
+			{name: "a unique constraint of the key that a create table of the base writes and an alter table of the base drops and adds again, then the build and a foreign key",
+				laterCase: laterCase{base: []string{created, readded}, files: []string{ibBuild, fk}},
+				want:      []wantRefusal{atLine(2, 1, ibIndex)}, words: saysTarget},
+			{name: "a unique constraint of the key that a create table of the change writes and an alter table of the change drops and adds again, then the build and a foreign key",
+				laterCase: files(created, readded, ibBuild, fk), want: []wantRefusal{atLine(4, 1, ibIndex)}, words: saysTarget},
+			{name: "a unique constraint of the key that an alter table of the change adds, then the build and a foreign key",
+				laterCase: files(ibTables, altered, ibBuild, fk), want: []wantRefusal{atLine(4, 1, ibIndex)}, words: saysTarget},
 			{name: "a unique constraint of the key that an earlier statement of the migration adds", laterCase: files(ibTables, ibBuild, "alter table ib_t add constraint ib_t_ab_key unique (b, a);\n"+fk),
 				want: []wantRefusal{atLine(3, 2, ibIndex)}, words: saysTarget},
 			{name: "a unique constraint of the key added before the build", laterCase: files(ibTables+";\nalter table ib_t add constraint ib_t_ab_key unique (a, b)", ibBuild, fk),
@@ -357,6 +448,14 @@ func TestAddedMigrationsRelyOnNoMarkedUniqueBuildsKey(t *testing.T) {
 			{name: "an on conflict on the build's key", laterCase: files(ibTables, ibBuild, upsert), want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
 			{name: "takes an on conflict whose key a unique constraint in its table's own create table has", laterCase: files("create table ib_t (a int, b int, unique (a, b));\ncreate table ib_u (x int, y int)", ibBuild, upsert)},
 			{name: "an on conflict whose key a unique index of a migration that is not marked has", laterCase: files(ibTables+";\ncreate unique index ib_t_ab_plain on ib_t (a, b)", ibBuild, upsert),
+				want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
+			{name: "an on conflict in a do body written E'…' where a plain unique build holds the key",
+				laterCase: files(ibTables+";\ncreate unique index ib_t_ab_plain on ib_t (a, b)", ibBuild, "do E'"+ibUpsertBody+"'"), want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
+			{name: "an on conflict in an execute format(E'…') template where a plain unique build holds the key",
+				laterCase: files(ibTables+";\ncreate unique index ib_t_ab_plain on ib_t (a, b)", ibBuild,
+					"do $$ begin execute format(E'insert into ib_t (a, b) values (1, 2) on conflict (a, b) do nothing'); end $$"),
+				want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
+			{name: "an on conflict in a do body written E'…' with no other key", laterCase: files(ibTables, ibBuild, "do E'"+ibUpsertBody+"'"),
 				want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
 			{name: "an on conflict on constraint that names the build's index", laterCase: files(ibTables, ibBuild, "insert into ib_t (a, b) values (1, 2) on conflict on constraint ib_t_ab do nothing"),
 				want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysUnread},
@@ -430,8 +529,9 @@ func TestAddedMigrationsForeignKeyWithNoColumnListReliesOnTheMarkedKey(t *testin
 // PostgreSQL renames or drops an inherited column only through its parent, a partition's through
 // its partitioned table, and drops each index on a dropped column, so a later migration that
 // renames or drops a marked build's key column through the parent of its table leaves the build's
-// statement naming a column its table no longer has. The control renames a column the build does
-// not name.
+// statement naming a column its table no longer has, and one that then adds a column of that name
+// through the parent leaves it naming a column that is not the one it declared. The control renames
+// a column the build does not name.
 func TestAddedMigrationsRenameOrDropOfAnInheritedKeyColumnThroughItsParent(t *testing.T) {
 	t.Parallel()
 	const inherited = "create table ib_p (a int, b int, c int);\ncreate table ib_t () inherits (ib_p)"
@@ -446,7 +546,32 @@ func TestAddedMigrationsRenameOrDropOfAnInheritedKeyColumnThroughItsParent(t *te
 			want: []wantRefusal{inFile(3, "public.ib_s_ab")}, words: saysFails},
 		{name: "a drop of a partition's key column through its partitioned table", laterCase: files(partitioned, partitionBuild, "alter table ib_q drop column a"),
 			want: []wantRefusal{inFile(3, "public.ib_s_ab")}, words: saysFails},
+		{name: "a drop of an inheritance child's key column through its parent, then the column added again",
+			laterCase: files(inherited, ibBuild, "alter table ib_p drop column a;\nalter table ib_p add column a int"), want: []wantRefusal{inFile(3, ibIndex)}, words: saysRemade},
+		{name: "a drop of a partition's key column through its partitioned table, then the column added again",
+			laterCase: files(partitioned, partitionBuild, "alter table ib_q drop column a;\nalter table ib_q add column a int"),
+			want:      []wantRefusal{inFile(3, "public.ib_s_ab")}, words: saysRemade},
+		{name: "a rename of an inheritance child's key column through its parent, then a column of the old name",
+			laterCase: files(inherited, ibBuild, "alter table ib_p rename column a to a_old;\nalter table ib_p add column a int"), want: []wantRefusal{inFile(3, ibIndex)}, words: saysRemade},
 		{name: "takes a rename of a column the build does not name through the parent", laterCase: files(inherited, ibBuild, "alter table ib_p rename column c to c2")},
+	})
+}
+
+// A migration that renames a marked build's table or drops one of its key columns and then makes
+// the name again before it ends leaves the build's statement naming a table or a column that is not
+// the one the build declared, though the build succeeds after it: the rule reads the table by its
+// oid and the columns by their attnums. The controls rename the table back and drop a column the
+// build does not name.
+func TestAddedMigrationsRenameOrDropThenMakeTheNameAgain(t *testing.T) {
+	t.Parallel()
+	runLaterRows(t, []laterRow{
+		{name: "a rename of the table, then a new table of its name with the key's columns",
+			laterCase: files(ibTables, ibBuild, "alter table ib_t rename to ib_t_old;\ncreate table ib_t (a int, b int)"), want: []wantRefusal{inFile(3, ibIndex)}, words: saysRemade},
+		{name: "a drop of a key column, then a column of its name",
+			laterCase: files(ibTables, ibBuild, "alter table ib_t drop column a;\nalter table ib_t add column a int"), want: []wantRefusal{inFile(3, ibIndex)}, words: saysRemade},
+		{name: "takes a rename of the table and back", laterCase: files(ibTables, ibBuild, "alter table ib_t rename to ib_t_old;\nalter table ib_t_old rename to ib_t")},
+		{name: "takes a drop of a column the build does not name, then a column of its name",
+			laterCase: files(ibTables+";\nalter table ib_t add column c int", ibBuild, "alter table ib_t drop column c;\nalter table ib_t add column c int")},
 	})
 }
 
@@ -556,12 +681,18 @@ func TestAddedMigrationsListedBodysTemplateHidesNoRelianceOnAMarkedUniqueBuild(t
 // trigger where a plain unique build, and no marked one, holds the key.
 func TestAddedMigrationsTriggerFunctionsOnConflictReliesOnTheMarkedKey(t *testing.T) {
 	t.Parallel()
-	const function = "create function ib_up() returns trigger language plpgsql as $$ begin insert into ib_t (a, b) values (new.x, new.y) on conflict (a, b) do nothing; return new; end $$"
+	const body = "begin insert into ib_t (a, b) values (new.x, new.y) on conflict (a, b) do nothing; return new; end"
+	const function = "create function ib_up() returns trigger language plpgsql as $$ " + body + " $$"
+	const escaped = "create function ib_up() returns trigger language plpgsql as E'" + body + "'"
 	const trigger = "create trigger ib_u_up after insert on ib_u for each row execute function ib_up()"
 	runLaterRows(t, []laterRow{
 		{name: "a trigger function a later migration defines", laterCase: files(ibTables, ibBuild, function),
 			want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
 		{name: "a later migration's trigger on a function defined before the build", laterCase: files(ibTables+";\n"+function, ibBuild, trigger),
+			want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
+		{name: "a trigger function a later migration defines in a body written E'…'", laterCase: files(ibTables, ibBuild, escaped),
+			want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
+		{name: "a trigger function written E'…' and its create trigger in one migration", laterCase: files(ibTables, ibBuild, escaped+";\n"+trigger),
 			want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
 		{name: "takes the trigger where a plain unique build holds the key", laterCase: files(ibTables+";\ncreate unique index ib_t_ab_plain on ib_t (a, b);\n"+function, trigger)},
 	})
@@ -633,6 +764,20 @@ func TestAReleaseListsAnIndexBeforeALaterOneRetiresIt(t *testing.T) {
 			})
 		})
 	}
+	t.Run("reads no baseline", func(t *testing.T) {
+		t.Parallel()
+		baselineRows(t, func(set []pgmigrate.Migration) []string { return ReleaseOrderRefusals(set, nil, nil) }, words)
+	})
+	t.Run("judges only the builds owed before each migration", func(t *testing.T) {
+		t.Parallel()
+		set := loadFiles(t, "create table ib_t (a int)", "-- pgmigrate:non-transactional\ncreate index concurrently if not exists ib_t_a on ib_t (a)",
+			"drop index if exists ib_t_a", "alter table ib_t rename to ib_t_old")
+		got := ReleaseOrderRefusals(set, nil, nil)
+		checkRefusals(t, got, 4, []wantRefusal{atLine(3, 1, "public.ib_t_a")}, words)
+		if i := slices.IndexFunc(got, func(refusal string) bool { return strings.HasPrefix(refusal, addedName(4)) }); i >= 0 {
+			t.Errorf("a refusal of the rename of ib_t, whose index the migration before it dropped, so no release owes it: %s", got[i])
+		}
+	})
 }
 
 // The release's list of indexes no longer owed reads one name a line: NoLongerOwedIndexesIn leaves

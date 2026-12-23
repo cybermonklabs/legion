@@ -300,6 +300,16 @@ func (p *proof) upgrade(ctx context.Context, newest pgmigrate.Migration) ([]find
 	if err != nil {
 		return nil, err
 	}
+	releaseFiles, err := archivedSet(ctx, p.repo, release, filepath.Join(dir, "release"))
+	if err != nil {
+		return nil, err
+	}
+	// Only the release's versions are read, so no marked statement needs Load's parse.
+	releaseSet, err := pgmigrate.LoadBuilt(releaseFiles, "migrations")
+	if err != nil {
+		return nil, fmt.Errorf("the set of %s: %w", release, err)
+	}
+	released := checkReleaseCoverage(releaseSet, newest)
 	_, source, _, err := p.sourceSet(ctx, newest.Baseline.From, filepath.Join(dir, "source"))
 	if err != nil {
 		return nil, err
@@ -333,20 +343,20 @@ func (p *proof) upgrade(ctx context.Context, newest pgmigrate.Migration) ([]find
 			return nil, err
 		}
 		if migrated != nil {
-			findings := []finding{{"migration", fmt.Sprintf("this binary's migration of an empty database failed: %v", migrated)}}
+			findings := append(released, finding{"migration", fmt.Sprintf("this binary's migration of an empty database failed: %v", migrated)})
 			p.report("the upgrade from "+release, upgradeChecks, findings)
 			return findings, nil
 		}
 		fresh[i] = database.url
 	}
-	findings := compareUpgrade(ctx, p.log, c.url, c0, cMigrated, fresh[0], fresh[1], source, newest, p.head.migrations)
+	findings := append(released, compareUpgrade(ctx, p.log, c.url, c0, cMigrated, fresh[0], fresh[1], source, newest, p.head.migrations)...)
 	p.report("the upgrade from "+release, upgradeChecks, findings)
 	return findings, nil
 }
 
 var (
-	historyChecks = []string{"coverage", "migration", "varying", "kind", "assertion", "rows", "schema", "extensions", "indexes", "sequences", "versions"}
-	upgradeChecks = []string{"coverage", "plan", "migration", "versions", "varying", "kind", "assertion", "rows", "schema", "extensions", "indexes", "sequences", "pending"}
+	historyChecks = []string{"coverage", "migration", "varying", "kind", "assertion", "rows", "schema", "extensions", "indexes", "sequences", "versions", "declarations"}
+	upgradeChecks = []string{"coverage", "plan", "migration", "versions", "varying", "kind", "assertion", "rows", "schema", "extensions", "indexes", "sequences", "declarations", "pending"}
 )
 
 func (p *proof) report(half string, checks []string, findings []finding) {

@@ -17,11 +17,17 @@ import (
 // refuses it at its statement, the run's first migration staying applied, the refused migration
 // leaving nothing and things_note on its file. The same reindex of things_note alone is refused
 // before the run applies anything, and a reindex of an index the run builds on the new table
-// applies.
+// applies. With things at the bound before the run, no earlier statement naming it, the guard's
+// read before the run admits a reindex of things_note and keeps its measure, and a call whose body
+// fills things before it takes things above the bound, so the runner refuses the reindex at its
+// statement.
 func TestAStatementOnAnIndexIsJudgedByTheTableItsNameResolvesTo(t *testing.T) {
 	t.Parallel()
 	const skipped = "create table ib_new (c integer);\ncreate index if not exists things_note on ib_new (c);\n"
 	runGuardRows(t, []guardRow{
+		{name: "reindex index things_note after a call fills things, with things at the bound before the run", before: []string{guardFillT}, bound: guardAtThings,
+			pending: []string{"create table marker_names (x integer)", "select fill_t();\nreindex index things_note"},
+			refused: []string{"reindex index", "things_note", "things"}, measured: true, applied: 1, stands: []string{"exists (select from things where id > 100000)"}},
 		{name: "reindex index of things' index after a build if not exists of its name on a new table", bound: guardBelowThings,
 			pending: []string{"create table marker_names (x integer)", skipped + "reindex index things_note"},
 			refused: []string{"reindex index", "things_note", "things"}, measured: true, applied: 1, stands: standing("ib_new")},
@@ -38,16 +44,25 @@ func TestAStatementOnAnIndexIsJudgedByTheTableItsNameResolvesTo(t *testing.T) {
 // A build on only a name is judged by the relation PostgreSQL resolves the name to right before
 // it: a listed do body renames the partitioned p away and things to p, and a build on only p after
 // it builds an index of things, which the runner refuses at the build, the body's migration staying
-// applied and no p_n standing; a plain build on p after the same body is refused there too.
+// applied and no p_n standing; a plain build on p after the same body is refused there too. The
+// bound is one byte, so p is above it before the run as well: a read before the run that left the
+// body's renames out would admit the build on only p, which builds nothing on a partitioned table,
+// and refuse the plain build before the run applied anything. With things at the bound before the
+// run, no earlier statement naming it, the read before the run admits a build on only things and
+// keeps its measure, and a call whose body fills things before it takes things above the bound, so
+// the runner refuses the build at its statement.
 func TestABuildOnOnlyIsJudgedByWhatItsNameIsAtTheStatement(t *testing.T) {
 	t.Parallel()
 	const body = "do $$ begin alter table p rename to p_old; alter table things rename to p; end $$"
 	listed := pgmigrate.AdmittedTexts{{Version: 200, Checksum: tokenChecksum(t, body), Reason: "renames whose order the review reads"}}
 	runGuardRows(t, []guardRow{
 		{name: "a build on only p after a listed body renamed things to p", before: []string{guardPartitions}, pending: []string{body, "create index p_n on only p (n)"},
-			admitted: listed, bound: guardBelowThings, refused: []string{"create index on only", "p", "not partitioned at the statement"}, measured: true, applied: 1, stands: standing("p_n")},
+			admitted: listed, bound: guardEveryTable, refused: []string{"create index on only", "p", "not partitioned at the statement"}, measured: true, applied: 1, stands: standing("p_n")},
 		{name: "a plain build on p after the same listed body", before: []string{guardPartitions}, pending: []string{body, "create index p_n on p (n)"},
-			admitted: listed, bound: guardBelowThings, refused: []string{"create index", "p"}, measured: true, applied: 1, stands: standing("p_n")},
+			admitted: listed, bound: guardEveryTable, refused: []string{"create index", "p"}, measured: true, applied: 1, stands: standing("p_n")},
+		{name: "a build on only things after a call fills things, with things at the bound before the run", before: []string{guardFillT}, bound: guardAtThings,
+			pending: []string{"create table marker_only (x integer)", "select fill_t();\ncreate index things_n on only things (n)"},
+			refused: []string{"create index on only", "things", "not partitioned at the statement"}, measured: true, applied: 1, stands: standing("things_n")},
 	})
 }
 

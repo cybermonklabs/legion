@@ -739,6 +739,121 @@ func TestAFormRefusedAtAnySizeIsRefusedOnTheLargeTableAndTheSmallOneAlike(t *tes
 	}
 }
 
+// PostgreSQL reads an identifier written U&"…" as the name its escapes spell, U&"d_any" as d_any,
+// so a statement that names an object only that way names it for the guard too. A check that
+// alter domain U&"d_any" gives d_any makes a later column of d_any rewrite things, so the runner
+// measures that column at its statement and refuses it on the large table, the run's earlier
+// migrations staying applied: the alter domain in the column's migration, in the one before it,
+// written public.U&"d_any", or in a listed do body; the plain name's control alike.
+func TestGuardUnicodeEscapeAlterDomainHidesTheDomainsNewCheck(t *testing.T) {
+	t.Parallel()
+	const (
+		domain = "create domain d_any as integer"
+		column = "alter table things add column z d_any"
+		marker = "create table marker_ud (x integer)"
+		body   = `do $$ begin alter domain U&"d_any" add constraint d_any_pos check (value > 0); end $$`
+	)
+	added := []string{"exists (select from pg_attribute where attrelid = 'things'::regclass and attname = 'z' and not attisdropped)"}
+	stands := append([]string{"exists (select from pg_constraint where conname = 'd_any_pos')"}, added...)
+	want := []string{"things", "add column z", "d_any"}
+	runGuardRows(t, []guardRow{
+		{name: `alter domain U&"d_any" gives it a check, then a column of d_any, in one migration`, before: []string{domain},
+			pending: []string{marker, `alter domain U&"d_any" add constraint d_any_pos check (value > 0);` + "\n" + column},
+			bound:   guardBelowThings, refused: want, measured: true, applied: 1, stands: stands},
+		{name: `alter domain U&"d_any" gives it a check, then a column of d_any in the next migration`, before: []string{domain},
+			pending: []string{marker, `alter domain U&"d_any" add constraint d_any_pos check (value > 0)`, column},
+			bound:   guardBelowThings, refused: want, measured: true, applied: 2, stands: added},
+		{name: `alter domain public.U&"d_any" gives it a check, then a column of d_any`, before: []string{domain},
+			pending: []string{marker, `alter domain public.U&"d_any" add constraint d_any_pos check (value > 0);` + "\n" + column},
+			bound:   guardBelowThings, refused: want, measured: true, applied: 1, stands: stands},
+		{name: `a listed body's alter domain U&"d_any" gives it a check, then a column of d_any`, before: []string{domain},
+			pending:  []string{marker, body, column},
+			admitted: pgmigrate.AdmittedTexts{{Version: 201, Checksum: tokenChecksum(t, body), Reason: "a check the review reads"}},
+			bound:    guardBelowThings, refused: want, measured: true, applied: 2, stands: added},
+		{name: "control: alter domain d_any gives it a check, then a column of d_any", before: []string{domain},
+			pending: []string{marker, "alter domain d_any add constraint d_any_pos check (value > 0);\n" + column},
+			bound:   guardBelowThings, refused: want, measured: true, applied: 1, stands: stands},
+	})
+}
+
+// An index written U&"p1_k" is p1_k, so after its drop an attach of p1 to p finds no index of p_k's
+// definition on p1 and would build one there: the runner refuses the attach at its statement on the
+// large partition, as with the plain name.
+func TestGuardUnicodeEscapeDropIndexHidesThePartitionsLostIndex(t *testing.T) {
+	t.Parallel()
+	const marker = "create table marker_ua (x integer)"
+	stands := []string{"to_regclass('p1_k') is null", "exists (select from pg_inherits where inhrelid = 'p1'::regclass)"}
+	runGuardRows(t, []guardRow{
+		{name: `drop index U&"p1_k", then attach p1`, before: []string{guardPartitions},
+			pending: []string{marker, `drop index U&"p1_k";` + "\nalter table p attach partition p1 for values in (1)"},
+			bound:   guardEveryTable, refused: []string{"p1", "attach partition"}, measured: true, applied: 1, stands: stands},
+		{name: "control: drop index p1_k, then attach p1", before: []string{guardPartitions},
+			pending: []string{marker, "drop index p1_k;\nalter table p attach partition p1 for values in (1)"},
+			bound:   guardEveryTable, refused: []string{"p1", "attach partition"}, measured: true, applied: 1, stands: stands},
+	})
+}
+
+// A table written U&"p" is p, so once things takes p's name a build on only p builds an index of
+// things as a plain build does: the runner refuses it at its statement, as with the plain names.
+func TestGuardUnicodeEscapeRenameOntoAPartitionedNameBuildsOnOnly(t *testing.T) {
+	t.Parallel()
+	const marker = "create table marker_uo (x integer)"
+	stands := append(standing("p_n"), "to_regclass('p0') is null")
+	want := []string{"create index on only", "not partitioned at the statement"}
+	runGuardRows(t, []guardRow{
+		{name: `drop table U&"p", rename things to U&"p", then build on only p`, before: []string{guardPartitions},
+			pending: []string{marker, `drop table U&"p";` + "\n" + `alter table things rename to U&"p";` + "\ncreate index p_n on only p (n)"},
+			bound:   guardEveryTable, refused: want, measured: true, applied: 1, stands: stands},
+		{name: "control: drop table p, rename things to p, then build on only p", before: []string{guardPartitions},
+			pending: []string{marker, "drop table p;\nalter table things rename to p;\ncreate index p_n on only p (n)"},
+			bound:   guardEveryTable, refused: want, measured: true, applied: 1, stands: stands},
+	})
+}
+
+// A table written U&"q" is q, so once qp, a partitioned table, takes q's name, an attach of q to r
+// makes a partition tree two levels deep, which the runner refuses at its statement at any size,
+// as with the plain names.
+func TestGuardUnicodeEscapeRenameMakesAnAttachDeeper(t *testing.T) {
+	t.Parallel()
+	const marker = "create table marker_up (x integer)"
+	before := []string{
+		"create table r (id integer not null, k integer not null) partition by list (id)",
+		"create table qp (id integer not null, k integer not null) partition by list (k)",
+		"create table qp1 partition of qp for values in (1)",
+		"create table q (id integer not null, k integer not null)",
+	}
+	stands := []string{"exists (select from pg_inherits where inhparent = 'r'::regclass)", "to_regclass('qp') is null"}
+	want := []string{"alter table r attach partition q", "is itself partitioned", guardBeforeMerge + fixNestedPartition}
+	runGuardRows(t, []guardRow{
+		{name: `drop table U&"q", rename qp to U&"q", then attach q to r`, before: before,
+			pending: []string{marker, `drop table U&"q";` + "\n" + `alter table qp rename to U&"q";` + "\nalter table r attach partition q for values in (1)"},
+			refused: want, measured: true, applied: 1, stands: stands},
+		{name: "control: drop table q, rename qp to q, then attach q to r", before: before,
+			pending: []string{marker, "drop table q;\nalter table qp rename to q;\nalter table r attach partition q for values in (1)"},
+			refused: want, measured: true, applied: 1, stands: stands},
+	})
+}
+
+// A statement judged by size whose relation is written U&"things" is judged by things' size, as the
+// plain name is: refused before the run applies anything with every table above the bound, naming
+// things, and applied at the default bound.
+func TestGuardUnicodeEscapeNameOfAJudgedStatementIsJudgedByItsSize(t *testing.T) {
+	t.Parallel()
+	var rows []guardRow
+	for _, statement := range []struct{ text, form string }{
+		{`create index things_u on U&"things" (n)`, "create index"},
+		{`alter table U&"things" add column z integer unique`, "add column z"},
+		{`reindex table U&"things"`, "reindex table"},
+		{`cluster U&"things" using things_note`, "cluster"},
+	} {
+		pending := []string{"create table marker_uu (x integer)", statement.text}
+		rows = append(rows,
+			guardRow{name: statement.text + ", above the bound", pending: pending, bound: guardEveryTable, refused: []string{statement.form, "on things", "store.SupersededMigrations"}},
+			guardRow{name: statement.text + ", at the default bound", pending: pending})
+	}
+	runGuardRows(t, rows)
+}
+
 // c-index-guard-forms part (1c): in each run the second migration fills a small table from things
 // and then runs a statement on it that the guard judges by size. The guard's read before the run
 // admits it, the table being small or the run's own at the step, and the runner measures the table
@@ -1011,6 +1126,82 @@ func TestALandedTextTheListAdmitsAppliesAndIsMeasuredAfter(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig.run(t, row).check(t, row)
+		})
+	}
+}
+
+// The measure the runner writes into a listed do body fails closed: it admits the statement only
+// where the verdict it reads, through an execute whose SQL PL/pgSQL puts no variable of the body
+// into, is exactly the pass. A body under #variable_conflict use_variable that declares a record
+// dispatch_measure_z whose dispatch_measure_refuse is false, the name of the measure's alias and
+// column, has its unique key on things refused at the measure once a fill took things above the
+// bound; so has a body whose table's name resolves to no relation at the measure. The directive
+// stands for every route to plpgsql.variable_conflict: a set_config of it needs a superuser, which
+// the test's role is not. The reader refuses such a body's names and every route to
+// plpgsql.variable_conflict at any size, so the test plans a body the reader admits through the
+// guard's read before the run, with things at the bound, and runs the plan's text with those
+// lines added, outside the runner.
+func TestAMeasureInsideABodyFailsClosed(t *testing.T) {
+	t.Parallel()
+	const (
+		body    = "do $$ begin alter table things add constraint u unique (c); end $$"
+		opening = "do $$ begin "
+		fill    = "insert into things (id) select 100000 + g from generate_series(1, 1000) g"
+	)
+	rig := newGuardRig(t)
+	for _, row := range []struct {
+		name, before, opening string
+		want                  []string
+	}{
+		{name: "a body under #variable_conflict use_variable whose record dispatch_measure_z holds a false dispatch_measure_refuse",
+			opening: "do $$ #variable_conflict use_variable\ndeclare dispatch_measure_z record; begin select false as dispatch_measure_refuse into dispatch_measure_z; ",
+			want:    []string{"alter table … add unique constraint, in a do body", "on things", "inside its do body", "above the store's large-table bound"}},
+		{name: "a body whose table's name resolves to no relation at the measure", before: "alter table things rename to things_gone", opening: opening,
+			want: []string{"alter table … add unique constraint, in a do body", "read no relation of the name the statement writes"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			store := openTemplateCopy(t, rig.admin, rig.template)
+			store.admitted = pgmigrate.AdmittedTexts{{Version: 200, Checksum: tokenChecksum(t, body), Reason: "a key whose run the review reads"}}
+			store.largeTableBytes = thingsBytes(t, store)
+			conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { conn.Close(context.Background()) })
+			migration := pgmigrate.Migration{Version: 200, Name: pendingName(0), SQL: body}
+			plan, err := store.guardRun(ctx, conn, store.locking, []pgmigrate.Migration{migration}, map[int]bool{}, func(int) bool { return true })
+			if err != nil {
+				t.Fatalf("the guard's read before the run: %v", err)
+			}
+			text := plan.text(migration)
+			if text == body || !strings.HasPrefix(text, opening) {
+				t.Fatalf("the plan runs %q, want the body with its measure", text)
+			}
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { tx.Rollback(context.Background()) })
+			for _, statement := range []string{fill, row.before} {
+				if statement == "" {
+					continue
+				}
+				if _, err := tx.Exec(ctx, statement); err != nil {
+					t.Fatalf("%s: %v", statement, err)
+				}
+			}
+			_, err = tx.Exec(ctx, row.opening+strings.TrimPrefix(text, opening), pgx.QueryExecModeSimpleProtocol)
+			refusal := plan.refusal(migration, err)
+			if refusal == nil {
+				t.Fatalf("the body ran and returned %v, want the measure's refusal", err)
+			}
+			for _, want := range row.want {
+				if !strings.Contains(refusal.Error(), want) {
+					t.Errorf("the refusal does not name %q:\n%v", want, refusal)
+				}
+			}
 		})
 	}
 }
@@ -1448,14 +1639,24 @@ func TestARefusalAtAnySizeNamesItsFixBeforeTheMerge(t *testing.T) {
 // A statement that recurses into each inheritance child, an added column or a type change with no
 // only, is judged by the size of the parent's inheritance tree, so it is refused on an empty parent
 // whose child is large and applies where the child is small; a build on the parent alone, which
-// reaches no child, and a nullable added column, which rewrites nothing, apply.
+// reaches no child, and a nullable added column, which rewrites nothing, apply. A statement on a
+// table of the tree an earlier statement of the run changes at any depth is judged at its turn: with
+// ih_g large, ih_pp its child and ih_cc ih_pp's, a build on ih_cc and then a type change of ih_g's
+// column to a binary-coercible type, which then rebuilds ih_cc's new index, is refused at the type
+// change, the run's first migration staying applied, though no statement names ih_pp.
 func TestTheGuardJudgesARecursingStatementByItsInheritanceTree(t *testing.T) {
 	t.Parallel()
 	inherited := "create table ih_parent (id integer, n integer);\ncreate table ih_child () inherits (ih_parent);\n" +
 		"insert into ih_child select g, g from generate_series(1, 100) g;\ncreate index ih_child_n on ih_child (n)"
 	addColumn := []string{"create table marker_ih (x integer)", "alter table ih_parent add column z uuid default gen_random_uuid()"}
 	typeChange := []string{"create table marker_ih (x integer)", "alter table ih_parent alter column n type bigint"}
+	threeLevels := "create table ih_g (id integer, x integer);\ninsert into ih_g select g, g from generate_series(1, 20000) g;\n" +
+		"create table ih_pp () inherits (ih_g);\ncreate table ih_cc () inherits (ih_pp)"
 	runGuardRows(t, []guardRow{
+		{name: "a build on a grandchild, then a type change of the grandparent's column the build names", before: []string{threeLevels}, bound: guardBelowThings,
+			pending: []string{"create table marker_ih (x integer)", "create index ih_cc_x on ih_cc (x);\nalter table ih_g alter column x type oid"},
+			refused: []string{"ih_g", "alter column x type oid", "an index of the table, of a partition or of an inheritance child names the column"}, measured: true, applied: 1,
+			stands: append(standing("ih_cc_x"), "(select atttypid from pg_attribute where attrelid = 'ih_g'::regclass and attname = 'x') = 'oid'::regtype")},
 		{name: "add column default gen_random_uuid() on an empty inheritance parent",
 			before: []string{inherited}, pending: addColumn, bound: guardEveryTable, refused: []string{"ih_parent", "add column z"}},
 		{name: "add column default gen_random_uuid() on an empty inheritance parent, below the bound", before: []string{inherited}, pending: addColumn},
@@ -1729,15 +1930,55 @@ func TestAFormThatBuildsNothingAppliesOnALargeTable(t *testing.T) {
 	}
 }
 
-// A marked build on a partitioned table, which PostgreSQL refuses (0A000) and no runner can build,
-// is refused at any size, naming the per-partition background task as new work.
+// A virtual generated column, PostgreSQL 18's default for generated always as (…) with neither
+// stored nor virtual, computes its value when a row is read, so adding one builds no index and
+// rewrites nothing: on a large table it applies with things and each of its indexes on their files.
+func TestAVirtualGeneratedColumnAppliesOnALargeTable(t *testing.T) {
+	t.Parallel()
+	rig := newGuardRig(t)
+	for _, row := range []guardRow{
+		{name: "generated always as (n * 2) virtual", pending: []string{"alter table things add column g integer generated always as (n * 2) virtual"}},
+		{name: "generated always as (n * 2), virtual by default", pending: []string{"alter table things add column g integer generated always as (n * 2)"}},
+	} {
+		row.bound = guardEveryTable
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			outcome := rig.run(t, row)
+			outcome.check(t, row)
+			outcome.requireFilesKept(t)
+		})
+	}
+}
+
+// A marked build on a partitioned table, of which PostgreSQL builds no index concurrently (0A000),
+// so neither the step nor the background job can build it, is refused at any size, naming the
+// per-partition background task as new work and never recorded owed: before the run applies
+// anything where the catalog before the run holds the table as partitioned and no earlier
+// statement of the run names it, and else at the build's turn, where the step reads the table's
+// relkind with its size, the run's earlier migrations staying applied: on a partitioned table the
+// run creates and fills, and on one the catalog holds that an earlier statement of the run names,
+// above the bound and below it alike.
 func TestAMarkedBuildOnAPartitionedTableIsRefused(t *testing.T) {
 	t.Parallel()
-	runGuardRows(t, []guardRow{{
-		before:  []string{guardPartitions},
-		pending: []string{"create table marker_marked (x integer)", "-- pgmigrate:non-transactional\ncreate index concurrently if not exists p_c on p (c)"},
-		refused: []string{"p", "create index", "partition", "new work"},
-	}})
+	const (
+		marker  = "create table marker_marked (x integer)"
+		build   = "-- pgmigrate:non-transactional\ncreate index concurrently if not exists p_c on p (c)"
+		created = "create table p (id integer not null, c integer) partition by list (id);\ncreate table p0 partition of p for values in (0);\n" +
+			"insert into p select 0, g from generate_series(1, 1000) g"
+	)
+	want := []string{"create index concurrently", "p", guardBeforeMerge + fixPartitioned}
+	notOwed := append(standing("p_c"), "exists (select from index_build_declarations where index_name = 'p_c')")
+	rows := []guardRow{{name: "a partitioned table of the catalog before the run", before: []string{guardPartitions}, pending: []string{marker, build}, refused: want}}
+	for _, bound := range []guardBound{guardEveryTable, guardDefault} {
+		on := map[guardBound]string{guardEveryTable: ", above the bound", guardDefault: ", below the bound"}[bound]
+		rows = append(rows,
+			guardRow{name: "a partitioned table the run creates and fills" + on, bound: bound,
+				pending: []string{marker, created, build}, refused: want, measured: true, applied: 2, stands: notOwed},
+			guardRow{name: "a partitioned table of the catalog that an earlier statement of the run names" + on, before: []string{guardPartitions}, bound: bound,
+				pending: []string{marker, "create table p2 partition of p for values in (2)", build}, refused: want, measured: true, applied: 2, stands: notOwed},
+		)
+	}
+	runGuardRows(t, rows)
 }
 
 // A plain build on a partitioned table whose partitions each stay at or below the bound and together
@@ -1919,8 +2160,8 @@ func TestAnAttachUnderAParentTheRunCreatesIsDecidedFromTheCatalogBeforeIt(t *tes
 	}
 }
 
-// pendingLanded is each version of the embedded set after 20261220122548, up to the newest this
-// branch held when TestThePendingLandedMigrationsPassTheGuardAtOneByte was written.
+// pendingLanded is each version of the embedded set after 20261220122548 through 20261222114300: a
+// fixed list, since each later migration meets added_migrations_test in its own pull request.
 var pendingLanded = []int{
 	20261220151619, 20261221001222, 20261221010251, 20261221015400, 20261221015401, 20261221015402, 20261221015403,
 	20261221015404, 20261221015405, 20261221015406, 20261221015407, 20261221015408, 20261221015409, 20261221015410,
@@ -1945,8 +2186,7 @@ var pendingLanded = []int{
 // 20261220122548 are empty too, no bound counts the old tables as large and the new ones as small.
 // An old table with no storage at all, no page and no index, reads 0 bytes and counts as small at
 // one byte too, so the test checks it as no large table. guardRun reads the whole set with every
-// version through 20261220122548 recorded, so it follows calls to the catalog's bodies. The list is
-// fixed: each later migration meets added_migrations_test in its own pull request.
+// version through 20261220122548 recorded, so it follows calls to the catalog's bodies.
 func TestThePendingLandedMigrationsPassTheGuardAtOneByte(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

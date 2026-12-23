@@ -872,13 +872,6 @@ const HNSWFreezeConnections = 1
 // dialed outside every pool: the migration run key's, on which the run holds MigrationRunLockKey
 // (Store.Migrate), and the lock watch's, which pgmigrate dials beside a migration's statement. A
 // process migrates before it serves, far below the ceiling of its pools.
-// room-appends, health, lease, outbox, compaction, display-tree-fill and GitHub GraphQL pools,
-// the registry's own pool (processes.Register) and the event horizon's (Horizon) - the one-backend
-// health retirement allowance (healthRetirementAllowance) for a retiring health backend
-// overlapping a replacement, the direct HNSW freeze connection, and one connection per listener
-// it may hold at once, which the listener pool dials and hands off rather than holds. Transient
-// PostgreSQL cancel sockets are not server backends and are outside this count. A test process
-// given a connection budget opens at most that budget instead (ScaledPoolSizes).
 const ConnectionsPerProcess = sharedPoolSize + RoomsPoolSize + roomAppendsPoolSize + healthPoolSize + healthRetirementAllowance + LeasePoolSize + outboxPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + listenerConnections + HNSWFreezeConnections + 2*githubGraphQLLanePoolSize
 
 // PoolSizes is how many connections each of a Dispatch process's own pools may hold: the shared

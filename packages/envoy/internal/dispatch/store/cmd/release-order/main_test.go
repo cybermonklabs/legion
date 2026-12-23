@@ -191,6 +191,8 @@ func TestTheReleaseOrderReadsThePreviousReleasesList(t *testing.T) {
 		{name: "a re-created table", later: []string{"drop table ib_l;\ncreate table ib_l (a int);\ndrop table ib_h;\ncreate table ib_h (a int)"}},
 		{name: "a drop of the index", later: []string{"drop index if exists ib_listed;\ndrop index if exists ib_head_only"}},
 		{name: "a rename of the index", later: []string{"alter index if exists ib_listed rename to ib_listed_old;\nalter index if exists ib_head_only rename to ib_head_only_old"}},
+		{name: "a cluster on the index", later: []string{"cluster ib_l using ib_listed;\ncluster ib_head_only on ib_h"}},
+		{name: "a replica identity using the index", later: []string{"alter table ib_l replica identity using index ib_listed;\nalter table ib_h replica identity using index ib_head_only"}},
 	} {
 		t.Run(form.name, func(t *testing.T) {
 			t.Parallel()

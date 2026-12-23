@@ -166,11 +166,22 @@ type row struct {
 	cells []*string
 }
 
+// declarationsTable is the table in which the runner's step declares each marked build it records,
+// built or owed (store/README.md, "The declarations outlive a roll back").
+const declarationsTable = "index_build_declarations"
+
+// runnerTables are the tables of schema public the runner creates in its preparation, before it
+// applies any migration (store.Store's prepareVersionTable): schema_migrations, which records each
+// version, and declarationsTable. The runner writes their rows and no file does, and an empty
+// database's preparation has made each of them before its baseline runs, so no baseline holds one:
+// one that created it would fail there (SQLSTATE 42P07). The proof compares their rows on their own
+// (compareHistoryVersions, compareUpgradeVersions, compareDeclarations).
+var runnerTables = []string{"schema_migrations", declarationsTable}
+
 // readTables reads every table a comparison reads of the database databaseURL names: each table of
-// every schema but information_schema and those named pg_*, the version table aside, whose columns
-// are each runner's own and whose rows the proof compares on their own. A partitioned table is
-// read through its root, which holds every partition's rows, so each row is read once and named
-// by the table a statement names.
+// every schema but information_schema and those named pg_*, the runner's own tables (runnerTables)
+// aside. A partitioned table is read through its root, which holds every partition's rows, so each
+// row is read once and named by the table a statement names.
 func readTables(ctx context.Context, databaseURL string) (map[string]*tableRows, error) {
 	conn, err := connect(ctx, databaseURL)
 	if err != nil {
@@ -181,8 +192,8 @@ func readTables(ctx context.Context, databaseURL string) (map[string]*tableRows,
 		from pg_class c join pg_namespace n on n.oid = c.relnamespace
 		where c.relkind in ('r', 'p') and not c.relispartition
 			and n.nspname <> 'information_schema' and n.nspname !~ '^pg_'
-			and not (n.nspname = 'public' and c.relname = 'schema_migrations')
-		order by 1, 2`)
+			and not (n.nspname = 'public' and c.relname = any($1))
+		order by 1, 2`, runnerTables)
 	if err != nil {
 		return nil, fmt.Errorf("list the tables: %w", err)
 	}
@@ -460,6 +471,26 @@ func checkCoverage(source []pgmigrate.Migration, baseline pgmigrate.Migration) [
 	return findings
 }
 
+// checkReleaseCoverage holds baseline's manifest to release, the set of the release its header
+// pins, a release production runs: each file it names is an ordinary file of that set. A later
+// migration may rely on what a covered file made, such as a key, which only a file every deployed
+// database has run holds for sure; the source commit can hold a file no release has shipped.
+func checkReleaseCoverage(release []pgmigrate.Migration, baseline pgmigrate.Migration) []finding {
+	held := make(map[int]bool, len(release))
+	for _, m := range release {
+		if m.Baseline == nil {
+			held[m.Version] = true
+		}
+	}
+	var findings []finding
+	for _, c := range baseline.Baseline.Covers {
+		if !held[c.Version] {
+			findings = append(findings, finding{"coverage", fmt.Sprintf("the manifest names %s, which is no file of the set of its release %s; a baseline covers only files its release holds", c.Line(), baseline.Baseline.Release)})
+		}
+	}
+	return findings
+}
+
 type versionRows struct {
 	columns  []string
 	rows     map[string][]*string
@@ -661,6 +692,134 @@ func compareUpgradeVersions(ctx context.Context, log io.Writer, c string, c0 ver
 	return findings
 }
 
+// declaration is a row of declarationsTable on every column but owed_since: the time of the
+// transaction that recorded its build, which each database writes at its own run, as
+// schema_migrations' applied_at, and which no file writes.
+type declaration struct {
+	version     int
+	table       string
+	uniqueBuild bool
+}
+
+func (d declaration) String() string {
+	return fmt.Sprintf("version %d, table %s, unique_build %t", d.version, d.table, d.uniqueBuild)
+}
+
+func declaredText(d declaration, ok bool) string {
+	if !ok {
+		return "no row"
+	}
+	return d.String()
+}
+
+// declaredIndex is the key of declarationsTable: an index's schema and name.
+type declaredIndex struct {
+	schema, name string
+}
+
+func (i declaredIndex) String() string {
+	return i.schema + "." + i.name
+}
+
+// readDeclarations reads the rows of declarationsTable of the database databaseURL names, and logs,
+// labelled label, a database that holds no such table: a runner from before the table migrated it,
+// and declared nothing.
+func readDeclarations(ctx context.Context, log io.Writer, label, databaseURL string) (map[declaredIndex]declaration, error) {
+	conn, err := connect(ctx, databaseURL)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	declared := map[declaredIndex]declaration{}
+	var held bool
+	if err := conn.QueryRow(ctx, "select to_regclass($1) is not null", "public."+declarationsTable).Scan(&held); err != nil {
+		return nil, fmt.Errorf("find %s: %w", declarationsTable, err)
+	}
+	if !held {
+		_, _ = fmt.Fprintf(log, "declarations: %s holds no %s: a runner from before the table migrated it\n", label, declarationsTable)
+		return declared, nil
+	}
+	rows, err := conn.Query(ctx, "select schema, index_name, version, table_name, unique_build from public."+declarationsTable)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", declarationsTable, err)
+	}
+	var index declaredIndex
+	var d declaration
+	if _, err := pgx.ForEachRow(rows, []any{&index.schema, &index.name, &d.version, &d.table, &d.uniqueBuild}, func() error {
+		declared[index] = d
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read %s: %w", declarationsTable, err)
+	}
+	return declared, nil
+}
+
+// declarationRunners says which runners applied, on the two sides compareDeclarations compares,
+// the steps whose rows it compares.
+type declarationRunners bool
+
+const (
+	// oneRunner: this binary's runner, over one set, on both sides, so both declared the same
+	// builds, and a row only one side holds is a finding.
+	oneRunner declarationRunners = true
+	// twoRunners: the source commit's runner on one side and this binary's on the other. Each
+	// leaves out the indexes its own lists retire or no longer owe, and one from before
+	// declarationsTable declares none, so a row only one side holds is logged, not compared.
+	twoRunners declarationRunners = false
+)
+
+// compareDeclarations holds the declarations (declarationsTable) of built, a database whose run
+// started from the baseline and then applied the steps builtSteps, to those of other, whose run
+// applied otherSteps. A baseline runs no marked build, so built holds no row of a version outside
+// builtSteps. Of the versions both runs applied as steps, each row equals the other side's row of
+// its index on every column but owed_since, and a row only one side holds is a finding or logged,
+// as runners says. Every other row is logged: it is of a file the baseline covers, which built's
+// run did not apply, or of one that an earlier runner applied in other before its run.
+func compareDeclarations(ctx context.Context, log io.Writer, otherLabel, other, builtLabel, built string, otherSteps, builtSteps map[int]bool, runners declarationRunners) []finding {
+	otherRows, err := readDeclarations(ctx, log, otherLabel, other)
+	if err != nil {
+		return []finding{{"declarations", fmt.Sprintf("read the declarations of %s: %v", otherLabel, err)}}
+	}
+	builtRows, err := readDeclarations(ctx, log, builtLabel, built)
+	if err != nil {
+		return []finding{{"declarations", fmt.Sprintf("read the declarations of %s: %v", builtLabel, err)}}
+	}
+	indexes := slices.Collect(maps.Keys(otherRows))
+	for index := range builtRows {
+		if _, ok := otherRows[index]; !ok {
+			indexes = append(indexes, index)
+		}
+	}
+	slices.SortFunc(indexes, func(a, b declaredIndex) int { return cmp.Compare(a.String(), b.String()) })
+	var findings []finding
+	for _, index := range indexes {
+		o, inOther := otherRows[index]
+		b, inBuilt := builtRows[index]
+		otherCompared := inOther && otherSteps[o.version] && builtSteps[o.version]
+		builtCompared := inBuilt && otherSteps[b.version] && builtSteps[b.version]
+		shown := fmt.Sprintf("the build of %s: %s in %s, %s in %s", index, declaredText(o, inOther), otherLabel, declaredText(b, inBuilt), builtLabel)
+		switch {
+		case inBuilt && !builtSteps[b.version]:
+			findings = append(findings, finding{"declarations", fmt.Sprintf("%s; %s's run applied version %d as no step, and a baseline runs no marked build", shown, builtLabel, b.version)})
+		case otherCompared && builtCompared && o == b:
+		case otherCompared && builtCompared, runners == oneRunner && (otherCompared || builtCompared):
+			findings = append(findings, finding{"declarations", shown})
+		default:
+			_, _ = fmt.Fprintf(log, "declarations: %s; logged, not compared\n", shown)
+		}
+	}
+	return findings
+}
+
+// stepVersions is the version of each step of plan.
+func stepVersions(plan pgmigrate.Plan) map[int]bool {
+	versions := make(map[int]bool, len(plan.Steps))
+	for _, m := range plan.Steps {
+		versions[m.Version] = true
+	}
+	return versions
+}
+
 // restrictKey is the key of each dump this command takes: PostgreSQL 18's pg_dump opens a plain
 // dump with `\restrict <key>` and draws a random key where none is given, which two dumps of one
 // database would then differ on.
@@ -668,12 +827,18 @@ const restrictKey = "baseline"
 
 // dumpFlags are the flags of every pg_dump this command takes, so its bytes depend on no default of
 // pg_dump's: no owner, privileges, comments or statistics, which the cut refuses a set to need
-// (refuseWhatTheDumpDrops), rows as INSERTs with their columns, and no version table, which each
-// runner creates itself.
-var dumpFlags = []string{
-	"--no-owner", "--no-privileges", "--no-comments", "--no-statistics", "--column-inserts",
-	"--restrict-key=" + restrictKey, "--exclude-table=public.schema_migrations",
-}
+// (refuseWhatTheDumpDrops), rows as INSERTs with their columns, and none of the runner's own tables
+// (runnerTables), which each runner creates itself.
+var dumpFlags = func() []string {
+	flags := []string{
+		"--no-owner", "--no-privileges", "--no-comments", "--no-statistics", "--column-inserts",
+		"--restrict-key=" + restrictKey,
+	}
+	for _, table := range runnerTables {
+		flags = append(flags, "--exclude-table=public."+table)
+	}
+	return flags
+}()
 
 func pgDump(ctx context.Context, databaseURL string, args ...string) (string, error) {
 	return postgresClient(ctx, "pg_dump", strings.Join(args, " ")+" of the database", append(append(slices.Clone(dumpFlags), args...), "--dbname="+databaseURL)...)
@@ -704,7 +869,7 @@ func postgresClient(ctx context.Context, program, shown string, args ...string) 
 // form of the same meaning (a row-wise `is distinct from` as flat ORs), and a dump of a database
 // loaded from a dump equals that dump, so two databases compare equal after one trip each where
 // they hold the same schema. It logs every line of the database's own SchemaDump the trip
-// absorbed, and every line it added, the version table's among them.
+// absorbed, and every line it added, the runner's own tables' among them.
 func roundTrip(ctx context.Context, log io.Writer, label, databaseURL string) (string, error) {
 	dump, err := pgDump(ctx, databaseURL, "--schema-only")
 	if err != nil {
@@ -770,8 +935,9 @@ func compareSchemas(ctx context.Context, log io.Writer, aLabel, a, bLabel, b str
 }
 
 // catalogFacts are what a schema dump does not show: the extensions' versions, the indexes that are
-// not valid or not ready, each sequence's state, and each table's indexes in the order of their
-// OIDs, the order the planner reads them in and breaks a tie of two plans' costs by.
+// not valid or not ready, each sequence's state, and the indexes of each table but the runner's own
+// (runnerTables) in the order of their OIDs, the order the planner reads them in and breaks a tie
+// of two plans' costs by.
 type catalogFacts struct {
 	extensions map[string]string
 	invalid    []string
@@ -826,8 +992,8 @@ func readCatalog(ctx context.Context, databaseURL string) (catalogFacts, error) 
 	}
 	rows, err = conn.Query(ctx, `select i.indrelid::regclass::text, i.indexrelid::regclass::text
 		from pg_index i join pg_class c on c.oid = i.indrelid join pg_namespace n on n.oid = c.relnamespace
-		where n.nspname <> 'information_schema' and n.nspname !~ '^pg_' and i.indrelid <> 'public.schema_migrations'::regclass
-		order by i.indrelid, i.indexrelid`)
+		where n.nspname <> 'information_schema' and n.nspname !~ '^pg_' and not (n.nspname = 'public' and c.relname = any($1))
+		order by i.indrelid, i.indexrelid`, runnerTables)
 	if err != nil {
 		return catalogFacts{}, fmt.Errorf("read the indexes' order: %w", err)
 	}
@@ -1005,7 +1171,10 @@ func compareHistory(ctx context.Context, log io.Writer, a1, a2, b string, bMigra
 	findings = append(findings, compareSchemas(ctx, log, "A1", a1, "B", b)...)
 	findings = append(findings, compareCatalogs(ctx, "A1", a1, "B", b, inOIDOrder)...)
 	findings = append(findings, compareIndexUse(ctx, "B", b, "A1", a1)...)
-	return append(findings, compareHistoryVersions(ctx, log, a1, b, baseline)...)
+	findings = append(findings, compareHistoryVersions(ctx, log, a1, b, baseline)...)
+	a1Steps := stepVersions(pgmigrate.PlanRun(source, nil, pgmigrate.Through(math.MaxInt)))
+	bSteps := stepVersions(pgmigrate.PlanRun(append(slices.Clone(source), baseline), nil, pgmigrate.Through(math.MaxInt)))
+	return append(findings, compareDeclarations(ctx, log, "A1", a1, "B", b, a1Steps, bSteps, twoRunners)...)
 }
 
 func compareUpgrade(ctx context.Context, log io.Writer, c string, c0 versionRows, cMigrated error, fresh1, fresh2 string, source []pgmigrate.Migration, baseline pgmigrate.Migration, head []pgmigrate.Migration) []finding {
@@ -1018,7 +1187,8 @@ func compareUpgrade(ctx context.Context, log io.Writer, c string, c0 versionRows
 		}
 		recorded[v] = true
 	}
-	if plan := pgmigrate.PlanRun(head, recorded, pgmigrate.Through(math.MaxInt)); plan.Baseline != nil {
+	plan := pgmigrate.PlanRun(head, recorded, pgmigrate.Through(math.MaxInt))
+	if plan.Baseline != nil {
 		findings = append(findings, finding{"plan", fmt.Sprintf("the plan of this set over C0's %d versions runs the baseline %s", len(recorded), plan.Baseline.Name)})
 	}
 	if cMigrated != nil {
@@ -1035,6 +1205,8 @@ func compareUpgrade(ctx context.Context, log io.Writer, c string, c0 versionRows
 	findings = append(findings, compareSchemas(ctx, log, "the fresh database", fresh1, "C", c)...)
 	findings = append(findings, compareCatalogs(ctx, "the fresh database", fresh1, "C", c, asASet)...)
 	findings = append(findings, compareIndexUse(ctx, "the fresh database", fresh1, "C", c)...)
+	freshSteps := stepVersions(pgmigrate.PlanRun(head, nil, pgmigrate.Through(math.MaxInt)))
+	findings = append(findings, compareDeclarations(ctx, log, "C", c, "the fresh database", fresh1, stepVersions(plan), freshSteps, oneRunner)...)
 	for _, database := range [][2]string{{"C", c}, {"the fresh database", fresh1}} {
 		findings = append(findings, checkNothingOwed(ctx, database[0], database[1], head)...)
 	}

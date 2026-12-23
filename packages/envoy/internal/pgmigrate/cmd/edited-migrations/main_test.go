@@ -191,7 +191,12 @@ func TestANewStoreTheBaseHoldsElsewhereIsComparedOrRefused(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			saved := stores
 			t.Cleanup(func() { stores = saved })
-			stores = []migrationStore{{"events", "new/schema", row.former, pgmigrate.ReplacesRule, true}}
+			stores = stores[:0:0]
+			stores = append(stores, struct {
+				name, dir, former string
+				rule              pgmigrate.EditRule
+				isNew             bool
+			}{"events", "new/schema", row.former, pgmigrate.ReplacesRule, true})
 			root := repository(t, map[string]string{"old/schema/0001_init.up.sql": text})
 			if err := os.MkdirAll(filepath.Join(root, "new", "schema"), 0o755); err != nil {
 				t.Fatal(err)

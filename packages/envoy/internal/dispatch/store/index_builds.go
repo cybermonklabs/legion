@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// LargeTableBytes is the largest table, as tableBytes reads it, on which Dispatch builds an index
+// LargeTableBytes is the largest table, as tableSize reads it, on which Dispatch builds an index
 // in the release path. The migration runner builds a marked build of a table at or below it in the
 // step, and records one of a larger table as owed, for the background job to build; the boot
 // builds the search indexes before it serves where search_items is at or below it, and leaves them
@@ -108,27 +108,27 @@ func (s *Store) LargeTableBytes() int64 {
 	return cmp.Or(s.largeTableBytes, LargeTableBytes)
 }
 
-// tableBytes is the size of table as pg_total_relation_size reads it: its heap, its TOAST and
-// every index it has. A partitioned table (relkind p) has no storage of its own, so its size is the
-// sum over every relation of its tree (pg_partition_tree), each partition's indexes among them; a
-// partition that is partitioned in turn sums its own tree. table is a name as SQL text writes it,
-// qualified or not, which to_regclass reads under q's search_path; a name that resolves to no
-// relation reads 0. Each size it reads takes ACCESS SHARE on its relation, so the read waits
-// behind a holder of ACCESS EXCLUSIVE for as long as q's lock_timeout lets it.
-func tableBytes(ctx context.Context, q pgmigrate.Querier, table string) (int64, error) {
-	var bytes int64
-	err := q.QueryRow(ctx, `select case when c.relkind = 'p'
+// tableSize is the size of table as pg_total_relation_size reads it, its heap, its TOAST and every
+// index it has, and its relkind. A partitioned table (relkind p) has no storage of its own, so its
+// size is the sum over every relation of its tree (pg_partition_tree), each partition's indexes
+// among them; a partition that is partitioned in turn sums its own tree. table is a name as SQL
+// text writes it, qualified or not, which to_regclass reads under q's search_path; a name that
+// resolves to no relation reads 0 bytes and no relkind. Each size it reads takes ACCESS SHARE on
+// its relation, so the read waits behind a holder of ACCESS EXCLUSIVE for as long as q's
+// lock_timeout lets it.
+func tableSize(ctx context.Context, q pgmigrate.Querier, table string) (bytes int64, kind string, err error) {
+	err = q.QueryRow(ctx, `select case when c.relkind = 'p'
 			then (select coalesce(sum(pg_total_relation_size(t.relid)), 0) from pg_partition_tree(c.oid) t)
-			else pg_total_relation_size(c.oid) end::bigint
+			else pg_total_relation_size(c.oid) end::bigint, c.relkind::text
 		from pg_class c
-		where c.oid = to_regclass($1)`, table).Scan(&bytes)
+		where c.oid = to_regclass($1)`, table).Scan(&bytes, &kind)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, nil
+		return 0, "", nil
 	}
 	if err != nil {
-		return 0, fmt.Errorf("read the size of %s: %w", table, err)
+		return 0, "", fmt.Errorf("read the size of %s: %w", table, err)
 	}
-	return bytes, nil
+	return bytes, kind, nil
 }
 
 // OwableIndex is a marked build of a migration set whose index that set owes wherever its version
@@ -190,7 +190,8 @@ func owableIn(set []pgmigrate.Migration, noLongerOwed []string) []OwableIndex {
 // owes it: noLongerOwed and RetiredIndexes leave out its index, and so does a drop index of a
 // migration after it in set, set being in version order as pgmigrate.LoadBuilt reads it. A drop
 // matches by the name as the statement reader keeps it, an unqualified drop the public schema's
-// index, as the runner applies it.
+// index, as the runner applies it. A baseline is the schema of the migrations it covers, not a
+// later change, so it drops no index.
 func owableAt(set []pgmigrate.Migration, i int, noLongerOwed []string) (OwableIndex, bool) {
 	index, ok := indexBuildOf(set[i])
 	if !ok {
@@ -202,7 +203,7 @@ func owableAt(set []pgmigrate.Migration, i int, noLongerOwed []string) (OwableIn
 	build := indexReadings.get(set[i].SQL, readIndexes).build
 	name := pgmigrate.RelationName{Schema: build.Table.Schema, Name: build.Index.Name}
 	for _, later := range set[i+1:] {
-		if slices.ContainsFunc(indexReadings.get(later.SQL, readIndexes).drops, name.Same) {
+		if later.Baseline == nil && slices.ContainsFunc(indexReadings.get(later.SQL, readIndexes).drops, name.Same) {
 			return index, false
 		}
 	}
@@ -446,12 +447,13 @@ func (s *Store) closeRunKey(ctx context.Context, conn *pgx.Conn) {
 // migration key under the run's pinned settings (PinSession), and records its version, declaring
 // the build where the set it runs, migrations, owes it (declares). The build of the embeddings
 // window's exception (windowIndexException) is built in the step, with no size read and no budget.
-// Every other reads its table's size (tableBytes) on conn under the run's Timeout: above the store's
-// bound (LargeTableBytes) it is recorded as owed with no statement run; at or below it, it is built
-// under the step's budget where the run has one (buildUnderBudget), and in the step otherwise
-// (buildInStep), where waits, an optional index's build (deferredIndexVersion), waits for its locks
-// with no lock timeout. A read that waits past the Timeout is a lock timeout of the migration,
-// which the run's retries try again (stepReadError).
+// Every other reads its table's size and relkind (tableSize) on conn under the run's Timeout. A
+// partitioned table is refused whatever its size (partitionedBuildRefusal), so its build is never
+// recorded owed. Above the store's bound (LargeTableBytes) the build is recorded as owed with no
+// statement run; at or below it, it is built under the step's budget where the run has one
+// (buildUnderBudget), and in the step otherwise (buildInStep), where waits, an optional index's
+// build (deferredIndexVersion), waits for its locks with no lock timeout. A read that waits past the
+// Timeout is a lock timeout of the migration, which the run's retries try again (stepReadError).
 func (s *Store) applyMarkedBuild(ctx context.Context, locking pgmigrate.Locking, conn *pgx.Conn, migrations []pgmigrate.Migration, migration pgmigrate.Migration, index OwableIndex, waits bool) error {
 	if step := indexBuildStepOf(ctx); step != nil {
 		step.readAhead.Do(func() { readIndexesAfter(migrations, migration) })
@@ -464,13 +466,18 @@ func (s *Store) applyMarkedBuild(ctx context.Context, locking pgmigrate.Locking,
 	if exception {
 		return s.buildInStep(ctx, locking, conn, migration, index, declare, waits)
 	}
-	read := tableBytes
-	if s.markedBuildBytes != nil {
-		read = s.markedBuildBytes
-	}
-	bytes, err := read(ctx, conn, pgx.Identifier{index.Schema, index.Table}.Sanitize())
+	table := pgx.Identifier{index.Schema, index.Table}.Sanitize()
+	bytes, kind, err := tableSize(ctx, conn, table)
 	if err != nil {
 		return stepReadError(locking, migration, err)
+	}
+	if kind == "p" {
+		return partitionedBuildRefusal(migration, index, s.LargeTableBytes())
+	}
+	if s.markedBuildBytes != nil {
+		if bytes, err = s.markedBuildBytes(ctx, conn, table); err != nil {
+			return stepReadError(locking, migration, err)
+		}
 	}
 	if limit := s.LargeTableBytes(); bytes > limit {
 		if err := recordMarkedBuild(ctx, conn, migration, index, declare); err != nil {
@@ -486,6 +493,19 @@ func (s *Store) applyMarkedBuild(ctx context.Context, locking pgmigrate.Locking,
 	return s.buildInStep(ctx, locking, conn, migration, index, declare, waits)
 }
 
+// partitionedBuildRefusal is the refusal of migration, a marked build of index whose table the
+// step read as partitioned right before the build: PostgreSQL builds no index of a partitioned table
+// concurrently (SQLSTATE 0A000), so the background job could never build it either, and the guard
+// refuses it at any size, CI's test databases included.
+func partitionedBuildRefusal(migration pgmigrate.Migration, index OwableIndex, bound int64) *LargeTableRefusal {
+	form := "create index concurrently"
+	if index.Unique {
+		form = "create unique index concurrently"
+	}
+	return &LargeTableRefusal{Migration: migration.Name, Statement: form, Table: index.qualifiedTable(), Index: index.qualified(), Limit: bound, Fix: fixPartitioned, atAnySize: true,
+		why: "the step read the table right before the statement, partitioned, and PostgreSQL builds no index of a partitioned table concurrently (SQLSTATE 0A000), so neither the step nor the background job can build it, at any size"}
+}
+
 // declares says whether migrations, the set a run applies, owes migration's build (owableAt, with
 // the store's lists of indexes no longer owed), so that its record declares it.
 func (s *Store) declares(migrations []pgmigrate.Migration, migration pgmigrate.Migration) bool {
@@ -497,12 +517,17 @@ func (s *Store) declares(migrations []pgmigrate.Migration, migration pgmigrate.M
 	return owed
 }
 
-// readIndexesAfter reads each migration of set after migration into indexReadings (onProcessors):
-// a run's first marked build reads every later migration of its set to tell whether one drops its
-// index (owableAt), and read one after another they hold the run up while the database waits.
+// readIndexesAfter reads each migration of set after migration, but a baseline, into indexReadings
+// (onProcessors): a run's first marked build reads every later migration of its set to tell
+// whether one drops its index (owableAt), and read one after another they hold the run up while
+// the database waits.
 func readIndexesAfter(set []pgmigrate.Migration, migration pgmigrate.Migration) {
 	later := set[slices.IndexFunc(set, func(m pgmigrate.Migration) bool { return m.Version == migration.Version })+1:]
-	onProcessors(len(later), func(i int) { indexReadings.get(later[i].SQL, readIndexes) })
+	onProcessors(len(later), func(i int) {
+		if later[i].Baseline == nil {
+			indexReadings.get(later[i].SQL, readIndexes)
+		}
+	})
 }
 
 // stepReadError is err, a read of the step's on the migration's connection, as the run's retries

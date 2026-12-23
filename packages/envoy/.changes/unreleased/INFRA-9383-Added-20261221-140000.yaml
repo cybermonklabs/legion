@@ -23,7 +23,11 @@ body: |-
   `-- pgmigrate:large-table-reviewed` reason on a unique key, a primary-key or exclusion
   constraint, and on every table for a rewrite, a `cluster`, each attach, partition of and
   `reindex`, and a stored expression that depends on a function outside `pg_catalog`, and refuses
-  a later migration that relies on a marked build's key. Every process writes
+  a later migration that relies on a marked build's key. A retirement of a marked build's index,
+  a rename or column drop of its table, and a later migration that drops, renames, alters or
+  reindexes that index ship only after a release whose `no_longer_owed_indexes.txt` lists the
+  index, since the release before may still build or report it; CI's release step refuses such a
+  change against the previous release's list. Every process writes
   `dispatch: an index build is overdue` each hour for an index owed more than 6 hours, and the job
   writes `dispatch: an index build failed` for a build that a retry does not fix.
 time: 2026-12-21T14:00:00Z

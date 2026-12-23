@@ -19,8 +19,7 @@ const cutVersion = 20261210000000
 // foreign key names it, entries the post-data writes after its indexes; a partitioned table with
 // a primary key and its rows out of key order in its default partition, so the rewrite in key
 // order and the clearing of its marks run on a partition; btree_gin, whose comment and member
-// objects the refusals pass; a temporary table, whose pg_temp schemas they pass too; and a row of
-// each kind of replay-varying value.
+// objects the refusals pass; and a row of each kind of replay-varying value.
 func cutSet(t *testing.T) crafted {
 	return editedFixtureFile().with(crafted{
 		"0001_tables.up.sql": "create extension if not exists btree_gin;\n" +
@@ -34,8 +33,7 @@ func cutSet(t *testing.T) crafted {
 			"create table part_t (id integer, kind text, primary key (id, kind)) partition by list (kind);\n" +
 			"create table part_t_a partition of part_t for values in ('a');\n" +
 			"create table part_t_rest partition of part_t default;\n" +
-			"insert into part_t (id, kind) values (2, 'z'), (1, 'z');\n" +
-			"create temporary table scratch_rows (id integer) on commit drop;\n",
+			"insert into part_t (id, kind) values (2, 'z'), (1, 'z');\n",
 		"0002_seeds.up.sql": "create table seeded (id integer primary key, made_at timestamptz not null default now(), xid xid8 not null default pg_current_xact_id());\n" +
 			"insert into seeded (id) values (2), (1);\n" +
 			"update plain_t set label = 'c' where id = 1;\n",
@@ -238,10 +236,8 @@ func TestTheCutWritesTheSameBytesTwice(t *testing.T) {
 		{"a table of another owner", "alter table t owner to pg_database_owner;\n", []string{"owner of table t is pg_database_owner"}},
 		{"a revoke on a function", "revoke execute on function f() from public;\n", []string{"privileges of function f()"}},
 		{"a revoke on a type", "revoke usage on type ty from public;\n", []string{"privileges of type ty"}},
-		{"a grant on a schema", "grant usage on schema s to public;\n", []string{"privileges of schema s"}},
 		{"a function of another owner", "alter function f() owner to pg_database_owner;\n", []string{"owner of function f() is pg_database_owner"}},
 		{"a type of another owner", "alter type ty owner to pg_database_owner;\n", []string{"owner of type ty is pg_database_owner"}},
-		{"a schema of another owner", "alter schema s owner to pg_database_owner;\n", []string{"owner of schema s is pg_database_owner"}},
 		{"a comment on schema public", "comment on schema public is 'another comment';\n", []string{"schema public", "another comment"}},
 		{"a grant on schema public", "grant create on schema public to public;\n", []string{"schema public"}},
 		{"schema public's owner", "alter schema public owner to " + login + ";\n", []string{"schema public", login}},
@@ -274,8 +270,7 @@ func refusalSet(t *testing.T) crafted {
 			"create function trg_f() returns trigger language plpgsql as $$ begin return new; end $$;\n" +
 			"create trigger trg before insert on t for each row execute function trg_f();\n" +
 			"create function f() returns integer language sql as $$ select 1 $$;\n" +
-			"create type ty as (a integer);\n" +
-			"create schema s;\n",
+			"create type ty as (a integer);\n",
 	})
 }
 

@@ -187,3 +187,51 @@ func TestAnOlderCheckpointProvesUnderALaterHeadAndRefusesWrongPinnedAppliedText(
 		t.Errorf("history control findings = %s; want both coverage and versions findings", findingsOf(findings))
 	}
 }
+
+// The release a baseline pins holds 0001 alone, and the commit it was cut from adds 0002, so a cut
+// through 0002 covers a file the release never shipped: the upgrade proof names it, though C, which
+// the release migrated, then applies 0002 as a step and the rest of the upgrade holds. A cut through
+// 0001, which the release holds, passes.
+func TestTheUpgradeRefusesABaselineThatCoversAFileItsReleaseLacks(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	server := testServer(t)
+	held := crafted{"0001_held.up.sql": "create table held_t (id integer primary key);\n"}
+	set := held.with(crafted{"0002_unreleased.up.sql": "create table unreleased_t (id integer primary key);\n"})
+	repo := newScratchRepo(t)
+	release := repo.commit(held)
+	from := repo.commit(set)
+	repo.setMain(from)
+	for _, row := range []struct {
+		name    string
+		cut     int
+		refused bool
+	}{
+		{"a cut through a file the release holds", 1, false},
+		{"a cut through a file the release lacks", 2, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: from, release: release, cut: row.cut, version: cutVersion})
+			if err != nil {
+				t.Fatalf("cut: %v", err)
+			}
+			head := set.with(crafted{baselineName(cutVersion): text})
+			loaded := head.load(t)
+			p := &proof{log: &testLog{t: t}, server: server, repo: repo.dir, scratch: t.TempDir(),
+				head: headSet{migrations: loaded, migrate: func(ctx context.Context, opened *store.Store) error {
+					return opened.MigrateSetWithAppliedTexts(ctx, head.fs(), head.appliedTexts(t))
+				}}}
+			findings, err := p.upgrade(ctx, migration(t, loaded, baselineName(cutVersion)))
+			if err != nil {
+				t.Fatalf("the upgrade: %v", err)
+			}
+			named := hasFinding(findings, "coverage", "0002_unreleased.up.sql", release)
+			switch {
+			case row.refused && !named:
+				t.Errorf("the upgrade finds no coverage naming 0002_unreleased.up.sql and the release %s; findings:%s", release, findingsOf(findings))
+			case !row.refused && len(findings) > 0:
+				t.Errorf("the upgrade finds:%s", findingsOf(findings))
+			}
+		})
+	}
+}

@@ -5,11 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
-	"slices"
 	"strings"
 	"testing"
-
-	pg_query "github.com/pganalyze/pg_query_go/v6"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -29,10 +26,6 @@ func TestTheTypedReaderRefusesATextThatIsNotUTF8(t *testing.T) {
 			if tree != nil || !errors.Is(err, errNotUTF8) || err.Error() != "the text is not valid UTF-8" {
 				t.Errorf("parseTree(%q) = %v, %v; want nil, errNotUTF8", tc.sql, tree, err)
 			}
-			scan, err := ScanSQL(tc.sql)
-			if scan != nil || !errors.Is(err, errNotUTF8) {
-				t.Errorf("ScanSQL(%q) = %v, %v; want nil, errNotUTF8", tc.sql, scan, err)
-			}
 			marked := "-- pgmigrate:non-transactional\n" + tc.sql
 			_, err = concurrentIndex(marked)
 			const want = "parse non-transactional migration: the text is not valid UTF-8"
@@ -41,26 +34,10 @@ func TestTheTypedReaderRefusesATextThatIsNotUTF8(t *testing.T) {
 			}
 		})
 	}
-	t.Run("a valid text scans, a string and a comment giving no identifier (control)", func(t *testing.T) {
-		const sql = `select "a(" , 'b(' -- c(`
-		scan, err := ScanSQL(sql)
-		if err != nil {
-			t.Fatalf("ScanSQL(%q): %v", sql, err)
-		}
-		var identifiers []string
-		for _, token := range scan.GetTokens() {
-			if token.GetToken() == pg_query.Token_IDENT {
-				identifiers = append(identifiers, sql[token.GetStart():token.GetEnd()])
-			}
-		}
-		if want := []string{`"a("`}; !slices.Equal(identifiers, want) {
-			t.Errorf("ScanSQL(%q) gives the identifier tokens %q, want %q", sql, identifiers, want)
-		}
-	})
 }
 
-// A parser trap poisons its pool, so later texts must be refused too, by the scan as by the
-// parse. The child keeps that poisoned pool out of this test binary.
+// A parser trap poisons its pool, so later texts must be refused too. The child keeps that
+// poisoned pool out of this test binary.
 func TestTheTypedReaderRefusesEveryTextAfterATrap(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "trapchild", Target: "./testdata/trapchild"})
@@ -71,12 +48,9 @@ func TestTheTypedReaderRefusesEveryTextAfterATrap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run testdata/trapchild: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, &stderr)
 	}
-	trapped := fmt.Sprintf("the parser trapped earlier in this process, on a text whose first line of SQL is %q", strings.Repeat("SELECT (", 10))
 	want := "ok 1\n" +
-		"scan ok\n" +
 		"migration 1_deep.up.sql: cannot parse non-transactional migration\n" +
-		"migration 1_index.up.sql: parse non-transactional migration: " + trapped + "\n" +
-		"scan: " + trapped + "\n"
+		fmt.Sprintf("migration 1_index.up.sql: parse non-transactional migration: the parser trapped earlier in this process, on a text whose first line of SQL is %q\n", strings.Repeat("SELECT (", 10))
 	if string(stdout) != want {
 		t.Errorf("testdata/trapchild printed:\n%s\nwant:\n%s\nstderr:\n%s", stdout, want, &stderr)
 	}

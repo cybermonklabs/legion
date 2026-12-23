@@ -820,16 +820,20 @@ func TestALockingPinsItsTimeoutOnTheMigration(t *testing.T) {
 
 // A transactional migration may change MigrationStatementTimeout for itself with SET LOCAL: one
 // second cancels a two-second sleep with SQLSTATE 57014 and an error naming the migration, while
-// ten seconds lets the same sleep apply.
+// ten seconds lets the same sleep apply. The same holds where ExecEach runs the two statements as
+// two texts, since it pins once, before the first.
 func TestAMigrationCanSetItsOwnStatementTimeout(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	for _, row := range []struct {
 		name, timeout string
 		cancelled     bool
+		each          bool
 	}{
 		{name: "a shorter bound", timeout: "1s", cancelled: true},
 		{name: "a longer bound", timeout: "10s"},
+		{name: "a shorter bound, each statement its own text", timeout: "1s", cancelled: true, each: true},
+		{name: "a longer bound, each statement its own text", timeout: "10s", each: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -839,8 +843,13 @@ func TestAMigrationCanSetItsOwnStatementTimeout(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-			migration := Migration{Version: 1, Name: "0001_sleep.up.sql", SQL: "set local statement_timeout = '" + row.timeout + "'; select pg_sleep(2)"}
-			err = Exec(ctx, tx, migration, nil)
+			set, sleep := "set local statement_timeout = '"+row.timeout+"'", "select pg_sleep(2)"
+			migration := Migration{Version: 1, Name: "0001_sleep.up.sql", SQL: set + "; " + sleep}
+			if row.each {
+				err = Locking{}.ExecEach(ctx, tx, migration, []string{set, sleep}, nil, nil, nil)
+			} else {
+				err = Exec(ctx, tx, migration, nil)
+			}
 			if !row.cancelled {
 				if err != nil {
 					t.Fatalf("Exec under statement_timeout %s: %v", row.timeout, err)

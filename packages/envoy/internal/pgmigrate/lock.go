@@ -1044,6 +1044,14 @@ func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signI
 // holds on it already; a first-lock read of text would cost each migration a scan of every added
 // statement.
 func (l Locking) ExecText(ctx context.Context, tx pgx.Tx, migration Migration, text string, signIn func(context.Context, *pgx.ConnConfig) error) error {
+	return l.ExecEach(ctx, tx, migration, []string{text}, nil, nil, signIn)
+}
+
+// ExecEach is ExecText of migration with its text cut into texts, run in order, with before and
+// after, where set, called on tx's session right before and right after each, given its place in
+// texts; an error of either ends the migration with it. It pins and takes the first locks once, so
+// a setting one text's statement sets stays for the texts after it, as in one text.
+func (l Locking) ExecEach(ctx context.Context, tx pgx.Tx, migration Migration, texts []string, before, after func(ctx context.Context, piece int) error, signIn func(context.Context, *pgx.ConnConfig) error) error {
 	if migration.NonTransactional || nonTransactionalHeader(migration.SQL) {
 		return fmt.Errorf("migration %s is non-transactional; this transactional runner cannot apply it", migration.Name)
 	}
@@ -1056,10 +1064,22 @@ func (l Locking) ExecText(ctx context.Context, tx pgx.Tx, migration Migration, t
 	if err := l.takeFirstLocks(ctx, tx, migration, signIn); err != nil {
 		return err
 	}
-	run := migration
-	run.SQL = text
-	if err := l.execWatched(ctx, tx.Conn(), run, signIn, nil); err != nil {
-		return err
+	for piece, text := range texts {
+		if before != nil {
+			if err := before(ctx, piece); err != nil {
+				return err
+			}
+		}
+		run := migration
+		run.SQL = text
+		if err := l.execWatched(ctx, tx.Conn(), run, signIn, nil); err != nil {
+			return err
+		}
+		if after != nil {
+			if err := after(ctx, piece); err != nil {
+				return err
+			}
+		}
 	}
 	if err := l.Pin(ctx, tx); err != nil {
 		return fmt.Errorf("migration %s: after its statements: %w", migration.Name, err)

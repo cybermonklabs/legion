@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io/fs"
@@ -49,23 +50,24 @@ const (
 // migrations. base holds the oid of each relation the database held before the change; marked
 // holds each table the change created that a statement filled from a relation of the base (fill).
 // It keeps each refusal as a line naming the migration, the statement's form and the route, and the
-// time its catalog reads took.
+// time its catalog reads took; unpinned says that a statement of the run moved a pinned setting,
+// which the rule refused.
 type addedRule struct {
 	admitted pgmigrate.AdmittedTexts
 	bound    int64
-	head     []pgmigrate.Migration
 	base     map[int64]bool
 	marked   map[int64]bool
 	readings map[int]addedReading
 	piece    *pieceCheck
 	refusals []string
 	reads    time.Duration
+	unpinned bool
 }
 
 // addedReading is a migration's text as the rule reads it: its top-level statements, each as the
-// runner applies it (pgmigrate.ReadPieces, at pgmigrate.StatementTexts' boundaries), the space and
-// comments before each since the semicolon that ends the statement before, and the entry of the
-// store's list that names it, where one does.
+// runner applies it (pgmigrate.ReadPieces, at pgmigrate.StatementTexts' boundaries), the text
+// before each since the end of the statement before, and the entry of the store's list that names
+// it, where one does.
 type addedReading struct {
 	pieces []pgmigrate.Piece
 	gaps   []string
@@ -83,8 +85,8 @@ type judged struct {
 
 // pieceCheck is what the rule read right before a top-level statement: the statements it judges,
 // the catalog, what the transaction had done to each relation (activity), whether the waiver
-// stands before it, whether the rule refused it already, and the tables whose new file after it
-// is a rewrite whatever rows they hold.
+// stands before it, whether the rule refused it already, and the tables whose new file, or new
+// index storage, after it is a rewrite whatever rows they hold.
 type pieceCheck struct {
 	migration pgmigrate.Migration
 	index     int
@@ -94,26 +96,40 @@ type pieceCheck struct {
 	refused   bool
 	before    ruleSnapshot
 	activity  activity
-	rewrites  []int64
+	rewrites  []rewriteCheck
+}
+
+// rewriteCheck is a table whose tree, after a statement of a rewrite form, holds a new file only
+// where the statement rewrote it: the form as a refusal names it, the column an added column's
+// statement adds, whose default the rule reads, "" for none, and whether index storage the tree did
+// not hold before is a rebuild too, as for a type change, which rebuilds each index of its column
+// under a new oid, but not for an added column, whose inline key builds an index of its own.
+type rewriteCheck struct {
+	table   int64
+	form    string
+	column  string
+	indexes bool
 }
 
 // activity is what the transaction had done to each table at a moment: its count of sequential
-// and index scans (pg_stat_xact_user_tables), and whether track_counts is on, without which the
-// counts do not move.
+// and index scans and its count of rows inserted, updated and deleted (pg_stat_xact_user_tables),
+// and the value of each pinned setting (pinnedSettings) then.
 type activity struct {
 	scans    map[int64]int64
-	counting bool
+	writes   map[int64]int64
+	settings map[string]string
 }
 
 // ruleRelation is a table or an index of public as the catalog holds it at a moment: its name, its
-// relkind (r, p, i or I), its file (relfilenode), an index's table, the tables it is a partition or
-// an inheritance child of, and whether the table holds a row of its own and whether it or a member
-// of its tree does.
+// relkind (r, p, i or I), its file (relfilenode), an index's table and the key it is ("unique",
+// "primary key", "exclusion", or "" for none), the tables it is a partition or an inheritance child
+// of, and whether the table holds a row of its own and whether it or a member of its tree does.
 type ruleRelation struct {
 	name     string
 	kind     string
 	filenode int64
 	table    int64
+	key      string
 	parents  []int64
 	own      bool
 	tree     bool
@@ -129,9 +145,9 @@ type ruleSnapshot struct {
 }
 
 // newAddedRule reads the relations of public that store's database holds, the change's base, for a
-// run of head's added migrations.
-func newAddedRule(ctx context.Context, store *Store, head []pgmigrate.Migration) (*addedRule, error) {
-	r := &addedRule{admitted: store.admittedTexts(), bound: store.LargeTableBytes(), head: head, base: map[int64]bool{}, marked: map[int64]bool{}, readings: map[int]addedReading{}}
+// run of the change's added migrations.
+func newAddedRule(ctx context.Context, store *Store) (*addedRule, error) {
+	r := &addedRule{admitted: store.admittedTexts(), bound: store.LargeTableBytes(), base: map[int64]bool{}, marked: map[int64]bool{}, readings: map[int]addedReading{}}
 	snapshot, err := readRelations(ctx, store.Pool)
 	if err != nil {
 		return nil, err
@@ -159,65 +175,16 @@ func (r *addedRule) reading(m pgmigrate.Migration) addedReading {
 	return reading
 }
 
-// pieceGaps is the space and comments before each of pieces in sql since the semicolon that ends
-// the statement before. It places each token the scanner reads (pgmigrate.SignificantTokens) at
-// its offset by stepping over the space and comments between tokens, so a comment, a waiver's
-// reason among them, that quotes a statement moves no piece. A text it cannot place has no gaps.
+// pieceGaps is the text of sql before each of pieces since the end of the piece before: the
+// semicolon that ends it, and the space and comments after it, a waiver's among them.
 func pieceGaps(sql string, pieces []pgmigrate.Piece) []string {
 	gaps := make([]string, len(pieces))
-	tokens, err := pgmigrate.SignificantTokens(sql)
-	if err != nil {
-		return gaps
-	}
-	starts := make([]int, len(tokens))
-	at := 0
-	for i, token := range tokens {
-		at = pastSpaceAndComments(sql, at)
-		if !strings.HasPrefix(sql[at:], token.Text) {
-			return make([]string, len(pieces))
-		}
-		starts[i] = at
-		at += len(token.Text)
-	}
-	from, k := 0, 0
+	from := 0
 	for i, piece := range pieces {
-		for k < len(tokens) && tokens[k].Kind == pgmigrate.TokenOther && tokens[k].Text == ";" {
-			from = starts[k] + 1
-			k++
-		}
-		if k == len(tokens) || !strings.HasPrefix(sql[starts[k]:], piece.Text) {
-			return make([]string, len(pieces))
-		}
-		gaps[i] = sql[from:starts[k]]
-		end := starts[k] + len(piece.Text)
-		for k < len(tokens) && starts[k] < end {
-			k++
-		}
-		from = end
+		gaps[i] = sql[from:piece.Start]
+		from = piece.End
 	}
 	return gaps
-}
-
-// pastSpaceAndComments is the offset of the first byte of sql at or after at that is neither
-// space nor part of a comment.
-func pastSpaceAndComments(sql string, at int) int {
-	for at < len(sql) {
-		switch {
-		case strings.HasPrefix(sql[at:], "--"):
-			end := strings.IndexByte(sql[at:], '\n')
-			if end < 0 {
-				return len(sql)
-			}
-			at += end
-		case strings.HasPrefix(sql[at:], "/*"):
-			at += blockCommentLength(sql[at:])
-		case strings.ContainsRune(" \t\n\r\f\v", rune(sql[at])):
-			at++
-		default:
-			return at
-		}
-	}
-	return at
 }
 
 // blockCommentLength is the length of the block comment text begins with, nested ones included.
@@ -306,17 +273,19 @@ func (r *addedRule) before(ctx context.Context, q pgmigrate.Querier, m pgmigrate
 	if check.activity, err = readActivity(ctx, q); err != nil {
 		return err
 	}
-	if !check.activity.counting {
-		return fmt.Errorf("track_counts is off on the connection %s applies through, so the rule cannot see what its statements read: turn it on for the test server", m.Name)
+	if moved := movedSetting(activity{}, check.activity); moved != "" && !r.unpinned {
+		return fmt.Errorf("on the connection %s applies through, %s, so the rule cannot see what its statements read: give the test server and each connection of the run the pinned settings", m.Name, moved)
 	}
 	r.piece = check
 	return nil
 }
 
-// after reads the catalog right after the piece before read, first what the transaction did to
-// each table, marks each table the piece wrote as the base's where it read a relation of the base
-// (fill), and judges what the piece did to the catalog where its kind left it unrefused and no
-// waiver stands before it.
+// after reads the catalog right after the piece before read, on the piece's own transaction, first
+// what the transaction did to each table and the pinned settings, marks each table the piece wrote
+// as the base's where it read a relation of the base (fill), and refuses a piece after which a
+// pinned setting differs from its pin. Where its kind left it unrefused, it judges what the piece
+// did to the catalog: a new index that is not unique on a relation of the base, waived or not, and
+// every other effect where no waiver stands before it (judgeEffect).
 func (r *addedRule) after(ctx context.Context, q pgmigrate.Querier, m pgmigrate.Migration, piece int) error {
 	check := r.piece
 	if check == nil || check.migration.Version != m.Version || check.index != piece {
@@ -333,11 +302,19 @@ func (r *addedRule) after(ctx context.Context, q pgmigrate.Querier, m pgmigrate.
 	if err != nil {
 		return err
 	}
-	if err := r.fill(ctx, q, check, now); err != nil {
+	reach := reachOf(ctx, q, check.piece)
+	moved, unpinned := movedSetting(check.activity, now), movedSetting(activity{}, now) != ""
+	if err := r.fill(ctx, q, check, now, snapshot, unpinned, reach); err != nil {
 		return err
 	}
 	r.adopt(snapshot)
+	r.unpinned = r.unpinned || unpinned
 	if check.refused {
+		return nil
+	}
+	if moved != "" {
+		r.refusals = append(r.refusals, fmt.Sprintf("%s runs %s, after which %s to read the relations each statement scans; no waiver admits it: leave it as the server sets it",
+			m.Name, pieceForm(check.piece), moved))
 		return nil
 	}
 	if deeper := deeperTrees(check.before, snapshot); deeper != "" {
@@ -345,10 +322,14 @@ func (r *addedRule) after(ctx context.Context, q pgmigrate.Querier, m pgmigrate.
 			m.Name, pieceForm(check.piece), deeper, "which the guard and CI refuse at any size", fixNestedPartition))
 		return nil
 	}
+	if refusal := r.newIndexRefusal(check, snapshot, false); refusal != "" {
+		r.refusals = append(r.refusals, refusal)
+		return nil
+	}
 	if check.waived {
 		return nil
 	}
-	refusal, err := r.judgeEffect(ctx, q, check, snapshot)
+	refusal, err := r.judgeEffect(ctx, q, check, now, snapshot, reach)
 	if refusal != "" {
 		r.refusals = append(r.refusals, refusal)
 	}
@@ -404,35 +385,35 @@ func (r *addedRule) adopt(snapshot ruleSnapshot) {
 	}
 }
 
-// fill marks as the base's each table that check's piece writes, by the name PostgreSQL resolves
-// its written target to, a view's tables for an updatable view, at top level, in a do body it runs
-// or in the body of a function it calls (pgmigrate.FollowCalls over the head's definitions below
-// its migration), where the piece read a relation that counted as the base's right before it (its
-// count of scans grew, every partition and child being scanned with pruning off), so a fill whose
-// filter the seeded row does not meet counts too; and where the piece sets track_counts, or leaves
-// it off, since its counts then need not move.
-func (r *addedRule) fill(ctx context.Context, q pgmigrate.Querier, check *pieceCheck, now activity) error {
-	read := !now.counting
+// fill marks as the base's each table that check's piece writes, where the piece read a relation
+// that counted as the base's right before it (its count of scans grew, every partition and child
+// being scanned with pruning off), so a fill whose filter the seeded row does not meet counts too,
+// or where a pinned setting moved (moved), since its counts then need not move. A written target
+// counts by the name PostgreSQL resolves it to, a view's tables for an updatable view, at top
+// level, in a do body the piece runs or in the body of a function it calls as the catalog holds
+// that function at the statement (reachOf). Where the piece holds a write or a call the rule cannot
+// resolve, every table the change created counts, since any of them may be the one it filled.
+func (r *addedRule) fill(ctx context.Context, q pgmigrate.Querier, check *pieceCheck, now activity, snapshot ruleSnapshot, moved bool, reach func() (pieceReach, error)) error {
+	read := moved
 	for oid, count := range now.scans {
 		read = read || count > check.activity.scans[oid] && r.counts(check.before, oid)
 	}
 	if !read {
-		sets, err := setsTrackCounts(ctx, q, check.piece)
-		if err != nil || !sets {
-			return err
+		return nil
+	}
+	reached, err := reach()
+	if err != nil {
+		return err
+	}
+	if reached.unresolved != "" {
+		for oid, rel := range snapshot.rels {
+			if (rel.kind == "r" || rel.kind == "p") && !r.base[oid] {
+				r.marked[oid] = true
+			}
 		}
+		return nil
 	}
-	statements := make([]pgmigrate.Statement, 0, len(check.piece.Placed))
-	for _, placed := range check.piece.Placed {
-		statements = append(statements, placed.Statement)
-	}
-	if len(check.piece.Calls) > 0 {
-		followed, _ := pgmigrate.FollowCalls(check.piece.Calls, pgmigrate.DefinedBelow(r.head, check.migration.Version))
-		for _, f := range followed {
-			statements = append(statements, f.Statement)
-		}
-	}
-	for _, statement := range statements {
+	for _, statement := range reached.statements {
 		var written []pgmigrate.RelationName
 		switch s := statement.(type) {
 		case pgmigrate.DML:
@@ -455,6 +436,107 @@ func (r *addedRule) fill(ctx context.Context, q pgmigrate.Querier, check *pieceC
 		}
 	}
 	return nil
+}
+
+// pieceReach is what a piece runs as the reader and the catalog read it at its statement: each
+// statement it runs, at top level, in a do body or in the body of a function it calls, as the
+// catalog then holds that function (catalogDefine), and why it holds a write or a call the rule
+// cannot resolve, "" where it holds none: a write into a table an execute template leaves to its
+// arguments, an execute of SQL the reader does not read, a call of a pg_catalog function that runs
+// a query it is given, or a call pgmigrate.FollowCalls cannot follow.
+type pieceReach struct {
+	statements []pgmigrate.Statement
+	unresolved string
+}
+
+// reachOf reads piece's reach on q the first time the func it returns is called, and answers that
+// reading at each call.
+func reachOf(ctx context.Context, q pgmigrate.Querier, piece pgmigrate.Piece) func() (pieceReach, error) {
+	var reached pieceReach
+	var err error
+	read := false
+	return func() (pieceReach, error) {
+		if !read {
+			read = true
+			reached, err = readReach(ctx, q, piece)
+		}
+		return reached, err
+	}
+}
+
+// readReach reads piece's reach (pieceReach) on q.
+func readReach(ctx context.Context, q pgmigrate.Querier, piece pgmigrate.Piece) (pieceReach, error) {
+	var reached pieceReach
+	unresolved := func(why string) {
+		if reached.unresolved == "" {
+			reached.unresolved = why
+		}
+	}
+	for _, placed := range piece.Placed {
+		reached.statements = append(reached.statements, placed.Statement)
+	}
+	queries := pgmigrate.QueryFunctions()
+	for _, call := range piece.Calls {
+		if (call.Schema == "" || call.Schema == "pg_catalog") && slices.Contains(queries, call.Name) {
+			unresolved("a call of " + call.String() + ", which runs a query it is given")
+		}
+	}
+	var failed error
+	followed, err := pgmigrate.FollowCalls(piece.Calls, catalogDefine(ctx, q, &failed))
+	if failed != nil {
+		return reached, failed
+	}
+	if err != nil {
+		unresolved(err.Error())
+	}
+	for _, f := range followed {
+		reached.statements = append(reached.statements, f.Statement)
+	}
+	for _, statement := range reached.statements {
+		switch s := statement.(type) {
+		case pgmigrate.DML:
+			for _, name := range s.Writes {
+				if name.Placeholder != "" {
+					unresolved("a write into a table an execute template leaves to its argument (" + name.Placeholder + ")")
+				}
+			}
+		case pgmigrate.DynamicSQL:
+			unresolved("an execute of SQL the reader does not read")
+		}
+	}
+	return reached, nil
+}
+
+// catalogDefine is pgmigrate.FollowCalls' lookup over the catalog q reads now: every overload of a
+// called name of public that no extension owns, as PostgreSQL writes it (catalogDefinitionsQuery,
+// catalogFunction), read once for each name. A read that fails is kept in failed, and every later
+// lookup then finds nothing.
+func catalogDefine(ctx context.Context, q pgmigrate.Querier, failed *error) func(pgmigrate.RelationName) []pgmigrate.CreateFunction {
+	read := map[string][]pgmigrate.CreateFunction{}
+	return func(call pgmigrate.RelationName) []pgmigrate.CreateFunction {
+		if !inPublic(call) || *failed != nil {
+			return nil
+		}
+		if found, ok := read[call.Name]; ok {
+			return found
+		}
+		rows, err := q.Query(ctx, catalogDefinitionsQuery, []string{call.Name})
+		if err != nil {
+			*failed = fmt.Errorf("read the definitions of %s: %w", call.Name, err)
+			return nil
+		}
+		var found []pgmigrate.CreateFunction
+		var name, oid, text string
+		if _, err := pgx.ForEachRow(rows, []any{&name, &oid, &text}, func() error {
+			found = append(found, catalogFunction(name, oid, text))
+			return nil
+		}); err != nil {
+			*failed = fmt.Errorf("read the definitions of %s: %w", call.Name, err)
+			return nil
+		}
+		read[call.Name] = found
+		return found
+	}
 }
 
 // counts says whether the relation oid counts as the base's in snapshot: its oid, or one of a
@@ -517,10 +599,10 @@ func (r *addedRule) where(snapshot ruleSnapshot, oid int64) string {
 // in snapshot: a build of an index that is not unique without concurrently, other than on only a
 // partitioned table, and a reindex, of a relation of the base are refused, waived or not; a unique
 // key, a primary-key or exclusion constraint and an index's alter on a relation of the base, and a
-// cluster, a rewrite form, an attach, a partition of and a reindex on any table, pass only with the
-// waiver. A marked build passes. It answers the refusal, or "", and the tables of an added column,
-// whose new file after the statement is a rewrite whatever rows they hold.
-func (r *addedRule) judgeKind(ctx context.Context, q pgmigrate.Querier, m pgmigrate.Migration, j judged, snapshot ruleSnapshot) (string, []int64, error) {
+// cluster, a table rewrite form, an attach, a partition of and a reindex on any table, pass only
+// with the waiver. A marked build passes. It answers the refusal, or "", and the tables of an added
+// column and of a type change, which judgeEffect judges by what PostgreSQL did to them.
+func (r *addedRule) judgeKind(ctx context.Context, q pgmigrate.Querier, m pgmigrate.Migration, j judged, snapshot ruleSnapshot) (string, []rewriteCheck, error) {
 	at := func(n pgmigrate.RelationName) (int64, bool, error) {
 		oid, err := resolve(ctx, q, n)
 		return oid, oid != 0 && r.counts(snapshot, oid), err
@@ -562,10 +644,10 @@ func (r *addedRule) judgeKind(ctx context.Context, q pgmigrate.Querier, m pgmigr
 		case base && s.Column.PrimaryKey:
 			return fmt.Sprintf("%s adds the column %s as a primary key to %s: %s", m.Name, s.Column.Name, r.where(snapshot, oid), reviewedRoute), nil, nil
 		case columnRewriteForm(s.Column) != "":
-			return fmt.Sprintf("%s adds the column %s %s to %s, which rewrites the table: %s", m.Name, s.Column.Name, columnRewriteForm(s.Column), writtenName(s.Table), reviewedRoute), nil, nil
+			return fmt.Sprintf("%s adds the column %s %s to %s, which rewrites the table: %s", m.Name, s.Column.Name, columnRewriteForm(s.Column), s.Table.String(), reviewedRoute), nil, nil
 		}
 		if oid != 0 {
-			return "", []int64{oid}, nil
+			return "", []rewriteCheck{{table: oid, column: s.Column.Name}}, nil
 		}
 	case pgmigrate.ReindexTable:
 		oid, base, err := at(s.Table)
@@ -583,35 +665,37 @@ func (r *addedRule) judgeKind(ctx context.Context, q pgmigrate.Querier, m pgmigr
 		case err != nil:
 			return "", nil, err
 		case base:
-			return fmt.Sprintf("%s runs reindex index %s of %s, which no waiver admits: %s", m.Name, writtenName(s.Index), r.where(snapshot, snapshot.rels[oid].table), reindexBuildRoute), nil, nil
+			return fmt.Sprintf("%s runs reindex index %s of %s, which no waiver admits: %s", m.Name, s.Index.String(), r.where(snapshot, snapshot.rels[oid].table), reindexBuildRoute), nil, nil
 		case !j.waived:
-			return fmt.Sprintf("%s runs reindex index %s: %s", m.Name, writtenName(s.Index), definitionsRoute), nil, nil
+			return fmt.Sprintf("%s runs reindex index %s: %s", m.Name, s.Index.String(), definitionsRoute), nil, nil
 		}
 	case pgmigrate.AlterIndexOther:
 		oid, base, err := at(s.Index)
 		if err != nil || !base || j.waived {
 			return "", nil, err
 		}
-		return fmt.Sprintf("%s runs alter index %s of %s: %s", m.Name, writtenName(s.Index), r.where(snapshot, snapshot.rels[oid].table), reviewedRoute), nil, nil
+		return fmt.Sprintf("%s runs alter index %s of %s: %s", m.Name, s.Index.String(), r.where(snapshot, snapshot.rels[oid].table), reviewedRoute), nil, nil
 	case pgmigrate.ClusterTable:
 		if !j.waived {
-			return fmt.Sprintf("%s runs cluster on %s: %s", m.Name, writtenName(s.Table), reviewedRoute), nil, nil
+			return fmt.Sprintf("%s runs cluster on %s: %s", m.Name, s.Table.String(), reviewedRoute), nil, nil
 		}
 	case pgmigrate.TableRewrite:
 		if !j.waived {
-			return fmt.Sprintf("%s runs %s on %s: %s", m.Name, s.Kind, writtenName(s.Table), reviewedRoute), nil, nil
+			return fmt.Sprintf("%s runs %s on %s: %s", m.Name, s.Kind, s.Table.String(), reviewedRoute), nil, nil
 		}
 	case pgmigrate.AlterColumnType:
-		if !j.waived {
-			return fmt.Sprintf("%s runs alter column %s type %s on %s: %s", m.Name, s.Column, s.Type, writtenName(s.Table), reviewedRoute), nil, nil
+		oid, err := resolve(ctx, q, s.Table)
+		if err != nil || oid == 0 || j.waived {
+			return "", nil, err
 		}
+		return "", []rewriteCheck{{table: oid, form: fmt.Sprintf("alter column %s type %s on %s", s.Column, s.Type, s.Table.String()), indexes: true}}, nil
 	case pgmigrate.AttachPartition:
 		if !j.waived {
-			return fmt.Sprintf("%s attaches to %s the partition %s: %s", m.Name, writtenName(s.Table), writtenName(s.Partition), definitionsRoute), nil, nil
+			return fmt.Sprintf("%s attaches to %s the partition %s: %s", m.Name, s.Table.String(), s.Partition.String(), definitionsRoute), nil, nil
 		}
 	case pgmigrate.CreateTable:
 		if s.PartitionOf != (pgmigrate.RelationName{}) && !j.waived {
-			return fmt.Sprintf("%s creates %s as a partition of %s: %s", m.Name, writtenName(s.Table), writtenName(s.PartitionOf), definitionsRoute), nil, nil
+			return fmt.Sprintf("%s creates %s as a partition of %s: %s", m.Name, s.Table.String(), s.PartitionOf.String(), definitionsRoute), nil, nil
 		}
 	}
 	return "", nil, nil
@@ -619,66 +703,281 @@ func (r *addedRule) judgeKind(ctx context.Context, q pgmigrate.Querier, m pgmigr
 
 // columnRewriteForm is the rewrite form the reader's text gives an added column, whatever the
 // table holds: identity, stored generated, or of a serial type; "" for none. A volatile default
-// or a constrained domain, the column's or its domain's, the catalog shows instead (judgeEffect).
+// or a constrained domain, the column's or its domain's, the catalog shows instead (judgeEffect),
+// and a virtual generated column rewrites nothing.
 func columnRewriteForm(column pgmigrate.AddedColumn) string {
 	switch {
 	case column.Identity:
 		return "as an identity"
 	case column.StoredGenerated:
 		return "stored generated"
-	case slices.Contains([]string{"serial", "serial4", "bigserial", "serial8", "smallserial", "serial2"}, column.Type):
+	case pgmigrate.IsSerialType(column.Type):
 		return "of the serial type " + column.Type
 	}
 	return ""
 }
 
-// judgeEffect judges what check's piece did to the catalog, snapshot after it: a table that holds
-// a row before and after it and has a new file, other than a table the piece truncates, and a
-// table, or a member of its tree, of an added column with a new file, whatever rows it holds, are
-// rewritten, which needs the waiver; and so does a new stored expression or column that depends on
-// a counted function (tiedObjects).
-func (r *addedRule) judgeEffect(ctx context.Context, q pgmigrate.Querier, check *pieceCheck, snapshot ruleSnapshot) (string, error) {
-	form := pieceForm(check.piece)
-	truncated := map[int64]bool{}
-	for _, placed := range check.piece.Placed {
-		if s, ok := placed.Statement.(pgmigrate.Truncate); ok {
-			oid, err := resolve(ctx, q, s.Table)
-			if err != nil {
-				return "", err
-			}
-			truncated[oid] = true
+// judgeEffect judges what check's piece did to the catalog, snapshot after it, where no waiver
+// stands before it; each of these needs the waiver. A table of an added column or of a type change
+// whose tree holds, after it, a new file or a new index's storage (rewritten), whatever rows it
+// holds, and an added column whose default calls a pg_catalog function that runs a query or reads
+// a relation it is given (pgmigrate.QueryFunctions), which counts as volatile, are rewrites. So is
+// a table that holds a row before and after it and has a new file, but for one a truncate emptied
+// wherever the piece ran it (emptied). A new unique, primary-key or exclusion index of a relation
+// of the base needs the waiver too (newIndexRefusal), and so does a new stored expression or column
+// that depends on a counted function (tiedObjects), the expression or predicate of a marked build
+// the step recorded owed among them (owedBuildTies).
+func (r *addedRule) judgeEffect(ctx context.Context, q pgmigrate.Querier, check *pieceCheck, now activity, snapshot ruleSnapshot, reach func() (pieceReach, error)) (string, error) {
+	form, name := pieceForm(check.piece), check.migration.Name
+	for _, rewrite := range check.rewrites {
+		what := cmp.Or(rewrite.form, form)
+		if how := rewritten(check.before, snapshot, rewrite.table, rewrite.indexes); how != "" {
+			return fmt.Sprintf("%s runs %s, after which %s: %s", name, what, how, reviewedRoute), nil
 		}
-	}
-	newFile := func(oid int64) bool {
-		before, after := check.before.rels[oid], snapshot.rels[oid]
-		return before != nil && after != nil && before.filenode != after.filenode && after.filenode != 0
-	}
-	for _, oid := range check.rewrites {
-		tree := []int64{oid}
-		for i := 0; i < len(tree); i++ {
-			tree = append(tree, check.before.children[tree[i]]...)
-		}
-		for _, table := range tree {
-			if newFile(table) {
-				return fmt.Sprintf("%s runs %s, after which PostgreSQL holds %s in a new file, so it rewrote the table: %s", check.migration.Name, form, snapshot.rels[table].name, reviewedRoute), nil
-			}
-		}
-	}
-	for _, oid := range slices.Sorted(maps.Keys(check.before.rels)) {
-		before, after := check.before.rels[oid], snapshot.rels[oid]
-		if before.kind != "r" || after == nil || !before.own || !after.own || truncated[oid] {
+		if rewrite.column == "" {
 			continue
 		}
-		if newFile(oid) {
-			return fmt.Sprintf("%s runs %s, after which %s, which held a row before it and holds one after it, has a new file, so it rewrote the table: %s", check.migration.Name, form, after.name, reviewedRoute), nil
+		call, err := defaultQueryCall(ctx, q, rewrite.table, rewrite.column)
+		if err != nil {
+			return "", err
+		}
+		if call != "" {
+			return fmt.Sprintf("%s runs %s, whose default calls %s, a pg_catalog function that runs a query or reads a relation it is given, which counts as volatile, so the column rewrites the table: %s", name, what, call, reviewedRoute), nil
 		}
 	}
-	for _, key := range slices.Sorted(maps.Keys(snapshot.tied)) {
+	var emptied map[int64]bool
+	for _, oid := range slices.Sorted(maps.Keys(check.before.rels)) {
+		before, after := check.before.rels[oid], snapshot.rels[oid]
+		if before.kind != "r" || after == nil || !before.own || !after.own || !newFile(check.before, snapshot, oid) {
+			continue
+		}
+		if emptied == nil {
+			var err error
+			if emptied, err = emptiedTables(ctx, q, check, now, reach); err != nil {
+				return "", err
+			}
+		}
+		if !emptied[oid] {
+			return fmt.Sprintf("%s runs %s, after which %s, which held a row before it and holds one after it, has a new file, so it rewrote the table: %s", name, form, after.name, reviewedRoute), nil
+		}
+	}
+	if refusal := r.newIndexRefusal(check, snapshot, true); refusal != "" {
+		return refusal, nil
+	}
+	tied, err := owedBuildTies(ctx, q, check)
+	if err != nil {
+		return "", err
+	}
+	if tied == nil {
+		tied = snapshot.tied
+	}
+	for _, key := range slices.Sorted(maps.Keys(tied)) {
 		if _, held := check.before.tied[key]; !held {
-			return fmt.Sprintf("%s runs %s, after which %s, which PostgreSQL ties to a function outside pg_catalog or to one that runs a query or reads a relation given to it: %s", check.migration.Name, form, snapshot.tied[key], functionRoute), nil
+			return fmt.Sprintf("%s runs %s, after which %s, which PostgreSQL ties to a function outside pg_catalog or to one that runs a query or reads a relation given to it: %s", name, form, tied[key], functionRoute), nil
 		}
 	}
 	return "", nil
+}
+
+// newFile says whether the relation oid has, in after, another file than it had in before.
+func newFile(before, after ruleSnapshot, oid int64) bool {
+	was, is := before.rels[oid], after.rels[oid]
+	return was != nil && is != nil && was.filenode != is.filenode && is.filenode != 0
+}
+
+// rewritten says how PostgreSQL rewrote the table oid or a member of its tree, as before holds the
+// tree, between before and after: a table of the tree in a new file, or, where indexes, an index of
+// one in storage that no index of the tree had before; "" where it did neither.
+func rewritten(before, after ruleSnapshot, oid int64, indexes bool) string {
+	tree := []int64{oid}
+	for i := 0; i < len(tree); i++ {
+		tree = append(tree, before.children[tree[i]]...)
+	}
+	for _, table := range tree {
+		if newFile(before, after, table) {
+			return "PostgreSQL holds " + after.rels[table].name + " in a new file, so it rewrote the table"
+		}
+	}
+	if !indexes {
+		return ""
+	}
+	stored := map[int64]bool{}
+	for _, rel := range before.rels {
+		if rel.kind == "i" && slices.Contains(tree, rel.table) {
+			stored[rel.filenode] = true
+		}
+	}
+	for _, index := range slices.Sorted(maps.Keys(after.rels)) {
+		rel := after.rels[index]
+		if rel.kind == "i" && slices.Contains(tree, rel.table) && !stored[rel.filenode] {
+			return "PostgreSQL holds the index " + rel.name + " of " + after.rels[rel.table].name + " in new storage, so it rebuilt the index"
+		}
+	}
+	return ""
+}
+
+// defaultQueryCall is the first function of pgmigrate.QueryFunctions that the default of the
+// column of table, as PostgreSQL stores it (the funcid and opfuncid of pg_attrdef.adbin, since
+// pg_depend records no dependency on a pg_catalog function), calls, or "".
+func defaultQueryCall(ctx context.Context, q pgmigrate.Querier, table int64, column string) (string, error) {
+	var calls []string
+	err := q.QueryRow(ctx, `select array(select p.proname::text
+		from pg_attribute a
+		join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
+		cross join lateral regexp_matches(d.adbin::text, ':(funcid|opfuncid) ([0-9]+)', 'g') as m(match)
+		join pg_proc p on p.oid = (m.match)[2]::oid
+		where a.attrelid = $1 and a.attname = $2 and p.pronamespace = 'pg_catalog'::regnamespace and p.proname = any($3::text[])
+		order by 1)`, table, column, pgmigrate.QueryFunctions()).Scan(&calls)
+	if err != nil || len(calls) == 0 {
+		return "", err
+	}
+	return "pg_catalog." + calls[0], nil
+}
+
+// emptiedTables is each table a truncate empties that check's piece runs, at top level, in a body
+// or in a function it calls (its reach), or that a trigger function the catalog holds on a table
+// the piece wrote runs, with each function it calls; the written tables are those whose count of
+// rows written in the transaction (pg_stat_xact_user_tables) the piece moved. A body the rule cannot
+// follow empties nothing.
+func emptiedTables(ctx context.Context, q pgmigrate.Querier, check *pieceCheck, now activity, reach func() (pieceReach, error)) (map[int64]bool, error) {
+	reached, err := reach()
+	if err != nil {
+		return nil, err
+	}
+	statements := reached.statements
+	var written []int64
+	for oid, count := range now.writes {
+		if count != check.activity.writes[oid] {
+			written = append(written, oid)
+		}
+	}
+	if len(written) > 0 {
+		var names []string
+		if err := q.QueryRow(ctx, `select array(select distinct p.proname::text
+			from pg_trigger g join pg_proc p on p.oid = g.tgfoid
+			where not g.tgisinternal and g.tgrelid::int8 = any($1::int8[]) and p.pronamespace = 'public'::regnamespace)`, written).Scan(&names); err != nil {
+			return nil, fmt.Errorf("read the trigger functions of the tables %s wrote: %w", check.migration.Name, err)
+		}
+		calls := make([]pgmigrate.RelationName, len(names))
+		for i, name := range names {
+			calls[i] = pgmigrate.RelationName{Name: name}
+		}
+		var failed error
+		followed, err := pgmigrate.FollowCalls(calls, catalogDefine(ctx, q, &failed))
+		if failed != nil {
+			return nil, failed
+		}
+		if err == nil {
+			for _, f := range followed {
+				statements = append(statements, f.Statement)
+			}
+		}
+	}
+	emptied := map[int64]bool{}
+	for _, statement := range statements {
+		if s, ok := statement.(pgmigrate.Truncate); ok {
+			oid, err := resolve(ctx, q, s.Table)
+			if err != nil {
+				return nil, err
+			}
+			emptied[oid] = true
+		}
+	}
+	return emptied, nil
+}
+
+// newIndexRefusal refuses check's piece where a relation of the base holds, after it, an index with
+// storage that it did not hold before: where unique is false, one that is no key, which no waiver
+// admits, as a plain build of a table of the base; where unique is true, a unique, primary-key or
+// exclusion one, which needs the waiver. An attach, a partition of and a type change, which build a
+// table's indexes from the definitions the catalog holds, are judged by their kind and their
+// rewrite instead.
+func (r *addedRule) newIndexRefusal(check *pieceCheck, snapshot ruleSnapshot, unique bool) string {
+	for _, placed := range check.piece.Placed {
+		switch s := placed.Statement.(type) {
+		case pgmigrate.AttachPartition, pgmigrate.AlterColumnType:
+			return ""
+		case pgmigrate.CreateTable:
+			if s.PartitionOf != (pgmigrate.RelationName{}) {
+				return ""
+			}
+		}
+	}
+	for _, oid := range slices.Sorted(maps.Keys(snapshot.rels)) {
+		rel := snapshot.rels[oid]
+		if rel.kind != "i" || check.before.rels[oid] != nil || (rel.key != "") != unique || !r.counts(snapshot, rel.table) {
+			continue
+		}
+		switch rel.key {
+		case "":
+			return fmt.Sprintf("%s runs %s, after which %s, holds the new index %s, which no waiver admits: %s", check.migration.Name, pieceForm(check.piece), r.where(snapshot, rel.table), rel.name, markedBuildRoute)
+		case "unique":
+			return fmt.Sprintf("%s runs %s, after which %s, holds the new unique index %s: %s", check.migration.Name, pieceForm(check.piece), r.where(snapshot, rel.table), rel.name, uniqueBuildRoute)
+		default:
+			return fmt.Sprintf("%s runs %s, after which %s, holds the new %s index %s: %s", check.migration.Name, pieceForm(check.piece), r.where(snapshot, rel.table), rel.key, rel.name, reviewedRoute)
+		}
+	}
+	return ""
+}
+
+// owedBuildTies is what tiedObjects reads with the index of check's piece built, where the piece is
+// a marked build that the step recorded owed, so the catalog holds no index of its name after it:
+// the build without concurrently in a transaction the rule rolls back, so the expression and
+// predicate it would store are judged as where the step builds it. Nil for any other piece.
+func owedBuildTies(ctx context.Context, q pgmigrate.Querier, check *pieceCheck) (map[string]string, error) {
+	if !check.migration.NonTransactional {
+		return nil, nil
+	}
+	var build *pgmigrate.IndexBuildStatement
+	for _, placed := range check.piece.Placed {
+		if s, ok := placed.Statement.(pgmigrate.IndexBuildStatement); ok && !placed.InBody && s.Concurrent {
+			build = &s
+		}
+	}
+	if build == nil {
+		return nil, nil
+	}
+	if oid, err := resolve(ctx, q, build.Index); err != nil || oid != 0 {
+		return nil, err
+	}
+	conn, ok := q.(interface {
+		Begin(context.Context) (pgx.Tx, error)
+	})
+	if !ok {
+		return nil, fmt.Errorf("%s's marked build runs on a connection that opens no transaction, where the rule would build its index to read what it stores", check.migration.Name)
+	}
+	text, err := withoutConcurrently(check.piece.Text)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", check.migration.Name, err)
+	}
+	trial, err := conn.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin the trial build of %s: %w", build.Index.String(), err)
+	}
+	defer func() { _ = trial.Rollback(ctx) }()
+	if _, err := trial.Exec(ctx, text); err != nil {
+		return nil, fmt.Errorf("build %s without concurrently, in a transaction the rule rolls back, to read what its expression and predicate depend on: %w", build.Index.String(), err)
+	}
+	return readTied(ctx, trial)
+}
+
+// withoutConcurrently is text, a marked build, with its first concurrently left out, its tokens
+// joined by spaces.
+func withoutConcurrently(text string) (string, error) {
+	tokens, err := pgmigrate.SignificantTokens(text)
+	if err != nil {
+		return "", err
+	}
+	texts := make([]string, 0, len(tokens))
+	cut := false
+	for _, token := range tokens {
+		if !cut && token.Kind == pgmigrate.TokenWord && token.Value == "concurrently" {
+			cut = true
+			continue
+		}
+		texts = append(texts, token.Text)
+	}
+	return strings.Join(texts, " "), nil
 }
 
 // markedBuildBytes is the size the step compares with the bound for a marked build of table: one
@@ -721,7 +1020,8 @@ func resolve(ctx context.Context, q pgmigrate.Querier, n pgmigrate.RelationName)
 func readRelations(ctx context.Context, q pgmigrate.Querier) (ruleSnapshot, error) {
 	snapshot := ruleSnapshot{rels: map[int64]*ruleRelation{}, children: map[int64][]int64{}}
 	rows, err := q.Query(ctx, `select c.oid::int8, c.relname::text, c.relkind::text, c.relfilenode::int8, coalesce(x.indrelid::int8, 0),
-			array(select h.inhparent::int8 from pg_inherits h where h.inhrelid = c.oid order by h.inhseqno)
+			array(select h.inhparent::int8 from pg_inherits h where h.inhrelid = c.oid order by h.inhseqno),
+			case when x.indisprimary then 'primary key' when x.indisexclusion then 'exclusion' when x.indisunique then 'unique' else '' end
 		from pg_class c
 		join pg_namespace n on n.oid = c.relnamespace
 		left join pg_index x on x.indexrelid = c.oid
@@ -731,7 +1031,7 @@ func readRelations(ctx context.Context, q pgmigrate.Querier) (ruleSnapshot, erro
 	}
 	var oid int64
 	rel := ruleRelation{}
-	if _, err := pgx.ForEachRow(rows, []any{&oid, &rel.name, &rel.kind, &rel.filenode, &rel.table, &rel.parents}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&oid, &rel.name, &rel.kind, &rel.filenode, &rel.table, &rel.parents, &rel.key}, func() error {
 		read := rel
 		read.parents = slices.Clone(rel.parents)
 		snapshot.rels[oid] = &read
@@ -799,27 +1099,34 @@ func viewTables(ctx context.Context, q pgmigrate.Querier, oid int64) ([]int64, e
 }
 
 // readSnapshot reads the relations of public (readRelations) and each stored expression or column
-// that depends on a counted function (tiedObjects).
+// that depends on a counted function (readTied).
 func readSnapshot(ctx context.Context, q pgmigrate.Querier) (ruleSnapshot, error) {
 	snapshot, err := readRelations(ctx, q)
 	if err != nil {
 		return snapshot, err
 	}
-	snapshot.tied = map[string]string{}
+	snapshot.tied, err = readTied(ctx, q)
+	return snapshot, err
+}
+
+// readTied reads each stored expression or column that depends on a counted function
+// (tiedObjects), by its key, to what it is and what it depends on.
+func readTied(ctx context.Context, q pgmigrate.Querier) (map[string]string, error) {
+	tied := map[string]string{}
 	rows, err := q.Query(ctx, tiedObjects, pgmigrate.QueryFunctions())
 	if err != nil {
-		return snapshot, fmt.Errorf("read what the stored expressions depend on: %w", err)
+		return nil, fmt.Errorf("read what the stored expressions depend on: %w", err)
 	}
 	var key, what, on string
 	if _, err := pgx.ForEachRow(rows, []any{&key, &what, &on}, func() error {
-		if _, ok := snapshot.tied[key]; !ok {
-			snapshot.tied[key] = what + " depends on " + on
+		if _, ok := tied[key]; !ok {
+			tied[key] = what + " depends on " + on
 		}
 		return nil
 	}); err != nil {
-		return snapshot, fmt.Errorf("read what the stored expressions depend on: %w", err)
+		return nil, fmt.Errorf("read what the stored expressions depend on: %w", err)
 	}
-	return snapshot, nil
+	return tied, nil
 }
 
 // tiedObjects reads, for each default, constraint (an exclusion constraint's operators among its
@@ -887,19 +1194,33 @@ const tiedObjects = `with recursive edge(from_class, from_obj, to_class, to_obj)
 	order by s.key`
 
 // readActivity reads what the transaction q runs in has done to each table, each table's count of
-// sequential and index scans, and whether track_counts is on. It reads no relation of public.
+// sequential and index scans and of rows written, and the value of each pinned setting. It reads no
+// relation of public.
 func readActivity(ctx context.Context, q pgmigrate.Querier) (activity, error) {
-	read := activity{scans: map[int64]int64{}}
-	if err := q.QueryRow(ctx, "select current_setting('track_counts')::bool").Scan(&read.counting); err != nil {
-		return read, fmt.Errorf("read track_counts: %w", err)
+	read := activity{scans: map[int64]int64{}, writes: map[int64]int64{}, settings: map[string]string{}}
+	names := make([]string, len(pinnedSettings))
+	for i, pinned := range pinnedSettings {
+		names[i] = pinned.name
 	}
-	rows, err := q.Query(ctx, "select relid::int8, coalesce(seq_scan, 0) + coalesce(idx_scan, 0) from pg_stat_xact_user_tables")
+	rows, err := q.Query(ctx, "select name::text, setting::text from pg_settings where name = any($1::text[])", names)
+	if err != nil {
+		return read, fmt.Errorf("read the pinned settings: %w", err)
+	}
+	var name, setting string
+	if _, err := pgx.ForEachRow(rows, []any{&name, &setting}, func() error {
+		read.settings[name] = setting
+		return nil
+	}); err != nil {
+		return read, fmt.Errorf("read the pinned settings: %w", err)
+	}
+	rows, err = q.Query(ctx, `select relid::int8, coalesce(seq_scan, 0) + coalesce(idx_scan, 0), n_tup_ins + n_tup_upd + n_tup_del
+		from pg_stat_xact_user_tables`)
 	if err != nil {
 		return read, fmt.Errorf("read the scans of the transaction: %w", err)
 	}
-	var oid, count int64
-	if _, err := pgx.ForEachRow(rows, []any{&oid, &count}, func() error {
-		read.scans[oid] = count
+	var oid, scans, writes int64
+	if _, err := pgx.ForEachRow(rows, []any{&oid, &scans, &writes}, func() error {
+		read.scans[oid], read.writes[oid] = scans, writes
 		return nil
 	}); err != nil {
 		return read, fmt.Errorf("read the scans of the transaction: %w", err)
@@ -907,29 +1228,16 @@ func readActivity(ctx context.Context, q pgmigrate.Querier) (activity, error) {
 	return read, nil
 }
 
-// setsTrackCounts says whether piece sets track_counts: its text names the setting, or a function
-// of public it calls does, in its body or its own set option, as the catalog holds it.
-func setsTrackCounts(ctx context.Context, q pgmigrate.Querier, piece pgmigrate.Piece) (bool, error) {
-	if strings.Contains(strings.ToLower(piece.Text), "track_counts") {
-		return true, nil
-	}
-	var called []string
-	for _, call := range piece.Calls {
-		if call.Known() && call.Schema == "" {
-			called = append(called, call.Name)
+// movedSetting says which pinned setting after holds at another value than its pin and than before
+// held, as a refusal says it, or "" where none does: the zero before asks whether any setting
+// differs from its pin.
+func movedSetting(before, after activity) string {
+	for _, pinned := range pinnedSettings {
+		if value := after.settings[pinned.name]; value != pinned.value && value != before.settings[pinned.name] {
+			return fmt.Sprintf("%s is %q where CI pins it to %s", pinned.name, value, pinned.value)
 		}
 	}
-	if len(called) == 0 {
-		return false, nil
-	}
-	var sets bool
-	err := q.QueryRow(ctx, `select exists (select from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-		where n.nspname = 'public' and p.proname = any($1::text[])
-			and (p.prosrc ilike '%track_counts%' or array_to_string(p.proconfig, ' ') ilike '%track_counts%'))`, called).Scan(&sets)
-	if err != nil {
-		return false, fmt.Errorf("read whether a called function sets track_counts: %w", err)
-	}
-	return sets, nil
+	return ""
 }
 
 // buildForm writes s as a refusal names it, on table: create [unique] index [name] on [only] table.
@@ -939,7 +1247,7 @@ func buildForm(s pgmigrate.IndexBuildStatement, table string) string {
 		form = "create unique index"
 	}
 	if s.Index.Known() || s.Index.Placeholder != "" {
-		form += " " + writtenName(s.Index)
+		form += " " + s.Index.String()
 	}
 	if s.Only {
 		return form + " on only " + table
@@ -952,7 +1260,7 @@ func buildForm(s pgmigrate.IndexBuildStatement, table string) string {
 func pieceForm(piece pgmigrate.Piece) string {
 	for _, placed := range piece.Placed {
 		if s, ok := placed.Statement.(pgmigrate.IndexBuildStatement); ok && !placed.InBody {
-			return buildForm(s, writtenName(s.Table))
+			return buildForm(s, s.Table.String())
 		}
 	}
 	text := strings.Join(strings.Fields(piece.Text), " ")
@@ -960,18 +1268,6 @@ func pieceForm(piece pgmigrate.Piece) string {
 		text = text[:80] + "…"
 	}
 	return strconv.Quote(text)
-}
-
-// writtenName is n as a statement writes it: its placeholder, or its name with the schema it
-// writes.
-func writtenName(n pgmigrate.RelationName) string {
-	switch {
-	case n.Placeholder != "":
-		return n.Placeholder
-	case n.Schema != "":
-		return n.Schema + "." + n.Name
-	}
-	return n.Name
 }
 
 // prefixed is s after prefix, or "" where s is empty.
@@ -1008,7 +1304,7 @@ func runAdded(t *testing.T, ctx context.Context, store *Store, head []pgmigrate.
 			added = append(added, migration)
 		}
 	}
-	rule, err := newAddedRule(ctx, store, head)
+	rule, err := newAddedRule(ctx, store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1074,19 +1370,28 @@ func seededBase(t *testing.T, ctx context.Context, base fs.FS, admitted pgmigrat
 	t.Helper()
 	store := openEmptyTestStore(t)
 	store.admitted = admitted
-	migrated, seeded := migrateAndSeed(t, ctx, store, base)
+	_, migrated, seeded := migrateAndSeed(t, ctx, store, base)
 	return store, migrated, seeded
 }
 
-// migrateAndSeed migrates store's database through base's migrations by the runner, then writes a
-// row into every table (seedEveryTable), and answers the time each took.
-func migrateAndSeed(t *testing.T, ctx context.Context, store *Store, base fs.FS) (time.Duration, time.Duration) {
+// migrateAndSeed migrates store's database through base's migrations by the runner, with madeKeys
+// reading which statement made each key, then writes a row into every table (seedEveryTable), and
+// answers each key that holds its key for sure, by oid, with the statement that made it, and the
+// time the migration and the seed took.
+func migrateAndSeed(t *testing.T, ctx context.Context, store *Store, base fs.FS) (map[uint32]string, time.Duration, time.Duration) {
 	t.Helper()
 	start := time.Now()
+	keys := &madeKeys{}
+	store.statementCheck = keys
 	if err := store.migrate(ctx, base); err != nil {
 		t.Fatalf("migrate the database through the base: %v", err)
 	}
+	store.statementCheck = nil
 	migrated := time.Since(start)
+	made, err := keys.keys(ctx, store.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
 	conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatalf("connect to seed the database: %v", err)
@@ -1097,18 +1402,20 @@ func migrateAndSeed(t *testing.T, ctx context.Context, store *Store, base fs.FS)
 	if seeded != nil {
 		t.Fatalf("seed the database migrated through the base: %v", seeded)
 	}
-	return migrated, time.Since(start)
+	return made, migrated, time.Since(start)
 }
 
 // seededTemplate is a template database of this test binary: a set migrated by the runner from an
-// empty database at the store's real bound and seeded (migrateAndSeed), closed to connections, and
-// the time its migration and its seed took. It is made once per binary for each set, by the first
-// test that asks, and dropped with the template ladder's (migratedTemplates.dropAll), since the
-// tests that copy it outlive the one that made it.
+// empty database at the store's real bound and seeded (migrateAndSeed), closed to connections, each
+// key of it that holds its key for sure, by oid, with the statement that made it (madeKeys; a
+// file_copy clone keeps the oids), and the time its migration and its seed took. It is made once
+// per binary for each set, by the first test that asks, and dropped with the template ladder's
+// (migratedTemplates.dropAll), since the tests that copy it outlive the one that made it.
 type seededTemplate struct {
 	built    chan struct{}
 	failed   bool
 	name     string
+	made     map[uint32]string
 	migrated time.Duration
 	seeded   time.Duration
 }
@@ -1148,7 +1455,7 @@ func seededTemplateOf(t *testing.T, key string, set fs.FS) seededTemplate {
 		t.Fatalf("open the seeded template of %s: %v", key, err)
 	}
 	defer store.Pool.Close()
-	template.migrated, template.seeded = migrateAndSeed(t, ctx, store, set)
+	template.made, template.migrated, template.seeded = migrateAndSeed(t, ctx, store, set)
 	store.Pool.Close()
 	adminExec(t, admin, "alter database "+template.name+" with allow_connections false")
 	template.failed = false
@@ -1163,12 +1470,11 @@ func seededChangeBaseTemplate(t *testing.T) seededTemplate {
 	return seededTemplateOf(t, "the change base", migrationSubset(t, base, func(int) bool { return true }))
 }
 
-// seededEmbeddedTemplate is the name of the seeded template of the embedded set. Each marked build
-// stands, since the runner built it on a small table, and index_build_declarations holds the
-// step's rows.
-func seededEmbeddedTemplate(t *testing.T) string {
+// seededEmbeddedTemplate is the seeded template of the embedded set. Each marked build stands,
+// since the runner built it on a small table, and index_build_declarations holds the step's rows.
+func seededEmbeddedTemplate(t *testing.T) seededTemplate {
 	t.Helper()
-	return seededTemplateOf(t, "the embedded set", migrationFiles).name
+	return seededTemplateOf(t, "the embedded set", migrationFiles)
 }
 
 // TestAddedMigrationsPassTheRuleOverTheChangeBase holds the migrations the run's head adds to its
@@ -1287,20 +1593,40 @@ func requireAddedRow(t *testing.T, admin url.URL, base fixtureBase, row addedRow
 	}
 }
 
-// countingSettings are the startup parameters of each connection a run of the target applies
-// through, the runner's own included, which a discard all or a reset keeps: partition pruning and
-// constraint exclusion off, so each partition and child a statement reads is scanned, and no
-// parallel worker, whose scans another backend counts. The statement reader refuses every change
-// of them at any size. track_counts, which only a superuser sets, is the server's, on by default:
-// the rule reads it after each statement and counts every table the statement writes where it is
-// off (fill).
-var countingSettings = []string{"enable_partition_pruning=off", "constraint_exclusion=off", "max_parallel_workers_per_gather=0", "debug_parallel_query=off"}
+// pinnedSetting is a setting each statement of a run of the target runs under, with its value: one
+// that is a startup parameter of each connection the run applies through, the runner's own
+// included, which a discard all or a reset keeps, or the server's own.
+type pinnedSetting struct {
+	name, value string
+	startup     bool
+}
+
+// pinnedSettings hold the scans of each statement in the transaction's counts: partition pruning
+// and constraint exclusion off, so each partition and child a statement reads is scanned, no
+// parallel worker, whose scans another backend counts, and track_counts on, which only a superuser
+// sets, so it is the server's, on by default. The statement reader refuses at any size each form
+// that sets one of them that it can see; a query a pg_catalog function runs from a value, or a
+// write through a view of pg_settings, can set one too, so the rule reads them all after each
+// statement and refuses one after which a setting differs from its pin (movedSetting).
+var pinnedSettings = []pinnedSetting{
+	{name: "enable_partition_pruning", value: "off", startup: true},
+	{name: "constraint_exclusion", value: "off", startup: true},
+	{name: "max_parallel_workers_per_gather", value: "0", startup: true},
+	{name: "debug_parallel_query", value: "off", startup: true},
+	{name: "track_counts", value: "on"},
+}
 
 // openCountingCopy is a store on a copy of template under a name of the test's own, each of whose
-// connections starts with countingSettings.
+// connections starts with the startup parameters of pinnedSettings.
 func openCountingCopy(t *testing.T, admin url.URL, template string) *Store {
 	t.Helper()
-	store, err := Open(context.Background(), testdb.DatabaseOn(t, admin.String(), template, "dispatch_test", countingSettings...))
+	var startup []string
+	for _, pinned := range pinnedSettings {
+		if pinned.startup {
+			startup = append(startup, pinned.name+"="+pinned.value)
+		}
+	}
+	store, err := Open(context.Background(), testdb.DatabaseOn(t, admin.String(), template, "dispatch_test", startup...))
 	if err != nil {
 		t.Fatalf("open the copy of %s: %v", template, err)
 	}

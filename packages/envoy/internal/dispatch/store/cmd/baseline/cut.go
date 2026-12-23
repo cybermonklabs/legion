@@ -376,11 +376,12 @@ func recomputeVarying(ctx context.Context, databaseURL string, varying map[colum
 }
 
 // clusterInKeyOrder rewrites each table of the database databaseURL names that has a primary key,
-// each partition among them and never a partitioned parent, in its key's order, and clears the
-// mark that leaves on its index, which pg_dump would write as CLUSTER ON and no replay holds:
-// pg_dump writes a table's rows in its heap's order, which a replay's updates leave in no fixed
-// order, and Postgres refuses to clear a mark on a partitioned parent. It refuses a database in
-// which any index is still marked clustered.
+// each partition among them and never a partitioned parent or one of the runner's own tables
+// (runnerTables), which the dump leaves out, in its key's order, and clears the mark that leaves on
+// its index, which pg_dump would write as CLUSTER ON and no replay holds: pg_dump writes a table's
+// rows in its heap's order, which a replay's updates leave in no fixed order, and Postgres refuses
+// to clear a mark on a partitioned parent. It refuses a database in which any index is still marked
+// clustered.
 func clusterInKeyOrder(ctx context.Context, databaseURL string) error {
 	conn, err := connect(ctx, databaseURL)
 	if err != nil {
@@ -392,9 +393,9 @@ func clusterInKeyOrder(ctx context.Context, databaseURL string) error {
 		join pg_index x on x.indrelid = c.oid and x.indisprimary
 		join pg_class i on i.oid = x.indexrelid
 		where c.relkind = 'r' and n.nspname <> 'information_schema' and n.nspname !~ '^pg_'
-			and not (n.nspname = 'public' and c.relname = 'schema_migrations')
+			and not (n.nspname = 'public' and c.relname = any($1))
 			and not exists (select from pg_depend e where e.classid = 'pg_class'::regclass and e.objid = c.oid and e.deptype = 'e')
-		order by 1`)
+		order by 1`, runnerTables)
 	if err != nil {
 		return fmt.Errorf("list the keyed tables: %w", err)
 	}

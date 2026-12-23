@@ -13,15 +13,29 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg"
 )
 
+// placedOf is each statement of sql as ReadPieces reads it, piece after piece; a piece the reader
+// cannot read fails the test.
+func placedOf(t *testing.T, sql string) []Placed {
+	t.Helper()
+	reading, err := ReadPieces(sql)
+	if err != nil {
+		t.Fatalf("ReadPieces(%q): %v", shortSQL(sql), err)
+	}
+	var placed []Placed
+	for _, piece := range reading.Pieces {
+		if piece.Err != nil {
+			t.Fatalf("ReadPieces(%q) reads %q: %v", shortSQL(sql), shortSQL(piece.Text), piece.Err)
+		}
+		placed = append(placed, piece.Placed...)
+	}
+	return placed
+}
+
 // refusalsOf is the refusal of each statement of sql that AnySizeRefusal refuses, in order.
 func refusalsOf(t *testing.T, sql string) []string {
 	t.Helper()
-	placed, _, err := ReadPlaced(sql)
-	if err != nil {
-		t.Fatalf("ReadPlaced(%q): %v", shortSQL(sql), err)
-	}
 	var refusals []string
-	for _, p := range placed {
+	for _, p := range placedOf(t, sql) {
 		if refusal := AnySizeRefusal(p); refusal != "" {
 			refusals = append(refusals, refusal)
 		}
@@ -29,9 +43,9 @@ func refusalsOf(t *testing.T, sql string) []string {
 	return refusals
 }
 
-// Each form "What the guard refuses at any size" lists is refused with its rule and its fix, and
-// each data statement of a body, a role's statement and a statement that changes no guarded
-// setting passes.
+// Each form refused at any size (store/README.md, "Migration guardrails") is refused with its rule
+// and its fix, and each data statement of a body, a role's statement and a statement that changes
+// no guarded setting passes.
 func TestAnySizeRefusalRefusesEachForm(t *testing.T) {
 	t.Parallel()
 	inDo := func(body string) string { return "do $$ " + body + " $$" }
@@ -164,6 +178,24 @@ func TestAnySizeRefusalRefusesEachForm(t *testing.T) {
 		{"create function f() returns int language sql set max_parallel_workers_per_gather = 0 as 'select 1'", "a function's own set option of max_parallel_workers_per_gather"},
 		{"alter function f() set enable_partition_pruning = off", "a function's own set option of enable_partition_pruning"},
 		{"alter routine f() reset track_counts", "a function's own set option of track_counts"},
+		{inDo("declare dispatch_measure_z record; begin perform 1; end"), "declares or assigns dispatch_measure_z, a name that bears the prefix of the measure's aliases and columns"},
+		{function("declare n int; begin for dispatch_measure_i in 1..2 loop n := dispatch_measure_i; end loop; end"), "declares or assigns dispatch_measure_i"},
+		{inDo("declare r record; begin <<b>> declare \"dispatch_measure_refuse\" boolean := false; begin perform 1; end; end"), "declares or assigns dispatch_measure_refuse"},
+		{inDo("declare x int; begin dispatch_measure_x := 1; end"), "declares or assigns dispatch_measure_x"},
+		{"do $$\n#variable_conflict use_variable\nbegin perform 1; end $$", "a #variable_conflict directive"},
+		{"create function f() returns void language plpgsql as $f$ #variable_conflict use_column\nbegin perform 1; end $f$", "a #variable_conflict directive"},
+		{"select set_config('plpgsql.variable_conflict', 'use_variable', true)", "a set_config of plpgsql.variable_conflict"},
+		{inDo("begin perform pg_catalog.set_config('PLPGSQL.variable_conflict', 'use_variable', true); end"), "a set_config of plpgsql.variable_conflict"},
+		{"set plpgsql.variable_conflict = use_variable", "a set of plpgsql.variable_conflict"},
+		{"set local plpgsql.variable_conflict to use_column", "a set local of plpgsql.variable_conflict"},
+		{"reset plpgsql.variable_conflict", "a reset of plpgsql.variable_conflict"},
+		{"alter role r set plpgsql.variable_conflict = use_variable", "an alter role … set of plpgsql.variable_conflict"},
+		{"alter database d set plpgsql.variable_conflict = use_variable", "an alter database … set of plpgsql.variable_conflict"},
+		{"alter function f() set plpgsql.variable_conflict = use_variable", "a function's own set option of plpgsql.variable_conflict"},
+		{"create function f() returns int language sql set plpgsql.variable_conflict = use_variable as 'select 1'", "a function's own set option of plpgsql.variable_conflict"},
+		{"set plpgsql.variable_conflicts = use_variable", "of a setting its text does not name as one plain name"},
+		{"do $$\n#print_strict_params on\nbegin perform 1; end $$", ""},
+		{inDo("declare measure_z record; begin perform 1 from dispatch_measures; end"), ""},
 		{"create materialized view m as select 1", "does not classify"},
 		{"create function public.format(text, integer) returns text language sql as 'select 1'", "last name of a pg_catalog function or type"},
 		{"create type text as enum ('a')", "last name of a pg_catalog function or type"},
@@ -220,8 +252,9 @@ func TestAnySizeRefusalRefusesEachForm(t *testing.T) {
 	}
 }
 
-// Over Dispatch's embedded set, AnySizeRefusal meets a rule only in the landed texts the spec
-// lists, which the guard and Dispatch's added_migrations_test admit by their checksum.
+// Over Dispatch's embedded set, AnySizeRefusal meets a rule only in the landed texts that
+// store.AdmittedAnySize admits as written, which the guard and Dispatch's added_migrations_test
+// admit by their checksum.
 func TestAnySizeRefusalMeetsOnlyTheListedLandedTexts(t *testing.T) {
 	t.Parallel()
 	listed := []string{"0043", "0044", "20261220063613", "20261221081300", "20261221081302"}
@@ -281,26 +314,31 @@ func TestAnySizeCatalogNamesAreTheTestServers(t *testing.T) {
 	}
 }
 
-// Each function RunsQuery names is a pg_catalog function of the test server.
+// Each function QueryFunctions names is a pg_catalog function of the test server, and the
+// sequence functions that write only their sequence are none of them.
 func TestAnySizeQueryFunctionsAreTheTestServers(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	conn := connect(t, ctx, testpg.URL(t))
+	names := QueryFunctions()
 	var held []string
-	if err := conn.QueryRow(ctx, `select coalesce(array_agg(distinct proname::text), '{}') from pg_proc
-		where pronamespace = 'pg_catalog'::regnamespace and proname = any($1)`, slices.Sorted(maps.Keys(queryFunctions))).Scan(&held); err != nil {
+	if err := conn.QueryRow(ctx, `select coalesce(array_agg(distinct proname::text collate "C" order by proname::text collate "C"), '{}') from pg_proc
+		where pronamespace = 'pg_catalog'::regnamespace and proname = any($1)`, names).Scan(&held); err != nil {
 		t.Fatal(err)
 	}
-	for name := range queryFunctions {
-		if !slices.Contains(held, name) || !RunsQuery(name) {
-			t.Errorf("%s is no pg_catalog function of the server, or RunsQuery does not name it", name)
+	if !slices.Equal(held, names) {
+		t.Errorf("QueryFunctions names %q, of which the server's pg_catalog holds %q", names, held)
+	}
+	for _, sequence := range []string{"nextval", "currval", "setval"} {
+		if queryFunctions[sequence] {
+			t.Errorf("QueryFunctions names %s, which writes only its sequence", sequence)
 		}
 	}
 }
 
-// ReadPlaced places each statement of a do body, of a defined function's body and of an execute's
+// ReadPieces places each statement of a do body, of a defined function's body and of an execute's
 // format template, a body of a language the reader does not read among them. At is where the
-// statement that runs it starts in the text: the statement itself at top level and, at its own
+// statement that runs it starts in its piece: the statement itself at top level and, at its own
 // nesting, in a do body written in a dollar quote, a label's for its loop, and the execute's
 // statement for a template's; and -1 in a function's body and in a body written in a '…' or E'…'
 // literal. ValueArgs says that each argument of a template's format call is a declared variable
@@ -308,7 +346,7 @@ func TestAnySizeQueryFunctionsAreTheTestServers(t *testing.T) {
 // or an undeclared name; Using that the template's execute has a using clause, after an into or
 // in a for loop too; and Handled that a block with an exception clause holds the statement, in a
 // handler or a nested block too.
-func TestReadPlacedPlacesBodiesAndTemplates(t *testing.T) {
+func TestReadPiecesPlacesBodiesAndTemplates(t *testing.T) {
 	t.Parallel()
 	// at is the text that starts at the statement's At, "" where At is -1.
 	type place struct {
@@ -371,32 +409,42 @@ func TestReadPlacedPlacesBodiesAndTemplates(t *testing.T) {
 	} {
 		t.Run(row.sql, func(t *testing.T) {
 			t.Parallel()
-			placed, _, err := ReadPlaced(row.sql)
+			reading, err := ReadPieces(row.sql)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(placed) != len(row.want) {
-				t.Fatalf("ReadPlaced(%q) gives %d statements (%#v), want %d", row.sql, len(placed), placed, len(row.want))
+			type inPiece struct {
+				placed Placed
+				text   string
 			}
-			for i, p := range placed {
-				want := row.want[i]
-				at := "at -1"
-				if p.At >= 0 && p.At <= len(row.sql) {
-					at = "at " + strconv.Quote(row.sql[p.At:])
+			var placed []inPiece
+			for _, piece := range reading.Pieces {
+				if piece.Err != nil {
+					t.Fatal(piece.Err)
 				}
-				placedAt := p.At == -1 && want.at == "" || want.at != "" && p.At >= 0 && strings.HasPrefix(row.sql[p.At:], want.at)
+				for _, p := range piece.Placed {
+					placed = append(placed, inPiece{p, piece.Text})
+				}
+			}
+			if len(placed) != len(row.want) {
+				t.Fatalf("ReadPieces(%q) gives %d statements (%#v), want %d", row.sql, len(placed), placed, len(row.want))
+			}
+			for i, in := range placed {
+				p, want := in.placed, row.want[i]
+				at := "at -1"
+				if p.At >= 0 && p.At <= len(in.text) {
+					at = "at " + strconv.Quote(in.text[p.At:])
+				}
+				placedAt := p.At == -1 && want.at == "" || want.at != "" && p.At >= 0 && p.At <= len(in.text) && strings.HasPrefix(in.text[p.At:], want.at)
 				if p.InBody != want.inBody || p.Template != want.template || p.ValueArgs != want.valueArgs || p.Using != want.using || p.Handled != want.handled || !placedAt {
-					t.Errorf("ReadPlaced(%q)'s statement %d is %#v %s; want %+v", row.sql, i, p, at, want)
+					t.Errorf("ReadPieces(%q)'s statement %d is %#v %s; want %+v", row.sql, i, p, at, want)
 				}
 			}
 		})
 	}
 	t.Run("a body of a language the reader does not read is refused", func(t *testing.T) {
 		t.Parallel()
-		placed, _, err := ReadPlaced("create function f() returns void language plpython3u as $$ pass $$")
-		if err != nil {
-			t.Fatal(err)
-		}
+		placed := placedOf(t, "create function f() returns void language plpython3u as $$ pass $$")
 		if _, ok := placed[len(placed)-1].Statement.(DynamicSQL); !ok || AnySizeRefusal(placed[len(placed)-1]) == "" {
 			t.Fatalf("the plpython3u body reads as %#v, which AnySizeRefusal admits", placed)
 		}
@@ -421,10 +469,7 @@ func TestBodyDDLLiftsATemplateOnlyWhereItsNamesAreLiteral(t *testing.T) {
 	} {
 		t.Run(row.sql, func(t *testing.T) {
 			t.Parallel()
-			placed, _, err := ReadPlaced(row.sql)
-			if err != nil {
-				t.Fatal(err)
-			}
+			placed := placedOf(t, row.sql)
 			lifted := slices.ContainsFunc(placed, BodyDDL)
 			if lifted != row.lift {
 				t.Errorf("BodyDDL lifts a statement of %q: %t, want %t (%#v)", row.sql, lifted, row.lift, placed)
@@ -471,9 +516,9 @@ func TestReadStatementsSplitsStatementTexts(t *testing.T) {
 }
 
 // ReadPieces reads each piece of every Dispatch migration, and of a do body whose measure offsets
-// count in the piece, as ReadPlaced reads that piece's text alone, from one lexing of the whole
-// text, and its checksum is TokenChecksum's; a text the lexer refuses is its error.
-func TestReadPiecesReadsEachPieceAsReadPlacedReadsItAlone(t *testing.T) {
+// count in the piece, from one lexing of the whole text, as it reads that piece's text alone, and
+// its checksum is TokenChecksum's; a text the lexer refuses is its error.
+func TestReadPiecesReadsEachPieceAsItsTextAlone(t *testing.T) {
 	t.Parallel()
 	texts := dispatchMigrations(t)
 	texts["body"] = "create table ib_p (c int);\ndo $$ begin if true then alter table ib_p add constraint k check (c > 0); end if; end $$;\n"
@@ -491,10 +536,14 @@ func TestReadPiecesReadsEachPieceAsReadPlacedReadsItAlone(t *testing.T) {
 			t.Fatalf("%s: ReadPieces gives %d pieces, StatementTexts %d", name, len(reading.Pieces), len(pieces))
 		}
 		for i, text := range pieces {
-			placed, calls, err := ReadPlaced(text)
 			got := reading.Pieces[i]
-			if got.Text != text || fmt.Sprint(got.Err) != fmt.Sprint(err) || !reflect.DeepEqual(got.Placed, placed) || !reflect.DeepEqual(got.Calls, calls) {
-				t.Errorf("%s piece %d: ReadPieces reads %q as %+v, %v, %v; ReadPlaced as %+v, %v, %v", name, i, text, got.Placed, got.Calls, got.Err, placed, calls, err)
+			alone, err := ReadPieces(text)
+			if err != nil || len(alone.Pieces) != 1 {
+				t.Fatalf("%s piece %d: ReadPieces of %q alone gives %d pieces, %v; want one", name, i, text, len(alone.Pieces), err)
+			}
+			want := alone.Pieces[0]
+			if got.Text != text || sql[got.Start:got.End] != text || fmt.Sprint(got.Err) != fmt.Sprint(want.Err) || !reflect.DeepEqual(got.Placed, want.Placed) || !reflect.DeepEqual(got.Calls, want.Calls) {
+				t.Errorf("%s piece %d: ReadPieces reads %q as %+v, %v, %v; alone as %+v, %v, %v", name, i, text, got.Placed, got.Calls, got.Err, want.Placed, want.Calls, want.Err)
 			}
 		}
 	}
@@ -503,8 +552,9 @@ func TestReadPiecesReadsEachPieceAsReadPlacedReadsItAlone(t *testing.T) {
 	}
 }
 
-// The reader fills CreateTable.PartitionOf and Inherits, and DML.Writes, of insert … select,
-// update, create table … as and select … into, as libpg_query's tree reads them.
+// The reader fills CreateTable.PartitionOf and Inherits, and DML.Writes and Conflicts, of insert …
+// select, insert … on conflict, update, create table … as and select … into, as libpg_query's
+// tree reads them, a body's and a template's on conflict included.
 func TestReadStatementsReadsWritesAndParents(t *testing.T) {
 	t.Parallel()
 	name := func(n string) RelationName { return RelationName{Name: n} }
@@ -528,6 +578,25 @@ func TestReadStatementsReadsWritesAndParents(t *testing.T) {
 		{"delete from t using u where u.id = t.id", []Statement{DML{Writes: []RelationName{name("t")}}}},
 		{"insert into t select * from generate_series(1, 10) g", []Statement{DML{Writes: []RelationName{name("t")}}}},
 		{"select * from big", []Statement{DML{}}},
+		{"insert into t select * from f() with ordinality as g(a, n) on conflict (k) do nothing", []Statement{
+			DML{Writes: []RelationName{name("t")}, Conflicts: []Conflict{{Table: name("t"), Target: "(k)"}}}}},
+		{"insert into t values (1) on conflict do nothing", []Statement{
+			DML{Writes: []RelationName{name("t")}, Conflicts: []Conflict{{Table: name("t")}}}}},
+		{"insert into public.t as x values (1) on conflict on constraint t_k do update set c = 1", []Statement{
+			DML{Writes: []RelationName{name("t")}, Conflicts: []Conflict{{Table: name("t"), Target: "on constraint t_k"}}}}},
+		{"insert into t values (1) on conflict (lower(k), \"K\") where k is not null do nothing", []Statement{
+			DML{Writes: []RelationName{name("t")}, Conflicts: []Conflict{{Table: name("t"), Target: "(lower(k), \"K\") where k is not null"}}}}},
+		{"with w as (insert into u values (1) on conflict (k) do nothing returning *) insert into t select * from w on conflict (j) do nothing", []Statement{
+			DML{Writes: []RelationName{name("u"), name("t")}, Conflicts: []Conflict{{Table: name("u"), Target: "(k)"}, {Table: name("t"), Target: "(j)"}}}}},
+		{"do E'begin insert into t values (1) on conflict (k) do nothing; end'", []Statement{
+			DML{Writes: []RelationName{name("t")}, Conflicts: []Conflict{{Table: name("t"), Target: "(k)"}}}}},
+		{"do $$ begin execute format(E'insert into t values (1) on conflict (k) do nothing'); end $$", []Statement{
+			DML{Writes: []RelationName{name("t")}, Conflicts: []Conflict{{Table: name("t"), Target: "(k)"}}}}},
+		{"do $$ begin execute format('insert into %I values (1) on conflict (%I) do nothing', 't', 'k'); end $$", []Statement{
+			DML{Writes: []RelationName{{Placeholder: "%I"}}, Conflicts: []Conflict{{Table: RelationName{Placeholder: "%I"}, Target: "(" + templatePlaceholder("%I") + ")"}}}}},
+		{"create function f() returns trigger language plpgsql as $f$ begin insert into t values (new.k) on conflict (k) do nothing; return new; end $f$", []Statement{
+			CreateFunction{Name: name("f"), Language: "plpgsql", Body: " begin insert into t values (new.k) on conflict (k) do nothing; return new; end "},
+			DML{Writes: []RelationName{name("t")}, Conflicts: []Conflict{{Table: name("t"), Target: "(k)"}}}}},
 	} {
 		t.Run(row.sql, func(t *testing.T) {
 			t.Parallel()
@@ -566,7 +635,6 @@ func TestReadInPartReadsEachFormWholeOrSaysWhy(t *testing.T) {
 		{sql: "alter table t alter column c set default 1 + 2"},
 		{sql: "create index concurrently if not exists x on only t using btree (c) include (d) nulls not distinct with (fillfactor = 90) tablespace pg_default where c > 0"},
 		{sql: "create table c partition of p for values from (1) to (2) partition by list (x)"},
-		{sql: "insert into t select * from a join b using (id) left join lateral (select 1) l on true where true"},
 		{sql: "alter table t add column c int default 1 frobnicate", partial: true},
 		{sql: "alter table t add column c int generated always as identity frobnicate", partial: true},
 		{sql: "alter table t alter column c type int frobnicate", partial: true},
@@ -576,8 +644,7 @@ func TestReadInPartReadsEachFormWholeOrSaysWhy(t *testing.T) {
 		{sql: "alter table t drop column c frobnicate", partial: true},
 		{sql: "create index concurrently x on t (c) frobnicate", partial: true},
 		{sql: "create table t (c int) frobnicate", partial: true},
-		{sql: "insert into t select * from only (t2)", partial: true},
-		{sql: "insert into t select * from t2 a b", partial: true},
+		{sql: "create table t2 as execute p", partial: true},
 	} {
 		t.Run(row.sql, func(t *testing.T) {
 			t.Parallel()

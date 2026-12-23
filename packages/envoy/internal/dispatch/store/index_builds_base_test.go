@@ -144,10 +144,16 @@ func TestMigrateAndMigrateThroughApplyTheStoresOwnSet(t *testing.T) {
 	}
 }
 
-// tableBytes reads an ordinary table as pg_total_relation_size does, its indexes counted, by its
-// name as a migration writes it, qualified or not, and as pgx.Identifier writes it; a name that
-// resolves to no relation reads 0.
-func TestTableBytesReadsAnOrdinaryTable(t *testing.T) {
+// tableBytes is tableSize's size of table, for the tests that read only a table's size.
+func tableBytes(ctx context.Context, q pgmigrate.Querier, table string) (int64, error) {
+	bytes, _, err := tableSize(ctx, q, table)
+	return bytes, err
+}
+
+// tableSize reads an ordinary table as pg_total_relation_size does, its indexes counted, with its
+// relkind r, by its name as a migration writes it, qualified or not, and as pgx.Identifier writes
+// it; a name that resolves to no relation reads 0 and no relkind.
+func TestTableSizeReadsAnOrdinaryTable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s := openEmptyTestStore(t)
@@ -168,19 +174,20 @@ func TestTableBytesReadsAnOrdinaryTable(t *testing.T) {
 		t.Fatalf("measured_plain's total size %d is not past its heap's %d; want its indexes counted", want, heap)
 	}
 	for _, name := range []string{"measured_plain", "public.measured_plain", pgx.Identifier{"public", "measured_plain"}.Sanitize()} {
-		if got, err := tableBytes(ctx, s.Pool, name); err != nil || got != want {
-			t.Errorf("tableBytes(%s) = %d, %v; want pg_total_relation_size's %d", name, got, err, want)
+		if got, kind, err := tableSize(ctx, s.Pool, name); err != nil || got != want || kind != "r" {
+			t.Errorf("tableSize(%s) = %d, %q, %v; want pg_total_relation_size's %d and r", name, got, kind, err, want)
 		}
 	}
-	if got, err := tableBytes(ctx, s.Pool, "no_such_table"); err != nil || got != 0 {
-		t.Errorf("tableBytes(no_such_table) = %d, %v; want 0", got, err)
+	if got, kind, err := tableSize(ctx, s.Pool, "no_such_table"); err != nil || got != 0 || kind != "" {
+		t.Errorf("tableSize(no_such_table) = %d, %q, %v; want 0 and no relkind", got, kind, err)
 	}
 }
 
-// tableBytes reads a partitioned table as the sum of pg_total_relation_size over its partitions at
-// every level, where pg_total_relation_size of the partitioned table itself reads 0: so does a
-// partition that is partitioned in turn, over its own; a leaf partition reads as an ordinary table.
-func TestTableBytesSumsAPartitionedTablesPartitions(t *testing.T) {
+// tableSize reads a partitioned table, relkind p, as the sum of pg_total_relation_size over its
+// partitions at every level, where pg_total_relation_size of the partitioned table itself reads 0:
+// so does a partition that is partitioned in turn, over its own; a leaf partition reads as an
+// ordinary table, relkind r.
+func TestTableSizeSumsAPartitionedTablesPartitions(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s := openEmptyTestStore(t)
@@ -215,14 +222,15 @@ func TestTableBytesSumsAPartitionedTablesPartitions(t *testing.T) {
 	for _, row := range []struct {
 		table string
 		want  int64
+		kind  string
 	}{
-		{"measured", low + highA + highB},
-		{"public.measured", low + highA + highB},
-		{"measured_high", highA + highB},
-		{"measured_low", low},
+		{"measured", low + highA + highB, "p"},
+		{"public.measured", low + highA + highB, "p"},
+		{"measured_high", highA + highB, "p"},
+		{"measured_low", low, "r"},
 	} {
-		if got, err := tableBytes(ctx, s.Pool, row.table); err != nil || got != row.want {
-			t.Errorf("tableBytes(%s) = %d, %v; want %d", row.table, got, err, row.want)
+		if got, kind, err := tableSize(ctx, s.Pool, row.table); err != nil || got != row.want || kind != row.kind {
+			t.Errorf("tableSize(%s) = %d, %q, %v; want %d and %s", row.table, got, kind, err, row.want, row.kind)
 		}
 	}
 }

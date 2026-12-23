@@ -92,7 +92,7 @@ type Store struct {
 	// nil, as Open leaves it without that option and as in a Store literal, adds none.
 	noLongerOwed []string
 	// markedBuildBytes reads the size the step compares with the bound for a marked build's table
-	// (applyMarkedBuild). Nil, as Open leaves it and as in a Store literal, is tableBytes. A store
+	// (applyMarkedBuild). Nil, as Open leaves it and as in a Store literal, keeps tableSize's. A store
 	// test that applies a set to a database of a few rows sets one that answers a size above the
 	// bound for the tables it counts as large, so the step records their builds as owed.
 	markedBuildBytes func(ctx context.Context, q pgmigrate.Querier, table string) (int64, error)
@@ -1472,13 +1472,30 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		}
 		// A migration with a statement the guard admitted by its table's size at the step runs with
 		// a measure of that table right before the statement (guardPlan.text), whose size read takes
-		// ACCESS SHARE on the table after the first locks ExecText takes from the migration's own
-		// text.
+		// ACCESS SHARE on the table after the first locks ExecEach takes from the migration's own
+		// text. The store's test of a change's added migrations runs it one top-level statement at a
+		// time with its measures (guardPlan.pieceTexts), with s.statementCheck around each.
 		plan := guardPlanOf(ctx)
+		texts := []string{plan.text(migration)}
+		var before, after func(context.Context, int) error
+		var checked error
 		if s.statementCheck != nil {
-			return s.execChecked(ctx, locking, tx, plan, migration)
+			var err error
+			if texts, err = plan.pieceTexts(migration); err != nil {
+				return executeError{err}
+			}
+			check := func(judge func(context.Context, pgmigrate.Querier, pgmigrate.Migration, int) error) func(context.Context, int) error {
+				return func(ctx context.Context, piece int) error {
+					checked = judge(ctx, tx, migration, piece)
+					return checked
+				}
+			}
+			before, after = check(s.statementCheck.before), check(s.statementCheck.after)
 		}
-		if err := locking.ExecText(ctx, tx, migration, plan.text(migration), s.Pool.Config().BeforeConnect); err != nil {
+		if err := locking.ExecEach(ctx, tx, migration, texts, before, after, s.Pool.Config().BeforeConnect); err != nil {
+			if checked != nil {
+				return checked
+			}
 			if refusal := plan.refusal(migration, err); refusal != nil {
 				return refusal
 			}
@@ -1502,30 +1519,6 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 type statementCheck interface {
 	before(ctx context.Context, q pgmigrate.Querier, migration pgmigrate.Migration, piece int) error
 	after(ctx context.Context, q pgmigrate.Querier, migration pgmigrate.Migration, piece int) error
-}
-
-// execChecked applies migration in tx as applyMigrationOnce does, one top-level statement at a
-// time with its measures (guardPlan.pieceTexts), with s.statementCheck around each, and records it.
-func (s *Store) execChecked(ctx context.Context, locking pgmigrate.Locking, tx pgx.Tx, plan guardPlan, migration pgmigrate.Migration) error {
-	texts, err := plan.pieceTexts(migration)
-	if err != nil {
-		return executeError{err}
-	}
-	for piece, text := range texts {
-		if err := s.statementCheck.before(ctx, tx, migration, piece); err != nil {
-			return err
-		}
-		if err := locking.ExecText(ctx, tx, migration, text, s.Pool.Config().BeforeConnect); err != nil {
-			if refusal := plan.refusal(migration, err); refusal != nil {
-				return refusal
-			}
-			return executeError{err}
-		}
-		if err := s.statementCheck.after(ctx, tx, migration, piece); err != nil {
-			return err
-		}
-	}
-	return pgmigrate.Record(ctx, tx, versionTable, migration)
 }
 
 // executeError renders its message when read, after RetryLockTimeouts has filled any deferred

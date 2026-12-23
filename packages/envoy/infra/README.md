@@ -1920,7 +1920,7 @@ SQL's default `max_connections` follows the instance's memory, and from 15 to un
 app pod that holds connections, the replicas, the surge pod and pods still terminating for up to
 their grace period, times `ConnectionsPerProcess` must fit in the instance's `max_connections` less
 PostgreSQL's 3 superuser-reserved slots, so a consumer sets `databaseTier` for its replica count.
-A process that migrates a pending version also holds, while it migrates and outside its pools, the migration run key's connection (`store.MigrationRunLockKey`) and the lock watch's that `pgmigrate` dials beside a migration's statement: every app pod at its start, before it serves, and, once cybermonklabs/legion#6949 turns the migrate step on, that step's Job alone.
+A process that migrates a pending version also holds, while it migrates and outside its pools, the migration run key's connection (`store.MigrationRunLockKey`) and the lock watch's that `pgmigrate` dials beside a migration's statement: every app pod at its start, before it serves, or, with `migrateStep`, the migrate Job alone.
 On an instance that `existingDatabaseInstance` names, every Dispatch and every other program on
 the instance share its `max_connections`, and the component cannot set the tier there: the
 program that owns the instance sizes it for all of them, each Dispatch's app pods during its own

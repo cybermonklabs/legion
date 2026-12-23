@@ -25,10 +25,10 @@
 // The base is the commit edited-migrations-base.sh picks: the first parent of a pull request's
 // test merge, the merge base with main for a merge group or a branch dispatch, or the bypass
 // run's migration-base. The command reads the base's files with git, so CI fetches that commit.
-// It exits 0 when every store compared at least one file and refused none, 1 when a file was
-// refused or a store compared nothing, and 2 when the check could not be taken. A store marked
-// new may be missing from a base that comes from before it existed: the
-// command says so and compares nothing for it. Built and run, as above,
+// It exits 0 when every store compared at least one file and refused none, 1 when a file was refused
+// or a store compared nothing, and 2 when the check could not be taken. A store marked new may
+// be missing from a base that comes from before it existed: the command says so and compares
+// nothing for it. Built and run, as above,
 // it keeps those codes; `go run` reports every failure as exit 1.
 //
 // With the no-base fact CI_COMPARISON_KIND=none no migration can be compared
@@ -52,20 +52,17 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate/gitfs"
 )
 
-// migrationStore is a migration set the check compares, a directory of the repository, with the
-// rule its landed migrations are held to (pgmigrate.EditRule). former is the directory the set had
-// before it moved, which a base commit from before the move holds it under; "" for a store that
-// never moved. isNew marks a store a base from before it existed lacks: the event store's, whose
-// migrations ClickHouse runs, and whose history no fill writes again, so an edit of a file it
-// applied is refused here before a deployment refuses it.
-type migrationStore struct {
+// stores are the migration sets the check compares, each a directory of the repository, with the
+// rule its landed migrations are held to (pgmigrate.EditRule). former is the directory a store's
+// set had before it moved, which a base commit from before the move holds it under; "" for a store
+// that never moved. isNew marks a store a base from before it existed lacks: the event store's,
+// whose migrations ClickHouse runs, and whose history no fill writes again, so an edit of a file
+// it applied is refused here before a deployment refuses it.
+var stores = []struct {
 	name, dir, former string
 	rule              pgmigrate.EditRule
 	isNew             bool
-}
-
-// stores are the migration sets the check compares.
-var stores = []migrationStore{
+}{
 	{"dispatch", "packages/envoy/internal/dispatch/store/migrations", "", pgmigrate.StatementRule, false},
 	{"broker", "packages/envoy/internal/cipher/store/migrations", "packages/envoy/internal/broker/store/migrations", pgmigrate.ReplacesRule, false},
 	{"events", "packages/envoy/internal/dispatch/telemetry/schema", "", pgmigrate.ReplacesRule, true},
@@ -150,8 +147,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 // checkStore loads the base's set of dir, every file of dir as the base commit holds it
 // (gitfs.Read), and this tree's, both with pgmigrate.Load, and compares them under the store's
 // rule. A base that has no dir but has former, the store's directory before it moved, holds the
-// set there. Historical census companions are left out before Load reads the base, since they are
-// no longer valid migration files.
+// set there. Historical census companions are left out before Load reads the base, since they
+// are no longer valid migration files.
 func checkStore(repository, base, store, dir, former string, rule pgmigrate.EditRule) (*pgmigrate.EditCheck, error) {
 	baseDir := dir
 	if former != "" {
