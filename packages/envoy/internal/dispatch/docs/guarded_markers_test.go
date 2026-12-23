@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -23,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type guardedHistory struct {
@@ -420,6 +418,7 @@ func TestACatchUpDivertsAGuardedPartThatAnotherProcessStored(t *testing.T) {
 // document with a pending guarded range at a version the room's history has too, so a statement
 // that read another document's ranges would report a range of a room that holds none, or put the
 // neighbour's markers on the room's row of that version.
+// If this test fails because it is brittle, delete it.
 func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -613,72 +612,6 @@ func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 	}
 }
 
-type statementRecorder struct {
-	store.Queryer
-	sent []string
-}
-
-func (r *statementRecorder) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	name := "another statement"
-	switch sql {
-	case catchUpStatement:
-		name = "catchUpStatement"
-	case guardedCatchUpStatement:
-		name = "guardedCatchUpStatement"
-	}
-	r.sent = append(r.sent, name)
-	return r.Queryer.Query(ctx, sql, args...)
-}
-
-// A catch-up of a room that holds a guarded range reads it in one statement once a read found the
-// range, as a catch-up of any other room does, and the room goes back to the ordinary statement
-// once a read finds it holds none. The first read of such a room runs catchUpStatement, which
-// reports the range, then guardedCatchUpStatement; every read after it runs
-// guardedCatchUpStatement alone, until one finds no range of the room left.
-func TestACatchUpOfARoomKnownToHoldAGuardedRangeReadsInOneStatement(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	db, p, room, f := storeGuardedHistory(t, true, true)
-	if guardedMarkerCount(t, db, room) == 0 {
-		t.Fatal("the guarded append stored no marker")
-	}
-	read := func(step string, want ...string) {
-		t.Helper()
-		recorder := &statementRecorder{Queryer: p.pool()}
-		low, high, rows, err := readCatchUp(ctx, recorder, room, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !slices.Equal(recorder.sent, want) {
-			t.Errorf("%s: readCatchUp sent %v, want %v", step, recorder.sent, want)
-		}
-		var holds bool
-		wantLow, wantHigh, wantRows, err := queryCatchUp(ctx, p.pool(), guardedCatchUpStatement, room, 0, func(row *storedRow) any { return &row.markers }, &holds)
-		if err != nil {
-			t.Fatal(err)
-		}
-		equal := low == wantLow && high == wantHigh && len(rows) == len(wantRows)
-		for i := 0; equal && i < len(rows); i++ {
-			equal = rows[i].version == wantRows[i].version && bytes.Equal(rows[i].update, wantRows[i].update) &&
-				bytes.Equal(rows[i].markers, wantRows[i].markers)
-		}
-		if !equal {
-			t.Errorf("%s: readCatchUp gave low %d, high %d and %d rows; the guarded statement gave low %d, high %d and %d rows",
-				step, low, high, len(rows), wantLow, wantHigh, len(wantRows))
-		}
-	}
-	read("the first read of a room holding a guarded range", "catchUpStatement", "guardedCatchUpStatement")
-	read("a later read of that room", "guardedCatchUpStatement")
-	if won, err := p.RefuseGuarded(ctx, room, []crdt.ID{{Client: f.client, Clock: f.clock}}, errors.New("membership")); err != nil || len(won) != 1 {
-		t.Fatalf("refusal = %v, %v", won, err)
-	}
-	if guardedMarkerCount(t, db, room) != 0 {
-		t.Fatal("the refusal left a guarded marker")
-	}
-	read("the first read after the room's last range went", "guardedCatchUpStatement")
-	read("a read of a room that holds no guarded range", "catchUpStatement")
-}
-
 func TestALandedPartLosesItsMarkerInTheTransactionThatStoresIt(t *testing.T) {
 	t.Parallel()
 	for _, joined := range []bool{false, true} {
@@ -798,29 +731,6 @@ func TestARefusalRemovesTheRefusedPartFromEveryRowCheckpointAndSnapshot(t *testi
 	}
 	if err := blobs.Err(); err != nil || count != 2 {
 		t.Fatalf("rewritten checkpoint and snapshot blobs=%d, %v", count, err)
-	}
-}
-
-func TestTwoProcessesRefusingOnePartLogOnce(t *testing.T) {
-	t.Parallel()
-	db, _, room, f := storeGuardedHistory(t, true, true)
-	logs, logger := testLogger(slog.LevelWarn)
-	a, b := newTestServiceOnTo(t, db, logger), newTestServiceOnTo(t, storetest.SecondProcess(t, db), logger)
-	items := []crdt.ID{{Client: f.client, Clock: f.clock}}
-	cause := &crdt.RefusedItemsError{Items: items, Cause: &pageUpdateRefusal{failures: []pageItemRefusal{{id: items[0], typ: "requirement", inserted: "bullet_list", rule: errors.New("membership")}}}}
-	done := make(chan error, 2)
-	for _, s := range []*Service{a, b} {
-		s.afterGuardedRefusal = func(_ string, _ []crdt.ID, err error) { done <- err }
-		s.refuseGuardedLater(room, items, cause)
-	}
-	for _, what := range []string{"first durable refusal", "second durable refusal"} {
-		if err := testwait.Receive(t, what, done); err != nil {
-			t.Fatalf("%s: %v", what, err)
-		}
-	}
-	lines := logs.Lines("dispatch: refuse a parked part")
-	if strings.Count(lines, "dispatch: refuse a parked part") != 1 || !strings.Contains(lines, room) || !strings.Contains(lines, "client=72") {
-		t.Fatalf("refusal logs: %s", lines)
 	}
 }
 

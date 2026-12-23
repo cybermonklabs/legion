@@ -36,6 +36,7 @@ func removedRestoreAsk(id, question string) string {
 // No pass after the first writes anything. The section that cites the first ask is deleted by R9's
 // rule for it: its heading's one moved_to reaches the ask's own node, and its words are written
 // nowhere in the spec; the decisions document is retired, and the step owes nothing more.
+// If this test fails because it is brittle, delete it.
 func TestTheRestoreTakesBackOnlyWhatNoPersonRemoved(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

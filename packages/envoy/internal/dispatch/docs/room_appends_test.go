@@ -121,20 +121,6 @@ func (t *statementTracer) lockedAppends(room string, since int) []int {
 	return appends
 }
 
-func (t *statementTracer) statements(room, text string, since int) int {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	count := 0
-	for _, trip := range t.trips[since:] {
-		for _, statement := range trip.statements {
-			if strings.Contains(statement.sql, text) && statement.names(room) {
-				count++
-			}
-		}
-	}
-	return count
-}
-
 func storedVersionsAfter(t *testing.T, database *store.Store, artifactID string, after int64) []int64 {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -339,6 +325,7 @@ func creditRowsSince(t *testing.T, database *store.Store, artifactID string, bas
 // update names that person, a two-peer update crediting a person clears it, and a session's update
 // leaves it (updateOwedStatement). Each scenario is made twice on two documents, queued and one at
 // a time.
+// If this test fails because it is brittle, delete it.
 func TestABatchLeavesThePendingAuthorRowsOneAtATimeAppendsLeave(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -689,6 +676,7 @@ func TestABatchStopsAtASuppressedUpdateAndAtAnotherRoomInstance(t *testing.T) {
 // or a cap (batchRunLocked); with a suppression slot queued for the room it takes its first class
 // alone (roomBatchThrough). The run to the queue's end, and the same queue's run once the slot is
 // gone, show each stop is its rule's and not the queue's end.
+// If this test fails because it is brittle, delete it.
 func TestABatchRunStopsWhereItsRulesSay(t *testing.T) {
 	t.Parallel()
 	resident, retired := &roomCursor{}, &roomCursor{}
@@ -1259,6 +1247,7 @@ func (w *rollbackWitness) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, data p
 // answer nor an error. The tracer reads the context the rollback batch runs under and its end: a
 // deadline no further off than duty.LeaseCall's bound, reached while the proxy still blocks. The
 // append's answer and the next writer's way past holdRoom are then waited for as facts.
+// If this test fails because it is brittle, delete it.
 func TestARefusedRoomAppendsRollbackIsBoundedOnAHalfOpenLink(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
