@@ -142,19 +142,6 @@ func (c *Client) buildREST() error {
 				}
 			}
 		}
-		permitCtx := req.Context()
-		if call != nil && call.bounded != nil {
-			permitCtx = call.bounded
-		}
-		// A local refusal has no transport timing or GitHub attempt to record.
-		if permit := restRequestPermit(permitCtx); permit != nil {
-			if err := permit(permitCtx); err != nil {
-				if req.Body != nil {
-					_ = req.Body.Close()
-				}
-				return nil, &restPermitRefusal{err}
-			}
-		}
 		if call == nil {
 			return counted.RoundTrip(req)
 		}
