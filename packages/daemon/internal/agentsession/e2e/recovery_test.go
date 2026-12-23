@@ -672,9 +672,13 @@ func (r *rig) startAuditDriver(owner string) *proc {
 	return p
 }
 
-// holdAuditEvent uses a deferred trigger in this rig's database so even the real subprocess
-// stops inside COMMIT, after validating and inserting the event.
 func (r *rig) holdAuditEvent(sid uuid.UUID, kind event.Kind, step string) (wait, release func()) {
+	waitPID, release := r.holdAuditCommit(sid, kind, "step", step)
+	return func() { waitPID() }, release
+}
+
+// holdAuditCommit uses a deferred trigger to stop a database backend inside COMMIT.
+func (r *rig) holdAuditCommit(sid uuid.UUID, kind event.Kind, field, value string) (wait func() int32, release func()) {
 	t := r.t
 	t.Helper()
 	holder, err := pgxConnect(r.ctx, r.dsn)
@@ -694,8 +698,8 @@ func (r *rig) holdAuditEvent(sid uuid.UUID, kind event.Kind, step string) (wait,
 		create constraint trigger audit_event_commit after insert on events
 			deferrable initially deferred for each row
 			when (new.session_id = '%s'::uuid and new.kind = '%s'`, sid, kind)
-	if step != "" {
-		gate += fmt.Sprintf(" and new.body->>'step' = '%s'", step)
+	if value != "" {
+		gate += fmt.Sprintf(" and new.body->>'%s' = '%s'", field, value)
 	}
 	gate += ") execute function audit_event_commit()"
 	if _, err := holder.Exec(r.ctx, gate); err != nil {
@@ -709,15 +713,16 @@ func (r *rig) holdAuditEvent(sid uuid.UUID, kind event.Kind, step string) (wait,
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = watch.Close(cleanup) })
-	return func() {
+	return func() int32 {
+		var pid int32
 		testwait.WithinPolling(t, 10*time.Second, 20*time.Millisecond, "the target event to wait inside its commit", func() bool {
-			var blocked bool
-			if err := watch.QueryRow(r.ctx, `select exists (
-				select from pg_stat_activity where datname = current_database()
-				and $1 = any(pg_blocking_pids(pid)))`, int32(holder.PgConn().PID())).Scan(&blocked); err != nil {
+			if err := watch.QueryRow(r.ctx, `select coalesce((
+				select pid from pg_stat_activity where datname = current_database()
+				and $1 = any(pg_blocking_pids(pid)) limit 1), 0)`, int32(holder.PgConn().PID())).Scan(&pid); err != nil {
 				t.Fatal(err)
 			}
-			return blocked
+			return pid != 0
 		})
+		return pid
 	}, release
 }

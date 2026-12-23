@@ -118,6 +118,10 @@ func (s *session) translateBase(ev event.Event) (core.Event, error) {
 		if err != nil {
 			return nil, err
 		}
+		if b.Method == event.MethodOpen {
+			// Opening a request window does not cover events or answer a pending compaction.
+			return nil, nil
+		}
 		return core.Checkpoint{Seq: ev.Seq, CoversTo: b.CoversToSeq}, nil
 	case event.KindSessionEnded:
 		b, err := event.Decode[event.SessionEnded](ev.Body)

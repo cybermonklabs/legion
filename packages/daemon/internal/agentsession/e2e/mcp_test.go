@@ -566,7 +566,10 @@ func TestDefinitionRecordedAfterSetupRecovers(t *testing.T) {
 		r := newRig(t, m)
 		r.noAutoCompaction = true
 		const body = "---\nmodel: mock/mock-model\ntools: [\"read\"]\n---\nThe repaired definition.\n"
-		broken := strings.Replace(body, `tools: ["read"]`, "skills: [missing-skill]\ntools: [\"bash\"]", 1)
+		record := filepath.Join(r.workDir, "failed-setup-mcp.jsonl")
+		broken := strings.Replace(body, `tools: ["read"]`, fmt.Sprintf(`skills: [missing-skill]
+tools: ["bash", "mcp__stdio__*"]
+mcpServers: {stdio: {command: %q, args: ["--record", %q, "--tools", "echo"]}}`, binary(t, "mcptestserver"), record), 1)
 		path := r.file("agents/worker.md", broken)
 		r.startAll()
 		c := r.dial()
@@ -582,6 +585,9 @@ func TestDefinitionRecordedAfterSetupRecovers(t *testing.T) {
 		testwait.Eventually(t, "the failed setup lease to release", func() bool { return r.auditHead(sid).LeaseOwner == "" })
 		if h := r.auditHead(sid); h.CheckpointSeq == 0 || h.DefinitionDigest != "" {
 			t.Fatalf("failed setup did not leave an unrecorded opening checkpoint: %+v", h)
+		}
+		if starts := mcpLines(t, record, testserver.KindStarted); len(starts) != 0 {
+			t.Fatalf("failed setup started an MCP server in %s: %+v", t.Name(), starts)
 		}
 		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
@@ -606,6 +612,65 @@ func TestDefinitionRecordedAfterSetupRecovers(t *testing.T) {
 		}
 		if _, names := modelTools(t, req); !slices.Contains(names, "read") || slices.Contains(names, "bash") {
 			t.Fatalf("the recovered window offered the failed setup's tools: %v", names)
+		}
+	})
+}
+
+func TestDefinitionRecoveryPreservesRequestedCompaction(t *testing.T) {
+	forEachMode(t, func(t *testing.T, m mode) {
+		r := newRig(t, m)
+		r.noAutoCompaction = true
+		const body = "---\nmodel: mock/mock-model\n---\nThe repaired definition.\n"
+		broken := strings.Replace(body, "model:", "skills: [missing-skill]\nmodel:", 1)
+		path := r.file("agents/worker.md", broken)
+		r.startAll()
+		c := r.dial()
+		sid := r.session(c)
+		if end := c.prompt(sid, "e2e-definition-source", "").wait(t, 15*time.Second); end.Code != "provider_error" {
+			t.Fatalf("first setup did not fail: %+v", end)
+		}
+		testwait.Eventually(t, "the failed setup lease to release", func() bool { return r.auditHead(sid).LeaseOwner == "" })
+		original := r.auditHead(sid)
+		if original.CheckpointSeq == 0 || original.DefinitionDigest != "" {
+			t.Fatalf("need an opening checkpoint from the failed setup: %+v", original)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		wait, release := r.holdAuditCommit(sid, event.KindCheckpoint, "method", string(event.MethodShake))
+		actorCall[json.RawMessage](t, c, legionacp.MethodCompact, legionacp.CompactParams{SessionID: sid.String(), Method: "shake"})
+		pid := wait()
+		recorded := r.auditHead(sid)
+		wantDigest := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(body)))
+		if recorded.Epoch <= original.Epoch || recorded.CheckpointSeq <= original.CheckpointSeq || recorded.DefinitionDigest != wantDigest {
+			t.Fatalf("the repaired definition did not commit before the held compaction: %+v", recorded)
+		}
+		r.kill9(r.driverRole())
+		db, err := pgxConnect(r.ctx, r.dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close(context.WithoutCancel(r.ctx))
+		var killed bool
+		if err := db.QueryRow(r.ctx, `select pg_terminate_backend($1, 10000)`, pid).Scan(&killed); err != nil || !killed {
+			t.Fatalf("could not abort the held compaction commit: terminated=%v, err=%v", killed, err)
+		}
+		if h := r.auditHead(sid); h.CheckpointSeq != recorded.CheckpointSeq {
+			t.Fatalf("the compaction had already committed in the killed lease: %+v", h)
+		}
+		release()
+		r.start(r.driverRole())
+		// The prompt also wakes a driver whose database queue incorrectly lost the compact request.
+		if end := r.dial().prompt(sid, "e2e-definition-source", "").wait(t, 20*time.Second); end.Code != "done" {
+			t.Fatalf("the restarted driver did not answer: %+v", end)
+		}
+		testwait.Eventually(t, "the restarted lease to release", func() bool { return r.auditHead(sid).LeaseOwner == "" })
+		compacted := slices.ContainsFunc(ofKind(r.events(sid), event.KindCheckpoint), func(e event.Event) bool {
+			return e.Seq > recorded.CheckpointSeq && e.Epoch > recorded.Epoch && decode[event.Checkpoint](t, e).Method == event.MethodShake
+		})
+		if !recorded.CompactPending || !compacted {
+			t.Fatalf("recovered setup lost a requested compaction in %s: pending=%v, compacted after restart=%v",
+				t.Name(), recorded.CompactPending, compacted)
 		}
 	})
 }

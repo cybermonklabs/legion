@@ -318,6 +318,7 @@ func (h *lockedHead) apply(ctx context.Context, tx pg.Tx, through door, actor ev
 		return seq, false, nil
 	case event.KindCheckpoint:
 		var b struct {
+			Method      event.Method            `json:"method"`
 			CoversToSeq int64                   `json:"covers_to_seq"`
 			Definition  *event.WindowDefinition `json:"definition"`
 		}
@@ -349,7 +350,10 @@ func (h *lockedHead) apply(ctx context.Context, tx pg.Tx, through door, actor ev
 		}
 		seq, err := h.insert(ctx, tx, ev)
 		if err == nil {
-			h.checkpointSeq, h.compactPending = seq, false
+			h.checkpointSeq = seq
+			if b.Method != event.MethodOpen {
+				h.compactPending = false
+			}
 		}
 		return seq, false, err
 	case event.KindCancelApplied:

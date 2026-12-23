@@ -618,7 +618,7 @@ func (s *session) placeable(names []string) []string {
 // replacement candidate when opening a new window.
 func (s *session) newWindowHead() event.WindowHead {
 	result := reqctx.WindowHead(s.reqHead, s.d.tools.Specs(s.placeable(s.base)))
-	if s.extensionErr == nil && s.d.mcp.windowHead != nil {
+	if s.setupErr == nil && s.extensionErr == nil && s.d.mcp.windowHead != nil {
 		result = s.d.mcp.windowHead(s, result, s.def.Tools)
 	}
 	return result
