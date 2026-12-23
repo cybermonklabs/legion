@@ -144,10 +144,11 @@ func TestAHookPromptFollowsAnOperatorsResumeOfItsParkedWakeWithinTheBound(t *tes
 func TestAHookPromptRetriesEveryFailureAndWaitsOutNoHolder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	row := mustOutboxRow(t, "LEGION-208", firedHook, time.Now())
-	row.ID, row.CreatedAt = 61, time.Now()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-208", firedHook, time.Now()))
+	row.CreatedAt = time.Now()
 	publisher := &outboxPublisher{}
-	runner := &outbox{project: "legion", pool: isolatedOutboxPool(t), records: record.NewStore(), notices: publisher, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	runner := &outbox{project: "legion", pool: pool, records: records, notices: publisher, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	const denial = `envoy: the message bus denied the publish under this listener's own permissions: bus: NATS denied the publish to "notifications.agent.ses_t"`
 	for _, tc := range []struct {
 		name string
@@ -224,7 +225,7 @@ type rekeyingPublisher struct {
 	attempts int
 }
 
-func (p *rekeyingPublisher) PublishKept(ctx context.Context, topic, message string, payload any, key string) (bool, error) {
+func (p *rekeyingPublisher) PublishKept(ctx context.Context, topic, message string, payload any, key string) (bool, string, error) {
 	p.attempts++
 	return p.outboxNotices.PublishKept(ctx, topic, message, payload, fmt.Sprintf("%s:attempt-%d", key, p.attempts))
 }
@@ -392,7 +393,7 @@ func runnerIn(t *testing.T, at phase.Phase, status string, publisher outboxNotic
 }
 
 // runnerOn is runnerIn over pool and records, for a caller that writes the issue's plan at
-// generation 1 first: an issue at a step of a role the deployment defines stands there only on a
+// generation 1 first: an issue at a step of a role the issue's plan defines stands there only on a
 // plan that names that step (seedCheckerStep), which the seed of the issue then places.
 func runnerOn(t *testing.T, pool *store.Pool, records record.Store, at phase.Phase, status string, publisher outboxNotices, log *slog.Logger) (*outbox, *supervisor) {
 	t.Helper()

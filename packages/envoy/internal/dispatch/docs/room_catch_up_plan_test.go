@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// catchUpReads are the two statements of the catch-up's read (readCatchUp). A session prepares
-// each and keeps one plan of it for every room and cursor.
 var catchUpReads = []struct {
 	name, sql string
 }{

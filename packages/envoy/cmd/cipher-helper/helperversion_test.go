@@ -1,4 +1,3 @@
-// packages/envoy/cmd/cipher-helper/helperversion_test.go
 //go:build linux
 
 package main
@@ -8,12 +7,10 @@ import (
 	"encoding/json"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 )
 
@@ -33,27 +30,8 @@ func TestTheHelperAnswersItsRunningVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	sock := filepath.Join(dir, "run", "helper.sock")
-	cmd := exec.Command(binary, "serve")
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + dir, "AGENT_SECRETS_URL=" + fakeBroker(t).URL,
-		"AGENT_SECRETS_HELPER_SOCK=" + sock, "AGENT_SECRETS_OPERATOR_FILE=" + operator}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-	})
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		resp, err := helper.Call(sock, helper.Request{Op: "sessions"}, time.Second)
-		if err == nil && resp.OK {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the helper did not answer on %s within 10 s: %+v %v", sock, resp, err)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	startServe(t, binary, "PATH=/usr/bin:/bin", "HOME="+dir, "AGENT_SECRETS_URL="+fakeBroker(t).URL,
+		"AGENT_SECRETS_HELPER_SOCK="+sock, "AGENT_SECRETS_OPERATOR_FILE="+operator)
 
 	conn, err := net.DialTimeout("unix", sock, time.Second)
 	if err != nil {

@@ -27,8 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// testPacksBucket is the bucket the stand-in cache keeps its packs in: the placeholder bucket the
-// double's fixtures name.
+// testPacksBucket is the placeholder bucket the stand-in cache keeps its packs in.
 const testPacksBucket = "example-legion-packs"
 
 // testPacksPrefix is every object name of acme/widgets in the bucket begins with.

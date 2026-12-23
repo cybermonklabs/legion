@@ -1,18 +1,4 @@
 #!/usr/bin/env bash
-# C53: ordinary writable review work in real tmux and gVisor issue-pod launches, fresh at A and
-# resumed at B. Both arms execute testdata/shared-review/proof.sh in the actual agent cwd/env and
-# use its one verify.py. The tmux arm also runs all four isolated failure controls.
-# Both arms then resume reviewer sessions recorded in directories that still exist with the real
-# pinned Oh My Pi, which must run in LEGION_WORKSPACE at the recorded commit, beside negative
-# controls without --resume-in-cwd; a second issue pod shows the unsupported route once.
-#
-# Run on the existing amd64 GitHub-hosted surface:
-#   gh workflow run e2e.yaml --ref <branch> -f script=shared-review-kind
-# Requires docker, go, git, python3, kubectl, curl, jq, zstd, tar --zstd and tmux, and
-# LEGION_OMP_PATH naming the pinned Oh My Pi, which e2e.yaml installs for this row. The head
-# worker image is mandatory, by digest. No strace download, native debugger privilege or new CI job.
-# SHARED_REVIEW_EVIDENCE_DIR retains commands, outputs, pdb input/output, provenance, launch and
-# session records, actual pod image metadata, source revision and the drivers' PASS lines.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -92,8 +78,6 @@ CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/review-l
 pass
 
 begin tmux-driver
-# The tmux arm's resume-directory subtests run the pinned Oh My Pi LEGION_OMP_PATH names in their
-# panes (testbin.OMP reads it as LEGION_TEST_OMP).
 if ! LEGION_E2E_REVIEW_SOURCE=$source LEGION_E2E_REVIEW_EVIDENCE=$evidence/tmux LEGION_TEST_OMP=$LEGION_OMP_PATH \
   go -C "$root/packages/daemon" test -tags e2e -count=1 -timeout 20m -v \
     -run '^TestSharedReviewerInTmuxLive$' ./internal/runtime/tmux/ 2>&1 | tee "$evidence/tmux-driver.log"; then
@@ -127,8 +111,6 @@ pass
 pod_evidence=$evidence/pod
 mkdir -p "$pod_evidence"
 in_pod() { kind_k -n legion exec "$pod" -c roles -- "$@"; }
-# The agent under the role's worker-shim, found in the role's own /proc as $agent: the one child
-# of the one worker-shim whose parent is the namespaces' PID 1.
 # shellcheck disable=SC2016 # expanded inside the role's namespaces
 find_agent='
 shim=
@@ -146,7 +128,6 @@ for d in /proc/[0-9]*; do
 done
 [ -n "$agent" ] || { echo "no agent under worker-shim ${shim:-missing}" >&2; exit 1; }
 '
-# Read the actual agent under the shim, not the harness's ambient cwd or environment.
 # shellcheck disable=SC2016 # expanded inside the role's namespaces
 agent_bash='
 dir=$1
@@ -157,8 +138,6 @@ mapfile -d "" -t environ <"/proc/$agent/environ" || exit 1
 cd "$dir" || exit 1
 exec env -i "${environ[@]}" "$@"
 '
-# What the role's own /proc says of its agent: pid=, cwd=, generation= (its LEGION_GENERATION)
-# and one argv= line for each word of its command line.
 # shellcheck disable=SC2016 # expanded inside the role's namespaces
 agent_proc_bash="$find_agent"'
 printf "pid=%s\n" "$agent"
@@ -166,8 +145,6 @@ printf "cwd=%s\n" "$(readlink "/proc/$agent/cwd")"
 tr "\0" "\n" <"/proc/$agent/environ" | sed -n "s/^LEGION_GENERATION=/generation=/p"
 tr "\0" "\n" <"/proc/$agent/cmdline" | sed "s/^/argv=/"
 '
-# as_role_in POD ROLE DIR COMMAND...: COMMAND as ROLE's agent in POD, in DIR (- for the agent's
-# cwd), under that agent's environment alone; as_role_reading_in passes stdin through as well.
 as_role_in() { kind_k -n legion exec "$1" -c roles -- sh -c "$role_enter_sh" role-enter "$2" bash -c "$agent_bash" agent "${@:3}"; }
 as_role_reading_in() { kind_k -n legion exec -i "$1" -c roles -- sh -c "$role_enter_sh" role-enter "$2" bash -c "$agent_bash" agent "${@:3}"; }
 as_role() { as_role_in "$pod" "$@"; }
@@ -194,8 +171,6 @@ await_reviewer() {
   done
 }
 
-# Both arms execute this exact observation program, then this exact verifier. Files are copied
-# only after the role command has finished; no test-only shell in the host substitutes for it.
 pod_observe() {
   local stage=$1 recorded=$2 session=$3
   as_role reviewer - bash "$pod_fixture/proof.sh" observe "$pod_fixture/evidence/$stage" \
@@ -214,10 +189,6 @@ pod_observe() {
   fi
 }
 
-# make_former_workspace POD ROLE WORKSPACE FORMER HEAD OUT: ROLE makes FORMER, the ordinary
-# workspace path of another owner and repository for the issue, as a detached worktree of
-# WORKSPACE's clone at HEAD, with ordinary git. OUT/former-workspace-make records whether the role
-# could; a refusal fails the stage.
 make_former_workspace() {
   local status=0
   as_role_in "$1" "$2" "$3" git worktree add --detach "$4" "$5" >"$6/former-workspace-make.out" 2>"$6/former-workspace-make.err" || status=$?
@@ -226,9 +197,6 @@ make_former_workspace() {
   [ "$(as_role_in "$1" reviewer "$4" git rev-parse HEAD)" = "$5" ] || fail "the former workspace $4 is not at $5"
 }
 
-# record_session POD WRAPPER DIR SESSION OUT: setup, not evidence. The reviewer's role shell runs
-# WRAPPER's record in DIR, which starts SESSION there with the image's Oh My Pi, under the home and
-# environment its agent mode uses, and saves it. OUT is its answer, which must name DIR.
 record_session() {
   as_role_in "$1" reviewer "$3" sh "$2" record "$4" >"$5" 2>"$5.err" ||
     fail "setup: recording the session $4 in $3 failed; see $5.err"
@@ -236,9 +204,6 @@ record_session() {
     fail "setup: the session recorded in $3 is $(cat "$5")"
 }
 
-# await_agent POD ROLE GENERATION OUT: waits up to 180 s for ROLE's agent in POD to be the one of
-# GENERATION, and writes what its /proc says (agent_proc_in) to OUT. While a generation ends as
-# the next starts, two role-inits run, and role_enter_sh enters neither.
 await_agent() {
   local deadline=$((SECONDS + 180))
   until agent_proc_in "$1" "$2" >"$4" 2>"$4.err" && grep -qx "generation=$3" "$4"; do
@@ -248,17 +213,10 @@ await_agent() {
   done
 }
 
-# follows FILE WORD NEXT: FILE's argv= lines hold WORD with NEXT right after it.
 follows() {
   awk -v word="argv=$2" -v after="argv=$3" 'before == word && $0 == after { found = 1 } { before = $0 } END { exit !found }' "$1"
 }
 
-# observe_resume STAGE DIR HEAD FLAGGED SESSION: once the driver has resumed SESSION for STAGE of
-# pod-resume-directory, the reviewer's agent of that generation must run in DIR at HEAD. Its
-# command line must follow --resume=SESSION with --resume-in-cwd where FLAGGED is yes and hold no
-# --resume-in-cwd where it is no, and the runtime's argv, as the wrapper kept it, must hold the
-# option after the session either way. The former workspace must still be there at A, and a
-# resume of the retired review clone's session must not see that clone.
 observe_resume() {
   local stage=$1 want=$2 want_head=$3 flagged=$4 session=$5 out generation
   out=$resume_evidence/$stage
@@ -302,11 +260,8 @@ observe_resume() {
 
 begin pod-driver
 pod_file=$work/pod commits_file=$work/commits result_file=$work/result moved_file=$work/moved relaunched_file=$work/relaunched done_file=$work/done
-# The resume-directory and unsupported-route stages' handshakes with the driver, one file each.
 resume_dir=$work/resume-directory
 mkdir -p "$resume_dir"
-# Keep the driver's worker stream alive THROUGH the final role observation. A shim starts its
-# agent only after that stream acknowledges hello; ending the driver earlier breaks Resume.
 # shellcheck disable=SC2016 # expanded by the driver container's shell
 kind_sandbox_on_kind driver "$work" \
   -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="$kind_context" \
@@ -333,8 +288,6 @@ in_pod legion version --contracts >"$pod_evidence/pod-contracts"
 pass
 
 begin launcher-namespace-regressions
-# Run in the throwaway kind issue pod, never the Legion development pod or a builds Job. No
-# privilege is added. A skipped namespace test is NOT verification: every named row must print --- PASS.
 namespace_dir=/legion/scratch/tmp/c53-launcher-$cluster
 in_pod mkdir -p "$namespace_dir"
 tar -C "$work" -cf - review-launcher.test |
@@ -373,8 +326,6 @@ begin pod-fresh
 await_driver_file "$result_file" "fresh reviewer at $head"
 cp "$result_file" "$pod_evidence/driver-result"
 await_reviewer "$head"
-# The agent stand-in records the actual runtime's chosen session and resume arguments. It never
-# opens the placeholder session database or invokes a model; shell/tool behavior is real.
 as_role reviewer - cat "$workspace/.c53-reviewer-agent" >"$pod_evidence/fresh-agent"
 session=$(sed -n 's/^session=//p' "$pod_evidence/fresh-agent")
 grep -qx 'mode=fresh' "$pod_evidence/fresh-agent" && [ -n "$session" ] || fail 'no fresh agent session observation'
@@ -382,8 +333,6 @@ pod_observe fresh "$head" "$session"
 pass
 
 begin pod-resumed
-# Normal test-owned workflow moves the actual checkout to B. No private index/commit-tree trick,
-# fetch-as-checkout claim, reset, clean, or change to unrelated files.
 moved=$(as_role implementer "$workspace" bash "$pod_fixture/proof.sh" advance)
 [[ $moved =~ ^[0-9a-f]{40}$ ]] && [ "$moved" != "$head" ] || fail 'fixture did not advance to B'
 hand_to_driver "$moved_file" "$moved $session"
@@ -397,13 +346,6 @@ pod_observe resumed "$moved" "$session"
 pass
 
 begin pod-resume-directory
-# The image's own Oh My Pi, run by testdata's real-omp.sh under a file-storage home in the
-# fixture's directory under the reviewer's TMPDIR, resumes reviewer sessions recorded outside the
-# workspace. Setup, which is no evidence: the implementer makes the former ordinary workspace of
-# another owner and repository for this issue, a detached worktree at A that stays on the volume;
-# the reviewer makes the retired review clone's path under its own generation's cover of the
-# reviews directory; and the reviewer's role shell records one session in each with the same
-# wrapper. The driver then resumes each by its id, and the script reads the agent's /proc and HEAD.
 resume_evidence=$pod_evidence/resume-directory
 mkdir -p "$resume_evidence"
 wrapper=$pod_fixture/real-omp.sh
@@ -413,7 +355,6 @@ printf 'workspace=%s\nrecorded-head=%s\nretired-review-clone=%s\nformer-workspac
   "$workspace" "$moved" "$retired_clone" "$former_workspace" "$head" >"$resume_evidence/directories"
 make_former_workspace "$pod" implementer "$workspace" "$former_workspace" "$head" "$resume_evidence"
 as_role reviewer - mkdir -p "$retired_clone" || fail "the reviewer could not make $retired_clone under its cover"
-# Whether the reviewer's mkdir reached the volume, read in the container's own view of it.
 # shellcheck disable=SC2016 # expanded by the pod's shell
 in_pod sh -c 'if [ -e "$1" ]; then echo present; else echo absent; fi' on-volume "$retired_clone" >"$resume_evidence/retired-review-clone-on-volume"
 session_retired=$(python3 -c 'import uuid; print(uuid.uuid4())')
@@ -428,12 +369,6 @@ observe_resume retired-review-clone-without-option "$workspace" "$moved" no "$se
 pass
 
 begin pod-unsupported-route
-# A second issue pod, made by a runtime whose contract is one below the task-branch-adoption
-# entry, is resumed by a restarted runtime with the daemon's own contracts configured on the same
-# image under another reference. Each reviewer launch runs real-omp.sh as an Oh My Pi that lacks
-# --resume-in-cwd. The Resume of a session recorded in the launch directory, and of one recorded
-# in that issue's former workspace, must start nothing; the fresh Spawn in its place must run in
-# the workspace, with no resume and no --resume-in-cwd.
 unsupported_evidence=$pod_evidence/unsupported-route
 mkdir -p "$unsupported_evidence"
 await_driver_file "$resume_dir/unsupported-pod" 'the issue pod a runtime below the task-branch-adoption entry made'
@@ -491,7 +426,6 @@ done
 pass
 
 begin pod-driver-end
-# Last observation is now complete: release the worker stream only at this final handshake.
 hand_to_driver "$done_file" 'observations done'
 wait "$driver" || fail "pod driver failed; see $evidence/pod-driver.log"
 cat "$evidence/pod-driver.log"
@@ -499,6 +433,4 @@ missing=$(go_tests_passed "$evidence/pod-driver.log" TestSharedReviewerInKindLiv
   fail "pod driver has no actual --- PASS line: $missing"
 pass
 
-# This script proves real runtime Spawn/Resume at A/B. Keep the separate whole-daemon delivery
-# and stale-head fencing proof: dispatch e2e.yaml script=review-head-relaunch at the same head.
 run_end

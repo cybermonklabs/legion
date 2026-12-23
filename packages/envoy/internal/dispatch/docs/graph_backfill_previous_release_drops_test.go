@@ -19,12 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// laterBlockState is a state no writer of this release writes: a later release's build
-// marks a requirement proposed, and this release serves beside that build during a roll.
 const laterBlockState = "proposed"
 
-// blockLinkRow is one block_refs row as the stand-in for the previous release writes or deletes
-// it: the block it is a link out of, and the pair's kind and far end.
 type blockLinkRow struct {
 	blockID, kind, toKind, toID string
 }
@@ -65,8 +61,6 @@ func TestTheBlockAndTheLinkThePreviousReleaseDroppedAreGoneAfterTheBackfill(t *t
 	const slug = "dropped"
 	document := createOwedDocument(t, database, service, "CORE-1", "", slug, nestedSpec(slug), "")
 	settle(t, database, document)
-	// Rows of every other kind the census reads, as TestTheBlockParentCensusReachesZeroAfterTheBackfill
-	// seeds them, so the census can pass only on agreement and never refuses an empty kind here.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into comments (issue_key, author, body) values
 			('CORE-1', '{"kind":"user","id":"Alice"}', 'A remark written before the store existed.'),
@@ -75,8 +69,6 @@ func TestTheBlockAndTheLinkThePreviousReleaseDroppedAreGoneAfterTheBackfill(t *t
 	`); err != nil {
 		t.Fatalf("seed the comments and the route: %v", err)
 	}
-	// This build indexes version 1, so every row of the document names its node and the store
-	// states each block, its parent and the inner paragraph's mention of CORE-2.
 	drainBlockIndex(t, service, "version 1")
 	var refKey string
 	if err := database.Pool.QueryRow(ctx, `select ref_key from artifacts where id = $1`, document).Scan(&refKey); err != nil {
@@ -97,8 +89,6 @@ func TestTheBlockAndTheLinkThePreviousReleaseDroppedAreGoneAfterTheBackfill(t *t
 	}
 	added := blockLinkRow{blockID: middle, kind: dropped.kind, toKind: dropped.toKind, toID: dropped.toID}
 
-	// A later release marks the outer paragraph proposed: the node row's state and one state
-	// tuple, at that build's sentinel cause.
 	if _, err := database.Pool.Exec(ctx, `
 		with marked as (
 			update graph_nodes set state = $3 where kind = $1 and id = $2 returning id
@@ -112,8 +102,6 @@ func TestTheBlockAndTheLinkThePreviousReleaseDroppedAreGoneAfterTheBackfill(t *t
 		t.Fatalf("the outer paragraph's node is %q after the later release marked it, want %q", state, laterBlockState)
 	}
 
-	// The previous release's version 2: the tail paragraph and the outer callout's own paragraph
-	// go, the inner paragraph stops citing CORE-2 and the middle one starts.
 	indexAsThePreviousRelease(t, database, service, document, func(tree *pmdoc.Node) *pmdoc.Node {
 		kept := tree.Children[:0]
 		for _, child := range tree.Children {
@@ -138,9 +126,6 @@ func TestTheBlockAndTheLinkThePreviousReleaseDroppedAreGoneAfterTheBackfill(t *t
 		t.Fatalf("the edit gave the inner paragraph id %s, want %s kept", after, inner)
 	}
 
-	// What the previous release left: the tail's node live and the outer paragraph's proposed,
-	// each with no row, and the inner paragraph's link asserted with no row. The census says so
-	// before the backfill.
 	if state := nodeState(t, database, tailAddress); state != graphstore.StateLive {
 		t.Fatalf("the tail paragraph's node is %q after the previous release dropped it, want it left live", state)
 	}
@@ -212,12 +197,6 @@ func TestTheBlockAndTheLinkThePreviousReleaseDroppedAreGoneAfterTheBackfill(t *t
 	}
 }
 
-// indexAsThePreviousRelease writes the document's next version as the release before this one
-// writes and indexes it, with every write that release makes and none of the store: the edit
-// reaches the store through the room, the settlement writes the version and its artifact.version
-// event and clears the pending settlement (settleVersionAsThePreviousRelease), and that release's
-// index pass then indexes the version in the same transaction (indexVersionAsThePreviousRelease),
-// deleting each link of dropped and adding each link of added.
 func indexAsThePreviousRelease(t *testing.T, database *store.Store, service *Service, artifactID string, edit func(*pmdoc.Node) *pmdoc.Node, dropped, added []blockLinkRow) {
 	t.Helper()
 	ctx := context.Background()
@@ -239,11 +218,6 @@ func indexAsThePreviousRelease(t *testing.T, database *store.Store, service *Ser
 	}
 }
 
-// settleVersionAsThePreviousRelease is the settlement of the release before this one writing the
-// document's next version, whose render is markdown, in tx: the version row, its artifact.version
-// event, whose seq it takes off the issue's own counter as that release's events.Append does
-// (documentEvent), and the pending settlement cleared. It indexes nothing, and answers the
-// version's number, the time it was written at and its event.
 func settleVersionAsThePreviousRelease(t *testing.T, tx pgx.Tx, artifactID, markdown string) (int, time.Time, int64) {
 	t.Helper()
 	ctx := context.Background()
@@ -263,15 +237,6 @@ func settleVersionAsThePreviousRelease(t *testing.T, tx pgx.Tx, artifactID, mark
 	return version, versionAt, event
 }
 
-// indexVersionAsThePreviousRelease is the index pass of the release before this one over version
-// of the document, written at versionAt and recorded by event eventID, whose render is markdown
-// and blocks, in tx: every write that pass makes and none of the store. It rewrites the row and
-// records the text of each block of the render whose text moved, inserts a block the render adds
-// with no node, deletes the row of each block the render drops and records it dropped, deletes
-// each link of dropped and inserts each link of added with no node, and records the version
-// indexed and the document's blocks standing at it. It is what that release's request path runs
-// for its own version (indexAsThePreviousRelease) and what its block-index reconciliation runs
-// for a version some build left owed, which its pod may reach first during a roll.
 func indexVersionAsThePreviousRelease(t *testing.T, tx pgx.Tx, artifactID string, version int, versionAt time.Time, eventID int64, markdown string, blocks []model.ArtifactBlock, dropped, added []blockLinkRow) {
 	t.Helper()
 	ctx := context.Background()
@@ -358,7 +323,6 @@ func indexVersionAsThePreviousRelease(t *testing.T, tx pgx.Tx, artifactID string
 	}
 }
 
-// nodeHoldsText is whether any text under node holds want.
 func nodeHoldsText(node *pmdoc.Node, want string) bool {
 	if node.Type == "text" && strings.Contains(node.Text, want) {
 		return true
@@ -371,8 +335,6 @@ func nodeHoldsText(node *pmdoc.Node, want string) bool {
 	return false
 }
 
-// replaceText replaces from with to in the one text under node that holds it, and fails the
-// edit's own check later if none does (indexAsThePreviousRelease's caller reads the result back).
 func replaceText(node *pmdoc.Node, from, to string) {
 	if node.Type == "text" && strings.Contains(node.Text, from) {
 		node.Text = strings.Replace(node.Text, from, to, 1)
@@ -383,8 +345,6 @@ func replaceText(node *pmdoc.Node, from, to string) {
 	}
 }
 
-// nodeState is the state the store holds the node of block address in, or the empty string
-// where it holds no such node.
 func nodeState(t *testing.T, database *store.Store, address string) string {
 	t.Helper()
 	var state string

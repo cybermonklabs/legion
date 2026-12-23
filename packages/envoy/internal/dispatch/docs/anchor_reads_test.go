@@ -12,11 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// anchorRead is one statement this package runs to find a document's anchored asks or comments:
-// the function that owns it, its text, the indexes every scan of it must use, and whether its
-// rows come back in an order the statement itself fixes. Both tests below are a walk over this
-// one list, so a read added to the package is added here once and is then held to its index and
-// to main's rows alike.
 type anchorRead struct {
 	name    string
 	query   string
@@ -25,14 +20,6 @@ type anchorRead struct {
 	ordered bool
 }
 
-// mainOpenAnchoredAsksQuery and the five oracles below it are the statements main runs, copied
-// from main as literals rather than built from this package's own helpers: built from the
-// helpers, an edit to a helper would move the oracle and the read together and the comparison
-// would pass whatever either said. Each is the read before this change added the uuid
-// comparison that its table's anchor index carries. The last two keep main's `for share` and
-// their own names: this change dropped that lock from them, the caller holding the document
-// owner's lock instead (checkTableAnchorRows), and a row lock changes no row a read returns,
-// so each of them still returns exactly main's rows.
 const (
 	mainOpenAnchoredAsksQuery = `
 		select id::text, anchor, 'dispatchAsk'
@@ -77,10 +64,6 @@ const (
 	`
 )
 
-// anchorReads is every read of this package that finds a document's rows by its anchor, with the
-// statement main ran for each. recordedAskMarksQuery and recordedCommentMarksQuery are left out:
-// each compares the uuid expression already, and TestRecordedMarkRefsReadsThroughTheAnchorIndexes
-// holds them to their indexes.
 func anchorReads() []anchorRead {
 	return []anchorRead{
 		{
@@ -125,9 +108,6 @@ func anchorReads() []anchorRead {
 	}
 }
 
-// anchorReadParameters are the parameters every read above takes: the document, and, for the
-// four that name marks, the mark ids. A read that takes one is prepared and executed with the
-// first alone.
 var anchorReadParameters = []string{"text", "text[]"}
 
 // Every anchor read reaches its table through that table's anchor index, naming the index, and
@@ -141,6 +121,7 @@ var anchorReadParameters = []string{"text", "text[]"}
 func TestAnchorReadsSearchTheirTablesAnchorIndex(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	seedAnchoredRows(t, database)
 	ctx := context.Background()
 	connection, err := database.Pool.Acquire(ctx)
 	if err != nil {
@@ -171,10 +152,25 @@ func TestAnchorReadsSearchTheirTablesAnchorIndex(t *testing.T) {
 	}
 }
 
-// anchorReadArguments are the parameter types a read is prepared with and the literals it is
-// executed with: the document alone, or the document and a list of mark ids for a read that
-// names marks. A read's own text says which it is, so no case of the list above declares it
-// twice.
+func seedAnchoredRows(t *testing.T, database *store.Store) {
+	t.Helper()
+	createDocument(t, database, "# Seed")
+	anchor := `jsonb_build_object('artifact_id', gen_random_uuid()::text, 'mark_id', 'seed-' || n, 'version', 1, 'quote', 'Seed')`
+	for _, statement := range []string{
+		`insert into asks (id, issue_key, author, question, anchor, state)
+			select gen_random_uuid(), 'DOC-1', '{"kind":"user","id":"alice"}', 'Seeded ask', ` + anchor + `, 'open'
+			from generate_series(1, 500) n`,
+		`insert into comments (id, issue_key, author, body, anchor, resolved)
+			select gen_random_uuid(), 'DOC-1', '{"kind":"user","id":"alice"}', 'Seeded comment', ` + anchor + `, false
+			from generate_series(1, 500) n`,
+		"analyze asks, comments",
+	} {
+		if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
+			t.Fatalf("seed the anchored rows: %v", err)
+		}
+	}
+}
+
 func anchorReadArguments(statement string) (parameters, literals []string) {
 	document := "'00000000-0000-4000-8000-00000000000a'"
 	if !strings.Contains(statement, "$2") {
@@ -183,24 +179,12 @@ func anchorReadArguments(statement string) (parameters, literals []string) {
 	return anchorReadParameters, []string{document, "'{a-mark,another-mark}'"}
 }
 
-// anchorFixture is one document with every anchored row shape the reads must tell apart, and
-// the mark ids and document they are read by.
 type anchorFixture struct {
 	database *store.Store
 	document string
 	markIDs  []string
 }
 
-// newAnchorFixture writes the rows as SQL rather than through this package's writers: the reads
-// under test are a reading of the stored anchor, and rows written through a writer would say
-// what that writer stores today. Three of them are what makes the comparison able to fail. Two
-// asks and one comment carry an anchor that names the document in a spelling the server never
-// writes - an upper-case uuid, and, on asks alone, a value that is no uuid at all - under a
-// mark id the reads ask for, so a uuid comparison added without the text comparison beside it
-// would return them and a correct one leaves them out. (A comment whose artifact_id is no uuid
-// cannot be stored at all: comments_anchor_artifact casts every row, which is why migration
-// 0148 guards the cast on asks.) Both uncastable rows also name an ask block on another
-// document, the shape asks_anchor_artifact's coalesce (0032) never cast.
 func newAnchorFixture(t *testing.T) anchorFixture {
 	t.Helper()
 	database := storetest.Open(t)
@@ -285,9 +269,6 @@ func TestAnchorReadsReturnTheRowsMainsStatementsDo(t *testing.T) {
 	}
 }
 
-// anchorReadRows runs statement over the fixture and returns one string per row. Rows of a
-// statement whose own order the plan does not fix are sorted, so two plans over the same rows
-// are compared by the rows alone.
 func anchorReadRows(t *testing.T, ctx context.Context, fixture anchorFixture, statement string, ordered bool) []string {
 	t.Helper()
 	arguments := []any{fixture.document}

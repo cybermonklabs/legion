@@ -12,8 +12,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Sight: sightUntilPrivate,
 		Read:  declaredRead("GET /api/v1/me/replies"),
 		Description: "The caller's Inbox threads (the person scope), of the kinds kind=<kind>,<kind> names: reply (the " +
-			"default) lists the threads they wrote in - an ask, a comment thread, an issue message thread - that somebody " +
-			"else has written in (under state=dismissed, also a thread they dismissed that nobody else has written in), " +
+			"default) lists the threads they take part in by writing or being mentioned, in projects they can read. It includes " +
+			"threads somebody else wrote in and, under state=dismissed, threads they dismissed even if nobody else wrote in them, " +
 			"less an open ask on an open issue or a project document that waits on them, which GET /api/v2/asks?waiting_on=me " +
 			"lists; agent lists their direct messages to an agent session holding a reply, including those taken as a turn " +
 			"except / or ! commands taken as a turn; reply,agent lists " +

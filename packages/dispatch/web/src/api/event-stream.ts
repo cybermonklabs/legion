@@ -1,18 +1,18 @@
-import { ApiError, api } from "./client";
-
 /**
  * The page's one reader of a `text/event-stream` body, as the HTML standard frames one: lines
- * ending in LF, CR or CRLF, each `field: value` (one space after the colon dropped, a line
- * starting `:` a comment), and a blank line dispatching the event the lines before it built.
- * `data:` lines join with a newline; `id:` sets the id every later event carries until another
- * replaces it; an event with no `event:` field is named `message`. The page reads Dispatch's
- * streams through it rather than through `EventSource`, which sends no header of the page's own
- * and cannot be aborted as one request of the client.
+ * ending in LF, CR or CRLF, each `field: value` (one space after the colon dropped, a line starting
+ * `:` a comment), and a blank line dispatching the event the lines before it built. `data:` lines
+ * join with a newline; `id:` sets the id every later event carries until another replaces it; an
+ * event with no `event:` field is named `message`. The page reads Dispatch's streams through it
+ * rather than through `EventSource`, which sends no header of the page's own and cannot be aborted
+ * as one request of the client.
  */
 
-/** One event of a stream: its id, the newest `id:` before it; its name; and its data. */
+import { ApiError, api } from "./client";
+
+/** One event of a stream. */
 export interface StreamEvent {
-  readonly id: string | undefined;
+  readonly id?: string;
   readonly name: string;
   readonly data: string;
 }
@@ -34,7 +34,8 @@ export function eventStreamDecoder(
   const line = (text: string) => {
     if (text === "") {
       if (data.length > 0) {
-        onEvent({ data: data.join("\n"), id, name: name === "" ? "message" : name });
+        const event = { data: data.join("\n"), name: name === "" ? "message" : name };
+        onEvent(id === undefined ? event : { ...event, id });
       }
       name = "";
       data = [];
@@ -74,13 +75,12 @@ export function eventStreamDecoder(
 }
 
 /**
- * Reads the stream at `path` (`api.eventStream`, with the headers every read carries), from the
- * event after `lastEventId` where one is given, handing each event to `onEvent` as its blank line
- * arrives. Resolves `"end"` once the body ends, and `"gone"` where Dispatch no longer serves the
- * stream (404) or the body drops before its end; any other refusal is thrown, as is a throw of
- * `onEvent`. `signal` stops the read: it rejects with the abort, and no event after it is handed
- * on. A body left before its end - aborted, dropped or thrown out of - is cancelled, so its
- * connection closes rather than staying open behind the next.
+ * Hands each frame to `onEvent` as its blank line arrives, resuming after `lastEventId` if given.
+ * A Going answer reports `"end"` at a clean body close (the caller checks for a terminal frame
+ * and can reopen). A 404 or a network error while reading its body reports `"gone"`; other
+ * refusals and aborts reject. A model draft reports `"end"` only at its explicit `end` frame and
+ * `"gone"` for a refusal, a premature body close or failure, or an abort. In either case an
+ * `onEvent` throw rejects, and a body left open is cancelled.
  */
 export async function readEventStream(
   path: string,
@@ -88,43 +88,61 @@ export async function readEventStream(
   signal: AbortSignal,
   lastEventId?: string
 ): Promise<"end" | "gone"> {
-  let response: Response;
+  const going = /^\/api\/v2\/going-requests\/[^/]+\/stream$/.test(path);
+  let body: ReadableStream<Uint8Array> | null;
   try {
-    response = await api.eventStream(path, signal, lastEventId);
+    const response = await (going
+      ? api.eventStream(path, signal, lastEventId)
+      : api.readStream(path, signal, lastEventId));
+    body = response.body;
   } catch (error) {
-    if (error instanceof ApiError && error.status === 404) return "gone";
+    if (!going || (error instanceof ApiError && error.status === 404)) return "gone";
     throw error;
   }
-  if (response.body === null) return "end";
-  const reader = response.body.getReader();
+  if (signal.aborted) {
+    await body?.cancel().catch(() => undefined);
+    if (going) signal.throwIfAborted();
+    return "gone";
+  }
+  if (body === null) return going ? "end" : "gone";
+  const reader = body.getReader();
   const text = new TextDecoder();
+  let draftEnded = false;
+  let finished = false;
   const decode = eventStreamDecoder((event) => {
-    if (!signal.aborted) onEvent(event);
+    if (draftEnded || signal.aborted) return;
+    onEvent(event);
+    draftEnded = !going && event.name === "end";
   });
-  const abort = () => {
-    reader.cancel().catch(() => undefined);
+  const stop = () => {
+    void reader.cancel().catch(() => undefined);
   };
-  signal.addEventListener("abort", abort, { once: true });
-  let ended = false;
+  signal.addEventListener("abort", stop, { once: true });
   try {
-    for (;;) {
-      const piece = await reader.read().catch((error: unknown) => {
-        signal.throwIfAborted();
-        if (error instanceof TypeError) return "gone" as const;
-        throw error;
-      });
-      signal.throwIfAborted();
-      if (piece === "gone") return "gone";
+    while (!draftEnded && !signal.aborted) {
+      let piece: { done: true } | { done: false; value: Uint8Array };
+      try {
+        piece = await reader.read();
+      } catch (error) {
+        if (going) {
+          signal.throwIfAborted();
+          if (!(error instanceof TypeError)) throw error;
+        }
+        return "gone";
+      }
+      if (signal.aborted) break;
       if (piece.done) {
-        ended = true;
+        finished = true;
         decode(text.decode(), true);
-        return "end";
+        break;
       }
       decode(text.decode(piece.value, { stream: true }));
     }
+    if (going) signal.throwIfAborted();
+    return draftEnded || (going && finished) ? "end" : "gone";
   } finally {
-    signal.removeEventListener("abort", abort);
-    if (!ended) {
+    signal.removeEventListener("abort", stop);
+    if (!finished && !signal.aborted) {
       await reader.cancel().catch(() => undefined);
     }
     reader.releaseLock();

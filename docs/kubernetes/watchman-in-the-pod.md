@@ -3,6 +3,7 @@
 Every jj command first snapshots the working copy, and with no file monitor that snapshot reads the metadata of every file of the tree.
 On an issue volume that takes seconds for a tree of a hundred thousand files and tens of seconds for a tree of a few hundred thousand, on every command, even when nothing changed.
 Each issue pod therefore runs watchman as jj's file monitor for the issue's workspace: jj asks watchman which files changed since the clock its last snapshot kept, and reads only those.
+A virtual-mode pod runs none: its workspace is a vwsd mount, whose `vws` working copy runs no file monitor ([A virtual workspace](a-virtual-workspace.md#file-monitor)).
 
 - **The image** carries watchman at `/usr/local/bin/watchman`, the release `worker.Dockerfile`'s `ARG WATCHMAN_TOOL` pins, and an empty directory `/var/run/legion/watchman`, owned by the runtime user, for the socket every role is told, watchman's listener, its statefile and its log ([Worker image](worker-image.md#worker-image)).
 

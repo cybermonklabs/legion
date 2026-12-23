@@ -72,9 +72,6 @@ func seedGrantLog(t *testing.T, st *store.Store) grantLogSeed {
 		exec(`insert into audit (at, kind, enrollment_id, request_id, grant_id, actor, detail) values ($1,$2,$3,$4,$5,$6,$7::jsonb)`,
 			at, kind, enrollment, request, grant, actor, detail)
 	}
-	// One request.created row per request, as insertRequest writes it: the row before the period
-	// is an enrollment's, so the period's own rows still read their service off the one creation
-	// row their request has.
 	audit(grantLogBefore, "enrollment.created", seed.enrollment, nil, nil, "launcher:"+seed.credential, `{"kind":"pod"}`)
 	audit(grantLogSince, "request.created", seed.enrollment, seed.request, nil, "session:"+seed.enrollment,
 		`{"state":"granted","secrets":["ZEBRA_KEY","ALPHA_KEY"],"person":"ada@example.com","service":"example-service"}`)

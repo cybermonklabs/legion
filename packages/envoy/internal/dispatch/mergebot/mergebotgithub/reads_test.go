@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"reflect"
 	"slices"
@@ -365,8 +364,8 @@ func TestTheFailedTargetsOfARunAreEachFailedJobsArtifactByItsID(t *testing.T) {
 	entries := failures.Jobs
 	files := targetFiles(entries)
 
-	if err != nil || len(files) != 2 || files[0] != nil || string(files[1]) != `{"version": 1}` {
-		t.Fatalf("run 21's failed-target files are %q, %v; want nil for the lint job, which uploaded none, then the go job's file", files, err)
+	if err != nil || len(files) != 2 || files[0] != nil || !reflect.DeepEqual(files[1], &mergebot.FailedTargetsFile{Version: 1}) {
+		t.Fatalf("run 21's failed-target files are %+v, %v; want nil for the lint job, which uploaded none, then the go job's file", files, err)
 	}
 	if verdict, _ := mergebot.FindCause(entries, nil).Verdict(); verdict != mergebot.CauseSplits {
 		t.Fatalf("the cause of files with a failed job's entry nil is %q; want %q, an unknown cause", verdict, mergebot.CauseSplits)
@@ -380,7 +379,7 @@ func TestFailedTargetsExplainsALegThatFailedInItsVerdict(t *testing.T) {
 	}{{52, true}, {53, false}, {54, false}} {
 		reads, _ := newReads(t)
 		result, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: tc.run, Attempt: 1})
-		if err != nil || len(result.Jobs) != 1 || (result.Jobs[0].TargetsFile != nil) != tc.explained {
+		if err != nil || len(result.Jobs) != 1 || (result.Jobs[0].Evidence.File != nil) != tc.explained {
 			t.Errorf("run %d: %+v, %v; explained = %t", tc.run, result.Jobs, err, tc.explained)
 		}
 	}
@@ -434,13 +433,13 @@ func TestAFailedJobsFileExplainsItOnlyWhereItsOneFailedStepRanTheGroups(t *testi
 			files := targetFiles(failures.Jobs)
 
 			if err != nil || len(files) != 1 {
-				t.Fatalf("run %d's failed-target files are %q, %v; want one entry, for its one failed job", row.run, files, err)
+				t.Fatalf("run %d's failed-target files are %+v, %v; want one entry, for its one failed job", row.run, files, err)
 			}
-			if row.file && string(files[0]) != `{"version": 1}` {
-				t.Fatalf("run %d's entry is %q; want the job's file, which explains it", row.run, files[0])
+			if row.file && !reflect.DeepEqual(files[0], &mergebot.FailedTargetsFile{Version: 1}) {
+				t.Fatalf("run %d's entry is %+v; want the job's file, which explains it", row.run, files[0])
 			}
 			if !row.file && files[0] != nil {
-				t.Fatalf("run %d's entry is %q; want nil, a failure the file does not explain", row.run, files[0])
+				t.Fatalf("run %d's entry is %+v; want nil, a failure the file does not explain", row.run, files[0])
 			}
 		})
 	}
@@ -457,11 +456,7 @@ func TestAFailedJobsFileExplainsItOnlyWhereItsOneFailedStepRanTheGroups(t *testi
 // explain it runs run 41's group again and fails it.
 func TestAJobCancelledBesideAFailedJobIsNoEntryAndForbidsLanding(t *testing.T) {
 	t.Parallel()
-	reads, g := newReads(t)
-	readable, err := zipFile(g.readable)
-	if err != nil {
-		t.Fatal(err)
-	}
+	reads, _ := newReads(t)
 	failed := func(run int64) mergebot.RunFailures {
 		t.Helper()
 		failures, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: run, Attempt: 1, Completed: true, Conclusion: "failure"})
@@ -480,7 +475,12 @@ func TestAJobCancelledBesideAFailedJobIsNoEntryAndForbidsLanding(t *testing.T) {
 
 	fastFailed := failed(40)
 	fastFiles := targetFiles(fastFailed.Jobs)
-	if !fastFailed.Cancelled || len(fastFiles) != 1 || string(fastFiles[0]) != string(readable) {
+	wantFile := &mergebot.FailedTargetsFile{
+		Version: mergebot.FailedTargetsVersion, Complete: true,
+		GlobalNames: []string{"MODULE.bazel"}, GlobalDirs: []string{".github/workflows"}, Packages: []string{"", "a", "b"},
+		Targets: []mergebot.FailedTarget{{Label: "//a:a_test", Status: "FAILED", Inputs: []string{"a/BUILD.bazel", "a/a.go"}}},
+	}
+	if !fastFailed.Cancelled || len(fastFiles) != 1 || !reflect.DeepEqual(fastFiles[0], wantFile) {
 		t.Fatalf("run 40's failures are %d entries, cancelled %t; want the go job's file alone, and cancelled", len(fastFiles), fastFailed.Cancelled)
 	}
 	if got, leaving := verdict(fastFailed, elsewhere, reaches); got != mergebot.CauseLeaves || !slices.Equal(leaving, []int{3}) {
@@ -493,7 +493,7 @@ func TestAJobCancelledBesideAFailedJobIsNoEntryAndForbidsLanding(t *testing.T) {
 	cancelledAlone := failed(41)
 	cancelledFiles := targetFiles(cancelledAlone.Jobs)
 	if !cancelledAlone.Cancelled || len(cancelledFiles) != 1 || cancelledFiles[0] != nil {
-		t.Fatalf("run 41's failures are %q, cancelled %t; want one nil entry, an unexplained failure", cancelledFiles, cancelledAlone.Cancelled)
+		t.Fatalf("run 41's failures are %+v, cancelled %t; want one nil entry, an unexplained failure", cancelledFiles, cancelledAlone.Cancelled)
 	}
 	if got, _ := verdict(cancelledAlone, elsewhere); got != mergebot.CauseSplits {
 		t.Fatalf("run 41, whose one job was cancelled: %q; want %q", got, mergebot.CauseSplits)
@@ -504,30 +504,13 @@ func TestAJobCancelledBesideAFailedJobIsNoEntryAndForbidsLanding(t *testing.T) {
 	}
 }
 
-func targetFiles(entries []mergebot.FailedJob) [][]byte {
+func targetFiles(entries []mergebot.FailedJob) []*mergebot.FailedTargetsFile {
 	if entries == nil {
 		return nil
 	}
-	files := make([][]byte, len(entries))
+	files := make([]*mergebot.FailedTargetsFile, len(entries))
 	for i, entry := range entries {
-		files[i] = entry.TargetsFile
+		files[i] = entry.Evidence.File
 	}
 	return files
-}
-
-// zipFile is the one file of zipped, an artifact's zip.
-func zipFile(zipped []byte) ([]byte, error) {
-	archive, err := zip.NewReader(bytes.NewReader(zipped), int64(len(zipped)))
-	if err != nil || len(archive.File) != 1 {
-		return nil, fmt.Errorf("the zip holds no one file: %v", err)
-	}
-	file, err := archive.File[0].Open()
-	if err != nil {
-		return nil, err
-	}
-	contents, err := io.ReadAll(file)
-	if closeErr := file.Close(); err == nil {
-		err = closeErr
-	}
-	return contents, err
 }

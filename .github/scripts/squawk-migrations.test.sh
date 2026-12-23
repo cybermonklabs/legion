@@ -223,6 +223,30 @@ check "it makes one call for each mode" \
   "$(is "$calls" "transaction $store/20261231000004_a.up.sql
 none $store/20261231000005_b.up.sql")"
 
+echo "case: an added baseline is not linted, and one line names each baseline it skips"
+dir=$(repo baseline)
+printf -- '-- pgmigrate:baseline\ncreate table t (c int); -- FINDING\n' >"$dir/$store/20261231000010_baseline.up.sql"
+printf -- '-- pgmigrate:baseline\r\ncreate index i on t (c); -- FINDING\r\n' >"$dir/$store/20261231000011_baseline.up.sql"
+printf 'select 1;\n' >"$dir/$store/20261231000012_after.up.sql"
+printf 'select 1;\n-- pgmigrate:baseline\n' >"$dir/$store/20261231000013_marker_later.up.sql"
+git_fixture -C "$dir" add -A && git_fixture -C "$dir" commit -q -m head
+run "$dir"
+check "it exits 0, for the baselines' findings are not read" "$(is "$status" 0)"
+check "it lints the migrations beside them, the one whose marker is not its first line among them" \
+  "$(is "$calls" "transaction $store/20261231000012_after.up.sql $store/20261231000013_marker_later.up.sql")"
+check "one line names both baselines, the CRLF one too" \
+  "$(contains "$out" "^squawk-migrations: skipping 2 baseline(s), .*: $store/20261231000010_baseline.up.sql $store/20261231000011_baseline.up.sql\$")"
+
+echo "case: a change that adds a baseline alone runs Squawk on nothing"
+dir=$(repo baseline-alone)
+printf -- '-- pgmigrate:baseline\ncreate table t (c int); -- FINDING\n' >"$dir/$store/20261231000010_baseline.up.sql"
+git_fixture -C "$dir" add -A && git_fixture -C "$dir" commit -q -m head
+run "$dir"
+check "it exits 0 for a baseline alone" "$(is "$status" 0)"
+check "it calls Squawk no time for a baseline alone" "$(is "$calls" '')"
+check "it names the baseline it skips" "$(contains "$out" "^squawk-migrations: skipping 1 baseline(s), .*: $store/20261231000010_baseline.up.sql\$")"
+check "it says no migration is left to lint" "$(contains "$out" 'adds no migration to lint')"
+
 echo "control: with no base it refuses to run"
 set +e
 out=$(cd "$dir" && BASE='' SQUAWK="$stub" "$script" 2>&1)

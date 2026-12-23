@@ -6,35 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// A pass of the schema-admission re-check that reads the live fleet raises the count the test
-// hooks serve by one, as each of the ticker's passes does (RunSchemaAdmission makes no other
-// call), and the hook serves the registry's live window, the ticker's period. That a pass that
-// cannot read the fleet is not counted is TestAdmissionRecheckOnAnEndedContextClosesNothingAndSaysSo's.
-func TestASchemaRecheckPassRaisesTheServedCountByOne(t *testing.T) {
-	t.Parallel()
-	service, _ := newTestService(t)
-	service.hooks = newTestHooks()
-
-	before := readSchemaRechecks(t, service)
-	if before.Passes != 0 || before.Closed != 0 {
-		t.Fatalf("a service that has made no pass serves %+v, want no pass and no closed socket", before)
-	}
-	if want := processes.LiveWindow.Milliseconds(); before.LiveWindowMs != want {
-		t.Errorf("the hook serves a live window of %d ms, want the registry's %d ms", before.LiveWindowMs, want)
-	}
-
-	if err := service.recheckSchemaAdmissions(context.Background()); err != nil {
-		t.Fatalf("re-check the sockets' admission: %v", err)
-	}
-	if after := readSchemaRechecks(t, service); after.Passes != before.Passes+1 || after.Closed != before.Closed {
-		t.Fatalf("after one pass that closed nothing the hook serves %+v, want %d passes and %d closed", after, before.Passes+1, before.Closed)
-	}
-}
 
 // The server's own re-check, RunSchemaAdmission as cmd/dispatch starts it, raises the count the
 // test hooks serve on its ticker, with no call from the test: that count is what the

@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `HandoffRecordedPayloadSchema` takes an optional `waits_for`, a non-empty list of texts: what the
+  hand-off body says the hand-off waits for, which Dispatch's `handoff.recorded` now carries.
+time: 2026-12-22T06:09:55Z
+custom:
+    Issue: INFRA-979

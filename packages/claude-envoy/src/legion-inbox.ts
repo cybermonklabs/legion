@@ -8,37 +8,18 @@ import type {
   ChannelNotifier,
 } from "./envoy-channel-server"
 
-/**
- * The variable `legion claude-bridge` exports to Claude Code, and so to this server, naming its
- * inbox socket (`packages/daemon/internal/claudebridge/inbox.go`): in a Legion pane each Envoy
- * delivery goes there and the bridge sends it to Claude Code as a user turn, which is what makes
- * a person's own message a turn of the pane's own conversation.
- */
 export const INBOX_VARIABLE = "LEGION_CLAUDE_INBOX"
 
-/** A bridge reads stop and turns lines only when this variable names its own inbox socket. */
 export const INBOX_STOP_VARIABLE = "LEGION_CLAUDE_INBOX_STOP"
 
-/**
- * The delivery modes a session whose deliveries go to the bridge's inbox advertises. The bridge
- * (`deliver` in `packages/daemon/internal/claudebridge/bridge.go`) starts a turn with a delivery
- * when Claude Code is idle and otherwise sends it as the next user message of the turn running,
- * once Claude Code ends its current reply: a Send. An Aside gets the same handling, which keeps
- * its promise: the message joins the main conversation without interrupting the work in hand.
- * The inbox line carries no mode, since the bridge treats both alike. `btw` stays off: the bridge
- * runs no side turn.
- */
 export const INBOX_CAPABILITIES = [
   "aside",
   "steer",
 ] as const satisfies readonly DeliveryCapability[]
 
-/** The bridge bounds its interrupt to 3 s; allow another 0.5 s for the socket answer. */
 const STOP_ANSWER_MS = 3_500
 const WATCH_FIRST_ANSWER_MS = 3_500
 const WATCH_RECONNECT_MS = 250
-// The longest answer is a stop with 100 Dispatch message ids. Limit an unterminated or
-// otherwise invalid line too, so a broken peer cannot hold memory while withholding its LF.
 const MAX_ANSWER_CHARS = 64 * 1024
 
 export type BridgeStopOutcome =
@@ -61,7 +42,6 @@ function answerFor(line: string, id: string): Record<string, unknown> {
   return parsed as Record<string, unknown>
 }
 
-/** Each socket owns its line buffer. Closing it ends those reads before a reconnect starts. */
 function connectInbox(
   socketPath: string,
   line: (text: string) => void,
@@ -100,12 +80,6 @@ function connectInbox(
   return socket
 }
 
-/**
- * Delivery answers come in input order on a persistent socket, which is reopened on next use
- * after a failure. An answer of `withdrawn` is final like `taken`, and carries the bridge's
- * reason; neither the relay ledger nor the inbox list should record that Claude Code saw the
- * message. Missing and refused answers still reject so the relay can send them again.
- */
 export function createInboxNotifier(socketPath: string): {
   notification(notification: ChannelNotification): Promise<ChannelNotificationOutcome>
 } {
@@ -159,7 +133,6 @@ export function createInboxNotifier(socketPath: string): {
       const settle = Promise.withResolvers<ChannelNotificationOutcome>()
       const connection = connected()
       connection.waiting.push({ id, settle })
-      // The text stays on every line. Older bridges ignore the optional blocks and message id.
       connection.socket.write(
         `${JSON.stringify({
           id,
@@ -173,7 +146,6 @@ export function createInboxNotifier(socketPath: string): {
   }
 }
 
-/** Never share a stop's socket with an earlier delivery that is still waiting to be taken. */
 export function stopTurn(
   socketPath: string,
   turn: string,
@@ -216,11 +188,6 @@ export function stopTurn(
   })
 }
 
-/**
- * Watch on its own socket. Only the initial snapshot is timed: no later update is due while
- * a turn's state is unchanged. A lost socket clears its last state and retries at a fixed pace.
- * The returned disposer closes the socket and cancels both the retry and initial-answer timers.
- */
 export function watchTurns(
   socketPath: string,
   report: (turn: BridgeTurn | undefined) => void,
@@ -282,9 +249,6 @@ export function watchTurns(
   return close
 }
 
-/** A row the pane's inbox claimed as a card it wrote (`trackPaneCards`): the card's text, read
- *  back from the row itself, and the Dispatch message the card delivers, where its delivery is a
- *  person's own Send or Aside (`ChannelNotification`'s `dispatchMessageId`). */
 export interface PaneCard {
   readonly text: string
   readonly dispatchMessageId?: string
@@ -292,23 +256,14 @@ export interface PaneCard {
 
 export interface PaneCardInbox extends ChannelNotifier {
   readonly card: NonNullable<ChannelNotifier["card"]>
-  /** Consume the expectation once, returning the rendered card from the observed row itself. */
   readonly take: (event: ModEvent) => PaneCard | undefined
   readonly move: (sessionId: string | undefined) => void
 }
 
 const PANE_CARD_PREFIX = "envoy:\n"
-// The delivery queue sends one card at a time. Only acknowledged cards whose mod event has
-// not arrived can accumulate here. Never keep their text, or keep waiting after a handover.
 const PANE_CARD_LIMIT = 64
 const PANE_CARD_ECHO_MS = 30_000
 
-/** The text of a row of the shape the card writer gives a pane card (`trackPaneCards`, `card`):
- *  two text blocks, the first opening as a card does and the second one line, joined back at the
- *  newline the writer split the card at. Undefined for a row of any other shape. A person can
- *  send a row of this shape too, so the shape is no claim: `take` claims a row by the digest of
- *  a card it wrote, and a read of the transcript by the claim kept with the row's identity
- *  (`./claude-transcript`). Read with `startsWith` and one `includes`, forward only. */
 export function paneCardText(content: readonly ModContentBlock[]): string | undefined {
   if (content.length !== 2) return undefined
   const [head, tail] = content
@@ -326,15 +281,7 @@ export function paneCardText(content: readonly ModContentBlock[]): string | unde
   return `${first}\n${last}`
 }
 
-/** The bridge sends cards and people's input as SDK prompts. On 2.1.310 both can reach the mod as
- *  unclassified. Only the card writer splits the rendered text at its last newline; the bridge
- *  already rejoins blocks with newlines when matching its ACK. A person's one text block does
- *  not match even when it carries the exact same words. A card resolves with the inbox's
- *  outcome, so a withdrawal reaches the delivery queue as it does for any other line; a
- *  notifier that cannot withdraw a line resolves with nothing. */
 export function trackPaneCards(inbox: ChannelNotifier, sessionId: string): PaneCardInbox {
-  /** A card written and not yet seen back: its digest, and the Dispatch message its delivery
-   *  names, which is kept here beside the digest rather than read off the row's words. */
   type Expected = {
     readonly digest: string
     readonly dispatchMessageId?: string
@@ -385,8 +332,6 @@ export function trackPaneCards(inbox: ChannelNotifier, sessionId: string): PaneC
         remove(entry)
         throw error
       }
-      // Claude already echoed the input. Its mod event may have come first, or may still be
-      // queued behind an earlier event. The bridge itself can queue a delivery for much longer.
       if (waiting.has(entry)) {
         entry.expiry = setTimeout(() => remove(entry), PANE_CARD_ECHO_MS).unref()
       }

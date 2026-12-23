@@ -25,7 +25,6 @@ func limitDetail(ctx context.Context, fallback string) string {
 	return fallback
 }
 
-// A model limit stops checkers too, but the stages still enumerate their unfinished rows.
 func interruptErr(ctx context.Context) error {
 	if err := ctx.Err(); err != nil && limitDetail(ctx, "") == "" {
 		return err
@@ -37,13 +36,12 @@ func (s *session) runModelChecks(ctx context.Context, model selection.Model, dep
 	if depth.Limit == "" {
 		return "", s.runTimed(ctx, model, depth, checks, time.Now())
 	}
-	// Reading the Apalache version pin is outside the checks' budget.
 	if model.NeedsJava(s.options.Depth) {
 		if _, err := s.apalacheVersion(ctx); err != nil {
 			return "", err
 		}
 	}
-	limit, _ := time.ParseDuration(depth.Limit) // Manifest validation has checked the duration.
+	limit, _ := time.ParseDuration(depth.Limit)
 	start := time.Now()
 	if s.options.EnforceLimit {
 		var cancel context.CancelFunc
@@ -62,8 +60,6 @@ func (s *session) runModelChecks(ctx context.Context, model selection.Model, dep
 	return limitDetail(ctx, ""), err
 }
 
-// runTimed runs the model's checks on a clock that began at start, and records when they began
-// and when each of their stages ran.
 func (s *session) runTimed(ctx context.Context, model selection.Model, depth manifest.Depth, checks modelChecks, start time.Time) error {
 	var log io.Writer = io.Discard
 	if s.Stderr != nil {
@@ -80,12 +76,10 @@ func (s *session) runTimed(ctx context.Context, model selection.Model, depth man
 	return s.runChecks(ctx, model, depth, checks)
 }
 
-// capture also checks the deadline before calling an injected checker.
 func (s *session) capture(ctx context.Context, command checker.Command) checker.Output {
 	return s.captureSlots(ctx, command, 1)
 }
 
-// captureSlots runs a checker once the model's --jobs pool has n slots for it.
 func (s *session) captureSlots(ctx context.Context, command checker.Command, n int) checker.Output {
 	release, out := s.holdSlots(ctx, n)
 	if release == nil {
@@ -95,8 +89,6 @@ func (s *session) captureSlots(ctx context.Context, command checker.Command, n i
 	return s.captureHeld(ctx, command)
 }
 
-// holdSlots waits for n slots of the model's --jobs pool and returns what frees them; where ctx
-// ends first it returns nil and the output of a checker that never started.
 func (s *session) holdSlots(ctx context.Context, n int) (func(), checker.Output) {
 	if ctx.Err() != nil {
 		return nil, checker.Output{Code: -1, Problem: limitDetail(ctx, checker.Interrupted)}
@@ -111,7 +103,6 @@ func (s *session) holdSlots(ctx context.Context, n int) (func(), checker.Output)
 	return func() { s.slots.release(n) }, checker.Output{}
 }
 
-// captureHeld runs a checker in slots its caller holds.
 func (s *session) captureHeld(ctx context.Context, command checker.Command) checker.Output {
 	out := s.Capture(ctx, command)
 	addCPU(ctx, out.CPU)
@@ -121,7 +112,6 @@ func (s *session) captureHeld(ctx context.Context, command checker.Command) chec
 	return out
 }
 
-// A checker that never started has no elapsed time or seed to report.
 func limitBeforeStart(ctx context.Context, out checker.Output) bool {
 	return out.Elapsed == nil && out.Problem != "" && out.Problem == limitDetail(ctx, "")
 }

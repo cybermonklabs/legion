@@ -28,7 +28,7 @@ if [[ -n ${XML_OUTPUT_FILE:-} ]]; then
 fi
 start=$SECONDS
 status=0
-env "${junit_env[@]}" bunx playwright test --config=e2e/playwright.config.ts --workers=4 \
+env "${junit_env[@]}" node node_modules/@playwright/test/cli.js test --config=e2e/playwright.config.ts --workers=4 \
   --reporter="$reporters" --output="$out/test-results" "$@" || status=$?
 printf '%s\n' "$((SECONDS - start))" > "$DISPATCH_E2E_LEG_ROWS_DIR/$leg.seconds"
 for log in "$scratch"/dispatch-e2e-run-*/worker-*/log; do

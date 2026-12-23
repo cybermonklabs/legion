@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  The OpenAPI documents (`schemas/dispatch-openapi.json`, `schemas/dispatch-openapi-v2.json`)
+  describe a message's create and either Retry as answering `201` with the attempt as the outbox's
+  relay settled it within a second, or `pending` where the relay has not settled it by then, in
+  place of answering once the request's own send had settled. The routes are
+  `POST /api/v1/agents/{session_id}/messages` and its `/api/v2` successor,
+  `POST /api/v2/issues/{key}/messages`, and `POST /api/v1/comments/{id}/deliveries`,
+  `POST /api/v1/messages/{id}/deliveries` and their `/api/v2` successors.
+
+  `POST /api/v2/agents/{session_id}/messages`, `POST /api/v2/issues/{key}/messages` and
+  `POST /api/v2/messages/{id}/deliveries` no longer list `409 MESSAGE_TARGET_CHANGED` among their
+  codes: no send runs inside the request for a target to change under.
+time: 2026-12-03T00:16:48Z
+custom:
+    Issue: INFRA-7343

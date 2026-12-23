@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # roles-line-tree.sh NAME COMMIT CHECKOUT makes NAME, the label tree of owner-cases' arm r
 # (owner-cases.ts ARMS): COMMIT with exactly one line taken out, the line of its daemon's non-test
-# Go that calls DeploymentRolesFragment( and so puts the deployment's roles into the owner's launch
+# Go that calls DeploymentRolesFragment( and tells the owner about its repository's roles
 # (not the function's declaration), which `rig.sh profile ctl-r <tree>` then packs.
 #
 # CHECKOUT is a checkout of COMMIT, the head's label tree, whose calls label-features.go

@@ -17,9 +17,6 @@ import (
 
 func TestTailPrintsEnvelopesOnTheSubject(t *testing.T) {
 	server, url := testnats.Start(t)
-	// The deadline bounds the tail, not the server's start: the server runs in this process and
-	// is accepting connections by the time Start returns, so the only thing left to outlive its
-	// deadline is the tail itself.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 

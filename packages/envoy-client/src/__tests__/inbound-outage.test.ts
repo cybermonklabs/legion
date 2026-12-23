@@ -13,11 +13,9 @@ import { registerWithRelay } from "../relay-registration";
 import { EnvoyApiError } from "../transport";
 import { AGENT, SESSION } from "./consumer-session";
 
-// The outage report a registration tells (`inboundUnavailable`), through `registerWithRelay`.
 describe("one registration", () => {
   const TEAM = "notifications.team.deploys";
 
-  /** A relay that takes what a registration stamps on it. */
   function fakeRelay() {
     return {
       setFollowed: () => undefined,
@@ -26,21 +24,12 @@ describe("one registration", () => {
     };
   }
 
-  /** What a registration hands its host besides the topics: nothing a row below reads. */
   const quiet = { drop: () => undefined, log: () => undefined } as const;
 
-  /** The start race's bound in these rows; production's is `INBOUND_FIRST_OPEN_BOUND_MS`. */
   const BOUND = 60_000;
   const NO_RELAY =
     "this session holds no relay subject, so the listener can give it no consumer and it can receive nothing";
 
-  /**
-   * One session's outage report on a clock the row moves (`at`), with what it told (each why, and
-   * each outage whole), the clock at each time it said the session receives again, each reason it
-   * handed `held`, and the two registrations a row makes: one with no relay subject, naming
-   * `relayMissing` when a row passes one, and one whose send answers `answer`. `stop` begins the
-   * session's stop.
-   */
   function reportOnClock() {
     let clock = 0;
     let stopping = false;
@@ -110,23 +99,16 @@ describe("one registration", () => {
     await expect(report.withoutRelay()).rejects.toThrow("holds no relay subject");
     report.at(BOUND - 1);
     await expect(report.withoutRelay()).rejects.toThrow("holds no relay subject");
-    // The relay may still open: inside the bound the session is told nothing.
     expect(report.told).toEqual([]);
 
     report.at(BOUND);
     await expect(report.withoutRelay()).rejects.toThrow("holds no relay subject");
-    // The next outage tick says nothing more: the session was told once. Nothing was sent: the
-    // row "`held` is not called for a lost relay subject …" below shows a registration with a
-    // relay subject sent.
     report.at(BOUND + 15_000);
     await expect(report.withoutRelay()).rejects.toThrow("holds no relay subject");
     expect(report.sent).toEqual([]);
     expect(report.told).toEqual([NO_RELAY]);
   });
 
-  // The host logs the start race at once (`held`), while the session's notice waits for the bound:
-  // a start whose relay never opens shows in its log that a registration found no relay subject,
-  // and why, long before the bound. It is logged once per outage, not at every try.
   test("the start race's first registration with no relay subject goes to `held` at once, naming why, and no later one does, while the session is told only past the bound", async () => {
     const report = reportOnClock();
     const why = `${NO_RELAY}, because its relay subject could not be opened: Authentication Timeout`;
@@ -144,7 +126,6 @@ describe("one registration", () => {
     await expect(report.withoutRelay("Authentication Timeout")).rejects.toThrow(why);
     expect([report.held, report.told]).toEqual([["Authentication Timeout"], [why]]);
 
-    // A host that names no reason is handed none.
     const unnamed = reportOnClock();
     await expect(unnamed.withoutRelay()).rejects.toThrow("holds no relay subject");
     expect([unnamed.held, unnamed.told]).toEqual([[undefined], []]);
@@ -153,7 +134,6 @@ describe("one registration", () => {
   test("`held` is not called for a lost relay subject after the first accepted registration, which is told at once, nor for a refusal, nor for a call the bound does not hold, nor once the stop began", async () => {
     const lost = reportOnClock();
     await lost.withRelay(Promise.resolve("registered"));
-    // The control of the first row's `sent`: a registration with a relay subject is sent.
     expect(lost.sent).toEqual([[AGENT, TEAM]]);
     await expect(lost.withoutRelay()).rejects.toThrow("holds no relay subject");
     expect([lost.held, lost.told]).toEqual([[], [NO_RELAY]]);
@@ -240,15 +220,10 @@ describe("one registration", () => {
     expect([report.told, report.restored]).toEqual([[NO_RELAY], [16_000]]);
   });
 
-  // R24 of dispatch://INFRA-3589: a stopping session closes its own relay on purpose, and its
-  // record is deleted next, so a registration refused, answered or skipped during the stop says
-  // nothing about what it receives.
   test("a session that has begun to stop is told nothing of a registration with no relay subject or a refused one, though it was told of both before", async () => {
     const report = reportOnClock();
 
     await report.withRelay(Promise.resolve("registered"));
-    // Before the stop, each tells the session once, and the accepted registration after each
-    // tells it that it receives again.
     report.at(1_000);
     await expect(report.withoutRelay()).rejects.toThrow("holds no relay subject");
     await report.withRelay(Promise.resolve("registered"));
@@ -288,15 +263,6 @@ describe("one registration", () => {
     expect([report.told, report.restored]).toEqual([[NO_RELAY], []]);
   });
 
-  // The rows of the topics a registration carries, of a refused registration, of one whose relay
-  // could not be opened and of one accepted after an outage are in `relay-registration.test.ts`.
-
-  // Row (e) of check l23 (R24 of dispatch://INFRA-3589, against R26): the listener answers its
-  // bus-outage 503 to a registration whose known-session record did not land, after it made the
-  // session's consumer, so the session still receives what the stream stores for it. Such a
-  // refusal is held as the start race is: no notice inside the bound, and a registration accepted
-  // inside it clears it with none. Past the bound the session is told once, that the listener did
-  // not record its registration, and never that it has no consumer.
   const UNRECORDED = `${BUS_UNANSWERED_PREFIX}: write the known-session record of ${SESSION}: context deadline exceeded`;
   const unrecorded = () =>
     new EnvoyApiError({
@@ -342,7 +308,6 @@ describe("one registration", () => {
     await expect(report.withRelay(Promise.reject(unrecorded()))).rejects.toThrow(UNRECORDED);
     expect(report.told).toEqual([UNRECORDED]);
 
-    // Every host words what it was told with this one text.
     expect(report.outages).toEqual([{ kind: "unrecorded", why: UNRECORDED }]);
     const notice = inboundUnavailableNoticeText({ kind: "unrecorded", why: UNRECORDED });
     expect(notice).toMatch(/not record/i);
@@ -354,10 +319,6 @@ describe("one registration", () => {
     expect(report.restored).toEqual([BOUND + 30_000]);
   });
 
-  // The accepted registration that ends a told episode is worded for the kind that episode told.
-  // After a bus-outage 503 the consumer may have delivered all along, so that notice says the
-  // listener recorded a registration, and never that the session received nothing.
-  // `restored` builds the notice as every host does, from the outage it is handed.
   function reportRestoring() {
     let clock = 0;
     const told: string[] = [];
@@ -433,8 +394,6 @@ describe("one registration", () => {
     ]);
   });
 
-  // Every kind words its notice and its restored notice in words of its own, and a refusal and a
-  // lost relay subject in the same words: the session receives nothing, then receives again.
   test("each kind of outage is told, and its end told, in exactly its own words", () => {
     const unavailable = (kind: InboundOutageKind) =>
       inboundUnavailableNoticeText({ kind, why: `the why of ${kind}` });
@@ -495,10 +454,6 @@ describe("one registration", () => {
     expect(inboundRestoredNoticeText("no_relay")).toBe(receivesAgain);
   });
 
-  // Finding 9 of the read-ahead at 73c124fe (dispatch://INFRA-3589): a told bus-outage 503 says
-  // that the session's consumer may still deliver. A refusal or a lost relay subject after it
-  // says that the session receives nothing, so it is told once more. The accepted registration
-  // after it is worded for that later `why`: the session receives again.
   test("a refusal after a told bus-outage 503 is told once more, and the restore after it says the session receives again", () => {
     const report = reportRestoring();
 
@@ -511,7 +466,6 @@ describe("one registration", () => {
 
     report.at(1_000 + BOUND + 15_000);
     report.outage.refused(new Error("no_grant"));
-    // Once more, and no more: a later refusal or bus-outage 503 tells nothing.
     report.at(1_000 + BOUND + 30_000);
     report.outage.refused(new Error("no_grant"));
     report.outage.refused(unrecorded());
@@ -545,15 +499,6 @@ describe("one registration", () => {
     expect(report.notices[0]).toContain("so the session receives Envoy messages again");
   });
 
-  // R24 of dispatch://INFRA-3589, after main's #4810: an edge listener that could not read the
-  // repositories of the session's projects refuses the registration 503 `repositories_unknown`
-  // (the listener's `answerRepositoryOutage`), and it withholds the messages of the session's
-  // GitHub topics. Where it already held the session's registration, it renews that entry and
-  // keeps the session's consumer; where it held none, it creates none (`renewThroughOutage`). The
-  // client cannot tell which. So the session is told that its GitHub topics are withheld, and
-  // what it receives in each case, and never that it has no durable consumer. The accepted
-  // registration after it says that the listener follows the GitHub topics again, and not that
-  // the session receives again.
   const WITHHELD_ERROR =
     "the repositories of PRIV's issues could not be read, so no GitHub topic is followed now; register again shortly";
   const WITHHELD = `${WITHHELD_ERROR} (reason: repositories_unknown)`;
@@ -564,7 +509,6 @@ describe("one registration", () => {
       status: 503,
       responseBody: JSON.stringify({ error: WITHHELD_ERROR, reason: "repositories_unknown" }),
     });
-  /** The listener's 503 `no_grant`: it can give the session no consumer at all. */
   const NO_GRANT_ERROR =
     "this listener may not manage session consumers, so it can give ses_a none";
   const NO_GRANT = `${NO_GRANT_ERROR} (reason: no_grant)`;
@@ -576,15 +520,8 @@ describe("one registration", () => {
       responseBody: JSON.stringify({ error: NO_GRANT_ERROR, reason: "no_grant" }),
     });
 
-  /** The `notice:` value of a notice's text. */
   const noticeName = (text: string) => /notice: (.*)/.exec(text)?.[1];
 
-  /**
-   * One session's outage report on a clock the row moves (`at`), whose `tell` and `restored`
-   * word what they are handed as every host does (`inboundUnavailableNoticeText`,
-   * `inboundRestoredNoticeText`), with the kind of each outage it handed them; and one
-   * registration whose send answers what `answer` returns.
-   */
   function reportWording() {
     let clock = 0;
     const notices: string[] = [];
@@ -629,7 +566,6 @@ describe("one registration", () => {
     await report.register(() => Promise.resolve("registered"));
     report.at(1_000);
     await report.register(() => Promise.reject(repositoriesUnknown()));
-    // The next heartbeat's refusal tells nothing more.
     report.at(16_000);
     await report.register(() => Promise.reject(repositoriesUnknown()));
 
@@ -640,7 +576,6 @@ describe("one registration", () => {
     expect(notice).toContain(
       "The listener could not read the repositories of this session's projects. So it follows none of this session's GitHub topics now, and it withholds their messages. It refused this registration. If the listener already held a registration of this session, it kept that registration and the session's consumer, so the session receives the messages of every other topic the listener follows for it; a topic the session began to follow after its last accepted registration is followed only once a registration is accepted. If the listener held no registration of this session, the session receives nothing until a registration is accepted. The session registers again at every heartbeat."
     );
-    // Nothing says that the session has no durable consumer, or that it receives none.
     expect(notice).not.toContain("Envoy inbound unavailable");
     expect(notice).not.toContain("no durable consumer");
     expect(notice).not.toContain("receives none");
@@ -653,7 +588,6 @@ describe("one registration", () => {
     await report.register(() => Promise.reject(repositoriesUnknown()));
     report.at(15_000);
     await report.register(() => Promise.resolve("registered"));
-    // A later accepted registration tells nothing more.
     report.at(30_000);
     await report.register(() => Promise.resolve("registered"));
 
@@ -682,8 +616,6 @@ describe("one registration", () => {
     report.at(BOUND + 45_000);
     await report.register(() => Promise.resolve("registered"));
 
-    // The bus-outage 503 is a registration not recorded for certain, and the 503 no_grant a
-    // refusal.
     expect(report.kinds).toEqual(["unrecorded", "unrecorded", "refused", "refused"]);
     expect(report.notices).toEqual([
       envoyNoticeText({
@@ -711,10 +643,6 @@ describe("one registration", () => {
     ]);
   });
 
-  // A told 503 repositories_unknown says that the session's other messages still reach it where
-  // the listener already held its registration. A refusal that leaves the session no consumer, or
-  // a lost relay subject, says that it receives nothing, so it is told once more, and the accepted
-  // registration after it is worded for it.
   test("a 503 no_grant or a lost relay subject after a told 503 repositories_unknown is told once more, as a session that receives nothing, and the restore after it says the session receives again", () => {
     for (const [failure, kind] of [
       [(outage: InboundUnavailable) => outage.refused(noGrant()), "refused"],
@@ -727,8 +655,6 @@ describe("one registration", () => {
       report.outage.refused(repositoriesUnknown());
       report.at(16_000);
       failure(report.outage);
-      // Once more, and no more: the same failure again, or a 503 repositories_unknown, tells
-      // nothing.
       report.at(31_000);
       failure(report.outage);
       report.outage.refused(repositoriesUnknown());
@@ -747,10 +673,6 @@ describe("one registration", () => {
     }
   });
 
-  // A told bus-outage 503 says that the consumer may still deliver everything, so a 503
-  // repositories_unknown after it, which says that the GitHub messages are withheld, is told. A
-  // bus-outage 503 after a told 503 repositories_unknown says that no less reaches the session,
-  // so it tells nothing.
   test("a 503 repositories_unknown after a told bus-outage 503 is told once more, and a bus-outage 503 after a told 503 repositories_unknown is not", () => {
     const afterUnrecorded = reportWording();
     afterUnrecorded.outage.refused(unrecorded());
@@ -784,10 +706,6 @@ describe("one registration", () => {
     expect(afterWithheld.kinds).toEqual(["github_withheld", "github_withheld"]);
   });
 
-  // The kind of a refusal is read from its typed error once: the bus-outage 503 is a 503 whose
-  // error begins with the prefix (`isBusUnanswered`), a 503 `repositories_unknown` withholds the
-  // GitHub topics, and every other failure is a refusal. A registration with no relay subject is
-  // a kind of its own.
   test("each refusal is sorted into its kind by its error, and a registration with no relay subject into its own", () => {
     const answer = (status: number, body: Record<string, string>) =>
       new EnvoyApiError({
@@ -809,10 +727,8 @@ describe("one registration", () => {
     for (const [error, kind] of rows) {
       const report = reportWording();
       report.outage.refused(error);
-      // A bus-outage 503 is held for the bound, and told past it.
       report.at(BOUND);
       report.outage.refused(error);
-      // The row's error is named beside its kinds, so a failure says which row it is.
       expect({ error: String(error), kinds: report.kinds }).toEqual({
         error: String(error),
         kinds: [kind],
@@ -825,10 +741,6 @@ describe("one registration", () => {
     expect(lost.kinds).toEqual(["no_relay"]);
   });
 
-  // The kind is read from the typed error (`isBusUnanswered`), not from the message: an error
-  // whose message begins with the bus-outage prefix but is no 503 of the listener's is a refusal,
-  // told at once, worded as a session that receives nothing. The listener writes that prefix only
-  // in a 503, so a session meets this only from an error the listener did not send.
   test("an error whose message begins with the bus-outage prefix but is no 503 is a refusal, told at once", () => {
     for (const error of [
       new EnvoyApiError({

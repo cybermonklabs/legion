@@ -51,6 +51,7 @@ import (
 func TestAProductionCheckFollowsAPlan(t *testing.T) {
 	t.Parallel()
 	t.Run("a plan with a tester and a plan with none", func(t *testing.T) {
+		t.Parallel()
 		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 2,
 			config.Project{ProductionCheck: claim.RoleTester})
 		r.givePlan("implementer", "tester")
@@ -77,14 +78,19 @@ func TestAProductionCheckFollowsAPlan(t *testing.T) {
 	})
 
 	t.Run("control: production_check off opens none", func(t *testing.T) {
+		t.Parallel()
 		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
 		r.givePlan("implementer", "tester")
 		r.openGate(phase.Implementing)
 		r.walkSteps([]string{"implementer", "tester"})
-		for deadline := time.Now().Add(liveSettle); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
-			if r.checkOpened() {
-				t.Fatalf("%s's merge opened a production check under production_check: off", r.key)
-			}
+		// The read of the checks the merge queues opens the issue's production check, whose look then
+		// holds its close in verifying (lookOpens), or closes the issue, so the issue standing done
+		// is that read, run without opening a check.
+		testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the read after "+r.key+"'s merge", func() bool {
+			return r.checkOpened() || string(r.d.state().Issues[r.key].Phase) == string(phase.Done)
+		})
+		if r.checkOpened() {
+			t.Fatalf("%s's merge opened a production check under production_check: off", r.key)
 		}
 	})
 }
@@ -676,12 +682,17 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 	}
 }
 
+// productionOutboxSweep is how often the daemon of productionRecoveryRig sweeps its outbox lanes
+// (overrides.outboxSweep, outboxLease in production). The tests on that rig bring a look's wake,
+// timeout or bound due by SQL, which wakes no lane, and the lane's own timer still waits for the
+// time the row was queued for, so the row runs at the next sweep: each such row waits up to this
+// long.
+const productionOutboxSweep = 100 * time.Millisecond
+
 // productionRecoveryRig walks the existing owner-plan rig through a real merge and delivers its
 // production task. The extra unobserved check keeps verifying visible after a no-PR recovery.
-// Its daemon sweeps its outbox lanes every doneByChecksOutboxSweep, and then takes any tune
-// configure sets: the tests on it bring a look's wake, timeout or bound due by SQL, and the lane's
-// own timer still waits for the time the row was queued for, so the row runs at the next sweep,
-// which at the daemon's own outboxLease is up to 30 s of the wall clock per row.
+// Its daemon sweeps its outbox lanes every productionOutboxSweep, and then takes any tune
+// configure sets.
 func productionRecoveryRig(t *testing.T, configure ...func(*ownerStepsRig)) (*ownerStepsRig, *doneByChecksRig, *stepClaimant, time.Time, string) {
 	t.Helper()
 	natsURL := workflowNATS(t)
@@ -696,7 +707,7 @@ func productionRecoveryRig(t *testing.T, configure ...func(*ownerStepsRig)) (*ow
 			}
 			tune := r.tune
 			r.tune = func(o *overrides) {
-				o.outboxSweep = doneByChecksOutboxSweep
+				o.outboxSweep = productionOutboxSweep
 				if tune != nil {
 					tune(o)
 				}

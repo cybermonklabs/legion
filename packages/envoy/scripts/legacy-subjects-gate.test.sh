@@ -55,8 +55,6 @@
 # held row by row. The summary counts cases.
 set -euo pipefail
 
-# CPU seconds at main 8e248d6c, run 46127046034 (job 140924069070), longest first:
-# publishers 23.2, readings 21.5, rules 18.1, facts 15.8.
 readonly groups=(publishers readings rules facts)
 
 is_group() {
@@ -903,10 +901,13 @@ group_readings() {
 # --- the old-form rule, row by row ----------------------------------------------------------------
 case_name="the old-form rule"
 case_failed=0
-while IFS=$'\t' read -r want topic; do
-  got=$(jq -n -L "$here/lib" --arg t "$topic" 'include "legacy-subjects-gate-forms"; $t | old_form')
-  [ "$got" = "$want" ] || fail "old_form($topic) = $got, want $want"
-done <<'ROWS'
+if ! mismatches=$(jq -nRr -L "$here/lib" '
+  include "legacy-subjects-gate-forms";
+  inputs | split("\t") | if length != 2 then error("want expected verdict and topic") else . end
+  | .[0] as $want | .[1] as $topic | [$topic | old_form] as $got
+  | select($got != [($want | fromjson)])
+  | "old_form(\($topic)) = \($got), want \($want)"
+' <<'ROWS'
 true	notifications.dispatch.issue.ACME-12.>
 true	notifications.dispatch.issue.ACME-12.comment.created
 true	notifications.dispatch.issue.ACME-12
@@ -969,10 +970,18 @@ false	notifications.dispatch.document.PRIV.spec.>
 false	notifications.github.acme.widgets.>
 false	notifications.team.deploy-squad
 ROWS
-while IFS=$'\t' read -r want filter filters; do
-  got=$(jq -n -L "$here/lib" --arg f "$filter" --argjson fs "$filters" 'include "legacy-subjects-gate-forms"; $f | has_twin($fs)')
-  [ "$got" = "$want" ] || fail "has_twin($filter, $filters) = $got, want $want"
-done <<'ROWS'
+); then
+  fail "jq could not check the old_form rows"
+elif [[ -n "$mismatches" ]]; then
+  fail "$mismatches"
+fi
+if ! mismatches=$(jq -nRr -L "$here/lib" '
+  include "legacy-subjects-gate-forms";
+  inputs | split("\t") | if length != 3 then error("want expected verdict, filter and twins") else . end
+  | .[0] as $want | .[1] as $filter | (.[2] | fromjson) as $filters
+  | [$filter | has_twin($filters)] as $got | select($got != [($want | fromjson)])
+  | "has_twin(\($filter), \($filters)) = \($got), want \($want)"
+' <<'ROWS'
 true	notifications.agent.ses_a	["notifications.agent.ses_a","notifications.agent.*.ses_a"]
 true	notifications.dispatch.issue.ACME-12.>	["notifications.dispatch.issue.ACME-12.>","notifications.dispatch.issue.ACME.ACME-12.>"]
 true	notifications.dispatch.issue.*.comment.created	["notifications.dispatch.issue.*.comment.created","notifications.dispatch.issue.*.*.comment.created"]
@@ -995,6 +1004,11 @@ true	notifications.*.reviewer	["notifications.*.reviewer","notifications.*.*.rev
 false	notifications.*.reviewer	["notifications.*.reviewer","notifications.*._.reviewer"]
 true	notifications.envoy.kept.*.x	["notifications.envoy.kept.*.x","notifications.envoy.kept.*.*.x"]
 ROWS
+); then
+  fail "jq could not check the has_twin rows"
+elif [[ -n "$mismatches" ]]; then
+  fail "$mismatches"
+fi
 [ "$(jq -n -L "$here/lib" 'include "legacy-subjects-gate-forms"; "a\u0007b\nc" | printable')" = '"a\\x07b\\x0ac"' ] ||
   fail "printable does not write control characters as \\x<hh>"
 done_case
@@ -2100,11 +2114,13 @@ for shape in "${publisher_shapes[@]}"; do
 done
 
 # And the shapes that reach none: a deny of every notification subject beside an allow of every
-# subject, and a one-token subject, which no notification subject is. The gate opens.
+# subject, a one-token subject, which no notification subject is, and the github_rate lane, which
+# has one form the rename never moved (a Legion daemon's publish). The gate opens.
 # shellcheck disable=SC2016 # $JS begins a NATS subject, not a shell expansion
 silent_shapes=(
   '> with a deny of notifications.>|{"publish": {"allow": [">"], "deny": ["notifications.>"]}, "subscribe": {"allow": ["_INBOX.>"]}}'
   'the one token notifications|{"publish": {"allow": ["notifications", "$JS.API.>"]}, "subscribe": {"allow": ["_INBOX.>"]}}'
+  'the github_rate lane|{"publish": {"allow": ["notifications.envoy.github_rate.>", "_INBOX.>"]}, "subscribe": {"allow": ["_INBOX.>"]}}'
 )
 for shape in "${silent_shapes[@]}"; do
   new_case "(a3) a user whose publish allow list is ${shape%%|*} publishes no notification subject, and the gate opens"

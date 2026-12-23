@@ -21,7 +21,7 @@ func TestATargetedMessageToAnUnknownSessionWithNoBusSettlesFailed(t *testing.T) 
 	sent := []map[string]any{}
 	listener := sessionListener(t, &live, &sent)
 	testcleanup.Add(t, listener.Close)
-	handler, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, noAgentPublisher: true})
+	handler, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, noAgentPublisher: true, relay: true})
 
 	const body = "Pick up the release notes when you are back."
 	created := postAgentMessage(t, handler, "s1", map[string]any{"body": body, "delivery": "steer"}, "alice")

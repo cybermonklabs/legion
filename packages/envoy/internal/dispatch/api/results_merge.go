@@ -122,11 +122,11 @@ func (s *server) refreshMerge(ctx context.Context, fills *mergeTimeFills, repo s
 	}
 	var refreshErr error
 	if fills.readOnly {
-		pulls, err := s.deps.Attributor.ReadPullRequestHead(ctx, s.deps.Store.Pool, s.deps.GitHub, fills.messages, repo, number, s.resultsNow(), *fills.answers)
+		pulls, err := s.deps.Attributor.ReadPullRequestHead(ctx, s.deps.Store.Pool, s.deps.resultsGitHub(), fills.messages, repo, number, s.resultsNow(), *fills.answers)
 		fills.answers.Add(pulls)
 		refreshErr = err
 	} else {
-		refreshErr = s.deps.Attributor.RefreshPullRequestHead(ctx, s.deps.Store.Pool, s.deps.GitHub, s.deps.Events, fills.messages, repo, number, s.resultsNow())
+		refreshErr = s.deps.Attributor.RefreshPullRequestHead(ctx, s.deps.Store.Pool, s.deps.resultsGitHub(), s.deps.Events, fills.messages, repo, number, s.resultsNow())
 	}
 	if refreshErr != nil {
 		slog.Warn("dispatch: refresh a merged pull request a results read orders", "repo", repo, "number", number, "error", refreshErr)
@@ -319,7 +319,7 @@ func (c *comparisonReader) holds(ctx context.Context, repo, commit, merge string
 	if answer, memoized := c.holdAnswers[key]; memoized {
 		return answer
 	}
-	answer := c.server.branches.CommitHolds(ctx, c.server.deps.Store.Pool, c.server.deps.GitHub, repo, commit, merge, c.server.resultsNow(), c.readOnly)
+	answer := c.server.branches.CommitHolds(ctx, c.server.deps.Store.Pool, c.server.deps.resultsGitHub(), repo, commit, merge, c.server.resultsNow(), c.readOnly)
 	c.holdAnswers[key] = answer
 	return answer
 }

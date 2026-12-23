@@ -13,13 +13,6 @@ import (
 	actionlint "github.com/sjawhar/legion/tools/bazelci/internal/actionlintexpr"
 )
 
-// The job that CI_EXEMPT_RIG_JOB names holds R5's rig legs, which a group-route run and the daily
-// run leave out of the count. rigReads reads that its legs run their own rig's suite and nothing
-// else, and that it and its image jobs run where the rig class's reach output and the route say.
-
-// rigSetup are the steps, besides a Bazel run of its rig's suite tests, that a rig leg may hold:
-// an action it uses, by its name without a ref, or a command it runs, by its first words. Each
-// prepares the leg and runs no test; any other step fails.
 var rigSetup = []struct{ uses, run, reason string }{
 	{uses: "actions/checkout", reason: "checks out the run's head"},
 	{uses: "./.github/actions/setup-bazel", reason: "installs Bazel and points it at the remote cache"},
@@ -30,11 +23,6 @@ var rigSetup = []struct{ uses, run, reason string }{
 
 type rigFinding struct{ word, reason string }
 
-// rigReads reads the job that CI_EXEMPT_RIG_JOB names and its image jobs: the named job holds one
-// literal leg for each rig; each step of its legs is setup or a Bazel run of its own leg's rig's
-// suite tests; and the condition of each of them reads no job output but the rig class's reach
-// output, is false on pull_request and on a dispatch that names another job, and can be true on
-// schedule and on a group-route run.
 func rigReads(g *ciruns.Graph) []traced {
 	doc := g.Doc(ciYAML)
 	exempt := ciruns.Str(ciruns.Map(doc["env"])["CI_EXEMPT_RIG_JOB"])
@@ -55,8 +43,6 @@ func rigReads(g *ciruns.Graph) []traced {
 			out = append(out, traced{"FAIL", where + "/" + stepName(step, i), f.word, f.reason})
 		}
 	}
-	// The group-route runs but the daily one, whichever events ci.yaml's on: holds, as the
-	// schedule is read whichever it holds.
 	runs := []evalAt{{event: "merge_group"}, {event: "push"}}
 	for _, combo := range dispatchCombos(g) {
 		runs = append(runs, evalAt{event: "workflow_dispatch", combo: combo})
@@ -75,8 +61,6 @@ func rigReads(g *ciruns.Graph) []traced {
 	return out
 }
 
-// rigImageJobs are the jobs that the named rig job needs, but the gate and the planning job: the
-// jobs that build what its legs fetch.
 func rigImageJobs(jobs map[string]any, exempt string) map[string]bool {
 	out := map[string]bool{}
 	for _, need := range needsOf(ciruns.Map(jobs[exempt])) {
@@ -87,8 +71,6 @@ func rigImageJobs(jobs map[string]any, exempt string) map[string]bool {
 	return out
 }
 
-// rigAxis gives the named job's rig axis, the one key of its matrix, and what fails in that
-// matrix: it holds one literal leg for each rig, from that one axis whose values differ.
 func rigAxis(job map[string]any) (string, *rigFinding) {
 	m := ciruns.Map(job["strategy"])["matrix"]
 	var keys []string
@@ -112,7 +94,6 @@ func rigAxis(job map[string]any) (string, *rigFinding) {
 	return axis, nil
 }
 
-// distinct says whether a matrix axis is a list of at least one scalar, no two alike.
 func distinct(v any) bool {
 	list, ok := v.([]any)
 	if !ok || len(list) == 0 {
@@ -133,7 +114,6 @@ func distinct(v any) bool {
 	return true
 }
 
-// rigStep reads one step of a rig leg: an action that rigSetup names, or a run that rigRun passes.
 func rigStep(step map[string]any, axis string) []rigFinding {
 	if u := ciruns.Str(step["uses"]); u != "" {
 		name := strings.SplitN(u, "@", 2)[0]
@@ -152,22 +132,12 @@ func rigStep(step map[string]any, axis string) []rigFinding {
 
 var ghMark = regexp.MustCompile(`__GH([0-9]+)__`)
 
-// rigTarget is a target of one rig's suite, with the rig's matrix value marked: every target
-// beneath //<path>/<rig>, that package's :all, or one test of it, :<name>_test.
 var rigTarget = regexp.MustCompile(`^//(?:[A-Za-z0-9_.+-]+/)*__GH([0-9]+)__(?:/\.\.\.|:all|:([A-Za-z0-9_.+-]*_test))$`)
 
-// sharedTarget is a test name that names a ci-step or shared-image target, which the group route
-// runs in jobs of their own.
 var sharedTarget = regexp.MustCompile(`(?i)ci[-_]step|shared[-_]image`)
 
-// rigShells are the programs whose first operand is a program of the tree, which the rig read does
-// not follow.
 var rigShells = map[string]bool{"bash": true, "sh": true, "zsh": true, "python": true, "python3": true, "node": true}
 
-// rigRun reads a rig leg's run text. Each command is one that rigSetup names, or a Bazel build,
-// test, run or coverage whose every target is a suite test of the leg's rig, named by its matrix
-// value (${{ matrix.<axis> }}). A target or a program that the text does not fix, a program of the
-// tree, and any other command fail.
 func rigRun(run, axis string) []rigFinding {
 	var exprs []string
 	src := someExpr.ReplaceAllStringFunc(run, func(e string) string {
@@ -246,7 +216,6 @@ func rigRun(run, axis string) []rigFinding {
 				out = append(out, rigFinding{restore(w), "runs Bazel on a target that is no suite test of this leg's rig: //<path>/" + rigValue + "/..., or that package's :all or :<name>_test"})
 			}
 			if words[sub] == "run" {
-				// The words after bazel run's target are its program's.
 				break
 			}
 		}
@@ -255,7 +224,6 @@ func rigRun(run, axis string) []rigFinding {
 	return out
 }
 
-// setupCommand says whether a command's first words are a rigSetup entry's.
 func setupCommand(args []*syntax.Word) bool {
 	for _, e := range rigSetup {
 		want := strings.Fields(e.run)
@@ -273,7 +241,6 @@ func setupCommand(args []*syntax.Word) bool {
 	return false
 }
 
-// rigCondition reads the condition of a rig job of ci.yaml.
 func rigCondition(g *ciruns.Graph, group []evalAt, jobs map[string]any, id, exempt string) []traced {
 	job := ciruns.Map(jobs[id])
 	raw := "true"
@@ -283,7 +250,6 @@ func rigCondition(g *ciruns.Graph, group []evalAt, jobs map[string]any, id, exem
 	sc := scope{envs: []map[string]any{ciruns.Map(job["env"]), ciruns.Map(g.Doc(ciYAML)["env"])}}
 	n, _, err := sc.trace(raw)
 	if err != nil {
-		// --conditions prints the condition that does not parse as a FAIL.
 		return nil
 	}
 	var out []traced
@@ -323,8 +289,6 @@ func rigCondition(g *ciruns.Graph, group []evalAt, jobs map[string]any, id, exem
 	return out
 }
 
-// namedOther gives the first job of ci.yaml but the named rig job whose named-job dispatch, on
-// either ref, can make n true.
 func namedOther(n actionlint.ExprNode, jobs map[string]any, exempt string) string {
 	for _, other := range sortedMap(jobs) {
 		if other == exempt {
@@ -339,7 +303,6 @@ func namedOther(n actionlint.ExprNode, jobs map[string]any, exempt string) strin
 	return ""
 }
 
-// fixedWord says whether a shell word's text is fixed: no expansion in it.
 func fixedWord(w *syntax.Word) bool {
 	fixed := true
 	syntax.Walk(w, func(n syntax.Node) bool {
@@ -352,7 +315,6 @@ func fixedWord(w *syntax.Word) bool {
 	return fixed
 }
 
-// compactJSON writes a YAML value as JSON, its text as written.
 func compactJSON(v any) string {
 	var b strings.Builder
 	enc := json.NewEncoder(&b)

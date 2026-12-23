@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/execlog"
 )
 
-// Output paths distinguish actions and configurations of the same target. Entry ordinals,
-// invocation IDs, action digests and cache hits do not identify an action across two runs.
 type ranSpawnID struct {
 	label, mnemonic, outputs string
 }
@@ -79,7 +77,6 @@ func diffRan(out io.Writer, baseline, current []string) error {
 	logs := map[string]*execlog.Log{}
 	for _, id := range ids {
 		before, after := baseKeys[id], currentKeys[id]
-		// Cancel equal keys one occurrence at a time, not just one entry per label or key.
 		for key, a := range before {
 			if b := after[key]; b != nil {
 				n := min(a.count, b.count)
@@ -98,8 +95,6 @@ func diffRan(out io.Writer, baseline, current []string) error {
 		}
 		different = true
 		fmt.Fprintf(out, "target %s spawn %s outputs %s\n", ranJSON(id.label), ranJSON(id.mnemonic), id.outputs)
-		// Only a unique residual pair has an unambiguous old/new correspondence.
-		// Several remaining actions must be named as missing/extra, never zipped by log order.
 		if len(before) == 1 && len(after) == 1 {
 			var a, b *ranSpawnKey
 			for _, a = range before {
@@ -144,11 +139,6 @@ func reportUnmatched(out io.Writer, kind string, group map[string]*ranSpawnKey, 
 	return nil
 }
 
-// ranParts uses the canonical key's sorted records, whose environment values are already SHA-256
-// digests. Only invocations containing unmatched keys are reloaded. Diagnostic values are JSON:
-// arguments are strings, properties are lists of [name,value] tuples, and inputs are lists of
-// [kind,path,value] tuples. The tuples keep values with their records, independently of Go field
-// names.
 func ranParts(s *ranSpawnKey, logs map[string]*execlog.Log) (map[string]string, error) {
 	parts := map[string]string{}
 	if s == nil {
@@ -226,7 +216,6 @@ func diffRanParts(out io.Writer, a, b *ranSpawnKey, logs map[string]*execlog.Log
 	return nil
 }
 
-// ranJSON quotes diagnostic values, not input keys.
 func ranJSON(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)

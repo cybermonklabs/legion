@@ -27,8 +27,6 @@ func TestSettlementVersionsARepairTheRoomAlreadyHolds(t *testing.T) {
 	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Monday.\n- No: Later.\n:::\n\nContext before.\n")
 	service.settleRoom(artifactID, 0)
-	// A peer forges an answer onto the block, and makes a content edit, so the settlement has a
-	// repair to make and something to version.
 	editAsPeer(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
 		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 			if node.ID() == "ask-block" {
@@ -49,11 +47,6 @@ func TestSettlementVersionsARepairTheRoomAlreadyHolds(t *testing.T) {
 		if room != artifactID || release != nil {
 			return
 		}
-		// A peer takes the forged attributes off the block first, so the settlement's own repair
-		// finds nothing to write and holds no slot. The peer's observer is held once it has
-		// classified and credited the edit and before it arms a settlement, so the room's
-		// generation stays where the settlement read it, and the superseded settlement would
-		// write no version at all.
 		release = holdPeerEdit(t, service, artifactID, &service.afterCreditUpdate, func(tree *pmdoc.Node) *pmdoc.Node {
 			pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 				if node.ID() == "ask-block" {
@@ -73,7 +66,6 @@ func TestSettlementVersionsARepairTheRoomAlreadyHolds(t *testing.T) {
 	release()
 	service.afterSettleReconcile = nil
 	requireNoSuppressedSlots(t, service, artifactID, "after the repair")
-	// The repair changed the tree the settlement read, so its version renders that tree again.
 	invariant.requireCounts(t, artifactID, 0, 1)
 
 	if versions := latestVersionNumber(t, service, artifactID); versions != versionsBefore+1 {
@@ -100,9 +92,6 @@ func TestSettlementVersionsTheTreeOfAStampThatMintedNothing(t *testing.T) {
 	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "before\n\n:::callout{#note kind=\"note\" title=\"\"}\nNoted.\n:::\n")
 	settleCurrentGeneration(t, service, artifactID)
-	// A paragraph without an id, and a pasted copy of the callout carrying the callout's own id.
-	// Typed blocks render their ids, so the stamp that gives the copy an id of its own changes the
-	// room's rendering, which the hold below needs.
 	editLiveTree(t, service, artifactID, appendUnidentifiedBlocks(t, "added"))
 	editLiveTree(t, service, artifactID, appendBlockWithCraftedID(t, ":::callout{kind=\"note\" title=\"\"}\nCopied.\n:::\n", "note"))
 	if repairs := pmdoc.BlockIDRepairCount(liveTree(t, service, artifactID)); repairs == 0 {
@@ -116,11 +105,6 @@ func TestSettlementVersionsTheTreeOfAStampThatMintedNothing(t *testing.T) {
 		if room != artifactID || release != nil {
 			return
 		}
-		// Another writer identifies the blocks first, as an agent's edit stamps every block it
-		// addresses. Its observer is held once it has classified and credited the stamp and
-		// before it arms a settlement, so the room's generation stays where the settlement read
-		// it: the observer of the settlement's own empty stamp then drains nothing but its own
-		// update.
 		release = holdPeerEdit(t, service, artifactID, &service.afterCreditUpdate, func(tree *pmdoc.Node) *pmdoc.Node {
 			pmdoc.EnsureBlockIDs(tree)
 			copyID.Store(tree.Children[len(tree.Children)-1].ID())
@@ -135,7 +119,6 @@ func TestSettlementVersionsTheTreeOfAStampThatMintedNothing(t *testing.T) {
 	release()
 	service.afterSettleRead = nil
 	requireNoSuppressedSlots(t, service, artifactID, "after the stamp")
-	// The stamp's tree replaced the read, so the version renders the stamp's tree.
 	invariant.requireCounts(t, artifactID, 0, 1)
 
 	if versions := latestVersionNumber(t, service, artifactID); versions != versionsBefore+1 {
@@ -160,8 +143,6 @@ func TestSettlementVersionsTheTreeOfAStampThatMintedNothing(t *testing.T) {
 	requireLatestVersionMarkdown(t, service, artifactID, markdown)
 }
 
-// renderedRoom is the room's live document rendered with its block offsets, as a settlement
-// renders the tree it versions.
 func renderedRoom(t *testing.T, service *Service, artifactID string) (string, []pmdoc.BlockOffset) {
 	t.Helper()
 	markdown, offsets, err := renderTreeWithOffsets(liveTree(t, service, artifactID))
@@ -171,9 +152,6 @@ func renderedRoom(t *testing.T, service *Service, artifactID string) (string, []
 	return markdown, offsets
 }
 
-// requireIndexedBlocks requires the document's blocks to be indexed at its latest version as the
-// blocks of markdown's rendering: one document_blocks row for the first block of each id in
-// offsets, with that block's type and the sha256 of its text, and no other row.
 func requireIndexedBlocks(t *testing.T, service *Service, artifactID, markdown string, offsets []pmdoc.BlockOffset) {
 	t.Helper()
 	indexedAt := blockIndexAt(t, service.store, artifactID)

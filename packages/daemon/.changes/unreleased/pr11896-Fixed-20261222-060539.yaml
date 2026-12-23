@@ -1,0 +1,5 @@
+kind: Fixed
+body: Legion stops counting a GitHub review when GitHub dismisses it, even when the dismissal arrives before the review. A later approval can still decide the review round.
+time: 2026-12-22T06:05:39Z
+custom:
+    Issue: pr11896

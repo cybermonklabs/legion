@@ -64,7 +64,6 @@ func TestTheNATSAuthServiceAdmitsABoundTokenOnlyWhenItsBindingNamesIt(t *testing
 			broker := startBroker(t, brokerOptions{Env: env})
 			broker.Await(t, "token exchange")
 			broker.AwaitRecord(t, "broker: the NATS auth service is answering", nil)
-			// The boot says what it binds, the auth service spelled nats as the setting writes it.
 			if row.readers == "" {
 				broker.AwaitRecord(t, "introspection bindings", map[string]any{"entries": 0})
 			} else {

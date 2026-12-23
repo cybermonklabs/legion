@@ -38,8 +38,6 @@ import (
 // stored, the document a caller reads, and the text of the paragraph the replace wrote in.
 func TestReplaceInsideAMarkedSpanKeepsTheSpanWhole(t *testing.T) {
 	t.Parallel()
-	// One service and database for every row: each row writes a document of its own on an issue
-	// of its own and reads back only its own.
 	service, _ := newTestService(t)
 	for index, test := range []struct{ name, markdown, find, with, want, text string }{
 		{
@@ -363,16 +361,11 @@ func TestReplaceInsideAMarkedSpanKeepsTheSpanWhole(t *testing.T) {
 // is taken (TestARefusedFindNamesTheFindThatKeepsItsRange).
 func TestReplaceAcrossAMarkedSpansEdgeIsRefused(t *testing.T) {
 	t.Parallel()
-	// acrossAnotherLink is what the refusal of a longer find spelling a link with another URL or
-	// title says: why it crosses the link, not what text written over it would do.
 	const acrossAnotherLink = "text outside it, and it spells the link with another URL or title than the one it has"
 	for _, test := range []struct {
 		name, markdown, find, with, kind, span string
-		// markup is the span's markup as the document holds it, where the row reads it.
-		markup string
-		// says is words the refusal's message holds, and unsaid words it does not hold, where the
-		// row reads them.
-		says, unsaid string
+		markup                                 string
+		says, unsaid                           string
 	}{
 		{
 			name:     "a find that spells a bold span's markup over only some of the span's text it covers",
@@ -472,8 +465,7 @@ func TestAReplaceFindThatSpellsASpansOwnMarkupOverThePartItCoversIsTaken(t *test
 	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 	for _, test := range []struct {
 		name, markdown, find, with string
-		// want is the document the replace leaves.
-		want string
+		want                       string
 	}{
 		{
 			name: "a titled link, with plain text", markdown: titled, find: `wrote [one](https://a.example/1 "Spec")`, with: "NEW",
@@ -503,15 +495,8 @@ func TestAReplaceFindThatSpellsASpansOwnMarkupOverThePartItCoversIsTaken(t *test
 	}
 }
 
-// linkDocument is the paragraph whose link each of linkSpellings spells.
 const linkDocument = "I wrote [this one](https://a.example/1 \"Spec\") today.\n"
 
-// linkSpellings are the ways a quote spells the link of linkDocument: as the document holds it or
-// with another URL or title, alone, inside the link, over part of it and the text before it, or in
-// a longer quote, and with no link markup at all. deleted is the document a delete of the quote
-// leaves, and "" where the delete is refused: the quote spells the link with another URL or title
-// over its whole text, so the delete would remove a link the quote spells otherwise
-// (TestARefusedFindNamesTheFindThatKeepsItsRange holds each such shape and its refusal).
 var linkSpellings = []struct{ name, quote, deleted string }{
 	{name: "the link alone, spelled with another URL", quote: `[this one](https://b.example/2 "Spec")`},
 	{name: "the link alone, spelled with another title", quote: `[this one](https://a.example/1 "Draft")`},
@@ -572,15 +557,11 @@ func TestADeleteOfAFindThatSpellsALinkDeletesWhatItNamed(t *testing.T) {
 func TestAnAnchorFindsItsBlockWhateverItSpellsALinkWith(t *testing.T) {
 	t.Parallel()
 	const markdown = "Moved.\n\n" + linkDocument
-	// One service and database for every row: each row writes a document of its own on an issue
-	// of its own and reads back only its own.
 	service, _ := newTestService(t)
 	rows := 0
 	for _, op := range []struct {
-		op string
-		// edit is the operation anchored after quote, and moved the id of the block `Moved.`.
-		edit func(quote, moved string) model.EditOp
-		// landed is the document the operation leaves.
+		op     string
+		edit   func(quote, moved string) model.EditOp
 		landed string
 	}{
 		{
@@ -615,9 +596,6 @@ func TestAnAnchorFindsItsBlockWhateverItSpellsALinkWith(t *testing.T) {
 	}
 }
 
-// spanMarkup is the markup a find spells span with over its whole text, the document's own, as the
-// stored document holds it (pmdoc.TextblockAt.FindOver). Each span it reads is a link no bold or
-// italic span holds, so a quote that spells nothing is weighed over it.
 func spanMarkup(t *testing.T, service *Service, artifactID string, span pmdoc.Span) string {
 	t.Helper()
 	at, ok := pmdoc.ContainingTextblock(persistedProofTree(t, service.store, artifactID), span.Range.From)
@@ -642,8 +620,7 @@ func TestADeleteOrAnAnchorAcrossASpansEdgeIsTaken(t *testing.T) {
 	t.Parallel()
 	shapes := []struct {
 		name, paragraph, quote string
-		// deleted is the paragraph the delete of quote leaves.
-		deleted string
+		deleted                string
 	}{
 		{name: "a quote across a bold span's end", paragraph: "**Sami said bold** now.", quote: "bold now", deleted: "**Sami said&#32;**."},
 		{name: "a quote across an italic span's end", paragraph: "*Sami said it* now.", quote: "it now", deleted: "*Sami said&#32;*."},
@@ -651,10 +628,8 @@ func TestADeleteOrAnAnchorAcrossASpansEdgeIsTaken(t *testing.T) {
 		{name: "plain text over a link", paragraph: "I wrote [this](https://a.example/1) today.", quote: "wrote this", deleted: "I  today."},
 	}
 	ops := []struct {
-		op string
-		// edit is the operation quoting quote, and moved the id of the block `Moved.`.
+		op   string
 		edit func(quote, moved string) model.EditOp
-		// want is the document the operation leaves of the paragraph, or of what its delete left.
 		want func(paragraph, deleted string) string
 	}{
 		{
@@ -677,8 +652,6 @@ func TestADeleteOrAnAnchorAcrossASpansEdgeIsTaken(t *testing.T) {
 			want: func(paragraph, _ string) string { return paragraph + "\n\nMoved.\n" },
 		},
 	}
-	// One service and database for every row: each row writes a document of its own on an issue
-	// of its own and reads back only its own.
 	service, _ := newTestService(t)
 	rows := 0
 	for _, op := range ops {
@@ -773,9 +746,7 @@ func TestAnAcceptedSuggestionOverPartOfALinkWrittenAsItsOwnTextIsRefused(t *test
 	)
 	for _, test := range []struct {
 		name, markdown, quote, accepted string
-		// link is the text of the link the suggestion cuts, whose accept is refused; want is the
-		// document an accept that is taken leaves.
-		link, want string
+		link, want                      string
 	}{
 		{name: "inside a bare URL", markdown: bare, quote: "docs/1", accepted: "docs/2", link: "https://a.example/docs/1"},
 		{name: "inside an autolink", markdown: "See <https://a.example/docs/1> for it.\n", quote: "a.example", accepted: "b.example", link: "https://a.example/docs/1"},

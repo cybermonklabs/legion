@@ -30,7 +30,8 @@ import (
 // repository answer is served at /api/v2 alone, as Dispatch serves it, so a client asking it at
 // /api/v1 is answered 404.
 const (
-	projectPath        = "/api/v1/access/projects/"
+	membershipPrefix   = "/api/v1/projects/"
+	membershipSuffix   = "/membership"
 	repositoriesPath   = "/api/v2/access/projects/"
 	repositoriesSuffix = "/repositories"
 	personPath         = "/api/v1/access/person"
@@ -254,7 +255,7 @@ func (s *Server) SetRow(key string, row Row) {
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.calls++
-	projectRoute := strings.HasPrefix(r.URL.Path, projectPath) || strings.HasPrefix(r.URL.Path, repositoriesPath)
+	projectRoute := strings.HasPrefix(r.URL.Path, membershipPrefix) || strings.HasPrefix(r.URL.Path, repositoriesPath)
 	if projectRoute {
 		s.projectCalls++
 	}
@@ -286,7 +287,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	person := r.URL.Query().Get("person")
-	key, project := strings.CutPrefix(r.URL.Path, projectPath)
+	key, project := strings.CutPrefix(r.URL.Path, membershipPrefix)
+	if project {
+		key, project = strings.CutSuffix(key, membershipSuffix)
+	}
 	repositoriesKey, repositories := strings.CutPrefix(r.URL.Path, repositoriesPath)
 	if repositories {
 		repositoriesKey, repositories = strings.CutSuffix(repositoriesKey, repositoriesSuffix)
@@ -309,8 +313,6 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusNotFound, map[string]any{"code": "PROJECT_NOT_FOUND", "error": "no such project"})
 			return
 		}
-		// Dispatch's repository answer: the project and the list its issues resolve to, sorted
-		// byte-wise, [] for none. No answer carries the list Repositories holds.
 		resolved := append([]string{}, row.Resolved...)
 		slices.Sort(resolved)
 		writeJSON(w, http.StatusOK, map[string]any{"project": repositoriesKey, "repositories": resolved})

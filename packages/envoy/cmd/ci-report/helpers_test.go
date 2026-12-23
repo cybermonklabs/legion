@@ -14,55 +14,34 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// job is the job that the checks of the probe's spec files name, all but
-// a-read-of-one-claim-ends-in-time.
 const job = "go-checks"
 
-// probeData is internal/dispatch/specreport's testdata: the probe's spec files (probeSpec) and the
-// go test reports of its tests, report.jsonl and cached.jsonl, which that package's tests plan
-// the checks over and these run the reporter over. Its probe/make-reports.sh makes the reports
-// again.
 var probeData = filepath.Join("..", "..", "internal", "dispatch", "specreport", "testdata")
 
-// probeSpec is the probe's spec files, which internal/dispatch/specreport's report_test.go
-// describes check by check.
 var probeSpec = filepath.Join(probeData, "spec")
 
-// otherSHA is a commit that is not the checkout's, set as GITHUB_SHA.
 const otherSHA = "0123456789abcdef0123456789abcdef01234567"
 
-// oidcEnv is a stand-in of GitHub's OIDC token request, which a job with `id-token: write` holds
-// and `agent-secrets result-grant` drops: runReporter sets it in every run, so the reporter's own
-// guard is what keeps it from every call of the dispatch command. Each value is a stand-in of
-// this test's, built as name and value.
 var oidcEnv = []string{
 	envVar("ACTIONS_ID_TOKEN_REQUEST_URL", "https://oidc.example.test/request"),
 	envVar("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "a-stand-in-of-the-request-credential"),
 }
 
-// envVar is the environment entry that sets name to value.
 func envVar(name, value string) string { return name + "=" + value }
 
-// The reasons a line of the probe's spec files over its report.jsonl gives for a check with no
-// call.
 const (
 	whyNotRun   = "the test did not run at this commit"
 	whyNotEnded = "the report gives the test no one end: go test stopped it at its time limit, its process or the job ended inside it, or the report gives it two ends"
 	whyBun      = `the reporter reads reports for go and models only; this check's runner is bun`
 )
 
-// recordedChecks are the checks of go-checks in the probe's spec files whose test ran in its
-// report.jsonl, in the tree's order: one call each.
 var recordedChecks = []string{"a-read-of-many-claims-ends-in-time", "the-claim-stays-after-a-restart", "the-owner-stays-after-a-restart"}
 
-// probe is the run that most tests make: the probe's spec files, checked out, over its
-// report.jsonl, for job go-checks and project ACME.
 type probe struct {
 	ran    []specgraph.TestOutcome
-	report string // the report's absolute path
+	report string
 }
 
-// newProbe reads the probe's report.jsonl.
 func newProbe(t *testing.T) probe {
 	t.Helper()
 	report, err := filepath.Abs(filepath.Join(probeData, "report.jsonl"))
@@ -72,13 +51,10 @@ func newProbe(t *testing.T) probe {
 	return probe{ran: readReport(t, "report.jsonl"), report: report}
 }
 
-// args is the reporter's argv over the probe's report, with the stub at cli as its dispatch
-// command.
 func (p probe) args(cli string) []string {
 	return []string{"--dir", ".dispatch/spec", "--job", job, "--report", p.report, "--project", "ACME", "--dispatch-cli", cli}
 }
 
-// output is what the test pkg/test wrote in the report.
 func (p probe) output(t *testing.T, pkg, test string) string {
 	t.Helper()
 	i := slices.IndexFunc(p.ran, func(o specgraph.TestOutcome) bool {
@@ -90,9 +66,6 @@ func (p probe) output(t *testing.T, pkg, test string) string {
 	return p.ran[i].Output
 }
 
-// lines is every line ci-report prints for the probe, with each recorded check's exit, result id
-// and why as answered, by its check: a check missing from exits gets no exit, so the line of a
-// check that got a call and is missing there differs from the line printed.
 func (p probe) lines(exits map[string]*int, ids, whys map[string]string) []line {
 	all := []line{
 		{Check: "a-read-of-many-claims-ends-in-time", Test: "example.com/acme/probe/slow TestTheSlowReadEnds", Outcome: "could_not_run", Why: whyNotEnded},
@@ -115,8 +88,6 @@ func (p probe) lines(exits map[string]*int, ids, whys map[string]string) []line 
 	return all
 }
 
-// answered is the probe's lines where each recorded check's call exited code with the why given
-// and no id.
 func (p probe) answered(code int, why string) []line {
 	exits, whys := map[string]*int{}, map[string]string{}
 	for _, check := range recordedChecks {
@@ -125,7 +96,6 @@ func (p probe) answered(code int, why string) []line {
 	return p.lines(exits, nil, whys)
 }
 
-// stored is every line of a run where each call stored its result as the stub prints it.
 func (p probe) stored() []line {
 	ids, exits := map[string]string{}, map[string]*int{}
 	for _, check := range recordedChecks {
@@ -134,9 +104,6 @@ func (p probe) stored() []line {
 	return p.lines(exits, ids, nil)
 }
 
-// endsAfterFirst is every line of a run whose grant ends after its first call (the stub's mode
-// ends-after-first): the first recorded check in the tree's order is stored, and each later one
-// is refused 407 at the CONNECT, its why naming the grant's end.
 func (p probe) endsAfterFirst() []line {
 	ended := grantEnded + " The dispatch command printed: " + tunnelRefused407Line
 	first, later := recordedChecks[0], recordedChecks[1:]
@@ -147,9 +114,6 @@ func (p probe) endsAfterFirst() []line {
 	return p.lines(exits, map[string]string{first: "row-" + first}, whys)
 }
 
-// wantCalls is the one call for each test that ran, at commit: pass, fail and could not run, in
-// the tree's order, each with the test's output on standard input and no ACTIONS_ID_TOKEN_*
-// variable.
 func (p probe) wantCalls(t *testing.T, commit string) []call {
 	t.Helper()
 	args := func(check, verdict string) []string {
@@ -162,7 +126,6 @@ func (p probe) wantCalls(t *testing.T, commit string) []call {
 	}
 }
 
-// expectCalls fails the test unless the stub got exactly want.
 func expectCalls(t *testing.T, s stub, want []call) {
 	t.Helper()
 	if calls := s.calls(t); !slices.EqualFunc(calls, want, equalCall) {
@@ -170,15 +133,11 @@ func expectCalls(t *testing.T, s stub, want []call) {
 	}
 }
 
-// result is what one run of the binary did.
 type result struct {
 	code           int
 	stdout, stderr string
 }
 
-// reporter is the command that runs binary with args in dir, with this process's environment less
-// any AGENT_SECRETS_MACHINE_IDENTITY, which the action sets and the command must not, GITHUB_SHA
-// set to otherSHA, GitHub's OIDC token request (oidcEnv) set, and env added.
 func reporter(binary, dir string, env []string, args ...string) *exec.Cmd {
 	cmd := exec.Command(binary, args...)
 	cmd.Dir = dir
@@ -189,7 +148,6 @@ func reporter(binary, dir string, env []string, args ...string) *exec.Cmd {
 	return cmd
 }
 
-// runReporter runs the reporter command with binary, dir, env and args, and answers what it did.
 func runReporter(t *testing.T, binary, dir string, env []string, args ...string) result {
 	t.Helper()
 	cmd := reporter(binary, dir, env, args...)
@@ -203,7 +161,6 @@ func runReporter(t *testing.T, binary, dir string, env []string, args ...string)
 	return result{code: cmd.ProcessState.ExitCode(), stdout: stdout.String(), stderr: stderr.String()}
 }
 
-// line is one JSON line that ci-report prints, with exit null for a check with no call.
 type line struct {
 	Check    string `json:"check"`
 	Test     string `json:"test"`
@@ -213,7 +170,6 @@ type line struct {
 	Why      string `json:"why"`
 }
 
-// parseLines reads stdout as one JSON line for each check, refusing any other text.
 func parseLines(t *testing.T, stdout string) []line {
 	t.Helper()
 	var lines []line
@@ -232,7 +188,6 @@ func parseLines(t *testing.T, stdout string) []line {
 	return lines
 }
 
-// expectLines fails the test unless stdout is exactly want, one JSON line each.
 func expectLines(t *testing.T, stdout string, want []line) {
 	t.Helper()
 	if got := parseLines(t, stdout); !slices.EqualFunc(got, want, equalLine) {
@@ -240,13 +195,11 @@ func expectLines(t *testing.T, stdout string, want []line) {
 	}
 }
 
-// equalLine reports whether two lines are the same, their exits compared by value.
 func equalLine(a, b line) bool {
 	return a.Check == b.Check && a.Test == b.Test && a.Outcome == b.Outcome && a.ResultID == b.ResultID && a.Why == b.Why &&
 		(a.Exit == nil) == (b.Exit == nil) && (a.Exit == nil || *a.Exit == *b.Exit)
 }
 
-// describe is lines as JSON, one a line, for a failure message.
 func describe(lines []line) string {
 	var b strings.Builder
 	for _, l := range lines {
@@ -257,15 +210,11 @@ func describe(lines []line) string {
 	return b.String()
 }
 
-// checkout is a new git repository with one commit whose .dispatch/spec is a copy of spec (no
-// such directory when spec is empty), and that commit.
 func checkout(t *testing.T, spec string) (dir, commit string) {
 	t.Helper()
 	return checkoutOf(t, spec)
 }
 
-// checkoutOf is checkout of a repository git init makes with init's further options, such as
-// --object-format=sha256.
 func checkoutOf(t *testing.T, spec string, initOptions ...string) (dir, commit string) {
 	t.Helper()
 	dir = t.TempDir()
@@ -278,7 +227,6 @@ func checkoutOf(t *testing.T, spec string, initOptions ...string) (dir, commit s
 	return dir, strings.TrimSpace(git(t, dir, "rev-parse", "HEAD"))
 }
 
-// git runs git with args in dir, with no configuration of this machine's, and answers its output.
 func git(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-c", "user.name=ACME CI", "-c", "user.email=ci@example.com", "-c", "commit.gpgsign=false"}, args...)...)
@@ -291,7 +239,6 @@ func git(t *testing.T, dir string, args ...string) string {
 	return string(out)
 }
 
-// copyOf is a copy of the files of dir in a new temporary directory.
 func copyOf(t *testing.T, dir string) string {
 	t.Helper()
 	copied := filepath.Join(t.TempDir(), filepath.Base(dir))
@@ -299,9 +246,6 @@ func copyOf(t *testing.T, dir string) string {
 	return copied
 }
 
-// copyFS copies the files of dir into to, as os.CopyFS does, from the checkout's copy of a dir of
-// the tree (testcheckout.Path): under Bazel each file of the runfiles tree is a link, which
-// os.CopyFS copies as a link, and the reporter reads no link as a spec file.
 func copyFS(t *testing.T, to, dir string) {
 	t.Helper()
 	from, err := testcheckout.Path(dir)
@@ -313,7 +257,6 @@ func copyFS(t *testing.T, to, dir string) {
 	}
 }
 
-// writeFile writes content to path.
 func writeFile(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
@@ -321,7 +264,6 @@ func writeFile(t *testing.T, path, content string) {
 	}
 }
 
-// filesOf is each file directly in dir by its name, with its content.
 func filesOf(t *testing.T, dir string) map[string][]byte {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
@@ -339,7 +281,6 @@ func filesOf(t *testing.T, dir string) map[string][]byte {
 	return files
 }
 
-// readReport is the probe's report <name> (probeData) read with specgraph.ReadGoTestJSON.
 func readReport(t *testing.T, name string) []specgraph.TestOutcome {
 	t.Helper()
 	report, err := os.Open(filepath.Join(probeData, name))

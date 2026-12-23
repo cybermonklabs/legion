@@ -336,6 +336,48 @@ func TestAV2VersionReadCarriesThatVersionsBlocksWithIncludeBlocks(t *testing.T) 
 	}
 }
 
+func TestSelectedPlanBlockIDsUseStoredHistory(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createArtifactIssue(t, handler)
+	const tasks = ":::plan_task{#steady steps=\"tester\"}\nReview this change.\n:::\n\n" +
+		":::plan_task{#retyped steps=\"tester\"}\nTest this change.\n:::\n"
+	plan := createIssueDocument(t, handler, issue.Key, "plan.md", tasks)
+	retyped := strings.Replace(tasks, `plan_task{#retyped steps="tester"}`, "requirement{#retyped}", 1)
+	// Leave these versions out of the graph index, and leave version 5 out of storage entirely.
+	seedExec(t, database, "unindexed plan history with a gap", `
+		insert into artifact_versions (artifact_id, number, markdown)
+		values ($1, 2, $2), ($1, 3, $3), ($1, 4, $4), ($1, 6, $4)
+	`, plan.ID, strings.Replace(tasks, "Review this change.", "Review the new diff.", 1), retyped, tasks)
+
+	for _, test := range []struct {
+		path, steady, retyped string
+	}{
+		{"/api/v1/artifacts/%s/versions/2?blocks=true&task-identities=true", "@1", "@1"},
+		{"/api/v1/artifacts/%s/versions/3?blocks=true&task-identities=true", "@1", ""},
+		{"/api/v1/artifacts/%s/versions/4?blocks=true&task-identities=true", "@1", "@4"},
+		{"/api/v2/artifacts/%s/versions/6?include=blocks&task-identities=true", "@6", "@6"},
+		{"/api/v1/artifacts/%s/versions/4?blocks=true", "", ""},
+	} {
+		target := fmt.Sprintf(test.path, plan.ID)
+		answer := readVersionBlocks(t, handler, target)
+		got := make(map[string]string, len(*answer.Blocks))
+		for _, block := range *answer.Blocks {
+			got[block.ID] = block.BlockID
+		}
+		want := map[string]string{"steady": "", "retyped": ""}
+		if test.steady != "" {
+			want["steady"] = plan.RefKey + "#steady" + test.steady
+		}
+		if test.retyped != "" {
+			want["retyped"] = plan.RefKey + "#retyped" + test.retyped
+		}
+		if !maps.Equal(got, want) {
+			t.Errorf("GET %s: block IDs %v, want %v", target, got, want)
+		}
+	}
+}
+
 // versionBlocksFixtures holds, from this package's directory, the answers
 // TestAVersionsBlocksCarryTheParentOfATaskBlock, TestAVersionsBlocksCarryTheOwnerOfATaskBlock and
 // TestAVersionReadListsRequirementsAndChecksThatHoldAList commit, which -update (updateFixtures)

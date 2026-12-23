@@ -15,11 +15,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The claim of a role the deployment defines is one of the issue's claims wherever the daemon
-// walks them (claimsOfIssue, every claim of the issue it supervises): a carried child whose checker still runs in its old tree waits for that claim to stop
-// before its new tree starts (stopElsewhere), and a tmux workspace removal waits for the tree's
-// close to retire the checker's claim before it removes the workspace (removeWorkspace).
-func TestTheOldTreeAndTheWorkspaceTakeADeploymentRolesClaim(t *testing.T) {
+// The claim of a role the issue's plan defines is one of the issue's claims wherever the daemon
+// walks them (claimsOfIssue, every claim of the issue it supervises): a carried child whose
+// checker still runs in its old tree waits for that claim to stop before its new tree starts
+// (stopElsewhere), and a tmux workspace removal waits for the tree's close to retire the checker's
+// claim before it removes the workspace (removeWorkspace).
+func TestTheOldTreeAndTheWorkspaceTakeTheClaimOfARoleOfThePlan(t *testing.T) {
 	t.Parallel()
 	t.Run("a carried child's old tree", func(t *testing.T) {
 		ctx := context.Background()

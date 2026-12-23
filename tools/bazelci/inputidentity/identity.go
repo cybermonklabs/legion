@@ -130,9 +130,6 @@ func sortedKeys[V any](m map[string]V) []string {
 	return keys
 }
 
-// compareCodePoints orders two strings as Python orders str: by code point. For valid UTF-8 that
-// is the order of the bytes; a byte that is not valid UTF-8 counts as its surrogateescape code
-// point.
 func compareCodePoints(a, b string) int {
 	for a != "" && b != "" {
 		ra, na := decodeRune(a)
@@ -145,8 +142,6 @@ func compareCodePoints(a, b string) int {
 	return cmp.Compare(len(a), len(b))
 }
 
-// decodeRune returns the first code point of s as Python's surrogateescape decodes it, and its
-// length in bytes.
 func decodeRune(s string) (rune, int) {
 	if s[0] < utf8.RuneSelf {
 		return rune(s[0]), 1
@@ -207,22 +202,18 @@ func appendNumber(dst []byte, number json.Number) ([]byte, error) {
 		return nil, fmt.Errorf("canonical JSON: %q is not a JSON number", s)
 	}
 	if integer {
-		// Python's int has no negative zero.
 		if s == "-0" {
 			s = "0"
 		}
 		return append(dst, s...), nil
 	}
 	f, err := strconv.ParseFloat(s, 64)
-	// Out of range is ±Inf, as Python's float gives it.
 	if err != nil && !errors.Is(err, strconv.ErrRange) {
 		return nil, fmt.Errorf("canonical JSON: %w", err)
 	}
 	return appendFloat(dst, f), nil
 }
 
-// scanNumber reports whether s is one JSON number, and whether it is an integer: digits with no
-// fraction and no exponent.
 func scanNumber(s string) (integer, ok bool) {
 	i := 0
 	if i < len(s) && s[i] == '-' {
@@ -266,10 +257,6 @@ func skipDigits(s string, i int) int {
 
 func isDigit(c byte) bool { return c >= '0' && c <= '9' }
 
-// appendFloat writes f as Python's repr writes a float: the shortest decimal that reads back as
-// f, in exponent form when its decimal exponent is below -4 or at least 16 and otherwise
-// positional with at least one fractional digit; NaN and the infinities as Python's json writes
-// them.
 func appendFloat(dst []byte, f float64) []byte {
 	switch {
 	case math.IsNaN(f):
@@ -292,8 +279,6 @@ func appendFloat(dst []byte, f float64) []byte {
 	return dst
 }
 
-// decimalExponent reads the exponent of a number strconv wrote in 'e' form, such as -7 from
-// "-2.5e-07".
 func decimalExponent(formatted []byte) int {
 	i := slices.Index(formatted, 'e')
 	e := 0

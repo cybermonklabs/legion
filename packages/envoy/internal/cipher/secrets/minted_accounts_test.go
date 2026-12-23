@@ -28,8 +28,6 @@ func TestEachGitHubMinterNamesEveryAccountItMintedFor(t *testing.T) {
 	profile := map[string]string{"contents": "write", "metadata": "read"}
 	readOnly := map[string]string{"contents": "read", "metadata": "read"}
 	github := newProfileGitHub(t)
-	// ada's installation holds contents at read alone, so the cut leaves contents:write out on ada
-	// and nothing on Acme-Org, whose installation holds every grant.
 	github.setHeld("2", readOnly)
 	app := secrets.GitHubApp{Base: github.server.URL, HTTP: github.server.Client()}
 	appValue := githubAppValue(t, "123456", key)

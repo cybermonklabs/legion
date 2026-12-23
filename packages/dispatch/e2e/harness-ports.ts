@@ -119,7 +119,7 @@ function stacks(env: NodeJS.ProcessEnv): readonly Record<string, string>[] | und
 }
 
 /** The stack the process `env` belongs to. */
-export function stackIndex(env: NodeJS.ProcessEnv = process.env): number {
+function stackIndex(env: NodeJS.ProcessEnv = process.env): number {
   const given = env.TEST_PARALLEL_INDEX ?? "";
   if (given === "") return 0;
   if (!/^(0|[1-9][0-9]*)$/.test(given)) {
@@ -170,8 +170,7 @@ export interface HarnessPort {
 /** `env` with `listener`'s port unset under every name a child this process starts would read it
  *  under: the plain variable and the entry this process's stack carries it under in the manifest.
  *  A spec that starts a second listener of its own wants the OS to choose its port
- *  (`e2e/__tests__/fake-envoy.test.ts`, `e2e/__tests__/plain-http-proxy.test.ts`,
- *  `e2e/plain-http-proxy.e2e.ts`), and in a pooled run both hold the port, so dropping the plain
+ *  (`e2e/plain-http-proxy.e2e.ts`), and in a pooled run both hold the port, so dropping the plain
  *  one alone would still hand the child the port the harness listener holds, and it would die on
  *  `EADDRINUSE` before it printed its listening line. The child keeps `TEST_PARALLEL_INDEX`, so
  *  the stack it resolves is the one cleared here, and every other stack's record travels
@@ -301,7 +300,7 @@ const stackConflictReasons: Record<string, string> = {
 
 /** The variables `env` sets that a run of more than one stack cannot honour, in the order a
  *  message names them. `DISPATCH_E2E_PROCESSES` counts only at `2`: `1` is what one stack runs. */
-export function stackConflicts(env: NodeJS.ProcessEnv): readonly string[] {
+function stackConflicts(env: NodeJS.ProcessEnv): readonly string[] {
   const named = Object.keys(stackConflictReasons).filter((variable) =>
     variable === "DISPATCH_E2E_PROCESSES"
       ? env[variable] === "2"

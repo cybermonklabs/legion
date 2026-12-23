@@ -205,8 +205,6 @@ func TestAnOSSVFindServiceReadsAndAcknowledgesItsDurableThroughTheHub(t *testing
 		require.Equal(t, ossvFindVerifyMain, msg.Subject())
 		require.Equal(t, "a push of oss-verify's main", string(msg.Data()))
 
-		// A synchronous acknowledgement is a request the server answers once it has recorded the
-		// acknowledgement, so the info read after it shows it.
 		runner.answers(t, msg.Reply(), msg.DoubleAck)
 		_, info := readsDurable(t, runner, ossvFindBuilder)
 		require.Zero(t, info.NumPending, "%s's pending messages after the acknowledgement", ossvFindBuilder)

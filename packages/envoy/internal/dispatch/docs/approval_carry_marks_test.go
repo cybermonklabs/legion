@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The check blocks of checksDocument: firstCheck and secondCheck are the attributes c-first and
-// c-second open with in the approved version, firstWords the words of c-first, and gainedMarks the
-// two marks a version adds to one of them, what the check reads and the program it reads.
 const (
 	firstCheck  = `surface="cli" run="go test ./first" when="before_merge"`
 	secondCheck = `surface="api" run="go test ./second" when="before_merge"`
@@ -25,21 +22,12 @@ const (
 	gainedMarks = ` subject="production" program="dispatch"`
 )
 
-// checksDocument is a document of two check blocks, as a Verification document holds them: c-first
-// opening with the attributes first and holding words, and c-second opening with second. Each
-// opening line writes its attributes in the order the block schema declares them, as pmdoc.Render
-// writes them, so a stored version of it reads back byte for byte.
 func checksDocument(first, words, second string) string {
 	return "Checks\n\n" +
 		":::check{#c-first " + first + "}\n" + words + "\n:::\n\n" +
 		":::check{#c-second " + second + "}\nThe second check passes.\n:::\n"
 }
 
-// seededChecksDocument creates markdown as a document, whose version 1 it is, starts a service
-// that settles only when the test asks (stagedAhead) and carries by the carry's rules alone
-// (formKept), and seeds the document's live text with the same markdown. It runs no settlement,
-// so an ask block the document holds has no row for the carry to read yet
-// (seededCheckAndAskDocument settles one).
 func seededChecksDocument(t *testing.T, markdown string) (*store.Store, *Service, string) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -123,17 +111,10 @@ func TestAnApprovalCarriesOverAnEditThatOnlyAddsTheMarks(t *testing.T) {
 	}
 }
 
-// checkAndAskDocument is a document of one check block, c-first, which holds neither mark, and one
-// ask block, region, as regionSpec holds it.
 const checkAndAskDocument = "Checks\n\n" +
 	":::check{#c-first " + firstCheck + "}\n" + firstWords + "\n:::\n\n" +
 	":::ask{#region urgency=\"low\" multiple=\"false\"}\nWhich region goes first?\n\n- East: The quiet one.\n- West: The busy one.\n:::\n"
 
-// seededCheckAndAskDocument is seededChecksDocument over checkAndAskDocument, returned once
-// settlement has indexed the ask block as an ask of the document, the row the carry reads
-// (asksAgreeWithTheirNodes). That settlement runs at once (SettleNow), and it is the last one
-// before the test's cleanup, as seededRegionDocument's is: no settlement versions an answer on its
-// own before the test names a version.
 func seededCheckAndAskDocument(t *testing.T) (*store.Store, *Service, string) {
 	t.Helper()
 	database, service, artifactID := seededChecksDocument(t, checkAndAskDocument)
@@ -148,7 +129,6 @@ func seededCheckAndAskDocument(t *testing.T) (*store.Store, *Service, string) {
 	return database, service, artifactID
 }
 
-// requireCarriesVersion checks which original approved version a carried review records.
 func requireCarriesVersion(t *testing.T, database *store.Store, artifactID string, version, want int) {
 	t.Helper()
 	var carries *int

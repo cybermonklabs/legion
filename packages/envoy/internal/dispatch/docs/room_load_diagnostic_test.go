@@ -24,75 +24,44 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The smoke's synthetic markers. Every case's document holds both in its text, and every
-// controlled failure quotes both, as a store's error or a panic can quote a document and the
-// credential it was read with. Neither may reach a line the service logs.
 const (
 	roomLoadDocumentMarker   = "synthetic-document-marker-3b91"
 	roomLoadCredentialMarker = "synthetic-credential-marker-c47e"
 )
 
-// roomLoadFaultKind is what a case's fault does to the room load that follows its socket's
-// admission. Each fault lives in the test's store and hooks; the shipped service runs unchanged.
 type roomLoadFaultKind int
 
 const (
-	// roomLoadStoreFails: LoadDoc reads the store, since a head that moved after the admission
-	// left the admission's preload stale (takePreload), and the read returns a controlled error
-	// of a type no classifier knows.
 	roomLoadStoreFails roomLoadFaultKind = iota
-	// roomLoadStorePanics: that read panics with a value quoting both markers, which LoadDoc
-	// recovers.
 	roomLoadStorePanics
-	// roomLoadStateUndecodable: that read returns the stored state cut short of its last byte,
-	// which onLoadDocument's decode refuses, failing the room (bootstrapLoadedState, failRoomLoad).
 	roomLoadStateUndecodable
-	// roomLoadRoomFailsInLoad: the room fails with a controlled error while LoadDoc checks the
-	// preload's head, which has not moved, so LoadDoc takes the preload and onLoadDocument refuses
-	// the failed room before its decode, failing no room itself (roomFailure).
 	roomLoadRoomFailsInLoad
 )
 
-// roomLoadSmokeError is a controlled failure of a type no classifier knows, quoting both markers.
 type roomLoadSmokeError struct{ what string }
 
 func (e *roomLoadSmokeError) Error() string {
 	return e.what + ": the document holds " + roomLoadDocumentMarker + ", read with " + roomLoadCredentialMarker
 }
 
-// roomLoadFault is one case's fault and what the store and hooks saw of the load it met.
 type roomLoadFault struct {
-	kind       roomLoadFaultKind
-	err        error
-	panicValue string
-	// admitted is set by the case's first admission, which arms the fault and starts counting;
-	// a later admission, the case's reconnect, finds it set and arms nothing. armed is cleared as
-	// the fault fires, and counting by the case once its socket's answer is read.
+	kind                      roomLoadFaultKind
+	err                       error
+	panicValue                string
 	admitted, armed, counting atomic.Bool
-	// setup is the first admission's own outcome: the error of the append that moved the head.
-	setup chan error
-	// heads and stores count the head checks and store reads of the room while counting.
-	heads, stores atomic.Int32
-	// load is the record of the load LoadDoc began, as its head check found it, and decoded the
-	// state onLoadDocument's decode was handed.
-	load    atomic.Pointer[roomLoad]
-	decoded atomic.Pointer[[]byte]
-	// failed is what the failed room's record held as its eviction began.
-	failed chan roomLoadFailure
+	setup                     chan error
+	heads, stores             atomic.Int32
+	load                      atomic.Pointer[roomLoad]
+	decoded                   atomic.Pointer[[]byte]
+	failed                    chan roomLoadFailure
 }
 
-// roomLoadFailure is a failed room's record as its eviction began: the cause it failed with, and
-// the refusal every reader of the failed room meets.
 type roomLoadFailure struct {
 	cause, refusal error
 }
 
-// roomLoadFaultStore is the service's store: the real one, with a fault per case's document,
-// injected only after that document's socket was admitted.
 type roomLoadFaultStore struct {
 	VersionedStore
-	// mover appends what moves a document's head after its admission, as another process's append
-	// would: a store of its own, so the service's store is told nothing of it.
 	mover   *PgVersioned
 	service atomic.Pointer[Service]
 	faults  sync.Map
@@ -106,9 +75,6 @@ func (s *roomLoadFaultStore) fault(room string) *roomLoadFault {
 	return value.(*roomLoadFault)
 }
 
-// admitted is the service's afterSocketAdmitted, which runs once a socket's admission has read
-// the document and decided it. On a case's first admission it moves the document's head where the
-// case reads the store, then arms the fault.
 func (s *roomLoadFaultStore) admitted(room string) {
 	fault := s.fault(room)
 	if fault == nil || !fault.admitted.CompareAndSwap(false, true) {
@@ -163,8 +129,6 @@ func (s *roomLoadFaultStore) Load(ctx context.Context, room string) (persistence
 	return result, err
 }
 
-// bootstrapping is the service's bootstrapping, which runs as onLoadDocument decodes the state the
-// load read.
 func (s *roomLoadFaultStore) bootstrapping(room string, state []byte) {
 	if fault := s.fault(room); fault != nil && fault.counting.Load() {
 		decoded := bytes.Clone(state)
@@ -172,9 +136,6 @@ func (s *roomLoadFaultStore) bootstrapping(room string, state []byte) {
 	}
 }
 
-// evicting is the service's beforeFailedEviction, which runs before the eviction takes the failed
-// room's record out of the service: it reads the cause the record holds and the refusal readers
-// meet.
 func (s *roomLoadFaultStore) evicting(room string) {
 	fault := s.fault(room)
 	if fault == nil {
@@ -192,9 +153,6 @@ func (s *roomLoadFaultStore) evicting(room string) {
 	}
 }
 
-// roomLoadCase is one row of the smoke: the fault, the callback it must reach, and the classes the
-// service logs for it - at the stage of the load hook that returned the failure, and in the room
-// failure's warning.
 type roomLoadCase struct {
 	name        string
 	kind        roomLoadFaultKind
@@ -211,9 +169,6 @@ var roomLoadCases = []roomLoadCase{
 	{"a failed room onLoadDocument refuses before its decode", roomLoadRoomFailsInLoad, "onLoadDocument", "on_load_document", "unclassified", "room_failed"},
 }
 
-// roomLoadReach is what the store and hooks saw of the failing load: the head checks and store
-// reads LoadDoc made, the bytes LoadDoc recorded on the load's record, whether onLoadDocument took
-// them off it, and the bytes onLoadDocument's decode was handed.
 type roomLoadReach struct {
 	HeadChecks    int32
 	StoreReads    int32
@@ -268,7 +223,6 @@ func TestRoomLoadDiagnosticSmokeOfEachFailedLoad(t *testing.T) {
 	}
 }
 
-// runRoomLoadCase runs row on its own document of service, served at serverURL.
 func runRoomLoadCase(t *testing.T, service *Service, faults *roomLoadFaultStore, serverURL string, logs *storetest.LockedLog, row roomLoadCase) {
 	artifactID := createDocument(t, service.store, "")
 	seedServiceText(t, service, artifactID, "# Synthetic document\n\nIt holds "+roomLoadDocumentMarker+" beside "+roomLoadCredentialMarker+".\n")
@@ -333,8 +287,6 @@ func runRoomLoadCase(t *testing.T, service *Service, faults *roomLoadFaultStore,
 	leaveDocument(connection)
 }
 
-// dialFailedLoad opens room's document socket as alice's browser does and returns its refused
-// answer's status and body.
 func dialFailedLoad(t *testing.T, serverURL, room string) (int, string) {
 	t.Helper()
 	connection, response, err := documentDialer(t).Dial(socketURL(serverURL, room), http.Header{"X-Dispatch-User": []string{"alice"}})
@@ -352,7 +304,6 @@ func dialFailedLoad(t *testing.T, serverURL, room string) (int, string) {
 	return response.StatusCode, string(body)
 }
 
-// roomLoadReached reads what fault saw of the load that followed the admission.
 func roomLoadReached(fault *roomLoadFault) roomLoadReach {
 	reach := roomLoadReach{HeadChecks: fault.heads.Load(), StoreReads: fault.stores.Load()}
 	if load := fault.load.Load(); load != nil {
@@ -367,10 +318,6 @@ func roomLoadReached(fault *roomLoadFault) roomLoadReach {
 	return reach
 }
 
-// requireRoomLoadReached fails t unless the fault reached the callback row names, after the
-// admission. LoadDoc's head check is the first call of the load past it; LoadDoc reads the store
-// only for a stale preload; onLoadDocument alone takes the state LoadDoc recorded off the load's
-// record (takeLoadedState), and ygo calls it only after a LoadDoc that succeeded.
 func requireRoomLoadReached(t *testing.T, row roomLoadCase, fault *roomLoadFault, reach roomLoadReach) {
 	t.Helper()
 	if reach.HeadChecks < 1 || fault.load.Load() == nil {
@@ -396,8 +343,6 @@ func requireRoomLoadReached(t *testing.T, row roomLoadCase, fault *roomLoadFault
 	}
 }
 
-// requireRoomLoadCause fails t unless the failed room's record holds the cause the load failed
-// with, unchanged, and refuses its readers with ErrServiceUnavailable wrapping it.
 func requireRoomLoadCause(t *testing.T, row roomLoadCase, fault *roomLoadFault, failure roomLoadFailure) {
 	t.Helper()
 	if failure.cause == nil || !errors.Is(failure.refusal, failure.cause) || !errors.Is(failure.refusal, ErrServiceUnavailable) {
@@ -419,7 +364,6 @@ func requireRoomLoadCause(t *testing.T, row roomLoadCase, fault *roomLoadFault, 
 	}
 }
 
-// loggedLines is each line of lines that holds msg, after its time.
 func loggedLines(lines, msg string) []string {
 	var held []string
 	for line := range strings.Lines(lines) {

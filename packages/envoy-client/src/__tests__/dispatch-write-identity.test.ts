@@ -1,14 +1,3 @@
-// packages/envoy-client/src/__tests__/dispatch-write-identity.test.ts
-//
-// A5 (the review of be17859eca), on the real broker credential: a write presents as one identity.
-// Dispatch keys a write per login, the person or the service and never the session
-// (`requestKeyLogin`, packages/envoy/internal/dispatch/api/request_keys.go), so a repeat as another
-// person or as the machine can run the write a second time. The client's pin is stricter on
-// purpose, holding the session too, since it cannot tell whether another session trades as the
-// same person: a process that switched sessions between two attempts of one write (a pod's
-// session switch, `/clear`) trades under the new session, and once an attempt may have landed the
-// write ends unsettled with its key and presents nothing again.
-
 import { expect, test } from "bun:test";
 import { brokerCredential } from "../broker-credential";
 import { DispatchClient, DispatchWriteUnsettledError } from "../dispatch-http";
@@ -26,7 +15,6 @@ test("a write whose session switches after an attempt that may have landed ends 
       const key = request.headers.get("Idempotency-Key") ?? "";
       asked.push({ authorization: request.headers.get("Authorization") ?? "", key });
       if (asked.length === 1) {
-        // The host moves to another session while Dispatch answers the first attempt.
         session = "implementer-g2";
         return Response.json(
           { code: "UNAVAILABLE", error: "the database is restarting" },
@@ -65,6 +53,5 @@ test("a write whose session switches after an attempt that may have landed ends 
   expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
   expect((error as DispatchWriteUnsettledError).key).toBe(asked[0]?.key as string);
   expect(asked).toHaveLength(1);
-  // The broker was asked for the second session's token too; it never reached Dispatch.
   expect(broker.trades).toHaveLength(2);
 });

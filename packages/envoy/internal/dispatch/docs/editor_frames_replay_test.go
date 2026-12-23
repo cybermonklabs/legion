@@ -18,14 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// editorFramesDirectory holds the traces packages/dispatch/e2e/capture-editor-frames.e2e.ts
-// captured from the browser editor, one for plain blocks and one for each typed kind the
-// manifest reads. packages/dispatch/e2e/editor-frame-trace.ts says what a trace holds.
 const editorFramesDirectory = "testdata/editor-frames"
 
-// replayedServerWrite is the origin the replay applies a frame the server sent the page with:
-// an update of the server's own, a relay of another page's, or the server's half of a sync,
-// none of which the page-update check judges.
 const replayedServerWrite = "editor-frames replay of a server frame"
 
 type editorFrameTrace struct {
@@ -34,23 +28,17 @@ type editorFrameTrace struct {
 	sequences []editorFrameSequence
 }
 
-// editorFrameSequence is the whole document before the sequence, as the server held it, and the
-// frames of the sequence in the order the browser suite's transport saw them.
 type editorFrameSequence struct {
 	name   string
 	state  []byte
 	frames []editorFrame
 }
 
-// editorFrame is one whole Hocuspocus sync message: one the page sent, or one the server sent it.
 type editorFrame struct {
 	sent    bool
 	message []byte
 }
 
-// readEditorFrameTrace reads the trace at path, failing on a line its grammar does not hold, a
-// commit that is not a whole commit id, a sequence with no state, and one that is not the page's
-// opening of the document and holds no Update the page sent.
 func readEditorFrameTrace(t *testing.T, path string) editorFrameTrace {
 	t.Helper()
 	file, err := os.Open(path)
@@ -114,7 +102,6 @@ func readEditorFrameTrace(t *testing.T, path string) editorFrameTrace {
 	return trace
 }
 
-// syncKind is the frame's y-protocols message kind and the Yjs update it carries.
 func (frame editorFrame) syncKind(t *testing.T) (int, []byte) {
 	t.Helper()
 	_, kind, read, named := documentMessageKind(frame.message)
@@ -128,7 +115,6 @@ func (frame editorFrame) syncKind(t *testing.T) (int, []byte) {
 	return syncKind, payload
 }
 
-// editorFrameKinds is plain blocks and every typed kind the manifest schema reads.
 func editorFrameKinds(schema pmdoc.BlockSchema) []string {
 	kinds := []string{"plain"}
 	for _, typ := range schema.Types {
@@ -199,7 +185,6 @@ func TestEveryCapturedEditorFramePassesTheCheck(t *testing.T) {
 	}
 }
 
-// replayEditorFrames replays sequence into a room of its own, which holds the sequence's state.
 func replayEditorFrames(t *testing.T, sequence editorFrameSequence) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -247,8 +232,6 @@ func replayEditorFrames(t *testing.T, sequence editorFrameSequence) {
 		}
 		requireIntegrated(t, live, payload, index)
 	}
-	// A final sync round-trip proves the socket remains usable after the last status; a close
-	// queued just behind it must not escape because the replay stopped reading at that status.
 	step2s := socket.step2s
 	socket.sendSync(ygsync.EncodeSyncStep1(socket.doc))
 	socket.readUntil("the room's sync reply after every captured frame", func() bool { return socket.step2s > step2s })
@@ -257,8 +240,6 @@ func replayEditorFrames(t *testing.T, sequence editorFrameSequence) {
 	}
 }
 
-// requireIntegrated fails unless live holds every struct update inserts integrated, not parked,
-// and every deletion it carries.
 func requireIntegrated(t *testing.T, live *crdt.Doc, update []byte, index int) {
 	t.Helper()
 	ids, err := crdt.ContentIDsFromUpdateV1(update)

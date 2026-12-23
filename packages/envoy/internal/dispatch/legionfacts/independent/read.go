@@ -18,7 +18,7 @@ import (
 // Three tables hold what R1's words are written over: `events` is what Dispatch recorded of an
 // issue, `handoffs` is each phase handed on, and `legion_observations` is what the daemon's
 // sampler saw. Two more hold the plan each run of an issue ran, which orders the issue's phases
-// before the sampler saw it, and the runs of the steps of the roles a deployment defines, which
+// before the sampler saw it, and the runs of the steps of the roles the issues' plans define, which
 // move them: `workflow_nodes` and `workflow_tuples`. The reading reads them itself, with
 // statements of its own, so a fault in another reader's statements cannot reach it.
 
@@ -44,7 +44,7 @@ type plan struct {
 	line       []string
 }
 
-// stepRun is one run of a step of a role the deployment defines: the run's id, its role, the
+// stepRun is one run of a step of a role the issue's plan defines: the run's id, its role, the
 // moment it started, the moment it ended (nil while it runs at the window's end), and whether it
 // failed and returned its task to an earlier step.
 type stepRun struct {
@@ -62,7 +62,7 @@ type issue struct {
 	closed *time.Time
 
 	// firstRoleEvent is the first event each Legion role wrote on this issue, by role, a role the
-	// deployment defines among them: an event of a session titled `Legion <role> · <this issue's
+	// issue's plan defines among them: an event of a session titled `Legion <role> · <this issue's
 	// key>` (parseSessionTitle). It and handoffs are the Legion phase work of R1's "every issue
 	// for which the project has Legion phase work".
 	firstRoleEvent map[string]time.Time
@@ -78,7 +78,7 @@ type issue struct {
 	// plans is every version of the plan of every run of the issue made by the window's end, in
 	// the order the rule walks them (lineAt).
 	plans []plan
-	// runs is every run of a step of a role the deployment defines of the issue that started by
+	// runs is every run of a step of a role the issue's plan defines of the issue that started by
 	// the window's end, in the order the runs started (readRuns).
 	runs []stepRun
 
@@ -467,7 +467,7 @@ const (
 	runFailed   = "failed"
 )
 
-// readRuns reads every run of a step of a role the deployment defines of the project's issues, as
+// readRuns reads every run of a step of a role the issue's plan defines of the project's issues, as
 // of window.To, each issue's in the order the runs started, the run's id breaking a tie. The
 // daemon writes a run as one node of kind `step` in workflow_nodes, part of its issue by a
 // `part_of` tuple in workflow_tuples, and each fact of it as a `value` tuple of that node, stamped
@@ -476,7 +476,7 @@ const (
 // its task to with the write that ends it. So a run is read from the tuples written by window.To:
 // a run they give no start had not started then, and one they give no end still ran. A retro, a
 // merge and a run of a step of one of Legion's own roles are no run of a step of a role the
-// deployment defines (legionRole): their phases come from their roles' own events.
+// issue's plan defines (legionRole): their phases come from their roles' own events.
 func (p *population) readRuns(ctx context.Context, db store.Queryer) error {
 	rows, err := db.Query(ctx, `
 		select t.to_id, n.id,
@@ -617,8 +617,8 @@ type sessionTitle struct {
 }
 
 // isIssueRole is whether role is a role a session can work an issue as: one of Legion's own, or
-// a role the deployment defines, whose name is "a word of `a-z`, `0-9` and `-` that starts with a
-// letter, at most 32 characters" (the deployment guide's "Roles the deployment defines"). Legion's
+// a role an issue's plan defines, whose name is "a word of `a-z`, `0-9` and `-` that starts with a
+// letter, at most 32 characters" (the deployment guide's "Roles beyond Legion's own"). Legion's
 // own names are words of that shape too, the owner's `acceptance` among them, so the shape alone
 // is the rule, but for `controller`: a controller's title names a project and no issue, so that
 // word is no role of an issue. It is written out here, byte by byte, rather than taken from the
@@ -636,7 +636,7 @@ func isIssueRole(role string) bool {
 }
 
 // parseSessionTitle reads a session's title as Legion writes it: `Legion <role> · <KEY>` for a
-// role working an issue, a role the deployment defines among them, and `Legion controller ·
+// role working an issue, a role the issue's plan defines among them, and `Legion controller ·
 // <PROJECT>` for a project's controller. A title of another shape, or one naming no role of an
 // issue (isIssueRole), is no Legion session. So the first event of a deployment's checker on an
 // issue is a first worker event of it, as an implementer's is: "the issue's first worker event"

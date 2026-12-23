@@ -90,10 +90,6 @@ func TestARestrictedMembersMachineLoginEnrollsNothing(t *testing.T) {
 	unchecked.AwaitRecord(t, "project access check", map[string]any{"state": "off"})
 	before := restrictedMemberClient(t, unchecked.Addr, uiToken)
 
-	// The sessions enrolled on the broker that does not ask, each with the shared secret granted
-	// there: a restricted member's and a full member's, which the third row releases through the
-	// broker that asks, and a full member's whom that broker has never asked about, which the
-	// fourth row asks for while Dispatch is down.
 	type heldBefore struct {
 		machineKey, sessionKey *ecdsa.PrivateKey
 		credential, enrollment string
@@ -133,8 +129,6 @@ func TestARestrictedMembersMachineLoginEnrollsNothing(t *testing.T) {
 		if code, _ := brokerRefusal(body); status == http.StatusForbidden && code == "RESTRICTED_MEMBER_ENROLLS_NOTHING" {
 			return
 		}
-		// What the enrollment the broker should have refused went on to reach, so the failure
-		// names the secret it released rather than only the status.
 		var enrolled struct {
 			EnrollmentID string `json:"enrollment_id"`
 		}
@@ -160,15 +154,12 @@ func TestARestrictedMembersMachineLoginEnrollsNothing(t *testing.T) {
 			t.Fatalf("%s's session's next ask for %s = %d %s, want 200 denied naming %s: %s", outsideMember, sharedSecret, answer.Status, answer.Body, sharedSecret, restrictedMemberDenial)
 		}
 
-		// The control: a full member's session enrolled the same way is released its grant.
 		if got := after.GrantValues(t, insider.sessionKey, insider.enrollment, insider.grant)[sharedSecret]; got != sharedSecretValue {
 			t.Fatalf("%s's session was released %s = %q by the broker that asks, want %q", insideMember, sharedSecret, got, sharedSecretValue)
 		}
 	})
 
 	t.Run("while Dispatch cannot be asked nothing is enrolled, decided or released", func(t *testing.T) {
-		// The session and its grant come from the broker that does not ask, so the broker that
-		// does has kept no answer about this person when Dispatch goes down.
 		key, credential, enrollment, sessionKey, grant := unasked.machineKey, unasked.credential, unasked.enrollment, unasked.sessionKey, unasked.grant
 		dispatch.SetDown(true)
 		t.Cleanup(func() { dispatch.SetDown(false) })
@@ -192,11 +183,6 @@ func TestARestrictedMembersMachineLoginEnrollsNothing(t *testing.T) {
 			checked.AwaitRecord(t, uncheckableLine+what+" is refused", map[string]any{"person": unaskedMember})
 		}
 
-		// The control: once Dispatch answers, the same release and the same enrollment go
-		// through, so each refusal above was the outage's and nothing else's. The broker keeps a
-		// person's failed read for its failure window (50 ms here via
-		// BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL; 2 s in production) before it asks Dispatch
-		// again, so the release is asked until it is no longer refused 503.
 		dispatch.SetDown(false)
 		testwait.Until(t, "the release of "+unaskedMember+"'s grant to stop being refused 503 once Dispatch answers", func() (int, bool) {
 			status, _ := after.Session(t, sessionKey, enrollment, http.MethodPost, "/v1/grants/"+grant+"/values", nil)

@@ -37,7 +37,7 @@ go_test(
         "session_test.go",
         "socks5_test.go",
     ],
-    deadline = 1800,  # keep
+    deadline = 300,  # keep
     embed = [":natscred"],
     race = "on",  # keep
     deps = [

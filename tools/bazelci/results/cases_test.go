@@ -121,7 +121,6 @@ func TestAReportThatIsNoJUnitIsRefused(t *testing.T) {
 	}
 }
 
-// copyShape copies a captured shape's directory into a new temporary one.
 func copyShape(t *testing.T, shape string) string {
 	t.Helper()
 	dst := t.TempDir()

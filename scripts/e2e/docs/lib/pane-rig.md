@@ -49,7 +49,7 @@ Each item below names a function, then what it does.
 
   the tools (`go`, `python3`, `jq`, `tmux`, `psql`, `curl`), `LEGION_E2E_PG_DSN`, which it holds to a loopback server ([`lib/loopback-dsn.sh`](./loopback-dsn.md#libloopback-dsnsh)), and the tmux the daemon runs its panes under.
   `jq` is `scripts/daemon-contract.sh`'s, which the gate's plugin manifests take the daemon API contract from; the rig reads its own JSON with Python.
-  The nats-server is `pane_rig_services`' to find or build.
+  The nats-server is `pane_rig_services`' to build.
   Every input of the caller's that the run refuses, it refuses here
 
 - `pane_rig_build`
@@ -58,7 +58,7 @@ Each item below names a function, then what it does.
 
 - `pane_rig_services`
 
-  finds the host's nats-server or builds the version `packages/envoy` pins, starts it on a port of its own and creates the run's own database on the server `LEGION_E2E_PG_DSN` names, so the run writes nothing of the database the caller named
+  builds the nats-server `packages/envoy` links, the nats-server fork's release, on every run (`lib/nats-server.sh`'s `build_nats_server`), whatever nats-server the host has, starts it on a port of its own and creates the run's own database on the server `LEGION_E2E_PG_DSN` names, so the run writes nothing of the database the caller named
 
 - `pane_rig_daemon [PANE_USER]`
 

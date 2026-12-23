@@ -49,10 +49,6 @@ func TestClosedVersionBlocksCountsOnlyTheFirstHolderOfAnID(t *testing.T) {
 	}
 }
 
-// heldBlocksOf is the rendering the window arm writes document artifactID's windows from while
-// its live text is ahead of its latest version (heldVersionBlocks), read as windowDocument reads
-// it: the live document as the server serves it, then, under the document's owner row, the latest
-// version's stored markdown and the index's rows.
 func heldBlocksOf(t *testing.T, service *Service, artifactID string) (string, []model.ArtifactBlock) {
 	t.Helper()
 	ctx := context.Background()
@@ -86,8 +82,6 @@ func heldBlocksOf(t *testing.T, service *Service, artifactID string) (string, []
 	return markdown, blocks
 }
 
-// heldParagraphs is the id and the text, as markdown holds it, of each paragraph of blocks, in
-// order.
 func heldParagraphs(markdown string, blocks []model.ArtifactBlock) (ids, texts []string) {
 	for _, block := range blocks {
 		if block.Type == "paragraph" {
@@ -98,12 +92,10 @@ func heldParagraphs(markdown string, blocks []model.ArtifactBlock) (ids, texts [
 	return ids, texts
 }
 
-// paragraphNode is a paragraph of a document tree, with block id id and text body.
 func paragraphNode(id, body string) *pmdoc.Node {
 	return &pmdoc.Node{Type: "paragraph", Attrs: pmdoc.Attrs{BlockID: pmdoc.Some(id)}, Children: []*pmdoc.Node{{Type: "text", Text: body}}}
 }
 
-// closedSpec is a spec whose paragraph cites CORE-2, beside an ask block no settlement has indexed.
 const closedSpec = "Ship it after dispatch://CORE-2.\n\n:::ask{#region urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n"
 
 // While another build serves (serveTwoBuilds), an issue's close, its final sweep and the repair
@@ -122,8 +114,6 @@ func TestHeldVersionBlocksMatchesEveryBlockOfAVersionBehindOnlyInAskStates(t *te
 	if _, err := database.Pool.Exec(ctx, `update issues set closed_at = now() where key = 'CORE-1'`); err != nil {
 		t.Fatalf("close CORE-1: %v", err)
 	}
-	// The close's final sweep, as the repair runs it, under the issue's owner lock: it writes resolved
-	// the ask block no settlement has indexed.
 	var marked []BlockRef
 	if err := joinedWrite(service, func(ctx context.Context) (err error) {
 		tx, _ := txFromContext(ctx)
@@ -383,7 +373,6 @@ func TestHeldVersionBlocksMatchesAVersionAcrossCrossedEdits(t *testing.T) {
 			waitForLandedAppends(t, service, spec)
 			closeDocumentRoom(t, service, spec)
 			if mode == "deploy" {
-				// The document has no index at all, as migration 0121 leaves a database, and is owed.
 				for _, statement := range []string{
 					`delete from block_refs where artifact_id = $1`,
 					`delete from document_block_texts where artifact_id = $1`,

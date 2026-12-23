@@ -1,12 +1,3 @@
-// packages/cipher-client/src/__tests__/released-registration-refusal.test.ts
-//
-// The token exchange refuses a pod's trade under a registration its registrar released
-// (packages/envoy/internal/cipher/oauth/exchange.go, registeredPodSession), and no later trade
-// cures that refusal. Its hint is the broker's own fixed words naming the session the trade sent,
-// so the client prints it whole, as it prints the refusal of a registration bound to another key.
-// Withheld, it leaves a pod's log saying only that a trade was refused, never that the registrar
-// released the name, which is the one thing that tells an operator why the pod stopped.
-
 import { expect, test } from "bun:test";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { newDpopKey } from "../dpop";
@@ -14,16 +5,13 @@ import { BrokerTokenClient } from "../token-client";
 import { BrokerRefusedError, isFinalRefusal } from "../token-errors";
 import { refusalOf, stubBroker } from "./stub";
 
-/** The OAuth library's fixed sentence the broker writes ahead of an `invalid_grant` hint. */
 const LIBRARY_INVALID_GRANT =
   "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client.";
 
-/** The exchange's refusal of a released registration of `session`, as the broker sends it. */
 function released(session: string): string {
   return `${LIBRARY_INVALID_GRANT} Refused: this pod's registration for session '${session}' was released; a pod trades only under a registration its registrar has not released.`;
 }
 
-/** The refusal a client trading for `session` reads from a broker that answers `description`. */
 async function refusalOf400(session: string, description: string): Promise<BrokerRefusedError> {
   const broker = stubBroker(() => ({
     status: 400,

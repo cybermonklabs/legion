@@ -44,11 +44,8 @@ const command = "join"
 
 func main() { run(join, "the split") }
 
-// record is one <path> <content> pair of the split protocol.
 type record struct{ path, content string }
 
-// join joins input, a split of the shared file at shared, by the table's rows, into the joiner
-// protocol's output, or returns the problems that fail the join.
 func join(input []byte, rows []row, shared, local string) ([]byte, []string) {
 	records, problems := readSplit(input, shared)
 	if len(problems) > 0 {
@@ -91,8 +88,6 @@ func join(input []byte, rows []row, shared, local string) ([]byte, []string) {
 		}
 	}
 
-	// A place is a //carry:part line of the skeleton: outside any declaration, or inside the
-	// parentheses of a var or const block, whose kind it names.
 	inside := map[int]token.Token{}
 	for _, d := range file.Decls {
 		if g, ok := d.(*ast.GenDecl); ok && g.Lparen.IsValid() && (g.Tok == token.VAR || g.Tok == token.CONST) {
@@ -185,15 +180,12 @@ func join(input []byte, rows []row, shared, local string) ([]byte, []string) {
 	return []byte(b.String()), nil
 }
 
-// place is a //carry:part line of the skeleton, 0-based: the part whose run takes its place, and
-// the kind of block it is inside, or token.ILLEGAL outside any.
 type place struct {
 	line int
 	part string
 	tok  token.Token
 }
 
-// where says where a run or a place of the kind of block tok is.
 func where(tok token.Token) string {
 	if tok == token.ILLEGAL {
 		return "outside a block"
@@ -201,8 +193,6 @@ func where(tok token.Token) string {
 	return "inside a " + tok.String() + " block"
 }
 
-// readSplit reads input as the protocol's records, the skeleton at shared last, or returns why it
-// cannot.
 func readSplit(input []byte, shared string) ([]record, []string) {
 	if len(input) == 0 || input[len(input)-1] != 0 {
 		return nil, []string{"the input does not end with a NUL byte after the skeleton"}
@@ -221,9 +211,6 @@ func readSplit(input []byte, shared string) ([]record, []string) {
 	return records, nil
 }
 
-// partFile is a part file as readPart reads it: its path, its lines, the index of the line at
-// which its runs begin, its top-level declarations other than its imports, its units by name, the
-// 0-based line of a position of it, and its imports.
 type partFile struct {
 	path    string
 	lines   []string
@@ -234,9 +221,6 @@ type partFile struct {
 	specs   []spec
 }
 
-// readPart reads the part file at p, content, as split.go writes it: "package <pkg>", a blank
-// line, its canonical import declaration and a blank line where it imports any, then its runs. It
-// returns the part, or the problems that fail the join.
 func readPart(p, content, pkg, local string) (*partFile, []string) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, p, content, parser.ParseComments)
@@ -281,20 +265,11 @@ func readPart(p, content, pkg, local string) (*partFile, []string) {
 	}, nil
 }
 
-// partRun is the text of one run of a part, and the kind of block it goes back inside, or
-// token.ILLEGAL for a run outside any block.
 type partRun struct {
 	text string
 	tok  token.Token
 }
 
-// cutRuns cuts p into its runs. A parenthesized var or const declaration of p with no doc comment,
-// of a kind in kinds, the kinds of block its part's places are inside, is one run, of the specs
-// between its parentheses, and a run begins after it. Any other run begins at a declaration of p
-// that a row of p's part names, unless the declaration of p above it that a row names is in its
-// run: where no row of another part whose start the split holds comes between their rows. It
-// returns the runs in file order, each without its trailing blank lines and ending in a newline, or
-// the problems that fail the join.
 func cutRuns(p *partFile, rows []row, holds func(row) bool, kinds map[token.Token]bool) ([]partRun, []string) {
 	name := path.Base(p.path)
 	var problems []string

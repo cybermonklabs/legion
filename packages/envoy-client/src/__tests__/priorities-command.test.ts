@@ -9,12 +9,6 @@ import { commandFlags, fieldFlag } from "../dispatch-command";
 import { resetAdviceMemory } from "../dispatch-execute";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
-// The priority surface of the `dispatch` command: the relation an issue states (`--advance`,
-// repeated, and `--clear-advances`, both derived from the one `advances` field of the tool
-// specs), the read that lists every priority with the work under it, and the two faults the same
-// read answers. One fake Dispatch serves the whole file, as `dispatch-cli.test.ts` does, and each
-// case drives the real CLI through `runDispatchCli` and reads what it sent and what it printed.
-
 interface Recorded {
   readonly method: string;
   readonly path: string;
@@ -24,13 +18,10 @@ interface Recorded {
 
 const requests: Recorded[] = [];
 const makeDirectory = temporaryDirectories("dispatch-priorities");
-/** The Dispatch bearer each command is handed. */
 const TOKEN = fixtureSecret("dsp");
 
 const ana = { kind: "user", id: "ana@example.com" };
 
-/** Every lifecycle status with no issue standing in it, as the server answers a priority's work:
- *  it writes each status and 0 where none stands there, so a reader adds the columns it draws. */
 const noneStanding = {
   triage: 0,
   icebox: 0,
@@ -43,8 +34,6 @@ const noneStanding = {
   done: 0,
 };
 
-/** The body `GET /api/v1/priorities` answers in this file: two live priorities, one with work
- *  under it and one with none, and one issue in each fault list. */
 const recorded: Priorities = {
   priorities: [
     {
@@ -119,8 +108,6 @@ const recorded: Priorities = {
         moved_at: "2026-10-01T00:00:00Z",
         moved_by: ana,
       },
-      // In the icebox, so the row names the status it was moved to rather than one word for
-      // both (INFRA-2947, Verification v73).
       {
         key: "DSP-10",
         title: "Retire the old ledger",
@@ -137,16 +124,11 @@ const recorded: Priorities = {
   },
 };
 
-/** The sentence a Dispatch holding no live priority answers, written by the server
- *  (`priorityNoneWritten` in `internal/dispatch/api/priority_queries.go`) and printed as it came. */
 const NONE_WRITTEN =
   "No priority is live now, so the list is empty. Write one, then say which work advances it.";
 
-/** What the priorities route answers next: the recorded body, or the empty deployment's. */
 let priorities: Priorities = recorded;
 
-/** DSP-1's own relations, which a PATCH replaces; `legion-first` comes from the issue above it,
- *  so no write of DSP-1 states or retracts it. */
 let ownAdvances = ["ship-the-daemon"];
 const inherited: IssueAdvance = { id: "legion-first", inherited: true };
 const advancesOf = (): IssueAdvance[] => [
@@ -154,27 +136,16 @@ const advancesOf = (): IssueAdvance[] => [
   inherited,
 ];
 
-/** What the next PATCH of DSP-1 answers in place of the issue, when a case sets it: Dispatch's
- *  refusal of the write, with the code and the sentence the server writes. */
 let patchRefusal: { readonly code: string; readonly error: string } | undefined;
 
-/** What the next read of DSP-1 answers in place of the fields `issueBody` writes, when a case
- *  sets it: a field set to undefined is left out of the answer. */
 let readFields: Record<string, unknown> = {};
 
-/** The sentence the server refuses a write of DSP-1's advances with when the write carries no
- *  revision and moves two relations, as `refuseAdvancesRevision`
- *  (internal/dispatch/api/issue_advances.go) writes it, naming revision 8, the one another
- *  session's write left after the command's read. */
 const SET_WITH_NO_REVISION_REFUSED =
   "this write changes 2 of the issue's advances relations and carries no revision: a write with no revision asserts or retracts one relation at a time, and a whole-set write carries the revision the read it is answering returned, which is 8 here";
 
-/** What the command adds to that refusal: how the caller answers it, with the revision it names. */
 const READ_THEN_SEND_8 =
   "read the issue with dispatch read --issue DSP-1, then send the whole set you mean with --advances-revision 8";
 
-/** DSP-1 as every read of it answers: the fields `dispatch read` insists on, and the two
- *  priority fields every issue read carries. */
 function issueBody() {
   return {
     key: "DSP-1",
@@ -201,19 +172,15 @@ function issueBody() {
   };
 }
 
-// Behind Dispatch's keyed layer: each 2xx to a write names the write's key back.
 const server = Bun.serve({
   port: 0,
   fetch: keyedLayer(async (request: Request) => {
     const { pathname, search, searchParams } = new URL(request.url);
-    // Every read command reads whoami first (`whoami-stand-in.ts`); it is not recorded.
     if (asksWhoami(pathname)) return Response.json(WHOAMI_NO_CUT);
     const text = await request.text();
     const body = text === "" ? undefined : JSON.parse(text);
     requests.push({ method: request.method, path: pathname, search, body });
     if (pathname === "/api/v1/priorities" && request.method === "GET") {
-      // The route narrows its counts by the projects the request repeated; this fake answers the
-      // one recorded body whatever it was asked, and the test reads the query it sent.
       searchParams.getAll("project");
       return Response.json(priorities);
     }
@@ -286,7 +253,6 @@ async function run(argv: readonly string[]): Promise<{ code: number; stdout: str
   return { code, stdout };
 }
 
-/** The one request of `method` to `path`, which must be the only one the run made. */
 function sent(method: string, path: string): Recorded {
   const matching = requests.filter((request) => request.method === method && request.path === path);
   expect(
@@ -297,8 +263,6 @@ function sent(method: string, path: string): Recorded {
 }
 
 describe("the priorities an issue advances", () => {
-  // The flags are derived from the `advances` field of the tool specs, never written by hand:
-  // these spellings are part of the CLI documented in docs/site/src/content/docs/dispatch/for-agents.md.
   test("the generator derives --advance, repeated, and --clear-advances from the field", () => {
     for (const tool of ["dispatch_issue", "dispatch_issue_update"] as const) {
       expect(fieldFlag(tool, "advances"), tool).toBe("--advance");
@@ -342,19 +306,12 @@ describe("the priorities an issue advances", () => {
     ]);
 
     expect(code).toBe(0);
-    // Only the caller's own read answers a whole set, so the call sends no revision of its own
-    // read: the server takes the write one relation at a time and refuses one that moves two
-    // (409 ADVANCES_REVISION). It names the relation and nothing else: a key the update did not
-    // touch would overwrite what another writer left.
     const patch = sent("PATCH", "/api/v1/issues/DSP-1").body as Record<string, unknown>;
     expect(Object.keys(patch).sort()).toEqual(["actor", "advances"]);
     expect(patch).toMatchObject({ advances: ["ship-the-daemon", "cut-the-latency"] });
     expect(stdout).toContain("DSP-1: advances ship-the-daemon, cut-the-latency");
   });
 
-  // Another session moved the set after the command's read, to revision 8, so the server refuses
-  // a write with no revision that moves two relations, naming the revision it holds. The error
-  // keeps the server's sentence and says how to answer it.
   test("a refused set says to read the issue and send the set with the revision named", async () => {
     patchRefusal = { code: "ADVANCES_REVISION", error: SET_WITH_NO_REVISION_REFUSED };
 
@@ -374,8 +331,6 @@ describe("the priorities an issue advances", () => {
     );
   });
 
-  // The reason of a close is posted before the PATCH, so a refused set leaves it on the issue:
-  // the error says how to answer the refusal and where the reason already is.
   test("a refused set after the closing reason names the reason's message too", async () => {
     patchRefusal = { code: "ADVANCES_REVISION", error: SET_WITH_NO_REVISION_REFUSED };
 
@@ -399,7 +354,6 @@ describe("the priorities an issue advances", () => {
     );
   });
 
-  // Only that refusal tells the caller to send a revision: any other reads as Dispatch wrote it.
   test("another refusal of the update reads as Dispatch wrote it", async () => {
     patchRefusal = { code: "ISSUE_CLOSED", error: "issue is closed" };
 
@@ -417,9 +371,6 @@ describe("the priorities an issue advances", () => {
     expect(stdout).toBe("ISSUE_CLOSED: issue is closed\n");
   });
 
-  // A set this read did not answer is refused 409 ADVANCES_REVISION naming the revision the
-  // server holds. The agent answers that refusal with the revision it named, which the call
-  // sends as it was named.
   test("dispatch issue-update sends the revision the caller named", async () => {
     expect(commandFlags("dispatch_issue_update")).toContain("--advances-revision");
     expect(commandFlags("dispatch_issue")).not.toContain("--advances-revision");
@@ -446,7 +397,6 @@ describe("the priorities an issue advances", () => {
     expect(stdout).toContain("DSP-1: advances ship-the-daemon, cut-the-latency");
   });
 
-  // One relation moved needs no revision, so a clear of the one relation DSP-1 states sends none.
   test("dispatch issue-update --clear-advances sends the empty list and says so", async () => {
     const { code, stdout } = await run(["issue-update", "--issue", "DSP-1", "--clear-advances"]);
 
@@ -457,11 +407,6 @@ describe("the priorities an issue advances", () => {
     expect(stdout).toContain("DSP-1: advances cleared");
   });
 
-  // The read marks which priorities the issue states itself and which come from the issues above
-  // it, so the clear above left the inherited one. A change of two or more priorities carries the
-  // revision of the read it answers, so the read prints that revision beside the set, for
-  // --advances-revision. A read that carries no revision prints the set alone, never a number the
-  // issue does not hold.
   test.each([
     [
       "the revision beside the priorities",
@@ -493,7 +438,6 @@ describe("dispatch priorities", () => {
     const { code, stdout } = await run(["priorities"]);
 
     expect(code).toBe(0);
-    // No project was named, so the read asks for the whole deployment.
     expect(sent("GET", "/api/v1/priorities").search).toBe("");
     expect(stdout).toContain(
       [
@@ -511,9 +455,6 @@ describe("dispatch priorities", () => {
         "- DSP-10 [icebox] Retire the old ledger · DSP · advances ship-the-daemon (own) · moved to icebox 2026-10-03T00:00:00Z by ana@example.com · changed 2026-10-04T00:00:00Z",
       ].join("\n")
     );
-    // INFRA-2947 check e911206c (Verification v73): no line printed holds the word the person
-    // refused for work in backlog or icebox, in any case. The bracket keeps the word itself out
-    // of this file, as check 1a3e1452 reads it.
     expect(stdout.split("\n").filter((line) => /(?<![sS])p[a]rk/i.test(line))).toEqual([]);
   });
 

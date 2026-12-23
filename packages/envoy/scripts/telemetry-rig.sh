@@ -30,9 +30,10 @@
 # ENVOY_CI_LANE on: a daemon's message through POST /v1/messages/publish as the daemon's publisher
 # sends it, and a GitHub delivery, a workflow_job one included, through the signed webhook, each
 # read back from its stream. It logs a case of another route as having no listener route, and
-# adds its own controls of the routes: the daemon's dedupe key stored twice, GitHub's redelivery
-# stored once, a workflow_job redelivery within the CI stream's 2-minute window stored once and
-# after it twice, an idempotency_key stored once, and a topic no stream captures refused.
+# adds its own controls of the routes: the daemon's message under its dedupe key stored once and
+# its second send of the same bytes a duplicate, GitHub's redelivery stored once, a workflow_job
+# redelivery within the CI stream's 2-minute window stored once and after it twice, an
+# idempotency_key stored once, and a topic no stream captures refused.
 # A test that sends the cases through a real route, and reads TELEMETRY_RIG_EVENTS, is a row of
 # `runs`, and so is a test that sends a fixture of its own, such as c-github-use's below.
 #
@@ -49,9 +50,11 @@
 # FINAL are one for each owner id; keyed on nothing, each owner id is at least two rows; and where
 # the second way stored a new envelope, some table keeps more rows keyed on the envelope's
 # event_id than on the owner's id. A case that reaches no table fails. Across the cases: the
-# daemon's events keyed on the envelope's event_id count twice their owner ids, and keyed on their
-# content fewer; Dispatch's events keyed on their content count fewer than their owner ids; and
-# every typed table whose lane the stream captures is reached by some case.
+# daemon's events keyed on the envelope's event_id count twice their owner ids through the direct
+# sender, which gives each publish a new event_id, and once each through the listener, which
+# stores the second send of the same bytes once; keyed on their content they count fewer;
+# Dispatch's events keyed on their content count fewer than their owner ids; and every typed table
+# whose lane the stream captures is reached by some case.
 #
 # The two-replica rig: `telemetry-rig.sh --replicas 2` runs, in place of the tests above, those of
 # packages/envoy/internal/dispatch/telemetry/no_loss_test.go, each on a store of two ClickHouse

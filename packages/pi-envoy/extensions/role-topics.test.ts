@@ -1,14 +1,3 @@
-// The topics a deployment names for a role (`ENVOY_ROLE_TOPICS`), end to end: a real natsd and
-// listener built from this checkout, the listener's own Slack webhook taking a signed event, and
-// real Oh My Pi extension processes (`scripts/role-takeover/omp-client.ts`), one client instance
-// each, as `scripts/smoke-role-takeover.sh` drives them. The post is the shape a Cloud Monitoring
-// incident takes in a private alert channel: a bot's message, no mention of the app, which Envoy
-// publishes on `notifications.slack.<team>.<channel>.message`. Every id in it is invented.
-//
-// The rows run only with LEGION_E2E_ENVOY_STACK=1, which the env of the Bazel target
-// //packages/pi-envoy:bun_test_role_topics sets, in the test-arm64 leg: they start the natsd and
-// listener that leg's prepare step builds once (LEGION_ENVOY_STACK_BIN), or build them with Go
-// where that variable is unset.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHmac, randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -38,19 +27,13 @@ const ALERTS_TOPIC = `notifications.slack.*.${ALERTS_CHANNEL}.message`;
 const OWNER_ROLE = "ops-owner";
 const CONTROLLER_ROLE = "legion-acme-controller";
 const UNRELATED_ROLE = "legion-acme-1-architect";
-// What every pod of the deployment carries, the bystander's included: the variable names topics
-// for two roles, and only the session holding one of them follows them.
 const ROLE_TOPICS = JSON.stringify({
   [OWNER_ROLE]: [ALERTS_TOPIC],
   [CONTROLLER_ROLE]: [ALERTS_TOPIC],
 });
-// How long a registration keeps a claim renewed: a relaunched process under the same session id
-// is granted the role once the killed one's claim lapses, so seconds rather than the deployment's
-// five minutes.
 const LIVE_WINDOW = "5s";
 const RUN = randomUUID().replaceAll("-", "").slice(0, 12);
 
-/** One line a client answered on its stdout: what every answer carries, and the rest kept. */
 const AnswerSchema = z.looseObject({
   id: z.string().optional(),
   ok: z.boolean().optional(),
@@ -59,7 +42,6 @@ const AnswerSchema = z.looseObject({
 });
 type Answer = z.infer<typeof AnswerSchema>;
 
-/** The `entries` answer: the session's branch, of which the rows read the role claim records. */
 const EntriesSchema = z.object({
   entries: z.array(
     z.looseObject({
@@ -74,26 +56,16 @@ const EntriesSchema = z.object({
   ),
 });
 
-/** The listener's interest registry row for a session (`GET /v1/registry/<id>`). */
 const RegistrySchema = z.object({ topics: z.array(z.string()) });
 
-/** The listener's role lookup (`GET /v1/roles/<role>`): the holding session and process. */
 const RoleSchema = z.object({
   holder: z.string(),
   client_instance_id: z.string().optional(),
 });
 
-/** What a tool answer carries of the fact this file reads: `envoy_role_set`'s `details.following`,
- *  the topics the session follows for the role it took. */
 const ToolResultSchema = z.looseObject({
   details: z.looseObject({ following: z.array(z.string()).default([]) }),
 });
-/**
- * Starts `omp-client.ts` with an environment of the row's alone, as `clients.sh`'s `start_omp`
- * starts one: the stack's listener and natsd (`config`), no Dispatch, the heartbeat left to the row
- * to tick. Its stderr goes to `log`, read when it fails: a pipe nobody drained would stop the
- * client once its buffer filled.
- */
 function spawnOmpClient(
   home: string,
   config: string,
@@ -126,7 +98,6 @@ function spawnOmpClient(
   );
 }
 
-/** One Oh My Pi Envoy extension instance in a process of its own (`omp-client.ts`). */
 class OmpClient {
   private readonly pending = new Map<string, (answer: Answer) => void>();
   private next = 0;
@@ -190,7 +161,6 @@ class OmpClient {
     }
   }
 
-  /** Sends one command and answers the client's reply, failing on a reply that says it failed. */
   async send(command: Record<string, unknown>): Promise<Answer> {
     this.next += 1;
     const id = String(this.next);
@@ -207,13 +177,11 @@ class OmpClient {
     return answer;
   }
 
-  /** Whether a card the extension showed holds `marker`. */
   async shown(marker: string): Promise<boolean> {
     const answer = await this.send({ op: "deliveries" });
     return JSON.stringify(answer.deliveries ?? []).includes(marker);
   }
 
-  /** The client instance id of the newest role claim this process recorded for `role`. */
   async claimRecordedFor(role: string): Promise<string | undefined> {
     const { entries } = EntriesSchema.parse(await this.send({ op: "entries" }));
     return entries.findLast(
@@ -221,35 +189,25 @@ class OmpClient {
     )?.data?.client_instance_id;
   }
 
-  /** The session's branch as the extension wrote it, its follow stamps among it: what a resumed
-   *  transcript holds in full. */
   async branch(): Promise<readonly unknown[]> {
     return EntriesSchema.parse(await this.send({ op: "entries" })).entries;
   }
 
-  /** The host going away for good: its input ends, and the extension's shutdown runs. A shutdown
-   *  that hangs fails the row, naming the client; `afterAll` kills what is left. */
   async close(): Promise<void> {
     this.child.stdin.end();
     await settled(`the ${this.label} client to exit`, this.child.exited);
   }
 
-  /** Kills the process if it still runs, for `afterAll`. */
   forget(): void {
     this.child.kill("SIGKILL");
   }
 
-  /** The pod evicted: the process dies at once, deregistering nothing and handing nothing back. */
   async kill(): Promise<void> {
     this.child.kill("SIGKILL");
     await this.child.exited;
   }
 }
 
-/** Waits until `holds` answers true, failing with `what` at the row's deadline. The facts these
- *  rows wait for are a real listener's and real processes', which no fake clock reaches, so the
- *  probe asks the real one; `between` runs before each ask again, for a row that must tick a
- *  heartbeat. */
 async function waitFor(
   what: string,
   holds: () => Promise<boolean>,
@@ -263,9 +221,6 @@ async function waitFor(
   });
 }
 
-/** The topics the listener's interest registry holds for `session`: none for the 404 of a session
- *  with no row, and any other answer that is not OK throws, so a check that reads an absence
- *  never passes on an error. */
 async function registeredTopics(stack: EnvoyStack, session: string): Promise<readonly string[]> {
   const response = await fetch(`${stack.envoyUrl}/v1/registry/${session}`);
   if (response.status === 404) return [];
@@ -275,8 +230,6 @@ async function registeredTopics(stack: EnvoyStack, session: string): Promise<rea
   return RegistrySchema.parse(await response.json()).topics;
 }
 
-/** The session and client instance the listener's claim of `role` names: none for the 404 of a
- *  role no live claim holds, and any other answer that is not OK throws. */
 async function roleHolder(
   stack: EnvoyStack,
   role: string
@@ -289,11 +242,6 @@ async function roleHolder(
   return RoleSchema.parse(await response.json());
 }
 
-/**
- * Posts `text` to the listener's Slack webhook as Slack posts an incident a monitoring app wrote
- * in a private channel: an `event_callback` holding a `message` with subtype `bot_message`,
- * `channel_type` `group` and a `bot_id`, mentioning nobody, signed as Slack signs it.
- */
 async function postAlert(stack: EnvoyStack, text: string): Promise<void> {
   const now = Date.now() / 1000;
   const body = JSON.stringify({
@@ -334,7 +282,6 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
   const clients: OmpClient[] = [];
   let bystander: OmpClient | undefined;
   const BYSTANDER = `ses_rt_bystander_${RUN}`;
-  // Every alert the rows post: the bystander's control reads that it was shown none of them.
   const posted: string[] = [];
 
   const requireStack = (): EnvoyStack => {
@@ -364,8 +311,6 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
         ENVOY_ROLE_CLAIM_REAP_INTERVAL: "2s",
       },
     });
-    // A session holding a role the variable names no topic for, in a pod carrying the same
-    // variable as every other: the control.
     bystander = await start("bystander", {
       ENVOY_ROLE_TOPICS: ROLE_TOPICS,
       ENVOY_SESSION_ROLE: UNRELATED_ROLE,
@@ -379,10 +324,6 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
     await stack?.stop();
   }, 120_000);
 
-  // A session shown none of the alerts the rows posted. An absence proves nothing by itself: a
-  // message sent to the witness after the last post, once shown, says its consumer delivered
-  // everything the stream stored before that message, in order, so an alert it followed would
-  // have been shown first.
   const shownNoAlert = async (
     witness: OmpClient,
     witnessSession: string,
@@ -401,8 +342,6 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
     expect(await registeredTopics(requireStack(), witnessSession)).not.toContain(ALERTS_TOPIC);
   };
 
-  // The control, after each row's last post: the bystander holds a role the variable names no
-  // topic for, so it follows nothing of the alert channel and was shown no alert.
   const bystanderShownNoAlert = async (sender: OmpClient): Promise<void> => {
     if (bystander === undefined) throw new Error("the bystander did not start");
     await shownNoAlert(bystander, BYSTANDER, sender);
@@ -427,17 +366,10 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
       first.shown(beforeKill)
     );
 
-    // A session pod keeps its conversation in the session store, so its relaunched process
-    // continues this transcript: the alert topic's follow stamp and the killed process's claim
-    // record are in it.
     const transcript = await first.branch();
     const killedClaim = await first.claimRecordedFor(OWNER_ROLE);
     await first.kill();
     const whileDown = await post("while-down");
-    // The pod is down for longer than the follow clock's allowance, as an evicted pod is: a
-    // process that stamped the topic only at its first registration would answer done a post the
-    // stream stored this much earlier, so the post reaches the session only through the stamp the
-    // transcript restored.
     await span(
       FOLLOW_CLOCK_ALLOWANCE_MS + 1_000,
       "the pod down for longer than the follow clock's allowance"
@@ -445,9 +377,6 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
 
     const second = await start("owner-2", launch);
     await second.send({ op: "start", session: owner, branch: transcript });
-    // The killed process's claim stands until the live window lapses; each pass the row ticks
-    // claims the role again, and the claim this process records, not the killed process's that
-    // the transcript holds, is the one the listener names.
     await waitFor(
       "the relaunched process to hold the owner role",
       async () => {
@@ -490,14 +419,11 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
       name: "envoy_role_set",
       args: { role: CONTROLLER_ROLE },
     });
-    // The fact as data: the sentence beside it is the tool's wording, which a reword may change.
     expect(ToolResultSchema.parse(claimed.result).details.following).toEqual([ALERTS_TOPIC]);
-    // Registered by the claim itself, not left to the next heartbeat, which this row never ticks.
     expect(await registeredTopics(live, before)).toContain(ALERTS_TOPIC);
     const firstAlert = await post("controller-first");
     await waitFor("the first controller session to show its alert", () => first.shown(firstAlert));
 
-    // The relaunch: the process ends, and a new process starts a new session that takes the role.
     await first.close();
     const second = await start("controller-2", env);
     await second.send({ op: "start", session: after });
@@ -517,9 +443,6 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
     const taker = `ses_rt_taker_${RUN}`;
     const env = { ENVOY_ROLE_TOPICS: ROLE_TOPICS };
 
-    // A session takes the role, follows its topic, and its process is killed: nothing closes the
-    // topic, so the listener's row for that session still holds it, and the transcript holds its
-    // follow stamp and the claim record.
     const held = await start("left-1", env);
     await held.send({ op: "start", session: holder });
     await held.send({ op: "tool", name: "envoy_role_set", args: { role: CONTROLLER_ROLE } });
@@ -527,7 +450,6 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
     const transcript = await held.branch();
     await held.kill();
 
-    // Another session takes the role, so the resumed one cannot have it back.
     const other = await start("left-taker", env);
     await other.send({ op: "start", session: taker });
     await waitFor(
@@ -537,18 +459,9 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
         await other.send({ op: "tool", name: "envoy_role_set", args: { role: CONTROLLER_ROLE } });
       }
     );
-    // The role's backlog, stored after the killed process's stamp and before the resume: its
-    // holder's to read.
     const backlog = await post("left-backlog");
     await waitFor("the role's holder to show the backlog", () => other.shown(backlog));
 
-    // The killed session's id resumes from its whole transcript. This row checks the end state:
-    // its row loses the role's topic, the taker still holds the role, and it was shown none of
-    // the alerts. That the resume opens nothing where another session holds the role is checked
-    // by `envoy.test.ts`'s "a resumed session opens a recorded role's topics before its first
-    // registration only where no other session holds the role", which reads the first
-    // registration's topics; this row passed with that check removed, because the refused claim
-    // closed the topics before the consumer reached the backlog.
     const resumed = await start("left-2", env);
     await resumed.send({ op: "start", session: holder, branch: transcript });
     await waitFor(
@@ -560,8 +473,6 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
     );
     expect((await roleHolder(live, CONTROLLER_ROLE))?.holder).toBe(taker);
 
-    // It was shown neither the backlog nor a post after it resumed; the role's holder is shown
-    // both.
     const afterResume = await post("after-resume");
     await waitFor("the role's holder to show the alert", () => other.shown(afterResume));
     await shownNoAlert(resumed, holder, other);
@@ -575,9 +486,6 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
     const owner = `ses_rt_standing_${RUN}`;
     const env = { ENVOY_ROLE_TOPICS: ROLE_TOPICS };
 
-    // The role comes from the model's `envoy_role_set`, so the resumed process claims it softly
-    // from the transcript's record, and the listener refuses it naming this same session id for
-    // as long as the killed process's claim stands (the live window).
     const first = await start("standing-1", env);
     await first.send({ op: "start", session: owner });
     await first.send({ op: "tool", name: "envoy_role_set", args: { role: CONTROLLER_ROLE } });
@@ -588,15 +496,11 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
 
     const second = await start("standing-2", env);
     await second.send({ op: "start", session: owner, branch: transcript });
-    // Posted at once, while the killed process's claim still stands under this id: a resumed
-    // process that closed the role's topics at that refusal would drop it.
     const meanwhile = await post("standing-meanwhile");
-    // The precondition the post depends on: the listener still names the killed process's claim.
     const standing = await roleHolder(live, CONTROLLER_ROLE);
     expect(standing?.holder).toBe(owner);
     expect(standing?.client_instance_id).toBe(killedClaim);
 
-    // The killed process's claim lapses, and a pass's claim lands for this process.
     await waitFor(
       "the resumed process to hold the controller role",
       async () => {

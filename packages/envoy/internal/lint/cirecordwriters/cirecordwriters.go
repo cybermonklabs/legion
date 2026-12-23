@@ -56,14 +56,9 @@ var Writers = map[string][]string{
 	"internal/dispatch/delivery/ci_event_intake_gaps.go": {"ci_event_gaps", "ci_event_positions"},
 }
 
-// write finds each write in a statement: an insert, an update, a delete, a merge, a copy or a
-// truncate, with the table it names (a truncate's whole list of them), each name bare or quoted
-// and with or without its schema.
 var write = regexp.MustCompile(`\b(?:insert into|update|delete from|merge into|copy|truncate)\s+(?:(?:table|only)\s+)*` +
 	`(` + tableName + `(?:\s*,\s*` + tableName + `)*)`)
 
-// tableName is one table name as a statement spells it: an identifier, quoted or not, after an
-// optional schema, quoted or not.
 const tableName = `(?:"?public"?\.)?"?[a-z_][a-z0-9_]*"?`
 
 // WritesIn is each table of Tables that statement, lower-cased with its whitespace collapsed,
@@ -81,8 +76,6 @@ func WritesIn(statement string) []string {
 	return tables
 }
 
-// copyTargets is the position of each element of a pgx.Identifier composite literal in file: the
-// table a CopyFrom writes, which the statement there names bare.
 func copyTargets(file *ast.File) map[token.Pos]bool {
 	targets := map[token.Pos]bool{}
 	ast.Inspect(file, func(node ast.Node) bool {

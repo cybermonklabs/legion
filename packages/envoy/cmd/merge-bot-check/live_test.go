@@ -51,10 +51,6 @@ func zipJSON(t *testing.T, w http.ResponseWriter, name string, value any) {
 	}
 }
 
-// stagingLiveHandler serves a staging push run, its latest attempt, jobs and artifacts from a
-// fixture, each bazel-bep artifact as a test leg of ci.yaml uploads its leg directory: the
-// ordinary run's BEP at ordinary/bep.json among files the checker does not read, or empty-part for
-// a leg that ran no test, listed with the run and head that uploaded it.
 func stagingLiveHandler(t *testing.T, fixture stagingRecord) http.HandlerFunc {
 	t.Helper()
 	names := make([]string, 0, len(fixture.Caches))
@@ -234,9 +230,6 @@ func TestStagingLiveArtifactArchives(t *testing.T) {
 			w.Header().Set("Content-Length", "1000")
 			_, _ = w.Write(make([]byte, 10))
 		}, 3, "UNKNOWN: GitHub /repos/acme/widgets/actions/artifacts/601/zip: download to a temporary file stopped after 10 bytes: unexpected EOF"},
-		// A chunked body that never ends: 64 MiB, then it stays open until the client goes. Only
-		// the bounded copy stops at the bound; without it the copy waits for more until the
-		// context's deadline.
 		{"endless archive past the disk bound", 1 << 20, func(w http.ResponseWriter, r *http.Request) {
 			w.(http.Flusher).Flush()
 			chunk := make([]byte, 64<<10)
@@ -323,7 +316,6 @@ func writerRepo(t *testing.T, times ...string) (string, []string) {
 // reads the ruleset last, and records what it read, so that the replay of its record gives the
 // same verdict.
 func TestWriterLiveRecordsWhatItReads(t *testing.T) {
-	// The third commit was committed before the day and merged on it, as the merge queue's were.
 	dir, commits := writerRepo(t, "2026-12-07T10:00:00Z", "2026-12-08T22:00:00Z", "2026-12-08T23:30:00Z", "2026-12-09T01:00:05Z", "2026-12-10T00:30:00Z")
 	older, boundary, queued, merge, tip := commits[0], commits[1], commits[2], commits[3], commits[4]
 	head6, head7, head8, head10 := sha("a006"), sha("a007"), sha("a008"), sha("a010")
@@ -338,16 +330,9 @@ func TestWriterLiveRecordsWhatItReads(t *testing.T) {
 		{"second-page-unreadable", "unreadable", tip, "", "HTTP 503", 3, false, false},
 		{"github-main-ahead", "failure", sha("e0e0"), "ahead", "PASS", 0, false, false},
 		{"github-main-diverged", "failure", sha("e0e0"), "diverged", "is not on GitHub's main " + sha("e0e0") + ": GitHub compares them as diverged", 3, false, false},
-		// The token goes only to the GitHub API the reading was given.
 		{"activity-link-elsewhere", "failure", tip, "", "leaves " + "http://127.0.0.1", 3, true, false},
-		// The activity log ends above the boundary: nothing below the first commit it cannot date
-		// is read.
 		{"activity-ends-early", "failure", tip, "", "no update of main in its activity log brought " + queued, 3, false, true},
-		// A force push moved main to the tip from an old tip off main; GitHub's compare names the
-		// merge base below which it brought nothing.
 		{"force-push-compare", "failure", tip, "", "main: 2 commits on 2026-12-09", 0, false, false},
-		// The update that created main came from the all-zero commit: it brought the boundary and
-		// all below it, and GitHub's compare cannot answer it.
 		{"main-created", "failure", tip, "", "main: 2 commits on 2026-12-09", 0, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -392,8 +377,6 @@ func TestWriterLiveRecordsWhatItReads(t *testing.T) {
 							"intended_at": intended, "posted_at": posted, "confirmed_at": confirmed, "refused_at": nil, "failure_posted_at": nil,
 						}
 					}
-					// The route lists a row on the day of each of its times and of each layer's landing,
-					// so the day's answer holds row 6, written the day before.
 					if day := r.URL.Query().Get("day"); day != "2026-12-09" {
 						t.Errorf("journal read for %s, not only for the day", day)
 					}

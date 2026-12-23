@@ -44,7 +44,7 @@ const packageRoot = fileURLToPath(new URL("..", import.meta.url));
  * have.
  *
  * This reaches only the rows that call `measureDraw`. The rows of
- * `agent-workspace-timing.e2e.ts` and `inbox-dismissed-timing.e2e.ts` read a wall clock of their
+ * `agent-workspace-timing.e2e.ts` and `agent-workspace-budget.e2e.ts` read a wall clock of their
  * own and never call it, so what holds them to one worker is the command that runs them, which
  * names `--workers=1` (`e2e/README.md`, "The Playwright configuration", the paragraph of
  * `aloneProjects`). The other rows of the `-alone` projects read no clock, never call it, and run

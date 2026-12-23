@@ -33,12 +33,9 @@ func TestAKeystrokeSentBeforeThePageDropsItsSocketIsStoredThoughTheRoomWritesToI
 	artifactID := createDocument(t, database, "before")
 	logs, logger := testLogger(slog.LevelWarn)
 	service := newTestServiceOnTo(t, database, logger)
-	// No settlement runs while the read loop is held, so nothing but the peers writes to the room.
 	service.settle = time.Hour
 	server := newTestServer(t, service)
 
-	// Armed, the room's observer of the next content change it credits holds the read loop that
-	// committed it until release closes. A test that fails first still lets the read loop go.
 	var holding atomic.Bool
 	held, release := make(chan struct{}), make(chan struct{})
 	let := sync.OnceFunc(func() { close(release) })
@@ -80,8 +77,6 @@ func TestAKeystrokeSentBeforeThePageDropsItsSocketIsStoredThoughTheRoomWritesToI
 	})
 	t.Logf("the room's write to alice's page failed after bob typed %d paragraphs: %s", typed, failed)
 	let()
-	// The room forgets alice's browser only once its read loop on her connection has ended, so
-	// every frame of hers that the loop read is recorded and waitForLandedAppends waits for it.
 	testwait.Until(t, "the room's record to hold bob's browser alone, its read loop on alice's connection ended", func() (string, bool) {
 		browsers := connectedBrowsers(service, artifactID)
 		return fmt.Sprintf("%d browsers", browsers), browsers == 1

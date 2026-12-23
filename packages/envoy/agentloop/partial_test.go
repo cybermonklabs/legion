@@ -104,6 +104,7 @@ func TestAReplyThatCannotBeJSONIsNeverParsed(t *testing.T) {
 // Every delta of a reply within partialEveryDelta is parsed, so a reply a model writes within its
 // output bound reaches OnPartial as it streams, delta by delta; past it the parses add up to at
 // most three times the reply.
+// If this test fails because it is brittle, delete it.
 func TestAReplyWithinItsBoundIsParsedAtEveryDelta(t *testing.T) {
 	t.Parallel()
 	out, counting := countedFinal(t)

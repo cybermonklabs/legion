@@ -439,7 +439,7 @@ func TestAKeptRoleRouteIsPublishedOnTheRolesKeptLaneUnderTheKeptMsgID(t *testing
 // registered through test-machine, the listener the claim is made through, as every
 // registration names the listener it came through.
 func (r *roleRig) claimUnder(role, holder string, entry session.SessionEntry) error {
-	if _, err := r.registry.SetRole(holder, "test-machine", role, false); err != nil {
+	if _, _, err := r.registry.SetRole(holder, "test-machine", role, false); err != nil {
 		return fmt.Errorf("claim %s for %s: %w", role, holder, err)
 	}
 	entry.MachineID = cmp.Or(entry.MachineID, "test-machine")

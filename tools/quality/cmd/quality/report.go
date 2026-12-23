@@ -26,27 +26,19 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/tools"
 )
 
-// placeholder is the summary the report writes before anything else, so the step that posts the
-// check has a summary when the report step times out.
 const placeholder = "The report did not finish.\n"
 
-// toolSet is the report's tools, in the summary's order. A test replaces it with fakes.
 var toolSet = tools.All
 
-// jobMargin is the time the report leaves, inside the job's limit, for the steps after it (the
-// upload and the check) and the job's own end.
 const jobMargin = 3 * time.Minute
 
-// reportCleanupTimeout is one shared grace for deferred worktree removals after the report's
-// context ends. An expired removal then uses the command helper's session and pipe bounds.
 const reportCleanupTimeout = 3 * time.Second
 
-// nowFunc is the clock the job's time left is read by. A test replaces it.
 var nowFunc = time.Now
 
-// workerStart is the job's start read from its Runner.Worker process, for when the job's record
-// cannot be read. A test replaces it.
 var workerStart = func() (time.Time, error) { return jobstart.WorkerStart("/proc", os.Getpid()) }
+
+var removeWorktree = gitx.RemoveWorktree
 
 type reportFlags struct {
 	base, head, repo, out, summary, tools string
@@ -66,8 +58,6 @@ func newReport(stdout io.Writer) *cobra.Command {
 			"not read all of the change), and success otherwise.",
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			// The read of the job's record alone needs the token: it is read here and taken out of this process's
-			// environment, so no tool, git or docker process the report starts inherits it.
 			token := os.Getenv("GH_TOKEN")
 			if err := os.Unsetenv("GH_TOKEN"); err != nil {
 				return err
@@ -100,24 +90,15 @@ func newReport(stdout io.Writer) *cobra.Command {
 	return cmd
 }
 
-// runReport runs the report in its phases: the output directory, the two commits, the head's
-// tree, what the change is and selects, the job's limits, the base worktree, the rows and the
-// outputs. It returns whether the report failed (report.Failed).
 func runReport(ctx context.Context, f reportFlags, stdout io.Writer, getenv func(string) string, client *http.Client) (bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	// The deadline covers the whole report from here: the git reads, the base worktree's checkout
-	// and the read of the job's record as well as the tools. Execute names this cause on each tool it ends.
 	passed := fmt.Sprintf("the report's %s deadline passed", shortDuration(f.deadline))
 	ctx, cancel := context.WithTimeoutCause(ctx, f.deadline, errors.New(passed))
 	defer cancel()
-	// A GitHub runner is thrown away after its job, so there the report removes nothing it made
-	// and spends none of the step's limit on it.
 	cleanup := &cleanups{skip: getenv("GITHUB_ACTIONS") == "true"}
 	var stop context.CancelFunc
-	// Observe the final report/job context and keep it live until worktree removal finishes. Early
-	// returns before jobLimits have no stop function.
 	defer func() {
 		cleanup.run(ctx)
 		if stop != nil {
@@ -137,8 +118,6 @@ func runReport(ctx context.Context, f reportFlags, stdout io.Writer, getenv func
 	if err != nil {
 		return false, err
 	}
-	// The head and base worktrees are made in temp, and each tool reads a side from its absolute
-	// root (run.Side); under a relative TMPDIR, os.MkdirTemp returns a relative path.
 	if temp, err = filepath.Abs(temp); err != nil {
 		return false, err
 	}
@@ -163,8 +142,6 @@ func runReport(ctx context.Context, f reportFlags, stdout io.Writer, getenv func
 	if slices.ContainsFunc(all, func(t run.Tool) bool { return selected[t.Name()] }) {
 		var notes []string
 		ctx, stop, skipped, notes = jobLimits(ctx, f.jobTimeout, getenv, client, all, selected)
-		// From here Env's memoized Git reads take the job's narrower context, so none starts
-		// after the job's deadline.
 		env.Narrow(ctx)
 		r.Notes = append(r.Notes, notes...)
 		if note := baseTree(ctx, &env, all, selected, skipped, temp, cleanup); note != "" {
@@ -178,8 +155,6 @@ func runReport(ctx context.Context, f reportFlags, stdout io.Writer, getenv func
 	return report.Failed(r), nil
 }
 
-// cleanups removes what the report made, the last made first, logging a removal that fails.
-// Removals follow the report's context with one shared cancellation grace; on a runner none run.
 type cleanups struct {
 	skip bool
 	list []func(context.Context)
@@ -217,7 +192,6 @@ func (c *cleanups) run(ctx context.Context) {
 		}
 	})
 	defer func() {
-		// Wake a running grace timer before joining it; AfterFunc's stop does not wait.
 		cancel(context.Canceled)
 		if !stop() {
 			<-stopped
@@ -228,8 +202,6 @@ func (c *cleanups) run(ctx context.Context) {
 	}
 }
 
-// outputDir makes the report's output directory (a new temporary one for "") and writes the
-// unfinished placeholder into both summaries.
 func outputDir(out string) (string, error) {
 	if out == "" {
 		dir, err := os.MkdirTemp("", "quality-report-")
@@ -249,8 +221,6 @@ func outputDir(out string) (string, error) {
 	return out, nil
 }
 
-// commits resolves the repository and the two commits: the head, and the base (by default the
-// head's first parent, which must be a merge commit), which the clone must hold.
 func commits(ctx context.Context, f reportFlags) (repo, base, head string, err error) {
 	if repo, err = repoDir(ctx, f.repo); err != nil {
 		return "", "", "", err
@@ -273,8 +243,6 @@ func commits(ctx context.Context, f reportFlags) (repo, base, head string, err e
 	return repo, base, head, nil
 }
 
-// headTree is the head side's tree: the work tree when it is checked out at the head, as in CI;
-// else a worktree of its own under temp.
 func headTree(ctx context.Context, repo, head, temp string, cleanup *cleanups) (string, error) {
 	if current, err := gitx.Commit(ctx, repo, "HEAD"); err == nil && current == head {
 		return repo, nil
@@ -283,12 +251,10 @@ func headTree(ctx context.Context, repo, head, temp string, cleanup *cleanups) (
 	if err := gitx.AddWorktree(ctx, repo, head, root); err != nil {
 		return "", err
 	}
-	cleanup.add("head worktree "+root, func(ctx context.Context) error { return gitx.RemoveWorktree(ctx, repo, root) })
+	cleanup.add("head worktree "+root, func(ctx context.Context) error { return removeWorktree(ctx, repo, root) })
 	return root, nil
 }
 
-// readChange reads what the change is: the census of the head's tree, the changed paths, the Env
-// the tools read, and the report's opening fields.
 func readChange(ctx context.Context, repo, base, head, headRoot, temp string, all []run.Tool, getenv func(string) string) (run.Env, []gitx.Change, report.Report, error) {
 	c, err := census.Check(ctx, headRoot)
 	if err != nil {
@@ -320,8 +286,6 @@ func readChange(ctx context.Context, repo, base, head, headRoot, temp string, al
 	}, nil
 }
 
-// selectTools is whether the change selects each tool (run.Select), asked of every tool before any
-// installs anything.
 func selectTools(all []run.Tool, env run.Env, changes []gitx.Change) (map[string]bool, error) {
 	selected := map[string]bool{}
 	for _, t := range all {
@@ -334,13 +298,6 @@ func selectTools(all []run.Tool, env run.Env, changes []gitx.Change) (map[string
 	return selected, nil
 }
 
-// jobLimits narrows the report's ctx, under a job limit of jobTimeout, to where that limit leaves
-// the steps after it jobMargin. The limit counts from the job's start: the record's started_at,
-// else the start of the step's Runner.Worker process (jobstart.WorkerStart). With neither, nothing
-// keeps a late job inside its limit, so the selected whole-tree tools (tools.WholeTree) do not run.
-// How long the job waited for its runner sheds nothing: that wait says how full the shared pool
-// was, not anything about the change. With no job limit it reads nothing. It returns the narrowed
-// ctx, its stop, each skipped tool's reason and the notes for the summary.
 func jobLimits(ctx context.Context, jobTimeout time.Duration, getenv func(string) string, client *http.Client, all []run.Tool, selected map[string]bool) (context.Context, context.CancelFunc, map[string]string, []string) {
 	skipped := map[string]string{}
 	var notes []string
@@ -373,10 +330,6 @@ func jobLimits(ctx context.Context, jobTimeout time.Duration, getenv func(string
 	return narrowed, stop, skipped, notes
 }
 
-// baseTree makes the base worktree that a selected whole-tree tool that is not skipped reads, and
-// sets env.BaseRoot. With no base worktree, Execute fails each whole-tree tool ("no base
-// worktree") and the other tools still run, so a worktree that cannot be made is a note, not an
-// error.
 func baseTree(ctx context.Context, env *run.Env, all []run.Tool, selected map[string]bool, skipped map[string]string, temp string, cleanup *cleanups) string {
 	need := slices.ContainsFunc(all, func(t run.Tool) bool {
 		return tools.WholeTree(t.Name()) && selected[t.Name()] && skipped[t.Name()] == ""
@@ -389,13 +342,10 @@ func baseTree(ctx context.Context, env *run.Env, all []run.Tool, selected map[st
 		return fmt.Sprintf("the base worktree could not be made: %v", err)
 	}
 	env.BaseRoot = root
-	cleanup.add("base worktree "+root, func(ctx context.Context) error { return gitx.RemoveWorktree(ctx, env.Repo, root) })
+	cleanup.add("base worktree "+root, func(ctx context.Context) error { return removeWorktree(ctx, env.Repo, root) })
 	return ""
 }
 
-// rows is each tool's row: FAILED "could not run" with its reason for a tool jobLimits skipped, so
-// a tool that never ran fails the report rather than reading as clean; FAILED with ctx's cause
-// when the report's deadline ended before it started; else what Execute read.
 func rows(ctx context.Context, all []run.Tool, selected map[string]bool, skipped map[string]string, env run.Env, changes []gitx.Change) []run.Row {
 	var out []run.Row
 	for _, t := range all {
@@ -411,9 +361,6 @@ func rows(ctx context.Context, all []run.Tool, selected map[string]bool, skipped
 	return out
 }
 
-// writeOutputs writes report.json, summary.md, check-summary.md and conclusion into out. The post
-// step reads check-summary.md and conclusion (a report that never wrote conclusion, one its step
-// limit ended, is posted as failure). The step summary also goes to f.summary or stdout.
 func writeOutputs(out string, f reportFlags, r report.Report, stdout io.Writer) error {
 	if err := report.WriteJSON(filepath.Join(out, "report.json"), r); err != nil {
 		return err
@@ -453,7 +400,6 @@ func writeOutputs(out string, f reportFlags, r report.Report, stdout io.Writer) 
 	return nil
 }
 
-// chosenTools is the tools --tools names, in the summary's order, or every tool.
 func chosenTools(list string) ([]run.Tool, error) {
 	all := toolSet()
 	if list == "" {
@@ -470,7 +416,6 @@ func chosenTools(list string) ([]run.Tool, error) {
 	return slices.DeleteFunc(slices.Clone(all), func(t run.Tool) bool { return !named[t.Name()] }), nil
 }
 
-// changedOf lists the changed paths, either side's, that keep says to.
 func changedOf(changes []gitx.Change, keep func(string) bool) []string {
 	var out []string
 	for _, ch := range changes {
@@ -484,7 +429,6 @@ func changedOf(changes []gitx.Change, keep func(string) bool) []string {
 	return out
 }
 
-// isConfig says whether a path is a tool's configuration file or a tsconfig.
 func isConfig(all []run.Tool) func(string) bool {
 	return func(p string) bool {
 		if ok, _ := path.Match("tsconfig*.json", path.Base(p)); ok {
@@ -494,8 +438,6 @@ func isConfig(all []run.Tool) func(string) bool {
 	}
 }
 
-// pullRequest reads the pull request's number from the event payload GitHub Actions writes, 0
-// off CI or for another event.
 func pullRequest(eventPath string) int {
 	if eventPath == "" {
 		return 0
@@ -515,8 +457,6 @@ func pullRequest(eventPath string) int {
 	return event.PullRequest.Number
 }
 
-// firstParent reads head's first parent from its commit object, as a pull request run's merge
-// commit has it, and refuses a head with fewer than two parents.
 func firstParent(ctx context.Context, repo, head string) (string, error) {
 	out, err := gitx.Run(ctx, repo, nil, "cat-file", "commit", head)
 	if err != nil {
@@ -537,12 +477,6 @@ func firstParent(ctx context.Context, repo, head string) (string, error) {
 	return parents[0], nil
 }
 
-// requireCommit refuses rev, naming it, when the clone's own object store lacks it. The report
-// fetches nothing: the pr-title job runs .github/scripts/fetch-main-history.sh after its checkout,
-// which leaves HEAD's and main's whole history in it, and a developer's whole clone holds its own
-// history. A fetch here with a depth would make such a clone shallow, and one without a depth,
-// the lazy fetch a partial clone makes when a read names a commit it lacks among them, would hide
-// a job whose history step did not run.
 func requireCommit(ctx context.Context, repo, rev string) error {
 	if !gitx.HoldsCommit(ctx, repo, rev) {
 		return fmt.Errorf("the base %s is not in this clone, and the report fetches nothing: fetch it first (in CI, the job's step that runs .github/scripts/fetch-main-history.sh fetches HEAD's and main's whole history)", rev)
@@ -550,10 +484,6 @@ func requireCommit(ctx context.Context, repo, rev string) error {
 	return nil
 }
 
-// jobDeadline narrows ctx to the time the job's limit leaves the report: the job started at
-// started and ends at timeout, and the steps after the report keep jobMargin. It returns the note
-// that names a deadline it narrowed, or "" where the report's own deadline comes first; with no
-// time left, ctx comes back already ended, with a cause that names the job's limit.
 func jobDeadline(ctx context.Context, started time.Time, timeout time.Duration) (context.Context, context.CancelFunc, string) {
 	left := started.Add(timeout - jobMargin).Sub(nowFunc()).Truncate(time.Second)
 	if left <= 0 {
@@ -569,7 +499,6 @@ func jobDeadline(ctx context.Context, started time.Time, timeout time.Duration) 
 	return narrowed, stop, fmt.Sprintf("the report's deadline is %s, what the job's %s limit leaves less %s", shortDuration(left), shortDuration(timeout), shortDuration(jobMargin))
 }
 
-// shortDuration writes d as a person writes it: 5m for 5m0s, 1h for 1h0m0s.
 func shortDuration(d time.Duration) string {
 	s := d.String()
 	if t, ok := strings.CutSuffix(s, "m0s"); ok {

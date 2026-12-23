@@ -2,10 +2,13 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 	"unicode"
@@ -13,29 +16,79 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specreport"
 )
 
-// A call that does not end within its bound is ended there: its line says that the step ended
-// it, that the write may have gone out and what the command printed, with exit -1, and it is no
-// stored result. The stub in mode hang prints its line before any other work, then writes the
-// call's files, starts a child that holds its output open and never ends, and never ends itself:
-// the bound ends the stub, and the wait delay the wait for the output its child holds. Without
-// either, record never returns, and go test's -timeout ends the run. The bound is read on the
-// machine's clock, so the stub must print its line and write the call's files before the bound
-// ends it, on a loaded machine too: 5 s is many times what the stub takes to start and do both.
 func TestACallThatDoesNotEndWithinItsBoundIsEnded(t *testing.T) {
 	t.Parallel()
-	s := newStub(t)
-	c := caller{
-		cli: []string{s.path}, project: "ACME", commit: otherSHA,
-		env: append(os.Environ(), s.env("hang")...), bound: 5 * time.Second, waitDelay: 500 * time.Millisecond,
+	planned := specreport.Planned{Check: "a-check", Outcome: "pass", Observed: "the test passed\n"}
+	type answer struct {
+		code    int
+		id, why string
+		stored  bool
 	}
-	code, id, why, stored := c.record(specreport.Planned{Check: "a-check", Outcome: "pass", Observed: "the test passed\n"})
-	want := "the dispatch command did not end within 5s, so the step ended it: the write may have gone out, and no answer said whether Dispatch stored it; a second run of the step is safe, since Dispatch keeps each result. The dispatch command printed: the write went out"
-	if code != -1 || id != "" || why != want || stored {
-		t.Errorf("record answers exit %d, id %q, why %q, stored %t; want exit -1, no id, why %q and not stored", code, id, why, stored, want)
+	ended := func(t *testing.T, a answer) {
+		t.Helper()
+		if a.code != -1 || a.id != "" || a.stored || a.why == "" {
+			t.Errorf("record answers %+v; want exit -1, no id, a why and not stored", a)
+		}
 	}
-	if calls := s.calls(t); len(calls) != 1 {
-		t.Errorf("the stub got %d calls, want 1", len(calls))
-	}
+
+	t.Run("a call ended once the command has started is no stored result", func(t *testing.T) {
+		t.Parallel()
+		s := newStub(t)
+		ready := filepath.Join(t.TempDir(), "ready")
+		if err := syscall.Mkfifo(ready, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c := caller{
+			cli: []string{s.path}, project: "ACME", commit: otherSHA,
+			env: slices.Concat(os.Environ(), s.env("hang"), []string{"CI_REPORT_STUB_READY=" + ready}), bound: time.Hour, waitDelay: 500 * time.Millisecond,
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan answer, 1)
+		go func() {
+			code, id, why, stored := c.record(ctx, planned)
+			done <- answer{code, id, why, stored}
+		}()
+		started := make(chan error, 1)
+		go func() {
+			_, err := os.ReadFile(ready)
+			started <- err
+		}()
+		select {
+		case err := <-started:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case a := <-done:
+			t.Fatalf("record answered %+v before the command was ready", a)
+		}
+		cancel()
+		a := <-done
+		ended(t, a)
+		if !strings.Contains(a.why, "the write went out") {
+			t.Errorf("the why %q holds nothing the command printed", a.why)
+		}
+		if calls := s.calls(t); len(calls) != 1 {
+			t.Errorf("the stub got %d calls, want 1", len(calls))
+		}
+	})
+
+	t.Run("a call past its bound is ended and is no stored result", func(t *testing.T) {
+		t.Parallel()
+		s := newStub(t)
+		c := caller{
+			cli: []string{s.path}, project: "ACME", commit: otherSHA,
+			env: append(os.Environ(), s.env("hang")...), bound: time.Nanosecond, waitDelay: 500 * time.Millisecond,
+		}
+		code, id, why, stored := c.record(t.Context(), planned)
+		ended(t, answer{code, id, why, stored})
+		if !strings.Contains(why, time.Nanosecond.String()) {
+			t.Errorf("the why %q names no bound of %s", why, time.Nanosecond)
+		}
+		if calls := s.calls(t); len(calls) > 1 {
+			t.Errorf("the stub got %d calls, want at most 1", len(calls))
+		}
+	})
 }
 
 // A command that exits while a child of its own holds its output open is read once the wait
@@ -49,7 +102,7 @@ func TestACommandWhoseChildHoldsItsOutputIsReadAfterTheWaitDelay(t *testing.T) {
 		cli: []string{s.path}, project: "ACME", commit: otherSHA,
 		env: append(os.Environ(), s.env("store-held")...), bound: time.Minute, waitDelay: 500 * time.Millisecond,
 	}
-	code, id, why, stored := c.record(specreport.Planned{Check: "a-check", Outcome: "pass", Observed: "the test passed\n"})
+	code, id, why, stored := c.record(t.Context(), specreport.Planned{Check: "a-check", Outcome: "pass", Observed: "the test passed\n"})
 	if code != 0 || id != "row-a-check" || why != "" || !stored {
 		t.Errorf("record answers exit %d, id %q, why %q, stored %t; want exit 0, id row-a-check, no why and stored", code, id, why, stored)
 	}

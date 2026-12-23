@@ -580,6 +580,28 @@ func hangGuardAt(end time.Time) time.Time {
 	return end.Add(testwait.Margin - hangGuardMargin)
 }
 
+// AwaitStopped waits, in a cleanup, for done, closed when a goroutine the test started has
+// returned once its context ended, as closeThroughTheSharedWait waits for a pool to close: through
+// the shared wait, or, in a cleanup that starts at or past the connect end, until the hang guard's
+// moment (hangGuardAt), since past that end the shared wait asks once and fails. A goroutine that
+// returns once its context ends never reaches the guard; only one that never returns does, which
+// the failure names by what.
+func AwaitStopped(t testing.TB, what string, done <-chan struct{}) {
+	t.Helper()
+	end, bounded := testdb.ConnectEnd(t)
+	if !bounded || time.Now().Before(end) {
+		testwait.Receive(t, what, done)
+		return
+	}
+	guard := time.NewTimer(time.Until(hangGuardAt(end)))
+	defer guard.Stop()
+	select {
+	case <-done:
+	case <-guard.C:
+		t.Fatalf("storetest: waiting for %s, it had not happened at the hang guard, %s past the connect end", what, testwait.Margin-hangGuardMargin)
+	}
+}
+
 // Empty returns the connection string of a new database that holds nothing, not even the
 // version table, dropped after t ends: for a test that migrates it itself, as the two-build
 // suite has the builds it runs migrate theirs, in production's order. It makes no template.

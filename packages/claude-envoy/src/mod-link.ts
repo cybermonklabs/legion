@@ -33,85 +33,36 @@ import {
 } from "../hooks/mod-protocol"
 import { shorterInterval } from "./shorter-interval"
 
-/** How long a `request()` waits for the mod's answer when the caller names no bound. A `$` call
- *  of the mod's is the engine's own work, and a `session.message` can wait for a turn already
- *  running before the engine takes its prompt — 8.5 s, 11.2 s and 12.4 s in the submits
- *  recorded on 2.1.310 — so the caller of one passes a bound of its own
- *  (`./mod-session.ts`, `SHOW_TIMEOUT_MS`). */
 const MOD_REQUEST_TIMEOUT_MS = 30_000
 
-/** How long the bind's probe of a server that may hold the path waits, all told: from the request
- *  to the end of its answer, however that answer is paced. Long enough for a live server to answer
- *  a request it serves out of memory, short enough not to stall the MCP server's start on a socket
- *  file nothing is behind. */
 const MOD_PROBE_TIMEOUT_MS = 1_000
 
-/** The most events held for an owner that is not reading them. One session's events are small and
- *  the live view (`./agent-stream-runner`) consumes them as they arrive; past this the oldest go,
- *  since the newest frame is the one a live view needs. */
 const MOD_EVENT_BUFFER = 2_048
 
-/** The `Host` of every request on the socket: over a Unix socket the host names nothing, and both
- *  sides use the link's own name so a stray request is recognisable. */
 const MOD_HOST = new URL(MOD_URL_BASE).host
 
-/** The variable that names a shorter hold of `POST /requests` than `MOD_POLL_HOLD_MS`
- *  (`shorterInterval`). Claude Code run headless (`claude -p`) waits for the mod's poll in flight
- *  before it starts a turn queued behind another and before it exits (measured on 2.1.311), so
- *  each such moment costs it up to one hold. The real-binary rows that run Claude Code with Envoy
- *  on, and start and end many such processes, name a short hold here. */
 export const MOD_POLL_HOLD_VARIABLE = "CLAUDE_ENVOY_MOD_POLL_HOLD_MS"
 
-/** No answer from the mod: the request may have run before its acknowledgment was lost. */
 export class ModRequestUnansweredError extends Error {
   override readonly name = "ModRequestUnansweredError"
 }
 
-/** The request never left this process, so the mod could not run it. */
 export class ModRequestNotSentError extends Error {
   override readonly name = "ModRequestNotSentError"
 }
 
 export interface ModLink {
   readonly socketPath: string
-  /** Everything the mod has sent, in the order it sent it. One consumer: each event goes to the
-   *  first `next()` that asks for it. Events sent before the owner starts reading are held, the
-   *  oldest dropped past 2048; the iterator ends when the link closes. */
   readonly events: AsyncIterableIterator<ModEvent>
-  /** Ask the mod to make one call, and resolve with its answer. Rejects with the mod's own error
-   *  when the call failed, ModRequestNotSentError when it never left the queue, or
-   *  ModRequestUnansweredError when it was handed out but no answer arrived before the timeout
-   *  or close. A request whose own bound is up leaves the queue with it, so a mod
-   *  that connects an hour later is handed no work nobody is waiting for (INFRA-1026 review).
-   *
-   *  Nothing here reports a request handed to a mod. A hand-out is a write into a poll's
-   *  response, which a SIGSTOPped process never reads, so it proves nothing about the session
-   *  (INFRA-1026 review, round eleven, repro `R-A`). What the session did with a message is the
-   *  row the mod answers with, and a request the mod never answered is one its caller leaves
-   *  unanswered too: Envoy sends the frame again, and the mod writes the message once
-   *  (`../hooks/mod-writer.ts`, `writeOnce`). */
   readonly request: <N extends ModCallName>(
     call: N,
     args: ModCallArguments[N],
     options?: { readonly timeoutMs?: number },
   ) => Promise<ModCallResults[N]>
-  /** The session id the mod last reported: its boot id, then whatever a `/clear` moved it to.
-   *  Undefined until the mod says hello. */
   readonly sessionId: () => string | undefined
   readonly onSessionId: (listener: (sessionId: string) => void) => void
-  /** Whether a mod is talking to this link now: true while a poll is held, and for one hold
-   *  after the mod's last poll or event, so a mod that stopped stops counting within about ten
-   *  seconds. A session's delivery modes are read off this (`sessionCapabilities`), and the
-   *  mod's first event - its hello - is as good a proof that it is there as its first poll. */
   readonly connected: () => boolean
-  /** Called when a poll or an event arrives while this link did not count as connected: the
-   *  rising edge of `connected()`. The mod sends its hello once per Claude Code process, so a
-   *  server Claude Code starts again inside that process hears nothing else from a mod that is
-   *  already there, and neither does a listener added after the hello landed (INFRA-1026
-   *  review). There is no falling edge: `connected()` goes false on its own, about ten seconds
-   *  after the mod's last poll. */
   readonly onConnected: (listener: () => void) => void
-  /** Stop serving, unlink the socket, end `events` and reject every unanswered request. */
   readonly close: () => Promise<void>
 }
 
@@ -138,8 +89,6 @@ interface ModEventStream {
   readonly end: () => void
 }
 
-/** Whether a live link answers `GET /healthz` at `socketPath` with its marker: the one way to
- *  tell a socket another server owns from one a dead server left behind. */
 function probeHealth(socketPath: string, timeoutMs: number): Promise<boolean> {
   const { promise, resolve } = Promise.withResolvers<boolean>()
   const probe = httpRequest(
@@ -176,8 +125,6 @@ function probeHealth(socketPath: string, timeoutMs: number): Promise<boolean> {
     },
   )
   probe.on("error", () => resolve(false))
-  // On the whole probe, not on each pause in its answer: a holder that sends a byte every so often
-  // would hold an idle timeout off for ever, and the link would never take the path.
   const limit = setTimeout(() => {
     probe.destroy()
     resolve(false)
@@ -186,8 +133,6 @@ function probeHealth(socketPath: string, timeoutMs: number): Promise<boolean> {
   return promise.finally(() => clearTimeout(limit))
 }
 
-/** The events of a `POST /events` body, or undefined when the body is not one. The mod is this
- *  socket's only writer, so an item that carries a `kind` is the event it says it is. */
 function readEvents(body: unknown): readonly ModEvent[] | undefined {
   if (typeof body !== "object" || body === null || !("events" in body)) return undefined
   const events = body.events
@@ -267,21 +212,12 @@ async function exists(path: string): Promise<boolean> {
   }
 }
 
-/** The directory the socket sits in, made when it is missing and checked when it is not: a
- *  directory of this user's own, `0700`, and no symbolic link to one elsewhere. Anyone who can
- *  write this directory can bind the socket before this server does and then read the
- *  conversation and submit prompts as the person, so a directory that is open to anyone else is
- *  refused rather than tightened: whatever left it open may have left something in it too
- *  (INFRA-1026 review). `mkdir` can only drop bits of the `0700` it is given, so a directory
- *  this server made is never the one that is refused. */
 async function privateDirectory(path: string): Promise<void> {
   await mkdir(path, { recursive: true, mode: 0o700 })
   const directory = await lstat(path)
   if (!directory.isDirectory()) {
     throw new Error(`${path} is not a directory of its own, so the socket has no private home`)
   }
-  // Windows has no `getuid`, and no Unix socket for the mod either; a host without one has no
-  // owner to compare and the mode below is the whole check.
   const user = process.getuid?.()
   if (user !== undefined && directory.uid !== user) {
     throw new Error(`${path} belongs to uid ${directory.uid}, not to this user (uid ${user})`)
@@ -311,26 +247,6 @@ async function bind(server: Server, socketPath: string): Promise<void> {
   await chmod(socketPath, 0o600)
 }
 
-/**
- * Bind this session's mod socket and serve the four routes the mod speaks (`MOD_ROUTE_*` in
- * `../hooks/mod-protocol`): its events in, its poll for work and its answers, and the liveness
- * probe both the mod and the next server use.
- *
- * The path is the one the mod computes from the same rule, so neither side guesses, and it sits
- * in a directory of this user's own (`privateDirectory`). A socket that is already there is
- * probed: a live link answering the marker owns this session and the bind is refused; anything
- * else is a socket a dead server left, unlinked and bound over. The bound socket is the user's
- * alone (`0600`).
- *
- * One link serves one mod: the first mod instance to name itself in a post holds it, and every
- * other is refused (`MOD_STATUS_TAKEN`), so two Claude Code processes that booted on one session
- * id do not share a live view or a person's Send (INFRA-1026 review).
- *
- * Rejects when the session names no socket path or no private directory for it, when another
- * server owns it, and when the bind itself fails. Nothing here stops the MCP server: the caller
- * says on stderr what it could not do and carries on. A socket that went under a later base
- * because an earlier one's path is too long is said through `warn` too, naming both.
- */
 export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
   const warn =
     options.warn ??
@@ -355,14 +271,9 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
   let lastPollAt = 0
   let closed = false
 
-  // Two of the default hold's length whatever hold `MOD_POLL_HOLD_VARIABLE` names, so a short
-  // hold leaves when the link counts as connected, and the delivery modes read off it, as they are.
   const isConnected = (): boolean =>
     !closed && (held.size > 0 || Date.now() - lastPollAt < MOD_POLL_HOLD_MS * 2)
 
-  /** One post of the mod's arrived. A post that lands while the link counts as disconnected is
-   *  the rising edge `onConnected` reports, and the only word a server hears from a mod that
-   *  said its hello to an earlier server in the same Claude Code process. */
   const heard = (): void => {
     const before = isConnected()
     lastPollAt = Date.now()
@@ -477,8 +388,6 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
       } satisfies ModRequestsBody)
       return
     }
-    // Held, not blocked: this handler returns and the server goes on serving, so a `GET /healthz`
-    // on another connection is answered while the mod waits here.
     const poll: HeldPoll = {
       answer: (requests) => answerJson(response, 200, { requests } satisfies ModRequestsBody),
       timer: setTimeout(() => {
@@ -526,10 +435,6 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
       )
     }
     pending.clear()
-    // The queue goes with them: every request it held has just been rejected, and a mod that
-    // posts one last poll as this server goes down is handed none of it. A request no mod took
-    // leaves the queue when its own bound is up or when the link drops, and never sits there
-    // waiting for a mod that polls an hour later (INFRA-1026 review).
     queued.length = 0
     for (const poll of held) {
       clearTimeout(poll.timer)
@@ -556,14 +461,9 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
       const timeoutMs = requestOptions?.timeoutMs ?? MOD_REQUEST_TIMEOUT_MS
       const id = randomUUID()
       const settle = Promise.withResolvers<ModResultValue>()
-      // One arm of ModRequest per call name, a correlation the compiler cannot follow through `N`.
       const request = { id, call, args } as ModRequest
       const timer = setTimeout(() => {
         pending.delete(id)
-        // Out of the queue with it. Queued is where a request waits while no mod is polling,
-        // and a mod that connects an hour later would otherwise run work whose caller gave up
-        // long ago; in a session whose mod never connects the queue would grow for the life of
-        // the process (INFRA-1026 review).
         const waiting = queued.indexOf(request)
         if (waiting !== -1) queued.splice(waiting, 1)
         settle.reject(
@@ -580,7 +480,6 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
       pending.set(id, { call, settle, timer })
       queued.push(request)
       wake()
-      // The mod answers the call it was asked for, so the value is that call's own.
       return settle.promise as Promise<ModCallResults[N]>
     },
     sessionId: () => reportedSessionId,

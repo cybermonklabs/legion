@@ -95,7 +95,7 @@ func TestAnUnansweredProjectNamesNoProjectToTheSession(t *testing.T) {
 		if strings.Contains(answer.Error, c.project) || strings.Contains(answer.Error, "/api/v1/access") {
 			t.Errorf("%s while Dispatch is down tells the session %q, which names its project or Dispatch's route; want one fixed sentence", c.what, answer.Error)
 		}
-		if want := "/api/v1/access/projects/" + c.project + " 503"; !strings.Contains(logged.String(), want) {
+		if want := "/api/v1/projects/" + c.project + "/membership 503"; !strings.Contains(logged.String(), want) {
 			t.Errorf("the broker's log does not carry Dispatch's answer for %s (%q):\n%s", c.what, want, logged)
 		}
 		sentences = append(sentences, answer.Error)

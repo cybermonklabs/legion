@@ -5,14 +5,8 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
 
-// `dispatch comment --mention-role <name>` mentions a role by its name alone: each value goes to
-// Dispatch as {"target": "role:<name>"} in the comment's mentions, in argv order with any
-// --mention, and an empty name is a usage error (exit 2) before anything is sent. The command runs
-// whole, through runDispatchCli, against a stub Dispatch that records every request it gets.
-
 const makeDirectory = temporaryDirectories("comment-mention-role");
 
-/** The Dispatch bearer each command is handed. */
 const TOKEN = fixtureSecret("dsp");
 
 interface Recorded {
@@ -27,13 +21,9 @@ let stateDir = "";
 beforeEach(() => {
   requests.length = 0;
   stateDir = makeDirectory();
-  // Each run is its own process in production: nothing the library remembers carries over.
   resetAdviceMemory();
 });
 
-/** A Dispatch that records each request and posts a comment on DSP-1; it answers nothing else.
- *  Its answer names the write's Idempotency-Key back, as Dispatch's keyed layer does on every
- *  answer to a keyed write, so the client reads it as this write's answer (docs/write-answers.md). */
 const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) => {
   const request = new Request(input, init);
   const { pathname } = new URL(request.url);
@@ -82,8 +72,6 @@ async function run(argv: readonly string[]): Promise<{ code: number; stdout: str
 }
 
 describe("dispatch comment --mention-role", () => {
-  // R1: each value is one role target, in the order given, beside the --mention values the
-  // command already sends, in argv order with them.
   test.each([
     [
       "two roles",
@@ -130,8 +118,6 @@ describe("dispatch comment --mention-role", () => {
     }
   );
 
-  // R1: an empty name would send `role:` alone, which names nobody. It is a usage error, beside a
-  // good name too, and nothing is sent: not the comment, not any read.
   test.each([
     ["an empty value", ["--mention-role", ""]],
     ["an empty inline value", ["--mention-role="]],
@@ -156,9 +142,6 @@ describe("dispatch comment --mention-role", () => {
     expect(requests).toEqual([]);
   });
 
-  // A name written with its prefix would go out as `role:role:<name>`, which Dispatch's schema
-  // refuses without naming the flag. The command refuses it here instead, naming both spellings
-  // that work, and sends nothing.
   test("a name that already starts with role: exits 2, naming both spellings, and sends nothing", async () => {
     const { code, stdout } = await run([
       "comment",
@@ -178,8 +161,6 @@ describe("dispatch comment --mention-role", () => {
     expect(requests).toEqual([]);
   });
 
-  // Two append flags of one field build one list; any other second setter of a field is still
-  // refused, in either order: a clear beside an append, and a JSON list beside an append.
   test.each([
     [
       ["comment", "--issue", "DSP-1", "--body", "x", "--clear-mentions", "--mention-role", "a"],
@@ -219,7 +200,6 @@ describe("dispatch comment --mention-role", () => {
     expect(requests).toEqual([]);
   });
 
-  // R2: the command's help names the flag.
   test("dispatch comment --help names the flag", async () => {
     const { code, stdout } = await run(["comment", "--help"]);
 

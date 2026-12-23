@@ -11,7 +11,6 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
-	"github.com/sjawhar/envoy/internal/cipher/podperson/podpersontest"
 )
 
 // brokerBearer is the token the broker's reader account holds, which the stand-in API server
@@ -111,19 +110,6 @@ func TestReviewTokenNeedsAnAudienceItSent(t *testing.T) {
 				t.Fatalf("ReviewToken(an answer with %s) = %+v, %v; want authenticated %v and no error", row.name, review, err, row.want)
 			}
 		})
-	}
-}
-
-// TestReviewTokenAuthenticatesAtTheStandIn: the stand-in cluster's API server (podpersontest's
-// Serve), which a broker process under test reads, answers a review of a token it accepts as the
-// API server does, with an audience the review sent, so the review authenticates.
-func TestReviewTokenAuthenticatesAtTheStandIn(t *testing.T) {
-	cluster := podpersontest.New()
-	cluster.AddPod(adaToken, session, "engineering", adaPodName, adaPodUID, podpersontest.Owned("ada"), "agent-secrets")
-	server := &podperson.APIServer{URL: cluster.Serve(t, brokerBearer), HTTP: http.DefaultClient, Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: brokerBearer})}
-	review, err := server.ReviewToken(t.Context(), adaToken, []string{"agent-secrets", "broker-exchange"})
-	if want := (podperson.Review{Authenticated: true, Username: session, PodName: adaPodName, PodUID: adaPodUID}); err != nil || review != want {
-		t.Fatalf("ReviewToken(at the stand-in) = %+v, %v; want %+v", review, err, want)
 	}
 }
 

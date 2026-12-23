@@ -92,7 +92,6 @@ func userDataBoundary(bucket, person string) string {
 		AvailablePermissions:  []string{"inRole:" + userDataRole},
 		AvailabilityCondition: availabilityCondition{Expression: userDataCondition(bucket, person)},
 	}}}}
-	// Marshalling structs of strings cannot fail, so its error is dropped.
 	body, _ := json.Marshal(boundary)
 	return string(body)
 }
@@ -216,7 +215,6 @@ func (m *UserData) exchange(ctx context.Context, mint *mintRetry, whole Minted, 
 	}
 	lifetime := time.Hour
 	if answer.ExpiresIn > 0 {
-		// Bound seconds before converting them to nanoseconds, which could otherwise overflow.
 		lifetime = time.Duration(min(answer.ExpiresIn, int64(time.Hour/time.Second))) * time.Second
 	}
 	expires := asked.Add(lifetime)

@@ -30,8 +30,6 @@ func TestTheCompactionSweepFoldsADocumentTheRestartedServiceNeverOpened(t *testi
 	before := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() { _ = before.Shutdown(context.Background()) })
 	foldPoint := writeRoomRows(t, before, artifactID)
-	// The rows are young as the service stops, so its rooms' close compactions leave them; they
-	// come of age while no service runs.
 	if err := before.Shutdown(ctx); err != nil {
 		t.Fatalf("shut down the first service: %v", err)
 	}
@@ -123,8 +121,6 @@ func TestEachLeasedLoopWritesItsLeaseLinesToTheServicesLogger(t *testing.T) {
 				defer close(returned)
 				row.run(service, ctx, leases)
 			}()
-			// stop ends the loop and waits for it to return; the cleanup stops it when a wait
-			// below fails the row, before the service and the database go.
 			stop := func() {
 				cancel()
 				testwait.Receive(t, "the "+row.lease+" loop to return once its context ended", returned)
@@ -240,8 +236,6 @@ func TestDeleteAndRebuildTakeTheDocumentOffTheSweepsList(t *testing.T) {
 		t.Fatalf("begin the rebuild: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	// RebuildTx replaces the history only while the head still is the one its caller read, so the
-	// head is read under the document's lock the rebuild takes again.
 	if err := lockDocumentRoom(ctx, tx, rebuilt); err != nil {
 		t.Fatalf("lock the document: %v", err)
 	}
@@ -279,7 +273,6 @@ func TestTheCompactionSweepForgetsADocumentWithNoRowAfterItsFirst(t *testing.T) 
 		t.Fatalf("prune to version 1: %v", err)
 	}
 	emptied := storeAgedRows(t, database, 2, time.Hour)
-	// The rows alone are deleted by hand: the removal route, Delete and RebuildTx delete the entry too.
 	if _, err := database.Pool.Exec(ctx, `delete from doc_updates where artifact_id = $1`, emptied); err != nil {
 		t.Fatalf("delete the document's rows: %v", err)
 	}
@@ -293,7 +286,6 @@ func TestTheCompactionSweepForgetsADocumentWithNoRowAfterItsFirst(t *testing.T) 
 	requireRowsAsStored(t, database, young, youngRows)
 }
 
-// compactionOwedDocuments is every document doc_compaction_owed names, sorted.
 func compactionOwedDocuments(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `select artifact_id::text from doc_compaction_owed`)
@@ -308,7 +300,6 @@ func compactionOwedDocuments(t *testing.T, database *store.Store) []string {
 	return owed
 }
 
-// requireOwed fails unless doc_compaction_owed names want and no other document.
 func requireOwed(t *testing.T, database *store.Store, what string, want ...string) {
 	t.Helper()
 	want = slices.Clone(want)
@@ -344,10 +335,6 @@ func TestTheCompactionSweepReadsNoRowOfADocumentThatIsNotDue(t *testing.T) {
 	}
 }
 
-// docUpdatesTuplesRead is how many doc_updates rows the database's backends have read, by a
-// sequential scan or through any index of the table, once every compaction pool connection has
-// flushed the statistics it holds: a backend flushes them when it goes idle after
-// pg_stat_force_next_flush.
 func docUpdatesTuplesRead(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -384,7 +371,6 @@ func docUpdatesTuplesRead(t *testing.T, database *store.Store) int64 {
 		}
 		return n
 	}
-	// The flushes land as each connection goes idle; read until two reads agree.
 	last := read()
 	for range 20 {
 		time.Sleep(100 * time.Millisecond)
@@ -431,8 +417,6 @@ func TestTheCompactionSweepHandsABusyDocumentToTheQueue(t *testing.T) {
 	}
 }
 
-// waitOutTheSweepHour returns with at least half a minute of the database clock's aligned hour
-// left, so two sweep ticks a test makes one after the other fall in one period (duty.Exclusive).
 func waitOutTheSweepHour(t *testing.T, database *store.Store) {
 	t.Helper()
 	var left time.Duration
@@ -446,9 +430,6 @@ func waitOutTheSweepHour(t *testing.T, database *store.Store) {
 	}
 }
 
-// compactionSweepTick is one tick of the sweep, due now, as RunCompactionSweep's ticker makes one:
-// the pass, when this process takes the lease and no process has swept this hour. Its lease lines
-// go to the service's logger, as the ticker's do.
 func (s *Service) compactionSweepTick(ctx context.Context, leases duty.Leases) {
 	duty.Exclusive(ctx, s.logger, leases, compactionSweepLease, time.Now(), compactionSweepPeriod, s.compactionSweepPass)
 }

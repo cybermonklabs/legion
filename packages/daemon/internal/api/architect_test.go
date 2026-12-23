@@ -206,9 +206,11 @@ type statusRecorder struct {
 	// written is each handoff record the daemon wrote through this fake, in order: a write under a
 	// key the fake holds is answered from that key and adds none, and one under that key with
 	// another body is Dispatch's 422 KEY_REUSED. handoffErr, when set, is every handoff write's
-	// answer instead, Dispatch's trouble, and writes nothing.
-	written    []writtenHandoff
-	handoffErr error
+	// answer instead, Dispatch's trouble, and writes nothing. beforeHandoff, when set, runs at the
+	// start of each handoff write: what lands while Dispatch takes the record.
+	written       []writtenHandoff
+	handoffErr    error
+	beforeHandoff func(write dispatch.HandoffWrite)
 	// readFails names the issues whose detail read fails with the error given, as Dispatch's did
 	// for some children in a deployment; the listing still carries them unless listFails is set.
 	readFails map[string]error
@@ -674,6 +676,9 @@ func (r *statusRecorder) Reviews(_ context.Context, artifactID string) ([]dispat
 // the issue's phase, for the session the write names, recorded in written; the same key again
 // answers its first record, and with another body 422 KEY_REUSED, naming the key back.
 func (r *statusRecorder) WriteHandoff(_ context.Context, write dispatch.HandoffWrite) (dispatch.Handoff, error) {
+	if r.beforeHandoff != nil {
+		r.beforeHandoff(write)
+	}
 	if r.handoffErr != nil {
 		return dispatch.Handoff{}, r.handoffErr
 	}

@@ -18,17 +18,19 @@ go_library(
 
 go_test(
     name = "manifest_test",
+    size = "small",  # keep
     srcs = [
         "bazel_test.go",
         "manifest_test.go",
         "pathspec_test.go",
     ],
-    deadline = 900,  # keep
-    # TestMatchRegistryUnchanged reads the checkout's full HEAD tree and registry through TestMain.
-    tags = ["no-sandbox"],  # keep
+    deadline = 30,  # keep
+    tools = [
+        "git",
+        "jj",
+    ],  # keep
     deps = [
         ":manifest",
-        "//tools/internal/testcheckout",
         "//tools/moves/internal/gitx",
         "//tools/moves/internal/refuse",
         "//tools/moves/internal/testrepo",

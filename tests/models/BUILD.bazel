@@ -29,10 +29,12 @@ _MANIFEST_READS = [
     "//packages/envoy/internal/dispatch/githubapp:all_files",
     "//packages/envoy/internal/fold:all_files",
     "//packages/envoy/internal/mergestate:all_files",
+    "//packages/envoy/internal/store:all_files",
     "//packages/envoy/internal/webhook:all_files",
     "//packages/envoy/listenerwire/native:all_files",
     "//packages/envoy/modelreplay/deliverypromise:all_files",
     "//packages/envoy/modelreplay/fixturelock:tree",
+    "//packages/envoy/modelreplay/roleepoch:tree",
     "//packages/envoy/scripts:airlock-lean-axioms.sh",
     "//tools/models/cmd/models",
 ]
@@ -102,6 +104,8 @@ step_test(
         "delivery-promise-restore-streams-topic",
         # //packages/envoy/modelreplay/fixturelock:formal_model_fixture
         "fixture",
+        # //packages/envoy/modelreplay/roleepoch:formal_model_role-epoch
+        "role-epoch",
         # //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_go_tests
         "stall-notice-envoy/go-tests",
         # //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_quint
@@ -132,6 +136,21 @@ exports_files(
     ],
 )
 
+# keep
+exports_files(
+    [
+        "manifest.json",
+        "role-epoch/README.md",
+        "role-epoch/faults/destination-keeps-stale-epoch.patch",
+        "role-epoch/faults/destination-skips-check.patch",
+        "role-epoch/faults/restore-without-raise.patch",
+        "role-epoch/role_epoch.qnt",
+    ],
+    visibility = [
+        "//packages/envoy/modelreplay/roleepoch:__pkg__",
+    ],
+)
+
 # The stall-notice-envoy files internal/mergestate's tests read: the model and its instances,
 # which the replays run, the namespace trace module the canonical-discovery replay runs, and the
 # README and the manifest, which the README check compares.
@@ -156,6 +175,7 @@ exports_files(
         "//packages/envoy/internal/mergestate:__pkg__",
         "//packages/envoy/modelreplay/deliverypromise:__pkg__",
         "//packages/envoy/modelreplay/fixturelock:__pkg__",
+        "//packages/envoy/modelreplay/roleepoch:__pkg__",
     ],
 )
 
@@ -170,6 +190,7 @@ filegroup(
     srcs = ["manifest.json"] + glob([
         "delivery-promise/**",
         "fixture/**",
+        "role-epoch/**",
         "stall-notice-envoy/**",
     ]),
     visibility = ["//tools/models/internal/runner:__pkg__"],

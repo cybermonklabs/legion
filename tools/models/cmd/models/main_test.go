@@ -28,10 +28,8 @@ func command(t *testing.T, root string, args []string, wantCode int, wantOut, wa
 	}
 }
 
-// stageStamp is a line the run logs to stderr as one of a model's stages starts or ends.
 var stageStamp = regexp.MustCompile(`(?m)^models: \S+: stage .+ (started|ended) at \d\d:\d\d:\d\d\.\d{3}Z \(\+\d+\.\ds(, \d+\.\ds wall)?\)\n`)
 
-// unstamped is stderr without the stage stamps, which a run that ran a check always prints.
 func unstamped(stderr fmt.Stringer) string { return stageStamp.ReplaceAllString(stderr.String(), "") }
 
 // cpus prints the count run gives each fuzz target as its workers and its GOMAXPROCS, which a
@@ -198,7 +196,6 @@ func TestCancellationDuringManifestLoad(t *testing.T) {
 	}
 }
 
-// The stand-in signals when Git applies the patch, then waits for cancellation.
 func interruptGitApply(t *testing.T) {
 	t.Helper()
 	bin := t.TempDir()

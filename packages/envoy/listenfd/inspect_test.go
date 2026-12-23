@@ -268,6 +268,7 @@ func TestAdoptClosesTheDescriptorWhenItFails(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAdoptRefusesTheZeroSocket(t *testing.T) {
 	if _, err := unix.FcntlInt(uintptr(0), unix.F_GETFD, 0); err != nil {
 		t.Skipf("this test binary has no standard input to protect: %v", err)

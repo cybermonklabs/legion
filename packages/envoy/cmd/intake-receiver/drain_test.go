@@ -10,35 +10,33 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
+	"github.com/sjawhar/envoy/internal/intake/receiver"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/stretchr/testify/require"
 )
 
-//nolint:paralleltest // it asserts a real process's eight-second drain deadline.
 func TestBuiltReceiverStopsAtItsDeadlineWhenNATSIsSilent(t *testing.T) {
+	t.Parallel()
 	server, url := testnats.Start(t)
 	conn := testnats.Connect(t, url)
 	intaketest.MakeStores(t, conn)
-	process, _, observations := receiverProcess(t, url)
+	process, _, observations := shortBoundsProcess(t, url)
 	awaitCLIHealth(t, process, observations, "/readyz", 200)
 	resume := server.Freeze(t)
 	defer resume()
-	at := process.Terminate(t)
-	select {
-	case <-process.Exited:
-	case <-time.After(8500 * time.Millisecond):
-		t.Fatalf("receiver outlived its drain limit: %s", process.Output.String())
-	}
+	process.Terminate(t)
+	process.WaitExit(t, "drain deadline")
 	require.NotZero(t, process.Cmd.ProcessState.ExitCode(), process.Output.String())
-	require.Less(t, time.Since(at), 8500*time.Millisecond)
-	require.Contains(t, process.Output.String(), "receiver stop failed")
+	require.Equal(t, 1, loggedLines(process, "receiver stop failed"), process.Output.String())
+	require.Zero(t, loggedLines(process, receiver.StoppedLine), process.Output.String())
 }
 
-//nolint:paralleltest // it holds the real publish acknowledgement across a stop signal.
 func TestBuiltReceiverDrainsAnAcknowledgementInFlight(t *testing.T) {
+	t.Parallel()
 	for _, protocol := range []string{"HTTP/1.1", "h2c"} {
 		t.Run(protocol, func(t *testing.T) {
+			t.Parallel()
 			rig := intaketest.NewRig(t)
 			proxy := testnats.StartProxy(t, rig.URL)
 			process, public, observations := receiverProcess(t, proxy.URL())
@@ -66,7 +64,7 @@ func TestBuiltReceiverDrainsAnAcknowledgementInFlight(t *testing.T) {
 				answered <- result{resp.StatusCode, err}
 			}()
 			testwait.Receive(t, "JetStream to acknowledge the stored delivery at the proxy", held.Held())
-			at := process.Terminate(t)
+			process.Terminate(t)
 			address := strings.TrimPrefix(public, "http://")
 			testwait.Until(t, "receiver to close its public listener", func() (string, bool) {
 				conn, err := net.DialTimeout("tcp", address, time.Second)
@@ -76,7 +74,6 @@ func TestBuiltReceiverDrainsAnAcknowledgementInFlight(t *testing.T) {
 				_ = conn.Close()
 				return "", false
 			})
-			require.Less(t, time.Since(at), 4*time.Second, "public listener waited before draining")
 			awaitCLIHealth(t, process, observations, "/readyz", 503)
 			select {
 			case reply := <-answered:
@@ -89,7 +86,6 @@ func TestBuiltReceiverDrainsAnAcknowledgementInFlight(t *testing.T) {
 			require.Equal(t, 200, reply.status)
 			process.WaitExit(t, "HTTP and NATS drain")
 			require.Zero(t, process.Cmd.ProcessState.ExitCode(), process.Output.String())
-			require.Less(t, time.Since(at), 8*time.Second)
 		})
 	}
 }

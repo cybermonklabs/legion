@@ -266,11 +266,14 @@ func TestOnlyTheCappedCountOfAScopedSearchReadsAtSixteenMegabytesOfWorkMem(t *te
 				}
 			}
 			mark := len(trace.statements())
+			// Past every route, so the context holds the viewer the parameters name for the search's
+			// transaction to read (snapshotViewerOf), which sends no statement for a viewer held so.
+			searchCtx := withHeldViewer(row.ctx, everyProjectViewer)
 			var err error
 			if row.meaning {
-				_, err = served.runMeaningSearch(row.ctx, row.parameters, readyEmbedding(queryVector()))
+				_, err = served.runMeaningSearch(searchCtx, row.parameters, readyEmbedding(queryVector()))
 			} else {
-				_, err = served.runKeywordSearch(row.ctx, row.parameters, searchStatementBound)
+				_, err = served.runKeywordSearch(searchCtx, row.parameters, searchStatementBound)
 			}
 			if err != nil {
 				t.Fatalf("run the search: %v", err)

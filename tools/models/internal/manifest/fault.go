@@ -60,7 +60,7 @@ func (w GoWorkspace) FaultWorkspace(ctx context.Context, patch string) (GoWorksp
 	if err != nil {
 		return GoWorkspace{}, err
 	}
-	removed := map[string]bool{} // filled in once the patch is applied
+	removed := map[string]bool{}
 	fill := pinFill(w.root, tree, removed)
 	base := w
 	paths := []string{"go.work"}
@@ -117,11 +117,6 @@ func gitApply(ctx context.Context, dir string, args ...string) (string, error) {
 	return string(out), nil
 }
 
-// pinFill copies a path from root into tree as the walk reads it: a link as a
-// link, which it returns for the walk to follow, a file as a file, and of a
-// directory only its go.mod and go.sum. It replaces nothing the tree holds
-// and copies no path in skip, which names the paths a fault's patch removed
-// once it is applied.
 func pinFill(root, tree string, skip map[string]bool) func(string) ([]string, error) {
 	var fill func(name string) ([]string, error)
 	fill = func(name string) ([]string, error) {

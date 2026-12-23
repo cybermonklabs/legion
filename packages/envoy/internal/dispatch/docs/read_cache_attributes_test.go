@@ -35,8 +35,6 @@ func TestDocumentReadCacheCountsRetainedBlockAttributes(t *testing.T) {
 				blocks:     []model.ArtifactBlock{{Attributes: tc.attributes}},
 			}
 			read.weight = read.measure()
-			// The attributes alone fill the entry's eighth of the budget. The entry's
-			// other retained storage therefore makes it too heavy to cache.
 			cache := newDocumentReads(8 * tc.heldBytes)
 			cache.put(read)
 			if cache.get(read.artifactID, read.stamp) != nil {

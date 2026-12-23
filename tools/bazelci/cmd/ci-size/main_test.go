@@ -13,9 +13,6 @@ import (
 	"testing"
 )
 
-// Under Bazel the binary is a runfile that the target's env names by its rlocationpath; outside it
-// the test builds ci-size once, or takes CI_SIZE_TEST_BINARY, a variable of its own so that a
-// shell's CI_SIZE never makes it test an old build.
 const (
 	binaryEnv    = "CI_SIZE_TEST_BINARY"
 	binaryRunEnv = "CI_SIZE_BINARY_RLOCATION"
@@ -79,9 +76,6 @@ func TestCases(t *testing.T) {
 	}
 }
 
-// caseEnv is the environment of every git and ci-size child: no inherited GIT_* variable, which in
-// a Legion pod names another repository and outranks the working directory, no CI_SIZE_GRAPH, and
-// no user or system configuration.
 func caseEnv() []string {
 	var env []string
 	for _, kv := range os.Environ() {
@@ -154,23 +148,6 @@ func readLines(t *testing.T, path string) []string {
 	return lines
 }
 
-// runCase builds the case's repository and runs ci-size in it:
-//   - tree/ is copied and committed, and the optional `module` file makes MODULE.bazel, which no
-//     case tree may hold, from its text; with a `plain` file the copy stays a plain directory, no
-//     git work tree;
-//   - `modes` lines are `<mode> <path>`: 100755 sets the executable bit, 120000 makes the file a
-//     symlink to the text it holds, and 160000 records the path as a submodule;
-//   - staged/ is copied over and added after the commit, edited/ copied over and not added;
-//   - graph.jsonl is copied with the commit's tree written into a record that names none, and
-//     graph-as-is.jsonl is copied unchanged; `<case>/graph.jsonl` and `<case>/graph-as-is.jsonl`
-//     in `args` and `env` name the copies, and `<decoy>` names another repository, made from the
-//     case's decoy/ tree;
-//   - `args` holds one argument a line, `env` NAME=value lines for the ci-size run alone;
-//   - an `unwritable-stdout` file gives ci-size a standard output that refuses each write: a file
-//     open for reading alone;
-//   - `want` is `exit N` and then the standard output expected; the optional `stderr` file holds
-//     text that the standard error must contain, so a refusal is told by its reason and not by
-//     its exit status alone.
 func runCase(t *testing.T, dir string) {
 	repo := filepath.Join(t.TempDir(), "repo")
 	copyTree(t, filepath.Join(dir, "tree"), repo)
@@ -212,8 +189,6 @@ func runCase(t *testing.T, dir string) {
 	}
 }
 
-// commitCase makes the case's repository in repo, its staged and unstaged changes, and gives its
-// commit's tree.
 func commitCase(t *testing.T, dir, repo string) string {
 	t.Helper()
 	caseGit(t, repo, "init", "-q", "-b", "main")
@@ -261,8 +236,6 @@ func commitCase(t *testing.T, dir, repo string) string {
 	return caseGit(t, repo, "rev-parse", "HEAD^{tree}")
 }
 
-// runCiSize runs ci-size in repo with the case's args, env and standard output, and gives its
-// standard output and error, its exit status and its arguments.
 func runCiSize(t *testing.T, dir, repo, tree, scratch string) (string, string, int, []string) {
 	t.Helper()
 	replace := map[string]string{}

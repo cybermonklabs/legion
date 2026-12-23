@@ -114,9 +114,6 @@ func CarriedIPv4(addr netip.Addr) (held [3]Carried, n int) {
 		held[0] = Carried{at(12), "the IPv4-translated form (::ffff:0:0:0/96) of"}
 		n = 1
 	}
-	// ISATAP (RFC 5214): the interface identifier 0:5efe, or 200:5efe for a globally unique IPv4
-	// address, then that address, under any /64 prefix, a 6to4 one among them. So it is read
-	// beside the prefixes above, and an address may carry one IPv4 address in each.
 	if a[8]&^0x02 == 0 && a[9] == 0 && a[10] == 0x5e && a[11] == 0xfe {
 		held[n] = Carried{at(12), "the ISATAP form (interface identifier 0:5efe or 200:5efe) of"}
 		n++

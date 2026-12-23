@@ -113,14 +113,12 @@ func newFleet(t *testing.T, binary string, secrets []fleetSecret, env ...string)
 	}
 	ciphertest.SignIn(f.issuer, f.issuer.PublishKey(t, "signin-key"))
 	f.env = append(append([]string{
-		// Sessions here are enrolled under machine logins, so the device grant is served.
 		"BROKER_MACHINE_LOGIN_URL=" + testMachineLoginURL,
 		"BROKER_DATABASE_URL=" + f.databaseURL,
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_PUBLIC_URL=" + fleetPublicURL,
 		"BROKER_SECRETS_STORE=memory",
 		"BROKER_MEMORY_SECRETS_FILE=" + f.secretsFile,
-		// The approval page signs a person in at this fleet's own provider.
 		"BROKER_SIGNIN_ISSUER=" + f.issuer.URL(),
 		"BROKER_SIGNIN_CLIENT_ID=" + ciphertest.SignInClientID,
 		"BROKER_SIGNIN_CLIENT_SECRET_FILE=" + signInClientSecretFile(t),
@@ -160,14 +158,16 @@ func (f *fleet) launch(t *testing.T, env []string) *brokerProcess {
 	return startBroker(t, brokerOptions{Binary: f.binary, NoWaitForListening: true, Env: append(slices.Clone(f.env), env...)})
 }
 
-// start starts one more process of the fleet and answers it once it has bound.
+// start starts one more process of the fleet and answers it once it has bound and published a
+// policy head (brokerProcess.AwaitListening).
 func (f *fleet) start(t *testing.T, env ...string) *fleetProcess {
 	t.Helper()
 	return f.startN(t, 1, env...)[0]
 }
 
 // startN starts n processes of the fleet at once, each with env, and answers them once every one
-// has bound: their first loads race on the one head, as a Deployment's replicas do.
+// has bound and published a policy head: their first loads race on the one head, as a
+// Deployment's replicas do.
 func (f *fleet) startN(t *testing.T, n int, env ...string) []*fleetProcess {
 	t.Helper()
 	processes := make([]*fleetProcess, n)
@@ -567,8 +567,6 @@ func TestTheBrokerFleetFencesStaleProfiles(t *testing.T) {
 	old := f.start(t, "BROKER_PROFILES_FILE="+profilesFile(t, fenceProfilesWide))
 	login := f.login(t, old, ada)
 
-	// What the old process decides before the activation: a grant of FENCE_AUTO, and two requests
-	// of FENCE_PAGE waiting on ada, whose page she signs in to.
 	holder := login.session(t, old, "fence-holder")
 	held := old.ask(t, holder, "FENCE_AUTO", nil).granted(t, "the old process's automatic grant of FENCE_AUTO before the activation")
 	toApprove := old.ask(t, login.session(t, old, "fence-approve"), "FENCE_PAGE", nil)
@@ -590,7 +588,6 @@ func TestTheBrokerFleetFencesStaleProfiles(t *testing.T) {
 	}
 	before := f.rows(t)
 
-	// Every policy-sensitive operation of the old process refuses, and writes nothing.
 	if answer := browser.decide(t, approveRecord, true); !answer.stale() {
 		t.Errorf("ada's approval of %s on the old process answered %d %q %s; want 503 POLICY_STALE", approveRecord, answer.status, answer.location, answer.text)
 	}
@@ -615,8 +612,6 @@ func TestTheBrokerFleetFencesStaleProfiles(t *testing.T) {
 		t.Fatalf("the old process's refused operations wrote %+v over %+v; want no request, record event, grant, grant.used or grant.revoked row", after, before)
 	}
 
-	// A grant the current generation approves: nine hours of FENCE_LONG, which the old process's
-	// release and reuse would end for its one-hour max-grant.
 	long := login.session(t, current, "fence-long")
 	asked := current.ask(t, long, "FENCE_LONG", new(nineHours))
 	longRecord := asked.pending(t, "a nine-hour ask of FENCE_LONG at the current process")
@@ -635,7 +630,6 @@ func TestTheBrokerFleetFencesStaleProfiles(t *testing.T) {
 		t.Errorf("the reuse at the old process of the current generation's grant %s = %d %s; want 503 POLICY_STALE", grant, answer.Status, answer.Body)
 	}
 	f.requireUnrevoked(t, grant, "after its release and its reuse at the old process,")
-	// FENCE_LONG is behind the proxy, so its release hands over the airlock's placeholders.
 	if answer := current.release(t, long, grant); answer.Status != http.StatusOK || answer.Airlock == nil || answer.Airlock.Names["FENCE_LONG"].Slots[requests.SlotValue] == "" {
 		t.Fatalf("the release of grant %s at the current process = %d %s; want 200 releasing FENCE_LONG behind the airlock", grant, answer.Status, answer.Body)
 	}
@@ -710,8 +704,6 @@ func TestTheBrokerFleetFencesStaleStorePolicy(t *testing.T) {
 		}
 	}
 
-	// Each operation on a replica behind the head: its one catch-up load, then the narrower
-	// store's answer, or POLICY_STALE; never the wider store's.
 	decidedUnder := func(what, requestID string) {
 		t.Helper()
 		state, revision := f.request(t, requestID)
@@ -868,6 +860,7 @@ func TestTheBrokerFleetRecordsEachPolicyChangeOnce(t *testing.T) {
 // process commits a newer store, the two still report the revision they adopted, and NaN for its
 // age, since no observation of that revision exists any more, while the third reports its own
 // revision and the fresh observation its load made.
+// If this test fails because it is brittle, delete it.
 func TestTheBrokerFleetExportsPolicyGauges(t *testing.T) {
 	t.Parallel()
 	secrets := []fleetSecret{{name: "STORE_AUTO", owner: ada, tier: policy.TierAgent, value: "store-auto-value"}}
@@ -877,8 +870,6 @@ func TestTheBrokerFleetExportsPolicyGauges(t *testing.T) {
 	for _, replica := range replicas {
 		adopted(t, replica, booted)
 	}
-	// requireAge fails t unless p's age is the head's observation's at the scrape, shifted by
-	// moved: the observation the test moved it by.
 	requireAge := func(p *fleetProcess, moved time.Duration, when string) {
 		t.Helper()
 		head := f.head(t)
@@ -976,8 +967,6 @@ func TestTheBrokerFleetUsesSharedFullValidation(t *testing.T) {
 		refreshed.validatedAt == nil || !refreshed.validatedAt.After(*aged.validatedAt) {
 		t.Fatalf("the restarted reader left the head %+v over %+v; want revision %d validated again at its own start", refreshed, aged, booted.revision)
 	}
-	// The line names the observation in force at the adoption; the boot's later full load of the
-	// same revision moves the head's observation on and writes no second line.
 	var lineAt time.Time
 	if line.ValidatedAt != nil {
 		lineAt, _ = time.Parse(time.RFC3339Nano, *line.ValidatedAt)
@@ -1355,8 +1344,6 @@ func TestTheBrokerFleetRetainsTheHeldValueBoundary(t *testing.T) {
 		"BROKER_AIRLOCK_TEST_DIAL_ALLOW="+heldHost+":443",
 		"BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE="+standCA,
 	)
-	// Each process asks a Dispatch of its own whether a person is a full member: the first one's
-	// calls bob restricted, the second one's calls both full.
 	dispatch := func(people map[string]string) []string {
 		access := projectaccesstest.NewServer(t, nil, people)
 		return []string{"BROKER_PROJECT_ACCESS_URL=" + access.URL, "BROKER_PROJECT_ACCESS_TOKEN_FILE=" + writeTempFile(t, "dispatch-access-token", []byte(access.Token+"\n"))}
@@ -1458,8 +1445,6 @@ func TestTheBrokerFleetLogsTheExportedConfigurationDigest(t *testing.T) {
 	const unset = "BROKER_UPPERCASE_NAMES"
 	binary := buildBroker(t)
 	f := newFleet(t, binary, []fleetSecret{{name: "STORE_AUTO", owner: ada, tier: policy.TierAgent, value: "store-auto-value"}})
-	// What a process of the fleet reads, built as startBroker builds its environment, a later
-	// value of a setting being the one it gets.
 	env := map[string]string{}
 	for _, setting := range slices.Concat(os.Environ(), productionEnv(t, f.env), []string{metricsListenEnv, drainEnv}, f.env) {
 		name, value, _ := strings.Cut(setting, "=")
@@ -1503,11 +1488,159 @@ func TestTheBrokerFleetLogsTheExportedConfigurationDigest(t *testing.T) {
 	if !sameContent(printed, lines[0]) {
 		t.Errorf("policy-head printed %+v; want the revision and content members of the lines' identity %+v", printed, lines[0])
 	}
-	// The second process's loads moved the observation past the first's line, and a boot's load
-	// after its adoption moves it on with no second line, so the head's is no earlier than the
-	// second's line.
 	if printed.ValidatedRevision == nil || *printed.ValidatedRevision != lines[1].Revision || !observedAfter(t, printed, lines[0]) || observedAfter(t, lines[1], printed) {
 		t.Errorf("policy-head printed the observation %v of revision %v; want one of revision %s, after the first process's %s and no earlier than the second's %s",
 			printed.ValidatedAt, printed.ValidatedRevision, lines[1].Revision, *lines[0].ValidatedAt, *lines[1].ValidatedAt)
+	}
+}
+
+// otherPublicURL is the second serving address of TestTheBrokerFleetActivatesAGenerationAtEveryAddress:
+// another loopback address on the discard port, as cipherd's address is not envoy-broker's while
+// both serve from one database. Nothing listens there either.
+const otherPublicURL = "http://127.0.0.2:9"
+
+// launchAt starts one process of the fleet serving publicURL, with env, and answers before it has
+// bound.
+func (f *fleet) launchAt(t *testing.T, publicURL string, env ...string) *fleetProcess {
+	t.Helper()
+	return &fleetProcess{brokerProcess: f.launch(t, append([]string{"BROKER_PUBLIC_URL=" + publicURL}, env...))}
+}
+
+// serving waits for p to bind and publish a policy head, and pins a client of publicURL to it.
+func (f *fleet) serving(t *testing.T, p *fleetProcess, publicURL string) *fleetProcess {
+	t.Helper()
+	p.AwaitListening(t)
+	p.client = newBrokerClient(t, publicURL, p.Addr, f.caller.Token)
+	return p
+}
+
+// TestTheBrokerFleetActivatesAGenerationAtEveryAddress: two Deployments serve one database at two
+// addresses, A at the fleet's public URL and B at otherPublicURL, each with one process at profile
+// generation 1, as envoy-broker and cipherd do. A's replacement, at generation 2, starts first, as
+// in a roll whose pod in one cluster is scheduled minutes before its pod in the other: it waits to
+// activate its generation, naming B alone, serves nobody and commits nothing while B runs
+// generation 1 alone, so both generation-1 processes go on granting and stay ready. Once B's
+// replacement starts too, every address has a process of generation 2: the head moves to it, and
+// both replacements serve, grant and are ready.
+//
+// Control: the fence still holds each generation-1 process to the head it cannot reach, so once
+// the head is at generation 2 an ask at either of them refuses 503 POLICY_STALE, and within a beat
+// each one's GET /healthz answers 503 POLICY_STALE, which takes it out of its Services.
+func TestTheBrokerFleetActivatesAGenerationAtEveryAddress(t *testing.T) {
+	t.Parallel()
+	f := newFleet(t, buildBroker(t), []fleetSecret{{name: "ROLL_AUTO", owner: ada, tier: policy.TierAgent, value: "roll-auto-value"}})
+	first, second := emptyProfilesAt(t, 1), emptyProfilesAt(t, 2)
+	oldA := f.serving(t, f.launchAt(t, fleetPublicURL, first), fleetPublicURL)
+	oldB := f.serving(t, f.launchAt(t, otherPublicURL, first), otherPublicURL)
+	loginA, loginB := f.login(t, oldA, ada), f.login(t, oldB, ada)
+	asks := 0
+	ask := func(p *fleetProcess, login fleetLogin) fleetAsk {
+		t.Helper()
+		asks++
+		return p.ask(t, login.session(t, p, fmt.Sprintf("roll-%d", asks)), "ROLL_AUTO", nil)
+	}
+	ask(oldA, loginA).granted(t, "an ask at A's generation-1 process before the roll")
+	ask(oldB, loginB).granted(t, "an ask at B's generation-1 process before the roll")
+	booted := f.head(t).revision
+
+	newA := f.launchAt(t, fleetPublicURL, second)
+	log := testwait.Until(t, "A's generation-2 process to wait to activate its generation, or to adopt a revision", func() (string, bool) {
+		log := newA.Log()
+		return log, len(recordsWith(log, activationWaitMessage, nil)) != 0 || len(recordsWith(log, policy.PolicyRevisionMessage, nil)) != 0
+	})
+	if adoptions := recordsWith(log, policy.PolicyRevisionMessage, nil); len(adoptions) != 0 {
+		t.Fatalf("A's generation-2 process adopted %v while B runs generation 1 alone; want it waiting, deciding nothing", adoptions)
+	}
+	waits := recordsWith(log, activationWaitMessage, nil)[0]
+	for _, old := range []*fleetProcess{oldA, oldB} {
+		if status, body := old.client.Req(t, http.MethodGet, "/healthz", nil, nil); status != http.StatusOK {
+			t.Errorf("GET /healthz at the generation-1 process %s while A's replacement waits = %d %s; want 200", old.Addr, status, body)
+		}
+	}
+	if head := f.head(t).revision; head != booted {
+		t.Errorf("A's generation-2 process moved the head from revision %d to %d while B runs generation 1 alone; want it left at %d", booted, head, booted)
+	}
+	if addresses, _ := waits["addresses"].([]any); len(addresses) != 1 || addresses[0] != otherPublicURL {
+		t.Errorf("A's generation-2 process logged %v; want it waiting on %s alone", waits, otherPublicURL)
+	}
+	if answer := ask(oldB, loginB); answer.Status != http.StatusOK || answer.State != "granted" {
+		t.Fatalf("an ask at B's generation-1 process, whose replacement has not started, = %d %s; want 200 granted", answer.Status, answer.Body)
+	}
+	if answer := ask(oldA, loginA); answer.Status != http.StatusOK || answer.State != "granted" {
+		t.Fatalf("an ask at A's generation-1 process while its replacement waits = %d %s; want 200 granted", answer.Status, answer.Body)
+	}
+
+	newB := f.launchAt(t, otherPublicURL, second)
+	f.serving(t, newA, fleetPublicURL)
+	f.serving(t, newB, otherPublicURL)
+	activated := testwait.Until(t, fmt.Sprintf("the head to move past revision %d", booted), func() (int64, bool) {
+		revision := f.head(t).revision
+		return revision, revision != booted
+	})
+	for _, p := range []*fleetProcess{newA, newB} {
+		if line := adopted(t, p, activated); line.ProfileGeneration != "2" {
+			t.Fatalf("the broker at %s adopted %+v; want generation 2", p.Addr, line)
+		}
+	}
+	ask(newA, loginA).granted(t, "an ask at A's generation-2 process")
+	ask(newB, loginB).granted(t, "an ask at B's generation-2 process")
+	for _, p := range []*fleetProcess{newA, newB} {
+		if status, body := p.client.Req(t, http.MethodGet, "/healthz", nil, nil); status != http.StatusOK {
+			t.Errorf("GET /healthz at the generation-2 process %s = %d %s; want 200", p.Addr, status, body)
+		}
+	}
+	for _, old := range []struct {
+		name  string
+		p     *fleetProcess
+		login fleetLogin
+	}{{"A", oldA, loginA}, {"B", oldB, loginB}} {
+		if answer := ask(old.p, old.login); !policyStale(answer.Status, answer.Code) {
+			t.Errorf("an ask at %s's generation-1 process once the head is at generation 2 = %d %s; want 503 POLICY_STALE", old.name, answer.Status, answer.Body)
+		}
+		testwait.Until(t, fmt.Sprintf("GET /healthz at %s's generation-1 process to answer 503 POLICY_STALE", old.name), func() (string, bool) {
+			status, body := old.p.client.Req(t, http.MethodGet, "/healthz", nil, nil)
+			return fmt.Sprintf("%d %s", status, body), status == http.StatusServiceUnavailable && strings.Contains(string(body), "POLICY_STALE")
+		})
+	}
+}
+
+// TestTheBrokerFleetActivatesNoGenerationForAProcessThatCannotServe: A and B each run one process
+// at profile generation 1, and A's replacement at generation 2 waits for B, as in
+// TestTheBrokerFleetActivatesAGenerationAtEveryAddress. B's replacement then starts at generation 2
+// but cannot bind its API address, which B's old process holds, and exits. A process that never
+// served counts at no address, so the head stays at generation 1, B's old process goes on granting,
+// and A's replacement goes on waiting.
+func TestTheBrokerFleetActivatesNoGenerationForAProcessThatCannotServe(t *testing.T) {
+	t.Parallel()
+	f := newFleet(t, buildBroker(t), []fleetSecret{{name: "ROLL_AUTO", owner: ada, tier: policy.TierAgent, value: "roll-auto-value"}})
+	first, second := emptyProfilesAt(t, 1), emptyProfilesAt(t, 2)
+	oldA := f.serving(t, f.launchAt(t, fleetPublicURL, first), fleetPublicURL)
+	oldB := f.serving(t, f.launchAt(t, otherPublicURL, first), otherPublicURL)
+	loginA, loginB := f.login(t, oldA, ada), f.login(t, oldB, ada)
+	asks := 0
+	ask := func(p *fleetProcess, login fleetLogin) fleetAsk {
+		t.Helper()
+		asks++
+		return p.ask(t, login.session(t, p, fmt.Sprintf("unbound-%d", asks)), "ROLL_AUTO", nil)
+	}
+	booted := f.head(t).revision
+
+	newA := f.launchAt(t, fleetPublicURL, second)
+	newA.AwaitRecord(t, activationWaitMessage, nil)
+	unbound := f.launchAt(t, otherPublicURL, second, "BROKER_LISTEN_ADDR="+oldB.Addr)
+	if err := unbound.AwaitExit(t); err == nil {
+		t.Fatalf("B's replacement on the address B's old process holds exited 0; want its bind refused:\n%s", unbound.Log())
+	}
+	if head := f.head(t).revision; head != booted {
+		t.Errorf("the head moved from revision %d to %d for a replacement at B that never served; want it left at %d", booted, head, booted)
+	}
+	if answer := ask(oldB, loginB); answer.Status != http.StatusOK || answer.State != "granted" {
+		t.Fatalf("an ask at B's generation-1 process once its replacement failed to bind = %d %s; want 200 granted", answer.Status, answer.Body)
+	}
+	if answer := ask(oldA, loginA); answer.Status != http.StatusOK || answer.State != "granted" {
+		t.Fatalf("an ask at A's generation-1 process once B's replacement failed to bind = %d %s; want 200 granted", answer.Status, answer.Body)
+	}
+	if adoptions := recordsWith(newA.Log(), policy.PolicyRevisionMessage, nil); len(adoptions) != 0 {
+		t.Errorf("A's replacement adopted %v with B's replacement gone; want it still waiting", adoptions)
 	}
 }

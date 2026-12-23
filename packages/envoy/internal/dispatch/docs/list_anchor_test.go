@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// listAnchorFixture is the document every case below anchors in: a bullet list of two items whose
-// first item holds a nested list, and a decision after it.
 const listAnchorFixture = "- a\n  - x\n  - y\n- b\n\n" + askFixture
 
 // List content an insert or a move anchors inside a list joins that list: beside the item the
@@ -118,7 +116,6 @@ func TestApplyOperationMoveOfAListItemOutsideEveryListIsRefused(t *testing.T) {
 	}
 }
 
-// listItemBlockID is the id of the list item whose text is text, the block a move relocates.
 func listItemBlockID(t *testing.T, tree *pmdoc.Node, text string) string {
 	t.Helper()
 	paragraph := blockIDOfText(t, tree, text)

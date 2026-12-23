@@ -163,6 +163,8 @@ export const ROUTES = [
       "/projects/:key/architecture",
       "/projects/:key/issues",
       "/projects/:key/documents",
+      "/projects/:key/delivery",
+      "/projects/:key/pipeline",
     ],
     module: "features/project/ProjectPage.tsx",
     component: "ProjectPage",
@@ -195,13 +197,6 @@ export const ROUTES = [
     paths: ["/delivery"],
     module: "features/delivery/DeliveryPage.tsx",
     component: "DeliveryPage",
-    load: "lazy",
-  },
-  {
-    id: "pipeline",
-    paths: ["/pipeline"],
-    module: "features/delivery/PipelinePage.tsx",
-    component: "PipelinePage",
     load: "lazy",
   },
   {

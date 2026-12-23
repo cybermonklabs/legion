@@ -24,13 +24,10 @@ import (
 
 const survivalRepo = "example-org/example-repo"
 
-// survivalT0 is the repository's start in these tests; at gives a time days after it.
 var survivalT0 = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
 func at(days float64) time.Time { return survivalT0.Add(time.Duration(days * float64(24*time.Hour))) }
 
-// lines is the text of lines from through to of a file, each naming the file and its number, so
-// a line's text never repeats across files.
 func lines(file string, from, to int) string {
 	var text strings.Builder
 	for n := from; n <= to; n++ {
@@ -39,8 +36,6 @@ func lines(file string, from, to int) string {
 	return text.String()
 }
 
-// gitTestEnvironment is the environment the fixture's git runs in: a home of the test's own and
-// none of this machine's git configuration, so it reads no person's or pod's settings.
 func gitTestEnvironment(t *testing.T) []string {
 	home := t.TempDir()
 	return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "XDG_CONFIG_HOME=" + home, "LC_ALL=C",
@@ -49,8 +44,6 @@ func gitTestEnvironment(t *testing.T) []string {
 		"GIT_COMMITTER_NAME=Example", "GIT_COMMITTER_EMAIL=example@example.com"}
 }
 
-// survivalRemote is a bare repository the job clones from a file:// base, and a work tree whose
-// commits a test pushes to its main branch.
 type survivalRemote struct {
 	t          *testing.T
 	base       string
@@ -90,8 +83,6 @@ func dated(when time.Time) []string {
 	return []string{"GIT_AUTHOR_DATE=" + date, "GIT_COMMITTER_DATE=" + date}
 }
 
-// commit gives each file of files its whole text, or deletes it where the text is "", and commits
-// on the work tree's head with committer time when, as a squash merge lands.
 func (r *survivalRemote) commit(when time.Time, message string, files map[string]string) string {
 	r.t.Helper()
 	for name, text := range files {
@@ -111,27 +102,16 @@ func (r *survivalRemote) commit(when time.Time, message string, files map[string
 	return r.git(r.work, nil, "rev-parse", "HEAD")
 }
 
-// merge commits second's tree with parents first and second, in that order, at when.
 func (r *survivalRemote) merge(when time.Time, first, second string) string {
 	r.t.Helper()
 	return r.git(r.work, dated(when), "commit-tree", second+"^{tree}", "-p", first, "-p", second, "-m", "merge")
 }
 
-// push sets the remote's main branch to sha, whatever it held.
 func (r *survivalRemote) push(sha string) {
 	r.t.Helper()
 	r.git(r.work, nil, "push", "-q", "--force", r.bare, sha+":refs/heads/main")
 }
 
-// survivalHistory is the main branch most tests measure, with its commits' SHAs:
-//
-//	c0  before the start   base.txt: 5 lines
-//	m1  #1 at day 1        adds f1.txt (10 lines)
-//	m2  #2 at day 2        adds f2.txt (8 lines); removes f1's lines 1-3
-//	d   no pull request    day 3: moves f2.txt to docs/f2.txt and removes its lines 1-2
-//	e   no pull request    day 3.5: changes nothing
-//	m3  #3 at day 4        adds f3.txt (4 lines); removes f1's line 4 and f2's line 3
-//	m4  #4 at day 40       adds f4.txt (2 lines); removes f1's lines 5-6, after #1's mark
 type survivalHistory struct {
 	remote                   *survivalRemote
 	c0, m1, m2, d, e, m3, m4 string
@@ -152,33 +132,27 @@ func buildSurvivalHistory(t *testing.T) *survivalHistory {
 	return h
 }
 
-// The titles and bodies of the history's pull requests, which no written row may hold.
 const (
-	title1   = "EXAMPLE-1: first change"
-	body1    = "Adds f1.\n\nDispatch: EXAMPLE-1\n"
-	title2   = "Second change for EXAMPLE-2"
-	body2    = "Refs EXAMPLE-20."
-	title3   = "Third change"
-	cutBody3 = "The first part of a long body"
-	body3    = "The first part of a long body, and the rest of it.\n\nDispatch: EXAMPLE-3\n"
-	title4   = "EXAMPLE-4: fourth change"
-	body4    = "Adds f4."
-	// retitled1 is #1's title on GitHub, edited after the merge the store recorded.
+	title1    = "EXAMPLE-1: first change"
+	body1     = "Adds f1.\n\nDispatch: EXAMPLE-1\n"
+	title2    = "Second change for EXAMPLE-2"
+	body2     = "Refs EXAMPLE-20."
+	title3    = "Third change"
+	cutBody3  = "The first part of a long body"
+	body3     = "The first part of a long body, and the rest of it.\n\nDispatch: EXAMPLE-3\n"
+	title4    = "EXAMPLE-4: fourth change"
+	body4     = "Adds f4."
 	retitled1 = "EXAMPLE-9: first change, retitled"
 )
 
 var survivalTexts = []string{title1, body1, title2, body2, title3, cutBody3, body3, title4, body4, retitled1}
 
-// fakeBusMessage is a stored merged pr message: the repository its payload names, as GitHub
-// cased it, when the store's stream published it, and the fields the job reads.
 type fakeBusMessage struct {
 	repo      string
 	published time.Time
 	pull      pullMessage
 }
 
-// storedMessages are the store's merged pr messages of the history, each published when its pull
-// request merged: #1, #3 with its body cut, and #4. #2 and the direct commit have none.
 func (h *survivalHistory) storedMessages(repo string) []fakeBusMessage {
 	return []fakeBusMessage{
 		{repo: repo, published: at(1), pull: pullMessage{Number: 1, MergeCommit: h.m1, HeadRef: "legion/EXAMPLE-1-first", Author: "legion-bot", Title: title1, Body: body1}},
@@ -187,7 +161,6 @@ func (h *survivalHistory) storedMessages(repo string) []fakeBusMessage {
 	}
 }
 
-// listedPullJSON is one entry of GitHub's pull request list, in its shape.
 func listedPullJSON(number int, title, body, login, headRef, mergeCommit string, mergedAt *time.Time, updated time.Time) map[string]any {
 	entry := map[string]any{
 		"number": number, "state": "closed", "title": title, "body": body,
@@ -204,9 +177,6 @@ func listedPullJSON(number int, title, body, login, headRef, mergeCommit string,
 	return entry
 }
 
-// githubPages is GitHub's list for the history, newest update first. #5 closed unmerged, and
-// GitHub names a merge commit for it all the same. Page 2 ends with a pull request updated before
-// the start, so page 3, whose #8 names the direct commit, is past the list's stop.
 func (h *survivalHistory) githubPages() [][]map[string]any {
 	merged := func(days float64) *time.Time { m := at(days); return &m }
 	return [][]map[string]any{
@@ -226,13 +196,6 @@ func (h *survivalHistory) githubPages() [][]map[string]any {
 	}
 }
 
-// fakeGitHub serves GitHub's pull request list in pages, each naming the next in its Link header
-// as GitHub does, single pull requests' bodies, and the pull requests that hold a commit: those a
-// test gives answer, and none for any other commit, as GitHub answers for a direct push. It fails
-// the test on a request without the token's header, and on a read of a page past stopPage. It
-// answers 502 to a read of the pull requests of the commit refused names. passPages, where it
-// holds the number of a read of the list (1 for the first read of its page 1), are that read's
-// pages in place of pages.
 type fakeGitHub struct {
 	t         *testing.T
 	token     string
@@ -260,14 +223,12 @@ func newFakeGitHub(t *testing.T, token string, pages [][]map[string]any, stopPag
 	return g
 }
 
-// answer has GitHub list pulls as the pull requests that hold sha.
 func (g *fakeGitHub) answer(sha string, pulls ...map[string]any) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.commits[sha] = pulls
 }
 
-// refuse has GitHub answer 502 to each read of sha's pull requests, until a refusal of "".
 func (g *fakeGitHub) refuse(sha string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -354,8 +315,6 @@ func (g *fakeGitHub) client() githubClient {
 	return newGitHubClient(g.server.URL, g.token, g.server.Client().Transport)
 }
 
-// codeSchema holds the fixture's table and view columns and the job's grants: the tables it may
-// read, insert into and sync.
 type codeSchema struct {
 	columns              map[string][]string
 	reads, writes, syncs []string
@@ -364,13 +323,11 @@ type codeSchema struct {
 var (
 	createTable = regexp.MustCompile(`(?s)^CREATE TABLE IF NOT EXISTS events\.(\w+) \((.*)\) ENGINE = `)
 	createView  = regexp.MustCompile(`(?s)^CREATE OR REPLACE VIEW events\.(\w+)\s+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS\s+SELECT\s+(.*?)\s+FROM\s`)
-	eventsTable = regexp.MustCompile(`\bevents\.(\w+)`)
 	alterTable  = regexp.MustCompile(`(?s)^ALTER TABLE events\.(\w+)\s+(.*)$`)
 	addColumn   = regexp.MustCompile(`^ADD COLUMN IF NOT EXISTS (\w+) `)
 	grantTable  = regexp.MustCompile(`^GRANT ([A-Z, ]+) ON events\.(\w+) TO events_code_survival$`)
 )
 
-// testSchema reads the SQL fixture once. An unrecognized statement fails the test.
 var testSchema = sync.OnceValues(func() (codeSchema, error) {
 	schema := codeSchema{columns: map[string][]string{}}
 	for _, file := range []string{"testdata/schema.sql"} {
@@ -431,7 +388,6 @@ var testSchema = sync.OnceValues(func() (codeSchema, error) {
 	return schema, nil
 })
 
-// topLevel splits list at its commas outside parentheses.
 func topLevel(list string) []string {
 	var parts []string
 	depth, from := 0, 0
@@ -488,16 +444,11 @@ type tipRecord struct {
 	StartAt    string `json:"start_at"`
 }
 
-// survivalView is what a reader takes of one repository's committed rows: each pull request's
-// newest code_line_versions row of a committed run, and the code_removals rows of that row's
-// measurement, by remover, each with its counted_at left out so two runs at different times
-// compare.
 type survivalView struct {
 	lines    map[uint64]linesRecord
 	removals map[uint64][]removalRecord
 }
 
-// committedStamps is the stamps of the repository's committed runs: those its code_tips rows read.
 func committedStamps(tips []tipRecord, repository string) map[string]bool {
 	committed := map[string]bool{}
 	for _, tip := range tips {
@@ -508,8 +459,6 @@ func committedStamps(tips []tipRecord, repository string) map[string]bool {
 	return committed
 }
 
-// newestLines is each pull request's newest code_line_versions row of a committed run of the
-// repository: a stopped run's rows are left out before the newest is chosen.
 func newestLines(lines []linesRecord, tips []tipRecord, repository string) map[uint64]linesRecord {
 	committed := committedStamps(tips, repository)
 	newest := map[uint64]linesRecord{}
@@ -537,7 +486,6 @@ func viewOf(lines []linesRecord, removals []removalRecord, tips []tipRecord, rep
 	return view
 }
 
-// without is the view less the pull requests numbers names.
 func (v survivalView) without(numbers ...uint64) survivalView {
 	kept := survivalView{lines: maps.Clone(v.lines), removals: maps.Clone(v.removals)}
 	for _, number := range numbers {
@@ -571,8 +519,6 @@ func equalViews(a, b survivalView) bool {
 	return true
 }
 
-// historyLines and historyRemovals are the history's rows once every pull request is measured,
-// counted by hand from the history's diagram.
 func (h *survivalHistory) historyLines() map[uint64]linesRecord {
 	return map[uint64]linesRecord{
 		1: {Repository: survivalRepo, PullRequest: 1, MergedAt: "2026-01-02 00:00:00.000", LinesAdded: 10, LinesSurvived: 6, MergeCommit: h.m1,
@@ -596,8 +542,6 @@ func (h *survivalHistory) removedBy3(pr uint64, lines uint64) removalRecord {
 		RemoverHeadBranch: "legion/EXAMPLE-3-third", RemoverLogin: "legion-bot", RemoverIssueKeys: []string{"EXAMPLE-3"}, RemoverTrailerKeys: []string{"EXAMPLE-3"}, LinesRemoved: lines}
 }
 
-// historyView is the whole history measured: #1 lost 3 lines to #2 and 1 to #3 by its mark (#4's
-// removal falls after it); #2 lost 2 to the direct commit, which writes no row, and 1 to #3.
 func (h *survivalHistory) historyView() survivalView {
 	return survivalView{lines: h.historyLines(), removals: map[uint64][]removalRecord{
 		1: {h.removedBy2(1, 3), h.removedBy3(1, 1)},
@@ -605,40 +549,23 @@ func (h *survivalHistory) historyView() survivalView {
 	}}
 }
 
-// gone is row as a gone row writes it: its facts, no lines.
 func gone(row linesRecord) linesRecord {
 	row.LinesAdded, row.LinesSurvived, row.Gone = 0, 0, 1
 	return row
 }
 
-// fakeCodeStore holds the events tables as the job reads and writes them. Each insert is read as
-// ClickHouse reads JSONEachRow: a row whose columns are not exactly those the job's test schema
-// gives its table fails the test, as does an insert into a table the schema does not let the job's
-// user insert into, and an insert of a run's result before the run settled the store.
 type fakeCodeStore struct {
-	t        *testing.T
-	listed   []listedRepository
-	messages []fakeBusMessage
-	// refuse is a table whose every insert fails, as it does when the store cannot take it.
-	refuse string
-	// lose is a table whose every insert the store takes and whose answer is lost: the run reads
-	// an error.
-	lose string
-	// settleErr fails settle, as a sync that fails or times out does, or a statement of the job's
-	// login that survives its kill.
-	settleErr error
-	// late is inserts of an earlier run that land after the run stopped: a part that waited for its
-	// quorum, or an insert that was still running. settle takes them in, as its sync and its kill
-	// do. With lateAfterStamp, the control, they land just after the run read its newest stamp,
-	// as they would with no sync and no kill.
+	t              *testing.T
+	listed         []listedRepository
+	messages       []fakeBusMessage
+	refuse         string
+	lose           string
+	settleErr      error
 	late           []fakeInsert
 	lateAfterStamp bool
-	// lacks is what the store's columns read does not see: a table, or a table's column as
-	// "table.column".
-	lacks []string
+	lacks          []string
 
-	settled bool
-	// sent is the table of each insert the run sent, in order, one the store refused included.
+	settled  bool
 	sent     []string
 	inserts  []fakeInsert
 	lines    []linesRecord
@@ -662,7 +589,6 @@ func (f *fakeCodeStore) settle(context.Context) error {
 	return nil
 }
 
-// land stores the late inserts.
 func (f *fakeCodeStore) land() {
 	for _, late := range f.late {
 		f.store(late.table, late.body)
@@ -670,8 +596,6 @@ func (f *fakeCodeStore) land() {
 	f.late = nil
 }
 
-// newestStamp is the newest stamp of the repository's rows in any table a run writes, committed
-// or not.
 func (f *fakeCodeStore) newestStamp(_ context.Context, repository string) (int64, error) {
 	var newest int64
 	stamp := func(repo, at string) {
@@ -694,8 +618,6 @@ func (f *fakeCodeStore) newestStamp(_ context.Context, repository string) (int64
 	return newest, nil
 }
 
-// columns answers, as system.columns does for the job's login, the columns of each of tables the
-// job's test schema creates and lets events_code_survival read or insert into.
 func (f *fakeCodeStore) columns(_ context.Context, tables []string) (map[string][]string, error) {
 	schema, err := testSchema()
 	if err != nil {
@@ -749,7 +671,6 @@ func (f *fakeCodeStore) millis(stamp string) int64 {
 	return at.UnixMilli()
 }
 
-// githubCoverage finds the oldest message for any name of the repository.
 func (f *fakeCodeStore) githubCoverage(_ context.Context, names []string) (githubCoverage, error) {
 	var coverage githubCoverage
 	for _, message := range f.messages {
@@ -787,7 +708,6 @@ func (f *fakeCodeStore) commitPulls(_ context.Context, repository string) ([]com
 	return slices.Collect(maps.Values(newest)), nil
 }
 
-// insert takes an insert as the store does: one whose context has ended is never sent.
 func (f *fakeCodeStore) insert(ctx context.Context, table string, body []byte) error {
 	f.t.Helper()
 	if slices.Contains(runTables, table) && !f.settled {
@@ -807,7 +727,6 @@ func (f *fakeCodeStore) insert(ctx context.Context, table string, body []byte) e
 	return nil
 }
 
-// store takes one insert's rows into its table.
 func (f *fakeCodeStore) store(table, body string) {
 	f.t.Helper()
 	schema, schemaErr := testSchema()
@@ -856,7 +775,6 @@ func (f *fakeCodeStore) store(table, body string) {
 
 func (f *fakeCodeStore) view() survivalView { return viewOf(f.lines, f.removals, f.tips, survivalRepo) }
 
-// stampsOf is every stamp of the repository's rows in table, committed or not, in insert order.
 func (f *fakeCodeStore) stampsOf(table, repository string) []string {
 	var stamps []string
 	switch table {
@@ -898,19 +816,11 @@ func listedAt(start time.Time) listedRepository {
 	return listedRepository{Project: "EXAMPLE", Repository: survivalRepo, StartMillis: start.UnixMilli()}
 }
 
-// survivalJobAt is the job over store, remote and github, at now, cloning under a directory of the
-// test's.
 func survivalJobAt(t *testing.T, store codeStore, remote *survivalRemote, github *fakeGitHub, now time.Time) *codeSurvivalJob {
 	return &codeSurvivalJob{store: store, github: github.client(), gitBase: remote.base, git: "git",
 		gitEnv: gitEnvironment(t.TempDir(), github.token), tempDir: t.TempDir(), now: func() time.Time { return now }}
 }
 
-// smallHistory is a branch whose first pull request can predate the store's GitHub messages:
-//
-//	c0  before the start   base.txt: 3 lines
-//	m1  #1 at day 5        adds a.txt (6 lines)
-//	z   no pull request    day 6: removes a.txt's line 1
-//	m2  #2 at day 7        adds b.txt (4 lines); removes a.txt's line 2
 type smallHistory struct {
 	remote        *survivalRemote
 	c0, m1, z, m2 string
@@ -928,8 +838,6 @@ func buildSmallHistory(t *testing.T) *smallHistory {
 	return h
 }
 
-// messages are the store's merged pr messages of the pull requests numbers names, each published
-// when it merged. #6 merged on day 3.9, into a branch the chain does not hold.
 func (h *smallHistory) messages(numbers ...int) []fakeBusMessage {
 	all := map[int]fakeBusMessage{
 		1: {published: at(5), pull: pullMessage{Number: 1, MergeCommit: h.m1, HeadRef: "feature/one", Author: "octocat", Title: "EXAMPLE-11: one"}},
@@ -945,7 +853,6 @@ func (h *smallHistory) messages(numbers ...int) []fakeBusMessage {
 	return messages
 }
 
-// pullJSON is the entry of GitHub's list for the small history's pull request number.
 func (h *smallHistory) pullJSON(number int) map[string]any {
 	for _, page := range h.githubPages() {
 		for _, entry := range page {
@@ -958,9 +865,6 @@ func (h *smallHistory) pullJSON(number int) map[string]any {
 	return nil
 }
 
-// githubPages is GitHub's list for the small history. A read that looks for #1 stops after page 2,
-// whose last pull request was updated before day 4, a day before #1 merged; page 3, whose #5 names
-// the direct commit, is past that stop and past the start.
 func (h *smallHistory) githubPages() [][]map[string]any {
 	merged := func(days float64) *time.Time { m := at(days); return &m }
 	return [][]map[string]any{
@@ -978,8 +882,6 @@ func (h *smallHistory) githubPages() [][]map[string]any {
 	}
 }
 
-// view is the small history measured: #1 lost a line to the direct commit, which writes no row,
-// and one to #2.
 func (h *smallHistory) view() survivalView {
 	return survivalView{
 		lines: map[uint64]linesRecord{

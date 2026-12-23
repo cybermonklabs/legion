@@ -13,6 +13,7 @@ go_library(
 
 go_analysis_test(
     name = "regexguard_test",
+    size = "small",
     srcs = ["regexguard_test.go"],
     data = glob(["testdata/**"]),
     deps = [

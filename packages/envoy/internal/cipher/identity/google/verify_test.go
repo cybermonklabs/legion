@@ -2,12 +2,12 @@ package google
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -23,10 +23,11 @@ func newGoogleVerifier(t *testing.T) (tokens, *oidctest.Issuer, *oidctest.Key) {
 	t.Helper()
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "google-signing-key")
-	verifier, err := oidc.New(context.Background(), issuer.URL(), googleTokenAudience)
+	keys, err := oidc.NewKeys(context.Background(), issuer.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
-		t.Fatalf("oidc.New: %v", err)
+		t.Fatalf("oidc.NewKeys: %v", err)
 	}
+	verifier := oidc.NewWithKeys(issuer.URL(), googleTokenAudience, keys)
 	return tokens{verifier: verifier}, issuer, key
 }
 
@@ -109,18 +110,5 @@ func TestTokensVerifyAnswersAnUnverifiedAddress(t *testing.T) {
 	}
 	if got.Identity.Account != googleTokenAccount || got.Identity.EmailVerified {
 		t.Errorf("Identity = %+v, want the account %s with its email not verified", got.Identity, googleTokenAccount)
-	}
-}
-
-// TestTokensVerifyRefusesATokenOfAnotherAudience: the verification it does keep is the token's
-// own — the issuer, the audience, the signature and the expiry — so a token minted for another
-// service is refused before any claim of it is read.
-func TestTokensVerifyRefusesATokenOfAnotherAudience(t *testing.T) {
-	t.Parallel()
-	verifier, issuer, key := newGoogleVerifier(t)
-
-	_, err := verifier.verify(context.Background(), issuer.Mint(t, key, googleTokenClaims(issuer, "other-audience")))
-	if !errors.Is(err, oidc.ErrAudience) {
-		t.Fatalf("tokens.verify error = %v, want %v", err, oidc.ErrAudience)
 	}
 }

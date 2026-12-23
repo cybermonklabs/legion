@@ -28,7 +28,7 @@ Each item below names a function, then what it does.
 
   starts CMD in the background, appending to NAME's log, and sets `NAME_pid`, the leader of a process group of its own (monitor mode), with its start recorded (`record_start`).
   A service that has already exited when its start is read, or is a zombie, is recorded `gone`, so `stop_pid` and `signal_group` send it nothing and say nothing, and `start_process` still succeeds, so a driver's `set -e` never ends the run there with no line saying why: `await_start` names the service's log.
-  A `setsid` in front of CMD would fork, since the job already leads its group, and leave `NAME_pid` a `setsid` that exits at once; `lib/unread-proc.test.ts` holds both, and that the broker walkthrough rig (`docs/site/media/broker/rig.sh`) starts no service through one
+  A `setsid` in front of CMD would fork, since the job already leads its group, and leave `NAME_pid` a `setsid` that exits at once.
 
 - `start_with_settings NAME NAME=value… -- CMD…`
 
@@ -65,7 +65,6 @@ Each item below names a function, then what it does.
   starts the keeper NAME (`held-port.py keep`), which holds one socket on a port the kernel chose for the whole run, and sets PORT_VAR once it hands out copies.
   Its unix socket is in a short directory of its own under `/tmp` (`mktemp -d /tmp/rig-keep.XXXXXX`), which `rig_keeper_socket[NAME]` names, not in `$work`: a unix socket's path holds at most 107 bytes, and a long `TMPDIR` puts `$work` past it.
   The caller's cleanup stops it (`NAME_pid`), and the keeper removes its socket's directory as it stops (`--remove-socket-dir`).
-  `keep-port.test.ts` drives `keep_port` and `start_kept` from a work directory past that limit: the keeper holds its port, a kept server serves it, and the directory is gone once the keeper stops.
   A configuration can name the port before its service starts, and a restart cannot lose it.
   Between two servers the port listens unanswered, so every poll of it carries a timeout
 

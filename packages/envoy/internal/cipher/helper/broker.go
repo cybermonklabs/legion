@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/broker.go
 //go:build linux
 
 package helper
@@ -554,7 +553,6 @@ func (b *Broker) Login(ctx context.Context, hostname string) (string, error) {
 	}
 	cfg := b.oauthConfig()
 	ctx, reach := traceReach(ctx)
-	// Read before x/oauth2 reads its own start of the request, from which it dates the code's end.
 	asked := b.loginNow()
 	da, err := cfg.DeviceAuth(context.WithValue(ctx, oauth2.HTTPClient, b.contextClient(ctx)),
 		oauth2.SetAuthURLParam("request", compact), oauth2.SetAuthURLParam("dpop_jkt", thumbprint))
@@ -611,7 +609,6 @@ func unpollableCode(lived, left time.Duration, named, used int64, hourEnds bool)
 	var poll string
 	switch {
 	case named == 0:
-		// x/oauth2 reads an interval of 0 as none.
 		poll = fmt.Sprintf("no poll interval or one of 0 s, so one of %d s", used)
 	case named != used:
 		poll = fmt.Sprintf("a poll interval of %d s, so one of %d s", named, used)
@@ -620,23 +617,13 @@ func unpollableCode(lived, left time.Duration, named, used int64, hourEnds bool)
 	}
 	const lapses = "the code would lapse before its first poll"
 	const verdict = "no machine login works at that broker until"
-	// What a login needs of the codes once their lifetime outlasts the interval: true whatever
-	// lived hides, since a code is polled only where lived less the round trip is more than the
-	// interval.
 	const outlive = "once its codes outlive its poll interval by more than its answers take to arrive"
-	// The same, added where the interval is no shorter than the lifetime, a cure the code's own
-	// end may already meet (see above).
 	const transit = ", and then only " + outlive
-	// The broker's whole seconds, as far as lived says: it is off them by the moments between
-	// Login's and x/oauth2's clock readings, far under half a second, and by the fraction of a
-	// lifetime x/oauth2 wraps forward, which this cannot tell from a pause (see above).
 	lifetime := lived.Round(time.Second)
 	interval := time.Duration(used) * time.Second
 	if hourEnds || (used == cipherclient.MostDeviceInterval && lifetime > interval) {
 		return fmt.Errorf("the broker answered %s, and this machine polls a device code for an hour at most: %s; %s its poll interval is shorter than an hour", poll, lapses, verdict)
 	}
-	// The end came no later than Login asked: a negative lifetime, or one x/oauth2 wrapped into the
-	// past. One it wraps forward to under half a second rounds to 0 s but has not passed.
 	if lived <= 0 {
 		return fmt.Errorf("the broker answered a device code that had lapsed by the time its answer arrived (a negative lifetime, or one this machine's OAuth library wraps into the past, as it does one of about 292 to 584 years), with %s; %s %s, and this machine's OAuth library does not wrap their lifetime into the past, as it wraps none under about 292 years", poll, verdict, unpollableRemedy(named, used, lifetime))
 	}
@@ -644,7 +631,6 @@ func unpollableCode(lived, left time.Duration, named, used int64, hourEnds bool)
 	if interval >= lifetime && left > 0 {
 		return fmt.Errorf("%s: %s; %s %s%s", lives, lapses, verdict, unpollableRemedy(named, used, lifetime), transit)
 	}
-	// The round trip took what the broker's numbers left, or the answer outlasted the code.
 	trip := lived - left
 	took := fmt.Sprintf("%s, but its answer took %.3f s to arrive", lives, trip.Seconds())
 	if interval >= lifetime {
@@ -654,15 +640,6 @@ func unpollableCode(lived, left time.Duration, named, used int64, hourEnds bool)
 	if left > 0 {
 		rest = fmt.Sprintf("%.3f s of it: %s", left.Seconds(), lapses)
 	}
-	// An answer in less than the time the code's end leaves over the interval works: lived less the
-	// interval, to the millisecond, or the lifetime's whole seconds over it where lived is within a
-	// millisecond of holding as many (a lifetime x/oauth2 wraps forward by half a second or more
-	// reads as the next whole second, which lived does not hold). So the line names at most a
-	// millisecond more than lived holds, and lived is the broker's whole seconds less the gap
-	// between x/oauth2's own two clock readings, which no bound limits (a pause between them is
-	// the shortfall the unit rows pin): the figure can read a little under the whole seconds, as
-	// "less than 0.998 s" for a 6 s code, true and that much conservative. The millisecond of
-	// tolerance only absorbs readings a microsecond or so apart.
 	over := lifetime - interval
 	within := fmt.Sprintf("%d s", over/time.Second)
 	if held := (lived - interval).Truncate(time.Millisecond); held < over-time.Millisecond {
@@ -721,7 +698,6 @@ func (b *Broker) LoginStatus() loginState {
 	if !out.CredentialHeld && dropped != "" {
 		out.Refused, out.Dropped = true, dropped
 		if out.State != "pending" {
-			// The drop is newer than the login, so its cause, not the login's, is why it reads so.
 			out.State, out.Reason = "expired", ""
 		}
 	}
@@ -875,15 +851,11 @@ func (b *Broker) pollLogin(key *ecdsa.PrivateKey, cfg *oauth2.Config, da *oauth2
 	}
 	interval := time.Duration(da.Interval) * time.Second
 	wait := interval
-	// unreached counts the polls in a row the broker did not answer or answered with an outage.
 	unreached := 0
 	for {
 		if left := time.Until(da.Expiry); left > 0 {
 			b.loginWait(ctx, min(wait, left), da)
 		}
-		// The code's end alone says it lapsed: Login made it one monotonic reading
-		// (cipherclient.BoundDeviceAuth), the context's deadline, so the two read one clock, and a
-		// test may only bring the end nearer.
 		if time.Until(da.Expiry) <= 0 {
 			settle("expired", pollsUnreached(unreached))
 			return
@@ -902,7 +874,6 @@ func (b *Broker) pollLogin(key *ecdsa.PrivateKey, cfg *oauth2.Config, da *oauth2
 			return
 		}
 		if ctx.Err() != nil {
-			// The code's lifetime cut this poll off: the lapse, no poll the broker did not answer.
 			continue
 		}
 		var answered *oauth2.RetrieveError
@@ -915,7 +886,6 @@ func (b *Broker) pollLogin(key *ecdsa.PrivateKey, cfg *oauth2.Config, da *oauth2
 		if outage || (answered != nil && answered.ErrorCode == "slow_down") {
 			interval += deviceIntervalStep
 		}
-		// The top of the loop holds the wait to what is left of the code's lifetime.
 		wait = interval
 		if outage {
 			wait = max(interval, retryAfter(err))
@@ -971,7 +941,6 @@ func devicePoll(ctx context.Context, client *http.Client, cfg *oauth2.Config, da
 		return nil, fmt.Errorf("read the device code poll's answer: %w", err)
 	}
 	answer := &oauth2.RetrieveError{Response: resp, Body: body}
-	// tok stays nil where the body does not parse.
 	var tok *oauth2.Token
 	if content, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); content == "application/x-www-form-urlencoded" || content == "text/plain" {
 		if vals, err := url.ParseQuery(string(body)); err == nil {
@@ -1160,8 +1129,6 @@ func (b *Broker) Start(ctx context.Context) error {
 			b.unsaveFile(installed, saveErr)
 		}
 	}
-	// The install above asked the refresh loop for a reschedule that first accounts for. Taking
-	// it here, under credMu, leaves the ask of every install after it for the loop to read.
 	b.takeReschedule()
 	b.credMu.Unlock()
 	if refusal == "" {
@@ -1215,8 +1182,6 @@ func (b *Broker) startIdentity(ctx context.Context) error {
 		})
 		if err != nil {
 			b.identityStopped.Store(true)
-			// The answer that lacks a credential is this helper's own words, naming no URL, so it
-			// is logged as it stands; a refusal, or a failure of the call, is redacted.
 			reason := b.URL.Error(err)
 			if errors.Is(err, errAnswerLacksCredential) {
 				reason = err
@@ -1433,15 +1398,11 @@ func (b *Broker) refreshLoop(ctx context.Context, first time.Duration, sched ret
 		if settle != nil {
 			err = b.settleRefused(ctx, settle)
 			if err == nil || b.HasCredential() {
-				// Settled, or settled in memory with its save failed: the held login is then
-				// refreshed and saved like any other, at the retry below.
 				settle = nil
 			}
 		} else {
 			err = b.refresh(ctx)
 		}
-		// The install whose reschedule the attempt took resets the schedule before the attempt's
-		// outcome is read, so an outcome the broker did not answer still leaves unknown set.
 		if b.rescheduleTaken.Swap(false) {
 			sched.reset()
 		}
@@ -1587,7 +1548,6 @@ func (b *Broker) removeRefusedFile() {
 func (b *Broker) refresh(ctx context.Context) error {
 	b.credMu.Lock()
 	defer b.credMu.Unlock()
-	// Runs before the unlock, so it takes no reschedule of an install after this refresh.
 	defer b.takeAttemptReschedule()
 	cred := b.cred.Load()
 	if cred == nil {
@@ -1636,7 +1596,6 @@ func (b *Broker) refresh(ctx context.Context) error {
 func (b *Broker) settleRefused(ctx context.Context, cred *machineCredential) error {
 	b.credMu.Lock()
 	defer b.credMu.Unlock()
-	// Runs before the unlock, so it takes no reschedule of an install after this settlement.
 	defer b.takeAttemptReschedule()
 	if b.cred.Load() != nil {
 		return nil
@@ -2080,9 +2039,6 @@ func (b *Broker) enrollUnder(ctx context.Context, authority *cipherclient.Author
 			err = b.clearOnInvalid(ctx, cred, err)
 		}
 		if sessionHeld(err) {
-			// The broker refuses the name to the principal this request signed as and to no
-			// other, and enrollLoop's ladder turns on which that was, so it travels with the
-			// refusal rather than being chosen again after the answer (sessionHeldUnder).
 			err = &sessionHeldUnder{operator: authority.Operator, err: err}
 		}
 		return "", time.Time{}, err
@@ -2101,8 +2057,6 @@ func (b *Broker) enrollUnder(ctx context.Context, authority *cipherclient.Author
 // another identity speaks for the OLD enrollment, and applying it to the new one would lapse —
 // and then revoke — an enrollment the broker is still honouring, with the grants it carries.
 func (b *Broker) Renew(ctx context.Context, s *Session) (time.Time, identity, error) {
-	// One reading: the enrollment id and the key that signs for it must be the same
-	// generation's, or the proof names an enrollment the key does not hold.
 	cur := s.identity()
 	next, err := b.renewIdentity(ctx, cur)
 	return next, cur, err
@@ -2191,10 +2145,6 @@ func (b *Broker) revokeUnder(ctx context.Context, authority *cipherclient.Author
 	if err := b.do(req, []int{http.StatusNoContent, http.StatusNotFound}, nil); err != nil {
 		var refused *BrokerError
 		if !errors.As(err, &refused) {
-			// A failed exchange names its request URL, and this one ends in the id the caller
-			// gave, which for `unenroll --enrollment` is typed and was never accepted by the
-			// broker: a credential pasted in its place would print. The route names the call
-			// without it, and no Error, Cause or Class of the failure names the URL again.
 			err = b.URL.Named(err, http.MethodDelete+" "+b.URL.String()+"/v1/enrollments/(the enrollment id, not printed)")
 		}
 		err = reach.settle(err)

@@ -1,0 +1,13 @@
+Subject: Initialize the fixed-width hex table without a string terminator
+
+The sixteen entries are indexed as characters, not used as a C string.
+Keep the original array size and bytes with an explicit initializer.
+
+--- a/src/print_utils.h
++++ b/src/print_utils.h
+@@ -16 +16,4 @@
+-static const char hex_chars[16] = "0123456789abcdef";
++static const char hex_chars[16] = {
++	'0', '1', '2', '3', '4', '5', '6', '7',
++	'8', '9', 'a', 'b', 'c', 'd', 'e', 'f',
++};

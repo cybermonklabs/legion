@@ -53,38 +53,28 @@ func TestCopiedAskQueriesAvoidSequentialScans(t *testing.T) {
 		name     string
 		sql      string
 		relation string
-		// index is the index the read must reach relation through, or explaintest.AnyIndex
-		// for a read held to any index keyed on the ask's node (requireTuplesKeyedOnTheAsk).
-		index string
-		args  []any
+		index    string
+		args     []any
 	}{
 		{"an issue document's copy sources", sourcesOfIssue, "artifacts", "artifacts_issue_key", []any{blocks, document, issueKey}},
 		{"a project document's copy sources", sourcesOfProject, "artifacts", "artifacts_project_documents", []any{blocks, document, projectKey}},
 		{"the copies of an issue document's retracted ask", copiesOnIssue, "artifacts", "artifacts_issue_key", []any{copied, document, issueKey, patterns}},
 		{"the copies of a project document's retracted ask", copiesOnProject, "artifacts", "artifacts_project_documents", []any{copied, document, projectKey, patterns}},
-		// The lateral read of each candidate's latest version: its unique (artifact_id, number).
 		{"the latest versions of an issue's copies", copiesOnIssue, "artifact_versions", "artifact_versions_artifact_id_number_key", []any{copied, document, issueKey, patterns}},
 		{"the latest versions of a project's copies", copiesOnProject, "artifact_versions", "artifact_versions_artifact_id_number_key", []any{copied, document, projectKey, patterns}},
-		// Each candidate document's asks under the block ids.
 		{"the asks of an issue's copy sources", sourcesOfIssue, "asks", "asks_block_id_unique", []any{blocks, document, issueKey}},
 		{"the asks of a project's copy sources", sourcesOfProject, "asks", "asks_block_id_unique", []any{blocks, document, projectKey}},
 		{"the asks of an issue's copies", copiesOnIssue, "asks", "asks_block_id_unique", []any{copied, document, issueKey, patterns}},
 		{"the asks of a project's copies", copiesOnProject, "asks", "asks_block_id_unique", []any{copied, document, projectKey, patterns}},
-		// Each source ask's part_of, through any index keyed on the ask's node, and the document
-		// it names.
 		{"the part_of of an issue's copy sources", sourcesOfIssue, "graph_tuples", explaintest.AnyIndex, []any{blocks, document, issueKey}},
 		{"the part_of of a project's copy sources", sourcesOfProject, "graph_tuples", explaintest.AnyIndex, []any{blocks, document, projectKey}},
 		{"the documents an issue's copy sources are part of", sourcesOfIssue, "artifacts", "artifacts_ref_key_key", []any{blocks, document, issueKey}},
 		{"the documents a project's copy sources are part of", sourcesOfProject, "artifacts", "artifacts_ref_key_key", []any{blocks, document, projectKey}},
 		{"what a copied ask asked and decided", copiedAskHistoryQuery, "events", "events_ask_payload_id", []any{[]string{"ask-id"}}},
-		// The restoration guards each ask on the answer its plan read, which it is given beside
-		// the ids (decidedWordingRestore).
 		{"a settlement's decided asks", decidedWordingRestore, "asks", "asks_pkey", []any{[]string{document}, []*string{nil}}},
 		{"a settlement's decided asks' events", decidedWordingRestore, "events", "events_ask_payload_id", []any{[]string{document}, []*string{nil}}},
 		{"the boot's decided asks' events", decidedWordingRestore, "events", "events_ask_payload_id", []any{[]string(nil), []*string(nil)}},
 	}
-	// First as the fixture's writes leave graph_tuples, then once it is analyzed, on this test's
-	// own database.
 	for _, statistics := range []string{"without statistics", "with statistics"} {
 		if statistics == "with statistics" {
 			if _, err := tx.Exec(ctx, "analyze graph_tuples"); err != nil {
@@ -120,11 +110,6 @@ func TestCopiedAskQueriesAvoidSequentialScans(t *testing.T) {
 	}
 }
 
-// requireTuplesKeyedOnTheAsk holds plan to reading relation, graph_tuples, through an index keyed
-// on the ask's node, whichever index that is: no sequential scan of it, at least one scan of one
-// of its indexes, and every such scan under a condition that names the ask's node (from_id) and
-// the first key column of the index it reads, the one column an index scan narrows on
-// (explaintest.IndexKeys). planJSON is the whole answer, which a failure prints.
 func requireTuplesKeyedOnTheAsk(t *testing.T, keys *explaintest.IndexKeys, plan json.RawMessage, relation string, planJSON []byte) {
 	t.Helper()
 	if explaintest.SeqScansRelation(t, plan, relation) {
@@ -149,7 +134,6 @@ func requireTuplesKeyedOnTheAsk(t *testing.T, keys *explaintest.IndexKeys, plan 
 	}
 }
 
-// planUsesIndex reports whether a plan node, at any depth, reads index.
 func planUsesIndex(t *testing.T, planJSON json.RawMessage, index string) bool {
 	t.Helper()
 	var node struct {

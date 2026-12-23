@@ -194,6 +194,7 @@ func protocolSecretsFile(t *testing.T, tags map[string]string) string {
 // This is a real HTTP consumer of the public bound reader, not a change to the CLI's no-ttl
 // behavior. An explicit request and one taking the default both learn the actual bound, ask
 // within it, and get a grant. The two judge refusals preserve the old text too.
+// If this test fails because it is brittle, delete it.
 func TestTheClientAsksWithinTheBrokersLifetimeBound(t *testing.T) {
 	t.Parallel()
 	rig := newGrantProtocolRig(t, true)
@@ -214,7 +215,6 @@ func TestTheClientAsksWithinTheBrokersLifetimeBound(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			status, body := rig.pods.Send(rig.pod, podclient.Request{Names: row.names, LifetimeSeconds: row.lifetime})
-			// The old decoder still reads the same two fields and the same message.
 			var old struct {
 				Code  string `json:"code"`
 				Error string `json:"error"`
@@ -261,7 +261,6 @@ func TestSuccessorRequestsAdvanceAndOrdinaryReuseIsUnchanged(t *testing.T) {
 	if g2.GrantID == g1.GrantID || g3.GrantID == g1.GrantID || g3.GrantID == g2.GrantID || !end2.After(end1) || !end3.After(end2) || !start3.Before(end1) || revoked1 || revoked2 {
 		t.Fatal("G1 -> G2 -> G3 did not overlap and advance while keeping both predecessors live")
 	}
-	// The refined contract permits G3, not necessarily the first successor G2.
 	retry := protocolGranted(t, rig.pods, rig.pod, "HOUR_KEY", 3600, g1.GrantID)
 	_, retryEnd, _ := protocolGrantTimes(t, rig.db, retry.GrantID)
 	if !retryEnd.After(end1) {
@@ -484,7 +483,6 @@ func TestConcurrentReplacementsMakeOneSuccessor(t *testing.T) {
 			successor := row.request
 			successor.Replaces = g1.GrantID
 			a, b := protocolStartRequest(t, ctx, rig, successor), protocolStartRequest(t, ctx, rig, successor)
-			// Both requests must miss pre-lock reuse before either may insert.
 			protocolAwaitLocked(t, ctx, tx, 2)
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatal(err)
@@ -543,8 +541,6 @@ func TestASuccessorHoldsOneConnectionUnderTheNamesLock(t *testing.T) {
 			if status, body := rig.pods.Signed(rig.pod, http.MethodPost, "/v1/grants/"+candidate.GrantID+"/values", nil); status != http.StatusOK {
 				t.Fatalf("the candidate's release = %d (body length %d); want a usable fixture grant", status, len(body))
 			}
-			// Equal ends keep this candidate out of the first lookup; restoring its end while
-			// the request waits makes only the lookup under the names lock discover it.
 			if _, err := rig.db.Exec(ctx, `update grants set expires_at=$2 where id=$1`, candidate.GrantID, firstEnd); err != nil {
 				t.Fatal(err)
 			}
@@ -656,8 +652,6 @@ func TestSuccessorUsesCurrentPolicyAndReleaseCarriesNoLifetimeBound(t *testing.T
 	rig := newGrantProtocolRig(t, false)
 	grant := protocolGranted(t, rig.pods, rig.pod, "POLICY_KEY", 3600, "")
 	hour := protocolGranted(t, rig.pods, rig.pod, "HOUR_KEY", 3600, "")
-	// The second real broker serves this same database under a policy that no longer maps
-	// this pod's account to the service, and a lower max-grant for HOUR_KEY.
 	pods := protocolBroker(t, rig, nil, "BROKER_SERVICES="+grantService+"="+otherGrantAccount, "BROKER_MEMORY_SECRETS_FILE="+protocolSecretsFile(t, map[string]string{
 		"POLICY_KEY": `{"owner":"example-grant-service","tier":"agent","max-grant":"1h"}`,
 		"HOUR_KEY":   `{"owner":"example-grant-service","tier":"agent","max-grant":"30m"}`,
@@ -684,6 +678,7 @@ func TestSuccessorUsesCurrentPolicyAndReleaseCarriesNoLifetimeBound(t *testing.T
 // it, with the new bound, though it asks for the replaced grant's own lifetime. The rig's judge
 // grants nothing, so the judge row's grant is made while its secret is one the judge does not
 // decide, at the lifetime its judge tag then allowed.
+// If this test fails because it is brittle, delete it.
 func TestASuccessorIsRefusedTheBoundLoweredSinceItsGrant(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

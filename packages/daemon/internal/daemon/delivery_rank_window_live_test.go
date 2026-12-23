@@ -329,10 +329,10 @@ type rankWindowPull struct {
 
 // open puts pull request number of issue at head on the fake GitHub, its head branch
 // legion/<issue> into baseRef, approved at head by an account that can write to the repository,
-// with its required check passed at head in the listener's CI record. The title names the issue,
-// as a Legion pull request's does, which is how Dispatch's attribution links it; the body claims
-// it on a standalone `Dispatch:` line (statesClaim), which is how the merge bot and its window take
-// a pull request's issue, never from its title.
+// with its required check passed at head in the listener's CI record. The head branch names the
+// issue, which is how Dispatch's attribution links it, and the title names it too, as a Legion
+// pull request's does; the body claims it on a standalone `Dispatch:` line (statesClaim), which is
+// how the merge bot and its window take a pull request's issue, never from its branch or title.
 func (w *rankWindow) open(number int, issue scratchIssue, head, baseRef string, stack *rankWindowStack) rankWindowPull {
 	w.t.Helper()
 	pull := rankWindowPull{Number: number, Head: head, HeadRef: "legion/" + issue.Key, BaseRef: baseRef,

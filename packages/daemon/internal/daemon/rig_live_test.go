@@ -297,8 +297,8 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		// from the working directory.
 		// Scratch Dispatch publishes its outbox as Dispatch's own NATS user (dispatchURL) in every
 		// proof: a comment's mention kept for a role's first holder waits behind the issue's
-		// earlier events until the outbox has published them (mentionCopyHolder in
-		// internal/dispatch/api), so an outbox that cannot publish would hold it for good.
+		// earlier events until the outbox has published them (relayIntentLane in
+		// internal/dispatch/outbox), so an outbox that cannot publish would hold it for good.
 		var env []string
 		if opts.dispatchTokenFile != "" {
 			env = []string{"ENVOY_URL=" + r.front.url, "ENVOY_ACCOUNT_TOKEN_FILE=" + opts.dispatchTokenFile}
@@ -484,10 +484,11 @@ func (r *rig) listenerHealth() map[string]any {
 // phase's start left pending on its claim: the state admission's repair of a slotted worker
 // passes over (provider_error_retry_live_test.go's seed says why).
 type rigSeed struct {
-	issue string
-	phase phase.Phase
-	role  claim.Role
-	task  string
+	issue              string
+	phase              phase.Phase
+	role               claim.Role
+	task               string
+	repository, branch string
 }
 
 // seed records issues as the daemon holds them at its boot, before it boots: each a root handed to
@@ -505,8 +506,12 @@ func (r *rig) seed(seeds ...rigSeed) {
 	}
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, s := range seeds {
+			repository, branch := s.repository, s.branch
+			if repository == "" {
+				repository, branch = liveRepo, "main"
+			}
 			if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
-				Key: s.issue, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: s.issue,
+				Key: s.issue, Repo: repository, DefaultBranch: branch, GitHubRepo: repository, Tree: s.issue,
 				Project: r.cfg.Project, Title: "the rig's issue " + s.issue, Phase: s.phase, Generation: 1, Status: "in_progress",
 				DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1, HandedOver: true,
 			}, s.phase); err != nil {

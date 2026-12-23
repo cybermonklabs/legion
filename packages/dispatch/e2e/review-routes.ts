@@ -1,10 +1,7 @@
 /** The pages the review layers open, one row per page: the router path it stands for, the URL to
  *  open against `e2e/review-seed.ts`'s corpus, and the locator that says the page is drawn. Two
  *  layers read it - an accessibility pass and a containerised visual review - so the count of
- *  pages each covers is a program's answer rather than a sentence in a plan, and
- *  `e2e/__tests__/review-routes.test.ts` holds every row to the router's route list, `ROUTES` in
- *  `web/src/route-data.ts`, through `e2e/two-builds-routes.ts`: a page the router adds is reviewed
- *  or excluded with a reason, never silently unreviewed.
+ *  pages each covers is a program's answer rather than a sentence in a plan.
  *
  *  This module holds data, locators, the waits built from them (`waitForRouteSettled`, and its
  *  first half, `waitForRouteDrawn`), and the two sources `waitForRouteSettled` reads requests in
@@ -36,8 +33,6 @@ export interface ReviewSeed {
   readonly priority: string;
   /** The `from=…&to=…` query string, without the leading "?". */
   readonly deliveryQuery: string;
-  /** The `?at=` value the Pipeline page pins its seven days to. */
-  readonly pipelineAt: string;
   /** The read marks the seed wrote before any row (`markWhatTheShotPagesRead`), which the guard on
    *  a shared corpus lets a page write again only exactly as they stand (`e2e/corpus-guard.ts`). */
   readonly readMarks: SeededReadMarks;
@@ -74,8 +69,7 @@ export type ReviewRoute =
       readonly name: string;
       /** The router path this entry stands for, exactly as `ROUTES` (`web/src/route-data.ts`)
        *  writes it: typed as that list's own paths (`WalkRoutePath`), so a pattern no router
-       *  route has is a compile error and `e2e/__tests__/review-routes.test.ts` is left the
-       *  direction no type can express - that every router route is covered. */
+       *  route has is a compile error. */
       readonly pattern: WalkRoutePath;
       readonly path: (seed: ReviewSeed) => string;
       /** Everything whose content has to be on the screen before this page has settled, one
@@ -548,22 +542,8 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     // (`web/src/features/delivery/Timeline.tsx:550`, as `e2e/two-builds.multiprocess.e2e.ts`
     // locates it). The page's heading is drawn while that query is still pending, under
     // "Loading delivery timeline…" (`DeliveryPage.tsx:446`), and that is the whole page the
-    // probe found missing in one run: the measure cards, the facets and the chart all wait on
-    // the same answer.
+    // probe found missing in one run: the facets and the chart both wait on the same answer.
     ready: (page) => [page.getByTestId("delivery-chart").locator("canvas").first()],
-  },
-  {
-    kind: "reviewed",
-    layers: bothLayers,
-    name: "pipeline",
-    path: (seed) => `/pipeline?at=${seed.pipelineAt}`,
-    pattern: "/pipeline",
-    // Both tables draw only from seeded rows, and a reading of their widths needs them drawn.
-    ready: (page) => [
-      page.getByRole("heading", { level: 1, name: "Pipeline" }),
-      page.getByRole("table", { name: "PR CI: slowest jobs" }),
-      page.getByRole("table", { name: "PR CI: jobs that failed in the last 24 hours" }),
-    ],
   },
   {
     kind: "reviewed",
@@ -612,6 +592,22 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     reason:
       "It needs a fake-GitHub repository and a synced architecture source, and without one the " +
       "tab does not render at all (e2e/architecture.e2e.ts).",
+  },
+  {
+    kind: "excluded",
+    name: "project-delivery",
+    pattern: "/projects/:key/delivery",
+    reason:
+      "Its numbers come from the telemetry store, which the review stack runs without, so the " +
+      "tab draws only the words telemetry not configured (e2e/pipeline.e2e.ts).",
+  },
+  {
+    kind: "excluded",
+    name: "project-pipeline",
+    pattern: "/projects/:key/pipeline",
+    reason:
+      "Its numbers come from the telemetry store, which the review stack runs without, so the " +
+      "tab draws only the words telemetry not configured (e2e/pipeline.e2e.ts).",
   },
   {
     kind: "excluded",

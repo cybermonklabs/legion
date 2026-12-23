@@ -27,24 +27,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// catchUpCommit is the commit the step of these tests serves. No process is registered, so
-// processes.Live lists none and the fleet reads as one build: a step's first tick is the final pass
-// its catch-up owes.
 const catchUpCommit = "1150115011501150115011501150115011501150"
 
-// catchUpFixCommit is another commit of this release, as a fix rolled forward after a rollback
-// serves; the release before serves previousReleaseCommit (graph_previous_release_version_test.go).
 const catchUpFixCommit = "5570557055705570557055705570557055705570"
 
-// catchUpAlice is the person who answers, resolves and follows in these tests.
 var catchUpAlice = model.Actor{Kind: "user", ID: "alice"}
 
-// catchUpSession is the session the release before puts on an ask as a follower.
 const catchUpSession = "session-catch-up-follower"
 
-// seedUnmarkedAsk writes project, its issue <project>-1 and an open ask on that issue as the
-// release before writes them: no node for any of them, and no marker on the ask's row, so phase 1
-// owes them (graphcensus.AsksOwed). It answers the ask's id and its issue.
 func seedUnmarkedAsk(t *testing.T, database *store.Store, project string) (string, string) {
 	t.Helper()
 	ctx := context.Background()
@@ -70,7 +60,6 @@ func seedUnmarkedAsk(t *testing.T, database *store.Store, project string) (strin
 	return ask, issue
 }
 
-// askMarked is whether ask's row names its node, as phase 1 marks it.
 func askMarked(t *testing.T, database *store.Store, ask string) bool {
 	t.Helper()
 	var marked bool
@@ -80,8 +69,6 @@ func askMarked(t *testing.T, database *store.Store, ask string) bool {
 	return marked
 }
 
-// storeGatedProject stores project key with a list of gated steps that holds `decisions`, as the
-// project route of a build that admits the step stores it: the row and its project.created event.
 func storeGatedProject(t *testing.T, database *store.Store, key string) {
 	t.Helper()
 	ctx := context.Background()
@@ -139,7 +126,6 @@ func TestTheDecisionsStepKeepsTickingAfterATickWithNoWork(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	// Many such ticks: after its first, each tick of the empty database finds nothing to do.
 	const idleTicks = 50
 	first := probes.ticks.Load()
 	testwait.Until(t, fmt.Sprintf("Run to tick %d times after its first tick", idleTicks), func() (string, bool) {
@@ -163,8 +149,6 @@ func TestTheDecisionsStepKeepsTickingAfterATickWithNoWork(t *testing.T) {
 	}
 }
 
-// tickProbes counts a step's ticks on a store it traces (storetest.TracedStore): each tick's probe
-// sends recountProbe once.
 type tickProbes struct{ ticks atomic.Int64 }
 
 func (p *tickProbes) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -190,9 +174,6 @@ func TestDecisionStepRunRefusesNonpositiveInterval(t *testing.T) {
 	}
 }
 
-// wholeTableRead matches a statement that reads one of the tables a probe of the step reads to the
-// end when nothing is owed: the object kinds and the asks graphcensus.AsksOwed reads, and the
-// documents, asks and projects the count of what the restore and the conversion owe reads.
 var wholeTableRead = regexp.MustCompile(`\b(from|join)\s+(issues|artifacts|asks|ask_followers|messages|comments|projects)\b`)
 
 // A tick with nothing owed and no other build live reads no table whole: it reads the live
@@ -262,7 +243,6 @@ func TestATickWithNothingOwedReadsNoTableWhole(t *testing.T) {
 	}
 }
 
-// specVersions is how many versions document holds.
 func specVersions(t *testing.T, database *store.Store, document string) int {
 	t.Helper()
 	var count int
@@ -445,7 +425,6 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 		if waiting, err = storetest.LockWaiters(ctx, holder); err != nil {
 			t.Fatalf("count the backends queued behind the step's lock: %v", err)
 		}
-		// Read after the count above, so it covers the lock statement of a boot that has queued.
 		if bound := bounds.earlyEnd(since, owedDeadline); bound != "" {
 			t.Fatalf("a boot with phase 1 owed %s while another session held the step's lock: that can end its wait for the lock before its own context does; want it to wait for the lock", bound)
 		}
@@ -474,9 +453,6 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	}
 }
 
-// registerTheReleaseBefore registers in server_processes, the registry processes.Live reads, a
-// live process of the release before, with the schema numbers a process of it registers
-// (serveTwoBuilds), and answers its instance.
 func registerTheReleaseBefore(t *testing.T, database *store.Store) string {
 	t.Helper()
 	var instance string
@@ -490,8 +466,6 @@ func registerTheReleaseBefore(t *testing.T, database *store.Store) string {
 	return instance
 }
 
-// leaveTheFleet deletes the process instance from server_processes, as a process deregisters once
-// its drain has ended.
 func leaveTheFleet(t *testing.T, database *store.Store, instance string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `delete from server_processes where instance = $1::uuid`, instance); err != nil {
@@ -499,10 +473,6 @@ func leaveTheFleet(t *testing.T, database *store.Store, instance string) {
 	}
 }
 
-// joiningBuild is a log handler of the decisions step that registers a live process of the release
-// before (registerTheReleaseBefore) the moment the step logs that it restored and converted issue:
-// a process of another build that joins the fleet between two issues of one pass of the third
-// phase, after the first committed.
 type joiningBuild struct {
 	t        *testing.T
 	database *store.Store
@@ -530,7 +500,6 @@ func (j *joiningBuild) WithAttrs([]slog.Attr) slog.Handler { return j }
 
 func (j *joiningBuild) WithGroup(string) slog.Handler { return j }
 
-// readRetired reports whether document is retired (documentRetired).
 func readRetired(t *testing.T, database *store.Store, document string) bool {
 	t.Helper()
 	retired, err := documentRetired(context.Background(), database.Pool, document)
@@ -602,8 +571,6 @@ func TestAPassOfTheThirdPhaseStopsWhereAProcessOfAnotherBuildGoesLiveDuringIt(t 
 	}
 }
 
-// announceBuild records an announcement of commit in server_build_announcements, as the announcer
-// records each build the whole fleet serves (startup's announcer), dated by the database now.
 func announceBuild(t *testing.T, database *store.Store, commit string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `insert into server_build_announcements (commit) values ($1)`, commit); err != nil {
@@ -678,9 +645,6 @@ func TestTheReleaseBeforesAnswerReachesTheNodeAfterARollBackAndAnotherRollForwar
 	}
 }
 
-// appendIssueClaim stores project key and its issue <key>-1 as rows alone, appending nothing, and
-// then appends the issue's claim, issue.claimed, through the broker: an event of a write that
-// moves no part of what the restore and the conversion owe (decisionStepOwedMovers).
 func appendIssueClaim(t *testing.T, database *store.Store, key string) {
 	t.Helper()
 	ctx := context.Background()
@@ -711,13 +675,6 @@ func appendIssueClaim(t *testing.T, database *store.Store, key string) {
 	}
 }
 
-// tickAfter runs one tick of step after what, every statement of which recorder records, and
-// answers each statement of that tick that reads a table wholeTableRead names. It fails t unless
-// the tick read the events appended since its last read (decisionStepOwedMoved), which is not one
-// of the statements it answers: that read names artifacts to read the document each version among
-// those events names by its key, and
-// TestATickAfterAVersionOfADocumentThatHoldsNoRestoreWorkReadsNoRestoreWork holds its plan to an
-// index condition on every table it reads.
 func tickAfter(t *testing.T, ctx context.Context, step *DecisionStep, recorder *storetest.StatementRecorder, what string) []string {
 	t.Helper()
 	before := len(recorder.Statements())
@@ -732,7 +689,7 @@ func tickAfter(t *testing.T, ctx context.Context, step *DecisionStep, recorder *
 			continue
 		}
 		if statement == retiredDecisionsOwed {
-			continue // TestATickWithNothingOwedReadsNoTableWhole checks its index conditions.
+			continue
 		}
 		if wholeTableRead.MatchString(strings.ToLower(statement)) {
 			whole = append(whole, statement)
@@ -790,10 +747,6 @@ func TestATickAfterAnEventThatCannotMoveTheCountReadsNoRestoreWork(t *testing.T)
 	}
 }
 
-// appendVersion stores document slug of issue, in project, the issue's spec where primary, as a
-// row alone, and then appends through the broker the artifact.version a write of a version of it
-// appends. It writes no version row, so the document owes no block index, which the count would be
-// read again for whatever the event.
 func appendVersion(t *testing.T, database *store.Store, project, issue, slug string, primary bool) {
 	t.Helper()
 	ctx := context.Background()

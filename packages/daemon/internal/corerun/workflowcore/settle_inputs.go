@@ -169,7 +169,7 @@ func (c Core) agentWaiters(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 // of the step at w's place on its task's line, in the plan of the obligation's generation, where
 // that plan still holds the task and w's role works that place. The core withdraws such a start
 // at its next agent_available, but the state it reads until then must name each held start's claim
-// and phase (the copy's HoldContract.reserves), and the obligation keeps neither.
+// and phase, and the obligation keeps neither.
 func (c Core) openedAs(ctx context.Context, tx pgx.Tx, issue record.Issue, generation uint64, current []line, w *workflow.AgentWaiter) error {
 	lines := current
 	if generation != issue.Generation {

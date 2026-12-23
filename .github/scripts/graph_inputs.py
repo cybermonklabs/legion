@@ -58,13 +58,9 @@ BUN_TAG = "bun-runner"
 F1 = Path("bazel/testdata/f1")
 TEST_FILE = re.compile(r"(\.test\.(sh|ts|tsx)|_test\.(go|py))$|(^|/)test_[^/]*\.py$")
 # The tests that read a directory whole, which steps of deleted jobs read before the cut, and the
-# directories each must hold: architecture-check judges every note under .dispatch/architecture
-# (.github/actions/architecture-check/action.yml, inputs.path.default), and spec-check guard reads
-# every regular file under the CI directories and scripts (packages/envoy/cmd/spec-check).
+# directories each must hold: architecture-check judges every note under .dispatch/architecture.
 STEP_DIRECTORIES = {
     "//packages/envoy/cmd/architecture-check:architecture_notes": [".dispatch/architecture/"],
-    "//packages/envoy/cmd/spec-check:guard_repository": [
-        ".github/workflows/", ".github/actions/", ".github/scripts/", "scripts/"],
 }
 CI_LEG = Path(".github/scripts/ci-leg.sh")
 IMAGE_TARGET = re.compile(r"^([A-Z_]+_IMAGE_TARGET)=(//\S+)$", re.M)

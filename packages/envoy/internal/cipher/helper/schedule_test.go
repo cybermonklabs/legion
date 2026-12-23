@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/schedule_test.go
 //go:build linux
 
 package helper
@@ -113,8 +112,6 @@ func TestARetryAfterIsReadByTheOneBound(t *testing.T) {
 		{"an X-RateLimit-Reset of math.MaxInt64 with no requests left", exhausted(strconv.FormatInt(math.MaxInt64, 10)), 0, time.Hour, time.Hour, maxRetryAfter},
 		{"a negative Retry-After", http.Header{"Retry-After": {"-30"}}, 0, 0, 0, defaultRefreshRetry},
 		{"a Retry-After of 30 seconds", http.Header{"Retry-After": {"30"}}, 0, 30 * time.Second, 30 * time.Second, 30 * time.Second},
-		// The reset is whole seconds, so it names up to a second less than 90 past the row's
-		// reading, and the schedule waits its cap.
 		{"an X-RateLimit-Reset 90 seconds out with no requests left", nil, 90 * time.Second, 0, 0, maxRetryAfter},
 	}
 	for _, row := range rows {
@@ -128,8 +125,6 @@ func TestARetryAfterIsReadByTheOneBound(t *testing.T) {
 			err := limited(header)
 			read := retryAfter(err)
 			if row.resetIn != 0 {
-				// retryAfter reads its own clock between before and now, so no stall of the
-				// runner's decides the row.
 				low, high = reset.Sub(time.Now()), reset.Sub(before)
 			}
 			if read < low || read > high {

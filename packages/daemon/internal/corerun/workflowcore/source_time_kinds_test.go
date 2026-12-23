@@ -77,3 +77,8 @@ func (g *givenEvents) Apply(_ context.Context, _, _ string, e composed.WorkflowE
 	g.events = append(g.events, e)
 	return corerun.Result[composed.WorkflowEffect]{}, nil
 }
+
+func (g *givenEvents) ApplyJudged(ctx context.Context, subject, key string, e composed.WorkflowEvent,
+	_ func([]composed.WorkflowEffect) bool) (corerun.Result[composed.WorkflowEffect], error) {
+	return g.Apply(ctx, subject, key, e)
+}

@@ -32,7 +32,8 @@ import (
 )
 
 // grantGuardRig is one listener's registration and role routes over one account: a registry on a
-// clock the test moves (store.WithClock), whose role claim watcher measures on that clock too
+// clock the test moves, for its stamps and its epochs alike (store.WithClock, store.WithEpochClock),
+// whose role claim watcher measures on that clock too
 // (kvwatch.WithNow) and keeps its scheduled read for the test (kvwatchtest.Waits), the session
 // registry the route reads its live window from, on the same clock (session.WithSessionClock), as
 // the listener runs both on the wall clock, since a registration's renewal and a claim are stamped
@@ -57,7 +58,7 @@ func newGrantGuardRig(t *testing.T) *grantGuardRig {
 	client := setupPublishTestClient(t)
 	clock := &listenerClock{now: time.Now()}
 	reads := &kvwatchtest.Waits{}
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithClock(clock.Now),
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithClock(clock.Now), store.WithEpochClock(clock.Now),
 		store.WithRoleClaimWatch(kvwatch.WithAfterFunc(reads.After), kvwatch.WithNow(clock.Now)), store.WithRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the listener's registry: %v", err)
@@ -242,6 +243,16 @@ func (r *grantGuardRig) ageClaim(t *testing.T, role string, age time.Duration) {
 	}
 }
 
+// passEpoch moves the rig's clock one microsecond past epoch, a standing claim's holder epoch,
+// where the clock does not read past it already: a change of the role's holder, a claim by another
+// process of the holder's session among them, waits for the registry's epoch clock, the rig's
+// clock, to pass the epoch of the claim it replaces, and the rig's clock does not move on its own.
+func (r *grantGuardRig) passEpoch(epoch uint64) {
+	if wait := time.UnixMicro(int64(epoch) + 1).Sub(r.clock.Now()); wait > 0 {
+		r.clock.Advance(wait)
+	}
+}
+
 // failRenewal has holder's process register while every read of the role bucket's records fails,
 // so the registration's renewal of role's claim fails and is recorded, then lets the reads answer
 // again, so the route's own read of the claim answers. It returns the failure recorded.
@@ -331,7 +342,7 @@ func unreadRegistry(t *testing.T, client *bus.Client, clock *listenerClock) *sto
 	t.Helper()
 	const opens = 10
 	for range opens {
-		registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithClock(clock.Now), store.WithRequestWait(untilGiveUp(t)))
+		registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithClock(clock.Now), store.WithEpochClock(clock.Now), store.WithRequestWait(untilGiveUp(t)))
 		if err != nil {
 			t.Fatalf("open the restarted listener's registry: %v", err)
 		}
@@ -447,6 +458,9 @@ func TestTheGrantGuardRefusesWhileThisListenersRenewalsFailOrItsCopyIsStale(t *t
 		// The holder stops again after the renewal that landed, which is all that stands between
 		// the second process and the role once the record no longer refuses it.
 		rig.ageClaim(t, role, 2*rig.liveWindow())
+		// The second process's claim is a change of holder, which waits for the clock to pass the
+		// standing claim's epoch.
+		rig.passEpoch(rig.storedClaim(t, role).HolderEpoch())
 		requireGuardState(t, rig.deps.registry, role, holder, rig.liveWindow(), true, true, false)
 
 		recorder := rig.claim(t, holder, role, secondProcess)

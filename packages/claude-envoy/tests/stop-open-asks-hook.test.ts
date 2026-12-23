@@ -30,7 +30,6 @@ afterEach(async () => {
   for (const server of servers.splice(0).reverse()) await server.stop(true)
 })
 
-/** One open ask authored by the session, aged `ageSeconds` at `asOf`. */
 function openAsk(id: string, ageSeconds: number, asOf: string): OpenAsk {
   const createdAt = new Date(Date.parse(asOf) - ageSeconds * 1000).toISOString()
   return {
@@ -52,7 +51,6 @@ function openAsk(id: string, ageSeconds: number, asOf: string): OpenAsk {
   }
 }
 
-/** One `/api/v1/asks/open` snapshot as Dispatch answers it. */
 function snapshotOf(sessionId: string, asOf: string, asks: readonly OpenAsk[]): OpenAsksResponse {
   return {
     session_id: sessionId,
@@ -75,7 +73,6 @@ interface DispatchStandin {
   snapshot: OpenAsksResponse
 }
 
-/** A stand-in Dispatch serving `/api/v1/asks/open` on a loopback address of its own. */
 function serveDispatch(initial: OpenAsksResponse): DispatchStandin {
   const standin: DispatchStandin = { base: "", requests: [], snapshot: initial }
   const server = Bun.serve({
@@ -99,7 +96,6 @@ function serveDispatch(initial: OpenAsksResponse): DispatchStandin {
   return standin
 }
 
-/** A server that accepts every request and never answers it, for hanging-read and broker rows. */
 function neverAnswers(): string {
   const server = Bun.serve({
     port: 0,
@@ -110,7 +106,6 @@ function neverAnswers(): string {
   return server.url.origin
 }
 
-/** `run`'s exit code and streams once it exits, bounded by the row's guard (`settled`). */
 async function hookOutcome(
   run: Subprocess & {
     readonly stdout: ReadableStream<Uint8Array>
@@ -137,7 +132,6 @@ async function hookOutcome(
   return { exitCode, stdout: out, stderr: err }
 }
 
-/** Runs `hooks/session-hook.ts stop-open-asks` as a process with `env` as its whole environment. */
 async function runStopHook(
   input: Record<string, unknown> | string,
   env: Record<string, string> & { readonly HOME: string },
@@ -180,7 +174,6 @@ test("blocks once with ages on a 25-hour ask, stays quiet until T+24h-1s, and pr
     last_assistant_message: "All set.",
   }
 
-  // At T: 25 h ask is due -> blocks with `1d 1h` and the ask id, and stamps stale-asks.json.
   const first = await runStopHook(input, env)
   expect(first.exitCode).toBe(0)
   expect(first.stderr).toBe("")
@@ -200,7 +193,6 @@ test("blocks once with ages on a 25-hour ask, stays quiet until T+24h-1s, and pr
     prompted: { "ask-old": t0 },
   })
 
-  // At T+24h-1s (49h-1s age): still inside cooldown -> empty stdout, exit 0, stamp unchanged.
   dispatch.snapshot = snapshotOf(sessionId, tBefore, [openAsk("ask-old", 49 * hour - 1, tBefore)])
   const second = await runStopHook(input, env)
   expect(second).toEqual({ exitCode: 0, stdout: "", stderr: "" })
@@ -208,7 +200,6 @@ test("blocks once with ages on a 25-hour ask, stays quiet until T+24h-1s, and pr
     prompted: { "ask-old": t0 },
   })
 
-  // At T+24h (49h age): cooldown elapsed -> blocks again with `2d 1h`, stamp advances to T+24h.
   dispatch.snapshot = snapshotOf(sessionId, tAgain, [openAsk("ask-old", 49 * hour, tAgain)])
   const third = await runStopHook(input, env)
   expect(third.exitCode).toBe(0)
@@ -221,7 +212,6 @@ test("blocks once with ages on a 25-hour ask, stays quiet until T+24h-1s, and pr
     prompted: { "ask-old": tAgain },
   })
 
-  // Once the ask is closed, a later stop prunes its id from the ledger and prints nothing.
   dispatch.snapshot = snapshotOf(sessionId, "2026-12-02T13:00:00.000Z", [])
   const afterClose = await runStopHook(input, env)
   expect(afterClose).toEqual({ exitCode: 0, stdout: "", stderr: "" })
@@ -257,9 +247,6 @@ test("stays quiet on a young ask and obeys a custom ENVOY_STALE_ASK_HOURS", asyn
   expect(parsed.reason).toContain("3h")
 })
 
-// Each short-circuit guard runs before Dispatch resolution, so neither the `!` token command nor
-// any HTTP request runs. A final run with no guard proves the same `!` token command does run and
-// produce a block once the guards are clear.
 test("stop_hook_active, ENVOY_STALE_ASK_HOURS=0 and update-answered each skip config, token command and HTTP", async () => {
   const scratch = makeScratch("guards")
   const stateRoot = join(scratch, "state")
@@ -285,13 +272,11 @@ test("stop_hook_active, ENVOY_STALE_ASK_HOURS=0 and update-answered each skip co
     DISPATCH_STATE_DIR: stateRoot,
   }
 
-  // 1. stop_hook_active: true
   const activeRun = await runStopHook({ session_id: sessionId, stop_hook_active: true }, baseEnv)
   expect(activeRun).toEqual({ exitCode: 0, stdout: "", stderr: "" })
   expect(existsSync(tokenRanFile)).toBe(false)
   expect(dispatch.requests).toEqual([])
 
-  // 2. ENVOY_STALE_ASK_HOURS=0
   const disabledRun = await runStopHook(
     { session_id: sessionId, stop_hook_active: false },
     { ...baseEnv, ENVOY_STALE_ASK_HOURS: "0" },
@@ -300,7 +285,6 @@ test("stop_hook_active, ENVOY_STALE_ASK_HOURS=0 and update-answered each skip co
   expect(existsSync(tokenRanFile)).toBe(false)
   expect(dispatch.requests).toEqual([])
 
-  // 3. Present update-answered marker
   const stateDir = sessionDirectory(baseEnv, sessionId)
   markUpdateAnswered(stateDir)
   const markedRun = await runStopHook({ session_id: sessionId, stop_hook_active: false }, baseEnv)
@@ -308,8 +292,6 @@ test("stop_hook_active, ENVOY_STALE_ASK_HOURS=0 and update-answered each skip co
   expect(existsSync(tokenRanFile)).toBe(false)
   expect(dispatch.requests).toEqual([])
 
-  // Control: with a fresh session id (no marker) and no guard set, the same envoy.json runs the
-  // `!` token command, reads Dispatch and returns a block.
   const controlRun = await runStopHook(
     { session_id: "ses-guards-open", stop_hook_active: false },
     baseEnv,
@@ -386,8 +368,6 @@ test("a hanging broker credential trade with no device-login lock is cut on exit
   expect(result.stdout).toBe("")
   expect(result.stderr).toStartWith("envoy: ")
   const census = JSON.parse(readFileSync(censusFile, "utf8")) as Census
-  // The broker trade armed its 30 s attempt, and endOnceWritten exited before it fired: the hook
-  // did not wait past the 3 s read bound for a background trade holding no device-login lock.
   const trade = census.waits.find(
     (wait) => wait.kind === "AbortSignal.timeout" && wait.ms === TRADE_ATTEMPT_MS,
   )
@@ -396,10 +376,6 @@ test("a hanging broker credential trade with no device-login lock is cut on exit
   expect(census.exitedAt).toBeLessThan(20_000)
 })
 
-// A read whose credential is a trade of this machine's device login is the detached reader's
-// (`hooks/detached-reader.ts`): the hook's own process sends the broker nothing, and the reader has
-// left the hook's process tree before the hook waits on it, so Claude Code's kill of the tree while
-// the hook waits leaves the login whole (`hostKillsWaitingHook`).
 test("a hook whose read uses the device login sends the broker nothing, and a kill of its process tree while it waits on the reader leaves the login whole", async () => {
   const scratch = makeScratch("held-refresh")
   const dispatch = serveDispatch(snapshotOf("ses-held", "2026-12-01T12:00:00.000Z", []))
@@ -420,13 +396,11 @@ test("exits 0 with empty stdout when Dispatch is off, or when stdin or session_i
     HOME: scratch,
     DISPATCH_STATE_DIR: join(scratch, "state"),
   }
-  // Unconfigured Dispatch: quiet no-op.
   expect(await runStopHook({ session_id: "ses-off", stop_hook_active: false }, baseEnv)).toEqual({
     exitCode: 0,
     stdout: "",
     stderr: "",
   })
-  // Explicit dispatch.enabled: false in envoy.json: quiet no-op.
   const configDir = join(scratch, "claude-config")
   mkdirSync(configDir, { recursive: true })
   writeFileSync(join(configDir, "envoy.json"), JSON.stringify({ dispatch: { enabled: false } }))
@@ -436,12 +410,10 @@ test("exits 0 with empty stdout when Dispatch is off, or when stdin or session_i
       { ...baseEnv, CLAUDE_CONFIG_DIR: configDir },
     ),
   ).toEqual({ exitCode: 0, stdout: "", stderr: "" })
-  // Session id refused by sessionDirectory: stderr line, empty stdout, exit 0.
   const badId = await runStopHook({ session_id: "../escape", stop_hook_active: false }, baseEnv)
   expect(badId.exitCode).toBe(0)
   expect(badId.stdout).toBe("")
   expect(badId.stderr).toStartWith("envoy: ")
-  // Unparseable stdin: stderr line, empty stdout, exit 0.
   const badJson = await runStopHook("{not json", baseEnv)
   expect(badJson.exitCode).toBe(0)
   expect(badJson.stdout).toBe("")

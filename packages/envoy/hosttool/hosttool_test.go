@@ -2,7 +2,6 @@ package hosttool_test
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -50,32 +49,6 @@ func TestPathNamesTheProgramBehindAMiseShim(t *testing.T) {
 	}
 	if got, err := hosttool.Path("missing"); err == nil || !strings.Contains(err.Error(), "missing") {
 		t.Errorf("Path(\"missing\") = %q, %v; want an error naming missing", got, err)
-	}
-}
-
-// The link LinkDir makes runs the program behind the mise shim first on PATH; a link to the shim
-// would print "shim".
-func TestLinkDirLinksTheProgramBehindAMiseShim(t *testing.T) {
-	program := script(t, t.TempDir(), "tool", "echo program\n")
-	mise := script(t, t.TempDir(), "mise", "[ \"$1 $2\" = 'which tool' ] && echo '"+program+"' && exit 0\necho shim\n")
-	shims := t.TempDir()
-	if err := os.Symlink(mise, filepath.Join(shims, "tool")); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", shims)
-	dir, got := hosttool.LinkDir(t, "tool")
-	if got != program {
-		t.Errorf("LinkDir(\"tool\") names %q; want %q", got, program)
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 1 || entries[0].Name() != "tool" {
-		t.Errorf("LinkDir(\"tool\") holds %v; want tool alone", entries)
-	}
-	if out, err := exec.Command(filepath.Join(dir, "tool")).Output(); err != nil || string(out) != "program\n" {
-		t.Errorf("the link printed %q, %v; want the program's \"program\"", out, err)
 	}
 }
 

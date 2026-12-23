@@ -1,16 +1,4 @@
 #!/usr/bin/env bash
-# The health check of //bazel/postgres's servers: the archive's pg_isready against the server's
-# port, which exits 0 once the server accepts connections. svcinit runs it until it exits 0 and only
-# then starts the test, so the test's first connect finds the server ready.
-#
-# Usage: pg_ready.sh <port> <runfiles path of the archive's bin/pg_isready>
-#   The runfiles are $RUNFILES_DIR's, which svcinit sets, else $TEST_SRCDIR's.
-#
-# At its first exit 0, when Bazel sets $TEST_UNDECLARED_OUTPUTS_DIR, it appends the server's `start`
-# and `healthy` lines to services-start.jsonl there, before svcinit hears that the server is up and
-# starts the test: both the seconds from pg_server.sh's exec of postgres to this pass, which is the
-# first time anything saw the server accept connections, with the server's pid; pg_server.sh leaves
-# both in pg-<port>.started beside the cluster.
 set -euo pipefail
 
 if [ "$#" -ne 2 ]; then
@@ -33,9 +21,6 @@ if ! read -r server started <"$cluster.started"; then
   echo "pg_ready.sh: a server answers on port $port, and pg_server.sh wrote no $cluster.started" >&2
   exit 1
 fi
-# Only the first pass writes: svcinit's control API can run the check again later. A pass that
-# cannot write the lines gives the claim back and fails, so the next pass, svcinit's first success,
-# writes them.
 marker=$cluster.timed
 if ! (set -o noclobber && : >"$marker") 2>/dev/null; then
   if [ -e "$marker" ]; then

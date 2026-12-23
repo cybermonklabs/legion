@@ -58,8 +58,6 @@ func TestTheLivenessHandlerFailsWhileTheCalloutLoopIsStalled(t *testing.T) {
 		return Decision{}, nil
 	}
 	stalled := startTuned(t, stalledURL, keys, Deps{Clock: fake}, stuck, replicaLiveness(tick, bound), replicaSlots(1))
-	// Registered after startTuned's own Close, so it runs first: Close waits for the decision
-	// it holds, which ends only here.
 	t.Cleanup(func() { close(release) })
 	a := newSession(t, "ses_stuck", 15*time.Minute)
 	connectSessionInBackground(t, stalledURL, a)
@@ -76,6 +74,7 @@ func TestTheLivenessHandlerFailsWhileTheCalloutLoopIsStalled(t *testing.T) {
 
 // Close ends the heartbeat before it returns, so nothing of a closed replica runs on after it: a
 // heartbeat that Close only signalled is still running, or ended unseen, when the next test starts.
+// If this test fails because it is brittle, delete it.
 func TestCloseEndsTheHeartbeatBeforeItReturns(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)

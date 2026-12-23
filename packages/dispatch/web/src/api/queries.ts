@@ -24,8 +24,7 @@ import { liveSocketFor } from "./live-socket";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
 import type {
   DeliveryLiveView,
-  DeliveryMeasuresResponse,
-  DeliveryPipelineResponse,
+  DeliveryLiveWindow,
   DeliveryTimelineWithMeasures,
   InboxRow,
   IssueDetails,
@@ -389,8 +388,8 @@ export const projectsQuery = () =>
   });
 
 /** The two settings the bar reads before it offers a person's typed words as a new issue: the
- *  label that issue carries and the session it is routed to. One read for the session: the
- *  deployment changes it only by restarting. */
+ *  label that issue carries and the session it is routed to. The deployment can change them
+ *  while Dispatch is running. */
 export const newIssueSettingsQuery = () =>
   queryOptions({
     queryKey: ["new-issue-settings"],
@@ -422,6 +421,42 @@ export const projectArchitectureSourcesQuery = (project: string) =>
   queryOptions({
     queryKey: ["architecture-sources", project],
     queryFn: () => api.listProjectArchitectureSources(project),
+  });
+
+/** How often a shown project Delivery or Pipeline tab reads its numbers again. They come from
+ *  telemetry views that no Dispatch event announces, so the tab asks on this interval, which
+ *  TanStack runs only while the page is visible. */
+const PROJECT_FLOW_POLL_MS = 60_000;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** One project's Delivery numbers over `window` (`GET /api/v2/projects/{key}/delivery`), as the
+ *  project page's Delivery tab draws them. A preset is keyed by its days and sent as the window
+ *  ending at the moment of each read, so every interval read covers the latest days; a custom
+ *  range is sent as it is. The key's first part is no `"project"`, so a project's issue events
+ *  leave it alone (`api/event-refresh.ts`): the interval keeps it current. */
+export const projectDeliveryQuery = (project: string, window: DeliveryLiveWindow) =>
+  queryOptions({
+    queryKey: ["project-flow", project, "delivery", window],
+    queryFn: () => {
+      if ("from" in window) return api.getProjectDelivery(project, window);
+      const to = Date.now();
+      return api.getProjectDelivery(project, {
+        from: new Date(to - window.preset * DAY_MS).toISOString(),
+        to: new Date(to).toISOString(),
+      });
+    },
+    refetchInterval: PROJECT_FLOW_POLL_MS,
+  });
+
+/** One project's Pipeline numbers for the seven UTC days ending today
+ *  (`GET /api/v2/projects/{key}/pipeline`), as the project page's Pipeline tab draws them. Kept
+ *  current by the interval, as `projectDeliveryQuery` is. */
+export const projectPipelineQuery = (project: string) =>
+  queryOptions({
+    queryKey: ["project-flow", project, "pipeline"],
+    queryFn: () => api.getProjectPipeline(project),
+    refetchInterval: PROJECT_FLOW_POLL_MS,
   });
 
 /** Every project with the person it defaults to, one row per project: every project names one,
@@ -543,16 +578,13 @@ export const advancesIssuesQuery = (listing: AdvancesListing, open = false) =>
  *  (`GET /api/v1/issues?advances=<id>&limit=…&offset=0`), which a table read in pages draws while
  *  its whole read is out (`listingFirstPageQuery`). The production probe's fixture of this request
  *  is held equal to what it sends (`issue-pages.test.ts`), so the probe sends the request this page
- *  sends, and the lab's check c-paged-page sends it beside `listAll`, as the page sends its first
- *  page beside its whole read (`listall_spans` in `packages/dispatch/e2e/acceptance/lib.sh`). */
+ *  sends. */
 export const advancesIssuePage = (listing: AdvancesListing, open: boolean) =>
   api.listIssuePage({ ...advancesIssuesParams(listing, open), limit: ISSUE_PAGE_ROWS, offset: 0 });
 
 /** Every issue of an advances listing, closed ones included, in one whole read
  *  (`GET /api/v1/issues?advances=<id>`): what an issues table action checks itself against
- *  (`listAll`, `issues-table-actions.ts`). The lab's check c-paged-page imports it to time it
- *  where the app calls it, and holds that it sends exactly that one request (`listall_spans` and
- *  `listall_check` in `e2e/acceptance/lib.sh`). */
+ *  (`listAll`, `issues-table-actions.ts`). */
 export const everyAdvancesIssue = (listing: AdvancesListing) =>
   api.listIssues(advancesIssuesParams(listing));
 
@@ -640,16 +672,14 @@ const GITHUB = {
 /** The body each delivery view's kind is answered with: the GET route's it mirrors. */
 interface DeliveryLiveBodies {
   readonly timeline: DeliveryTimelineWithMeasures;
-  readonly measures: DeliveryMeasuresResponse;
-  readonly pipeline: DeliveryPipelineResponse;
   /** One issue's Legion state, `GET /api/v1/issues/{key}/legion`'s body: not a delivery view,
    *  but served by the same hub, so `api/legion-issue.ts` subscribes it through `subscribeLive`. */
   readonly legion_issue: LegionIssueResponse;
 }
 
 /** The live view's answer, which is the body of the GET route its kind mirrors. Only the views
- *  this page subscribes — timeline, measures and pipeline — are keyed here; the socket serves
- *  other kinds this page does not read. */
+ *  the app subscribes — the timeline and an issue's Legion state — are keyed here; the socket
+ *  serves other kinds the app does not read. */
 function subscribeLive<K extends keyof DeliveryLiveBodies>(
   context: QueryFunctionContext,
   view: DeliveryLiveView & { readonly kind: K }
@@ -675,30 +705,12 @@ export const deliveryTimelineQuery = (view: DeliveryLiveView & { kind: "timeline
     queryFn: (context) => subscribeLive(context, view),
   });
 
-/** The measures panel's own read for a brushed window, live, under `["delivery"]` beside the
- *  timeline and by the same search and facets. */
-export const deliveryMeasuresQuery = (view: DeliveryLiveView & { kind: "measures" }) =>
-  queryOptions({
-    ...LIVE,
-    placeholderData: keepPreviousData,
-    queryKey: ["delivery", "measures", view],
-    queryFn: (context) => subscribeLive(context, view),
-  });
-
 /** One deploy-repository run with every job it ran, read by GET. A live delta that changes the
  *  run invalidates this key, so an open drill-down reads it again. */
 export const deliveryRunQuery = (id: number) =>
   queryOptions({
     queryKey: ["delivery", "run", id],
     queryFn: () => api.getDeliveryRun(id),
-  });
-
-/** The Pipeline page, live, by `at` so a pinned day is its own subscription. */
-export const deliveryPipelineQuery = (view: DeliveryLiveView & { kind: "pipeline" }) =>
-  queryOptions({
-    ...LIVE,
-    queryKey: ["delivery", "pipeline", view],
-    queryFn: (context) => subscribeLive(context, view),
   });
 
 /** The delivery timeline's configuration record, or `null` until someone sets it: the Settings

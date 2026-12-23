@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -85,9 +84,6 @@ func hookCount(hook Hook, counts map[string]int) int {
 // hears the words for its round before the return starts its next run. A row naming no claim
 // goes to the role's own token (record.ClaimOrOwn). A firing that reaches no role writes nothing.
 //
-// A hook names deployment roles. A role the plan defines takes none of the deployment's settings
-// for that name (plan.Overrides), including a hook's prompt, so the firing passes it over.
-//
 // Whether a role has a session is not read here. A role that has run no phase holds no topic, and
 // the outbox's row for it waits an hour for a session to hold the role (internal/daemon's
 // publishKeptToRole), holding no pod while the role has no claim (internal/store's
@@ -112,7 +108,7 @@ func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, s TaskScope, hook Hook
 		if slices.Contains(prompted, string(role)) {
 			continue
 		}
-		if !taskWorks(s.walk, role) || plan.Overrides(string(role), s.walk.planRole(string(role)) != nil) {
+		if !taskWorks(s.walk, role) {
 			continue
 		}
 		prompted = append(prompted, string(role))

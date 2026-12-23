@@ -13,6 +13,7 @@ go_library(
 
 go_analysis_test(
     name = "specgraphimports_test",
+    size = "small",
     srcs = ["specgraphimports_test.go"],
     data = glob(["testdata/**"]),
     deps = [

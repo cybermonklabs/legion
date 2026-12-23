@@ -17,12 +17,6 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/results"
 )
 
-// The daily reading (.github/workflows/ci-test-daily.yaml) reads seven daily intervals, each
-// [until-24h, until), the newest ending at the reading's cutoff. A row is published when its
-// original leg artifact was, as GitHub's API lists that artifact: a report that republishes an
-// earlier leg never makes its rows newer. A failure counts when it was published in the last hours
-// before the cutoff, 24 by default; a pass counts when it was published in the last days, 7 by
-// default. A row read in one interval may be older than it, and counts at its own age.
 const (
 	readingDays   = 7
 	infraMinimum  = 10
@@ -35,15 +29,12 @@ const (
 	workflowCI    = ".github/workflows/ci.yaml"
 )
 
-// window is how far back a reading counts failures, in hours, and passes, in days.
 type window struct{ hours, days int }
 
 var dailyWindow = window{hours: 24, days: readingDays}
 
-// published is when the row's original leg artifact was published.
 func published(r sourceRow) time.Time { return r.Artifact.CreatedAt }
 
-// witness is one whole test action (one attempt of one shard and run), with its whole identity.
 type witness struct {
 	RunID              int64             `json:"run_id"`
 	RunAttempt         int               `json:"run_attempt"`
@@ -82,8 +73,6 @@ func witnessOf(r sourceRow) witness {
 		Start: r.Start, DurationMillis: r.DurationMillis, Cases: r.Cases}
 }
 
-// flakyTest is one name of flaky-tests.json: a target, or one case of it, that failed at a key in
-// the newest interval and passed at that key in the seven.
 type flakyTest struct {
 	Target   string           `json:"target"`
 	InputKey string           `json:"input_key"`
@@ -103,7 +92,6 @@ type flakyOutput struct {
 	Tests      []flakyTest `json:"tests"`
 }
 
-// confirmedEntry is one target and key of main-confirmed.json.
 type confirmedEntry struct {
 	Target      string           `json:"target"`
 	InputKey    string           `json:"input_key"`
@@ -116,7 +104,6 @@ type confirmedEntry struct {
 	EvidenceEnd time.Time        `json:"evidence_end"`
 }
 
-// confirmedCase is one case confirmation of main-confirmed.json: it confirms that case alone.
 type confirmedCase struct {
 	Target      string         `json:"target"`
 	InputKey    string         `json:"input_key"`
@@ -141,7 +128,6 @@ type confirmedOutput struct {
 	Cases       []confirmedCase  `json:"case_confirmations"`
 }
 
-// analysis is what a reading publishes.
 type analysis struct {
 	Flaky     flakyOutput
 	Confirmed confirmedOutput
@@ -157,10 +143,6 @@ type caseKey struct {
 	id results.CaseID
 }
 
-// rowKey is a row's original source identity: its GitHub run and run_attempt, the job that ran it,
-// its Bazel invocation and its whole result id (label, configuration, run, shard and Bazel's
-// attempt). A report and its leg's original, or two days' collections, can hold the same row; the
-// 7-day join keeps one copy of each.
 type rowKey struct {
 	run     int64
 	attempt int
@@ -173,15 +155,10 @@ func keyOf(r sourceRow) rowKey {
 	return rowKey{r.Run.ID, r.Run.Attempt, r.Job.ID, r.Invocation.UUID, r.Result}
 }
 
-// infrastructure says the row's invocation ran at least 10 test actions and more than 80% of them
-// failed: its failures are no witness.
 func infrastructure(r sourceRow) bool {
 	return r.Invocation.Executed >= infraMinimum && r.Invocation.Failed*5 > r.Invocation.Executed*4
 }
 
-// analyzeCollection joins the collection's rows over the window. Only executed rows of runs whose
-// head is in the repository, holding a whole key and a whole action's status, are failures or
-// passes. Each of the window's days must be an interval of the collection, and complete.
 func analyzeCollection(c collection, w window) analysis {
 	a := analysis{Unread: []unreadSource{}}
 	windowStart := c.Until.Add(-time.Duration(w.days) * 24 * time.Hour)
@@ -190,8 +167,6 @@ func analyzeCollection(c collection, w window) analysis {
 	for _, iv := range c.Intervals {
 		have[stamp(iv.Record.Until)] = iv
 	}
-	// fresh says the row at the same place of all was published after failedSince, where failures
-	// count.
 	var all []sourceRow
 	var fresh []bool
 	seen := map[rowKey]bool{}
@@ -211,7 +186,6 @@ func analyzeCollection(c collection, w window) analysis {
 		for _, r := range iv.Rows {
 			key := keyOf(r)
 			at := published(r)
-			// A diagnosis reads its named runs whenever they published.
 			inWindow := c.Diagnostic || (!at.Before(windowStart) && at.Before(c.Until))
 			if seen[key] || !inWindow {
 				continue
@@ -326,7 +300,6 @@ func links(rows []sourceRow) []string {
 	return slices.Compact(out)
 }
 
-// pairedCases are the cases that failed in one of the rows fs and passed in one of ps.
 func pairedCases(fs, ps []sourceRow) []results.CaseID {
 	failed, passed := map[results.CaseID]bool{}, map[results.CaseID]bool{}
 	for _, r := range fs {
@@ -355,7 +328,6 @@ func pairedCases(fs, ps []sourceRow) []results.CaseID {
 	return out
 }
 
-// keyRow is the earliest row that binds the key to main, and its commit.
 func keyRow(rows []sourceRow) (sourceRow, bool) {
 	if len(rows) == 0 {
 		return sourceRow{}, false
@@ -377,7 +349,6 @@ func witnesses(rows []sourceRow) []witness {
 	return out
 }
 
-// evidence is the runs of the witnesses and the key row, and the latest end among them.
 func evidence(key sourceRow, groups ...[]sourceRow) ([]int64, time.Time) {
 	runs := []int64{key.Run.ID}
 	end := key.End()
@@ -393,8 +364,6 @@ func evidence(key sourceRow, groups ...[]sourceRow) ([]int64, time.Time) {
 	return slices.Compact(runs), end
 }
 
-// confirm makes an entry of the target and key: K is main's key, and whole actions at K failed,
-// outside an infrastructure fault, and passed.
 func confirm(tk targetKey, fs, ps, keys []sourceRow) (confirmedEntry, bool) {
 	key, ok := keyRow(keys)
 	if !ok {
@@ -413,8 +382,6 @@ func confirm(tk targetKey, fs, ps, keys []sourceRow) (confirmedEntry, bool) {
 		Failed: witnesses(fs), Passed: witnesses(ps), Cases: cases, Runs: runs, EvidenceEnd: end}, true
 }
 
-// confirmCase makes a case confirmation: K is main's key, and the case failed in an executed
-// action at K outside an infrastructure fault and passed in one.
 func confirmCase(ck caseKey, fs, ps, keys []sourceRow) (confirmedCase, bool) {
 	key, ok := keyRow(keys)
 	if !ok {
@@ -429,7 +396,6 @@ func confirmCase(ck caseKey, fs, ps, keys []sourceRow) (confirmedCase, bool) {
 		Failed: witnesses(fs), Passed: witnesses(ps), Runs: runs, EvidenceEnd: end}, true
 }
 
-// addProblems marks the analysis incomplete, naming why.
 func (a *analysis) addProblems(problems ...string) {
 	if len(problems) == 0 {
 		return
@@ -438,10 +404,6 @@ func (a *analysis) addProblems(problems ...string) {
 	a.Complete, a.Flaky.Complete, a.Confirmed.Complete = false, false, false
 }
 
-// readingManifest is the reading's manifest.json. ListingDisorderSeconds is the largest disorder
-// any interval's name listings saw (github.NamedListing), which github.ListingDisorderLimit holds
-// a complete interval to. FirstRate is the reading token's hourly limit and what remained of it,
-// from GitHub's first answer to the collection.
 type readingManifest struct {
 	Schema                 int              `json:"schema"`
 	Repository             string           `json:"repository"`
@@ -460,8 +422,6 @@ type readingManifest struct {
 	Readings               []gh.RateReading `json:"rate_readings"`
 }
 
-// collectionDirOf is the collection directory of an input: the input itself, or the collection/
-// of a reading's artifact.
 func collectionDirOf(input string) string {
 	if _, err := os.Stat(filepath.Join(input, collectionFile)); err != nil {
 		if _, err := os.Stat(filepath.Join(input, collectionDir, collectionFile)); err == nil {
@@ -471,9 +431,6 @@ func collectionDirOf(input string) string {
 	return input
 }
 
-// addPrior adds to c each whole, complete interval of a prior reading's collection that c does
-// not hold, in its window and before its cutoff: a prior reading never stands for the new
-// interval, which c must have read itself.
 func addPrior(c *collection, dir string) error {
 	prior, _, err := loadCollection(collectionDirOf(dir))
 	if err != nil {
@@ -496,16 +453,6 @@ func addPrior(c *collection, dir string) error {
 	return nil
 }
 
-// analyzeCommand is `analyze --input <collection> [--input <prior reading>]... [--cutoff <UTC>]
-// [--hours 24] [--days 7] --out <dir>`, and `analyze --incomplete [--run <id>] [--cutoff <UTC>]
-// [--input <dir>]... --out <dir>`. It writes flaky-tests.json, main-confirmed.json, unread.json,
-// manifest.json and summary.md.
-//
-// The strict reading refuses, writing nothing, a collection whose cutoff is not the expected one
-// (--cutoff, else the start of the current UTC day), or whose new interval, catalogs or cutoff
-// disagree (collectionFaults); it exits 1 after writing when the reading is incomplete. The
-// incomplete mode publishes what a stopped reading has: the valid intervals, every catalog source
-// neither read nor unread named unread, and an unknown discovery named; it always exits 1.
 func analyzeCommand(args []string) (int, error) {
 	flags := flag.NewFlagSet("analyze", flag.ContinueOnError)
 	var inputs stringValues
@@ -603,9 +550,6 @@ func analyzeCommand(args []string) (int, error) {
 	return 0, nil
 }
 
-// loadAvailable reads what a stopped reading left: its collection where one is readable, else the
-// cutoff alone. It keeps each interval that is whole, names each catalog source neither read nor
-// unread unread, and names what is unknown.
 func loadAvailable(inputs []string, cutoff string) (collection, collectionRecord, []string) {
 	var problems []string
 	rec := collectionRecord{Repository: os.Getenv("GITHUB_REPOSITORY")}
@@ -660,7 +604,6 @@ func loadAvailable(inputs []string, cutoff string) (collection, collectionRecord
 	return c, rec, problems
 }
 
-// summarize is the job summary: the names, each with its links, and what the reading did not read.
 func summarize(c collection, a analysis) string {
 	var b strings.Builder
 	state := "complete"

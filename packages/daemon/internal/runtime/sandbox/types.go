@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -70,6 +71,8 @@ type SandboxConfig struct {
 	// microVM (AnyMicroVM), which every project whose controller's pod runs in one has: its type is
 	// microvm.
 	MicroVM *MicroVM
+	// Virtual is runtime.kubernetes.sandbox.virtual; nil when the configuration names none.
+	Virtual *Virtual
 }
 
 // MicroVM is runtime.kubernetes.sandbox.microvm: the GKE ComputeClass whose nodes run the microVM
@@ -100,6 +103,30 @@ type MicroVM struct {
 // exchanges for a Google one (workloadIdentityVolumes), and the cluster's identity provider.
 type MetadataEndpoint struct {
 	WorkloadPool, IdentityProvider string
+}
+
+// Virtual is runtime.kubernetes.sandbox.virtual: which microVM issue pods mount a virtual
+// workspace (VirtualWorkspace), the size of each such pod's raw block device, which the microVM
+// block's StorageClass provisions, whether its lower layer lists each directory on its first
+// lookup rather than the whole tree when it mounts, and the git cache's base URL its vws sidecar
+// and workspace-init read the repository from (DefaultGitCache unless the block names another).
+type Virtual struct {
+	Issues, Repositories []string
+	DiskSize             resource.Quantity
+	LazyListing          bool
+	GitCache             string
+}
+
+// VirtualWorkspace reports whether issue's pod, of repository repo, mounts a virtual workspace:
+// the block names the issue's exact key or the repository in any case, and the pod runs in a
+// microVM (Of), the one sandbox whose kernel the vws sidecar can mount in.
+func (c SandboxConfig) VirtualWorkspace(issue, repo string) bool {
+	v := c.Virtual
+	if v == nil || c.Of(issue) != SandboxMicroVM {
+		return false
+	}
+	return slices.Contains(v.Issues, issue) ||
+		slices.ContainsFunc(v.Repositories, func(named string) bool { return strings.EqualFold(named, repo) })
 }
 
 // Of is the sandbox issue's pod runs in: Type, or the other one when CanaryIssues names the
@@ -291,13 +318,10 @@ type Options struct {
 	ControllerSlackChannels []string
 	// Pod is the operator's pod configuration, added to every worker pod and to the probe pod.
 	Pod Pod
-	// RoleApps is the reader of a role's App (the daemon's roleApps): Deployed is each role the
-	// deployment defines in its settings (`roles`) with the GitHub App it acts as, and Plan reads a
-	// role the plan in force of an issue defines, which acts as the App of its type there. The
-	// runtime reads a pod's Apps over Deployed (podAppRoles) in its drift check (movedGhDirs), and
-	// the App of a slot's role on its issue over both (namesApp), and the daemon builds the
-	// runtime's bundle source over the same reader (internal/daemon's sandboxRuntime,
-	// appauth.GitHubBundles). A nil Deployed is a deployment that defines no role.
+	// RoleApps is the reader of a role's App (the daemon's roleApps): Plan reads a role the plan in
+	// force of an issue defines, which acts as the App of its type there. The runtime reads the App
+	// of a slot's role on its issue over it (namesApp), and the daemon builds the runtime's bundle
+	// source over the same reader (internal/daemon's sandboxRuntime, appauth.GitHubBundles).
 	RoleApps appauth.RoleApps
 	// RoleConfigFiles is the operator's `role_config_files`: absolute paths of Oh My Pi settings
 	// overlays a role alone names in PI_CONFIG_FILES, by role, after the operator's own (Pod.Env's

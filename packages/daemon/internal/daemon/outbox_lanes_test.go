@@ -147,7 +147,7 @@ func (g *gatedPublisher) Publish(ctx context.Context, topic, message string, pay
 	return g.holderPublisher.Publish(ctx, topic, message, payload, key)
 }
 
-func (g *gatedPublisher) PublishKept(ctx context.Context, topic, message string, payload any, key string) (bool, error) {
+func (g *gatedPublisher) PublishKept(ctx context.Context, topic, message string, payload any, key string) (bool, string, error) {
 	g.gate.enter()
 	return g.holderPublisher.PublishKept(ctx, topic, message, payload, key)
 }

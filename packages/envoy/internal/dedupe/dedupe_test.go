@@ -31,7 +31,7 @@ func (c *testClock) Advance(d time.Duration) {
 
 func TestCache_ClearRemovesRecordedDelivery(t *testing.T) {
 	clock := newTestClock()
-	c := NewWithClock(10*time.Minute, clock.Now)
+	c := NewWithClock[string](10*time.Minute, clock.Now)
 	defer c.Stop()
 
 	c.Record("key-1", "ses-A")
@@ -47,7 +47,7 @@ func TestCache_ClearRemovesRecordedDelivery(t *testing.T) {
 // after the TTL.
 func TestCache_ForwardNamesTheNewestStoredCopyOfARequest(t *testing.T) {
 	clock := newTestClock()
-	c := NewWithClock(10*time.Minute, clock.Now)
+	c := NewWithClock[string](10*time.Minute, clock.Now)
 	defer c.Stop()
 
 	c.RecordStored("key-1", "ses-A", 5)
@@ -73,7 +73,7 @@ func TestCache_ForwardNamesTheNewestStoredCopyOfARequest(t *testing.T) {
 func TestCache_NotSeenAtExactTTLBoundary(t *testing.T) {
 	clock := newTestClock()
 	ttl := 10 * time.Minute
-	c := NewWithClock(ttl, clock.Now)
+	c := NewWithClock[string](ttl, clock.Now)
 	defer c.Stop()
 
 	c.Record("key-1", "ses-A")
@@ -94,7 +94,7 @@ func TestCache_NotSeenAtExactTTLBoundary(t *testing.T) {
 func TestCache_RecordOnlyAfterSuccess(t *testing.T) {
 	// Verify that Seen alone never records — only Record does.
 	clock := newTestClock()
-	c := NewWithClock(10*time.Minute, clock.Now)
+	c := NewWithClock[string](10*time.Minute, clock.Now)
 	defer c.Stop()
 
 	// Multiple Seen calls without Record
@@ -107,7 +107,7 @@ func TestCache_RecordOnlyAfterSuccess(t *testing.T) {
 }
 
 func TestCache_ConcurrentAccess(t *testing.T) {
-	c := New(10 * time.Minute)
+	c := New[string](10 * time.Minute)
 	defer c.Stop()
 
 	var wg sync.WaitGroup
@@ -134,7 +134,7 @@ func TestCache_ConcurrentAccess(t *testing.T) {
 func TestCache_BackgroundCleanup(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const ttl = time.Minute
-		c := New(ttl)
+		c := New[string](ttl)
 		defer c.Stop()
 		c.Record("old", "ses-A")
 
@@ -159,7 +159,7 @@ func TestCache_BackgroundCleanup(t *testing.T) {
 
 func TestCache_Len(t *testing.T) {
 	clock := newTestClock()
-	c := NewWithClock(10*time.Minute, clock.Now)
+	c := NewWithClock[string](10*time.Minute, clock.Now)
 	defer c.Stop()
 
 	if c.Len() != 0 {
@@ -180,7 +180,7 @@ func TestCache_Len(t *testing.T) {
 // are skipped even when the first attempt timed out (slow-204 case).
 func TestCache_PreDeliveryAttemptDedupe(t *testing.T) {
 	clock := newTestClock()
-	attempts := NewWithClock(5*time.Minute, clock.Now)
+	attempts := NewWithClock[string](5*time.Minute, clock.Now)
 	defer attempts.Stop()
 
 	dedupeKey := "publish.abc123"

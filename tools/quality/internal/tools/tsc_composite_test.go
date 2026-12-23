@@ -9,21 +9,7 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
-// The captures these tests read (tscCaptured) were made in a scratch composite project: an
-// options-only tsconfig.base.json that the others extend; a solution tsconfig.json of
-// `"files": []` that references web/tsconfig.app.json, web/tsconfig.test.json,
-// web/tsconfig.scripts.json and the directory e2e; four composite programs that write declarations
-// only, under .tsbuild/: web/tsconfig.app.json over web/src/**/*.ts but the tests,
-// web/tsconfig.test.json over web/src/**/*.test.ts, referencing ./tsconfig.app.json and
-// ./tsconfig.scripts.json, web/tsconfig.scripts.json over web/scripts, referencing
-// ./tsconfig.app.json, and e2e/tsconfig.json, referencing the three under ../web; and a plain
-// program, plain/tsconfig.json over plain/src. web/src/values.test.ts imports ./values, an app
-// file.
-
 func TestTscShowConfigReadsCompositeAndReferences(t *testing.T) {
-	// showconfig-composite.json.out: e2e/tsconfig.json; exit 0. Its references are written
-	// relative to e2e/, and each is read as a path from the repository root, wherever the program
-	// sits.
 	shown := tscCaptured(t, "showconfig-composite.json.out")
 	for program, references := range map[string][]string{
 		"e2e/tsconfig.json": {"web/tsconfig.app.json", "web/tsconfig.test.json", "web/tsconfig.scripts.json"},
@@ -39,8 +25,6 @@ func TestTscShowConfigReadsCompositeAndReferences(t *testing.T) {
 			t.Fatalf("tscConfigParse(%s) = %+v, want %+v", program, got, want)
 		}
 	}
-	// showconfig-plain.json.out: plain/tsconfig.json, which is not composite and references
-	// nothing; exit 0.
 	got, err := tscConfigParse("plain/tsconfig.json", tscCaptured(t, "showconfig-plain.json.out"))
 	if err != nil {
 		t.Fatal(err)
@@ -48,15 +32,12 @@ func TestTscShowConfigReadsCompositeAndReferences(t *testing.T) {
 	if want := (tscConfig{}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("tscConfigParse(plain/tsconfig.json) = %+v, want %+v", got, want)
 	}
-	// A capture cut short is refused, not read as a program with fewer references.
 	if _, err := tscConfigParse("e2e/tsconfig.json", shown[:len(shown)/2]); err == nil {
 		t.Fatal("tscConfigParse read half of a --showConfig capture")
 	}
 }
 
 func TestTscSolutionProgramIsNotRun(t *testing.T) {
-	// showconfig-solution.json.out: tsconfig.json, `"files": []` with the four references, e2e's
-	// by its directory; exit 0.
 	solution, err := tscConfigParse("tsconfig.json", tscCaptured(t, "showconfig-solution.json.out"))
 	if err != nil {
 		t.Fatal(err)
@@ -77,8 +58,6 @@ func TestTscSolutionProgramIsNotRun(t *testing.T) {
 	if got := tscChecked(programs, configs); !reflect.DeepEqual(got, []string{"e2e/tsconfig.json"}) {
 		t.Fatalf("tscChecked = %v, want e2e/tsconfig.json alone: the solution is listed by nothing", got)
 	}
-	// The solution is not checked, and nothing is built or cleaned for it: what is built is what
-	// e2e/tsconfig.json references.
 	steps := tscStepsFor(programs, configs)
 	if want := []string{"web/tsconfig.app.json", "web/tsconfig.scripts.json", "web/tsconfig.test.json"}; !reflect.DeepEqual(steps.Build, want) {
 		t.Fatalf("build %v, want %v", steps.Build, want)
@@ -92,8 +71,6 @@ func TestTscSolutionProgramIsNotRun(t *testing.T) {
 }
 
 func TestTscSelectionAddsTheProgramsThatReferenceASelectedOne(t *testing.T) {
-	// A chain in which each program references only the one before it, a solution over all of
-	// them (showconfig-solution.json.out), and a program outside the chain.
 	solution, err := tscConfigParse("tsconfig.json", tscCaptured(t, "showconfig-solution.json.out"))
 	if err != nil {
 		t.Fatal(err)
@@ -121,8 +98,6 @@ func TestTscSelectionAddsTheProgramsThatReferenceASelectedOne(t *testing.T) {
 }
 
 func TestTscTS6379IsUnreadable(t *testing.T) {
-	// ts6379.out: web/tsconfig.test.json checked with --incremental false, which tsc refuses for a
-	// composite program; exit 2.
 	_, err := tscParse(output{Stdout: tscCaptured(t, "ts6379.out"), Exit: 2})
 	var u *run.Unreadable
 	if !errors.As(err, &u) || !strings.Contains(u.Reason, "TS6379") || !strings.Contains(u.Reason, "web/tsconfig.test.json") {
@@ -131,9 +106,6 @@ func TestTscTS6379IsUnreadable(t *testing.T) {
 }
 
 func TestTscTS6305IsUnreadable(t *testing.T) {
-	// ts6305.out: web/tsconfig.test.json checked without --incremental false before
-	// web/tsconfig.app.json was built, so the import of ./values in web/src/values.test.ts reads
-	// no declaration; exit 2.
 	_, err := tscParse(output{Stdout: tscCaptured(t, "ts6305.out"), Exit: 2})
 	var u *run.Unreadable
 	if !errors.As(err, &u) || !strings.Contains(u.Reason, "TS6305") || !strings.Contains(u.Reason, "web/src/values.test.ts") {

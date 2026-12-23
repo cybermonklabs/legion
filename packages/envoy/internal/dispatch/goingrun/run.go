@@ -63,7 +63,6 @@ type Run struct {
 	Conversation string     `json:"conversation"`
 	Continues    *string    `json:"continues"`
 	Words        string     `json:"words"`
-	Context      *Context   `json:"context"`
 	Level        string     `json:"level" enum:"fast,standard,deep"`
 	Mode         string     `json:"mode" enum:"ask,auto_review"`
 	Line         *string    `json:"line" enum:"ask,do,file"`
@@ -174,22 +173,32 @@ func Read(ctx context.Context, q store.Queryer, id, login string) (Run, error) {
 	return scanRun(q.QueryRow(ctx, `select `+runColumns+` from going_runs r where `+visibleRun, id, login, kept.Seconds()))
 }
 
-const runColumns = `r.id::text, coalesce(r.conversation_id, r.id)::text, r.continues::text, r.words, r.context,
+// ReadContext returns saved hints for the model-input resolver, not for a run response.
+func ReadContext(ctx context.Context, q store.Queryer, id, login string) (*Context, error) {
+	var chip []byte
+	if err := q.QueryRow(ctx, `select r.context from going_runs r where `+visibleRun, id, login, kept.Seconds()).Scan(&chip); err != nil {
+		return nil, err
+	}
+	var hints *Context
+	if chip != nil {
+		if err := json.Unmarshal(chip, &hints); err != nil {
+			return nil, fmt.Errorf("decode run context: %w", err)
+		}
+	}
+	return hints, nil
+}
+
+const runColumns = `r.id::text, coalesce(r.conversation_id, r.id)::text, r.continues::text, r.words,
 	coalesce(r.level, 'standard'), coalesce(r.mode, 'ask'), r.line, r.state, r.stop_reason,
 	r.issues, r.budget_used, r.created_at, r.first_step_at, r.first_text_at, r.finished_at`
 
 func scanRun(row pgx.Row, extra ...any) (Run, error) {
 	var run Run
-	var chip, used []byte
-	if err := row.Scan(append([]any{&run.ID, &run.Conversation, &run.Continues, &run.Words, &chip, &run.Level, &run.Mode,
+	var used []byte
+	if err := row.Scan(append([]any{&run.ID, &run.Conversation, &run.Continues, &run.Words, &run.Level, &run.Mode,
 		&run.Line, &run.State, &run.StopReason, &run.Issues, &used, &run.CreatedAt, &run.FirstStepAt, &run.FirstTextAt,
 		&run.FinishedAt}, extra...)...); err != nil {
 		return Run{}, err
-	}
-	if chip != nil {
-		if err := json.Unmarshal(chip, &run.Context); err != nil {
-			return Run{}, fmt.Errorf("decode run context: %w", err)
-		}
 	}
 	if err := json.Unmarshal(used, &run.Used); err != nil {
 		return Run{}, fmt.Errorf("decode what the run spent: %w", err)

@@ -47,7 +47,6 @@ type Census struct {
 	Sees   []string
 }
 
-// newAnalyzer is the rule over census.
 func newAnalyzer(census Census) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name:     "decisionblock",
@@ -63,17 +62,12 @@ type Exemption struct {
 	Route, Reason string
 }
 
-// askExemption is why Exempt leaves the ask creates unrefused: an ask's own question, its options
-// and its answers are left alone.
 const askExemption = "an ask's question and options are held by validateAskWording, and an ask block in an ask is left alone, as an ask's own wording is"
 
-// askEditExemption is why Exempt leaves the ask edits unrefused.
 const askEditExemption = "an edit's question and options are held by validateAskWording against the ask as it will be stored, and an ask block in an ask is left alone, as an ask's own wording is"
 
-// reviewExemption is why Exempt leaves the review routes unrefused.
 const reviewExemption = "while an approval request is open this route answers it, closing the ask with answerTransition, and the decision that leaves an ask's own wording alone leaves an answer's text alone too; the same reason text reaches artifact_reviews unchecked through POST /api/v1/asks/{id}/answer (ask_transitions.go), so refusing one side would be inconsistent rather than protective. An ask block written there still draws a card nobody can answer on the approval chip, which this issue does not close"
 
-// handoffExemption is why Exempt leaves both handoff writes unrefused.
 const handoffExemption = "the body is one JSON object, held to contracts.DispatchHandoffBodyMax and stored as sent with each CR LF and lone CR of its whitespace written as a line feed (handoffs.go); every reader is given its fields as JSON and none of it as Markdown, so no decision card is ever drawn from it"
 
 // Exempt names every keyed route whose request carries a person's prose that the rule leaves
@@ -91,8 +85,6 @@ const handoffExemption = "the body is one JSON object, held to contracts.Dispatc
 // route of the same writes is left alone for its /api/v1 route's reason.
 var Exempt = []Exemption{
 	{"POST /api/v1/issues/{key}/handoffs/{phase}", handoffExemption},
-	// Its /api/v2 route, the same write with the phase in the body
-	// (route_api_v2_issues_{key}_handoffs+post.go), for the same reason.
 	{"POST /api/v2/issues/{key}/handoffs", handoffExemption},
 	{"POST /api/v1/issues/{key}/asks", askExemption},
 	{"POST /api/v1/artifacts/{id}/asks", askExemption},
@@ -100,8 +92,6 @@ var Exempt = []Exemption{
 	{"POST /api/v1/asks/{id}/answer", "refusing a person's answer text would stop the one act this issue exists to protect; the text is held to contracts.DispatchEventBodyMax (ask_transitions.go)"},
 	{"POST /api/v1/asks/{id}/resolve", "a resolution's reason is a person's or a session's own wording on an ask that already reached a person"},
 	{"POST /api/v1/artifacts/{id}/reviews", reviewExemption},
-	// The review that names the version its caller read answers an open approval request as the
-	// route above does, so it is left alone for the same reason.
 	{"POST /api/v1/artifacts/{id}/versions/{number}/reviews", reviewExemption},
 	{"POST /api/v2/issues/{key}/asks", askExemption},
 	{"POST /api/v2/artifacts/{id}/asks", askExemption},
@@ -123,18 +113,13 @@ var Sees = []string{
 	"POST /api/v2/broadcasts",
 }
 
-// apiPackage is the package whose route table names the keyed routes and whose functions the walk
-// reads; itemblocksPackage declares the shared check.
 const (
 	apiPackage        = routes.APIPackage
 	itemblocksPackage = "github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 )
 
-// unionKinds are the body kinds whose request is each of the union's arms (apiRoute.Body.Arms).
 var unionKinds = []string{"bodyStateUnion", "bodyKindUnion"}
 
-// unreadFields are the fields of a route declaration the rule reads a route's key, its handler and
-// its request from.
 var unreadFields = []string{routes.FieldMethod, routes.FieldPattern, routes.FieldHandler, routes.FieldTestHook, routes.FieldVersions, routes.FieldOfINFRA979, routes.FieldNoRequestKey, routes.FieldBody, routes.FieldShape}
 
 func run(pass *analysis.Pass, census Census) error {
@@ -220,8 +205,6 @@ func run(pass *analysis.Pass, census Census) error {
 	return nil
 }
 
-// carriesBody reports whether a type the declaration's request may be carries a body string: each
-// arm of a state or kind union, and the request of any other body.
 func carriesBody(declaration *routes.Declaration, bodies []string) bool {
 	requests := []string{declaration.Request}
 	if slices.Contains(unionKinds, declaration.BodyKind) {
@@ -236,9 +219,6 @@ func carriesBody(declaration *routes.Declaration, bodies []string) bool {
 	})
 }
 
-// reachingTheCheck is each function of api that runs the check: one whose own body calls
-// blockBoundError over a call of itemblocks.Check, or that calls or hands a call a function of api
-// that does, through interfaces and variables as package program resolves a call.
 func reachingTheCheck(p *program.Program) map[*program.Func]bool {
 	reaches := map[*program.Func]bool{}
 	callers := map[*program.Func][]*program.Func{}

@@ -118,7 +118,6 @@ import (
 
 const usage = `usage: ci-report --dir <dir> --job <job> --report <file> --project <key> [--dispatch-cli <argv>]`
 
-// help is what -h prints after the usage, from a blank line on.
 const help = `
 
 ci-report writes one result to Dispatch, with <argv> result --project, for each check of the
@@ -137,11 +136,8 @@ Exit status:
      or a tree of spec files that it cannot read, that is over a bound of the spec set, or
      that the graph logic refuses`
 
-// prefix is the fixed text that starts every line the command prints but the usage and the JSON
-// lines.
 const prefix = "ci-report: "
 
-// checkLine is the JSON line printed for one check.
 type checkLine struct {
 	Check    string `json:"check"`
 	Test     string `json:"test"`
@@ -155,7 +151,6 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
-// run is the command with args, answering its exit status.
 func run(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("ci-report", flag.ContinueOnError)
 	dirFlag := flags.String("dir", "", "the directory of spec files")
@@ -203,7 +198,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	for _, p := range planned {
 		l := checkLine{Check: p.Check, Test: p.Test, Outcome: p.Outcome, Why: p.Why}
 		if specreport.Recorded(p.Outcome) {
-			code, id, why, stored := calls.record(p)
+			code, id, why, stored := calls.record(context.Background(), p)
 			l.Exit, l.ResultID = &code, id
 			if why != "" {
 				l.Why = why
@@ -227,16 +222,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// say writes one line through runnerlog.Say with the command's prefix.
 func say(w io.Writer, format string, args ...any) {
 	runnerlog.Say(w, prefix, format, args...)
 }
 
-// parse reads args into flags and answers whether the command goes on and, when it does not, its
-// exit status: 0 for -h, and 2 for a flag it does not take, an argument besides the flags or a
-// required flag left empty, each with one line naming the case, then the usage. The flag package
-// would print a parse error with the argument in it as it is, so parse prints nothing through it
-// and writes the error through runnerlog.Say.
 func parse(flags *flag.FlagSet, args []string, stderr io.Writer, required ...string) (int, bool) {
 	flags.SetOutput(io.Discard)
 	err := flags.Parse(args)
@@ -259,7 +248,6 @@ func parse(flags *flag.FlagSet, args []string, stderr io.Writer, required ...str
 	return 2, false
 }
 
-// headCommit is the commit `git rev-parse HEAD` names in the working directory.
 func headCommit() (string, error) {
 	out, err := runGit(nil, "rev-parse", "HEAD")
 	if err != nil {
@@ -272,12 +260,6 @@ func headCommit() (string, error) {
 	return commit, nil
 }
 
-// readTree reads the spec files of dir at commit (filesAt), and answers their tree and whether it
-// is one to report on: a tree that specgraph.Judge takes, or the empty tree of a directory that
-// the commit does not hold. It warns of each entry that is not a spec file, and writes each
-// problem of a refused tree, in Judge's order, and why it could not read one, on stderr. A set
-// over a bound of notes.CheckSet, or a file over the size bound, refuses the tree before Judge
-// reads any file.
 func readTree(stderr io.Writer, dir, commit string) (specgraph.Tree, bool) {
 	set, err := filesAt(dir, commit)
 	for _, entry := range set.Rejected {
@@ -286,8 +268,6 @@ func readTree(stderr io.Writer, dir, commit string) (specgraph.Tree, bool) {
 	var refused *notes.SizeRefusal
 	switch {
 	case errors.Is(err, notes.ErrNoDirectory):
-		// Git keeps no empty directory, so a commit with no spec file has no directory, and the
-		// importer reads a missing directory as the empty set: it has no check.
 		say(stderr, "%s: does not exist at %s, so it is read as the empty tree", dir, commit)
 		return specgraph.Tree{}, true
 	case errors.As(err, &refused):
@@ -311,9 +291,6 @@ func readTree(stderr io.Writer, dir, commit string) (specgraph.Tree, bool) {
 	return specgraph.Tree{}, false
 }
 
-// loadReport is the go test -json report at path, as specgraph.ReadGoTestJSON reads it. A report
-// that holds anything but events is an error, so an unreadable report never reads as a run of no
-// tests.
 func loadReport(path string) ([]specgraph.TestOutcome, error) {
 	report, err := os.Open(path)
 	if err != nil {
@@ -327,30 +304,12 @@ func loadReport(path string) ([]specgraph.TestOutcome, error) {
 	return ran, nil
 }
 
-// callBound is how long one call of the dispatch command may run: 15 s over the command's own one
-// bound, within which it ends every call it makes, answered or not (contracts.SpecCheckResultBound,
-// 60 s, generated from SPEC_CHECK_RESULT_BOUND_MS in packages/contracts, which is RESULT_BOUND's
-// totalMs in packages/envoy-client/src/dispatch-commands/job-result.ts). A call still running then
-// is ended, so a command that hangs holds the step no longer than this, and every later check
-// still gets its call and its line. callBound is written from the command's bound, so it stays
-// over it when that bound changes. The 15 s is the time the command takes to start and to end
-// after its bound, and nothing holds it: a larger value ends a hung call later.
 const callBound = contracts.SpecCheckResultBound + 15*time.Second
 
-// callWaitDelay is how long the reporter waits for the command's output to close once the command
-// has exited or was ended at callBound: a process it started can hold the output open
-// (exec.Cmd.WaitDelay).
 const callWaitDelay = 5 * time.Second
 
-// oidcRequest names the variables of GitHub's OIDC token request. `agent-secrets result-grant`
-// gives its command neither (oidcRequestVars in packages/envoy/cmd/cipher), so under the action
-// the reporter gets neither; the reporter drops them too, so the dispatch command gets neither
-// whatever runs the reporter. The command writes with DISPATCH_URL and DISPATCH_RESULTS_TOKEN and
-// reads neither of these (packages/envoy-client/src/dispatch-config.ts), and without them it
-// cannot ask GitHub for the job's token.
 var oidcRequest = []string{"ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN"}
 
-// callEnv is environ, the reporter's environment, without the variables oidcRequest names.
 func callEnv(environ []string) []string {
 	return slices.DeleteFunc(slices.Clone(environ), func(variable string) bool {
 		name, _, _ := strings.Cut(variable, "=")
@@ -358,9 +317,6 @@ func callEnv(environ []string) []string {
 	})
 }
 
-// caller runs the dispatch command cli once for each check, for project at commit, with env as its
-// environment, ending a call that runs past bound and waiting at most waitDelay for its output to
-// close after that or after the command exits.
 type caller struct {
 	cli             []string
 	project, commit string
@@ -369,24 +325,8 @@ type caller struct {
 	waitDelay       time.Duration
 }
 
-// record runs the dispatch command once for the check of p, and answers its exit status, the
-// id of the stored result, what its line says of the call, and whether the call stored the
-// result. A refused call stored nothing, and its words are what it wrote on both streams, its
-// warnings on standard error first (printed): Dispatch's refusal on standard output, and the
-// airlock proxy's as the said of its airlock_refused line (airlockRefusal; `airlockRefused` in
-// packages/envoy-client/src/dispatch-commands/job-result.ts). A write whose outcome is unknown,
-// {"write_outcome_unknown":"<code>"}, is a failed call that names the code, whatever the exit
-// status: it may be stored, and a second run of the step is safe, since Dispatch keeps each
-// result. A call that the airlock refused with grantNotLive, the code of its airlock_refused
-// line, says so first (grantEnded), and so does a write whose outcome grantNotLive left unknown
-// (grantEndedWhileOut); a write whose outcome a refused tunnel left unknown names both statuses
-// of that refusal (tunnelRefusedWhileOut). A call that runs past c.bound is ended with exit -1,
-// and it is a failed call whose outcome is unknown, since the write may have gone out. Of a call
-// that stored its result it reads only the stored row's id, and it never prints the rest. A write
-// that landed with its answer lost, {"landed_without_answer":"<code>"} with exit 0, stored the
-// result, and its id is unknown.
-func (c caller) record(p specreport.Planned) (code int, id, why string, stored bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), c.bound)
+func (c caller) record(ctx context.Context, p specreport.Planned) (code int, id, why string, stored bool) {
+	ctx, cancel := context.WithTimeout(ctx, c.bound)
 	defer cancel()
 	args := append(slices.Clone(c.cli[1:]), "result", "--project", c.project, "--check", p.Check, "--verdict", p.Outcome,
 		"--commit", c.commit, "--observed-file", "-")
@@ -408,9 +348,6 @@ func (c caller) record(p specreport.Planned) (code int, id, why string, stored b
 		return -1, "", err.Error(), false
 	}
 	code = cmd.ProcessState.ExitCode()
-	// The command's first line on standard output: a stored row, a landed write, a write whose
-	// outcome is unknown, or the airlock's refusal; Dispatch's refusal is "<CODE>: <message>",
-	// which is no JSON.
 	var line struct {
 		ID      string          `json:"id"`
 		Landed  string          `json:"landed_without_answer"`
@@ -420,8 +357,6 @@ func (c caller) record(p specreport.Planned) (code int, id, why string, stored b
 	decoded := json.NewDecoder(bytes.NewReader(stdout.Bytes())).Decode(&line) == nil
 	switch {
 	case decoded && line.Unknown != "":
-		// The write went out and no answer of Dispatch's said whether it stored the result (a 2xx
-		// that names no key back among them): it may be stored, and it is never read as stored.
 		switch line.Unknown {
 		case grantNotLive:
 			return code, "", grantEndedWhileOut, false
@@ -450,22 +385,14 @@ func (c caller) record(p specreport.Planned) (code int, id, why string, stored b
 	return 0, "", "the dispatch command exited 0 and printed no stored result with an id", false
 }
 
-// printed is what the command printed on both streams, its warnings on standard error first.
 func printed(stderr, stdout string) string {
 	return strings.TrimSpace(strings.TrimSpace(stderr) + "\n" + strings.TrimSpace(stdout))
 }
 
-// resultsToken names the variable that holds the result grant's placeholder, which the reporter
-// hands to each dispatch command in its environment, and with which the command writes.
 const resultsToken = "DISPATCH_RESULTS_TOKEN"
 
-// redacted is what a why holds in place of the value of resultsToken: the dispatch command's own
-// mark for a token it took out of a text (REDACTED in packages/envoy-client/src/excerpt.ts).
 const redacted = "[redacted]"
 
-// withoutToken is why with redacted in place of each copy of token, the value of resultsToken.
-// An empty token is why as it is: an empty text is no credential, and strings.ReplaceAll would
-// put redacted between every two characters.
 func withoutToken(why, token string) string {
 	if token == "" {
 		return why
@@ -473,54 +400,21 @@ func withoutToken(why, token string) string {
 	return strings.ReplaceAll(why, token, redacted)
 }
 
-// airlockRefusal is what the reporter reads of the line {"airlock_refused":{"status","code",
-// "said"}}, which the command prints for a refusal of the airlock proxy before the write left it
-// (`airlockRefused` in packages/envoy-client/src/dispatch-commands/job-result.ts): Code, the
-// airlock's own code of the refusal (its Cipher-Proxy-Code), which where the answer named none is
-// empty (the line's null) at the CONNECT and HTTP_<status> inside the tunnel, and Said, the line a
-// person reads, which the reporter prints. It reads no status: the code says what the airlock
-// refused, and a status says that of no airlock in particular. Said decides nothing: the grant's
-// end is the code grantNotLive, and never a 407 read out of the words.
 type airlockRefusal struct {
 	Code string `json:"code"`
 	Said string `json:"said"`
 }
 
-// grantNotLive is the airlock proxy's code for a placeholder whose result grant is not live: the
-// grant ended, or the broker that took the call is of another results entry than the one that
-// made the grant.
 const grantNotLive = "GRANT_NOT_LIVE"
 
-// grantEnded starts the why of a call the airlock refused with grantNotLive, before the command's
-// words.
 const grantEnded = grantNotLive + ": the airlock refused the write because the step's result grant is not live: it ended, at most 15 minutes after the step started, or a broker of another results entry than the one that made it took the call; nothing reached Dispatch, and a new attempt of the job trades a new grant."
 
-// grantEndedWhileOut is the why of a write whose outcome grantNotLive left unknown,
-// {"write_outcome_unknown":"GRANT_NOT_LIVE"}: the airlock's answer after the write may have left
-// it for Dispatch.
 const grantEndedWhileOut = grantNotLive + ": the step's result grant ended while the write was out, at most 15 minutes after the step started, so no answer said whether Dispatch stored it: a second run of the step is safe, since Dispatch keeps each result"
 
-// tunnelRefused is the dispatch command's code for a tunnel the airlock proxy refused at the
-// CONNECT (AirlockTunnelRefusedError in packages/envoy-client/src/dispatch-http.ts), whatever the
-// tunnel's status.
 const tunnelRefused = "AIRLOCK_TUNNEL_REFUSED"
 
-// tunnelRefusedWhileOut is the why of a write whose outcome a refused tunnel left unknown,
-// {"write_outcome_unknown":"AIRLOCK_TUNNEL_REFUSED"}: an attempt went out and its tunnel broke,
-// and the airlock refused the CONNECT of a later one. The command names the last failure by its
-// code alone (outcomeCode in packages/envoy-client/src/dispatch-commands/job-result.ts), so the
-// line holds no status: a 407 there is grantNotLive, which ends the write at once, and a 503 an
-// airlock that could not read the grant, which the command asks again until its bound ends. So
-// the why names both, and does not say that the grant ended.
 const tunnelRefusedWhileOut = tunnelRefused + ": the airlock refused the tunnel of a later attempt of the write after an earlier attempt went out, so no answer said whether Dispatch stored it: a second run of the step is safe, since Dispatch keeps each result. The dispatch command prints no status for the refusal: a 407 there is the step's result grant not live (GRANT_NOT_LIVE), ended at most 15 minutes after the step started, and a 503 an airlock that could not read the grant"
 
-// writeLine writes l to w as one JSON line. encoding/json writes each control character of C0 in a
-// value as an escape, so no line break reaches the log, and the line starts with "{", so it starts
-// no workflow command; the "[" of each "##[", which can only be in a value, is written as \u005b.
-// encoding/json writes DEL, the C1 controls and the format characters (Cf: the bidi controls, the
-// zero-width joiner, the byte order mark) as they are, so writeLine writes each of those as a \u
-// escape too, as runnerlog.Printable writes them in every other line of the command: a reader of
-// the log sees them, and a JSON reader reads the line back the same.
 func writeLine(w io.Writer, l checkLine) error {
 	var encoded bytes.Buffer
 	encoder := json.NewEncoder(&encoded)
@@ -546,9 +440,6 @@ func writeLine(w io.Writer, l checkLine) error {
 	return err
 }
 
-// unseen reports whether writeLine writes r as a \u escape: a control character (Cc) or a format
-// character (Cf), but the line feed that ends the line. encoding/json already writes the rest of
-// C0 as escapes, and writes no invalid UTF-8, so in its line these runes are DEL, C1 and Cf.
 func unseen(r rune) bool {
 	return r != '\n' && unicode.In(r, unicode.Cc, unicode.Cf)
 }

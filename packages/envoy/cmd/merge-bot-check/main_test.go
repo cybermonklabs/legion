@@ -69,6 +69,7 @@ func TestRecordedInputCanBeRecordedAgain(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTopLevelHelpListsEverySubcommand(t *testing.T) {
 	t.Parallel()
 	for _, helpFlag := range []string{"--help", "-h"} {

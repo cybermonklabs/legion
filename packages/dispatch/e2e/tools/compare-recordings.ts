@@ -8,8 +8,7 @@
  *  which it could not when the fresh set was the committed set.
  *
  *  What it compares is the status of each route, and only that: `statusDrift`
- *  (`e2e/stub/recording.ts`) is the whole of the judgement and its header says why, and
- *  `e2e/__tests__/stub-recording.test.ts` is where that judgement is read.
+ *  (`e2e/stub/recording.ts`) is the whole of the judgement and its header says why.
  *
  *  Three findings, and each exits 1:
  *

@@ -58,26 +58,19 @@ import (
 
 const usage = "usage: architecture-check [--allow-empty] <directory>"
 
-// prefix is the fixed text that starts every line the command prints but the usage.
 const prefix = "architecture-check: "
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
-// run judges the directory args name and answers the exit status: 0 for a valid set, 1 for a
-// refused one, 2 for a directory it cannot judge or arguments that do not name one directory.
 func run(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("architecture-check", flag.ContinueOnError)
-	// The usage line and the flag list PrintDefaults writes are this program's own fixed text,
-	// the one output that does not pass through runnerlog.Say.
 	flags.Usage = func() {
 		fmt.Fprintln(flags.Output(), usage)
 		flags.PrintDefaults()
 	}
 	allowEmpty := flags.Bool("allow-empty", false, "read a directory that does not exist or holds no note as the empty set, which is valid")
-	// The flag package prints a parse error with the argument in it as it is, so Parse prints
-	// nothing and run prints the error through runnerlog.Say, then the usage as Parse would.
 	flags.SetOutput(io.Discard)
 	err := flags.Parse(args)
 	flags.SetOutput(stderr)
@@ -110,8 +103,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case errors.As(err, &refused):
 		return refuse(stdout, stderr, dir, refused.Held, refused.Problems)
 	case errors.Is(err, notes.ErrNoDirectory) && *allowEmpty:
-		// Git keeps no empty directory, so a repository with no note yet has no directory at all,
-		// and the server reads a missing directory as the empty model.
 	case errors.Is(err, notes.ErrNoDirectory):
 		runnerlog.Say(stderr, prefix, "%s: %s, and architecture-check reads it as the empty set only with --allow-empty", dir, err)
 		return 2
@@ -129,8 +120,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// problems splits notes.Parse's refusal into its problems: the errors.Join it answers holds one
-// error for each.
 func problems(err error) []error {
 	if joined, ok := err.(interface{ Unwrap() []error }); ok {
 		return joined.Unwrap()
@@ -138,10 +127,6 @@ func problems(err error) []error {
 	return []error{err}
 }
 
-// refuse prints a refused set of held notes, each problem as one line of standard error and then
-// the count line on standard output, and answers exit 1. runnerlog.Say keeps each problem on one
-// line: a line break in it, in yaml.v3's answer for an unknown key or in a note's name, prints as
-// \n.
 func refuse(stdout, stderr io.Writer, dir string, held int, problems []error) int {
 	for _, problem := range problems {
 		runnerlog.Say(stderr, prefix, "%s: %s", dir, problem)
@@ -150,7 +135,6 @@ func refuse(stdout, stderr io.Writer, dir string, held int, problems []error) in
 	return 1
 }
 
-// count is the count line's "<n> notes", with "note" for one.
 func count(n int) string {
 	if n == 1 {
 		return "1 note"

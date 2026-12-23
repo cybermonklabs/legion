@@ -3,6 +3,8 @@ import { randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
+  AGENT_STREAM_INTERRUPT_ANSWER_MS,
+  AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS,
   AGENT_STREAM_PROTOCOL,
   type AgentStreamInterruptAnswer,
   type AgentStreamTurnFrame,
@@ -11,6 +13,7 @@ import {
   isAgentStreamTurnFrame,
   legacyAgentSubject,
   parseAgentStreamInterruptAnswer,
+  type SessionAnswer,
 } from "@legion/contracts";
 import {
   type Block,
@@ -24,24 +27,25 @@ import {
   ompRoot,
   ownMessages,
   type Request,
+  roleLaneEnvelope,
   sendRelayFrame,
   serveStandin,
   spawnRpc,
   transcriptRecordsIn,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { settled, until } from "@legion/test-fixtures/wait";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import { connect, headers, StringCodec } from "nats";
 import { z } from "zod";
 import { STOP_WITHDRAWN_ENTRY } from "../src/stop-withdrawn";
 
-// Run these rows on their own: bun run test extensions/live-stop-omp.test.ts.
-// The model and Dispatch are stand-ins. Only the pinned host and real NATS can show that Stop
-// withdraws queued Sends without recording them or passing them to a later model request.
 const { skip, setup } = ompNatsGuard();
 const STOP_LIMIT_MS = 2_000;
 const cleanup: Cleanup = [];
+const extensionDirectory = temporaryDirectories("live-stop-omp", { root: bunModuleRoot() });
 const stopped: AgentStreamInterruptAnswer = {
   outcome: "stopped",
   v: AGENT_STREAM_PROTOCOL,
@@ -79,52 +83,130 @@ interface ModelTurn {
   stream(text: string): void;
 }
 
-async function startSession() {
+type ModelAnswer = readonly Block[] | { readonly stream: string } | "case";
+
+function heldStream(text: string, id: string): ReadableStream<Uint8Array> {
+  const wire = messageStream([{ type: "text", text }], id);
+  const prefix = wire.slice(0, wire.indexOf("event: content_block_stop"));
+  return new ReadableStream<Uint8Array>({
+    start: (stream) => stream.enqueue(new TextEncoder().encode(prefix)),
+  });
+}
+
+interface HostLaunch<H> {
+  readonly profile: readonly string[];
+  readonly listsSends: boolean;
+  start(binary: string, host: OmpHostOptions, failed: (error: unknown) => void): H;
+}
+
+interface OmpHostOptions {
+  readonly extensions: readonly string[];
+  readonly home: string;
+  readonly workspace: string;
+  readonly sessions: string;
+  readonly env: Record<string, string>;
+}
+
+async function startSession({ extensions = [] }: { readonly extensions?: readonly string[] } = {}) {
+  const waiting = new Map<string, (frame: Record<string, unknown>) => void>();
+  const events: object[] = [];
+  const session = await openSession(extensions, {
+    profile: [],
+    listsSends: false,
+    start(binary, host, failed) {
+      const rpc = spawnRpc(
+        binary,
+        {
+          ...host,
+          onFrame: (frame) => {
+            if ("type" in frame && frame.type === "response" && "id" in frame) {
+              waiting.get(String(frame.id))?.(frame as Record<string, unknown>);
+            } else {
+              events.push(frame);
+            }
+          },
+        },
+        cleanup
+      );
+      void rpc.closed.catch(failed);
+      return rpc;
+    },
+  });
+  const rpc = session.host;
+  const state = async () => {
+    const id = randomUUID();
+    const answer = Promise.withResolvers<Record<string, unknown>>();
+    waiting.set(id, answer.resolve);
+    try {
+      rpc.send({ id, type: "get_state" });
+      const response = await settled("get_state", Promise.race([answer.promise, rpc.closed]));
+      if (response.success !== true)
+        throw new Error(`get_state failed: ${JSON.stringify(response)}`);
+      return RpcState.parse(response.data);
+    } finally {
+      waiting.delete(id);
+    }
+  };
+  return {
+    ...session,
+    events,
+    state,
+    async waitForIdle() {
+      return await session.observe("the host to settle", async () => {
+        const current = await state();
+        return current.isSettled ? current : undefined;
+      });
+    },
+  };
+}
+
+async function openSession<H>(extensions: readonly string[], launch: HostLaunch<H>) {
   const { binary, nats } = setup();
   const { root, home, workspace, sessions } = await ompRoot(binary, "live-stop-omp-", cleanup);
   const modelTurns: ModelTurn[] = [];
   const releaseModel: (() => void)[] = [];
+  let answerModel: (request: Request) => ModelAnswer = () => "case";
+  let modelRequests = 0;
   const stored = new Map<string, string>();
+  const written: SessionAnswer[] = [];
+  const sentAt = new Map<string, number>();
+  const accepted = new Map<string, number>();
   const { requests, base } = serveStandin(cleanup, async (url, body) => {
     if (url.pathname === "/anthropic/v1/messages") {
-      const id = `msg_${modelTurns.length}`;
+      const id = `msg_${modelRequests++}`;
+      const sse = { headers: { "content-type": "text/event-stream" } };
+      const request = { path: url.pathname, body };
+      const answer = answerModel(request);
+      if (answer !== "case" && "stream" in answer) {
+        return new Response(heldStream(answer.stream, id), sse);
+      }
+      if (answer !== "case") return new Response(messageStream(answer, id), sse);
       const response = Promise.withResolvers<string | ReadableStream<Uint8Array>>();
       modelTurns.push({
-        request: { path: url.pathname, body },
+        request,
         reply: (blocks) => response.resolve(messageStream(blocks, id)),
-        stream: (text) => {
-          // Send a real SSE delta, but never finish the block or message. The host cannot
-          // settle this request normally while the test holds the rest of the stream.
-          const wire = messageStream([{ type: "text", text }], id);
-          const prefix = wire.slice(0, wire.indexOf("event: content_block_stop"));
-          response.resolve(
-            new ReadableStream<Uint8Array>({
-              start: (stream) => stream.enqueue(new TextEncoder().encode(prefix)),
-            })
-          );
-        },
+        stream: (text) => response.resolve(heldStream(text, id)),
       });
       releaseModel.push(() => response.resolve(messageStream([], id)));
-      return new Response(await response.promise, {
-        headers: { "content-type": "text/event-stream" },
-      });
+      return new Response(await response.promise, sse);
     }
     if (url.pathname.startsWith("/anthropic/")) return Response.json({ data: [] });
-    // Do not arm the stop-time open-ask nudge: every model request is from the tested run.
     if (url.pathname === "/api/v1/asks/open") return new Response("unavailable", { status: 503 });
     const answers = /^\/api\/v1\/agents\/([^/]+)\/answers$/.exec(url.pathname);
     if (answers?.[1] !== undefined) {
+      const items = launch.listsSends ? written : [];
       return Response.json({
         session_id: decodeURIComponent(answers[1]),
         since: new Date(Date.now() - 72 * 3_600_000).toISOString(),
-        total: 0,
-        items: [],
+        total: items.length,
+        items,
       });
     }
     const accept = /^\/api\/v1\/messages\/([^/]+)\/deliveries\/(\d+)\/accept$/.exec(url.pathname);
     if (accept?.[1] !== undefined) {
       const message = stored.get(accept[1]);
       if (message === undefined) return Response.json({ code: "NOT_FOUND" }, { status: 404 });
+      if (!accepted.has(accept[1])) accepted.set(accept[1], performance.now());
       return Response.json({
         message_id: accept[1],
         body: message,
@@ -145,15 +227,13 @@ async function startSession() {
   cleanup.push(async () => {
     for (const release of releaseModel) release();
   });
-  await writeStandinProfile(home, base);
+  await writeStandinProfile(home, base, launch.profile);
 
-  const waiting = new Map<string, (frame: Record<string, unknown>) => void>();
-  const events: object[] = [];
   const closed: { error?: unknown } = {};
-  const rpc = spawnRpc(
+  const host = launch.start(
     binary,
     {
-      extensions: [join(import.meta.dir, "envoy.ts")],
+      extensions: [join(import.meta.dir, "envoy.ts"), ...extensions],
       home,
       workspace,
       sessions,
@@ -163,19 +243,11 @@ async function startSession() {
         DISPATCH_URL: base,
         DISPATCH_TOKEN: fixtureSecret("dsp"),
       },
-      onFrame: (frame) => {
-        if ("type" in frame && frame.type === "response" && "id" in frame) {
-          waiting.get(String(frame.id))?.(frame as Record<string, unknown>);
-        } else {
-          events.push(frame);
-        }
-      },
     },
-    cleanup
+    (error) => {
+      closed.error = error;
+    }
   );
-  void rpc.closed.catch((error: unknown) => {
-    closed.error = error;
-  });
   function observe<T>(what: string, probe: () => T | Promise<T>) {
     return until(what, () => {
       if (closed.error !== undefined) throw closed.error;
@@ -215,11 +287,10 @@ async function startSession() {
     },
   });
   await connection.flush();
-  // Arm the publisher as Dispatch does. The separate host uses its real clock, so send
-  // real watch pings too. The tests await events rather than wait for a ping to pass.
   await connection.request(
     control,
-    codec.encode(JSON.stringify({ type: "replay", v: AGENT_STREAM_PROTOCOL }))
+    codec.encode(JSON.stringify({ type: "replay", v: AGENT_STREAM_PROTOCOL })),
+    { timeout: Math.floor(timeLeft()) }
   );
   const ping = setInterval(() => {
     connection.publish(
@@ -233,34 +304,53 @@ async function startSession() {
   });
   let seq = 0;
   let modelIndex = 0;
-  const state = async () => {
-    const id = randomUUID();
-    const answer = Promise.withResolvers<Record<string, unknown>>();
-    waiting.set(id, answer.resolve);
-    try {
-      rpc.send({ id, type: "get_state" });
-      const response = await settled("get_state", Promise.race([answer.promise, rpc.closed]));
-      if (response.success !== true)
-        throw new Error(`get_state failed: ${JSON.stringify(response)}`);
-      return RpcState.parse(response.data);
-    } finally {
-      waiting.delete(id);
-    }
+  const relay = async (payload: string) => {
+    seq += 1;
+    await sendRelayFrame({
+      connection,
+      newHeaders: headers,
+      sessionID: sid,
+      subject,
+      payload: codec.encode(payload),
+      seq,
+      stopped: closed,
+    });
   };
 
   return {
-    events,
+    accepted,
     frames,
+    host,
     requests,
     observe,
     root,
+    sentAt,
+    sessions,
     sid,
-    state,
+    answerModels(answer: (request: Request) => ModelAnswer) {
+      answerModel = answer;
+    },
+    async card(text: string) {
+      await relay(roleLaneEnvelope("notifications.role.live-stop", text, randomUUID()));
+    },
     async send(body: string) {
       const id = randomUUID();
       const label = `send-${id.slice(0, 8)}`;
       stored.set(id, body);
       const actor = { id: "alice", kind: "user" };
+      const createdAt = new Date().toISOString();
+      written.unshift({
+        kind: "message",
+        relation: "sent_you_a_message",
+        id,
+        at: createdAt,
+        author: actor,
+        text: body,
+        owner: null,
+        ref: null,
+        href: `/agents/${sid}/live`,
+        targeted: true,
+      });
       const envelope = {
         dedupe_key: label,
         event_id: `dispatch-${label}`,
@@ -272,7 +362,7 @@ async function startSession() {
             payload: {
               author: actor,
               body,
-              created_at: new Date().toISOString(),
+              created_at: createdAt,
               deliveries: [],
               id,
               in_reply_to: null,
@@ -289,16 +379,8 @@ async function startSession() {
         topic: subject,
         trace_id: label,
       };
-      seq += 1;
-      await sendRelayFrame({
-        connection,
-        newHeaders: headers,
-        sessionID: sid,
-        subject,
-        payload: codec.encode(JSON.stringify(envelope)),
-        seq,
-        stopped: closed,
-      });
+      sentAt.set(id, performance.now());
+      await relay(JSON.stringify(envelope));
       return id;
     },
     async nextModel(what: string) {
@@ -318,22 +400,14 @@ async function startSession() {
         return frame.turnId;
       });
     },
-    async interrupt(turnId: string) {
-      // The extension publishes its settled turn frame before answering this request. A
-      // successful answer therefore bounds both settlement and the reply from the real host.
+    async interrupt(turnId: string, limitMs = STOP_LIMIT_MS) {
       const data = codec.encode(
         JSON.stringify({ type: "interrupt", turnId, v: AGENT_STREAM_PROTOCOL })
       );
-      const answer = await connection.request(control, data, { timeout: STOP_LIMIT_MS });
+      const answer = await connection.request(control, data, { timeout: limitMs });
       const parsed = parseAgentStreamInterruptAnswer(JSON.parse(codec.decode(answer.data)));
       if (parsed === null) throw new Error(`Invalid stop answer: ${codec.decode(answer.data)}`);
       return parsed;
-    },
-    async waitForIdle() {
-      return await observe("the host to settle", async () => {
-        const current = await state();
-        return current.isSettled ? current : undefined;
-      });
     },
   };
 }
@@ -404,6 +478,36 @@ test.skipIf(skip)(
 );
 
 test.skipIf(skip)(
+  "a stop whose turn end a blocked event loop holds past Dispatch's 5 s wait, withdrawing nothing, is still answered within the late window",
+  async () => {
+    const blockMs = AGENT_STREAM_INTERRUPT_ANSWER_MS + 3_000;
+    const blocker = join(extensionDirectory(), "block-after-abort.ts");
+    await writeFile(
+      blocker,
+      `export default function blockAfterAbort(pi) {
+  pi.on("message_end", (event) => {
+    if (event.message?.role !== "assistant" || event.message.stopReason !== "aborted") return;
+    const end = performance.now() + ${blockMs};
+    while (performance.now() < end);
+  });
+}
+`
+    );
+    const session = await startSession({ extensions: [blocker] });
+    await session.send("Hold this turn until stopped.");
+    await session.nextModel("the request the stop will abort");
+    const turnId = await session.runningAfter(1);
+    const pressed = performance.now();
+    const answer = await session.interrupt(
+      turnId,
+      AGENT_STREAM_INTERRUPT_ANSWER_MS + AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS
+    );
+    expect(performance.now() - pressed).toBeGreaterThan(AGENT_STREAM_INTERRUPT_ANSWER_MS);
+    expect(answer).toEqual(stopped);
+  }
+);
+
+test.skipIf(skip)(
   "an interrupt naming the previous turn leaves the running turn to its end",
   async () => {
     const session = await startSession();
@@ -443,7 +547,6 @@ test.skipIf(skip)(
       (await session.state()).queuedMessages.steering.some((message) => message.includes(queued))
     );
     const before = await session.state();
-    // The host can keep the first turn in memory until it has an assistant message.
     let beforeEntries: unknown[] = [];
     try {
       beforeEntries = (await readFile(before.sessionFile, "utf8"))
@@ -523,7 +626,6 @@ test.skipIf(skip)(
     );
     expect(modelRequests).toHaveLength(2);
     for (const request of modelRequests) {
-      // Read the whole request too: private entries must not leak through system context.
       const serialized = JSON.stringify(request.body);
       expect(serialized).not.toContain(queued);
       expect(serialized).not.toContain(STOP_WITHDRAWN_ENTRY);

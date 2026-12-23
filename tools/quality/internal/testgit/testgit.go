@@ -53,11 +53,6 @@ func guarded(key string) bool {
 	return false
 }
 
-// fences are the Git settings Guard puts on the test process and Env on each of testgit's own Git
-// children: no transport but local files, no prompt, no system or global configuration file, and,
-// through the GIT_CONFIG_COUNT pairs git reads as it reads `-c`, no default attributes or excludes
-// file. Git reads those two ($XDG_CONFIG_HOME/git/attributes and git/ignore, else under
-// $HOME/.config) whatever GIT_CONFIG_GLOBAL names, and Guard leaves the home where it is.
 var fences = []string{
 	"GIT_ALLOW_PROTOCOL=file",
 	"GIT_TERMINAL_PROMPT=0",

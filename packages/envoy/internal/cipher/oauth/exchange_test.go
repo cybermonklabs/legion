@@ -128,6 +128,10 @@ type identities struct {
 	// personPods is the broker's decision of whom a person's pod acts for, as cipherd hands it to
 	// the kubernetes provider (identity.Shared.PersonPods), none but where a test gives one.
 	personPods identity.PersonPods
+	// waitArm is the kubernetes provider's arm of its issuer set (kubernetes.Config.WaitArm):
+	// testwait.BoundArm in newExchangeFixture, so a slow local cluster issuer is not read as an
+	// outage; nil keeps the set's production bounds.
+	waitArm oidc.WaitArm
 }
 
 // registry builds each provider of id and the registry of them, in the order the broker builds
@@ -143,7 +147,7 @@ func (id identities) registry(t *testing.T) *identity.Registry {
 
 // build is registry answering the refusal rather than failing the test.
 func (id identities) build() (*identity.Registry, error) {
-	config := kubernetes.Config{ExchangeAudience: id.cluster.Audience, Accounts: id.accounts, Reads: id.reads, PersonPods: id.personPods}
+	config := kubernetes.Config{ExchangeAudience: id.cluster.Audience, Accounts: id.accounts, Reads: id.reads, PersonPods: id.personPods, WaitArm: id.waitArm}
 	switch {
 	case id.clusters != nil:
 		config.Issuers, config.ExchangeIssuers, config.Audiences = id.clusters, id.clusters, []string{podAudience + "/pods"}
@@ -210,7 +214,8 @@ func newExchangeFixture(t *testing.T, adjust func(*oauth.Config), changes ...fun
 	t.Helper()
 	cluster, ghIssuer := oidctest.New(t), oidctest.New(t)
 	clusterKey, githubKey := cluster.PublishKey(t, "cluster-key"), ghIssuer.PublishKey(t, "github-key")
-	githubKeys, err := oidc.NewKeys(context.Background(), ghIssuer.URL())
+	arm := testwait.BoundArm(t)
+	githubKeys, err := oidc.NewKeys(context.Background(), ghIssuer.URL(), oidc.WithWaitArm(arm))
 	if err != nil {
 		t.Fatalf("GitHub keys: %v", err)
 	}
@@ -228,11 +233,12 @@ func newExchangeFixture(t *testing.T, adjust func(*oauth.Config), changes ...fun
 			{Repository: repository, Workflow: deployWorkflow, Ref: ref, Project: project, Person: person, Session: deploySession},
 		},
 		results: []github.ResultEntry{{Repository: repository, Workflow: resultsWorkflow, WorkflowRef: resultsWorkflowRef, RefPattern: "refs/heads/*", Project: project, Person: person}},
+		waitArm: arm,
 	}
 	for _, change := range changes {
 		change(&id)
 	}
-	config := oauth.ExchangeConfig{Registry: id.registry(t)}
+	config := oauth.ExchangeConfig{Registry: id.registry(t), KeysWaitArm: arm}
 	inner := newFixtureWith(t, func(c *oauth.Config) {
 		c.Exchange = config
 		adjust(c)

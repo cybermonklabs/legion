@@ -158,7 +158,6 @@ describe("dispatch delivery-rank through the real CLI", () => {
   test.each(FORMS)("$name sends the exact body and prints complete JSON", async (form) => {
     const { flags, path, body } = form;
     route = path;
-    // A later server may add fields at any depth. The CLI must not discard them.
     answer = { ...form.answer, future: { nested: ["kept", { value: 7 }] } };
     const result = await run(["delivery-rank", ...flags, "--body-json", JSON.stringify(body)]);
     expect(result.code).toBe(0);
