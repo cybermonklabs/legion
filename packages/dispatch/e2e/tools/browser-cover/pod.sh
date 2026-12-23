@@ -3,7 +3,7 @@
 # container runs it with bash -c, $1 the repository URL. One shard of the Dispatch browser full lane
 # of cybermonklabs/legion with coverage, in the image ci.yaml's test-browser job runs in, as its uid
 # 1001. It builds what the lane's Bazel inputs give a shard (the web dist with its hidden source
-# maps, the historical web dist, the suite's Go programs) with the Dispatch server built `-cover
+# maps, the suite's Go programs; the historical web dist is the checked-in archive) with the Dispatch server built `-cover
 # -covermode=atomic`, adds the plants (plant/*: a coverage socket in the server, a per-row hook
 # appended to every spec), runs .github/scripts/dispatch-browser-shard-suite.sh as a full-lane
 # target with `--split <shard>/<shards>` over every spec of the stack, and prints one gzip+base64
@@ -227,10 +227,10 @@ fi
 export BROWSERSELECT_OUT=$W/cov BROWSERSELECT_COVER_DIR=$W/gocover GOCOVERDIR=$W/goexit TEST_UNDECLARED_OUTPUTS_DIR=$W/out RUNNER_TEMP=$W/rt
 mkdir -p "$W/gocover" "$W/rt"
 if [ "$BS_STACK" = real ]; then
-  suite=(--target $((900 + BS_SHARD)) full real --split "$BS_SHARD/$BS_SHARDS" -- "${specs[@]}")
+  suite=(--target $((900 + BS_SHARD)) real --split "$BS_SHARD/$BS_SHARDS" -- "${specs[@]}")
 else
   export TEST_SRCDIR=/
-  suite=(--target $((800 + BS_SHARD)) full stub --web-dist "${dist#/}" --split "$BS_SHARD/$BS_SHARDS" -- "${specs[@]}")
+  suite=(--target $((800 + BS_SHARD)) stub --web-dist "${dist#/}" --split "$BS_SHARD/$BS_SHARDS" -- "${specs[@]}")
 fi
 t=$(date +%s)
 say "suite starts"

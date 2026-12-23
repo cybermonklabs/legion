@@ -1,15 +1,7 @@
 import { spawnSync } from "node:child_process";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  statSync,
-} from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { Page } from "./test";
@@ -45,28 +37,13 @@ export async function ensureLegacyPre6421WebDist(signal: AbortSignal): Promise<L
     verifyLegacyCommit(webDir, LEGACY_WEB_DIST_ENV);
     return { dist: readDist(webDir), source: "env" };
   }
-  const root = join(tmpdir(), "dispatch-e2e-legacy-web", LEGACY_PRE_6421_COMMIT);
-  const web = join(root, "web");
-  if (!existsSync(root)) {
-    mkdirSync(dirname(root), { recursive: true });
-    const scratch = mkdtempSync(join(dirname(root), "unpack-"));
-    try {
-      const unpacked = spawnSync("tar", ["-xzf", ARCHIVE, "-C", scratch], { encoding: "utf8" });
-      if (unpacked.status !== 0) {
-        throw new Error(
-          `tar -xzf ${ARCHIVE} failed: ${unpacked.stderr || unpacked.error?.message}`
-        );
-      }
-      try {
-        renameSync(scratch, root);
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (code !== "EEXIST" && code !== "ENOTEMPTY") throw error;
-      }
-    } finally {
-      rmSync(scratch, { force: true, recursive: true });
-    }
+  const root = mkdtempSync(join(tmpdir(), "dispatch-e2e-legacy-web-"));
+  const unpacked = spawnSync("tar", ["-xzf", ARCHIVE, "-C", root], { encoding: "utf8" });
+  if (unpacked.status !== 0) {
+    rmSync(root, { force: true, recursive: true });
+    throw new Error(`tar -xzf ${ARCHIVE} failed: ${unpacked.stderr || unpacked.error?.message}`);
   }
+  const web = join(root, "web");
   verifyLegacyCommit(web, ARCHIVE);
   return { dist: readDist(web), source: "archive" };
 }
