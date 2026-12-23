@@ -317,12 +317,14 @@ const checkedPageDepthClock = pmdoc.MaxTreeDepth
 
 func checkedPageRefusalRows() []checkedPageRefusalRow {
 	return []checkedPageRefusalRow{
-		{name: "1-list-in-a-requirement", cause: "bullet_list",
+		{name: "1-list-item-in-a-requirement", cause: "list_item",
 			change: func(t *testing.T, doc *crdt.Doc) []byte {
-				return checkedPageChild(t, doc, "requirement", "bullet_list")
+				return checkedPageChild(t, doc, "requirement", "list_item")
 			}},
-		{name: "2-heading-in-a-check", cause: "heading",
-			change: func(t *testing.T, doc *crdt.Doc) []byte { return checkedPageChild(t, doc, "check", "heading") }},
+		{name: "2-unknown-element-in-a-check", cause: "unknown_element_for_page_check",
+			change: func(t *testing.T, doc *crdt.Doc) []byte {
+				return checkedPageChild(t, doc, "check", "unknown_element_for_page_check")
+			}},
 		{name: "4-strong-mark-payload-true", cause: "strong",
 			change: func(t *testing.T, doc *crdt.Doc) []byte { return checkedPageMark(t, doc, "strong", true) }},
 		{name: "undeclared-attribute-on-a-requirement", cause: "stray",
@@ -358,17 +360,18 @@ func checkedPageRefusalRows() []checkedPageRefusalRow {
 }
 
 // A page's update outside the schema, on two real processes: the sender, a page on A; a second
-// page on A and one on B. A list in a requirement, a heading in a check, a strong mark whose
-// payload is true, an attribute a requirement does not declare set on a live requirement, and an
+// page on A and one on B. A bare list item in a requirement and an element the schema does not
+// name in a check, which no version admits, a strong mark whose payload is true, an attribute a
+// requirement does not declare set on a live requirement, and an
 // update past one of the read's bounds (a node attribute of 101 arrays whose innermost is empty,
 // a mark attribute nested 100 deep, a node 1,001 levels deep) are refused with the message,
 // SyncStatus 0, the close and one line naming the room, the connection and the cause, and change
 // nothing on either process, in the store or on the other pages. A node attribute of 101 arrays
 // around a scalar, which ygo's decoder fails on, is answered as every such update is: SyncStatus
 // 0, no refusal message, no close, no refusal log, socket still writable. An update at each of
-// the read's bounds applies and is stored. A list in a requirement that parks on a predecessor
-// the room lacks, alone or beside a valid edit in one frame, is refused when the predecessor
-// lands (checkParkedPage).
+// the read's bounds applies and is stored. A bare list item in a requirement that parks on a
+// predecessor the room lacks, alone or beside a valid edit in one frame, is refused when the
+// predecessor lands (checkParkedPage).
 func TestAPageUpdateOutsideTheSchemaHasNoEffectOnEitherProcess(t *testing.T) {
 	t.Parallel()
 	// Each subtest runs on a stack of its own, whose processes it starts and stops.
@@ -472,10 +475,10 @@ func checkOwnApplies(t *testing.T) {
 	}
 }
 
-// checkedPageParkMode is one way a list in a requirement that parks on its predecessor P meets P:
-// the list alone, whose P arrives after a restart of both processes, from a page on B or from the
-// page that sent the list; or the mixed frame, the list beside a valid edit, with its sender
-// connected, gone before P, or with a restart of both processes between the park and P.
+// checkedPageParkMode is one way a bare list item in a requirement that parks on its predecessor P
+// meets P: the list item alone, whose P arrives after a restart of both processes, from a page on
+// B or from the page that sent it; or the mixed frame, the list item beside a valid edit, with its
+// sender connected, gone before P, or with a restart of both processes between the park and P.
 type checkedPageParkMode string
 
 const (
@@ -493,12 +496,12 @@ func (m checkedPageParkMode) restartsBeforeP() bool {
 	return m == parkThenRestart || m == mixedRestartBeforeP
 }
 
-// checkParkedPage runs one parked case: the sender on A sends the list, or the mixed frame, which
-// parks on P. The update is answered 1, closes nothing and is stored, and the rooms, the stored load
-// and the API hold only its valid part. P then arrives from a page that stays open, the list is
-// refused when it would land: no room, page or stored load holds it, no stored row holds a struct
-// of its client, one line names the room, its client and the cause, and the page that sent P keeps
-// writing. After a restart of both processes every read is the same.
+// checkParkedPage runs one parked case: the sender on A sends the list item, or the mixed frame,
+// which parks on P. The update is answered 1, closes nothing and is stored, and the rooms, the
+// stored load and the API hold only its valid part. P then arrives from a page that stays open,
+// the list item is refused when it would land: no room, page or stored load holds it, no stored
+// row holds a struct of its client, one line names the room, its client and the cause, and the
+// page that sent P keeps writing. After a restart of both processes every read is the same.
 func checkParkedPage(t *testing.T, s *checkedPageStack, mode checkedPageParkMode) {
 	t.Helper()
 	id, _ := s.document(t, checkedPageSeed)
@@ -566,7 +569,7 @@ func checkParkedPage(t *testing.T, s *checkedPageStack, mode checkedPageParkMode
 	if !strings.Contains(text, checkedPagePredecessorText) || (mode.mixed() && !strings.Contains(text, checkedPageValidPart)) {
 		t.Fatalf("the API reads %q once the predecessor arrived, want the predecessor's text and the valid part", text)
 	}
-	fields := checkedPageOneLog(t, id, checkedPageParkedLog, "bullet_list", s.pair.a, s.pair.b)
+	fields := checkedPageOneLog(t, id, checkedPageParkedLog, checkedPageParkedChild, s.pair.a, s.pair.b)
 	if fields["clock"] != "0" {
 		t.Fatalf("the refusal line names clock %q, want the parked part's first clock, 0: %v", fields["clock"], fields)
 	}

@@ -31,7 +31,7 @@ import (
 )
 
 // checkedPageSeed is the document every refusal row starts from: a paragraph, a requirement and a
-// check, the typed blocks whose content rule admits only a paragraph.
+// check, the typed blocks the rows insert into.
 const checkedPageSeed = "Earlier.\n\n:::requirement{#requirement}\nRequired.\n:::\n\n:::check{#check}\nChecked.\n:::\n"
 
 // checkedPageTableSeed is a valid table with one header row and two body rows, for the concurrent
@@ -62,6 +62,11 @@ const (
 	checkedPageValidPart       = " independent valid part"
 	checkedPagePredecessorText = "Predecessor."
 )
+
+// checkedPageParkedChild is the element the parked update puts into the predecessor's requirement:
+// a bare list item, which stands outside every rule of a requirement, its wider content rule
+// included, so no version admits it there.
+const checkedPageParkedChild = "list_item"
 
 // checkedPageLogBuild records which build p runs: its /healthz answer, which carries the commit a
 // stamped build reports.
@@ -127,8 +132,8 @@ func checkedPageChild(t *testing.T, doc *crdt.Doc, parent, child string) []byte 
 }
 
 // checkedPageParking is a page edit U that parks on an edit P the room lacks. P creates a
-// requirement with a paragraph; invalid, by checkedPageInvalidClient, puts a bullet list in that
-// requirement, which no state of a requirement admits, and so needs P to integrate. valid, by
+// requirement with a paragraph; invalid, by checkedPageInvalidClient, puts checkedPageParkedChild
+// in that requirement, which the room's check refuses, and so needs P to integrate. valid, by
 // another client, appends checkedPageValidPart to the base's first text, which integrates at once,
 // and mixed is valid and invalid in one update: the mixed frame.
 type checkedPageParking struct {
@@ -136,7 +141,7 @@ type checkedPageParking struct {
 }
 
 // checkedPageParked builds the parked edits from base, a state the room holds, and checks the
-// missing-predecessor state they need: the list integrates with P and without it parks.
+// missing-predecessor state they need: the list item integrates with P and without it parks.
 func checkedPageParked(t *testing.T, base []byte) checkedPageParking {
 	t.Helper()
 	writer := checkedPageCopy(t, base, checkedPagePredecessorClient)
@@ -158,7 +163,7 @@ func checkedPageParked(t *testing.T, base []byte) checkedPageParking {
 		t.Fatalf("the predecessor's requirement is not the document's last block: %s", invalidWriter.GetXmlFragment("prosemirror").ToXML())
 	}
 	invalid := docspeer.Transact(invalidWriter, func(txn *crdt.Transaction) {
-		target.InsertElement(txn, target.Len(), crdt.NewYXmlElement("bullet_list"))
+		target.InsertElement(txn, target.Len(), crdt.NewYXmlElement(checkedPageParkedChild))
 	})
 	validWriter := checkedPageCopy(t, base, checkedPageValidClient)
 	text := crafted.FirstText(validWriter.GetXmlFragment("prosemirror"))
@@ -169,12 +174,12 @@ func checkedPageParked(t *testing.T, base []byte) checkedPageParking {
 	}
 	parked := checkedPageCopy(t, base, checkedPageControlClient)
 	checkedPageApply(t, parked, mixed)
-	if xml := parked.GetXmlFragment("prosemirror").ToXML(); strings.Contains(xml, "bullet_list") || !strings.Contains(xml, checkedPageValidPart) {
+	if xml := parked.GetXmlFragment("prosemirror").ToXML(); strings.Contains(xml, checkedPageParkedChild) || !strings.Contains(xml, checkedPageValidPart) {
 		t.Fatalf("without P the mixed frame should integrate its valid part alone: %s", xml)
 	}
 	checkedPageApply(t, parked, predecessor)
-	if xml := parked.GetXmlFragment("prosemirror").ToXML(); !strings.Contains(xml, "bullet_list") {
-		t.Fatalf("with P the unchecked apply should land the list: %s", xml)
+	if xml := parked.GetXmlFragment("prosemirror").ToXML(); !strings.Contains(xml, checkedPageParkedChild) {
+		t.Fatalf("with P the unchecked apply should land the list item: %s", xml)
 	}
 	return checkedPageParking{predecessor: predecessor, invalid: invalid, valid: valid, mixed: mixed}
 }
