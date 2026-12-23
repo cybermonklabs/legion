@@ -2,7 +2,8 @@
 def reaches_notifications:
   gsub("^\\s+|\\s+$"; "") as $p
   | ($p | split(".")) as $t
-  | $p == ">" or (($t | length) >= 2 and ($t[0] == "notifications" or $t[0] == "*"));
+  | ($p | startswith("notifications.envoy.github_rate.") | not)
+    and ($p == ">" or (($t | length) >= 2 and ($t[0] == "notifications" or $t[0] == "*")));
 
 def covers_notifications: gsub("^\\s+|\\s+$"; "") | . == ">" or . == "*.>" or . == "notifications.>";
 

@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// askInvalidValues is every `invalid` tuple the node of ask holds, in the order they were
-// appended: each value and whether it asserts it.
 func askInvalidValues(t *testing.T, service *Service, ask string) []graphstore.Tuple {
 	t.Helper()
 	tuples, err := graphstore.History(context.Background(), service.store.Pool, graphstore.KindAsk, ask, "invalid")
@@ -21,8 +19,6 @@ func askInvalidValues(t *testing.T, service *Service, ask string) []graphstore.T
 	return tuples
 }
 
-// withAskQuestion is the browser's edit setting the question of the ask block blockID, its first
-// paragraph, to question: "" leaves that paragraph holding no text, which no strict read accepts.
 func withAskQuestion(t *testing.T, blockID, question string) func(*pmdoc.Node) *pmdoc.Node {
 	return func(tree *pmdoc.Node) *pmdoc.Node {
 		block := blockByID(tree, blockID)
