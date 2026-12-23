@@ -39,8 +39,6 @@ type closeSend struct {
 	err     error
 }
 
-// eventsRead is one read of an issue's event log the route made through a test's client: the
-// issue, the sequence it read after, and how many close requests the client had sent by then.
 type eventsRead struct {
 	issue string
 	after int64
@@ -93,7 +91,6 @@ func (d *lostCloseAnswer) outcome() ([]closeSend, scratchKeyRow, int64, error) {
 	return slices.Clone(d.sent), d.kept, d.lost, d.lostErr
 }
 
-// logReads is every read of an event log the route made through the client.
 func (d *lostCloseAnswer) logReads() []eventsRead {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -364,8 +361,6 @@ func TestARefusedCloseRootReopensItsDispatchChild(t *testing.T) {
 	}
 }
 
-// closeRootThrough makes the root architect's close_root of mnwRoot through handler, under a grant
-// of its own, and answers the route's answer.
 func closeRootThrough(t *testing.T, r *causalRig, handler http.Handler) *httptest.ResponseRecorder {
 	t.Helper()
 	grant, err := r.grants.Mint(r.architect)
@@ -377,13 +372,6 @@ func closeRootThrough(t *testing.T, r *causalRig, handler http.Handler) *httptes
 	}).finish(t)
 }
 
-// assertCloseTaken checks that the close_root of mnwRoot the route answered 200 was taken, the
-// close's status landed at landed by its request under key at landedReading, and the root first
-// read at reading. The workflow took the close: the root is done, lingering and out of its slot,
-// with the close's own status row queued and every set-back dropped. The request's row stands for
-// the done's own event, the one status change Dispatch's log holds after reading, the daemon's.
-// Delivered as the consumer delivers them, the events after reading take that row and leave the
-// root as the close left it, with no request.
 func assertCloseTaken(t *testing.T, r *causalRig, reading, landedReading, landed int64, key string) {
 	t.Helper()
 	settleOwedPasses(t, r.pool, r.handlers...)
