@@ -11,7 +11,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/models/internal/buildjob"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 )
 
@@ -112,8 +111,7 @@ func TestSelectNeverEmpty(t *testing.T) {
 	}
 }
 
-// A leg that needs PostgreSQL or Bun, which the deep job does not install, fails, and its reason
-// gives the build Job command where models job can run part of it.
+// A leg that needs PostgreSQL or Bun names the dependency that the hosted runner lacks.
 func TestSelectRoutesPostgresAndBunLegsToAJob(t *testing.T) {
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, ".bun-version"), []byte("1.3.0\n"), 0o600); err != nil {
@@ -128,12 +126,10 @@ func TestSelectRoutesPostgresAndBunLegsToAJob(t *testing.T) {
 	if len(got) != 3 || slices.ContainsFunc(got, func(l ListLeg) bool { return l.Route != RouteJob || l.Jobs != 0 }) {
 		t.Fatalf("got %+v, want three job legs", got)
 	}
-	command := "models job notice --depth deep --stage exhaustive --image '" + buildjob.Image + "'"
-	for i, want := range []struct{ needs, command string }{{"PostgreSQL", command}, {"PostgreSQL", ""}, {"Bun", ""}} {
-		reason := got[i].Reason
-		if !strings.Contains(reason, want.needs) || want.command != "" && !strings.Contains(reason, want.command) ||
-			want.command == "" && (strings.Contains(reason, "--stage") || !strings.Contains(reason, "models job runs no stage of it")) {
-			t.Errorf("%s: reason %q, want it to name %s and %q", got[i].ID, reason, want.needs, want.command)
+	for i, need := range []string{"PostgreSQL", "PostgreSQL", "Bun"} {
+		want := "needs " + need + ", which the hosted runner profile does not supply; use a Bazel target that declares those dependencies"
+		if reason := got[i].Reason; reason != want {
+			t.Errorf("%s: reason %q, want %q", got[i].ID, reason, want)
 		}
 	}
 }

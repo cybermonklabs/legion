@@ -10,7 +10,6 @@ go_library(
     importpath = "github.com/sjawhar/legion/tools/models/internal/selection",
     visibility = ["//tools/models:__subpackages__"],
     deps = [
-        "//tools/models/internal/buildjob",
         "//tools/models/internal/checker",
         "//tools/models/internal/manifest",
     ],
@@ -34,7 +33,6 @@ go_test(
     embed = [":selection"],
     tools = ["go"],  # keep
     deps = [
-        "//tools/models/internal/buildjob",
         "//tools/models/internal/checker",
         "//tools/models/internal/manifest",
     ],

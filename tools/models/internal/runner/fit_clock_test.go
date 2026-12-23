@@ -96,7 +96,6 @@ func fitTree(t *testing.T, root string, m manifest.Model) {
 		file(t, root, filepath.Join(test.Module, "go.mod"), "go 1.27.3\n")
 		file(t, root, filepath.Join(test.Module, test.Package, "lock_test.go"), "package lock\n")
 	}
-	file(t, root, manifest.ToolRows, "")
 }
 
 // fitModels pairs the repository's AgentSession model with a small test-only Quint schedule.
