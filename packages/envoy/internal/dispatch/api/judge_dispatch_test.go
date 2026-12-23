@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -97,10 +98,10 @@ func newJudgeDispatchFixture(t *testing.T) judgeDispatchFixture {
 		_ = json.NewEncoder(w).Encode(answer)
 	})
 	broker := httptest.NewServer(brokerMux)
-	t.Cleanup(broker.Close)
+	testcleanup.Add(t, broker.Close)
 
 	dispatchServer := httptest.NewUnstartedServer(nil)
-	t.Cleanup(dispatchServer.Close)
+	testcleanup.Add(t, dispatchServer.Close)
 	origin := "http://" + dispatchServer.Listener.Addr().String()
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
 		oidc: issuer.verifier(t), accessAccounts: []ServiceSubject{{Subject: serviceTokenSubject}},
