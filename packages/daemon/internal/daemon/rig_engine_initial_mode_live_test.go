@@ -34,7 +34,8 @@ func testEngineInitialMode(t *testing.T) {
 		cmd := exec.CommandContext(testwait.Context(t), "bun", append([]string{"run", "packages/envoy-client/bin/dispatch.ts"}, args...)...)
 		cmd.Dir = r.root
 		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + home,
-			"DISPATCH_URL=" + d.base, "DISPATCH_TOKEN_FILE=" + tokenFile, "DISPATCH_SESSION_ID=engine-mode-operator"}
+			"DISPATCH_URL=" + d.base, "DISPATCH_TOKEN_FILE=" + tokenFile, "DISPATCH_HOST=omp",
+			"DISPATCH_SESSION_ID=engine-mode-operator", "DISPATCH_STATE_DIR=" + home}
 		output, err := cmd.Output()
 		if err != nil {
 			if exit, ok := err.(*exec.ExitError); ok {
