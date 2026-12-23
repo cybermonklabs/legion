@@ -211,28 +211,22 @@ func (r *backlinkCountRelay) follow(ctx context.Context, stream liveStreamer, su
 		_ = stream.SendWait(ctx, liveRefusal(subscription.sub, apicode.NotFound.V1Name(), "not found"))
 		return
 	}
+	definition, count, ok := r.subscribedCount(ctx, subscription)
+	if !ok {
+		return
+	}
+	if !r.waitSubscribeHold(ctx, subscription) {
+		return
+	}
 	leave, joined := r.join(subscription)
 	if !joined {
 		return
 	}
 	defer leave()
-	// The test hooks' hold of the issue's next subscription stands here, joined and before its
-	// reads (holdSubscribe).
-	if !r.waitSubscribeHold(ctx, subscription) {
-		return
-	}
-	// Both reads come after the join, the generations first: a count that commits after the
-	// generations' read is owed to the subscription by its notification or by the next scan, and
-	// one that commits before it is in both reads, so the count the first frame carries is never
-	// older than the position the subscription is placed at.
 	position, ok := retried(ctx, r, "read the backlink count generations of a subscribed issue", func() (backlinkGenerations, error) {
 		stored, err := readBacklinkGenerations(ctx, r.server.deps.Store.Pool, []string{subscription.issue})
 		return stored[subscription.issue], err
 	})
-	if !ok {
-		return
-	}
-	definition, count, ok := r.subscribedCount(ctx, subscription)
 	if !ok {
 		return
 	}
