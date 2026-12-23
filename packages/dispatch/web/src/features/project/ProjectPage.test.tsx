@@ -17,7 +17,8 @@ import { controlBar } from "../../__tests__/chips-line";
 import { answerRequests } from "../../__tests__/network";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
-import { projectAsksWaitingCountQuery } from "../../api/queries";
+import { membersQuery, projectAsksWaitingCountQuery } from "../../api/queries";
+import { queryRetry } from "../../api/query-client";
 import type { ArchitectureSource, IssueSummary } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -71,7 +72,8 @@ function renderPage(
   ],
   login: string | null = "alice",
   blockedOnYou = 0,
-  sources: ArchitectureSource[] | ApiError | "pending" = []
+  sources: ArchitectureSource[] | ApiError | "pending" = [],
+  memberKind: "full" | "restricted" = "full"
 ) {
   // The project's issue list is read through `api.listIssues`, which the spy below answers -
   // except for a fetch the last assertion of a test starts: its query function awaits the
@@ -87,6 +89,18 @@ function renderPage(
   } else {
     whoAmI.mockResolvedValue({ event_head: "0", kind: "user", login });
   }
+  const getMe = spyOn(api, "getMe").mockResolvedValue({
+    kind: "user",
+    person: login,
+    member_kind: memberKind,
+    scopes: [],
+    cut: null,
+    project: null,
+    project_scope: null,
+    service: null,
+    session: null,
+    sign_in_required: false,
+  });
 
   const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
   const listIssues = spyOn(api, "listIssues").mockResolvedValue([]);
@@ -127,6 +141,7 @@ function renderPage(
     listProjectArtifacts.mockRestore();
     listProjects.mockRestore();
     whoAmI.mockRestore();
+    getMe.mockRestore();
   };
   return {
     listProjectArchitectureSources,
@@ -141,6 +156,256 @@ function renderPage(
     whoAmI,
   };
 }
+
+const coreAccess = {
+  project: "CORE",
+  owner: "owner@example.com",
+  visibility: "public",
+  people: ["guest@example.com"],
+  groups: [],
+  slack_channels: [],
+  slack_channels_changed_at: null,
+  not_signed_in: [],
+};
+
+test.each([
+  { login: "owner@example.com", admin: false, seesSwitch: true },
+  { login: "admin@example.com", admin: true, seesSwitch: true },
+  { login: "full@example.com", admin: false, seesSwitch: false },
+  { login: "guest@example.com", admin: false, seesSwitch: false },
+])("Access visibility control for $login", async ({ login, admin, seesSwitch }) => {
+  answerRequests(
+    http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)),
+    http.get("/api/v2/members", () =>
+      admin
+        ? Response.json({ items: [], total: 0, offset: 0, limit: 1 })
+        : Response.json(
+            { code: "ADMIN_REQUIRED", error: "Administrator required" },
+            { status: 403 }
+          )
+    )
+  );
+  const page = renderPage("/projects/CORE/issues", undefined, login);
+  try {
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("tab", { name: "Access" }));
+    expect(screen.getByTestId("location").textContent).toBe("/projects/CORE/access");
+    await screen.findByText("guest@example.com");
+    if (seesSwitch) {
+      expect(await screen.findByRole("switch", { name: "Private project" })).not.toBeChecked();
+    } else {
+      await waitFor(() => expect(page.queryClient.isFetching()).toBe(0));
+      expect(screen.queryByRole("switch", { name: "Private project" })).not.toBeInTheDocument();
+    }
+  } finally {
+    page.restore();
+  }
+});
+
+test("Access reports the private switch refusal without changing the displayed visibility", async () => {
+  const attempted: unknown[] = [];
+  answerRequests(
+    http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)),
+    http.put("/api/v2/projects/CORE/access", async ({ request }) => {
+      attempted.push(await request.json());
+      return Response.json(
+        {
+          code: "PRIVATE_SWITCH_UNAVAILABLE",
+          error: "a switch to private is not yet available in this release",
+        },
+        { status: 409 }
+      );
+    })
+  );
+  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  try {
+    const user = userEvent.setup();
+    const visibility = await screen.findByRole("switch", { name: "Private project" });
+    await user.click(visibility);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /private projects are not available yet/i
+    );
+    expect(visibility).not.toBeChecked();
+    expect(attempted).toEqual([{ visibility: "private" }]);
+  } finally {
+    page.restore();
+  }
+});
+
+test("an administrator opens a private project's access record without seeing its content tabs", async () => {
+  answerRequests(
+    http.get("/api/v2/projects/CORE/access", () =>
+      Response.json({ ...coreAccess, visibility: "private" })
+    ),
+    http.get("/api/v2/members", () => Response.json({ items: [], total: 0, offset: 0, limit: 1 }))
+  );
+  const page = renderPage("/projects/CORE/access", [], "admin@example.com");
+  try {
+    expect(await screen.findByRole("switch", { name: "Private project" })).toBeChecked();
+    expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
+    expect(document.title).toBe("CORE access · Dispatch");
+  } finally {
+    page.restore();
+  }
+});
+
+test("a hidden or nonexistent project has the same not-found Access page", async () => {
+  const asked: string[] = [];
+  answerRequests(
+    http.get("/api/v2/projects/:key/access", ({ params }) => {
+      const key = String(params.key);
+      asked.push(key);
+      return Response.json(
+        { code: "PROJECT_NOT_FOUND", error: `Access refused for ${key}` },
+        { status: 404 }
+      );
+    })
+  );
+  const views: string[] = [];
+  for (const project of ["CORE", "MISSING"]) {
+    const page = renderPage(`/projects/${project}/access`, [], "full@example.com");
+    try {
+      await waitFor(() => expect(asked).toContain(project));
+      const heading = await screen.findByRole("heading", { name: "Page not found" });
+      views.push(heading.closest("section")?.textContent ?? "");
+      expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
+    } finally {
+      page.restore();
+    }
+  }
+  expect(views[0]).toBe(views[1]);
+});
+
+test("Access shows listed groups and lets an admin retry a failed permission read", async () => {
+  let available = false;
+  answerRequests(
+    http.get("/api/v2/projects/CORE/access", () =>
+      Response.json({ ...coreAccess, owner: "", people: [], groups: ["operators"] })
+    ),
+    http.get("/api/v2/members", () =>
+      available
+        ? Response.json({ items: [], total: 0, limit: 1, offset: 0 })
+        : Response.json({ code: "INTERNAL", error: "Unavailable" }, { status: 500 })
+    )
+  );
+  const page = renderPage("/projects/CORE/access", undefined, "admin@example.com");
+  try {
+    expect(await screen.findByText("operators")).toBeInTheDocument();
+    expect(screen.getByText("Owner: No owner")).toBeInTheDocument();
+    const error = await screen.findByRole("alert");
+    expect(error).toHaveTextContent("Could not check project access permissions.");
+    expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+    available = true;
+    await userEvent.setup().click(within(error).getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("switch")).toBeInTheDocument();
+  } finally {
+    page.restore();
+  }
+});
+
+test("the administrator probe does not retry a membership refusal", async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: queryRetry, retryDelay: 0 } },
+  });
+  const refusal = new ApiError(403, { code: "ADMIN_REQUIRED", error: "Administrator required" });
+  const listMembers = spyOn(api, "listMembers").mockRejectedValue(refusal);
+  try {
+    await expect(client.fetchQuery(membersQuery(1))).rejects.toBe(refusal);
+    expect(listMembers).toHaveBeenCalledTimes(1);
+  } finally {
+    client.clear();
+    listMembers.mockRestore();
+  }
+});
+
+test("a restricted owner does not see project edit controls", async () => {
+  answerRequests(http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)));
+  const page = renderPage(
+    "/projects/CORE/access",
+    undefined,
+    coreAccess.owner,
+    0,
+    [],
+    "restricted"
+  );
+  try {
+    await screen.findByText("guest@example.com");
+    await waitFor(() => expect(page.queryClient.isFetching()).toBe(0));
+    expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+  } finally {
+    page.restore();
+  }
+});
+
+test("removing a person gives focus to the access list heading", async () => {
+  answerRequests(
+    http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)),
+    http.delete("/api/v2/projects/CORE/access/persons/:email", () =>
+      Response.json({ ...coreAccess, people: [] })
+    )
+  );
+  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  try {
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Remove guest@example.com" }));
+    await screen.findByText("No people on the access list.");
+    expect(screen.getByRole("heading", { name: "People on the access list" })).toHaveFocus();
+  } finally {
+    page.restore();
+  }
+});
+
+test("transferring ownership moves focus back to the Access heading", async () => {
+  const user = userEvent.setup();
+  const saved = Promise.withResolvers<void>();
+  answerRequests(
+    http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)),
+    http.put("/api/v2/projects/CORE/access", async () => {
+      await saved.promise;
+      return Response.json({ ...coreAccess, owner: "new@example.com" });
+    })
+  );
+  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  try {
+    await user.type(await screen.findByLabelText("New owner's email"), "new@example.com");
+    await user.click(screen.getByRole("button", { name: "Transfer ownership" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Transfer ownership" }));
+    saved.resolve();
+    await screen.findByText("new@example.com");
+    expect(screen.getByRole("heading", { name: "Project access" })).toHaveFocus();
+  } finally {
+    saved.resolve();
+    page.restore();
+  }
+});
+
+test("a person is not removed while Dispatch is sending their machine-login approval", async () => {
+  answerRequests(
+    http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)),
+    http.delete("/api/v2/projects/CORE/access/persons/:email", () =>
+      Response.json(
+        {
+          code: "MACHINE_LOGIN_APPROVAL_IN_FLIGHT",
+          error: "store: another holder has the person's machine-login approval lock",
+        },
+        { status: 409 }
+      )
+    )
+  );
+  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  try {
+    const remove = await screen.findByRole("button", { name: "Remove guest@example.com" });
+    await userEvent.setup().click(remove);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Dispatch is still sending an approval for this person. Try again in a moment."
+    );
+    expect(remove).toBeInTheDocument();
+  } finally {
+    page.restore();
+  }
+});
 
 const coreSource: ArchitectureSource = {
   branch: "main",
