@@ -64,8 +64,6 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	if len(jobs) > 0 && c.Issuer == "" {
 		return Config{}, fmt.Errorf("BROKER_EXCHANGE_JOB_WORKFLOWS needs BROKER_EXCHANGE_GITHUB_ISSUER and BROKER_EXCHANGE_GITHUB_AUDIENCE, whose tokens its runs present")
 	}
-	// One workflow run has one answer: listed in both settings, it would mint two kinds of token.
-	// New refuses it too, but only this refusal can name both settings.
 	listed := make(map[string]bool, len(c.Workflows))
 	for _, entry := range c.Workflows {
 		listed[workflowName(entry)] = true
@@ -118,10 +116,6 @@ func (c Config) Check() error {
 	}
 	return nil
 }
-
-// This provider answers no question about an account: its settings name workflows, so it has no
-// site to serve, no mention to make and no owner service to register, and the broker asks each
-// of those only of the configurations that answer it (identity.ProviderConfig).
 
 // workflowName is a workflow as a refusal names it and as both workflow settings key it:
 // <repository>=<workflow path>=<ref>.

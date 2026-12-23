@@ -62,8 +62,6 @@ type ClaimRequest struct {
 // each carries its own: a registered agent is one the fresh session suspends and the
 // compaction has no session to ask yet (agentRunning, supervise's onCompact rows), and a
 // sentence that named one set for both doors would be short by `registered` at one of them.
-// TestEachDoorNamesTheStatesItsOwnPredicatesReach holds both fields to the predicates that
-// decide them.
 //
 // No field says which action a paused project refuses: each door that starts a turn refuses it
 // itself, 409 PROJECT_PAUSED with the pause that stands, after the door and before an event for the
@@ -273,13 +271,13 @@ func (s *server) ambiguousRoleClaims(ctx context.Context, issue string, role cla
 }
 
 // roleList is the roles a claim can be on as a refusal names them: Legion's six, in claim.Roles'
-// order, then ", or a role of this deployment", which stands for each role the deployment
-// defines, the role a claim of an issue's step is on. Those are the roles this door and the
-// operator's spawn route take (claim.IsRole); the list names none of the deployment's roles.
+// order, then ", or a role of the issue's plan", which stands for each role a plan defines, the
+// role a claim of a plan's step is on. Those are the roles this door takes (claim.IsRole); the list
+// names none of a plan's roles.
 func roleList() string {
 	names := make([]string, 0, len(claim.Roles))
 	for _, role := range claim.Roles {
 		names = append(names, string(role))
 	}
-	return strings.Join(names, ", ") + ", or a role of this deployment"
+	return strings.Join(names, ", ") + ", or a role of the issue's plan"
 }

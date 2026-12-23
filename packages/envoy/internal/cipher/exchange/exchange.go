@@ -502,9 +502,6 @@ func (c *Claims) Grant(identity, service, person, project string, job JobProject
 	} else {
 		c.Person, c.Scope = person, ProjectScopeNamed
 		if person == "" {
-			// Only an account entry names neither a person nor a job list here (CheckGrant), and
-			// it names no project either: the account is the service its token names in
-			// place of a person, and what Dispatch records its writes under.
 			c.Service = service
 		}
 		c.Projects, err = EntryProjects(identity, project, asked)
@@ -612,7 +609,6 @@ func (s *Set) Machine(credential, approver, session string, projects []string, k
 	if err != nil {
 		return Claims{}, err
 	}
-	// A sign-in's names are its own sign-in's, and a machine login's its person's.
 	principal := PersonPrincipal(approver)
 	if consented != nil {
 		principal = oauthwire.ConsentedPrincipal(approver, credential)
@@ -640,21 +636,6 @@ func (s *Set) Machine(credential, approver, session string, projects []string, k
 	}
 	return claims, nil
 }
-
-// The spellings of a principal, each led by its kind so that principals of two kinds never spell
-// the same string. Each identity provider spells its own (internal/cipher/identity/<kind>); the
-// person's is here, because a dev box's machine credential, which no provider verifies, and a
-// person's sign-in both hold their names under it.
-//
-// A broker grant follows a session name under one principal too: enroll.Service.Create writes one
-// of these into enrollments.carry_principal, and the next enrollment of that name under that
-// principal takes what the last one held. The name a session writes its Dispatch tokens under and
-// the name its grant follows are one name, so one holder has to spell the same either way, which
-// it does only while there is one definition of each spelling. A pod's enrollment is the one
-// exception, whose grant follows a pair rather than its account alone (LaunchedBy), while its
-// name is held under the account. A pod of an account the broker pairs with that account
-// (enroll.SessionBinder.PairedWith) takes what the other account's pods of the name hold only
-// under the same login account, the pair LaunchedBy spells from the paired account's principal.
 
 // PersonPrincipal is a person's spelling, by the login that names them.
 func PersonPrincipal(person string) string { return "person:" + person }

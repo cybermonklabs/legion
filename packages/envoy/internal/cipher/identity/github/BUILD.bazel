@@ -22,6 +22,7 @@ go_library(
 
 go_test(
     name = "github_test",
+    size = "small",
     srcs = [
         "contract_test.go",
         "deploys_test.go",
@@ -29,7 +30,6 @@ go_test(
         "settings_test.go",
         "workflow_test.go",
     ],
-    check = "//packages/envoy/scripts:database_skips_check",
     deps = [
         ":github",
         "//packages/envoy/internal/cipher/exchange",

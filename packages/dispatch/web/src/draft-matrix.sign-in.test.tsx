@@ -44,16 +44,8 @@
  * in next at this browser, and the same person's sign-in opens the composer empty as another
  * person's does.
  *
- * The composer census finds `AuthGate`'s own conditionals above every host the app draws
- * (`app.tsx`): which person's shell is drawn (`shellFor`, once the stores were told), the rows
- * above; the check not yet answered (`whoAmI.isPending`), before which no shell, and so no
- * composer, is drawn, which the first row's check still out makes; and the page signed out
- * (`signedOut`), which reason 3 answers.
- *
- * The numbered reasons - the first row's two clients, the cell another file makes, the page
- * signed out, and the forms of the layout the composer census found that the rows above do not
- * make - are `REASONS` in `draft-matrix.sign-in.coverage.ts`, which holds each census item this
- * file answers for to a test above or to one of them.
+ * `AuthGate` draws no composer while the first identity check is pending or while the reader is
+ * signed out. The rows above exercise switching the shell after the identity changes.
  */
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { type MutationKey, QueryClient } from "@tanstack/react-query";
