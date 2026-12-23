@@ -4,15 +4,16 @@ no nonce) is copied.
 It must fail TestALaneCopiesOnlyItsWritersNewMessages:
   go -C packages/envoy test -tags natslive -count=1 -run '^TestALaneCopiesOnlyItsWritersNewMessages$' ./internal/fanout/protocol/
 
---- a/packages/envoy/listenerwire/native/subjects.go
-+++ b/packages/envoy/listenerwire/native/subjects.go
-@@ -375,7 +375,8 @@
- 			continue
- 		}
- 		for _, form := range lane.forms {
--			if nonce, ok := strings.CutPrefix(msgID, form+"."); ok && isRandomID(nonce) {
+--- a/packages/envoy/listenerwire/native/lane_message_id.go
++++ b/packages/envoy/listenerwire/native/lane_message_id.go
+@@ -60,9 +60,7 @@
+ func ParseLaneMessageID(msgID string) (LaneMessageIDForm, string, bool) {
+ 	for _, lane := range laneMessageIDForms {
+ 		if nonce, ok := strings.CutPrefix(msgID, string(lane.form)+"."); ok {
+-			if !isRandomID(nonce) {
+-				return "", "", false
+-			}
 +			// Control lane-prefix-only: an id's prefix is checked alone, whatever follows it.
-+			if strings.HasPrefix(msgID, form+".") {
- 				return true
- 			}
+ 			return lane.form, nonce, true
  		}
+ 	}

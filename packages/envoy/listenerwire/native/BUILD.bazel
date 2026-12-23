@@ -20,6 +20,7 @@ go_library(
         "gap.go",
         "header.go",
         "json.go",
+        "lane_message_id.go",
         "leaseread.go",
         "position.go",
         "presence.go",

@@ -3,22 +3,23 @@ so a brokerwake.<nonce> message on the notice lane is copied.
 It must fail TestALaneCopiesOnlyItsWritersNewMessages:
   go -C packages/envoy test -tags natslive -count=1 -run '^TestALaneCopiesOnlyItsWritersNewMessages$' ./internal/fanout/protocol/
 
---- a/packages/envoy/listenerwire/native/subjects.go
-+++ b/packages/envoy/listenerwire/native/subjects.go
-@@ -371,15 +371,12 @@
- // packages/contracts/fixtures/envoy-native/lane-message-id.json holds both to the same answers.
+--- a/packages/envoy/listenerwire/native/lane_message_id.go
++++ b/packages/envoy/listenerwire/native/lane_message_id.go
+@@ -72,13 +72,14 @@
+ // LaneMessageIDAllowed reports whether a message stored under laneSubject may carry msgID as its
+ // Nats-Msg-Id: an id that parses, in a form bound to the lane laneSubject is under.
  func LaneMessageIDAllowed(laneSubject, msgID string) bool {
+-	form, _, ok := ParseLaneMessageID(msgID)
++	_, _, ok := ParseLaneMessageID(msgID)
+ 	if !ok {
+ 		return false
+ 	}
  	for _, lane := range laneMessageIDForms {
--		if !strings.HasPrefix(laneSubject, lane.prefix) {
--			continue
--		}
+-		if lane.form == form {
+-			return len(laneSubject) > len(lane.lane) && strings.HasPrefix(laneSubject, lane.lane)
 +		// Control lane-either-form: either lane's id form is accepted on both lanes.
- 		for _, form := range lane.forms {
- 			if nonce, ok := strings.CutPrefix(msgID, form+"."); ok && isRandomID(nonce) {
- 				return true
- 			}
++		if len(laneSubject) > len(lane.lane) && strings.HasPrefix(laneSubject, lane.lane) {
++			return true
  		}
--		return false
  	}
  	return false
- }

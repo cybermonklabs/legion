@@ -350,40 +350,6 @@ func ParseNoticeSubject(subject string) (project, sid string, ok bool) {
 	return project, sid, true
 }
 
-// laneMessageIDForms are the Nats-Msg-Id forms the writers of each lane store their messages
-// under, by the lane's prefix, each followed by a dot and the writer's nonce: the secrets broker's
-// brokerwake on its wake lane, and on the notice lane the listener's notice.kept and catch-up's
-// notice.catchup.
-var laneMessageIDForms = []struct {
-	prefix string
-	forms  []string
-}{
-	{BrokerWakePrefix, []string{"brokerwake"}},
-	{NoticePrefix, []string{"notice.kept", "notice.catchup"}},
-}
-
-// LaneMessageIDAllowed reports whether a message stored under laneSubject may carry msgID as its
-// Nats-Msg-Id: a form of a writer of that subject's lane (laneMessageIDForms), a dot, and the nonce
-// the writer's own record holds, 128 bits as exactly 32 lowercase hexadecimal digits with nothing
-// after it. Another lane's form, a right form with a nonce of any other shape, no id, and any id on
-// a subject of no lane are refused. The TypeScript twin is laneMessageIdAllowed in
-// packages/contracts/src/envoy-native-subjects.ts, and
-// packages/contracts/fixtures/envoy-native/lane-message-id.json holds both to the same answers.
-func LaneMessageIDAllowed(laneSubject, msgID string) bool {
-	for _, lane := range laneMessageIDForms {
-		if !strings.HasPrefix(laneSubject, lane.prefix) {
-			continue
-		}
-		for _, form := range lane.forms {
-			if nonce, ok := strings.CutPrefix(msgID, form+"."); ok && isRandomID(nonce) {
-				return true
-			}
-		}
-		return false
-	}
-	return false
-}
-
 // validPullRequestNumber reports whether n is a pull request's number as a subject writes it: a
 // whole number from 1, with no leading zero.
 func validPullRequestNumber(n string) bool {
