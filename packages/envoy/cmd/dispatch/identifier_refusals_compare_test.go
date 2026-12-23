@@ -336,9 +336,9 @@ func identifierFactsPassBuild(processes []identifierFactsProcess, build any) (in
 // identifierSentRequest is a request as its side sent it: the method, the route pattern the server
 // mounts it on (an api route's Pattern, with no method), the escaped path without its query, the
 // raw query, the Content-Type header, the body bytes, the Idempotency-Key, whether it carries
-// exactly the recipients preference (wbRecipientPreference), the credential it presented, and the
-// tie the verification of the broker token it presented writes (identifierBrokerTies), zero where
-// it presented none.
+// exactly the recipients preference (wbRecipientPreference), the credential it presented, the tie
+// the verification of the broker token it presented writes (identifierBrokerTies), zero where it
+// presented none, and the personal token its Authorization presented.
 type identifierSentRequest struct {
 	Method, Pattern, Path, RawQuery, ContentType string
 	Body                                         []byte
@@ -346,7 +346,14 @@ type identifierSentRequest struct {
 	Prefer                                       bool
 	Credential                                   identifierCredentialKind
 	BrokerTie                                    identifierBrokerTie
+	Token                                        identifierPresentedToken
 }
+
+// identifierPresentedToken is the personal token a request's Authorization presented, as the
+// database of the stack it was sent to holds its row (identifierGateTokenExpiry): Expires is the
+// expiry the limited-token gate names on each answer to the request, empty where the gate resolves
+// no personal token, and Unread is why that row could not be read.
+type identifierPresentedToken struct{ Expires, Unread string }
 
 type identifierEffectSnapshot struct {
 	Tables          map[string]string                    `json:"tables"`

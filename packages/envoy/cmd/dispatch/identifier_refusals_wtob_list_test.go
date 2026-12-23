@@ -262,19 +262,22 @@ type identifierWToBCase struct {
 }
 
 // identifierWToBRequest is the request of a case. Prefer is the exact
-// `return=representation; include="dispatch-recipients"`. LoneCRValues is each decoded value of an
-// identifier field of the request (H's identifier inventory) that holds a CR not followed by LF:
-// in a W-to-H comparison no entry lets through a difference whose value holds one of them.
-// WindowAnswers is how many answers' effects the answer's window holds where the case gives one
-// window to answers that share one flight, and so name the same events; zero or one is the
-// answer's own alone. BrokerTie is the tie the verification of the broker token the request
-// presented writes (identifierBrokerTies), zero where it presented none.
+// `return=representation; include="dispatch-recipients"`. Token is the personal token the
+// request's Authorization presented to the right side (B, or H in a W-to-H comparison), as that
+// side's database holds it. LoneCRValues is each decoded value of an identifier field of the
+// request (H's identifier inventory) that holds a CR not followed by LF: in a W-to-H comparison no
+// entry lets through a difference whose value holds one of them. WindowAnswers is how many
+// answers' effects the answer's window holds where the case gives one window to answers that share
+// one flight, and so name the same events; zero or one is the answer's own alone. BrokerTie is the
+// tie the verification of the broker token the request presented writes (identifierBrokerTies),
+// zero where it presented none.
 type identifierWToBRequest struct {
 	Method, Pattern, Path, RawQuery string
 	Body                            []byte
 	IdempotencyKey                  string
 	Prefer                          bool
 	Credential                      identifierCredentialKind
+	Token                           identifierPresentedToken
 	ProvedSession                   string
 	BrokerTie                       identifierBrokerTie
 	Replay                          identifierWToBReplay
@@ -611,6 +614,9 @@ func identifierWToBFillRequest(request identifierWToBRequest, sent ...*identifie
 		}
 		if request.BrokerTie == (identifierBrokerTie{}) {
 			request.BrokerTie = s.BrokerTie
+		}
+		if request.Token == (identifierPresentedToken{}) {
+			request.Token = s.Token
 		}
 		request.Prefer = request.Prefer || s.Prefer
 	}

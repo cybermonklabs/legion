@@ -45,65 +45,32 @@ func wtobFxRowPaths(out *identifierWToBRules, entry, table string, rows []r4Tabl
 // api/agent_tokens.go:571 at B ccd91893).
 const wtobWB54Header = "Dispatch-Token-Expires"
 
-// wtobFxPresentedToken is B's window's row of the personal token the request presented, the one
-// the stack minted for its credential: idref-person of agent_tokens for a personal token, and
-// idref-read of agent_read_tokens for a read token.
-func wtobFxPresentedToken(c *identifierWToBCase) (identifierWindowToken, bool) {
-	name, readOnly := "", false
-	switch c.Request.Credential {
-	case credPersonalPerson:
-		name = "idref-person"
-	case credPersonalRead:
-		name, readOnly = "idref-read", true
-	default:
-		return identifierWindowToken{}, false
-	}
-	if c.B.RequestEffects == nil {
-		return identifierWindowToken{}, false
-	}
-	tokens := c.B.RequestEffects.Tokens
-	i := slices.IndexFunc(tokens, func(t identifierWindowToken) bool {
-		return t.Owner == wtobFxPersonLogin && t.Name == name && t.ReadOnly == readOnly
-	})
-	if i < 0 {
-		return identifierWindowToken{}, false
-	}
-	return tokens[i], true
-}
-
-// wtobWB54TokenNames is, by personal credential, the fixture token a stack mints for it and its
-// requests present (signInAndMintTokens).
-var wtobWB54TokenNames = map[identifierCredentialKind]string{credPersonalPerson: "idref-person", credPersonalRead: "idref-read"}
-
-// wtobWB54Answer permits B's Dispatch-Token-Expires on the answer to a request a personal token
-// sent, where W's answer has none: one line, an RFC 3339 time equal to the expires_at of B's row
-// of that token (WB-55), which the limited-token gate names before any answer, a refusal's too
+// wtobWB54Answer permits B's Dispatch-Token-Expires on the answer to a request that presented a
+// personal token, where W's answer has none: one line, an RFC 3339 time equal to the expires_at of
+// B's row of that token, which the limited-token gate names before any answer, a refusal's too
 // (nameTokenExpiry, api/agent_tokens.go:579-583, called at api/server.go:2688 at B ccd91893). The
-// row is the one the minting stack read by the token's hash (identifierTokenExpiries): a window
-// may read no token row, and a database stacks share holds each stack's row of the same name. The
-// header on W, two lines, another time or another fixture token's expiry fails naming WB-54; on an
-// answer to another credential it stays a difference no entry names.
+// token is the one the request's Authorization presented, whatever credential kind the harness
+// sent it under (an approval's personal token rides in the request's own headers), and its expiry
+// is B's row of it, read by the token's hash as the request was sent (identifierSentRequest.Token).
+// The header on W, two lines or another time fails naming WB-54, and so does a token whose row was
+// not read; on an answer to a request whose Authorization presents no personal token it stays a
+// difference no entry names.
 func wtobWB54Answer(c *identifierWToBCase, out *identifierWToBRules) error {
-	values, named := c.B.Header[wtobWB54Header]
-	name := wtobWB54TokenNames[c.Request.Credential]
-	if !named || name == "" {
+	if _, named := c.B.Header[wtobWB54Header]; !named {
 		return nil
 	}
-	if len(values) != 1 {
-		return fmt.Errorf("WB-54: B's answer names %d token expiries, where the header must be one line on B", len(values))
+	token := c.Request.Token
+	if token.Unread != "" {
+		return fmt.Errorf("WB-54: B's answer names a token expiry, and B's row of the token the request presented was not read: %s", token.Unread)
 	}
-	token, err := identifierTokenExpiries.token(values[0])
+	if token.Expires == "" {
+		return nil
+	}
+	want, err := time.Parse(time.RFC3339Nano, token.Expires)
 	if err != nil {
-		return fmt.Errorf("WB-54: B's %s is not the expires_at of B's row of the request's token: %w", wtobWB54Header, err)
+		return fmt.Errorf("WB-54: B's row of the request's token expires %q, which is no RFC 3339 time", token.Expires)
 	}
-	if token.Name != name {
-		return fmt.Errorf("WB-54: B's %s %s is the expires_at of fixture token %s of stack %s, where the request presented %s", wtobWB54Header, values[0], token.Name, token.Role, name)
-	}
-	want, err := time.Parse(time.RFC3339Nano, values[0])
-	if err != nil {
-		return fmt.Errorf("WB-54: B's %s %q is no RFC 3339 time", wtobWB54Header, values[0])
-	}
-	out.Answer = append(out.Answer, wtobWB54Rule(want, values[0]))
+	out.Answer = append(out.Answer, wtobWB54Rule(want, token.Expires))
 	return nil
 }
 
