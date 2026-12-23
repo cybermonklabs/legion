@@ -1,4 +1,5 @@
 import Engine.Proofs.R12b.Admission
+import Engine.Proofs.FairContinuation.All
 
 namespace Engine.V7.Proofs.R12b
 
@@ -208,6 +209,26 @@ private theorem goodHasNoCandidate (i : IssueId) (row : Issue) (route : Admissio
       (some ⟨todo.row.basis, false⟩) i = some ⟨row.row.basis, true⟩ at found
     simp [put, same] at found
 
+private def reservedFleet : TimedFleet.State := {
+  stale.fleet with
+  fleet := { (fleet stale) with
+    occupied := [reservation]
+    grants := put (fleet stale).grants 3 (some reservation)
+    engine := { (fleet stale).engine with world := { (world stale) with
+      daemon := { (world stale).daemon with slots := [0] } } } } }
+
+private theorem staleNativeReserve :
+    TimedFleet.Step stale.fleet .daemon (.base (.admission (.reserve 3))) reservedFleet := by
+  have ready : stale.fleet.fleet.admission.candidate 0 todo .needsGrant :=
+    ⟨⟨rfl, rfl, rfl⟩, rfl, by intro res h; cases h⟩
+  exact .base _ _ _ _ (.admission _ _ _ _ (.reserve _ 0 3 todo .needsGrant ready (by decide) rfl staleFirst)
+    trivial ⟨0, rfl⟩) trivial trivial
+
+private def blockerHeld : RuleRunner.State := {
+  stale with
+  fleet := reservedFleet
+  native := stale.native.captureFleet stale.fleet (.base (.admission (.reserve 3))) reservedFleet }
+
 /-- The actual admission transition refuses to allocate from the edited
 original view, but has a legal one-slot reservation from the stale view. -/
 theorem typedBlockerAdmissionOutcomes :
@@ -221,12 +242,7 @@ theorem typedBlockerAdmissionOutcomes :
     generalize t.fleet.admission = endpoint at projected
     cases projected
     exact goodHasNoCandidate _ _ _ (by assumption)
-  · have ready : stale.fleet.fleet.admission.candidate 0 todo .needsGrant :=
-      ⟨⟨rfl, rfl, rfl⟩, rfl, by intro res h; cases h⟩
-    have moved := TimedFleet.Step.base stale.fleet .daemon (.admission (.reserve 3)) _
-      (.admission _ _ _ _ (.reserve _ 0 3 todo .needsGrant ready (by decide) rfl staleFirst)
-        trivial ⟨0, rfl⟩) trivial trivial
-    exact ⟨_, moved, rfl, rfl⟩
+  · exact ⟨reservedFleet, staleNativeReserve, rfl, rfl⟩
 
 /-- The stale view permits a real reservation in the configured runner,
 including the native queue entry for the same admission grant address. -/
@@ -236,14 +252,14 @@ theorem staleBlockerViewReserves :
         (.fleet (.base (.admission (.reserve 3)))) t ∧
       (fleet t).occupied = [reservation] ∧ (fleet t).grants 3 = some reservation ∧
       (world t).dispatch.issues 0 = some todo ∧ (fleet t).grantReplies 3 = none ∧
-      t.modeIssue = none ∧ t.gap = none ∧ t.native.pendingInput = none := by
-  obtain ⟨_, t, moved, held, registered⟩ := typedBlockerAdmissionOutcomes
+      t.modeIssue = none ∧ t.gap = none ∧ t.native.pendingInput = none ∧ t = blockerHeld := by
+  let t := reservedFleet
+  have moved := staleNativeReserve
+  have held : t.fleet.occupied = [reservation] := rfl
+  have registered : t.fleet.grants 3 = some reservation := rfl
   let rules : Rules := { admission := .usesStaleBlockerVerdict }
   let event : TimedFleet.Event := .base (.admission (.reserve 3))
-  let recorded : RuleRunner.State := {
-    stale with
-    fleet := t
-    native := stale.native.captureFleet stale.fleet event t }
+  let recorded := blockerHeld
   have issueFrame := TimedFleet.writesOnlyOwnedFacts moved (.core .issue) (by decide)
   have replyFrame := TimedFleet.writesOnlyOwnedFacts moved .grantReplies (by decide)
   have drain : rules.permitsDrainFleet stale event t := by
@@ -278,7 +294,7 @@ theorem staleBlockerViewReserves :
     .fleet _ (.native moved) (by intro _ attached; cases attached) rfl trivial (Or.inl rfl)
       ⟨trivial, trivial⟩ drain
   exact ⟨recorded, step, held, registered, (congrFun issueFrame 0).trans rfl,
-    (congrFun replyFrame 3).trans rfl, rfl, rfl, rfl⟩
+    (congrFun replyFrame 3).trans rfl, rfl, rfl, rfl, rfl⟩
 
 #print axioms staleBlockerViewReserves
 
@@ -301,6 +317,12 @@ private theorem stopFamilyKeepsMode {w : World} {issue j : IssueId} {x y : Issue
 
 private def stopLabel (i : IssueId) : TimedFleet.Event := .base (.admission (.stopWaiting i))
 
+private def stoppedState (s : RuleRunner.State) (i : IssueId) (row : Issue) (actor : StopActor) : RuleRunner.State :=
+  let w := (world s).stopFamily (row.key i) row actor
+  let f : TimedFleet.State := {
+    s.fleet with fleet := { (fleet s) with engine := { (fleet s).engine with world := w } } }
+  { s with fleet := f, native := s.native.captureFleet s.fleet (stopLabel i) f }
+
 /-- A common authorized stop can settle the waiting issue after the
 blocker fork. It does not consume or remove the bad arm's held slot. -/
 theorem stopWaitingPreservesReservation (rules : Rules) (s : RuleRunner.State)
@@ -313,14 +335,10 @@ theorem stopWaitingPreservesReservation (rules : Rules) (s : RuleRunner.State)
       (world t).dispatch.issues i = some (row.withStop (row.key i) actor) ∧
       (fleet t).occupied = (fleet s).occupied ∧ (fleet t).grants = (fleet s).grants ∧
       (fleet t).grantReplies = (fleet s).grantReplies ∧
-      t.modeIssue = none ∧ t.gap = none ∧ t.native.pendingInput = none := by
+      t.modeIssue = none ∧ t.gap = none ∧ t.native.pendingInput = none ∧ t = stoppedState s i row actor := by
   let w := (world s).stopFamily (row.key i) row actor
-  let f : TimedFleet.State := {
-    s.fleet with fleet := { (fleet s) with engine := { (fleet s).engine with world := w } } }
-  let t : RuleRunner.State := {
-    s with
-    fleet := f
-    native := s.native.captureFleet s.fleet (stopLabel i) f }
+  let t := stoppedState s i row actor
+  let f := t.fleet
   have dispatch : TimedFleet.Step s.fleet .dispatch (stopLabel i) f :=
     .base _ _ _ _ (.admission _ _ _ _ (.stopWaiting _ i row actor found queued authorized)
       trivial trivial) trivial trivial
@@ -343,13 +361,19 @@ theorem stopWaitingPreservesReservation (rules : Rules) (s : RuleRunner.State)
         cases kind <;> cases consumed
   refine ⟨t, .fleet s (.native dispatch) modes ungapped trivial
     (Or.inr (by simp [stopLabel, TimedFleet.ParentCapacityControls.removedRule])) native drain,
-    ?_, rfl, rfl, rfl, unattached, ungapped, unbuffered⟩
+    ?_, rfl, rfl, rfl, unattached, ungapped, unbuffered, rfl⟩
   change w.dispatch.issues i = _
   simp [w, World.stopFamily, Issue.key, put]
 
 #print axioms stopWaitingPreservesReservation
 
 private def refusalEdge (id : Nat) : TimedFleet.Event := .base (.admission (.reply id))
+
+private def refusedState (s : RuleRunner.State) (res : Admission.Reservation) (reason : Admission.Refusal) :
+    RuleRunner.State :=
+  let f : TimedFleet.State := {
+    s.fleet with fleet := { (fleet s) with grantReplies := put (fleet s).grantReplies res.id (some (.refused reason)) } }
+  { s with fleet := f, native := s.native.captureFleet s.fleet (refusalEdge res.id) f }
 
 /-- The reservation remains a durable request after stop. Dispatch still
 answers its exact ID, but no execution grant or new issue revision commits. -/
@@ -365,17 +389,15 @@ theorem answerStoppedReservation (rules : Rules) (s : RuleRunner.State)
       (fleet t).grantReplies res.id = some (.refused reason) ∧
       (world t).dispatch.issues = (world s).dispatch.issues ∧
       (fleet t).occupied = (fleet s).occupied ∧ (fleet t).grants = (fleet s).grants ∧
-      t.modeIssue = none ∧ t.gap = none ∧ t.native.pendingInput = none := by
+      t.modeIssue = none ∧ t.gap = none ∧ t.native.pendingInput = none ∧ t = refusedState s res reason ∧
+      (fleet s).admission.answer res = (.refused reason, world s) := by
   obtain ⟨reason, reply⟩ := stoppedGrantRefused (s := (fleet s).admission) (res := res) found stopped
   let next : Admission.State := { (fleet s).admission with
     world := world s
     replies := put (fleet s).grantReplies res.id (some (.refused reason)) }
   let f : TimedFleet.State := {
     s.fleet with fleet := { (fleet s) with grantReplies := next.replies } }
-  let t : RuleRunner.State := {
-    s with
-    fleet := f
-    native := s.native.captureFleet s.fleet (refusalEdge res.id) f }
+  let t := refusedState s res reason
   have answer : Admission.Step (fleet s).admission .dispatch (.reply res.id) next := by
     have native := Admission.Step.answer (fleet s).admission res.id res sent todoRoute unanswered
     rw [reply] at native
@@ -401,7 +423,7 @@ theorem answerStoppedReservation (rules : Rules) (s : RuleRunner.State)
         · simp [NativeDrain.captureCommit, refusalEdge, Ne.symm same] at committed
   refine ⟨t, reason, .fleet s (.native actual) ?_ ungapped trivial
     (Or.inr (by simp [refusalEdge, TimedFleet.ParentCapacityControls.removedRule])) native drain,
-    ?_, rfl, rfl, rfl, unattached, ungapped, unbuffered⟩
+    ?_, rfl, rfl, rfl, unattached, ungapped, unbuffered, rfl, reply⟩
   · intro _ attached
     rw [unattached] at attached
     cases attached
@@ -409,6 +431,16 @@ theorem answerStoppedReservation (rules : Rules) (s : RuleRunner.State)
     simp [put]
 
 #print axioms answerStoppedReservation
+
+private def releasedState (s : RuleRunner.State) (res : Admission.Reservation) : RuleRunner.State :=
+  let e : TimedFleet.Event := .base (.admission (.release res.id))
+  let w := { (world s) with daemon := { (world s).daemon with
+    slots := (world s).daemon.slots.filter (· != res.key.issue) } }
+  let f : TimedFleet.State := { s.fleet with fleet := {
+    (fleet s) with
+    engine := { (fleet s).engine with world := w }
+    occupied := (fleet s).occupied.filter (fun q => q.key.issue != res.key.issue) } }
+  { s with fleet := f, native := s.native.captureFleet s.fleet e f }
 
 /-- Releasing a refused reservation removes the held slot, not the
 record of the request or Dispatch's reply to it. -/
@@ -418,18 +450,10 @@ theorem releaseRefusedReservation (rules : Rules) (s : RuleRunner.State)
     (unattached : s.modeIssue = none) (ungapped : s.gap = none) (unbuffered : s.native.pendingInput = none) :
     ∃ t, RuleRunner.Step rules s .daemon (.fleet (.base (.admission (.release res.id)))) t ∧
       res ∉ (fleet t).occupied ∧ (fleet t).grants = (fleet s).grants ∧
-      (fleet t).grantReplies res.id = some (.refused reason) := by
+      (fleet t).grantReplies res.id = some (.refused reason) ∧ t = releasedState s res := by
   let e : TimedFleet.Event := .base (.admission (.release res.id))
-  let w := { (world s) with daemon := { (world s).daemon with
-    slots := (world s).daemon.slots.filter (· != res.key.issue) } }
-  let f : TimedFleet.State := { s.fleet with fleet := {
-    (fleet s) with
-    engine := { (fleet s).engine with world := w }
-    occupied := (fleet s).occupied.filter (fun q => q.key.issue != res.key.issue) } }
-  let t : RuleRunner.State := {
-    s with
-    fleet := f
-    native := s.native.captureFleet s.fleet e f }
+  let t := releasedState s res
+  let f := t.fleet
   have actual : TimedFleet.Step s.fleet .daemon e f :=
     .base _ _ _ _ (.admission _ _ _ _ (.release _ res held (Or.inl ⟨reason, refused⟩)) trivial trivial)
       trivial trivial
@@ -447,7 +471,7 @@ theorem releaseRefusedReservation (rules : Rules) (s : RuleRunner.State)
       · rintro i ⟨kind, id⟩ captured
         cases kind <;> cases captured
   refine ⟨t, .fleet s (.native actual) ?_ ungapped trivial
-    (Or.inr (by simp [TimedFleet.ParentCapacityControls.removedRule])) native drain, ?_, rfl, refused⟩
+    (Or.inr (by simp [TimedFleet.ParentCapacityControls.removedRule])) native drain, ?_, rfl, refused, rfl⟩
   · intro _ attached
     rw [unattached] at attached
     cases attached
@@ -467,21 +491,21 @@ theorem blockerArmsReachSettlement :
       (fleet bad).grantReplies 3 = some (.refused reason) ∧
       reservation ∉ (fleet bad).occupied := by
   let mutant : Rules := { admission := .usesStaleBlockerVerdict }
-  obtain ⟨good, stopGood, _, _, goodGrants, goodReplies, _, _, _⟩ :=
+  obtain ⟨good, stopGood, _, _, goodGrants, goodReplies, _, _, _, _⟩ :=
     stopWaitingPreservesReservation Original currentGood 0 todo (.person 0) rfl rfl rfl rfl rfl rfl
-  obtain ⟨held, reserve, occupied, grant, found, noAnswer, mode, gap, buffer⟩ := staleBlockerViewReserves
-  obtain ⟨parked, stopBad, stopped, stillHeld, sameGrant, sameReply, attached, tracked, pending⟩ :=
+  obtain ⟨held, reserve, occupied, grant, found, noAnswer, mode, gap, buffer, _⟩ := staleBlockerViewReserves
+  obtain ⟨parked, stopBad, stopped, stillHeld, sameGrant, sameReply, attached, tracked, pending, _⟩ :=
     stopWaitingPreservesReservation mutant held 0 todo (.person 0) found rfl rfl mode gap buffer
   have stamp : (world parked).dispatch.issues reservation.key.issue =
       some (todo.withStop (todo.key 0) (.person 0)) := stopped
   have sent : (fleet parked).grants reservation.id = some reservation := (congrFun sameGrant 3).trans grant
   have missing : (fleet parked).grantReplies reservation.id = none := (congrFun sameReply 3).trans noAnswer
-  obtain ⟨answered, reason, reply, refused, _, holds, grantUnchanged, attached', tracked', pending'⟩ :=
+  obtain ⟨answered, reason, reply, refused, _, holds, grantUnchanged, attached', tracked', pending', _, _⟩ :=
     answerStoppedReservation mutant parked reservation _ stamp rfl sent rfl missing attached tracked pending
   have listed : reservation ∈ (fleet answered).occupied := by
     rw [holds, stillHeld, occupied]
     exact List.mem_cons_self ..
-  obtain ⟨bad, release, absent, retained, receipt⟩ :=
+  obtain ⟨bad, release, absent, retained, receipt, _⟩ :=
     releaseRefusedReservation mutant answered reservation reason listed refused attached' tracked' pending'
   have records : (fleet answered).grants 3 = some reservation := (congrFun grantUnchanged 3).trans sent
   exact ⟨good, bad, reason, .next .initial stopGood,
@@ -530,5 +554,201 @@ theorem receiveRefusedGrant (s : RuleRunner.State) (id : Nat) (reservation : Adm
 
 #print axioms typedBlockerAdmissionOutcomes
 #print axioms typedBlockerEditFork
+
+namespace BlockerTrace
+
+def rules (faulty : Bool) : Rules := if faulty then { admission := .usesStaleBlockerVerdict } else Original
+
+private def tick (s : RuleRunner.State) : RuleRunner.State :=
+  let f := { s.fleet with now := s.fleet.now + 1 }
+  { s with fleet := f, native := s.native.captureFleet s.fleet .tick f }
+
+private theorem tickStep (s : RuleRunner.State) (mode : s.modeIssue = none) (gap : s.gap = none)
+    (unbuffered : s.native.pendingInput = none) (configured : s.native.limits = some config) :
+    RuleRunner.Step Original s .daemon (.fleet .tick) (tick s) := by
+  have drain : Original.permitsDrainFleet s .tick (tick s).fleet := by
+    simp only [RuleRunner.Rules.permitsDrainFleet, configured]
+    refine ⟨fun i x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ impossible; cases kind <;> cases impossible
+    · rintro _ ⟨kind, _⟩ impossible; cases kind <;> cases impossible
+  exact .fleet _ (.native (.tick _)) (by intro _ attached; rw [mode] at attached; cases attached)
+    gap trivial (Or.inl rfl)
+    (by simp [RuleRunner.Rules.permitsNativeFleet, RuleRunner.Rules.allowsNormal, configured, unbuffered]) drain
+
+private def advance : Nat → RuleRunner.State → RuleRunner.State
+  | 0, s => s
+  | n + 1, s => tick (advance n s)
+
+private def parkedGood := stoppedState (tick currentGood) 0 todo (.person 0)
+private def parkedBad := stoppedState blockerHeld 0 todo (.person 0)
+private def denied := refusedState parkedBad reservation .noCurrentEligibility
+private def released := releasedState denied reservation
+private def askGrant : RuleRunner.RequestRef := .grant 3
+private def rejection : RuleRunner.ReplyPayload := .grant (.refused .noCurrentEligibility)
+private def offerMail : RuleRunner.SenderState := { offered := put (fun _ => none) askGrant (some ()) }
+private def arriveMail : RuleRunner.SenderState := { offerMail with arrived := put offerMail.arrived askGrant (some ()) }
+private def consumeMail : RuleRunner.SenderState := {
+  arriveMail with
+  reply := put arriveMail.reply askGrant (some rejection)
+  offered := put arriveMail.offered askGrant none
+  arrived := put arriveMail.arrived askGrant none
+  expired := put arriveMail.expired askGrant none }
+
+def sample (faulty : Bool) : Nat → RuleRunner.State
+  | 0 => boot
+  | 1 => created boot 0
+  | 2 => before
+  | 3 => prior
+  | 4 => if faulty then stale else currentGood
+  | 5 => if faulty then blockerHeld else tick currentGood
+  | 6 => if faulty then parkedBad else parkedGood
+  | 7 => if faulty then denied else advance 1 parkedGood
+  | n + 8 => if faulty then released else advance (n + 2) parkedGood
+
+def sender (faulty : Bool) : Nat → RuleRunner.SenderState
+  | 9 => if faulty then offerMail else {}
+  | 10 => if faulty then arriveMail else {}
+  | n + 11 => if faulty then consumeMail else {}
+  | _ => {}
+
+def signal (faulty : Bool) (n : Nat) : Option RuleRunner.SenderAction :=
+  if faulty then
+    match n with
+    | 8 => some (.offer askGrant)
+    | 9 => some (.arrive askGrant)
+    | 10 => some (.receive askGrant)
+    | _ => none
+  else none
+
+def owner (faulty : Bool) : Nat → Part
+  | 0 | 1 | 2 | 3 | 5 => .dispatch
+  | 6 | 8 => if faulty then .dispatch else .daemon
+  | _ => .daemon
+
+def event (faulty : Bool) : Nat → RuleRunner.Event
+  | 0 => .fleet (birth 0)
+  | 1 => .fleet (birth 1)
+  | 2 => .eligibility eligible
+  | 3 => .eligibility edit
+  | 4 => if faulty then .fleet (.base (.admission (.reserve 3))) else .fleet .tick
+  | 5 => .fleet (stopLabel 0)
+  | 6 => if faulty then .fleet (refusalEdge 3) else .fleet .tick
+  | 7 => if faulty then .fleet (.base (.admission (.release 3))) else .fleet .tick
+  | n + 8 => ((signal faulty (n + 8)).map RuleRunner.Event.sender).getD (.fleet .tick)
+
+private theorem reserveBad : RuleRunner.Step (rules true) stale .daemon
+    (.fleet (.base (.admission (.reserve 3)))) blockerHeld := by
+  obtain ⟨_, edge, _, _, _, _, _, _, _, rfl⟩ := staleBlockerViewReserves
+  exact edge
+
+private theorem stopGood : RuleRunner.Step Original (tick currentGood) .dispatch (.fleet (stopLabel 0)) parkedGood := by
+  obtain ⟨_, edge, _, _, _, _, _, _, _, rfl⟩ :=
+    stopWaitingPreservesReservation Original (tick currentGood) 0 todo (.person 0) rfl rfl rfl rfl rfl rfl
+  exact edge
+
+private theorem stopBad : RuleRunner.Step (rules true) blockerHeld .dispatch (.fleet (stopLabel 0)) parkedBad := by
+  obtain ⟨_, edge, _, _, _, _, _, _, _, rfl⟩ :=
+    stopWaitingPreservesReservation (rules true) blockerHeld 0 todo (.person 0) rfl rfl rfl rfl rfl rfl
+  exact edge
+
+private theorem refuseBad : RuleRunner.Step (rules true) parkedBad .dispatch (.fleet (refusalEdge 3)) denied := by
+  obtain ⟨_, reason, edge, _, _, _, _, _, _, _, rfl, actual⟩ :=
+    answerStoppedReservation (rules true) parkedBad reservation _ (show (world parkedBad).dispatch.issues 0 =
+      some (todo.withStop (todo.key 0) (.person 0)) from rfl) rfl rfl rfl rfl rfl rfl rfl
+  have same : Admission.Reply.refused .noCurrentEligibility = Admission.Reply.refused reason :=
+    congrArg Prod.fst actual
+  injection same with sameReason
+  subst reason
+  exact edge
+
+private theorem releaseBad : RuleRunner.Step (rules true) denied .daemon (.fleet (.base (.admission (.release 3)))) released := by
+  obtain ⟨_, edge, _, _, _, rfl⟩ :=
+    releaseRefusedReservation (rules true) denied reservation .noCurrentEligibility (List.mem_cons_self ..) rfl rfl rfl rfl
+  exact edge
+
+private theorem excludesWork (id : Nat) : askGrant ≠ .work id := by
+  change RuleRunner.RequestRef.grant 3 ≠ .work id
+  intro impossible
+  cases impossible
+
+private theorem offerBad : RuleRunner.SenderStep released {} .dispatch (.offer askGrant) offerMail :=
+  .offer _ _ excludesWork (by intro h; cases h) (by intro h; cases h) rfl rfl
+
+private theorem arriveBad : RuleRunner.SenderStep released offerMail .daemon (.arrive askGrant) arriveMail :=
+  .arrive _ _ excludesWork (by simp [offerMail, put]) rfl rfl
+
+private theorem receiveBad : RuleRunner.SenderStep released arriveMail .daemon (.receive askGrant) consumeMail :=
+  .receive _ _ rejection excludesWork (by intro h; cases h) rfl rfl
+    (by simp [arriveMail, offerMail, put]) (by simp [arriveMail, put])
+
+private theorem priorStep (faulty : Bool) :
+    RuleRunner.Step (rules faulty) before .dispatch (.eligibility eligible) prior := by
+  apply eligibilityStep rfl initialVerdict
+  exact fun h => by cases h
+
+private theorem editBad : RuleRunner.Step (rules true) prior .dispatch (.eligibility edit) stale :=
+  .eligibility _ _ openBlocker (.native (publishMove openBlocker)) rfl (Or.inr ⟨rfl, rfl⟩)
+    (by intro _ h; cases h) (permitVerdict _ _ _ _ rfl)
+
+private theorem goodStep (n : Nat) (within : n < 11) :
+    RuleRunner.Step Original (sample false n) (owner false n) (event false n) (sample false (n + 1)) := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later
+  · exact birthStep _ 0 rfl rfl rfl rfl rfl
+  · exact birthStep _ 1 rfl rfl rfl rfl rfl
+  · exact priorStep false
+  · exact eligibilityStep rfl openBlocker Original (by intro h; cases h)
+  · exact tickStep _ rfl rfl rfl rfl
+  · exact stopGood
+  · exact tickStep _ rfl rfl rfl rfl
+  · exact tickStep _ rfl rfl rfl rfl
+  · exact tickStep _ rfl rfl rfl rfl
+  · exact tickStep _ rfl rfl rfl rfl
+  · exact tickStep _ rfl rfl rfl rfl
+  · omega
+
+private theorem badStep (n : Nat) (within : n < 8) :
+    RuleRunner.Step (rules true) (sample true n) (owner true n) (event true n) (sample true (n + 1)) := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | later
+  · exact birthStep _ 0 rfl rfl rfl rfl rfl
+  · exact birthStep _ 1 rfl rfl rfl rfl rfl
+  · exact priorStep true
+  · exact editBad
+  · exact reserveBad
+  · exact stopBad
+  · exact refuseBad
+  · exact releaseBad
+  · omega
+
+def prefix (faulty : Bool) : FairContinuation.Prefix (rules faulty) 11 where
+  state := sample faulty
+  owner := owner faulty
+  event := event faulty
+  sender := sender faulty
+  senderEvent := signal faulty
+  valid n bound := by
+    cases faulty with
+    | false =>
+      refine ⟨goodStep n bound, rfl, ?_⟩
+      rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later <;>
+        first | exact Or.inr (Or.inl trivial) | omega
+    | true =>
+      by_cases beforeMail : n < 8
+      · have actual := badStep n beforeMail
+        rcases n with _ | _ | _ | _ | _ | _ | _ | _ | later <;>
+          first | exact ⟨actual, rfl, Or.inr (Or.inl trivial)⟩ | omega
+      · have point : n = 8 ∨ n = 9 ∨ n = 10 := by omega
+        rcases point with rfl | rfl | rfl
+        · exact ⟨rfl, ⟨rfl, offerBad⟩, Or.inr (Or.inl trivial)⟩
+        · exact ⟨rfl, ⟨rfl, arriveBad⟩, Or.inr (Or.inl trivial)⟩
+        · exact ⟨rfl, ⟨rfl, receiveBad⟩, Or.inr (Or.inl trivial)⟩
+
+theorem sharedBeforeBlockerEdit (n : Nat) (before : n ≤ 3) :
+    sample false n = sample true n ∧ sender false n = sender true n := by
+  rcases n with _ | _ | _ | _ | later <;> first | exact ⟨rfl, rfl⟩ | omega
+
+#print axioms prefix
+#print axioms sharedBeforeBlockerEdit
+
+end BlockerTrace
 
 end Engine.V7.Proofs.R12b
