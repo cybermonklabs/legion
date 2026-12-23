@@ -7,6 +7,25 @@ namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
 open Engine.V6 TimedFleet
 
+/-- A preserved ready frame cannot protect an outstanding ticket
+after its exact execution-grant epoch has been surpassed. -/
+theorem pendingStaleExecutionGrantIsUnprotected (s : RuleRunner.State) (id old : Nat) (ticket : StartClock)
+    (pending : s.fleet.pending id ticket)
+    (stamp : (s.native.drain.rows ticket.key.issue).effects (.executionGrant, id) =
+      some ⟨id, .executionGrant, .a2, old⟩)
+    (stale : old < (s.native.drain.ledger s.fleet ticket.key.issue).epoch) :
+    ¬ s.protectedReady id := by
+  rintro ⟨frame, _, valid⟩
+  obtain ⟨framePending, _, _, _, frameStamp, _, _, _, frameEpoch, _⟩ := valid
+  have sameTicket := Option.some.inj (framePending.1.symm.trans pending.1)
+  rw [sameTicket] at frameStamp frameEpoch
+  have sameStamp := Option.some.inj (frameStamp.symm.trans stamp)
+  have exactStamp : frame.stamp.epoch = old := congrArg OpaqueModeDrain.Effect.epoch sameStamp
+  have impossible := frameEpoch.trans exactStamp
+  exact Nat.lt_irrefl _ (impossible ▸ stale)
+
+#print axioms pendingStaleExecutionGrantIsUnprotected
+
 private theorem noStaleReader {s : RuleRunner.State} {key : EscalationKey} {id old : Nat}
     {duty : NativeDuties.Duty}
     (native : RuleRunner.nativeDeciderOwns s.native.drain s.fleet key)
