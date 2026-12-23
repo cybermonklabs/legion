@@ -227,7 +227,7 @@ When the tested tree has no `packages/envoy/scripts/database-skips.sh`, the clie
 The Job still reports skipped tests and counts skipped subtests, but a skipped subtest does not change its passing parent's verdict.
 
 The runner reads the top-level test events from `go test -json`.
-For a named step, the runner reports the worst result among packages that emitted an event: fail, then skip, then pass.
+For a named step, the runner reports the worst result among packages that emitted a result: fail, then missing, then not run, then skip, then pass.
 A name with no terminal event is missing unless it was CI-only.
 `verdict.tsv` records CI-only names as `NOT_RUN`.
 With `--no-nats`, a daemon test or subtest that needs the missing NATS image helper marks itself as not run.

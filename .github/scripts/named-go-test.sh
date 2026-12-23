@@ -97,7 +97,7 @@ report() {
             <<<"$names" >"$policy_report" 2>"$policy_stderr"; then
             verdict=ERROR
             rows=$(error_rows "$test_csv")
-          elif ! projected=$(jq -cen --slurpfile report "$policy_report" --argjson whole false \
+          elif ! projected=$(jq -cen -L "$here/../../scripts/e2e/lib" --slurpfile report "$policy_report" --argjson whole false \
             -f "$here/../../scripts/e2e/lib/daemon-go-skip-report.jq" "$log" 2>>"$policy_stderr"); then
             rows=$(error_rows "$test_csv")
             verdict=ERROR

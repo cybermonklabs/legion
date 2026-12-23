@@ -342,6 +342,16 @@ check 'Envoy skip validation does not turn a missing helper into an ordinary ski
   "$(is "$status:$(field '.verdict + ":" + .tests.TestPassed')" 4:SKIP:NOT_RUN)"
 check 'Envoy reports the verified missing helper, not an ordinary skip' \
   "$(contains "$out" '^NOT RUN TestPassed/database .*image helper')"
+
+jq -c '
+  if .Action == "skip" then
+    ., (. + {Action:"run"}), (. + {Action:"output",Output:"    api_test.go:8: ordinary second skip\n"}), .
+  else . end
+' "$work/envoy-missing-helper.jsonl" > "$log"
+report TestPassed 0 packages/envoy
+check 'a new run of the same subtest keeps its ordinary skip reason' \
+  "$(contains "$out" '^SKIP TestPassed/database .*ordinary second skip$')"
+
 cp "$work/envoy-ordinary-skip.jsonl" "$log"
 
 mkdir "$work/malformed-policy-bin"

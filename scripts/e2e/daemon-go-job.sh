@@ -51,7 +51,7 @@ for pair in "${envs[@]}"; do
 done
 root=$(cd "$here/../.." && pwd)
 daemon_go_tools_tar() {
-  tar -cf "$1" -C "$here/lib" daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh daemon-go-job-auth.go daemon-go-nats-image.py report-port.sh \
+  tar -cf "$1" -C "$here/lib" daemon-go-events.jq daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh daemon-go-job-auth.go daemon-go-nats-image.py report-port.sh \
     -C "$root" .github/scripts/go_name_lists.py .github/scripts/go_build_tags.py bazel/bazel_patterns.py \
     .github/scripts/ci-targets/targets.py \
     scripts/e2e/lib/daemon-go-job-fixtures.py scripts/e2e/lib/daemon_go_job_test_selection.py \
@@ -656,7 +656,7 @@ while IFS= read -r step; do
   whole=$(jq -r '.whole' <<<"$step") || exit 3
   check=$(jq -c '.check' <<<"$step") || exit 3
   checked_envoy_steps["$number"]=1
-  projected=$(jq -cen --slurpfile report <(printf '%s' "$check") --argjson whole "$whole" \
+  projected=$(jq -cen -L "$here/lib" --slurpfile report <(printf '%s' "$check") --argjson whole "$whole" \
     -f "$here/lib/daemon-go-skip-report.jq" "$out/step-$number.log") || exit 3
   if jq -e '.status != 0' <<<"$projected" >/dev/null; then
     echo "step $number: Envoy database skip check failed" >&2

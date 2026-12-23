@@ -5,21 +5,23 @@ set -euo pipefail
 daemon_go_results() {
   local log=$1 names=$2 module=$3 package=${4:-} count_skips=${5:-true}
   local ci_only=${6:-'{}'}
-  jq -nr --slurpfile names <(printf '%s' "$names") --arg module "$module" --arg package "$package" \
+  jq -nr -L "$(dirname "${BASH_SOURCE[0]}")" \
+    --slurpfile names <(printf '%s' "$names") --arg module "$module" --arg package "$package" \
     --slurpfile ci_only <(printf '%s' "$ci_only") \
     --argjson count_skips "$count_skips" '
+    include "daemon-go-events";
     $names[0] as $names |
     INDEX($names[]; .) as $wanted |
     def package_name:
       if . == $module then "."
       elif startswith($module + "/") then "./" + .[(($module | length) + 1):]
       else . end;
-    (reduce inputs as $event ({results:{}, skipped:{}, marked:{}};
+    (reduce classify_go_events(inputs) as $record ({results:{}, skipped:{}};
+      $record.event as $event |
       if ($event | type) != "object" or ($event.Test | type) != "string" or
-         (["run", "attr", "pass", "skip", "fail"] | index($event.Action)) == null
+         (["pass", "skip", "fail"] | index($event.Action)) == null
       then .
-      elif $package != "" and $event.Package != $package and
-           (["pass", "skip", "fail"] | index($event.Action)) != null
+      elif $package != "" and $event.Package != $package
       then error("Go reported a terminal event from the wrong package: \($event.Test) from \($event.Package), expected \($package)")
       elif ($event.Package | type) != "string"
       then .
@@ -28,14 +30,10 @@ daemon_go_results() {
         $event.Test as $test |
         ($test | split("/")[0]) as $name |
         if $wanted[$name] == null then
-          if $package != "" and $test == $name and (["pass", "skip", "fail"] | index($event.Action)) != null
+          if $package != "" and $test == $name
           then error("Go ran tests outside the whole-package inventory: \($test)") else . end
-        elif $event.Action == "run" then del(.marked[$pkg][$test])
-        elif $event.Action == "attr" then
-          if $event.Key == "legion.not_run" and $event.Value == "image-helper-absent"
-          then .marked[$pkg][$test] = true else . end
         else
-          ($event.Action == "skip" and .marked[$pkg][$test] == true) as $not_run |
+          $record.missing_helper as $not_run |
           if $test != $name then
             if $event.Action == "fail" then .results[$name][$pkg].failed = true
             elif $not_run then .results[$name][$pkg].not_run = true

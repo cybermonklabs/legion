@@ -1,4 +1,6 @@
 # Read one report from $report and the corresponding Go events from inputs.
+include "daemon-go-events";
+
 def valid_detail:
   .disposition as $d |
   ((["allowed", "rejected", "unverified", "opt-in", "opt-in-skip"] | index($d)) != null) and
@@ -15,29 +17,30 @@ def describe:
   elif .disposition == "allowed" then "ALLOWED SKIP \(.test) packages=\(.package): \(.reason)"
   else error("malformed Envoy skip detail") end;
 
+def project($missing_helper):
+  if $missing_helper then
+    . + {message: "NOT RUN \(.test) packages=\(.package): needs an image helper.", blocking: false}
+  else . + {
+    message: describe,
+    blocking: (.disposition == "rejected" or .disposition == "unverified" or
+      (.disposition == "opt-in-skip" and ($whole | not) and (.test | contains("/") | not)))
+  } end;
+
 $report[0] as $check |
 if ($report | length) != 1 or (($check.status != 0 and $check.status != 1) or ($check.tests | type) != "array")
 then error("no database skip verdict for Envoy step")
 elif any($check.tests[]; valid_detail | not) then error("malformed Envoy skip detail")
 else
-  ([$check.tests[] | select(.disposition != "opt-in") | [.package, .test]] | sort) as $reported |
-  (reduce inputs as $e ({skips: [], marked: {}, not_run: {}};
-    if ($e | type) != "object" or ($e.Test | type) != "string" or ($e.Package | type) != "string" then .
-    elif $e.Action == "run" then del(.marked[$e.Package][$e.Test])
-    elif $e.Action == "attr" and $e.Key == "legion.not_run" and $e.Value == "image-helper-absent" then
-      .marked[$e.Package][$e.Test] = true
-    elif $e.Action == "skip" then
-      .skips += [[$e.Package, $e.Test]] |
-      if .marked[$e.Package][$e.Test] then .not_run[$e.Package][$e.Test] = true else . end
-    else . end)) as $events |
-  if $reported != ($events.skips | sort) then error("no Envoy skip detail matching the Go log")
-  else $check | .tests |= map(
-    if .disposition != "opt-in" and $events.not_run[.package][.test] then
-      . + {message: "NOT RUN \(.test) packages=\(.package): needs an image helper.", blocking: false}
-    else . + {
-      message: describe,
-      blocking: (.disposition == "rejected" or .disposition == "unverified" or
-        (.disposition == "opt-in-skip" and ($whole | not) and (.test | contains("/") | not)))
-    } end)
-  end
+  ([$check.tests[] | select(.disposition != "opt-in") | [.package, .test]]) as $reported |
+  [classify_go_events(inputs) |
+    select((.event | type) == "object" and .event.Action == "skip" and (.event.Test | type) == "string") |
+    {id: [.event.Package, .event.Test], missing_helper}
+  ] as $skips |
+  if $reported != [$skips[].id] then error("no Envoy skip detail matching the Go log")
+  else $check | .tests |= (reduce .[] as $row ({index: 0, rows: []};
+    ($row.disposition != "opt-in") as $is_skip |
+    ($is_skip and $skips[.index].missing_helper) as $missing_helper |
+    .rows += [$row | project($missing_helper)] |
+    if $is_skip then .index += 1 else . end
+  ) | .rows) end
 end
