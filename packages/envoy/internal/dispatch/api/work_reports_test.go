@@ -16,7 +16,7 @@ const reportWorkerSession = "engine-report-worker"
 type workReportRig struct {
 	*legionStatusRig
 	issueKey, sessionRequest, attempt string
-	worker legionCredential
+	worker                            legionCredential
 }
 
 func newWorkReportRig(t *testing.T) workReportRig {
@@ -26,21 +26,29 @@ func newWorkReportRig(t *testing.T) workReportRig {
 	request, attempt := uuid.NewString(), uuid.NewString()
 	ctx := t.Context()
 	tx, err := rig.database.Pool.Begin(ctx)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer tx.Rollback(ctx)
 	for _, stmt := range []string{
 		`update issues set mode = 'a2', status = 'in_progress' where key = $1`,
 		`insert into work_records (issue_key, record_revision) values ($1, 1)`,
 		`insert into work_tasks (issue_key, task_id, state) values ($1, 'implementation', 'open')`,
 	} {
-		if _, err := tx.Exec(ctx, stmt, key); err != nil { t.Fatal(err) }
+		if _, err := tx.Exec(ctx, stmt, key); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := tx.Exec(ctx, `
 		insert into work_session_requests
 		  (request_id, issue_key, task_id, role, state, run_epoch, mode_epoch, runtime_handle, brief, checkout, inputs)
 		values ($2::text::uuid, $1, 'implementation', 'implementer', 'wanted', 1, 1, $2, '', '{}', '[]')
-	`, key, request); err != nil { t.Fatal(err) }
-	if err := tx.Commit(ctx); err != nil { t.Fatal(err) }
+	`, key, request); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
 	return workReportRig{rig, key, request, attempt, rig.provenSession(t, reportWorkerSession)}
 }
 
@@ -50,7 +58,7 @@ func (r workReportRig) report() map[string]any {
 		"authority_epoch": nil, "session_request_id": r.sessionRequest, "session_attempt": r.attempt,
 		"outcome": "pass", "work_round": 1, "round_id": nil, "summary": "Implemented the task",
 		"evidence": map[string]any{"start_commit": nil, "end_commit": nil, "link": nil, "pull_requests": []any{}},
-		"attests": []any{}, "failed_tasks": []any{}, "rating": nil,
+		"attests":  []any{}, "failed_tasks": []any{}, "rating": nil,
 	}
 }
 
@@ -61,7 +69,9 @@ func (r workReportRig) postReport(t *testing.T, who legionCredential, body map[s
 
 func requireWorkEngineStatus(t *testing.T, response *httptest.ResponseRecorder, status int) {
 	t.Helper()
-	if response.Code != status { t.Fatalf("HTTP %d, want %d: %s", response.Code, status, response.Body.String()) }
+	if response.Code != status {
+		t.Fatalf("HTTP %d, want %d: %s", response.Code, status, response.Body.String())
+	}
 }
 
 func requireWorkWriterRefused(t *testing.T, response *httptest.ResponseRecorder) {
@@ -108,7 +118,9 @@ func (r workReportRig) reportCounts(t *testing.T, awaiting, credited, obligation
 		select (select count(*) from work_reports where issue_key = $1 and state = 'awaiting_receipt'),
 		       (select count(*) from work_reports where issue_key = $1 and state = 'credited'),
 		       (select count(*) from work_obligations where addressed_issue = $1 and kind = 'report')
-	`, r.issueKey).Scan(&held, &given, &opened); err != nil { t.Fatal(err) }
+	`, r.issueKey).Scan(&held, &given, &opened); err != nil {
+		t.Fatal(err)
+	}
 	if held != awaiting || given != credited || opened != obligations {
 		t.Fatalf("held=%d credited=%d report obligations=%d; want %d, %d, %d", held, given, opened, awaiting, credited, obligations)
 	}
@@ -229,4 +241,59 @@ func TestA2CurrentAttemptMayReportWithItsOriginalModeEpoch(t *testing.T) {
 	requireWorkEngineStatus(t, retry, http.StatusOK)
 	requireSameWorkAnswer(t, first, retry)
 	r.reportCounts(t, 0, 1, 1)
+}
+
+func TestASubOwnerReportsToItsParentOnlyWhileHoldingChildCustody(t *testing.T) {
+	t.Parallel()
+	rig, caller, parent, revision := newWorkLedgerRig(t)
+	child := createChildIssue(t, rig.handler, "WORK", parent, "Canonical child").Key
+	for _, session := range []string{"former-child-owner", "child-owner"} {
+		token := liveNamedToken(caller.jkt)
+		token.Session, token.Projects = session, []string{"WORK"}
+		rig.broker.Says(session, token)
+	}
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		update issues set mode = 'a2', parent_key = $2, claimed_by = '{"kind":"session","id":"child-owner"}', claimed_at = now()
+		where key = $1
+	`, child, parent); err != nil {
+		t.Fatal(err)
+	}
+	decision := workLedgerBody(revision)
+	decision["actions"] = []any{engineevent.EnginePlanSelectAction{
+		ActionID: uuid.NewString(), Kind: "plan_select", PlanRevision: 1, Source: "architect",
+		Tasks: []engineevent.EnginePlanSelectionTask{{TaskID: "subsystem", SubOwner: &engineevent.EnginePlanSubOwner{ChildIssue: child},
+			Needs: []engineevent.EnginePlanNeed{}, Steps: []engineevent.EnginePlanSelectionStep{}, PullRequests: []engineevent.EngineEventPullRequest{}}},
+		Roles: []engineevent.EnginePlanRole{}, Dispositions: []engineevent.EnginePlanDisposition{},
+	}}
+	base := "/api/v2/issues/"
+	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPost, base+parent+"/work-record/decisions", "architect", decision)), http.StatusOK)
+	childRead := rig.serve(caller.presenting(t, http.MethodGet, base+child+"/work-record", "child-owner", nil))
+	requireWorkEngineStatus(t, childRead, http.StatusOK)
+	record := decodeBody[engineevent.EngineWorkRecord](t, childRead)
+	if len(record.SubOwnerOf) != 1 || record.SubOwnerOf[0].ParentIssue != parent || record.SubOwnerOf[0].TaskID != "subsystem" {
+		t.Fatalf("child did not receive its parent request: %s", childRead.Body)
+	}
+	request := record.SubOwnerOf[0].RequestID
+	report := engineevent.EngineWorkReportRequest{
+		RequestID: uuid.NewString(), RunEpoch: 1, ModeEpoch: 1, ExpectedRevision: revision, AuthorityEpoch: new(int64(1)),
+		SessionRequestID: request, WorkRound: 1, Outcome: "pass", Summary: "Joined and passed",
+		Evidence: engineevent.EngineReportEvidence{PullRequests: []engineevent.EnginePullRequestHead{}},
+		Attests:  []string{}, FailedTasks: []string{},
+	}
+	post := func(token string) *httptest.ResponseRecorder {
+		return rig.serve(caller.presenting(t, http.MethodPost, base+parent+"/work-record/reports", token, report))
+	}
+	requireWorkWriterRefused(t, post("former-child-owner"))
+	requireWorkWriterRefused(t, post("worker"))
+	first := post("child-owner")
+	requireWorkEngineStatus(t, first, http.StatusOK)
+	requireWorkWriterRefused(t, post("former-child-owner"))
+	requireSameWorkAnswer(t, first, post("child-owner"))
+	parentRead := rig.serve(caller.presenting(t, http.MethodGet, base+parent+"/work-record", "architect", nil))
+	requireWorkEngineStatus(t, parentRead, http.StatusOK)
+	parentRecord := decodeBody[engineevent.EngineWorkRecord](t, parentRead)
+	if len(parentRecord.Reports) != 1 || parentRecord.Reports[0].RequestID != request ||
+		parentRecord.Reports[0].Author.Session != "child-owner" || parentRecord.Reports[0].SessionAttempt != nil {
+		t.Fatalf("parent did not credit the canonical child's report exactly once: %s", parentRead.Body)
+	}
 }

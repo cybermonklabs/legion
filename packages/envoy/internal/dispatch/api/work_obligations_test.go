@@ -174,3 +174,50 @@ func TestSessionStateObligationUsesTheProjectDaemonAndItsSource(t *testing.T) {
 		t.Fatalf("unexpected session-state obligations: %+v, %v", obligations, err)
 	}
 }
+
+func TestAnAnswerAndItsObligationCommitWithoutStartingTheIssue(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{"in_progress", "backlog"} {
+		t.Run(status, func(t *testing.T) {
+			handler, database := newTestHandlerWithStore(t)
+			key := createTestIssue(t, handler, "WORK", "Answer with no architect")
+			ask := createChangeableAsk(t, handler, key)
+			ctx := t.Context()
+			if _, err := database.Pool.Exec(ctx, `update issues set mode = 'a2', status = $2 where key = $1`, key, status); err != nil {
+				t.Fatal(err)
+			}
+			answer := func() *httptest.ResponseRecorder {
+				return dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", map[string]any{
+					"selected": []string{"Ship"}, "expected_edited_at": ask.EditedAt,
+				}, "alice")
+			}
+			if _, err := database.Pool.Exec(ctx, `alter table work_obligations add constraint reject_ask_credit_control check (kind <> 'ask_answer')`); err != nil {
+				t.Fatal(err)
+			}
+			edge := eventHead(t, database)
+			requireWorkEngineStatus(t, answer(), http.StatusInternalServerError)
+			requireAskState(t, database, "the answer whose obligation could not commit", ask.ID, "open")
+			if _, err := database.Pool.Exec(ctx, `alter table work_obligations drop constraint reject_ask_credit_control`); err != nil {
+				t.Fatal(err)
+			}
+			requireWorkEngineStatus(t, answer(), http.StatusOK)
+			requireAskState(t, database, "the answer with its obligation", ask.ID, "answered")
+			var gotStatus string
+			var id, eventID string
+			var statusEvents int
+			if err := database.Pool.QueryRow(ctx, `
+				select i.status, o.obligation_id::text, e.payload->>'obligation_id',
+				       (select count(*) from events where issue_key = i.key and type = 'issue.status_changed' and id > $3)
+				from issues i
+				join work_obligations o on o.addressed_issue = i.key and o.kind = 'ask_answer' and o.source_id = $2
+				join events e on e.issue_key = i.key and e.type = 'ask.answered' and e.payload->>'id' = $2
+				where i.key = $1
+			`, key, ask.ID, edge).Scan(&gotStatus, &id, &eventID, &statusEvents); err != nil {
+				t.Fatal(err)
+			}
+			if gotStatus != status || id != eventID || statusEvents != 0 {
+				t.Fatalf("status=%s, obligation=%s (answer: %s), status events=%d", gotStatus, id, eventID, statusEvents)
+			}
+		})
+	}
+}

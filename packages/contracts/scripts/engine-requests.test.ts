@@ -282,6 +282,21 @@ test("a task's work record lists its current pull request bindings", async () =>
   expect(validate({ ...task, pull_requests: [{ ...binding, number: 0 }] })).toBe(false);
 });
 
+test("a session request may name an original task in another issue", async () => {
+  const fixtures = await Bun.file(
+    new URL("../fixtures/engine-requests/requests.json", import.meta.url)
+  ).json();
+  const action = fixtures.EngineWorkDecisionRequest[0].actions.find(
+    ({ kind }: { kind: string }) => kind === "session_request"
+  );
+  if (!action) throw new Error("missing session request fixture");
+  const validate = validator("engine-requests", "EngineSessionRequestAction");
+  expect(validate(action), ajv.errorsText(validate.errors)).toBe(true);
+  expect(validate({ ...action, task_issue_key: "TEST-1" }), ajv.errorsText(validate.errors)).toBe(true);
+  expect(validate({ ...action, task_issue_key: null }), ajv.errorsText(validate.errors)).toBe(true);
+  expect(validate({ ...action, task_issue_key: "not an issue" })).toBe(false);
+});
+
 test("an architect's close refusal lists the unmet conditions", async () => {
   const validate = validator("engine-requests", "EngineHTTPAnswer");
   const refused = {

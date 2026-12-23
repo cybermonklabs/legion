@@ -2874,6 +2874,9 @@ type AskAnsweredEventPayload struct {
 	AskEventPayload
 	PreviousAnswer *AskAnswer `json:"previous_answer,omitempty"`
 	NamedTargets   []string   `json:"named_targets,omitempty"`
+	AskID          string     `json:"ask_id,omitempty"`
+	AskerSession   *string    `json:"asker_session,omitempty"`
+	ObligationID   *string    `json:"obligation_id,omitempty"`
 }
 
 // IssueEventPayload is the wire payload of every `issue.*` event: the issue's own fields, flat,

@@ -112,15 +112,63 @@ func readWorkRecord(ctx context.Context, tx pgx.Tx, issue engineIssue) (engineev
 	if err := readWorkTasks(ctx, tx, &record); err != nil {
 		return record, err
 	}
+	if err := readWorkPlan(ctx, tx, &record); err != nil {
+		return record, err
+	}
 	err = readWorkRequests(ctx, tx, &record)
 	return record, err
 }
 
+func readWorkPlan(ctx context.Context, tx pgx.Tx, record *engineevent.EngineWorkRecord) error {
+	var plan engineevent.EngineWorkPlan
+	var selected []engineevent.EnginePlanSelectionTask
+	err := tx.QueryRow(ctx, `select plan_revision, source, document_ref, tasks from work_plans where issue_key = $1`, record.IssueKey).
+		Scan(&plan.PlanRevision, &plan.Source, &plan.DocumentRef, &selected)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if err == nil {
+		record.Plan = &plan
+		tasks := make(map[string]*engineevent.EngineWorkTask, len(record.Tasks))
+		for i := range record.Tasks {
+			tasks[record.Tasks[i].TaskID] = &record.Tasks[i]
+		}
+		for _, task := range selected {
+			if view := tasks[task.TaskID]; view != nil {
+				view.Merges = task.Merges
+				for _, need := range task.Needs {
+					view.Needs = append(view.Needs, engineevent.EngineWorkTaskNeed{IssueKey: need.IssueKey, TaskID: need.TaskID, NeededState: "done"})
+				}
+			}
+		}
+	}
+	rows, err := tx.Query(ctx, `select r.issue_key, r.task_id, r.request_id::text
+		from work_session_requests r join issues c on c.key = r.sub_owner_issue and c.parent_key = r.issue_key
+		join issues p on p.key = c.parent_key and r.run_epoch = p.run_epoch and r.mode_epoch = p.mode_epoch
+		where c.key = $1 and r.state = 'wanted' order by r.issue_key, r.task_id`, record.IssueKey)
+	if err != nil {
+		return err
+	}
+	record.SubOwnerOf, err = pgx.CollectRows(rows, pgx.RowToStructByPos[engineevent.EngineWorkSubOwnerOf])
+	return err
+}
+
 func readWorkRecordFacts(ctx context.Context, tx pgx.Tx, record *engineevent.EngineWorkRecord) error {
 	key := record.IssueKey
-	for _, source := range []struct { sql string; target any }{
-		{`select coalesce(jsonb_agg(payload order by payload->>'recorded_at', report_id), '[]'::jsonb) from work_reports where issue_key = $1 and state <> 'awaiting_receipt'`, &record.Reports},
+	for _, source := range []struct {
+		sql    string
+		target any
+	}{
+		{`select coalesce(jsonb_agg(payload order by payload->>'recorded_at', report_id), '[]'::jsonb) from work_reports
+			where ((issue_key = $1 and task_issue_key is null) or task_issue_key = $1) and state <> 'awaiting_receipt'`, &record.Reports},
 		{`select coalesce(jsonb_agg(payload order by recorded_at, fact_id), '[]'::jsonb) from issue_session_facts where issue_key = $1`, &record.SessionFacts},
+		{`select coalesce(jsonb_agg(jsonb_build_object(
+			'ask_id', answer.ask_id, 'asker_session', answer.asker_session, 'obligation_id', answer.obligation_id,
+			'answered_at', answer.answered_at) order by answer.seq), '[]'::jsonb)
+			from (select distinct on (payload->>'ask_id') payload->>'ask_id' ask_id, payload->>'asker_session' asker_session,
+				payload->>'obligation_id' obligation_id, payload->'answer'->>'at' answered_at, seq
+				from events where issue_key = $1 and type = 'ask.answered' and payload ? 'obligation_id'
+				order by payload->>'ask_id', seq desc) answer`, &record.Answers},
 		{`select coalesce(jsonb_agg(to_jsonb(o) order by o.owed_since, o.obligation_id), '[]'::jsonb) from (
 			select obligation_id, addressed_issue, kind, source_kind, source_id, subject_issue,
 			to_char(owed_since at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as owed_since,
@@ -181,7 +229,7 @@ func readWorkTasks(ctx context.Context, tx pgx.Tx, record *engineevent.EngineWor
 }
 
 func readWorkRequests(ctx context.Context, tx pgx.Tx, record *engineevent.EngineWorkRecord) error {
-	rows, err := tx.Query(ctx, `select request_id::text, task_id, role, state, current_attempt::text, session_id, runtime_handle, agent_key, run_epoch, mode_epoch
+	rows, err := tx.Query(ctx, `select request_id::text, task_id, role, state, current_attempt::text, session_id, runtime_handle, agent_key, run_epoch, mode_epoch, sub_owner_issue, task_issue_key
 		from work_session_requests where issue_key = $1 order by request_id`, record.IssueKey)
 	if err != nil {
 		return err
@@ -208,14 +256,27 @@ func readWorkRequests(ctx context.Context, tx pgx.Tx, record *engineevent.Engine
 	}
 	for rows.Next() {
 		var item engineevent.EngineWorkSessionRequest
+		var child *string
 		if err := rows.Scan(&item.RequestID, &item.TaskID, &item.Role, &item.State, &item.CurrentAttempt,
-			&item.SessionID, &item.RuntimeHandle, &item.AgentKey, &item.RunEpoch, &item.ModeEpoch); err != nil {
+			&item.SessionID, &item.RuntimeHandle, &item.AgentKey, &item.RunEpoch, &item.ModeEpoch, &child, &item.TaskIssueKey); err != nil {
 			return err
 		}
 		item.State = workRequestState(item.State, item.RunEpoch == record.RunEpoch && item.ModeEpoch == record.ModeEpoch)
 		record.SessionRequests = append(record.SessionRequests, item)
+		if item.TaskIssueKey != nil {
+			continue
+		}
 		task := tasks[item.TaskID]
 		if task == nil {
+			continue
+		}
+		if child != nil {
+			if item.State == "open" || item.State == "done" {
+				task.SubOwner = &engineevent.EngineWorkSubOwner{ChildIssue: *child, RequestID: item.RequestID}
+			}
+			if item.State == "open" {
+				task.OpenRequests = append(task.OpenRequests, engineevent.EngineWorkOpenRequest{RequestID: item.RequestID, Role: item.Role, State: item.State})
+			}
 			continue
 		}
 		step := engineevent.EngineWorkStep{Role: item.Role, AgentKey: item.AgentKey, RequestID: item.RequestID, RequestState: item.State, CurrentAttempt: item.CurrentAttempt}

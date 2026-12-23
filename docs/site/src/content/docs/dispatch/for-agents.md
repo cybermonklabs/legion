@@ -150,6 +150,19 @@ current record and approved verification. Use `dispatch work report --issue KEY 
 to report the outcome of the attempt assigned to your session.
 After a write loses its reply, resend the same JSON body and request ID.
 
+Use the same `agent_key` in two session requests to ask for the same agent.
+To end a request, record a `session_cancel` action with its request ID and reason.
+Dispatch sends the reason to that session, not to the daemon.
+When a person answers an agent's question, Dispatch records the answer as work for the architect without changing the issue's status.
+
+Use `sub_owner.child_issue` on a selected plan task to assign it to a child workflow.
+The child's work record gives its architect the parent's issue, the task and the request ID under `sub_owner_of`.
+The child architect reports against that request on the parent issue without supplying a session attempt.
+
+A qualified need can claim an original task from another issue in the same tree.
+To request work on the claimed task, set `task_issue_key` to the source issue and `task_id` to its original task ID.
+Dispatch credits reports to the original task.
+
 `dispatch work close --issue KEY --result verified` closes only on current checks and delivery.
 If Dispatch refuses the close, it lists each unmet condition. A managing parent's architect
 can cancel its child with `--child CHILD --result cancelled --reason TEXT`.

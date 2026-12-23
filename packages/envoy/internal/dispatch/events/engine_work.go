@@ -16,6 +16,10 @@ func EngineWorkEvent(row model.Event, runEpoch int64, mode string, modeEpoch int
 	switch row.Type {
 	case engineevent.EngineEventWorkSessionRequested:
 		fields = []string{"request_id", "role", "runtime_handle", "agent_key", "record_revision", "authority_epoch"}
+	case engineevent.EngineEventWorkSessionCancelled:
+		fields = []string{"request_id", "record_revision"}
+	case engineevent.EngineEventAskAnswered:
+		fields = []string{"ask_id", "asker_session", "obligation_id"}
 	case engineevent.EngineEventWorkObligationOpened:
 		fields = []string{"obligation_id", "owed_since", "deadline"}
 	case engineevent.EngineEventWorkObligationDecided:

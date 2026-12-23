@@ -15,7 +15,7 @@ import (
 const (
 	workReportAwaiting = "awaiting_receipt"
 	workReportCredited = "credited"
-	workReportLate = "late"
+	workReportLate     = "late"
 )
 
 func (s *server) postWorkReport(w http.ResponseWriter, r *http.Request) {
@@ -27,13 +27,13 @@ func (s *server) postWorkReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	req := engineRequest{ID: in.RequestID, Kind: "report", RunEpoch: in.RunEpoch, ModeEpoch: in.ModeEpoch, ExpectedRevision: in.ExpectedRevision}
+	req := engineRequest{ID: in.RequestID, Kind: "report", RunEpoch: in.RunEpoch, ModeEpoch: in.ModeEpoch,
+		ExpectedRevision: in.ExpectedRevision, ReauthorizeReplay: in.SessionAttempt == nil}
 	caller, resolved := s.brokerCredentialActor(r)
 	credential := caller.Credential
 	if !resolved || caller.ID == "" || caller.Project == nil || *caller.Project != legionProjectOf(key) ||
 		credential == nil || credential.ReadOnly || credential.ResultsOnly || credential.Delegated ||
-		credential.Holds(model.ScopeLegionStatus) || credential.Holds(model.ScopePerson) || credential.Holds(legionRuntimeScope) ||
-		in.SessionAttempt == nil {
+		credential.Holds(model.ScopeLegionStatus) || credential.Holds(model.ScopePerson) || credential.Holds(legionRuntimeScope) {
 		WriteJSON(w, http.StatusForbidden, engineRequesterRefusal(req, engineIssue{}, "writer_not_permitted"))
 		return
 	}
@@ -58,6 +58,9 @@ type workReportProof struct {
 }
 
 func readWorkReportProof(ctx context.Context, tx pgx.Tx, issue engineIssue, in engineevent.EngineWorkReportRequest, session string) (workReportProof, error) {
+	if in.SessionAttempt == nil {
+		return readSubOwnerReportProof(ctx, tx, issue, in, session)
+	}
 	var proof workReportProof
 	var requestState string
 	var current, ran bool
@@ -102,12 +105,37 @@ func readWorkReportProof(ctx context.Context, tx pgx.Tx, issue engineIssue, in e
 	return proof, nil
 }
 
+func readSubOwnerReportProof(ctx context.Context, tx pgx.Tx, issue engineIssue, in engineevent.EngineWorkReportRequest, session string) (workReportProof, error) {
+	var proof workReportProof
+	err := tx.QueryRow(ctx, `
+		select r.task_id, coalesce((
+		    select f.agent_key from issue_session_facts f
+		    where f.issue_key = c.key and f.run_epoch = c.run_epoch and f.payload->>'role' = 'architect'
+		      and f.payload->>'session_id' = $3 and f.payload->>'state' = 'running'
+		    order by f.recorded_at desc, f.fact_id desc limit 1
+		), r.request_id::text)
+		from work_session_requests r
+		join issues c on c.key = r.sub_owner_issue and c.parent_key = r.issue_key
+		where r.issue_key = $1 and r.request_id = $2::text::uuid
+		  and r.run_epoch = $4 and r.mode_epoch = $5 and r.session_id is null
+		  and r.state in ('wanted', 'reported')
+		  and c.claimed_by->>'kind' = 'session' and c.claimed_by->>'id' = $3
+		for no key update of r for share of c
+	`, issue.Key, in.SessionRequestID, session, issue.RunEpoch, issue.ModeEpoch).Scan(&proof.task, &proof.agent)
+	if err != nil {
+		return workReportProof{}, err
+	}
+	proof.state = workReportCredited
+	return proof, nil
+}
+
 func (s *server) recordWorkReport(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, in engineevent.EngineWorkReportRequest, proof workReportProof) (engineevent.EngineHTTPAnswer, error) {
 	var report engineevent.EngineWorkReport
 	err := tx.QueryRow(ctx, `
 		select payload from work_reports
-		where issue_key = $1 and session_request_id = $2::text::uuid and session_attempt = $3::text::uuid
-	`, issue.Key, in.SessionRequestID, *in.SessionAttempt).Scan(&report)
+		where issue_key = $1 and session_request_id = $2::text::uuid
+		  and session_attempt is not distinct from $3::text::uuid
+	`, issue.Key, in.SessionRequestID, in.SessionAttempt).Scan(&report)
 	if err == nil {
 		return workReportAnswer(report)
 	}
@@ -125,9 +153,10 @@ func (s *server) recordWorkReport(ctx context.Context, tx pgx.Tx, issue engineIs
 		Summary: in.Summary, Evidence: in.Evidence, Attests: in.Attests, FailedTasks: in.FailedTasks, Rating: in.Rating,
 	}
 	if _, err := tx.Exec(ctx, `
-		insert into work_reports (issue_key, report_id, task_id, session_request_id, session_attempt, state, payload)
-		values ($1, $2::text::uuid, $3, $4::text::uuid, $5::text::uuid, $6, $7::jsonb)
-	`, issue.Key, report.ReportID, report.TaskID, report.RequestID, *report.SessionAttempt, proof.state, report); err != nil {
+		insert into work_reports (issue_key, report_id, task_id, session_request_id, session_attempt, state, payload, task_issue_key)
+		select $1, $2::text::uuid, $3, $4::text::uuid, $5::text::uuid, $6, $7::jsonb, r.task_issue_key
+		from work_session_requests r where r.request_id = $4::text::uuid
+	`, issue.Key, report.ReportID, report.TaskID, report.RequestID, report.SessionAttempt, proof.state, report); err != nil {
 		return engineevent.EngineHTTPAnswer{}, err
 	}
 	switch proof.state {
@@ -176,11 +205,15 @@ func (s *server) resolveHeldWorkReport(ctx context.Context, tx pgx.Tx, issue eng
 
 func (s *server) creditWorkReport(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, report *engineevent.EngineWorkReport) error {
 	var revision int64
-	if err := tx.QueryRow(ctx, `select record_revision from work_records where issue_key = $1`, issue.Key).Scan(&revision); err != nil {
+	var taskIssue *string
+	if err := tx.QueryRow(ctx, `select w.record_revision, r.task_issue_key
+		from work_records w join work_session_requests r on r.issue_key = w.issue_key
+		where w.issue_key = $1 and r.request_id = $2::text::uuid`, issue.Key, report.RequestID).Scan(&revision, &taskIssue); err != nil {
 		return err
 	}
 	id, _, err := s.openWorkObligation(ctx, tx, actor, engineevent.EngineWorkObligation{
 		AddressedIssue: issue.Key, Kind: "report", SourceKind: "report", SourceID: report.ReportID, RecordRevision: revision,
+		SubjectIssue: taskIssue,
 	})
 	if err != nil {
 		return err
@@ -195,8 +228,8 @@ func (s *server) creditWorkReport(ctx context.Context, tx pgx.Tx, issue engineIs
 		    where issue_key = $1 and request_id = $4::text::uuid
 		)
 		update work_tasks set last_movement_at = clock_timestamp()
-		where issue_key = $1 and task_id = $5
-	`, issue.Key, report.ReportID, *report, report.RequestID, report.TaskID); err != nil {
+		where issue_key = coalesce($6, $1) and task_id = $5
+	`, issue.Key, report.ReportID, *report, report.RequestID, report.TaskID, taskIssue); err != nil {
 		return err
 	}
 	return s.appendWorkReportRecorded(ctx, tx, issue, actor, *report)
@@ -218,9 +251,9 @@ func (s *server) appendWorkReportRecorded(ctx context.Context, tx pgx.Tx, issue 
 	}
 	p.Evidence.StartCommit, p.Evidence.EndCommit, p.Evidence.Link = report.Evidence.StartCommit, report.Evidence.EndCommit, report.Evidence.Link
 	p.Evidence.PullRequests = make([]struct {
-		Repo engineevent.RepositoryKey `json:"repo"`
-		Number int64 `json:"number"`
-		Head engineevent.CommitKey `json:"head"`
+		Repo   engineevent.RepositoryKey `json:"repo"`
+		Number int64                     `json:"number"`
+		Head   engineevent.CommitKey     `json:"head"`
 	}, len(report.Evidence.PullRequests))
 	for i, pr := range report.Evidence.PullRequests {
 		p.Evidence.PullRequests[i] = pr

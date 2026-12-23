@@ -1,0 +1,5 @@
+kind: Added
+body: Dispatch records cancellation reasons for the assigned session, makes an architect's work record reflect answered questions, and keeps a child architect's report or a claimed task's work attached to the original task.
+time: 2026-12-23T10:53:15Z
+custom:
+    Issue: INFRA-3570

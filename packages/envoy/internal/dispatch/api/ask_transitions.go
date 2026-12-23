@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -732,9 +733,12 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 	// The part edges the index above moves are new rows of this transaction, so the event stamps
 	// them with its id ("ask", ask.ID) and a ?since= read lists them, as a create's and an edit's
 	// do.
-	event, err := s.queueLoggedEvent(ledger, ownerOf(ask.IssueKey, ask.ArtifactID).event(
-		transition.EventType, actor, payload,
-	), events.ThreadLoginsOf(ask.ID), "ask", ask.ID)
+	row := ownerOf(ask.IssueKey, ask.ArtifactID).event(transition.EventType, actor, payload)
+	row, obligation, err := s.askAnswerWorkEvent(ctx, tx, ask, row)
+	if err != nil {
+		return model.Ask{}, nil, err
+	}
+	event, err := s.queueLoggedEvent(ledger, row, events.ThreadLoginsOf(ask.ID), "ask", ask.ID)
 	if err != nil {
 		return model.Ask{}, nil, err
 	}
@@ -746,6 +750,9 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 		return model.Ask{}, nil, err
 	}
 	events := []*model.Event{event}
+	if obligation != nil {
+		events = append([]*model.Event{obligation}, events...)
+	}
 	if transition.After != nil {
 		more, err := transition.After(ctx, tx, ledger, ask)
 		if err != nil {
@@ -754,6 +761,40 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 		events = append(events, more...)
 	}
 	return ask, events, nil
+}
+
+func (s *server) askAnswerWorkEvent(ctx context.Context, tx pgx.Tx, ask model.Ask, row model.Event) (model.Event, *model.Event, error) {
+	payload, ok := row.Payload.(model.AskAnsweredEventPayload)
+	if !ok || ask.IssueKey == nil || ask.Author.Kind != "session" {
+		return row, nil, nil
+	}
+	key := *ask.IssueKey
+	var mode string
+	var runEpoch, modeEpoch, recordRevision int64
+	if err := tx.QueryRow(ctx, `
+		select i.mode, i.run_epoch, i.mode_epoch, coalesce(w.record_revision, 0)
+		from issues i left join work_records w on w.issue_key = i.key where i.key = $1
+	`, key).Scan(&mode, &runEpoch, &modeEpoch, &recordRevision); err != nil {
+		return row, nil, err
+	}
+	if mode != "a2" {
+		return row, nil, nil
+	}
+	id, obligation, err := s.deps.Events.OpenWorkObligation(ctx, tx, row.Actor, engineevent.EngineWorkObligation{
+		AddressedIssue: key, Kind: "ask_answer", SourceKind: "ask", SourceID: ask.ID,
+		OwedSince: workTime(ask.Answer.At), RecordRevision: recordRevision,
+	})
+	if err != nil {
+		return row, nil, err
+	}
+	payload.AskID, payload.AskerSession, payload.ObligationID = ask.ID, &ask.Author.ID, &id
+	row.Payload = payload
+	projected, err := events.EngineWorkEvent(row, runEpoch, mode, modeEpoch)
+	row.Engine = projected.Engine
+	if obligation.ID == 0 {
+		return row, nil, err
+	}
+	return row, &obligation, err
 }
 
 const askOwnerForTransitionQuery = `

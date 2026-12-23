@@ -1,0 +1,5 @@
+kind: Added
+body: An engine session request can name a claimed task by its original issue and task ID. Requests without an issue key still name a task of the requesting issue.
+time: 2026-12-23T10:53:15Z
+custom:
+    Issue: INFRA-3570

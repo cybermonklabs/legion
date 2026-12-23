@@ -365,6 +365,9 @@ export const AskAnsweredEventPayloadSchema = z
   .strictObject({
     ...askEventPayloadFields,
     previous_answer: AskAnswerSchema.optional(),
+    ask_id: z.uuid().optional(),
+    asker_session: z.string().optional(),
+    obligation_id: z.uuid().optional(),
     /** The route of each agent (`session:<id>`) and each role (`role:<token>`) the answer's text
      *  names, each once and in the order the text names them, read by a comment's rules: a
      *  reference inside code names nobody, a named person is not told, and a reference no route

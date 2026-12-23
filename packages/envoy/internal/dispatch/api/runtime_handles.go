@@ -60,11 +60,11 @@ func readRuntimeHandle(ctx context.Context, tx pgx.Tx, project, handle string) (
 	var current bool
 	var requested []string
 	err := tx.QueryRow(ctx, `select w.issue_key, w.request_id::text, w.task_id, w.role, w.model, w.brief, w.checkout, w.inputs,
-		w.run_epoch, w.mode_epoch, w.state, w.run_epoch = i.run_epoch and w.mode_epoch = i.mode_epoch
+		w.run_epoch, w.mode_epoch, w.state, w.run_epoch = i.run_epoch and w.mode_epoch = i.mode_epoch, w.task_issue_key
 		from work_session_requests w join issues i on i.key = w.issue_key
 		where w.runtime_handle = $1 and i.project_key = $2`, handle, project).
 		Scan(&result.IssueKey, &result.RequestID, &result.TaskID, &result.Role, &result.Model, &result.Brief, &result.Checkout,
-			&requested, &result.RunEpoch, &result.ModeEpoch, &state, &current)
+			&requested, &result.RunEpoch, &result.ModeEpoch, &state, &current, &result.TaskIssueKey)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return result, errorf(apicode.NotFound, "runtime handle not found")
 	}
@@ -90,8 +90,10 @@ func readRuntimeHandle(ctx context.Context, tx pgx.Tx, project, handle string) (
 		err = tx.QueryRow(ctx, `select coalesce(jsonb_agg(jsonb_build_object(
 			'report_id', report_id, 'evidence_link', payload->'evidence'->'link')
 			order by payload->>'recorded_at', report_id), '[]'::jsonb)
-			from work_reports where issue_key = $1 and state = 'credited'
-			and (task_id = $2 or report_id::text = any($3))`, result.IssueKey, result.TaskID, requested).Scan(&result.Inputs)
+			from work_reports where state = 'credited'
+			and ((coalesce(task_issue_key, issue_key) = coalesce($4, $1) and task_id = $2)
+			      or (issue_key = $1 and report_id::text = any($3)))`, result.IssueKey, result.TaskID, requested, result.TaskIssueKey).
+			Scan(&result.Inputs)
 		if err != nil {
 			return result, err
 		}
