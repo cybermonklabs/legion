@@ -60,6 +60,12 @@ const namesBuildB = binaryB !== undefined || Boolean(process.env.DISPATCH_E2E_WE
 const twoProcessWitnessSpecs = /\/concurrent-witness\.multiprocess\.e2e\.ts$/;
 const namesTwoProcessWitness =
   process.env.DISPATCH_E2E_TWO_PROCESS_WITNESS === "1" || process.env.DISPATCH_E2E_WITNESS === "1";
+// The file that pairs this build's page with a server of the previous release
+// (e2e/lists-rollback.multiprocess.e2e.ts): it runs only in a run that names a binary B, as
+// e2e/lists-rollback-run.sh gives B the previous release's envoy-dispatch with this build's dist. A
+// dist B alone (`namesBuildB`) is the previous release's page on this build's server, which its row
+// never tests (e2e/README.md, "The Playwright configuration").
+const previousReleaseServerSpecs = /\/lists-rollback\.multiprocess\.e2e\.ts$/;
 if (harnessProcessCount === 2 && process.env.PLAYWRIGHT_BASE_URL) {
   throw new Error(
     "DISPATCH_E2E_PROCESSES=2 runs against two Dispatch servers of this run's own behind the " +
@@ -131,6 +137,7 @@ const multiprocessProjects = [
             verifiedGithubSpecs,
             ...(namesBuildB ? [] : [twoBuildsSpecs]),
             ...(namesTwoProcessWitness ? [] : [twoProcessWitnessSpecs]),
+            ...(binaryB === undefined ? [previousReleaseServerSpecs] : []),
           ],
     use: { ...devices["Desktop Chrome"] },
     retries: 0,
