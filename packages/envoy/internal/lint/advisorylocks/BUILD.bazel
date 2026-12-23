@@ -13,6 +13,7 @@ go_library(
 
 go_analysis_test(
     name = "advisorylocks_test",
+    size = "small",
     srcs = ["advisorylocks_test.go"],
     data = glob(["testdata/**"]),
     deps = [

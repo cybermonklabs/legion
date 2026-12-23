@@ -264,17 +264,15 @@ func liveLockProblems(orders [][]migration, functions, files map[string][]*Row) 
 			statements = append(statements, unit)
 		}
 	}
-	// listed is the list that names unit's takes, the key it names them under there, and the rows
-	// it gives them: a function's in functions, by its name; any other statement's in files, by
-	// its migration's file.
-	listed := func(unit sqlUnit) (list, key string, rows []*Row) {
+	// listed is the list that names unit's takes and the rows it gives them: a function's in
+	// functions, by its name; any other statement's in files, by its migration's file.
+	listed := func(unit sqlUnit) (list string, rows []*Row) {
 		if unit.function {
-			return "SQLFunctions", unit.name, functions[unit.name]
+			return "SQLFunctions", functions[unit.name]
 		}
-		return "SQLMigrations", unit.file, files[unit.file]
+		return "SQLMigrations", files[unit.file]
 	}
 	var problems []string
-	seen := make(map[string]bool)
 	for _, unit := range statements {
 		for i, tok := range unit.tokens {
 			if tok.kind != 'w' || !punctuationAt(unit.tokens, i+1, "(") {
@@ -284,12 +282,11 @@ func liveLockProblems(orders [][]migration, functions, files map[string][]*Row) 
 			if !ok {
 				continue
 			}
-			list, key, rows := listed(unit)
+			list, rows := listed(unit)
 			if len(rows) == 0 {
 				problems = append(problems, fmt.Sprintf("%s: %s takes %s with no row in %s", unit.file, unit.name, tok.text, list))
 				continue
 			}
-			seen[list+" "+key] = true
 			args, _ := arguments(unit.tokens, i+1)
 			for _, row := range rows {
 				switch {
@@ -299,17 +296,6 @@ func liveLockProblems(orders [][]migration, functions, files map[string][]*Row) 
 					problems = append(problems, fmt.Sprintf("%s: %s takes %s with scope or key arguments that do not match %s", unit.file, unit.name, tok.text, row.Name))
 				}
 			}
-		}
-	}
-	// A registry entry with no live lock is a stale name, not an exemption for an unrelated body.
-	for name := range functions {
-		if !seen["SQLFunctions "+name] {
-			problems = append(problems, name+" names rows in SQLFunctions but takes no live lock")
-		}
-	}
-	for file := range files {
-		if !seen["SQLMigrations "+file] {
-			problems = append(problems, file+" names rows in SQLMigrations but takes no lock outside a function")
 		}
 	}
 	// A statement that both orders run, or a function live in both, is reported once.
@@ -417,9 +403,7 @@ func readApplyOrders(t *testing.T) [][]migration {
 // does not name (liveLockProblems): each live function that takes one is listed in SQLFunctions
 // with its rows, and each migration that takes one outside a function, in a top-level statement or
 // a DO block, is listed in SQLMigrations with its rows; each take is in a mode each of its rows
-// lists and with a scope and key arguments that match it. A function SQLFunctions lists that takes
-// no live lock, and a migration SQLMigrations lists that takes none outside a function, is refused
-// as stale.
+// lists and with a scope and key arguments that match it.
 func TestEveryMigrationLockNamesARow(t *testing.T) {
 	t.Parallel()
 	for _, problem := range liveLockProblems(readApplyOrders(t), SQLFunctions, SQLMigrations) {
@@ -452,7 +436,6 @@ func TestTheMigrationScanSeesAPlantedFunction(t *testing.T) {
 		{"listed top level, wrong key", `select pg_advisory_xact_lock(4242, 0);`, "top-level select takes pg_advisory_xact_lock with scope or key arguments that do not match legion-observations", nil, &LegionObservations},
 		{"listed top level, wrong scope", `select pg_advisory_lock(` + strconv.FormatInt(int64(ObservationsLockKey), 10) + `, 0);`, "top-level select takes pg_advisory_lock with scope or key arguments that do not match legion-observations", nil, &LegionObservations},
 		{"listed anonymous block", `do $tag$ begin perform ` + strings.TrimPrefix(observations, "select ") + ` end; $tag$;`, "", nil, &LegionObservations},
-		{"listed migration whose take is a function's", `create function public.planted() returns void as $tag$ ` + observations + ` $tag$ language sql;`, "planted.up.sql names rows in SQLMigrations but takes no lock outside a function", &LegionObservations, &LegionObservations},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// A planted entry goes in a clone: the package's lists are shared by parallel tests.

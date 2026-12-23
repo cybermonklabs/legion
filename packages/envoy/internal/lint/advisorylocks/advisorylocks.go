@@ -34,10 +34,10 @@ var Analyzer = &analysis.Analyzer{
 	Run:  run,
 }
 
-// SQLFunctions is every SQL function the migrations define that takes an advisory lock, sorted:
-// the keys of advisorystore.SQLFunctions, which the registry's
-// TestTheAdvisoryLocksAnalyzerListsEachSQLFunction holds this list to. go vet gives an analyzer
-// no file of another package, so the rule reads the names here.
+// SQLFunctions is every SQL function the migrations define that takes an advisory lock: each key of
+// advisorystore.SQLFunctions, which the registry's TestTheAdvisoryLocksAnalyzerListsEachSQLFunction
+// requires this list to name. go vet gives an analyzer no file of another package, so the rule
+// reads the names here.
 var SQLFunctions = []string{
 	"delivery_change_log",
 	"delivery_changes_drain",

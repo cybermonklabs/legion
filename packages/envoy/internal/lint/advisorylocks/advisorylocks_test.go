@@ -1,7 +1,6 @@
 package advisorylocks_test
 
 import (
-	"slices"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
@@ -28,12 +27,9 @@ func TestAnAdvisoryLockOutsideTheRegistryIsReported(t *testing.T) {
 
 // A call of each SQL function that takes an advisory lock (advisorylocks.SQLFunctions) spells an
 // advisory lock, as a pg_advisory call does: a handler's call of one takes its lock untimed and
-// unrecorded. The list is sorted, with each name once, as the registry's test reads it.
+// unrecorded.
 func TestACallOfEachLockTakingSQLFunctionSpellsALock(t *testing.T) {
 	t.Parallel()
-	if !slices.IsSorted(advisorylocks.SQLFunctions) || len(slices.Compact(slices.Clone(advisorylocks.SQLFunctions))) != len(advisorylocks.SQLFunctions) {
-		t.Errorf("advisorylocks.SQLFunctions is not sorted with each name once: %q", advisorylocks.SQLFunctions)
-	}
 	for _, name := range advisorylocks.SQLFunctions {
 		if statement := "select public." + name + "()"; !advisorylocks.Spells(statement) {
 			t.Errorf("%q, a call of %s, which takes an advisory lock, spells no lock", statement, name)

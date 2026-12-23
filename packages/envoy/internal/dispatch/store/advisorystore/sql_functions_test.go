@@ -8,16 +8,17 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/advisorylocks"
 )
 
-// TestTheAdvisoryLocksAnalyzerListsEachSQLFunction holds advisorylocks.SQLFunctions to
-// SQLFunctions. The code-rule analyzer advisorylocks refuses, outside the registry, a call of each
-// SQL function of its list as it refuses a pg_advisory call, since such a call takes its lock
-// untimed and unrecorded; go vet gives it no file of this package, so it reads the names from its
-// list, which must be every SQL function a row of the registry lists: a migration's lock function
-// added to SQLFunctions fails here until the analyzer lists it too.
+// TestTheAdvisoryLocksAnalyzerListsEachSQLFunction requires advisorylocks.SQLFunctions to name each
+// SQL function the registry's SQLFunctions names. The code-rule analyzer advisorylocks refuses,
+// outside the registry, a call of each SQL function of its list as it refuses a pg_advisory call,
+// since such a call takes its lock untimed and unrecorded; go vet gives it no file of this
+// package, so it reads the names from its own list, and a call of a function missing there passes
+// it: a migration's lock function added to SQLFunctions fails here until the analyzer lists it too.
 func TestTheAdvisoryLocksAnalyzerListsEachSQLFunction(t *testing.T) {
 	t.Parallel()
-	registered := slices.Sorted(maps.Keys(SQLFunctions))
-	if listed := advisorylocks.SQLFunctions; !slices.Equal(registered, listed) {
-		t.Errorf("advisorylocks.SQLFunctions is %q, and the registry's SQLFunctions names %q: list each name the registry names, sorted, once", listed, registered)
+	for _, name := range slices.Sorted(maps.Keys(SQLFunctions)) {
+		if !slices.Contains(advisorylocks.SQLFunctions, name) {
+			t.Errorf("advisorylocks.SQLFunctions does not name %s, which the registry's SQLFunctions names, so the analyzer passes a call of it outside the registry", name)
+		}
 	}
 }

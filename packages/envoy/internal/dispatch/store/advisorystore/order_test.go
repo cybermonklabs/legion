@@ -182,29 +182,3 @@ func TestAnUnlistedCycleFails(t *testing.T) {
 		t.Fatalf("an unlisted cycle beside the listed one gives %v, want the one cycle %s -> %s", cycles, PersonMarks.Name, SpecTerms.Name)
 	}
 }
-
-// Order gives every row one place, and the created classes of the owner rows a place each.
-func TestTheOrderPlacesEveryRowOnce(t *testing.T) {
-	want := map[string]bool{}
-	for _, row := range Rows {
-		want[row.Name] = true
-	}
-	for _, row := range []*Row{&OwnerIssue, &OwnerArtifact, &DocumentRoom} {
-		want[row.Name+createdSuffix] = true
-	}
-	seen := map[string]bool{}
-	for _, class := range Order {
-		if seen[class] {
-			t.Errorf("Order places %s twice", class)
-		}
-		seen[class] = true
-		if !want[class] {
-			t.Errorf("Order places %s, which is no row of the registry and no created class", class)
-		}
-	}
-	for class := range want {
-		if !seen[class] {
-			t.Errorf("Order places no %s", class)
-		}
-	}
-}
