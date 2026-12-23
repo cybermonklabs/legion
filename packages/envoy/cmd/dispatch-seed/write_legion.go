@@ -4,31 +4,24 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
-	"math"
 	"slices"
 	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	deliverylog "github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
-// write_legion.go writes the Legion history of the big project: what the Legion facts consumer
-// (legionfacts) reads on a pass, at the shape production INFRA held per issue Legion worked on
-// (sizes, "The Legion history"). It writes the project's daemon setting
-// (legion_settings); the daemon's observations of each worked issue and of the project's
-// admission block (legion_observations, which keeps legion_current through its own trigger,
-// 20261117022936); each worked issue's runs and plan as the daemon's step and plan writes leave
-// them (workflow_nodes, workflow_tuples); a stored facts row of each worked issue
-// (issue_facts) with the project's record of its whole read (issue_facts_computed); and the
-// filings Legion's sessions made (issue_filings). The events are the filler log's own
+// write_legion.go writes the Legion history of the big project, at the shape production INFRA
+// held per issue Legion worked on (sizes, "The Legion history"). It writes the project's daemon
+// setting (legion_settings); the newest value of each field the daemon observed of each worked
+// issue and of the project's admission block, as the Legion state intake keeps it
+// (legion_current); and each worked issue's runs and plan as the daemon's step and plan writes
+// leave them (workflow_nodes, workflow_tuples). The events are the filler log's own
 // (writeEvents): on a worked issue a session's turn is the session of the role whose stretch
 // holds it (legionPlan.actor), titled `Legion <role> · <KEY>` as legion.ParseSessionTitle reads
 // a title, or the daemon's own session, and the first event of each filed issue is its
@@ -37,14 +30,6 @@ import (
 // legionProject is the index of the project Legion works: the big project, the first the plan lays
 // out (planProjects), whose issues are the plan's first BigProjectIssues (planIssues).
 const legionProject = 0
-
-// legionBuild is the build every stored facts row and filing of the history names as its writer,
-// and the project's whole-read record names as the build that made it. No process runs it, so a
-// Dispatch server started on the seeded database reads the project whole once, as each new build
-// does (legionfacts' legionProjects): the record is dated legionNow, before any server process
-// starts (baseTime), and legionProjects reads whole a project whose record names another build
-// and was written before the process started, where it yields to one written after.
-const legionBuild = "dispatch-seed"
 
 // legionDaemonSessionPrefix starts the seed's daemon-session IDs, which legion.DaemonSession recognizes.
 const legionDaemonSessionPrefix = "legion-daemon:"
@@ -57,8 +42,7 @@ const legionStateURL = "https://legion.seed.invalid"
 // open issue's life runs to and every stored row was written at.
 var legionNow = baseTime.Add(seedSpan)
 
-// legionBatchIssues is how many worked issues one transaction of the history's writers writes:
-// at 420 observations an issue of the page, about 42,000 observation rows a batch.
+// legionBatchIssues is how many worked issues one transaction of the history's writers writes.
 const legionBatchIssues = 100
 
 // The shape of one worked issue's sessions and observations, at every scale.
@@ -70,10 +54,6 @@ const (
 	// second half of its stretch carries the reviewer's title of the same issue, as a pane that
 	// went on to the next phase writes under a new title.
 	legionRetitleEvery = 5
-	// legionLateEvery is how often an observation is stored before the one observed just ahead of
-	// it, as a daemon whose clock runs ahead of Dispatch's writes: an id order unlike the time
-	// order the facts read the marks in.
-	legionLateEvery = 41
 )
 
 // legionRoles are the roles of Legion's own sessions on an issue, in the order an issue's life
@@ -103,22 +83,17 @@ var legionPhaseCycle = []string{
 	legion.PhaseReviewing, legion.PhaseAccepting, legion.PhaseMerging,
 }
 
-// legionWaitingReasons are the waiting reasons the open rows take in turn: none, where the issue
-// works, and each of the four the board draws.
-var legionWaitingReasons = []any{nil, legion.WaitingReady, legion.WaitingSlot, legion.WaitingBlocked, legion.WaitingPerson}
-
 // legionPlan is the Legion history of the big project, settled before anything is written: which
-// issues Legion worked, the tree each stands in, which stored rows are open and which issues a
-// Legion session filed. It reads nothing of the seed's plan but its sizes: the big project is the
-// plan's first, and the worked issues are the last LegionIssues of its issues. Since planIssues
-// writes each issue after its parent, no issue Legion did not work has a parent among them, and
-// every worked issue names its tree's root as its `tree`, so the scope a pass widens an open row
-// to (metrics' treeScopeKeys) is that row's tree and nothing else.
+// issues Legion worked, the tree each stands in, which of them are open and which issues a Legion
+// session filed. It reads nothing of the seed's plan but its sizes: the big project is the plan's
+// first, and the worked issues are the last LegionIssues of its issues. Since planIssues writes
+// each issue after its parent, no issue Legion did not work has a parent among them, and every
+// worked issue names its tree's root as its `tree`.
 //
 // The trees: the first worked issues, all closed, stand in trees of legionClosedTreeIssues; the
 // rest, LegionPageIssues of them, are the page, the large tree of LegionLargeTree and then trees
 // of legionPageTreeIssues. Each page tree's root is open, and the rest of LegionOpenRows are
-// spread over the page's other issues, so the trees that hold an open row are the page trees.
+// spread over the page's other issues, so the trees that hold an open issue are the page trees.
 type legionPlan struct {
 	first   int           // the plan index of the first worked issue
 	issues  []legionIssue // the worked issues, by worked index
@@ -127,8 +102,8 @@ type legionPlan struct {
 	filings map[int]legionFiling // by the plan index of the filed issue
 }
 
-// legionIssue is one worked issue: its tree, whether that tree is one of the page's, whether its
-// own stored row is open, and its place among the issues of its part, the page or the rest, which
+// legionIssue is one worked issue: its tree, whether that tree is one of the page's, whether the
+// issue is open, and its place among the issues of its part, the page or the rest, which
 // picks the issues that carry a plan node (planned).
 type legionIssue struct {
 	tree  int
@@ -145,11 +120,10 @@ type legionTree struct {
 }
 
 // legionFiling is the `issue.created` a Legion session wrote of an issue: the worked issue whose
-// session filed it, by worked index, the role of that session, the class legion/metrics gives the
-// filing and the phase the filer's issue stood in.
+// session filed it, by worked index, and the role of that session.
 type legionFiling struct {
-	filer              int
-	role, class, phase string
+	filer int
+	role  string
 }
 
 // newLegionPlan lays the Legion history out at s.
@@ -199,13 +173,11 @@ func newLegionPlan(s sizes) *legionPlan {
 	// an issue before the worked ones, filed by the tester of an open row.
 	for w, issue := range l.issues {
 		if root := l.trees[issue.tree].root; root != w {
-			l.filings[l.first+w] = legionFiling{filer: root, role: roleArchitect, class: metrics.ClassInTreeAtDesign, phase: legion.PhasePlanning}
+			l.filings[l.first+w] = legionFiling{filer: root, role: roleArchitect}
 		}
 	}
 	for stray := range s.LegionStrayFilings {
-		l.filings[l.first-1-stray] = legionFiling{
-			filer: l.open[stray%len(l.open)], role: roleTester, class: metrics.ClassOutOfTree, phase: legion.PhaseTesting,
-		}
+		l.filings[l.first-1-stray] = legionFiling{filer: l.open[stray%len(l.open)], role: roleTester}
 	}
 	return l
 }
@@ -249,9 +221,9 @@ func (l *legionPlan) worked(index int) (int, bool) {
 	return w, w >= 0 && w < len(l.issues)
 }
 
-// settleStatuses gives each worked issue the status its stored row says: done for a closed row,
-// which writeIssues closes, and for an open row its own status from the cycle, or in_progress
-// where the cycle gave it done.
+// settleStatuses gives each worked issue the status the history gives it: done for a closed
+// issue, which writeIssues closes, and for an open issue its own status from the cycle, or
+// in_progress where the cycle gave it done.
 func (l *legionPlan) settleStatuses(issues []issuePlan) {
 	for w, worked := range l.issues {
 		issue := &issues[l.first+w]
@@ -328,8 +300,7 @@ func legionTitle(role, issue string) string {
 // model.NewIssueEventPayload): the issue as its row holds it (payload, issuePayloads), in
 // triage and open as every issue is created, written at the event's moment, `changed` naming
 // each field the new issue holds a value in, and the event's seq as the issue's last_seq. Its
-// key, title and primary document are what the keyword fill reads of it, and its parent and
-// ancestors what a filing's class reads (metrics' readFilings).
+// key, title and primary document are what the keyword fill reads of it.
 func issueCreatedPayload(payload model.IssueEventPayload, event eventRow) (string, error) {
 	payload.Status = model.IssueStatusTriage
 	payload.ClosedAt = nil
@@ -365,9 +336,7 @@ func createdFields(issue model.Issue) []string {
 	return changed
 }
 
-// writeLegion writes the Legion history (legionPlan) and drains the change rows its stored rows'
-// triggers left pending into the delivery change log with the server's own drain
-// (delivery.DrainPending), as a server's boot drains them before it serves.
+// writeLegion writes the Legion history (legionPlan).
 func (r *seedRun) writeLegion(ctx context.Context) error {
 	if len(r.legion.issues) == 0 {
 		return nil
@@ -381,42 +350,25 @@ func (r *seedRun) writeLegion(ctx context.Context) error {
 	}); err != nil {
 		return fmt.Errorf("the setting of %s: %w", project, err)
 	}
-	if err := r.writeLegionObservations(ctx, project); err != nil {
+	if err := r.writeLegionCurrent(ctx, project); err != nil {
 		return err
 	}
-	tuples, err := r.writeLegionWorkflow(ctx, project)
-	if err != nil {
-		return err
-	}
-	if err := r.writeLegionFacts(ctx, project, tuples); err != nil {
-		return err
-	}
-	if err := r.writeLegionFilings(ctx, project); err != nil {
-		return err
-	}
-	drained, err := deliverylog.DrainPending(ctx, r.database.Pool)
-	if err != nil {
-		return fmt.Errorf("drain the changes the stored rows logged: %w", err)
-	}
-	fmt.Fprintf(r.out, "  delivery changes drained %d\n", drained)
-	return nil
+	return r.writeLegionWorkflow(ctx, project)
 }
 
-// legionObservationColumns are the columns of legion_observations the history writes; the id is
-// drawn as each row lands, in the order the rows are written.
-var legionObservationColumns = []string{"project", "issue_key", "field", "value", "observed_at"}
+// legionCurrentColumns are the columns of legion_current the history writes.
+var legionCurrentColumns = []string{"project", "issue_key", "field", "value", "observed_at", "changed_at"}
 
-// writeLegionObservations writes the observations of every worked issue, then the project's
-// admission blocks and its settings. Each transaction takes the observations' lock before its
-// rows draw their ids (legion.ObservationsLockKey), as every writer of the table does.
-func (r *seedRun) writeLegionObservations(ctx context.Context, project string) error {
-	if err := r.inBatches(ctx, "legion observations", len(r.legion.issues), legionBatchIssues,
+// writeLegionCurrent writes the newest observation of each field of every worked issue, then of
+// the project's admission blocks and its settings.
+func (r *seedRun) writeLegionCurrent(ctx context.Context, project string) error {
+	if err := r.inBatches(ctx, "legion current", len(r.legion.issues), legionBatchIssues,
 		func(ctx context.Context, tx pgx.Tx, from, to int) error {
 			var rows [][]any
 			for w := from; w < to; w++ {
 				rows = append(rows, r.legionObservationRows(project, w)...)
 			}
-			return copyLegionObservations(ctx, tx, rows)
+			return copyLegionCurrent(ctx, tx, rows)
 		}); err != nil {
 		return err
 	}
@@ -425,16 +377,35 @@ func (r *seedRun) writeLegionObservations(ctx context.Context, project string) e
 		return err
 	}
 	return r.inTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		return copyLegionObservations(ctx, tx, rows)
+		return copyLegionCurrent(ctx, tx, rows)
 	})
 }
 
-// copyLegionObservations copies rows into legion_observations under the observations' lock.
-func copyLegionObservations(ctx context.Context, tx pgx.Tx, rows [][]any) error {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1, 0)`, legion.ObservationsLockKey); err != nil {
-		return fmt.Errorf("take the Legion observations' lock: %w", err)
+// copyLegionCurrent copies into legion_current the newest of rows, each a project, an issue key,
+// a field, a value and its moment, for each issue and field, as the Legion state intake leaves
+// the table: the value, the moment it was observed, and the moment it changed, which for a value
+// the history writes once is that same moment. Each issue's rows are in one call, so no row
+// another call wrote is older.
+func copyLegionCurrent(ctx context.Context, tx pgx.Tx, rows [][]any) error {
+	type point struct{ issue, field string }
+	newest := make(map[point]int, len(rows))
+	var order []point
+	for at, row := range rows {
+		key := point{row[1].(string), row[2].(string)}
+		held, seen := newest[key]
+		if !seen {
+			order = append(order, key)
+		}
+		if !seen || row[4].(time.Time).After(rows[held][4].(time.Time)) {
+			newest[key] = at
+		}
 	}
-	_, err := tx.CopyFrom(ctx, pgx.Identifier{"legion_observations"}, legionObservationColumns, pgx.CopyFromRows(rows))
+	current := make([][]any, 0, len(order))
+	for _, key := range order {
+		row := rows[newest[key]]
+		current = append(current, []any{row[0], row[1], row[2], row[3], row[4], row[4]})
+	}
+	_, err := tx.CopyFrom(ctx, pgx.Identifier{"legion_current"}, legionCurrentColumns, pgx.CopyFromRows(current))
 	return err
 }
 
@@ -453,7 +424,7 @@ func (r *seedRun) legionLife(w int) (time.Time, time.Time) {
 // moved to, at moments spread evenly over its life, to the second. legionClaimShare of them are
 // its roles' claim states, each role's claims in turn (claimState); the rest, spread evenly among
 // them, are its tree first, naming its tree's root, and then its phase, its slot, its phase again
-// and its wait in turn. Every legionLateEvery-th row is written before the one ahead of it.
+// and its wait in turn.
 func (r *seedRun) legionObservationRows(project string, w int) [][]any {
 	l := r.legion
 	key := r.plan.issues[l.first+w].Key
@@ -505,9 +476,6 @@ func (r *seedRun) legionObservationRows(project string, w int) [][]any {
 			claim++
 		}
 		rows = append(rows, []any{project, key, field, value, at})
-	}
-	for j := legionLateEvery - 1; j < len(rows); j += legionLateEvery {
-		rows[j-1], rows[j] = rows[j], rows[j-1]
 	}
 	return rows
 }
@@ -582,12 +550,6 @@ func (r *seedRun) legionProjectObservationRows(project string) ([][]any, error) 
 	return rows, nil
 }
 
-// legionTupleCounts is how many workflow tuples one worked issue's plan nodes and runs hold,
-// which its stored row keeps (issue_facts' plan_tuples and run_tuples).
-type legionTupleCounts struct {
-	plan, run int64
-}
-
 // legionRun is one run of a step of a worked issue: its kind, its place in the plan's steps (0
 // for a merge), its role, and whether it failed and returned its task to the implementer's step.
 type legionRun struct {
@@ -602,8 +564,7 @@ const legionReturnPlace = 2
 
 // legionRuns are the runs of every worked issue, in the order they ran: the plan's steps
 // (legionPlanSteps' last version), a check that fails once and a review that sends the work back
-// once, and the merge. The checker's is a role the deployment defines, outside Legion's own, so
-// the facts' fallback timeline reads its runs (metrics' readRuns).
+// once, and the merge. The checker's is a role the deployment defines, outside Legion's own.
 var legionRuns = [runsPerLegionIssue]legionRun{
 	{workflowstore.StepKindStep, 1, "planner", false},
 	{workflowstore.StepKindStep, 2, roleImplementer, false},
@@ -710,15 +671,14 @@ type workflowWrite struct {
 }
 
 // writeLegionWorkflow writes every worked issue's plan node, where it has one (legionPlan.planned),
-// and its runs, and answers the count of each issue's tuples by worked index. The writer of every
-// node and tuple is the project's daemon, as the steps route writes it.
-func (r *seedRun) writeLegionWorkflow(ctx context.Context, project string) ([]legionTupleCounts, error) {
+// and its runs. The writer of every node and tuple is the project's daemon, as the steps route
+// writes it.
+func (r *seedRun) writeLegionWorkflow(ctx context.Context, project string) error {
 	writer, err := json.Marshal(model.Actor{Kind: "session", ID: legionDaemonSessionPrefix + project})
 	if err != nil {
-		return nil, fmt.Errorf("encode the daemon's actor: %w", err)
+		return fmt.Errorf("encode the daemon's actor: %w", err)
 	}
-	counts := make([]legionTupleCounts, len(r.legion.issues))
-	err = r.inBatches(ctx, "legion workflow nodes", len(r.legion.issues), legionBatchIssues,
+	return r.inBatches(ctx, "legion workflow nodes", len(r.legion.issues), legionBatchIssues,
 		func(ctx context.Context, tx pgx.Tx, from, to int) error {
 			var nodes, tuples [][]any
 			for w := from; w < to; w++ {
@@ -729,11 +689,6 @@ func (r *seedRun) writeLegionWorkflow(ctx context.Context, project string) ([]le
 				for _, node := range issueNodes {
 					nodes = append(nodes, node.row)
 					tuples = append(tuples, node.tuples...)
-					if node.row[0] == workflowstore.KindPlan {
-						counts[w].plan += int64(len(node.tuples))
-					} else {
-						counts[w].run += int64(len(node.tuples))
-					}
 				}
 			}
 			if _, err := tx.CopyFrom(ctx, pgx.Identifier{"workflow_nodes"}, workflowNodeColumns, pgx.CopyFromRows(nodes)); err != nil {
@@ -742,7 +697,6 @@ func (r *seedRun) writeLegionWorkflow(ctx context.Context, project string) ([]le
 			_, err := tx.CopyFrom(ctx, pgx.Identifier{"workflow_tuples"}, workflowTupleColumns, pgx.CopyFromRows(tuples))
 			return err
 		})
-	return counts, err
 }
 
 // legionNodes is worked issue w's plan node, where it has one, and its runs. The plan node is
@@ -832,143 +786,4 @@ func (r *seedRun) legionNodes(project string, writer []byte, w int) ([]workflowN
 		nodes = append(nodes, node)
 	}
 	return nodes, nil
-}
-
-// legionFactsColumns are the columns of issue_facts the history writes, every column the table
-// holds.
-var legionFactsColumns = []string{
-	"project_key", "issue_key", "opened_at", "closed_at", "hours_by_phase", "work_hours", "review_rounds",
-	"root_key", "tree_depth", "slot_hours", "waiting_reason", "work_first_at", "work_last_at", "updated_at",
-	"backlog_or_icebox_hours", "queued_hours", "started_at", "merged_at", "bars", "idle_by_role",
-	"slot_wait_hours", "sent_back", "implementing_after_first_review", "testing_after_first_review",
-	"children", "repo", "as_of", "growth", "written_build", "plan_tuples", "run_tuples",
-}
-
-// writeLegionFacts writes the stored facts row of every worked issue, then the project's record
-// of its whole read (issue_facts_computed). A row's opening, close and repository are its issue's,
-// its root its tree's (legion.TreeRoot over the `tree` it names), its depth 1 under that root, its
-// children its tree's other issues where it is the root, and its tuple counts its plan's and its
-// runs' (tuples); its hours are shares of its life, standing in for what a pass would compute.
-func (r *seedRun) writeLegionFacts(ctx context.Context, project string, tuples []legionTupleCounts) error {
-	l := r.legion
-	if err := r.inBatches(ctx, "legion facts rows", len(l.issues), batchRows,
-		func(ctx context.Context, tx pgx.Tx, from, to int) error {
-			rows := make([][]any, 0, to-from)
-			for w := from; w < to; w++ {
-				row, err := r.legionFactsRow(project, w, tuples[w])
-				if err != nil {
-					return err
-				}
-				rows = append(rows, row)
-			}
-			_, err := tx.CopyFrom(ctx, pgx.Identifier{"issue_facts"}, legionFactsColumns, pgx.CopyFromRows(rows))
-			return err
-		}); err != nil {
-		return err
-	}
-	return r.inTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `
-			insert into issue_facts_computed (project_key, computed_at, computed_rows, computed_build) values ($1, $2, $3, $4)
-		`, project, legionNow, len(l.issues), legionBuild)
-		return err
-	})
-}
-
-// legionFactsRow is the stored facts row of worked issue w.
-func (r *seedRun) legionFactsRow(project string, w int, tuples legionTupleCounts) ([]any, error) {
-	l := r.legion
-	index := l.first + w
-	issue := r.plan.issues[index]
-	worked := l.issues[w]
-	tree := l.trees[worked.tree]
-	start, end := r.legionLife(w)
-	hours := end.Sub(start).Hours()
-	share := func(part float64) float64 { return math.Round(hours*part*1000) / 1000 }
-	byPhase, err := json.Marshal(map[string]float64{
-		legion.PhasePlanning: share(0.1), legion.PhaseImplementing: share(0.3),
-		legion.PhaseTesting: share(0.1), legion.PhaseReviewing: share(0.1),
-	})
-	if err != nil {
-		return nil, fmt.Errorf("encode the phase hours of %s: %w", issue.Key, err)
-	}
-	var closedAt, reason any
-	if worked.open {
-		reason = legionWaitingReasons[w%len(legionWaitingReasons)]
-	} else {
-		closedAt = end
-	}
-	depth, children := int32(1), int32(0)
-	if tree.root == w {
-		depth, children = 0, int32(tree.size-1)
-	}
-	rounds := int32(1 + w%3)
-	return []any{
-		project, issue.Key, issue.CreatedAt, closedAt, string(byPhase), share(0.6), rounds,
-		r.plan.issues[l.first+tree.root].Key, depth, share(0.4), reason, start, end, legionNow,
-		0.0, share(0.05), start.Add(time.Hour), nil, "{}", "{}",
-		share(0.02), rounds > 1, 0.0, 0.0,
-		children, r.resolvedRepo(index), end, "{}", legionBuild, tuples.plan, tuples.run,
-	}, nil
-}
-
-// resolvedRepo is the repository the seed stores in the facts row of the issue at plan index: its
-// own, else the nearest one up its parent chain, else its project's. A facts pass stores what
-// legionfacts.ReadRepos answers instead, the chain's repository, else legionfacts.DefaultRepo, so
-// where the chain names none the seed writes the project's repository as a stand-in, which the
-// settling pass of a measurement recomputes.
-func (r *seedRun) resolvedRepo(index int) string {
-	project := r.plan.projects[r.plan.issues[index].Project]
-	for at := index; at >= 0; at = r.plan.issues[at].Parent {
-		if r.plan.issues[at].OwnRepo {
-			return project.OwnRepo
-		}
-	}
-	return project.Repo
-}
-
-// legionFilingColumns are the columns of issue_filings the history writes, every column the
-// table holds.
-var legionFilingColumns = []string{
-	"issue_key", "project_key", "filed_at", "filer_role", "filer_issue", "filer_phase", "class", "root_key", "written_build",
-}
-
-// writeLegionFilings writes the stored filing of every issue a Legion session filed, in plan
-// order: filed when its `issue.created` was written (firstIssueEventAt), by the role and the
-// issue its session's title names, its root its tree's where Legion worked it and its own
-// otherwise, since nothing above an issue Legion did not work is a Legion issue (legion.TreeChain).
-func (r *seedRun) writeLegionFilings(ctx context.Context, project string) error {
-	l := r.legion
-	filed := slices.Sorted(maps.Keys(l.filings))
-	rows := make([][]any, 0, len(filed))
-	for _, index := range filed {
-		filing := l.filings[index]
-		at, written := r.firstIssueEventAt(index)
-		if !written {
-			return fmt.Errorf("issue %s holds no event to record its filing", r.plan.issues[index].Key)
-		}
-		root := r.plan.issues[index].Key
-		if w, worked := l.worked(index); worked {
-			root = r.plan.issues[l.first+l.trees[l.issues[w].tree].root].Key
-		}
-		rows = append(rows, []any{
-			r.plan.issues[index].Key, project, at, filing.role, r.plan.issues[l.first+filing.filer].Key,
-			filing.phase, filing.class, root, legionBuild,
-		})
-	}
-	return r.inBatches(ctx, "legion filings", len(rows), batchRows, func(ctx context.Context, tx pgx.Tx, from, to int) error {
-		_, err := tx.CopyFrom(ctx, pgx.Identifier{"issue_filings"}, legionFilingColumns, pgx.CopyFromRows(rows[from:to]))
-		return err
-	})
-}
-
-// firstIssueEventAt is when the first filler event of the issue at plan index is dated, and
-// whether the issue holds one: planEvents lays each issue's share of the issue budget out in plan
-// order, so the issues before it hold index * count / over of them (share's running sum), and
-// dates event p of the log at timeAt(p, Events).
-func (r *seedRun) firstIssueEventAt(index int) (time.Time, bool) {
-	budget := r.eventBudgets()[0]
-	if share(index, budget.over, budget.count) == 0 {
-		return time.Time{}, false
-	}
-	return timeAt(index*budget.count/budget.over, r.sizes.Events), true
 }

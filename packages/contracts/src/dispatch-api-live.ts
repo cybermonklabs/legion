@@ -1,8 +1,6 @@
 import type { AgentStreamResponder } from "./agent-stream";
 import type {
-  DeliveryMeasuresResponse,
-  DeliveryPipelineResponse,
-  DeliveryTimelineWithMeasures,
+  DeliveryTimelineResponse,
   LegionBoardResponse,
   LegionIssueResponse,
 } from "./dispatch-api.generated";
@@ -28,8 +26,6 @@ export type DeliveryLiveWindow =
  *  `configured` false. Its one refusal is `NOT_FOUND`, for a key Dispatch holds no issue of. */
 export type DeliveryLiveView =
   | { readonly kind: "timeline"; readonly window: DeliveryLiveWindow; readonly query: string }
-  | { readonly kind: "measures"; readonly window: DeliveryLiveWindow; readonly query: string }
-  | { readonly kind: "pipeline"; readonly at?: string }
   | { readonly kind: "legion"; readonly project: string }
   | { readonly kind: "legion_issue"; readonly issue: string };
 
@@ -38,10 +34,10 @@ export type DeliveryLiveList = "prs" | "runs" | "session_groups";
 /** The body field each map is sent out of, by the map's name: the timeline's four maps. A Legion
  *  board has no map: each of its fields is sent whole. */
 interface DeliveryLiveMapFields {
-  readonly issue_titles: DeliveryTimelineWithMeasures["issue_titles"];
-  readonly session_titles: DeliveryTimelineWithMeasures["session_titles"];
-  readonly session_pr_counts: DeliveryTimelineWithMeasures["session_pr_counts"];
-  readonly components: DeliveryTimelineWithMeasures["components"];
+  readonly issue_titles: DeliveryTimelineResponse["issue_titles"];
+  readonly session_titles: DeliveryTimelineResponse["session_titles"];
+  readonly session_pr_counts: DeliveryTimelineResponse["session_pr_counts"];
+  readonly components: DeliveryTimelineResponse["components"];
 }
 /** The maps sent entry by entry, by key: the timeline's. */
 export type DeliveryLiveMap = keyof DeliveryLiveMapFields;
@@ -122,12 +118,7 @@ export type LiveClientFrame = LiveSubscribe | LiveUnsubscribe;
 
 /** The body a delivery-hub snapshot or delta carries, by the view's kind: the matching GET
  *  route's body, byte for byte. */
-export type DeliveryLiveBody =
-  | DeliveryTimelineWithMeasures
-  | DeliveryMeasuresResponse
-  | DeliveryPipelineResponse
-  | LegionBoardResponse
-  | LegionIssueResponse;
+export type DeliveryLiveBody = DeliveryTimelineResponse | LegionBoardResponse | LegionIssueResponse;
 
 export interface DeliveryLiveSnapshot {
   readonly type: "snapshot";
@@ -142,7 +133,7 @@ export interface DeliveryLiveSnapshot {
 }
 /** One list's changes: its items that are new or changed, whole, and the ids of those that left. */
 export interface DeliveryLiveItemChanges<L extends DeliveryLiveList> {
-  readonly upsert: NonNullable<DeliveryTimelineWithMeasures[L]>;
+  readonly upsert: NonNullable<DeliveryTimelineResponse[L]>;
   readonly remove: readonly string[];
 }
 export interface DeliveryLiveDelta {
@@ -172,7 +163,7 @@ export interface DeliveryLiveDelta {
  *  otherwise. */
 export interface DeliveryLiveFreshness {
   readonly type: "freshness";
-  readonly freshness: DeliveryTimelineWithMeasures["freshness"];
+  readonly freshness: DeliveryTimelineResponse["freshness"];
   /** The sources past their threshold: "prs", "runs", "ci", "events". */
   readonly stale: readonly string[];
 }

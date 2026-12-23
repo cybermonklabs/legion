@@ -2,14 +2,13 @@ package legion
 
 // waiting_line.go holds the daemon's waiting line as the readers of a card read it: the place
 // each issue holds in the line, the issues a blocker link holds, which issues carry a card at
-// all, and which card counts an issue that carries none. Two readers ask those questions — the
-// board route, which draws the cards (internal/dispatch/api/legion_board.go), and the per-issue
-// facts, which answer the waiting rule for an issue with no card to hand
-// (internal/dispatch/legionfacts/facts.go) — and a line built twice is two lines: the card and
-// the stored row of one issue then disagree about why that issue waits.
+// all, and which card counts an issue that carries none. The board route asks those questions
+// (internal/dispatch/api/legion_board.go), and a second reader asks them here rather than
+// building the line again: a line built twice is two lines, and two readers would then disagree
+// about why one issue waits.
 //
 // The line reads plain values, as the rules beside it do (board_rules.go): what the daemon
-// reports of one issue, and what the tree walk reads of one (TreeChain). Neither reader's own
+// reports of one issue, and what the tree walk reads of one (TreeChain). No reader's own
 // population comes here, and nothing here reads a database.
 
 import "slices"
@@ -94,9 +93,8 @@ func NewWaitingLine(input WaitingLineInput) *WaitingLine {
 // which are whether a block is recorded at all (nil for none), its Waiting, and the Issue and the
 // BlockedBy of each of its Blocked, each in its order. The cap, the P0 holders, the active slots,
 // the live trees and the delivery rank state build no part of the line: the daemon has already put
-// Waiting in the rank's order. The facts consumer asks it of each new block
-// against the one before it, and recomputes no waiting reason where it holds (legionfacts'
-// blockMoved).
+// Waiting in the rank's order. A reader that keeps something per block asks it of each new block
+// against the one before it, and computes nothing again where it holds.
 func SameLine(a, b *Admission) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil

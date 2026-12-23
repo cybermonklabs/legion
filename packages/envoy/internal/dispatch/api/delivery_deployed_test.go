@@ -175,9 +175,8 @@ func TestTheDeliveryViewMarksAPullRequestOfEitherRepositoryDeployed(t *testing.T
 
 // TestEachReaderOfADeployReadsTheStoredAttribution: each reader of a pull request's deploy reads
 // the stored attribution, where a time rule would answer run 501 for acme/widgets#1 and nothing
-// for acme/legion#2: the deploy runs' shipped pull requests, the deploys with pull requests, the
-// merge-to-production lead time of each repository, and the waiting line at a moment between the
-// two deploys of acme/widgets.
+// for acme/legion#2: the deploy runs' shipped pull requests and the waiting line at a moment
+// between the two deploys of acme/widgets.
 func TestEachReaderOfADeployReadsTheStoredAttribution(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -192,18 +191,6 @@ func TestEachReaderOfADeployReadsTheStoredAttribution(t *testing.T) {
 	}
 	if len(shipped) != 1 || !slices.Equal(shipped[502], []string{"acme/widgets#1"}) {
 		t.Errorf("the deploy runs ship %v, want run 502 to ship acme/widgets#1 alone", shipped)
-	}
-
-	widgets := getDeliveryMeasures(t, handler, history.window(-time.Hour, 6*time.Hour, "repo", "acme/widgets")).Measures
-	if got := widgets.DeployFrequency.DeploysWithPRs; got != 1 {
-		t.Errorf("acme/widgets has %d deploys with pull requests, want 1 (run 502)", got)
-	}
-	if got := widgets.LeadTime.MergeToProduction.MaxMinutes; got == nil || *got != 240 {
-		t.Errorf("acme/widgets's longest merge to production is %v minutes, want 240 (run 502's deploy)", showFloat(got))
-	}
-	legion := getDeliveryMeasures(t, handler, history.window(-time.Hour, 6*time.Hour, "repo", "acme/legion")).Measures
-	if got := legion.LeadTime.MergeToProduction.MaxMinutes; got == nil || *got != 300 {
-		t.Errorf("acme/legion's longest merge to production is %v minutes, want 300 (its route deploy)", showFloat(got))
 	}
 
 	waiting := getDeliveryTimeline(t, handler, history.window(150*time.Minute, 6*time.Hour)).Waiting

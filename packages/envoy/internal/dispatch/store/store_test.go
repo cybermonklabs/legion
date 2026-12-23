@@ -2456,7 +2456,7 @@ func TestMigrateLegionCurrentHoldsTheNewestRowOfEachFieldAlreadyStoredAndKeepsIt
 	observe("INFRA-2", "phase", `null`, hour(3))
 	observe("INFRA-2", "phase", `"testing"`, hour(1))
 
-	if err := store.Migrate(ctx); err != nil {
+	if err := store.MigrateThrough(ctx, legionCurrentVersion); err != nil {
 		t.Fatalf("migrate through legion_current: %v", err)
 	}
 	current := func() []string {
@@ -2539,7 +2539,8 @@ func TestMigrateLegionCurrentChangedAtIsTheNewestChangeOfEachField(t *testing.T)
 	observe("INFRA-2", "phase", `"testing"`, hour(1))
 	observe("INFRA-2", "phase", `"reviewing"`, hour(5))
 
-	if err := store.Migrate(ctx); err != nil {
+	// Through the fill and no further: a later migration drops the trigger this test writes through.
+	if err := store.MigrateThrough(ctx, 20261222194310); err != nil {
 		t.Fatalf("migrate through legion_current's changed_at and its fill: %v", err)
 	}
 	current := func() []string {

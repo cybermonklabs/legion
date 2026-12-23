@@ -100,11 +100,7 @@ var ErrNotGitHubRepo = errors.New("not an owner/name GitHub allows")
 // SQL, reaches GitHub through none of them. Delivery's linked pull requests
 // (linkedPullRequestTerms) read a link's owner and name in SQL by the same patterns
 // (GitHubOwnerPattern, GitHubNamePattern), and refuse a name of `.` or `..` there; a read that
-// puts such a repository into a GitHub path splits it here. One reader does not put the name to
-// it: the Legion metrics' readMergeTimes (legion/metrics/population.go) splits
-// delivery_pull_requests.repo with strings.Cut into delivery.FetchPullRequest's path. Those rows
-// are written from the names GitHub itself gives, so only a name planted there by direct SQL
-// reaches GitHub through that read.
+// puts such a repository into a GitHub path splits it here.
 func SplitGitHubRepo(full string) (owner, name string, err error) {
 	owner, name, found := strings.Cut(full, "/")
 	if !found || !gitHubOwner(owner) || !gitHubName(name) || !gitHubName(strings.TrimSuffix(strings.ToLower(name), ".git")) {

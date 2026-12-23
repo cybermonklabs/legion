@@ -1,0 +1,17 @@
+kind: Removed
+body: |-
+  A migration drops the tables of Dispatch's old Legion facts engine: `issue_facts`,
+  `issue_facts_cursor`, `issue_facts_computed` and `issue_filings`, with their triggers and every
+  row they hold. It also drops the trigger on `legion_observations` that kept `legion_current`,
+  since the Legion state intake upserts `legion_current` itself. No build since the previous
+  release reads or writes any of them. Dropping `issue_filings` removes its foreign key's triggers
+  on `projects`, so the migration holds ACCESS EXCLUSIVE on `projects` for that catalog change, to
+  its commit. Nothing writes `delivery_changes_pending` any longer; the table stays for now.
+  `legion_observations` and `GET /api/v1|v2/projects/{key}/legion/observations` stay: the intake
+  still appends the history its two readers read.
+  The index `legion_current_tree_above` is retired: its one reader, the Legion metrics' scope
+  walk, went in the previous release, and each server process now drops it concurrently once it
+  serves.
+time: 2026-12-22T07:50:00Z
+custom:
+  Issue: pr11969

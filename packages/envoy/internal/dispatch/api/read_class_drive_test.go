@@ -458,31 +458,13 @@ var readRowDrives = map[string]rowDrive{
 
 // getWriteDrives is the drive of every GET row of the table that writes (readWritesState), keyed
 // as readRowDrives is: the request that makes the write the row's WriteNote names, on the seeded
-// store. Each delivery read is sent at a window holding a deploy run with no production job of
-// its own, the newest run the timeline's and the oldest the pipeline's, and firstToWarn writes
-// once per process for each run (delivery.go). The timeline reads only the window around its own
-// run; the measures' read reaches the timeline's run too, ten hours after its own, and the
-// pipeline reads seven days, which hold all three. So each is sent after the drives whose runs
-// it reaches (sendAfter): timeline, then measures, then pipeline. Sent in the order the routes
-// are declared, by pattern, the measures went first and its read wrote the timeline's warning
-// (envoy-go-race-api job 139500583275).
+// store. The delivery read is sent at a window holding a deploy run with no production job of its
+// own, and firstToWarn writes once per process for each run (delivery.go).
 var getWriteDrives = map[string]rowDrive{
 	"GET /api/v1/delivery/timeline": {
 		target:    "/api/v1/delivery/timeline?from=$timelineFrom&to=$timelineTo",
 		statement: statementOf(`\binsert\s+into\s+delivery_run_warnings\b`),
 		stored:    "select count(*) from delivery_run_warnings where run_id = $timelineRun",
-	},
-	"GET /api/v1/delivery/measures": {
-		target:    "/api/v1/delivery/measures?from=$measuresFrom&to=$measuresTo",
-		statement: statementOf(`\binsert\s+into\s+delivery_run_warnings\b`),
-		stored:    "select count(*) from delivery_run_warnings where run_id = $measuresRun",
-		sendAfter: []string{"GET /api/v1/delivery/timeline"},
-	},
-	"GET /api/v1/delivery/pipeline": {
-		target:    "/api/v1/delivery/pipeline?at=$pipelineAt",
-		statement: statementOf(`\binsert\s+into\s+delivery_run_warnings\b`),
-		stored:    "select count(*) from delivery_run_warnings where run_id = $pipelineRun",
-		sendAfter: []string{"GET /api/v1/delivery/timeline", "GET /api/v1/delivery/measures"},
 	},
 	"GET /api/v1/going/requests/{id}/stream": {
 		target:    "/api/v1/going/requests/$going/stream",

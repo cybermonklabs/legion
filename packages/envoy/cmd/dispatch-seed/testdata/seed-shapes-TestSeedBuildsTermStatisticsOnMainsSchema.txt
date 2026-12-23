@@ -18,7 +18,9 @@
 # added from the census of a seed at 0.01 on the tree of main's commit
 # fa1a7917626a5fdea86a48cc8f87701ec4958b0d with that writer: a temporary test, removed after the
 # capture, seeded a fresh database with the snapshot columns dropped as this test drops them and
-# wrote formatShapes(seedShapes(t, database, run)), and these are its lines of those tables.
+# wrote formatShapes(seedShapes(t, database, run)), and these are its lines of those tables. The
+# history writes no stored facts rows, filings or observation history now, so the lines of those
+# tables, and of delivery_changes, which only their triggers filled, were dropped since.
 anchor paragraph in another document asks	45
 anchor paragraph in another document comments	528
 anchor paragraph in the anchored document asks	8
@@ -71,7 +73,6 @@ table comment_watermarks	221
 table comments	3700
 table component_depends	10
 table components	30
-table delivery_changes	74
 table document_block_texts	8000
 table document_block_versions	400
 table document_blocks	8000
@@ -87,14 +88,10 @@ table graph_nodes	13774
 table graph_tuples	63670
 table issue_component_members	100
 table issue_components	50
-table issue_facts	34
-table issue_facts_computed	1
-table issue_filings	40
 table issue_links	198
 table issue_sessions	3598
 table issues	200
 table legion_current	330
-table legion_observations	9913
 table legion_settings	1
 table message_block_refs	50
 table message_block_state	600

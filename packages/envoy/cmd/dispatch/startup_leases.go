@@ -102,9 +102,6 @@ func (startup *startupState) reserveLeases() {
 	// caller: each runs only once the one before it has returned, so no two hold a connection at
 	// once.
 	leases.bootRepairs = reserve("boot repairs")
-	// The per-issue Legion facts (legionfacts.Run): a leased loop like the rest, reserved here so
-	// that this process's count is the same whatever work it finds.
-	leases.legionFacts = reserve("Legion facts")
 	// The delivery intakes' six callers - a consumer lease, a hold and the hold's renewal per
 	// durable - whether or not this configuration starts them (delivery.ReserveIntakeLeases).
 	var err error

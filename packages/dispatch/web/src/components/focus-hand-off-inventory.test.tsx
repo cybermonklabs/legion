@@ -28,8 +28,7 @@ import { installResizeObserver } from "../__tests__/scroll-box";
 import { ApiError, api } from "../api/client";
 import type {
   Agent,
-  DeliveryMeasuresResponse,
-  DeliveryTimelineWithMeasures,
+  DeliveryTimelineResponse,
   Issue,
   IssueDetails,
   IssueSummary,
@@ -650,73 +649,15 @@ const DELIVERY_URL =
   "/delivery?mode=list&from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
 const BRUSHED_URL = `${DELIVERY_URL}&ws=${encodeURIComponent("2024-06-01T06:00:00.000Z")}&we=${encodeURIComponent("2024-06-01T12:00:00.000Z")}`;
 
-const EMPTY_FRESHNESS: DeliveryTimelineWithMeasures["freshness"] = {
+const EMPTY_FRESHNESS: DeliveryTimelineResponse["freshness"] = {
   last_error: null,
   last_event_at: null,
   last_reconcile_at: null,
   unfetchable_count: 0,
 };
 
-/** The measures of the page's window, with nothing in it (`DeliveryPage.test.tsx`'s). */
-const EMPTY_MEASURES: DeliveryMeasuresResponse = {
-  window: { from: "2024-06-01T00:00:00Z", to: "2024-06-02T00:00:00Z" },
-  computed_at: "2024-06-02T00:00:00Z",
-  measures: {
-    deploy_frequency: {
-      successful_deploys: 0,
-      deploys_with_prs: 0,
-      per_day: 0,
-      with_prs_per_day: 0,
-    },
-    lead_time: {
-      merge_to_production: { median_minutes: null, p90_minutes: null, max_minutes: null },
-      first_commit_to_production: { median_minutes: null, p90_minutes: null, max_minutes: null },
-      opened_to_production: { median_minutes: null, p90_minutes: null, max_minutes: null },
-      opened_to_merge: { median_minutes: null, p90_minutes: null, max_minutes: null },
-    },
-    change_failure_rate: {
-      per_pr: { confirmed: 0, pending: 0, rejected: 0, reverts: 0, total: 0, rate: 0 },
-      per_deploy: {
-        confirmed: 0,
-        pending: 0,
-        rejected: 0,
-        reverts: 0,
-        total: 0,
-        rate: 0,
-        confirmed_or_pending: 0,
-        upper_bound_rate: 0,
-      },
-    },
-    time_to_restore: { median_minutes: null },
-    rework_share: 0,
-    deploy_run_success: { concluded: 0, reached_production: 0, cancelled: 0, rate: null },
-    daily: [],
-  },
-  flags_source: "none",
-  unowned_p0: [],
-  targets: {
-    deploys_per_day: 20,
-    change_failure_rate: 0.05,
-    merge_to_production_minutes: 45,
-    opened_to_merge_median_minutes: 60,
-    deploy_run_success_rate: 0.9,
-    unowned_p0: 0,
-  },
-  status: {
-    deploys_per_day: false,
-    change_failure_rate: null,
-    change_failure_rate_upper_bound: null,
-    merge_to_production_median: null,
-    merge_to_production: null,
-    opened_to_merge: null,
-    deploy_run_success: null,
-    unowned_p0: true,
-  },
-  freshness: EMPTY_FRESHNESS,
-};
-
 /** The page's timeline with nothing in it (`DeliveryPage.test.tsx`'s). */
-const EMPTY_TIMELINE: DeliveryTimelineWithMeasures = {
+const EMPTY_TIMELINE: DeliveryTimelineResponse = {
   color_counts: { repo: {}, author: {}, priority: {}, component: {}, parent_agent: {} },
   components: {},
   facet_counts: {
@@ -732,7 +673,6 @@ const EMPTY_TIMELINE: DeliveryTimelineWithMeasures = {
   },
   freshness: EMPTY_FRESHNESS,
   issue_titles: {},
-  measures: EMPTY_MEASURES,
   prs: [],
   runs: [],
   session_groups: [],

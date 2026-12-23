@@ -39,7 +39,7 @@ import type {
   DeliveryLiveSnapshot,
   DeliveryLiveView,
   DeliveryPR,
-  DeliveryTimelineWithMeasures,
+  DeliveryTimelineResponse,
   LiveEventFrame,
 } from "./types";
 
@@ -100,11 +100,10 @@ const body = {
     last_error: null,
     unfetchable_count: 0,
   },
-  measures: {},
   session_groups: [],
   session_titles: {},
   session_pr_counts: {},
-} as unknown as DeliveryTimelineWithMeasures;
+} as unknown as DeliveryTimelineResponse;
 
 const revs: DeliveryLiveRevs = {
   items: { prs: {}, runs: {}, session_groups: {} },
@@ -207,7 +206,7 @@ test("the snapshot is written with setQueryData and resolves the first load", as
     socket.receive(snapshot(sub));
     await settle();
     expect(observer.getCurrentResult().status).toBe("success");
-    expect(queryClient.getQueryData<DeliveryTimelineWithMeasures>(key)).toEqual(body);
+    expect(queryClient.getQueryData<DeliveryTimelineResponse>(key)).toEqual(body);
     expect(queryClient.getQueryState(key)?.fetchStatus).toBe("idle");
   } finally {
     unsubscribe();
@@ -221,11 +220,11 @@ test("a delta updates the cached data and nothing refetches", async () => {
     socket.receive(snapshot(sub));
     await settle();
 
-    const before = queryClient.getQueryData<DeliveryTimelineWithMeasures>(key);
+    const before = queryClient.getQueryData<DeliveryTimelineResponse>(key);
     const fetches = queryClient.getQueryState(key)?.dataUpdateCount;
     socket.receive(merged(sub));
     await settle();
-    const data = queryClient.getQueryData<DeliveryTimelineWithMeasures>(key);
+    const data = queryClient.getQueryData<DeliveryTimelineResponse>(key);
     expect(data?.prs).toEqual([pr]);
     expect(data?.facet_counts?.repo).toEqual({ "acme/widgets": 1 });
     // A field the delta did not name is the very object the page already held.
@@ -248,7 +247,7 @@ test("a snapshot lands in the cache even when the first load was cancelled", asy
 
     socket.receive(snapshot(sub));
     await settle();
-    expect(queryClient.getQueryData<DeliveryTimelineWithMeasures>(key)).toEqual(body);
+    expect(queryClient.getQueryData<DeliveryTimelineResponse>(key)).toEqual(body);
     expect(observer.getCurrentResult().status).toBe("success");
   } finally {
     unsubscribe();
@@ -281,7 +280,7 @@ test("a query collected before its observer subscribed still gets its snapshot",
     socket.receive(snapshot(socket.subscribed("timeline").sub));
     await settle();
     expect(observer.getCurrentResult().status).toBe("success");
-    expect(queryClient.getQueryData<DeliveryTimelineWithMeasures>(key)).toEqual(body);
+    expect(queryClient.getQueryData<DeliveryTimelineResponse>(key)).toEqual(body);
   } finally {
     unsubscribe();
   }
@@ -440,7 +439,7 @@ test("an INVALID_FRAME for a subscription the page holds opens a new socket", as
     expect(socket.closedWith).toBe(4000);
     expect(live.state().state).toBe("reconnecting");
     // The page keeps the data it holds while it reconnects.
-    expect(queryClient.getQueryData<DeliveryTimelineWithMeasures>(key)).toEqual(body);
+    expect(queryClient.getQueryData<DeliveryTimelineResponse>(key)).toEqual(body);
     expect(sockets.sockets).toHaveLength(1);
     jest.advanceTimersByTime(1_249);
     expect(sockets.sockets).toHaveLength(1);
@@ -490,7 +489,7 @@ test("the last observer leaving unsubscribes", async () => {
   expect(socket.sent.at(-1)).toEqual({ type: "unsubscribe", sub });
   // A frame for it still in flight writes nothing.
   socket.receive(merged(sub));
-  expect(queryClient.getQueryData<DeliveryTimelineWithMeasures>(key)?.prs).toEqual([]);
+  expect(queryClient.getQueryData<DeliveryTimelineResponse>(key)?.prs).toEqual([]);
   // With nothing subscribed the socket closes, once nothing subscribes again within the task.
   await settle();
   expect(socket.closedWith).toBe(1000);
@@ -541,7 +540,7 @@ test("heartbeats keep a quiet socket from being replaced, and 46 s with no frame
     expect(socket.closedWith).toBeUndefined();
     expect(sockets.sockets).toHaveLength(1);
     // A heartbeat writes nothing to the cache and moves no change time.
-    expect(queryClient.getQueryData<DeliveryTimelineWithMeasures>(key)).toEqual(body);
+    expect(queryClient.getQueryData<DeliveryTimelineResponse>(key)).toEqual(body);
     expect(live.state().changedAt).toBe("2026-10-01T00:00:00Z");
 
     // Then the heartbeats stop: 46 s after the last one, the tab coming back replaces the socket.
@@ -667,7 +666,7 @@ test("refreshQueries neither cancels nor invalidates a live query on its first l
     const { socket, sub } = await opened();
     socket.receive(snapshot(sub));
     await settle();
-    expect(queryClient.getQueryData<DeliveryTimelineWithMeasures>(key)).toEqual(body);
+    expect(queryClient.getQueryData<DeliveryTimelineResponse>(key)).toEqual(body);
     refreshQueries(queryClient);
     await settle();
     expect(queryClient.getQueryState(key)?.isInvalidated).toBe(false);

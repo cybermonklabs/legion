@@ -25,8 +25,8 @@ import (
 // `Legion <role> · <KEY>`, which is what makes it that role's phase work
 // (legion.RoleSessionWorks), or now and then by a helper session whose title Legion does not
 // read; a child's first event is its filing by its root's architect. Each worked issue carries the
-// handoffs of the stretches it finished, and an issue of the last observedDays the phase, slot and
-// claim observations Dispatch recorded of its daemon's state (legion_observations).
+// handoffs of the stretches it finished, and an issue of the last observedDays the newest phase,
+// slot and claim values Dispatch recorded of its daemon's state (legion_current).
 
 // roles are the Legion roles in the order an issue's life passes through them.
 var roles = []string{"architect", "planner", "implementer", "tester", "reviewer", "merger"}
@@ -34,7 +34,7 @@ var roles = []string{"architect", "planner", "implementer", "tester", "reviewer"
 // roleCount is how many roles there are; an issue's stretches are an array of one more.
 const roleCount = 6
 
-// rolePhases is the phase the daemon reports, and legion_observations records, as each role's
+// rolePhases is the phase the daemon reports, and legion_current records, as each role's
 // stretch begins, and handoffPhases the handoff each role writes as its stretch ends ("" for none).
 var (
 	rolePhases    = []string{legion.PhaseAdmitted, legion.PhasePlanning, legion.PhaseImplementing, legion.PhaseTesting, legion.PhaseReviewing, legion.PhaseMerging}
@@ -396,7 +396,7 @@ func writeInfra(ctx context.Context, pool *store.Pool, spec Spec) (infraHistory,
 	if err := copyHandoffs(ctx, pool, history); err != nil {
 		return infraHistory{}, err
 	}
-	if err := copyObservations(ctx, pool, history); err != nil {
+	if err := copyCurrent(ctx, pool, history); err != nil {
 		return infraHistory{}, err
 	}
 	if _, err := legion.PutSettings(ctx, pool, Project, spec.StateURL, actor); err != nil {
@@ -539,13 +539,26 @@ func copyHandoffs(ctx context.Context, pool *store.Pool, history infraHistory) e
 	return copyRows(ctx, pool, "handoffs", []string{"issue_key", "phase", "version", "body", "author", "created_at"}, pgx.CopyFromRows(rows))
 }
 
-// copyObservations writes what Dispatch recorded of each observed issue's daemon state
-// (legion_observations): the phase as each stretch begins (and done at its close), the slot the
-// issue holds from its implementer's stretch to its close, so it waits for one while admitted, and
-// each role's claim, working through its stretch and idle once it ends.
-func copyObservations(ctx context.Context, pool *store.Pool, history infraHistory) error {
+// copyCurrent writes the newest of what Dispatch recorded of each observed issue's daemon state
+// (legion_current), as the Legion state intake leaves the table: of the phase as each stretch
+// begins (and done at its close), the slot the issue holds from its implementer's stretch to its
+// close, so it waits for one while admitted, and each role's claim, working through its stretch and
+// idle once it ends, the value observed last. It leaves changed_at null, which every reader takes
+// as observed_at, so the load also writes a schema from before that column (main's schema).
+func copyCurrent(ctx context.Context, pool *store.Pool, history infraHistory) error {
+	type point struct{ issue, field string }
+	newest := map[point]int{}
 	var rows [][]any
 	observe := func(issue, field, value string, at time.Time) {
+		key := point{issue, field}
+		if held, seen := newest[key]; seen {
+			if !at.After(rows[held][4].(time.Time)) {
+				return
+			}
+			rows[held] = []any{Project, issue, field, value, at}
+			return
+		}
+		newest[key] = len(rows)
 		rows = append(rows, []any{Project, issue, field, value, at})
 	}
 	for _, issue := range history.issues {
@@ -567,6 +580,5 @@ func copyObservations(ctx context.Context, pool *store.Pool, history infraHistor
 			observe(issue.key, legion.FieldSlot, "null", *issue.closed)
 		}
 	}
-	slices.SortStableFunc(rows, func(a, b []any) int { return a[4].(time.Time).Compare(b[4].(time.Time)) })
-	return copyRows(ctx, pool, "legion_observations", []string{"project", "issue_key", "field", "value", "observed_at"}, pgx.CopyFromRows(rows))
+	return copyRows(ctx, pool, "legion_current", []string{"project", "issue_key", "field", "value", "observed_at"}, pgx.CopyFromRows(rows))
 }

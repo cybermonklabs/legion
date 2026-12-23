@@ -19,8 +19,32 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// retiredGraph is the one index this release retires, as IndexRetired reads it.
+// retiredGraph is the all-kind graph this release retires, as IndexRetired reads it.
 const retiredGraph = "public.embeddings_cosine"
+
+// retiredTree is the other index this release retires, legion_current's hash index of its `tree`
+// values, as IndexRetired reads it. RetireIndexes drops it after the graph (retiredIndexes' order),
+// so a call that finishes the graph's drops answers the tree's after them, and a call that stops at
+// the graph answers none of it.
+const retiredTree = "public.legion_current_tree_above"
+
+// thenTheTree is graphDrops, what a call of RetireIndexes answers for the graph, followed by
+// retiredTree, which the same call drops once it has finished the graph.
+func thenTheTree(graphDrops ...string) []string {
+	return append(slices.Clone(graphDrops), retiredTree)
+}
+
+// retiredIndexNamed is the entry of retiredIndexes whose index is name.
+func retiredIndexNamed(t *testing.T, name string) retiredIndex {
+	t.Helper()
+	for _, index := range retiredIndexes {
+		if index.name == name {
+			return index
+		}
+	}
+	t.Fatalf("retiredIndexes holds no %s", name)
+	return retiredIndex{}
+}
 
 // perKindGraphs are the HNSW indexes of embeddings that the meaning arms read, which no retirement
 // touches, by name.
@@ -127,30 +151,34 @@ func failUnderLockTimeout(t *testing.T, store *Store, hold string, statements ..
 	}
 }
 
-// IndexRetired answers true for embeddings_cosine, schema-qualified as the catalog spells it, and
-// for no other name: not for a per-kind graph, not for a leftover of a rebuild of the graph, and
-// not for the graph's name without its schema. RetiredIndexes lists it alone, and a caller that
-// changes the list it gets back changes no later answer.
-func TestIndexRetiredAnswersForTheAllKindGraphAlone(t *testing.T) {
+// IndexRetired answers true for embeddings_cosine and legion_current_tree_above, schema-qualified
+// as the catalog spells them, and for no other name: not for a per-kind graph, not for a leftover
+// of a rebuild of the graph, and not for either name without its schema. RetiredIndexes lists the
+// two, the graph first, and a caller that changes the list it gets back changes no later answer.
+func TestIndexRetiredAnswersForTheRetiredIndexesAlone(t *testing.T) {
 	t.Parallel()
-	if !IndexRetired(retiredGraph) {
-		t.Fatalf("IndexRetired(%q) = false; want true", retiredGraph)
+	for _, name := range []string{retiredGraph, retiredTree} {
+		if !IndexRetired(name) {
+			t.Fatalf("IndexRetired(%q) = false; want true", name)
+		}
 	}
 	for _, name := range []string{
 		"public.embeddings_cosine_issue", "public.embeddings_cosine_ask_part", "public.embeddings_cosine_message_block",
-		"public.embeddings_cosine_ccnew", "public.embeddings_cosine_ccold", "embeddings_cosine", `"public"."embeddings_cosine"`, "",
+		"public.embeddings_cosine_ccnew", "public.embeddings_cosine_ccold", "embeddings_cosine", `"public"."embeddings_cosine"`,
+		"legion_current_tree_above", "public.legion_current_tree_above_ccnew", "",
 	} {
 		if IndexRetired(name) {
 			t.Errorf("IndexRetired(%q) = true; want false", name)
 		}
 	}
+	want := []string{retiredGraph, retiredTree}
 	listed := RetiredIndexes()
-	if !slices.Equal(listed, []string{retiredGraph}) {
-		t.Fatalf("RetiredIndexes() = %q; want [%s]", listed, retiredGraph)
+	if !slices.Equal(listed, want) {
+		t.Fatalf("RetiredIndexes() = %q; want %q", listed, want)
 	}
 	listed[0] = "public.embeddings_cosine_issue"
-	if again := RetiredIndexes(); !slices.Equal(again, []string{retiredGraph}) || IndexRetired("public.embeddings_cosine_issue") {
-		t.Fatalf("after its caller changed the list it got, RetiredIndexes() = %q; want [%s] still", again, retiredGraph)
+	if again := RetiredIndexes(); !slices.Equal(again, want) || IndexRetired("public.embeddings_cosine_issue") {
+		t.Fatalf("after its caller changed the list it got, RetiredIndexes() = %q; want %q still", again, want)
 	}
 }
 
@@ -167,7 +195,7 @@ func TestTheRetiredGraphsDefinitionIsTheOneMigration0072Builds(t *testing.T) {
 		t.Helper()
 		var built, want string
 		if err := store.Pool.QueryRow(ctx, `select pg_get_indexdef('public.embeddings_cosine'::regclass), format($1, 'embeddings_cosine')`,
-			retiredIndexes[0].definition).Scan(&built, &want); err != nil {
+			retiredIndexNamed(t, "embeddings_cosine").definition).Scan(&built, &want); err != nil {
 			t.Fatalf("%s: read the graph's definition: %v", when, err)
 		}
 		if built != want {
@@ -189,10 +217,45 @@ func TestTheRetiredGraphsDefinitionIsTheOneMigration0072Builds(t *testing.T) {
 	}
 }
 
-// RetireIndexes drops embeddings_cosine, which migration 0072 built, and answers its name; the HNSW
-// indexes of embeddings are then the three per-kind graphs alone, each the index it was. A second
-// call finds nothing owed and answers nothing, and so does a call while another session holds the
-// retirement's key, since it takes no key where nothing is owed.
+// The retired tree index's definition, by which RetireIndexes knows a leftover of a rebuild of it,
+// is the one migration 20261221211037 builds, as pg_get_indexdef writes it; and the rebuild a
+// rollback runs (RetiredIndexRebuildsForTest) builds that same index again. The store's head
+// template keeps the index the migration built, since its ladder runs no retirement.
+func TestTheRetiredTreeIndexsDefinitionIsTheOneMigration20261221211037Builds(t *testing.T) {
+	t.Parallel()
+	store := openTestStore(t)
+	ctx := context.Background()
+	definition := func(when string) string {
+		t.Helper()
+		var built, want string
+		if err := store.Pool.QueryRow(ctx, `select pg_get_indexdef(to_regclass($1)), format($2, 'legion_current_tree_above')`,
+			retiredTree, retiredIndexNamed(t, "legion_current_tree_above").definition).Scan(&built, &want); err != nil {
+			t.Fatalf("%s: read the tree index's definition: %v", when, err)
+		}
+		if built != want {
+			t.Fatalf("%s: pg_get_indexdef reads the tree index as %q; want the retired definition %q", when, built, want)
+		}
+		return built
+	}
+	migrated := definition("as migration 20261221211037 built it")
+	if _, err := store.Pool.Exec(ctx, "drop index legion_current_tree_above"); err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range RetiredIndexRebuildsForTest() {
+		if _, err := store.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("rebuild %q: %v", statement, err)
+		}
+	}
+	if rebuilt := definition("as the rollback's rebuild built it"); rebuilt != migrated {
+		t.Fatalf("the rebuild built %q; want the migration's %q", rebuilt, migrated)
+	}
+}
+
+// RetireIndexes drops embeddings_cosine, which migration 0072 built, and then
+// legion_current_tree_above, and answers both; the HNSW indexes of embeddings are then the three
+// per-kind graphs alone, each the index it was. A second call finds nothing owed and answers
+// nothing, and so does a call while another session holds the retirement's key, since it takes no
+// key where nothing is owed.
 func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
@@ -200,8 +263,8 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 	requireRetiredGraphStands(t, store, "before the retirement")
 	before := embeddingsIndexes(t, store)
 	dropped, err := store.RetireIndexes(ctx)
-	if err != nil || !slices.Equal(dropped, []string{retiredGraph}) {
-		t.Fatalf("RetireIndexes answered %q, %v; want [%s] and no error", dropped, err, retiredGraph)
+	if err != nil || !slices.Equal(dropped, thenTheTree(retiredGraph)) {
+		t.Fatalf("RetireIndexes answered %q, %v; want %q and no error", dropped, err, thenTheTree(retiredGraph))
 	}
 	requireOnlyPerKindGraphs(t, store, before, nil, "after the retirement")
 	holder := connectForTest(t, ctx, store)
@@ -216,7 +279,7 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 }
 
 // While another session holds the retirement's key, RetireIndexes drops nothing and answers
-// ErrIndexRetirementHeld; once the key is free, the next call drops the graph.
+// ErrIndexRetirementHeld; once the key is free, the next call drops the graph and the tree index.
 func TestRetireIndexesDropsNothingWhileAnotherSessionHoldsItsKey(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
@@ -236,8 +299,8 @@ func TestRetireIndexesDropsNothingWhileAnotherSessionHoldsItsKey(t *testing.T) {
 	if _, err := holder.Exec(ctx, "select pg_advisory_unlock($1)", IndexRetirementLockKey); err != nil {
 		t.Fatal(err)
 	}
-	if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, []string{retiredGraph}) {
-		t.Fatalf("RetireIndexes once the key is free answered %q, %v; want [%s]", dropped, err, retiredGraph)
+	if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, thenTheTree(retiredGraph)) {
+		t.Fatalf("RetireIndexes once the key is free answered %q, %v; want %q", dropped, err, thenTheTree(retiredGraph))
 	}
 }
 
@@ -248,8 +311,8 @@ func TestRetireIndexesDropsNothingWhileAnotherSessionHoldsItsKey(t *testing.T) {
 // stands as it was, since the drop waits for its first lock before it marks anything. While the
 // drop waits, a write of embeddings takes its lock at once under a lock_timeout of a second, since
 // the drop's queued SHARE UPDATE EXCLUSIVE does not conflict with a writer's ROW EXCLUSIVE. Once the
-// maintenance has ended, the next call drops the graph. The store's clock is a fake the test never
-// moves, so the lock watch never reads.
+// maintenance has ended, the next call drops the graph, and the tree index after it. The store's
+// clock is a fake the test never moves, so the lock watch never reads.
 func TestRetireIndexesWaitsForMaintenanceNoLongerThanItsBoundWhileWritesGoOn(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
@@ -308,8 +371,8 @@ func TestRetireIndexesWaitsForMaintenanceNoLongerThanItsBoundWhileWritesGoOn(t *
 	}
 	store.locking.IndexBuildTimeout = 0
 	dropped, err := store.RetireIndexes(ctx)
-	if err != nil || !slices.Equal(dropped, []string{retiredGraph}) {
-		t.Fatalf("RetireIndexes once the maintenance ended answered %q, %v; want [%s]", dropped, err, retiredGraph)
+	if err != nil || !slices.Equal(dropped, thenTheTree(retiredGraph)) {
+		t.Fatalf("RetireIndexes once the maintenance ended answered %q, %v; want %q", dropped, err, thenTheTree(retiredGraph))
 	}
 	requireOnlyPerKindGraphs(t, store, before, nil, "after the later retirement")
 }
@@ -362,8 +425,8 @@ func TestRetireIndexesFinishesADropAStoppedProcessCutShort(t *testing.T) {
 		t.Fatalf("after the cut-short drop embeddings_cosine is %+v, found %t; want it standing, not valid", left, found)
 	}
 	retired, err := store.RetireIndexes(ctx)
-	if err != nil || !slices.Equal(retired, []string{retiredGraph}) {
-		t.Fatalf("RetireIndexes after the cut-short drop answered %q, %v; want [%s]", retired, err, retiredGraph)
+	if err != nil || !slices.Equal(retired, thenTheTree(retiredGraph)) {
+		t.Fatalf("RetireIndexes after the cut-short drop answered %q, %v; want %q", retired, err, thenTheTree(retiredGraph))
 	}
 	requireOnlyPerKindGraphs(t, store, before, nil, "after the retirement finished the drop")
 }
@@ -405,7 +468,7 @@ func TestRetireIndexesDropsTheLeftoversOfAConcurrentRebuildAndNothingNamedLikeTh
 	}
 	requireRetiredGraphStands(t, store, "after the rebuilds")
 	dropped, err := store.RetireIndexes(ctx)
-	want := []string{retiredGraph, "public.embeddings_cosine_ccnew", "public.embeddings_cosine_ccold"}
+	want := thenTheTree(retiredGraph, "public.embeddings_cosine_ccnew", "public.embeddings_cosine_ccold")
 	if err != nil || !slices.Equal(dropped, want) {
 		t.Fatalf("RetireIndexes answered %q, %v; want %q", dropped, err, want)
 	}
@@ -423,8 +486,8 @@ func TestRetireIndexesLeavesAnIndexBuildInProgressAlone(t *testing.T) {
 	store := openTestStore(t)
 	ctx := context.Background()
 	requireRetiredGraphStands(t, store, "before the retirement")
-	if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, []string{retiredGraph}) {
-		t.Fatalf("the first RetireIndexes answered %q, %v; want [%s]", dropped, err, retiredGraph)
+	if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, thenTheTree(retiredGraph)) {
+		t.Fatalf("the first RetireIndexes answered %q, %v; want %q", dropped, err, thenTheTree(retiredGraph))
 	}
 	const graph = "using hnsw (embedding vector_cosine_ops) where embedding is not null"
 	failUnderLockTimeout(t, store, "lock table embeddings in row exclusive mode", "create index concurrently embeddings_cosine_ccnew on embeddings "+graph)
@@ -589,8 +652,8 @@ func TestRetireIndexesSendsNoDropWhileAnIndexBuildOfItsTableRuns(t *testing.T) {
 	requireRetiredGraphStands(t, store, "while the build runs")
 	build.release(t, ctx, store)
 	store.locking.IndexBuildTimeout = 0
-	if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, []string{retiredGraph}) {
-		t.Fatalf("RetireIndexes once the build was cancelled answered %q, %v; want [%s]", dropped, err, retiredGraph)
+	if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, thenTheTree(retiredGraph)) {
+		t.Fatalf("RetireIndexes once the build was cancelled answered %q, %v; want %q", dropped, err, thenTheTree(retiredGraph))
 	}
 }
 
@@ -633,8 +696,9 @@ func TestRetireIndexesReadsTheBuildsAgainBeforeEachDrop(t *testing.T) {
 	}
 	build.release(t, ctx, store)
 	store.locking.IndexBuildTimeout = 0
-	if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, []string{"public.embeddings_cosine_ccnew"}) {
-		t.Fatalf("RetireIndexes once the build was cancelled answered %q, %v; want [public.embeddings_cosine_ccnew]", dropped, err)
+	dropped, err = store.RetireIndexes(ctx)
+	if want := thenTheTree("public.embeddings_cosine_ccnew"); err != nil || !slices.Equal(dropped, want) {
+		t.Fatalf("RetireIndexes once the build was cancelled answered %q, %v; want %q", dropped, err, want)
 	}
 }
 
@@ -674,7 +738,7 @@ func TestRetireIndexesPicksEachDropFromAFreshReadOfTheCatalog(t *testing.T) {
 	if !changed {
 		t.Fatalf("RetireIndexes answered %q, %v without dropping the graph first, so the catalog never changed between its drops", dropped, err)
 	}
-	if want := []string{retiredGraph, "public.embeddings_cosine_ccold"}; err != nil || !slices.Equal(dropped, want) {
+	if want := thenTheTree(retiredGraph, "public.embeddings_cosine_ccold"); err != nil || !slices.Equal(dropped, want) {
 		t.Fatalf("RetireIndexes with the catalog changed between its drops answered %q, %v; want %q", dropped, err, want)
 	}
 	indexes := embeddingsIndexes(t, store)
@@ -717,8 +781,9 @@ func TestRetireIndexesDefersALeftoverThatStandsAgainAfterItsDrop(t *testing.T) {
 		t.Fatal("the leftover made again is gone; want it left for the next call")
 	}
 	store.retirementHooks.afterDrop = nil
-	if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, []string{"public.embeddings_cosine_ccnew"}) {
-		t.Fatalf("the next RetireIndexes answered %q, %v; want [public.embeddings_cosine_ccnew]", dropped, err)
+	dropped, err = store.RetireIndexes(ctx)
+	if want := thenTheTree("public.embeddings_cosine_ccnew"); err != nil || !slices.Equal(dropped, want) {
+		t.Fatalf("the next RetireIndexes answered %q, %v; want %q", dropped, err, want)
 	}
 }
 
@@ -751,8 +816,8 @@ func TestRetireIndexesChecksForBuildsOnTheDropsSessionJustBeforeTheDrop(t *testi
 	build.release(t, ctx, store)
 	store.retirementHooks.beforeCheck = nil
 	store.locking.IndexBuildTimeout = 0
-	if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, []string{retiredGraph}) {
-		t.Fatalf("RetireIndexes once the build was cancelled answered %q, %v; want [%s]", dropped, err, retiredGraph)
+	if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, thenTheTree(retiredGraph)) {
+		t.Fatalf("RetireIndexes once the build was cancelled answered %q, %v; want %q", dropped, err, thenTheTree(retiredGraph))
 	}
 }
 
@@ -791,7 +856,7 @@ func TestRetireIndexesSkipsAnIndexItsLastCheckFindsNoLongerOwed(t *testing.T) {
 	if !finished {
 		t.Fatalf("RetireIndexes answered %q, %v without reaching the leftover's last check", dropped, err)
 	}
-	if want := []string{retiredGraph, "public.embeddings_cosine_ccold"}; err != nil || !slices.Equal(dropped, want) {
+	if want := thenTheTree(retiredGraph, "public.embeddings_cosine_ccold"); err != nil || !slices.Equal(dropped, want) {
 		t.Fatalf("RetireIndexes with a leftover finished before its drop answered %q, %v; want %q and no error", dropped, err, want)
 	}
 	indexes := embeddingsIndexes(t, store)

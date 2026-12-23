@@ -483,9 +483,9 @@ type routeRow struct {
 	// copies a route file's routeDecl.Read into it. Being a field of the route's own declaration is
 	// what keeps two changes that add routes from editing one table; readClassRefusals refuses a
 	// GET that states none and any other route that states one. A row that answers what a route
-	// file answers takes that file's class (declaredRead); GET /api/v2/delivery/measures,
-	// /delivery/pipeline and /delivery/timeline write theirs as a readEntry literal, a read that
-	// writes state with its note; every other row takes readNoHistory or readNoHistoryNoted.
+	// file answers takes that file's class (declaredRead); GET /api/v2/delivery/timeline writes
+	// its own as a readEntry literal, a read that writes state with its note; every other row takes
+	// readNoHistory or readNoHistoryNoted.
 	Read readEntry
 	// CallerIntrospection marks a caller-introspection route, which every credential class reaches:
 	// the limited-token gate (refuseLimitedToken) lets a results-only, an approve-only, a read-only

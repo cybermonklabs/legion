@@ -2,16 +2,11 @@ package legion
 
 // board_rules.go holds the column table a Legion card stands in, and the two rules a Legion card
 // carries beside the facts the daemon reports — what the slot an issue holds is used for, and why
-// the issue waits — which read that table. Three readers place an issue by phase: the board
-// route, which draws its cards in the columns and writes the reason on a card
-// (internal/dispatch/api/legion_board.go), the metrics, which key each issue's hours by the same
-// columns (internal/dispatch/legion/metrics), and the per-issue facts, which compute the reason
-// for an issue with no card at all (internal/dispatch/legionfacts/facts.go). Each reads the table
-// here (Columns, and PhaseColumns, which is read off it) and the rules beside it: a table or a
-// rule stated in the route alone is one the metrics or the facts state a second time, and one
-// rule stated twice is a card and a metric or a fact that disagree about the same issue. The slot
-// rule (SlotUse) has one reader today, the board route, and it stands here beside the other for
-// the same reason: a second reader of it would state nothing of its own.
+// the issue waits — which read that table. The board route places an issue by phase: it draws its
+// cards in the columns and writes the reason on a card (internal/dispatch/api/legion_board.go).
+// It reads the table here (Columns, and PhaseColumns, which is read off it) and the rules beside
+// it rather than stating its own, so a second reader of a card's column or reason states nothing
+// of its own either, and the two never disagree about the same issue.
 //
 // Every rule here takes plain values — a phase, a column, the roles in a turn, a slot — so a
 // reader that builds no card can call it. The two observations a card rule reads are decoded
@@ -62,7 +57,7 @@ type Column struct {
 }
 
 // Columns is every column of the board with the phases each holds. The order is the board's
-// left-to-right order; the metrics read each column's phases alone (partsOf in legion/metrics).
+// left-to-right order.
 // Queue holds no phase of its own: the waiting line fills it (WaitingLine.Queue). An issue the
 // queue does not hold, in a phase no column holds (`done`, and any phase a later daemon adds), is
 // on no card: the board shows the work in flight, and a phase Dispatch has never heard of is not
@@ -104,8 +99,7 @@ var PhaseColumns = phaseColumns(Columns)
 
 // phaseColumns indexes columns by phase: each phase a column holds, against that column's id. A
 // phase is in one column: it panics on a phase it has already placed, naming the phase and both
-// columns, since the metrics give a phase's hours to the first column that lists it (partsOf,
-// issueParts) and the board puts its card in the column this index names.
+// columns, since the board puts its card in the column this index names.
 func phaseColumns(columns []Column) map[string]string {
 	byPhase := map[string]string{}
 	for _, column := range columns {

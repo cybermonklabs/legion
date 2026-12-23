@@ -1,19 +1,17 @@
-// Command legionbench is the loader, the daemon stand-in and the drive of the two Jobs of
-// dispatch://INFRA-5577 that measure on the build farm: R8's (k14, r8.sh) and R7's (k27, r7.sh).
+// Command legionbench is the loader, the daemon stand-in and the drive of the Job of
+// dispatch://INFRA-5577 that measures on the build farm: R8's (k14, r8.sh).
 //
-//	legionbench load    -database <url> -state-url <stand-in> [-seed 5577] [-scale 1] [-ten-times] [-now <RFC 3339>] [-first-read]
+//	legionbench load    -database <url> -state-url <stand-in> [-seed 5577] [-scale 1] [-ten-times] [-now <RFC 3339>]
 //	legionbench standin -database <url> -listen 127.0.0.1:13370 [-cards 1000]
 //	legionbench drive   -arm main|head -url <server> -token-file <file> -database <url> -probe-dir <packages/dispatch> \
-//	                    -server-log <file> -out <dir> [-facts -pg-log <file>] [-rate 0.26] [-duration 10m] [-wait-timeout 20m]
+//	                    -server-log <file> -out <dir> [-rate 0.26] [-duration 10m] [-wait-timeout 20m]
 //	legionbench compare -main <main's summary> -head <head's summary>
 //
 // load writes INFRA's history (package legionbench) into a database the server has migrated and
 // nothing has written, and prints the rows it then holds, one table a line. Every time is relative
 // to -now, the current UTC midnight by default, so two loads with one -now and one -seed hold the
 // same history at the same times. -scale multiplies every count (0.05 loads in a pod in a few
-// minutes); -ten-times writes ten times the stated run rate (R8's load); -first-read holds the
-// load to R7's: no issue_facts row and no build in issue_facts_computed, so the server that boots
-// on it reads INFRA's facts whole.
+// minutes); -ten-times writes ten times the stated run rate (R8's load).
 //
 // standin serves INFRA's Legion daemon to the server's Legion state intake, which reads it whole as
 // it starts (legionbench.StandIn), with -cards cards of the loaded issues, until it is stopped. It
@@ -77,7 +75,6 @@ func load(args []string) error {
 	flags.Uint64Var(&spec.Seed, "seed", 5577, "the seed of every random draw")
 	flags.Float64Var(&spec.Scale, "scale", 1, "the share of INFRA's stated rate to write, above 0 and at most 1")
 	flags.BoolVar(&spec.TenTimes, "ten-times", false, "write ten times the stated run rate")
-	flags.BoolVar(&spec.FirstRead, "first-read", false, "leave issue_facts empty and no build in issue_facts_computed, and refuse to finish otherwise")
 	flags.StringVar(&now, "now", "", "the moment every history ends at, RFC 3339; the current UTC midnight by default")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -103,8 +100,8 @@ func load(args []string) error {
 	logf := func(format string, args ...any) {
 		fmt.Fprintf(os.Stderr, "legionbench: "+format+"\n", args...)
 	}
-	logf("loading seed %d at scale %g (ten times the run rate: %t, first read: %t), ending at %s, INFRA's daemon at %s",
-		spec.Seed, spec.Scale, spec.TenTimes, spec.FirstRead, spec.Now.Format(time.RFC3339), spec.StateURL)
+	logf("loading seed %d at scale %g (ten times the run rate: %t), ending at %s, INFRA's daemon at %s",
+		spec.Seed, spec.Scale, spec.TenTimes, spec.Now.Format(time.RFC3339), spec.StateURL)
 	counts, err := legionbench.Load(ctx, opened, spec, logf)
 	if err != nil {
 		return err

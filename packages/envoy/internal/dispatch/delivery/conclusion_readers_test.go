@@ -1,21 +1,17 @@
 package delivery_test
 
-// This file is an external test package because it reads delivery/measures, which imports
-// delivery: an internal test would be an import cycle.
-
 import (
 	"testing"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestTheIntakeTheMeasuresAndTheResultsReadUseOneClassForEachConclusion holds each conclusion GitHub
+// TestTheIntakeAndTheResultsReadUseOneClassForEachConclusion holds each conclusion GitHub
 // documents, and no conclusion, to one class in every reader: what the intake stores for a run and
-// a job, what the measures count, and what the results read takes a concluded check run to prove.
-func TestTheIntakeTheMeasuresAndTheResultsReadUseOneClassForEachConclusion(t *testing.T) {
+// a job, and what the results read takes a concluded check run to prove.
+func TestTheIntakeAndTheResultsReadUseOneClassForEachConclusion(t *testing.T) {
 	t.Parallel()
 	classes := map[string]cievidence.ConclusionClass{
 		"success":         cievidence.ClassPass,
@@ -34,11 +30,6 @@ func TestTheIntakeTheMeasuresAndTheResultsReadUseOneClassForEachConclusion(t *te
 	// What each stored column's check constraint accepts.
 	runStores := map[string]bool{"success": true, "failure": true, "cancelled": true}
 	jobStores := map[string]bool{"success": true, "failure": true, "cancelled": true, "skipped": true, "timed_out": true}
-	counted := map[cievidence.ConclusionClass]measures.Outcome{
-		cievidence.ClassPass:      measures.OutcomeSuccess,
-		cievidence.ClassFail:      measures.OutcomeFailure,
-		cievidence.ClassCancelled: measures.OutcomeCancelled,
-	}
 	proves := map[cievidence.ConclusionClass]string{
 		cievidence.ClassPass: model.CIStatePass,
 		cievidence.ClassFail: model.CIStateFail,
@@ -63,11 +54,6 @@ func TestTheIntakeTheMeasuresAndTheResultsReadUseOneClassForEachConclusion(t *te
 			t.Errorf("the intake stores the job conclusion %q as %q, which delivery_run_jobs does not accept", raw, *job)
 		}
 
-		outcome, isCounted := measures.OutcomeOf(&raw)
-		if want, wantCounted := counted[class]; outcome != want || isCounted != wantCounted {
-			t.Errorf("the measures count %q as (%q, %v), want (%q, %v) for its class %s", raw, outcome, isCounted, want, wantCounted, class)
-		}
-
 		proof := delivery.ProofOfCheckRun(raw)
 		wantCase := ""
 		switch class {
@@ -80,8 +66,5 @@ func TestTheIntakeTheMeasuresAndTheResultsReadUseOneClassForEachConclusion(t *te
 			t.Errorf("the results read takes a check run that concluded %q to prove %+v, want {Verdict:%q Case:%q} for its class %s",
 				raw, proof, proves[class], wantCase, class)
 		}
-	}
-	if _, counted := measures.OutcomeOf[string](nil); counted {
-		t.Errorf("the measures count a run with no conclusion")
 	}
 }

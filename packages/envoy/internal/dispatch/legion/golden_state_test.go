@@ -55,7 +55,7 @@ func goldenAdmission(t *testing.T, body []byte) map[string]json.RawMessage {
 // state.json. dispatch://INFRA-1077's acceptance A4 asks for a test
 // on this side that reads such a document, because a Dispatch-side decoder held only to
 // hand-written literals cannot tell when the daemon's own shape moves. Of each golden, every field
-// the Legion board and the four metrics take from a read survives the decode — the settings the
+// the Legion board takes from a read survives the decode — the settings the
 // board carries, the admission block its header and queue are drawn from, the number of P0
 // holders its header copies, and each issue's phase and claims — and so does every field a whole
 // read needs to be a good read: daemon.project, which must name the setting's project,
@@ -144,7 +144,7 @@ func TestTheDecodeReadsTheStateDocumentTheDaemonWrote(t *testing.T) {
 			}
 			for field := range fields {
 				if strings.HasPrefix(field, "pull_request") || field == "status" {
-					t.Errorf("a read of the golden observes %s, want nothing of the issue's status or its pull request: neither the board nor the metrics reads either", field)
+					t.Errorf("a read of the golden observes %s, want nothing of the issue's status or its pull request: the board reads neither", field)
 				}
 			}
 

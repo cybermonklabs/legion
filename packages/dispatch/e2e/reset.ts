@@ -94,15 +94,6 @@ const tables = [
   // so issue_sessions is emptied with events whatever this list says; the entry is a second guard
   // beside that trigger.
   "issue_sessions",
-  // Each issue's stored Legion facts, the facts consumer's cursors, the build that last read each
-  // project whole (migrations 20261117100000 and 20261117100003), which no foreign key reaches, so
-  // the closure below does not find them: a row a scenario stored would show its issue's facts on
-  // the board of a later scenario whose issue takes the same key. Each Legion filing
-  // (20261117100007) goes with its project too; it is named here beside them.
-  "issue_facts",
-  "issue_facts_cursor",
-  "issue_facts_computed",
-  "issue_filings",
   "refs",
   "messages",
   // The request key of each direct Send (migration 20261204090404), a table of its own that no

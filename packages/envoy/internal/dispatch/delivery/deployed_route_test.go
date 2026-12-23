@@ -4,7 +4,6 @@ package delivery
 
 import (
 	"fmt"
-	"reflect"
 	"testing"
 	"time"
 
@@ -14,10 +13,9 @@ import (
 // TestIssueDeployedNamesOnlyADeployWithARun: the attribution step attributes one pull request of
 // the deploy repository to the deploy the timeline recorded of a production run, and a later one
 // to a deploy a route recorded, each the first deploy whose commit holds its merge. Both name one
-// issue. The first writes exactly one issue.deployed, naming the run, and the run ships it
-// (Deploys.ShippedBy, which a run's shipped pull requests and with_prs read); the second writes
-// none, since its deploy has no run for the event to name, and reads deployed by the route's
-// deploy, at that deploy's deployed_at, with no run.
+// issue. The first writes exactly one issue.deployed, naming the run; the second writes none,
+// since its deploy has no run for the event to name, and reads deployed by the route's deploy, at
+// that deploy's deployed_at, with no run.
 func TestIssueDeployedNamesOnlyADeployWithARun(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -69,16 +67,4 @@ func TestIssueDeployedNamesOnlyADeployWithARun(t *testing.T) {
 		t.Fatalf("acme/widgets#502 is %q, want deployed", status)
 	}
 
-	from, to := merged, merged.Add(24*time.Hour)
-	deploys, err := ReadDeploys(ctx, pool, settings, from, to)
-	if err != nil {
-		t.Fatalf("ReadDeploys: %v", err)
-	}
-	window, err := ListPullRequestsInWindow(ctx, pool, from, to)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, want := shippedIDs(deploys.ShippedBy(window)), map[int64][]string{900: {"acme/widgets#501"}}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the deploys ship %v, want %v: run 900 ships the pull request attributed to its deploy, and no run ships the route's", got, want)
-	}
 }

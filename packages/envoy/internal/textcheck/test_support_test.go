@@ -85,11 +85,6 @@ var envoySupportList = []supportListEntry{
 	},
 	{
 		kind:   entryTestSupport,
-		entry:  "internal/dispatch/legionfacts/independent",
-		reason: "The independent reading of the per-issue Legion facts, the second side of their checks.",
-	},
-	{
-		kind:   entryTestSupport,
 		entry:  "internal/dispatch/text/fencecases",
 		reason: "The fence table's row schema and decoder that the tests of text, pmdoc and refs share; no production code imports it.",
 	},
@@ -205,11 +200,6 @@ var envoySupportList = []supportListEntry{
 	},
 	{
 		kind:   entryNamedMain,
-		entry:  "internal/dispatch/legionfacts/independent/cmd",
-		reason: "Runs the independent check of stored Legion facts against production's database after a deploy.",
-	},
-	{
-		kind:   entryNamedMain,
 		entry:  "cmd/code-rules",
 		reason: "The code-rule analyzers' vettool, which CI runs with go vet -vettool; it links the test-support packages whose censuses its analyzers read.",
 	},
@@ -262,7 +252,6 @@ var envoyRequiredTestSupport = []string{
 	"internal/dispatch/docs/docstest",
 	"internal/dispatch/delivery/deliveryseed",
 	"internal/dispatch/pmdoc/heavybodies",
-	"internal/dispatch/legionfacts/independent",
 	"internal/dispatch/text/fencecases",
 	"internal/dispatch/text/units16cases",
 	"internal/dispatch/model/answercases",
@@ -1174,8 +1163,8 @@ func (a *testSupportAnalysis) rule5List() []string {
 	return breaks
 }
 
-// rule6NamedClassifications checks rule 6: the named test-support packages, the connections main,
-// and legion/metrics in cmd/dispatch's own build.
+// rule6NamedClassifications checks rule 6: the named test-support packages and the connections
+// main.
 func (a *testSupportAnalysis) rule6NamedClassifications() []string {
 	var breaks []string
 	for _, pkg := range envoyRequiredTestSupport {
@@ -1192,19 +1181,6 @@ func (a *testSupportAnalysis) rule6NamedClassifications() []string {
 		breaks = append(breaks, fmt.Sprintf("%s: not a named main", connectionsMain))
 	} else if _, ok := a.mains[connectionsMain]; !ok {
 		breaks = append(breaks, fmt.Sprintf("%s: not listed as a main", connectionsMain))
-	}
-
-	const metricsPkg = "internal/dispatch/legion/metrics"
-	dispatchMain, ok := a.mains["cmd/dispatch"]
-	if !ok {
-		breaks = append(breaks, "cmd/dispatch: not listed as a main")
-	} else if !slices.Contains(dispatchMain.Deps, a.cfg.modulePath+"/"+metricsPkg) {
-		breaks = append(breaks, fmt.Sprintf("%s: not in cmd/dispatch's own build", metricsPkg))
-	}
-	for _, e := range a.cfg.list {
-		if e.entry == metricsPkg || e.target == metricsPkg {
-			breaks = append(breaks, fmt.Sprintf("%s: must not appear in the check's list", metricsPkg))
-		}
 	}
 	slices.Sort(breaks)
 	return breaks
@@ -1307,7 +1283,7 @@ func TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram(t *testing.T) {
 		report(t, "invalid or unused list entries", a.rule5List())
 	})
 	t.Run("named classifications", func(t *testing.T) {
-		report(t, "named classifications and legion/metrics", a.rule6NamedClassifications())
+		report(t, "named classifications", a.rule6NamedClassifications())
 	})
 	t.Run("explaintest", func(t *testing.T) {
 		report(t, "non-test imports of internal/explaintest outside test support", a.rule7Explaintest())

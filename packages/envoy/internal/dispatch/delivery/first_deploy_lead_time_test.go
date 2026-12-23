@@ -1,30 +1,25 @@
 package delivery_test
 
-// This file is an external test package because it reads delivery/measures, which imports
-// delivery: an internal test would be an import cycle.
-
 import (
 	"fmt"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestAPullRequestMergedBeforeItsRepositorysFirstDeployCountsNoLeadTime: a pull request merged
+// TestAPullRequestMergedBeforeItsRepositorysFirstDeployIsNotLeadTimed: a pull request merged
 // before its repository's first deploy, attributed to that deploy (the first whose commit holds its
 // merge), reads deployed, its stored deploy that deploy, but Dispatch has no record of the deploy
-// that shipped it first, so the measures count no lead time to production for it. One merged at
-// that deploy's deployed_at and attributed to it, and one merged after it and attributed to a
-// later deploy, count theirs, and open to merge counts all three. The pull requests are read as
-// the routes read them (ListPullRequestsInWindow, ComputeDeployedStatus) and measured as the day
-// rows measure them (measures.PROf and the lead-time day builders).
-func TestAPullRequestMergedBeforeItsRepositorysFirstDeployCountsNoLeadTime(t *testing.T) {
+// that shipped it first, so its lead time to production is not known (LeadTimed false). One merged
+// at that deploy's deployed_at and attributed to it, and one merged after it and attributed to a
+// later deploy, are lead-timed. The pull requests are read as the timeline reads them
+// (ListPullRequestsInWindow, ComputeDeployedStatus).
+func TestAPullRequestMergedBeforeItsRepositorysFirstDeployIsNotLeadTimed(t *testing.T) {
 	t.Parallel()
 	pool, ctx := storetest.Open(t).Pool, t.Context()
 	const repo = "acme/widgets"
@@ -49,16 +44,14 @@ func TestAPullRequestMergedBeforeItsRepositorysFirstDeployCountsNoLeadTime(t *te
 		number int
 		merged time.Time
 		deploy int64
-		// timed is whether its lead times to production count: its merge is at or after the
+		// timed is whether its lead time to production is known: its merge is at or after the
 		// repository's first deploy.
 		timed bool
-		// toProduction is its minutes from merge, first commit and opening to its deploy.
-		toProduction [3]float64
 	}
 	prs := []shipped{
 		{number: 1, merged: first.Add(-time.Hour), deploy: firstDeploy},
-		{number: 2, merged: first, deploy: firstDeploy, timed: true, toProduction: [3]float64{0, 90, 60}},
-		{number: 3, merged: first.Add(time.Hour), deploy: laterDeploy, timed: true, toProduction: [3]float64{60, 150, 120}},
+		{number: 2, merged: first, deploy: firstDeploy, timed: true},
+		{number: 3, merged: first.Add(time.Hour), deploy: laterDeploy, timed: true},
 	}
 	for _, pr := range prs {
 		opened, firstCommit := pr.merged.Add(-time.Hour), pr.merged.Add(-90*time.Minute)
@@ -86,15 +79,6 @@ func TestAPullRequestMergedBeforeItsRepositorysFirstDeployCountsNoLeadTime(t *te
 	if len(read) != len(prs) {
 		t.Fatalf("the window holds %d pull requests, want %d", len(read), len(prs))
 	}
-	builders := []struct {
-		name  string
-		build func(time.Time, []measures.PR) []measures.DayPart
-	}{
-		{"merge to production", measures.MergeToProductionDay},
-		{"first commit to production", measures.FirstCommitToProductionDay},
-		{"open to production", measures.OpenToProductionDay},
-	}
-	measured := make([]measures.PR, len(read))
 	for i, pr := range read {
 		want := prs[i]
 		if pr.Number != want.number {
@@ -106,29 +90,5 @@ func TestAPullRequestMergedBeforeItsRepositorysFirstDeployCountsNoLeadTime(t *te
 		if status := delivery.ComputeDeployedStatus(pr, repo, deployedRepos); status != delivery.DeployedStatusDeployed {
 			t.Errorf("#%d is %q, want deployed", pr.Number, status)
 		}
-		measured[i] = measures.PROf(pr)
-		for b, builder := range builders {
-			cell := measures.FoldLeadTime(builder.build(day, measured[i:i+1]))
-			switch {
-			case !want.timed && cell.N != 0:
-				t.Errorf("#%d, merged before the first deploy, counts %d samples in %s, want none", pr.Number, cell.N, builder.name)
-			case want.timed && (cell.N != 1 || *cell.MedianMinutes != want.toProduction[b]):
-				t.Errorf("#%d's %s is %s, want one sample of %v minutes", pr.Number, builder.name, leadTimeOf(cell), want.toProduction[b])
-			}
-		}
 	}
-	if opened := measures.FoldLeadTime(measures.OpenToMergeDay(day, measured)); opened.N != len(prs) || *opened.MaxMinutes != 60 {
-		t.Errorf("open to merge is %s, want all %d pull requests, at most 60 minutes: it depends on no deploy", leadTimeOf(opened), len(prs))
-	}
-	if merged := measures.FoldLeadTime(measures.MergeToProductionDay(day, measured)); merged.N != 2 || *merged.MaxMinutes != 60 {
-		t.Errorf("the day's merge to production is %s, want #2's and #3's two samples, at most 60 minutes", leadTimeOf(merged))
-	}
-}
-
-// leadTimeOf is cell as a failure names it: its count of samples, and its median and maximum.
-func leadTimeOf(cell measures.LeadTimeCell) string {
-	if cell.N == 0 {
-		return "no sample"
-	}
-	return fmt.Sprintf("%d samples, median %v and at most %v minutes", cell.N, *cell.MedianMinutes, *cell.MaxMinutes)
 }

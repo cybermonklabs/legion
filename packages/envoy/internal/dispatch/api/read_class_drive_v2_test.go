@@ -147,11 +147,9 @@ func init() {
 		fromMemory: "the drive's store of the dashboard builds' files is a fake that holds its one map in memory",
 	}
 
-	for _, pattern := range []string{"/delivery/timeline", "/delivery/measures", "/delivery/pipeline"} {
-		drive := getWriteDrives["GET /api/v1"+pattern]
-		drive.target = strings.Replace(drive.target, "/api/v1", "/api/v2", 1)
-		getWriteDrives["GET /api/v2"+pattern] = drive
-	}
+	timeline := getWriteDrives["GET /api/v1/delivery/timeline"]
+	timeline.target = strings.Replace(timeline.target, "/api/v1", "/api/v2", 1)
+	getWriteDrives["GET /api/v2/delivery/timeline"] = timeline
 	going := getWriteDrives["GET /api/v1/going/requests/{id}/stream"]
 	going.target = "/api/v2/going-requests/$going/stream"
 	getWriteDrives["GET /api/v2/going-requests/{id}/stream"] = going

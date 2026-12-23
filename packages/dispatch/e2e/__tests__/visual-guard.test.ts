@@ -373,7 +373,7 @@ test("a live frame passes as a subscribe of a listed view or an unsubscribe, and
   expect(liveFrame(Buffer.from([1, 2]), isShotView)).toEqual({
     write: "a binary live socket frame (2 bytes)",
   });
-  expect(unlistedShotViews(new Set(["events", "pipeline", "agent", "legion"]))).toEqual([
+  expect(unlistedShotViews(new Set(["events", "timeline", "agent", "legion"]))).toEqual([
     "agent",
     "legion",
   ]);

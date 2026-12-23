@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/appendonly"
 	"github.com/sjawhar/envoy/internal/lint/approvalreaders"
 	"github.com/sjawhar/envoy/internal/lint/askedofexpr"
-	"github.com/sjawhar/envoy/internal/lint/boardreadpath"
 	"github.com/sjawhar/envoy/internal/lint/changekindarms"
 	"github.com/sjawhar/envoy/internal/lint/changekinds"
 	"github.com/sjawhar/envoy/internal/lint/changelocktakers"
@@ -25,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/decisionsdoc"
 	"github.com/sjawhar/envoy/internal/lint/deletedwriters"
 	"github.com/sjawhar/envoy/internal/lint/errorbody"
-	"github.com/sjawhar/envoy/internal/lint/evalsimports"
 	"github.com/sjawhar/envoy/internal/lint/eventinsert"
 	"github.com/sjawhar/envoy/internal/lint/eventtypes"
 	"github.com/sjawhar/envoy/internal/lint/expectsreply"
@@ -70,7 +68,6 @@ var Analyzers = []*analysis.Analyzer{
 	appendonly.Analyzer,
 	approvalreaders.Analyzer,
 	askedofexpr.Analyzer,
-	boardreadpath.Analyzer,
 	changekindarms.Analyzer,
 	changekinds.Analyzer,
 	changelocktakers.Analyzer,
@@ -81,7 +78,6 @@ var Analyzers = []*analysis.Analyzer{
 	decisionsdoc.Analyzer,
 	deletedwriters.Analyzer,
 	errorbody.Analyzer,
-	evalsimports.Analyzer,
 	eventinsert.Analyzer,
 	eventtypes.Analyzer,
 	expectsreply.Analyzer,

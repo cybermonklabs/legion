@@ -44,7 +44,7 @@ func TestASessionTitleNamesARoleAndItsIssue(t *testing.T) {
 }
 
 // TestRoleSessionWorksIsTheTitleHalfOfPhaseWork: the one rule both reads of the phase-work fact
-// ask (PhaseWorkKeys for the metrics, PhaseWorkOf for the board) — a phase worker, a role the
+// ask (PhaseWorkKeys over the whole log, PhaseWorkOf for the board) — a phase worker, a role the
 // deployment defines or a root architect of that very issue, never a controller, and never a role
 // working another issue.
 func TestRoleSessionWorksIsTheTitleHalfOfPhaseWork(t *testing.T) {
@@ -70,8 +70,8 @@ func TestRoleSessionWorksIsTheTitleHalfOfPhaseWork(t *testing.T) {
 // TestWorkerTitleIsTheOneStatementOfTheWorkerRule: which titles are a Legion worker's — a phase
 // worker's or a root architect's, never the project controller's — is said once (WorkerTitle),
 // and its readers ask it rather than stating it again: the issue half below (RoleSessionWorks),
-// which both reads of the phase-work fact ask (PhaseWorkKeys for the metrics, PhaseWorkOf for the
-// board), and the metrics' own window read (metrics.readRoleEvents).
+// which both reads of the phase-work fact ask (PhaseWorkKeys over the whole log, PhaseWorkOf for
+// the board).
 func TestWorkerTitleIsTheOneStatementOfTheWorkerRule(t *testing.T) {
 	t.Parallel()
 	for _, one := range []struct {

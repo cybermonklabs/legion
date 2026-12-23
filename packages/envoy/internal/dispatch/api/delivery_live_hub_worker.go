@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 )
 
 // work recomputes g's dirty views and the expired ones, one at a time, and keeps the freshness
@@ -126,21 +125,17 @@ func (h *deliveryHub) nextWakeLocked(g *hubGeneration, now time.Time) (time.Time
 }
 
 // deliveryViewRead is one recompute's read and compute, how long each of its stages took, and
-// the marks it took over from the view (deliveryView.marks), by what made them. p0 is the open P0
-// issues it read (delivery.OpenP0Keys), nil for a view that shows no unowned P0 list, which reads
-// none.
+// the marks it took over from the view (deliveryView.marks), by what made them.
 type deliveryViewRead struct {
 	seq               int64
 	changedAt         *time.Time
 	settings          delivery.DeliverySettings
 	pop               deliveryPopulation
-	pipe              pipelinePopulation
-	from, at          time.Time
+	from              time.Time
 	body              deliveryLiveEncoded
 	expiry            time.Time
 	issues, ancestors map[string]struct{}
 	sessions          map[string]string
-	p0                map[string]struct{}
 	prs, runs         int
 	unfetchable       int
 	times             deliveryRecomputeTimes
@@ -149,15 +144,12 @@ type deliveryViewRead struct {
 
 // recompute answers one dirty view from a fresh read: the newest change position first, which
 // takes over every mark made until then (read), so a change committed during the read lands past
-// it and marks the view again; then, for a view that shows the unowned P0 list, the open P0
-// issues, which it installs as the generation's set with what the events heard since the
-// position decided applied over them (installP0Locked); then the GET route's population read, the
-// ancestors of the issues it names, and the pure compute. A legion view then reads again, after
-// its board, the projects each sub's caller sees (recheckLegionSubs), and holds each sub to them
-// before it answers any (holdLegionSubsLocked), so a sub whose caller lost the board's project
-// before that read is sent no frame of what the read found. It sends each sub the delta against
-// what it holds (a snapshot to a sub with none), or the refusal its read answered
-// (viewReads.refusal) to a sub not yet told.
+// it and marks the view again; then the GET route's population read, the ancestors of the issues
+// it names, and the pure compute. A legion view then reads again, after its board, the projects
+// each sub's caller sees (recheckLegionSubs), and holds each sub to them before it answers any
+// (holdLegionSubsLocked), so a sub whose caller lost the board's project before that read is sent
+// no frame of what the read found. It sends each sub the delta against what it holds (a snapshot
+// to a sub with none), or the refusal its read answered (viewReads.refusal) to a sub not yet told.
 func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause string) {
 	started := time.Now()
 	h.mu.Lock()
@@ -183,12 +175,6 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	if err == nil {
 		h.holdLegionSubsLocked(g, view, checks, now)
 	}
-	if read.p0 != nil {
-		// The open P0 issues the read found stand whatever its later reads answered, with what
-		// the events heard since its position decided over them; their record ends here either way.
-		g.installP0Locked(read.p0)
-	}
-	g.p0Heard = nil
 	sent := 0
 	switch {
 	case g.views[spec.key] != view:
@@ -219,9 +205,9 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 			// one, and no change of the new log was recorded at it.
 			read.seq, read.changedAt = 0, nil
 		}
-		view.settings, view.pop, view.pipe, view.readFrom = read.settings, read.pop, read.pipe, read.from
+		view.settings, view.pop, view.readFrom = read.settings, read.pop, read.from
 		view.body, view.seq, view.changedAt = &read.body, read.seq, read.changedAt
-		view.from, view.at, view.expiry = read.from, read.at, read.expiry
+		view.from, view.expiry = read.from, read.expiry
 		view.issues, view.ancestors, view.sessions = read.issues, read.ancestors, read.sessions
 		sending := time.Now()
 		if spec.kind == legionBoardView {
@@ -275,15 +261,6 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 // read's answer by (reading, recheckHeardLocked). A reset of the change log since the recompute
 // began leaves dirty set: the position may name the old log, so the marks are taken over only
 // while the generation stands at the epoch the recompute read.
-//
-// A view that shows the unowned P0 list then reads the open P0 issues (delivery.OpenP0Keys), which
-// recompute installs as the generation's set, so an issue whose priority, or that of an issue
-// above it, a write moved with no event the hub heard (direct SQL, or a process of a build before
-// dispatch://INFRA-5793 while a release rolls) is in the set or out of it from the next fresh read
-// of such a view on, as it is on that view's unowned P0 list. From the position on, the P0 state
-// each issue event decides is recorded (p0Heard) and applied over what the read finds, since the
-// read may have passed an issue's row before its event committed. A view that shows no such list
-// reads none: the set decides the marks of those views alone (showsIssue).
 func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLiveSpec, epoch int64) (deliveryViewRead, error) {
 	ctx, pool := g.readContext(), h.server.deps.Store.Pool
 	classes := spec.classes()
@@ -305,20 +282,7 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 		view.dirty, view.immediate = false, false
 		read.marks, view.marks = view.marks, nil
 	}
-	if classes.unownedP0 {
-		g.p0Heard = map[string]bool{}
-	}
 	h.mu.Unlock()
-	if classes.unownedP0 {
-		// The position's read (delivery.ChangesHead) answers when its change was recorded as well,
-		// so the open P0 issues have no read to run beside and are read alone, before the kind's.
-		started = time.Now()
-		read.p0, err = delivery.OpenP0Keys(ctx, pool)
-		read.times.read += time.Since(started)
-		if err != nil {
-			return read, err
-		}
-	}
 	now := h.clock.Now()
 	// The kind's read times its own compute (deliveryLiveClasses.read), and the rest of its call
 	// is its reads; the hub's lock and note between the position and the call time as neither.
@@ -375,36 +339,8 @@ func (h *deliveryHub) readLegionIssueView(ctx context.Context, spec deliveryLive
 	return answer, nil
 }
 
-// readPipelineView is a pipeline view's read: the delivery settings and the runs, jobs and merges
-// of the seven days ending on its at, or on the present for a view that names none.
-func (h *deliveryHub) readPipelineView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
-	pool := h.server.deps.Store.Pool
-	var err error
-	if read.settings, err = delivery.GetSettings(ctx, pool); err != nil {
-		return nil, err
-	}
-	read.at = now
-	if spec.at != nil {
-		read.at = *spec.at
-	}
-	if read.pipe, err = h.server.readPipelinePopulation(ctx, read.settings, read.at); err != nil {
-		return nil, err
-	}
-	computing := time.Now()
-	body := deliveryPipelineCompute(read.settings, read.pipe, read.at, now)
-	if spec.at == nil {
-		read.expiry = pipelineNextExpiry(read.pipe, now)
-	}
-	read.from = measures.WindowStart(read.at)
-	read.prs, read.runs = len(read.pipe.leadTimes.prs), len(read.pipe.checks.Runs)+len(read.pipe.deploys.Runs)
-	read.unfetchable = read.pipe.leadTimes.unfetchable
-	read.times.compute = time.Since(computing)
-	return body, nil
-}
-
-// readDeliveryView is a timeline or measures view's read: the delivery settings, the population
-// of its window and facets, and, where that population is labeled, the ancestors of every issue
-// it names.
+// readDeliveryView is a timeline view's read: the delivery settings, the population of its window
+// and facets, and the ancestors of every issue it names.
 func (h *deliveryHub) readDeliveryView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
 	pool := h.server.deps.Store.Pool
 	var err error
@@ -415,21 +351,12 @@ func (h *deliveryHub) readDeliveryView(ctx context.Context, spec deliveryLiveSpe
 	if spec.preset > 0 {
 		from, to = now.Add(-spec.days()), now
 	}
-	if read.pop, err = h.server.readDeliveryPopulation(ctx, read.settings, from, to, spec.query, spec.kind == deliveryLiveTimeline); err != nil {
+	if read.pop, err = h.server.readDeliveryPopulation(ctx, read.settings, from, to, spec.query); err != nil {
 		return nil, err
 	}
 	read.issues = map[string]struct{}{}
 	read.sessions = map[string]string{}
-	labeled := read.pop.labeled()
 	name := func(issue *string, sessions []string) {
-		// A population read without its labels (a measures view selecting nothing) shows no fact
-		// of the issues its pull requests name and no session by its title, so no write of those
-		// issues, of their ancestors or of a session's title moves its answer: it records none of
-		// them, and so reads no ancestors. The one issue fact it shows, the unowned P0 list, moves
-		// with a P0's write, which showsIssue's p0 rule marks every view showing that list for.
-		if !labeled {
-			return
-		}
 		if issue != nil {
 			read.issues[*issue] = struct{}{}
 		}
@@ -447,49 +374,37 @@ func (h *deliveryHub) readDeliveryView(ctx context.Context, spec deliveryLiveSpe
 		return nil, err
 	}
 	computing := time.Now()
-	body := deliveryLiveCompute(spec.kind, read.settings, read.pop, from, to, now)
+	body := deliveryTimelineCompute(read.settings, read.pop, from, to)
 	if spec.preset > 0 {
 		read.expiry = nextExpiry(read.pop, spec.days(), now)
 	}
 	read.from = from
-	read.prs, read.runs = len(read.pop.prs), len(read.pop.applyRuns)+len(read.pop.windowRuns)
+	read.prs, read.runs = len(read.pop.prs), len(read.pop.applyRuns)
 	read.unfetchable = read.pop.unfetchable
 	read.times.compute = time.Since(computing)
 	return body, nil
 }
 
-// expire answers a view whose preset window, or whose pipeline day, moved past something it holds,
-// reading nothing: the compute over the population as last read, narrowed to the window now, with
-// the settings that read held. The population and its read's start stay as read, and the next
-// expiry comes from the narrowed population.
+// expire answers a view whose preset window moved past something it holds, reading nothing: the
+// compute over the population as last read, narrowed to the window now, with the settings that
+// read held. The population and its read's start stay as read, and the next expiry comes from the
+// narrowed population.
 func (h *deliveryHub) expire(g *hubGeneration, view *deliveryView) {
 	started := time.Now()
 	h.mu.Lock()
 	view.computing = true
-	spec, settings, pop, pipe := view.spec, view.settings, view.pop, view.pipe
+	spec, settings, pop := view.spec, view.settings, view.pop
 	h.mu.Unlock()
 	h.note(deliveryHubNote{what: "recompute begin", view: spec.key, cause: deliveryCauseExpiry})
 
 	now := h.clock.Now()
 	var times deliveryRecomputeTimes
 	computing := time.Now()
-	var body any
-	var from, at, expiry time.Time
-	var prs, runs int
-	if spec.kind == deliveryLivePipeline {
-		at = now
-		narrowed := pipe.narrowedTo(settings, at)
-		body = deliveryPipelineCompute(settings, narrowed, at, now)
-		expiry = pipelineNextExpiry(narrowed, now)
-		from = measures.WindowStart(at)
-		prs, runs = len(narrowed.leadTimes.prs), len(narrowed.checks.Runs)+len(narrowed.deploys.Runs)
-	} else {
-		from = now.Add(-spec.days())
-		narrowed := pop.narrowedTo(settings, from)
-		body = deliveryLiveCompute(spec.kind, settings, narrowed, from, now, now)
-		expiry = nextExpiry(narrowed, spec.days(), now)
-		prs, runs = len(narrowed.prs), len(narrowed.applyRuns)+len(narrowed.windowRuns)
-	}
+	from := now.Add(-spec.days())
+	narrowed := pop.narrowedTo(settings, from)
+	body := deliveryTimelineCompute(settings, narrowed, from, now)
+	expiry := nextExpiry(narrowed, spec.days(), now)
+	prs, runs := len(narrowed.prs), len(narrowed.applyRuns)
 	times.compute = time.Since(computing)
 	encoding := time.Now()
 	encoded, revision, err := encodeDeliveryBody(spec.kind, body)
@@ -504,7 +419,7 @@ func (h *deliveryHub) expire(g *hubGeneration, view *deliveryView) {
 		slog.Error("dispatch: delivery live expiry could not encode its body", "view", spec.kind, "error", err)
 		view.expiry = time.Time{}
 	default:
-		view.body, view.from, view.at, view.expiry = &encoded, from, at, expiry
+		view.body, view.from, view.expiry = &encoded, from, expiry
 		sending := time.Now()
 		sent = h.sendLocked(g, view)
 		times.diff = time.Since(sending)
@@ -517,9 +432,9 @@ func (h *deliveryHub) expire(g *hubGeneration, view *deliveryView) {
 // deliveryRecomputeTimes is how long each stage of one recompute took, which its log line
 // carries (finishRecompute), so a run whose recomputes slowed says which stage the time went to:
 //
-//   - read, the database reads: the change position, the open P0 issues of a view that shows the
-//     unowned P0 list, and the kind's own reads, with what the kind does between them (the
-//     board's placing of its cards, and its reads of the event store's numbers);
+//   - read, the database reads: the change position and the kind's own reads, with what the kind
+//     does between them (the board's placing of its cards, and its reads of the event store's
+//     numbers);
 //   - compute, the body built from what was read, and what the hub keeps of it beside the body
 //     (the issues an event marks the view by, the next expiry);
 //   - encode, the body's JSON encoding and its reading back into the list items, map entries,
@@ -585,14 +500,6 @@ func recomputeMarks(marks map[string]int) string {
 		field = strconv.AppendInt(field, int64(marks[kind]), 10)
 	}
 	return string(field)
-}
-
-// deliveryLiveCompute is the timeline's or the measures' body for [from, to).
-func deliveryLiveCompute(kind string, settings delivery.DeliverySettings, pop deliveryPopulation, from, to, now time.Time) any {
-	if kind == deliveryLiveTimeline {
-		return deliveryTimelineCompute(settings, pop, from, to, now)
-	}
-	return deliveryMeasuresCompute(settings, pop, from, to, now)
 }
 
 // sendLocked answers every sub of view from its body, and counts the frames it sent.

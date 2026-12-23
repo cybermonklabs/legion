@@ -108,23 +108,23 @@ type sizes struct {
 
 	// The Legion history of the big project (write_legion.go), at the shape production INFRA
 	// held per issue Legion worked on, every count of rows times Scale. These figures are
-	// production's own, not ten times it as the rest of this struct is: the Legion facts
-	// consumer's admission page of INFRA is the subject they are sized for, and its four counts
-	// are the bar a measurement on this data set must reach (admissionPage).
+	// production's own, not ten times it as the rest of this struct is: the admission page of
+	// INFRA, every issue of the trees that hold an open worked issue, is the subject they are
+	// sized for (admissionPage).
 	//
 	// LegionIssues is the issues of the big project that carry Legion phase work, 3,423 as INFRA
-	// held stored rows: the last LegionIssues of the project's issues, so no issue of the rest has
-	// a parent among them (planIssues writes each issue after its parent) and the trees a scope
-	// walk reaches from one of them hold none of the rest (newLegionPlan).
+	// held: the last LegionIssues of the project's issues, so no issue of the rest has a parent
+	// among them (planIssues writes each issue after its parent) and the trees a walk reaches from
+	// one of them hold none of the rest (newLegionPlan).
 	LegionIssues int
-	// LegionPageIssues is how many of them stand in the trees that hold an open stored row: the
-	// admission page of the project, every open row with every issue of its tree. LegionLargeTree
+	// LegionPageIssues is how many of them stand in the trees that hold an open worked issue: the
+	// admission page of the project, every open issue with every issue of its tree. LegionLargeTree
 	// is the one large tree among those trees; the rest of the page is trees of
 	// legionPageTreeIssues, and the issues outside the page trees are trees of
 	// legionClosedTreeIssues, all of them closed.
 	LegionPageIssues int
 	LegionLargeTree  int
-	// LegionOpenRows is the stored rows with no close, 822 of the 3,423 (24%), as INFRA held 806 of
+	// LegionOpenRows is the worked issues still open, 822 of the 3,423 (24%), as INFRA held 806 of
 	// its 3,423: every page tree's root, and the rest spread over the page.
 	LegionOpenRows int
 	// LegionAdmissionBlocks is the admission-block observations the daemon's moves of its waiting
@@ -373,9 +373,8 @@ const (
 	legionSettingsObservations = 1
 )
 
-// admissionPageCounts is what the Legion facts consumer reads for an admission page of the big
-// project: the issues of every open stored row's tree (metrics.ReadIssues widens the open rows
-// to whole trees, its treeScopeKeys), their observations, their runs and their plan nodes.
+// admissionPageCounts is the admission page of the big project: the issues of every tree that
+// holds an open worked issue, their observations, their runs and their plan nodes.
 type admissionPageCounts struct {
 	Issues, Observations, Runs, PlanNodes int
 }

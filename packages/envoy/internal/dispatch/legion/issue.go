@@ -76,9 +76,8 @@ type RoleClaim struct {
 // field the newest good read no longer carries (recordObservations), so it clears the slot, the
 // wait and a role's claim; a claim whose value is not a string names no state, and is no claim
 // either. A field this does not name, such as the issue's `tree`, is not part of its state. The
-// slot is decoded by the one decode of the field (ParseSlot), which the stored per-issue facts
-// read it by too. The wait keeps value's own bytes, so a caller hands value over and does not
-// write to it again.
+// slot is decoded by the one decode of the field (ParseSlot). The wait keeps value's own bytes, so
+// a caller hands value over and does not write to it again.
 func (s *IssueState) Observe(field string, value []byte, at time.Time) {
 	switch {
 	case field == FieldPhase:
@@ -161,8 +160,7 @@ func (a *Admission) Place(key string) (place, length int, ok bool) {
 // not decode as one. The board and one issue's read both take the project's `admission` row
 // through it (api/legion_board.go's observeProject, ReadIssue), so both read a value of another
 // shape as no block: the daemon owns the wire shape, and a reader of one names what it expects
-// rather than trusting it. It is the one decode of the block, which the metrics and the stored
-// per-issue facts read it by too.
+// rather than trusting it. It is the one decode of the block.
 func AdmissionOf(value []byte) *Admission {
 	var admission Admission
 	if err := json.Unmarshal(value, &admission); err != nil {
@@ -184,12 +182,18 @@ func (a *Admission) HoldReasonOf(key string) string {
 }
 
 // ChildStartHistory distinguishes an issue filed in Triage from an issue moved back there after starting or pausing.
+// The daemon's side is the issue's `phase`: legion_current's row, and each row legion_observations
+// holds, the history the intake appends every change it writes to, so a phase the issue took and
+// left still counts.
 func ChildStartHistory(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, project, key string, inFlight []string) (started, paused bool, err error) {
 	err = q.QueryRow(ctx, `select exists (
 		select from events where issue_key = $1 and type in ('issue.created', 'issue.updated', 'issue.closed')
 		and (payload->>'status' = any($3) or payload->>'status' = 'done')
+	) or exists (
+		select from legion_current where project = $2 and issue_key = $1 and field = $4
+		and value <> 'null'::jsonb and (value #>> '{}') <> all($5::text[])
 	) or exists (
 		select from legion_observations where project = $2 and issue_key = $1 and field = $4
 		and value <> 'null'::jsonb and (value #>> '{}') <> all($5::text[])

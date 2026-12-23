@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -55,12 +54,16 @@ const (
 )
 
 type checkClass struct {
-	kind             checkKind
-	reason           string
-	values           func() []string
-	allowsNull       bool
-	reserved         []string
-	reservedReason   string
+	kind           checkKind
+	reason         string
+	values         func() []string
+	allowsNull     bool
+	reserved       []string
+	reservedReason string
+	// retired is how many values the check admits that neither Go nor reserved names: values an
+	// earlier release's builds still write while a release rolls, which a later migration drops.
+	retired          int
+	retiredReason    string
 	rows             func() []storetest.CheckRow
 	internalTest     string
 	unmirroredClause string
@@ -90,7 +93,7 @@ var checkKinds = map[string]checkClass{
 	"ci_reconcile_passes.ci_reconcile_passes_outcome_check":        words("cireconcile.PassOutcomes", goWords(&cireconcile.PassOutcomes), true),
 	"comment_deliveries.comment_deliveries_state_check":            words("model.DeliveryStates", goWords(&model.DeliveryStates), false),
 	"delivery_changes.delivery_changes_kind_check":                 changeWords("delivery.ChangeKinds", &delivery.ChangeKinds),
-	"delivery_changes_pending.delivery_changes_pending_kind_check": changeWords("delivery.PendingChangeKinds", &delivery.PendingChangeKinds),
+	"delivery_changes_pending.delivery_changes_pending_kind_check": onlySQL("nothing writes the outbox now: its only writers were the triggers of the stored Legion facts and filings, which went with those tables, and the table stays until a later release drops it"),
 	"delivery_run_jobs.delivery_run_jobs_conclusion_check":         words("delivery.DeliveryJobConclusions", goWords(&delivery.DeliveryJobConclusions), true),
 	"delivery_runs.delivery_runs_conclusion_check":                 words("delivery.DeliveryRunConclusions", goWords(&delivery.DeliveryRunConclusions), true),
 	"delivery_runs.delivery_runs_kind_check":                       words("delivery.DeliveryRunKinds", goWords(&delivery.DeliveryRunKinds), false),
@@ -106,7 +109,6 @@ var checkKinds = map[string]checkClass{
 	"going_runs.going_runs_line_check":                                         words("agentwire.Lines", goWords(&agentwire.Lines), true),
 	"going_runs.going_runs_mode_check":                                         words("goingrun.Run.Mode's enum", enumWords[goingrun.Run]("Mode"), true),
 	"going_runs.going_runs_state_check":                                        words("goingrun.Run.State's enum", enumWords[goingrun.Run]("State"), true),
-	"issue_filings.issue_filings_class_check":                                  words("metrics.FilingClasses", metrics.FilingClasses, false),
 	"kept_delivery_expiries.kept_delivery_expiries_post_kind_check":            words("bus.ValidDispatchPost's kinds, listenerwire.DispatchPostComment and DispatchPostMessage", func() []string { return []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} }, false),
 	"legion_reads.legion_reads_kind_check":                                     words("legion.ReadKinds", goWords(&legion.ReadKinds), false),
 	"merge_bot_merges.merge_bot_merges_action_check":                           words("mergebot.MergeActions", goWords(&mergebot.MergeActions), false),
@@ -442,10 +444,15 @@ func reserving(class checkClass, reason string, values ...string) checkClass {
 	return class
 }
 
+// changeWords is the delivery change log's kinds: the Go set, beside the kinds migration
+// 20261117100001 reserves for a writer that does not yet exist, and two retired kinds.
 func changeWords(goCode string, values *[]string) checkClass {
-	return reserving(words(goCode, goWords(values), false),
+	class := reserving(words(goCode, goWords(values), false),
 		"migration 20261117100001 reserves these kinds for a writer that does not yet exist",
 		"eval_readings", "eval_versions", "eval_days")
+	class.retired = 2
+	class.retiredReason = "the previous release's builds log two Legion kinds while a release rolls, and a later migration drops them with the tables whose triggers log them"
+	return class
 }
 
 func goWords[S ~string](values *[]S) func() []string {
@@ -736,6 +743,9 @@ func TestEveryCheckConstraintHasAKind(t *testing.T) {
 		if len(class.reserved) != 0 && class.reservedReason == "" {
 			t.Errorf("%s has reserved values without a reason", id)
 		}
+		if class.retired != 0 && class.retiredReason == "" {
+			t.Errorf("%s has retired values without a reason", id)
+		}
 		if class.unmirroredClause != "" && class.clauseReason == "" {
 			t.Errorf("%s has an unmirrored clause without a reason", id)
 		}
@@ -799,10 +809,14 @@ func TestEveryEnumerationCheckMatchesItsGoSet(t *testing.T) {
 					t.Errorf("%s: Go or reserved value %q is missing from Postgres", id, value)
 				}
 			}
+			var unnamed []string
 			for _, value := range parsed {
 				if !want[value] {
-					t.Errorf("%s: Postgres value %q is missing from Go and reserved values", id, value)
+					unnamed = append(unnamed, value)
 				}
+			}
+			if len(unnamed) != class.retired {
+				t.Errorf("%s: Postgres values %q are missing from Go and reserved values, and the check has %d retired values", id, unnamed, class.retired)
 			}
 		})
 	}

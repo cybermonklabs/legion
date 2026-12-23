@@ -181,7 +181,7 @@ func TestASubscriptionPastTheCapIsRefused(t *testing.T) {
 	for n := range deliveryViews {
 		sub := "d" + strconv.Itoa(n)
 		delivery = append(delivery, sub)
-		client.send(t, deliverySubscribe(sub, livePipelineView(nil)))
+		client.send(t, deliverySubscribe(sub, presetView(deliveryLiveTimeline, 7, "")))
 	}
 	running := map[string]*fakeLiveSubscription{}
 	for n := range contracts.LiveSocketMaxSubscriptions - deliveryViews {
@@ -193,7 +193,7 @@ func TestASubscriptionPastTheCapIsRefused(t *testing.T) {
 
 	// One more, of either kind, is refused, and starts nothing: once the marker that follows them
 	// is answered, the read loop has handled both.
-	client.send(t, deliverySubscribe("over-d", livePipelineView(nil)))
+	client.send(t, deliverySubscribe("over-d", presetView(deliveryLiveTimeline, 7, "")))
 	client.refusal(t, "over-d", "TOO_MANY_SUBSCRIPTIONS")
 	client.send(t, liveSubscribe("over-e", eventsView(), ""))
 	client.refusal(t, "over-e", "TOO_MANY_SUBSCRIPTIONS")
@@ -215,7 +215,7 @@ func TestASubscriptionPastTheCapIsRefused(t *testing.T) {
 	running["e1"].ended(t)
 	client.send(t, liveSubscribe("over-e", eventsView(), ""))
 	events.next(t, "over-e, once e1 left")
-	client.send(t, deliverySubscribe("over-d", livePipelineView(nil)))
+	client.send(t, deliverySubscribe("over-d", presetView(deliveryLiveTimeline, 7, "")))
 	client.refusal(t, "over-d", "TOO_MANY_SUBSCRIPTIONS")
 }
 
@@ -244,7 +244,7 @@ func TestARepeatedSubReplacesAnotherKind(t *testing.T) {
 
 	// A delivery view in its place stops it, and the hub's answer waits behind the held writer with
 	// x's last frames still on the stream queue. None of them follows the answer.
-	client.send(t, deliverySubscribe("x", livePipelineView(nil)))
+	client.send(t, deliverySubscribe("x", presetView(deliveryLiveTimeline, 7, "")))
 	if err := first.ended(t); !errors.Is(err, context.Canceled) {
 		t.Fatalf("the replaced events subscription's SendWait answered %v, want its context's end", err)
 	}
@@ -331,7 +331,7 @@ func TestAReplacedDeliveryViewsAnswerGoesOutBeforeItsReplacementsFrames(t *testi
 	writer.waitHeld(t)
 
 	// The delivery view held through every round, answered and written before the first.
-	client.send(t, deliverySubscribe("kept", livePipelineView(nil)))
+	client.send(t, deliverySubscribe("kept", presetView(deliveryLiveTimeline, 7, "")))
 	recomputes.awaitQueued(t, "the hub answers kept", socket, 1)
 	writer.holdNext()
 	writer.release()
@@ -343,7 +343,7 @@ func TestAReplacedDeliveryViewsAnswerGoesOutBeforeItsReplacementsFrames(t *testi
 		// The writer is held after a look that found nothing waiting. The hub answers a delivery
 		// view under sub (delivery is not configured), and then an events subscription takes sub
 		// and queues its first event.
-		client.send(t, deliverySubscribe(sub, livePipelineView(nil)))
+		client.send(t, deliverySubscribe(sub, presetView(deliveryLiveTimeline, 7, "")))
 		recomputes.awaitQueued(t, "the hub answers "+sub, socket, 1)
 		client.send(t, liveSubscribe(sub, eventsView(), ""))
 		running := events.next(t, sub+"'s events subscription")
@@ -489,7 +489,7 @@ func TestAResumeOfTheWrongShapeIsAnInvalidFrame(t *testing.T) {
 	const session = "6f1c5b1e-8a3c-4b7e-9a51-0d2f3c4b5a69"
 	deliveryResume := `{"seq":"0","revs":{"items":{},"maps":{},"counts":{},"fields":{}}}`
 	eventsResume := `{"since":"7"}`
-	pipeline := LiveView{DeliveryLiveView: livePipelineView(nil)}
+	pipeline := LiveView{DeliveryLiveView: presetView(deliveryLiveTimeline, 7, "")}
 
 	for _, test := range []struct {
 		name  string

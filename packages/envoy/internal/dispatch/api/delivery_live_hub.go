@@ -197,16 +197,14 @@ func (g *hubGeneration) leaveLocked(sub *deliverySub) {
 
 // The channels the delivery hub listens on, all on its listener's one connection (startLocked).
 // delivery.ChangesChannel carries no payload and is notified as a delivery_changes row commits
-// (migration 0100), as a pending change row of the change log's outbox commits (20261117100001),
-// whose drain the hub runs before it reads, and as a drain that moved rows commits, and the
-// delivery package declares it beside the row; delivery_freshness carries the settings row's
-// freshness columns as JSON (0100); legion.StateChannel carries a project key and is notified by
-// the Legion intake after each batch of state events it applied and each whole read of that
-// project's Legion daemon, and after each write of its Legion setting (settings_legion.go), which
-// with Dispatch's own events and the project's stored facts (delivery.ChangeKindIssueFacts) is all
-// that moves a Legion board; and workflowstore.RunsChannel carries an issue key and is notified as
-// a write of one of that issue's runs commits, which with the project's notifies on
-// legion.StateChannel is all that moves the issue's legion_issue view.
+// (migration 0100), and the delivery package declares it beside the row; delivery_freshness
+// carries the settings row's freshness columns as JSON (0100); legion.StateChannel carries a
+// project key and is notified by the Legion intake after each batch of state events it applied and
+// each whole read of that project's Legion daemon, and after each write of its Legion setting
+// (settings_legion.go), which with Dispatch's own events is all that moves a Legion board; and
+// workflowstore.RunsChannel carries an issue key and is notified as a write of one of that issue's
+// runs commits, which with the project's notifies on legion.StateChannel is all that moves the
+// issue's legion_issue view.
 const deliveryFreshnessChannel = "delivery_freshness"
 
 // deliveryHubFeedBuffer is the hub's slots on the relay's feed: more than one relay page
@@ -214,8 +212,8 @@ const deliveryFreshnessChannel = "delivery_freshness"
 // was busy when it came.
 const deliveryHubFeedBuffer = 1024
 
-// deliveryHub keeps every open Delivery and Pipeline page, and every open view of the Legion state
-// of a project or an issue, current (LEGION-690). It learns of a delivery change from Postgres
+// deliveryHub keeps every open Delivery page, and every open view of the Legion state of a project
+// or an issue, current (LEGION-690). It learns of a delivery change from Postgres
 // (LISTEN delivery_changes and delivery_freshness, on one connection of its own,
 // pglisten.Listener), of a read of a Legion daemon and of a write of a run on the same connection
 // (legion.StateChannel, workflowstore.RunsChannel), and of a committed event from the event stream
@@ -277,7 +275,7 @@ type hubGeneration struct {
 	// it cancels as it returns, or still seedEvents', which cancels it once g has ended. A slot
 	// could hold one the intake never took past g's end, which neither would cancel, and the relay
 	// would keep its generation, its LISTEN connection and its reads of the event log for it.
-	feeds chan hubEventFeed
+	feeds chan relaySubscription
 
 	views map[string]*deliveryView // by canonical view key
 	conns map[deliveryLiveConn]map[string]*deliverySub
@@ -288,20 +286,6 @@ type hubGeneration struct {
 	// recompute that read across one stores no change position.
 	change delivery.ChangeCursor
 	epoch  int64
-	// p0 is the open P0 issues, the issues not done whose resolved priority is 0
-	// (delivery.OpenP0Keys), which decide the marks of the views that show the unowned P0 list
-	// (showsIssue): as the read made with each feed found them (applyFeed), then as each recompute
-	// of such a view found them (installP0Locked), and between those reads kept current from the
-	// issue events' payloads (applyEventLocked).
-	p0 map[string]struct{}
-	// p0Heard is, while a recompute's read of the open P0 issues is under way, from the moment it
-	// took its change position until recompute installs what it found, the P0 state each issue
-	// event heard meanwhile decided, by issue; nil at every other time, and from a feed taken
-	// during that read on (applyFeed), so the set read with the feed stands. The read may have
-	// passed an issue's row before that issue's event committed, so the event's state is applied
-	// over what the read found. One recompute runs at a time (work), so one record serves the
-	// generation.
-	p0Heard map[string]bool
 	// fresh is the freshness row as last heard, and sent the verdict last sent; known is false
 	// until the first recompute sets them, silently. heard counts the freshness rows applied from a
 	// notification or from the read after a LISTEN (hearFreshnessLocked), so a read that began
@@ -353,18 +337,16 @@ type deliveryView struct {
 	marks map[string]int
 	// reading is set once recompute's read holds its change position and takes the view's marks
 	// over, and until it installs that read's answer. heardIssues and heardSessions record what
-	// the events applied meanwhile acted on (applyEventLocked): each issue with whether it was a
-	// P0 before or after one of them, and each writing session with its newest title. The read
-	// may have passed a row before its event committed, so recompute checks them against the
-	// answer it installs (recheckHeardLocked).
+	// the events applied meanwhile acted on (applyEventLocked): each issue, and each writing
+	// session with its newest title. The read may have passed a row before its event committed,
+	// so recompute checks them against the answer it installs (recheckHeardLocked).
 	reading       bool
-	heardIssues   map[string]bool
+	heardIssues   map[string]struct{}
 	heardSessions map[string]string
-	// settings, pop and pipe are as of the last read, and readFrom the window start pop was read
-	// for: an expiry narrows them without a read.
+	// settings and pop are as of the last read, and readFrom the window start pop was read for:
+	// an expiry narrows them without a read.
 	settings delivery.DeliverySettings
 	pop      deliveryPopulation
-	pipe     pipelinePopulation
 	readFrom time.Time
 	// body is the last answer, nil until the first and while delivery is not configured; seq the
 	// change position it reflects and changedAt when that change was recorded; and readingSeq the
@@ -373,10 +355,10 @@ type deliveryView struct {
 	seq        int64
 	readingSeq int64
 	changedAt  *time.Time
-	// from and at are the window start and the pipeline clock the last answer resolved; expiry is
-	// the next moment something leaves it, zero for a custom range or a pinned at.
-	from, at time.Time
-	expiry   time.Time
+	// from is the window start the last answer resolved; expiry is the next moment something
+	// leaves it, zero for a custom range.
+	from   time.Time
+	expiry time.Time
 	// issues are the issue keys the population names, ancestors theirs, and sessions each
 	// session the population names with the title it shows.
 	issues, ancestors map[string]struct{}
@@ -401,14 +383,13 @@ type deliverySub struct {
 }
 
 // deliveryLiveSpec is a subscribed view, resolved: its kind, its window (a preset's length in days,
-// or a custom range), its query without from and to, a pipeline view's pinned at, a Legion view's
-// project, a legion_issue view's issue, and the canonical key identical views share.
+// or a custom range), its query without from and to, a Legion view's project, a legion_issue
+// view's issue, and the canonical key identical views share.
 type deliveryLiveSpec struct {
 	kind     string
 	preset   int
 	from, to time.Time
 	query    url.Values
-	at       *time.Time
 	// project is the project whose daemon a Legion view (viewReadsLegion) reads: the one a legion
 	// view's board shows, and the one a legion_issue view's key names (parseLegionIssueLiveView).
 	// A delivery view names none.
@@ -582,7 +563,7 @@ const (
 
 // What marked a view, as a recompute's line counts it (deliveryView.marks), beside a subscribe
 // (deliveryCauseSubscribe) and a delivery change, which counts by its own kind (delivery.Change's
-// Kind, issue_facts among them): an event the relay delivered (applyEventLocked, and the events a
+// Kind): an event the relay delivered (applyEventLocked, and the events a
 // read heard, recheckHeardLocked); a record the Legion intake made of a project's daemon, a batch
 // of its state events or a whole read, or a write of the project's Legion setting
 // (dirtyLegionProject); a write of an issue's run (dirtyLegionIssue); a connection of the listener
@@ -628,10 +609,9 @@ func (h *deliveryHub) startLocked() *hubGeneration {
 		ready:    make(chan struct{}),
 		wakeWork: make(chan struct{}, 1), wakeChanges: make(chan struct{}, 1), wakeFreshness: make(chan struct{}, 1), connected: make(chan struct{}, 1),
 		barrier: make(chan chan struct{}),
-		feeds:   make(chan hubEventFeed),
+		feeds:   make(chan relaySubscription),
 		views:   map[string]*deliveryView{},
 		conns:   map[deliveryLiveConn]map[string]*deliverySub{},
-		p0:      map[string]struct{}{},
 	}
 	listener := &pglisten.Listener{
 		Owner:       "dispatch",

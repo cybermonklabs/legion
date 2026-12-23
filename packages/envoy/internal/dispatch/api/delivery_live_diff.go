@@ -212,8 +212,8 @@ func deliveryLiveCountRevision(count int) string {
 }
 
 // deliveryLiveRevisionWithout is a whole field's revision, over its encoding without the
-// subfields excluded leaves out: the timeline's measures move their computed_at, window and
-// freshness on every compute, and a page is sent the measures only when a number in them moved.
+// subfields excluded leaves out (deliveryLiveClasses.whole), so a field whose excluded subfields
+// move on every compute is sent only when something else in it moved.
 func deliveryLiveRevisionWithout(value json.RawMessage, excluded []string) (string, error) {
 	if len(excluded) == 0 {
 		return deliveryLiveRevision(value), nil

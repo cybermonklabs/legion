@@ -47,8 +47,8 @@ type legionIssueResponse struct {
 	// of. No route moves an issue to another project.
 	Project string `json:"project"`
 	// Configured is whether the project names a daemon, a legion_settings row. Where it is false
-	// State and Read are null whatever rows an earlier daemon left in legion_current,
-	// legion_observations and legion_reads: DELETE /api/v1/projects/{key}/legion/daemon and
+	// State and Read are null whatever rows an earlier daemon left in legion_current and
+	// legion_reads: DELETE /api/v1/projects/{key}/legion/daemon and
 	// DELETE /api/v2/projects/{key}/legion/daemon leave them (legion.DeleteSettings), and they are
 	// no daemon's state now.
 	Configured bool `json:"configured"`

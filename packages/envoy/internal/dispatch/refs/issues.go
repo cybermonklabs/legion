@@ -177,8 +177,7 @@ func IssueInheritingDescendantRows(ctx context.Context, q store.Queryer, key str
 // twice unless two seeds hold one issue.
 //
 // It is the one descent by the priority-resolution rule: IssueInheritingDescendantRows descends
-// through it from one issue, and delivery's openP0Descent from every issue whose own priority is 0,
-// so the stop and the cap of a write's events and of the open P0 reads are one text.
+// through it from one issue, so the stop and the cap of a write's events are this text.
 func IssueInheritingDescent(term, extraColumns string, seeds ...string) string {
 	columns := `c.key`
 	if extraColumns != "" {
@@ -535,7 +534,7 @@ func errIssueRepoTooDeep(key string) error {
 // reads that descend, from the issues a priority comes from down to the issues that take it, go
 // through IssueInheritingDescent, whose stop is this walk's, an own priority, and whose bound is
 // this walk's cap: IssueInheritingDescendantRows, the issues whose resolved priority a write
-// moves, and delivery's openP0Descent, the open P0 issues. No read writes the rule a third way.
+// moves. No read writes the rule a second way.
 //
 // It binds no visibility predicate, as IssueRepoTerms binds none. No issue read of this release
 // holds its reader to the projects it may see, so the priority of an issue above another is

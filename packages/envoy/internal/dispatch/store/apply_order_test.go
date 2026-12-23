@@ -657,9 +657,10 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"artifact_id": "(select id from artifacts order by id limit 1)"},
 		},
 	},
-	"delivery_run_jobs.conclusion": {meets: "delivery_run_jobs_conclusion_check", literal: "'success'"},
-	"delivery_runs.conclusion":     {meets: "delivery_runs_conclusion_check", literal: "'success'"},
-	"delivery_runs.kind":           {meets: "delivery_runs_kind_check", literal: "'deploy'"},
+	"delivery_changes_pending.kind": {meets: "delivery_changes_pending_kind_check, once no trigger fills the outbox", literal: "'issue_facts'"},
+	"delivery_run_jobs.conclusion":  {meets: "delivery_run_jobs_conclusion_check", literal: "'success'"},
+	"delivery_runs.conclusion":      {meets: "delivery_runs_conclusion_check", literal: "'success'"},
+	"delivery_runs.kind":            {meets: "delivery_runs_kind_check", literal: "'deploy'"},
 	"delivery_settings": {
 		meets: "delivery_settings_singleton_check, one row; delivery_settings_production_job_names_check, at least one job",
 		rows:  []map[string]string{{"production_job_names": "'{deploy}'"}},

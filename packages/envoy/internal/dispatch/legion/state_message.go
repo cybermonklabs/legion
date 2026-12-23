@@ -74,66 +74,66 @@ func holdPart(ctx context.Context, tx pgx.Tx, project string, message stateMessa
 	return nil
 }
 
-// recordEvents appends, inside a batch's transaction, a row for each observation whose value
-// differs from legion_current's for its field, and answers how many it wrote. A first `null` writes
-// nothing, as a whole read's does (recordObservations), and a field the batch does not name is left
-// as it was: an event names what moved and nothing else.
+// recordEvents writes, inside a batch's transaction, legion_current's row of each observation whose
+// value differs from the one the row holds, and answers how many rows it wrote. A first `null`
+// writes nothing, as a whole read's does (recordObservations), and a field the batch does not name
+// is left as it was: an event names what moved and nothing else.
 //
-// A row is observed at the batch's `at`, the daemon's commit time, or 1 µs after the field's newest
-// row where that is later: a whole read stamps its rows with Dispatch's own clock, which can be
-// past the daemon's, and legion_current moves only forward, so an event after the read must land
-// after it to be the field's newest. The rule holds the other way round too: a whole read stamps
-// all its rows at one moment, 1 µs after the project's newest row where that is later than the
-// read's time (recordObservations), since the daemon's clock can as well be past Dispatch's. So
-// whichever of the two Dispatch writes last is each field's newest, whatever the two clocks say.
-// A batch's rows keep their own times: the batch is one daemon transaction, at one `at`. Each row
-// also carries that `at` as it came, its changed_at, the moment its value changed on the daemon,
-// which legion_current takes as the moment the field took its value (migration
-// 20261222194300_legion_current_changed_at), whatever the observed_at its order took. The insert
-// runs under the observations' lock in the same round trip (insertObservations).
+// A row is observed at the batch's `at`, the daemon's commit time, or 1 µs after the field's
+// moment where that is later: a whole read stamps its rows with Dispatch's own clock, which can be
+// past the daemon's, and legion_current moves only forward (upsertCurrent), so an event after the
+// read must land after it to be the field's newest. The rule holds the other way round too: a whole
+// read stamps all its rows at one moment, 1 µs after the project's newest row where that is later
+// than the read's time (recordObservations), since the daemon's clock can as well be past
+// Dispatch's. So whichever of the two Dispatch writes last is each field's newest, whatever the two
+// clocks say. A batch's rows keep their own times: the batch is one daemon transaction, at one `at`,
+// which is the moment a field the batch moves took its value (changed_at), whatever moment the
+// row's order needs.
 func recordEvents(ctx context.Context, tx pgx.Tx, project string, at time.Time, observations []Observation) (int64, error) {
 	issueKeys, fields, values := observationColumns(observations)
-	written, err := insertObservations(ctx, tx, `
+	tag, err := tx.Exec(ctx, `
 		with moved as (
 			select moved.issue_key, moved.field, moved.value::jsonb as value
 			from unnest($2::text[], $3::text[], $4::text[]) as moved(issue_key, field, value)
-		)
-		insert into legion_observations (project, issue_key, field, value, observed_at, changed_at)
+		), written as (
+		insert into legion_current as kept (project, issue_key, field, value, observed_at, changed_at)
 		select $1, moved.issue_key, moved.field, moved.value,
 			greatest($5::timestamptz, newest.observed_at + interval '1 microsecond'), $5::timestamptz
 		from moved
 		left join legion_current newest
 			on newest.project = $1 and newest.issue_key = moved.issue_key and newest.field = moved.field
 		where coalesce(newest.value, 'null'::jsonb) is distinct from moved.value
-	`, project, issueKeys, fields, values, at)
+	`+upsertCurrent+appendHistory(`$5::timestamptz`), project, issueKeys, fields, values, at)
 	if err != nil {
 		return 0, fmt.Errorf("store the Legion observations of %s's state events: %w", project, err)
 	}
-	return written, nil
+	return tag.RowsAffected(), nil
 }
 
 // clearBootGenerations keeps the old run's generation starts without treating them as evidence
 // about what the new run reports. A null row also lets the next boot know to refresh generations
-// after a rollback, when none are current.
+// after a rollback, when none are current. It writes legion_current's null rows itself, by
+// upsertCurrent's rule, and appends each row it moved to the history after, as recordEvents does:
+// legion_current is not made from the history (appendHistory).
 func clearBootGenerations(ctx context.Context, tx pgx.Tx, project string, at time.Time) (bool, error) {
-	batch := &pgx.Batch{}
-	QueueLockObservations(batch)
 	var tracked bool
-	batch.Queue(`
+	if err := tx.QueryRow(ctx, `
 		with generations as (
 			select issue_key, value, observed_at
 			from legion_current where project = $1 and field = $2
-		), cleared as (
-			insert into legion_observations (project, issue_key, field, value, observed_at)
-			select $1, issue_key, $2, 'null'::jsonb,
-				greatest($3::timestamptz, observed_at + interval '1 microsecond')
-			from generations where value <> 'null'::jsonb
+		), written as (
+		insert into legion_current as kept (project, issue_key, field, value, observed_at, changed_at)
+		select $1, issue_key, $2, 'null'::jsonb,
+			greatest($3::timestamptz, observed_at + interval '1 microsecond'), $3::timestamptz
+		from generations where value <> 'null'::jsonb
+	`+upsertCurrent+`
+		returning kept.project, kept.issue_key, kept.field, kept.value, kept.observed_at
+		), appended as (
+			insert into legion_observations (project, issue_key, field, value, observed_at, changed_at)
+			select project, issue_key, field, value, observed_at, $3::timestamptz from written
 		)
 		select exists (select 1 from generations)
-	`, project, FieldGeneration, at).QueryRow(func(row pgx.Row) error {
-		return row.Scan(&tracked)
-	})
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+	`, project, FieldGeneration, at).Scan(&tracked); err != nil {
 		return false, fmt.Errorf("clear %s's previous run's generations: %w", project, err)
 	}
 	return tracked, nil

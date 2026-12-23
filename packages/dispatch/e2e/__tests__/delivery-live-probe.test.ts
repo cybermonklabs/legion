@@ -22,7 +22,7 @@ import type {
   DeliveryLiveDelta,
   DeliveryLiveSnapshot,
   DeliveryLiveView,
-  DeliveryTimelineWithMeasures,
+  DeliveryTimelineResponse,
   LiveClientFrame,
 } from "../../web/src/api/types";
 import {
@@ -55,8 +55,8 @@ import {
 const held = snapshot as unknown as DeliveryLiveSnapshot;
 const change = delta as unknown as DeliveryLiveDelta;
 const next = after as unknown as DeliveryLiveSnapshot;
-const heldBody = held.body as DeliveryTimelineWithMeasures;
-const nextBody = next.body as DeliveryTimelineWithMeasures;
+const heldBody = held.body as DeliveryTimelineResponse;
+const nextBody = next.body as DeliveryTimelineResponse;
 
 const TOKEN = "probe-token";
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
@@ -300,10 +300,7 @@ test(
           socket.send(text);
         }
       },
-      routes: {
-        "/api/v1/delivery/measures": nextBody.measures,
-        "/api/v1/delivery/timeline": nextBody,
-      },
+      routes: { "/api/v1/delivery/timeline": nextBody },
     });
     const bodyFile = join(scratch(), "body.json");
     const run = runProbe([...args(dispatch), "--compare", "--body-file", bodyFile]);
@@ -373,14 +370,15 @@ test(
     // What the probe holds is the snapshot a page subscribing afterwards gets. A delta never
     // carries freshness, which has its own frame, so it is the one field the two may differ in.
     const applied = (await Bun.file(bodyFile).json()) as ProbeHeld;
-    const { freshness: _applied, ...appliedBody } = applied.body as DeliveryTimelineWithMeasures;
+    const { freshness: _applied, ...appliedBody } = applied.body as DeliveryTimelineResponse;
     const { freshness: _next, ...expectedBody } = nextBody;
     expect(appliedBody).toEqual(expectedBody);
     expect(applied.revs).toEqual(next.revs);
     expect(applied.seq).toBe(change.seq);
     expect(applied.changed_at).toBe(change.changed_at);
 
-    // --compare reads both routes for the window the delta moved to, with the view's own query.
+    // --compare reads the timeline route for the window the delta moved to, with the view's own
+    // query.
     expect(
       dispatch.reads.map((url) => [
         url.pathname,
@@ -390,10 +388,8 @@ test(
       ])
     ).toEqual([
       ["/api/v1/delivery/timeline", nextBody.window.from, nextBody.window.to, "acme/widgets"],
-      ["/api/v1/delivery/measures", nextBody.window.from, nextBody.window.to, "acme/widgets"],
     ]);
     const same = { equal: true, extra: [], missing: [] };
-    const allEqual = { differ: [], equal: true };
     expect(
       comparisons(run.lines).map(({ at: _at, route, ...line }) => ({
         ...line,
@@ -402,19 +398,10 @@ test(
     ).toEqual([
       {
         equal: true,
-        measures: allEqual,
+        fields: null,
         prs: same,
         route: "/api/v1/delivery/timeline",
         runs: same,
-        status: 200,
-        type: "compare",
-      },
-      {
-        equal: true,
-        measures: allEqual,
-        prs: null,
-        route: "/api/v1/delivery/measures",
-        runs: null,
         status: 200,
         type: "compare",
       },
@@ -425,7 +412,7 @@ test(
 );
 
 test(
-  "--compare names each pull request, run and measure a GET answer differs in, and exits 1",
+  "--compare names each pull request and run a GET answer differs in, and exits 1",
   async () => {
     const [firstPR] = nextBody.prs ?? [];
     const [firstRun] = nextBody.runs ?? [];
@@ -438,13 +425,8 @@ test(
         socket.send(forSub(delta, sub));
       },
       routes: {
-        "/api/v1/delivery/measures": nextBody.measures,
         "/api/v1/delivery/timeline": {
           ...nextBody,
-          measures: {
-            ...nextBody.measures,
-            measures: { ...nextBody.measures.measures, rework_share: 0.99 },
-          },
           prs: (nextBody.prs ?? []).slice(1),
           runs: [...(nextBody.runs ?? []), { ...firstRun, id: 99 }],
         },
@@ -455,20 +437,19 @@ test(
     expect(await exitAfter(run, "SIGINT")).toBe(1);
 
     expect(
-      comparisons(run.lines).map(({ equal, measures, prs, runs }) => ({
+      comparisons(run.lines).map(({ equal, fields, prs, runs }) => ({
         equal,
-        measures,
+        fields,
         prs,
         runs,
       }))
     ).toEqual([
       {
         equal: false,
-        measures: { differ: ["measures.rework_share"], equal: false },
+        fields: null,
         prs: { equal: false, extra: [firstPR.id], missing: [] },
         runs: { equal: false, extra: [], missing: ["99"] },
       },
-      { equal: true, measures: { differ: [], equal: true }, prs: null, runs: null },
     ]);
   },
   // The wait for the delta line, then the wait for the exit after SIGINT.
@@ -530,13 +511,13 @@ test(
     ]);
     expect(dispatch.reads.map((url) => url.pathname)).toEqual([legionTarget]);
     expect(
-      comparisons(run.lines).map(({ equal, measures, prs, runs }) => ({
+      comparisons(run.lines).map(({ equal, fields, prs, runs }) => ({
         equal,
-        measures,
+        fields,
         prs,
         runs,
       }))
-    ).toEqual([{ equal: true, measures: { differ: [], equal: true }, prs: null, runs: null }]);
+    ).toEqual([{ equal: true, fields: { differ: [], equal: true }, prs: null, runs: null }]);
   },
   // The wait for the delta line, then the wait for the exit after SIGINT.
   rowLimit("short", "short")
@@ -553,8 +534,8 @@ test(
     await lineBy(run, "delta line", () => run.lines.some((line) => line.type === "delta"));
     expect(await exitAfter(run, "SIGINT")).toBe(1);
 
-    expect(comparisons(run.lines).map(({ equal, measures }) => ({ equal, measures }))).toEqual([
-      { equal: false, measures: { differ: ["board.telemetry.segments[2].minutes"], equal: false } },
+    expect(comparisons(run.lines).map(({ equal, fields }) => ({ equal, fields }))).toEqual([
+      { equal: false, fields: { differ: ["board.telemetry.segments[2].minutes"], equal: false } },
     ]);
   },
   // The wait for the delta line, then the wait for the exit after SIGINT.
@@ -1002,8 +983,7 @@ test(
     const pieces = Array.from({ length: count }, (_, index) =>
       text.slice((index * text.length) / count, ((index + 1) * text.length) / count)
     );
-    const dispatch = slowDispatch((url) => {
-      if (url.pathname === "/api/v1/delivery/measures") return Response.json(heldBody.measures);
+    const dispatch = slowDispatch(() => {
       let sent = 0;
       const encoder = new TextEncoder();
       const body = new ReadableStream<Uint8Array>({
@@ -1021,10 +1001,9 @@ test(
     const run = runProbe(compareArgs(dispatch.url, String(REQUEST_DEADLINE_MS / 1000)));
     await lineBy(run, "snapshot line", () => run.lines.some((line) => line.type === "snapshot"));
     expect(await exitAfter(run, "SIGINT"), run.stderr.join("\n")).toBe(0);
-    expect(dispatch.reads).toEqual(["/api/v1/delivery/timeline", "/api/v1/delivery/measures"]);
+    expect(dispatch.reads).toEqual(["/api/v1/delivery/timeline"]);
     expect(comparisons(run.lines).map((line) => [line.route.split("?")[0], line.equal])).toEqual([
       ["/api/v1/delivery/timeline", true],
-      ["/api/v1/delivery/measures", true],
     ]);
   },
   // The wait for the snapshot line, then the wait for the exit after SIGINT, which covers the

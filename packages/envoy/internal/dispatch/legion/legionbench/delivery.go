@@ -440,7 +440,7 @@ func (s *jobSource) Err() error { return nil }
 // writeDelivery writes the delivery settings, the pull requests, the runs and their jobs.
 //
 // The three tables' triggers log each row into delivery_changes, the 24-hour feed of what changed
-// that the live views and the Legion facts consumer read from their cursors. The history is no
+// that the live views read from their cursors. The history is no
 // change any reader is owed: Load starts each reader at the feed's head, as on a store a seeder
 // wrote before any pass. So the rows are written in one transaction that turns the three triggers
 // off for its own length (a DDL Postgres rolls back with the transaction, so a load that fails

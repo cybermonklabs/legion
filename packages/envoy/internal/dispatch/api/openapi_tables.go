@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -149,33 +148,15 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(wire.RecordSessionResp{}): "CredentialSession",
 
 	// The delivery package's views, whose `View` suffix is a Go naming of the read and no part
-	// of what a client imports, and the measures its pages carry, whose one-word names
-	// (Status, Timing, Cell, Day) belong to delivery alone.
+	// of what a client imports.
 	reflect.TypeOf(delivery.DeliveryComponentView{}):     "DeliveryComponent",
-	reflect.TypeOf(measures.DailyPoint{}):                "DeliveryDailyPoint",
-	reflect.TypeOf(measures.DeployFlagCounts{}):          "DeliveryDeployFlagCounts",
-	reflect.TypeOf(measures.DeployJobTiming{}):           "DeliveryDeployJobTiming",
-	reflect.TypeOf(measures.FailingJob{}):                "DeliveryFailingJob",
-	reflect.TypeOf(measures.FlagCounts{}):                "DeliveryFlagCounts",
-	reflect.TypeOf(measures.JobTiming{}):                 "DeliveryJobTiming",
-	reflect.TypeOf(measures.Status{}):                    "DeliveryKpiStatus",
-	reflect.TypeOf(measures.LeadTimeCell{}):              "DeliveryLeadTimeCell",
-	reflect.TypeOf(measures.LeadTimeDay{}):               "DeliveryLeadTimeDay",
-	reflect.TypeOf(measures.LeadTimeTiming{}):            "DeliveryLeadTimeTiming",
 	reflect.TypeOf(delivery.DeliveryPRView{}):            "DeliveryPR",
 	reflect.TypeOf(delivery.DeliveryRunView{}):           "DeliveryRun",
 	reflect.TypeOf(delivery.DeliveryRunDetailView{}):     "DeliveryRunDetail",
 	reflect.TypeOf(delivery.DeliveryRunJobView{}):        "DeliveryRunJob",
 	reflect.TypeOf(delivery.DeliveryRunJobDetailView{}):  "DeliveryRunJobDetail",
 	reflect.TypeOf(delivery.DeliveryRunProductionView{}): "DeliveryRunProduction",
-	reflect.TypeOf(measures.Result{}):                    "DeliveryMeasures",
 	reflect.TypeOf(delivery.SessionGroup{}):              "DeliverySessionGroup",
-	reflect.TypeOf(measures.Spread{}):                    "DeliverySpread",
-	reflect.TypeOf(measures.Targets{}):                   "DeliveryTargets",
-	reflect.TypeOf(measures.Timing{}):                    "DeliveryTiming",
-	reflect.TypeOf(measures.Cell{}):                      "DeliveryTimingCell",
-	reflect.TypeOf(measures.Day{}):                       "DeliveryTimingDay",
-	reflect.TypeOf(delivery.UnownedIssue{}):              "DeliveryUnownedIssue",
 	reflect.TypeOf(delivery.DeliveryWaitingPRView{}):     "DeliveryWaitingPR",
 	reflect.TypeOf(itemblocks.Carried{}):                 "CarriedBlock",
 

@@ -3,7 +3,6 @@ package delivery
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -16,18 +15,11 @@ import (
 // request's merged_at; a run's later head commit or start). The row triggers write one only when a
 // row's content changed, so a reconcile pass that finds nothing new logs none.
 //
-// An issue_facts row holds no repository: Repo carries the project key and Ref the issue key,
-// because a stored Legion fact belongs to a project and an issue (migration 20261117100002). Its
-// TOld and TNew are the issue's closed_at before and after the change (the same migration),
-// since a reader that counts an issue by day counts it on its close day alone: an insert carries
-// TNew alone, a delete TOld alone, and each is nil where the issue was or is open, so a change of
-// an open issue's facts carries neither.
-//
-// An issue_filings row holds none either: Repo carries the project key and Ref the filed issue's
-// key (migration 20261117100019). TOld and TNew are the filing's filed_at before and after: an
-// insert carries TNew alone, a delete TOld alone.
-//
 // A settings row is a write of the delivery settings: its Repo, Ref, TOld and TNew are empty.
+//
+// The log can also hold rows of a kind this build declares none of: the previous release's Legion
+// kinds, which its builds log while a release rolls (migration 20261117100001 admits them). A
+// reader skips such a row.
 type Change struct {
 	Seq     int64
 	At      time.Time
@@ -40,36 +32,26 @@ type Change struct {
 }
 
 // The kinds of delivery change (Change.Kind), each the kind a table's trigger logs, so a reader of
-// the log compares with these rather than spell one again. The delivery intake's five
-// (pull_request, run, run_job, session_group, settings) are written into delivery_changes by their
-// triggers (delivery_change_log, migration 0100); the Legion kinds (issue_facts and
-// issue_filings) are recorded in the outbox, and DrainPending moves the outbox's rows into the
-// log.
+// the log compares with these rather than spell one again. The delivery intake's five are written
+// into delivery_changes by their triggers (delivery_change_log, migration 0100).
 const (
 	ChangeKindPullRequest  = "pull_request"
 	ChangeKindRun          = "run"
 	ChangeKindRunJob       = "run_job"
 	ChangeKindSessionGroup = "session_group"
 	ChangeKindSettings     = "settings"
-	ChangeKindIssueFacts   = "issue_facts"
-	ChangeKindIssueFilings = "issue_filings"
 )
 
-// ChangeKinds are the kinds written to the delivery change log.
-var ChangeKinds = []string{ChangeKindPullRequest, ChangeKindRun, ChangeKindRunJob, ChangeKindSessionGroup, ChangeKindSettings, ChangeKindIssueFacts, ChangeKindIssueFilings}
-
-// PendingChangeKinds are the change kinds that go through the delivery outbox.
-var PendingChangeKinds = []string{ChangeKindIssueFacts, ChangeKindIssueFilings}
+// ChangeKinds are the kinds this build writes to the delivery change log.
+var ChangeKinds = []string{ChangeKindPullRequest, ChangeKindRun, ChangeKindRunJob, ChangeKindSessionGroup, ChangeKindSettings}
 
 // ChangeRetention is how long delivery_changes keeps a row: a page away longer reads its window once.
 const ChangeRetention = 24 * time.Hour
 
 // ChangesChannel is the Postgres notification channel a delivery change announces itself on: the
-// trigger that writes each delivery_changes row (migration 0100, delivery_change_log), the trigger
-// that records each pending row (delivery_change_log_pending, 20261117100001) and the drain that
-// moves pending rows into the log (DrainPending) each send it, and Postgres delivers it at their
-// commit. The Delivery page's live hub and the Legion facts consumer listen on it, and this
-// package owns the row, so the name is declared here alone, as SettingsChannel is beside the
+// trigger that writes each delivery_changes row (migration 0100, delivery_change_log) sends it,
+// and Postgres delivers it at the write's commit. The Delivery page's live hub listens on it, and
+// this package owns the row, so the name is declared here alone, as SettingsChannel is beside the
 // settings row.
 const ChangesChannel = "delivery_changes"
 
@@ -98,8 +80,9 @@ const ChangesChannel = "delivery_changes"
 //     and moves its head rows, and then writes every row of its batch in its last statement.
 //   - First, with this statement queued ahead of its writes (queueLockChanges): every write of
 //     the session groups (writeSessionGroup, after the reads that decide it).
-//   - First, in SQL: the drain (DrainPending), whose function delivery_changes_drain takes it
-//     before it locks the pending rows it moves.
+//   - First, in SQL: the outbox drain, delivery_changes_drain (migration 20261117100001), which
+//     takes it before it locks the pending rows it moves. This build never calls it; the
+//     previous release's builds do while a release rolls.
 //
 // Last is not after every row lock in a statement that changes several rows of a table with a
 // foreign key: Postgres fires the after-row triggers at the statement's end row by row, each row's
@@ -112,83 +95,12 @@ const ChangesChannel = "delivery_changes"
 // A path that takes it last holds it for its last statement and its commit; one that takes it
 // first, for the rest of its transaction, so those transactions are short and do their reads
 // before it.
-//
-// No Legion facts or filings write takes it: their changes wait in the outbox
-// (delivery_changes_pending, migration 20261117100001), and the drain moves them into the log in
-// a short transaction of its own after they commit.
 const lockChangesStatement = `select pg_advisory_xact_lock(6900, 0)`
 
 // queueLockChanges queues the change log's lock (lockChangesStatement) into batch, so the
 // statements queued after it run under it in the batch's one round trip.
 func queueLockChanges(batch *pgx.Batch) {
 	store.QueueExec(batch, "take the delivery change log's lock", lockChangesStatement)
-}
-
-// drainBatch is the most pending rows one transaction of the drain moves. On the pod it was
-// measured on, a batch of 1,000 answered in 13 to 30 ms while the pod was quiet and in up to 94 ms,
-// a sampled hold up to 126 ms, while the api package's tests ran beside it, and 10,000 rows in one
-// statement held the change log's lock 118 to 328 ms; a quarter of that batch stays well under
-// R19's 100 ms under load too, and no burst, however large, holds the lock longer than one batch.
-const drainBatch = 250
-
-// DrainPending moves every committed pending change row (delivery_changes_pending, the outbox the
-// Legion tables' triggers record their changes in) into delivery_changes, and answers how many it
-// moved. It moves them a batch at a time
-// (DrainPendingBatch), each batch one statement of its own, delivery_changes_drain (migration
-// 20261117100001), never a statement of a caller's transaction, and moves another batch while a
-// whole one moved. So it holds the change log's lock for one batch's statement and its commit at
-// a time, whatever the burst: each batch takes the lock first, before the pending rows it deletes,
-// and moves the lowest pending ids in id order. It stamps each moved row from the database clock
-// under the lock so its time follows the earlier sequences. Where nothing is pending it answers
-// 0 and takes no lock. Two drains take turns on the lock, and each pending row is moved once.
-//
-// A pending row's id is drawn at its insert and not at its commit, so seq follows the order the
-// drains move rows in, not the order their writers committed in; every seq is still drawn under
-// the lock (lockChangesStatement), so a reader's cursor never skips a moved row. Its callers:
-// each Legion facts pass, right after its commit; the live hub, before each read of the log; and
-// the server's boot, before it serves.
-//
-// A writer killed between its commit and its drain loses no change: its pending rows committed
-// with its write, and the next drain of any process moves them, whichever runs first:
-//
-//   - a live hub's (api's deliveryHub), before its next read of the log, which the rows'
-//     notification on ChangesChannel wakes at the writer's commit. Only a process where a page
-//     subscribes has one running: a hub starts its listener at its first subscription and stops it
-//     when its last one leaves, and drains nothing while no page subscribes;
-//   - the next Legion facts pass's, every pending row, after its commit (legionfacts' writePass);
-//   - with no process alive, the next process's boot drain, before it serves (cmd/dispatch's main).
-//
-// The boot takes no duty lease for this drain.
-func DrainPending(ctx context.Context, pool *store.Pool) (int64, error) {
-	var total int64
-	for {
-		moved, more, err := DrainPendingBatch(ctx, pool)
-		total += moved
-		if err != nil || !more {
-			return total, err
-		}
-	}
-}
-
-// DrainPendingBatch moves one batch of the committed pending change rows into delivery_changes, the
-// drainBatch lowest ids, in one statement of its own (drainOneBatch), and answers how many it
-// moved and whether rows may remain: a whole batch moved, so another may be pending behind it.
-// DrainPending moves batches while it says so; a caller that answers a request drains with it
-// alone, so its answer waits for one batch whatever the backlog, which leaves its own rows pending
-// where more than a batch was pending ahead of them.
-func DrainPendingBatch(ctx context.Context, pool *store.Pool) (int64, bool, error) {
-	moved, err := drainOneBatch(ctx, pool)
-	return moved, err == nil && moved == drainBatch, err
-}
-
-// drainOneBatch is the statement that moves up to drainBatch pending rows into delivery_changes,
-// and answers how many it moved (DrainPendingBatch).
-func drainOneBatch(ctx context.Context, pool *store.Pool) (int64, error) {
-	var moved int64
-	if err := pool.QueryRow(ctx, `select delivery_changes_drain($1)`, drainBatch).Scan(&moved); err != nil {
-		return 0, fmt.Errorf("move the pending delivery changes into the change log: %w", err)
-	}
-	return moved, nil
 }
 
 // ChangesSince reads up to limit changes after seq, oldest first. Every seq is drawn under the
@@ -260,10 +172,9 @@ func (c ChangeCursor) Through(changes []Change, limit int, checked time.Time) Ch
 }
 
 // CursorLost reports whether cursor may have passed over changes its reader never read, as of
-// now, the reader's own clock as it read it for this page (ChangeCursor). It is the one rule every
-// reader of the log judges its cursor by (the delivery live hub and the Legion facts consumer): a
-// reader whose cursor is lost reads again everything the changes could
-// have named, and any other reads on after its cursor.
+// now, the reader's own clock as it read it for this page (ChangeCursor). It is the rule the
+// log's reader, the delivery live hub, judges its cursor by: a reader whose cursor is lost reads
+// again everything the changes could have named, and any other reads on after its cursor.
 //
 // The cursor is lost where the log holds rows and its newest seq is below the cursor's: the
 // sequence went backwards (a TRUNCATE ... RESTART IDENTITY, a restore), so a reader that read on
@@ -314,10 +225,9 @@ func CursorLost(ctx context.Context, q store.Queryer, cursor ChangeCursor, now t
 }
 
 // ChangesHead is the change cursor at the newest change the log holds: its seq and when it was
-// recorded, and Seq 0 with no At where the log is empty. It is where a reader's cursor rests once
-// it is moved to the log's head (the Legion facts consumer's on its first read and on a lost
-// cursor, the delivery live hub's on its first read and on a lost
-// one), and the position a hub's recompute reads through. The two are one row of one statement,
+// recorded, and Seq 0 with no At where the log is empty. It is where the delivery live hub's
+// cursor rests once it is moved to the log's head, on its first read and on a lost one, and the
+// position a hub's recompute reads through. The two are one row of one statement,
 // so they name one change. ReadAt is zero: a move to the head is a read of the log to its end,
 // which the reader that moves its cursor there stamps by its own clock (ChangeCursor).
 func ChangesHead(ctx context.Context, q store.Queryer) (ChangeCursor, error) {

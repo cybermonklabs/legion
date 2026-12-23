@@ -148,7 +148,7 @@ function retired(changes: Changes, save: object): Changes {
   return { edited, sent: null };
 }
 
-/** The three optional job names a deploy run's pipeline reads, in the order the form lists them. */
+/** The three optional pipeline job names the record keeps, in the order the form lists them. */
 const PIPELINE_JOB_FIELDS = [
   {
     key: "staging_e2e_job_name",
@@ -180,7 +180,7 @@ const DELIVERY_SETTINGS_NOT_LOADED = "Couldn't load the delivery settings.";
 /**
  * The delivery timeline's configuration record as a form: the deploy repository, its deploy and
  * pull-request-check workflow paths, the deploy workflow's production jobs (one per line) and
- * optional apply step, the three optional job names a deploy run's pipeline reads (the staging
+ * optional apply step, the three optional pipeline job names the record keeps (the staging
  * end-to-end gate, the staging deploy and the PR-checks roll-up), and the population's authors and
  * excluded repositories. The two population lists take one entry per line (a comma or a space also
  * separates entries); production job names split on newlines alone because they can contain spaces.
@@ -228,7 +228,7 @@ export function DeliverySettingsForm({ initial }: DeliverySettingsFormProps): Re
 /**
  * The form itself, over a record `DeliverySettingsForm` has read or its caller holds. Its groups,
  * in this order: Fields - Deploy repository, Deploy workflow, Production jobs, Production apply
- * step, the three Pipeline job names, PR checks workflow, Population authors and Excluded
+ * step, the three pipeline job names, PR checks workflow, Population authors and Excluded
  * repositories, each one item - then Save, and under them the refusal of a save, or why the
  * timeline a save brings is not drawn. Fields are two columns from `sm` and one below it, each as
  * tall as itself beside a taller one; Save stays on its own line under them. A one-line value
@@ -486,8 +486,7 @@ function DeliverySettingsFields({
             </label>
           ))}
           <p className={`text-xs ${textMutedOnCanvas}`} id={`${id}-pipeline-jobs-hint`}>
-            Leave empty if the pipeline has no such step. With no roll-up job the failing-jobs count
-            leaves nothing out.
+            Leave empty if the pipeline has no such step.
           </p>
           <label className={settingsFieldLabel} htmlFor={`${id}-pr-checks-workflow`}>
             PR checks workflow

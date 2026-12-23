@@ -64,7 +64,6 @@ var deletedTests = []deletedTest{
 	{"internal/dispatch/delivery/read_only_fold_test.go", "TestEachHeadsReadOnTheResultsPathIsOneStatement", "headsreads"},
 	{"internal/dispatch/docs/commit_classification_test.go", "TestEveryLiveCommitSiteHasARow", "livecommits"},
 	{"internal/dispatch/docs/review_order_plan_test.go", "TestEveryNewestReviewQueryIsPlanned", "newestreview"},
-	{"internal/dispatch/evals/independent/imports_test.go", "TestTheReadingImportsNothingItIsComparedWith", "evalsimports"},
 	{"internal/dispatch/graphstore/append_only_test.go", "TestNoStatementDeletesANodeOrATuple", "appendonly"},
 	{"internal/dispatch/graphstore/store_writers_test.go", "TestEveryStoreWriteCallSiteIsListed", "storewriters"},
 	{"internal/dispatch/outbox/copyrule/copyrule_test.go", "TestOnlyHolderReadsTheCopyRule", "copyrule"},
@@ -83,7 +82,6 @@ var deletedTests = []deletedTest{
 
 	// The server tests that read Go source by other means.
 	{"internal/dispatch/api/comment_names_test.go", "TestEveryGateNameACommentNamesExists", "gatenames"},
-	{"internal/dispatch/api/legion_board_read_path_test.go", "TestNoCodeOnTheBoardsReadPathComputesAFact", "boardreadpath"},
 	{"internal/dispatch/api/node_visibility_test.go", "TestNoReadAnswersANodeTheActingPersonMayNotSee", "goingauthorrule"},
 	{"internal/dispatch/docs/block_index_fence_test.go", "TestAStaleWriteCannotAssertAParentANewerEditReplaced", "revisionfence"},
 	{"internal/dispatch/docs/block_index_writers_test.go", "TestTheIndexPassesAreStoreWritersAndNoRepairExists", "indexwriters"},

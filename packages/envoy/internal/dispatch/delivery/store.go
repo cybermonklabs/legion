@@ -8,7 +8,6 @@
 package delivery
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1100,9 +1099,6 @@ func jobConclusionLiterals(class cievidence.ConclusionClass) string {
 // first paint at INFRA's size (dispatch://INFRA-2916, R8).
 var runJobsFailedForRunsQuery = `select ` + JobColumns + ` from delivery_run_jobs where repo = $1 and run_id = any($2) and conclusion in (` + failingJobConclusionsSQL + `) and name <> all($3)`
 
-// everyRunJobForRunsQuery is listEveryRunJobForRuns' read: every job of each run.
-const everyRunJobForRunsQuery = `select ` + JobColumns + ` from delivery_run_jobs where repo = $1 and run_id = any($2)`
-
 // ListRunJobsForRuns lists the jobs named names of every run in runIDs on repo in one query (not
 // one query per run): a window's apply runs can number hundreds, and this package's other many-id
 // reads pass their whole list as one array parameter for the same reason, as IssueAncestors
@@ -1164,14 +1160,6 @@ func namedAndFailedJobs(runs []DeliveryRun, named, failed map[int64][]DeliveryRu
 		}
 	}
 	return jobs
-}
-
-// listEveryRunJobForRuns lists every job of every run in runIDs on repo, as ListRunJobsForRuns
-// lists the named ones, for the callers that read every job a run ran: the Pipeline's PR checks
-// time every job of every run and tally every job that failed (measures.PRChecks), and the jobs
-// they report are whichever the runs hold, so no list of names can stand in for them.
-func listEveryRunJobForRuns(ctx context.Context, q store.Queryer, repo string, runIDs []int64) (map[int64][]DeliveryRunJob, error) {
-	return runJobsByRun(ctx, q, runIDs, everyRunJobForRunsQuery, repo, runIDs)
 }
 
 // runJobsByRun runs query, a read of delivery_run_jobs over the runs runIDs, and answers its jobs
@@ -1241,11 +1229,8 @@ func listRuns(ctx context.Context, q store.Queryer, repo string, kind DeliveryRu
 // r: at $2, the window's start, or later, and no later than firstShipCompletion's bound of the
 // deploy runs created at or after $3, the window's end. The timeline lists the runs started in the
 // window, and a run created after the window's end started after it too, so a run past the bound
-// shows on no route; and the measures of a window in the past read every run from its start to the
-// present without it, twice the window's own for the 84-day compare range, which cost 37 to 49 ms
-// of its first paint at INFRA's size (dispatch://INFRA-2916, R8). A window ending at the present
-// holds no run created after it, so nothing bounds it. $4 and $5 are Production.JobNames and
-// Production.ApplyStep.
+// shows on no route. A window ending at the present holds no run created after it, so nothing
+// bounds it. $4 and $5 are Production.JobNames and Production.ApplyStep.
 var windowApplyRunsCreated = applyRunsCreated("$2", "$3")
 
 // applyRunsCreated is windowApplyRunsCreated of the window from start to end, two SQL expressions:
@@ -1259,124 +1244,24 @@ func applyRunsCreated(start, end string) string {
 
 var windowApplyRunsWhere = `r.repo = $1 and r.kind = 'deploy' and r.head_branch = 'main' and ` + windowApplyRunsCreated
 
+// windowApplyRunsQuery is listWindowRuns' read of a window's apply runs, oldest creation first.
 var windowApplyRunsQuery = `
-		select ` + RunColumns + `, true, false
+		select ` + RunColumns + `
 		from delivery_runs r
 		where ` + windowApplyRunsWhere + `
 		order by ` + runCreatedAt + `, r.run_id
 		limit $6`
 
-// windowRunsQuery is listWindowRuns' read of a window's apply runs and of its deploys, the deploy
-// runs on main started in [$2, $3), as one list oldest creation first, each run flagged by which of
-// the two it is: the apply runs, then each run started in the window that is not one of them.
-// Nearly every deploy of a window is one of its apply runs, so the second part reads the window's
-// runs through delivery_runs_kind_started_at and answers the few GitHub created before its start.
-var windowRunsQuery = `
-		select ` + RunColumns + `, applies, started from (
-			select ` + RunColumns + `, true as applies, r.started_at >= $2 and r.started_at < $3 as started
-			from delivery_runs r
-			where ` + windowApplyRunsWhere + `
-			union all
-			select ` + RunColumns + `, ` + runCreatedAt + ` >= $2, true
-			from delivery_runs r
-			where r.repo = $1 and r.kind = 'deploy' and r.head_branch = 'main' and r.started_at >= $2 and r.started_at < $3
-				and not (` + windowApplyRunsCreated + `)
-		) r
-		order by ` + runCreatedAt + `, r.run_id
-		limit $6`
-
 // listWindowRuns lists the apply runs of [from, to) of the deploy repository repo, oldest creation
 // first (windowApplyRunsCreated): the runs listRuns lists from from, but for those created after
-// the bound. With started it lists the window's deploys too, the runs listRunsStartedIn lists of
-// it on main, oldest start first and those started in one instant by run id: one read of both,
-// whose runs are nearly all one list's and the other's, rather than two. production is the rule
-// the bound judges a deploy by. Bounded by maxRunsPerWindow, as listRuns is.
-func listWindowRuns(ctx context.Context, pool *store.Pool, repo string, production Production, from, to time.Time, started bool) (windowRuns, error) {
-	query := windowApplyRunsQuery
-	if started {
-		query = windowRunsQuery
-	}
-	rows, err := pool.Query(ctx, query, repo, from, to, production.JobNames, production.ApplyStep, maxRunsPerWindow)
-	if err != nil {
-		return windowRuns{}, err
-	}
-	defer rows.Close()
-	listed := windowRuns{apply: []DeliveryRun{}, started: []DeliveryRun{}}
-	for rows.Next() {
-		var applies, inWindow bool
-		run, err := scanRun(rows, &applies, &inWindow)
-		if err != nil {
-			return windowRuns{}, err
-		}
-		listed.ids = append(listed.ids, run.RunID)
-		if applies {
-			listed.apply = append(listed.apply, run)
-		}
-		if inWindow {
-			listed.started = append(listed.started, run)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return windowRuns{}, err
-	}
-	slices.SortFunc(listed.started, func(a, b DeliveryRun) int {
-		return cmp.Or(a.StartedAt.Compare(b.StartedAt), cmp.Compare(a.RunID, b.RunID))
-	})
-	return listed, nil
-}
-
-type windowRuns struct {
-	apply, started []DeliveryRun
-	ids            []int64
-}
-
-// listRunsStartedIn lists every run of kind on repo with started_at in [from, to), oldest start
-// first and runs started in one instant by run id, narrowed to one head branch when branch is
-// non-empty and to one GitHub event when event is non-empty (a null head_branch or event never
-// matches a non-empty filter: it is a row the backfill has not rewritten yet). The measures'
-// deploy population is ("main", ""), the Pipeline's deploy cards ("main", "push"), PR checks ("",
-// "pull_request"): the prototype's `withinWindow(run.started_at)`, `branch=main` and
-// `event=pull_request` listings. Bounded by maxRunsPerWindow, as listRuns is;
-// delivery_runs_kind_started_at serves the filter and order.
-func listRunsStartedIn(ctx context.Context, q store.Queryer, repo string, kind DeliveryRunKind, branch, event string, from, to time.Time) ([]DeliveryRun, error) {
-	rows, err := q.Query(ctx, `
-		select `+RunColumns+`
-		from delivery_runs
-		where repo = $1 and kind = $2 and started_at >= $3 and started_at < $4
-			and ($5 = '' or head_branch = $5) and ($6 = '' or event = $6)
-		order by started_at, run_id
-		limit $7
-	`, repo, string(kind), from, to, branch, event, maxRunsPerWindow)
+// the bound. production is the rule the bound judges a deploy by. Bounded by maxRunsPerWindow, as
+// listRuns is.
+func listWindowRuns(ctx context.Context, pool *store.Pool, repo string, production Production, from, to time.Time) ([]DeliveryRun, error) {
+	rows, err := pool.Query(ctx, windowApplyRunsQuery, repo, from, to, production.JobNames, production.ApplyStep, maxRunsPerWindow)
 	if err != nil {
 		return nil, err
 	}
 	return collectRuns(rows)
-}
-
-// deployRunsOnMain is the deploy runs on main of a repository ($1), whatever their event: the
-// measures' deploy population (listRunsStartedIn's ("main", "")) over the whole history, which
-// HistoryRows reads.
-const deployRunsOnMain = `from delivery_runs where repo = $1 and kind = 'deploy' and head_branch = 'main'`
-
-// listDeployRunsOnMain lists every deploy run on main of repo, in listRunsStartedIn's order and
-// with no limit: HistoryRows' runs.
-func listDeployRunsOnMain(ctx context.Context, pool *store.Pool, repo string) ([]DeliveryRun, error) {
-	rows, err := pool.Query(ctx, `select `+RunColumns+` `+deployRunsOnMain+` order by started_at, run_id`, repo)
-	if err != nil {
-		return nil, err
-	}
-	return collectRuns(rows)
-}
-
-// listDeployRunJobsOnMain lists the jobs named names of every deploy run on main of repo, keyed by
-// run id, each run's in ListRunJobs' order: HistoryRows' jobs. It names the runs by the read that
-// lists them rather than by their ids, so it waits on no read of them.
-func listDeployRunJobsOnMain(ctx context.Context, pool *store.Pool, repo string, names []string) (map[int64][]DeliveryRunJob, error) {
-	if len(names) == 0 {
-		return make(map[int64][]DeliveryRunJob), nil
-	}
-	return collectJobsByRun(ctx, pool, 0, `select `+JobColumns+` from delivery_run_jobs
-		where repo = $1 and name = any($2) and run_id in (select run_id `+deployRunsOnMain+`)`, repo, names)
 }
 
 // collectRuns reads rows of RunColumns, in their order, and closes them.
@@ -1404,37 +1289,6 @@ func runIDsOf(runs []DeliveryRun) []int64 {
 type RunsWithJobs struct {
 	Runs []DeliveryRun
 	Jobs map[int64][]DeliveryRunJob
-}
-
-// listRunsWithJobsStartedIn is listRunsStartedIn's runs with ListRunJobsForRuns' jobs named names
-// of them: the Pipeline page's deploy runs of its shown days, read for the jobs its deploy cards
-// follow (measures.DeployJobs reads no other), and the measures' deploys of a window, read for the
-// jobs a deploy is judged by (ReadDeploys).
-func listRunsWithJobsStartedIn(ctx context.Context, q store.Queryer, repo string, kind DeliveryRunKind, branch, event string, from, to time.Time, names []string) (RunsWithJobs, error) {
-	return runsWithJobsStartedIn(ctx, q, repo, kind, branch, event, from, to, func(runIDs []int64) (map[int64][]DeliveryRunJob, error) {
-		return ListRunJobsForRuns(ctx, q, repo, runIDs, names)
-	})
-}
-
-// listRunsWithEveryJobStartedIn is listRunsStartedIn's runs with listEveryRunJobForRuns' jobs of
-// them: the Pipeline page's PR-checks runs of its shown days, whose job timings and failing jobs
-// read every job a run ran.
-func listRunsWithEveryJobStartedIn(ctx context.Context, q store.Queryer, repo string, kind DeliveryRunKind, branch, event string, from, to time.Time) (RunsWithJobs, error) {
-	return runsWithJobsStartedIn(ctx, q, repo, kind, branch, event, from, to, func(runIDs []int64) (map[int64][]DeliveryRunJob, error) {
-		return listEveryRunJobForRuns(ctx, q, repo, runIDs)
-	})
-}
-
-func runsWithJobsStartedIn(ctx context.Context, q store.Queryer, repo string, kind DeliveryRunKind, branch, event string, from, to time.Time, jobs func(runIDs []int64) (map[int64][]DeliveryRunJob, error)) (RunsWithJobs, error) {
-	runs, err := listRunsStartedIn(ctx, q, repo, kind, branch, event, from, to)
-	if err != nil {
-		return RunsWithJobs{}, err
-	}
-	byRun, err := jobs(runIDsOf(runs))
-	if err != nil {
-		return RunsWithJobs{}, err
-	}
-	return RunsWithJobs{Runs: runs, Jobs: byRun}, nil
 }
 
 // maxPullRequestsPerWindow bounds ListPullRequestsInWindow: a window a caller (the API, a future
@@ -1468,21 +1322,6 @@ func scanPullRequests(rows pgx.Rows, err error) ([]DeliveryPullRequest, error) {
 	return collectPullRequests(rows)
 }
 
-// listPullRequestsMergedBefore lists every population pull request merged before to, in
-// ListPullRequestsInWindow's order, with its deploy and with no limit: HistoryRows' pull requests.
-func listPullRequestsMergedBefore(ctx context.Context, pool *store.Pool, to time.Time) ([]DeliveryPullRequest, error) {
-	rows, err := pool.Query(ctx, `
-		select `+PullRequestColumns+`, `+pullRequestShipColumns+`
-		from delivery_pull_requests `+pullRequestShipJoin("delivery_pull_requests")+`
-		where merged_at < $1
-		order by merged_at, (repo || '#' || number) collate "C"
-	`, to)
-	if err != nil {
-		return nil, err
-	}
-	return collectPullRequests(rows)
-}
-
 func collectPullRequests(rows pgx.Rows) ([]DeliveryPullRequest, error) {
 	defer rows.Close()
 	prs := []DeliveryPullRequest{}
@@ -1494,35 +1333,6 @@ func collectPullRequests(rows pgx.Rows) ([]DeliveryPullRequest, error) {
 		prs = append(prs, pr)
 	}
 	return prs, rows.Err()
-}
-
-// openP0KeysQuery is OpenP0Keys' read: the descent of every read of the open P0 issues
-// (openP0Descent in unowned.go), which reads its seeds through issues_open_p0 and issues_done_p0
-// and the issues under them through issues_parent_key, rather than scanning every issue of every
-// project, and keeps what it reaches that is not done.
-var openP0KeysQuery = openP0Descent + `select key from p0 where ` + openP0Rule
-
-// OpenP0Keys is every open P0 issue's key, across every project: each issue not done whose
-// resolved priority is 0, its own or the one it takes from the nearest issue above it that has
-// one, claimed, routed or neither, the issues whose change can move the measures' unowned_p0
-// list. The delivery live hub (api/delivery_live_hub.go) loads it as it takes its event feed, at
-// start and after a feed closes, and in each recompute of a view that shows that list, and keeps
-// it current from issue event payloads in between.
-func OpenP0Keys(ctx context.Context, pool *store.Pool) (map[string]struct{}, error) {
-	rows, err := pool.Query(ctx, openP0KeysQuery)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	keys := map[string]struct{}{}
-	for rows.Next() {
-		var key string
-		if err := rows.Scan(&key); err != nil {
-			return nil, err
-		}
-		keys[key] = struct{}{}
-	}
-	return keys, rows.Err()
 }
 
 // IssueAncestors is every ancestor of keys up their parent_key chains, at most maxDepth links up:

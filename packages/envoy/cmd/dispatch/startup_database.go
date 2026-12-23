@@ -157,20 +157,6 @@ func (startup *startupState) openDatabase() {
 		startup.exitBoot()
 	}
 
-	// The change rows a Legion write recorded in the change log's outbox and never moved into
-	// delivery_changes, its process killed between its commit and its drain, are moved before
-	// this process serves (delivery.DrainPending, migration 20261117100001). While any process is
-	// alive, the next drain of any process moves them (delivery.DrainPending states the bound);
-	// this boot is what moves them when none was alive, and its drain's notification wakes every
-	// hub listening by then. A drain that fails is logged and the boot goes on: the hub drains
-	// before each read, and each Legion facts pass after its commit.
-	// Boot pass.
-	if moved, err := delivery.DrainPending(ctx, database.Pool); err != nil {
-		slog.Warn("dispatch: move the delivery changes left pending into the change log; the hub's and the facts consumer's drains move them", "error", err)
-	} else if moved > 0 {
-		slog.Info("dispatch: moved the delivery changes left pending into the change log", "moved", moved)
-	}
-
 	// The repositories the merge window runs for: DISPATCH_MERGE_WINDOW_REPOS, and none where the
 	// App's key is missing, since the window then does not run (githubapp.New answers no client, and
 	// the same list starts the window in startGitHubLoops). Both Attributors take this one list,

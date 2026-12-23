@@ -1,8 +1,7 @@
-// The delivery e2e fixture, written directly in Postgres: the timeline and the measures and
-// pipeline routes read only stored facts, so these are the rows intake and reconcile would have
-// written, without a live GitHub App. One module so the timeline rows, the measures rows, the
-// pipeline rows and the docs screenshots read the same data. acme/widgets-shaped placeholders
-// throughout (AGENTS.md: "This repository is public").
+// The Delivery page's e2e fixtures, written directly in Postgres: the timeline reads only stored
+// facts, so these are the rows intake and reconcile would have written, without a live GitHub App.
+// One module so the e2e rows and the docs screenshots read the same data. acme/widgets-shaped
+// placeholders throughout (AGENTS.md: "This repository is public").
 import { sql } from "./psql";
 
 const SEED_ACTOR = `'{"kind":"system","id":"e2e-seed"}'`;
@@ -16,8 +15,8 @@ const SETTINGS = `INSERT INTO delivery_settings (
    )`;
 
 /** The hex digit of each fixture that seeds delivery runs, so that one run id in two fixtures
- *  (run 501 of the timeline and of the measures) gives two shas. */
-const RUN_SHA_PREFIX = { live: "d", measures: "b", pipeline: "c", timeline: "a" } as const;
+ *  (run 501 of the timeline and of the window fixture) gives two shas. */
+const RUN_SHA_PREFIX = { live: "d", timeline: "a", window: "b" } as const;
 
 /** The head sha of a seeded run: its fixture's hex digit, then its run id in hex, padded with
  *  zeros to 40 lower-case hex digits in all. A whole commit sha, because the delivery reconcile
@@ -182,18 +181,14 @@ export async function seedSessionGroupsFixture(): Promise<void> {
   );
 }
 
-/** The measures fixture's window (packages/envoy/internal/dispatch/delivery/measures/testdata/
- *  dora-fixture.json, the prototype's own web/fixtures/dataset.json with its names replaced). */
-export const FIXTURE_WINDOW = { from: "2026-08-30T00:00:00Z", to: "2026-09-27T20:00:00Z" } as const;
-
-/** The measures fixture: the prototype fixture's 14 population pull requests and 8 deploy runs,
- *  each run's production job (`widgets-release / widgets-release`) and failed jobs, and project
- *  ACME's four issues, ACME-103 the one open P0 with neither a claim nor a route. Every run is a
- *  push on main. Its expected measures are the prototype's own computeDora with each deploy derived
- *  by its own containment, which counts every deployed pull request's lead time: a deploy from the
- *  route the day before #101's merge, the fixture's first (routeDeployADayBefore), lets Dispatch
- *  count #101's too. */
-export async function seedMeasuresFixture(): Promise<void> {
+/** The window fixture: the prototype's own web/fixtures/dataset.json, its names replaced, with
+ *  its 14 population pull requests and 8 deploy runs, each run's production job
+ *  (`widgets-release / widgets-release`) and failed jobs, and project ACME's four issues, ACME-103
+ *  the one open P0 with neither a claim nor a route. Every run is a push on main. A deploy from the
+ *  route the day before #101's merge, the fixture's first (routeDeployADayBefore), gives #101 a
+ *  deploy to ship in. The docs screenshots draw the Delivery page over its window,
+ *  2026-08-30T00:00:00Z to 2026-09-27T20:00:00Z, from these rows. */
+export async function seedWindowFixture(): Promise<void> {
   await sql(
     SETTINGS,
     `INSERT INTO projects (key, name, default_assignee) VALUES ('ACME', 'Acme', 'alice') ON CONFLICT DO NOTHING`,
@@ -238,21 +233,21 @@ export async function seedMeasuresFixture(): Promise<void> {
     `INSERT INTO delivery_runs (
        repo, run_id, kind, head_sha, head_commit_at, started_at, created_at, completed_at, conclusion, url, head_branch, event
      ) VALUES
-      ('acme/widgets', 501, 'deploy', '${seededRunSha("measures", 501)}', '2026-09-05T12:30:00Z', '2026-09-05T12:01:00Z', '2026-09-05T12:01:00Z',
+      ('acme/widgets', 501, 'deploy', '${seededRunSha("window", 501)}', '2026-09-05T12:30:00Z', '2026-09-05T12:01:00Z', '2026-09-05T12:01:00Z',
         '2026-09-05T13:05:00Z', 'success', 'https://github.com/acme/widgets/actions/runs/501', 'main', 'push'),
-       ('acme/widgets', 502, 'deploy', '${seededRunSha("measures", 502)}', '2026-09-06T13:30:00Z', '2026-09-06T13:35:00Z', '2026-09-06T13:35:00Z',
+       ('acme/widgets', 502, 'deploy', '${seededRunSha("window", 502)}', '2026-09-06T13:30:00Z', '2026-09-06T13:35:00Z', '2026-09-06T13:35:00Z',
         '2026-09-06T14:05:00Z', 'success', 'https://github.com/acme/widgets/actions/runs/502', 'main', 'push'),
-       ('acme/widgets', 503, 'deploy', '${seededRunSha("measures", 503)}', '2026-09-09T09:30:00Z', '2026-09-09T09:35:00Z', '2026-09-09T09:35:00Z',
+       ('acme/widgets', 503, 'deploy', '${seededRunSha("window", 503)}', '2026-09-09T09:30:00Z', '2026-09-09T09:35:00Z', '2026-09-09T09:35:00Z',
         '2026-09-09T10:05:00Z', 'success', 'https://github.com/acme/widgets/actions/runs/503', 'main', 'push'),
-       ('acme/widgets', 504, 'deploy', '${seededRunSha("measures", 504)}', '2026-09-13T08:45:00Z', '2026-09-13T08:50:00Z', '2026-09-13T08:50:00Z',
+       ('acme/widgets', 504, 'deploy', '${seededRunSha("window", 504)}', '2026-09-13T08:45:00Z', '2026-09-13T08:50:00Z', '2026-09-13T08:50:00Z',
         '2026-09-13T09:05:00Z', 'success', 'https://github.com/acme/widgets/actions/runs/504', 'main', 'push'),
-       ('acme/widgets', 505, 'deploy', '${seededRunSha("measures", 505)}', '2026-09-17T07:45:00Z', '2026-09-17T07:50:00Z', '2026-09-17T07:50:00Z',
+       ('acme/widgets', 505, 'deploy', '${seededRunSha("window", 505)}', '2026-09-17T07:45:00Z', '2026-09-17T07:50:00Z', '2026-09-17T07:50:00Z',
         '2026-09-17T08:05:00Z', 'success', 'https://github.com/acme/widgets/actions/runs/505', 'main', 'push'),
-       ('acme/widgets', 506, 'deploy', '${seededRunSha("measures", 506)}', '2026-09-11T08:00:00Z', '2026-09-11T08:30:00Z', '2026-09-11T08:30:00Z',
+       ('acme/widgets', 506, 'deploy', '${seededRunSha("window", 506)}', '2026-09-11T08:00:00Z', '2026-09-11T08:30:00Z', '2026-09-11T08:30:00Z',
         '2026-09-11T09:05:00Z', 'failure', 'https://github.com/acme/widgets/actions/runs/506', 'main', 'push'),
-       ('acme/widgets', 507, 'deploy', '${seededRunSha("measures", 507)}', '2026-09-14T08:30:00Z', '2026-09-14T08:35:00Z', '2026-09-14T08:35:00Z',
+       ('acme/widgets', 507, 'deploy', '${seededRunSha("window", 507)}', '2026-09-14T08:30:00Z', '2026-09-14T08:35:00Z', '2026-09-14T08:35:00Z',
         '2026-09-14T09:05:00Z', 'failure', 'https://github.com/acme/widgets/actions/runs/507', 'main', 'push'),
-       ('acme/widgets', 508, 'deploy', '${seededRunSha("measures", 508)}', '2026-09-19T09:50:00Z', '2026-09-19T10:00:00Z', '2026-09-19T10:00:00Z',
+       ('acme/widgets', 508, 'deploy', '${seededRunSha("window", 508)}', '2026-09-19T09:50:00Z', '2026-09-19T10:00:00Z', '2026-09-19T10:00:00Z',
         null, 'cancelled', 'https://github.com/acme/widgets/actions/runs/508', 'main', 'push')`,
     `INSERT INTO delivery_run_jobs (repo, run_id, name, completed_at, conclusion) VALUES
        ('acme/widgets', 501, 'widgets-release / widgets-release', '2026-09-05T13:00:00Z', 'success'),
@@ -265,168 +260,4 @@ export async function seedMeasuresFixture(): Promise<void> {
     routeDeployADayBefore("2026-09-05T12:00:00Z", 0xeb),
     ...SHIP_AS_A_LINEAR_HISTORY
   );
-}
-
-/** The pipeline route's pinned "today" (`?at=`): the e2e rows and the docs screenshot show the
- *  seven days ending on its day, 2026-09-26 to 2026-10-02. */
-export const PIPELINE_AT = "2026-10-02T12:00:00Z";
-
-/** A time on 2026-09-<day> (a day past 30 rolls into October), as the prototype's
- *  collector/tests/test_pipeline.py `_ts` writes it. */
-function fixtureTime(day: number, hour: number, minute = 0): string {
-  return new Date(Date.UTC(2026, 8, day, hour, 0, 0) + minute * 60_000).toISOString();
-}
-
-interface PipelineJob {
-  name: string;
-  minutes: number;
-  conclusion: string | null;
-}
-
-/** One stored run and its jobs as VALUES rows: each job starts at `jobStart` and lasts its
- *  minutes; a null conclusion is a job still running. */
-function pipelineRun(run: {
-  id: number;
-  kind: "pr_checks" | "deploy";
-  started: string;
-  completed: string;
-  conclusion: string;
-  branch: string | null;
-  event: string;
-  jobStart: string;
-  jobs: PipelineJob[];
-}): { run: string; jobs: string[] } {
-  const quote = (value: string | null) => (value === null ? "null" : `'${value}'`);
-  const prNumber = run.kind === "pr_checks" ? "7" : "null";
-  const started = Date.parse(run.jobStart);
-  return {
-    run: `('acme/widgets', ${run.id}, '${run.kind}', ${prNumber}, '${seededRunSha("pipeline", run.id)}', '${run.started}', '${run.started}', '${run.started}', '${run.completed}', '${run.conclusion}', 'https://github.com/acme/widgets/actions/runs/${run.id}', ${quote(run.branch)}, '${run.event}')`,
-    jobs: run.jobs.map(
-      (job) =>
-        `('acme/widgets', ${run.id}, '${job.name}', '${run.jobStart}', '${new Date(started + job.minutes * 60_000).toISOString()}', ${quote(job.conclusion)})`
-    ),
-  };
-}
-
-/** The pipeline route's rows: the ones the prototype's collector/tests/test_pipeline.py builds in
- *  code, with placeholder job names (the API test `api/delivery_pipeline_test.go` seeds the same
- *  rows), dated so `?at=PIPELINE_AT` shows them, and the three job names set on the stored
- *  settings row. PR checks: the failing-jobs runs (today, two failures and a cancelled run;
- *  yesterday, a success and a failure before the 24 hours) and 50 build / unit results to rank
- *  among the slowest jobs, every one a `pull_request` run, plus a `merge_group` run no card
- *  counts. Deploys (run ids 601-606, clear of the measures fixture's 501-508, so the docs harness
- *  seeds both): four push runs on main naming the three settings' jobs, plus a workflow_dispatch
- *  run and a push on feature/x no card counts. The settings name `staging-e2e / run`,
- *  `staging-release / apply` and the roll-up `checks-complete`. Two pull requests merged today:
- *  one shipped by run 601 (created 08:00, after its 07:10 merge), one still waiting; and a deploy
- *  from the route the day before that 07:10 merge (routeDeployADayBefore), so the one shipped
- *  counts its merge-to-production time. */
-export async function seedPipelineRows(): Promise<void> {
-  const job = (name: string, minutes: number, conclusion: string | null = "success") => ({
-    conclusion,
-    minutes,
-    name,
-  });
-  const check = (
-    id: number,
-    day: number,
-    hour: number,
-    minutes: number,
-    conclusion: string,
-    jobs: PipelineJob[],
-    event = "pull_request"
-  ) =>
-    pipelineRun({
-      branch: null,
-      completed: fixtureTime(day, hour, minutes),
-      conclusion,
-      event,
-      id,
-      jobStart: fixtureTime(day, hour),
-      jobs,
-      kind: "pr_checks",
-      started: fixtureTime(day, hour),
-    });
-  const deploy = (id: number, branch: string, event: string, jobs: PipelineJob[]) =>
-    pipelineRun({
-      branch,
-      completed: fixtureTime(32, 12),
-      conclusion: "success",
-      event,
-      id,
-      jobStart: fixtureTime(32, 9),
-      jobs: [job("staging-e2e / inventory", 0, "skipped"), ...jobs],
-      kind: "deploy",
-      started: fixtureTime(32, 8),
-    });
-  const runs = [
-    check(1, 32, 8, 30, "failure", [
-      job("build / unit", 29, "failure"),
-      job("checks-complete", 0.5, "failure"),
-      job("lint", 5),
-    ]),
-    check(2, 32, 10, 30, "failure", [
-      job("build / unit", 29, "failure"),
-      job("lint", 5, "failure"),
-    ]),
-    check(3, 31, 13, 30, "success", [
-      job("build / unit", 29),
-      job("lint", 5),
-      job("docs", 0, "skipped"),
-    ]),
-    check(4, 31, 6, 30, "failure", [job("typecheck", 4, "failure")]),
-    check(5, 32, 11, 10, "cancelled", [job("build / unit", 9, "failure")]),
-    ...Array.from({ length: 50 }, (_, i) =>
-      check(100 + i, 27 + (i % 5), 8, 95, "success", [job("build / unit", 90 + i)])
-    ),
-    check(900, 32, 9, 20, "success", [job("build / unit", 19)], "merge_group"),
-    deploy(601, "main", "push", [
-      job("staging-release / apply", 7),
-      job("staging-e2e / run", 40),
-      job("widgets-release / widgets-release", 9),
-    ]),
-    deploy(602, "main", "push", [
-      job("staging-release / apply", 8),
-      job("staging-e2e / run", 70, "failure"),
-      job("widgets-release / widgets-release", 0, "skipped"),
-    ]),
-    deploy(603, "main", "push", [
-      job("staging-release / apply", 9),
-      job("staging-e2e / run", 3, "cancelled"),
-    ]),
-    deploy(604, "main", "push", [job("staging-release / apply", 0, null)]),
-    deploy(605, "main", "workflow_dispatch", [
-      job("staging-release / apply", 99, "failure"),
-      job("staging-e2e / run", 99, "failure"),
-    ]),
-    deploy(606, "feature/x", "push", [
-      job("staging-e2e / run", 30),
-      job("widgets-release / widgets-release", 9),
-    ]),
-  ];
-  await sql(
-    `UPDATE delivery_settings SET staging_e2e_job_name = 'staging-e2e / run',
-       staging_apply_job_name = 'staging-release / apply', pr_checks_rollup_job_name = 'checks-complete'
-     WHERE singleton`,
-    `INSERT INTO delivery_pull_requests (
-       repo, number, title, url, author, created_at, merged_at, additions, deletions, rework, issue_key, sessions, partial
-     ) VALUES
-       ('acme/widgets', 11, 'feat: a piped widget', 'https://github.com/acme/widgets/pull/11', 'octocat',
-        '${fixtureTime(32, 7)}', '${fixtureTime(32, 7, 10)}', 3, 1, false, null, ARRAY[]::text[], false),
-       ('acme/widgets', 12, 'feat: a waiting widget', 'https://github.com/acme/widgets/pull/12', 'octocat',
-        '${fixtureTime(32, 9)}', '${fixtureTime(32, 10)}', 2, 0, false, null, ARRAY[]::text[], false)`,
-    `INSERT INTO delivery_runs (
-       repo, run_id, kind, pr_number, head_sha, head_commit_at, started_at, created_at, completed_at, conclusion, url, head_branch, event
-     ) VALUES ${runs.map((r) => r.run).join(",\n")}`,
-    `INSERT INTO delivery_run_jobs (repo, run_id, name, started_at, completed_at, conclusion) VALUES
-       ${runs.flatMap((r) => r.jobs).join(",\n")}`,
-    routeDeployADayBefore(fixtureTime(32, 7, 10), 0xec),
-    ...SHIP_AS_A_LINEAR_HISTORY
-  );
-}
-
-/** The pipeline route's fixture on a reset database: the delivery settings, then its rows. */
-export async function seedPipelineFixture(): Promise<void> {
-  await sql(SETTINGS);
-  await seedPipelineRows();
 }

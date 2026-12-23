@@ -21,14 +21,12 @@ import (
 // key, counts two levels deep, and the other fields whole. The events view is the event feed,
 // event by event, and the agent view one session's live conversation.
 
-// The five delivery-hub views a page can subscribe to, by the GET route each mirrors. The first
-// three answer the Delivery and Pipeline pages' bodies; the fourth is the Legion board of one
-// project (legion_board.go), and the fifth one issue's Legion state (legion_issue.go). Neither
-// Legion view has a window: each shows what the daemon's state says now.
+// The three delivery-hub views a page can subscribe to, by the GET route each mirrors. The first
+// answers the Delivery page's body; the second is the Legion board of one project
+// (legion_board.go), and the third one issue's Legion state (legion_issue.go). Neither Legion view
+// has a window: each shows what the daemon's state says now.
 const (
 	deliveryLiveTimeline = "timeline"
-	deliveryLiveMeasures = "measures"
-	deliveryLivePipeline = "pipeline"
 	legionBoardView      = "legion"
 	legionIssueView      = "legion_issue"
 )
@@ -47,16 +45,15 @@ type DeliveryLiveWindow struct {
 	To     *string `json:"to,omitempty"`
 }
 
-// DeliveryLiveView is one view a page shows. A timeline or measures view names its Window and
-// Query, the query string the page would send to the GET route without from/to (search and every
-// facet); a pipeline view names at most an At; a legion view names its Project and nothing else,
-// since the board has no window; and a legion_issue view names its Issue and nothing else, which
-// is all GET /api/v1/issues/{key}/legion reads.
+// DeliveryLiveView is one view a page shows. A timeline view names its Window and Query, the
+// query string the page would send to the GET route without from/to (search and every facet); a
+// legion view names its Project and nothing else, since the board has no window; and a
+// legion_issue view names its Issue and nothing else, which is all GET
+// /api/v1/issues/{key}/legion reads.
 type DeliveryLiveView struct {
 	Kind    string              `json:"kind"`
 	Window  *DeliveryLiveWindow `json:"window,omitempty"`
 	Query   *string             `json:"query,omitempty"`
-	At      *string             `json:"at,omitempty"`
 	Project *string             `json:"project,omitempty"`
 	// Issue is the one issue a legion_issue view names, the key GET /api/v1/issues/{key}/legion
 	// reads, held as the frame's raw JSON. The socket's decode is a plain json.Unmarshal (the
@@ -261,15 +258,13 @@ const (
 	// (touchedBy), its read holds the delivery settings, its freshness is the hub's one verdict,
 	// and a deployment with no delivery settings is DELIVERY_NOT_CONFIGURED.
 	viewReadsDelivery viewReads = iota + 1
-	// viewReadsLegion is one project's Legion daemon as the Legion intake recorded it, and for the
-	// board the stored per-issue facts of the issues it shows: the view's spec holds that project,
-	// each record of its daemon or a write of its Legion setting marks it (dirtyLegionProject), and
-	// so does each connection of the hub's listener (dirtyLegionViews); the one delivery change
-	// that touches it is the write of a facts row of its project, which marks the board alone
-	// (touchedBy); it judges no freshness. A project that names no daemon is LEGION_NOT_CONFIGURED
-	// to the board alone, whose read answers legion.ErrNoSettings for it: one issue's read answers
-	// an issue of such a project with its configured false body (readLegionIssue), so a
-	// legion_issue view is never refused it.
+	// viewReadsLegion is one project's Legion daemon as the Legion intake recorded it: the view's
+	// spec holds that project, each record of its daemon or a write of its Legion setting marks it
+	// (dirtyLegionProject), and so does each connection of the hub's listener
+	// (dirtyLegionViews); no delivery change touches it (touchedBy); it judges no freshness. A
+	// project that names no daemon is LEGION_NOT_CONFIGURED to the board alone, whose read answers
+	// legion.ErrNoSettings for it: one issue's read answers an issue of such a project with its
+	// configured false body (readLegionIssue), so a legion_issue view is never refused it.
 	viewReadsLegion
 )
 
@@ -301,9 +296,8 @@ func (r viewReads) refusal(err error) (code, message string, refused bool) {
 // hub's shared code branches on no kind's name and a new kind is one entry rather than a line in
 // each of its files. What a view names beside its kind is its parse's to read and refuse, but for
 // a project: the shared gate (parseDeliveryLiveView) refuses one on every kind that reads no
-// project's daemon (the timeline, measures and pipeline) before that kind's parse runs. An
-// existing kind's parse ignores an `issue` member of any type, as it always did, and only
-// legion_issue's reads one.
+// project's daemon (the timeline) before that kind's parse runs. An existing kind's parse ignores
+// an `issue` member of any type, as it always did, and only legion_issue's reads one.
 type deliveryLiveClasses struct {
 	// body is the response struct the matching GET route writes.
 	body reflect.Type
@@ -324,9 +318,6 @@ type deliveryLiveClasses struct {
 
 	// reads is what the view's answer is read from (viewReads).
 	reads viewReads
-	// unownedP0 is whether the view shows the unowned P0 list, so a write of a P0 issue moves it
-	// even where its own population does not name the issue.
-	unownedP0 bool
 	// parse reads a subscribed view's own fields into its spec, or refuses it: what the matching
 	// GET route reads of a query, including the key one view of this kind is held under.
 	parse func(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveError
@@ -338,42 +329,19 @@ type deliveryLiveClasses struct {
 }
 
 // deliveryLiveKinds is each view kind's classes. The timeline's waiting entries have no id, and
-// are few, so they are sent whole; its measures are sent whole on a change of anything but their
-// own computed_at, window and freshness.
+// are few, so they are sent whole.
 var deliveryLiveKinds = map[string]deliveryLiveClasses{
 	deliveryLiveTimeline: {
-		body:        reflect.TypeFor[deliveryTimelineWithMeasures](),
+		body:        reflect.TypeFor[delivery.DeliveryTimelineResponse](),
 		lists:       []string{"prs", "runs", "session_groups"},
 		maps:        []string{"issue_titles", "session_titles", "session_pr_counts", "components"},
 		counts:      []string{"facet_counts", "color_counts"},
-		whole:       map[string][]string{"waiting": nil, "measures": {"computed_at", "window", "freshness"}},
+		whole:       map[string][]string{"waiting": nil},
 		withChanges: []string{"window"},
 		out:         []string{"freshness"},
 		reads:       viewReadsDelivery,
-		unownedP0:   true,
 		parse:       parseDeliveryWindowView,
 		read:        (*deliveryHub).readDeliveryView,
-	},
-	deliveryLiveMeasures: {
-		body:        reflect.TypeFor[deliveryMeasuresResponse](),
-		whole:       map[string][]string{"measures": nil, "flags_source": nil, "unowned_p0": nil, "targets": nil, "status": nil},
-		withChanges: []string{"window"},
-		out:         []string{"computed_at", "freshness"},
-		reads:       viewReadsDelivery,
-		unownedP0:   true,
-		parse:       parseDeliveryWindowView,
-		read:        (*deliveryHub).readDeliveryView,
-	},
-	deliveryLivePipeline: {
-		body: reflect.TypeFor[deliveryPipelineResponse](),
-		whole: map[string][]string{
-			"days": nil, "pr_checks": nil, "staging_e2e": nil, "staging_apply": nil, "production_apply": nil,
-			"merge_to_production": nil, "opened_to_merge": nil, "targets": nil,
-		},
-		out:   []string{"computed_at", "freshness"},
-		reads: viewReadsDelivery,
-		parse: parsePipelineLiveView,
-		read:  (*deliveryHub).readPipelineView,
 	},
 	// The Legion board is one project's small, whole picture, so every field of it but its
 	// computed_at is sent whole: its fourteen columns are a fixed order rather than a list a page

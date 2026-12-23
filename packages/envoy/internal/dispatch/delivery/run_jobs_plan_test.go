@@ -17,6 +17,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// listEveryRunJobForRuns is every job of every run in runIDs on repo, keyed by run id, each run's
+// in ListRunJobs' order (runJobsByRun): what a test reads back of the jobs it stored, whatever
+// their names.
+func listEveryRunJobForRuns(ctx context.Context, q store.Queryer, repo string, runIDs []int64) (map[int64][]DeliveryRunJob, error) {
+	return runJobsByRun(ctx, q, runIDs, `select `+JobColumns+` from delivery_run_jobs where repo = $1 and run_id = any($2)`, repo, runIDs)
+}
+
 // The run jobs read names the jobs it reads in SQL, and the name is a key of the read and not a
 // filter after it: `EXPLAIN (ANALYZE, BUFFERS)` of ListRunJobsForRuns' statement reads
 // delivery_run_jobs through delivery_run_jobs_named (repo, name, run_id) alone, an index-only scan

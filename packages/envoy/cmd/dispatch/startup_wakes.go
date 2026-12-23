@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
@@ -53,18 +52,6 @@ func (state *startupState) configureWakes() {
 	editNoticesWake := listenerHub.Wake(docs.EditNoticesChannel)
 	eventsWake := listenerHub.Wake(api.EventsChannel)
 	checkStatesWake := listenerHub.Wake(api.CheckStatesOwedChannel)
-	// The Legion facts consumer reads three feeds, so it registers a wake of its own on each:
-	// the events it recomputes an issue from, the Legion state intake's records of a daemon's
-	// state (each batch of state events it applied and each whole read, legion.StateChannel), and
-	// the delivery changes that carry a pull request's merge time (legionfacts.Run). It reads a
-	// fourth and a fifth input with no cursor, an issue's plans and its runs: a plan write signals
-	// its issue's key on workflowstore.PlansChannel and a run write on workflowstore.RunsChannel,
-	// which the consumer's workflow feed takes, and each connection of this hub owes the feed the
-	// compare that finds a signal sent while it had none (legionfacts.ListenForWorkflow).
-	factsEventsWake := listenerHub.Wake(api.EventsChannel)
-	factsStateWake := listenerHub.Wake(legion.StateChannel)
-	factsChangesWake := listenerHub.Wake(delivery.ChangesChannel)
-	factsWorkflow := legionfacts.ListenForWorkflow(listenerHub)
 	// The block schema's own wake. It is a Wake and not a Handle because the reinstall reads
 	// the store, which a handler on Run's goroutine must not do (schemanodes.Installer).
 	schemaWake := schemanodes.RegisterWake(listenerHub)
@@ -139,10 +126,6 @@ func (state *startupState) configureWakes() {
 		editNotices:            editNoticesWake,
 		events:                 eventsWake,
 		checkStates:            checkStatesWake,
-		factsEvents:            factsEventsWake,
-		factsState:             factsStateWake,
-		factsChanges:           factsChangesWake,
-		factsWorkflow:          factsWorkflow,
 		schema:                 schemaWake,
 		windowRefresh:          windowRefreshWake,
 		mergeWindow:            mergeWindowWakes,

@@ -1388,14 +1388,14 @@ func (m *readRuleModel) failedReadUnheld() bool {
 }
 
 // checkValues fails invariant 1 when INFRA-1's phase took a value no daemon committed, or one of a
-// store that no URL ever served behind INFRA's setting. It reads only the observations made since
-// the step before (valuesRead, the newest observation's id it checked; INFRA's observations are
-// written one transaction at a time, on its runner), so it checks each value once, at the first
-// step that finds it: the values the model knows and the stores behind the setting only grow, so a
-// later step would find of that value what the first found.
+// store that no URL ever served behind INFRA's setting. It reads only the writes of legion_current
+// made since the step before (keepWrites; valuesRead, the newest write's id it checked; INFRA's
+// writes are made one transaction at a time, on its runner), so it checks each value once, at the
+// first step that finds it: the values the model knows and the stores behind the setting only
+// grow, so a later step would find of that value what the first found.
 func (m *readRuleModel) checkValues(index int) {
 	rows, err := m.rig.database.Pool.Query(context.Background(), `
-		select id, value::text from legion_observations
+		select id, value::text from legion_current_writes
 		where project = 'INFRA' and issue_key = 'INFRA-1' and field = $1 and id > $2 order by id
 	`, FieldPhase, m.valuesRead)
 	if err != nil {

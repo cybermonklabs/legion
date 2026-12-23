@@ -25,7 +25,7 @@ import { anyPendingMutation, subscribeToPendingMutations } from "./pending-write
 import type {
   DeliveryLiveView,
   DeliveryLiveWindow,
-  DeliveryTimelineWithMeasures,
+  DeliveryTimelineResponse,
   InboxRow,
   IssueDetails,
   LegionIssueResponse,
@@ -674,7 +674,7 @@ const GITHUB = {
 
 /** The body each delivery view's kind is answered with: the GET route's it mirrors. */
 interface DeliveryLiveBodies {
-  readonly timeline: DeliveryTimelineWithMeasures;
+  readonly timeline: DeliveryTimelineResponse;
   /** One issue's Legion state, `GET /api/v1/issues/{key}/legion`'s body: not a delivery view,
    *  but served by the same hub, so `api/legion-issue.ts` subscribes it through `subscribeLive`. */
   readonly legion_issue: LegionIssueResponse;
