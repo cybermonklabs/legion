@@ -1049,6 +1049,7 @@ test("old bundle keeps unsent work when its upgrade is refused", async ({
   const legacy = await ensureLegacyPre6421WebDist(provisioning.signal).finally(() =>
     alice.off("close", cancelProvisioning)
   );
+  alice.once("close", legacy.release);
   const currentEntry = entryChunkOf(webDistOf("a"));
   expect(legacy.dist.entry).not.toBe(currentEntry);
   const expectedEntrySha256 = legacy.dist.files.get(legacy.dist.entry);

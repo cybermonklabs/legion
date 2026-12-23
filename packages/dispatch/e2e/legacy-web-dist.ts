@@ -17,6 +17,7 @@ const ARCHIVE = fileURLToPath(new URL("../legacy-web-dist.tgz", import.meta.url)
 export interface LegacyWebDist {
   readonly dist: Dist;
   readonly source: "env" | "archive";
+  release(): void;
 }
 
 function verifyLegacyCommit(webDir: string, label: string): void {
@@ -35,17 +36,22 @@ export async function ensureLegacyPre6421WebDist(signal: AbortSignal): Promise<L
   if (given) {
     const webDir = resolve(given);
     verifyLegacyCommit(webDir, LEGACY_WEB_DIST_ENV);
-    return { dist: readDist(webDir), source: "env" };
+    return { dist: readDist(webDir), source: "env", release: () => {} };
   }
   const root = mkdtempSync(join(tmpdir(), "dispatch-e2e-legacy-web-"));
-  const unpacked = spawnSync("tar", ["-xzf", ARCHIVE, "-C", root], { encoding: "utf8" });
-  if (unpacked.status !== 0) {
-    rmSync(root, { force: true, recursive: true });
-    throw new Error(`tar -xzf ${ARCHIVE} failed: ${unpacked.stderr || unpacked.error?.message}`);
+  const release = () => rmSync(root, { force: true, recursive: true });
+  try {
+    const unpacked = spawnSync("tar", ["-xzf", ARCHIVE, "-C", root], { encoding: "utf8" });
+    if (unpacked.status !== 0) {
+      throw new Error(`tar -xzf ${ARCHIVE} failed: ${unpacked.stderr || unpacked.error?.message}`);
+    }
+    const web = join(root, "web");
+    verifyLegacyCommit(web, ARCHIVE);
+    return { dist: readDist(web), source: "archive", release };
+  } catch (error) {
+    release();
+    throw error;
   }
-  const web = join(root, "web");
-  verifyLegacyCommit(web, ARCHIVE);
-  return { dist: readDist(web), source: "archive" };
 }
 
 export interface RoutedLegacyDist {
