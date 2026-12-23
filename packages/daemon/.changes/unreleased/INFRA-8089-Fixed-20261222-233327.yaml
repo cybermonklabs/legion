@@ -1,0 +1,19 @@
+kind: Fixed
+body: >-
+  The boundary inventory's tests in `//packages/daemon/internal/fault:fault_test` run no go
+  command under Bazel. They list the daemon module's packages from the declared source tree
+  (`testtypes.ModulePackages`) and read the compiled types of what those packages import from
+  `fault_export_data`, the export data the target's own build wrote, which
+  `testtypes.CompiledDependencies` opens where `LEGION_TEST_GO_EXPORT_DATA` names it.
+  `fault_export_data` holds every `go_library` of the daemon module, testonly ones included, and
+  everything they import, through the module's `go_archive_tree` aggregate, so a package added to
+  the module is in it with no edit to the fault package's `BUILD.bazel`. Before, each run compiled
+  every package that the packages it checks import, with their dependencies, into the test's
+  empty Go build cache, which on a loaded machine ran past the target's 300 s deadline. Every test
+  in `fault_test` that asks `testtypes.CompiledDependencies` now reads `fault_export_data` under
+  Bazel. Under `go test` the inventory still asks the go command for those types, and the tests in
+  other targets (admit, claudebridge, ompsessions, supervise), whose targets set no variable, are
+  unchanged.
+time: 2026-12-22T23:33:27Z
+custom:
+    Issue: INFRA-8089

@@ -20,11 +20,18 @@ of its own below it, and what those packages' Go targets read besides (`go_tree_
 The checksum check uses `go_import_tree`: Go sources including tests, and every `go.mod`.
 Unlike `go_tree`, it includes nested modules so their `go.mod` files still mark module boundaries.
 
+Each also declares its package's `go_archive_tree`, testonly, which holds no file: the compiled
+packages of the package's go_library targets, testonly ones included, and of every package under
+it outside a Go module of its own below it, as `go_tree` bounds its files, with everything they
+import. A go_export_data (bazel/go/export_data.bzl) over a module directory's `go_archive_tree`
+holds the export data of every go_library of the module.
+
 all_files() declares the aggregates of every package, and every package calls it: through
 these rules, or by hand where no rule of this file declares its targets (a package without Go).
-Each aggregate holds its package's own files and the aggregate of each subpackage directly below
-it, so no file lists the packages of a directory: a package added below one is in its aggregates
-through its own all_files().
+Each aggregate holds what its package gives it and the aggregate of each subpackage directly below
+it (for go_tree and go_archive_tree, that subpackage's go_subtree or go_archive_subtree), so no file
+lists the packages of a directory: a package added below one is in its aggregates through its own
+all_files().
 
 Each also declares its package's `test_files`, once: every file of the package but its BUILD file
 and its top-level documents (TEST_EXCLUDED: BUILD, BUILD.bazel, *.md at the package's top; a
@@ -113,6 +120,7 @@ load(
 )
 load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel/go:export_data.bzl", "go_archive_tree")
 load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "external_job_env_inherit", "service_data", "service_env", "service_test_tags")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "deadline_test", "docker_images_check", "service_deadline_test", "step_test", "test_tags", "without_docker")
@@ -266,9 +274,11 @@ def all_files(include_sleep_rule = True):
         tools_source_checks()
 
 def _aggregates():
-    """The package's aggregates. Each holds the package's own filegroup and the aggregate of the
-    same name of each subpackage directly below it (native.subpackages: a package under this one
-    with no package between them), which holds those of its own subpackages in turn."""
+    """The package's aggregates. Each holds the package's own filegroup, or its go_library targets
+    for go_archive_tree, and the same aggregate of each subpackage directly below it
+    (native.subpackages: a package under this one with no package between them), which holds those
+    of its own subpackages in turn. go_tree and go_archive_tree take a subpackage's go_subtree or
+    go_archive_subtree instead, which give nothing where a Go module of its own starts."""
     package = native.package_name()
     prefix = "//" + package + "/" if package else "//"
     below = native.subpackages(include = ["**"], allow_empty = True)
@@ -288,17 +298,18 @@ def _aggregates():
         visibility = ["//visibility:public"],
     )
 
-    # A go.mod of this package below its own directory starts a Go module of its own, whose
-    # packages are none of this go_tree's; a subpackage that holds a go.mod gives nothing through
-    # its go_subtree.
+    # A go.mod below this package's directory starts a Go module of its own. A subpackage that
+    # holds one, or lies below one, gives this package's go_tree and go_archive_tree nothing through
+    # its go_subtree or go_archive_subtree. A package of such a module still reaches them as the
+    # source or archive of a package here that imports it (go_tree_srcs, an archive's imports), and
+    # go_files' glob, which stops at no go.mod, takes the Go files of one in this package's own
+    # directories.
     modules = [path[:-len("go.mod")] for path in native.glob(["**/go.mod"], allow_empty = True) if path != "go.mod"]
+    go_below = [sub for sub in below if not [module for module in modules if sub.startswith(module)]]
+    module_root = native.glob(["go.mod"], allow_empty = True)
     native.filegroup(
         name = "go_tree",
-        srcs = [":go_files", ":go_tree_srcs"] + [
-            prefix + sub + ":go_subtree"
-            for sub in below
-            if not [module for module in modules if sub.startswith(module)]
-        ],
+        srcs = [":go_files", ":go_tree_srcs"] + [prefix + sub + ":go_subtree" for sub in go_below],
         visibility = ["//visibility:public"],
     )
 
@@ -306,11 +317,25 @@ def _aggregates():
     # it is the root of a Go module of its own.
     native.filegroup(
         name = "go_subtree",
-        srcs = [] if native.glob(["go.mod"], allow_empty = True) else [":go_tree"],
+        srcs = [] if module_root else [":go_tree"],
         visibility = ["//visibility:public"],
     )
     _go_tree_srcs(
         name = "go_tree_srcs",
+        visibility = ["//visibility:public"],
+    )
+    _go_archive_tree(
+        name = "go_archive_tree",
+        trees = [prefix + sub + ":go_archive_subtree" for sub in go_below],
+        visibility = ["//visibility:public"],
+    )
+
+    # What this package gives the go_archive_tree above it, as go_subtree gives go_tree. A
+    # filegroup would drop the provider, so it is a go_archive_tree too.
+    go_archive_tree(
+        name = "go_archive_subtree",
+        testonly = True,
+        trees = [] if module_root else [":go_archive_tree"],
         visibility = ["//visibility:public"],
     )
 
@@ -338,6 +363,32 @@ _go_tree_srcs = macro(
     implementation = _go_tree_srcs_impl,
     finalizer = True,
     doc = "The go_srcs over the package's go_binary targets, or its go_library targets without one.",
+)
+
+def _go_archive_tree_impl(name, visibility, trees):
+    rules = native.existing_rules().values()
+    go_archive_tree(
+        name = name,
+        testonly = True,
+        libraries = sorted([":" + rule["name"] for rule in rules if rule["kind"] == "go_library"]),
+        trees = trees,
+        visibility = visibility,
+    )
+
+# The go_archive_tree (bazel/go/export_data.bzl) over the package's go_library targets and trees.
+# Testonly, so it holds the testonly libraries too: a package of the module can import a test
+# helper, and a go_export_data over the module's aggregate needs that helper's export data. A
+# finalizer, since it reads every rule of the package.
+_go_archive_tree = macro(
+    implementation = _go_archive_tree_impl,
+    attrs = {
+        "trees": attr.label_list(
+            configurable = False,
+            doc = "The go_archive_subtree of each subpackage directly below the package in its Go module.",
+        ),
+    },
+    finalizer = True,
+    doc = "The go_archive_tree over the package's go_library targets, testonly ones included, and trees.",
 )
 
 def go_library(**kwargs):
