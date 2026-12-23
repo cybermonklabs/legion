@@ -163,10 +163,10 @@ type Hold struct {
 
 	// tokenGate serializes SetToken and guards write and unanswered: a SetToken holds its one slot
 	// while it runs, and waits for the slot only until its context ends, so a SetToken queued behind
-	// another still returns within its budget. write is the id of the write of this hold's token it
-	// last saw land, the take's and then each SetToken's that answered, and unanswered the ids of the
-	// SetTokens since then whose commit ended with an error, which may have landed: an error can be
-	// an answer that was lost.
+	// another still returns within its budget plus SetTokenMargin. write is the id of the write of
+	// this hold's token it last saw land, the take's and then each SetToken's that answered, and
+	// unanswered the ids of the SetTokens since then whose commit ended with an error, which may
+	// have landed: an error can be an answer that was lost.
 	tokenGate  chan struct{}
 	write      uuid.UUID
 	unanswered []uuid.UUID

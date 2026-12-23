@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -401,13 +402,11 @@ func redialGatedClient(t *testing.T, options ...ConnectOption) (*Client, *testna
 	t.Helper()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
 	gate := newRedialGate()
-	// No pass of the client's own keeper or subject read runs beside a row's steps, and no deadline
-	// of nats.go's, a request's wait or a bucket read's, ends a read before the row's give-up.
+	// No pass of the client's own keeper or subject read runs beside a row's steps, and no bound of
+	// nats.go's or the bus's ends a read before the row's give-up, nor at all under -timeout 0
+	// (answeredToTheGiveUp), so the row's steps alone order its reads.
 	own := []ConnectOption{WithReplicas(1), WithPromptReconnect(), WithRedialWait(gate.take), WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour)}
-	if end, bounded := testwait.GiveUpAt(t); bounded {
-		own = append(own, WithBucketReadTimeout(time.Until(end)))
-	}
-	client, err := ConnectOwningStream([]string{hold.URL()}, answered(t, append(own, options...)...)...)
+	client, err := ConnectOwningStream([]string{hold.URL()}, answeredToTheGiveUp(t, append(own, options...)...)...)
 	if err != nil {
 		t.Fatalf("connect through the hold: %v", err)
 	}
@@ -538,7 +537,9 @@ func TestAKeepersReadSentAgainIntoAnOutageWaitsForTheReconnect(t *testing.T) {
 	client, hold, gate := redialGatedClient(t)
 	conn := client.Connection()
 	reads := clocktest.New(time.Now())
-	ctx := withReadLimit(withWaitClock(testwait.Context(t), reads))
+	giveUp, cancel := clock.WithShownDeadline(testwait.Context(t))
+	defer cancel()
+	ctx := withReadLimit(withWaitClock(giveUp, reads))
 	record := &streamInfoAnswers{errs: map[int]error{}}
 	logger := slog.New(cutAtSendAgain{Handler: captureLogs().logger.Handler(), request: Stream + " STREAM.INFO", once: &sync.Once{},
 		cut: func() { dropAtGate(hold, gate, conn) }})

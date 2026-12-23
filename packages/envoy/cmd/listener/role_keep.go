@@ -902,20 +902,15 @@ type keptRoleGuard struct {
 	// reported closes once every report owed so far has run (owe), nil while none is owed. Only
 	// the handover's own goroutine reads or writes it.
 	reported chan struct{}
-	// role, guards and logger are what owe needs to drop a report: the role a dropped report's line
-	// names, the set whose stop may have given up its wait (roleKeepGuards.gone), and the listener's
-	// logger.
+	// owe needs guards to learn whether the listener's stop gave up its wait (roleKeepGuards.gone),
+	// and role and logger to name a report it drops.
 	role   string
 	guards *roleKeepGuards
 	logger *logging.Logger
 }
 
-// newKeptRoleGuard is role's guard in guards as one handover holds it, not taken yet (retake).
-// take waits for the guard within its context where waits is set (roleKeepGuards.hold), as a
-// handover started in a goroutine of its own does, and otherwise takes it only where it is free
-// (roleKeepGuards.tryHold), as the sweep's handovers do. logger logs the reports owe drops. A nil
-// guards panics: only the set tells owe that the listener's stop gave up its wait, and without it
-// every report would run against the drains that stop makes next.
+// A nil guards panics: only the set tells owe that the listener's stop gave up its wait, and without
+// it every report would race the drains that stop makes next.
 func newKeptRoleGuard(guards *roleKeepGuards, role string, logger *logging.Logger, waits bool) *keptRoleGuard {
 	if guards == nil {
 		panic("listener kept role guard built without its set of guards (roleKeepGuards)")

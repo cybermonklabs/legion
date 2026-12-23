@@ -71,10 +71,6 @@ func startLossRig(t *testing.T, owned bool) *lossRig {
 	return &lossRig{hold: hold, js: js}
 }
 
-// lostRead reads lossSession's presence with the replies to requests on prefix held, cuts the
-// connection once the hold has withheld one, and requires the read to answer the loss as an
-// *Outage while the connection is still down; then restores it and requires a read made again to
-// find the session present.
 func (r *lossRig) lostRead(t *testing.T, prefix string) {
 	t.Helper()
 	ctx, _ := clock.WithShownDeadline(testwait.Context(t))

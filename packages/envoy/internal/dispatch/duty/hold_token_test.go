@@ -159,8 +159,6 @@ func TestATokenWriteToItsOwnLapsedRowLands(t *testing.T) {
 	}
 }
 
-// askedLeases is a pool for a hold's token writes (Hold.SetToken's conns) that counts the
-// connections asked of it: a write that asks for none sends nothing.
 type askedLeases struct {
 	duty.Leases
 	asked atomic.Int32

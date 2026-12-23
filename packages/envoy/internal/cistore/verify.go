@@ -975,9 +975,8 @@ func stopLanded(st cachedRecord, wait verifyWait) bool {
 	return st.Claim == nil && st.Generation == wait.generation+1 && st.stopped && st.Hash() == wait.hash
 }
 
-// logGaveUp logs the ERROR of a give-up of wait's episode for reason at now (giveUp), from the
-// record the stop left: its head, its VerifiedRev verified, its VerifyStops stops and its
-// VerifyRetryAt retryAt.
+// logGaveUp's values come from the record the stop left, not the listener's copy of it, which is
+// behind the bucket when Dispatch's answer lands just before the stop.
 func logGaveUp(logger *logging.Logger, head contracts.CIHead, verified uint64, stops int, retryAt int64, wait verifyWait, now int64, reason string) {
 	next := "at its next observation"
 	if retryAt != 0 {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -29,21 +30,24 @@ import (
 //
 // A keeper's read that waited for the reconnect inside sentAgain (awaitReconnect), its slot held,
 // holds the second probe on the slot until the test's give-up: the client's step guard is the time
-// left to that give-up (answered), and the cut lets no reconnect end the wait first.
+// left to that give-up, and unreachable under -timeout 0 (answeredToTheGiveUp), and the cut lets no
+// reconnect end the wait first.
 func TestASecondProbeOfABucketIsNotHeldWhileTheKeepersReadWaitsForTheConnection(t *testing.T) {
 	t.Parallel()
 	bucket := CopiedBuckets()[0]
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.INFO.KV_"+bucket)
 	proxy := testnats.StartProxy(t, relay.URL())
 	t.Cleanup(proxy.Restore)
-	client, err := Connect([]string{proxy.URL()}, answered(t, WithStreamSubjectsRefresh(time.Hour))...)
+	client, err := Connect([]string{proxy.URL()}, answeredToTheGiveUp(t, WithStreamSubjectsRefresh(time.Hour))...)
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}
 	t.Cleanup(client.Close)
 	// The keeper's read waits for its answer as long as the test, so it is the cut, not its read
 	// limit, that ends it.
-	keeping, stop := context.WithCancel(context.WithValue(testwait.Context(t), firstReadLimitKey{}, time.Hour))
+	giveUp, cancel := clock.WithShownDeadline(testwait.Context(t))
+	defer cancel()
+	keeping, stop := context.WithCancel(context.WithValue(giveUp, firstReadLimitKey{}, time.Hour))
 	kept := make(chan struct{})
 	// returned holds the keeper's return for the wait below, which reads an early answer by len.
 	returned := make(chan struct{}, 1)
@@ -69,7 +73,7 @@ func TestASecondProbeOfABucketIsNotHeldWhileTheKeepersReadWaitsForTheConnection(
 		return now, now > waits
 	})
 
-	ctx := testwait.Context(t)
+	ctx := giveUp
 	probe := runHeld(func() error {
 		_, err := ProbeCopiedBucket(ctx, client.JS(), bucket, func() (*nats.StreamInfo, error) {
 			return client.JS().StreamInfo("KV_"+bucket, nats.Context(ctx))
@@ -97,9 +101,8 @@ func slotTaken(t *testing.T, client *Client, bucket string) (taken <-chan struct
 	})
 }
 
-// requireRaisedOnceBack waits for the keeper's pass to end and requires its one line of the bucket
-// to be the server's refusal of the raise, which the server, no cluster, gives a raise to two
-// copies (ENVOY_NATS_REPLICAS=2): the keeper read the bucket again once the connection was back.
+// The server, no cluster, refuses a raise to two copies (ENVOY_NATS_REPLICAS=2), so the keeper's
+// one line of that refusal shows it read the bucket again once the connection was back.
 func requireRaisedOnceBack(t *testing.T, logs *capturedLogs, returned <-chan struct{}) {
 	t.Helper()
 	testwait.Receive(t, "the keeper's pass once the connection was back", returned)
@@ -132,12 +135,14 @@ func TestAKeepersBucketReadSentAgainIntoAnOutageLetsItsProbeSlotGoAndIsMadeAgain
 			}
 		}
 	}))
-	if _, err := CreateMissingCopiedBucket(testwait.Context(t), client.Conn, client.JS(), bucket, 1); err != nil {
+	giveUp, cancel := clock.WithShownDeadline(testwait.Context(t))
+	defer cancel()
+	if _, err := CreateMissingCopiedBucket(giveUp, client.Conn, client.JS(), bucket, 1); err != nil {
 		t.Fatalf("create the bucket %s: %v", bucket, err)
 	}
 	conn := client.Connection()
 	reads := clocktest.New(time.Now())
-	keeping := withReadLimit(withWaitClock(testwait.Context(t), reads))
+	keeping := withReadLimit(withWaitClock(giveUp, reads))
 	held := hold.Hold(bucketOpenSubject(bucket))
 	returned := make(chan struct{}, 1)
 	go func() {
@@ -188,14 +193,16 @@ func TestAKeepersBucketReadDuringAHeldReconnectHandshakeLetsItsProbeSlotGo(t *te
 	t.Parallel()
 	bucket := CopiedBuckets()[0]
 	logs := captureLogs()
-	client, hold := heldHandshakeClient(t, answered(t, WithReplicas(1), WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour), WithLogger(logs.logger))...)
-	if _, err := CreateMissingCopiedBucket(testwait.Context(t), client.Conn, client.JS(), bucket, 1); err != nil {
+	client, hold := heldHandshakeClient(t, answeredToTheGiveUp(t, WithReplicas(1), WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour), WithLogger(logs.logger))...)
+	giveUp, cancel := clock.WithShownDeadline(testwait.Context(t))
+	defer cancel()
+	if _, err := CreateMissingCopiedBucket(giveUp, client.Conn, client.JS(), bucket, 1); err != nil {
 		t.Fatalf("create the bucket %s: %v", bucket, err)
 	}
 	conn := client.Connection()
 	hold.HoldReconnectUntilEnded(t, conn)
 	reads := clocktest.New(time.Now())
-	keeping := withReadLimit(withWaitClock(testwait.Context(t), reads))
+	keeping := withReadLimit(withWaitClock(giveUp, reads))
 	returned := make(chan struct{}, 1)
 	go func() {
 		client.keepBuckets(keeping, client.JS(), []string{bucket}, 2)
