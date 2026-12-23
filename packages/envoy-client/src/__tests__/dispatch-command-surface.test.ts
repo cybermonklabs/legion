@@ -50,43 +50,9 @@ import {
 } from "./dispatch-command-surface-responses";
 import { fakeSearchResponse } from "./fake-search-response";
 
-/**
- * The surface every spec command presents: for each command `dispatchToolSpecs` names, what
- * one valid call sends and prints, and what each refusal `argumentProblems` and
- * `ownerConflictProblems` can give it prints. The record is the golden file
- * `fixtures/command-surface.json`, so that the record taken before `executeDispatchTool` is split
- * into per-group handler modules and the record taken after it can be compared byte for byte.
- *
- * Run it with `UPDATE_COMMAND_SURFACE=1 bun test src/__tests__/dispatch-command-surface.test.ts`
- * to rewrite the golden file; any other run asserts the file byte for byte.
- *
- * The command list is read from `dispatchToolSpecs` at run time and its valid call is each spec's
- * own `example`, so a command added to the contract is driven here rather than silently dropped:
- * the byte comparison then fails until the golden file is rewritten.
- *
- * What is normalised, and why:
- * - Every run uses the same fixed session, host, cwd, repository and issue keys, so nothing in a
- *   request or a printed line comes from the machine it ran on. The machine's own name is one of
- *   those: `machineId()` reads `ENVOY_MACHINE_ID` and falls back to the kernel hostname, which a
- *   write's `origin` carries, so this test sets that variable and puts back what it found.
- * - A request's path keeps its query parameters sorted by name, because `URLSearchParams` order
- *   follows the order the caller happened to append in.
- * - `Idempotency-Key` is dropped from the recorded headers: `DispatchClient` mints a fresh UUID
- *   for every write.
- * - In a request body, any UUID becomes `<id>` and any ISO-8601 timestamp `<time>`, and object
- *   keys are sorted, so neither a generated id nor the wall clock nor a map's iteration order can
- *   reach the file. Arrays in a body keep their order, which is part of the surface.
- * - The lists this test writes (the runs, a request's headers) are sorted; the requests of one run
- *   stay in the order they were sent, which is part of the surface.
- * - The fake server answers with fixed rows, and the rows of any list whose rendering prints an
- *   age (open asks, answers) are empty, so no printed line is dated against the wall clock.
- */
-
 const GOLDEN = path.resolve(import.meta.dir, "fixtures/command-surface.json");
 const UPDATE = process.env.UPDATE_COMMAND_SURFACE === "1";
 
-// machineId() falls back to the kernel hostname, which would write this box's name into the
-// record; the variable it honours is set here so the record is the same on every machine.
 const MACHINE = "test-machine";
 const MACHINE_BEFORE = process.env.ENVOY_MACHINE_ID;
 beforeAll(() => {
@@ -106,7 +72,6 @@ const exec: ExecFn = async (file, args) => {
   throw new Error(`unexpected command: ${file} ${args.join(" ")}`);
 };
 
-/** The same fake answer the executor's own tests use: JSON with a 200 unless `status` says. */
 function response(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -114,7 +79,6 @@ function response(body: unknown, status = 200): Response {
   });
 }
 
-/** A write's attempts without their pauses, as dispatch-execute.test.ts runs them. */
 function writeRetry(): DispatchWriteRetry {
   let clock = 0;
   return {
@@ -137,10 +101,6 @@ function projectDocumentBody(project = "DSP", name = "guide.md") {
   };
 }
 
-/** The fake Dispatch: one fixed answer per route every command here reaches. `body` is what the
- *  request carried, which the one route that answers with the caller's own text reads, and
- *  `query` the request's query, which `GET /api/v1/issues` reads and which tells a list asked
- *  `include_deleted=true` from a default one. */
 function answerFor(
   method: string,
   pathname: string,
@@ -152,8 +112,6 @@ function answerFor(
   const rest = segments.slice(4).join("/");
   switch (route) {
     case "POST /api/v1/markdown/round-trip": {
-      // The store's own parse and render. Every text uploaded here is already Markdown as
-      // Dispatch writes it, so the answer is the text the upload was handed.
       const sent = typeof body === "string" ? (JSON.parse(body) as { markdown?: unknown }) : {};
       return response({ markdown: typeof sent.markdown === "string" ? sent.markdown : "" });
     }
@@ -199,7 +157,6 @@ function answerFor(
       return response({ repo: "acme/widgets", deploys: [deployBody()] });
     case "GET /api/v2/merge-bot/staging":
       return response({ stagings: [] });
-    // An arbitrary rendering response, not a valid empty comparison day from the server.
     case "GET /api/v2/merge-bot/shadow":
       return response({
         groups: [],
@@ -210,8 +167,6 @@ function answerFor(
         failures: [],
         diagnostics: [],
       });
-    // The bounds the server's own `GET /api/v1/limits` answers (`api/limits.go`), fixed here so
-    // the recorded lines are the server's numbers rather than this client's.
     case "GET /api/v1/limits":
       return response({
         block_units: 32000,
@@ -229,8 +184,6 @@ function answerFor(
       return response({ node: { kind: "issue", id: ISSUE }, edges: [] });
     case "GET /api/v1/lenses":
       return response(lensesBody());
-    // The Inbox's one read, empty: every line the summary prints from an entry carries the entry's
-    // own age, which the record must not date against the wall clock.
     case "GET /api/v2/me/inbox":
       return response({
         items: [],
@@ -268,7 +221,6 @@ function answerFor(
     if (rest === "answers") {
       return response({ session_id: SESSION, since: AT, total: 0, items: [] });
     }
-    // `dispatch send-to-agent`: answered once the first delivery attempt settled, here as sent.
     if (rest === "messages" && method === "POST") {
       return response(
         { ...messageBody(), issue_key: null, deliveries: [{ delivery: "aside", state: "sent" }] },
@@ -310,8 +262,6 @@ function answerFor(
     if (rest === "artifacts" && method === "POST") {
       return response({ artifact: artifactBody(), version: versionBody() }, 201);
     }
-    // A list asked for deleted documents too holds the deleted design.md that `dispatch
-    // artifact-delete` and `dispatch artifact-restore` name, which the default list leaves out.
     if (rest === "artifacts" && query.get("include_deleted") === "true") {
       return response([
         artifactBody("spec.md"),
@@ -353,7 +303,6 @@ function answerFor(
       );
     if (rest === "" && method === "DELETE") return new Response(null, { status: 204 });
     if (rest === "restores") return response({ ...artifactBody("design.md"), id: OTHER_UUID });
-    // `dispatch artifact-rename`: the document as the rename leaves it, under the name it was sent.
     if (rest === "" && method === "PATCH") {
       const sent = typeof body === "string" ? (JSON.parse(body) as { name?: unknown }) : {};
       return response({
@@ -365,8 +314,6 @@ function answerFor(
     if (rest === "text") return response({ markdown: "# Spec\n", version: 1 });
     if (rest === "blocks") return response([]);
     if (rest === "edits") return response({ applied: 1, version: versionBody(), changed: true });
-    // The issue's spec, covered by a root of The Spec and holding no text that breaks its form,
-    // as `getArtifactSpecForm` answers it.
     if (rest === "spec-form") {
       return response({
         artifact_id: ARTIFACT_ID,
@@ -466,14 +413,15 @@ function answerFor(
     if (rest === "related") {
       return response({ outcome: "none", search: "meaning_and_keywords", related: [] });
     }
+    if (rest === "legion/daemon")
+      return response({ project: segments[3], state_url: "https://daemon.internal.example" });
     if (rest === "architecture-sources") return response([architectureSource()]);
+    if (rest === "spec-sources") return response([specSourceBody(segments[3], "acme/app", "main")]);
     if (rest === "architecture-sources/sync" && method === "POST")
       return response([architectureSource()]);
     if (rest.startsWith("architecture-sources/") && method === "DELETE")
       return new Response(null, { status: 204 });
     if (rest.startsWith("architecture-sources/")) return response(architectureSource());
-    // `dispatch spec-source --action add`: the repository named a spec source on the branch the
-    // call sent.
     if (rest.startsWith("spec-sources/") && method === "PUT") {
       const sent = typeof body === "string" ? (JSON.parse(body) as { branch?: unknown }) : {};
       return response(
@@ -512,7 +460,6 @@ interface RecordedRun {
 const UUID_PATTERN = /[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/g;
 const TIME_PATTERN = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})/g;
 
-/** A recorded value with its ids, times and key order fixed. */
 function normalize(value: unknown): unknown {
   if (typeof value === "string") {
     return value.replace(UUID_PATTERN, "<id>").replace(TIME_PATTERN, "<time>");
@@ -564,10 +511,8 @@ const writeCommands = [
   "dispatch_issue_blocker_remove",
   "dispatch_claim",
   "dispatch_project",
-  "dispatch_project_update",
   "dispatch_architecture_sync",
-  "dispatch_architecture_source",
-  "dispatch_spec_source",
+  "dispatch_config",
   "dispatch_ask",
   "dispatch_edit_ask",
   "dispatch_resolve_ask",
@@ -610,13 +555,20 @@ const writeCommands = [
 
 const writeVariants = [
   { tool: "dispatch_claim", args: { issue: ISSUE, release: true } },
-  { tool: "dispatch_project_update", args: { project: "CORE", proven_sessions: "off" } },
   { tool: "dispatch_architecture_sync", args: { project: "CORE" } },
   {
-    tool: "dispatch_architecture_source",
-    args: { project: "CORE", action: "remove", repo: "acme/infra" },
+    tool: "dispatch_config",
+    args: {
+      action: "set",
+      setting: "architecture-sources/acme/infra",
+      value: "main",
+      project: "CORE",
+    },
   },
-  { tool: "dispatch_spec_source", args: { project: "CORE", action: "remove", repo: "acme/app" } },
+  {
+    tool: "dispatch_config",
+    args: { action: "unset", setting: "architecture-sources/acme/infra", project: "CORE" },
+  },
   { tool: "dispatch_follow", args: { comment: UUID } },
   { tool: "dispatch_unfollow", args: { ask: UUID } },
   { tool: "dispatch_message", args: { in_reply_to: UUID, body: "A direct reply." } },
@@ -721,6 +673,7 @@ test("every write reports recipients", async () => {
         expect(result.details, call.tool).toHaveProperty("write_recipients.known", known);
         if (
           call.tool === "dispatch_api" ||
+          call.tool === "dispatch_config" ||
           (call.tool === "dispatch_result" && "project" in call.args)
         ) {
           expect(JSON.parse(result.text), call.tool).toHaveProperty(
@@ -739,7 +692,6 @@ test("every write reports recipients", async () => {
 
 async function runCommand(tool: string, call: string, args: Record<string, unknown>) {
   const requests: RecordedRequest[] = [];
-  // Behind Dispatch's keyed layer: each 2xx to a write names the write's key back.
   const fetchImpl = keyedLayer(
     async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const target = new URL(String(url));
@@ -785,10 +737,6 @@ const versionRef = `dispatch://${ISSUE}/artifact/spec@v2`;
 const askRef = `dispatch://${ISSUE}/ask/${UUID}`;
 const commentRef = `dispatch://${ISSUE}/comment/${UUID}`;
 
-/**
- * One call for each refusal `argumentProblems` and `ownerConflictProblems` can give a command.
- * Each is written whole, so the call that makes a problem is readable beside the problem it makes.
- */
 const refusals: readonly RefusalCase[] = [
   {
     tool: "dispatch_ask",
@@ -1057,8 +1005,6 @@ describe("the Dispatch command surface", () => {
       runs: RecordedRun[];
     };
     const refused = golden.runs.filter((run) => run.call.startsWith("refusal: "));
-    // Every refusal run is refused before any request leaves the process, with one problem: the
-    // one its case names, never a schema problem beside it.
     for (const run of refused) {
       expect(run.outcome, run.call).toBe("error");
       expect(run.requests, run.call).toEqual([]);
