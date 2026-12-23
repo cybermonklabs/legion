@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "List the distinct label names used by open or closed issues in one project, sorted by name. Return only the labels, not issue rows. 404 PROJECT_NOT_FOUND for a project that does not exist.",
+    "description": "List the distinct label names used by open or closed issues in one project. Different spellings of the same name keep issue-list order. Return no issue rows. 404 PROJECT_NOT_FOUND for a project that does not exist.",
     "operationId": "getApiV2ProjectsByKeyLabels",
     "parameters": [
       {

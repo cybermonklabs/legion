@@ -818,6 +818,25 @@ function issueWriteTargets(
   if (project !== undefined) {
     if (moved("labels")) {
       targets.push({ exact: true, queryKey: projectLabelsQuery(project).queryKey });
+    } else if (moved("status") || moved("rank")) {
+      const names = payloadStrings(event, "labels")?.map((label) => label.trim().toLowerCase());
+      targets.push({
+        exact: true,
+        queryKey: projectLabelsQuery(project).queryKey,
+        when: (data) => {
+          if (!Array.isArray(data)) return true;
+          if (data.length < 2 || names?.length === 0) return false;
+          const seen = new Set<string>();
+          return data.some((label: unknown) => {
+            if (typeof label !== "string") return false;
+            const key = label.trim().toLowerCase();
+            if (names?.includes(key) === false) return false;
+            if (seen.has(key)) return true;
+            seen.add(key);
+            return false;
+          });
+        },
+      });
     }
     if (moved("status") || moved("parent") || moved("components")) {
       targets.push({ queryKey: ["components", project] }, { queryKey: ["architecture", project] });

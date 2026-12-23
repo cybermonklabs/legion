@@ -116,6 +116,10 @@ test("the label picker keeps the first project spelling when that label is not s
     await expect(option).toHaveCount(1);
     await expect(option).toHaveText("frontend");
     await expect(option).toHaveAttribute("aria-selected", "false");
+
+    await patchIssue(earlier.key, { status: "done" });
+    await patchIssue(later.key, { status: "todo" });
+    await expect(option).toHaveText("Frontend");
   } finally {
     await context.close();
   }
@@ -153,7 +157,7 @@ test("the project label answer stays the same after 100 issues reuse its labels"
     }
   };
   const before = await readLabels();
-  expect(JSON.parse(before)).toEqual({ labels: ["Frontend", "api", "backend", "docs"] });
+  expect(JSON.parse(before)).toEqual({ labels: ["api", "backend", "docs", "Frontend"] });
   for (let start = 0; start < 100; start += 10) {
     await Promise.all(
       Array.from({ length: 10 }, (_, offset) =>
