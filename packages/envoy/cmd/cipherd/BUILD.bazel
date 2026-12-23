@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test")
 
+# gazelle:build_tags cipher_test_time_unit
 # gazelle:build_tags multiprocess
 
 go_library(
@@ -22,6 +23,7 @@ go_library(
         "result_entry.go",
         "revoke_dispatch_signins.go",
         "stored_sessions.go",
+        "test_time_unit.go",
     ],
     importpath = "github.com/sjawhar/envoy/cmd/cipherd",
     visibility = ["//visibility:private"],
@@ -97,7 +99,6 @@ go_binary(
 # keep
 go_binary(
     name = "cipherd_test_time_unit",
-    srcs = ["test_time_unit.go"],
     embed = [":cipherd_lib"],
     gotags = ["cipher_test_time_unit"],
 )
