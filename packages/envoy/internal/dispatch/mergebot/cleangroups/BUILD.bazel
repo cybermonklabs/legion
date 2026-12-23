@@ -19,10 +19,12 @@ go_library(
 
 go_test(
     name = "cleangroups_test",
+    size = "small",
     srcs = [
         "gitrepo_test.go",
         "plan_test.go",
         "solve_test.go",
     ],
     embed = [":cleangroups"],
+    tools = ["git"],
 )
