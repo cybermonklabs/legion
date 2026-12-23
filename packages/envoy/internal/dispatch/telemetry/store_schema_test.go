@@ -21,11 +21,88 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func TestGitHubCIReceiptsStayOutOfDeliveryAndCIFacts(t *testing.T) {
+	store := migratedStore(t)
+	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
+		{Project: "PRIVATE", Visibility: model.ProjectPrivate, EventID: 2, Repositories: []string{"acme/private"}},
+		{Project: "PUBLIC", Visibility: model.ProjectPublic, EventID: 1, Repositories: []string{"acme/public"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var rows strings.Builder
+	insert := func(item contracts.Envelope) {
+		t.Helper()
+		body, err := json.Marshal(item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row, err := json.Marshal(map[string]string{"stream": "ENVOY_NOTIFICATIONS", "subject": item.Topic, "body": string(body)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows.Write(row)
+		rows.WriteByte('\n')
+	}
+	for _, name := range []string{"private", "public"} {
+		input := contracts.GithubEnvelopeInput{
+			Event: "check_run", Delivery: name + "-receipt", EventID: name + "-receipt",
+			Body: map[string]any{
+				"action":     "completed",
+				"repository": map[string]any{"full_name": "Acme/" + name, "id": float64(42)},
+				"check_run":  map[string]any{"id": float64(7), "head_sha": "abcdef1234567890abcdef1234567890abcdef12"},
+			},
+		}
+		receipt, err := contracts.GitHubCIReceiptFor(input, 90)
+		if err != nil {
+			t.Fatal(err)
+		}
+		insert(receipt)
+		if name == "public" {
+			// A source regression would send the receipt through the same classifier as a delivery.
+			control := receipt
+			control.Source = "github"
+			control.EventID = "github-source-control"
+			insert(control)
+			input.Body["repository"] = map[string]any{"id": float64(43)}
+			if _, err := contracts.GitHubCIReceiptFor(input, 91); err == nil {
+				t.Fatal("producer accepted receipt for an unnamed repository")
+			}
+			receipt.Topic = "notifications.github.unknown.unknown.ci.receipt"
+			receipt.EventID = "unnamed-receipt"
+			receipt.Payload = `{"repository":{},"kind":"check_run"}`
+			insert(receipt)
+		}
+	}
+	if err := store.Client(telemetrytest.Connect).Exec(t.Context(),
+		"INSERT INTO events.bus_in (stream, subject, body) FORMAT JSONEachRow\n"+rows.String()); err != nil {
+		t.Fatal(err)
+	}
+	if got := count(t, store, "SELECT count() FROM events.bus WHERE endsWith(subject, '.ci.receipt')"); got != 4 {
+		t.Fatalf("bus stores %d of the four ingested envelopes", got)
+	}
+	if got := store.Query(t, telemetrytest.Admin, `SELECT JSONExtractString(JSONExtractString(body, 'payload'), 'repository', 'full_name')
+FROM events.bus WHERE JSONExtractString(body, 'event_id') = 'private-receipt'`); got != "Acme/private" {
+		t.Fatalf("raw bus lost the private receipt's repository: %q", got)
+	}
+	if got := store.Query(t, telemetrytest.Admin, "SELECT event_id FROM events.github_deliveries"); got != "github-source-control" {
+		t.Fatalf("GitHub deliveries: %q, want the deliberately mis-sourced control only", got)
+	}
+	if got := store.Query(t, telemetrytest.Reader, "SELECT count() FROM events.github_deliveries_public WHERE event_id LIKE '%-receipt'"); got != "0" {
+		t.Fatalf("public GitHub deliveries contain %s receipts", got)
+	}
+	for _, table := range []string{"ci_jobs", "ci_runs", "ci_markers"} {
+		if got := count(t, store, "SELECT count() FROM events."+table); got != 0 {
+			t.Fatalf("events.%s materialized %d receipts", table, got)
+		}
+	}
+}
 
 // The runner records when it applied each version: every row of events.legion_schema_versions
 // holds an applied_at from the run, never the epoch a column with no default reads (1970-01-01),
@@ -267,9 +344,10 @@ func newReadBarrier(t *testing.T, target string, runners int) string {
 // of the versions, prompts and blockers migration, of the acceptance and edges migration and of the
 // project deploys migration, each of which it reads through its public view; the prerequisite
 // edges migration's records and waits, which it reads only as edges through
-// issue_blocked_by_edges_public; and the step and repository CI views, each of which it reads
-// through its public view, and their inputs. events.github_rate's malformed count,
-// events.github_rate_malformed, names no project, and legion_reader reads it.
+// issue_blocked_by_edges_public; the step and repository CI views, each of which it reads through
+// its public view, and their inputs; and Dispatch's views (dispatchReadViews), each read through
+// its public view too. events.github_rate's malformed count, events.github_rate_malformed, names
+// no project, and legion_reader reads it.
 var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", "dispatch_events_history", "dispatch_records", "project_visibility", "project_visibility_ranked", "public_projects",
 	"private_repositories", "legion_state_events", "legion_worker_events", "github_deliveries", "envoy_delivery_ends",
 	"ci_jobs", "ci_runs", "ci_markers", "github_rate", "github_rate_hour_cells", "github_rate_stream_hours", "github_rate_stream_days",
@@ -277,7 +355,7 @@ var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", 
 	"issue_facts", "pull_request_credit_events", "pull_request_credits", "project_default_assignees",
 	"pull_request_facts", "pull_request_deliveries", "timeline_changes", "issue_timeline_rows", "issue_root_paths",
 	"ci_run_requests", "ci_job_steps", "repository_ci_heads", "repository_ci_double_runs", "repository_ci_queue_moves"}, timelineViews,
-	versionsBlockersViews, acceptanceEdgesViews, projectDeploysViews, prerequisiteEdgesObjects, repositoryCIViews)
+	versionsBlockersViews, acceptanceEdgesViews, projectDeploysViews, prerequisiteEdgesObjects, repositoryCIViews, dispatchReadViews)
 
 // timelineViews are the views of the timeline migration, 20261222030000_issue_timeline, of the
 // tree migration, 20261222030200_tree_facts, and the visit versions of
@@ -312,6 +390,10 @@ var repositoryCIViews = []string{"repository_ci_runs", "repository_ci_jobs", "re
 	"repository_ci_queue_removals", "repository_ci_rework", "repository_ci_rework_summary", "repository_ci_runner_minutes",
 	"repository_ci_merges", "repository_ci_waits", "repository_ci_wait_summary", "repository_ci_wait_parts",
 	"repository_ci_wait_part_ranks", "repository_ci_r5_counts", "repository_ci_ceilings", "repository_ci_completeness"}
+
+// dispatchReadViews are the views of the numbers Dispatch shows, 20261222150030_dispatch_reads;
+// each has a public view, <name>_public, that legion_reader reads.
+var dispatchReadViews = []string{"issue_segment_figures", "issue_stage_figures", "project_ci_runs", "project_ci_jobs", "project_lead_times"}
 
 // sampleValues stand for a parameterized view's parameter, by its type: a read of the view with
 // them reads no issue, as no project is named NONE, and no repository, as none is named NONE-%.
@@ -375,7 +457,7 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 	}
 	made = append(made, repositoryViews...)
 	made = append(made, "ci_job_steps_public")
-	for _, view := range slices.Concat(timelineViews, versionsBlockersViews, acceptanceEdgesViews, projectDeploysViews, repositoryCIViews) {
+	for _, view := range slices.Concat(timelineViews, versionsBlockersViews, acceptanceEdgesViews, projectDeploysViews, repositoryCIViews, dispatchReadViews) {
 		made = append(made, view+"_public")
 	}
 	for _, want := range made {
