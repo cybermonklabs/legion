@@ -1,4 +1,4 @@
-import Engine.Proofs.R12a.GrantReady
+import Engine.Proofs.R12a.GrantTape
 import Engine.Proofs.R12a.CounterexampleEffects
 
 namespace Engine.V7.Contracts.Proofs.R12a
@@ -135,6 +135,12 @@ private theorem roster (merge : OpaqueMerge.State) : (fleet (advanced merge)).ha
 
 private def profile (bad : Bool) : Rules := if bad then staleParentRules else Original
 
+private def launchProfile (bad : Bool) : LaunchProfile :=
+  if bad then .staleParent else .original
+
+private theorem profileAgrees (bad : Bool) : (launchProfile bad).rules = profile bad := by
+  cases bad <;> rfl
+
 def parentForkState (merge : OpaqueMerge.State) : Nat → RuleRunner.State
   | 0 => architectRunning merge
   | 1 => addChild merge
@@ -250,6 +256,61 @@ theorem movedParentExactFork (merge : OpaqueMerge.State) :
   · exact liftParent .apply (.staleParentEffect _ duty choice rootRow changedChild rfl rfl rfl
       ⟨2, rfl, by decide⟩ rfl rfl rfl rfl (Or.inl rfl) (by decide) rfl rfl ⟨rfl, rfl⟩ rfl rfl (by decide))
       rfl rfl ⟨trivial, trivial⟩ rfl rfl (constantModes rfl)
+
+def parentControlState (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) : RuleRunner.State :=
+  if n ≤ 8 then architectTapeState merge n
+  else if n ≤ 18 then parentForkState merge (n - 8)
+  else if bad then staleWrite (movedAfterDecision merge) else cancelWrite (movedAfterDecision merge)
+
+def parentControlEvent (bad : Bool) (n : Nat) : RuleRunner.Event :=
+  if n < 8 then architectTapeEvent n
+  else if n < 18 then parentForkEvent (n - 8)
+  else .fleet (edge (if bad then .commitParentEffect duty else .cancelParentChoice duty))
+
+def parentControlOwner (n : Nat) : Part :=
+  if n < 8 then architectTapeOwner n
+  else if n < 18 then parentForkOwner (n - 8)
+  else .dispatch
+
+def parentControlInput : Nat → Option Input
+  | 0 => some (.dispatch (.base (.engine (.engine (.create 0)))))
+  | 1 => some (.eligibility RuleRunner.grantLaunchVerdict)
+  | 6 => some (.ready 3)
+  | 8 => some (.dispatch (edge (.engine (.create 1))))
+  | 9 => some (.dispatch (edge (.engine (.create 2))))
+  | 14 => some (.dutyTaken (.parent duty) 3)
+  | 15 => some (.agent (edge (.decide duty)))
+  | 17 => some (.dispatch (edge (.engine (.reparented 1))))
+  | _ => none
+
+theorem parentControlStep (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (within : n < 19) :
+    ComposedStep (profile bad) (parentControlState merge bad n) {} (parentControlOwner n)
+      (parentControlEvent bad n) none (parentControlState merge bad (n + 1)) {} := by
+  by_cases launch : n < 8
+  · have before : n ≤ 8 := by omega
+    have after : n + 1 ≤ 8 := by omega
+    simpa only [parentControlState, parentControlEvent, parentControlOwner, before, after, launch, ite_true, profileAgrees]
+      using architectTapeStep merge (launchProfile bad) n launch
+  · by_cases path : n < 18
+    · have start : n ≤ 8 → n = 8 := by omega
+      have ends : n ≤ 18 := by omega
+      have endsNext : n + 1 ≤ 18 := by omega
+      have beyond : ¬ n + 1 ≤ 8 := by omega
+      have nextIndex : n + 1 - 8 = (n - 8) + 1 := by omega
+      have known := parentForkPrefix merge bad (n - 8) (by omega)
+      by_cases firstStep : n = 8
+      · subst n
+        exact known
+      · have beyondHere : ¬ n ≤ 8 := fun before => firstStep (start before)
+        simpa only [parentControlState, parentControlEvent, parentControlOwner, beyondHere, beyond, ends, endsNext,
+          launch, path, ite_false, ite_true, nextIndex] using known
+    · have exactIndex : n = 18 := by omega
+      subst n
+      cases bad
+      · exact ⟨(movedParentExactFork merge).2.2.2.1, rfl, Or.inr (Or.inl trivial)⟩
+      · exact ⟨(movedParentExactFork merge).2.2.2.2.2.1, rfl, Or.inr (Or.inl trivial)⟩
+
+#print axioms parentControlStep
 
 #print axioms parentForkPrefix
 #print axioms movedParentExactFork
