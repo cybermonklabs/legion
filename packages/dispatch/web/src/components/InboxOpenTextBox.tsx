@@ -30,7 +30,7 @@ export function InboxOpenTextBox({
   shows?: readonly string[];
 }): ReactNode {
   const key = shows === undefined ? undefined : [identifier, ...shows].join("\0");
-  const tags = { [INBOX_OPEN_TEXT_BOX_ATTRIBUTE]: "", elementtiming: identifier };
+  const tags = { [INBOX_OPEN_TEXT_BOX_ATTRIBUTE]: "" };
   return element === "div" ? (
     <div className={className} key={key} {...attributes} {...tags}>
       {children}

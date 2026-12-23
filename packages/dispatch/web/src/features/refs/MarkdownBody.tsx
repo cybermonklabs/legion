@@ -5,7 +5,6 @@ import { createPortal } from "react-dom";
 
 import type { DisplayTree } from "../../api/types";
 import { useNamedScrollers } from "../../components/scroll-box-names";
-import { INBOX_OPEN_PAINTED_HOLDERS } from "../../lib/inbox-open-end";
 import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { INBOX_OPEN_BODY_ATTRIBUTE } from "../../lib/timing-contract";
 import { ItemChip } from "./ItemChip";
@@ -62,27 +61,17 @@ export function markFirstTextBlock(root: HTMLElement, marker: string | null): vo
   }
 }
 
-export function tagHolders(built: Node, identifier: string | undefined): void {
-  if (identifier === undefined || !(built instanceof Element)) return;
-  if (built.matches(INBOX_OPEN_PAINTED_HOLDERS)) built.setAttribute("elementtiming", identifier);
-  for (const holder of built.querySelectorAll(INBOX_OPEN_PAINTED_HOLDERS)) {
-    holder.setAttribute("elementtiming", identifier);
-  }
-}
-
 const paintBlock: PaintMarkdown = (
   element,
   parsed,
   { serializer },
   taskComments,
   beforeAttach,
-  identifier
 ) => {
   const fragment = serializer.serializeFragment(drawnTree(parsed, taskComments).content);
   beforeAttach?.(fragment);
   element.replaceChildren(fragment);
   finishBlock(element);
-  for (const block of element.children) tagHolders(block, identifier);
 };
 
 function* appendNode(
@@ -95,13 +84,11 @@ function* appendNode(
   const toDOM = serializer.nodes[node.type.name];
   if (node.isTextblock || node.childCount <= 1 || toDOM === undefined) {
     const piece = serializer.serializeNode(node);
-    tagHolders(piece, identifier);
     parent.appendChild(piece);
     yield;
     return;
   }
   const { contentDOM, dom } = renderSpec(document, toDOM(node), null, node.attrs);
-  tagHolders(dom, identifier);
   let outermost: HTMLElement = dom;
   for (let at = node.marks.length - 1; at >= 0; at -= 1) {
     const mark = node.marks[at];
