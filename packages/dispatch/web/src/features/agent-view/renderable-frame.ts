@@ -89,21 +89,73 @@ function isSettings(frame: Record<string, unknown>): boolean {
   );
 }
 
-function toolCallFields(part: Record<string, unknown>): Partial<AgentStreamPart> {
-  const kind = readAgentStreamToolKind(part.kind);
-  const status = readAgentStreamToolStatus(part.status);
-  const view = readAgentStreamToolCallView(part.view);
-  const { title, startedAt } = part;
-  return {
-    ...(kind === undefined ? {} : { kind }),
-    ...(typeof title === "string" &&
-    title.length <= AGENT_STREAM_TOOL_LIMITS.lineChars + AGENT_STREAM_TRUNCATION_SUFFIX.length
-      ? { title }
-      : {}),
-    ...(status === undefined ? {} : { status }),
-    ...(typeof startedAt === "number" && Number.isFinite(startedAt) ? { startedAt } : {}),
-    ...(view === undefined ? {} : { view }),
-  } as Partial<AgentStreamPart>;
+type FieldReaders = readonly (readonly [string, (value: unknown) => unknown])[];
+
+function finiteNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+const CALL_FIELDS: FieldReaders = [
+  ["kind", readAgentStreamToolKind],
+  ["startedAt", finiteNumber],
+  ["status", readAgentStreamToolStatus],
+  [
+    "title",
+    (value) =>
+      typeof value === "string" &&
+      value.length <= AGENT_STREAM_TOOL_LIMITS.lineChars + AGENT_STREAM_TRUNCATION_SUFFIX.length
+        ? value
+        : undefined,
+  ],
+  ["view", readAgentStreamToolCallView],
+];
+
+const MESSAGE_FIELDS: FieldReaders = [
+  ["eventKind", readAgentStreamEventKind],
+  ["images", readAgentStreamImages],
+  ["imagesOmitted", readAgentStreamOmitted],
+  ["subagentIds", readAgentStreamSubagentIds],
+];
+
+const RESULT_FIELDS: FieldReaders = [
+  ["endedAt", finiteNumber],
+  ["images", readAgentStreamImages],
+  ["imagesOmitted", readAgentStreamOmitted],
+  ["status", readAgentStreamToolStatus],
+  ["view", readAgentStreamToolResultView],
+];
+
+/** How many of the fields `readers` names `fields` holds, or undefined where one of them would
+ *  read as something else or is held as undefined, so that a copy would differ. */
+function heldFields(fields: object, readers: FieldReaders): number | undefined {
+  let held = 0;
+  for (const [name, read] of readers) {
+    const value = (fields as Record<string, unknown>)[name];
+    if (value === undefined) {
+      if (Object.hasOwn(fields, name)) return undefined;
+    } else if (read(value) === value) {
+      held += 1;
+    } else {
+      return undefined;
+    }
+  }
+  return held;
+}
+
+function withReadFields<T extends object>(copy: T, fields: object, readers: FieldReaders): T {
+  for (const [name, read] of readers) {
+    const value = read((fields as Record<string, unknown>)[name]);
+    if (value !== undefined) (copy as Record<string, unknown>)[name] = value;
+  }
+  return copy;
+}
+
+function textPart(
+  fields: Record<string, unknown>,
+  text: string,
+  type: "text" | "reasoning"
+): AgentStreamPart {
+  return Object.keys(fields).length === 2 ? (fields as AgentStreamPart) : { text, type };
 }
 
 function renderablePart(
@@ -113,11 +165,11 @@ function renderablePart(
   if (typeof part !== "object" || part === null) return undefined;
   const fields = part as Record<string, unknown>;
   if (fields.type === "text") {
-    return typeof fields.text === "string" ? { text: fields.text, type: "text" } : undefined;
+    return typeof fields.text === "string" ? textPart(fields, fields.text, "text") : undefined;
   }
   if (role !== "assistant") return undefined;
   if (fields.type === "reasoning") {
-    return typeof fields.text === "string" ? { text: fields.text, type: "reasoning" } : undefined;
+    return typeof fields.text === "string" ? textPart(fields, fields.text, "reasoning") : undefined;
   }
   if (
     fields.type !== "tool-call" ||
@@ -127,13 +179,20 @@ function renderablePart(
   ) {
     return undefined;
   }
-  return {
-    argsText: fields.argsText,
-    toolCallId: fields.toolCallId,
-    toolName: fields.toolName,
-    type: "tool-call",
-    ...toolCallFields(fields),
-  } as AgentStreamPart;
+  const held = heldFields(fields, CALL_FIELDS);
+  if (held !== undefined && Object.keys(fields).length === 4 + held) {
+    return fields as AgentStreamPart;
+  }
+  return withReadFields<AgentStreamPart>(
+    {
+      argsText: fields.argsText,
+      toolCallId: fields.toolCallId,
+      toolName: fields.toolName,
+      type: "tool-call",
+    },
+    fields,
+    CALL_FIELDS
+  );
 }
 
 function renderableMessage(value: unknown): AgentStreamMessage | undefined {
@@ -149,26 +208,26 @@ function renderableMessage(value: unknown): AgentStreamMessage | undefined {
     return undefined;
   }
   if (!Array.isArray(message.parts)) return undefined;
-  const parts = message.parts.flatMap((part) => renderablePart(part, message.role) ?? []);
+  let parts: AgentStreamPart[] | undefined;
+  for (const [index, part] of message.parts.entries()) {
+    const read = renderablePart(part, message.role);
+    if (parts === undefined && read === part && read !== undefined) continue;
+    parts ??= message.parts.slice(0, index);
+    if (read !== undefined) parts.push(read);
+  }
+  if (parts === undefined && heldFields(message, MESSAGE_FIELDS) !== undefined) return message;
   const {
-    eventKind: kind,
+    eventKind: _kind,
     images: _images,
-    imagesOmitted: omitted,
-    subagentIds: ids,
+    imagesOmitted: _omitted,
+    subagentIds: _ids,
     ...rest
   } = message;
-  const images = readAgentStreamImages(message.images);
-  const imagesOmitted = readAgentStreamOmitted(omitted);
-  const eventKind = readAgentStreamEventKind(kind);
-  const subagentIds = readAgentStreamSubagentIds(ids);
-  return {
-    ...rest,
-    parts,
-    ...(images === undefined ? {} : { images }),
-    ...(imagesOmitted === undefined ? {} : { imagesOmitted }),
-    ...(eventKind === undefined ? {} : { eventKind }),
-    ...(subagentIds === undefined ? {} : { subagentIds }),
-  };
+  return withReadFields<AgentStreamMessage>(
+    { ...rest, parts: parts ?? message.parts },
+    message,
+    MESSAGE_FIELDS
+  );
 }
 
 function renderableResult(value: unknown): AgentStreamToolResult | undefined {
@@ -182,25 +241,25 @@ function renderableResult(value: unknown): AgentStreamToolResult | undefined {
   ) {
     return undefined;
   }
-  const status = readAgentStreamToolStatus(result.status);
-  const view = readAgentStreamToolResultView(result.view);
-  const images = readAgentStreamImages(result.images);
-  const imagesOmitted = readAgentStreamOmitted(result.imagesOmitted);
-  const { endedAt } = result;
-  return {
-    at: result.at,
-    isError: result.isError === true,
-    output: result.output,
-    toolCallId: result.toolCallId,
-    toolName: result.toolName,
-    ...(status === undefined ? {} : { status }),
-    ...(typeof endedAt === "number" && Number.isFinite(endedAt) ? { endedAt } : {}),
-    ...(view === undefined ? {} : { view }),
-    ...(images === undefined ? {} : { images }),
-    ...(imagesOmitted === undefined ? {} : { imagesOmitted }),
-  };
+  const held = typeof result.isError === "boolean" ? heldFields(result, RESULT_FIELDS) : undefined;
+  if (held !== undefined && Object.keys(result).length === 5 + held) {
+    return value as AgentStreamToolResult;
+  }
+  return withReadFields<AgentStreamToolResult>(
+    {
+      at: result.at,
+      isError: result.isError === true,
+      output: result.output,
+      toolCallId: result.toolCallId,
+      toolName: result.toolName,
+    },
+    result,
+    RESULT_FIELDS
+  );
 }
 
+/** A frame reading drops nothing from comes back as given, so a frame read again costs no copy and
+ *  keeps the identity the view's caches key on. */
 export function readRenderableFrame(value: unknown): RenderableFrame | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const frame = value as AgentStreamFrame;
@@ -222,7 +281,8 @@ export function readRenderableFrame(value: unknown): RenderableFrame | undefined
       return isAgentStreamTurnFrame(frame) ? frame : undefined;
     case "tool-result": {
       const result = renderableResult(frame.result);
-      return result === undefined ? undefined : { ...frame, result };
+      if (result === undefined) return undefined;
+      return result === frame.result ? frame : { ...frame, result };
     }
     case "commands":
       return Array.isArray(frame.commands) &&
@@ -267,7 +327,8 @@ export function readRenderableFrame(value: unknown): RenderableFrame | undefined
     }
     case "message": {
       const message = renderableMessage(frame.message);
-      return message === undefined ? undefined : { ...frame, message };
+      if (message === undefined) return undefined;
+      return message === frame.message ? frame : { ...frame, message };
     }
     default:
       return undefined;

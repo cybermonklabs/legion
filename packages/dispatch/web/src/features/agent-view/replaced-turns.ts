@@ -7,30 +7,12 @@ import {
   readTranscriptKey,
   withoutTurns,
 } from "./conversation";
-import { readRenderableFrame } from "./renderable-frame";
 
 export interface CarriedTurns {
   readonly ids: ReadonlySet<string>;
   readonly from: number;
   readonly to: number;
   readonly lowest: number;
-}
-
-export function carriedTurns(frames: readonly unknown[]): CarriedTurns | undefined {
-  let from = Number.POSITIVE_INFINITY;
-  let to = Number.NEGATIVE_INFINITY;
-  let lowest = Number.POSITIVE_INFINITY;
-  const ids = new Set<string>();
-  for (const value of frames) {
-    const frame = readRenderableFrame(value);
-    if (frame?.kind !== "message" && frame?.kind !== "tool-result") continue;
-    lowest = Math.min(lowest, frame.seq);
-    if (frame.kind !== "message") continue;
-    ids.add(frame.message.id);
-    from = Math.min(from, frame.message.at);
-    to = Math.max(to, frame.message.at);
-  }
-  return ids.size === 0 ? undefined : { from, ids, lowest, to };
 }
 
 export function appliedBelow(conversation: AgentConversation, lowest: number): boolean {

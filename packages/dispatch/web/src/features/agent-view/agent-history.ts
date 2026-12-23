@@ -11,7 +11,7 @@ import {
   transcriptKey,
 } from "./conversation";
 import { readRenderableFrame } from "./renderable-frame";
-import { appliedBelow, carriedTurns, replacedTurns, withoutReplaced } from "./replaced-turns";
+import { appliedBelow, type CarriedTurns, replacedTurns, withoutReplaced } from "./replaced-turns";
 
 interface GapBounds {
   readonly older: AgentStreamMessage;
@@ -183,6 +183,7 @@ interface RecordCoverage {
   readonly lastResultAt: number | undefined;
   readonly first: string | undefined;
   readonly links: RecordEdges | undefined;
+  readonly carried: CarriedTurns | undefined;
 }
 
 export function recordCoverage(
@@ -198,16 +199,28 @@ export function recordCoverage(
   let newest: AgentStreamMessage | undefined;
   let ids: Set<string> | undefined;
   let lastResultAt: number | undefined;
+  let carriedIds: Set<string> | undefined;
+  let from = Number.POSITIVE_INFINITY;
+  let to = Number.NEGATIVE_INFINITY;
+  let lowest = Number.POSITIVE_INFINITY;
   for (const value of frames) {
-    const kind = typeof value === "object" && value !== null && "kind" in value && value.kind;
-    if (AGENT_STREAM_STATE_FRAMES.some((state) => state === kind)) continue;
     const frame = readRenderableFrame(value);
     if (frame === undefined) {
+      const kind = typeof value === "object" && value !== null && "kind" in value && value.kind;
+      if (AGENT_STREAM_STATE_FRAMES.some((state) => state === kind)) continue;
       complete = false;
       previous = undefined;
       continue;
     }
     if (frame.kind !== "message" && frame.kind !== "tool-result") continue;
+    lowest = Math.min(lowest, frame.seq);
+    if (frame.kind === "message") {
+      const { at, id } = frame.message;
+      carriedIds ??= new Set();
+      carriedIds.add(id);
+      from = Math.min(from, at);
+      to = Math.max(to, at);
+    }
     if (frame.seq <= 0) {
       complete = false;
       previous = undefined;
@@ -242,6 +255,7 @@ export function recordCoverage(
     links[following] = previous;
   }
   return {
+    carried: carriedIds === undefined ? undefined : { from, ids: carriedIds, lowest, to },
     first: complete ? first : undefined,
     lastResultAt,
     links: links ?? held,
@@ -651,7 +665,7 @@ export function acceptHistoryReplay(
     boundary === undefined ? previous.conversation : conversation
   );
   const open = withoutProvenGaps(anchored.gaps, records.links);
-  const carried = carriedTurns(frames);
+  const { carried } = records;
   const replacedBelow =
     carried !== undefined && appliedBelow(previous.conversation, carried.lowest)
       ? carried.lowest

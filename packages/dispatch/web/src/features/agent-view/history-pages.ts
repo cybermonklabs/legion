@@ -23,7 +23,7 @@ import {
   withRecordAfter,
 } from "./agent-history";
 import { compareMessages, mergeHistory, readTranscriptKey } from "./conversation";
-import { carriedTurns, replacedTurns, withoutReplaced } from "./replaced-turns";
+import { replacedTurns, withoutReplaced } from "./replaced-turns";
 
 export type HistoryPageRead =
   | { readonly kind: "top"; readonly cursor: PageableTop }
@@ -281,7 +281,7 @@ export function acceptHistoryPage(
       top = topAt("page", next, replay);
     }
   }
-  const carried = carriedTurns(frames);
+  const { carried } = records;
   const { replacedBelow } = history;
   return withoutReplaced(
     {
