@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -71,8 +70,8 @@ func useBaselineHistory(history, scratch string) error {
 		return err
 	}
 	embeddedHistoryRepo = filepath.Join(scratch, "repo")
-	proxy := url.URL{Scheme: "file", Path: filepath.Join(history, "goproxy")}
-	return os.Setenv("GOPROXY", proxy.String())
+	embeddedHistoryDrivers = history
+	return nil
 }
 
 func testServer(t *testing.T) string {

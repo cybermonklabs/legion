@@ -1,39 +1,49 @@
-"""Fetch the baseline proof's pinned Git history and prepare its offline Go module proxy."""
+"""Load pinned proof inputs, then build both historical drivers without network access."""
 
-def _baseline_history_impl(ctx):
-    sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
-    fixture = ctx.actions.declare_directory(ctx.label.name)
-    git = ctx.attr._git[DefaultInfo]
-    ctx.actions.run_shell(
-        command = "exec /bin/bash \"$@\"",
-        arguments = [
-            ctx.file._script.path,
-            ctx.file._git.path,
-            sdk.go.path,
-            ctx.file._downloader.path,
-            ctx.file._pinned.path,
-            fixture.path,
-            ctx.attr.main,
-            str(ctx.attr.depth),
-            ctx.attr.source,
-            ctx.attr.source_sha256,
-            ctx.attr.release,
-            ctx.attr.release_sha256,
-        ],
-        inputs = depset(
-            [ctx.file._script, ctx.file._git, ctx.file._downloader, ctx.file._pinned, sdk.go, sdk.root_file, sdk.package_list],
-            transitive = [git.default_runfiles.files, sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
-        ),
-        outputs = [fixture],
-        env = {"PATH": "/usr/bin:/bin"},
-        execution_requirements = {"requires-network": "1"},
-        mnemonic = "BaselineHistory",
-        progress_message = "Fetching the pinned Git history and Go modules for %{label}",
-    )
-    return [DefaultInfo(files = depset([fixture]), runfiles = ctx.runfiles([fixture]))]
+load("@go_host_compatible_sdk_label//:defs.bzl", "HOST_COMPATIBLE_SDK")
 
-baseline_history = rule(
-    implementation = _baseline_history_impl,
+def _baseline_history_repository_impl(rctx):
+    arch = rctx.os.arch
+    if rctx.os.name != "linux" or arch not in ("amd64", "x86_64", "aarch64", "arm64"):
+        fail("baseline history loading needs Linux on x86_64 or aarch64, got %s %s" % (rctx.os.name, arch))
+    git = rctx.path(rctx.attr._git_arm64 if arch in ("aarch64", "arm64") else rctx.attr._git_amd64)
+    sdk = rctx.path(rctx.attr._sdk_root).dirname
+    rctx.watch(rctx.path(rctx.attr._git_lock))
+    environment = {key: None for key in rctx.os.environ if key.startswith("GIT_")}
+    environment.update({"BASH_ENV": None, "LC_ALL": "C", "PATH": "/usr/bin:/bin", "TAR_OPTIONS": None})
+    result = rctx.execute([
+        "bash",
+        rctx.path(rctx.attr._fetch),
+        git,
+        sdk.get_child("bin", "go"),
+        rctx.path(rctx.attr._downloader),
+        rctx.path(rctx.attr._pinned),
+        rctx.path("."),
+        rctx.attr.main,
+        str(rctx.attr.depth),
+        rctx.attr.source,
+        rctx.attr.source_sha256,
+        rctx.attr.release,
+        rctx.attr.release_sha256,
+    ], environment = environment)
+    if result.return_code:
+        fail("baseline history loading: %s%s" % (result.stdout, result.stderr))
+    rctx.file("BUILD.bazel", """\
+load("@@//packages/envoy/internal/dispatch/store/cmd/baseline:history_fixture.bzl", "baseline_history")
+
+baseline_history(
+    name = "fixture",
+    proxy = glob(["goproxy/**"], allow_empty = False),
+    release = %r,
+    repo = "repo.tar",
+    source = %r,
+    visibility = ["//visibility:public"],
+)
+""" % (rctx.attr.release, rctx.attr.source), executable = False)
+    return rctx.repo_metadata(reproducible = True)
+
+baseline_history_repository = repository_rule(
+    implementation = _baseline_history_repository_impl,
     attrs = {
         "depth": attr.int(mandatory = True),
         "main": attr.string(mandatory = True),
@@ -42,9 +52,91 @@ baseline_history = rule(
         "source": attr.string(mandatory = True),
         "source_sha256": attr.string(mandatory = True),
         "_downloader": attr.label(default = Label("//bazel/go:module-proxy.sh"), allow_single_file = True),
-        "_git": attr.label(default = Label("//bazel/tools:git"), allow_single_file = True, cfg = "exec"),
+        "_fetch": attr.label(default = Label(":history-fixture.sh"), allow_single_file = True),
+        "_git_amd64": attr.label(default = Label("@alpine_tools_linux_amd64//:bin/git"), allow_single_file = True),
+        "_git_arm64": attr.label(default = Label("@alpine_tools_linux_arm64//:bin/git"), allow_single_file = True),
+        "_git_lock": attr.label(default = Label("//bazel/tools:alpine-tools.lock.json"), allow_single_file = True),
         "_pinned": attr.label(default = Label("//bazel/tools:go-module-pinned.sh"), allow_single_file = True),
-        "_script": attr.label(default = Label(":history-fixture.sh"), allow_single_file = True),
+        "_sdk_root": attr.label(default = HOST_COMPATIBLE_SDK.same_package_label("ROOT"), allow_single_file = True),
+    },
+)
+
+_BUILD = """\
+set -euo pipefail
+git=$PWD/$1 tar=$PWD/$2 go=$PWD/$3 goroot=$PWD/$4 archive=$PWD/$5 out=$PWD/$6
+source_commit=$7 source_main=$PWD/$8 release_commit=$9 release_main=$PWD/${10}
+work=$(mktemp -d)
+trap 'chmod -R u+w -- "$work" && rm -rf -- "$work"' EXIT
+mkdir -p "$out" "$work/home"
+"$tar" -xf "$archive" -C "$work"
+cp -- "$archive" "$out/repo.tar"
+
+export HOME="$work/home" GOROOT="$goroot" GOCACHE="$work/cache" GOMODCACHE="$work/mod" \\
+  GOPATH="$work/path" GOENV=off GOFLAGS=-modcacherw GOWORK=off GOTOOLCHAIN=local \\
+  GOPROXY="file://${archive%/*}/goproxy" GOSUMDB=off
+driver=internal/dispatch/store/cmd/baselinedriver
+build() (
+  local kind=$1 commit=$2 main=$3 tree="$work/$1"
+  mkdir -p "$tree"
+  "$git" -C "$work/repo" -c tar.umask=0002 archive --format=tar "$commit" -- packages/envoy |
+    "$tar" -xf - -C "$tree" --strip-components=2
+  cd "$tree"
+  mkdir -p "$driver"
+  cp -- "$main" "$driver/main.go"
+  "$go" build -trimpath -o "$out/$kind-driver-$commit" "./$driver"
+)
+build source "$source_commit" "$source_main"
+build release "$release_commit" "$release_main"
+"""
+
+def _baseline_history_impl(ctx):
+    toolchain = ctx.toolchains["@rules_go//go:toolchain"]
+    sdk = toolchain.sdk
+    fixture = ctx.actions.declare_directory(ctx.label.name)
+    git = ctx.attr._git[DefaultInfo]
+    ctx.actions.run_shell(
+        command = _BUILD,
+        arguments = [
+            ctx.file._git.path,
+            ctx.executable._tar.path,
+            sdk.go.path,
+            sdk.root_file.dirname,
+            ctx.file.repo.path,
+            fixture.path,
+            ctx.attr.source,
+            ctx.file._source_driver.path,
+            ctx.attr.release,
+            ctx.file._release_driver.path,
+        ],
+        inputs = depset(
+            ctx.files.proxy + [ctx.file.repo, ctx.file._git, ctx.file._source_driver, ctx.file._release_driver, sdk.root_file, sdk.package_list],
+            transitive = [git.default_runfiles.files, sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
+        ),
+        tools = [ctx.attr._tar[DefaultInfo].files_to_run, sdk.go],
+        outputs = [fixture],
+        env = {
+            "CGO_ENABLED": "0",
+            "GOARCH": toolchain.default_goarch,
+            "GOOS": toolchain.default_goos,
+            "PATH": "/usr/bin:/bin",
+        },
+        execution_requirements = {"block-network": "1"},
+        mnemonic = "BaselineHistory",
+        progress_message = "Building the historical baseline proof drivers for %{label}",
+    )
+    return [DefaultInfo(files = depset([fixture]), runfiles = ctx.runfiles([fixture]))]
+
+baseline_history = rule(
+    implementation = _baseline_history_impl,
+    attrs = {
+        "proxy": attr.label_list(allow_files = True, mandatory = True),
+        "release": attr.string(mandatory = True),
+        "repo": attr.label(allow_single_file = [".tar"], mandatory = True),
+        "source": attr.string(mandatory = True),
+        "_git": attr.label(default = Label("//bazel/tools:git"), allow_single_file = True, cfg = "exec"),
+        "_release_driver": attr.label(default = Label(":release-driver.go.txt"), allow_single_file = True),
+        "_source_driver": attr.label(default = Label(":source-driver.go.txt"), allow_single_file = True),
+        "_tar": attr.label(default = Label("@tar//:tar"), executable = True, cfg = "exec"),
     },
     toolchains = ["@rules_go//go:toolchain"],
 )

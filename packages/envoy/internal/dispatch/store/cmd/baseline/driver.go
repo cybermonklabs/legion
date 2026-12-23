@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,86 +31,12 @@ const driverPath = "packages/envoy/internal/dispatch/store/cmd/baselinedriver"
 // driverMain is the driver's one file: it migrates, with the runner of the commit it is built
 // from, the database whose URL is the first line of its standard input, which keeps the URL out of
 // the process's arguments. It calls only store.Open and Migrate, which every release has.
-const driverMain = `// Command baselinedriver migrates, with this commit's runner, the database whose URL is the first
-// line of its standard input.
-package main
+//
+//go:embed release-driver.go.txt
+var driverMain string
 
-import (
-	"bufio"
-	"context"
-	"fmt"
-	"os"
-	"strings"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-)
-
-func main() {
-	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "baselinedriver: read the database's URL from standard input:", err)
-		os.Exit(2)
-	}
-	ctx := context.Background()
-	database, err := store.Open(ctx, strings.TrimSuffix(line, "\n"))
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "baselinedriver:", err)
-		os.Exit(1)
-	}
-	if err := database.Migrate(ctx); err != nil {
-		fmt.Fprintln(os.Stderr, "baselinedriver:", err)
-		os.Exit(1)
-	}
-}
-`
-
-const sourceDriverMain = `package main
-
-import (
-	"bufio"
-	"context"
-	"encoding/json"
-	"fmt"
-	"os"
-	"strings"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-)
-
-func main() {
-	if len(os.Args) == 2 && os.Args[1] == "--applied-texts" {
-		set, err := store.EmbeddedMigrations()
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "baselinedriver:", err)
-			os.Exit(1)
-		}
-		applied := make(map[int]string, len(set))
-		for _, m := range set {
-			applied[m.Version] = m.AppliedChecksum()
-		}
-		if err := json.NewEncoder(os.Stdout).Encode(applied); err != nil {
-			fmt.Fprintln(os.Stderr, "baselinedriver:", err)
-			os.Exit(1)
-		}
-		return
-	}
-	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "baselinedriver: read the database's URL from standard input:", err)
-		os.Exit(2)
-	}
-	ctx := context.Background()
-	database, err := store.Open(ctx, strings.TrimSuffix(line, "\n"))
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "baselinedriver:", err)
-		os.Exit(1)
-	}
-	if err := database.Migrate(ctx); err != nil {
-		fmt.Fprintln(os.Stderr, "baselinedriver:", err)
-		os.Exit(1)
-	}
-}
-`
+//go:embed source-driver.go.txt
+var sourceDriverMain string
 
 // A test can cut several sets at once, but its child Go builds share the pod's memory.
 var driverBuildMu sync.Mutex
@@ -120,14 +47,14 @@ var driverBuildMu sync.Mutex
 // and changes no ref. Go selects the needed toolchain and builds with the historical module's
 // dependencies, with no workspace. The archive is removed once the binary is built.
 func buildDriver(ctx context.Context, repo, commit, dir string) (string, error) {
-	return buildDriverMain(ctx, repo, commit, dir, driverMain, "auto")
+	return buildDriverMain(ctx, repo, commit, dir, driverMain)
 }
 
 func buildSourceDriver(ctx context.Context, repo, commit, dir string) (string, error) {
-	return buildDriverMain(ctx, repo, commit, dir, sourceDriverMain, "auto")
+	return buildDriverMain(ctx, repo, commit, dir, sourceDriverMain)
 }
 
-func buildDriverMain(ctx context.Context, repo, commit, dir, main, toolchain string) (string, error) {
+func buildDriverMain(ctx context.Context, repo, commit, dir, main string) (string, error) {
 	driverBuildMu.Lock()
 	defer driverBuildMu.Unlock()
 	src := filepath.Join(dir, "src")
@@ -145,10 +72,7 @@ func buildDriverMain(ctx context.Context, repo, commit, dir, main, toolchain str
 	binary := filepath.Join(dir, "baselinedriver")
 	build := exec.CommandContext(ctx, "go", "build", "-o", binary, "./"+strings.TrimPrefix(driverPath, "packages/envoy/"))
 	build.Dir = filepath.Join(src, "packages", "envoy")
-	if toolchain == "" {
-		toolchain = "auto"
-	}
-	build.Env = append(build.Environ(), "GOTOOLCHAIN="+toolchain, "GOWORK=off")
+	build.Env = append(build.Environ(), "GOTOOLCHAIN=auto", "GOWORK=off")
 	if out, err := build.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("go build of the driver of %s: %w\n%s", commit, err, out)
 	}
