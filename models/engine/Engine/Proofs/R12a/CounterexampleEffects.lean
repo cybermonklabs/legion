@@ -19,18 +19,23 @@ theorem staleEpisodeBreaksReleaseSafety {rules : Rules} {r : Runner rules} {n cu
   have episode := Fleet.Release.active.inj (releasing.symm.trans (safe.1 n stale finished).1)
   omega
 
+private theorem registeredOfPersonCase {rules : Rules} {r : Runner rules} {n} {w : EscalationKey × Nat}
+    (atWait : PersonCase r n w false) : RegisteredWait (r.state n) w.1 w.2 := by
+  obtain ⟨ask, found, same, intended, accepted, _, current⟩ := atWait.1
+  exact ⟨ask, found, same, intended, accepted, current⟩
+
 theorem unsolicitedReplacementBreaksPersonWait {rules : Rules} {r : Runner rules} {b : Boundary}
     {n : Nat} {w : EscalationKey × Nat} (atWait : PersonCase r n w false)
     (replacement : ∃ id, Seen r n (.start w.1 id)) : ¬ r9B r b := by
   intro noStrand
-  exact (noStrand.2.1 n w.1 w.2 atWait.1 atWait.2.2 atWait.2.1).1 replacement
+  exact (noStrand.2.1 n w.1 w.2 (registeredOfPersonCase atWait) atWait.2.2 atWait.2.1).1 replacement
 
 theorem removedSlotBreaksPersonWait {rules : Rules} {r : Runner rules} {b : Boundary}
     {n : Nat} {w : EscalationKey × Nat} (atWait : PersonCase r n w false)
     (current : (timed (r.state (n + 1))).current w.1)
     (released : ¬ (fleet (r.state (n + 1))).hasAdmittedSlot w.1) : ¬ r9B r b := by
   intro noStrand
-  exact released ((noStrand.2.1 n w.1 w.2 atWait.1 atWait.2.2 atWait.2.1).2.2.1 current).1
+  exact released ((noStrand.2.1 n w.1 w.2 (registeredOfPersonCase atWait) atWait.2.2 atWait.2.1).2.2.1 current).1
 
 theorem unreservedTurnBreaksDirectWorking {rules : Rules} {r : Runner rules} {b : Boundary}
     {n : Nat} {w : EscalationKey × SessionId} (turn : FirstArchitectTurn r n w)
