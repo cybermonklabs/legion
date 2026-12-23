@@ -51,6 +51,8 @@ private theorem onlyTimedGap {s t : RuleRunner.State} {part label event}
       (have absent : s.gap = none := by assumption
        cases found.symm.trans absent)
   · cases move
+    case gapDropChildFailureDuty =>
+      cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
     cases ‹GapControls.Step _ _ _ _ _›
     assumption
 
@@ -168,9 +170,9 @@ private theorem noWorkExchange {f : TimedFleet.State} {part : Part} {e : WorkAct
     | deliver report =>
       obtain ⟨reportRow, x, present, _⟩ := ‹(DispatchDuty.deliver report).effect.ready _›
       cases (quiet.noReport report).symm.trans present
-    | commit issue key =>
-      obtain ⟨d, obligation, x, authored, record, present, _⟩ := ‹(DispatchDuty.commit issue key).effect.ready _›
-      cases (quiet.noObligation d).symm.trans present
+    | commit obligation decision =>
+      obtain ⟨owed, _, _, present, _⟩ := ‹(DispatchDuty.commit obligation decision).effect.ready _›
+      cases (quiet.noObligation obligation).symm.trans present
   all_goals exact vacant (quiet.noWorkRequest _) (by assumption)
 
 private theorem noTimedMove {s t : TimedFleet.State} {part : Part} {e : TimedFleet.Event}

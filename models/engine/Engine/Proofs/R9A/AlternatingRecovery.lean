@@ -1337,6 +1337,12 @@ theorem alternatingScopedServices (merge : OpaqueMerge.State) {selects}
     obtain ⟨_, _, _, _, _, draining, _⟩ := allowed
     obtain ⟨_, active⟩ := facts.noDraining i
     cases active.symm.trans draining
+  | rejectDecision obligation decision =>
+    obtain ⟨guard, _⟩ := selected
+    obtain ⟨owed, row, known, _⟩ := guard.1
+    change (fleet s).engine.world.dispatch.obligations obligation = some owed at known
+    rw [facts.sameFleet] at known
+    cases known
 
 theorem alternatingReleaseOperator (merge : OpaqueMerge.State) :
     ReleaseOperatorService (alternatingSettledTail merge) := by
