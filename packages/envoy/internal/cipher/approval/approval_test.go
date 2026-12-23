@@ -619,9 +619,16 @@ func TestMarkupRendersInert(t *testing.T) {
 	r := newRig(t)
 	reason := `<script>alert("reason")</script><b>bold</b> & more`
 	runtimeID := `<img/src=x/onerror=alert(1)>`
-	claim := `<i>claimed</i>`
-	enrollmentID, key := r.enroll(t, "ben-box", runtimeID, `<em>enrolled</em>`)
-	p := r.request(t, enrollmentID, key, reason, nil, claim, "TEST_SECRET")
+	const claim, enrolled = `<i>claimed</i>`, `<em>enrolled</em>`
+	enrollmentID, key := r.enroll(t, "ben-box", runtimeID, "ben-markup")
+	p := r.request(t, enrollmentID, key, reason, nil, "ben-claim", "TEST_SECRET")
+	// Existing rows can contain names the writers now refuse. The page still renders those as text.
+	if _, err := r.st.Pool.Exec(t.Context(), `update enrollments set session_id = $1 where id = $2`, enrolled, enrollmentID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.st.Pool.Exec(t.Context(), `update requests set session_id = $1 where id = $2`, claim, p.requestID); err != nil {
+		t.Fatal(err)
+	}
 	b := r.browser(t)
 	b.SignIn(t, p.recordID, person(ada))
 	res := b.Page(t, p.recordID)
@@ -631,7 +638,7 @@ func TestMarkupRendersInert(t *testing.T) {
 		}
 	}
 	got := pageText(t, res.Body)
-	for _, want := range []string{reason, runtimeID, claim, `<em>enrolled</em>`} {
+	for _, want := range []string{reason, runtimeID, claim, enrolled} {
 		if !strings.Contains(got, want) {
 			t.Errorf("the page does not print %q as text:\n%s", want, got)
 		}

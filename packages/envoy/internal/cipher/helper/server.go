@@ -241,7 +241,7 @@ func (s *Server) handle(ctx context.Context, conn *net.UnixConn) {
 	case "sign":
 		resp = s.sign(peer, pid, req.Method, req.URL)
 	case "sign-request":
-		resp = s.signRequest(peer, pid, req.Secrets, req.Reason, req.LifetimeSeconds, req.Locations)
+		resp = s.signRequest(peer, pid, req)
 	case "sign-launcher":
 		resp = s.signLauncher(peer, pid, req.Method, req.URL)
 	case "unregister":
@@ -889,8 +889,8 @@ func (s *Server) sign(peer *Peer, pid int, method, url string) Response {
 // audience is always s.Broker.URL, never a value the peer supplies: a request object's aud claim
 // must be the broker's own public URL for the broker to accept it, and there is no reason to trust
 // an untrusted local peer's opinion of that value over the helper's own configuration.
-func (s *Server) signRequest(peer *Peer, pid int, names []string, reason string, lifetimeSeconds *int, locations []string) Response {
-	if len(names) == 0 {
+func (s *Server) signRequest(peer *Peer, pid int, req Request) Response {
+	if len(req.Secrets) == 0 {
 		peer.Close()
 		return Response{Code: CodeBadRequest, Error: "sign-request needs at least one secret name"}
 	}
@@ -901,7 +901,7 @@ func (s *Server) signRequest(peer *Peer, pid int, names []string, reason string,
 	if st := sess.snapshot(); st.EnrollmentID == "" {
 		return s.notEnrolled(st)
 	}
-	compact, err := record.Sign(sess.identity().Key, s.Broker.URL.Raw(), record.SecretDetails(names, locations), reason, "", lifetimeSeconds, time.Now())
+	compact, err := record.SignAgentRequest(sess.identity().Key, s.Broker.URL.Raw(), req.Secrets, req.Reason, req.LifetimeSeconds, req.Locations, time.Now(), req.SessionLabel)
 	if err != nil {
 		return Response{Code: CodeSign, Error: err.Error()}
 	}

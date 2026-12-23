@@ -226,6 +226,30 @@ func TestGrantLogLineAndTheRoutesEventSayTheSameThing(t *testing.T) {
 	}
 }
 
+// TestTheGrantLogLineShowsAnUnusableStoredSessionNameEscaped: an enrollment holding a session name
+// with U+202E, stored past every writer as a row from before the refusals would be, makes a
+// request the policy grants at once. Its request.created line names the session Go-quoted in ASCII
+// and never the raw character; the route's read of the audit row keeps the name as stored.
+func TestTheGrantLogLineShowsAnUnusableStoredSessionNameEscaped(t *testing.T) {
+	t.Parallel()
+	const name = "session\u202eb"
+	capture, m, enr, key, _ := newGrantLogFixture(t, name)
+	ctx := context.Background()
+	since := time.Now().Add(-time.Hour)
+	automatic, err := m.Create(ctx, enr, signRequest(t, m, key, "read the ledger", "AUTO_TOKEN"), "")
+	if err != nil || automatic.State != "granted" {
+		t.Fatalf("Create(AUTO_TOKEN) = %+v, %v; want granted", automatic, err)
+	}
+	line := lineFor(t, loggedLines(t, capture, store.GrantLogMessage), "request.created", automatic.ID)
+	session, ok := line.attrs["session"].(store.GrantLogSession)
+	if !ok || session.SessionID != `"session\u202eb"` {
+		t.Errorf("the request.created line names the session %#v, want %q", line.attrs["session"], `"session\u202eb"`)
+	}
+	if got := eventFor(t, readGrantLog(t, m, since), "request.created", automatic.ID).Session.SessionID; got != name {
+		t.Errorf("the route's read names the session %q, want the stored %q", got, name)
+	}
+}
+
 // loggedKind reports whether an audit row of that kind is one the broker logs a grant-log line
 // for: a request decision and a grant's end, never a release (grant.used) and never an
 // enrollment's own row.

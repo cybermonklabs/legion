@@ -1329,7 +1329,7 @@ func TestCreateRequestWithAnotherLifetimeWhilePendingIs409RequestPending(t *test
 // TestCreateRequestWithInvalidSessionIDIs400SessionIDInput pins, over real HTTP, that a
 // session_id override that is too long is refused 400 SESSION_ID_INPUT at record time
 // (LEGION-587's hardening). requests.TestCreateRefusesAnInvalidSessionID (machine_test.go)
-// already exercises Machine.Create's validSessionID bound directly (too-long, whitespace,
+// already exercises Machine.Create's ValidSessionID bound directly (too-long, whitespace,
 // control-character, and the exact-128 boundary); this pins the same bound at the HTTP handler
 // boundary, the way UNKNOWN_SECRET and MIXED_APPROVERS are already covered above.
 func TestCreateRequestWithInvalidSessionIDIs400SessionIDInput(t *testing.T) {
@@ -1879,8 +1879,9 @@ func TestCancelNamesTheSessionThatMadeTheRequest(t *testing.T) {
 		t.Fatalf("session B's cancel = %d %s, want 403 NOT_YOURS", status, body)
 	}
 	status, body = ts.session(t, key, enrollment, http.MethodPost, path, map[string]string{"session_id": "invalid session"})
-	if status != http.StatusBadRequest || decode[wireError](t, body).Code != "SESSION_ID_INPUT" {
-		t.Fatalf("invalid session on shared enrollment: cancel = %d %s, want 400 SESSION_ID_INPUT", status, body)
+	if refusal := decode[wireError](t, body); status != http.StatusBadRequest || refusal.Code != "SESSION_ID_INPUT" ||
+		!strings.Contains(string(body), "no whitespace or control character") || strings.Contains(string(body), "pod/") {
+		t.Fatalf("invalid session on shared enrollment: cancel = %d %s, want 400 SESSION_ID_INPUT describing the action rule", status, body)
 	}
 	status, body = ts.session(t, key, enrollment, http.MethodPost, path, map[string]string{"session_id": "session-a"})
 	if status != http.StatusOK || decode[stateBody](t, body).State != "cancelled" {
@@ -2004,8 +2005,9 @@ func TestGrantRevokeNamesTheSessionThatRequestedIt(t *testing.T) {
 		t.Fatalf("session B's revoke = %d %s, want 403 NOT_YOURS", status, body)
 	}
 	status, body = ts.session(t, key, enrollment, http.MethodPost, path, map[string]string{"session_id": "invalid session"})
-	if status != http.StatusBadRequest || decode[wireError](t, body).Code != "SESSION_ID_INPUT" {
-		t.Fatalf("invalid session on shared enrollment: revoke = %d %s, want 400 SESSION_ID_INPUT", status, body)
+	if refusal := decode[wireError](t, body); status != http.StatusBadRequest || refusal.Code != "SESSION_ID_INPUT" ||
+		!strings.Contains(string(body), "no whitespace or control character") || strings.Contains(string(body), "pod/") {
+		t.Fatalf("invalid session on shared enrollment: revoke = %d %s, want 400 SESSION_ID_INPUT describing the action rule", status, body)
 	}
 	status, body = ts.session(t, key, enrollment, http.MethodPost, path, map[string]string{"session_id": "session-a"})
 	if status != http.StatusOK {

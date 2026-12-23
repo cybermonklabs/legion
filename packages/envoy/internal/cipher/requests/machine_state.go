@@ -119,6 +119,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
@@ -200,10 +201,14 @@ var (
 	// name instead.
 	ErrTargetRepositoriesRefused = fmt.Errorf("%w: a token minted ahead of the request cannot be cut to repositories", ErrTargetRefused)
 	// ErrSessionIDInvalid: the request's own session_id override (requests.session_id — an
-	// unsigned claim any enrolled process may send, never verified against a signature) is too
-	// long or carries a whitespace or control character, refused before it is ever stored or
-	// forwarded to Envoy's wake.
-	ErrSessionIDInvalid = errors.New("session id must be at most 128 characters with no whitespace or control character")
+	// unsigned claim any enrolled process may send, never verified against a signature) is longer
+	// than 128 characters or is a name the token exchange refuses (exchange.ValidSession: not
+	// printable, whitespace, '*' or '>', or the broker's person-pod prefix), refused before it is
+	// ever stored or forwarded to Envoy's wake. An unprintable character, such as the format
+	// character U+202E or U+200B, writes nothing visible and can change how a log viewer shows the
+	// name the refusal line records.
+	ErrSessionIDInvalid       = errors.New("session id must be at most 128 characters and usable as a session: " + exchange.SessionRule + ", and does not open " + oauthwire.PersonPodSessionPrefix)
+	ErrActionSessionIDInvalid = errors.New("session id must be at most 128 characters with no whitespace or control character")
 )
 
 // LifetimeBoundError is ErrGrantRequiresLifetime as Create refuses a request with it, at either
@@ -226,6 +231,7 @@ func (e *LifetimeBoundError) Unwrap() error { return e.err }
 // SessionRefusal names the pending request that overlaps the same session's ask.
 type SessionRefusal struct {
 	RequestID, SessionID string
+	SessionTitle         string
 	Reason               string
 	ThisSession          bool
 }
@@ -237,7 +243,11 @@ func (e *SessionRefusal) Error() string {
 	if e.SessionID == "" {
 		return words + fmt.Sprintf("; it is this session's request for %q: ask again once it is decided", e.Reason)
 	}
-	return words + fmt.Sprintf("; it is this session's request, made by session %s for %q: ask again once it is decided", e.SessionID, e.Reason)
+	session := DisplaySessionID(e.SessionID)
+	if e.SessionTitle != "" {
+		session += fmt.Sprintf(" (reported title %q)", e.SessionTitle)
+	}
+	return words + fmt.Sprintf("; it is this session's request, made by session %s for %q: ask again once it is decided", session, e.Reason)
 }
 
 type notOwnerError string
@@ -252,7 +262,7 @@ func (notOwnerError) Is(target error) bool { return target == ErrNotYours || tar
 var refusals = []error{
 	ErrNotYours, ErrNotOwner, ErrNotApprover, ErrTerminal, ErrScopeChanged, ErrExpired, ErrNotExpired, ErrGrantNotLive, ErrGrantChainInvalid,
 	ErrSecretNotInStore, ErrMixedApprovers, ErrGrantRequiresLifetime, ErrReplacedGrantUnknown, ErrReplacedGrantNeverEnds, ErrSuccessorNotLater, ErrMintFailed,
-	ErrRequestPending, ErrPendingRequestLimit, ErrTargetRefused, ErrTargetRepositoriesRefused, ErrSessionIDInvalid, ErrAirlockNoNames, ErrAirlockValueShape, ErrMintedOnly,
+	ErrRequestPending, ErrPendingRequestLimit, ErrTargetRefused, ErrTargetRepositoriesRefused, ErrSessionIDInvalid, ErrActionSessionIDInvalid, ErrAirlockNoNames, ErrAirlockValueShape, ErrMintedOnly,
 }
 
 // IsRefusal reports whether err is one of this package's own refusals, as against a read that
@@ -273,18 +283,25 @@ func IsRefusal(err error) bool {
 // maxSessionIDLength bounds the request body's session_id override; see ErrSessionIDInvalid.
 const maxSessionIDLength = 128
 
-// validSessionID reports whether sessionID is acceptable to store: empty (unset) or at most
-// maxSessionIDLength runes with no whitespace or control character.
-func validSessionID(sessionID string) bool {
-	if utf8.RuneCountInString(sessionID) > maxSessionIDLength {
-		return false
+// ValidSessionID reports whether sessionID is acceptable to store: empty (unset), or at most
+// maxSessionIDLength runes and a name the token exchange takes (exchange.ValidSession), so every
+// writer of a session name refuses the same names.
+func ValidSessionID(sessionID string) bool {
+	return sessionID == "" || (exchange.ValidSession(sessionID) && (len(sessionID) <= maxSessionIDLength || utf8.RuneCountInString(sessionID) <= maxSessionIDLength))
+}
+
+// DisplaySessionID is a stored session name as an answer or a log line shows it: as it is where
+// exchange.ValidStoredSession takes it (a person's pod's pod/<UID> included), else Go-quoted in
+// ASCII. A name stored before every writer refused what that rule refuses can hold a whitespace,
+// control or format character, such as U+202E, which writes nothing visible and can change how a
+// terminal or log viewer shows the text around it; shown quoted, the character is written as its
+// escape. The empty name is shown empty. Matching and ownership read the name as stored, never
+// this.
+func DisplaySessionID(sessionID string) string {
+	if sessionID == "" || exchange.ValidStoredSession(sessionID) {
+		return sessionID
 	}
-	for _, r := range sessionID {
-		if unicode.IsSpace(r) || unicode.IsControl(r) {
-			return false
-		}
-	}
-	return true
+	return strconv.QuoteToASCII(sessionID)
 }
 
 // jtiRetentionMargin is how long past a request object's expiry its jti is remembered, mirroring
@@ -1044,7 +1061,7 @@ func (m *Machine) create(ctx context.Context, enrollmentID, compactRequest, sess
 	if err != nil {
 		return Request{}, err
 	}
-	if !validSessionID(sessionID) {
+	if !ValidSessionID(sessionID) {
 		if enr.SessionID == "" {
 			return Request{}, ErrSessionIDInvalid
 		}
@@ -1384,7 +1401,7 @@ func (m *Machine) createDeciding(ctx context.Context, enr enrollmentRow, enrollm
 			existing.Coalesced = true
 			return existing, err
 		}
-		refused = &SessionRefusal{RequestID: kept.ID, SessionID: kept.SessionID, Reason: kept.Reason, ThisSession: true}
+		refused = &SessionRefusal{RequestID: kept.ID, SessionID: kept.SessionID, SessionTitle: kept.SessionTitle, Reason: kept.Reason, ThisSession: true}
 		referredTo = kept.ID
 	} else if e.state == "pending" {
 		if name, oldest := fullPendingName(pending, sorted); oldest != "" {
@@ -1530,7 +1547,15 @@ func (m *Machine) endSignedForAnotherBroker(ctx context.Context, tx pgx.Tx, scop
 	sessionID := scope.session.id()
 	var ended []endedRequest
 	for _, p := range pending {
-		if p.SessionID != sessionID || !m.signedForAnotherBroker(p) {
+		if p.SessionID != sessionID {
+			kept = append(kept, p)
+			continue
+		}
+		obj, err := m.pendingSignedRequest(p)
+		if !errors.Is(err, record.ErrAudienceMismatch) {
+			if err == nil {
+				p.SessionTitle = obj.SessionLabel.TitleFor(p.SessionID)
+			}
 			kept = append(kept, p)
 			continue
 		}
@@ -2103,6 +2128,10 @@ func (m *Machine) Cancel(ctx context.Context, id, enrollmentID string, sessionID
 		return ErrNotOwner
 	}
 	if err := checkActionSession(sessionID, callerEnrollmentSession, requestSession); err != nil {
+		// Only callers of the same owner have access to the request's session ID.
+		if requestSession != "" && errors.Is(err, ErrNotYours) {
+			return fmt.Errorf("%w; its requesting session is %s", err, DisplaySessionID(requestSession))
+		}
 		return err
 	}
 	if state != "pending" {
@@ -2125,19 +2154,35 @@ func (m *Machine) Cancel(ctx context.Context, id, enrollmentID string, sessionID
 }
 
 // A bodyless action keeps the ownership check alone. A named enrollment takes precedence
-// over any submitted ID when a body opts into session matching.
+// over any submitted ID when a body opts into session matching. A submitted ID is held to the
+// rule a stored request ID was written under before every writer took exchange.ValidSession's
+// (validActionSessionID), not to ValidSessionID, so a request saved under an ID that rule takes,
+// such as one holding '*', opening pod/ or of more than 200 bytes, is still matched exactly.
 func checkActionSession(provided *string, enrollmentSession, requestSession string) error {
 	if provided == nil {
 		return nil
 	}
 	caller := (Session{Request: *provided, Enrollment: enrollmentSession}).id()
-	if enrollmentSession == "" && !validSessionID(caller) {
-		return ErrSessionIDInvalid
+	if enrollmentSession == "" && !validActionSessionID(caller) {
+		return ErrActionSessionIDInvalid
 	}
 	if caller != "" && caller != requestSession {
 		return notOwnerError("this request or grant belongs to another session")
 	}
 	return nil
+}
+
+// Only compare an action's session ID with a stored value. A stricter rule here would make some
+// requests created before the write-time checks impossible for their own session to cancel.
+func validActionSessionID(sessionID string) bool {
+	runes := 0
+	for _, r := range sessionID {
+		runes++
+		if runes > maxSessionIDLength || unicode.IsSpace(r) || unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
 }
 
 // DismissedMessage is logged, at INFO, once for each call of Dismiss that dismissed a record or
@@ -4042,12 +4087,15 @@ func audit(ctx context.Context, tx pgx.Tx, kind, enrollmentID, requestID string,
 // that reached a verdict, and one per grant end.
 //
 // A crash between the commit and the line loses the line and not the row.
+//
+// The line names the enrollment's session as DisplaySessionID shows it, so a name stored before
+// every writer refused an unprintable one is written escaped; the audit row keeps it as stored.
 func grantLogEvent(kind, actor string, enr enrollmentRow) store.GrantLogEvent {
 	return store.GrantLogEvent{
 		Kind:           kind,
 		Actor:          actor,
 		EnrollmentID:   enr.ID,
-		Session:        store.GrantLogSession{Kind: enr.Kind, SessionID: enr.SessionID, RuntimeID: enr.RuntimeID},
+		Session:        store.GrantLogSession{Kind: enr.Kind, SessionID: DisplaySessionID(enr.SessionID), RuntimeID: enr.RuntimeID},
 		Person:         deref(enr.Operator),
 		ClaimedService: deref(enr.Service),
 	}

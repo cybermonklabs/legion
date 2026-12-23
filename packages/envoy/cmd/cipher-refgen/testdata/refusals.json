@@ -279,6 +279,7 @@
       "400 INVALID_SLOT",
       "400 PROJECTS_INVALID",
       "400 PROJECTS_NEED_A_PERSON",
+      "400 SESSION_INVALID",
       "400 SESSION_RESERVED",
       "401 LAUNCHER_INVALID",
       "403 MEMBERSHIP_HELD",
@@ -761,6 +762,7 @@
       "reason",
       "request_id",
       "session_id",
+      "session_title",
       "this_session"
     ],
     "SUCCESSOR_NOT_LATER": [

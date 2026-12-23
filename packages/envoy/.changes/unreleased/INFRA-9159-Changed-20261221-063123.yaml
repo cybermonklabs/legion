@@ -1,0 +1,36 @@
+kind: Changed
+body: |-
+  The broker's `broker: answer refused` line for a `REQUEST_PENDING` refusal of `POST /v1/requests`
+  names `session`: the `session_id` the refused request reported, as the token route's
+  `invalid_grant` line names the session a form reports. It names the session the request says
+  asked; the broker does not check that it is the caller's own session, so read it beside `caller`
+  and confirm it before you act on that session. Every session of one sign-in on a machine signs
+  with one enrollment key, so any process of the sign-in can send any name. Every writer of a
+  session name now refuses the names the token exchange refuses (`exchange.ValidSession`: not
+  printable, whitespace, `*` or `>`, more than 200 bytes): `POST /v1/enrollments` refuses such a
+  stated session name `400 SESSION_INVALID`, as a pod-session registration and a trade already did,
+  and a request's own `session_id` override is held to that rule too (and to at most 128
+  characters, and not the person-pod prefix `pod/`). An unprintable character, such as the format
+  character U+202E or U+200B, writes nothing visible and can change how a log viewer shows the name.
+  `POST /v1/requests` refuses such an override `400 SESSION_ID_INPUT` on an enrollment that records
+  no session of its own; one that records its own session drops it unstored, and the refusal line
+  names no session for it. A claim handover no longer copies such a stored name onto the requests it
+  moves. A cancel or a revoke whose body names a session still matches a stored request ID under the
+  rule IDs were stored under before (at most 128 characters, no whitespace or control character).
+  For example, a request saved with a format character, `legacy*`, or `pod/legacy` can still be
+  cancelled by its session. A name stored
+  before these refusals is counted once at start, with the broker's own database access, across
+  every column a name is stored in, and logged as a count alone (`broker: stored session names the
+  session rule refuses count=<n>`) and served as `broker_unusable_stored_session_names`. The `409
+  REQUEST_PENDING` answer's `session_id` and `error`, `GET /v1/requests/{id}`'s `session_id` and the
+  grant-log line show such a name Go-quoted in ASCII (`"session\u202eb"`), so the character is
+  written as its escape; a person's pod's `pod/<UID>` is shown as it is, and which request is the
+  session's own is decided on the stored name, as before.
+  The request read marks quoted `session_id` text with `session_id_escaped`; the CLI compares the
+  original stored ID to the requesting process's ID without printing the raw stored characters.
+  `NOT_YOURS` names the request's session when the caller shares its owner but names another
+  session. `REQUEST_PENDING` includes the pending request's reported title when available,
+  without looking up a title from an unsigned session ID.
+time: 2026-12-21T06:31:23Z
+custom:
+    Issue: INFRA-9159

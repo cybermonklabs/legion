@@ -508,19 +508,20 @@ type requestDecision struct {
 // named one. Reason, Secrets and CreatedAt say what it asked for, why and when.
 // Older brokers omit those fields.
 type RequestStatus struct {
-	State         string           `json:"state"`
-	GrantID       *string          `json:"grant_id"`
-	RecordID      *string          `json:"record_id"`
-	Approver      *string          `json:"approver"`
-	DecidedAt     *time.Time       `json:"decided_at"`
-	Decision      *requestDecision `json:"decision"`
-	Detail        *string          `json:"detail"`
-	ApproveURL    string           `json:"approve_url"`
-	JudgeDeciding bool             `json:"judge_deciding"`
-	SessionID     *string          `json:"session_id"`
-	Reason        string           `json:"reason"`
-	Secrets       []SecretDecision `json:"secrets"`
-	CreatedAt     time.Time        `json:"created_at"`
+	State            string           `json:"state"`
+	GrantID          *string          `json:"grant_id"`
+	RecordID         *string          `json:"record_id"`
+	Approver         *string          `json:"approver"`
+	DecidedAt        *time.Time       `json:"decided_at"`
+	Decision         *requestDecision `json:"decision"`
+	Detail           *string          `json:"detail"`
+	ApproveURL       string           `json:"approve_url"`
+	JudgeDeciding    bool             `json:"judge_deciding"`
+	SessionID        *string          `json:"session_id"`
+	SessionIDEscaped bool             `json:"session_id_escaped"`
+	Reason           string           `json:"reason"`
+	Secrets          []SecretDecision `json:"secrets"`
+	CreatedAt        time.Time        `json:"created_at"`
 }
 
 // refusedBeforeCall is a refusal this client made before it sent anything, so refusalText adds

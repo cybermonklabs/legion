@@ -381,6 +381,27 @@ type RequestObject struct {
 	// LifetimeSeconds is the lifetime the request object signed; nil when it named none, and the
 	// broker then applies its 12-hour default or default-grant=session.
 	LifetimeSeconds *int
+	SessionLabel    *SessionLabel
+}
+
+// SessionLabel is a title the requester reported, not a registry lookup or proof it owns the ID.
+type SessionLabel struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+}
+
+const MaxSessionTitleBytes = 200
+
+// TitleFor returns a printable title only for the session the broker actually matched.
+func (label *SessionLabel) TitleFor(sessionID string) string {
+	if label == nil || sessionID == "" || label.ID != sessionID {
+		return ""
+	}
+	title := strings.TrimSpace(label.Title)
+	if len(title) > MaxSessionTitleBytes || strings.IndexFunc(title, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
+		return ""
+	}
+	return title
 }
 
 // Service is the service a machine login is for: its one launcher_credential detail's service, ""
@@ -408,6 +429,7 @@ type requestClaims struct {
 	Reason               string                `json:"reason,omitempty"`
 	LoginHint            string                `json:"login_hint,omitempty"`
 	LifetimeSeconds      *int                  `json:"lifetime_seconds,omitempty"`
+	SessionLabel         *SessionLabel         `json:"session_label,omitempty"`
 }
 
 // ValidLifetime reports whether seconds may be a grant's lifetime: a whole number of seconds from
@@ -527,6 +549,7 @@ func verifyRequestObject(compact string, ours func(aud string, details []Authori
 		Reason:          c.Reason,
 		LoginHint:       c.LoginHint,
 		LifetimeSeconds: c.LifetimeSeconds,
+		SessionLabel:    c.SessionLabel,
 	}, nil
 }
 

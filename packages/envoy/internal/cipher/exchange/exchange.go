@@ -741,6 +741,13 @@ func ValidPersonPodSession(name string) bool {
 	return PersonPodNamed(name) && len(name) > len(oauthwire.PersonPodSessionPrefix) && validSessionSyntax(name)
 }
 
+// ValidStoredSession reports whether name is a session name some writer of the broker may store: a
+// name ValidSession takes, or a person's pod's broker-generated name (ValidPersonPodSession). Every
+// writer refuses any other, so a stored name it refuses was written before those refusals.
+func ValidStoredSession(name string) bool {
+	return ValidSession(name) || ValidPersonPodSession(name)
+}
+
 // validSessionSyntax checks UTF-8, printable characters, no whitespace, '*' or '>', and the byte
 // limit. Wildcards would make a relay subscription match other sessions.
 func validSessionSyntax(name string) bool {
