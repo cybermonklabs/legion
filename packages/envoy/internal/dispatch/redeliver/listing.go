@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
@@ -219,7 +220,9 @@ func (r *sweepRun) budgetHalted() bool {
 // holdForBudget records a hold on the sweep's own backoff until GitHub resets the App's budget,
 // GitHub's X-RateLimit-Reset or an interval on when the answer named none, so no sweep sends a
 // request while the budget stays under the floor. It is a limit like any other the sweep reads
-// (limitHeld): the next sweep sends nothing before it.
+// (limitHeld): the next sweep sends nothing before it. Its cause is the floor under the App's
+// budget (budget_floor), and it is reported as a hold on the App's webhook redelivery calls alone
+// (ReportHold).
 func (s *Sweeper) holdForBudget(ctx context.Context, until time.Time) {
 	if s.Limits == nil {
 		return
@@ -228,10 +231,13 @@ func (s *Sweeper) holdForBudget(ctx context.Context, until time.Time) {
 	if wait <= 0 {
 		return
 	}
-	if err := s.Limits.Record(ctx, s.backoffScope(), wait); err != nil {
+	recorded, err := s.Limits.Record(ctx, s.backoffScope(), wait, githubrate.CauseBudgetFloor)
+	if err != nil {
 		s.Logger.Warn("webhook redelivery hold for the App's budget not recorded; the next sweep may spend a request before the budget resets",
 			append(s.hookAttrs(), "until", until.UTC().Format(time.RFC3339), "error", err)...)
+		return
 	}
+	s.reportHold(recorded, 0)
 }
 
 func (r *sweepRun) discoveryCapped() bool {

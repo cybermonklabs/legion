@@ -141,7 +141,7 @@ func TestSeedTextRollsBackWithCreatingTransaction(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: 20 * time.Millisecond})
+	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 
 	tx, err := database.Pool.Begin(context.Background())
@@ -251,7 +251,6 @@ func TestReplaceTextWithTransactionRollsBackUpdate(t *testing.T) {
 		t.Fatalf("rollback replace transaction: %v", err)
 	}
 	ledger.Discard()
-	// The durable document is what is read once no room holds it.
 	if service.srv.GetDoc(artifactID) != nil {
 		if err := service.srv.CloseRoom(artifactID, true); err != nil {
 			t.Fatalf("close live document: %v", err)
@@ -276,8 +275,7 @@ func TestReplaceTextWithTransactionRollsBackUpdate(t *testing.T) {
 }
 func TestTransactionalApplySchedulesSettlementAfterCommit(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = 20 * time.Millisecond
+	service, artifactID, fake := newFakeSettleService(t)
 	seedServiceText(t, service, artifactID, "before")
 	ctx := context.Background()
 	tx, err := service.store.Pool.Begin(ctx)
@@ -293,6 +291,8 @@ func TestTransactionalApplySchedulesSettlementAfterCommit(t *testing.T) {
 	}
 	service.ScheduleSettlement(artifactID)
 	ledger.publish()
+	fake.AwaitArmedAt(t, "the settlement scheduled after the commit", fake.Now().Add(service.settle))
+	fake.Advance(service.settle)
 	version := waitForDocumentVersion(t, service.store, artifactID, 2)
 	if len(version.Authors) != 1 || version.Authors[0].ID != "session-0123456789abcdef" {
 		t.Fatalf("settled transactional version authors = %#v", version.Authors)
@@ -576,7 +576,6 @@ func TestSnapshotVersionWritesNoVersionForAnotherRenderersMarkdownOfUnchangedCon
 	if stored != "snake_case here\n" {
 		t.Fatalf("latest version markdown = %q, want %q", stored, "snake_case here\n")
 	}
-	// An older renderer escaped every underscore.
 	if _, err := service.store.Pool.Exec(ctx, `update artifact_versions set markdown = $3 where artifact_id = $1 and number = $2`, artifactID, latest.Version.Number, `snake\_case here`+"\n"); err != nil {
 		t.Fatalf("store an older renderer's markdown: %v", err)
 	}
@@ -695,8 +694,6 @@ func TestVersionCaptureDoesNotClearAuthorsFromLaterEdits(t *testing.T) {
 	if err != nil || !wrote {
 		t.Fatalf("snapshot dirty document = %#v, wrote=%t, err=%v", version, wrote, err)
 	}
-	// A browser's edit is the one write that lands while the version's transaction holds the
-	// document; a server write would wait for it.
 	browserReplaceText(t, service, artifactID, "second", second)
 	if err := ledger.Commit(context.Background()); err != nil {
 		t.Fatalf("commit snapshot transaction: %v", err)
@@ -1001,7 +998,6 @@ func TestAJoinedWriteWhoseTransactionChangesNothingAppendsNoUpdateAndKeepsItsSet
 			var answered error
 			if err := joinedWrite(service, func(ctx context.Context) error {
 				tx, _ := txFromContext(ctx)
-				// The issue route holds the issue's owner lock before it writes any document.
 				if err := store.LockOwner(ctx, tx, store.IssueOwner("DOC-1")); err != nil {
 					return fmt.Errorf("lock the issue: %w", err)
 				}
@@ -1025,8 +1021,6 @@ func TestAJoinedWriteWhoseTransactionChangesNothingAppendsNoUpdateAndKeepsItsSet
 	}
 }
 
-// liveWrites is what a document's live writes have left in the store: its updates, its versions,
-// and its owed settlement's mark and latest edit source, "none" when it owes none.
 type liveWrites struct {
 	updates, versions   int
 	markedAt, lastActor string
@@ -1267,8 +1261,6 @@ func TestVersionWritersReportChangedReferenceTargets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("name version: %v", err)
 	}
-	// The new mention lands in the paragraph that holds the first one, so the first ask's edge is
-	// kept but the block its referenced-by panel shows moved: it is named too, after the new one.
 	want = []model.ChangedReference{
 		{Kind: "ask", ID: askIDs[1], IssueKey: &issueKey},
 		{Kind: "ask", ID: askIDs[0], IssueKey: &issueKey},

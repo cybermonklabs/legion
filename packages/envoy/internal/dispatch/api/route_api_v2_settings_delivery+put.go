@@ -10,12 +10,13 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/settings/delivery", Auth: authAny,
 		Sight:       sightOpenOnly,
-		Description: "Set the delivery timeline's configuration. For deploy_workflow_path and pr_checks_workflow_path, send a workflow file name or path in the deploy repository. Dispatch saves the full path GitHub returns. If GitHub cannot find a workflow, the write returns 400 DELIVERY_SETTINGS_INPUT and leaves the settings unchanged. If the GitHub App cannot read the deploy repository, the write returns 409 DELIVERY_SETTINGS_ACCESS.",
+		Description: "Set the delivery timeline's configuration. For deploy_workflow_path and pr_checks_workflow_path, send a workflow file name or path in the deploy repository. Dispatch saves the full path GitHub returns. If GitHub cannot find a workflow, the write returns 400 DELIVERY_SETTINGS_INPUT and leaves the settings unchanged. If the GitHub App cannot read the deploy repository, the write returns 409 DELIVERY_SETTINGS_ACCESS. Requires the settings scope (403 OAUTH_SCOPE_REQUIRED otherwise).",
 		Handler:     s.putDeliverySettings,
 		Body:        requestBody{Kind: bodyJSON, Type: deliverySettingsInput{}},
 		Shape:       routeShape{Status: http.StatusOK, Response: delivery.DeliverySettings{}},
 		// A deployment-wide setting, which a credential scoped to one project may not change.
-		Scope:      scopeDeployment,
-		OfINFRA979: true,
+		Scope:       scopeDeployment,
+		OAuthScopes: settingsScope,
+		OfINFRA979:  true,
 	}
 })

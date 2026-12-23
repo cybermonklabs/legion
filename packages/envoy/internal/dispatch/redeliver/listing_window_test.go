@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
@@ -371,7 +372,7 @@ func TestASweepGivenAWindowStoppedBeforeItsFirstPageKeepsItsWindow(t *testing.T)
 	t.Parallel()
 	h := newHarness(t)
 	failed := h.fail("guid-held-over", http.StatusServiceUnavailable, 25*time.Minute)
-	if err := h.limits.Record(t.Context(), "redelivery", 10*time.Minute); err != nil {
+	if _, err := h.limits.Record(t.Context(), "redelivery", 10*time.Minute, githubrate.CauseOwnBackoff); err != nil {
 		t.Fatalf("record the sweep's limit: %v", err)
 	}
 	if report := h.sweep(redeliver.Options{Since: h.clock.Now().Add(-30 * time.Minute)}); report.RateLimitedUntil.IsZero() || h.webhook.Listings() != 0 {

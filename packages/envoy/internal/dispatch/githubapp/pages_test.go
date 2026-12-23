@@ -202,11 +202,6 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 				return c.ListWorkflowRunArtifacts(ctx, "acme", "widgets", 7, "", 100, nil, decode)
 			})
 		}},
-		{"repository artifacts", repoPath + "/actions/artifacts", `{"items":[1],"total_count":2}`, `{"items":[2],"total_count":2}`, func(c *Client) (int, error) {
-			return countActionsItems(func(decode ActionsPageDecode) error {
-				return c.ListRepositoryArtifacts(ctx, "acme", "widgets", "main-record", 100, nil, decode)
-			})
-		}},
 		{"CheckRunsAt", commitPath + "/check-runs", `{"total_count":2,"check_runs":[{"id":1,"name":"ci-ok","head_sha":"c0ffee"}]}`, `{"total_count":2,"check_runs":[{"id":2,"name":"ci-ok","head_sha":"c0ffee"}]}`, func(c *Client) (int, error) {
 			runs, err := c.CheckRunsAt(ctx, "test-installation-token", "acme", "widgets", "c0ffee", "ci-ok")
 			return len(runs), err

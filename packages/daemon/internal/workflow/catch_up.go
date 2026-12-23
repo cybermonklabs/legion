@@ -457,11 +457,9 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	named := NamesTheRound(role)
 	if named {
 		row := phaseRowIn(rows, issue, scope.walk, role)
-		if !e.keepsOneCommit(scope.walk, role) {
-			row, err = reviewHistoryRow(ctx, tx, e.store, issue, scope.walk.Task, row, []record.Run{entry})
-			if err != nil {
-				return err
-			}
+		row, err = reviewHistoryRow(ctx, tx, e.store, issue, scope.walk.Task, row, []record.Run{entry})
+		if err != nil {
+			return err
 		}
 		row = reviewRunRow(row, entry)
 		other, err := otherReviewForRound(ctx, tx, e.store, issue, stood, scope.plan, rows, row)

@@ -58,6 +58,17 @@
 #      a scope added to a called workflow alone stops every run of its caller with no signal on the
 #      head. A caller with no `permissions` anywhere passes GitHub's
 #      default, which this check cannot read, so it is refused too.
+#      And such a job that passes that workflow less than it reads: each secret its jobs or its
+#      `env:` read in an expression (`secrets.NAME` or `secrets['NAME']`, the context's name in
+#      any casing; GITHUB_TOKEN aside, which every job gets) must be passed by `secrets: inherit`
+#      or by name under the call's `secrets:`, names compared ignoring case, unless the called
+#      workflow declares it under `on.workflow_call.secrets` without `required: true`, which says
+#      the workflow runs without it. A secret the call does not pass resolves to an empty string
+#      in the called workflow, with no error, also in a job that names the Environment holding it
+#      (GitHub's reusable-workflow guide, "Using inputs and secrets in a reusable workflow"), so
+#      the run goes on and fails, or does less, where the value is used. A read of the context in
+#      a form that names no secret (`toJSON(secrets)`, `secrets[format(...)]`) is refused unless
+#      the call passes `secrets: inherit`.
 #   9. a job that a check main's ruleset requires is named for, read from its `name:` or, where it
 #      has none, its job id, as GitHub names it: named so as a plain word while it carries an
 #      `if:` (where the `if:` skips it, its check run, of that name, reads as a pass); named so by
@@ -183,6 +194,7 @@ import yaml
 import ci_workflow_rules
 from bun_test_steps import Census, check_bun_test_steps, check_upload_action
 from postgres_service_steps import SETTINGS, check_postgres_services, service_command
+from workflow_expressions import embedded_expressions
 from workflow_paths import (MERGE_GROUP_CHECK_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, KeyMarkLoader, events,
                             key_mark, mapping_get, one_line, repeated_keys, scalar)
 
@@ -394,6 +406,95 @@ def check_call_permissions(path: Path, document: dict, jobs: dict) -> None:
                           f"workflow declares: {lacking}. GitHub refuses such a run at startup, "
                           f"with no job and no check run, so every run of this caller would stop "
                           f"with no signal on the head." + limits(path))
+
+
+# Rule 8's secrets. One match of an expression's text: a quoted string, which is text and is passed
+# over, or the secrets context, in any casing, with the name it reads (`.NAME` or `['NAME']`) where
+# it reads one. A `secrets` after a `.`, with spaces between or none, is a property of another
+# value (`fromJSON(inputs.payload). secrets.KEY`), not the context, and secrets_read passes it over.
+SECRET_READ = re.compile(
+    r"(?P<string>'(?:[^']|'')*')"
+    r"|(?<![\w.-])secrets(?![\w-])"
+    r"(?:\s*\.\s*(?P<dot>[A-Za-z_][A-Za-z0-9_-]*)|\s*\[\s*'(?P<index>(?:[^']|'')*)'\s*\])?",
+    re.I,
+)
+
+
+def secrets_read(value: object) -> tuple[dict[str, str], bool]:
+    """The secrets the expressions of `value`'s strings, at any depth, read, as {the name
+    upper-cased: the name as first written}, GITHUB_TOKEN left out; and whether any of them reads
+    the context in a form that names no secret."""
+    names: dict[str, str] = {}
+    unnamed = False
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+        elif isinstance(item, str):
+            for _, start, end, _ in embedded_expressions(item):
+                body = item[start:end]
+                for match in SECRET_READ.finditer(body):
+                    if match.group("string") is not None or body[:match.start()].rstrip().endswith("."):
+                        continue
+                    name = match.group("dot")
+                    if name is None and match.group("index") is not None:
+                        name = match.group("index").replace("''", "'")
+                    if name is None:
+                        unnamed = True
+                    elif name.upper() != "GITHUB_TOKEN":
+                        names.setdefault(name.upper(), name)
+    return names, unnamed
+
+
+def optional_secrets(document: dict) -> set[str]:
+    """The secrets, upper-cased, a workflow declares under `on.workflow_call.secrets` without
+    `required: true`. SafeLoader reads the key `on` as True."""
+    on = document.get("on", document.get(True))
+    call = on.get("workflow_call") if isinstance(on, dict) else None
+    declared = call.get("secrets") if isinstance(call, dict) else None
+    if not isinstance(declared, dict):
+        return set()
+    return {str(name).upper() for name, spec in declared.items()
+            if not (isinstance(spec, dict) and spec.get("required") is True)}
+
+
+def check_call_secrets(path: Path, jobs: dict) -> None:
+    """Rule 8's secrets: each job of `path` that calls a workflow of this repository passes it, by
+    `secrets: inherit` or by name, each secret that workflow's jobs and `env:` read and it does not
+    declare optional."""
+    for job_id, job in jobs.items():
+        uses = job.get("uses") if isinstance(job, dict) else None
+        callee = local_callee(uses.strip()) if isinstance(uses, str) else None
+        if callee is None or not callee.is_file():
+            continue
+        called = loaded(callee)
+        if not isinstance(called, dict):
+            continue
+        given = job.get("secrets")
+        if given == "inherit":
+            continue
+        passed = {str(name).upper() for name in given} if isinstance(given, dict) else set()
+        names, unnamed = secrets_read([called.get("jobs"), called.get("env")])
+        optional = optional_secrets(called)
+        missing = sorted(name for name in names if name not in passed and name not in optional)
+        if missing:
+            read = ", ".join(f"secrets.{names[name]}" for name in missing)
+            problem(path, f"{path}: job '{job_id}' calls {callee}, which reads {read}, and passes "
+                          f"{'it' if len(missing) == 1 else 'them'} neither by name nor by "
+                          f"`secrets: inherit`. A secret a call does not pass resolves to an empty "
+                          f"string in the called workflow, with no error, also in a job that names "
+                          f"the Environment holding it. Pass each under the call's `secrets:` "
+                          f"(`NAME: ${{{{ secrets.NAME }}}}`, declared under {callee}'s "
+                          f"`on.workflow_call.secrets`), or, where that workflow runs without one "
+                          f"on purpose, declare it there without `required: true`." + limits(path))
+        if unnamed:
+            problem(path, f"{path}: job '{job_id}' calls {callee}, which reads the secrets context "
+                          f"in a form that names no secret (`toJSON(secrets)`, "
+                          f"`secrets[format(...)]`), so this check cannot tell what the call must "
+                          f"pass; only `secrets: inherit` passes whatever it reads." + limits(path))
 
 
 # Rule 9. A name that yields a check only where a condition holds, read arm by arm:
@@ -903,6 +1004,7 @@ for path in targets:
     jobs = document.get("jobs") if isinstance(document, dict) else None
     if isinstance(jobs, dict):
         check_call_permissions(path, document, jobs)
+        check_call_secrets(path, jobs)
         check_one_condition(path, jobs)
         if set(map(str, events(document))) != {"workflow_call"}:
             check_check_posters(path, jobs)
@@ -971,7 +1073,7 @@ print(
     f"mapping key as an alias, call at most {CALL_LIMIT} unique reusable workflows, set "
     f"JOB_TIMEOUT_MINUTES and STEP_TIMEOUT_MINUTES to the timeout-minutes they stand for, start "
     f"every Postgres service on {SETTINGS}'s command line with a step that reads it back, grant each workflow they call "
-    f"every scope it declares, write one condition in a job's name and in every `if:` beside it, "
+    f"every scope it declares, pass it every secret it reads (GITHUB_TOKEN and secrets it declares optional aside), write one condition in a job's name and in every `if:` beside it, "
     f"and {kept}"
 )
 print(

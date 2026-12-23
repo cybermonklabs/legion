@@ -66,7 +66,6 @@ import (
 	"image/png"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
 	"os"
@@ -2010,6 +2009,7 @@ func daemonPlan() dispatch.PlanWrite {
 // has none of; ProjectDefaultRepo reads P's default repository from Dispatch's project list, as a
 // repository role file's read does; IssueResults and IssueResultsAt read the checks of its
 // Verification document, which it has none of either, the second compared with rigCommit alone.
+// BlockerEvidence reads the issue's evidence at its last sequence, as a turn reads a blocker's.
 // ForwardMerges reads a repository with no conflict worker configured, which answers not read
 // with a reason.
 // IssueEvent reads the first event EventsAfter served and a foreign issue's event. ProjectEvent
@@ -2052,6 +2052,7 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	})
 	call("IssueRow", true, readIssue)
 	call("IssueChildren", true, func() error { _, err := client.IssueChildren(ctx, issueKey); return err })
+	call("BlockerEvidence", true, func() error { _, err := client.BlockerEvidence(ctx, issueKey); return err })
 	call("WebhookAppInstalled", true, func() error {
 		_, err := client.WebhookAppInstalled(ctx, "example-org/example-repo")
 		return err
@@ -2824,7 +2825,6 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-
 class ProxyConnection(http.client.HTTPConnection):
     """A connection to the proxy's unix socket. The host it names is not read: the proxy sends
     each request to the Dispatch server a dispatch command resolves."""
@@ -2836,7 +2836,6 @@ class ProxyConnection(http.client.HTTPConnection):
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.settimeout(self.timeout)
         self.sock.connect(os.environ["DISPATCH_PROXY_SOCKET"])
-
 
 def main():
     with open(os.path.join(HERE, "input.json")) as orders_file:
@@ -2917,7 +2916,6 @@ def main():
     with open(os.path.join(HERE, "output.json"), "w") as written:
         json.dump(out, written)
     return 1 if out["error"] else 0
-
 
 if __name__ == "__main__":
     sys.exit(main())
@@ -3260,45 +3258,5 @@ func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 	}
 	if len(controlRecords) != 0 {
 		t.Errorf("the recording proxy holds %d requests from the control's mark, want none: %+v", len(controlRecords), controlRecords)
-	}
-}
-
-// The rig's proxy lands the record of a request whose answer breaks off part way through its body.
-// httputil.ReverseProxy, running under an HTTP server, aborts the handler with
-// http.ErrAbortHandler when it cannot copy the whole body, so a record landed only after
-// forward.ServeHTTP returns never lands, its request stays in flight, and landedSince waits for
-// it for good (since, to the end of its span). Dispatch whose connection drops mid-answer, or a
-// client that gives up while the answer is still going out, is that case. A table must name such
-// a request with what the proxy saw of it, and landedSince must return once the client's call has.
-func TestTheRigsProxyLandsARecordWhoseAnswerBreaksOff(t *testing.T) {
-	t.Parallel()
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Length", "100")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("partial"))
-		w.(http.Flusher).Flush()
-		panic(http.ErrAbortHandler) // the connection closes with 93 bytes of the body unsent
-	}))
-	t.Cleanup(upstream.Close)
-	proxy := newRecordingProxy()
-	proxy.forward(upstream.URL)
-	front := httptest.NewServer(proxy.at("proxy"))
-	t.Cleanup(front.Close)
-
-	mark := proxy.count()
-	answer, err := http.Get(front.URL + "/api/v1/whoami")
-	if err == nil {
-		_, _ = io.Copy(io.Discard, answer.Body)
-		_ = answer.Body.Close()
-	}
-	read := make(chan []proxyRecord, 1)
-	go func() { read <- proxy.landedSince(mark) }()
-	select {
-	case records := <-read:
-		if len(records) != 1 || records[0].Route != "/api/v1/whoami" {
-			t.Fatalf("landedSince(%d) = %+v, want the one request to /api/v1/whoami", mark, records)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatalf("landedSince(%d) still waits 10 s after the client's call returned: the record of a request whose answer broke off never lands, so every since() from that mark on waits out its span", mark)
 	}
 }

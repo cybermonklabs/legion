@@ -16,7 +16,6 @@ import {
   Unreadable,
 } from "./source.ts";
 
-/** `dispatch read --issue <key>`: its text, or why it could not be read. */
 export type DispatchRead = (key: string) => Promise<{ ok: boolean; text: string }>;
 
 export interface PacketDeps {
@@ -25,37 +24,27 @@ export interface PacketDeps {
   dispatchGet: DispatchGet;
   gh: GhGet;
   coverage: (pr: PullRequest) => Promise<Coverage>;
-  /** The keys of Dispatch's projects: a key-shaped word of any other prefix is not an issue. */
   projects: ReadonlySet<string>;
-  /** Each repository's project, from the projects' `default_repo`. */
   repoProjects: ReadonlyMap<string, string>;
   recordsProject: string;
-  /** The owner the item belongs to, as the graph, Dispatch and GitHub name them. */
   owner: { person: string; email: string; github: string };
-  /** The config's `always_ask`: kinds of change the owner always decides. */
   alwaysAsk: readonly string[];
 }
 
 export interface Packet {
   dir: string;
-  /** The hash of the record text the packet holds, which the verdict is about. */
   revision: string;
-  /** Each part that could not be read, with why; the judge sees the rest. */
   skipped: string[];
-  /** Each part the packet holds only in part, with what it left out. */
   cut: string[];
 }
 
 export class PacketUnreadable extends Error {}
 
-/** At most this many cited threads, named issues, GitHub items and cited asks go in one packet. */
 const MAX_THREADS = 12;
 const MAX_ISSUES = 10;
 const MAX_GITHUB = 10;
 const MAX_ASKS = 10;
-/** The repositories whose `ARCHITECTURE.md` a packet holds, for the owner's recorded principles. */
 const MAX_ARCHITECTURES = 3;
-/** Newest messages of one thread a packet holds. */
 const THREAD_MESSAGES = 40;
 const THREAD_BYTES = 60_000;
 const ISSUE_BYTES = 12_000;
@@ -64,7 +53,6 @@ const ARCHITECTURE_BYTES = 30_000;
 
 const ISSUE_KEY = /^([A-Z][A-Z0-9]*)-\d+$/;
 
-/** The first `max` of `candidates` that are issue keys of one of Dispatch's projects. */
 export function knownIssueKeys(
   candidates: readonly string[],
   projects: ReadonlySet<string>,
@@ -73,7 +61,6 @@ export function knownIssueKeys(
   return candidates.filter((key) => projects.has(ISSUE_KEY.exec(key)?.[1] ?? "")).slice(0, max);
 }
 
-/** The issue read without its reference lists, which can run to thousands of lines. */
 function issueText(text: string): string {
   const kept: string[] = [];
   let skipping = false;
@@ -94,9 +81,7 @@ function issueText(text: string): string {
 
 interface ThreadRead {
   text: string;
-  /** Why the read failed, or null. */
   failure: string | null;
-  /** Older messages ctx left out under `--newest`. */
   omitted: number;
 }
 
@@ -106,9 +91,6 @@ async function threadText(pointer: string, run: RunCtx): Promise<ThreadRead> {
     failure: why,
     omitted: 0,
   });
-  // ctx would read the pointer as a flag, and no source's pointer starts with "-". A `--` before
-  // it would not do: ctx 0.4.14, the pinned client, sends `--json` to the server after the `--`,
-  // where it reads as one more pointer.
   if (pointer.startsWith("-"))
     return failed('the pointer starts with "-", which ctx reads as a flag');
   const r = await run(
@@ -154,7 +136,6 @@ async function threadText(pointer: string, run: RunCtx): Promise<ThreadRead> {
   };
 }
 
-/** What a packet holds of one GitHub issue or pull request. */
 interface GithubFacts {
   html_url: string;
   title: string;
@@ -185,14 +166,6 @@ function githubFacts(body: Record<string, unknown>): GithubFacts {
   };
 }
 
-/**
- * The evidence one judge reads, written under `<root>/<entry id>/`: the record as ctx shows it now,
- * the newest messages of each thread it cites, each issue of a known project it names, each GitHub
- * item it cites with whether the code-owner review kind covers it, and the open asks that wait on
- * the owner in the projects the item touches. The judge reads this directory and nothing it could
- * write to. A record that cannot be shown, or a coverage read that fails, makes the packet
- * unreadable; any other part that fails is named in `skipped`.
- */
 export async function buildPacket(
   work: GraphWorkItem,
   deps: PacketDeps,
@@ -323,8 +296,6 @@ export async function buildPacket(
     ...keys.map((key) => key.split("-")[0] as string),
   ]);
   const repos = new Set<string>();
-  // GitHub answers 404 both for an absent file and for a repository the token may not see; a read
-  // of the repository that answered 200 shows the token sees it, so a 404 there means absent.
   const visible = new Set<string>();
   for (const ref of githubRefs) {
     const match = /^([^/]+)\/([^#]+)#(\d+)$/.exec(ref);
@@ -445,13 +416,8 @@ export async function buildPacket(
   return { dir, revision: shown.sha256, skipped, cut };
 }
 
-/** The order a judge reads a packet in: what it is about first, then the rest by name. */
 const FIRST_FILES = ["work-item.json", "packet-status.json", "record.md", "record.json"];
 
-/**
- * The packet as one text: each file under a heading with its name, in a fence longer than any run
- * of backticks the file holds. The judge has no tools, so this text is all it reads.
- */
 export async function packetText(dir: string): Promise<string> {
   const names = (await readdir(dir)).sort((a, b) => {
     const [ia, ib] = [FIRST_FILES.indexOf(a), FIRST_FILES.indexOf(b)];

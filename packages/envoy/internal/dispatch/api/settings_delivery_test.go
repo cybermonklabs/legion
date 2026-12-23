@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func deliverySettingsGitHub() *fakeGitHubApp {
@@ -310,9 +311,12 @@ func TestPutDeliverySettingsWithoutThePipelineJobNamesStoresNull(t *testing.T) {
 	}
 }
 
+// An agent's token holding the settings scope saves the delivery settings, attributed to the
+// session its body names.
 func TestAgentPutsDeliverySettingsWithItsActor(t *testing.T) {
 	t.Parallel()
 	handler, database := newArchitectureSourceServer(t, deliverySettingsGitHub())
+	writer := personalTokenHolding(t, database, model.ScopeSettings)
 
 	response := agentRequest(t, handler, http.MethodPut, "/api/v1/settings/delivery", map[string]any{
 		"deploy_repo":             "acme/widgets",
@@ -321,7 +325,7 @@ func TestAgentPutsDeliverySettingsWithItsActor(t *testing.T) {
 		"pr_checks_workflow_path": ".github/workflows/pr-checks.yml",
 		"population_authors":      []string{"octocat"},
 		"actor":                   map[string]string{"kind": "session", "id": "agent-delivery-put"},
-	}, "agent-token")
+	}, writer)
 	if response.Code != http.StatusOK {
 		t.Fatalf("agent put delivery settings: status=%d body=%s", response.Code, response.Body.String())
 	}

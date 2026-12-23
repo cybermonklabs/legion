@@ -442,6 +442,7 @@ No Pulumi program here deploys the provisioner, Dispatch, auth service and liste
 If the auth service does not yet grant a listener's read, the listener fails closed until it does, even before the first synced listing.
 Once the bucket exists, a rolling update of a listener reads it at once, and listener releases keep the order "Contract discipline" in `docs/kubernetes/contract-discipline.md` sets for envelope changes.
 A listener that connects as a static NATS user (`NATS_NKEY_SEED` or `NATS_NKEY_SEED_FILE`) reads no bucket, treats no project as private, and needs none of the steps.
+A Dispatch that connects as one writes no bucket and logs `dispatch: the private-projects bucket is not written` once at start.
 
 ### Listener settings
 
@@ -642,6 +643,24 @@ The listener's next start applies the rest of its consumer policy to the recreat
 filter subjects, ack wait, max ack pending, max deliver and inactive threshold) and binds it. It
 keeps the durable's start. The durable then delivers again each message past the ack floor that
 the old durable had acknowledged out of order.
+
+## Raising the role claims' holder epochs after a restore
+
+Each role claim in `envoy_roles` carries a holder epoch, which only a change of holder raises. A
+restore of the role bucket from an older copy can bring back a claim at an epoch below one the
+listeners have already answered. After such a restore, and before any listener starts on the
+restored store, raise every standing claim with the listener's image and its own NATS settings
+(`NATS_URLS`, `ENVOY_MACHINE_ID`, the listener's NATS credential, and `ENVOY_EDGE_PROJECTS` at an
+edge). It opens `envoy_roles` alone and creates no bucket or stream:
+
+```bash
+envoy-listener raise-holder-epochs
+```
+
+It prints one line, `raised <n>; left <m> that a write changed first; left <k> unreadable; failed
+<f>`, and exits 0 only when `m`, `k` and `f` are 0. Run it while no listener serves the bucket, as
+a restore of the role bucket runs it, after the restore and before any listener starts on the
+restored store. A second run raises every claim again, which is safe.
 
 ## Dispatch configuration
 

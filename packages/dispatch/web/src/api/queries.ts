@@ -46,48 +46,6 @@ export const whoAmIQuery = () =>
     queryFn: () => api.whoAmI(),
   });
 
-const inboxAnswerTimes = new WeakMap<InboxRow[], number>();
-const inboxRowTimes = new WeakMap<InboxRow, number>();
-
-/** The answer time of the exact row a card draws, including a row held while another read lands. */
-export function inboxRowSnapshotAt(row: InboxRow): number | undefined {
-  return inboxRowTimes.get(row);
-}
-
-/** An Inbox answer is sorted by activity. Compare each row with its previous answer by id,
- *  not position, so a reply that moves one question doesn't redraw the questions it passed. */
-function shareInboxRows(previous: InboxRow[] | undefined, incoming: InboxRow[]): InboxRow[] {
-  const answeredAt = inboxAnswerTimes.get(incoming);
-  if (previous === undefined) {
-    if (answeredAt !== undefined) {
-      for (const row of incoming) {
-        if (!inboxRowTimes.has(row)) inboxRowTimes.set(row, answeredAt);
-      }
-    }
-    return incoming;
-  }
-  if (previous === incoming) return incoming;
-  let byId: Map<string, InboxRow> | undefined;
-  let unchanged = previous.length === incoming.length;
-  const rows = incoming.map((row, index) => {
-    const atIndex = previous[index];
-    let before: InboxRow | undefined = atIndex;
-    if (atIndex?.id !== row.id) {
-      byId ??= new Map(previous.map((item) => [item.id, item]));
-      before = byId.get(row.id);
-    }
-    const shared = replaceEqualDeep(before, row);
-    if (shared !== before) {
-      // A local patch is not a newer read of the thread. Carry the original snapshot time.
-      const time = answeredAt ?? (before === undefined ? undefined : inboxRowTimes.get(before));
-      if (time !== undefined) inboxRowTimes.set(shared, time);
-    }
-    unchanged &&= shared === atIndex;
-    return shared;
-  });
-  return unchanged ? previous : rows;
-}
-
 /** Every ask the viewer can see, as the Inbox lists them. The Inbox page and its drawer read it,
  *  and nothing else does: a surface that counts asks reads a count read under `myAsksKey`. */
 export const inboxQuery = () =>
@@ -98,17 +56,11 @@ export const inboxQuery = () =>
       let asks: InboxRow[] | undefined;
       try {
         asks = await api.getInbox();
-        inboxAnswerTimes.set(asks, Date.now());
         return asks;
       } finally {
         finishInboxFetch(client, fetch, asks);
       }
     },
-    // The event scheduler coalesces this list's visibility reads with event-driven reads.
-    refetchOnWindowFocus: false,
-    meta: { refreshAfterSettle: true },
-    structuralSharing: (previous, incoming) =>
-      shareInboxRows(previous as InboxRow[] | undefined, incoming as InboxRow[]),
   });
 
 /** The viewer's per-issue read/pin/dismiss state. */
@@ -436,8 +388,8 @@ export const projectsQuery = () =>
   });
 
 /** The two settings the bar reads before it offers a person's typed words as a new issue: the
- *  label that issue carries and the session it is routed to. One read for the session: the
- *  deployment changes it only by restarting. */
+ *  label that issue carries and the session it is routed to. The deployment can change them
+ *  while Dispatch is running. */
 export const newIssueSettingsQuery = () =>
   queryOptions({
     queryKey: ["new-issue-settings"],
@@ -626,16 +578,13 @@ export const advancesIssuesQuery = (listing: AdvancesListing, open = false) =>
  *  (`GET /api/v1/issues?advances=<id>&limit=…&offset=0`), which a table read in pages draws while
  *  its whole read is out (`listingFirstPageQuery`). The production probe's fixture of this request
  *  is held equal to what it sends (`issue-pages.test.ts`), so the probe sends the request this page
- *  sends, and the lab's check c-paged-page sends it beside `listAll`, as the page sends its first
- *  page beside its whole read (`listall_spans` in `packages/dispatch/e2e/acceptance/lib.sh`). */
+ *  sends. */
 export const advancesIssuePage = (listing: AdvancesListing, open: boolean) =>
   api.listIssuePage({ ...advancesIssuesParams(listing, open), limit: ISSUE_PAGE_ROWS, offset: 0 });
 
 /** Every issue of an advances listing, closed ones included, in one whole read
  *  (`GET /api/v1/issues?advances=<id>`): what an issues table action checks itself against
- *  (`listAll`, `issues-table-actions.ts`). The lab's check c-paged-page imports it to time it
- *  where the app calls it, and holds that it sends exactly that one request (`listall_spans` and
- *  `listall_check` in `e2e/acceptance/lib.sh`). */
+ *  (`listAll`, `issues-table-actions.ts`). */
 export const everyAdvancesIssue = (listing: AdvancesListing) =>
   api.listIssues(advancesIssuesParams(listing));
 

@@ -106,6 +106,11 @@ const searchRecorded = "the id of the search's own record, which each search mak
 const postHistoryStatement = `\bleft\s+join\s+lateral\s*\(\s*select\s+id,\s*body,\s*edited_by,\s*edited_at\s+from\s+post_body_history\b`
 
 var projectControllerReadStatement = statementOf(`\bfrom\s+projects\s+p\s+left\s+join\s+project_controllers\b`)
+
+// projectRowRead is loadProject's read of a project's row, which a project's Delivery and
+// Pipeline reads run (requireProjectV2) before they read the telemetry store.
+var projectRowRead = statementOf(`\bselect\s+key,\s*name,\s*gated_steps,\s*default_repo,\s*proven_sessions,\s*created_at\s+from\s+projects\s+where\s+key\s*=\s*\$1\b`)
+
 var issueMapReadStatement = statementOf(`\bwith\s+recursive\s+map_subtree\s+as\b`)
 
 // accessorVersionRead is a read of document versions through the versions accessor: a select of
@@ -153,6 +158,19 @@ var readRowDrives = map[string]rowDrive{
 		target:    "/api/v2/projects/$project/controller",
 		statement: projectControllerReadStatement,
 	},
+	// The drive rig configures no telemetry reader, so a project's Delivery and Pipeline reads
+	// read the project's row and answer telemetry not_configured with empty lists. Each target pins
+	// the days the read shows, so the two credentials' answers differ only in the moment of the read.
+	"GET /api/v2/projects/{key}/delivery": {
+		target:    "/api/v2/projects/$project/delivery?from=2026-12-01T00:00:00Z&to=2026-12-08T00:00:00Z",
+		statement: projectRowRead,
+		volatile:  []volatileMember{{"computed_at", readTime}},
+	},
+	"GET /api/v2/projects/{key}/pipeline": {
+		target:    "/api/v2/projects/$project/pipeline?at=2026-12-07T12:00:00Z",
+		statement: projectRowRead,
+		volatile:  []volatileMember{{"computed_at", readTime}},
+	},
 	"GET /api/v1/projects/{key}/related": {
 		target:    "/api/v1/projects/$relatedProject/related?title=Drive+every+row&text=The+issue+page+lists+every+open+ask",
 		statement: statementOf(`\btext_lexemes\s+as\s*\(`),
@@ -186,11 +204,17 @@ var readRowDrives = map[string]rowDrive{
 		statement: statementOf(`\bwith\s+finished\s+as\b`)},
 	"GET /api/v1/settings/project-default-assignees": {target: "/api/v1/settings/project-default-assignees",
 		statement: statementOf(`\bselect\s+key,\s*default_assignee\s+from\s+projects\b`)},
-	"GET /api/v1/settings/new-issue":           {target: "/api/v1/settings/new-issue", fromMemory: "the new-issue settings are the deployment's configuration, held in memory"},
+	"GET /api/v1/settings/new-issue":           {target: "/api/v1/settings/new-issue", statement: statementOf(`\bfrom\s+new_issue_settings\b`)},
 	"GET /api/v1/settings/delivery":            {target: "/api/v1/settings/delivery", statement: statementOf(`\bfrom\s+delivery_settings\b`)},
 	"GET /api/v1/projects/{key}/legion/daemon": {target: "/api/v1/projects/$project/legion/daemon", statement: statementOf(`\bfrom\s+legion_settings\s+where\s+project\b`)},
+	// The board's numbers are read over the seven days up to the moment of the read (readTelemetry),
+	// which its telemetry window names.
 	"GET /api/v1/projects/{key}/legion/board": {target: "/api/v1/projects/$project/legion/board", statement: statementOf(`\bfrom\s+legion_reads\b`),
-		volatile: []volatileMember{{"computed_at", readTime}}},
+		volatile: []volatileMember{
+			{"computed_at", readTime},
+			{"telemetry.window.from", "seven days before the moment of the read, which each read takes from its own clock"},
+			{"telemetry.window.to", readTime},
+		}},
 	"GET /api/v1/projects/{key}/legion/observations": {
 		target:    "/api/v1/projects/$project/legion/observations?from=2026-01-01T00:00:00Z&to=2027-01-01T00:00:00Z",
 		statement: statementOf(`\bfrom\s+legion_observations\s+where\s+project\b`),

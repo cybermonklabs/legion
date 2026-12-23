@@ -265,7 +265,9 @@ func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 	listener := sessionListener(t, &live, &sends)
 	testcleanup.Add(t, listener.Close)
 	options := architectureAppOptions(t, deliverySettingsGitHub())
-	options.envoyURL, options.files = listener.URL, filestest.NewMemory()
+	// The relay runs beside the server: the test drives it through a wrapped handler, which no
+	// shared wait can start a relay for (relayBesideServing).
+	options.envoyURL, options.files, options.relay = listener.URL, filestest.NewMemory(), true
 	handler, database, _ := newTestServer(t, options)
 	handler = eachIdentifierCaller(handler)
 	projects := 0
@@ -520,7 +522,7 @@ func TestSessionAndGateIdentifierWritesWarnOfALoneCR(t *testing.T) {
 	logs := identifierWarnings(t)
 	stream := agentstream.NewMemory()
 	listener := newQueueingListener(t, map[string]fakeSession{interruptTestSession: {title: "stop target", capabilities: []string{"steer"}}})
-	rig := newControllerAPIRig(t, testServerOptions{agentStream: stream, envoyURL: listener.url})
+	rig := newControllerAPIRig(t, testServerOptions{agentStream: stream, envoyURL: listener.url, relay: true})
 	rig.handler = eachIdentifierCaller(rig.handler)
 	handler, database := rig.handler, rig.database
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
