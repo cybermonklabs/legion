@@ -28,7 +28,6 @@ func TestMergeBotGroupSizesSetting(t *testing.T) {
 		{name: "repeated repository", sizes: "acme/widgets=4,ACME/Widgets=5", refusal: `entry "ACME/Widgets=5": acme/widgets is named twice`},
 		{name: "zero", sizes: "acme/widgets=0", refusal: `entry "acme/widgets=0": N must be a whole number of at least 1`},
 		{name: "PostgreSQL integer maximum", modes: "acme/widgets=print", sizes: "acme/widgets=2147483647", wantSize: 2147483647},
-		{name: "above PostgreSQL integer maximum", modes: "acme/widgets=print", sizes: "acme/widgets=2147483648", refusal: `entry "acme/widgets=2147483648": N must be at most 2147483647`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			boot, err := resolveBootConfig(bootEnvironment(map[string]string{
@@ -51,6 +50,20 @@ func TestMergeBotGroupSizesSetting(t *testing.T) {
 			}
 			t.Log(err)
 		})
+	}
+}
+
+func TestMergeBotSizeAboveIntegerMaximumNamesSafeBound(t *testing.T) {
+	t.Parallel()
+	const raw = "acme/widgets=2147483648"
+	_, err := resolveBootConfig(bootEnvironment(map[string]string{
+		"DISPATCH_MERGE_WINDOW_REPOS":      "acme/widgets",
+		"DISPATCH_MERGE_WINDOW_WORKER_URL": "http://merge-window.example:8780",
+		"DISPATCH_MERGE_BOT_GROUP_SIZES":   raw,
+	}))
+	if err == nil || !strings.Contains(err.Error(), "DISPATCH_MERGE_BOT_GROUP_SIZES") ||
+		!strings.Contains(err.Error(), "2147483647") || strings.Contains(err.Error(), raw) {
+		t.Fatalf("overflow refusal = %v; want its setting and maximum without the raw entry", err)
 	}
 }
 
@@ -85,5 +98,39 @@ func TestMergeBotStagingSizeWorkerBoundAtBoot(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestMergeBotSizeMembershipDoesNotDependOnModes(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, sizes := range []string{"acme/two=2", "acme/one=2147483648,acme/two=2"} {
+		t.Run(sizes, func(t *testing.T) {
+			values := bootEnvironment(map[string]string{
+				"DISPATCH_MERGE_WINDOW_REPOS":      "acme/one",
+				"DISPATCH_MERGE_WINDOW_WORKER_URL": "http://merge-window.example:8780",
+				"DISPATCH_MERGE_BOT_MODES":         "not-a-mode",
+				"DISPATCH_MERGE_BOT_GROUP_SIZES":   sizes,
+			})
+			_, _, problems := collectConfigJudged(values, nil)
+			found := false
+			for _, check := range problems.judgments.checks {
+				if check.name != "DISPATCH_MERGE_BOT_GROUP_SIZES" || check.err == nil ||
+					!strings.Contains(check.err.Error(), "acme/two is not one of the merge window's repositories") {
+					continue
+				}
+				found = true
+				for _, name := range check.reads {
+					if name == "DISPATCH_MERGE_BOT_MODES" {
+						t.Fatal("repository membership read the mode selector")
+					}
+				}
+				if check.state != judgmentRefused {
+					t.Fatalf("membership judgment state = %v; want refused", check.state)
+				}
+			}
+			if !found {
+				t.Fatal("the unrelated repository size has no independent refusal")
+			}
+		})
 	}
 }

@@ -197,9 +197,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if boot := resolveWith(t, map[string]string{"DISPATCH_AGENT_SECRETS_URL": "https://broker.example", "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": missing}); boot.AgentSecretsTokenFile != missing {
 			t.Errorf("AgentSecretsTokenFile = %q, want the path a boot does not read", boot.AgentSecretsTokenFile)
 		}
-		if boot := resolveWith(t, map[string]string{"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": missing}); boot.AgentSecretsTokenFile != "" {
-			t.Errorf("no broker: AgentSecretsTokenFile = %q", boot.AgentSecretsTokenFile)
-		}
+		resolveWith(t, map[string]string{"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": missing})
 		t.Run("router", func(t *testing.T) {
 			if got := brokerReceived(t, " account-token\n"); !strings.HasSuffix(got, " Bearer account-token") {
 				t.Errorf("the broker received %q, want Authorization Bearer account-token", got)

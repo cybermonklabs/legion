@@ -113,7 +113,17 @@ func (s setting) fileVariable() string {
 	return s.Name + "_FILE"
 }
 
-type settingValues map[string]settingValue
+type settingValues struct {
+	values map[string]settingValue
+	view   *judgmentView
+	files  map[string]cachedSettingFile
+}
+
+type cachedSettingFile struct {
+	path  string
+	value string
+	err   *settingFileError
+}
 
 type settingValue struct {
 	value string
@@ -122,10 +132,13 @@ type settingValue struct {
 
 func readSettings(lookup func(string) (string, bool)) settingValues {
 	rows := settings()
-	values := make(settingValues, len(rows)+len(removedSettings)+len(retiredSettings))
+	values := settingValues{
+		values: make(map[string]settingValue, len(rows)+len(removedSettings)+len(retiredSettings)),
+		files:  make(map[string]cachedSettingFile),
+	}
 	read := func(name string) {
 		value, set := lookup(name)
-		values[name] = settingValue{value: value, set: set}
+		values.values[name] = settingValue{value: value, set: set}
 	}
 	for _, row := range rows {
 		read(row.Name)
@@ -139,6 +152,11 @@ func readSettings(lookup func(string) (string, bool)) settingValues {
 	for _, retired := range retiredSettings {
 		read(retired.Name)
 	}
+	if value, set := lookup("HOME"); set {
+		values.values["HOME"] = settingValue{value: value, set: true}
+	} else {
+		values.values["HOME"] = settingValue{value: os.Getenv("HOME")}
+	}
 	return values
 }
 
@@ -146,32 +164,55 @@ func processSettings() settingValues {
 	return readSettings(os.LookupEnv)
 }
 
-func (values settingValues) lookup(name string) (string, bool) {
-	value, ok := values[name]
+func (values settingValues) rawLookup(name string) (string, bool) {
+	value, ok := values.values[name]
 	if !ok {
 		panic(fmt.Sprintf("envoy-dispatch reads %s, which its settings table (cmd/dispatch/settings_*.go) does not list", name))
 	}
 	return value.value, value.set
 }
 
+func (values settingValues) lookup(name string) (string, bool) {
+	if values.view != nil {
+		values.view.read(name)
+	}
+	return values.rawLookup(name)
+}
+
 func (values settingValues) get(name string) string {
 	value, _ := values.lookup(name)
 	return value
+}
+func (values settingValues) fact(name string, validate func(string) error) (string, bool) {
+	if values.view != nil {
+		return values.view.fact(name, validate)
+	}
+	value, _ := values.rawLookup(name)
+	return value, validate == nil || validate(value) == nil
 }
 
 func fileSetting(env settingValues, name string) (string, *settingFileError) {
 	fileVariable := name + "_FILE"
 	if path := strings.TrimSpace(env.get(fileVariable)); path != "" {
+		if cached, ok := env.files[fileVariable]; ok && cached.path == path {
+			return cached.value, cached.err
+		}
+		store := func(value string, err *settingFileError) (string, *settingFileError) {
+			if env.files != nil {
+				env.files[fileVariable] = cachedSettingFile{path: path, value: value, err: err}
+			}
+			return value, err
+		}
 		data, err := os.ReadFile(path)
 		if err != nil {
 			class := fileerr.Class(err)
-			return "", &settingFileError{fileVariable, class, fmt.Errorf("%s names a file that cannot be read (%s), and %s is not read in its place", fileVariable, class, name)}
+			return store("", &settingFileError{fileVariable, class, fmt.Errorf("%s names a file that cannot be read (%s), and %s is not read in its place", fileVariable, class, name)})
 		}
 		value := strings.TrimSpace(string(data))
 		if value == "" {
-			return "", &settingFileError{fileVariable, "empty", fmt.Errorf("%s names a file that is empty, and %s is not read in its place", fileVariable, name)}
+			return store("", &settingFileError{fileVariable, "empty", fmt.Errorf("%s names a file that is empty, and %s is not read in its place", fileVariable, name)})
 		}
-		return value, nil
+		return store(value, nil)
 	}
 	return strings.TrimSpace(env.get(name)), nil
 }
@@ -224,7 +265,7 @@ func mergeWindowRepos(env settingValues, natsDisabled bool) ([]string, error) {
 		}
 	}
 	if natsDisabled {
-		return nil, refusedBeside(errors.New("DISPATCH_MERGE_WINDOW_REPOS requires NATS; unset DISPATCH_NATS_DISABLED"), "DISPATCH_NATS_DISABLED")
+		return nil, errors.New("DISPATCH_MERGE_WINDOW_REPOS requires NATS; unset DISPATCH_NATS_DISABLED")
 	}
 	return repos, nil
 }
@@ -289,26 +330,40 @@ func mergeBotStacksWithoutRepos(env settingValues) error {
 	return nil
 }
 
-func mergeWindowApprovalCheck(env settingValues, repos []string, reposValid bool, problems *settingProblems) mergewindow.ApprovalCheck {
+func mergeWindowApprovalCheck(env settingValues, problems *settingProblems) mergewindow.ApprovalCheck {
 	const checkSetting, appIDSetting = "DISPATCH_MERGE_WINDOW_APPROVAL_CHECK", "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID"
 	name, appID := strings.TrimSpace(env.get(checkSetting)), strings.TrimSpace(env.get(appIDSetting))
-	check, nameErr, appIDErr := mergewindow.JudgeApprovalCheck(name, appID)
-	for _, judged := range []struct {
-		setting, value string
-		own            error
-	}{{checkSetting, name, nameErr}, {appIDSetting, appID, appIDErr}} {
-		if judged.value == "" {
-			continue
-		}
-		if judged.own != nil {
-			problems.invalid(judged.setting, fmt.Errorf("%s: %w", judged.setting, judged.own))
-			continue
-		}
-		var servesNone error
-		if reposValid && len(repos) == 0 {
-			servesNone = fmt.Errorf("%s: set while the merge window serves no repository", judged.setting)
-		}
-		problems.beside(judged.setting, "invalid", servesNone, "DISPATCH_MERGE_WINDOW_REPOS")
+	check, _, _ := mergewindow.JudgeApprovalCheck(name, appID)
+	for _, setting := range []string{checkSetting, appIDSetting} {
+		problems.judge(env, setting, "invalid", func(env settingValues) error {
+			raw := strings.TrimSpace(env.get(setting))
+			if raw == "" {
+				return nil
+			}
+			checkName, checkID := raw, ""
+			if setting == appIDSetting {
+				checkName, checkID = "", raw
+			}
+			_, nameErr, idErr := mergewindow.JudgeApprovalCheck(checkName, checkID)
+			err := nameErr
+			if setting == appIDSetting {
+				err = idErr
+			}
+			if err != nil {
+				return fmt.Errorf("%s: %w", setting, err)
+			}
+			return nil
+		})
+		problems.judge(env, setting, "invalid", func(env settingValues) error {
+			if strings.TrimSpace(env.get(setting)) == "" {
+				return nil
+			}
+			repos, _ := mergeWindowRepos(env, false)
+			if len(repos) == 0 {
+				return fmt.Errorf("%s: set while the merge window serves no repository", setting)
+			}
+			return nil
+		})
 	}
 	pair := problems.setTogether([]togetherMember{member(checkSetting, name != ""), member(appIDSetting, appID != "")}, nil, func([]string) error {
 		if name == "" {
@@ -322,16 +377,20 @@ func mergeWindowApprovalCheck(env settingValues, repos []string, reposValid bool
 	return check
 }
 
-func mergeWindowWorkerURL(env settingValues, repos []string, problems *settingProblems) string {
+func mergeWindowWorkerURL(env settingValues, problems *settingProblems) string {
 	const name = "DISPATCH_MERGE_WINDOW_WORKER_URL"
-	raw := strings.TrimSpace(env.get(name))
 	var workerURL string
-	var err error
-	if raw != "" {
+	problems.judge(env, name, "invalid", func(env settingValues) error {
+		raw := strings.TrimSpace(env.get(name))
+		if raw == "" {
+			return nil
+		}
+		var err error
 		workerURL, err = httpURLSetting(name, "the merge window's conflict worker", raw)
-		problems.invalid(name, err)
-	}
-	problems.setTogether([]togetherMember{member(name, raw != "")}, func(accepted func(string) bool) bool {
+		return err
+	})
+	repos, _ := mergeWindowRepos(env, false)
+	problems.setTogether([]togetherMember{member(name, strings.TrimSpace(env.get(name)) != "")}, func(accepted func(string) bool) bool {
 		return len(repos) > 0 && accepted("DISPATCH_MERGE_WINDOW_REPOS")
 	}, func([]string) error {
 		return fmt.Errorf("%s is required beside DISPATCH_MERGE_WINDOW_REPOS: the merge window asks its conflict worker", name)
@@ -369,29 +428,39 @@ func mergeGroupCancels(env settingValues, natsDisabled bool) ([]mergecancel.Entr
 		}
 	}
 	if natsDisabled {
-		return nil, refusedBeside(errors.New("DISPATCH_MERGE_GROUP_CANCELS requires NATS; unset DISPATCH_NATS_DISABLED"), "DISPATCH_NATS_DISABLED")
+		return nil, errors.New("DISPATCH_MERGE_GROUP_CANCELS requires NATS; unset DISPATCH_NATS_DISABLED")
 	}
 	return cancels, nil
 }
 
-func cancelApp(env settingValues, cancels []mergecancel.Entry, problems *settingProblems) *auth.AppConfig {
+func cancelApp(env settingValues, problems *settingProblems) *auth.AppConfig {
+	cancels, _ := mergeGroupCancels(env, false)
 	clientID := strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_CLIENT_ID"))
 	var id int64
-	var idErr error
-	rawID := strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_ID"))
-	if rawID != "" {
-		if id, idErr = strconv.ParseInt(rawID, 10, 64); idErr != nil || id <= 0 {
-			idErr = fmt.Errorf("DISPATCH_CANCEL_APP_ID=%q (expected the cancel App's numeric ID, a positive decimal number)", rawID)
+	problems.judge(env, "DISPATCH_CANCEL_APP_ID", "invalid", func(env settingValues) error {
+		raw := strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_ID"))
+		if raw == "" {
+			return nil
 		}
-	}
+		var err error
+		id, err = strconv.ParseInt(raw, 10, 64)
+		if err != nil || id <= 0 {
+			return fmt.Errorf("DISPATCH_CANCEL_APP_ID=%q (expected the cancel App's numeric ID, a positive decimal number)", raw)
+		}
+		return nil
+	})
 	var pem string
-	var pemErr error
+	problems.judge(env, "DISPATCH_CANCEL_APP_PEM_B64", "invalid", func(env settingValues) error {
+		raw := strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_PEM_B64"))
+		if raw == "" {
+			return nil
+		}
+		var err error
+		pem, err = auth.AppKey("DISPATCH_CANCEL_APP_PEM_B64", raw)
+		return err
+	})
+	rawID := strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_ID"))
 	rawPEM := strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_PEM_B64"))
-	if rawPEM != "" {
-		pem, pemErr = auth.AppKey("DISPATCH_CANCEL_APP_PEM_B64", env.get("DISPATCH_CANCEL_APP_PEM_B64"))
-	}
-	problems.invalid("DISPATCH_CANCEL_APP_ID", idErr)
-	problems.invalid("DISPATCH_CANCEL_APP_PEM_B64", pemErr)
 	members := []togetherMember{
 		member("DISPATCH_CANCEL_APP_CLIENT_ID", clientID != ""),
 		member("DISPATCH_CANCEL_APP_ID", rawID != ""),

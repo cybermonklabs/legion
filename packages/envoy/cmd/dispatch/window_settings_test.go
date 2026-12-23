@@ -123,6 +123,7 @@ func TestMergeBotModesSetting(t *testing.T) {
 		name, repos, value string
 		want               mergebot.Modes
 		refusal            string
+		problems           []string
 	}{
 		{name: "unset", repos: "acme/widgets"},
 		{name: "print for one repository", repos: "acme/widgets,acme/gadgets", value: " Acme/Widgets = print ", want: mergebot.Modes{"acme/widgets": mergebot.ModePrint}},
@@ -134,19 +135,26 @@ func TestMergeBotModesSetting(t *testing.T) {
 		{name: "a repository the window does not serve", repos: "acme/widgets", value: "acme/other=print",
 			refusal: `DISPATCH_MERGE_BOT_MODES: entry "acme/other=print": acme/other is not one of the merge window's repositories`},
 		{name: "a mode with the window off", value: "acme/widgets=print",
-			refusal: `DISPATCH_MERGE_BOT_MODES: entry "acme/widgets=print": acme/widgets is not one of the merge window's repositories`},
+			problems: []string{"DISPATCH_MERGE_BOT_GROUP_SIZES: invalid", "DISPATCH_MERGE_BOT_MODES: invalid"}},
 		{name: "a mode the bot does not have", repos: "acme/widgets", value: "acme/widgets=act",
 			refusal: `DISPATCH_MERGE_BOT_MODES: entry "acme/widgets=act": the mode must be off, print, stage, drain or land`},
 		{name: "a repository named twice", repos: "acme/widgets", value: "acme/widgets=print,acme/widgets=off",
 			refusal: `DISPATCH_MERGE_BOT_MODES: entry "acme/widgets=off": acme/widgets is named twice`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			boot, err := resolveBootConfig(bootEnvironment(withOverrides(mergeBotBrokerEnvironment(t), map[string]string{
+			env := withOverrides(mergeBotBrokerEnvironment(t), map[string]string{
 				"DISPATCH_MERGE_WINDOW_REPOS":      row.repos,
 				"DISPATCH_MERGE_WINDOW_WORKER_URL": "http://merge-window.example:8780",
 				"DISPATCH_MERGE_BOT_MODES":         row.value,
 				"DISPATCH_MERGE_BOT_GROUP_SIZES":   "acme/widgets=4",
-			})))
+			})
+			if row.problems != nil {
+				_, _, problems := collectConfig(bootEnvironment(env), nil)
+				r1CheckExpected(t, problems, row.problems)
+				r1CheckBoot(t, signInEnvironment(env), problems)
+				return
+			}
+			boot, err := resolveBootConfig(bootEnvironment(env))
 			if row.refusal != "" {
 				if err == nil || !strings.Contains(err.Error(), row.refusal) {
 					t.Fatalf("resolveBootConfig(%q) = %v; want the refusal %q", row.value, err, row.refusal)
@@ -211,9 +219,9 @@ func TestMergeWindowApprovalCheckSetting(t *testing.T) {
 func TestMergeWindowRepositoryRule(t *testing.T) {
 	t.Parallel()
 	conflictstest.RepositoryRule(t, func(t *testing.T, repo, want string) {
-		got, err := mergeWindowRepos(settingValues{
-			"DISPATCH_MERGE_WINDOW_REPOS": {value: repo},
-		}, false)
+		got, err := mergeWindowRepos(envGetter(map[string]string{
+			"DISPATCH_MERGE_WINDOW_REPOS": repo,
+		}), false)
 		if want == "" {
 			if err == nil || !strings.Contains(err.Error(), `repository "`+repo+`"`) {
 				t.Fatalf("refusal for %q = %v, want error naming the entry", repo, err)

@@ -9,17 +9,18 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
-	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
-	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/natscred"
@@ -31,72 +32,87 @@ type settingProblem struct {
 	Name, Class string
 	err         error
 	replacement string
-	bases       []string
+	cross       bool
+	origin      uintptr
+	trigger     string
 }
 
 func (p settingProblem) rank() int {
 	switch {
 	case p.Class == "required":
 		return 3
-	case p.Class == "conflict" || len(p.bases) > 0:
+	case p.Class == "conflict" || p.cross:
 		return 2
 	}
 	return 1
 }
 
 type settingProblems struct {
-	found   []settingProblem
-	logger  *slog.Logger
-	restsOn map[string][]string
-	groups  []*togetherGroup
+	found        []settingProblem
+	logger       *slog.Logger
+	groups       []*togetherGroup
+	judgments    *settingJudgments
+	constructors []settingConstructor
+	config       *config.EnvoyConfig
+	app          *auth.AppConfig
+	appSource    appCredentialSource
+	dataDir      string
+}
+
+type settingConstructor struct {
+	name   string
+	reads  []string
+	run    func(*bootConfig) error
+	origin uintptr
+}
+
+func (p *settingProblems) ensure(env settingValues) {
+	if p.judgments == nil {
+		p.judgments = newSettingJudgments(env.rawLookup)
+	}
+}
+
+func (p *settingProblems) judge(env settingValues, name, class string, check func(settingValues) error) {
+	p.ensure(env)
+	view := &judgmentView{set: p.judgments}
+	env.view = view
+	err := check(env)
+	origin, _, _, _ := runtime.Caller(1)
+	var file *settingFileError
+	if errors.As(err, &file) {
+		name, class = file.name, file.class
+	}
+	p.judgments.checks = append(p.judgments.checks, settingJudgment{
+		name: name, class: class, err: err, reads: view.reads,
+		dependencies: view.dependencies, facts: view.facts, cycle: -1, origin: origin,
+	})
+}
+
+func (p *settingProblems) constructor(env settingValues, name string, prepare func(settingValues) func(*bootConfig) error) {
+	p.ensure(env)
+	view := &judgmentView{set: p.judgments}
+	env.view = view
+	run := prepare(env)
+	origin, _, _, _ := runtime.Caller(1)
+	if run != nil {
+		p.constructors = append(p.constructors, settingConstructor{name: name, reads: view.reads, run: run, origin: origin})
+	}
 }
 
 func (p *settingProblems) add(name, class string, err error) {
-	var refusal besideRefusal
-	switch {
-	case err == nil:
-	case errors.As(err, &refusal):
-		p.beside(name, class, err, refusal.bases...)
-	default:
+	if err != nil {
 		p.found = append(p.found, settingProblem{Name: name, Class: class, err: err})
 	}
 }
 
-func (p *settingProblems) invalid(name string, err error) { p.add(name, "invalid", err) }
-
 func (p *settingProblems) first() error {
 	if found := reported(p.found); len(found) > 0 {
-		return found[0].err
+		if strings.Contains(found[0].err.Error(), found[0].Name) {
+			return found[0].err
+		}
+		return fmt.Errorf("%s: %w", found[0].Name, found[0].err)
 	}
 	return nil
-}
-
-// beside files err, a refusal of name by a check against bases, and records that whether name is
-// taken rests on bases, whether or not this run's check refused it (err nil). Where a base is
-// refused or open, settle calls name open and drops the refusal, since a fix of that base may take
-// name or refuse it.
-func (p *settingProblems) beside(name, class string, err error, bases ...string) {
-	if p.restsOn == nil {
-		p.restsOn = map[string][]string{}
-	}
-	p.restsOn[name] = append(p.restsOn[name], bases...)
-	if err != nil {
-		p.found = append(p.found, settingProblem{Name: name, Class: class, err: err, bases: bases})
-	}
-}
-
-type besideRefusal struct {
-	error
-	bases []string
-}
-
-func (r besideRefusal) Unwrap() error { return r.error }
-
-func refusedBeside(err error, bases ...string) error {
-	if err == nil {
-		return nil
-	}
-	return besideRefusal{err, bases}
 }
 
 type togetherMember struct {
@@ -121,31 +137,19 @@ func oneOf(alternatives ...togetherMember) togetherMember {
 	return m
 }
 
-// whole is safe for building a candidate before later fences run: any later refusal stops startup.
 type togetherGroup struct {
 	members []togetherMember
 	enabled func(accepted func(name string) bool) bool
 	why     func(unset []string) error
 	whole   bool
+	origin  uintptr
 }
 
-func (g *togetherGroup) needed(accepted func(name string) bool) bool {
-	if g.enabled != nil && g.enabled(accepted) {
-		return true
-	}
-	return slices.ContainsFunc(g.members, func(member togetherMember) bool { return slices.ContainsFunc(member.set, accepted) })
-}
-
-// setTogether records a group for the rule every group set together follows, which settle applies
-// once every setting's own value and every check against another setting is judged. A needed
-// group names each unset member required, for why(unset); a group that is not needed names none,
-// since the fix of each refused or open member may unset it. enabled, which may be nil, says
-// whether an enabling setting the first pass accepted requires the group; accepted answers for a
-// set setting.
 func (p *settingProblems) setTogether(members []togetherMember, enabled func(accepted func(name string) bool) bool, why func(unset []string) error) *togetherGroup {
 	group := &togetherGroup{members: members, enabled: enabled, why: why, whole: true}
+	group.origin, _, _, _ = runtime.Caller(1)
 	for _, member := range members {
-		if !slices.ContainsFunc(member.set, func(name string) bool { return !p.has(name) }) {
+		if len(member.set) == 0 {
 			group.whole = false
 		}
 	}
@@ -153,133 +157,60 @@ func (p *settingProblems) setTogether(members []togetherMember, enabled func(acc
 	return group
 }
 
-// accepted resolves cross-check dependencies without filing group requirements.
-// A cycle with no independent judgment stays open rather than enabling a group.
-func (p *settingProblems) accepted() func(string) bool {
-	const (
-		taken = iota + 1
-		open
-		refused
-	)
-	states := make(map[string]int, len(p.restsOn))
-	checks := make(map[string][]settingProblem)
-	for name, bases := range p.restsOn {
-		states[name] = 0
-		for _, base := range bases {
-			states[base] = 0
-		}
-	}
-	for _, problem := range p.found {
-		if len(problem.bases) == 0 {
-			states[problem.Name] = refused
-		} else {
-			checks[problem.Name] = append(checks[problem.Name], problem)
-		}
-	}
-	for changed := true; changed; {
-		changed = false
-		for name, state := range states {
-			if state != 0 {
-				continue
-			}
-			pendingRefusal, rejected := false, false
-			for _, check := range checks[name] {
-				allTaken, possible := true, true
-				for _, base := range check.bases {
-					switch states[base] {
-					case 0:
-						allTaken = false
-					case taken:
-					default:
-						allTaken, possible = false, false
-					}
-				}
-				if allTaken {
-					rejected = true
-					break
-				}
-				pendingRefusal = pendingRefusal || possible
-			}
-			if rejected {
-				states[name], changed = refused, true
-				continue
-			}
-			if pendingRefusal {
-				continue
-			}
-			next, pending := taken, false
-			for _, base := range p.restsOn[name] {
-				switch states[base] {
-				case 0:
-					pending = true
-				case taken:
-				default:
-					next = open
-				}
-			}
-			if !pending {
-				states[name], changed = next, true
-			}
-		}
-	}
-	return func(name string) bool {
-		state, known := states[name]
-		return !known || state == taken
-	}
-}
-
-// settle derives every group's requirements from the same completed judgment.
 func (p *settingProblems) settle() {
-	isAccepted := p.accepted()
-	kept := make([]settingProblem, 0, len(p.found))
-	for _, problem := range p.found {
-		if !slices.ContainsFunc(problem.bases, func(base string) bool { return !isAccepted(base) }) {
-			kept = append(kept, problem)
+	for groupIndex, group := range p.groups {
+		for _, missing := range group.members {
+			if len(missing.set) != 0 {
+				continue
+			}
+			name := strings.Join(missing.names, " or ")
+			register := func(triggerName string, trigger func(*judgmentView) bool) {
+				p.judgments.require(name, func(view *judgmentView) error {
+					if !trigger(view) {
+						return nil
+					}
+					for _, alternative := range missing.names {
+						if !view.accepted(alternative) {
+							return nil
+						}
+					}
+					return group.why([]string{name})
+				})
+				requirement := &p.judgments.requirements[len(p.judgments.requirements)-1]
+				requirement.origin, requirement.trigger = group.origin, triggerName
+				requirement.group = groupIndex + 1
+			}
+			for _, member := range group.members {
+				for _, trigger := range member.set {
+					register(trigger, func(view *judgmentView) bool { return view.accepted(trigger) })
+				}
+			}
+			if group.enabled != nil {
+				register("enabled", func(view *judgmentView) bool { return group.enabled(view.accepted) })
+			}
 		}
 	}
-	filed := func(names ...string) bool {
-		return slices.ContainsFunc(kept, func(problem settingProblem) bool { return slices.Contains(names, problem.Name) })
-	}
-	var requirements []settingProblem
-	for _, group := range p.groups {
-		if !group.needed(isAccepted) {
+	p.judgments.settle()
+	for _, check := range p.judgments.checks {
+		if check.state != judgmentRefused || check.err == nil {
 			continue
 		}
-		var unset []string
-		for _, member := range group.members {
-			name := strings.Join(member.names, " or ")
-			if len(member.set) == 0 && !filed(member.names...) && !slices.ContainsFunc(requirements, func(problem settingProblem) bool { return problem.Name == name }) {
-				unset = append(unset, name)
-			}
-		}
-		if len(unset) > 0 {
-			err := group.why(unset)
-			for _, name := range unset {
-				requirements = append(requirements, settingProblem{Name: name, Class: "required", err: err})
-			}
-		}
+		cross := slices.ContainsFunc(check.reads, func(name string) bool { return name != check.name })
+		p.found = append(p.found, settingProblem{Name: check.name, Class: check.class, err: check.err, cross: cross, origin: check.origin, trigger: check.trigger})
 	}
-	p.found = append(kept, requirements...)
-	p.groups = nil
+	p.found = reported(p.found)
 }
 
-func (p *settingProblems) group(class string, err error, names ...string) {
-	for _, name := range names {
-		p.add(name, class, err)
-	}
-}
-
-func (p *settingProblems) file(err *settingFileError) {
-	p.add(err.name, err.class, err)
-}
-
-func (p *settingProblems) has(names ...string) bool {
-	for _, problem := range p.found {
-		if slices.Contains(names, problem.Name) {
-			return true
+func (p *settingProblems) construct(boot *bootConfig) {
+	for _, constructor := range p.constructors {
+		if slices.ContainsFunc(constructor.reads, func(name string) bool { return p.judgments.state(name) != judgmentAccepted }) {
+			continue
+		}
+		if err := constructor.run(boot); err != nil {
+			p.found = append(p.found, settingProblem{Name: constructor.name, Class: "invalid", err: err, origin: constructor.origin})
 		}
 	}
-	return false
+	p.found = reported(p.found)
 }
 
 func configCommand(_ context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
@@ -342,10 +273,20 @@ func collectConfig(env settingValues, names []string) (bootConfig, *config.Envoy
 }
 
 func collectConfigLogged(env settingValues, names []string, logger *slog.Logger) (bootConfig, *config.EnvoyConfig, []settingProblem) {
-	problems := settingProblems{logger: logger}
+	boot, cfg, problems := collectConfigJudgedLogged(env, names, logger)
+	return boot, cfg, problems.found
+}
+
+func collectConfigJudged(env settingValues, names []string) (bootConfig, *config.EnvoyConfig, *settingProblems) {
+	return collectConfigJudgedLogged(env, names, slog.New(slog.DiscardHandler))
+}
+
+func collectConfigJudgedLogged(env settingValues, names []string, logger *slog.Logger) (bootConfig, *config.EnvoyConfig, *settingProblems) {
+	problems := &settingProblems{logger: logger}
+	problems.ensure(env)
 	for _, name := range names {
-		if _, known := env[name]; !known && strings.HasPrefix(name, "DISPATCH_") {
-			problems.found = append(problems.found, settingProblem{Name: name, Class: "unknown", err: fmt.Errorf("%s is unknown", name)})
+		if _, known := env.values[name]; !known && strings.HasPrefix(name, "DISPATCH_") {
+			problems.add(name, "unknown", fmt.Errorf("%s is unknown", name))
 		}
 	}
 	for _, removed := range removedSettings {
@@ -354,203 +295,315 @@ func collectConfigLogged(env settingValues, names []string, logger *slog.Logger)
 				err: fmt.Errorf("%s is no longer read and must be unset: %s", removed.Name, removed.Replacement)})
 		}
 	}
-	boot := collectBootConfig(env, &problems)
+	cfg := collectEnvoyConfig(env, problems)
+	boot := collectBootConfig(env, problems)
 	for _, row := range settings() {
-		if !row.File || (row.Name == "DISPATCH_AZURE_EMBED_KEY" && boot.Embedder.key != nil) {
+		if !row.File || row.Name == natscred.NkeySeedEnvVar {
 			continue
 		}
-		if row.Name == "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD" && strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_URL")) != "" {
-			continue
-		}
-		if row.Name == "DISPATCH_CLICKHOUSE_READ_USER" {
-			continue
-		}
-		if row.Name == natscred.NkeySeedEnvVar && !boot.NATSDisabled {
-			continue
-		}
-		if row.Name == "DISPATCH_CLICKHOUSE_READ_PASSWORD" && clickHouseReadPasswordRead(env, &problems) {
-			continue
-		}
-		if _, set := env.lookup(row.fileVariable()); set {
-			if _, err := fileSetting(env, row.Name); err != nil {
-				problems.file(err)
+		problems.judge(env, row.fileVariable(), "invalid", func(env settingValues) error {
+			if _, set := env.lookup(row.fileVariable()); !set {
+				return nil
 			}
-		}
+			_, err := fileSetting(env, row.Name)
+			if err != nil {
+				return err
+			}
+			return nil
+		})
 	}
-	if boot.DatabaseURL != "" && pgdsn.Refusal(store.DSNSetting, boot.DatabaseURL) == nil {
-		pg, err := store.ConnConfig(boot.DatabaseURL)
+	problems.judge(env, "DATABASE_URL", "invalid", func(env settingValues) error {
+		raw := strings.TrimSpace(env.get("DATABASE_URL"))
+		if raw == "" || pgdsn.Refusal(store.DSNSetting, raw) != nil {
+			return nil
+		}
+		pg, err := store.ConnConfig(raw)
 		if err == nil {
 			if _, declared := pg.RuntimeParams["pool_max_conns"]; declared {
 				err = errors.New("the database pool size is set by Dispatch")
 			}
 		}
-		problems.invalid("DATABASE_URL", err)
-	}
-	if bucket, gcs := strings.CutPrefix(boot.FileStoreBucket, files.GCSScheme); gcs {
-		problems.invalid("DISPATCH_FILE_STORE_BUCKET", files.CheckGCSBucket(bucket))
-	}
-	if boot.SpecRoots != "" {
-		_, err := api.NewSpecForm(boot.SpecRoots, text.Origins{}, &docs.Service{})
-		problems.invalid("DISPATCH_SPEC_ROOTS", err)
-	}
-	cfg := collectEnvoyConfig(env, &problems)
-	serverURL := ""
-	if cfg != nil && cfg.Dispatch != nil {
-		serverURL = cfg.Dispatch.ServerURL
-	}
-	collectServedOrigins(boot, serverURL, &problems)
-	if !problems.has("DISPATCH_SERVER_URL", "XDG_CONFIG_HOME") {
-		problems.beside(conversationFrameSetting, "conflict", checkConversationFrameOrigins(boot, serverURL), "DISPATCH_SERVER_URL", "XDG_CONFIG_HOME", "DISPATCH_SERVED_ORIGINS", "DISPATCH_FORMER_ORIGINS")
-	}
-	var originErr error
-	if boot.DevSignIn && cfg != nil {
-		_, originErr = routes.DevSignInOrigin(serverURL)
-	}
-	problems.beside("DISPATCH_SERVER_URL", "invalid", originErr, "DISPATCH_DEV_SIGNIN", "XDG_CONFIG_HOME")
-	collectAppCredentials(boot, env, &problems)
-	if !boot.NATSDisabled {
-		collectNATSSettings(env, cfg, &problems)
-	}
+		return err
+	})
+	problems.judge(env, "DISPATCH_FILE_STORE_BUCKET", "invalid", func(env settingValues) error {
+		if bucket, gcs := strings.CutPrefix(strings.TrimSpace(env.get("DISPATCH_FILE_STORE_BUCKET")), files.GCSScheme); gcs {
+			return files.CheckGCSBucket(bucket)
+		}
+		return nil
+	})
+	problems.judge(env, "DISPATCH_SPEC_ROOTS", "invalid", func(env settingValues) error {
+		if roots := specRootsSetting(env); roots != "" {
+			_, err := api.NewSpecForm(roots, text.Origins{}, &docs.Service{})
+			return err
+		}
+		return nil
+	})
+	collectAddressJudgments(env, problems)
+	collectAppCredentials(env, problems)
+	collectNATSSettings(env, problems)
 	problems.settle()
-	return boot, cfg, problems.found
-}
-
-func clickHouseReadPasswordRead(env settingValues, problems *settingProblems) bool {
-	if strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_URL")) == "" {
-		return false
-	}
-	if strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_READ_USER_FILE")) != "" {
-		return !problems.has("DISPATCH_CLICKHOUSE_READ_USER_FILE")
-	}
-	return strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_READ_USER")) != ""
+	problems.construct(&boot)
+	boot.envoyConfig, boot.appConfig, boot.appSource, boot.dataDir = cfg, problems.app, problems.appSource, problems.dataDir
+	return boot, cfg, problems
 }
 
 func collectEnvoyConfig(env settingValues, problems *settingProblems) *config.EnvoyConfig {
-	var dropped []string
-	var options config.LoadOptions
-	lookup := func(name string) (string, bool) {
-		if slices.Contains(dropped, name) {
+	cfg := &config.EnvoyConfig{}
+	problems.judge(env, "XDG_CONFIG_HOME", "invalid", func(env settingValues) error {
+		home := env.get("HOME")
+		lookup := func(name string) (string, bool) {
+			if name == "XDG_CONFIG_HOME" {
+				return env.lookup(name)
+			}
 			return "", false
 		}
-		return env.lookup(name)
-	}
-	for {
-		cfg, err := loadEnvoyConfigLogged(lookup, options, problems.logger)
+		loaded, err := loadEnvoyConfigLogged(lookup, config.LoadOptions{HomeDir: home}, problems.logger)
 		if err == nil {
-			return cfg
+			cfg = loaded
 		}
-		name := settingErrorPrefix(err, "", "XDG_CONFIG_HOME", "DISPATCH_SERVER_URL", "NATS_URLS")
-		if name == "" {
-			problems.invalid("XDG_CONFIG_HOME", err)
-			if options.CWD != "" {
+		return err
+	})
+	for _, name := range []string{"DISPATCH_SERVER_URL", "NATS_URLS"} {
+		problems.judge(env, name, "invalid", func(env settingValues) error {
+			lookup := func(candidate string) (string, bool) {
+				if candidate == name {
+					return env.lookup(candidate)
+				}
+				return "", false
+			}
+			parsed := &config.EnvoyConfig{}
+			err := config.ApplyEnvironmentOverrides(parsed, lookup)
+			if err != nil {
+				return err
+			}
+			if _, set := env.lookup(name); !set {
 				return nil
 			}
-			options = config.LoadOptions{CWD: os.DevNull, HomeDir: os.DevNull}
-			dropped = append(dropped, "XDG_CONFIG_HOME")
-			continue
-		}
-		problems.invalid(name, err)
-		dropped = append(dropped, name)
+			if name == "DISPATCH_SERVER_URL" {
+				cfg.Dispatch = parsed.Dispatch
+			} else {
+				cfg.Envoy.NatsURLs = parsed.Envoy.NatsURLs
+			}
+			return nil
+		})
 	}
+	problems.config = cfg
+	return cfg
 }
 
-func collectAppCredentials(boot bootConfig, env settingValues, problems *settingProblems) {
-	dataDir, err := defaultDataDir()
-	if err != nil {
-		problems.invalid("HOME", err)
-		return
+func (p *settingProblems) serverURL(env settingValues) string {
+	if _, set := env.lookup("DISPATCH_SERVER_URL"); !set {
+		env.get("XDG_CONFIG_HOME")
+		env.get("HOME")
 	}
-	for originalLoad := true; ; originalLoad = false {
-		app, source, err := loadAppCredentials(env, dataDir)
-		if err == nil {
-			name := "DISPATCH_APP_CLIENT_ID"
-			bases := []string{"DISPATCH_DEV_SIGNIN", "DISPATCH_APP_PEM_B64"}
-			if source.Path == "" {
-				name = "DISPATCH_APP_PEM_B64"
-				bases = []string{"DISPATCH_DEV_SIGNIN", "DISPATCH_GITHUB_API_BASE"}
-			}
-			var fenceErr error
-			if boot.DevSignIn && !problems.has("DISPATCH_APP_PEM_B64") {
-				fenceErr = devSignInAppFence(boot, app, source)
-			}
-			problems.beside(name, "conflict", fenceErr, bases...)
-			var mixedErr error
-			if originalLoad && app != nil && app.PEM != "" && strings.TrimSpace(env.get(gitHubReadProfileSetting)) != "" {
-				mixedErr = errors.New("DISPATCH_GITHUB_READ_BROKER_PROFILE cannot be used with a GitHub App private key")
-			}
-			problems.beside(gitHubReadProfileSetting, "conflict", mixedErr, "DISPATCH_APP_CLIENT_ID", "DISPATCH_APP_PEM_B64", "DISPATCH_APP_ID")
-			return
-		}
-		name := settingErrorPrefix(err, "load app from env: ", "DISPATCH_APP_PEM_B64", "DISPATCH_APP_ID")
-		if name == "" {
-			problems.invalid("DISPATCH_APP_CLIENT_ID", err)
-			return
-		}
-		problems.invalid(name, err)
-		env = maps.Clone(env)
-		env[name] = settingValue{}
-	}
-}
-
-func settingErrorPrefix(err error, lead string, names ...string) string {
-	message, ok := strings.CutPrefix(err.Error(), lead)
-	if ok {
-		for _, name := range names {
-			if suffix, ok := strings.CutPrefix(message, name); ok && (strings.HasPrefix(suffix, ":") || strings.HasPrefix(suffix, " ") || strings.HasPrefix(suffix, "=")) {
-				return name
-			}
-		}
+	if p.config != nil && p.config.Dispatch != nil {
+		return p.config.Dispatch.ServerURL
 	}
 	return ""
 }
 
-func collectNATSSettings(env settingValues, cfg *config.EnvoyConfig, problems *settingProblems) {
-	proxy, proxySet := env.lookup(natscred.SOCKS5ProxyEnvVar)
-	allowRemote := env.get(natsurl.AllowRemoteEnvVar) == "1"
-	if proxySet {
-		problems.invalid(natscred.SOCKS5ProxyEnvVar, natscred.CheckSOCKS5Proxy(proxy))
-		if !allowRemote {
-			problems.add(natscred.SOCKS5ProxyEnvVar, "conflict", natsurl.ErrRemoteNATS)
-		}
+func (p *settingProblems) natsURLs(env settingValues) []string {
+	if _, set := env.lookup("NATS_URLS"); !set {
+		env.get("XDG_CONFIG_HOME")
+		env.get("HOME")
 	}
-	if cfg != nil && !problems.has("NATS_URLS") {
-		urls, _, why := natsurl.Check(cfg.Envoy.NatsURLs)
+	if p.config != nil {
+		return p.config.Envoy.NatsURLs
+	}
+	return nil
+}
+
+func collectAppCredentials(env settingValues, problems *settingProblems) {
+	problems.dataDir = filepath.Join(env.get("HOME"), ".local", "share", "dispatch")
+	clientID := env.get("DISPATCH_APP_CLIENT_ID")
+	app := &auth.AppConfig{ClientID: clientID}
+	problems.judge(env, "DISPATCH_APP_PEM_B64", "invalid", func(env settingValues) error {
+		if env.get("DISPATCH_APP_CLIENT_ID") == "" {
+			return nil
+		}
+		raw := env.get("DISPATCH_APP_PEM_B64")
+		if raw == "" {
+			return nil
+		}
+		var err error
+		app.PEM, err = auth.AppKey("DISPATCH_APP_PEM_B64", raw)
+		return err
+	})
+	problems.judge(env, "DISPATCH_APP_ID", "invalid", func(env settingValues) error {
+		if env.get("DISPATCH_APP_CLIENT_ID") == "" {
+			return nil
+		}
+		if raw := env.get("DISPATCH_APP_ID"); raw != "" {
+			id, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil {
+				return fmt.Errorf("DISPATCH_APP_ID: %w", err)
+			}
+			app.ID = id
+		}
+		return nil
+	})
+	if clientID != "" {
+		app.Slug, app.Name = env.get("DISPATCH_APP_SLUG"), env.get("DISPATCH_APP_NAME")
+		problems.app = app
+	} else {
+		problems.judge(env, "DISPATCH_APP_CLIENT_ID", "invalid", func(env settingValues) error {
+			if env.get("DISPATCH_APP_CLIENT_ID") != "" {
+				return nil
+			}
+			path := filepath.Join(env.get("HOME"), ".local", "share", "dispatch", "app.json")
+			var err error
+			problems.app, err = auth.ReadApp(path)
+			if problems.app != nil {
+				problems.appSource.Path = path
+			}
+			return err
+		})
+	}
+	keyName := "DISPATCH_APP_PEM_B64"
+	if clientID == "" {
+		keyName = "DISPATCH_APP_CLIENT_ID"
+	}
+	key := func(env settingValues) bool {
+		if env.get("DISPATCH_APP_CLIENT_ID") != "" {
+			return env.get("DISPATCH_APP_PEM_B64") != ""
+		}
+		env.get("HOME")
+		return problems.app != nil && problems.app.PEM != ""
+	}
+	problems.judge(env, keyName, "conflict", func(env settingValues) error {
+		if !key(env) || env.get("DISPATCH_DEV_SIGNIN") != "1" {
+			return nil
+		}
+		candidate := bootConfig{GitHubAPIBase: strings.TrimSpace(env.get("DISPATCH_GITHUB_API_BASE"))}
+		return devSignInAppFence(candidate, problems.app, problems.appSource)
+	})
+	problems.judge(env, keyName, "conflict", func(env settingValues) error {
+		if !key(env) {
+			return nil
+		}
+		profile := strings.TrimSpace(env.get(gitHubReadProfileSetting))
+		repo := strings.TrimSpace(env.get(gitHubReadRepositorySetting))
+		service := strings.TrimSpace(env.get(gitHubReadServiceSetting))
+		if profile != "" && repo != "" && service != "" {
+			return errors.New("DISPATCH_GITHUB_READ_BROKER_PROFILE cannot be used with a GitHub App private key")
+		}
+		return nil
+	})
+}
+
+func collectNATSSettings(env settingValues, problems *settingProblems) {
+	problems.judge(env, natscred.SOCKS5ProxyEnvVar, "invalid", func(env settingValues) error {
+		proxy, set := env.lookup(natscred.SOCKS5ProxyEnvVar)
+		if set {
+			return natscred.CheckSOCKS5Proxy(proxy)
+		}
+		return nil
+	})
+	problems.judge(env, natscred.SOCKS5ProxyEnvVar, "conflict", func(env settingValues) error {
+		if _, set := env.lookup(natscred.SOCKS5ProxyEnvVar); set && env.get(natsurl.AllowRemoteEnvVar) != "1" {
+			return natsurl.ErrRemoteNATS
+		}
+		return nil
+	})
+	problems.judge(env, "NATS_URLS", "invalid", func(env settingValues) error {
+		if env.get("DISPATCH_NATS_DISABLED") == "1" {
+			return nil
+		}
+		_, _, why := natsurl.Check(problems.natsURLs(env))
 		if why != "" {
-			problems.invalid("NATS_URLS", fmt.Errorf("%s", why))
-		} else if !allowRemote {
-			for _, server := range urls {
-				if !natsurl.LocalNATSURL(server) {
-					problems.add("NATS_URLS", "conflict", natsurl.ErrRemoteNATS)
-					break
-				}
+			return errors.New(why)
+		}
+		return nil
+	})
+	problems.judge(env, "NATS_URLS", "conflict", func(env settingValues) error {
+		if env.get("DISPATCH_NATS_DISABLED") == "1" || env.get(natsurl.AllowRemoteEnvVar) == "1" {
+			return nil
+		}
+		for _, server := range problems.natsURLs(env) {
+			if !natsurl.LocalNATSURL(server) {
+				return natsurl.ErrRemoteNATS
 			}
 		}
+		return nil
+	})
+	type readCredential struct {
+		credential natscred.Credential
+		reads      []string
 	}
-	credentials := natscred.Credentials(env.lookup)
-	var taken []string
-	takenCredentials := 0
-	for _, credential := range credentials {
-		if credential.Err == nil {
-			taken = append(taken, credential.Variables...)
-			takenCredentials++
+	read := func(name string) *readCredential {
+		view := &judgmentView{set: problems.judgments}
+		scoped := env
+		scoped.view = view
+		if scoped.get("DISPATCH_NATS_DISABLED") == "1" {
+			return nil
+		}
+		values := natscred.Credentials(func(candidate string) (string, bool) {
+			if candidate == name {
+				return scoped.lookup(candidate)
+			}
+			return "", false
+		})
+		if len(values) == 0 {
+			return nil
+		}
+		return &readCredential{values[0], view.reads}
+	}
+	token, audience := read(natscred.ServiceTokenFileEnvVar), read(natscred.ServiceGoogleAudienceEnvVar)
+	file, seed := read(natscred.NkeySeedFileEnvVar), read(natscred.NkeySeedEnvVar)
+	for _, credential := range []*readCredential{token, audience, file, seed} {
+		if credential == nil {
 			continue
 		}
-		name := credential.Variables[0]
-		if problems.has(name) {
-			continue
-		}
+		name := credential.credential.Variables[0]
 		class := "invalid"
 		var unread *fs.PathError
-		switch {
-		case name != natscred.NkeySeedFileEnvVar:
-		case errors.As(credential.Err, &unread):
-			class = fileerr.Class(credential.Err)
-		case errors.Is(credential.Err, natscred.ErrEmptyFile):
+		if name == natscred.NkeySeedFileEnvVar && errors.As(credential.credential.Err, &unread) {
+			class = fileerr.Class(credential.credential.Err)
+		} else if name == natscred.NkeySeedFileEnvVar && errors.Is(credential.credential.Err, natscred.ErrEmptyFile) {
 			class = "empty"
 		}
-		problems.add(name, class, errors.New("unusable NATS credential"))
+		if credential == seed && credential.credential.Err != nil {
+			problems.judge(env, name, class, func(env settingValues) error {
+				env.lookup(name)
+				if _, set := env.lookup(natscred.NkeySeedFileEnvVar); set {
+					return nil
+				}
+				return credential.credential.Err
+			})
+		} else {
+			problems.judgments.checks = append(problems.judgments.checks, settingJudgment{
+				name: name, class: class, err: credential.credential.Err,
+				reads: credential.reads, dependencies: credential.reads, cycle: -1,
+			})
+		}
 	}
-	if takenCredentials > 1 {
-		problems.group("conflict", errors.New("NATS credentials are mutually exclusive"), taken...)
+	var taken []natscred.Credential
+	for _, credential := range []*readCredential{token, audience} {
+		if credential != nil && credential.credential.Err == nil {
+			taken = append(taken, credential.credential)
+		}
+	}
+	if file != nil && file.credential.Err == nil {
+		effective := file.credential
+		if seed != nil {
+			effective.Variables = append(slices.Clone(effective.Variables), natscred.NkeySeedEnvVar)
+		}
+		taken = append(taken, effective)
+	} else if seed != nil && seed.credential.Err == nil {
+		taken = append(taken, seed.credential)
+	}
+	if len(taken) > 1 {
+		var names []string
+		for _, credential := range taken {
+			names = append(names, credential.Variables...)
+		}
+		for _, name := range names {
+			problems.judge(env, name, "conflict", func(env settingValues) error {
+				for _, other := range names {
+					env.lookup(other)
+				}
+				return fmt.Errorf("%s are mutually exclusive NATS credentials", strings.Join(names, " and "))
+			})
+		}
 	}
 }

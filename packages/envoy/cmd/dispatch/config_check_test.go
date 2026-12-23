@@ -1037,7 +1037,10 @@ func TestConfigCheckJudgesEachSetValueBesideARefusedChoice(t *testing.T) {
 		{"a dev embedder flag of no form beside an Azure embedder with no credential", map[string]string{
 			"DISPATCH_DEV_EMBEDDER": "yes", "DISPATCH_EMBEDDER": "azure", "DISPATCH_AZURE_EMBED_ENDPOINT": "https://embed.example/models",
 			"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "0",
-		}, []string{"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE: invalid", "DISPATCH_DEV_EMBEDDER: invalid"}},
+		}, []string{
+			"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE: invalid", "DISPATCH_DEV_EMBEDDER: invalid",
+			"DISPATCH_AZURE_CLIENT_ID: required", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE: required", "DISPATCH_AZURE_TENANT_ID: required",
+		}},
 		{"a place of no form beside an Azure key and a row of the keyless sign-in",
 			map[string]string{"DISPATCH_EMBEDDER": "cohere", "DISPATCH_AZURE_EMBED_KEY": "embed-key", "DISPATCH_AZURE_TENANT_ID": "tenant-id"},
 			[]string{"DISPATCH_AZURE_EMBED_KEY: conflict", "DISPATCH_AZURE_TENANT_ID: conflict", "DISPATCH_EMBEDDER: invalid"}},
@@ -1054,7 +1057,10 @@ func TestConfigCheckJudgesEachSetValueBesideARefusedChoice(t *testing.T) {
 			[]string{"DISPATCH_AZURE_TENANT_ID: conflict", "DISPATCH_DEV_EMBEDDER: invalid"}},
 		{"a dev embedder flag of no form beside the azure place's deployment",
 			map[string]string{"DISPATCH_DEV_EMBEDDER": "yes", "DISPATCH_EMBEDDER": "azure", "DISPATCH_AZURE_EMBED_DEPLOYMENT": "embed-v-4-0"},
-			[]string{"DISPATCH_DEV_EMBEDDER: invalid"}},
+			[]string{
+				"DISPATCH_DEV_EMBEDDER: invalid", "DISPATCH_AZURE_CLIENT_ID: required", "DISPATCH_AZURE_EMBED_ENDPOINT: required",
+				"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE: required", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE: required", "DISPATCH_AZURE_TENANT_ID: required",
+			}},
 		{"a place of no form beside an Azure key and the keyless sign-in an azure group reads",
 			azureGroup(rewriteDefineModel, map[string]string{"DISPATCH_EMBEDDER": "cohere", "DISPATCH_AZURE_EMBED_KEY": "embed-key"}),
 			[]string{"DISPATCH_AZURE_EMBED_KEY: conflict", "DISPATCH_EMBEDDER: invalid"}},
@@ -1650,7 +1656,7 @@ func TestConfigCheckAndMigrateHelpFailWhenStdoutCannotBeWritten(t *testing.T) {
 	if printConfigCheck(nil, failedCommandWriter{}, io.Discard) {
 		t.Error("config check reported success after its stdout write failed")
 	}
-	if code := migrateCommand(t.Context(), []string{"--help"}, nil, failedCommandWriter{}, io.Discard); code != 1 {
+	if code := migrateCommand(t.Context(), []string{"--help"}, settingValues{}, failedCommandWriter{}, io.Discard); code != 1 {
 		t.Errorf("migrate --help with a failed stdout write: exit %d, want 1", code)
 	}
 }

@@ -32,95 +32,118 @@ type embedderConfig struct {
 	AzureTenantID        string
 	AzureClientID        string
 	AzureTokenFile       string
-	key   *azureKeyRead
-	group *togetherGroup
 }
 
-type azureKeyRead struct {
-	value string
-	err   *settingFileError
-}
-
-func readAzureEmbedKey(env settingValues) *azureKeyRead {
-	value, err := fileSetting(env, "DISPATCH_AZURE_EMBED_KEY")
-	return &azureKeyRead{value: value, err: err}
+func usableDevEmbedder(env settingValues) string {
+	if env.get("DISPATCH_DEV_SIGNIN") != "1" {
+		return ""
+	}
+	return strings.TrimSpace(env.get("DISPATCH_DEV_EMBEDDER"))
 }
 
 func resolveEmbedder(env settingValues, problems *settingProblems) embedderConfig {
-	flag := strings.TrimSpace(env.get("DISPATCH_DEV_EMBEDDER"))
-	devRefused := flag != "" && flag != "1"
-	if devRefused {
-		problems.invalid("DISPATCH_DEV_EMBEDDER", fmt.Errorf("DISPATCH_DEV_EMBEDDER=%q (expected 1 or unset)", flag))
-	}
-	place := strings.TrimSpace(env.get("DISPATCH_EMBEDDER"))
-	placeRefused := place != "" && place != embed.PlaceBedrock && place != embed.PlaceAzure
-	if placeRefused {
-		problems.invalid("DISPATCH_EMBEDDER", fmt.Errorf("DISPATCH_EMBEDDER=%q (expected bedrock or azure)", place))
-	}
-	if flag == "1" {
-		set := settingsSet(env, azureEmbedSettingPrefix)
-		if place != "" {
-			set = append([]string{"DISPATCH_EMBEDDER"}, set...)
+	var flag, place string
+	problems.judge(env, "DISPATCH_DEV_EMBEDDER", "invalid", func(env settingValues) error {
+		flag = strings.TrimSpace(env.get("DISPATCH_DEV_EMBEDDER"))
+		if flag != "" && flag != "1" {
+			return fmt.Errorf("DISPATCH_DEV_EMBEDDER=%q (expected 1 or unset)", flag)
 		}
-		err := fmt.Errorf("%s set, but DISPATCH_DEV_EMBEDDER=1: the dev embedder calls no model service and reads no setting of one", strings.Join(set, ", "))
-		for _, name := range set {
-			problems.beside(name, "conflict", err, "DISPATCH_DEV_EMBEDDER")
+		return nil
+	})
+	problems.judge(env, "DISPATCH_EMBEDDER", "invalid", func(env settingValues) error {
+		place = strings.TrimSpace(env.get("DISPATCH_EMBEDDER"))
+		if place != "" && place != embed.PlaceBedrock && place != embed.PlaceAzure {
+			return fmt.Errorf("DISPATCH_EMBEDDER=%q (expected bedrock or azure)", place)
 		}
-		cfg := refuseAzureEmbedValues(env, problems)
+		return nil
+	})
+	cfg := collectAzureEmbedder(env, problems)
+	for _, row := range settings() {
+		if row.Name != "DISPATCH_EMBEDDER" && !strings.HasPrefix(row.Name, azureEmbedSettingPrefix) {
+			continue
+		}
+		names := []string{row.Name}
+		if row.File {
+			names = append(names, row.fileVariable())
+		}
+		for _, name := range names {
+			problems.judge(env, name, "conflict", func(env settingValues) error {
+				if strings.TrimSpace(env.get(name)) == "" {
+					return nil
+				}
+				if usableDevEmbedder(env) != "1" {
+					return nil
+				}
+				return fmt.Errorf("%s set, but DISPATCH_DEV_EMBEDDER=1: the dev embedder calls no model service and reads no setting of one", name)
+			})
+			if name == "DISPATCH_EMBEDDER" {
+				continue
+			}
+			problems.judge(env, name, "conflict", func(env settingValues) error {
+				if strings.TrimSpace(env.get(name)) == "" {
+					return nil
+				}
+				place := strings.TrimSpace(env.get("DISPATCH_EMBEDDER"))
+				if place == embed.PlaceAzure {
+					return nil
+				}
+				chosen := "DISPATCH_EMBEDDER is bedrock"
+				if place == "" {
+					chosen = "DISPATCH_EMBEDDER is unset, which is bedrock"
+				}
+				return fmt.Errorf("%s set, but %s: the DISPATCH_AZURE_EMBED_* settings are read only with DISPATCH_EMBEDDER=azure", name, chosen)
+			})
+		}
+	}
+	switch {
+	case flag == "1":
 		cfg.Place = embed.PlaceDev
-		return cfg
+	case place == embed.PlaceAzure:
+		cfg.Place = embed.PlaceAzure
+	case place == "" || place == embed.PlaceBedrock:
+		cfg.Place = embed.PlaceBedrock
 	}
-	for _, name := range settingsSet(env, azureEmbedSettingPrefix) {
-		problems.beside(name, "conflict", nil, "DISPATCH_EMBEDDER", "DISPATCH_DEV_EMBEDDER")
-	}
-	if placeRefused || place == embed.PlaceAzure && devRefused {
-		return refuseAzureEmbedValues(env, problems)
-	}
-	if place == embed.PlaceAzure {
-		return collectAzureEmbedder(env, problems)
-	}
-	if set := settingsSet(env, azureEmbedSettingPrefix); len(set) > 0 {
-		chosen := "DISPATCH_EMBEDDER is bedrock"
-		if place == "" {
-			chosen = "DISPATCH_EMBEDDER is unset, which is bedrock"
-		}
-		err := fmt.Errorf("%s set, but %s: the DISPATCH_AZURE_EMBED_* settings are read only with DISPATCH_EMBEDDER=azure", strings.Join(set, ", "), chosen)
-		for _, name := range set {
-			problems.beside(name, "conflict", err, "DISPATCH_EMBEDDER")
-		}
-	}
-	cfg := refuseAzureEmbedValues(env, problems)
-	cfg.Place = embed.PlaceBedrock
 	return cfg
 }
 
-func refuseAzureEmbedValues(env settingValues, problems *settingProblems) embedderConfig {
-	_, err := azureEmbedEndpoint(env)
-	problems.invalid(azureEmbedEndpointSetting, err)
-	_, err = tokensPerMinute(env, azureEmbedQuotaSetting)
-	problems.invalid(azureEmbedQuotaSetting, err)
-	key := readAzureEmbedKey(env)
-	if key.err != nil {
-		problems.file(key.err)
-	}
-	if name, set := azureEmbedKey(env, key); set {
-		if signIn := readAzureSignIn(env); len(signIn.set) > 0 {
-			problems.add(name, "conflict", azureCredentialConflict(name, signIn))
+func azureCredentialConflict(key string, signIn []string) error {
+	return fmt.Errorf("%s set beside the keyless Azure sign-in (%s set): DISPATCH_EMBEDDER=azure takes one credential, and every other place reads no key", key, strings.Join(signIn, ", "))
+}
+
+// A key conflicts with any keyless sign-in member that is set, whatever value it holds.
+func azureSignInPresent(env settingValues) []string {
+	var present []string
+	for _, name := range []string{"DISPATCH_AZURE_TENANT_ID", "DISPATCH_AZURE_CLIENT_ID", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE"} {
+		if value, _ := env.fact(name, nil); strings.TrimSpace(value) != "" {
+			present = append(present, name)
 		}
 	}
-	return embedderConfig{key: key}
+	return present
 }
 
-func azureCredentialConflict(key string, signIn azureSignIn) error {
-	return fmt.Errorf("%s set beside the keyless Azure sign-in (%s set): DISPATCH_EMBEDDER=azure takes one credential, and every other place reads no key", key, strings.Join(signIn.set, ", "))
-}
-
-func azureEmbedKey(env settingValues, key *azureKeyRead) (string, bool) {
-	const name = "DISPATCH_AZURE_EMBED_KEY"
-	if strings.TrimSpace(env.get(name+"_FILE")) != "" {
-		return name + "_FILE", key.err == nil || strings.TrimSpace(env.get(name)) != ""
+// The fact records the _FILE setting's read; its file comes from the run's shared cache, so whether it holds a key
+// stays a fact of that value and no verdict on the setting.
+func azureKeyFileReadable(env settingValues) func(string) error {
+	unrecorded := env
+	unrecorded.view = nil
+	return func(path string) error {
+		if strings.TrimSpace(path) == "" {
+			return nil
+		}
+		if _, err := fileSetting(unrecorded, "DISPATCH_AZURE_EMBED_KEY"); err != nil {
+			return err
+		}
+		return nil
 	}
-	return name, key.value != ""
+}
+
+func azureEmbedCredential(env settingValues) (string, string, *settingFileError) {
+	const name = "DISPATCH_AZURE_EMBED_KEY"
+	value, err := fileSetting(env, name)
+	if strings.TrimSpace(env.get(name+"_FILE")) != "" {
+		return name + "_FILE", value, err
+	}
+	return name, value, err
 }
 
 func azureEmbedEndpoint(env settingValues) (string, error) {
@@ -212,24 +235,46 @@ func (s azureSignIn) require(problems *settingProblems, enabled func(func(string
 
 func collectAzureEmbedder(env settingValues, problems *settingProblems) embedderConfig {
 	const keySetting = "DISPATCH_AZURE_EMBED_KEY"
-	cfg := embedderConfig{Place: embed.PlaceAzure}
-	var err error
-	cfg.AzureEndpoint, err = azureEmbedEndpoint(env)
-	problems.invalid(azureEmbedEndpointSetting, err)
-	cfg.AzureDeployment = cmp.Or(strings.TrimSpace(env.get("DISPATCH_AZURE_EMBED_DEPLOYMENT")), defaultAzureDeployment)
-	cfg.AzureTokensPerMinute, err = tokensPerMinute(env, azureEmbedQuotaSetting)
-	problems.invalid(azureEmbedQuotaSetting, err)
-	cfg.key = readAzureEmbedKey(env)
-	if cfg.key.err != nil {
-		problems.file(cfg.key.err)
-	}
-	cfg.AzureKey = cfg.key.value
+	var cfg embedderConfig
+	problems.judge(env, azureEmbedEndpointSetting, "invalid", func(env settingValues) error {
+		var err error
+		cfg.AzureEndpoint, err = azureEmbedEndpoint(env)
+		return err
+	})
+	problems.judge(env, "DISPATCH_AZURE_EMBED_DEPLOYMENT", "invalid", func(env settingValues) error {
+		cfg.AzureDeployment = cmp.Or(strings.TrimSpace(env.get("DISPATCH_AZURE_EMBED_DEPLOYMENT")), defaultAzureDeployment)
+		return nil
+	})
+	problems.judge(env, azureEmbedQuotaSetting, "invalid", func(env settingValues) error {
+		var err error
+		cfg.AzureTokensPerMinute, err = tokensPerMinute(env, azureEmbedQuotaSetting)
+		return err
+	})
+	problems.judge(env, keySetting, "invalid", func(env settingValues) error {
+		value, err := fileSetting(env, keySetting)
+		cfg.AzureKey = value
+		if err != nil {
+			return err
+		}
+		return nil
+	})
 	signIn := readAzureSignIn(env)
 	cfg.AzureTenantID, cfg.AzureClientID, cfg.AzureTokenFile = signIn.TenantID, signIn.ClientID, signIn.TokenFile
-	if name, set := azureEmbedKey(env, cfg.key); set && len(signIn.set) > 0 {
-		err := azureCredentialConflict(name, signIn)
-		problems.add(name, "conflict", err)
-		problems.group("conflict", err, signIn.set...)
+	for _, name := range []string{keySetting, keySetting + "_FILE"} {
+		problems.judge(env, name, "conflict", func(env settingValues) error {
+			if strings.TrimSpace(env.get(name)) == "" {
+				return nil
+			}
+			present := azureSignInPresent(env)
+			if len(present) == 0 {
+				return nil
+			}
+			key, value, err := azureEmbedCredential(env)
+			if err != nil || value == "" || name != key {
+				return nil
+			}
+			return azureCredentialConflict(key, present)
+		})
 	}
 	keyFileSet := strings.TrimSpace(env.get(keySetting+"_FILE")) != ""
 	credential := oneOf(
@@ -239,24 +284,34 @@ func collectAzureEmbedder(env settingValues, problems *settingProblems) embedder
 		member("DISPATCH_AZURE_CLIENT_ID", signIn.ClientID != ""),
 		member("DISPATCH_AZURE_FEDERATED_TOKEN_FILE", signIn.TokenFile != ""),
 	)
-	cfg.group = problems.setTogether([]togetherMember{
-		member(azureEmbedEndpointSetting, strings.TrimSpace(env.get(azureEmbedEndpointSetting)) != ""),
-		member(azureEmbedQuotaSetting, strings.TrimSpace(env.get(azureEmbedQuotaSetting)) != ""),
-		credential,
-	}, func(accepted func(string) bool) bool {
-		return accepted("DISPATCH_EMBEDDER") && accepted("DISPATCH_DEV_EMBEDDER")
-	}, func(missing []string) error {
-		switch {
-		case len(missing) == 1 && missing[0] == azureEmbedEndpointSetting:
-			return errors.New("DISPATCH_AZURE_EMBED_ENDPOINT is required when DISPATCH_EMBEDDER is azure")
-		case len(missing) == 1 && missing[0] == azureEmbedQuotaSetting:
-			return errors.New("DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE is required when DISPATCH_EMBEDDER is azure: the deployment's tokens-per-minute quota")
-		case len(missing) == 1:
-			return fmt.Errorf("DISPATCH_EMBEDDER=azure needs a credential: the key (%s), or the keyless sign-in (%s)", azureKeyNames, azureKeylessNames)
-		default:
-			return fmt.Errorf("DISPATCH_EMBEDDER=azure needs %s", strings.Join(missing, ", "))
-		}
-	})
+	place := strings.TrimSpace(env.get("DISPATCH_EMBEDDER"))
+	dev := usableDevEmbedder(env)
+	keySet := keyFileSet || strings.TrimSpace(env.get(keySetting)) != ""
+	if place == embed.PlaceAzure && dev != "1" {
+		problems.setTogether([]togetherMember{
+			member(azureEmbedEndpointSetting, strings.TrimSpace(env.get(azureEmbedEndpointSetting)) != ""),
+			member(azureEmbedQuotaSetting, strings.TrimSpace(env.get(azureEmbedQuotaSetting)) != ""),
+			credential,
+		}, func(accepted func(string) bool) bool {
+			return accepted("DISPATCH_EMBEDDER") && accepted("DISPATCH_DEV_SIGNIN") &&
+				(env.get("DISPATCH_DEV_SIGNIN") != "1" || accepted("DISPATCH_DEV_EMBEDDER"))
+		}, func(missing []string) error {
+			switch {
+			case len(missing) == 1 && missing[0] == azureEmbedEndpointSetting:
+				return errors.New("DISPATCH_AZURE_EMBED_ENDPOINT is required when DISPATCH_EMBEDDER is azure")
+			case len(missing) == 1 && missing[0] == azureEmbedQuotaSetting:
+				return errors.New("DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE is required when DISPATCH_EMBEDDER is azure: the deployment's tokens-per-minute quota")
+			case len(missing) == 1:
+				return fmt.Errorf("DISPATCH_EMBEDDER=azure needs a credential: the key (%s), or the keyless sign-in (%s)", azureKeyNames, azureKeylessNames)
+			default:
+				return fmt.Errorf("DISPATCH_EMBEDDER=azure needs %s", strings.Join(missing, ", "))
+			}
+		})
+		signIn.require(problems, func(accepted func(string) bool) bool {
+			return !keySet && accepted("DISPATCH_EMBEDDER") && accepted("DISPATCH_DEV_SIGNIN") &&
+				(env.get("DISPATCH_DEV_SIGNIN") != "1" || accepted("DISPATCH_DEV_EMBEDDER"))
+		}, fmt.Errorf("DISPATCH_EMBEDDER=azure needs the keyless Azure sign-in (%s)", azureKeylessNames))
+	}
 	return cfg
 }
 

@@ -20,21 +20,31 @@ type decisionConfig struct {
 }
 
 func resolveDecisionModel(env settingValues, problems *settingProblems) decisionConfig {
-	cfg := decisionConfig{
-		Model:     strings.TrimSpace(env.get("DISPATCH_DECISION_MODEL")),
-		Endpoint:  strings.TrimSpace(env.get("DISPATCH_DECISION_MODEL_ENDPOINT")),
-		TokenFile: strings.TrimSpace(env.get("DISPATCH_DECISION_MODEL_TOKEN_FILE")),
-	}
+	var cfg decisionConfig
+	const model = "DISPATCH_DECISION_MODEL"
 	const endpoint = "DISPATCH_DECISION_MODEL_ENDPOINT"
 	const tokenFile = "DISPATCH_DECISION_MODEL_TOKEN_FILE"
-	var endpointErr error
-	if cfg.Endpoint != "" {
-		endpointErr = credentialURLRefusal(endpoint, "an endpoint's URL", cfg.Endpoint)
-		if parsed, err := url.Parse(cfg.Endpoint); endpointErr == nil && (err != nil || parsed.Scheme != "https" || parsed.Hostname() == "") {
-			endpointErr = fmt.Errorf("%s=%q (expected an absolute https URL with a host and no query or fragment, the base URL the System One route is appended to)", endpoint, redact.URL(cfg.Endpoint))
+	problems.judge(env, model, "invalid", func(env settingValues) error {
+		cfg.Model = strings.TrimSpace(env.get(model))
+		return nil
+	})
+	problems.judge(env, tokenFile, "invalid", func(env settingValues) error {
+		cfg.TokenFile = strings.TrimSpace(env.get(tokenFile))
+		return nil
+	})
+	problems.judge(env, endpoint, "invalid", func(env settingValues) error {
+		cfg.Endpoint = strings.TrimSpace(env.get(endpoint))
+		if cfg.Endpoint == "" {
+			return nil
 		}
-		problems.invalid(endpoint, endpointErr)
-	}
+		if err := credentialURLRefusal(endpoint, "an endpoint's URL", cfg.Endpoint); err != nil {
+			return err
+		}
+		if parsed, err := url.Parse(cfg.Endpoint); err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" {
+			return fmt.Errorf("%s=%q (expected an absolute https URL with a host and no query or fragment, the base URL the System One route is appended to)", endpoint, redact.URL(cfg.Endpoint))
+		}
+		return nil
+	})
 	problems.setTogether([]togetherMember{
 		member(endpoint, cfg.Endpoint != ""),
 		member(tokenFile, cfg.TokenFile != ""),

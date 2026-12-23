@@ -44,8 +44,10 @@ The three share one module, which pins their dependency versions, and one image;
   Deferred index builds run after the server starts serving, without holding the advisory lock another server needs to prepare its schema.
 
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
-  Configuration is judged in two passes: values and cross-checks first, then group requirements from accepted settings alone.
-  A setting that depends on a refused or unresolved setting remains unresolved and enables no group.
+  Each judgment records the settings it reads, including selectors and defaults; comparisons may depend on validated value facts without accepting unrelated semantic checks.
+  Ordinary judgments determine candidate triggers; recorded requirements then propagate through the same graph.
+  A circular requirement component keeps all its requirements and exports its ordinary readers as open; each trigger supports only its own group's requirements.
+  A refused or open setting outside that component enables no requirement, and boot reuses the configuration and credential files read by this judgment.
   Boot and configuration-check commands share this judgment and problem order, but only the commands refuse unknown variables, so serving releases can run with older deployment settings.
 
 - A route is a file of its own, named by `internal/dispatch/routefile`: changes that add different routes share no file, and two that add one route conflict in git.

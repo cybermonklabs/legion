@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
+	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -162,13 +163,17 @@ type bootConfig struct {
 	Decision                  decisionConfig
 	Writing                   writingSettings
 	ClickHouse                telemetry.Config
+	envoyConfig               *config.EnvoyConfig
+	appConfig                 *auth.AppConfig
+	appSource                 appCredentialSource
+	dataDir                   string
 }
 
 func resolveBootConfig(env settingValues) (bootConfig, error) {
 	warnRetiredSettings(env)
-	boot, _, found := collectConfigLogged(env, nil, slog.Default())
-	if problems := reported(found); len(problems) > 0 {
-		return bootConfig{}, problems[0].err
+	boot, _, problems := collectConfigJudgedLogged(env, nil, slog.Default())
+	if err := problems.first(); err != nil {
+		return bootConfig{}, err
 	}
 	return boot, nil
 }

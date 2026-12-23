@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -20,18 +21,18 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/listenfd"
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
 var (
-	// All Dispatch boot settings that name projects use the same whole-key pattern.
 	projectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
 	rosterServiceName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 )
@@ -52,9 +53,6 @@ func exclusionRosterReaders(value string) (map[string]string, error) {
 	return readers, nil
 }
 
-// outageIssueProjects reads DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS: project keys separated by
-// white space, as the broker's BROKER_EXCHANGE_ISSUE_CREATE_PODS separates its pairs. It refuses a
-// word that is no project key and a key named twice.
 func outageIssueProjects(value string) ([]string, error) {
 	const setting = "DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS"
 	projects := strings.Fields(value)
@@ -70,76 +68,80 @@ func outageIssueProjects(value string) ([]string, error) {
 }
 
 func collectBootFeatures(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
-	var err error
-	boot.VerdictAppID, err = verdictAppID(env, problems.logger)
-	problems.invalid("DISPATCH_VERDICT_APP_ID", err)
-	boot.RedeliveryHook, err = redeliveryHook(env)
-	problems.invalid("DISPATCH_REDELIVERY_HOOK", err)
-	boot.MergeWindowRepos, err = mergeWindowRepos(env, boot.NATSDisabled)
-	problems.invalid("DISPATCH_MERGE_WINDOW_REPOS", err)
-	mergeWindowReposValid := err == nil
-	boot.MergeWindowWorkerURL = mergeWindowWorkerURL(env, boot.MergeWindowRepos, problems)
-	// A setting whose entries name the window's repositories is judged on its own value
-	// (withoutRepos), then each entry beside the list and bases (withRepos), on which its entries
-	// rest, so it is open beside a refused list.
-	keyedByRepository := func(name string, withoutRepos, withRepos func() error, bases ...string) {
-		if err := withoutRepos(); err != nil {
-			problems.invalid(name, err)
-			return
-		}
-		var err error
-		if mergeWindowReposValid {
-			err = withRepos()
-		}
-		problems.beside(name, "invalid", err, append([]string{"DISPATCH_MERGE_WINDOW_REPOS"}, bases...)...)
-	}
-	keyedByRepository("DISPATCH_MERGE_WINDOW_QUEUE_CAPS", func() error { return mergeWindowQueueCapsWithoutRepos(env) }, func() (err error) {
-		boot.MergeWindowQueueCaps, err = mergeWindowQueueCaps(env, boot.MergeWindowRepos)
+	problems.judge(env, "DISPATCH_VERDICT_APP_ID", "invalid", func(view settingValues) (err error) {
+		boot.VerdictAppID, err = verdictAppID(view, problems.logger)
 		return err
 	})
-	keyedByRepository("DISPATCH_MERGE_BOT_MODES", func() error { return mergeBotModesWithoutRepos(env) }, func() (err error) {
-		boot.MergeBotModes, err = mergeBotModes(env, boot.MergeWindowRepos)
+	problems.judge(env, "DISPATCH_REDELIVERY_HOOK", "invalid", func(view settingValues) (err error) {
+		boot.RedeliveryHook, err = redeliveryHook(view)
 		return err
 	})
-	// Unset, the sizes are needed only beside a repository whose bot records.
-	var sizesNeeded error
-	sizesSet := strings.TrimSpace(env.get("DISPATCH_MERGE_BOT_GROUP_SIZES")) != ""
-	if sizesSet {
-		keyedByRepository("DISPATCH_MERGE_BOT_GROUP_SIZES", func() error {
-			err := mergeBotGroupSizesWithoutRepos(env)
-			if err != nil && mergeWindowReposValid && !problems.has("DISPATCH_MERGE_BOT_MODES") {
-				_, err = mergeBotGroupSizes(env, boot.MergeWindowRepos, boot.MergeBotModes)
-			}
-			return err
-		}, func() (err error) {
-			boot.MergeBotGroupSizes, err = mergeBotGroupSizes(env, boot.MergeWindowRepos, boot.MergeBotModes)
-			return err
-		}, "DISPATCH_MERGE_BOT_MODES")
-	} else if mergeWindowReposValid {
-		boot.MergeBotGroupSizes, sizesNeeded = mergeBotGroupSizes(env, boot.MergeWindowRepos, boot.MergeBotModes)
-	}
-	problems.setTogether([]togetherMember{member("DISPATCH_MERGE_BOT_GROUP_SIZES", sizesSet)}, func(accepted func(string) bool) bool {
-		return sizesNeeded != nil && accepted("DISPATCH_MERGE_WINDOW_REPOS") && accepted("DISPATCH_MERGE_BOT_MODES")
-	}, func([]string) error { return sizesNeeded })
-	keyedByRepository("DISPATCH_MERGE_BOT_STACKS", func() error { return mergeBotStacksWithoutRepos(env) }, func() (err error) {
-		boot.MergeBotStacks, err = mergeBotStacks(env, boot.MergeWindowRepos)
+	problems.judge(env, "DISPATCH_MERGE_WINDOW_REPOS", "invalid", func(view settingValues) (err error) {
+		boot.MergeWindowRepos, err = mergeWindowRepos(view, false)
+		return err
+	})
+	problems.judge(env, "DISPATCH_MERGE_WINDOW_REPOS", "invalid", func(view settingValues) error {
+		repos, err := mergeWindowRepos(view, false)
+		if err != nil || len(repos) == 0 || view.get("DISPATCH_NATS_DISABLED") != "1" {
+			return nil
+		}
+		return errors.New("DISPATCH_MERGE_WINDOW_REPOS requires NATS; unset DISPATCH_NATS_DISABLED")
+	})
+	boot.MergeWindowWorkerURL = mergeWindowWorkerURL(env, problems)
+	problems.judge(env, "DISPATCH_MERGE_WINDOW_QUEUE_CAPS", "invalid", mergeWindowQueueCapsWithoutRepos)
+	problems.judge(env, "DISPATCH_MERGE_WINDOW_QUEUE_CAPS", "invalid", func(view settingValues) (err error) {
+		if strings.TrimSpace(view.get("DISPATCH_MERGE_WINDOW_QUEUE_CAPS")) == "" {
+			return nil
+		}
+		repos, _ := mergeWindowRepos(view, false)
+		boot.MergeWindowQueueCaps, err = mergeWindowQueueCaps(view, repos)
+		return err
+	})
+	problems.judge(env, "DISPATCH_MERGE_BOT_MODES", "invalid", mergeBotModesWithoutRepos)
+	problems.judge(env, "DISPATCH_MERGE_BOT_MODES", "invalid", func(view settingValues) (err error) {
+		if strings.TrimSpace(view.get("DISPATCH_MERGE_BOT_MODES")) == "" {
+			return nil
+		}
+		repos, _ := mergeWindowRepos(view, false)
+		boot.MergeBotModes, err = mergeBotModes(view, repos)
+		return err
+	})
+	boot.MergeBotGroupSizes = collectMergeBotSizes(env, problems)
+	problems.judge(env, "DISPATCH_MERGE_BOT_STACKS", "invalid", mergeBotStacksWithoutRepos)
+	problems.judge(env, "DISPATCH_MERGE_BOT_STACKS", "invalid", func(view settingValues) (err error) {
+		if strings.TrimSpace(view.get("DISPATCH_MERGE_BOT_STACKS")) == "" {
+			return nil
+		}
+		repos, _ := mergeWindowRepos(view, false)
+		boot.MergeBotStacks, err = mergeBotStacks(view, repos)
 		return err
 	})
 	writes := slices.ContainsFunc(boot.MergeWindowRepos, func(repo string) bool { return mergeBotModeProfiles(boot.MergeBotModes.Of(repo)) != nil })
-	boot.MergeBotBroker = mergeBotBroker(env, boot.TestHooksEnabled, func(accepted func(string) bool) bool {
+	boot.MergeBotBroker = mergeBotBroker(env, func(accepted func(string) bool) bool {
 		return writes && accepted("DISPATCH_MERGE_WINDOW_REPOS") && accepted("DISPATCH_MERGE_BOT_MODES")
 	}, problems)
-	boot.MergeGroupCancels, err = mergeGroupCancels(env, boot.NATSDisabled)
-	problems.invalid("DISPATCH_MERGE_GROUP_CANCELS", err)
-	boot.CancelApp = cancelApp(env, boot.MergeGroupCancels, problems)
-	boot.MergeWindowApprovalCheck = mergeWindowApprovalCheck(env, boot.MergeWindowRepos, mergeWindowReposValid, problems)
-	if value, set := env.lookup("DISPATCH_CLOSE_PULL_REQUESTS"); set {
-		if value != "on" {
-			problems.invalid("DISPATCH_CLOSE_PULL_REQUESTS", errors.New(`DISPATCH_CLOSE_PULL_REQUESTS must be unset or set to "on"`))
-		} else {
+	problems.judge(env, "DISPATCH_MERGE_GROUP_CANCELS", "invalid", func(view settingValues) (err error) {
+		boot.MergeGroupCancels, err = mergeGroupCancels(view, false)
+		return err
+	})
+	problems.judge(env, "DISPATCH_MERGE_GROUP_CANCELS", "invalid", func(view settingValues) error {
+		cancels, err := mergeGroupCancels(view, false)
+		if err != nil || len(cancels) == 0 || view.get("DISPATCH_NATS_DISABLED") != "1" {
+			return nil
+		}
+		return errors.New("DISPATCH_MERGE_GROUP_CANCELS requires NATS; unset DISPATCH_NATS_DISABLED")
+	})
+	boot.CancelApp = cancelApp(env, problems)
+	boot.MergeWindowApprovalCheck = mergeWindowApprovalCheck(env, problems)
+	problems.judge(env, "DISPATCH_CLOSE_PULL_REQUESTS", "invalid", func(view settingValues) error {
+		if value, set := view.lookup("DISPATCH_CLOSE_PULL_REQUESTS"); set {
+			if value != "on" {
+				return errors.New(`DISPATCH_CLOSE_PULL_REQUESTS must be unset or set to "on"`)
+			}
 			boot.ClosePullRequests = true
 		}
-	}
+		return nil
+	})
 	for _, setting := range []struct {
 		name   string
 		target *bool
@@ -149,217 +151,314 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		{"DISPATCH_TEST_CREATE_STAGED", &boot.CreateStaged},
 		{"DISPATCH_TEST_RECONCILE_AT_START", &boot.ReconcileAtStart},
 		{"DISPATCH_TEST_MIGRATE_WAIT_ONCE", &boot.MigrateWaitOnce},
-		// kept for one release: decisions-step
 		{"DISPATCH_TEST_HOLD_DECISIONS_STEP", &boot.HoldDecisionsStep},
 		{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", &boot.ArchitectureImportAtStart},
 		{"DISPATCH_TEST_CI_RECONCILE_AT_START", &boot.CIReconcileAtStart},
 		{"DISPATCH_TEST_MERGE_BOT_FAST", &boot.MergeBotFast},
 	} {
-		problems.invalid(setting.name, testHookBool(env, setting.name, boot.TestHooksEnabled, setting.target))
+		problems.judge(env, setting.name, "invalid", func(view settingValues) error {
+			return testHookBool(view, setting.name, setting.target)
+		})
 	}
-	if step, set := env.lookup("DISPATCH_MIGRATE_STEP"); set {
-		switch step {
-		case "off":
-		case "on":
-			boot.MigrateStep = true
+	problems.judge(env, "DISPATCH_MIGRATE_STEP", "invalid", func(view settingValues) error {
+		if step, set := view.lookup("DISPATCH_MIGRATE_STEP"); set {
+			switch step {
+			case "off":
+			case "on":
+				boot.MigrateStep = true
+			default:
+				return fmt.Errorf("DISPATCH_MIGRATE_STEP=%q (expected on or off)", step)
+			}
+		}
+		return nil
+	})
+	problems.judge(env, "DISPATCH_PARENT_STATUS_RULE_PROJECTS", "invalid", func(view settingValues) (err error) {
+		boot.ParentStatusRuleProjects, err = parentStatusRuleProjects(view)
+		return err
+	})
+	problems.judge(env, "DISPATCH_DEV_SIGNIN", "invalid", func(view settingValues) error {
+		switch flag := view.get("DISPATCH_DEV_SIGNIN"); flag {
+		case "":
+		case "1":
+			boot.DevSignIn = true
 		default:
-			problems.invalid("DISPATCH_MIGRATE_STEP", fmt.Errorf("DISPATCH_MIGRATE_STEP=%q (expected on or off)", step))
+			return fmt.Errorf("DISPATCH_DEV_SIGNIN=%q (expected 1 or unset)", flag)
 		}
-	}
-	boot.ParentStatusRuleProjects, err = parentStatusRuleProjects(env)
-	problems.invalid("DISPATCH_PARENT_STATUS_RULE_PROJECTS", err)
-	identityMode := strings.TrimSpace(env.get("DISPATCH_IDENTITY"))
-	checkSignInSettings(boot, identityMode, problems)
-	var devSignIn bool
-	switch flag := env.get("DISPATCH_DEV_SIGNIN"); flag {
-	case "":
-	case "1":
-		devSignIn = true
-	default:
-		problems.invalid("DISPATCH_DEV_SIGNIN", fmt.Errorf("DISPATCH_DEV_SIGNIN=%q (expected 1 or unset)", flag))
-	}
-	// The shared key only ever replaces dev sign-in's per-process key; a server without the flag
-	// would ignore it, and a value an operator sets expecting it to sign their deployment's cookies
-	// would sign nothing.
-	if boot.DevSignInSharedKey != "" {
-		var refusal error
-		if !devSignIn {
-			refusal = errors.New("DISPATCH_DEV_SIGNIN_SHARED_KEY is read only with DISPATCH_DEV_SIGNIN=1, by the processes of one local harness; unset it, and set DISPATCH_SIGNING_KEY to give a deployment's processes one key")
+		return nil
+	})
+	problems.judge(env, "DISPATCH_DEV_SIGNIN_SHARED_KEY", "conflict", func(view settingValues) error {
+		if strings.TrimSpace(view.get("DISPATCH_DEV_SIGNIN_SHARED_KEY")) != "" && view.get("DISPATCH_DEV_SIGNIN") != "1" {
+			return errors.New("DISPATCH_DEV_SIGNIN_SHARED_KEY is read only with DISPATCH_DEV_SIGNIN=1, by the processes of one local harness; unset it, and set DISPATCH_SIGNING_KEY to give a deployment's processes one key")
 		}
-		problems.beside("DISPATCH_DEV_SIGNIN_SHARED_KEY", "conflict", refusal, "DISPATCH_DEV_SIGNIN")
-	}
-
-	resolveIdentity(&boot, env, identityMode, problems)
-	envoyURL := strings.TrimSpace(env.get("ENVOY_URL"))
-	if envoyURL == "" {
-		envoyURL = defaultEnvoyURL
-	}
-	if value, err := httpURLSetting("ENVOY_URL", "the Envoy listener's URL", envoyURL); err != nil {
-		problems.invalid("ENVOY_URL", err)
-	} else {
-		boot.EnvoyURL = value
-	}
-
-	// The pair's both-or-neither rule lives in internal/oidc so the listener applies the same one,
-	// and the list's form is the broker's BROKER_K8S_OIDC_ISSUER's (oidc.ParseNamedIssuers); no
-	// verifier is built here, since this function reads the environment and returns errors and
-	// nothing else. The two are set together (setTogether).
-	_, audience, pairErr := oidc.PairFromEnv(env.get, "DISPATCH_OIDC_ISSUER", "DISPATCH_OIDC_AUDIENCE")
+		return nil
+	})
+	resolveIdentity(&boot, env, problems)
+	problems.judge(env, "ENVOY_URL", "invalid", func(view settingValues) (err error) {
+		value := strings.TrimSpace(view.get("ENVOY_URL"))
+		if value == "" {
+			value = defaultEnvoyURL
+		}
+		boot.EnvoyURL, err = httpURLSetting("ENVOY_URL", "the Envoy listener's URL", value)
+		return err
+	})
+	problems.judge(env, "DISPATCH_OIDC_ISSUER", "invalid", func(view settingValues) (err error) {
+		boot.OIDCIssuers, err = oidc.ParseNamedIssuers("DISPATCH_OIDC_ISSUER", strings.TrimSpace(view.get("DISPATCH_OIDC_ISSUER")))
+		return err
+	})
 	issuers := strings.TrimSpace(env.get("DISPATCH_OIDC_ISSUER"))
-	boot.OIDCIssuers, err = oidc.ParseNamedIssuers("DISPATCH_OIDC_ISSUER", issuers)
-	problems.invalid("DISPATCH_OIDC_ISSUER", err)
-	audienceSet := strings.TrimSpace(env.get("DISPATCH_OIDC_AUDIENCE")) != ""
-	problems.setTogether([]togetherMember{member("DISPATCH_OIDC_ISSUER", issuers != ""), member("DISPATCH_OIDC_AUDIENCE", audienceSet)}, nil,
+	boot.OIDCAudience = strings.TrimSpace(env.get("DISPATCH_OIDC_AUDIENCE"))
+	_, _, pairErr := oidc.PairFromEnv(env.get, "DISPATCH_OIDC_ISSUER", "DISPATCH_OIDC_AUDIENCE")
+	problems.setTogether([]togetherMember{member("DISPATCH_OIDC_ISSUER", issuers != ""), member("DISPATCH_OIDC_AUDIENCE", boot.OIDCAudience != "")}, nil,
 		func([]string) error { return pairErr })
-	boot.OIDCAudience = audience
-	// The readers' and the access accounts' issuer names are judged beside the issuers, so a
-	// refused or missing issuer setting withholds that judgment, and only an entry with no subject
-	// is named beside it.
-	issuersJudged := err == nil && (issuers != "" || !audienceSet)
-	readers := strings.Fields(env.get("DISPATCH_PROJECT_REPOSITORY_READERS"))
-	err = serviceSubjectShapes("DISPATCH_PROJECT_REPOSITORY_READERS", readers)
-	problems.invalid("DISPATCH_PROJECT_REPOSITORY_READERS", err)
-	if err == nil && issuersJudged {
-		boot.ProjectRepositoryReaders, err = serviceSubjects("DISPATCH_PROJECT_REPOSITORY_READERS", readers, boot.OIDCIssuers)
-		problems.beside("DISPATCH_PROJECT_REPOSITORY_READERS", "invalid", err, "DISPATCH_OIDC_ISSUER")
-	}
-	var accessAccounts []string
-	for entry := range strings.SplitSeq(env.get("DISPATCH_ACCESS_ACCOUNTS"), ",") {
-		if subject := strings.TrimSpace(entry); subject != "" {
-			accessAccounts = append(accessAccounts, subject)
+	for _, name := range []string{"DISPATCH_PROJECT_REPOSITORY_READERS", "DISPATCH_ACCESS_ACCOUNTS"} {
+		entries := func(view settingValues) []string {
+			raw := view.get(name)
+			if name == "DISPATCH_PROJECT_REPOSITORY_READERS" {
+				return strings.Fields(raw)
+			}
+			var subjects []string
+			for entry := range strings.SplitSeq(raw, ",") {
+				if subject := strings.TrimSpace(entry); subject != "" {
+					subjects = append(subjects, subject)
+				}
+			}
+			return subjects
 		}
+		problems.judge(env, name, "invalid", func(view settingValues) error {
+			return serviceSubjectShapes(name, entries(view))
+		})
+		problems.judge(env, name, "invalid", func(view settingValues) error {
+			subjects := entries(view)
+			if len(subjects) == 0 {
+				return nil
+			}
+			issuers, _ := oidc.ParseNamedIssuers("DISPATCH_OIDC_ISSUER", strings.TrimSpace(view.get("DISPATCH_OIDC_ISSUER")))
+			parsed, err := serviceSubjects(name, subjects, issuers)
+			if name == "DISPATCH_PROJECT_REPOSITORY_READERS" {
+				boot.ProjectRepositoryReaders = parsed
+			} else {
+				boot.AccessAccounts = parsed
+			}
+			return err
+		})
 	}
-	err = serviceSubjectShapes("DISPATCH_ACCESS_ACCOUNTS", accessAccounts)
-	problems.invalid("DISPATCH_ACCESS_ACCOUNTS", err)
-	if err == nil && issuersJudged {
-		boot.AccessAccounts, err = serviceSubjects("DISPATCH_ACCESS_ACCOUNTS", accessAccounts, boot.OIDCIssuers)
-		problems.beside("DISPATCH_ACCESS_ACCOUNTS", "invalid", err, "DISPATCH_OIDC_ISSUER")
-	}
-	boot.ExclusionRosterReaders, err = exclusionRosterReaders(env.get("DISPATCH_EXCLUSION_ROSTER_READERS"))
-	problems.invalid("DISPATCH_EXCLUSION_ROSTER_READERS", err)
-
-	agentSecretsURL := strings.TrimSuffix(strings.TrimSpace(env.get("DISPATCH_AGENT_SECRETS_URL")), "/")
-	tokenFile := strings.TrimSpace(env.get(dispatchcipher.TokenFileSetting))
-	if agentSecretsURL != "" {
-		if err := agentSecretsURLRefusal(agentSecretsURL); err != nil {
-			problems.invalid("DISPATCH_AGENT_SECRETS_URL", err)
-		} else {
-			boot.AgentSecretsURL, boot.AgentSecretsTokenFile = agentSecretsURL, tokenFile
+	problems.judge(env, "DISPATCH_EXCLUSION_ROSTER_READERS", "invalid", func(view settingValues) (err error) {
+		boot.ExclusionRosterReaders, err = exclusionRosterReaders(view.get("DISPATCH_EXCLUSION_ROSTER_READERS"))
+		return err
+	})
+	problems.judge(env, "DISPATCH_AGENT_SECRETS_URL", "invalid", func(view settingValues) error {
+		value := strings.TrimSuffix(strings.TrimSpace(view.get("DISPATCH_AGENT_SECRETS_URL")), "/")
+		if value == "" {
+			return nil
 		}
-	}
-	problems.setTogether([]togetherMember{member(dispatchcipher.TokenFileSetting, tokenFile != "")}, func(accepted func(string) bool) bool {
-		return agentSecretsURL != "" && accepted("DISPATCH_AGENT_SECRETS_URL")
+		if err := agentSecretsURLRefusal(value); err != nil {
+			return err
+		}
+		boot.AgentSecretsURL = value
+		return nil
+	})
+	boot.AgentSecretsTokenFile = strings.TrimSpace(env.get(dispatchcipher.TokenFileSetting))
+	problems.setTogether([]togetherMember{member(dispatchcipher.TokenFileSetting, boot.AgentSecretsTokenFile != "")}, func(accepted func(string) bool) bool {
+		return strings.TrimSpace(env.get("DISPATCH_AGENT_SECRETS_URL")) != "" && accepted("DISPATCH_AGENT_SECRETS_URL")
 	}, func([]string) error {
 		return errors.New(dispatchcipher.TokenFileSetting + " is required when DISPATCH_AGENT_SECRETS_URL is set: Dispatch calls the broker with its own projected Kubernetes ServiceAccount token")
 	})
-	collectResultsGitHub(env, &boot, problems)
-	// The value is strict, as DISPATCH_DEV_SIGNIN's is: a misspelt `on` must refuse the boot, not
-	// leave a deployment that meant to refuse issue creation taking it.
-	boot.IssueCreateScope, err = strictOnOffSetting(env, "DISPATCH_ISSUE_CREATE_SCOPE")
-	problems.invalid("DISPATCH_ISSUE_CREATE_SCOPE", err)
-	boot.OutageIssueProjects, err = outageIssueProjects(env.get("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS"))
-	problems.invalid("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS", err)
-	boot.ProofOrigins, err = proofOriginEntries(env.get("DISPATCH_PROOF_ORIGINS"))
-	problems.invalid("DISPATCH_PROOF_ORIGINS", err)
-	// Their hosts beside the canonical origin's are checked once it is read (checkServedOrigins).
-	boot.ServedOrigins, err = parseOriginList("DISPATCH_SERVED_ORIGINS", env.get("DISPATCH_SERVED_ORIGINS"))
-	problems.invalid("DISPATCH_SERVED_ORIGINS", err)
-	boot.FormerOrigins, err = parseOriginList("DISPATCH_FORMER_ORIGINS", env.get("DISPATCH_FORMER_ORIGINS"))
-	problems.invalid("DISPATCH_FORMER_ORIGINS", err)
-	// Their hosts beside Dispatch's own addresses are checked with those (checkConversationFrameOrigins).
-	boot.ConversationFrameOrigins, err = parseConversationFrameOrigins(env.get(conversationFrameSetting))
-	problems.invalid(conversationFrameSetting, err)
-	boot.TrustedProxyRanges, err = parseTrustedProxyRanges(env.get("DISPATCH_TRUSTED_PROXY_RANGES"))
-	problems.invalid("DISPATCH_TRUSTED_PROXY_RANGES", err)
+	problems.judge(env, "DISPATCH_ISSUE_CREATE_SCOPE", "invalid", func(view settingValues) (err error) {
+		boot.IssueCreateScope, err = strictOnOffSetting(view, "DISPATCH_ISSUE_CREATE_SCOPE")
+		return err
+	})
+	problems.judge(env, "DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS", "invalid", func(view settingValues) (err error) {
+		boot.OutageIssueProjects, err = outageIssueProjects(view.get("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS"))
+		return err
+	})
+	problems.judge(env, "DISPATCH_PROOF_ORIGINS", "invalid", func(view settingValues) (err error) {
+		boot.ProofOrigins, err = proofOriginEntries(view.get("DISPATCH_PROOF_ORIGINS"))
+		return err
+	})
+	problems.judge(env, "DISPATCH_SERVED_ORIGINS", "invalid", func(view settingValues) (err error) {
+		boot.ServedOrigins, err = parseOriginList("DISPATCH_SERVED_ORIGINS", view.get("DISPATCH_SERVED_ORIGINS"))
+		return err
+	})
+	problems.judge(env, "DISPATCH_FORMER_ORIGINS", "invalid", func(view settingValues) (err error) {
+		boot.FormerOrigins, err = parseOriginList("DISPATCH_FORMER_ORIGINS", view.get("DISPATCH_FORMER_ORIGINS"))
+		return err
+	})
+	problems.judge(env, conversationFrameSetting, "invalid", func(view settingValues) (err error) {
+		boot.ConversationFrameOrigins, err = parseConversationFrameOrigins(view.get(conversationFrameSetting))
+		return err
+	})
+	problems.judge(env, "DISPATCH_TRUSTED_PROXY_RANGES", "invalid", func(view settingValues) (err error) {
+		boot.TrustedProxyRanges, err = parseTrustedProxyRanges(view.get("DISPATCH_TRUSTED_PROXY_RANGES"))
+		return err
+	})
 	boot.Embedder = resolveEmbedder(env, problems)
 	boot.Decision = resolveDecisionModel(env, problems)
-	boot.Writing = resolveWritingSettings(env, boot.TestHooksEnabled, problems)
-	// The dev embedder's vectors mean nothing beyond the words a text and a query share, so a
-	// deployment that set it would answer meaning search with them and never know.
-	if boot.Embedder.Place == embed.PlaceDev {
-		var refusal error
-		if !devSignIn {
-			refusal = errors.New("DISPATCH_DEV_EMBEDDER is read only with DISPATCH_DEV_SIGNIN=1, by the processes of one local harness; unset it, and set DISPATCH_EMBEDDER to embed a deployment's text at a model service")
+	boot.Writing = resolveWritingSettings(env, problems)
+	problems.judge(env, "DISPATCH_DEV_EMBEDDER", "conflict", func(view settingValues) error {
+		if strings.TrimSpace(view.get("DISPATCH_DEV_EMBEDDER")) == "1" && view.get("DISPATCH_DEV_SIGNIN") != "1" {
+			return errors.New("DISPATCH_DEV_EMBEDDER is read only with DISPATCH_DEV_SIGNIN=1, by the processes of one local harness; unset it, and set DISPATCH_EMBEDDER to embed a deployment's text at a model service")
 		}
-		problems.beside("DISPATCH_DEV_EMBEDDER", "conflict", refusal, "DISPATCH_DEV_SIGNIN")
-	}
-	devSignInFence(boot, env, devSignIn, problems)
-	boot.DevSignIn = devSignIn
-	// The test intake override is the one RUM setting refused: without a local fixture it conflicts
-	// with the listener and identity, and with one it must be a loopback origin.
-	localRUMFixture := boot.DevSignIn || (boot.IdentityHeader != "" && routes.LoopbackHostPort(boot.ListenAddr))
-	// Beside a refused DISPATCH_DEV_SIGNIN, whose fix 1 is a local fixture, or a refused
-	// DISPATCH_IDENTITY or listen setting under which a fix may leave header identity on a loopback
-	// listener, the override is judged as a local fixture judges it: what that refuses, every fix
-	// refuses.
-	headerIdentity := boot.IdentityHeader != "" || identityModeRefusal(identityMode) != nil
-	judgedLocal := localRUMFixture || problems.has("DISPATCH_DEV_SIGNIN") ||
-		(headerIdentity && listenMayBeLoopback(env, boot.ListenAddr))
-	if boot.RUM, err = resolveRUMConfig(env, judgedLocal); err != nil {
-		class := "invalid"
-		if !judgedLocal {
-			class = "conflict"
+		return nil
+	})
+	devSignInFence(env, problems)
+	checkSignInSettings(env, problems)
+	collectResultsGitHub(env, problems)
+	problems.judge(env, "DISPATCH_TEST_RUM_INTAKE_ORIGIN", "conflict", func(view settingValues) error {
+		if view.get("DISPATCH_TEST_RUM_INTAKE_ORIGIN") == "" {
+			return nil
 		}
-		problems.add("DISPATCH_TEST_RUM_INTAKE_ORIGIN", class, err)
-	}
+		if view.get("DISPATCH_DEV_SIGNIN") == "1" {
+			return nil
+		}
+		if !listenMayBeLoopback(view) {
+			return errors.New("DISPATCH_TEST_RUM_INTAKE_ORIGIN requires a loopback listener with trusted-header identity or fenced dev sign-in")
+		}
+		mode := strings.TrimSpace(view.get("DISPATCH_IDENTITY"))
+		if !strings.HasPrefix(mode, "header:") {
+			return errors.New("DISPATCH_TEST_RUM_INTAKE_ORIGIN requires a loopback listener with trusted-header identity or fenced dev sign-in")
+		}
+		return nil
+	})
+	problems.judge(env, "DISPATCH_TEST_RUM_INTAKE_ORIGIN", "invalid", func(view settingValues) (err error) {
+		boot.RUM, err = resolveRUMConfig(view, true)
+		return err
+	})
 	boot.ClickHouse = clickHouseConfig(env, problems)
-	signInHasNoReader(env, boot.Embedder, boot.Writing, problems)
+	signInHasNoReader(env, problems)
 	return boot
 }
 
-// clickHouseConfig is the DISPATCH_CLICKHOUSE_* settings as the boot takes them: none set, no
-// ClickHouse; a URL, which must be an absolute http(s) URL naming no credential, with the schema
-// user beside it. Each setting that is missing or malformed is a problem of its own; the schema
-// user is missing only beside a URL httpURLSetting takes, since a refused URL's fix to unset reads
-// no user. The read user, beside the URL alone, is the login Dispatch's reads of the store's views
-// run as; a URL with no read user runs the migrations and reads nothing (telemetry.Config.Reads).
-// The passwords and the read user are read once, here (fileSetting). A refusal names settings,
-// never their values.
-func clickHouseConfig(env settingValues, problems *settingProblems) telemetry.Config {
-	raw := strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_URL"))
-	user := strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_SCHEMA_USER"))
-	reader, readerErr := fileSetting(env, "DISPATCH_CLICKHOUSE_READ_USER")
-	if readerErr != nil {
-		problems.file(readerErr)
+func mergeBotModeValues(env settingValues) (mergebot.Modes, error) {
+	raw := env.get("DISPATCH_MERGE_BOT_MODES")
+	var repos []string
+	for entry := range strings.SplitSeq(raw, ",") {
+		name, _, _ := strings.Cut(entry, "=")
+		repos = append(repos, strings.ToLower(strings.TrimSpace(name)))
 	}
-	// Each user is read only beside the URL, so beside a refused one it is open.
-	for _, login := range []struct{ name, value string }{{"DISPATCH_CLICKHOUSE_SCHEMA_USER", user}, {"DISPATCH_CLICKHOUSE_READ_USER", reader}} {
-		if login.value == "" {
-			continue
+	modes, err := mergebot.ParseModes(raw, repos)
+	if err != nil {
+		return nil, fmt.Errorf("DISPATCH_MERGE_BOT_MODES: %w", err)
+	}
+	return modes, nil
+}
+
+func collectMergeBotSizes(env settingValues, problems *settingProblems) mergebot.GroupSizes {
+	const name = "DISPATCH_MERGE_BOT_GROUP_SIZES"
+	problems.judge(env, name, "invalid", func(view settingValues) error {
+		err := mergeBotGroupSizesWithoutRepos(view)
+		if errors.As(err, new(mergebot.GroupSizeAboveMaximum)) {
+			return fmt.Errorf("%s: N must be at most %d", name, math.MaxInt32)
 		}
-		var refusal error
+		return err
+	})
+	problems.judge(env, name, "invalid", func(view settingValues) error {
+		raw := strings.TrimSpace(view.get(name))
 		if raw == "" {
-			refusal = fmt.Errorf("%s is read only beside DISPATCH_CLICKHOUSE_URL; set the URL, or unset the user", login.name)
+			return nil
 		}
-		problems.beside(login.name, "invalid", refusal, "DISPATCH_CLICKHOUSE_URL")
+		repos, _ := mergeWindowRepos(view, false)
+		for entry := range strings.SplitSeq(raw, ",") {
+			if _, _, ok := strings.Cut(entry, "="); !ok {
+				continue
+			}
+			if err := mergebot.CheckGroupSizeRepository(entry, repos); err != nil {
+				return fmt.Errorf("%s: %w", name, err)
+			}
+		}
+		return nil
+	})
+	var sizes mergebot.GroupSizes
+	problems.judge(env, name, "invalid", func(view settingValues) error {
+		raw := strings.TrimSpace(view.get(name))
+		if raw == "" {
+			return nil
+		}
+		modes, _ := mergeBotModeValues(view)
+		var repos []string
+		for entry := range strings.SplitSeq(raw, ",") {
+			repo, _, _ := strings.Cut(entry, "=")
+			repos = append(repos, strings.ToLower(strings.TrimSpace(repo)))
+		}
+		var err error
+		sizes, err = mergebot.ParseGroupSizes(raw, repos, modes)
+		if err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		return nil
+	})
+	raw := strings.TrimSpace(env.get(name))
+	var required error
+	if raw == "" {
+		repos, _ := mergeWindowRepos(env, false)
+		modes, _ := mergeBotModes(env, repos)
+		_, required = mergeBotGroupSizes(env, repos, modes)
 	}
-	problems.setTogether([]togetherMember{member("DISPATCH_CLICKHOUSE_SCHEMA_USER", user != "")}, func(accepted func(string) bool) bool {
-		return raw != "" && accepted("DISPATCH_CLICKHOUSE_URL")
+	problems.setTogether([]togetherMember{member(name, raw != "")}, func(accepted func(string) bool) bool {
+		return required != nil && accepted("DISPATCH_MERGE_WINDOW_REPOS") && accepted("DISPATCH_MERGE_BOT_MODES")
+	}, func([]string) error { return required })
+	return sizes
+}
+
+func clickHouseConfig(env settingValues, problems *settingProblems) telemetry.Config {
+	var config telemetry.Config
+	problems.judge(env, "DISPATCH_CLICKHOUSE_URL", "invalid", func(view settingValues) (err error) {
+		raw := strings.TrimSpace(view.get("DISPATCH_CLICKHOUSE_URL"))
+		if raw != "" {
+			config.URL, err = httpURLSetting("DISPATCH_CLICKHOUSE_URL", "ClickHouse's HTTP interface", raw)
+		}
+		return err
+	})
+	problems.judge(env, "DISPATCH_CLICKHOUSE_SCHEMA_USER", "invalid", func(view settingValues) error {
+		config.Schema.User = strings.TrimSpace(view.get("DISPATCH_CLICKHOUSE_SCHEMA_USER"))
+		if config.Schema.User != "" && strings.TrimSpace(view.get("DISPATCH_CLICKHOUSE_URL")) == "" {
+			return errors.New("DISPATCH_CLICKHOUSE_SCHEMA_USER is read only beside DISPATCH_CLICKHOUSE_URL; set the URL, or unset the user")
+		}
+		return nil
+	})
+	problems.judge(env, "DISPATCH_CLICKHOUSE_READ_USER", "invalid", func(view settingValues) error {
+		reader, err := fileSetting(view, "DISPATCH_CLICKHOUSE_READ_USER")
+		config.Read.User = reader
+		if err != nil {
+			return err
+		}
+		if reader != "" && strings.TrimSpace(view.get("DISPATCH_CLICKHOUSE_URL")) == "" {
+			return errors.New("DISPATCH_CLICKHOUSE_READ_USER is read only beside DISPATCH_CLICKHOUSE_URL; set the URL, or unset the user")
+		}
+		return nil
+	})
+	problems.setTogether([]togetherMember{member("DISPATCH_CLICKHOUSE_SCHEMA_USER", strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_SCHEMA_USER")) != "")}, func(accepted func(string) bool) bool {
+		return strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_URL")) != "" && accepted("DISPATCH_CLICKHOUSE_URL")
 	}, func([]string) error {
 		return errors.New("DISPATCH_CLICKHOUSE_SCHEMA_USER is required beside DISPATCH_CLICKHOUSE_URL: the event store's migrations run as that user")
 	})
-	if raw == "" {
-		return telemetry.Config{}
-	}
-	base, urlErr := httpURLSetting("DISPATCH_CLICKHOUSE_URL", "ClickHouse's HTTP interface", raw)
-	problems.invalid("DISPATCH_CLICKHOUSE_URL", urlErr)
-	password, passwordErr := fileSetting(env, "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD")
-	if passwordErr != nil {
-		problems.file(passwordErr)
-	}
-	var readPassword string
-	var readPasswordErr *settingFileError
-	if reader != "" {
-		if readPassword, readPasswordErr = fileSetting(env, "DISPATCH_CLICKHOUSE_READ_PASSWORD"); readPasswordErr != nil {
-			problems.file(readPasswordErr)
+	problems.judge(env, "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD", "invalid", func(view settingValues) error {
+		if strings.TrimSpace(view.get("DISPATCH_CLICKHOUSE_URL")) == "" {
+			return nil
 		}
-	}
-	if urlErr != nil || user == "" || passwordErr != nil || readerErr != nil || readPasswordErr != nil {
+		password, err := fileSetting(view, "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD")
+		config.Schema.Password = password
+		if err != nil {
+			return err
+		}
+		return nil
+	})
+	problems.judge(env, "DISPATCH_CLICKHOUSE_READ_PASSWORD", "invalid", func(view settingValues) error {
+		if strings.TrimSpace(view.get("DISPATCH_CLICKHOUSE_URL")) == "" {
+			return nil
+		}
+		reader, err := fileSetting(view, "DISPATCH_CLICKHOUSE_READ_USER")
+		if err != nil || reader == "" {
+			return nil
+		}
+		password, err := fileSetting(view, "DISPATCH_CLICKHOUSE_READ_PASSWORD")
+		config.Read.Password = password
+		if err != nil {
+			return err
+		}
+		return nil
+	})
+	if config.URL == "" || config.Schema.User == "" {
 		return telemetry.Config{}
-	}
-	config := telemetry.Config{URL: base, Schema: telemetry.Login{User: user, Password: password}}
-	if reader != "" {
-		config.Read = telemetry.Login{User: reader, Password: readPassword}
 	}
 	return config
 }
@@ -375,7 +474,6 @@ func strictOnOffSetting(env settingValues, name string) (bool, error) {
 	}
 }
 
-// rumIntakeHosts are Datadog's supported production sites and their Browser SDK intake hosts.
 var rumIntakeHosts = map[string]string{
 	"datadoghq.com":     "browser-intake-datadoghq.com",
 	"us3.datadoghq.com": "browser-intake-us3-datadoghq.com",
@@ -442,17 +540,10 @@ func resolveRUMConfig(env settingValues, localFixture bool) (*routes.RUMConfig, 
 	return &config, nil
 }
 
-// specRootsSetting is DISPATCH_SPEC_ROOTS as the server and the backfill commands read it: the
-// issue keys of the roots of The Spec, trimmed, which api.NewSpecForm parses.
 func specRootsSetting(env settingValues) string {
 	return strings.TrimSpace(env.get("DISPATCH_SPEC_ROOTS"))
 }
 
-// parentStatusRuleProjects is DISPATCH_PARENT_STATUS_RULE_PROJECTS: project keys separated by
-// commas, each trimmed, a key named twice once. A blank value names no project, which is the rule
-// off. An item that is no project key, an empty one among them, refuses startup. Startup reads no
-// database here: the boot refuses a key that no project has once it can read them
-// (api.NewParentStatusRule).
 func parentStatusRuleProjects(env settingValues) ([]string, error) {
 	raw := strings.TrimSpace(env.get("DISPATCH_PARENT_STATUS_RULE_PROJECTS"))
 	if raw == "" {
@@ -472,88 +563,102 @@ func parentStatusRuleProjects(env settingValues) ([]string, error) {
 	return projects, nil
 }
 
-// devSignInFence is the dev sign-in fence over the environment; devSignInLoadedFence covers what
-// main loads after it. With the flag (devSignIn) any loopback client signs in as any person it
-// names, so the process must listen, keep its data and reach the services that act on a human's
-// word (NATS, the secrets broker, the Envoy listener that delivers mentions and messages, GitHub as
-// the App, and the merge-group cancel App) on this machine alone, and sign its cookies with a key no
-// production server holds: one of its own, or one derived from DISPATCH_DEV_SIGNIN_SHARED_KEY under
-// a dev-only label (sessionSigningKey), which the other processes of its harness derive too and a
-// production server never signs with. It judges each fenced setting's own value, never a value
-// built from a group, and each rests on DISPATCH_DEV_SIGNIN, so it is open beside a refused flag.
-func devSignInFence(boot bootConfig, env settingValues, devSignIn bool, problems *settingProblems) {
-	fence := func(name, class string, set bool, refusal func() error, bases ...string) {
-		if !set {
-			return
+func devSignInFence(env settingValues, problems *settingProblems) {
+	problems.judge(env, "DISPATCH_IDENTITY", "conflict", func(view settingValues) error {
+		mode := strings.TrimSpace(view.get("DISPATCH_IDENTITY"))
+		if mode != "iap" && !strings.HasPrefix(mode, "header:") {
+			return nil
 		}
-		var err error
-		if devSignIn {
-			err = refusal()
+		if view.get("DISPATCH_DEV_SIGNIN") == "1" {
+			return errors.New("DISPATCH_DEV_SIGNIN=1 mints session cookies, so DISPATCH_IDENTITY must be cookie")
 		}
-		problems.beside(name, class, err, append([]string{"DISPATCH_DEV_SIGNIN"}, bases...)...)
-	}
-	identityMode := strings.TrimSpace(env.get("DISPATCH_IDENTITY"))
-	fence("DISPATCH_IDENTITY", "conflict", identityMode == "iap" || strings.HasPrefix(identityMode, "header:"), func() error {
-		return errors.New("DISPATCH_DEV_SIGNIN=1 mints session cookies, so DISPATCH_IDENTITY must be cookie")
+		return nil
 	})
 	signInErr := errors.New("DISPATCH_DEV_SIGNIN=1 signs people in without the sign-in issuer, so every DISPATCH_SIGNIN_* setting but DISPATCH_SIGNIN_WORKSPACE_DOMAINS must be unset: a loopback server holds no sign-in client secret")
-	for _, setting := range signInSettings(boot) {
-		fence(setting.name, "conflict", setting.value != "", func() error { return signInErr })
+	for _, setting := range signInSettings(bootConfig{}) {
+		problems.judge(env, setting.name, "conflict", func(view settingValues) error {
+			if strings.TrimSpace(view.get(setting.name)) != "" && view.get("DISPATCH_DEV_SIGNIN") == "1" {
+				return signInErr
+			}
+			return nil
+		})
 	}
-	fence("DISPATCH_LISTEN_FD", "invalid", boot.ListenSocket != nil, func() error {
-		if routes.LoopbackHostPort(boot.ListenAddr) {
+	problems.judge(env, "DISPATCH_LISTEN_FD", "invalid", func(view settingValues) error {
+		descriptor, set := view.lookup("DISPATCH_LISTEN_FD")
+		if !set || view.get("DISPATCH_DEV_SIGNIN") != "1" {
 			return nil
 		}
-		return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 is for a loopback server only: %s, must be on 127.0.0.1 or [::1]", boot.ListenSocket)
-	})
-	fence("DISPATCH_LISTEN_HOST", "invalid", boot.ListenSocket == nil && boot.ListenAddr != "", func() error {
-		if routes.LoopbackHostPort(boot.ListenAddr) {
+		socket, err := listenfd.Inspect("DISPATCH_LISTEN_FD", descriptor)
+		if err != nil || routes.LoopbackHostPort(socket.Addr().String()) {
 			return nil
 		}
-		return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 is for a loopback server only: DISPATCH_LISTEN_HOST=%q (listen address %q) must be 127.0.0.1 or [::1]", env.get("DISPATCH_LISTEN_HOST"), boot.ListenAddr)
+		return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 is for a loopback server only: %s, must be on 127.0.0.1 or [::1]", socket)
 	})
-	fence("DATABASE_URL", "invalid", !problems.has("DATABASE_URL"), func() error { return loopbackDatabase(boot.DatabaseURL) })
-	fence("DISPATCH_SIGNING_KEY", "conflict", !boot.SigningKey.Empty(), func() error {
-		return errors.New("DISPATCH_DEV_SIGNIN=1 signs cookies with a key generated for this process, or derived from DISPATCH_DEV_SIGNIN_SHARED_KEY when the processes of one local harness share their cookies; unset DISPATCH_SIGNING_KEY")
-	})
-	fence(bus.AllowRemoteEnvVar, "conflict", !boot.NATSDisabled && env.get(bus.AllowRemoteEnvVar) == "1", func() error {
-		return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 publishes to this machine's NATS only: unset %s, or set DISPATCH_NATS_DISABLED=1", bus.AllowRemoteEnvVar)
-	})
-	fence("DISPATCH_AGENT_SECRETS_URL", "invalid", boot.AgentSecretsURL != "", func() error {
-		if routes.LoopbackURL(boot.AgentSecretsURL) {
+	problems.judge(env, "DISPATCH_LISTEN_HOST", "invalid", func(view settingValues) error {
+		if _, set := view.lookup("DISPATCH_LISTEN_FD"); set {
 			return nil
 		}
-		return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 decides credential requests on this machine's secrets broker only: DISPATCH_AGENT_SECRETS_URL=%q must name 127.0.0.1, [::1] or localhost", redact.URL(boot.AgentSecretsURL))
-	})
-	fence("ENVOY_URL", "invalid", boot.EnvoyURL != "", func() error {
-		if routes.LoopbackURL(boot.EnvoyURL) {
+		if view.get("DISPATCH_DEV_SIGNIN") != "1" {
 			return nil
 		}
-		return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 delivers through this machine's Envoy listener only: ENVOY_URL=%q must name 127.0.0.1, [::1] or localhost", redact.URL(boot.EnvoyURL))
-	})
-	// Judged on the key's own value, so a cancel App set in part is fenced too.
-	fence("DISPATCH_CANCEL_APP_PEM_B64", "conflict", strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_PEM_B64")) != "", func() error {
-		if routes.LoopbackURL(boot.GitHubAPIBase) {
+		if routes.LoopbackIP(listenHost(view)) {
 			return nil
 		}
-		return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 lets the merge-group cancel App's private key (DISPATCH_CANCEL_APP_PEM_B64) sign calls only to a loopback host: DISPATCH_GITHUB_API_BASE=%q (empty is https://api.github.com) must name 127.0.0.1, [::1] or localhost. Use a throwaway key: every App call hands a signed App JWT to whatever listens there", redact.URL(boot.GitHubAPIBase))
-	}, "DISPATCH_GITHUB_API_BASE")
+		address, _ := listenAddress(view)
+		return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 is for a loopback server only: DISPATCH_LISTEN_HOST=%q (listen address %q) must be 127.0.0.1 or [::1]", view.get("DISPATCH_LISTEN_HOST"), address)
+	})
+	problems.judge(env, "DATABASE_URL", "invalid", func(view settingValues) error {
+		if view.get("DISPATCH_DEV_SIGNIN") != "1" {
+			return nil
+		}
+		return loopbackDatabase(strings.TrimSpace(view.get("DATABASE_URL")))
+	})
+	problems.judge(env, "DISPATCH_SIGNING_KEY", "conflict", func(view settingValues) error {
+		if strings.TrimSpace(view.get("DISPATCH_SIGNING_KEY")) != "" && view.get("DISPATCH_DEV_SIGNIN") == "1" {
+			return errors.New("DISPATCH_DEV_SIGNIN=1 signs cookies with a key generated for this process, or derived from DISPATCH_DEV_SIGNIN_SHARED_KEY when the processes of one local harness share their cookies; unset DISPATCH_SIGNING_KEY")
+		}
+		return nil
+	})
+	problems.judge(env, bus.AllowRemoteEnvVar, "conflict", func(view settingValues) error {
+		if view.get(bus.AllowRemoteEnvVar) == "1" && view.get("DISPATCH_DEV_SIGNIN") == "1" && view.get("DISPATCH_NATS_DISABLED") != "1" {
+			return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 publishes to this machine's NATS only: unset %s, or set DISPATCH_NATS_DISABLED=1", bus.AllowRemoteEnvVar)
+		}
+		return nil
+	})
+	problems.judge(env, "DISPATCH_AGENT_SECRETS_URL", "invalid", func(view settingValues) error {
+		value := strings.TrimSpace(view.get("DISPATCH_AGENT_SECRETS_URL"))
+		if value != "" && view.get("DISPATCH_DEV_SIGNIN") == "1" && !routes.LoopbackURL(value) {
+			return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 decides credential requests on this machine's secrets broker only: DISPATCH_AGENT_SECRETS_URL=%q must name 127.0.0.1, [::1] or localhost", redact.URL(value))
+		}
+		return nil
+	})
+	problems.judge(env, "ENVOY_URL", "invalid", func(view settingValues) error {
+		if view.get("DISPATCH_DEV_SIGNIN") != "1" {
+			return nil
+		}
+		value := strings.TrimSpace(view.get("ENVOY_URL"))
+		if value == "" {
+			value = defaultEnvoyURL
+		}
+		if routes.LoopbackURL(value) {
+			return nil
+		}
+		return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 delivers through this machine's Envoy listener only: ENVOY_URL=%q must name 127.0.0.1, [::1] or localhost", redact.URL(value))
+	})
+	problems.judge(env, "DISPATCH_CANCEL_APP_PEM_B64", "conflict", func(view settingValues) error {
+		if strings.TrimSpace(view.get("DISPATCH_CANCEL_APP_PEM_B64")) == "" || view.get("DISPATCH_DEV_SIGNIN") != "1" {
+			return nil
+		}
+		base := strings.TrimSpace(view.get("DISPATCH_GITHUB_API_BASE"))
+		if routes.LoopbackURL(base) {
+			return nil
+		}
+		return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 lets the merge-group cancel App's private key (DISPATCH_CANCEL_APP_PEM_B64) sign calls only to a loopback host: DISPATCH_GITHUB_API_BASE=%q (empty is https://api.github.com) must name 127.0.0.1, [::1] or localhost. Use a throwaway key: every App call hands a signed App JWT to whatever listens there", redact.URL(base))
+	})
 }
 
-// devSignInLoadedFence is the dev sign-in fence over what main loads after the environment: the
-// dashboard origin from envoy.json, and the GitHub App from the environment or the data dir's
-// app.json. With the flag a loopback client acts as any person it names, and a person can make the
-// App act: saving an architecture source has the App probe and import the repository the caller
-// names. The private key is the credential that acts (githubapp.New builds no client without it,
-// the App JWT names the client ID, and nothing sends the numeric App ID), so:
-//   - a key from app.json, where a developer keeps the real App's key, is refused whatever the
-//     base;
-//   - a key from the environment may sign calls only to a loopback host. That checks the host, not
-//     what listens there: every App call hands a signed App JWT to whatever owns the port, so the
-//     key must be a throwaway, as the one packages/dispatch/e2e/run-server.sh generates.
-//
-// The merge-group cancel App's key acts too, and comes from the environment alone
-// (DISPATCH_CANCEL_APP_PEM_B64), so devSignInFence holds it to the second rule.
+// A local sign-in can make the App act as any person. Its private key must be a throwaway:
+// every App request hands a signed App JWT to whatever listens on the loopback port.
 func devSignInLoadedFence(boot bootConfig, serverURL string, app *auth.AppConfig, source appCredentialSource) error {
 	if !boot.DevSignIn {
 		return nil
@@ -564,11 +669,8 @@ func devSignInLoadedFence(boot bootConfig, serverURL string, app *auth.AppConfig
 	return devSignInAppFence(boot, app, source)
 }
 
-// loopbackDatabase refuses a DATABASE_URL with a host that is not this machine: the data a
-// dev-sign-in server serves to any local process must be a scratch database here. pgx parses
-// both the URL and the key=value forms, multi-host lists included, exactly as store.Open will. A
-// DSN pgx cannot parse is named through pgdsn.ConnectError, never by pgx's text, which quotes it;
-// resolveBootConfig has refused one whose host would hold part of a password (pgdsn.Refusal).
+// pgx must parse both URL and key=value forms, including multi-host lists, as store.Open does.
+// pgdsn.ConnectError withholds a DSN that pgx's error would quote.
 func loopbackDatabase(databaseURL string) error {
 	config, err := pgx.ParseConfig(databaseURL)
 	if err != nil {
@@ -586,11 +688,6 @@ func loopbackDatabase(databaseURL string) error {
 	return nil
 }
 
-// proofOriginEntries reads DISPATCH_PROOF_ORIGINS: each comma-separated entry as the bare origin
-// it is, written scheme://host. A value of nothing but whitespace is unset. An entry that is not a
-// bare origin - empty, a scheme other than http or https, no host, a path, a query, a fragment or
-// user info - refuses the start, naming the entry by its position and by its value where
-// redact.URL prints it, as the DISPATCH_AGENT_SECRETS_URL refusal names its value.
 func proofOriginEntries(value string) ([]string, error) {
 	if strings.TrimSpace(value) == "" {
 		return nil, nil
@@ -613,13 +710,8 @@ func proofOriginEntries(value string) ([]string, error) {
 	return origins, nil
 }
 
-// parseTrustedProxyRanges reads DISPATCH_TRUSTED_PROXY_RANGES: each comma-separated entry,
-// trimmed, a range netaddr.TrustedRange takes: a CIDR, IPv4 or IPv6 but no IPv4-mapped IPv6 prefix,
-// which no peer's address is ever inside, written as the network it names (10.129.0.0/23, not
-// 10.129.0.5/23, so the setting trusts what it says), with a prefix longer than /0, since
-// 0.0.0.0/0 or ::/0 would trust every peer's X-Forwarded-For and let any caller pick the address
-// it is logged and rate limited by. A value of nothing but whitespace is unset. It refuses an
-// empty entry and any other, naming the entry by its position; nil for none.
+// An IPv4-mapped prefix matches no peer address. A non-network prefix misstates the trust,
+// and a /0 lets any caller choose the address used for logging and rate limits.
 func parseTrustedProxyRanges(value string) ([]netip.Prefix, error) {
 	if strings.TrimSpace(value) == "" {
 		return nil, nil
@@ -647,45 +739,50 @@ func parseTrustedProxyRanges(value string) ([]netip.Prefix, error) {
 	return ranges, nil
 }
 
-func resolveIdentity(boot *bootConfig, env settingValues, mode string, problems *settingProblems) {
-	iapAudience := strings.TrimSpace(env.get("DISPATCH_IAP_AUDIENCE"))
-	modeErr := identityModeRefusal(mode)
-	problems.invalid("DISPATCH_IDENTITY", modeErr)
-	// Every identity refuses an audience of another shape: iap reads it and refuses it, and every
-	// other identity refuses it as set.
-	if iapAudience != "" && !iapAudienceShape.MatchString(iapAudience) {
-		problems.invalid("DISPATCH_IAP_AUDIENCE", iapAudienceShapeRefusal(iapAudience))
-	} else if iapAudience != "" {
-		var refusal error
-		if mode != "iap" {
-			refusal = errors.New("DISPATCH_IAP_AUDIENCE is read only with DISPATCH_IDENTITY=iap; unset it, or set DISPATCH_IDENTITY=iap")
+func resolveIdentity(boot *bootConfig, env settingValues, problems *settingProblems) {
+	problems.judge(env, "DISPATCH_IDENTITY", "invalid", func(view settingValues) error {
+		mode := strings.TrimSpace(view.get("DISPATCH_IDENTITY"))
+		if err := identityModeRefusal(mode); err != nil {
+			return err
 		}
-		problems.beside("DISPATCH_IAP_AUDIENCE", "conflict", refusal, "DISPATCH_IDENTITY")
-	}
-	switch {
-	case mode == "iap":
-		if iapAudienceShape.MatchString(iapAudience) {
-			boot.IAPAudience, boot.IAPKeySetURL = iapAudience, oidc.IAPKeySetURL
+		if strings.HasPrefix(mode, "header:") {
+			boot.IdentityHeader = strings.TrimSpace(strings.TrimPrefix(mode, "header:"))
 		}
-		problems.setTogether([]togetherMember{member("DISPATCH_IAP_AUDIENCE", iapAudience != "")}, func(accepted func(string) bool) bool {
-			return accepted("DISPATCH_IDENTITY")
-		}, func([]string) error {
-			return errors.New("DISPATCH_IAP_AUDIENCE required: DISPATCH_IDENTITY=iap admits a request only on an assertion Identity-Aware Proxy signed for that audience, /projects/<project number>/global/backendServices/<backend service id> behind a load balancer")
-		})
-	case strings.HasPrefix(mode, "header:"):
-		boot.IdentityHeader = strings.TrimSpace(strings.TrimPrefix(mode, "header:"))
-		problems.setTogether([]togetherMember{member("DISPATCH_IDENTITY_HEADER_TRUSTED", env.get("DISPATCH_IDENTITY_HEADER_TRUSTED") == "1")}, func(accepted func(string) bool) bool {
-			return modeErr == nil && accepted("DISPATCH_IDENTITY")
-		}, func([]string) error {
-			return errors.New("DISPATCH_IDENTITY_HEADER_TRUSTED=1 required: header identity is only for tests and local harnesses")
-		})
-	}
+		return nil
+	})
+	problems.judge(env, "DISPATCH_IAP_AUDIENCE", "invalid", func(view settingValues) error {
+		audience := strings.TrimSpace(view.get("DISPATCH_IAP_AUDIENCE"))
+		if audience != "" && !iapAudienceShape.MatchString(audience) {
+			return iapAudienceShapeRefusal(audience)
+		}
+		return nil
+	})
+	problems.judge(env, "DISPATCH_IAP_AUDIENCE", "conflict", func(view settingValues) error {
+		audience := strings.TrimSpace(view.get("DISPATCH_IAP_AUDIENCE"))
+		if audience == "" {
+			return nil
+		}
+		if strings.TrimSpace(view.get("DISPATCH_IDENTITY")) != "iap" {
+			return errors.New("DISPATCH_IAP_AUDIENCE is read only with DISPATCH_IDENTITY=iap; unset it, or set DISPATCH_IDENTITY=iap")
+		}
+		boot.IAPAudience, boot.IAPKeySetURL = audience, oidc.IAPKeySetURL
+		return nil
+	})
+	mode := strings.TrimSpace(env.get("DISPATCH_IDENTITY"))
+	audience := strings.TrimSpace(env.get("DISPATCH_IAP_AUDIENCE"))
+	problems.setTogether([]togetherMember{member("DISPATCH_IAP_AUDIENCE", audience != "")}, func(accepted func(string) bool) bool {
+		return mode == "iap" && accepted("DISPATCH_IDENTITY")
+	}, func([]string) error {
+		return errors.New("DISPATCH_IAP_AUDIENCE required: DISPATCH_IDENTITY=iap admits a request only on an assertion Identity-Aware Proxy signed for that audience, /projects/<project number>/global/backendServices/<backend service id> behind a load balancer")
+	})
+	problems.setTogether([]togetherMember{member("DISPATCH_IDENTITY_HEADER_TRUSTED", env.get("DISPATCH_IDENTITY_HEADER_TRUSTED") == "1")}, func(accepted func(string) bool) bool {
+		return strings.HasPrefix(mode, "header:") && accepted("DISPATCH_IDENTITY")
+	}, func([]string) error {
+		return errors.New("DISPATCH_IDENTITY_HEADER_TRUSTED=1 required: header identity is only for tests and local harnesses")
+	})
 }
 
-// identityModeRefusal is why mode, DISPATCH_IDENTITY trimmed, names no identity the server takes,
-// or nil: cookie (or unset), iap, or header identity of identity.UserHeader. Header identity of
-// any other header is refused, so no setting can make it read a credential header such as
-// Authorization or Cookie as a person.
+// Restricting header identity to one header prevents a credential header from naming a person.
 func identityModeRefusal(mode string) error {
 	switch {
 	case mode == "" || mode == "cookie" || mode == "iap":
@@ -702,8 +799,6 @@ func identityModeRefusal(mode string) error {
 	return fmt.Errorf("DISPATCH_IDENTITY=%q (expected cookie, iap or header:%s)", mode, identity.UserHeader)
 }
 
-// iapAudienceShapeRefusal is the refusal of audience, DISPATCH_IAP_AUDIENCE's value, where
-// iapAudienceShape does not match it.
 func iapAudienceShapeRefusal(audience string) error {
 	return fmt.Errorf("DISPATCH_IAP_AUDIENCE=%q must be the audience IAP signs its assertions for, which begins /projects/<project number>/, such as /projects/<project number>/global/backendServices/<backend service id>", audience)
 }

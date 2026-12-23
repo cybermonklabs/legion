@@ -207,9 +207,12 @@ func startBackendRelay(t *testing.T, databaseURL string) *backendRelay {
 	relay := &backendRelay{pids: make(map[int32]struct{})}
 	through.Host = listenPostgresProxy(t, func(client net.Conn) { relay.serve(client, database) })
 	query := through.Query()
-	// pgx reads a host or a port the query names over the URL's own.
-	query.Del("host")
-	query.Del("port")
+	for key := range query {
+		if key == "host" || key == "port" || key == "service" || key == "servicefile" ||
+			key == "channel_binding" || strings.HasPrefix(key, "ssl") {
+			query.Del(key)
+		}
+	}
 	query.Set("sslmode", "disable")
 	through.RawQuery = query.Encode()
 	relay.url = through.String()
@@ -339,6 +342,18 @@ func TestTheBackendRelayReachesTheServerAsPgxReadsItsURL(t *testing.T) {
 		{"a URL with sslmode=require, to a server that takes TLS alone", func(t *testing.T, target *url.URL, query url.Values) {
 			target.Host = tlsOnlyPostgres(t, database)
 			query.Set("sslmode", "require")
+		}},
+		{"a URL whose query selects the upstream destination and TLS", func(t *testing.T, target *url.URL, query url.Values) {
+			host, port, err := net.SplitHostPort(tlsOnlyPostgres(t, database))
+			if err != nil {
+				t.Fatal(err)
+			}
+			target.Host = "127.0.0.1:1"
+			query.Set("host", host)
+			query.Set("port", port)
+			query.Set("sslmode", "require")
+			query.Set("sslcertmode", "allow")
+			query.Set("sslsni", "1")
 		}},
 		{"a URL with no sslmode, to a server without TLS", func(t *testing.T, target *url.URL, query url.Values) {
 			target.Host = listenPostgresProxy(t, func(client net.Conn) {

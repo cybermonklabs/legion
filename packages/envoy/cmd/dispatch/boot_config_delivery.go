@@ -14,13 +14,13 @@ const (
 
 const deliveryHoldMessage = "test hold: delivery write held before commit"
 
-func testHookDeliveryCommit(env settingValues, testHooksEnabled bool, target *string) error {
+func testHookDeliveryCommit(env settingValues, target *string) error {
 	const name = "DISPATCH_TEST_DELIVERY_COMMIT"
 	raw := strings.TrimSpace(env.get(name))
 	if raw == "" {
 		return nil
 	}
-	if !testHooksEnabled {
+	if env.get("DISPATCH_TEST_HOOKS") != "1" {
 		return testHooksRequired(name)
 	}
 	if raw != deliveryCommitHold && raw != deliveryCommitRollback {

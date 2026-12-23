@@ -11,62 +11,88 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 )
 
-// collectResultsGitHub reads the broker-backed GitHub comparison reader: its profile, repository
-// and service, which are set together (setTogether), then the broker it reads through.
-func collectResultsGitHub(env settingValues, boot *bootConfig, problems *settingProblems) {
-	profile := strings.TrimSpace(env.get(gitHubReadProfileSetting))
-	repo := strings.TrimSpace(env.get(gitHubReadRepositorySetting))
-	service := strings.TrimSpace(env.get(gitHubReadServiceSetting))
-	var target cipherclient.GitHubRepositoryTarget
-	if repo != "" {
-		var err error
-		if target, err = cipherclient.NewGitHubRepositoryTarget(repo); err != nil {
-			problems.invalid(gitHubReadRepositorySetting, fmt.Errorf("%s: invalid GitHub comparison repository: %w", gitHubReadRepositorySetting, err))
+func collectResultsGitHub(env settingValues, problems *settingProblems) {
+	problems.judge(env, gitHubReadProfileSetting, "invalid", func(view settingValues) error {
+		view.get(gitHubReadProfileSetting)
+		return nil
+	})
+	problems.judge(env, gitHubReadRepositorySetting, "invalid", func(view settingValues) error {
+		repo := strings.TrimSpace(view.get(gitHubReadRepositorySetting))
+		if repo != "" {
+			if _, err := cipherclient.NewGitHubRepositoryTarget(repo); err != nil {
+				return fmt.Errorf("%s: invalid GitHub comparison repository: %w", gitHubReadRepositorySetting, err)
+			}
 		}
-	}
-	if service != "" && !record.ValidService(service) {
-		problems.invalid(gitHubReadServiceSetting, fmt.Errorf("%s: %w", gitHubReadServiceSetting, cipherclient.ErrInvalidPodService))
-	}
+		return nil
+	})
+	problems.judge(env, gitHubReadServiceSetting, "invalid", func(view settingValues) error {
+		service := strings.TrimSpace(view.get(gitHubReadServiceSetting))
+		if service != "" && !record.ValidService(service) {
+			return fmt.Errorf("%s: %w", gitHubReadServiceSetting, cipherclient.ErrInvalidPodService)
+		}
+		return nil
+	})
 	reader := problems.setTogether([]togetherMember{
-		member(gitHubReadProfileSetting, profile != ""),
-		member(gitHubReadRepositorySetting, repo != ""),
-		member(gitHubReadServiceSetting, service != ""),
+		member(gitHubReadProfileSetting, strings.TrimSpace(env.get(gitHubReadProfileSetting)) != ""),
+		member(gitHubReadRepositorySetting, strings.TrimSpace(env.get(gitHubReadRepositorySetting)) != ""),
+		member(gitHubReadServiceSetting, strings.TrimSpace(env.get(gitHubReadServiceSetting)) != ""),
 	}, nil, func(unset []string) error {
 		return fmt.Errorf("%s %s required for broker-backed GitHub comparison reads", strings.Join(unset, " and "), pluralIs(len(unset)))
 	})
-	bases := []string{gitHubReadProfileSetting, gitHubReadRepositorySetting, gitHubReadServiceSetting}
-	enabled := func(accepted func(string) bool) bool {
-		if !reader.whole {
-			return false
-		}
-		for _, name := range bases {
-			if !accepted(name) {
-				return false
-			}
-		}
-		return true
-	}
 	const brokerURLSetting = "DISPATCH_AGENT_SECRETS_URL"
 	const githubAPIBaseSetting = "DISPATCH_GITHUB_API_BASE"
 	brokerErr := errors.New("broker-backed GitHub comparison reads require DISPATCH_AGENT_SECRETS_URL to name an https URL, or http on a loopback host")
-	problems.setTogether([]togetherMember{member(brokerURLSetting, boot.AgentSecretsURL != "")}, enabled, func([]string) error { return brokerErr })
-	if !reader.whole {
-		return
+	problems.setTogether([]togetherMember{member(brokerURLSetting, strings.TrimSpace(env.get(brokerURLSetting)) != "")}, func(accepted func(string) bool) bool {
+		return reader.whole && accepted(gitHubReadProfileSetting) && accepted(gitHubReadRepositorySetting) && accepted(gitHubReadServiceSetting)
+	}, func([]string) error { return brokerErr })
+	requested := func(view settingValues) bool {
+		profile := strings.TrimSpace(view.get(gitHubReadProfileSetting))
+		repo := strings.TrimSpace(view.get(gitHubReadRepositorySetting))
+		service := strings.TrimSpace(view.get(gitHubReadServiceSetting))
+		return profile != "" && repo != "" && service != ""
 	}
-	if boot.AgentSecretsURL != "" && !cipherclient.TrustedBrokerURL(boot.AgentSecretsURL) {
-		problems.beside(brokerURLSetting, "invalid", brokerErr, bases...)
-	}
-	if boot.GitHubAPIBase != "" && !cipherclient.TrustedBrokerURL(boot.GitHubAPIBase) {
-		problems.beside(githubAPIBaseSetting, "invalid", errors.New("broker-backed GitHub comparison reads require DISPATCH_GITHUB_API_BASE to name an https URL, or http on a loopback host"), bases...)
-	}
-	if boot.AgentSecretsURL == "" || boot.AgentSecretsTokenFile == "" || problems.has(brokerURLSetting, cipher.TokenFileSetting, githubAPIBaseSetting) {
-		return
-	}
-	identity := cipherclient.ProjectedToken{Path: boot.AgentSecretsTokenFile, Setting: cipher.TokenFileSetting}
-	source, err := brokertokens.NewRepositoryReader(boot.AgentSecretsURL, identity, service, profile, target)
-	if err != nil {
-		problems.invalid(cipher.TokenFileSetting, fmt.Errorf("configure the broker-backed GitHub comparison reader: %w", err))
-		return
-	}
-	boot.ResultsGitHubTokenSource = source
+	problems.judge(env, brokerURLSetting, "invalid", func(view settingValues) error {
+		broker := strings.TrimSpace(view.get(brokerURLSetting))
+		if broker == "" || cipherclient.TrustedBrokerURL(broker) {
+			return nil
+		}
+		if requested(view) {
+			return brokerErr
+		}
+		return nil
+	})
+	problems.judge(env, githubAPIBaseSetting, "invalid", func(view settingValues) error {
+		if !requested(view) {
+			return nil
+		}
+		base := strings.TrimSpace(view.get(githubAPIBaseSetting))
+		if base != "" && !cipherclient.TrustedBrokerURL(base) {
+			return errors.New("broker-backed GitHub comparison reads require DISPATCH_GITHUB_API_BASE to name an https URL, or http on a loopback host")
+		}
+		return nil
+	})
+	problems.constructor(env, cipher.TokenFileSetting, func(view settingValues) func(*bootConfig) error {
+		profile := strings.TrimSpace(view.get(gitHubReadProfileSetting))
+		repo := strings.TrimSpace(view.get(gitHubReadRepositorySetting))
+		service := strings.TrimSpace(view.get(gitHubReadServiceSetting))
+		broker := strings.TrimSuffix(strings.TrimSpace(view.get(brokerURLSetting)), "/")
+		tokenFile := strings.TrimSpace(view.get(cipher.TokenFileSetting))
+		view.get(githubAPIBaseSetting)
+		if profile == "" || repo == "" || service == "" || broker == "" || tokenFile == "" {
+			return nil
+		}
+		return func(boot *bootConfig) error {
+			target, err := cipherclient.NewGitHubRepositoryTarget(repo)
+			if err != nil {
+				return fmt.Errorf("configure the broker-backed GitHub comparison reader: %w", err)
+			}
+			identity := cipherclient.ProjectedToken{Path: tokenFile, Setting: cipher.TokenFileSetting}
+			source, err := brokertokens.NewRepositoryReader(broker, identity, service, profile, target)
+			if err != nil {
+				return fmt.Errorf("configure the broker-backed GitHub comparison reader: %w", err)
+			}
+			boot.ResultsGitHubTokenSource = source
+			return nil
+		}
+	})
 }

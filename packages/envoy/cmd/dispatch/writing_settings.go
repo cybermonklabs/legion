@@ -3,13 +3,14 @@ package main
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
-	"maps"
 	"net/url"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/sjawhar/envoy/agentloop"
 	_ "github.com/sjawhar/envoy/agentloop/protocols"
@@ -31,12 +32,13 @@ type modelGroupSpec struct {
 	leastPrompt          func(rules []reviewer.RuleSet) (int, error)
 	soleKind             string
 	listed               bool
+	ruleChargeBounds     func() (int, int, error)
 }
 
-var rewriteDefineModelSpec = modelGroupSpec{
+var rewriteDefineModelSpec = (modelGroupSpec{
 	prefix: "DISPATCH_REWRITE_DEFINE_MODEL_", whose: "Rewrite and Define's", calls: "rewrites and definitions",
 	replyBound: reviewer.DefaultOutputTokens, leastPrompt: reviewerPrompts(reviewer.PurposeRewrite, reviewer.PurposeDefine),
-}
+}).withRules()
 
 var commandBarModelSpec = modelGroupSpec{
 	prefix: "DISPATCH_COMMAND_BAR_MODEL_", whose: "the command bar's", calls: "short answers",
@@ -63,11 +65,23 @@ func (s modelGroupSpec) leastCharge(rules []reviewer.RuleSet) (int, error) {
 	return modelpace.Charge(least, s.replyBound), nil
 }
 
-func (s modelGroupSpec) leastChargeUnderAnyRules() (int, error) {
+func (s modelGroupSpec) withRules() modelGroupSpec {
+	bounds := sync.OnceValues(func() ([2]int, error) {
+		least, most, err := s.chargeBounds()
+		return [2]int{least, most}, err
+	})
+	s.ruleChargeBounds = func() (int, int, error) {
+		charges, err := bounds()
+		return charges[0], charges[1], err
+	}
+	return s
+}
+
+func (s modelGroupSpec) chargeBounds() (int, int, error) {
 	sets := reviewer.AllRuleSets
 	rules := make([]reviewer.RuleSet, 0, len(sets))
-	least := -1
-	for subset := 0; subset < 1<<len(sets); subset++ {
+	least, most := -1, 0
+	for subset := range 1 << len(sets) {
 		rules = rules[:0]
 		for i, set := range sets {
 			if subset&(1<<i) != 0 {
@@ -76,13 +90,14 @@ func (s modelGroupSpec) leastChargeUnderAnyRules() (int, error) {
 		}
 		charge, err := s.leastCharge(rules)
 		if err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 		if least < 0 || charge < least {
 			least = charge
 		}
+		most = max(most, charge)
 	}
-	return least, nil
+	return least, most, nil
 }
 
 var (
@@ -121,8 +136,6 @@ type writingSettings struct {
 	DeploymentQuotas   map[string]int
 	TestModelURL       string
 	TestModels         map[string]modelGroup
-	standIn            standInModel
-	signInGroups       []modelSignInGroup
 }
 
 type modelGroup struct {
@@ -202,82 +215,123 @@ func (g modelGroup) pace(pacer *modelpace.Pacer) (*modelpace.Caller, error) {
 	return pacer.Join(share), nil
 }
 
-type standInModel struct {
-	URL     string
-	Unknown bool
-}
-
-func resolveWritingSettings(env settingValues, testHooksEnabled bool, problems *settingProblems) writingSettings {
+func resolveWritingSettings(env settingValues, problems *settingProblems) writingSettings {
 	var cfg writingSettings
-	refused := testHookURL(env, "DISPATCH_TEST_MODEL_URL", testHooksEnabled, &cfg.TestModelURL)
-	problems.invalid("DISPATCH_TEST_MODEL_URL", refused)
-	cfg.standIn = standInModel{URL: cfg.TestModelURL, Unknown: refused != nil && testHooksEnabled}
-	reading := groupReading{standIn: cfg.standIn}
-	var err error
-	cfg.ReviewerRules, err = listSetting(env, "DISPATCH_REVIEWER_RULES", reviewer.AllRuleSets, reviewer.DefaultRules)
-	problems.invalid("DISPATCH_REVIEWER_RULES", err)
-	cfg.DeploymentQuotas, err = deploymentQuotas(env)
-	problems.invalid(deploymentQuotasSetting, err)
-	cfg.TestModels, cfg.signInGroups = resolveTestModels(env, testHooksEnabled, reading, problems)
-	var signIn modelSignInGroup
-	cfg.RewriteDefineModel, signIn = resolveModelGroup(env, rewriteDefineModelSpec, reading, problems)
-	if signIn.group != nil {
-		cfg.signInGroups = append(cfg.signInGroups, signIn)
-	}
-	cfg.CommandBarModel, _ = resolveModelGroup(env, commandBarModelSpec, reading, problems)
-	refuseQuotaNoCallFits(cfg, problems)
+	problems.judge(env, "DISPATCH_TEST_MODEL_URL", "invalid", func(env settingValues) error {
+		return testHookURL(env, "DISPATCH_TEST_MODEL_URL", &cfg.TestModelURL)
+	})
+	problems.judge(env, "DISPATCH_REVIEWER_RULES", "invalid", func(env settingValues) error {
+		var err error
+		cfg.ReviewerRules, err = listSetting(env, "DISPATCH_REVIEWER_RULES", reviewer.AllRuleSets, reviewer.DefaultRules)
+		return err
+	})
+	problems.judge(env, deploymentQuotasSetting, "invalid", func(env settingValues) error {
+		var err error
+		cfg.DeploymentQuotas, err = deploymentQuotas(env)
+		return err
+	})
+	cfg.TestModels = resolveTestModels(env, problems)
+	cfg.RewriteDefineModel = resolveModelGroup(env, rewriteDefineModelSpec, problems)
+	cfg.CommandBarModel = resolveModelGroup(env, commandBarModelSpec, problems)
+	refuseQuotaNoCallFits(env, problems)
 	return cfg
 }
 
-func refuseQuotaNoCallFits(cfg writingSettings, problems *settingProblems) {
-	rulesRefused := problems.has("DISPATCH_REVIEWER_RULES")
-	refuse := func(spec modelGroupSpec, groups []modelGroup, deployment string) {
-		if !slices.ContainsFunc(groups, func(group modelGroup) bool {
-			_, quota := cfg.DeploymentQuotas[group.Deployment]
-			return group.TokensPerMinute > 0 || quota
-		}) {
-			return
-		}
-		var least int
-		var err error
-		under := ""
-		if rulesRefused {
-			least, err = spec.leastChargeUnderAnyRules()
-			under = " under any rule sets"
-		} else {
-			least, err = spec.leastCharge(cfg.ReviewerRules)
-		}
-		if err != nil {
-			problems.invalid("DISPATCH_REVIEWER_RULES", err)
-			return
-		}
-		bound := fmt.Sprintf("a reply bound of %d tokens and the shortest system prompt of those calls", spec.replyBound)
-		if spec.replyBound == 0 {
-			bound = "what every one of those calls sends, and no reply bound"
-		}
-		charged := fmt.Sprintf("%d, the least %s %s are charged%s (%s)", least, spec.whose, spec.calls, under, bound)
-		ceiling := spec.prefix + "TOKENS_PER_MINUTE"
-		if tokens := groups[0].TokensPerMinute; 0 < tokens && tokens <= least {
-			problems.invalid(ceiling, ceilingServesNoCall(ceiling, tokens, charged))
-		}
-		for _, group := range groups {
-			if quota, named := cfg.DeploymentQuotas[group.Deployment]; named && quota <= least {
-				problems.beside(deploymentQuotasSetting, "invalid", fmt.Errorf("%s names %s=%d, not more than %s, which go to that deployment (%s): %s",
-					deploymentQuotasSetting, group.Deployment, quota, charged, deployment, quotaServesNoCall), deployment)
-			}
-		}
+func quotaChargeText(spec modelGroupSpec, least int, under string) string {
+	bound := fmt.Sprintf("a reply bound of %d tokens and the shortest system prompt of those calls", spec.replyBound)
+	if spec.replyBound == 0 {
+		bound = "what every one of those calls sends, and no reply bound"
 	}
-	refuse(rewriteDefineModelSpec, []modelGroup{cfg.RewriteDefineModel}, rewriteDefineModelSpec.prefix+"DEPLOYMENT")
-	refuse(commandBarModelSpec, []modelGroup{cfg.CommandBarModel}, commandBarModelSpec.prefix+"DEPLOYMENT")
-	names := slices.Sorted(maps.Keys(cfg.TestModels))
-	for _, kind := range []string{modelKindAnthropic, modelKindAzure} {
-		var groups []modelGroup
-		for _, name := range names {
-			if group := cfg.TestModels[name]; group.Kind == kind {
-				groups = append(groups, group)
+	return fmt.Sprintf("%d, the least %s %s are charged%s (%s)", least, spec.whose, spec.calls, under, bound)
+}
+
+func quotaLeastCharge(env settingValues, spec modelGroupSpec, invariant bool, tokens int) (int, string, error) {
+	if spec.ruleChargeBounds == nil {
+		least, err := spec.leastCharge(nil)
+		return least, "", err
+	}
+	least, most, err := spec.ruleChargeBounds()
+	if err != nil {
+		return 0, "", err
+	}
+	if invariant || tokens <= least {
+		return least, " under any rule sets", nil
+	}
+	if tokens > most {
+		return most, " under any rule sets", nil
+	}
+	rules, err := listSetting(env, "DISPATCH_REVIEWER_RULES", reviewer.AllRuleSets, reviewer.DefaultRules)
+	if err != nil {
+		return least, " under any rule sets", nil
+	}
+	least, err = spec.leastCharge(rules)
+	return least, "", err
+}
+
+func refuseQuotaNoCallFits(env settingValues, problems *settingProblems) {
+	for _, spec := range []modelGroupSpec{rewriteDefineModelSpec, commandBarModelSpec, testModelSpec(modelKindAnthropic), testModelSpec(modelKindAzure)} {
+		ceiling := spec.prefix + "TOKENS_PER_MINUTE"
+		for _, invariant := range []bool{true, false} {
+			if !invariant && spec.ruleChargeBounds == nil {
+				continue
 			}
+			problems.judge(env, ceiling, "invalid", func(env settingValues) error {
+				tokens, err := positiveSetting(env, ceiling)
+				if err != nil || tokens == 0 {
+					return nil
+				}
+				least, under, err := quotaLeastCharge(env, spec, invariant, tokens)
+				if err != nil {
+					return err
+				}
+				if tokens <= least {
+					return ceilingServesNoCall(ceiling, tokens, quotaChargeText(spec, least, under))
+				}
+				return nil
+			})
+			problems.judge(env, deploymentQuotasSetting, "invalid", func(env settingValues) error {
+				quotas, err := deploymentQuotas(env)
+				if err != nil || len(quotas) == 0 {
+					return nil
+				}
+				deployment := spec.prefix + "DEPLOYMENT"
+				var names []string
+				if spec.listed {
+					deployment = testModelsSetting
+					entries, err := testModelsForReading(env)
+					if err != nil {
+						return nil
+					}
+					for _, entry := range entries {
+						if entry.kind == spec.soleKind {
+							names = append(names, entry.id)
+						}
+					}
+				} else {
+					names = append(names, strings.TrimSpace(env.get(deployment)))
+				}
+				leastQuota := 0
+				for _, name := range names {
+					if quota, set := quotas[name]; set && (leastQuota == 0 || quota < leastQuota) {
+						leastQuota = quota
+					}
+				}
+				if leastQuota == 0 {
+					return nil
+				}
+				least, under, err := quotaLeastCharge(env, spec, invariant, leastQuota)
+				if err != nil {
+					return err
+				}
+				for _, name := range names {
+					if quota, set := quotas[name]; set && quota <= least {
+						return fmt.Errorf("%s names %s=%d, not more than %s, which go to that deployment (%s): %s",
+							deploymentQuotasSetting, name, quota, quotaChargeText(spec, least, under), deployment, quotaServesNoCall)
+					}
+				}
+				return nil
+			})
 		}
-		refuse(testModelSpec(kind), groups, testModelsSetting)
 	}
 }
 
@@ -289,90 +343,90 @@ func pacedDeployment(kind, endpoint, name string) (modelpace.Deployment, error) 
 	return modelpace.Deployment{Kind: kind, Host: parsed.Host, Name: name}, nil
 }
 
-type modelSignInGroup struct {
-	group       *togetherGroup
-	kind        string
-	kindSetting string
+func modelSignInReader(env settingValues) string {
+	var standIn string
+	_ = usableTestHook(env, "DISPATCH_TEST_MODEL_URL", &standIn)
+	if standIn != "" {
+		return ""
+	}
+	kind, _ := modelGroupKind(env, rewriteDefineModelSpec)
+	if kind == modelKindAzure {
+		return rewriteDefineModelSpec.prefix + "KIND=azure"
+	}
+	entries, _ := testModelsForReading(env)
+	for _, entry := range entries {
+		if entry.kind == modelKindAzure {
+			return testModelsSetting
+		}
+	}
+	return ""
 }
 
-func signInHasNoReader(env settingValues, embedder embedderConfig, writing writingSettings, problems *settingProblems) {
-	accepted := problems.accepted()
-	reads, needs := false, false
-	var neededBy string
-	var openBases []string
-	for _, reader := range writing.signInGroups {
-		if writing.standIn.URL != "" {
-			continue
-		}
-		if reader.kind == modelKindAnthropic && accepted(reader.kindSetting) {
-			continue
-		}
-		switch {
-		case writing.standIn.Unknown:
-			openBases = append(openBases, "DISPATCH_TEST_MODEL_URL")
-		case !accepted(reader.kindSetting):
-			openBases = append(openBases, reader.kindSetting)
-		case reader.kind == "":
-			openBases = append(openBases, reader.kindSetting)
-		case reader.kind == modelKindAzure && reader.group.needed(accepted):
-			reads, needs = true, true
-			if neededBy == "" || reader.kindSetting == rewriteDefineModelSpec.prefix+"KIND" {
-				neededBy = reader.kindSetting
-				if reader.kindSetting != testModelsSetting {
-					neededBy += "=azure"
-				}
-			}
-		}
-	}
-	modelOpen := len(openBases) > 0
-	keySet := false
-	if embedder.key != nil {
-		_, keySet = azureEmbedKey(env, embedder.key)
-	}
-	switch {
-	case embedder.Place == embed.PlaceAzure && embedder.group != nil && embedder.group.needed(accepted):
-		if !keySet {
-			if embedder.key != nil && embedder.key.err != nil {
-				openBases = append(openBases, embedder.key.err.name)
-			} else {
-				reads = true
-			}
-		}
-	case embedder.Place == embed.PlaceDev && !accepted("DISPATCH_DEV_EMBEDDER"):
-		if place := strings.TrimSpace(env.get("DISPATCH_EMBEDDER")); place != "" && place != embed.PlaceBedrock {
-			openBases = append(openBases, "DISPATCH_DEV_EMBEDDER")
-		}
-	case embedder.Place == "":
-		if !keySet {
-			for _, name := range []string{"DISPATCH_EMBEDDER", "DISPATCH_DEV_EMBEDDER"} {
-				if !accepted(name) {
-					openBases = append(openBases, name)
-				}
-			}
-		}
-	}
+func signInHasNoReader(env settingValues, problems *settingProblems) {
 	signIn := readAzureSignIn(env)
-	switch {
-	case !reads && len(openBases) > 0 && (!keySet || modelOpen):
-		for _, name := range signIn.set {
-			problems.beside(name, "conflict", nil, openBases...)
-		}
-	case !reads:
-		unread := "DISPATCH_EMBEDDER is not azure and no model group's kind is azure: the shared Azure sign-in is read by an azure embedder and by each azure model group"
-		if embedder.Place == "" && keySet {
-			unread = "a refused embedder setting leaves the embedder's place open and no model group's kind is azure: DISPATCH_EMBEDDER=azure takes the sign-in or " + azureKeyNames + " alone, and no other place reads it"
-		}
-		if len(signIn.set) > 0 && !problems.has(signIn.set...) {
-			err := fmt.Errorf("%s set, but %s", strings.Join(signIn.set, ", "), unread)
-			if keySet {
-				key, _ := azureEmbedKey(env, embedder.key)
-				err = azureCredentialConflict(key, signIn)
+	for _, name := range append(slices.Clone(signIn.set), signIn.missing...) {
+		problems.judge(env, name, "conflict", func(env settingValues) error {
+			if strings.TrimSpace(env.get(name)) == "" {
+				return nil
 			}
-			problems.group("conflict", err, signIn.set...)
-		}
-	case reads:
-		signIn.require(problems, func(func(string) bool) bool { return needs }, fmt.Errorf("%s needs the keyless Azure sign-in (%s): an azure model group takes no API key", neededBy, azureKeylessNames))
+			const keySetting = "DISPATCH_AZURE_EMBED_KEY"
+			key, _ := env.fact(keySetting, nil)
+			if strings.TrimSpace(key) == "" || modelSignInReader(env) != "" {
+				return nil
+			}
+			return azureCredentialConflict(keySetting, azureSignInPresent(env))
+		})
+		problems.judge(env, name, "conflict", func(env settingValues) error {
+			if strings.TrimSpace(env.get(name)) == "" {
+				return nil
+			}
+			const keyFileSetting = "DISPATCH_AZURE_EMBED_KEY_FILE"
+			file, readable := env.fact(keyFileSetting, azureKeyFileReadable(env))
+			if strings.TrimSpace(file) == "" || !readable || modelSignInReader(env) != "" {
+				return nil
+			}
+			return azureCredentialConflict(keyFileSetting, azureSignInPresent(env))
+		})
+		problems.judge(env, name, "conflict", func(env settingValues) error {
+			if strings.TrimSpace(env.get(name)) == "" {
+				return nil
+			}
+			if usableDevEmbedder(env) != "1" {
+				return nil
+			}
+			if modelSignInReader(env) != "" {
+				return nil
+			}
+			return fmt.Errorf("%s set, but DISPATCH_DEV_EMBEDDER=1: the shared Azure sign-in is read by an azure embedder and by each azure model group", strings.Join(azureSignInPresent(env), ", "))
+		})
+		problems.judge(env, name, "conflict", func(env settingValues) error {
+			if strings.TrimSpace(env.get(name)) == "" {
+				return nil
+			}
+			place, _ := env.fact("DISPATCH_EMBEDDER", nil)
+			if strings.TrimSpace(place) != embed.PlaceAzure && modelSignInReader(env) != "" {
+				return nil
+			}
+			if strings.TrimSpace(env.get("DISPATCH_EMBEDDER")) == embed.PlaceAzure {
+				return nil
+			}
+			return fmt.Errorf("%s set, but DISPATCH_EMBEDDER is not azure and no model group's kind is azure: the shared Azure sign-in is read by an azure embedder and by each azure model group", strings.Join(readAzureSignIn(env).set, ", "))
+		})
 	}
+	kind, _ := modelGroupKind(env, rewriteDefineModelSpec)
+	entries, _ := testModelsForReading(env)
+	listedAzure := slices.ContainsFunc(entries, func(entry testModelEntry) bool { return entry.kind == modelKindAzure })
+	var standIn string
+	standInErr := usableTestHook(env, "DISPATCH_TEST_MODEL_URL", &standIn)
+	neededBy := modelSignInReader(env)
+	testHooks := env.get("DISPATCH_TEST_HOOKS") == "1"
+	signIn.require(problems, func(accepted func(string) bool) bool {
+		if standIn != "" || standInErr != nil || testHooks && !accepted("DISPATCH_TEST_MODEL_URL") {
+			return false
+		}
+		return kind == modelKindAzure && accepted(rewriteDefineModelSpec.prefix+"KIND") ||
+			listedAzure && accepted(testModelsSetting)
+	}, fmt.Errorf("%s needs the keyless Azure sign-in (%s): an azure model group takes no API key", neededBy, azureKeylessNames))
 }
 
 var modelKinds = map[string]struct {
@@ -387,149 +441,198 @@ var modelKinds = map[string]struct {
 		why: "an anthropic group sends no api-version and asks for no Azure token"},
 }
 
-type groupReading struct {
-	standIn standInModel
-	listed  bool
+func (s modelGroupSpec) reads(field string) bool {
+	switch {
+	case s.listed && (field == "KIND" || field == "DEPLOYMENT"):
+		return false
+	case s.soleKind == modelKindAnthropic && (field == "API_VERSION" || field == "SCOPE"):
+		return false
+	case s.listed && s.soleKind == modelKindAzure && field == "KEY_FILE":
+		return false
+	}
+	return true
 }
 
-func resolveModelGroup(env settingValues, spec modelGroupSpec, reading groupReading, problems *settingProblems) (modelGroup, modelSignInGroup) {
-	prefix, whose, standIn := spec.prefix, spec.whose, reading.standIn
-	set := settingsSet(env, prefix)
-	if len(set) == 0 && !spec.listed {
-		return modelGroup{}, modelSignInGroup{}
+func modelGroupValue(env settingValues, spec modelGroupSpec, field string) string {
+	if spec.listed && field == "KIND" {
+		return spec.soleKind
 	}
-	value := func(field string) string {
-		switch {
-		case spec.listed && field == "KIND":
-			return spec.soleKind
-		case spec.listed && field == "DEPLOYMENT":
-			return ""
-		case spec.soleKind == modelKindAnthropic && (field == "API_VERSION" || field == "SCOPE"):
-			return ""
-		case spec.listed && spec.soleKind == modelKindAzure && field == "KEY_FILE":
-			return ""
-		}
-		return strings.TrimSpace(env.get(prefix + field))
+	if !spec.reads(field) {
+		return ""
 	}
-	group := modelGroup{Kind: value("KIND"), Deployment: value("DEPLOYMENT"), APIVersion: value("API_VERSION")}
-	kind, known := modelKinds[group.Kind]
-	if group.Kind != "" && (!known || spec.soleKind != "" && group.Kind != spec.soleKind) {
-		expected := "azure or anthropic"
-		if spec.soleKind != "" {
-			expected = spec.soleKind
-		}
-		problems.invalid(prefix+"KIND", fmt.Errorf("%sKIND=%q (expected %s)", prefix, group.Kind, expected))
-		kind, known = modelKinds[spec.soleKind]
+	return strings.TrimSpace(env.get(spec.prefix + field))
+}
+
+func modelGroupKind(env settingValues, spec modelGroupSpec) (string, error) {
+	kind := modelGroupValue(env, spec, "KIND")
+	_, known := modelKinds[kind]
+	if kind != "" && (!known || spec.soleKind != "" && kind != spec.soleKind) {
+		expected := cmp.Or(spec.soleKind, "azure or anthropic")
+		return kind, fmt.Errorf("%sKIND=%q (expected %s)", spec.prefix, kind, expected)
 	}
-	kindSetting := prefix + "KIND"
-	if spec.listed {
-		kindSetting = testModelsSetting
-	}
-	endpointRefusal := func(endpoint string, schemes []string, route string) error {
-		if err := credentialURLRefusal(prefix+"ENDPOINT", "an endpoint's URL", endpoint); err != nil {
-			return err
-		}
-		parsed, err := url.Parse(endpoint)
-		switch {
-		case err != nil || !slices.Contains(schemes, parsed.Scheme) || parsed.Host == "" || strings.ContainsAny(endpoint, "?#"):
-			return fmt.Errorf("%sENDPOINT=%q (expected an absolute %s URL with a host and no query or fragment, the base URL %s is appended to)",
-				prefix, redact.URL(endpoint), strings.Join(schemes, " or "), route)
-		case parsed.Scheme == "http" && !embed.ClusterLocalHost(parsed.Hostname()):
-			return fmt.Errorf("%sENDPOINT=%q is http to a host outside the cluster, which would carry %s model group's key in clear text: use https, or http to localhost, a loopback address or a cluster Service (*.svc, *.cluster.local)",
-				prefix, redact.URL(endpoint), whose)
-		}
+	return kind, nil
+}
+
+func modelEndpointRefusal(spec modelGroupSpec, endpoint, kind string, localHTTP bool) error {
+	if endpoint == "" {
 		return nil
 	}
-	if endpoint := value("ENDPOINT"); endpoint != "" && standIn.URL == "" {
-		rules := modelKinds[modelKindAnthropic]
-		if spec.listed && known {
-			rules = kind
-		}
-		own := endpointRefusal(endpoint, rules.schemes, rules.route)
-		if known && !spec.listed {
-			beside := endpointRefusal(endpoint, kind.schemes, kind.route)
-			if own != nil {
-				own = beside
-			}
-			problems.beside(prefix+"ENDPOINT", "invalid", beside, kindSetting)
-		}
-		problems.invalid(prefix+"ENDPOINT", own)
+	if err := credentialURLRefusal(spec.prefix+"ENDPOINT", "an endpoint's URL", endpoint); err != nil {
+		return err
+	}
+	rules, known := modelKinds[kind]
+	if !known {
+		rules = modelKinds[modelKindAnthropic]
+	}
+	parsed, err := url.Parse(endpoint)
+	switch {
+	case err != nil || !slices.Contains(rules.schemes, parsed.Scheme) || parsed.Host == "" || strings.ContainsAny(endpoint, "?#"):
+		return fmt.Errorf("%sENDPOINT=%q (expected an absolute %s URL with a host and no query or fragment, the base URL %s is appended to)",
+			spec.prefix, redact.URL(endpoint), strings.Join(rules.schemes, " or "), rules.route)
+	case localHTTP && parsed.Scheme == "http" && !embed.ClusterLocalHost(parsed.Hostname()):
+		return fmt.Errorf("%sENDPOINT=%q is http to a host outside the cluster, which would carry %s model group's key in clear text: use https, or http to localhost, a loopback address or a cluster Service (*.svc, *.cluster.local)",
+			spec.prefix, redact.URL(endpoint), spec.whose)
+	}
+	return nil
+}
+
+func resolveModelGroup(env settingValues, spec modelGroupSpec, problems *settingProblems) modelGroup {
+	prefix := spec.prefix
+	var group modelGroup
+	if spec.listed {
+		group.Kind = spec.soleKind
+	} else {
+		problems.judge(env, prefix+"KIND", "invalid", func(env settingValues) error {
+			var err error
+			group.Kind, err = modelGroupKind(env, spec)
+			return err
+		})
+		problems.judge(env, prefix+"DEPLOYMENT", "invalid", func(env settingValues) error {
+			group.Deployment = modelGroupValue(env, spec, "DEPLOYMENT")
+			return nil
+		})
 	}
 	for _, field := range []string{"API_VERSION", "SCOPE", "KEY_FILE"} {
-		if value(field) == "" {
+		if !spec.reads(field) {
 			continue
 		}
-		var refusal error
-		if slices.Contains(kind.notRead, field) {
-			refusal = fmt.Errorf("%s%s set, but %sKIND is %s: %s", prefix, field, prefix, group.Kind, kind.why)
-		}
-		if spec.listed {
-			problems.add(prefix+field, "conflict", refusal)
-		} else {
-			problems.beside(prefix+field, "conflict", refusal, kindSetting)
-		}
+		name := prefix + field
+		problems.judge(env, name, "invalid", func(env settingValues) error {
+			value := modelGroupValue(env, spec, field)
+			switch field {
+			case "API_VERSION":
+				group.APIVersion = value
+			case "SCOPE":
+				group.Scope = value
+			case "KEY_FILE":
+				group.KeyFile = value
+			}
+			return nil
+		})
+		problems.judge(env, name, "conflict", func(env settingValues) error {
+			if modelGroupValue(env, spec, field) == "" {
+				return nil
+			}
+			kind, _ := modelGroupKind(env, spec)
+			if rules := modelKinds[kind]; slices.Contains(rules.notRead, field) {
+				return fmt.Errorf("%s set, but %sKIND is %s: %s", name, prefix, kind, rules.why)
+			}
+			return nil
+		})
 	}
-	if value("TOKENS_PER_MINUTE") != "" {
+	problems.judge(env, prefix+"TOKENS_PER_MINUTE", "invalid", func(env settingValues) error {
 		var err error
 		group.TokensPerMinute, err = positiveSetting(env, prefix+"TOKENS_PER_MINUTE")
-		problems.invalid(prefix+"TOKENS_PER_MINUTE", err)
+		return err
+	})
+	problems.judge(env, prefix+"ENDPOINT", "invalid", func(env settingValues) error {
+		group.Endpoint = modelGroupValue(env, spec, "ENDPOINT")
+		return modelEndpointRefusal(spec, group.Endpoint, spec.soleKind, spec.listed || spec.soleKind != "")
+	})
+	if !spec.listed && spec.soleKind == "" {
+		problems.judge(env, prefix+"ENDPOINT", "invalid", func(env settingValues) error {
+			endpoint := modelGroupValue(env, spec, "ENDPOINT")
+			refusing := 0
+			for kind := range modelKinds {
+				if modelEndpointRefusal(spec, endpoint, kind, true) != nil {
+					refusing++
+				}
+			}
+			switch refusing {
+			case 0:
+				return nil
+			case len(modelKinds):
+				// Every kind refuses this endpoint, so KIND chooses only the refusal's words.
+				kind, _ := env.fact(prefix+"KIND", nil)
+				return modelEndpointRefusal(spec, endpoint, strings.TrimSpace(kind), true)
+			}
+			kind, _ := modelGroupKind(env, spec)
+			return modelEndpointRefusal(spec, endpoint, kind, true)
+		})
 	}
 	for _, field := range []string{"ENDPOINT", "KEY_FILE", "SCOPE"} {
-		if value(field) == "" || standIn.URL == "" && !standIn.Unknown {
+		if !spec.reads(field) {
 			continue
 		}
-		var refusal error
-		if standIn.URL != "" {
-			refusal = fmt.Errorf("%s%s set beside DISPATCH_TEST_MODEL_URL: the stand-in model takes the place of the group's endpoint and credential, so set one or the other", prefix, field)
-		}
-		problems.beside(prefix+field, "conflict", refusal, "DISPATCH_TEST_MODEL_URL")
+		name := prefix + field
+		problems.judge(env, name, "conflict", func(env settingValues) error {
+			if modelGroupValue(env, spec, field) == "" {
+				return nil
+			}
+			var standIn string
+			_ = usableTestHook(env, "DISPATCH_TEST_MODEL_URL", &standIn)
+			if standIn != "" {
+				return fmt.Errorf("%s set beside DISPATCH_TEST_MODEL_URL: the stand-in model takes the place of the group's endpoint and credential, so set one or the other", name)
+			}
+			return nil
+		})
 	}
+	set := settingsSet(env, prefix)
 	if spec.listed {
-		for _, name := range set {
-			problems.beside(name, "conflict", nil, testModelsSetting)
-		}
+		refuseUnlistedTestModelKind(env, spec, problems)
 	}
+	entries, _ := testModelsForReading(env)
+	listed := slices.ContainsFunc(entries, func(entry testModelEntry) bool { return entry.kind == spec.soleKind })
 	needed := []string{"KIND", "ENDPOINT", "DEPLOYMENT", "TOKENS_PER_MINUTE"}
 	if spec.listed {
 		needed = []string{"ENDPOINT", "TOKENS_PER_MINUTE"}
 	}
-	if standIn.URL != "" || standIn.Unknown {
+	var standIn string
+	standInErr := usableTestHook(env, "DISPATCH_TEST_MODEL_URL", &standIn)
+	if standIn != "" || standInErr != nil {
 		needed = slices.DeleteFunc(needed, func(field string) bool { return field == "ENDPOINT" })
 	} else if cmp.Or(spec.soleKind, group.Kind) == modelKindAnthropic {
 		needed = append(needed, "KEY_FILE")
 	}
 	members := make([]togetherMember, 0, len(needed)+len(set))
 	for _, field := range needed {
-		members = append(members, member(prefix+field, value(field) != ""))
+		members = append(members, member(prefix+field, modelGroupValue(env, spec, field) != ""))
 	}
 	for _, name := range set {
 		if !slices.Contains(needed, strings.TrimPrefix(name, prefix)) {
 			members = append(members, member(name, true))
 		}
 	}
-	together := problems.setTogether(members, func(accepted func(string) bool) bool {
-		return spec.listed && reading.listed && accepted(testModelsSetting)
+	problems.setTogether(members, func(accepted func(string) bool) bool {
+		return spec.listed && listed && accepted(testModelsSetting)
 	}, func(missing []string) error {
 		if spec.listed && len(set) == 0 {
-			return fmt.Errorf("%s names an %s model, but no %s* setting is set: %s group is set whole or not at all", testModelsSetting, spec.soleKind, prefix, whose)
+			return fmt.Errorf("%s names an %s model, but no %s* setting is set: %s group is set whole or not at all", testModelsSetting, spec.soleKind, prefix, spec.whose)
 		}
-		return fmt.Errorf("%s set, but %s missing: %s model group is set whole or not at all", strings.Join(set, ", "), strings.Join(missing, ", "), whose)
+		return fmt.Errorf("%s set, but %s missing: %s model group is set whole or not at all", strings.Join(set, ", "), strings.Join(missing, ", "), spec.whose)
 	})
-	if standIn.URL != "" {
-		group.Endpoint, group.StandIn = standIn.URL, true
-	} else if !standIn.Unknown {
-		group.Endpoint = value("ENDPOINT")
-		switch group.Kind {
-		case modelKindAnthropic:
-			group.KeyFile = value("KEY_FILE")
-		case modelKindAzure:
-			group.Scope = cmp.Or(value("SCOPE"), embed.DefaultEntraScope)
-			signIn := readAzureSignIn(env)
-			group.TenantID, group.ClientID, group.FederatedToken = signIn.TenantID, signIn.ClientID, signIn.TokenFile
-		}
+	if len(set) == 0 && !spec.listed {
+		return modelGroup{}
 	}
-	signIn := modelSignInGroup{group: together, kind: group.Kind, kindSetting: kindSetting}
-	return group, signIn
+	if standIn != "" {
+		group.Endpoint, group.KeyFile, group.Scope, group.StandIn = standIn, "", "", true
+	} else if standInErr == nil && group.Kind == modelKindAzure {
+		group.KeyFile = ""
+		group.Scope = cmp.Or(group.Scope, embed.DefaultEntraScope)
+		signIn := readAzureSignIn(env)
+		group.TenantID, group.ClientID, group.FederatedToken = signIn.TenantID, signIn.ClientID, signIn.TokenFile
+	}
+	return group
 }
 
 const testModelsSetting = "DISPATCH_TEST_MODELS"
@@ -567,70 +670,82 @@ func parseTestModelEntry(entry string, seen map[string]bool) (testModelEntry, er
 	return testModelEntry{name: name, id: id, effort: effort, kind: kind}, nil
 }
 
-func resolveTestModels(env settingValues, testHooksEnabled bool, reading groupReading, problems *settingProblems) (map[string]modelGroup, []modelSignInGroup) {
-	raw := strings.TrimSpace(env.get(testModelsSetting))
-	if raw != "" && !testHooksEnabled {
-		problems.invalid(testModelsSetting, testHooksRequired(testModelsSetting))
-		refuseUnlistedTestModelKinds(env, nil, problems)
-		return nil, nil
-	}
+func parseTestModels(env settingValues) ([]testModelEntry, error) {
 	var entries []testModelEntry
+	var refusals []error
 	seen := map[string]bool{}
-	refused := false
-	for _, entry := range strings.Split(raw, ",") {
+	for _, entry := range strings.Split(strings.TrimSpace(env.get(testModelsSetting)), ",") {
 		if entry = strings.TrimSpace(entry); entry == "" {
 			continue
 		}
 		parsed, err := parseTestModelEntry(entry, seen)
 		if err != nil {
-			problems.invalid(testModelsSetting, err)
-			refused = true
+			refusals = append(refusals, err)
 		} else {
 			entries = append(entries, parsed)
 		}
 	}
-	if refused {
-		ceilings := map[string]modelGroup{}
-		var readers []modelSignInGroup
-		for _, kind := range []string{modelKindAnthropic, modelKindAzure} {
-			group, reader := resolveModelGroup(env, testModelSpec(kind), reading, problems)
-			readers = append(readers, reader)
-			if group.TokensPerMinute > 0 {
-				ceilings[kind] = modelGroup{Kind: kind, TokensPerMinute: group.TokensPerMinute}
-			}
-		}
-		return ceilings, readers
+	if len(refusals) > 0 {
+		return nil, errors.Join(refusals...)
 	}
-	reading.listed = true
-	var models map[string]modelGroup
-	kinds := map[string]modelGroup{}
-	var readers []modelSignInGroup
-	for _, entry := range entries {
-		group, resolved := kinds[entry.kind]
-		if !resolved {
-			var reader modelSignInGroup
-			group, reader = resolveModelGroup(env, testModelSpec(entry.kind), reading, problems)
-			kinds[entry.kind] = group
-			readers = append(readers, reader)
+	return entries, nil
+}
+
+func testModelsForReading(env settingValues) ([]testModelEntry, error) {
+	if env.get("DISPATCH_TEST_HOOKS") != "1" {
+		return nil, nil
+	}
+	return parseTestModels(env)
+}
+
+func resolveTestModels(env settingValues, problems *settingProblems) map[string]modelGroup {
+	var entries []testModelEntry
+	problems.judge(env, testModelsSetting, "invalid", func(env settingValues) error {
+		var err error
+		entries, err = parseTestModels(env)
+		return err
+	})
+	problems.judge(env, testModelsSetting, "invalid", func(env settingValues) error {
+		if strings.TrimSpace(env.get(testModelsSetting)) != "" && strings.TrimSpace(env.get("DISPATCH_TEST_HOOKS")) != "1" {
+			return testHooksRequired(testModelsSetting)
 		}
+		return nil
+	})
+	kinds := map[string]modelGroup{}
+	for _, kind := range []string{modelKindAnthropic, modelKindAzure} {
+		kinds[kind] = resolveModelGroup(env, testModelSpec(kind), problems)
+	}
+	var models map[string]modelGroup
+	for _, entry := range entries {
+		group := kinds[entry.kind]
 		group.Deployment, group.Effort = entry.id, entry.effort
 		if models == nil {
 			models = make(map[string]modelGroup, len(entries))
 		}
 		models[entry.name] = group
 	}
-	refuseUnlistedTestModelKinds(env, kinds, problems)
-	return models, readers
+	return models
 }
 
-func refuseUnlistedTestModelKinds(env settingValues, listed map[string]modelGroup, problems *settingProblems) {
-	for _, kind := range slices.Sorted(maps.Keys(testModelPrefixes)) {
-		if _, ok := listed[kind]; ok {
+func refuseUnlistedTestModelKind(env settingValues, spec modelGroupSpec, problems *settingProblems) {
+	for _, row := range settings() {
+		if !strings.HasPrefix(row.Name, spec.prefix) {
 			continue
 		}
-		if set := settingsSet(env, testModelPrefixes[kind]); len(set) > 0 {
-			problems.group("conflict", fmt.Errorf("%s set, but %s names no %s model", strings.Join(set, ", "), testModelsSetting, kind), set...)
-		}
+		name := row.Name
+		problems.judge(env, name, "conflict", func(env settingValues) error {
+			if strings.TrimSpace(env.get(name)) == "" {
+				return nil
+			}
+			entries, err := testModelsForReading(env)
+			if err != nil {
+				return nil
+			}
+			if !slices.ContainsFunc(entries, func(entry testModelEntry) bool { return entry.kind == spec.soleKind }) {
+				return fmt.Errorf("%s set, but %s names no %s model", name, testModelsSetting, spec.soleKind)
+			}
+			return nil
+		})
 	}
 }
 

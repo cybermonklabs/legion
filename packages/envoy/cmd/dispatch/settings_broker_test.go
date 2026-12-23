@@ -43,14 +43,15 @@ func TestMergeBotBrokerSettings(t *testing.T) {
 		hooks             bool
 		want              brokertokens.Config
 		refusal, withheld string
+		problems          []string
 	}{
 		{name: "unset"},
 		{name: "all three", url: brokerURL + "/", proxy: proxyURL, file: ca,
 			want: brokertokens.Config{BrokerURL: brokerURL, ProxyURL: proxyURL, CAFile: ca}},
 		{name: "the broker alone", url: brokerURL,
-			refusal: "DISPATCH_BROKER_URL, DISPATCH_BROKER_PROXY_URL and DISPATCH_BROKER_CA_FILE are set together or not at all: DISPATCH_BROKER_PROXY_URL and DISPATCH_BROKER_CA_FILE are unset"},
+			problems: []string{"DISPATCH_BROKER_CA_FILE: required", "DISPATCH_BROKER_PROXY_URL: required"}},
 		{name: "the certificate alone", file: ca,
-			refusal: "DISPATCH_BROKER_URL and DISPATCH_BROKER_PROXY_URL are unset"},
+			problems: []string{"DISPATCH_BROKER_PROXY_URL: required", "DISPATCH_BROKER_URL: required"}},
 		{name: "a broker URL with a password", url: "https://user:hunter2-broker@secrets.internal.example", proxy: proxyURL, file: ca,
 			refusal: "DISPATCH_BROKER_URL", withheld: "hunter2-broker"},
 		{name: "a proxy URL that is no http(s) URL", url: brokerURL, proxy: "socks5://secrets.internal.example:1080", file: ca,
@@ -84,6 +85,12 @@ func TestMergeBotBrokerSettings(t *testing.T) {
 			if row.hooks {
 				env["DISPATCH_TEST_HOOKS"] = "1"
 			}
+			if row.problems != nil {
+				_, _, problems := collectConfig(bootEnvironment(env), nil)
+				r1CheckExpected(t, problems, row.problems)
+				r1CheckBoot(t, signInEnvironment(env), problems)
+				return
+			}
 			boot, err := resolveBootConfig(bootEnvironment(env))
 			if row.refusal != "" {
 				if err == nil || !strings.Contains(err.Error(), row.refusal) {
@@ -96,6 +103,105 @@ func TestMergeBotBrokerSettings(t *testing.T) {
 			}
 			if err != nil || boot.MergeBotBroker != row.want {
 				t.Fatalf("MergeBotBroker = %+v, %v; want %+v", boot.MergeBotBroker, err, row.want)
+			}
+		})
+	}
+}
+
+func TestBrokerIAMURLRecordsHooksAndBrokerSelectors(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, row := range []struct {
+		name, hooks, broker string
+		refused             bool
+	}{
+		{name: "refused hooks", hooks: "yes", refused: true},
+		{name: "refused broker", hooks: "1", broker: "http://remote.example"},
+		{name: "accepted selectors", hooks: "1", broker: "https://secrets.example"},
+		{name: "missing broker", hooks: "1", refused: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			_, _, problems := collectConfigJudged(bootEnvironment(map[string]string{
+				"DISPATCH_TEST_BROKER_IAM_URL": "http://127.0.0.1:4242",
+				"DISPATCH_TEST_HOOKS":          row.hooks,
+				"DISPATCH_BROKER_URL":          row.broker,
+			}), nil)
+			refused := false
+			for _, problem := range problems.found {
+				if problem.Name == "DISPATCH_TEST_BROKER_IAM_URL" {
+					refused = true
+				}
+			}
+			if refused != row.refused {
+				t.Fatalf("IAM override refused = %t; want %t: %v", refused, row.refused, problems.found)
+			}
+		})
+	}
+}
+
+func TestDevSignInFenceRunsBeforeSignInRequirements(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, flag := range []string{"1", "yes"} {
+		t.Run(flag, func(t *testing.T) {
+			_, _, problems := collectConfigJudged(devSignInEnvironment(map[string]string{
+				"DISPATCH_DEV_SIGNIN":    flag,
+				"DISPATCH_SIGNIN_ISSUER": "https://issuer.example",
+			}), nil)
+			found := false
+			for _, problem := range problems.found {
+				if problem.Class == "required" && strings.HasPrefix(problem.Name, "DISPATCH_SIGNIN_") {
+					t.Fatalf("a refused or open sign-in issuer enabled %s", problem.Name)
+				}
+				if (flag == "1" && problem.Name == "DISPATCH_SIGNIN_ISSUER" && problem.Class == "conflict") ||
+					(flag == "yes" && problem.Name == "DISPATCH_DEV_SIGNIN" && problem.Class == "invalid") {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("missing independent dev sign-in refusal: %v", problems.found)
+			}
+		})
+	}
+}
+
+func TestGitHubReaderConstructorWaitsForAcceptedInputs(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, row := range []struct {
+		name, broker string
+		tokenRefused bool
+	}{
+		{name: "outside dev fence", broker: "https://remote.example"},
+		{name: "inside dev fence", broker: "http://127.0.0.1:1", tokenRefused: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			const tokenSetting = "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE"
+			env := devSignInEnvironment(map[string]string{
+				"DISPATCH_GITHUB_READ_BROKER_PROFILE": "EXAMPLE_GITHUB_READ",
+				"DISPATCH_GITHUB_READ_REPOSITORY":     "example/widgets",
+				"DISPATCH_GITHUB_READ_BROKER_SERVICE": "example-results",
+				"DISPATCH_AGENT_SECRETS_URL":          row.broker,
+				"DISPATCH_GITHUB_API_BASE":            "http://127.0.0.1:2",
+				tokenSetting:                          filepath.Join(t.TempDir(), "missing-token"),
+			})
+			var problems settingProblems
+			boot := collectBootConfig(env, &problems)
+			if boot.ResultsGitHubTokenSource != nil {
+				t.Fatal("collection installed the GitHub reader")
+			}
+			for _, check := range problems.judgments.checks {
+				if check.name == tokenSetting && check.err != nil {
+					t.Fatalf("collection read the projected token: %v", check.err)
+				}
+			}
+			problems.settle()
+			problems.construct(&boot)
+			tokenRefused := false
+			for _, problem := range problems.found {
+				if problem.Name == tokenSetting {
+					tokenRefused = true
+				}
+			}
+			if tokenRefused != row.tokenRefused {
+				t.Fatalf("projected token refused = %t; want %t: %v", tokenRefused, row.tokenRefused, problems.found)
 			}
 		})
 	}

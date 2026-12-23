@@ -123,7 +123,7 @@ func Load(environment func(string) (string, bool), opts LoadOptions) (*EnvoyConf
 			Fix:     moveFix(oldCheckout, checkoutPath, deviceOf),
 		})
 	}
-	if err := applyEnvironmentOverrides(merged, environment); err != nil {
+	if err := ApplyEnvironmentOverrides(merged, environment); err != nil {
 		return nil, err
 	}
 	return merged, nil
@@ -172,7 +172,7 @@ func refuseOpenCodeUserFile(oldPath, userPath string, deviceOf func(string) (uin
 	}
 }
 
-func applyEnvironmentOverrides(cfg *EnvoyConfig, lookup func(string) (string, bool)) error {
+func ApplyEnvironmentOverrides(cfg *EnvoyConfig, lookup func(string) (string, bool)) error {
 	if raw, set := lookup("DISPATCH_SERVER_URL"); set {
 		serverURL, err := dispatchServerURL(raw)
 		if err != nil {

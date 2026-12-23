@@ -27,26 +27,28 @@ var _ = declareSettingGroup(settingGroup{
 
 var brokerSettings = []string{"DISPATCH_BROKER_URL", "DISPATCH_BROKER_PROXY_URL", "DISPATCH_BROKER_CA_FILE"}
 
-func mergeBotBroker(env settingValues, testHooksEnabled bool, writes func(accepted func(string) bool) bool, problems *settingProblems) brokertokens.Config {
-	values := make([]string, len(brokerSettings))
-	for i, name := range brokerSettings {
-		values[i] = strings.TrimSpace(env.get(name))
-	}
-	var brokerURL, proxy string
-	refusals := make([]error, len(brokerSettings))
-	if values[0] != "" {
-		brokerURL, refusals[0] = brokerURLSetting(values[0])
-	}
-	if values[1] != "" {
-		proxy, refusals[1] = httpURLSetting("DISPATCH_BROKER_PROXY_URL", "the airlock proxy's URL", values[1])
-	}
-	if values[2] != "" {
-		refusals[2] = brokerCAFileRefusal(values[2])
-	}
+func mergeBotBroker(env settingValues, writes func(accepted func(string) bool) bool, problems *settingProblems) brokertokens.Config {
+	var cfg brokertokens.Config
 	members := make([]togetherMember, len(brokerSettings))
 	for i, name := range brokerSettings {
-		problems.invalid(name, refusals[i])
-		members[i] = member(name, values[i] != "")
+		members[i] = member(name, strings.TrimSpace(env.get(name)) != "")
+		problems.judge(env, name, "invalid", func(view settingValues) error {
+			raw := strings.TrimSpace(view.get(name))
+			if raw == "" {
+				return nil
+			}
+			var err error
+			switch name {
+			case "DISPATCH_BROKER_URL":
+				cfg.BrokerURL, err = brokerURLSetting(raw)
+			case "DISPATCH_BROKER_PROXY_URL":
+				cfg.ProxyURL, err = httpURLSetting(name, "the airlock proxy's URL", raw)
+			case "DISPATCH_BROKER_CA_FILE":
+				cfg.CAFile = raw
+				err = brokerCAFileRefusal(raw)
+			}
+			return err
+		})
 	}
 	needed := false
 	broker := problems.setTogether(members, func(accepted func(string) bool) bool {
@@ -59,17 +61,19 @@ func mergeBotBroker(env settingValues, testHooksEnabled bool, writes func(accept
 		return fmt.Errorf("DISPATCH_BROKER_URL, DISPATCH_BROKER_PROXY_URL and DISPATCH_BROKER_CA_FILE are set together or not at all: %s %s unset",
 			strings.Join(unset, " and "), pluralIs(len(unset)))
 	})
-	cfg := brokertokens.Config{BrokerURL: brokerURL, ProxyURL: proxy, CAFile: values[2]}
-	iamErr := testHookURL(env, "DISPATCH_TEST_BROKER_IAM_URL", testHooksEnabled, &cfg.IAMCredentialsURL)
-	problems.invalid("DISPATCH_TEST_BROKER_IAM_URL", iamErr)
-	if strings.TrimSpace(env.get("DISPATCH_TEST_BROKER_IAM_URL")) != "" {
-		var missingBroker error
-		if values[0] == "" {
-			missingBroker = errors.New("DISPATCH_TEST_BROKER_IAM_URL is read only beside DISPATCH_BROKER_URL")
+	problems.judge(env, "DISPATCH_TEST_BROKER_IAM_URL", "invalid", func(view settingValues) error {
+		return testHookURL(view, "DISPATCH_TEST_BROKER_IAM_URL", &cfg.IAMCredentialsURL)
+	})
+	problems.judge(env, "DISPATCH_TEST_BROKER_IAM_URL", "invalid", func(view settingValues) error {
+		if strings.TrimSpace(view.get("DISPATCH_TEST_BROKER_IAM_URL")) == "" || view.get("DISPATCH_TEST_HOOKS") != "1" {
+			return nil
 		}
-		problems.beside("DISPATCH_TEST_BROKER_IAM_URL", "invalid", missingBroker, "DISPATCH_BROKER_URL")
-	}
-	if !broker.whole || iamErr != nil {
+		if strings.TrimSpace(view.get("DISPATCH_BROKER_URL")) == "" {
+			return errors.New("DISPATCH_TEST_BROKER_IAM_URL is read only beside DISPATCH_BROKER_URL")
+		}
+		return nil
+	})
+	if !broker.whole {
 		return brokertokens.Config{}
 	}
 	return cfg

@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -39,37 +38,12 @@ func prepareStartup() *startupState {
 		processes.LiveWindow = 3 * boot.ProcessHeartbeat
 	}
 
-	envoyConfig, err := loadEnvoyConfig(env, config.LoadOptions{})
-	if err != nil {
-		slog.Error("dispatch: load envoy config", "error", err)
-		os.Exit(1)
-	}
+	envoyConfig := boot.envoyConfig
 	serverURL := ""
 	if envoyConfig.Dispatch != nil {
 		serverURL = envoyConfig.Dispatch.ServerURL
 	}
-	if err := checkAddresses(boot, serverURL); err != nil {
-		slog.Error("dispatch: resolve boot config", "error", err)
-		os.Exit(1)
-	}
-	dataDir, err := defaultDataDir()
-	if err != nil {
-		slog.Error("dispatch: resolve data dir", "error", err)
-		os.Exit(1)
-	}
-	appCfg, appSource, err := loadAppCredentials(env, dataDir)
-	if err != nil {
-		slog.Error("dispatch: load app credentials", "error", err)
-		os.Exit(1)
-	}
-	if err := api.RefuseMixedGitHubCredentials(appCfg, boot.ResultsGitHubTokenSource); err != nil {
-		slog.Error("dispatch: configure GitHub reads", "error", err)
-		os.Exit(1)
-	}
-	if err := devSignInLoadedFence(boot, serverURL, appCfg, appSource); err != nil {
-		slog.Error("dispatch: dev sign-in", "error", err)
-		os.Exit(1)
-	}
+	dataDir, appCfg, appSource := boot.dataDir, boot.appConfig, boot.appSource
 	if appCfg == nil {
 		slog.Info("dispatch: no app credentials yet — dashboard will respond 503 until configured")
 	} else {

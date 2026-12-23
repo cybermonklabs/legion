@@ -34,12 +34,9 @@ import (
 
 func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	boot := bootConfig{
-		DatabaseURL:           strings.TrimSpace(env.get("DATABASE_URL")),
-		ProjectOwnerFallback:  strings.TrimSpace(env.get("DISPATCH_PROJECT_OWNER_FALLBACK")),
 		NewIssueLabel:         strings.TrimSpace(env.get("DISPATCH_NEW_ISSUE_LABEL")),
 		NewIssueSession:       strings.TrimSpace(env.get("DISPATCH_NEW_ISSUE_SESSION")),
 		SpecRoots:             specRootsSetting(env),
-		GitHubAPIBase:         strings.TrimSpace(env.get("DISPATCH_GITHUB_API_BASE")),
 		SignInIssuer:          strings.TrimSpace(env.get("DISPATCH_SIGNIN_ISSUER")),
 		SignInClientID:        strings.TrimSpace(env.get("DISPATCH_SIGNIN_CLIENT_ID")),
 		SignInClientSecret:    strings.TrimSpace(env.get("DISPATCH_SIGNIN_CLIENT_SECRET")),
@@ -49,7 +46,6 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 		TestHooksEnabled:      env.get("DISPATCH_TEST_HOOKS") == "1",
 		WebDist:               env.get("DISPATCH_WEB_DIST"),
 		FileStoreBucket:       strings.TrimSpace(env.get("DISPATCH_FILE_STORE_BUCKET")),
-		LargeFileStorage:      strings.TrimSpace(env.get(largeFileStorageVariable)),
 		DevSignInSharedKey:    env.get("DISPATCH_DEV_SIGNIN_SHARED_KEY"),
 		InsecureCookie:        env.get("DISPATCH_INSECURE_COOKIE") != "",
 		EnvoyToken:            env.get("ENVOY_TOKEN"),
@@ -57,59 +53,127 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 		EnvoyGoogleAudience:   strings.TrimSpace(env.get("ENVOY_ACCOUNT_GOOGLE_AUDIENCE")),
 		LegionStateTokenDir:   strings.TrimSpace(env.get(legion.StateTokenDirVariable)),
 	}
-	if boot.DatabaseURL == "" {
-		problems.add("DATABASE_URL", "required", errors.New("DATABASE_URL required"))
-	} else {
-		problems.invalid("DATABASE_URL", pgdsn.Refusal(store.DSNSetting, boot.DatabaseURL))
-	}
-	if boot.GitHubAPIBase != "" {
-		problems.invalid("DISPATCH_GITHUB_API_BASE", gitHubAPIBaseRefusal(boot.GitHubAPIBase))
-	}
-	if fallback := boot.ProjectOwnerFallback; fallback != "" {
-		if err := principal.CheckPersonLogin(fallback); err != nil {
-			problems.invalid("DISPATCH_PROJECT_OWNER_FALLBACK", fmt.Errorf("DISPATCH_PROJECT_OWNER_FALLBACK must be a lowercase email, the one a full member signed in with; got a value of %d characters", len(fallback)))
+	problems.judge(env, "DATABASE_URL", "required", func(env settingValues) error {
+		boot.DatabaseURL = strings.TrimSpace(env.get("DATABASE_URL"))
+		if boot.DatabaseURL == "" {
+			return errors.New("DATABASE_URL required")
 		}
+		return nil
+	})
+	problems.judge(env, "DATABASE_URL", "invalid", func(env settingValues) error {
+		raw := strings.TrimSpace(env.get("DATABASE_URL"))
+		if raw == "" {
+			return nil
+		}
+		return pgdsn.Refusal(store.DSNSetting, raw)
+	})
+	problems.judge(env, "DISPATCH_GITHUB_API_BASE", "invalid", func(env settingValues) error {
+		boot.GitHubAPIBase = strings.TrimSpace(env.get("DISPATCH_GITHUB_API_BASE"))
+		if boot.GitHubAPIBase == "" {
+			return nil
+		}
+		return gitHubAPIBaseRefusal(boot.GitHubAPIBase)
+	})
+	problems.judge(env, "DISPATCH_PROJECT_OWNER_FALLBACK", "invalid", func(env settingValues) error {
+		boot.ProjectOwnerFallback = strings.TrimSpace(env.get("DISPATCH_PROJECT_OWNER_FALLBACK"))
+		if fallback := boot.ProjectOwnerFallback; fallback != "" {
+			if err := principal.CheckPersonLogin(fallback); err != nil {
+				return fmt.Errorf("DISPATCH_PROJECT_OWNER_FALLBACK must be a lowercase email, the one a full member signed in with; got a value of %d characters", len(fallback))
+			}
+		}
+		return nil
+	})
+	problems.judge(env, "DISPATCH_ADMINS", "invalid", func(env settingValues) error {
+		var err error
+		boot.Admins, err = adminsSetting(env)
+		return err
+	})
+	for _, name := range []string{"ENVOY_ACCOUNT_TOKEN_FILE", "ENVOY_ACCOUNT_GOOGLE_AUDIENCE"} {
+		problems.judge(env, name, "conflict", func(env settingValues) error {
+			if strings.TrimSpace(env.get(name)) == "" {
+				return nil
+			}
+			if strings.TrimSpace(env.get("ENVOY_ACCOUNT_TOKEN_FILE")) != "" &&
+				strings.TrimSpace(env.get("ENVOY_ACCOUNT_GOOGLE_AUDIENCE")) != "" {
+				return errors.New("ENVOY_ACCOUNT_TOKEN_FILE and ENVOY_ACCOUNT_GOOGLE_AUDIENCE each name Dispatch's identity at the Envoy listener; set one of them")
+			}
+			return nil
+		})
 	}
-	var err error
-	boot.Admins, err = adminsSetting(env)
-	problems.invalid("DISPATCH_ADMINS", err)
-	if boot.EnvoyAccountTokenFile != "" && boot.EnvoyGoogleAudience != "" {
-		err := errors.New("ENVOY_ACCOUNT_TOKEN_FILE and ENVOY_ACCOUNT_GOOGLE_AUDIENCE each name Dispatch's identity at the Envoy listener; set one of them")
-		problems.group("conflict", err, "ENVOY_ACCOUNT_TOKEN_FILE", "ENVOY_ACCOUNT_GOOGLE_AUDIENCE")
-	}
-	problems.invalid(largeFileStorageVariable, largeFileStorageRefusal(boot.LargeFileStorage))
+	problems.judge(env, largeFileStorageVariable, "invalid", func(env settingValues) error {
+		boot.LargeFileStorage = strings.TrimSpace(env.get(largeFileStorageVariable))
+		return largeFileStorageRefusal(boot.LargeFileStorage)
+	})
 	boot.GitHubLink = readGitHubLink(env, problems)
-	if agentTokens := env.get("DISPATCH_AGENT_TOKEN"); strings.TrimSpace(agentTokens) != "" {
+	problems.judge(env, "DISPATCH_AGENT_TOKEN", "invalid", func(env settingValues) error {
+		agentTokens := env.get("DISPATCH_AGENT_TOKEN")
+		if strings.TrimSpace(agentTokens) == "" {
+			return nil
+		}
+		var err error
 		if boot.AgentTokens, err = auth.ParseSharedAgentTokens(agentTokens); err != nil {
-			problems.invalid("DISPATCH_AGENT_TOKEN", fmt.Errorf("DISPATCH_AGENT_TOKEN %w", err))
+			return fmt.Errorf("DISPATCH_AGENT_TOKEN %w", err)
 		}
-	}
-	if boot.LegionStateTokenURLs, err = statetoken.Parse(env.get(statetoken.URLsVariable)); err != nil {
-		problems.invalid(statetoken.URLsVariable, err)
-	}
-	if setting := env.get("DISPATCH_SIGNING_KEY"); strings.TrimSpace(setting) != "" {
+		return nil
+	})
+	problems.judge(env, statetoken.URLsVariable, "invalid", func(env settingValues) error {
+		var err error
+		boot.LegionStateTokenURLs, err = statetoken.Parse(env.get(statetoken.URLsVariable))
+		return err
+	})
+	problems.judge(env, "DISPATCH_SIGNING_KEY", "invalid", func(env settingValues) error {
+		setting := env.get("DISPATCH_SIGNING_KEY")
+		if strings.TrimSpace(setting) == "" {
+			return nil
+		}
+		var err error
 		if boot.SigningKey, err = auth.ParseSigningKeys(setting); err != nil {
-			problems.invalid("DISPATCH_SIGNING_KEY", fmt.Errorf("DISPATCH_SIGNING_KEY %w", err))
+			return fmt.Errorf("DISPATCH_SIGNING_KEY %w", err)
 		}
-	}
+		return nil
+	})
 	boot.ListenAddr, boot.ListenSocket = resolveListen(env, problems)
-	boot.PprofAddr, err = pprofAddress(env)
-	problems.invalid("DISPATCH_PPROF_PORT", err)
-	boot.MaxLiveRooms, err = positiveSetting(env, "DISPATCH_MAX_LIVE_ROOMS")
-	problems.invalid("DISPATCH_MAX_LIVE_ROOMS", err)
-	boot.MaxDocConnections, err = positiveSetting(env, "DISPATCH_MAX_DOC_CONNECTIONS")
-	problems.invalid("DISPATCH_MAX_DOC_CONNECTIONS", err)
-	boot.NATSReplicas, err = bus.ParseNATSReplicas(env.get(bus.ReplicasEnvVar))
-	problems.invalid(bus.ReplicasEnvVar, err)
+	problems.judge(env, "DISPATCH_PPROF_PORT", "invalid", func(env settingValues) error {
+		var err error
+		boot.PprofAddr, err = pprofAddress(env)
+		return err
+	})
+	problems.judge(env, "DISPATCH_MAX_LIVE_ROOMS", "invalid", func(env settingValues) error {
+		var err error
+		boot.MaxLiveRooms, err = positiveSetting(env, "DISPATCH_MAX_LIVE_ROOMS")
+		return err
+	})
+	problems.judge(env, "DISPATCH_MAX_DOC_CONNECTIONS", "invalid", func(env settingValues) error {
+		var err error
+		boot.MaxDocConnections, err = positiveSetting(env, "DISPATCH_MAX_DOC_CONNECTIONS")
+		return err
+	})
+	problems.judge(env, bus.ReplicasEnvVar, "invalid", func(env settingValues) error {
+		var err error
+		boot.NATSReplicas, err = bus.ParseNATSReplicas(env.get(bus.ReplicasEnvVar))
+		return err
+	})
 	boot.RoleHolderWindows = roleHolderWindows(env, problems)
-	boot.APIV1End, err = apiV1End(env)
-	problems.invalid("DISPATCH_API_V1_END", err)
-	boot.SearchFillOff, err = fillOff(env, "DISPATCH_SEARCH_FILL")
-	problems.invalid("DISPATCH_SEARCH_FILL", err)
-	boot.TextTreeFillOff, err = fillOff(env, "DISPATCH_TEXT_TREE_FILL")
-	problems.invalid("DISPATCH_TEXT_TREE_FILL", err)
-	boot.SearchHedgeAfter, err = searchHedgeAfter(env)
-	problems.invalid("DISPATCH_SEARCH_HEDGE_AFTER", err)
+	problems.judge(env, "DISPATCH_API_V1_END", "invalid", func(env settingValues) error {
+		var err error
+		boot.APIV1End, err = apiV1End(env)
+		return err
+	})
+	problems.judge(env, "DISPATCH_SEARCH_FILL", "invalid", func(env settingValues) error {
+		var err error
+		boot.SearchFillOff, err = fillOff(env, "DISPATCH_SEARCH_FILL")
+		return err
+	})
+	problems.judge(env, "DISPATCH_TEXT_TREE_FILL", "invalid", func(env settingValues) error {
+		var err error
+		boot.TextTreeFillOff, err = fillOff(env, "DISPATCH_TEXT_TREE_FILL")
+		return err
+	})
+	problems.judge(env, "DISPATCH_SEARCH_HEDGE_AFTER", "invalid", func(env settingValues) error {
+		var err error
+		boot.SearchHedgeAfter, err = searchHedgeAfter(env)
+		return err
+	})
 	boot.MeaningVectorsFillPacing = meaningVectorsFillPacing(env, problems)
 	return boot
 }
@@ -172,21 +236,30 @@ func readGitHubLink(env settingValues, problems *settingProblems) routes.GitHubL
 		ClientID:     strings.TrimSpace(env.get("DISPATCH_APP_CLIENT_ID")),
 		ClientSecret: strings.TrimSpace(env.get("DISPATCH_GITHUB_LINK_CLIENT_SECRET")),
 		WebOrigin:    defaultGitHubWebOrigin,
-		CallbackURL:  strings.TrimSpace(env.get("DISPATCH_GITHUB_LINK_CALLBACK_URL")),
 	}
-	if raw := strings.TrimSpace(env.get("DISPATCH_GITHUB_WEB_ORIGIN")); raw != "" {
-		if origin, err := weborigin.Parse(raw); err != nil {
-			problems.invalid("DISPATCH_GITHUB_WEB_ORIGIN", fmt.Errorf("DISPATCH_GITHUB_WEB_ORIGIN: %w", err))
-		} else {
-			link.WebOrigin = origin.String()
+	problems.judge(env, "DISPATCH_GITHUB_WEB_ORIGIN", "invalid", func(env settingValues) error {
+		raw := strings.TrimSpace(env.get("DISPATCH_GITHUB_WEB_ORIGIN"))
+		if raw == "" {
+			return nil
 		}
-	}
-	if link.CallbackURL != "" {
-		if err := gitHubLinkCallbackRefusal(link.CallbackURL); err != nil {
-			problems.invalid("DISPATCH_GITHUB_LINK_CALLBACK_URL", err)
-			link.CallbackURL = ""
+		origin, err := weborigin.Parse(raw)
+		if err != nil {
+			return fmt.Errorf("DISPATCH_GITHUB_WEB_ORIGIN: %w", err)
 		}
-	}
+		link.WebOrigin = origin.String()
+		return nil
+	})
+	problems.judge(env, "DISPATCH_GITHUB_LINK_CALLBACK_URL", "invalid", func(env settingValues) error {
+		raw := strings.TrimSpace(env.get("DISPATCH_GITHUB_LINK_CALLBACK_URL"))
+		if raw == "" {
+			return nil
+		}
+		if err := gitHubLinkCallbackRefusal(raw); err != nil {
+			return err
+		}
+		link.CallbackURL = raw
+		return nil
+	})
 	return link
 }
 
@@ -275,78 +348,102 @@ func searchHedgeAfter(env settingValues) (time.Duration, error) {
 }
 
 func roleHolderWindows(env settingValues, problems *settingProblems) roles.Windows {
-	lookup := env.lookup
-	live, horizon, err := envconf.SessionWindows(problems.logger, lookup)
-	if err != nil && strings.HasPrefix(err.Error(), "invalid ENVOY_SESSION_LIVE_WINDOW ") {
-		const name = "ENVOY_SESSION_LIVE_WINDOW"
-		problems.invalid(name, err)
-		live, horizon, err = envconf.SessionWindows(problems.logger, func(key string) (string, bool) {
-			if key == name {
-				return "", false
-			}
-			return lookup(key)
-		})
-	}
-	problems.invalid("ENVOY_SESSION_GONE_HORIZON", err)
+	live, horizon, _ := envconf.SessionWindows(problems.logger, func(string) (string, bool) {
+		return "", false
+	})
+	problems.judge(env, "ENVOY_SESSION_LIVE_WINDOW", "invalid", func(env settingValues) error {
+		var err error
+		live, err = envconf.PositiveDuration(problems.logger, env.lookup, "ENVOY_SESSION_LIVE_WINDOW", live)
+		return err
+	})
+	problems.judge(env, "ENVOY_SESSION_GONE_HORIZON", "invalid", func(env settingValues) error {
+		var err error
+		horizon, err = envconf.PositiveDuration(problems.logger, env.lookup, "ENVOY_SESSION_GONE_HORIZON", horizon)
+		return err
+	})
 	return roles.Windows{Live: live, Horizon: horizon}
 }
 
 func resolveListen(env settingValues, problems *settingProblems) (string, *listenfd.Socket) {
-	descriptor, set := env.lookup("DISPATCH_LISTEN_FD")
-	if !set {
-		address, err := listenAddress(env)
-		problems.invalid("DISPATCH_PORT", err)
-		return address, nil
+	var socket *listenfd.Socket
+	var descriptorSet bool
+	var host, port string
+	problems.judge(env, "DISPATCH_LISTEN_FD", "invalid", func(env settingValues) error {
+		descriptor, set := env.lookup("DISPATCH_LISTEN_FD")
+		descriptorSet = set
+		if !set {
+			return nil
+		}
+		value, err := listenfd.Inspect("DISPATCH_LISTEN_FD", descriptor)
+		if err == nil {
+			socket = &value
+		}
+		return err
+	})
+	problems.judge(env, "DISPATCH_LISTEN_HOST", "invalid", func(env settingValues) error {
+		host = listenHost(env)
+		return nil
+	})
+	problems.judge(env, "DISPATCH_PORT", "invalid", func(env settingValues) error {
+		raw := strings.TrimSpace(env.get("DISPATCH_PORT"))
+		if raw == "" {
+			port = defaultListenPort
+			return nil
+		}
+		if _, err := parsePort("DISPATCH_PORT", raw); err != nil {
+			return fmt.Errorf("DISPATCH_PORT=%s: %w", raw, err)
+		}
+		port = raw
+		return nil
+	})
+	for _, name := range []string{"DISPATCH_LISTEN_HOST", "DISPATCH_PORT"} {
+		problems.judge(env, name, "conflict", func(env settingValues) error {
+			raw := strings.TrimSpace(env.get(name))
+			if raw == "" {
+				return nil
+			}
+			descriptor, set := env.lookup("DISPATCH_LISTEN_FD")
+			if !set {
+				return nil
+			}
+			value, err := listenfd.Inspect("DISPATCH_LISTEN_FD", descriptor)
+			if err != nil {
+				return nil
+			}
+			setting := listenfd.Setting{Name: name, Value: raw, Set: true}
+			if name == "DISPATCH_LISTEN_HOST" {
+				return value.CheckAgainst(setting, listenfd.Setting{})
+			}
+			return value.CheckAgainst(listenfd.Setting{}, setting)
+		})
 	}
-	socket, err := listenfd.Inspect("DISPATCH_LISTEN_FD", descriptor)
-	if err != nil {
-		problems.invalid("DISPATCH_LISTEN_FD", err)
-		_, err = listenAddress(env)
-		problems.invalid("DISPATCH_PORT", err)
+	if socket != nil {
+		return socket.Addr().String(), socket
+	}
+	if descriptorSet || port == "" {
 		return "", nil
 	}
-	setting := func(name string) listenfd.Setting {
-		value := strings.TrimSpace(env.get(name))
-		return listenfd.Setting{Name: name, Value: value, Set: value != ""}
-	}
-	if err := socket.CheckAgainst(setting("DISPATCH_LISTEN_HOST"), setting("DISPATCH_PORT")); err != nil {
-		joined, ok := err.(interface{ Unwrap() []error })
-		if !ok {
-			problems.add("DISPATCH_LISTEN_FD", "conflict", err)
-			return "", nil
-		}
-		for _, refusal := range joined.Unwrap() {
-			name := "DISPATCH_PORT"
-			if strings.HasPrefix(refusal.Error(), "DISPATCH_LISTEN_HOST") {
-				name = "DISPATCH_LISTEN_HOST"
-			}
-			problems.beside(name, "conflict", err, "DISPATCH_LISTEN_FD")
-		}
-		return socket.Addr().String(), &socket
-	}
-	return socket.Addr().String(), &socket
+	return net.JoinHostPort(host, port), nil
 }
 
-func listenMayBeLoopback(env settingValues, listenAddr string) bool {
-	if listenAddr != "" {
-		return routes.LoopbackHostPort(listenAddr)
-	}
+func listenMayBeLoopback(env settingValues) bool {
 	if descriptor, set := env.lookup("DISPATCH_LISTEN_FD"); set {
 		socket, err := listenfd.Inspect("DISPATCH_LISTEN_FD", descriptor)
 		return err != nil || routes.LoopbackHostPort(socket.Addr().String())
 	}
+	return routes.LoopbackIP(listenHost(env))
+}
+
+func listenHost(env settingValues) string {
 	host := strings.TrimSpace(env.get("DISPATCH_LISTEN_HOST"))
 	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
 		host = host[1 : len(host)-1]
 	}
-	return routes.LoopbackIP(host)
+	return host
 }
 
 func listenAddress(env settingValues) (string, error) {
-	host := strings.TrimSpace(env.get("DISPATCH_LISTEN_HOST"))
-	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
-		host = host[1 : len(host)-1]
-	}
+	host := listenHost(env)
 	port := strings.TrimSpace(env.get("DISPATCH_PORT"))
 	if port == "" {
 		port = defaultListenPort
@@ -358,21 +455,29 @@ func listenAddress(env settingValues) (string, error) {
 
 func meaningVectorsFillPacing(env settingValues, problems *settingProblems) api.MeaningVectorsPacing {
 	pacing := api.DefaultMeaningVectorsPacing
-	if raw := strings.TrimSpace(env.get("DISPATCH_MEANING_FILL_DUTY")); raw != "" {
+	problems.judge(env, "DISPATCH_MEANING_FILL_DUTY", "invalid", func(env settingValues) error {
+		raw := strings.TrimSpace(env.get("DISPATCH_MEANING_FILL_DUTY"))
+		if raw == "" {
+			return nil
+		}
 		duty, err := strconv.ParseFloat(raw, 64)
 		if err != nil || !(duty >= api.MeaningVectorsMinDuty && duty <= 1) {
-			problems.invalid("DISPATCH_MEANING_FILL_DUTY", fmt.Errorf("DISPATCH_MEANING_FILL_DUTY=%q (expected a number from 0.001 to 1, such as 0.25)", raw))
-		} else {
-			pacing.Duty = duty
+			return fmt.Errorf("DISPATCH_MEANING_FILL_DUTY=%q (expected a number from 0.001 to 1, such as 0.25)", raw)
 		}
-	}
-	if raw := strings.TrimSpace(env.get("DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND")); raw != "" {
+		pacing.Duty = duty
+		return nil
+	})
+	problems.judge(env, "DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND", "invalid", func(env settingValues) error {
+		raw := strings.TrimSpace(env.get("DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND"))
+		if raw == "" {
+			return nil
+		}
 		rate, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil || rate <= 0 {
-			problems.invalid("DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND", fmt.Errorf("DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND=%q (expected a positive whole number of bytes, such as 2097152)", raw))
-		} else {
-			pacing.WALBytesPerSecond = rate
+			return fmt.Errorf("DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND=%q (expected a positive whole number of bytes, such as 2097152)", raw)
 		}
-	}
+		pacing.WALBytesPerSecond = rate
+		return nil
+	})
 	return pacing
 }

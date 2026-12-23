@@ -127,3 +127,26 @@ func TestMergeBotGroupSizesRequireNForStageAndLand(t *testing.T) {
 		})
 	}
 }
+
+func TestGroupSizeRepositoryMembershipIgnoresBounds(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, entry string
+		refused     bool
+	}{
+		{name: "normalized member", entry: " Acme/Widgets = 4 "},
+		{name: "member above integer bound", entry: "acme/widgets=2147483648"},
+		{name: "member with malformed size", entry: "acme/widgets=not-a-size"},
+		{name: "outside repository", entry: "acme/other=2", refused: true},
+		{name: "outside repository above integer bound", entry: "acme/other=2147483648", refused: true},
+		{name: "outside repository with malformed size", entry: "acme/other=not-a-size", refused: true},
+		{name: "missing separator", entry: "acme/widgets", refused: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			err := mergebot.CheckGroupSizeRepository(row.entry, []string{"acme/widgets"})
+			if (err != nil) != row.refused {
+				t.Fatalf("repository membership for %q = %v; want refusal %t", row.entry, err, row.refused)
+			}
+		})
+	}
+}
