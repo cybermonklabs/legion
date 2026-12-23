@@ -38,6 +38,11 @@
 //   await-read waits, before a failover's stop, until a backend of the Dispatch role runs a read,
 //              so the crash cuts one in flight
 //   acknowledged-writes  reads back, after a cold case, every write the load got a success for
+//   legion-shape  writes the per-issue workflow tuples, runs and observations stage-legion-facts
+//              stages, from production's per-issue figures at the growth factor
+//   issue-artifacts  writes production's top issue's artifacts and versions at the growth factor
+//              through the server's upload route
+//   top-issue-drive  reads those issues by production's top issue's routes and rate
 //
 // No subcommand reads a credential from its command line: a database connection string and the
 // agent bearer each come from an environment variable that the caller names.
@@ -138,6 +143,14 @@ const USAGE = `usage: bun short-transactions.ts <subcommand> [flags]
             TYPE is s (string), n (number), b (true or false), lines (a file's lines), json (a
             file's JSON) or json-member (FILE:MEMBER, one member of a file's JSON object); a
             dotted KEY nests
+  legion-shape --issues N --tuples-total N --tuples-held N --tuples-p50 N --tuples-p99 N
+            --tuples-max N --observations-total N --observations-p50 N --observations-p99 N
+            --observations-max N --out-issues FILE --out-runs FILE --out-summary FILE
+  issue-artifacts --url URL --token-env NAME --issue KEY --documents N --files N
+            --extra-versions N --top-issue KEY --top-versions N --document-bytes N
+            --file-bytes N --out FILE
+  top-issue-drive --record FILE [--per-hour R] [--shares KIND=S,...]
+            (--describe yes | --url URL --token-env NAME --until FILE --out FILE [--ready FILE])
   get       --file FILE (--key KEY [--join FIELD] | --keys KEY,...)
 
 Kinds of load: ${KINDS.join(", ")}.
@@ -204,6 +217,9 @@ function main(argv: string[]): Promise<number> {
     "recovery-barrier": runRecoveryBarrier,
     manifest: runManifest,
     get: runGet,
+    "legion-shape": runLegionShape,
+    "issue-artifacts": runIssueArtifacts,
+    "top-issue-drive": runTopIssueDrive,
   };
   const handler = handlers[command];
   if (handler === undefined) {
@@ -44959,6 +44975,607 @@ function analysisMarkdown(
     lines.push("Notes:", "", ...analysis.notes.map((note) => `- ${note}`), "");
   }
   return `${lines.join("\n")}\n`;
+}
+
+// --- the staged Legion facts' inputs (stage-legion-facts) ------------------------------------------
+
+/**
+ * normalQuantile is the standard normal distribution's inverse at p, 0 < p < 1 (P. J. Acklam's
+ * rational approximation, relative error below 1.2e-9), which a per-issue shape places its ranks by.
+ */
+export function normalQuantile(p: number): number {
+  const a = [-39.69683028665376, 220.9460984245205, -275.9285104469687, 138.357751867269,
+    -30.66479806614716, 2.506628277459239];
+  const b = [-54.47609879822406, 161.5858368580409, -155.6989798598866, 66.80131188771972,
+    -13.28068155288572];
+  const c = [-0.007784894002430293, -0.3223964580411365, -2.400758277161838, -2.549732539343734,
+    4.374664141464968, 2.938163982698783];
+  const d = [0.007784695709041462, 0.3224671290700398, 2.445134137142996, 3.754408661907416];
+  const tail = (q: number) =>
+    (((((c[0]! * q + c[1]!) * q + c[2]!) * q + c[3]!) * q + c[4]!) * q + c[5]!) /
+    ((((d[0]! * q + d[1]!) * q + d[2]!) * q + d[3]!) * q + 1);
+  if (p < 0.02425) return tail(Math.sqrt(-2 * Math.log(p)));
+  if (p > 1 - 0.02425) return -tail(Math.sqrt(-2 * Math.log(1 - p)));
+  const q = p - 0.5;
+  const r = q * q;
+  return (
+    ((((((a[0]! * r + a[1]!) * r + a[2]!) * r + a[3]!) * r + a[4]!) * r + a[5]!) * q) /
+    (((((b[0]! * r + b[1]!) * r + b[2]!) * r + b[3]!) * r + b[4]!) * r + 1)
+  );
+}
+
+/**
+ * LegionShapeFigures are one per-issue count's figures over a fixture's issues: how many issues
+ * there are, how many hold any (the rest hold none), the median, the 99th percentile and the
+ * largest over those that hold any, the total, and the fewest an issue that holds any holds.
+ */
+export interface LegionShapeFigures {
+  issues: number;
+  held: number;
+  p50: number;
+  p99: number;
+  max: number;
+  total: number;
+  floor: number;
+}
+
+/**
+ * legionShape gives each issue its count, largest first, so that the issue at rank 0 holds max,
+ * the one at the 99th percentile of the holders (rank held/100) p99, the median holder (rank
+ * held/2) p50, every issue past the holders none, and the counts sum to total exactly. Above the
+ * median the counts follow a log-normal curve through p50 and p99, its spread read off those two;
+ * below it a log-normal curve from p50 down, floored at floor, whose spread is the one that brings
+ * the sum to total, found by bisection, and whose last units go one each to the smallest counts
+ * that stay below the count above them. Production's per-issue figures are this shape's inputs, so
+ * a long tail and its median carry over as they were measured. A total that no spread reaches is
+ * refused with the totals these figures can reach.
+ */
+export function legionShape(f: LegionShapeFigures, what: string): number[] {
+  if (!(f.held >= 200 && f.held <= f.issues)) {
+    throw new InputError(`${what}: the issues that hold any must be 200 to ${f.issues}, not ${f.held}`);
+  }
+  if (!(f.floor >= 0 && f.floor <= f.p50 && f.p50 >= 1 && f.p50 <= f.p99 && f.p99 <= f.max)) {
+    throw new InputError(
+      `${what}: the figures must hold floor ${f.floor} <= p50 ${f.p50} <= p99 ${f.p99} <= max ${f.max}, with p50 at least 1`
+    );
+  }
+  const held = f.held;
+  const r50 = Math.floor(held / 2);
+  const r99 = Math.floor(held / 100);
+  const z = (rank: number) => normalQuantile(1 - (rank + 0.5) / held);
+  const z50 = z(r50);
+  const upperSpread = Math.log(f.p99 / f.p50) / (z(r99) - z50);
+  const counts = new Array<number>(f.issues).fill(0);
+  counts[0] = f.max;
+  for (let rank = 1; rank <= r50; rank++) {
+    counts[rank] = Math.min(f.max, Math.round(f.p50 * Math.exp(upperSpread * (z(rank) - z50))));
+  }
+  const upper = counts.reduce((sum, count) => sum + count, 0);
+  const lower = (spread: number, into?: number[]) => {
+    let sum = 0;
+    for (let rank = r50 + 1; rank < held; rank++) {
+      const count = Math.max(f.floor, Math.round(f.p50 * Math.exp(spread * (z(rank) - z50))));
+      if (into !== undefined) into[rank] = count;
+      sum += count;
+    }
+    return sum;
+  };
+  const need = f.total - upper;
+  const most = lower(0);
+  const least = (held - 1 - r50) * f.floor;
+  if (need > most || need < least) {
+    throw new InputError(
+      `${what}: no spread below the median reaches the total ${f.total}: these figures reach ${upper + least} to ${upper + most}`
+    );
+  }
+  let low = 0;
+  let high = 64;
+  for (let step = 0; step < 100; step++) {
+    const middle = (low + high) / 2;
+    if (lower(middle) > need) low = middle;
+    else high = middle;
+  }
+  let short = need - lower(high, counts);
+  while (short > 0) {
+    const before = short;
+    for (let rank = held - 1; rank > r50 && short > 0; rank--) {
+      if ((counts[rank] as number) + 1 <= (counts[rank - 1] as number)) {
+        counts[rank] = (counts[rank] as number) + 1;
+        short--;
+      }
+    }
+    if (short === before) throw new Error(`${what}: ${short} units found no issue below the median to take them`);
+  }
+  return counts;
+}
+
+/** LegionShapeStats are the figures a shape reached, over its holders and over every issue. */
+export interface LegionShapeStats {
+  total: number;
+  issues: number;
+  held: number;
+  mean: number;
+  p50: number;
+  p99: number;
+  max: number;
+  min: number;
+}
+
+/** legionShapeStats reads counts, largest first, as legionShape ranks them. */
+export function legionShapeStats(counts: number[]): LegionShapeStats {
+  const sorted = [...counts].sort((a, b) => b - a);
+  const holders = sorted.filter((count) => count > 0);
+  const total = sorted.reduce((sum, count) => sum + count, 0);
+  return {
+    total,
+    issues: sorted.length,
+    held: holders.length,
+    mean: holders.length === 0 ? 0 : Math.round((total / holders.length) * 10) / 10,
+    p50: holders[Math.floor(holders.length / 2)] ?? 0,
+    p99: holders[Math.floor(holders.length / 100)] ?? 0,
+    max: holders[0] ?? 0,
+    min: holders[holders.length - 1] ?? 0,
+  };
+}
+
+/**
+ * The runs of a staged issue's steps in order, the seed's Legion history's (cmd/dispatch-seed's
+ * legionRuns), repeated where an issue holds more: each its kind, its place in the plan's steps
+ * and its role. The checker is a role the deployment defines, whose runs the facts' fallback
+ * timeline reads.
+ */
+export const LEGION_RUN_CYCLE: { kind: string; place: number; role: string }[] = [
+  { kind: "step", place: 1, role: "planner" },
+  { kind: "step", place: 2, role: "implementer" },
+  { kind: "step", place: 3, role: "checker" },
+  { kind: "step", place: 2, role: "implementer" },
+  { kind: "step", place: 3, role: "checker" },
+  { kind: "step", place: 4, role: "tester" },
+  { kind: "step", place: 5, role: "reviewer" },
+  { kind: "step", place: 2, role: "implementer" },
+  { kind: "step", place: 4, role: "tester" },
+  { kind: "step", place: 5, role: "reviewer" },
+  { kind: "step", place: 6, role: "acceptance" },
+  { kind: "merge", place: 0, role: "merger" },
+];
+
+/**
+ * The tuples of a step run's writes as workflowstore.PutStep states them: its start names the
+ * issue, project, generation, task, kind, step, role, agent, session, model and started_at with its
+ * part_of, and its end the result, ended_at, set_model, answers and report with its reports
+ * relation, the predicates production states of most runs (INFRA's B6). Each extra is one more
+ * tuple: the type of work and the start commit of the start, and the return a failed run states
+ * and the end commit of the end.
+ */
+export const LEGION_RUN_START_TUPLES = 12;
+export const LEGION_RUN_END_TUPLES = 6;
+/** A plan node's first write: issue, project, generation, source, artifact_id, version and tasks
+ *  with its part_of; each later version replaces the fact's four (workflowstore.PutPlan). */
+export const LEGION_PLAN_FIRST_TUPLES = 8;
+export const LEGION_PLAN_VERSION_TUPLES = 4;
+/** The share of production's workflow tuples that are its plans' (INFRA's B6: plan -> value
+ *  250,853 and plan -> issue 5,219 of 1,653,385). */
+export const LEGION_PLAN_SHARE = (250_853 + 5_219) / 1_653_385;
+/** The most versions a staged plan node holds: production's plan nodes hold 256,072 tuples over
+ *  5,219 nodes (INFRA's B5 and B6), 49 a node, a first write and ten later versions. */
+export const LEGION_PLAN_VERSIONS_MOST = 11;
+
+/** LegionRun is one run a staged issue's tuples hold, with the extra tuples it states. */
+export interface LegionRun {
+  ordinal: number;
+  kind: string;
+  place: number;
+  role: string;
+  typed: boolean;
+  startCommit: boolean;
+  failed: boolean;
+  endCommit: boolean;
+  running: boolean;
+}
+
+/** LegionWorkflow is one issue's plan versions (0 for none) and its runs, holding tuples tuples. */
+export interface LegionWorkflow {
+  tuples: number;
+  planVersions: number;
+  runs: LegionRun[];
+}
+
+/**
+ * legionWorkflow composes n workflow tuples of one issue from the nodes the store writes: a plan
+ * node of about LEGION_PLAN_SHARE of them where n holds a plan and a run, then finished runs of
+ * LEGION_RUN_START_TUPLES + LEGION_RUN_END_TUPLES with up to four extras each, and at most one run
+ * still running, its start alone. It answers undefined where no such composition holds exactly n.
+ */
+export function legionWorkflow(n: number): LegionWorkflow | undefined {
+  if (n === 0) return { tuples: 0, planVersions: 0, runs: [] };
+  const finished = LEGION_RUN_START_TUPLES + LEGION_RUN_END_TUPLES;
+  const plans: number[] = [];
+  if (n >= LEGION_PLAN_FIRST_TUPLES + LEGION_RUN_START_TUPLES) {
+    const share = Math.round(n * LEGION_PLAN_SHARE);
+    const versions = Math.min(
+      LEGION_PLAN_VERSIONS_MOST,
+      Math.max(1, Math.round((share - LEGION_PLAN_FIRST_TUPLES) / LEGION_PLAN_VERSION_TUPLES) + 1)
+    );
+    for (let v = versions; v >= Math.max(1, versions - 2); v--) plans.push(v);
+  }
+  plans.push(0);
+  for (const planVersions of plans) {
+    const planTuples =
+      planVersions === 0 ? 0 : LEGION_PLAN_FIRST_TUPLES + LEGION_PLAN_VERSION_TUPLES * (planVersions - 1);
+    const steps = n - planTuples;
+    for (const running of [0, 1]) {
+      const rest = steps - running * LEGION_RUN_START_TUPLES;
+      if (rest < 0) continue;
+      const full = Math.floor(rest / finished);
+      for (let done = full; done >= Math.max(0, full - 2); done--) {
+        const extras = rest - done * finished;
+        if (extras < 0 || extras > done * 4 + running * 2) continue;
+        if (done + running === 0) continue;
+        const runs: LegionRun[] = [];
+        let left = extras;
+        for (let ordinal = 0; ordinal < done + running; ordinal++) {
+          const cycle = LEGION_RUN_CYCLE[ordinal % LEGION_RUN_CYCLE.length]!;
+          const isRunning = ordinal === done + running - 1 && running === 1;
+          const take = (allowed: boolean) => {
+            if (!allowed || left === 0) return false;
+            left--;
+            return true;
+          };
+          const typed = take(cycle.kind === "step");
+          const startCommit = take(true);
+          const failed = take(!isRunning && cycle.kind === "step" && cycle.place >= 3);
+          const endCommit = take(!isRunning);
+          runs.push({ ordinal, ...cycle, typed, startCommit, failed, endCommit, running: isRunning });
+        }
+        if (left === 0) return { tuples: n, planVersions, runs };
+      }
+    }
+  }
+  return undefined;
+}
+
+/** legionWorkflowTuples counts the tuples a composition writes, as the stage's SQL writes them. */
+export function legionWorkflowTuples(workflow: LegionWorkflow): number {
+  let tuples =
+    workflow.planVersions === 0
+      ? 0
+      : LEGION_PLAN_FIRST_TUPLES + LEGION_PLAN_VERSION_TUPLES * (workflow.planVersions - 1);
+  for (const run of workflow.runs) {
+    tuples += LEGION_RUN_START_TUPLES + (run.running ? 0 : LEGION_RUN_END_TUPLES);
+    tuples += [run.typed, run.startCommit, run.failed, run.endCommit].filter(Boolean).length;
+  }
+  return tuples;
+}
+
+/**
+ * runLegionShape writes the per-issue figures stage-legion-facts stages, largest first: the
+ * workflow tuples and the observations of each issue rank (legionShape), each rank's plan versions
+ * and runs (legionWorkflow), and a summary of what the shapes reached. A rank whose count no
+ * composition holds exactly gives the difference to the median holder's next rank, so the total
+ * stays the figure's. It refuses figures no shape reaches before the stage connects anywhere.
+ */
+async function runLegionShape(flags: Flags): Promise<number> {
+  const names = ["--issues", "--tuples-total", "--tuples-held", "--tuples-p50", "--tuples-p99", "--tuples-max",
+    "--observations-total", "--observations-p50", "--observations-p99", "--observations-max", "--out-issues",
+    "--out-runs", "--out-summary"];
+  refuseUnknown(flags, names);
+  const whole = (name: string) => integer(required(flags, name), name, 0, 1_000_000_000);
+  const issues = whole("--issues");
+  const held = whole("--tuples-held");
+  const tuples = legionShape(
+    { issues, held, p50: whole("--tuples-p50"), p99: whole("--tuples-p99"), max: whole("--tuples-max"),
+      total: whole("--tuples-total"), floor: LEGION_RUN_START_TUPLES },
+    "workflow tuples"
+  );
+  const observations = legionShape(
+    { issues, held: issues, p50: whole("--observations-p50"), p99: whole("--observations-p99"),
+      max: whole("--observations-max"), total: whole("--observations-total"), floor: 2 },
+    "observations"
+  );
+  const workflows = new Array<LegionWorkflow>(issues);
+  const recipient = Math.floor(held / 2) + 1;
+  let carried = 0;
+  const compose = (rank: number, n: number) => {
+    let workflow = legionWorkflow(n);
+    while (workflow === undefined && n > 0) {
+      n--;
+      carried++;
+      workflow = legionWorkflow(n);
+    }
+    if (workflow === undefined) throw new Error(`rank ${rank} holds no workflow`);
+    tuples[rank] = workflow.tuples;
+    workflows[rank] = workflow;
+  };
+  for (let rank = 0; rank < issues; rank++) {
+    if (rank !== recipient) compose(rank, tuples[rank] as number);
+  }
+  const owed = carried;
+  carried = 0;
+  compose(recipient, (tuples[recipient] as number) + owed);
+  if (carried !== 0) throw new Error(`${carried} workflow tuples found no rank to take them`);
+  const issueLines = workflows.map(
+    (workflow, rank) => `${rank},${workflow.tuples},${observations[rank]},${workflow.planVersions}`
+  );
+  const flag = (value: boolean) => (value ? "t" : "f");
+  const runLines = workflows.flatMap((workflow, rank) =>
+    workflow.runs.map(
+      (run) =>
+        `${rank},${run.ordinal},${run.kind},${run.place},${run.role},${flag(run.typed)},${flag(run.startCommit)},` +
+        `${flag(run.failed)},${flag(run.endCommit)},${flag(run.running)}`
+    )
+  );
+  writeFileSync(required(flags, "--out-issues"), `${issueLines.join("\n")}\n`);
+  writeFileSync(required(flags, "--out-runs"), `${runLines.join("\n")}\n`);
+  writeFileSync(
+    required(flags, "--out-summary"),
+    canonical({ workflow_tuples: legionShapeStats(tuples), observations: legionShapeStats(observations) })
+  );
+  return 0;
+}
+
+/** TopIssueRecord is fixture/top-issue.json: the issue stage-legion-facts gave production's top
+ *  issue's artifacts at the growth factor, each of its artifacts with its versions, and the issue
+ *  holding the artifact of the most versions, as issue-artifacts wrote them. */
+export interface TopIssueRecord {
+  issue: string;
+  artifacts: { slug: string; versions: number }[];
+  top_issue: string;
+  top_artifact: { slug: string; versions: number };
+}
+
+/** stagedMarkdown is staged document index's text at version, bytes long: a heading and lines of
+ *  words that name both, so no two versions store the same text. */
+function stagedMarkdown(index: number, version: number, bytes: number): string {
+  const lines = [`# Staged document ${index + 1}`, "", `Version ${version} of a staged document.`];
+  let size = lines.join("\n").length;
+  for (let line = 0; size < bytes; line++) {
+    const text = `Line ${line} of version ${version}: ${WORDS.slice(line % 40, (line % 40) + 12).join(" ")}.`;
+    lines.push(text);
+    size += text.length + 1;
+  }
+  return `${lines.join("\n").slice(0, Math.max(1, bytes - 1))}\n`;
+}
+
+const WORDS = ("staged artifact version issue document review plan merge test deploy check write read " +
+  "count share tail median hour route issue drive load window span phase store block tree graph node " +
+  "tuple facts consumer project session event change log index table query plan cost time bound " +
+  "result").split(" ");
+
+/**
+ * runIssueArtifacts writes, through the server's own upload route (POST /api/v1/issues/{key}/
+ * artifacts), production's top issue's artifacts at the stage's figures on --issue: --documents
+ * markdown documents of --document-bytes each and --files files of --file-bytes each, one version
+ * each, then one more version of each of the first --extra-versions documents; and on --top-issue
+ * one document uploaded --top-versions times, the artifact of the most versions. The two issues
+ * are written side by side, each one write after another, as their owner's lock orders them. It
+ * writes the record the top-issue drive reads (TopIssueRecord) to --out.
+ */
+async function runIssueArtifacts(flags: Flags): Promise<number> {
+  refuseUnknown(flags, ["--url", "--token-env", "--issue", "--documents", "--files", "--extra-versions",
+    "--top-issue", "--top-versions", "--document-bytes", "--file-bytes", "--out"]);
+  const url = required(flags, "--url").replace(/\/+$/, "");
+  const bearer = { bearer: secretFrom(flags, "--token-env") };
+  const issue = required(flags, "--issue");
+  const topIssue = required(flags, "--top-issue");
+  const whole = (name: string) => integer(required(flags, name), name, 0, 1_000_000);
+  const documents = whole("--documents");
+  const files = whole("--files");
+  const extra = whole("--extra-versions");
+  const topVersions = whole("--top-versions");
+  const documentBytes = integer(required(flags, "--document-bytes"), "--document-bytes", 1, 4_000_000);
+  const fileBytes = integer(required(flags, "--file-bytes"), "--file-bytes", 1, 4_000_000);
+  if (extra > documents) throw new InputError("--extra-versions may not pass --documents");
+  if (topVersions < 1) throw new InputError("--top-versions must be 1 or more");
+  const upload = async (key: string, name: string, body: unknown, what: string) => {
+    for (let attempt = 1; ; attempt++) {
+      const answer = await call(url, "POST", `/api/v1/issues/${key}/artifacts`, bearer, body);
+      if (answer.status === 200 || answer.status === 201) {
+        const slug = stringMember(parseJSON(answer.text), "slug");
+        if (!slug) throw new Error(`the upload of ${what} to ${key} named no slug`);
+        return slug;
+      }
+      // A transport failure or a 503 is retried; the upload of a name stores at most one version
+      // per answer, and none on a failure.
+      if ((answer.status === 0 || answer.status === 503) && attempt < 5) {
+        await Bun.sleep(1000 * attempt);
+        continue;
+      }
+      throw new Error(`the upload of ${what} (${name}) to ${key} answered ${answer.status}: ${answer.error ?? answer.text.slice(0, 500)}`);
+    }
+  };
+  const documentBody = (index: number, version: number) => ({
+    name: `staged-document-${String(index + 1).padStart(5, "0")}.md`,
+    content: stagedMarkdown(index, version, documentBytes),
+    summary: `staged version ${version}`,
+    actor: actor("short-transactions-stage"),
+  });
+  const artifacts: { slug: string; versions: number }[] = [];
+  const writeIssue = async () => {
+    for (let index = 0; index < documents; index++) {
+      const body = documentBody(index, 1);
+      artifacts.push({ slug: await upload(issue, body.name, body, `document ${index + 1}`), versions: 1 });
+      if ((index + 1) % 1000 === 0) console.log(`${issue}: ${index + 1}/${documents} documents`);
+    }
+    for (let index = 0; index < files; index++) {
+      const name = `staged-file-${String(index + 1).padStart(5, "0")}.txt`;
+      const form = new FormData();
+      form.set("name", name);
+      form.set("summary", "staged file");
+      form.set("file", new Blob([stagedMarkdown(index, 1, fileBytes)], { type: "text/plain" }), name);
+      artifacts.push({ slug: await upload(issue, name, form, `file ${index + 1}`), versions: 1 });
+      if ((index + 1) % 1000 === 0) console.log(`${issue}: ${index + 1}/${files} files`);
+    }
+    for (let index = 0; index < extra; index++) {
+      const body = documentBody(index, 2);
+      await upload(issue, body.name, body, `document ${index + 1}'s second version`);
+      const written = artifacts[index];
+      if (written !== undefined) written.versions = 2;
+    }
+  };
+  let topSlug = "";
+  const writeTop = async () => {
+    for (let version = 1; version <= topVersions; version++) {
+      const body = { ...documentBody(0, version), name: "staged-history.md" };
+      topSlug = await upload(topIssue, body.name, body, `version ${version}`);
+      if (version % 1000 === 0) console.log(`${topIssue}: ${version}/${topVersions} versions`);
+    }
+  };
+  await Promise.all([writeIssue(), writeTop()]);
+  const record: TopIssueRecord = {
+    issue, artifacts, top_issue: topIssue, top_artifact: { slug: topSlug, versions: topVersions },
+  };
+  writeFileSync(required(flags, "--out"), canonical(record));
+  return 0;
+}
+
+/** The top-issue drive's kinds of read, each a route production's top issue was read by. */
+export const TOP_ISSUE_KINDS = ["artifacts", "versions", "issue", "events"] as const;
+export type TopIssueKind = (typeof TOP_ISSUE_KINDS)[number];
+
+/**
+ * The top-issue drive's default rate and shares: production's top issue's busiest hour, 3,091
+ * requests, at the growth factor 2.4, split by that issue's routes over seven days: the artifact
+ * list (loadArtifacts) 62%, one version of an artifact 20%, the issue read (readIssueDetails) 14%
+ * and the issue's events 4% (INFRA's reply under dispatch://LINUX-2878/comment/79ca5eda).
+ */
+export const TOP_ISSUE_PER_HOUR = 7_400;
+export const TOP_ISSUE_SHARES = "artifacts=0.62,versions=0.20,issue=0.14,events=0.04";
+
+/** parseTopIssueShares reads KIND=SHARE,... naming each of TOP_ISSUE_KINDS once, each share 0 to 1,
+ *  the shares summing to 1. */
+export function parseTopIssueShares(text: string): Record<TopIssueKind, number> {
+  const shares: Partial<Record<TopIssueKind, number>> = {};
+  for (const item of text.split(",")) {
+    const [name, value] = item.split("=");
+    if (!TOP_ISSUE_KINDS.includes(name as TopIssueKind)) {
+      throw new InputError(`--shares names ${JSON.stringify(name)}, which is none of ${TOP_ISSUE_KINDS.join(", ")}`);
+    }
+    if ((name as TopIssueKind) in shares) throw new InputError(`--shares names ${name} twice`);
+    const share = Number(value);
+    if (value === undefined || value === "" || !(share >= 0 && share <= 1)) {
+      throw new InputError(`--shares gives ${name} ${JSON.stringify(value)}, not a share from 0 to 1`);
+    }
+    shares[name as TopIssueKind] = share;
+  }
+  const missing = TOP_ISSUE_KINDS.filter((kind) => !(kind in shares));
+  if (missing.length > 0) throw new InputError(`--shares names no share of ${missing.join(", ")}`);
+  const sum = TOP_ISSUE_KINDS.reduce((total, kind) => total + (shares[kind] as number), 0);
+  if (Math.abs(sum - 1) > 1e-9) throw new InputError(`--shares sum to ${sum}, not 1`);
+  return shares as Record<TopIssueKind, number>;
+}
+
+/** topIssueKindAt is the kind of the drive's index-th read: the kind furthest behind its share of
+ *  the reads so far, so every prefix of the drive keeps the shares to within one read. */
+export function topIssueKindAt(shares: Record<TopIssueKind, number>, sent: Record<TopIssueKind, number>, index: number): TopIssueKind {
+  let chosen: TopIssueKind = TOP_ISSUE_KINDS[0];
+  let behind = -Infinity;
+  for (const kind of TOP_ISSUE_KINDS) {
+    const owed = shares[kind] * (index + 1) - sent[kind];
+    if (owed > behind) {
+      behind = owed;
+      chosen = kind;
+    }
+  }
+  return chosen;
+}
+
+/**
+ * runTopIssueDrive reads the staged top issue (--record, fixture/top-issue.json) at --per-hour
+ * reads an hour, one every 3600/--per-hour s whatever the answers take, each read's kind by
+ * --shares (topIssueKindAt): the artifact list, the issue read and the issue's events alternate
+ * between the record's two issues, and a version read takes a version of the two issues'
+ * artifacts in turn, each version of each artifact as likely as any other, so the artifact of the
+ * most versions takes its share by its versions. It runs until --until names a file that exists,
+ * writes --ready with its start once it sends, and writes each kind's reads, answers and times to
+ * --out. With --describe it prints its figures and the record's issues and sends nothing.
+ */
+async function runTopIssueDrive(flags: Flags): Promise<number> {
+  refuseUnknown(flags, ["--url", "--token-env", "--record", "--per-hour", "--shares", "--until", "--ready", "--out",
+    "--describe"]);
+  const perHour = Number(optional(flags, "--per-hour") ?? TOP_ISSUE_PER_HOUR);
+  if (!(perHour > 0 && perHour <= 360_000)) throw new InputError("--per-hour must be above 0 and at most 360000");
+  const sharesText = optional(flags, "--shares") ?? TOP_ISSUE_SHARES;
+  const shares = parseTopIssueShares(sharesText);
+  const record = readJSON<TopIssueRecord>(required(flags, "--record"));
+  if (record.artifacts.length === 0 || record.top_artifact.versions < 1) {
+    throw new InputError(`${required(flags, "--record")} holds no artifact to read`);
+  }
+  const describe = optional(flags, "--describe");
+  if (describe !== undefined) {
+    if (describe !== "yes") throw new InputError("--describe takes yes");
+    console.log(
+      `the top-issue drive (short-transactions.ts top-issue-drive) reads ${record.issue} (${record.artifacts.length} artifacts) and ` +
+        `${record.top_issue} (${record.top_artifact.slug}, ${record.top_artifact.versions} versions) at ${perHour} reads an hour, shares ${sharesText}`
+    );
+    return 0;
+  }
+  const url = required(flags, "--url").replace(/\/+$/, "");
+  const bearer = { bearer: secretFrom(flags, "--token-env") };
+  const until = required(flags, "--until");
+  const out = required(flags, "--out");
+  const targets = [
+    ...record.artifacts.map((artifact) => ({ key: record.issue, ...artifact })),
+    { key: record.top_issue, ...record.top_artifact },
+  ];
+  const versionsTotal = targets.reduce((sum, target) => sum + target.versions, 0);
+  const sent: Record<TopIssueKind, number> = { artifacts: 0, versions: 0, issue: 0, events: 0 };
+  const answers: Record<TopIssueKind, Record<string, number>> = { artifacts: {}, versions: {}, issue: {}, events: {} };
+  const took: Record<TopIssueKind, number[]> = { artifacts: [], versions: [], issue: [], events: [] };
+  const keys = [record.issue, record.top_issue];
+  const pending = new Set<Promise<void>>();
+  const intervalUs = 3_600_000_000 / perHour;
+  const startUs = nowMicros();
+  if (optional(flags, "--ready") !== undefined) writeFileSync(required(flags, "--ready"), `${startUs}\n`);
+  for (let index = 0; !existsSync(until); index++) {
+    const dueUs = startUs + index * intervalUs;
+    const waitUs = dueUs - nowMicros();
+    if (waitUs > 0) await Bun.sleep(waitUs / 1000);
+    const kind = topIssueKindAt(shares, sent, index);
+    const key = keys[sent[kind] % keys.length] as string;
+    let path = `/api/v1/issues/${key}`;
+    if (kind === "artifacts") path += "/artifacts";
+    else if (kind === "events") path += "/events";
+    else if (kind === "versions") {
+      let at = (sent.versions * 7919) % versionsTotal;
+      const target = targets.find((candidate) => {
+        if (at < candidate.versions) return true;
+        at -= candidate.versions;
+        return false;
+      });
+      if (target === undefined) throw new Error(`version ${at} of ${versionsTotal} names no artifact`);
+      path = `/api/v1/issues/${target.key}/artifacts/${encodeURIComponent(target.slug)}/versions/${at + 1}`;
+    }
+    sent[kind]++;
+    const read = call(url, "GET", path, bearer).then((answer) => {
+      const status = String(answer.status);
+      answers[kind][status] = (answers[kind][status] ?? 0) + 1;
+      took[kind].push((answer.endUs - answer.startUs) / 1000);
+    });
+    pending.add(read);
+    void read.finally(() => pending.delete(read));
+  }
+  await Promise.all(pending);
+  const endUs = nowMicros();
+  const summary = Object.fromEntries(
+    TOP_ISSUE_KINDS.map((kind) => {
+      const times = [...took[kind]].sort((a, b) => a - b);
+      const at = (share: number) => times[Math.min(times.length - 1, Math.floor(times.length * share))] ?? null;
+      return [kind, { reads: sent[kind], answers: answers[kind], p50_ms: at(0.5), p99_ms: at(0.99), max_ms: times.at(-1) ?? null }];
+    })
+  );
+  writeFileSync(
+    out,
+    canonical({ per_hour: perHour, shares, record: { issue: record.issue, top_issue: record.top_issue },
+      start_us: startUs, end_us: endUs, kinds: summary })
+  );
+  const failed = TOP_ISSUE_KINDS.flatMap((kind) =>
+    Object.entries(answers[kind]).filter(([status]) => status !== "200").map(([status, count]) => `${kind} ${status} x${count}`)
+  );
+  if (failed.length > 0) {
+    console.error(`short-transactions top-issue-drive: reads answered other than 200: ${failed.join(", ")}`);
+    return 1;
+  }
+  return 0;
 }
 
 // --- manifest, get --------------------------------------------------------------------------------

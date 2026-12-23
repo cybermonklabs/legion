@@ -6403,6 +6403,32 @@ $S postgres-stop --pgbin /usr/lib/postgresql/18/bin --dir "$RUN/pg"
   shape before and after (ties per person, ties into sessions, the moved nodes by kind, the runs,
   `graph_nodes` by kind and visibility, `changed_by_run`), vacuums and analyzes `graph_nodes` and
   `graph_tuples`, and leaves the fingerprint comment as it was.
+- `stage-legion-facts --admin-dsn-env NAME --app-dsn-env NAME --fixture-dir DIR --out DIR
+  --server-binary PATH --server-commit SHA --fixture-server-binary PATH --loadgen-binary PATH`
+  stages, on a restored fixture before `checkpoint` packs it again, the Legion facts' inputs and
+  production's top issue's artifacts at production's shape times the growth factor, and the facts
+  rows the head's consumer computes. Every issue of the fixture becomes a Legion issue: its first
+  seed-session pairs (by md5) become its six Legion roles' sessions, an issue with none gets one
+  event of each role, and each issue takes the workflow tuples (a plan node and runs as
+  `workflowstore` writes them) and observations (as the intake records them, 94% claim states)
+  that `short-transactions.ts legion-shape` gives its rank: production's per-issue p50, p99 and
+  largest at the growth factor, the totals exact, one issue at each largest figure. The defaults are
+  INFRA's counts times 2.4: `--tuples-total 3968124 --tuples-share 0.5537 --tuples-p50 312
+  --tuples-p99 2112 --tuples-max 10680 --observations-total 10198663 --observations-p50 313
+  --observations-p99 4868 --observations-max 47448 --admission-blocks 111624`. Before them the
+  fixture's own server writes, through its upload route, `--issue-artifacts 30430` artifacts and
+  `--issue-versions 31140` versions on one issue and a document of `--top-artifact-versions 28290`
+  versions on a second, `--size-null-share 0.72427` of the versions as documents of the fixture's
+  median document version (`--document-bytes`), and prints the bytes each table gained, dying past
+  `--max-added-bytes`; `fixture/top-issue.json` names both issues. The head's server then serves a
+  copy of the fixture until its consumer has written every issue's row, and those rows come into
+  the fixture as stored. A fixture that already holds any of these rows is refused.
+- A drive on a fixture with `fixture/top-issue.json` runs `short-transactions.ts top-issue-drive`
+  beside its measured load: `--top-issue-per-hour R` reads an hour (default 7,400, production's
+  top issue's busiest hour of 3,091 times 2.4), split by `--top-issue-shares` (default
+  `artifacts=0.62,versions=0.20,issue=0.14,events=0.04`, that issue's routes over seven days): the
+  artifact list, the issue read and the events alternate between the two issues, and the version
+  reads spread over every version of their artifacts. Its record is `top-issue-drive.json`.
 
 ### The drive
 

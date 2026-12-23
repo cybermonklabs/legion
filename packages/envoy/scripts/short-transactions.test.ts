@@ -164,6 +164,10 @@ import {
   LONGEST_WRITER_BOUND_S,
   type LoadSpanRead,
   type LoggedWindow,
+  legionShape,
+  legionShapeStats,
+  legionWorkflow,
+  legionWorkflowTuples,
   lengthJudged,
   livenessCase,
   lockWaitBudget,
@@ -215,6 +219,7 @@ import {
   PUBLISHER_HOLD_SHARE_STATEMENT,
   pageCacheArgv,
   parkedState,
+  parseTopIssueShares,
   pgTextArray,
   pickProtectedRead,
   postgresScramVerifier,
@@ -311,6 +316,8 @@ import {
   statementLogWitness,
   storageGate,
   THROTTLE_ROW_STAGE,
+  TOP_ISSUE_KINDS,
+  TOP_ISSUE_SHARES,
   type ThrottleArm,
   type TimerInventory,
   type TimerWindow,
@@ -324,6 +331,7 @@ import {
   timerLog,
   timerWindowsOf,
   tokenAsOf,
+  topIssueKindAt,
   transactionEvidence,
   transactionsOfPieces,
   tryDriveCase,
@@ -27079,6 +27087,147 @@ st_stage_author_nodes --admin-dsn-env ST_ADMIN --fixture-dir "$ST_FIXTURE" ${fla
     expect(refused.exitCode).toBe(2);
     expect(refused.stderr.toString()).toContain(refusal);
     expect(existsSync(sent)).toBe(false);
+  }
+});
+
+/**
+ * stageLegionFacts runs st_stage_legion_facts with flags over a fixture directory whose record
+ * counts issues, PostgreSQL and the servers stood in for: the rerun probe answers probe, each of
+ * the stage's three parts and the probe write their name to the dir's calls file, and bun answers
+ * fixture.json's database, server commit and stub port while legion-shape runs for real.
+ */
+function stageLegionFacts(dir: string, flags: string, probe = "held 0 16435") {
+  return recipeShell(
+    ["st_stage_legion_facts", "st_value", "st_refuse", "st_die", "st_commit", "st_executable"],
+    `require_commands() { :; }
+usage() { :; }
+st_log() { :; }
+baseline_read_listen_limit() { :; }
+st_arm_cleanup() { :; }
+st_guard_dsns() { st_admin_env=$1; st_app_env=$2; }
+st_check_postgres() { :; }
+run_database_url_env() { printf -v "$1" '%s' "postgres://stage/$3"; }
+st_admin_psql() { cat >/dev/null; echo probe >>"$ST_CALLS"; printf '%s\\n' "$ST_PROBE"; }
+st_stage_issue_artifacts() { echo artifacts >>"$ST_CALLS"; }
+st_stage_legion_inputs() { echo inputs >>"$ST_CALLS"; }
+st_stage_legion_rows() { echo rows >>"$ST_CALLS"; }
+bun() { if [[ "$2" == get ]]; then printf 'fixture_db\\n%s\\n18443\\n' "$ST_FIXTURE_COMMIT"; else command bun "$@"; fi; }
+st_ts=$ST_TS
+st_stage_legion_facts ${flags}`,
+    [],
+    {
+      ST_FIXTURE: join(dir, "fixture"),
+      ST_OUT: join(dir, `out-${runs++}`),
+      ST_CALLS: join(dir, "calls"),
+      ST_PROBE: probe,
+      ST_TS: SCRIPT,
+      ST_FIXTURE_COMMIT: "605c67fb7612b3a945ad2430da92443a65069e6e",
+      ST_ADMIN: "postgres://stage",
+      ST_APP: "postgres://stage",
+      TMPDIR: dir,
+    }
+  );
+}
+
+const LEGION_FACTS_NEEDS =
+  '--admin-dsn-env ST_ADMIN --app-dsn-env ST_APP --fixture-dir "$ST_FIXTURE" --out "$ST_OUT" ' +
+  "--server-commit 7a4fe278a8f10a4f6ff0902228cc1f9b5ec92aa7 --fixture-server-binary /bin/true --loadgen-binary /bin/true";
+
+function legionFactsDir(name: string): string {
+  const dir = join(work, `${name}-${runs++}`);
+  mkdirSync(join(dir, "fixture"), { recursive: true });
+  writeFileSync(join(dir, "fixture", "fixture.json"), JSON.stringify({ counts: { issues: 16435 } }));
+  return dir;
+}
+
+test("RF1: stage-legion-facts computes its shape from the figures, then probes, writes the artifacts, the inputs and the rows, and refuses figures no stage can hold before it connects", () => {
+  const dir = legionFactsDir("rf1");
+  const ran = stageLegionFacts(dir, `${LEGION_FACTS_NEEDS} --server-binary /bin/true`);
+  expect(ran.stderr.toString()).toBe("");
+  expect(ran.exitCode).toBe(0);
+  expect(readFileSync(join(dir, "calls"), "utf8")).toBe("probe\nartifacts\ninputs\nrows\n");
+  const out = readdirSync(dir).find((name) => name.startsWith("out-")) ?? "";
+  const shape = JSON.parse(readFileSync(join(dir, out, "legion-shape.json"), "utf8"));
+  expect(shape.workflow_tuples).toMatchObject({ total: 3968124, held: 9100, p50: 312, p99: 2112, max: 10680 });
+  expect(shape.observations).toMatchObject({ total: 10198663, held: 16435, p50: 313, p99: 4868, max: 47448 });
+  for (const [flags, refusal] of [
+    [`${LEGION_FACTS_NEEDS} --server-binary /bin/true --tuples-share 1.5`, "--tuples-share takes a share"],
+    [
+      `${LEGION_FACTS_NEEDS} --server-binary /bin/true --issue-artifacts 200 --issue-versions 100`,
+      "--issue-versions must be at least --issue-artifacts",
+    ],
+    [`${LEGION_FACTS_NEEDS} --server-binary /bin/true --size-null-share 0.01`, "which its 710 extra versions do not fit"],
+    [`${LEGION_FACTS_NEEDS} --server-binary /bin/true --tuples-total 1000`, "no spread below the median reaches the total 1000"],
+    [`${LEGION_FACTS_NEEDS} --server-binary /bin/true --observations-max 100`, "the figures must hold"],
+    [LEGION_FACTS_NEEDS, "stage-legion-facts needs"],
+  ] as const) {
+    rmSync(join(dir, "calls"), { force: true });
+    const refused = stageLegionFacts(dir, flags);
+    expect(refused.stderr.toString()).toContain(refusal);
+    expect(refused.exitCode).toBe(2);
+    expect(existsSync(join(dir, "calls"))).toBe(false);
+  }
+});
+
+test("RF2: stage-legion-facts refuses a fixture it staged before, by its rows or its top-issue.json, and writes nothing", () => {
+  const dir = legionFactsDir("rf2");
+  const flags = `${LEGION_FACTS_NEEDS} --server-binary /bin/true`;
+  const held = stageLegionFacts(dir, flags, "held 3 16435");
+  expect(held.stderr.toString()).toContain("already holds 3 rows of the Legion facts' inputs");
+  expect(held.exitCode).toBe(2);
+  expect(readFileSync(join(dir, "calls"), "utf8")).toBe("probe\n");
+  rmSync(join(dir, "calls"));
+  const short = stageLegionFacts(dir, flags, "held 0 16000");
+  expect(short.stderr.toString()).toContain("holds 16000 issues, not fixture.json's 16435");
+  expect(short.exitCode).toBe(1);
+  rmSync(join(dir, "calls"));
+  writeFileSync(join(dir, "fixture", "top-issue.json"), "{}");
+  const staged = stageLegionFacts(dir, flags);
+  expect(staged.stderr.toString()).toContain("holds a top-issue.json already");
+  expect(staged.exitCode).toBe(2);
+  expect(existsSync(join(dir, "calls"))).toBe(false);
+});
+
+test("RF3: the top-issue drive reads production's top issue's shares, refuses shares that name another kind, miss one or do not sum to 1, and keeps every prefix of its reads to its shares", () => {
+  expect(parseTopIssueShares(TOP_ISSUE_SHARES)).toEqual({ artifacts: 0.62, versions: 0.2, issue: 0.14, events: 0.04 });
+  for (const [shares, refusal] of [
+    ["artifacts=0.62,versions=0.20,issue=0.14,pages=0.04", 'names "pages"'],
+    ["artifacts=0.62,versions=0.20,issue=0.18", "names no share of events"],
+    ["artifacts=0.62,artifacts=0.20,issue=0.14,events=0.04", "names artifacts twice"],
+    ["artifacts=x,versions=0.20,issue=0.14,events=0.04", 'gives artifacts "x"'],
+    ["artifacts=0.52,versions=0.20,issue=0.14,events=0.04", "sum to 0.9"],
+  ] as const) {
+    expect(() => parseTopIssueShares(shares)).toThrow(refusal);
+  }
+  const shares = parseTopIssueShares(TOP_ISSUE_SHARES);
+  const sent = { artifacts: 0, versions: 0, issue: 0, events: 0 };
+  for (let index = 0; index < 7400; index++) {
+    sent[topIssueKindAt(shares, sent, index)]++;
+    for (const kind of TOP_ISSUE_KINDS) expect(Math.abs(sent[kind] - shares[kind] * (index + 1))).toBeLessThan(1);
+  }
+  const record = join(work, `rf3-${runs++}.json`);
+  writeFileSync(
+    record,
+    JSON.stringify({ issue: "SEED1-1", artifacts: [{ slug: "a", versions: 1 }], top_issue: "SEED1-2", top_artifact: { slug: "b", versions: 28290 } })
+  );
+  const described = Bun.spawnSync(["bun", SCRIPT, "top-issue-drive", "--record", record, "--describe", "yes"]);
+  expect(described.exitCode).toBe(0);
+  expect(described.stdout.toString()).toContain("at 7400 reads an hour, shares artifacts=0.62,versions=0.20,issue=0.14,events=0.04");
+  for (const extra of [["--per-hour", "0"], ["--shares", "artifacts=1,versions=0,issue=0,events=0.5"]]) {
+    const refused = Bun.spawnSync(["bun", SCRIPT, "top-issue-drive", "--record", record, "--describe", "yes", ...extra]);
+    expect(refused.exitCode).toBe(2);
+  }
+});
+
+test("RF4: legion-shape's counts hold each figure exactly, and every count from a run upward composes into workflow writes holding exactly that many tuples", () => {
+  const counts = legionShape({ issues: 16435, held: 9100, p50: 312, p99: 2112, max: 10680, total: 3968124, floor: 12 }, "tuples");
+  expect(legionShapeStats(counts)).toMatchObject({ total: 3968124, held: 9100, p50: 312, p99: 2112, max: 10680, min: 12 });
+  expect(() =>
+    legionShape({ issues: 16435, held: 9100, p50: 312, p99: 2112, max: 10680, total: 1000, floor: 12 }, "tuples")
+  ).toThrow("no spread below the median reaches the total 1000");
+  for (let n = 30; n <= 11000; n += 7) {
+    const workflow = legionWorkflow(n);
+    expect(workflow === undefined ? undefined : legionWorkflowTuples(workflow)).toBe(n);
   }
 });
 

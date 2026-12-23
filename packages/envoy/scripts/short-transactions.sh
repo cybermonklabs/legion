@@ -73,6 +73,10 @@ usage: short-transactions.sh postgres-start --pgbin DIR --dir DIR --port N
        short-transactions.sh checkpoint --pgbin DIR --dir DIR --fixture-dir DIR
                                         --loadgen-binary PATH --out FILE
        short-transactions.sh restore --archive FILE --sha256 HEX --dir DIR --port N
+       short-transactions.sh stage-legion-facts --admin-dsn-env NAME --app-dsn-env NAME
+                                                --fixture-dir DIR --out DIR --server-binary PATH
+                                                --server-commit SHA --fixture-server-binary PATH
+                                                --loadgen-binary PATH [FIGURE FLAGS (README)]
        short-transactions.sh drive --admin-dsn-env NAME --app-dsn-env NAME --fixture-dir DIR
                                    --database NAME --server-commit SHA [--server-binary PATH]
                                    --loadgen-binary PATH --out DIR
@@ -92,6 +96,7 @@ usage: short-transactions.sh postgres-start --pgbin DIR --dir DIR --port N
                                    [--min-ms-per-block MS] [--min-blocks N]
                                    [--meaning-catalog-command PATH | --meaning-catalog-test PATH]
                                    [--stub-loadgen-binary PATH --stub-loadgen-commit SHA]
+                                   [--top-issue-per-hour R] [--top-issue-shares KIND=S,...]
        short-transactions.sh cold-case --case restart|failover --pgbin DIR --dir DIR
                                        [--event-at-s N] [--reconnect-limit S]
                                        --admin-dsn-env NAME --app-dsn-env NAME --fixture-dir DIR
@@ -203,6 +208,10 @@ st_case_dir=""
 st_event_at=60
 st_reconnect_limit=300
 st_load_pid=""
+# The top-issue drive running beside the measured load (short-transactions.ts top-issue-drive).
+st_top_issue_pid=""
+# The vectors owed before stage-legion-facts writes its artifacts, which their settling waits back to.
+st_pending_vectors=""
 # Set while a cold case holds the stub embedder paused (SIGSTOP), for st_cleanup to resume it.
 st_stub_paused=""
 # Private credentials and exact auth/config backups for the isolated recovery snapshot.
@@ -812,6 +821,7 @@ st_cleanup() {
   st_stop_pid "$st_backlog_pid"
   st_stop_pid "$st_key_fill_pid"
   st_stop_pid "$st_load_pid"
+  st_stop_pid "$st_top_issue_pid"
   st_stop_pid "$st_listener_pid"
   st_stop_pid "$st_oidc_pid"
   st_stop_pid "$st_natsd_pid"
@@ -2413,6 +2423,739 @@ SQL
     st_die "could not stage the author-reserved runs and authorship in $database"
 }
 
+# st_stage_legion_facts stages, in a restored fixture running as postgres-start left it, the
+# Legion facts' inputs and production's top issue's artifacts at production's shape times the
+# growth factor, from the figures its flags give, and the facts rows the head's consumer computes
+# from those inputs. It refuses a fixture that already holds a Legion observation, a workflow tuple,
+# a facts row or record, a filing, a Legion session title, a staged artifact or a top-issue.json,
+# before it writes anything. Then, in order:
+#
+#   - The fixture's own server (--fixture-server-binary, built from fixture.json's server_commit)
+#     serves the fixture database, and short-transactions.ts issue-artifacts writes through its
+#     upload route production's top issue's artifacts on the largest project's first open issue,
+#     and the artifact of the most versions on its second, the size-null share of the versions as
+#     documents of --document-bytes (the fixture's median document version where not given) and
+#     the rest as files; the server runs until its queues hold none of their work, the events it
+#     appended stand published as the seed leaves every event, and the stage prints the bytes every
+#     table gained, dying past --max-added-bytes. fixture/top-issue.json names the two issues and
+#     their artifacts for the top-issue drive.
+#   - In one transaction it makes every issue a Legion issue: each issue's first seed-session pairs
+#     (by md5) become its six Legion roles' sessions, their events carrying the role's title as an
+#     event's actor does, and an issue with no such pair gets one event of each role. Each issue
+#     takes the workflow tuples and observations short-transactions.ts legion-shape gives its rank
+#     (by md5): a plan node and runs as workflowstore's writes leave them, by the daemon's session,
+#     and observations as the intake records them (94% claim states, then tree, phase, slot and
+#     wait), whose trigger keeps legion_current; each project takes its share of the admission
+#     blocks and one settings observation and read. The transaction stops unless every issue
+#     carries a Legion session event, each issue holds its shape's counts and an issue reaches each
+#     of the two largest figures.
+#   - The head's server (--server-binary, stamped with --server-commit) serves a copy of the
+#     fixture, migrating it, until its Legion facts consumer has recorded every project with an
+#     observation as read whole by this build and every issue has its facts row; the rows, the
+#     whole-read records and the filings it wrote are copied into the fixture as stored, and the
+#     copy is dropped.
+#
+# It prints the shape before and after (per project and in total: Legion issues, facts rows,
+# workflow tuples per issue, observations), the consumer's pass lines and the largest issues,
+# vacuums and analyzes what it wrote and gives the database back to its template state; the
+# fixture's fingerprint comment stands. checkpoint then packs it.
+st_stage_legion_facts() {
+  local admin_env="" app_env="" fixture_dir="" out="" binary="" commit="" fixture_binary="" loadgen=""
+  local listen_limit=3600 settle_limit=7200 facts_limit=3600
+  local tuples_total=3968124 tuples_share=0.5537 tuples_p50=312 tuples_p99=2112 tuples_max=10680
+  local observations_total=10198663 observations_p50=313 observations_p99=4868 observations_max=47448
+  local admission_blocks=111624 issue_artifacts=30430 issue_versions=31140 top_versions=28290
+  local size_null_share=0.72427 document_bytes="" file_bytes=256 max_added_bytes=10737418240
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --admin-dsn-env) admin_env=${2:-}; st_value "$1" "$admin_env"; shift 2 ;;
+      --app-dsn-env) app_env=${2:-}; st_value "$1" "$app_env"; shift 2 ;;
+      --fixture-dir) fixture_dir=${2:-}; st_value "$1" "$fixture_dir"; shift 2 ;;
+      --out) out=${2:-}; st_value "$1" "$out"; shift 2 ;;
+      --server-binary) binary=${2:-}; st_value "$1" "$binary"; shift 2 ;;
+      --server-commit) commit=${2:-}; st_value "$1" "$commit"; shift 2 ;;
+      --fixture-server-binary) fixture_binary=${2:-}; st_value "$1" "$fixture_binary"; shift 2 ;;
+      --loadgen-binary) loadgen=${2:-}; st_value "$1" "$loadgen"; shift 2 ;;
+      --listen-limit) listen_limit=${2:-}; st_value "$1" "$listen_limit"; shift 2 ;;
+      --settle-limit) settle_limit=${2:-}; st_value "$1" "$settle_limit"; shift 2 ;;
+      --facts-limit) facts_limit=${2:-}; st_value "$1" "$facts_limit"; shift 2 ;;
+      --tuples-total) tuples_total=${2:-}; st_value "$1" "$tuples_total"; shift 2 ;;
+      --tuples-share) tuples_share=${2:-}; st_value "$1" "$tuples_share"; shift 2 ;;
+      --tuples-p50) tuples_p50=${2:-}; st_value "$1" "$tuples_p50"; shift 2 ;;
+      --tuples-p99) tuples_p99=${2:-}; st_value "$1" "$tuples_p99"; shift 2 ;;
+      --tuples-max) tuples_max=${2:-}; st_value "$1" "$tuples_max"; shift 2 ;;
+      --observations-total) observations_total=${2:-}; st_value "$1" "$observations_total"; shift 2 ;;
+      --observations-p50) observations_p50=${2:-}; st_value "$1" "$observations_p50"; shift 2 ;;
+      --observations-p99) observations_p99=${2:-}; st_value "$1" "$observations_p99"; shift 2 ;;
+      --observations-max) observations_max=${2:-}; st_value "$1" "$observations_max"; shift 2 ;;
+      --admission-blocks) admission_blocks=${2:-}; st_value "$1" "$admission_blocks"; shift 2 ;;
+      --issue-artifacts) issue_artifacts=${2:-}; st_value "$1" "$issue_artifacts"; shift 2 ;;
+      --issue-versions) issue_versions=${2:-}; st_value "$1" "$issue_versions"; shift 2 ;;
+      --top-artifact-versions) top_versions=${2:-}; st_value "$1" "$top_versions"; shift 2 ;;
+      --size-null-share) size_null_share=${2:-}; st_value "$1" "$size_null_share"; shift 2 ;;
+      --document-bytes) document_bytes=${2:-}; st_value "$1" "$document_bytes"; shift 2 ;;
+      --file-bytes) file_bytes=${2:-}; st_value "$1" "$file_bytes"; shift 2 ;;
+      --max-added-bytes) max_added_bytes=${2:-}; st_value "$1" "$max_added_bytes"; shift 2 ;;
+      *) st_refuse "stage-legion-facts does not take $1" ;;
+    esac
+  done
+  [[ -n "$admin_env" && -n "$app_env" && -n "$fixture_dir" && -n "$out" && -n "$binary" && -n "$commit" && -n "$fixture_binary" && -n "$loadgen" ]] ||
+    st_refuse "stage-legion-facts needs --admin-dsn-env, --app-dsn-env, --fixture-dir, --out, --server-binary, --server-commit, --fixture-server-binary and --loadgen-binary"
+  local name value
+  for name in listen_limit settle_limit facts_limit tuples_total tuples_p50 tuples_p99 tuples_max \
+    observations_total observations_p50 observations_p99 observations_max admission_blocks issue_artifacts \
+    issue_versions top_versions file_bytes max_added_bytes ${document_bytes:+document_bytes}; do
+    value=${!name}
+    [[ "$value" =~ ^[1-9][0-9]{0,11}$ ]] || st_refuse "--${name//_/-} must be a whole number above 0"
+  done
+  for name in tuples_share size_null_share; do
+    value=${!name}
+    [[ "$value" =~ ^0?\.[0-9]+$|^1(\.0+)?$ ]] || st_refuse "--${name//_/-} takes a share from 0 to 1, such as 0.5537"
+  done
+  ((admission_blocks >= 20)) || st_refuse "--admission-blocks must give each of up to ten projects its settings and an admission block"
+  ((issue_versions >= issue_artifacts)) || st_refuse "--issue-versions must be at least --issue-artifacts: every artifact holds a version"
+  # The documents are the size-null share of every staged version: the top artifact's versions and
+  # then, on the first issue, the extra versions and one version each of the rest.
+  local split documents files extra
+  split="$(python3 -c 'import sys
+artifacts, versions, top, share = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), float(sys.argv[4])
+extra = versions - artifacts
+documents = round(share * (versions + top)) - top - extra
+print(documents, artifacts - documents, extra)' "$issue_artifacts" "$issue_versions" "$top_versions" "$size_null_share")" ||
+    st_die "could not split the staged artifacts"
+  read -r documents files extra <<<"$split"
+  ((documents >= extra && files >= 0)) ||
+    st_refuse "--size-null-share $size_null_share leaves $documents documents and $files files on the first issue, which its $extra extra versions do not fit"
+  st_commit --server-commit "$commit"
+  st_executable --server-binary "$binary"
+  st_executable --fixture-server-binary "$fixture_binary"
+  st_executable --loadgen-binary "$loadgen"
+  require_commands bun curl openssl psql python3 sha256sum
+  BASELINE_LISTEN_LIMIT="$listen_limit" baseline_read_listen_limit
+  [[ -f "$fixture_dir/fixture.json" ]] || st_refuse "--fixture-dir holds no fixture.json"
+  [[ ! -e "$fixture_dir/top-issue.json" ]] ||
+    st_refuse "--fixture-dir holds a top-issue.json already: stage-legion-facts stages a fixture once"
+  [[ ! -e "$out" ]] || st_refuse "--out $out exists already: a stage's record is written once"
+  local keys database fixture_commit stub_port issues
+  keys="$(bun "$st_ts" get --file "$fixture_dir/fixture.json" --keys database,server_commit,stub_port)" ||
+    st_die "could not read fixture.json"
+  { read -r database; read -r fixture_commit; read -r stub_port; } <<<"$keys"
+  issues="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["counts"]["issues"])' "$fixture_dir/fixture.json")" ||
+    st_die "fixture.json records no issue count"
+  mkdir -p "$out/logs" || st_die "could not make $out"
+  st_out="$(cd "$out" && pwd)"
+  st_work="$(mktemp -d "${TMPDIR:-/tmp}/short-transactions.XXXXXXXX")"
+  st_arm_cleanup
+  # The shape is computed, and figures no shape reaches are refused, before anything connects.
+  local held
+  held="$(python3 -c 'import sys; print(round(float(sys.argv[1]) * int(sys.argv[2])))' "$tuples_share" "$issues")" ||
+    st_die "could not count the issues that hold workflow tuples"
+  bun "$st_ts" legion-shape --issues "$issues" --tuples-total "$tuples_total" --tuples-held "$held" \
+    --tuples-p50 "$tuples_p50" --tuples-p99 "$tuples_p99" --tuples-max "$tuples_max" \
+    --observations-total "$observations_total" --observations-p50 "$observations_p50" \
+    --observations-p99 "$observations_p99" --observations-max "$observations_max" \
+    --out-issues "$st_work/shape-issues.csv" --out-runs "$st_work/shape-runs.csv" \
+    --out-summary "$st_out/legion-shape.json" || exit $?
+  st_log "the shape (legion-shape.json): $(tr -d ' \n' <"$st_out/legion-shape.json")"
+  st_guard_dsns "$admin_env" "$app_env"
+  st_check_postgres fixture
+  local probe held_rows probed_issues
+  probe="$(st_admin_psql -tA -F ' ' -v db="$database" <<'SQL'
+alter database :"db" with allow_connections true;
+select current_database() as admin_db \gset
+\connect :"db"
+select 'held', (select count(*) from legion_observations) + (select count(*) from workflow_tuples)
+  + (select count(*) from workflow_nodes) + (select count(*) from issue_facts)
+  + (select count(*) from issue_facts_computed) + (select count(*) from issue_filings)
+  + (select count(*) from session_titles where title like 'Legion %')
+  + (select count(*) from artifacts where slug like 'staged-%'), (select count(*) from issues);
+\connect :"admin_db"
+alter database :"db" with allow_connections false;
+SQL
+  )" || st_die "could not read the fixture $database"
+  read -r _ held_rows probed_issues <<<"$probe"
+  [[ "$held_rows" =~ ^[0-9]+$ && "$probed_issues" =~ ^[0-9]+$ ]] || st_die "could not read the fixture $database: '$probe'"
+  ((probed_issues == issues)) || st_die "the fixture $database holds $probed_issues issues, not fixture.json's $issues"
+  ((held_rows == 0)) ||
+    st_refuse "the fixture $database already holds $held_rows rows of the Legion facts' inputs, facts or staged artifacts: stage-legion-facts stages a fixture that holds none"
+  local db_admin
+  run_database_url_env db_admin "$st_admin_env" "$database" "this recipe stages the fixture there" ||
+    st_refuse "$db_admin"
+  st_stage_issue_artifacts
+  st_stage_legion_inputs
+  st_stage_legion_rows
+}
+
+# st_staged_bytes FILE: each table's bytes, heap, TOAST and indexes, into FILE as `name bytes`,
+# sorted for join.
+st_staged_bytes() {
+  local sizes
+  sizes="$(st_psql "$db_admin" -tA -F ' ' -c "select c.relname, pg_total_relation_size(c.oid) from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'm', 'p')")" ||
+    st_die "could not read the fixture's table sizes"
+  LC_ALL=C sort <<<"$sizes" >"$1" || st_die "could not write $1"
+}
+
+# st_staged_artifacts_settled: the fixture server's queues hold none of the staged artifacts' work:
+# no search item or term owed, no document settlement pending, no staged document owing its block
+# windows, and no more vectors owed than before the artifacts.
+st_staged_artifacts_settled() {
+  [[ "$(st_psql "$db_admin" -tA -v pending="$st_pending_vectors" <<'SQL'
+select (select count(*) from search_items_queue) = 0 and (select count(*) from search_term_queue) = 0
+  and (select count(*) from doc_settlements_pending) = 0
+  and not exists (select 1 from document_block_versions v join artifacts a on a.id = v.artifact_id
+    where a.slug like 'staged-%' and v.windows_owed_at is not null)
+  and (select count(*) from embeddings where embedding is null and not dead) <= :pending
+SQL
+  )" == t ]]
+}
+
+# st_stage_issue_artifacts: st_stage_legion_facts' first part, the top issue's artifacts through
+# the fixture's own server, whose locals it reads.
+st_stage_issue_artifacts() {
+  local chosen first second before_id
+  st_admin_psql -c "alter database \"$database\" with allow_connections true" ||
+    st_die "could not open the fixture $database"
+  chosen="$(st_psql "$db_admin" -tA <<'SQL'
+with largest as (select project_key from issues group by 1 order by count(*) desc, 1 limit 1)
+select string_agg(key, ' ' order by md5(key), key) from (
+  select key from issues where project_key = (select project_key from largest) and closed_at is null
+  order by md5(key), key limit 2) chosen
+SQL
+  )" || st_die "could not choose the top issue"
+  read -r first second <<<"$chosen"
+  [[ -n "$first" && -n "$second" ]] || st_die "the largest project holds no two open issues to stage the top issue's artifacts on"
+  if [[ -z "$document_bytes" ]]; then
+    document_bytes="$(st_psql "$db_admin" -tAc 'select percentile_disc(0.5) within group (order by octet_length(markdown)) from artifact_versions where markdown is not null')" ||
+      st_die "could not read the fixture's median document version"
+  fi
+  st_pending_vectors="$(st_psql "$db_admin" -tAc 'select count(*) from embeddings where embedding is null and not dead')" ||
+    st_die "could not count the vectors owed"
+  before_id="$(st_psql "$db_admin" -tAc 'select coalesce(max(id), 0) from events')" || st_die "could not read the newest event"
+  st_staged_bytes "$st_work/bytes-before.txt"
+  st_log "the top issue's artifacts: $issue_artifacts on $first ($documents documents of $document_bytes bytes, $files files of $file_bytes bytes, $extra second versions), and $top_versions versions of one document on $second; the fixture's server writes them (logs/fixture-server.log, logs/issue-artifacts.log)"
+  st_start_stub "$loadgen" "$stub_port"
+  run_database_url_env st_conninfo "$st_app_env" "$database" "the fixture's own server writes the staged artifacts there" ||
+    st_refuse "$st_conninfo"
+  st_server_inputs "$fixture_commit" "$fixture_binary" "$stub_port" "$listen_limit"
+  st_log_names["baseline-server"]="fixture-server.log"
+  baseline_start
+  st_check_commit "$fixture_commit"
+  ST_AGENT_TOKEN="$baseline_token" bun "$st_ts" issue-artifacts --url "$baseline_url" --token-env ST_AGENT_TOKEN \
+    --issue "$first" --documents "$documents" --files "$files" --extra-versions "$extra" --top-issue "$second" \
+    --top-versions "$top_versions" --document-bytes "$document_bytes" --file-bytes "$file_bytes" \
+    --out "$st_out/top-issue.json" >"$st_out/logs/issue-artifacts.log" 2>&1 ||
+    st_die "the top issue's artifacts were not written: $(tail -n 5 "$st_out/logs/issue-artifacts.log")"
+  st_wait_for "$settle_limit" "the staged artifacts' settling" st_staged_artifacts_settled
+  baseline_stop_server
+  cp "$baseline_log" "$st_out/logs/fixture-server.log" || st_die "could not keep the fixture server's log"
+  baseline_stop
+  st_log_names=()
+  st_stop_pid "$st_stub_pid"
+  st_stub_pid=""
+  # Every event the seed writes stands published (dispatch-seed's writeEvents), as production's
+  # outbox leaves an event it delivered; the server here ran with NATS off.
+  st_psql "$db_admin" -v before="$before_id" -c 'update events set notify = false, published_at = created_at where id > :before and published_at is null' ||
+    st_die "could not mark the staged artifacts' events published"
+  st_staged_bytes "$st_work/bytes-after.txt"
+  local grown added
+  grown="$(LC_ALL=C join -a 2 "$st_work/bytes-before.txt" "$st_work/bytes-after.txt" |
+    awk 'NF == 3 { print $1, $3 - $2 } NF == 2 { print $1, $2 }' | sort -k2,2nr)" ||
+    st_die "could not compare the fixture's table sizes"
+  added="$(awk '{ s += $2 } END { print s + 0 }' <<<"$grown")"
+  st_log "the top issue's artifacts added $added bytes (heap, TOAST and indexes); the tables that grew most:"
+  awk '$2 > 0 && NR <= 20' <<<"$grown"
+  ((added <= max_added_bytes)) ||
+    st_die "the top issue's artifacts added $added bytes, past --max-added-bytes $max_added_bytes: the fixture is not sealed"
+  cp "$st_out/top-issue.json" "$fixture_dir/top-issue.json" || st_die "could not write $fixture_dir/top-issue.json"
+  bun "$st_ts" top-issue-drive --record "$fixture_dir/top-issue.json" --describe yes ||
+    st_die "could not describe the top-issue drive"
+}
+
+# st_stage_legion_inputs: st_stage_legion_facts' second part, the Legion facts' inputs in one
+# transaction, whose locals it reads. The staged rows are the rows production's writers leave:
+# events' actors as the event broker stores a session's, session_titles and issue_sessions as their
+# triggers keep them, the plan and run nodes and tuples as workflowstore's writes leave them, by
+# the project's daemon session, and observations under the observations' lock, as the intake's
+# writes leave them with legion_current kept by its trigger.
+st_stage_legion_inputs() {
+  st_log "the Legion facts' inputs: every issue's Legion sessions, its shape's workflow tuples and observations, and $admission_blocks admission blocks"
+  # psql reads a \copy's file name as written, so the shape goes into a schema of the stage's own
+  # first, which the transaction below takes it from and drops.
+  st_admin_psql -c "alter database \"$database\" with allow_connections true" ||
+    st_die "could not open the fixture $database"
+  st_psql "$db_admin" -1 -c 'create schema short_transactions_stage' \
+    -c 'create table short_transactions_stage.shape (rank int primary key, tuples int not null, observations int not null, plan_versions int not null)' \
+    -c 'create table short_transactions_stage.runs (rank int, ordinal int, kind text, place int, role text, typed boolean, start_commit boolean, failed boolean, end_commit boolean, running boolean, primary key (rank, ordinal))' \
+    -c "\\copy short_transactions_stage.shape from '$st_work/shape-issues.csv' with (format csv)" \
+    -c "\\copy short_transactions_stage.runs from '$st_work/shape-runs.csv' with (format csv)" ||
+    st_die "could not load the shape into $database"
+  st_admin_psql -v db="$database" -v tuples_max="$tuples_max" -v observations_max="$observations_max" \
+    -v admission_blocks="$admission_blocks" <<'SQL' ||
+select current_database() as admin_db \gset
+\connect :"db"
+begin;
+create temporary table stage_figures as
+select :tuples_max::bigint as tuples_max, :observations_max::bigint as observations_max,
+  :admission_blocks::bigint as admission_blocks;
+create temporary table stage_shape as select * from short_transactions_stage.shape;
+create temporary table stage_runs as select * from short_transactions_stage.runs;
+drop schema short_transactions_stage cascade;
+create unique index on stage_shape (rank);
+create unique index on stage_runs (rank, ordinal);
+select date_trunc('second', max(created_at)) as newest from events \gset
+-- Each issue's life runs from its creation to its close, or to the fixture's newest event, and its
+-- root is the top of its parent chain, which its `tree` names as a daemon names it.
+create temporary table stage_issues as
+with recursive up (key, at, depth) as (
+  select key, key, 0 from issues
+  union all
+  select up.key, p.key, up.depth + 1
+  from up join issues i on i.key = up.at join issues p on p.key = i.parent_key
+  where up.depth < 64
+), roots as (
+  select distinct on (key) key, at as root from up order by key, depth desc
+)
+select i.key, i.project_key, i.created_at, i.closed_at, r.root,
+  greatest(coalesce(i.closed_at, :'newest'::timestamptz), i.created_at + interval '1 hour') as life_end,
+  (row_number() over (order by md5(i.key), i.key) - 1)::int as rank
+from issues i join roots r using (key);
+create unique index on stage_issues (rank);
+analyze stage_issues;
+do $$
+begin
+  if (select count(*) from stage_issues) <> (select count(*) from stage_shape) then
+    raise exception 'the fixture holds % issues and the shape % ranks', (select count(*) from stage_issues),
+      (select count(*) from stage_shape);
+  end if;
+end $$;
+-- The sessions: each issue's first seed-session pairs by md5 become its Legion roles' sessions,
+-- their events carrying the role's title as an event's actor carries it (actor.origin.session_title).
+create temporary table stage_roles as
+select role, (ordinality - 1)::int as position
+from unnest(array['architect', 'planner', 'implementer', 'tester', 'reviewer', 'merger']) with ordinality as r(role, ordinality);
+create temporary table stage_sessions as
+select p.issue_key, p.session_id as seed_session, r.role,
+  md5('short-transactions legion session ' || p.issue_key || ' ' || r.role)::uuid::text as session_id,
+  'Legion ' || r.role || ' · ' || p.issue_key as title
+from (select issue_key, session_id,
+        (row_number() over (partition by issue_key order by md5(issue_key || ':' || session_id), session_id) - 1)::int as position
+      from issue_sessions where session_id like 'seed-session-%') p
+join stage_roles r on r.position = p.position;
+create index on stage_sessions (issue_key, seed_session);
+analyze stage_sessions;
+update events e
+set actor = jsonb_build_object('kind', 'session', 'id', s.session_id, 'origin', jsonb_build_object('session_title', s.title))
+from stage_sessions s
+where e.issue_key = s.issue_key and e.actor->>'kind' = 'session' and e.actor->>'id' = s.seed_session;
+-- An event's insert records its session's title (events_session_title); a moved event's is
+-- recorded as that trigger leaves it, the title of the session's newest event.
+insert into session_titles (session_id, title, titled_at)
+select s.session_id, s.title, max(e.created_at)
+from stage_sessions s join events e on e.issue_key = s.issue_key and e.actor->>'id' = s.session_id
+group by s.session_id, s.title;
+-- An issue with no seed-session pair gets one event of each role, appended on the issue as the
+-- event broker appends one: the next seq of the issue, which the issue's row then names.
+create temporary table stage_appended as
+select i.key as issue_key, r.role, r.position,
+  md5('short-transactions legion session ' || i.key || ' ' || r.role)::uuid::text as session_id,
+  'Legion ' || r.role || ' · ' || i.key as title,
+  coalesce(x.last_seq, 0) + r.position + 1 as seq,
+  greatest(x.created_at, coalesce(x.last_event_at, x.created_at)) + make_interval(secs => r.position + 1) as at
+from stage_issues i join issues x on x.key = i.key cross join stage_roles r
+where not exists (select 1 from stage_sessions s where s.issue_key = i.key);
+insert into events (issue_key, seq, type, actor, payload, notify, published_at, created_at)
+select issue_key, seq, 'comment.resolved',
+  jsonb_build_object('kind', 'session', 'id', session_id, 'origin', jsonb_build_object('session_title', title)),
+  '{"seeded": true}', false, at, at
+from stage_appended order by issue_key, position;
+update issues x set last_seq = a.seq, last_event_at = a.at, last_event_at_seq = a.seq,
+  updated_at = greatest(x.updated_at, a.at)
+from (select distinct on (issue_key) issue_key, seq, at from stage_appended order by issue_key, position desc) a
+where x.key = a.issue_key;
+insert into stage_sessions (issue_key, seed_session, role, session_id, title)
+select issue_key, null, role, session_id, title from stage_appended;
+-- issue_sessions and the appended events' titles are kept by deferred triggers, run here so the
+-- checks below read them.
+set constraints all immediate;
+-- The workflow: each node and tuple by the project's daemon session, as the steps and plans routes
+-- write them; no event (source_event 0).
+create temporary table stage_daemon as
+select project_key, jsonb_build_object('kind', 'session', 'id', 'legion-daemon:' || project_key) as who
+from (select distinct project_key from stage_issues) p;
+create temporary table stage_plan_writes as
+select i.key, i.project_key, i.rank, s.plan_versions, v.version,
+  md5('short-transactions legion plan ' || i.key)::uuid::text as id,
+  date_trunc('second', i.created_at + (i.life_end - i.created_at) * ((v.version - 0.95) / s.plan_versions)) as at,
+  coalesce((select a.id::text from artifacts a where a.issue_key = i.key and a.is_primary limit 1),
+    md5('short-transactions legion plan document ' || i.key)::uuid::text) as document,
+  '[{"id":"work","steps":' || (array['["planner","implementer","tester","reviewer"]',
+    '["planner","implementer","checker","tester","reviewer"]',
+    '["planner","implementer","checker","tester","reviewer","acceptance:owner"]',
+    '["planner","implementer","checker","reviewer","tester","acceptance:owner"]',
+    '["planner","implementer","checker","tester","reviewer","acceptance:owner"]'])[(v.version - 1) % 5 + 1] || '}]' as tasks
+from stage_issues i join stage_shape s using (rank) cross join generate_series(1, s.plan_versions) v(version)
+where s.plan_versions > 0;
+insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+select 'plan', f.id, 'plan', 'project', 'live',
+  jsonb_build_object('issue', f.key, 'project', f.project_key, 'generation', 1, 'source', 'owner',
+    'artifact_id', f.document, 'version', f.plan_versions,
+    'tasks', (select w.tasks from stage_plan_writes w where w.key = f.key and w.version = f.plan_versions)::jsonb),
+  f.at, d.who, 0
+from stage_plan_writes f join stage_daemon d using (project_key)
+where f.version = 1 order by f.rank;
+insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+select 'plan', w.id, t.kind, t.to_kind, t.to_id, w.at, d.who, 0, true
+from stage_plan_writes w join stage_daemon d using (project_key)
+cross join lateral (values
+  (1, 'issue', 'value', w.key, w.version = 1),
+  (2, 'project', 'value', w.project_key, w.version = 1),
+  (3, 'generation', 'value', '1', w.version = 1),
+  (4, 'source', 'value', 'owner', true),
+  (5, 'artifact_id', 'value', w.document, true),
+  (6, 'version', 'value', w.version::text, true),
+  (7, 'tasks', 'value', w.tasks, true),
+  (8, 'part_of', 'issue', w.key, w.version = 1)
+) t(ordinal, kind, to_kind, to_id, stated)
+where t.stated
+order by w.rank, w.version, t.ordinal;
+create temporary table stage_run_nodes as
+select i.key, i.project_key, i.rank, r.ordinal, r.kind, r.place, r.role, r.typed, r.start_commit, r.failed,
+  r.end_commit, r.running,
+  md5('short-transactions legion run ' || i.key || ' ' || r.ordinal)::uuid::text as id,
+  coalesce(s.session_id, md5('short-transactions legion run session ' || i.key || ' ' || r.ordinal)::uuid::text) as session_id,
+  date_trunc('second', i.created_at + (i.life_end - i.created_at) * ((r.ordinal + 0.1) / c.runs)) as started,
+  date_trunc('second', i.created_at + (i.life_end - i.created_at) * ((r.ordinal + 0.9) / c.runs)) as ended,
+  md5('short-transactions legion handoff ' || i.key || ' ' || r.ordinal)::uuid::text as report,
+  md5('start ' || i.key || ' ' || r.ordinal) || left(md5('start commit ' || i.key || ' ' || r.ordinal), 8) as start_sha,
+  md5('end ' || i.key || ' ' || r.ordinal) || left(md5('end commit ' || i.key || ' ' || r.ordinal), 8) as end_sha
+from stage_runs r join stage_issues i using (rank)
+join (select rank, count(*)::float8 as runs from stage_runs group by rank) c using (rank)
+left join stage_sessions s on s.issue_key = i.key and s.role = r.role;
+insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+select 'step', n.id, 'step', 'project', 'live', jsonb_strip_nulls(jsonb_build_object(
+    'issue', n.key, 'project', n.project_key, 'generation', 1, 'task', 'work', 'kind', n.kind, 'step', n.place,
+    'role', n.role, 'type', case when n.typed then n.role end, 'agent', 'omp', 'session', n.session_id,
+    'model', 'anthropic/claude-opus-4-5', 'started_at', to_char(n.started at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+    'start_commit', case when n.start_commit then n.start_sha end,
+    'set_model', case when not n.running then 'anthropic/claude-opus-4-5' end,
+    'answers', case when not n.running then '[{"model":"anthropic/claude-opus-4-5","calls":12}]'::jsonb end,
+    'result', case when n.running then null when n.failed then 'failed' else 'passed' end,
+    'ended_at', case when not n.running then to_char(n.ended at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') end,
+    'returned_to', case when n.failed then 2 end,
+    'report', case when not n.running then n.report end,
+    'end_commit', case when n.end_commit then n.end_sha end)),
+  n.started, d.who, 0
+from stage_run_nodes n join stage_daemon d using (project_key)
+order by n.rank, n.ordinal;
+insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+select 'step', n.id, t.kind, t.to_kind, t.to_id, t.at, d.who, 0, true
+from stage_run_nodes n join stage_daemon d using (project_key)
+cross join lateral (values
+  (1, 'issue', 'value', n.key, n.started, true),
+  (2, 'project', 'value', n.project_key, n.started, true),
+  (3, 'generation', 'value', '1', n.started, true),
+  (4, 'task', 'value', 'work', n.started, true),
+  (5, 'kind', 'value', n.kind, n.started, true),
+  (6, 'step', 'value', n.place::text, n.started, true),
+  (7, 'role', 'value', n.role, n.started, true),
+  (8, 'type', 'value', n.role, n.started, n.typed),
+  (9, 'agent', 'value', 'omp', n.started, true),
+  (10, 'session', 'value', n.session_id, n.started, true),
+  (11, 'model', 'value', 'anthropic/claude-opus-4-5', n.started, true),
+  (12, 'started_at', 'value', to_char(n.started at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), n.started, true),
+  (13, 'start_commit', 'value', n.start_sha, n.started, n.start_commit),
+  (14, 'part_of', 'issue', n.key, n.started, true),
+  (15, 'set_model', 'value', 'anthropic/claude-opus-4-5', n.ended, not n.running),
+  (16, 'answers', 'value', '[{"model":"anthropic/claude-opus-4-5","calls":12}]', n.ended, not n.running),
+  (17, 'result', 'value', case when n.failed then 'failed' else 'passed' end, n.ended, not n.running),
+  (18, 'ended_at', 'value', to_char(n.ended at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), n.ended, not n.running),
+  (19, 'returned_to', 'value', '2', n.ended, n.failed),
+  (20, 'report', 'value', n.report, n.ended, not n.running),
+  (21, 'end_commit', 'value', n.end_sha, n.ended, n.end_commit),
+  (22, 'reports', 'handoff', n.report, n.ended, not n.running)
+) t(ordinal, kind, to_kind, to_id, at, stated)
+where t.stated
+order by n.rank, n.ordinal, t.ordinal;
+-- The observations, as the seed's Legion history writes an issue's (cmd/dispatch-seed's
+-- legionObservationRows): spread evenly over the issue's life, 94% its roles' claim states, each
+-- role's in turn, and the rest its tree first, then its phase, its slot, its phase again and its
+-- wait in turn, no value one after the same; every 41st row lands before the one ahead of it, as a
+-- daemon whose clock leads Dispatch's writes it. The insert takes the observations' lock first, as
+-- every writer of the table does (legion.ObservationsLockKey).
+do $$ begin perform pg_advisory_xact_lock(6901, 0); end $$;
+insert into legion_observations (project, issue_key, field, value, observed_at)
+select b.project_key, b.key, o.field, o.value, b.at
+from (
+  select i.project_key, i.key, i.rank, i.root, i.closed_at, j.j, s.observations as n, k.others, k.claims,
+    (j.j * k.others + s.observations - 1) / s.observations as before,
+    ((j.j + 1) * k.others + s.observations - 1) / s.observations as through,
+    case when j.j % 41 = 40 then j.j - 1 when j.j % 41 = 39 and j.j + 1 < s.observations then j.j + 1 else j.j end as ord,
+    i.created_at + ((extract(epoch from i.life_end - i.created_at) * 1000000)::numeric * (j.j + 1)
+      / (s.observations + 1))::bigint * interval '1 microsecond' as at
+  from stage_issues i join stage_shape s using (rank)
+  cross join lateral (select s.observations - s.observations * 94 / 100 as others, s.observations * 94 / 100 as claims) k
+  cross join lateral generate_series(0, s.observations - 1) j(j)
+) b
+cross join lateral (
+  select case
+      when b.through = b.before then 'claim.' || (array['architect', 'planner', 'implementer', 'tester', 'reviewer', 'merger'])[c.role + 1]
+      when b.before = 0 then 'tree'
+      when (b.before - 1) % 2 = 0 then 'phase'
+      when (b.before - 1) % 4 = 1 then 'slot'
+      else 'waiting_on'
+    end as field,
+    case
+      when b.through = b.before then to_jsonb(case
+        when c.total > 1 and c.at = c.total - 1 then 'retired'
+        when c.at < 4 then (array['launching', 'shim_connected', 'registered', 'ready'])[c.at + 1]
+        when (c.at - 4) % 2 = 0 then 'working'
+        else 'suspended' end)
+      when b.before = 0 then to_jsonb(b.root)
+      when (b.before - 1) % 2 = 0 then to_jsonb(case
+        when b.closed_at is not null and (b.before - 1) / 2 = b.others / 2 - 1 then 'done'
+        else (array['admitted', 'planning', 'implementing', 'testing', 'reviewing', 'awaiting_person', 'implementing',
+          'testing', 'reviewing', 'accepting', 'merging'])[(b.before - 1) / 2 % 11 + 1] end)
+      when (b.before - 1) % 4 = 1 then case when (b.before - 2) / 4 % 2 = 0 then to_jsonb(b.rank % 6) else 'null'::jsonb end
+      when (b.before - 4) / 4 % 2 = 0 then jsonb_build_object('kind', 'ask',
+        'ask', md5('short-transactions legion wait ' || b.key || ' ' || b.j)::uuid::text,
+        'since', to_char(b.at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'))
+      else 'null'::jsonb
+    end as value
+  from (select claimed.role, (b.j - b.before) - (claimed.role * b.claims + 5) / 6 as at,
+          ((claimed.role + 1) * b.claims + 5) / 6 - (claimed.role * b.claims + 5) / 6 as total
+        from (select case when b.claims = 0 then 0 else (b.j - b.before) * 6 / b.claims end as role) claimed) c
+) o
+order by b.rank, b.ord;
+-- Each project's own observations under the empty issue key: its settings once, at its first
+-- issue's creation, and its share of the admission blocks spread from then to the newest event, each
+-- in the members the intake records, every two in a row apart.
+create temporary table stage_projects as
+select project_key, count(*) as issues, min(created_at) as first_at,
+  coalesce(array_agg(key order by md5(key), key) filter (where closed_at is null), '{}') as open_keys,
+  coalesce(array_agg(key order by md5(key), key) filter (where closed_at is null and root = key), '{}') as roots
+from stage_issues group by project_key;
+create temporary table stage_project_rows as
+with shares as (
+  select project_key, greatest(2, (f.admission_blocks * issues) / (select sum(issues) from stage_projects))::bigint as rows
+  from stage_projects cross join stage_figures f
+)
+select s.project_key, s.rows + case when s.project_key = (select project_key from stage_projects order by issues desc, project_key limit 1)
+  then (select admission_blocks from stage_figures) - (select sum(rows) from shares) else 0 end as rows
+from shares s;
+do $$
+begin
+  if exists (select 1 from stage_project_rows where rows < 2) then
+    raise exception 'the admission blocks give a project fewer than its settings and one block';
+  end if;
+end $$;
+insert into legion_observations (project, issue_key, field, value, observed_at)
+select p.project_key, '', 'settings', '{"admission_cap": 6}', p.first_at
+from stage_projects p order by p.project_key;
+insert into legion_observations (project, issue_key, field, value, observed_at)
+select p.project_key, '', 'admission', jsonb_build_object('cap', 6, 'p0Holders', k.k % 2,
+    'active', (select coalesce(jsonb_agg(p.open_keys[(k.k + x) % cardinality(p.open_keys) + 1] order by x), '[]')
+      from generate_series(0, least(2, cardinality(p.open_keys) - 1)) x),
+    'waiting', (select coalesce(jsonb_agg(p.open_keys[(k.k - k.k / 3 + x) % cardinality(p.open_keys) + 1] order by x), '[]')
+      from generate_series(0, least(4, cardinality(p.open_keys) - 1)) x),
+    'trees', to_jsonb(p.roots[1:20])),
+  p.first_at + (:'newest'::timestamptz - p.first_at) * (k.k::float8 / r.rows)
+from stage_projects p join stage_project_rows r using (project_key)
+cross join lateral generate_series(1, r.rows - 1) k(k)
+order by p.project_key, k.k;
+insert into legion_reads (project, read_at, ok, error, bytes, kind, reason, recorded_at)
+select project_key, :'newest'::timestamptz, true, null, 0, 'read', null, :'newest'::timestamptz
+from stage_projects order by project_key;
+-- Every issue carries a Legion session's event, holds its shape's counts, and an issue reaches each
+-- of the two largest figures, or nothing stands.
+do $$
+declare
+  f stage_figures%rowtype;
+  missing bigint;
+  wrong bigint;
+  most bigint;
+begin
+  select * into f from stage_figures;
+  select count(*) into missing from stage_issues i where not exists (
+    select 1 from issue_sessions s join session_titles t on t.session_id = s.session_id
+    where s.issue_key = i.key and t.title like 'Legion % · ' || i.key);
+  if missing > 0 then
+    raise exception '% issues carry no Legion session''s event', missing;
+  end if;
+  with nodes as (select from_kind, from_id, to_id as key from workflow_tuples where kind = 'part_of' and to_kind = 'issue'),
+  held as (select n.key, count(*) as tuples from workflow_tuples t join nodes n using (from_kind, from_id) group by n.key)
+  select count(*) filter (where coalesce(h.tuples, 0) <> s.tuples), max(h.tuples) into wrong, most
+  from stage_issues i join stage_shape s using (rank) left join held h on h.key = i.key;
+  if wrong > 0 then
+    raise exception '% issues hold other workflow tuples than their shape gives', wrong;
+  end if;
+  if coalesce(most, 0) < f.tuples_max then
+    raise exception 'no issue reaches % workflow tuples: the most is %', f.tuples_max, most;
+  end if;
+  with held as (select issue_key as key, count(*) as observations from legion_observations where issue_key <> '' group by 1)
+  select count(*) filter (where coalesce(h.observations, 0) <> s.observations), max(h.observations) into wrong, most
+  from stage_issues i join stage_shape s using (rank) left join held h on h.key = i.key;
+  if wrong > 0 then
+    raise exception '% issues hold other observations than their shape gives', wrong;
+  end if;
+  if coalesce(most, 0) < f.observations_max then
+    raise exception 'no issue reaches % observations: the most is %', f.observations_max, most;
+  end if;
+  if (select count(*) from legion_observations where issue_key = '') <> f.admission_blocks then
+    raise exception 'the projects hold % observations under the empty key, not %',
+      (select count(*) from legion_observations where issue_key = ''), f.admission_blocks;
+  end if;
+end $$;
+commit;
+\echo == the staged inputs: rows by table
+select (select count(*) from session_titles where title like 'Legion %') as legion_sessions,
+  (select count(*) from issue_sessions) as issue_sessions, (select count(*) from events) as events,
+  (select count(*) from workflow_nodes where kind = 'plan') as plan_nodes,
+  (select count(*) from workflow_nodes where kind = 'step') as step_nodes,
+  (select count(*) from workflow_tuples) as workflow_tuples,
+  (select count(*) from legion_observations) as observations,
+  (select count(*) from legion_current) as legion_current, (select count(*) from legion_reads) as legion_reads;
+vacuum (analyze) events;
+vacuum (analyze) issues;
+vacuum (analyze) issue_sessions;
+vacuum (analyze) session_titles;
+vacuum (analyze) workflow_nodes;
+vacuum (analyze) workflow_tuples;
+vacuum (analyze) legion_observations;
+vacuum (analyze) legion_current;
+vacuum (analyze) legion_reads;
+-- PostgreSQL refuses to disallow connections to the database the session is connected to.
+\connect :"admin_db"
+alter database :"db" with allow_connections false;
+SQL
+    st_die "could not stage the Legion facts' inputs in $database"
+}
+
+# st_staged_facts_written: the head's consumer, serving the copy st_conninfo names, has recorded
+# every project with an observation as read whole by this build, and every issue has its row.
+st_staged_facts_written() {
+  [[ "$(st_psql "$st_conninfo" -tA -v commit="$commit" <<'SQL'
+select not exists (select 1 from issues i where not exists (select 1 from issue_facts f where f.issue_key = i.key))
+  and not exists (select 1 from projects p
+    where exists (select 1 from legion_observations o where o.project = p.key)
+      and not exists (select 1 from issue_facts_computed c where c.project_key = p.key and c.computed_build = :'commit'))
+SQL
+  )" == t ]]
+}
+
+# st_stage_legion_rows: st_stage_legion_facts' last part, whose locals it reads: the head's
+# consumer computes every row on a copy of the fixture, the rows it wrote come into the fixture as
+# it stored them, and the stage prints what the fixture holds.
+st_stage_legion_rows() {
+  local copy="${database}_legion_facts" copy_admin table columns theirs started listening finished copies=()
+  st_log "the head's server serves a copy of the fixture, $copy, until its Legion facts consumer has written every row (logs/legion-facts-server.log)"
+  st_create_database "$copy" "$database"
+  run_database_url_env copy_admin "$st_admin_env" "$copy" "this recipe copies the fixture there for the head's consumer" ||
+    st_refuse "$copy_admin"
+  # Only a superuser creates either, and the head's migrations take both as given (the drive's own
+  # copies get them the same way).
+  st_psql "$copy_admin" -c 'create extension if not exists pg_textsearch' -c 'create extension if not exists pg_prewarm' ||
+    st_die "could not create pg_textsearch and pg_prewarm in $copy"
+  st_start_stub "$loadgen" "$stub_port"
+  run_database_url_env st_conninfo "$st_app_env" "$copy" "the head's server computes the Legion facts there" ||
+    st_refuse "$st_conninfo"
+  st_server_inputs "$commit" "$binary" "$stub_port" "$listen_limit"
+  st_log_names["baseline-server"]="legion-facts-server.log"
+  started="$(st_now_us)"
+  baseline_start
+  listening="$(st_now_us)"
+  st_check_commit "$commit"
+  st_wait_for "$facts_limit" "the head's Legion facts consumer's row of every issue" st_staged_facts_written
+  finished="$(st_now_us)"
+  st_log "the consumer's rows stand: the server listened $(((listening - started) / 1000000)) s after its start, and every row stood $(((finished - listening) / 1000000)) s after it listened (read every 10 s); its passes:"
+  grep -F 'Legion facts pass' "$baseline_log" >"$st_out/logs/legion-facts-passes.log" ||
+    st_die "the server's log holds no Legion facts pass line"
+  awk 'NR <= 20' "$st_out/logs/legion-facts-passes.log"
+  st_log "$(wc -l <"$st_out/logs/legion-facts-passes.log") pass lines in all (logs/legion-facts-passes.log)"
+  baseline_stop_server
+  st_stop_pid "$st_stub_pid"
+  st_stub_pid=""
+  st_psql "$copy_admin" -c 'select project_key, computed_at, computed_rows, computed_build from issue_facts_computed order by 1' ||
+    st_die "could not read the consumer's whole-read records"
+  # The rows come into the fixture as the consumer stored them, column for column, with no trigger
+  # run: production's change log has drained the changes they logged, as the staged inputs' have.
+  for table in issue_facts issue_facts_computed issue_filings; do
+    columns="$(st_psql "$copy_admin" -tA -v table="$table" <<<"select string_agg(quote_ident(column_name), ',' order by ordinal_position) from information_schema.columns where table_schema = 'public' and table_name = :'table' and is_generated = 'NEVER'")" ||
+      st_die "could not read the columns of $table in $copy"
+    theirs="$(st_psql "$db_admin" -tA -v table="$table" <<<"select string_agg(quote_ident(column_name), ',' order by ordinal_position) from information_schema.columns where table_schema = 'public' and table_name = :'table' and is_generated = 'NEVER'")" ||
+      st_die "could not read the columns of $table in $database"
+    [[ "$columns" == "$theirs" ]] ||
+      st_die "$table's columns in the migrated copy ($columns) are not the fixture's ($theirs): its rows cannot come across as stored"
+    st_psql "$copy_admin" -c "\\copy (select $columns from $table) to '$st_work/$table.csv' with (format csv)" ||
+      st_die "could not read $table out of $copy"
+    copies+=(-c "\\copy $table ($columns) from '$st_work/$table.csv' with (format csv)")
+  done
+  st_admin_psql -c "alter database \"$database\" with allow_connections true" ||
+    st_die "could not open the fixture $database"
+  st_psql "$db_admin" -1 -c 'set local session_replication_role = replica' "${copies[@]}" ||
+    st_die "could not copy the consumer's rows into $database"
+  st_admin_psql -v db="$database" <<'SQL' ||
+select current_database() as admin_db \gset
+\connect :"db"
+vacuum (analyze) issue_facts;
+vacuum (analyze) issue_facts_computed;
+vacuum (analyze) issue_filings;
+\echo == the staged Legion facts per project: Legion issues, facts rows, workflow tuples per issue that holds any, observations per issue
+with nodes as (select from_kind, from_id, to_id as key from workflow_tuples where kind = 'part_of' and to_kind = 'issue'),
+tuples as (select n.key, count(*) as n from workflow_tuples t join nodes n using (from_kind, from_id) group by n.key),
+observed as (select issue_key as key, count(*) as n from legion_observations where issue_key <> '' group by 1),
+legion as (select distinct s.issue_key as key from issue_sessions s join session_titles t on t.session_id = s.session_id
+  where t.title like 'Legion % · ' || s.issue_key),
+per as (select i.project_key as project, (l.key is not null) as legion, (f.issue_key is not null) as facts,
+    coalesce(t.n, 0) as tuples, coalesce(o.n, 0) as observations
+  from issues i left join legion l on l.key = i.key left join issue_facts f on f.issue_key = i.key
+  left join tuples t on t.key = i.key left join observed o on o.key = i.key)
+select coalesce(project, 'total') as project, count(*) as issues, count(*) filter (where legion) as legion_issues,
+  count(*) filter (where facts) as facts_rows, sum(tuples) as workflow_tuples,
+  count(*) filter (where tuples > 0) as holding_tuples, round(avg(tuples) filter (where tuples > 0), 1) as tuples_mean,
+  percentile_disc(0.5) within group (order by tuples) filter (where tuples > 0) as tuples_p50,
+  percentile_disc(0.99) within group (order by tuples) filter (where tuples > 0) as tuples_p99,
+  max(tuples) as tuples_max, sum(observations) as observations,
+  round(avg(observations), 1) as observations_mean,
+  percentile_disc(0.5) within group (order by observations) as observations_p50,
+  percentile_disc(0.99) within group (order by observations) as observations_p99,
+  max(observations) as observations_max
+from per group by rollup (project) order by project nulls last;
+\echo == the projects' own observations (the admission key '')
+select coalesce(project, 'total') as project, count(*) filter (where field = 'admission') as admission_blocks,
+  count(*) filter (where field = 'settings') as settings
+from legion_observations where issue_key = '' group by rollup (project) order by project nulls last;
+\echo == the largest issues
+with nodes as (select from_kind, from_id, to_id as key from workflow_tuples where kind = 'part_of' and to_kind = 'issue'),
+tuples as (select n.key, count(*) as n, count(distinct n.from_id) as nodes from workflow_tuples t join nodes n using (from_kind, from_id) group by n.key),
+observed as (select issue_key as key, count(*) as n from legion_observations where issue_key <> '' group by 1)
+select 'most workflow tuples' as largest, t.key, t.n as workflow_tuples, t.nodes, o.n as observations
+from tuples t left join observed o using (key) where t.n = (select max(n) from tuples)
+union all
+select 'most observations', o.key, t.n, t.nodes, o.n
+from observed o left join tuples t using (key) where o.n = (select max(n) from observed);
+\echo == rows by table
+select (select count(*) from issue_facts) as issue_facts, (select count(*) from issue_facts_computed) as issue_facts_computed,
+  (select count(*) from issue_filings) as issue_filings, (select count(*) from workflow_nodes) as workflow_nodes,
+  (select count(*) from workflow_tuples) as workflow_tuples, (select count(*) from legion_observations) as legion_observations,
+  (select count(*) from legion_current) as legion_current, (select count(*) from legion_reads) as legion_reads,
+  (select count(*) from legion_event_parts) as legion_event_parts, (select count(*) from issue_sessions) as issue_sessions,
+  (select count(*) from session_titles where title like 'Legion %') as legion_session_titles,
+  (select count(*) from events) as events, (select count(*) from artifacts) as artifacts,
+  (select count(*) from artifact_versions) as artifact_versions;
+do $$
+begin
+  if exists (select 1 from issues i where not exists (select 1 from issue_facts f where f.issue_key = i.key)) then
+    raise exception 'an issue has no facts row in the fixture';
+  end if;
+end $$;
+-- PostgreSQL refuses to disallow connections to the database the session is connected to.
+\connect :"admin_db"
+alter database :"db" with allow_connections false;
+SQL
+    st_die "could not bring the consumer's rows into $database"
+  st_drop_database "$copy"
+}
+
 # --- drive -----------------------------------------------------------------------------------------
 
 # st_meaning_catalog_wrapper TEST_BINARY SCRIPT LIST_LOG: where TEST_BINARY, the api package's
@@ -2516,7 +3259,7 @@ st_drive() {
   local listen_limit=3600 fill_limit=3600 lock_wait_limit=14400 keep="" natsd="" listener="" oidc_issuer="" buckets=""
   local lock_waits=drives lock_wait_limit_given="" site_times="" diagnostic="" witness_sites="" meaning_only=""
   local min_ms_per_block=0.687 min_blocks=1000 main_binary="" main_commit="" server_repo=""
-  local stub_loadgen="" stub_loadgen_commit=""
+  local stub_loadgen="" stub_loadgen_commit="" top_issue_args=()
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --admin-dsn-env) admin_env=${2:-}; st_value "$1" "$admin_env"; shift 2 ;;
@@ -2559,6 +3302,8 @@ st_drive() {
       --main-server-commit) main_commit=${2:-}; st_value "$1" "$main_commit"; shift 2 ;;
       --stub-loadgen-binary) stub_loadgen=${2:-}; st_value "$1" "$stub_loadgen"; shift 2 ;;
       --stub-loadgen-commit) stub_loadgen_commit=${2:-}; st_value "$1" "$stub_loadgen_commit"; shift 2 ;;
+      --top-issue-per-hour) st_value "$1" "${2:-}"; top_issue_args+=(--per-hour "$2"); shift 2 ;;
+      --top-issue-shares) st_value "$1" "${2:-}"; top_issue_args+=(--shares "$2"); shift 2 ;;
       --keep-database) keep=1; shift ;;
       *) st_refuse "drive does not take $1" ;;
     esac
@@ -2659,6 +3404,17 @@ st_drive() {
     st_refuse "$fixture_json records no query_vectors_sha256: make the fixture again with this recipe"
   [[ "$database" != "$fixture" ]] || st_refuse "--database must name the run's own copy, not the fixture $fixture"
   st_fixture_files "$fixture_dir" "$loadgen"
+  # A fixture stage-legion-facts staged names its top issues, which the measured window reads at
+  # production's top issue's rate and routes (short-transactions.ts top-issue-drive); its figures
+  # are judged here, before the copy.
+  if [[ -f "$fixture_dir/top-issue.json" ]]; then
+    local top_issue_line
+    top_issue_line="$(bun "$st_ts" top-issue-drive --record "$fixture_dir/top-issue.json" "${top_issue_args[@]}" --describe yes)" ||
+      exit $?
+    st_log "$top_issue_line"
+  elif [[ ${#top_issue_args[@]} -gt 0 ]]; then
+    st_refuse "--top-issue-per-hour and --top-issue-shares read a fixture's top-issue.json, which $fixture_dir holds none of"
+  fi
   stats_database="${database}_stats"
   [[ "${#stats_database}" -le 63 ]] || st_refuse "--database is too long to name its statistics database"
 
@@ -3264,6 +4020,14 @@ st_drive_window() {
   load_ready_us="$(<"$st_work/load.ready")"
   [[ "$load_ready_us" =~ ^[0-9]+$ ]] || st_die "the measured load's ready file holds no start: '$load_ready_us'"
   load_span_end_us=$((load_ready_us + duration_s * 1000000))
+  # The top-issue drive reads the staged top issues for as long as the measured load runs.
+  if [[ -f "$fixture_dir/top-issue.json" ]]; then
+    st_log "the top-issue drive starts under the measured load (logs/top-issue-drive.log, top-issue-drive.json)"
+    ST_AGENT_TOKEN="$baseline_token" bun "$st_ts" top-issue-drive --url "$baseline_url" --token-env ST_AGENT_TOKEN \
+      --record "$fixture_dir/top-issue.json" "${top_issue_args[@]}" --until "$st_work/top-issue.done" \
+      --out "$st_out/top-issue-drive.json" >"$st_out/logs/top-issue-drive.log" 2>&1 &
+    st_top_issue_pid=$!
+  fi
   st_log "the load span ends at $(date -u -d "@$((load_span_end_us / 1000000))" +%Y-%m-%dT%H:%M:%SZ), where pg_stat_statements and shared_buffers are read while the load goes on (statements-load-span-end.json, cache-state-load-span-end.json)"
   if [[ "$(bun "$st_ts" get --file "$st_out/storage-gate.json" --key verdict)" == unproven ]]; then
     # Too few blocks in the cold phase: the load span's first five minutes may refuse faster
@@ -3322,6 +4086,16 @@ st_drive_window() {
   wait "$st_load_pid" || load_status=$?
   st_load_pid=""
   [[ "$load_status" -eq 0 ]] || st_die "the measured window's load failed: $(tail -n 5 "$st_out/logs/load-measured.log")"
+  if [[ -n "$st_top_issue_pid" ]]; then
+    : >"$st_work/top-issue.done"
+    local top_issue_status=0
+    wait "$st_top_issue_pid" || top_issue_status=$?
+    st_top_issue_pid=""
+    # A read answered other than 200 is the drive's record, not the drive's failure: the analysis
+    # judges the transactions the reads held.
+    [[ "$top_issue_status" -eq 0 ]] ||
+      st_log "the top-issue drive exited $top_issue_status: $(tail -n 3 "$st_out/logs/top-issue-drive.log")"
+  fi
   st_statements "$stats_conninfo" "$database" "$st_out/statements-measured-end.json"
   st_cache_state "$admin_conninfo" measured-end
   st_stop_pid "$st_listener_pid"
@@ -4200,6 +4974,7 @@ case "$st_command" in
   restore) st_restore "$@" ;;
   stage-meaning-graph) st_stage_meaning_graph "$@" ;;
   stage-author-nodes) st_stage_author_nodes "$@" ;;
+  stage-legion-facts) st_stage_legion_facts "$@" ;;
   drive) st_drive "$@" ;;
   cold-case) st_cold_case "$@" ;;
   analyze) st_analyze "$@" ;;
