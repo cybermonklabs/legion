@@ -226,16 +226,32 @@ private theorem cycleTickDrain (s : NativeDrain.State) (f t : TimedFleet.State) 
   | mk control rows =>
     rfl
 
+private theorem cycleLimits (merge : OpaqueMerge.State) (k p : Nat) :
+    (cycleState merge k p).native.limits = some {} := by cases p <;> rfl
+
+private theorem cycleNoPendingRelease (merge : OpaqueMerge.State) (k p : Nat) :
+    (cycleState merge k p).native.pendingRelease = none := by cases p <;> rfl
+
+private theorem stableAfterFleet {s : RuleRunner.NativeState} {f t : TimedFleet.State}
+    (configured : s.limits.isSome = true) (noRelease : s.pendingRelease = none)
+    (meters : NativeTiming.meters f s.spent t.now = s.spent) : s.afterFleet f t = s := by
+  simp only [RuleRunner.NativeState.afterFleet, configured, ite_true, meters, noRelease, Option.bind] <;> rfl
+
+private theorem tickKeepsNative {s : RuleRunner.NativeState} {f t : TimedFleet.State} {limits : Limits}
+    (cfg : s.limits = some limits) (base : s.afterFleet f t = s) :
+    s.captureFleet f .tick t = s := by
+  simp only [RuleRunner.NativeState.captureFleet, base, cfg, Option.isSome, ite_true,
+    RuleRunner.NativeState.captureWorkerEndTick, RuleRunner.NativeState.captureReleasePendingTick,
+    RuleRunner.NativeState.captureReleaseDebtTick, NativeChoice.observesFleet, Bool.and_false,
+    ite_false, cycleTickDrain, NativeDuties.State.captureFleet] <;> rfl
+
 private theorem cycleTickNative (merge : OpaqueMerge.State) (k : Nat) :
     let s := cycleState merge k 2
     let f := { s.fleet with now := s.fleet.now + 1 }
-    s.native.captureFleet s.fleet .tick f = s.native := by
-  dsimp only
-  simp only [RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet,
-    RuleRunner.NativeState.captureWorkerEndTick, RuleRunner.NativeState.captureReleasePendingTick,
-    RuleRunner.NativeState.captureReleaseDebtTick, NativeChoice.observesFleet, Bool.and_false,
-    cycleMeterStill, cycleTickDrain]
-  rfl
+    s.native.captureFleet s.fleet .tick f = s.native :=
+  tickKeepsNative (cycleLimits merge k 2)
+    (stableAfterFleet (congrArg Option.isSome (cycleLimits merge k 2)) (cycleNoPendingRelease merge k 2)
+      (cycleMeterStill merge k 2 _))
 
 private theorem reconnectForCycle {s : RuleRunner.State} {cursor : GapControls.Cursor}
     (found : s.gap = some cursor) (unattached : s.modeIssue = none) (down : cursor.connected = false) :
@@ -250,13 +266,13 @@ private theorem cycleRepairNative (merge : OpaqueMerge.State) (k p : Nat) {e}
     (repair : e = .disconnect ∨ ∃ mark, e = .reconnect mark) :
     let s := cycleState merge k p
     s.native.captureGap s.fleet e s.fleet = s.native := by
-  dsimp only
-  have cfg : (cycleState merge k p).native.limits = some {} := by
-    cases p <;> rfl
+  let s := cycleState merge k p
+  have cfg := cycleLimits merge k p
+  have base : s.native.afterFleet s.fleet s.fleet = s.native :=
+    stableAfterFleet (congrArg Option.isSome cfg) (cycleNoPendingRelease merge k p) (cycleMeterStill merge k p _)
   rcases repair with rfl | ⟨_, rfl⟩ <;>
-    simp only [RuleRunner.NativeState.captureGap, cfg, RuleRunner.NativeState.afterFleet,
-      Option.isSome, ite_true, cycleMeterStill] <;>
-    cases p <;> rfl
+    change (cycleState merge k p).native.captureGap _ _ _ = _ <;>
+    simp only [RuleRunner.NativeState.captureGap, cfg, base]
 
 private theorem cycleValid (merge : OpaqueMerge.State) (k p : Nat) (within : p < 5) :
     RuleRunner.Step Original (cycleState merge k p) (cycleOwner p) (cycleEvent merge k p)
@@ -598,14 +614,18 @@ private theorem tailNoWorkerEdge (merge : OpaqueMerge.State) (n id : Nat) (key :
   obtain ⟨online, up⟩ := trackedWorkerUsesJointWindow tracks cfg move
   have root : key.issue = 0 := by
     cases move
-    rename_i actual step keeps parent native drain
+    have native : ∃ t, Original.permitsNativeGap (TailState merge n) (.fleet (.worker key id)) t :=
+      ⟨_, by assumption⟩
+    obtain ⟨t, permits⟩ := native
     have owned : RuleRunner.nativeDeciderOwns (TailState merge n).native.drain (TailState merge n).fleet key := by
       have full : Original.allowsNormal (TailState merge n).native ∧
           Original.permitsCompetingStart (TailState merge n) ∧
           Original.permitsEpoch (TailState merge n).fleet key ∧
           (RuleRunner.nativeDeciderOwns (TailState merge n).native.drain (TailState merge n).fleet key ∨
-            Original.authorsForeignStart = true) ∧ _ := by
-        simpa only [RuleRunner.Rules.permitsNativeGap, RuleRunner.Rules.permitsNativeFleet, cfg] using native
+            Original.authorsForeignStart = true) ∧
+          (RuleRunner.currentWorkerAuthorization (TailState merge n).native.drain (TailState merge n).fleet key id ∨
+            Original.fleet = .startsUnrequestedWorker) := by
+        simpa only [RuleRunner.Rules.permitsNativeGap, RuleRunner.Rules.permitsNativeFleet, cfg] using permits
       rcases full.2.2.2.1 with owned | fault
       · exact owned
       · cases fault
@@ -671,7 +691,7 @@ private theorem workerTailNoAdmission (merge : OpaqueMerge.State) (n : Nat) {p e
     · cases refused
     · have equal : workerRow = row := Option.some.inj found.symm |>.symm
       subst row
-      exact bad rfl
+      rcases bad with bad | bad | bad | bad | bad <;> first | exact bad rfl | cases bad
 
 private theorem workerTailNoEngine (merge : OpaqueMerge.State) (n : Nat) {p e t}
     (tag : WorkerServiceTag (.base (.engine e)))
@@ -680,7 +700,7 @@ private theorem workerTailNoEngine (merge : OpaqueMerge.State) (n : Nat) {p e t}
   case engine =>
     cases ‹Move _ _ _ _› <;> try solve | simp at tag
     case wakePersonWait => cases (by assumption : (world (TailState merge n)).daemon.personWaits _ = some _)
-    case nudgeArchitect => exact tailNoLive merge n _ (by decide) (by assumption)
+    case nudgeArchitect => exact tailNoLive merge n _ (phase := .running) (by decide) (by assumption)
     case commitAsk => cases (by assumption : (world (TailState merge n)).agents.personAskIntents _ = some _)
   case overdueChild | reportRepeatedFailure =>
     have parent := ‹ParentDutyKey.current _ _›.1
@@ -747,6 +767,7 @@ private theorem workerTailNoTimedHandler (merge : OpaqueMerge.State) (n : Nat) {
       cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
     cases ‹GapControls.Step _ _ _ _ _›
     assumption
+  generalize next.fleet = after at timedMove
   cases timedMove <;> try solve | simp [WorkerServiceTag, DaemonHandler, DispatchHandler] at tag
   case base =>
     cases ‹Fleet.Step _ _ _ _› <;> try solve | simp [WorkerServiceTag, DaemonHandler, DispatchHandler] at tag
@@ -914,14 +935,14 @@ private theorem settledWorkerNativeNeeds (merge : OpaqueMerge.State) {p label}
     subst label
     cases move
     cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _›
-    exact tailNoLive merge n id (by decide) (by assumption)
+    exact tailNoLive merge n id (phase := .running) (by decide) (by assumption)
   | workerExhaust id =>
     apply noRecurringWorkerService merge
     intro n label next chosen move
     subst label
     cases move
     cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _›
-    exact tailNoLive merge n id (by decide) (by assumption)
+    exact tailNoLive merge n id (phase := .running) (by decide) (by assumption)
   | silent owed attempt =>
     apply noRecurringWorkerService merge
     intro n label next chosen move
@@ -967,7 +988,7 @@ private theorem settledWorkerNativeNeeds (merge : OpaqueMerge.State) {p label}
     rintro n _ next ⟨owed, rfl⟩ move
     cases move
     cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›
-    exact tailNoLive merge n attempt (by decide) (by assumption)
+    exact tailNoLive merge n attempt (phase := .running) (by decide) (by assumption)
   | finalized key outcome =>
     apply noRecurringWorkerService merge
     rintro n _ next ⟨owed, rfl⟩ move
@@ -1105,10 +1126,14 @@ theorem settledWorkerTailTemporal (merge : OpaqueMerge.State) : Temporal (settle
 
 private theorem settledWorkerReleaseCarry (merge : OpaqueMerge.State) : (settledWorkerPrefix merge).ReleaseCarry := by
   intro n within episode active waiting
-  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | rest
-    <;> try omega <;> cases active
-  · exact Or.inl ⟨18, Nat.le_refl _, by decide, rfl, rfl⟩
-  · cases waiting
+  have cut : n = 18 ∨ n = 19 := by
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | rest
+    all_goals first | exact Or.inl rfl | exact Or.inr rfl | omega | cases active
+  rcases cut with rfl | rfl
+  · cases active
+    exact Or.inl ⟨18, Nat.le_refl _, by decide, rfl, rfl⟩
+  · cases active
+    cases waiting
 
 theorem settledWorkerTemporal (merge : OpaqueMerge.State) : Temporal (settledWorkerRun merge) :=
   (settledWorkerPrefix merge).temporalJoin (settledWorkerTail merge) rfl rfl rfl
