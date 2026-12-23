@@ -282,10 +282,7 @@ func narrowedGitHubContract(t *testing.T) int {
 
 func slotGhReasons(t *testing.T, g *rig, loc runtime.Locator, slot claim.Role) runtime.DriftReasons {
 	t.Helper()
-	name := roleVolume(claim.SlotVolumeGH, slot)
-	return slices.DeleteFunc(driftReasonsOf(t, g, g.r, loc), func(reason runtime.DriftReason) bool {
-		return !strings.Contains(reason.Text, name)
-	})
+	return ghReasonsOf(driftReasonsOf(t, g, g.r, loc), slot)
 }
 
 func TestANarrowedPodMissingItsReviewAppsOwnerOpensAnUpdateRound(t *testing.T) {
@@ -338,9 +335,7 @@ func TestANarrowedPodMissingItsReviewAppsOwnerOpensAnUpdateRound(t *testing.T) {
 			if err != nil {
 				t.Fatalf("IssuePodDrift of the implementer: %v", err)
 			}
-			if named := slices.DeleteFunc(implementer, func(reason runtime.DriftReason) bool {
-				return !strings.Contains(reason.Text, roleVolume(claim.SlotVolumeGH, claim.RoleImplementer))
-			}); len(named) != 0 {
+			if named := ghReasonsOf(implementer, claim.RoleImplementer); len(named) != 0 {
 				t.Errorf("the implementer's gh drift = %+v, want none for an owner its App cannot mint", named)
 			}
 
@@ -421,17 +416,9 @@ func TestTheWalksDriftReadOfANarrowedPodWaitsOnNoSecretRead(t *testing.T) {
 			landed := make(chan struct{}, 8)
 			reading := runtime.WithStoredReads(g.ctx, func() { landed <- struct{}{} })
 			walkRead := func() (runtime.DriftReasons, error) {
-				type answer struct {
-					reasons runtime.DriftReasons
-					err     error
-				}
-				done := make(chan answer, 1)
-				go func() {
-					reasons, err := g.r.PodDrift(reading, runtime.Known{Claim: loc.Claim, Locator: &loc})
-					done <- answer{reasons, err}
-				}()
-				got := testwait.Receive(t, "the walk's drift read of the narrowed pod to answer", done)
-				return got.reasons, got.err
+				return awaitDrift(t, func() (runtime.DriftReasons, error) {
+					return g.r.PodDrift(reading, runtime.Known{Claim: loc.Claim, Locator: &loc})
+				})
 			}
 
 			if _, err := walkRead(); !errors.Is(err, runtime.ErrReadPending) {
@@ -455,9 +442,7 @@ func TestTheWalksDriftReadOfANarrowedPodWaitsOnNoSecretRead(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the walk's drift read after the tester's Secret read landed: %v", err)
 			}
-			named := slices.DeleteFunc(got, func(reason runtime.DriftReason) bool {
-				return !strings.Contains(reason.Text, roleVolume(claim.SlotVolumeGH, claim.RoleTester))
-			})
+			named := ghReasonsOf(got, claim.RoleTester)
 			if !slices.Equal(named, want) {
 				t.Fatalf("the walk's drift read of the tester's slot = %+v, want the synchronous read's %+v", named, want)
 			}
@@ -577,9 +562,15 @@ func TestOwnerDriftReportsFailureToReadTheCurrentSlotsPlanRole(t *testing.T) {
 }
 
 // walkDrift is IssuePodDrift of the rig's issue pod podUID for roles under reading, a reading that
-// waits on no read of the API server (runtime.WithStoredReads): a read that waits fails the test
-// by name.
+// waits on no read of the API server (runtime.WithStoredReads).
 func walkDrift(t *testing.T, g *rig, reading context.Context, podUID string, roles ...claim.Role) (runtime.DriftReasons, error) {
+	t.Helper()
+	return awaitDrift(t, func() (runtime.DriftReasons, error) { return g.r.IssuePodDrift(reading, testTree, podUID, roles) })
+}
+
+// awaitDrift runs read on a goroutine of its own, so a read that waits fails the test by name
+// rather than hanging it.
+func awaitDrift(t *testing.T, read func() (runtime.DriftReasons, error)) (runtime.DriftReasons, error) {
 	t.Helper()
 	type answer struct {
 		reasons runtime.DriftReasons
@@ -587,7 +578,7 @@ func walkDrift(t *testing.T, g *rig, reading context.Context, podUID string, rol
 	}
 	done := make(chan answer, 1)
 	go func() {
-		reasons, err := g.r.IssuePodDrift(reading, testTree, podUID, roles)
+		reasons, err := read()
 		done <- answer{reasons, err}
 	}()
 	got := testwait.Receive(t, "the walk's drift read to answer", done)

@@ -388,9 +388,11 @@ type storedReadsKey struct{}
 
 // WithStoredReads marks ctx as a reading that waits on no read of the cluster's API server: the
 // pod-update walk's, which decides every issue after the one it reads. A runtime answers such a
-// reading from what it holds, starts a read it lacks off the caller's path, and answers
-// ErrReadPending until that read has landed. landed, where it is not nil, is called once such a
-// read lands that answers what was pending, so the caller can read again then.
+// reading from the last answer it holds and starts the next read off the caller's path where none
+// is in flight, so a held answer is refreshed for a later reading; where it holds no answer yet it
+// answers ErrReadPending until that first read has landed. landed, where it is not nil, is called
+// once such a first read lands, so the caller can read again then; a refresh of a held answer
+// calls nothing.
 func WithStoredReads(ctx context.Context, landed func()) context.Context {
 	if landed == nil {
 		landed = func() {}
