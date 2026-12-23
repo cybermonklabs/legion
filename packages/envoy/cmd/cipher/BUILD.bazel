@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 
+# gazelle:build_tags cipher_test_backoff
+# gazelle:build_tags cipher_test_time_unit
 # gazelle:build_tags moto
 # gazelle:build_tags onepasswordlive
 # gazelle:exclude modules_test.go
@@ -37,6 +39,7 @@ go_library(
     srcs = [
         "airlock.go",
         "answer_words.go",
+        "backoff_test_hook.go",
         "chain.go",
         "children.go",
         "client.go",
@@ -71,6 +74,7 @@ go_library(
         "proxy_trust_read_unix.go",
         "register.go",
         "removed_github_flags.go",
+        "renew_test_unit.go",
         "result_grant.go",
         "secret.go",
         "secret_core_linux.go",
@@ -254,7 +258,6 @@ go_binary(
 # keep
 go_binary(
     name = "cipher_test_backoff",
-    srcs = ["backoff_test_hook.go"],
     embed = [":cipher_lib"],
     gotags = ["cipher_test_backoff"],
 )
@@ -269,7 +272,6 @@ go_binary(
 # keep
 go_binary(
     name = "cipher_test_time_unit",
-    srcs = ["renew_test_unit.go"],
     embed = [":cipher_lib"],
     gotags = ["cipher_test_time_unit"],
     visibility = ["//packages/envoy/cmd/cipherd:__pkg__"],
