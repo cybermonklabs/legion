@@ -108,7 +108,7 @@ def trackedAnsweredBoot (merge : OpaqueMerge.State) : FairContinuation.Prefix Or
           rw [atBoundary]
           rfl
       rw [next]
-      simpa only [state, early, if_pos, owner, event] using step
+      simpa only [state, owner, event, ite_eq_left early] using step
     · have nLower : 9 ≤ n := by omega
       by_cases wait : n < 14
       · have step := waitSteps merge (n - 9) (by omega)
@@ -119,7 +119,7 @@ def trackedAnsweredBoot (merge : OpaqueMerge.State) : FairContinuation.Prefix Or
             subst n
             rfl
         rw [next]
-        simp only [state, early, if_false, wait, if_pos, owner, event]
+        simp only [state, owner, event, ite_eq_right early, ite_eq_left wait]
         refine ⟨step, rfl, Or.inr (Or.inl ?_)⟩
         change Original.allowsNormal (waited merge (n - 9)).native
         generalize hn : n - 9 = k

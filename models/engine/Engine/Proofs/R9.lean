@@ -47,3 +47,5 @@ import Engine.Proofs.R9.WakeReplayCarry
 import Engine.Proofs.R9.WakeReplaySender
 import Engine.Proofs.R9.WakeReplayScope
 import Engine.Proofs.R9.WakeTrackedPrefix
+import Engine.Proofs.R9.WakeDrainSettlement
+import Engine.Proofs.R9.WakeReplayObstruction
