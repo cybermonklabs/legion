@@ -96,6 +96,7 @@ import {
   LegionWaveReleaseResponse,
   legionStateMessage,
 } from "./legion-api";
+import { LEGION_ROLES } from "./legion-roles";
 import { PlanRatingCases } from "./plan-rating-cases";
 
 test("a look's report names its check and carries no step's record or commit", () => {

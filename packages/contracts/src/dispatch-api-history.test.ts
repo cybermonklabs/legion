@@ -422,7 +422,7 @@ describe("HistoricalTreeAbsentMembers", () => {
     expect<unknown>(parsed.body.nodes[7]?.author).toEqual(at(shapes.body, "nodes", 7).author);
     expect<unknown>(parsed.body.nodes[8]?.author).toEqual(at(shapes.body, "nodes", 8).author);
     const origin = Object.keys(at(shapes.body, "nodes", 7, "author", 0, "origin"));
-    expect(origin.sort()).toEqual([...keysOf(ActorOriginSchema)].sort());
+    expect(origin.sort()).toEqual(Object.keys(ActorOriginSchema.unwrap().shape).sort());
   });
 
   test("a projection-only identity is a block holding no placement a write could name", () => {
