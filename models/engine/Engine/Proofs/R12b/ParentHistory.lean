@@ -1734,7 +1734,8 @@ private theorem parentDaemonQuiet (merge : OpaqueMerge.State) (faulty : Bool) (n
     cases event <;> try (change False at localEvent; contradiction)
     cases step
     cases ‹NativeDrain.Step _ _ _ _ _ _›
-    exact (parentTailNoDrain (by obtain ⟨_, _, _, phase⟩ := (‹NativeDrain.InDrain _ _ _›); exact phase)).elim
+    obtain ⟨_, old, target, phase⟩ := (‹NativeDrain.InDrain _ _ _›)
+    exact (parentTailNoDrain (merge := merge) (faulty := faulty) (n := n) phase).elim
   case retireOlder => cases step; exact (parentTailNoRetirement (by assumption) (by assumption) (by assumption)).elim
   case recoverReady =>
     cases step
@@ -1768,17 +1769,17 @@ private theorem parentDispatchTimedOffer {merge faulty n e t event}
     (label : timedEvent e = some event) (selected : parentDispatchTimed event) : False := by
   cases edge <;> try dsimp [timedEvent, RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent] at label <;> try contradiction
   case fleet =>
-    subst event
+    cases label
     exact parentNativeDispatchTimed (Audit.originalStep (by assumption)) selected
   case admission =>
-    subst event
+    cases label
     cases ‹AdmissionControls.MoveWith _ _ _ _ _› <;> first
       | exact parentNativeDispatchTimed (by assumption) selected
       | (cases ‹AdmissionControls.DispatchObservation _ _ _› <;> exact selected.elim (fun h => h)
           (by rintro ⟨_, h⟩; cases h))
       | contradiction
   case parent =>
-    subst event
+    cases label
     cases ‹ParentCapacityControls.MoveWith _ _ _ _ _› <;> first
       | exact parentNativeDispatchTimed (by assumption) selected
       | (cases ‹AdmissionControls.DispatchObservation _ _ _› <;> exact selected.elim (fun h => h)
@@ -1788,20 +1789,26 @@ private theorem parentDispatchTimedOffer {merge faulty n e t event}
     obtain ⟨_, found⟩ : ∃ cursor, (parentTailPoint merge faulty n).gap = some cursor := ⟨_, by assumption⟩
     cases faulty <;> cases found
   case eligibility =>
-    subst event
+    cases label
     exact selected.elim (fun h => h) (by rintro ⟨_, h⟩; cases h)
-  case dutyInput =>
-    cases ‹NativeDuties.Duty› <;> simp [timedEvent, RuleRunner.Event.capturedFleet] at label
-    subst event
-    exact selected
   case duties =>
-    cases ‹NativeDuties.Event› <;> try simp [timedEvent, NativeDuties.Event.timedEvent] at label
-    all_goals try (cases ‹NativeDuties.Duty› <;> simp [timedEvent, NativeDuties.Event.timedEvent] at label)
-    all_goals try subst event
+    cases ‹NativeDuties.Event› <;> try dsimp [timedEvent, NativeDuties.Event.timedEvent] at label
+    all_goals try (cases ‹NativeDuties.Duty› <;> dsimp [timedEvent, NativeDuties.Event.timedEvent] at label)
+    all_goals cases label
     all_goals first | exact selected | exact selected.elim (fun h => h) (by rintro ⟨_, h⟩; cases h)
 
 #print axioms parentDaemonQuiet
 #print axioms parentDispatchTimedOffer
+
+private theorem parentTailLedgerRunning (merge : OpaqueMerge.State) (faulty : Bool) (n i : Nat) :
+    let s := parentTailPoint merge faulty n
+    (s.native.drain.ledger s.fleet i).process = .running := by
+  let s := parentTailPoint merge faulty n
+  change (s.native.drain.ledger s.fleet i).process = .running
+  have noControl : s.native.drain.control i = none := by cases faulty <;> rfl
+  unfold NativeDrain.State.ledger
+  rw [noControl]
+  cases (NativeDrain.world s.fleet).dispatch.issues i <;> rfl
 
 private theorem parentDispatchQuiet (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat)
     {e next} (step : RuleRunner.Step (rules (parentArm faulty)) (parentTailPoint merge faulty n) .dispatch e next)
@@ -1853,10 +1860,12 @@ private theorem parentDispatchQuiet (merge : OpaqueMerge.State) (faulty : Bool) 
     cases event <;> try (change False at localEvent; contradiction)
     all_goals cases step
     all_goals cases ‹NativeDrain.Step _ _ _ _ _ _›
+    all_goals expose_names
     all_goals first
-      | exact parentTailNoDrain (by assumption)
-      | exact parentTailNoDrain (by obtain ⟨_, _, _, phase⟩ := (‹NativeDrain.InDrain _ _ _›); exact phase)
-      | (expose_names; have active := down; cases faulty <;> cases active)
+      | exact parentTailNoDrain (merge := merge) (faulty := faulty) (n := n) (by assumption)
+      | (obtain ⟨_, old, target, phase⟩ := (‹NativeDrain.InDrain _ _ _›)
+         exact parentTailNoDrain (merge := merge) (faulty := faulty) (n := n) phase)
+      | (have same := (parentTailLedgerRunning merge faulty n _).symm.trans down; cases same)
 
 private theorem parentQuietPoint (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat) :
     QuietAtExcept (rules (parentArm faulty)) (parentTailPoint merge faulty n) (parentTailMail faulty)
