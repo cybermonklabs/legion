@@ -94,11 +94,14 @@ func askedTurnRetiresTheTask(t *testing.T, h *harness) {
 }
 
 // An asked turn whose end's retirement did not land (a broken connection: the retirement is owed,
-// owedWrite.retire) and whose refusal report then takes the task back ends that owed retirement:
-// the restored task is pending and unconfirmed, and once the store takes writes again the next
-// decision's repair writes it rather than retiring it. The task is on the provider-error ladder
-// (providerErrorClears), so the ladder's timer sends it again. Its control, in the same test: before
-// the report the owed retirement names the delivery.
+// owedWrite.retire) and whose refusal report then takes the task back ends that owed retirement.
+// The store still fails the retirement while the report is decided, so the repair at the head of
+// that decision leaves it owed, and only the take-back can end it. The restored task is then
+// pending and unconfirmed, and once the store takes writes again the next decision's repair writes
+// it rather than retiring it. The task is on the provider-error ladder (providerErrorClears), so
+// the ladder's timer sends it again. Its control, in the same test: before the report the owed
+// retirement names the delivery. Its plant (prs1-plant-ask-owedretire.patch, run off-box): the
+// take-back leaves the owed retirement, under which it is still owed after the report.
 func TestARefusedAskedTurnEndsTheOwedRetirementOfTheTaskItTakesBack(t *testing.T) {
 	h, _ := promptNoTurnTook(t)
 	if asked, err := h.m.AskTask(h.ctx, h.claim(), askedDelivery.Generation, askedDelivery.Phase, nil); err != nil || asked.DeliveryID != askedDelivery.ID {
@@ -110,7 +113,7 @@ func TestARefusedAskedTurnEndsTheOwedRetirementOfTheTaskItTakesBack(t *testing.T
 	h.must(StreamTurnStart{Claim: h.token})
 	h.store.fail("RetireDelivery", brokenConnection())
 	_ = h.handle(StreamTurnEnd{Claim: h.token})
-	h.store.fail("RetireDelivery", nil)
+	// The retirement stays failing through the refused report (below).
 	h.m.mu.Lock()
 	owed := h.m.owedWrite != nil && h.m.owedWrite.retire == askedDelivery.ID
 	h.m.mu.Unlock()
@@ -128,6 +131,7 @@ func TestARefusedAskedTurnEndsTheOwedRetirementOfTheTaskItTakesBack(t *testing.T
 	if stillOwed {
 		t.Fatal("the take-back left the retirement of the task it restored owed; the repair would retire it")
 	}
+	h.store.fail("RetireDelivery", nil)
 	h.observe(runtime.Alive)
 	h.m.Wait()
 	p := h.store.load(h.token).Pending
