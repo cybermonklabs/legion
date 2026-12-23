@@ -233,8 +233,7 @@ type rederiveSeamsKey struct{}
 //
 // The step reads no event, cursor or horizon, and sets its marks at this build's marking rule:
 // its set is rebuilt from the rows on every wrap, so a mark a build of the same rule clears before
-// this build's arm drains it is found again on the next wrap, and the rule need not move (the
-// marking-rule guard, TestTheMarkingRuleNamesTheStatementsItMarksWith, names its statements apart).
+// this build's arm drains it is found again on the next wrap, and the rule need not move.
 //
 // It moves tick.Cursor.Rederive past every row it read, those it marked, passed or found nothing
 // in included, and back to the start once it read fewer than a full slice: one wrap is one pass
