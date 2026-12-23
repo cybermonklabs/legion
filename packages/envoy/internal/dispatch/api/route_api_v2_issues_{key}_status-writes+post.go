@@ -13,7 +13,6 @@ import (
 )
 
 var _ = declareRow(func(s *server) routeRow {
-	var refusalBody errorBody
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/status-writes", Auth: authAny,
 		Sight: sightPath,
@@ -51,7 +50,7 @@ var _ = declareRow(func(s *server) routeRow {
 			Status: http.StatusOK, Response: model.Issue{}, Advice: writeAdvice{},
 			Refusals: []routeAnswer{
 				{Status: http.StatusConflict, Body: parentStatusConflictBody{}},
-				{Status: http.StatusServiceUnavailable, Body: refusalBody},
+				{Status: http.StatusServiceUnavailable, Body: errorBody{}},
 			},
 		},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
