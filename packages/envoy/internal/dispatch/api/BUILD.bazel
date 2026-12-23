@@ -170,6 +170,11 @@ BOARD_TELEMETRY = [
     "TestALimitedMembersBoardShowsNoNumberOfAHiddenProject",
 ]
 
+STATE_EVENT_CONTRACTS = [
+    "TestTheSetFormNamesAHeadsChecksAndKeepsTheSerialsContiguous",
+    "TestTheStateEventNamesTheCheckTheHeadItsPullRequestTheStateAndTheReason",
+]
+
 _API_ENV = {
     "GIT_CONFIG_NOSYSTEM": "1",
 }
@@ -180,7 +185,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + APPEND_COST + BOARD_TELEMETRY),
+        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + APPEND_COST + BOARD_TELEMETRY + STATE_EVENT_CONTRACTS),
     ],  # keep
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
@@ -235,11 +240,8 @@ go_test(
     shards = 48,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
-        "bun",
-        "bun_checkout_lazy",
         "git",
         "postgresql",
-        "source_tree",
     ],  # keep
     deps = [
         "//packages/envoy/agentloop",
@@ -475,6 +477,26 @@ go_test_part(
         "//packages/envoy-client:dispatch_cli",
         "//packages/envoy-client:srcs",
     ],
+    deadline = 60,
+    shared = True,
+    tags = _API_PART_TAGS,
+    tools = [
+        "bun",
+        "bun_checkout",
+        "source_tree",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "api_state_event_contracts_test",
+    size = "small",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(STATE_EVENT_CONTRACTS),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 60,
     shared = True,
     tags = _API_PART_TAGS,
