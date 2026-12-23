@@ -149,7 +149,10 @@
 // earlier schema and preserving every earlier reader and writer. Accepting a checksum supplies
 // none of that schema: without such support a database that ran the earlier text must be reset.
 // Roll production back only to a release that ran against it. Dispatch's auto-deployer returns
-// to the previous image only if no version changed (deploy/scripts/autodeploy.sh, roll_back_or_stop).
+// to the previous image only if the set of applied versions is still the one that image ran
+// against; where its record of that image's schema is a bare max(version), the one change it sees
+// is a version applied above that max (deploy/scripts/autodeploy.sh, roll_back_or_stop,
+// schema_changed).
 //
 // For an intentional rename or edit that changes no statement (a comment, or the space between
 // tokens), put the line the refusal names at the start of a line of its own, outside every literal
