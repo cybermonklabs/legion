@@ -350,72 +350,147 @@ func TestMCPToolListAtWindowBoundary(t *testing.T) {
 
 func TestDefinitionReloadPublishesItsOwnAuthority(t *testing.T) {
 	forEachMode(t, func(t *testing.T, m mode) {
-		r := newRig(t, m)
-		r.noAutoCompaction = true
-		first := filepath.Join(r.workDir, "first-mcp.jsonl")
-		second := filepath.Join(r.workDir, "second-mcp.jsonl")
-		define := func(context, record, tools string) []byte {
-			return fmt.Appendf(nil, `---
+		testDefinitionReload(t, m, false)
+	})
+}
+
+func TestDefinitionReloadRecoveryKeepsHookHistory(t *testing.T) {
+	forEachMode(t, func(t *testing.T, m mode) {
+		testDefinitionReload(t, m, true)
+	})
+}
+
+func testDefinitionReload(t *testing.T, m mode, crash bool) {
+	t.Helper()
+	r := newRig(t, m)
+	r.noAutoCompaction = true
+	first := filepath.Join(r.workDir, "first-mcp.jsonl")
+	second := filepath.Join(r.workDir, "second-mcp.jsonl")
+	server := binary(t, "mcptestserver")
+	enable := filepath.Join(r.workDir, "gate-enable")
+	ready := filepath.Join(r.workDir, "gate-ready")
+	release := filepath.Join(r.workDir, "gate-release")
+	standIn := r.file("work/mcp-discovery-gate.sh", fmt.Sprintf(`#!/bin/sh
+if [ -f %q ]; then
+  : > %q
+  while [ ! -f %q ]; do sleep .02; done
+fi
+exec %q "$@"
+`, enable, ready, release, server))
+	if err := os.Chmod(standIn, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	define := func(context, command, record, tools string) []byte {
+		return fmt.Appendf(nil, `---
 model: mock/mock-model
 tools: %s
-hooks: {PreToolUse: [{hooks: [{type: command, command: %q, args: ["context", %q]}]}]}
+hooks: {PostToolUse: [{hooks: [{type: command, command: %q, args: ["context", %q]}]}]}
 mcpServers: {stdio: {command: %q, args: ["--record", %q, "--tools", "block,echo"]}}
 ---
 Use the configured tool.
-`, tools, binary(t, "hookfixture"), context, binary(t, "mcptestserver"), record)
+`, tools, binary(t, "hookfixture"), context, command, record)
+	}
+	path := r.file("agents/worker.md", string(define("first-authority", server, first, `["bash", "mcp__stdio__*"]`)))
+	r.startAll()
+	c := r.dial()
+	sid := r.session(c)
+	pending := c.prompt(sid, "e2e-mcp-block-stdio", "")
+	start := testwait.Until(t, "the first server to block its tool call", func() (testserver.Line, bool) {
+		calls := mcpLines(t, first, testserver.KindCall)
+		if len(calls) == 0 {
+			return testserver.Line{}, false
 		}
-		path := r.file("agents/worker.md", string(define("first-authority", first, `["bash", "mcp__stdio__*"]`)))
-		r.startAll()
-		c := r.dial()
-		sid := r.session(c)
-		pending := c.prompt(sid, "e2e-mcp-block-stdio", "")
-		start := testwait.Until(t, "the first server to block its tool call", func() (testserver.Line, bool) {
-			calls := mcpLines(t, first, testserver.KindCall)
-			if len(calls) == 0 {
-				return testserver.Line{}, false
-			}
-			return mcpLines(t, first, testserver.KindStarted)[0], true
-		})
-		epoch := r.auditHead(sid).Epoch
-		revision := define("second-authority", second, `["read", "mcp__stdio__*"]`)
-		if err := os.WriteFile(path, revision, 0o600); err != nil {
+		return mcpLines(t, first, testserver.KindStarted)[0], true
+	})
+	before := r.auditHead(sid)
+	revision := define("second-authority", standIn, second, `["read", "mcp__stdio__*"]`)
+	if err := os.WriteFile(path, revision, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	actorCall[json.RawMessage](t, c, legionacp.MethodCompact, legionacp.CompactParams{SessionID: sid.String(), Method: "shake"})
+	busy := r.waitEvent(sid, "the checkpoint with a tool still blocked", event.KindCheckpoint, func(e event.Event) bool {
+		return decode[event.Checkpoint](t, e).Method != event.MethodOpen
+	})
+	if busy.Epoch != before.Epoch || decode[event.Checkpoint](t, busy).Definition != nil ||
+		r.auditHead(sid).DefinitionDigest != before.DefinitionDigest {
+		t.Fatal("busy checkpoint switched deployment authority before its tool completed")
+	}
+	if err := syscall.Kill(start.PID, syscall.SIGUSR1); err != nil {
+		t.Fatal(err)
+	}
+	pending.wait(t, 15*time.Second)
+	priorHook := r.waitEvent(sid, "the prior definition's PostToolUse fact", event.KindHookRan, nil)
+	if h := decode[event.HookRan](t, priorHook); h.Event != "PostToolUse" || h.Context != "first-authority" {
+		t.Fatalf("the blocked call used the wrong hook authority: %+v", h)
+	}
+	if !crash {
+		if err := os.WriteFile(enable, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		actorCall[json.RawMessage](t, c, legionacp.MethodCompact, legionacp.CompactParams{SessionID: sid.String(), Method: "shake"})
-		next := c.prompt(sid, "e2e-mcp-stdio", "")
-		r.waitEvent(sid, "the next turn to queue while the driver is busy", event.KindInput, func(ev event.Event) bool {
+	}
+	actorCall[json.RawMessage](t, c, legionacp.MethodCompact, legionacp.CompactParams{SessionID: sid.String(), Method: "shake"})
+	finishPrompt := func() {}
+	var switchEpoch int64
+	if !crash {
+		testwait.Eventually(t, "the quiescent window to probe its new server", func() bool {
+			_, err := os.Stat(ready)
+			return err == nil
+		})
+		switchEpoch = r.auditHead(sid).Epoch
+		pending := c.prompt(sid, "e2e-mcp-stdio", "")
+		finishPrompt = func() { pending.wait(t, 15*time.Second) }
+		r.waitEvent(sid, "the next prompt to commit while discovery holds the lease", event.KindInput, func(ev event.Event) bool {
 			return bytes.Contains(ev.Body, []byte("e2e-mcp-stdio"))
 		})
-		if err := syscall.Kill(start.PID, syscall.SIGUSR1); err != nil {
+		if err := os.WriteFile(release, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		pending.wait(t, 15*time.Second)
-		checkpoint := r.waitEvent(sid, "the replacement checkpoint", event.KindCheckpoint, func(e event.Event) bool {
-			return decode[event.Checkpoint](t, e).Method != event.MethodOpen
-		})
-		digest := fmt.Sprintf("sha256:%x", sha256.Sum256(revision))
-		if got := r.auditHead(sid); got.DefinitionDigest != digest || got.Epoch != epoch {
-			t.Fatalf("replacement window recorded digest %q at epoch %d, want %q at the original epoch %d",
-				got.DefinitionDigest, got.Epoch, digest, epoch)
-		}
-		next.wait(t, 15*time.Second)
-		_, names := modelTools(t, mcpRequests(t, r, "mcp-stdio", 1)[0])
-		if slices.Contains(names, "bash") || !slices.Contains(names, "read") || !slices.Contains(names, "mcp__stdio__echo") {
-			t.Errorf("replacement window did not narrow its tools: %v", names)
-		}
-		if !slices.ContainsFunc(r.events(sid), func(ev event.Event) bool {
-			return ev.Seq > checkpoint.Seq && ev.Kind == event.KindHookRan &&
-				decode[event.HookRan](t, ev).Context == "second-authority"
-		}) {
-			t.Errorf("replacement window used stale hook authority for %s", digest)
-		}
-		if got := mcpLines(t, first, testserver.KindCall); len(got) != 1 {
-			t.Errorf("replacement window used stale MCP authority: first server got %d calls, want 1", len(got))
-		}
-		if got := mcpLines(t, second, testserver.KindCall); len(got) != 1 {
-			t.Errorf("replacement window did not call the new MCP server: got %d calls, want 1", len(got))
-		}
+	}
+	checkpoint := r.waitEvent(sid, "the replacement checkpoint", event.KindCheckpoint, func(e event.Event) bool {
+		return e.Seq > busy.Seq && decode[event.Checkpoint](t, e).Method != event.MethodOpen
 	})
+	digest := fmt.Sprintf("sha256:%x", sha256.Sum256(revision))
+	if cp := decode[event.Checkpoint](t, checkpoint); cp.Definition == nil || cp.Definition.Digest != digest ||
+		r.auditHead(sid).DefinitionDigest != digest || priorHook.Seq >= checkpoint.Seq {
+		t.Fatalf("replacement checkpoint did not record digest %q after the prior hook: %+v", digest, cp.Definition)
+	}
+	if crash {
+		wait, release := r.holdAuditEvent(sid, event.KindModelReply, "1")
+		c.prompt(sid, "e2e-mcp-stdio", "")
+		wait()
+		r.kill9(r.driverRole())
+		release()
+		r.start(r.driverRole())
+		r.waitTurnEnd(sid, 2)
+	} else {
+		if checkpoint.Epoch != switchEpoch {
+			t.Fatalf("replacement checkpoint changed lease: epoch %d, want %d", checkpoint.Epoch, switchEpoch)
+		}
+		finishPrompt()
+	}
+	_, names := modelTools(t, mcpRequests(t, r, "mcp-stdio", 1)[0])
+	if slices.Contains(names, "bash") || !slices.Contains(names, "read") || !slices.Contains(names, "mcp__stdio__echo") {
+		t.Errorf("replacement window did not narrow its tools: %v", names)
+	}
+	if !slices.ContainsFunc(r.events(sid), func(ev event.Event) bool {
+		return ev.Seq > checkpoint.Seq && (crash || ev.Epoch == checkpoint.Epoch) && ev.Kind == event.KindHookRan &&
+			decode[event.HookRan](t, ev).Context == "second-authority"
+	}) {
+		t.Errorf("replacement window used stale hook authority in %s for %s", t.Name(), digest)
+	}
+	if got := mcpLines(t, first, testserver.KindCall); len(got) != 1 {
+		t.Errorf("replacement window used stale MCP authority: first server got %d calls, want 1", len(got))
+	}
+	if got := mcpLines(t, second, testserver.KindCall); len(got) != 1 {
+		t.Errorf("replacement window did not call the new MCP server: got %d calls, want 1", len(got))
+	}
+	if !crash {
+		return
+	}
+	oldHooks := ofKind(r.events(sid), event.KindHookRan)
+	if len(oldHooks) != 2 || oldHooks[0].Seq != priorHook.Seq {
+		t.Fatalf("recovery replayed an already settled hook: %+v", oldHooks)
+	}
 }
 
 func TestEmbeddedDefinitionDoesNotReloadDeploymentAuthority(t *testing.T) {
@@ -470,10 +545,7 @@ func TestFailedDefinitionReloadStopsDiscovery(t *testing.T) {
 		r.startAll()
 		c := r.dial()
 		sid := r.session(c)
-		c.prompt(sid, "e2e-mcp-block-stdio", "")
-		testwait.Eventually(t, "the old server to receive the blocked call", func() bool {
-			return len(mcpLines(t, original, testserver.KindCall)) == 1
-		})
+		c.prompt(sid, "e2e-mcp-stdio", "").wait(t, 15*time.Second)
 		before := r.auditHead(sid)
 		db, err := pgxConnect(r.ctx, r.dsn)
 		if err != nil {
@@ -525,10 +597,6 @@ Run with the replacement.
 		}
 		if got := r.auditHead(sid); got.DefinitionDigest != before.DefinitionDigest || got.CheckpointSeq != before.CheckpointSeq {
 			t.Fatalf("failed checkpoint changed active revision: before=%+v after=%+v", before, got)
-		}
-		old := mcpLines(t, original, testserver.KindStarted)[0]
-		if err := syscall.Kill(old.PID, syscall.SIGUSR1); err != nil {
-			t.Fatal(err)
 		}
 	})
 }

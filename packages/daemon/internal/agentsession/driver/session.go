@@ -3,6 +3,7 @@ package driver
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -282,6 +283,25 @@ func (s *session) resume() error {
 	var frontier int64
 	if len(s.extensionHooks) != 0 {
 		frontier = hookReplayFrontier(loaded.Tail)
+		// A switch is made with all prior hooks settled. A later checkpoint may
+		// leave that switch in the replay tail, so honor the last one in the tail.
+		for _, ev := range slices.Backward(loaded.Tail) {
+			if ev.Seq < frontier {
+				break
+			}
+			if ev.Kind == event.KindCheckpoint {
+				var cp struct {
+					Definition *event.WindowDefinition `json:"definition"`
+				}
+				if err := json.Unmarshal(ev.Body, &cp); err != nil {
+					return err
+				}
+				if cp.Definition != nil {
+					frontier = ev.Seq
+					break
+				}
+			}
+		}
 	}
 	for _, ev := range loaded.Tail {
 		if s.d.hooks.beforeFeed != nil && ev.Seq >= frontier {
@@ -458,14 +478,25 @@ func (s *session) replacementWindow() *session {
 	if s.head.Spec.AgentDigest != "" || s.head.Spec.HasClientDefinition() {
 		return s
 	}
+	// Compaction itself can happen with work in flight. Changing authority must
+	// wait for a window with no reply or tool result that could still need a hook.
+	if s.model != nil || slices.ContainsFunc(s.state.Calls, func(c core.Call) bool { return c.Status != core.Done }) {
+		return s
+	}
 	def, err := s.definition()
 	if err != nil {
+		s.warnDefinitionReload(err)
+		return s
+	}
+	if def.Path == "" {
+		s.warnDefinitionReload(errors.New("replacement definition has no deployment path"))
 		return s
 	}
 	next := &session{d: s.d, lease: s.lease, id: s.id, head: s.head, workspace: s.workspace,
 		bound: s.bound, inheritedHooks: s.inheritedHooks, clientServers: s.clientServers}
 	next.configureDefinition(def)
 	if next.setupErr != nil || next.extensionErr != nil {
+		s.warnDefinitionReload(errors.Join(next.setupErr, next.extensionErr))
 		return s
 	}
 	// An unchanged definition can refresh the tools listed by its existing servers. A
@@ -474,14 +505,17 @@ func (s *session) replacementWindow() *session {
 	return next
 }
 
+func (s *session) warnDefinitionReload(err error) {
+	s.d.cfg.Logger.Warn("driver: keeping active window definition", "session", s.id, "agent", s.head.Spec.Agent, "error", err)
+}
+
 func (s *session) commitWindow(ev event.Event, next *session) error {
 	def := next.def
 	var revision *event.WindowDefinition
 	if s.head.Spec.AgentDigest == "" && !s.head.Spec.HasClientDefinition() && def.Path != "" &&
 		next.setupErr == nil && next.extensionErr == nil {
 		digest := definitionDigest(def.Raw)
-		cp := s.window.Checkpoint
-		if cp == nil || cp.Definition == nil || digest != s.head.DefinitionDigest || def.Path != s.head.DefinitionOrigin {
+		if s.window.Checkpoint == nil || digest != s.head.DefinitionDigest || def.Path != s.head.DefinitionOrigin {
 			stored, err := s.log().PutAgentDefinition(s.ctx(), s.head.Spec.Agent, def.Raw)
 			if err != nil {
 				return err
@@ -489,16 +523,16 @@ func (s *session) commitWindow(ev event.Event, next *session) error {
 			if stored != digest {
 				return errors.New("stored window definition has a different digest")
 			}
-		}
-		revision = &event.WindowDefinition{Origin: def.Path, Digest: digest, Workspace: next.workspace}
-		body, err := event.Decode[event.Checkpoint](ev.Body)
-		if err != nil {
-			return err
-		}
-		body.Definition = revision
-		ev, err = event.New(event.KindCheckpoint, event.AuthorDriver, body)
-		if err != nil {
-			return err
+			revision = &event.WindowDefinition{Origin: def.Path, Digest: digest}
+			body, err := event.Decode[event.Checkpoint](ev.Body)
+			if err != nil {
+				return err
+			}
+			body.Definition = revision
+			ev, err = event.New(event.KindCheckpoint, event.AuthorDriver, body)
+			if err != nil {
+				return err
+			}
 		}
 	}
 	seq, err := s.commit(ev)
@@ -522,9 +556,8 @@ func (s *session) activateWindow(seq int64) {
 	}
 	if next != s {
 		s.def, s.routes, s.reqHead, s.base = next.def, next.routes, next.reqHead, next.base
-		s.extensionHooks, s.extensionServers = next.extensionHooks, next.extensionServers
-		s.bundleSkills, s.bundleAgents = next.bundleSkills, next.bundleAgents
-		s.setupErr, s.extensionErr = next.setupErr, next.extensionErr
+		s.setupErr = next.setupErr
+		s.extensionErr = s.resolveExtensions()
 	}
 }
 

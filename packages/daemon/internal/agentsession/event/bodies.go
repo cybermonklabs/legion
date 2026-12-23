@@ -320,9 +320,8 @@ type Checkpoint struct {
 
 // WindowDefinition identifies the stored bytes that authorize a deployment window.
 type WindowDefinition struct {
-	Origin    string        `json:"origin"`
-	Digest    string        `json:"digest"`
-	Workspace *WorkspaceRef `json:"workspace"`
+	Origin string `json:"origin"`
+	Digest string `json:"digest"`
 }
 
 // WindowHead is the head of a context window's requests: its system prompt, its tools, and the

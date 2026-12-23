@@ -785,7 +785,16 @@ func TestStateNamesDefinitionOrigin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.log.RecordAgentDefinition(r.ctx, sid, epoch, path, digest); err != nil {
+	if _, err := r.log.PutAgentDefinition(r.ctx, "default", []byte(body)); err != nil {
+		t.Fatal(err)
+	}
+	checkpoint, err := event.New(event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{
+		Method: event.MethodOpen, Definition: &event.WindowDefinition{Origin: path, Digest: digest},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.log.Write(r.ctx, sid, epoch, checkpoint); err != nil {
 		t.Fatal(err)
 	}
 	check(sid, path, digest)

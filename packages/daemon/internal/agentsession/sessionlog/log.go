@@ -76,8 +76,6 @@ type Log interface {
 	AgentDefinition(ctx context.Context, digest string) (name string, body []byte, err error)
 	// MCPServers reads client-supplied servers, including headers only the driver may read.
 	MCPServers(ctx context.Context, sid uuid.UUID) ([]mcpspec.ServerSpec, error)
-	// RecordAgentDefinition publishes the driver-resolved definition under its live lease.
-	RecordAgentDefinition(ctx context.Context, sid uuid.UUID, epoch int64, origin, digest string) error
 	// RegisterExecutor replaces the registration of e.ID and returns a new incarnation,
 	// regardless of e.Incarnation.
 	RegisterExecutor(ctx context.Context, e Executor) (uuid.UUID, error)

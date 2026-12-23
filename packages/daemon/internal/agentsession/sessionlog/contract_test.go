@@ -300,6 +300,69 @@ func TestDefinitionOriginMigrationPreservesClientAndDeploymentPins(t *testing.T)
 	}
 }
 
+func TestWindowDefinitionCheckpointGate(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, time.Minute)
+	body := []byte("---\nmodel: test\n---\nDefinition fixture.")
+	digest, err := l.PutAgentDefinition(ctx, "worker", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const path = "/installed/agents/worker.md"
+	create := func(actor event.Actor, spec SessionSpec) uuid.UUID {
+		sid, err := l.Create(ctx, actor, spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sid
+	}
+	parent := create(event.Person("parent@example.com"), SessionSpec{Agent: "worker"})
+	client := create(event.Person("client@example.com"), SessionSpec{Agent: "worker", AgentDigest: digest, AgentOrigin: "embedded:worker"})
+	child := create(event.SessionActor(parent), SessionSpec{Parent: &parent, Agent: "worker", AgentDigest: digest, AgentOrigin: path, Depth: 1})
+	load := func(id uuid.UUID) Head {
+		s, err := l.Load(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.Head
+	}
+	appendWindow := func(id uuid.UUID, epoch int64, origin, digest string) ([]int64, error) {
+		return l.Write(ctx, id, epoch, mustEvent(t, event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{
+			Method: event.MethodOpen, Definition: &event.WindowDefinition{Origin: origin, Digest: digest},
+		}))
+	}
+	epoch := acquire(t, l, parent, "driver")
+	clientEpoch := acquire(t, l, client, "driver")
+	childEpoch := acquire(t, l, child, "driver")
+	for _, tc := range []struct {
+		id             uuid.UUID
+		epoch          int64
+		origin, digest string
+	}{
+		{parent, epoch, path, "sha256:unstored"},
+		{parent, epoch, "relative.md", digest},
+		{client, clientEpoch, path, digest},
+		{child, childEpoch, path, digest},
+	} {
+		before := load(tc.id)
+		if _, err := appendWindow(tc.id, tc.epoch, tc.origin, tc.digest); !errors.Is(err, ErrWriter) {
+			t.Fatalf("accepted invalid definition checkpoint %+v: %v", tc, err)
+		}
+		if got := load(tc.id); got.DefinitionOrigin != before.DefinitionOrigin ||
+			got.DefinitionDigest != before.DefinitionDigest || got.CheckpointSeq != before.CheckpointSeq {
+			t.Fatalf("rejected window changed its head: before=%+v after=%+v", before, got)
+		}
+	}
+	seqs, err := appendWindow(parent, epoch, path, digest)
+	if err != nil || len(seqs) != 1 {
+		t.Fatalf("valid checkpoint: %v, %v", seqs, err)
+	}
+	if got := load(parent); got.DefinitionOrigin != path || got.DefinitionDigest != digest || got.CheckpointSeq != seqs[0] {
+		t.Fatalf("valid checkpoint did not advance provenance and checkpoint together: %+v", got)
+	}
+}
+
 // CheckSchema refuses a database that has not applied every embedded migration, an empty one or
 // one whose newest migration's record is gone, and passes a migrated one.
 func TestCheckSchemaRefusesAnOlderDatabase(t *testing.T) {

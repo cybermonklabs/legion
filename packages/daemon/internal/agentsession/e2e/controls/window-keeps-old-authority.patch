@@ -1,10 +1,10 @@
 --- a/packages/daemon/internal/agentsession/driver/session.go
 +++ b/packages/daemon/internal/agentsession/driver/session.go
-@@ -519,7 +519,6 @@
- 	}
+@@ -557,7 +557,6 @@
  	if next != s {
  		s.def, s.routes, s.reqHead, s.base = next.def, next.routes, next.reqHead, next.base
--		s.extensionHooks, s.extensionServers = next.extensionHooks, next.extensionServers
- 		s.bundleSkills, s.bundleAgents = next.bundleSkills, next.bundleAgents
- 		s.setupErr, s.extensionErr = next.setupErr, next.extensionErr
+ 		s.setupErr = next.setupErr
+-		s.extensionErr = s.resolveExtensions()
  	}
+ }
+ 
