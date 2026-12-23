@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	legionclock "github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fleetalert"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -43,6 +44,7 @@ type overrides struct {
 	refreshClock            legionclock.Clock
 	outboxClock             supervise.Clock
 	mergeStateClock         legionclock.Clock
+	workflowDispatchOptions []dispatch.Option
 	podStartClock           supervise.Clock
 	noWakeJitter            bool
 	wakePaceClock           supervise.Clock

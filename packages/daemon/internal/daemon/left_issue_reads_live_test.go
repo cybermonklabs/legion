@@ -12,18 +12,24 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clock"
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -36,6 +42,8 @@ const (
 )
 
 const (
+	leftReadsDeadline       = 10 * time.Second
+	leftReadsRealControls   = 2
 	leftReadsHeldLeast      = 9 * time.Second
 	leftReadsHeldMost       = 12 * time.Second
 	leftReadsTimeOutWithin  = time.Minute
@@ -46,23 +54,54 @@ const (
 	leftReadsFailuresWithin = 8 * time.Minute
 	leftReadsPastAMinute    = 120 * time.Second
 	leftReadsSettle         = 15 * time.Second
-	leftReadsPoll           = 250 * time.Millisecond
+	leftReadsPoll           = testwait.Poll
 )
+
+// A distinct interval lets the driver wait for Run to rearm the sweep after
+// it has woken the lanes. A timer callback returning only means it sent a wake.
+const leftReadsSweep = outboxLease - time.Nanosecond
+
+type leftReadsOutboxClock struct {
+	*clocktest.Fake
+	sweepDue atomic.Int64
+}
+
+func (c *leftReadsOutboxClock) AfterFunc(d time.Duration, f func()) supervise.Cancel {
+	timer := c.Fake.AfterFunc(d, f)
+	if d == leftReadsSweep {
+		c.sweepDue.Store(c.Now().Add(d).UnixNano())
+	}
+	return timer
+}
+
+func (c *leftReadsOutboxClock) At(at time.Time, f func()) supervise.Cancel {
+	return c.AfterFunc(at.Sub(c.Now()), f)
+}
+
+type leftReadsTimedArrival struct {
+	frontArrival
+	arrivedAt, endedAt time.Time
+}
 
 type leftReadsRowFailed struct{}
 
 type leftReadsProof struct {
 	liveProof
-	dispatch    *handoffDispatch
-	github      *statesGitHub
-	front       *dispatchFront
-	daemonLog   *recordingLog
-	evidence    string
-	k1, k2      string
-	booted      time.Time
-	moved, left map[string]time.Time
-	current     string
-	failed      []string
+	dispatch      *handoffDispatch
+	github        *statesGitHub
+	front         *dispatchFront
+	daemonLog     *recordingLog
+	clock         *leftReadsOutboxClock
+	lanes         atomic.Int32
+	timed         map[string][]leftReadsTimedArrival
+	evidence      string
+	k1, k2        string
+	booted        time.Time
+	bootedAtClock time.Time
+	leftAtClock   time.Time
+	moved, left   map[string]time.Time
+	current       string
+	failed        []string
 }
 
 type leftReadsRow struct {
@@ -83,7 +122,7 @@ func (row leftReadsRow) String() string {
 		row.id, row.kind, row.attempts, leftReadsStamp(row.nextAt), lease, row.lastError)
 }
 
-//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live), and its rows hold the daemon to spans of the wall clock (a held read's 9 to 12 s, the 15 s after a leave, the 120 s after the eighth failed read) that the load of tests beside it could push it past.
+//nolint:paralleltest // fixtureenv.Live sets the process environment; the first two held reads per issue use the real client deadline.
 func TestLeftIssueReadsLive(t *testing.T) {
 	fixtureenv.Live(t)
 	r := newLeftReadsProof(t)
@@ -109,7 +148,10 @@ func newLeftReadsProof(t *testing.T) *leftReadsProof {
 	if proof.project, err = claim.ProjectToken(proof.cfg.Project); err != nil {
 		t.Fatal(err)
 	}
-	r := &leftReadsProof{liveProof: proof, moved: map[string]time.Time{}, left: map[string]time.Time{}}
+	r := &leftReadsProof{
+		liveProof: proof, moved: map[string]time.Time{}, left: map[string]time.Time{},
+		timed: map[string][]leftReadsTimedArrival{},
+	}
 	r.note("project %s", r.cfg.Project)
 
 	root := proofCheckoutRoot(t)
@@ -135,13 +177,29 @@ func newLeftReadsProof(t *testing.T) *leftReadsProof {
 	}
 
 	rt := fake.NewRuntime()
+	r.clock = &leftReadsOutboxClock{Fake: clocktest.New(time.Now().UTC().Truncate(time.Microsecond))}
 	rt.InPod = true
 	o := fakeRuntime(rt, &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.github.url
+	o.outboxClock, o.outboxSweep = r.clock, leftReadsSweep
+	o.outboxLaneCount = func(n int) { r.lanes.Store(int32(n)) }
+	var reads [2]atomic.Int32
+	paths := [...]string{leftReadsResults(r.k1), leftReadsResults(r.k2)}
+	o.workflowDispatchOptions = []dispatch.Option{dispatch.WithRequestClock(func(method, path string) clock.Clock {
+		if method == http.MethodGet {
+			for i, resultsPath := range paths {
+				if path == resultsPath && reads[i].Add(1) > leftReadsRealControls {
+					return r.clock.Fake
+				}
+			}
+		}
+		return nil
+	})}
 	r.daemonLog = newRecordingLog(r.log())
 	r.d = startDaemonLogging(t, r.cfg, o, slog.New(r.daemonLog))
 	r.booted = time.Now()
+	r.bootedAtClock = r.clock.Now()
 	r.note("Dispatch %s (database of its own, events on %s, GitHub App at the stand-in %s); the front %s holds GET %s and GET %s; daemon booted at dispatch_url %s",
 		r.dispatch.base, natsURL, r.github.url, r.front.URL(), leftReadsResults(r.k1), leftReadsResults(r.k2), r.cfg.DispatchURL)
 	return r
@@ -243,24 +301,22 @@ func (r *leftReadsProof) seed() {
 
 func (r *leftReadsProof) readsTimeOut() {
 	deadline := r.booted.Add(leftReadsTimeOutWithin)
-	for {
-		enough := true
+	enough := func() bool {
 		for _, key := range r.keys() {
-			enough = enough && len(leftReadsEnded(r.front.arrivals(leftReadsResults(key)))) >= 2
+			if seen := r.timed[key]; len(seen) < leftReadsRealControls || seen[leftReadsRealControls-1].endedAt.IsZero() {
+				return false
+			}
 		}
-		if enough {
-			break
-		}
-		if time.Now().After(deadline) {
-			r.fail("held-to-timeout", "within %s of the boot the front held %s, want two reads of each issue's results that ended",
-				leftReadsTimeOutWithin, r.heldSummary())
-		}
-		time.Sleep(leftReadsPoll)
+		return true
+	}
+	if !r.driveTo(r.bootedAtClock.Add(leftReadsTimeOutWithin), deadline, "held-to-timeout", enough) {
+		r.fail("held-to-timeout", "within %s of the boot the front held %s, want two reads of each issue's results that ended",
+			leftReadsTimeOutWithin, r.heldSummary())
 	}
 	for _, key := range r.keys() {
-		for i, arrival := range leftReadsEnded(r.front.arrivals(leftReadsResults(key))) {
-			took := arrival.Ended.Sub(arrival.Arrived)
-			r.note("%s: held read %d arrived at %s and ended %s later", key, i+1, leftReadsStamp(arrival.Arrived), took.Round(time.Millisecond))
+		for i, read := range r.timed[key][:leftReadsRealControls] {
+			took := read.Ended.Sub(read.Arrived)
+			r.note("%s: held read %d arrived at %s and ended %s later", key, i+1, leftReadsStamp(read.Arrived), took.Round(time.Millisecond))
 			if took < leftReadsHeldLeast || took > leftReadsHeldMost {
 				r.fail("held-to-timeout", "%s's held read %d ended %s after it arrived, want %s to %s, the daemon's Dispatch client's timeout",
 					key, i+1, took.Round(time.Millisecond), leftReadsHeldLeast, leftReadsHeldMost)
@@ -277,15 +333,77 @@ func (r *leftReadsProof) readsTimeOut() {
 	}
 }
 
+// readyToAdvance waits for a sweep's next timer and for every granted lane
+// either to finish its work or to reach a held HTTP request. It never advances
+// past a fired HTTP deadline until the front sees the cancellation and the
+// lane has recorded the outcome.
+func (r *leftReadsProof) readyToAdvance(assertion string) bool {
+	now := r.clock.Now()
+	lanes := r.lanes.Load()
+	var held int32
+	waiting := false
+	for _, key := range r.keys() {
+		seen := r.timed[key]
+		for i, front := range r.front.arrivals(leftReadsResults(key)) {
+			if i == len(seen) {
+				seen = append(seen, leftReadsTimedArrival{frontArrival: front, arrivedAt: now})
+			}
+			read := &seen[i]
+			if front.Ended.IsZero() {
+				if i < leftReadsRealControls || !now.Before(read.arrivedAt.Add(leftReadsDeadline)) {
+					waiting = true
+				} else {
+					held++
+				}
+			} else if read.endedAt.IsZero() {
+				read.Ended, read.endedAt = front.Ended, now
+				if i >= leftReadsRealControls {
+					if took := now.Sub(read.arrivedAt); took != leftReadsDeadline {
+						r.fail(assertion, "%s's read %d reached the front and ended after %s on the request clock, want %s", key, i+1, took, leftReadsDeadline)
+					}
+				}
+			}
+		}
+		r.timed[key] = seen
+	}
+	return !waiting && r.clock.sweepDue.Load() > now.UnixNano() && lanes == held && r.lanes.Load() == lanes
+}
+
+// Move to one armed timer at a time: a callback may wake a lane which arms its
+// next timer only after Postgres and HTTP have finished.
+func (r *leftReadsProof) driveTo(at, wallLimit time.Time, assertion string, done func() bool) bool {
+	for {
+		if !testwait.Holds(time.Until(wallLimit), leftReadsPoll, func() bool { return r.readyToAdvance(assertion) }) {
+			return false
+		}
+		if done != nil && done() {
+			return true
+		}
+		if !r.clock.Now().Before(at) {
+			return done == nil
+		}
+		if !time.Now().Before(wallLimit) {
+			return false
+		}
+		next := at
+		if armed := r.clock.Armed(); len(armed) > 0 && armed[0].Before(next) {
+			next = armed[0]
+		}
+		r.clock.Set(next)
+	}
+}
+
 func (r *leftReadsProof) backlog() {
+	r.leftAtClock = r.clock.Now()
 	for _, key := range r.keys() {
 		r.moved[key] = time.Now()
 		r.dispatch.user(http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "backlog"}, http.StatusOK, nil)
 		r.note("moved %s to backlog through Dispatch's route, as the person, at %s", key, leftReadsStamp(r.moved[key]))
 	}
 	deadline := time.Now().Add(leftReadsLeaveWithin)
-	for {
-		var missing []string
+	var missing []string
+	if !testwait.Holds(time.Until(deadline), leftReadsPoll, func() bool {
+		missing = missing[:0]
 		for _, key := range r.keys() {
 			if _, ok := r.left[key]; ok {
 				continue
@@ -301,13 +419,9 @@ func (r *leftReadsProof) backlog() {
 			r.note("the daemon logged %q of %s with status=backlog at %s, %s after the move", leftReadsLeaveLine, key,
 				leftReadsStamp(lines[0].at), lines[0].at.Sub(r.moved[key]).Round(time.Millisecond))
 		}
-		if len(missing) == 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			r.fail("left", "the daemon logged no %q with status=backlog of %s within %s of the move", leftReadsLeaveLine, strings.Join(missing, " or "), leftReadsLeaveWithin)
-		}
-		time.Sleep(leftReadsPoll)
+		return len(missing) == 0
+	}) {
+		r.fail("left", "the daemon logged no %q with status=backlog of %s within %s of the move", leftReadsLeaveLine, strings.Join(missing, " or "), leftReadsLeaveWithin)
 	}
 }
 
@@ -323,18 +437,16 @@ func (r *leftReadsProof) noReaderNoRow() {
 	if left.IsZero() {
 		r.fail("row-gone", "%s was never moved to backlog, so no leave of it can end its read", r.k1)
 	}
-	gone := left.Add(leftReadsGoneWithin)
-	for {
-		reads := leftReadsOfKind(r.rowsOf(r.k1), record.OutboxKindCloseRead)
-		if len(reads) == 0 {
-			r.note("%s has no close_read row %s after its leave", r.k1, time.Since(left).Round(time.Millisecond))
-			break
-		}
-		if time.Now().After(gone) {
-			r.fail("row-gone", "%s still has close_read rows %s after its leave: %s", r.k1, leftReadsGoneWithin, leftReadsLines(reads))
-		}
-		time.Sleep(leftReadsPoll)
+	gone := r.leftAtClock.Add(leftReadsGoneWithin)
+	wallGone := left.Add(leftReadsGoneWithin)
+	var reads []leftReadsRow
+	if !r.driveTo(gone, wallGone, "row-gone", func() bool {
+		reads = leftReadsOfKind(r.rowsOf(r.k1), record.OutboxKindCloseRead)
+		return len(reads) == 0
+	}) {
+		r.fail("row-gone", "%s still has close_read rows %s after its leave, or the outbox did not settle: %s", r.k1, leftReadsGoneWithin, leftReadsLines(reads))
 	}
+	r.note("%s has no close_read row %s after its leave on the outbox clock", r.k1, r.clock.Now().Sub(r.leftAtClock))
 	ended := r.daemonLog.matching(func(line loggedRecord) bool {
 		if line.Attrs["issue"] != r.k1 {
 			return false
@@ -354,21 +466,28 @@ func (r *leftReadsProof) noReaderNoRow() {
 		r.note("the daemon logged %q for %s, row %v, at %s", line.Message, r.k1, line.Attrs["row"], leftReadsStamp(line.at))
 	}
 	quietUntil := gone.Add(leftReadsQuietFor)
-	r.note("watching the front for a read of %s's results from %s to %s", r.k1, leftReadsStamp(gone), leftReadsStamp(quietUntil))
-	if wait := time.Until(quietUntil); wait > 0 {
-		time.Sleep(wait)
+	r.note("watching the front for a read of %s's results from %s to %s on the outbox clock", r.k1, leftReadsStamp(gone), leftReadsStamp(quietUntil))
+	if !r.driveTo(quietUntil, wallGone.Add(leftReadsQuietFor), "no-read-after-leave", nil) {
+		r.fail("no-read-after-leave", "the outbox did not process the quiet window through %s; the front held %s", leftReadsStamp(quietUntil), r.heldSummary())
 	}
 	var read []string
-	for _, arrival := range r.front.arrivals(leftReadsResults(r.k1)) {
-		if !arrival.Arrived.Before(gone) && !arrival.Arrived.After(quietUntil) {
-			read = append(read, leftReadsStamp(arrival.Arrived))
+	for _, readAtFront := range r.timed[r.k1] {
+		if !readAtFront.arrivedAt.Before(gone) && !readAtFront.arrivedAt.After(quietUntil) {
+			read = append(read, leftReadsStamp(readAtFront.Arrived))
 		}
 	}
 	if len(read) > 0 {
 		r.fail("no-read-after-leave", "the front received reads of %s's results at %s, %s to %s after its leave",
 			r.k1, strings.Join(read, ", "), leftReadsGoneWithin, leftReadsGoneWithin+leftReadsQuietFor)
 	}
-	r.note("the front received no read of %s's results from %s to %s after its leave", r.k1, leftReadsGoneWithin, leftReadsGoneWithin+leftReadsQuietFor)
+	for _, control := range r.timed[r.k2] {
+		if !control.arrivedAt.Before(gone) && !control.endedAt.IsZero() && !control.endedAt.After(quietUntil) {
+			r.note("%s still reached the front at %s and timed out during the same window", r.k2, leftReadsStamp(control.Arrived))
+			r.note("the front received no read of %s's results from %s to %s after its leave", r.k1, leftReadsGoneWithin, leftReadsGoneWithin+leftReadsQuietFor)
+			return
+		}
+	}
+	r.fail("open-read-during-window", "%s did not reach the front and time out during the quiet window for %s", r.k2, r.k1)
 }
 
 func (r *leftReadsProof) openCheckKeepsItsRead() {
@@ -383,61 +502,60 @@ func (r *leftReadsProof) openCheckKeepsItsRead() {
 	}
 	r.note("%s's check_bound row stands: %s", r.k2, bounds[0])
 
-	path := leftReadsResults(r.k2)
+	const assertion = "backoff-past-a-minute"
 	deadline := r.booted.Add(leftReadsFailuresWithin)
-	var settling time.Time
-	for {
-		read := leftReadsMostTried(leftReadsOfKind(r.rowsOf(r.k2), record.OutboxKindCloseRead))
+	var read *leftReadsRow
+	if !r.driveTo(r.bootedAtClock.Add(leftReadsFailuresWithin), deadline, assertion, func() bool {
+		read = leftReadsMostTried(leftReadsOfKind(r.rowsOf(r.k2), record.OutboxKindCloseRead))
 		if read == nil {
-			r.fail("backoff-past-a-minute", "%s has no close_read row before its %dth failed attempt", r.k2, leftReadsFailures)
-			return
+			r.fail(assertion, "%s has no close_read row before its %dth failed attempt", r.k2, leftReadsFailures)
 		}
-		if read.attempts < leftReadsFailures {
-			if time.Now().After(deadline) {
-				r.fail("backoff-past-a-minute", "%s's close_read row has failed %d times within %s of the boot, want %d", r.k2, read.attempts, leftReadsFailuresWithin, leftReadsFailures)
-			}
-			time.Sleep(leftReadsPoll)
-			continue
-		}
-		starts := r.daemonLog.matching(func(line loggedRecord) bool {
-			return line.Message == leftReadsStartsLine && line.Attrs["row"] == float64(read.id) && line.Attrs["attempt"] == float64(read.attempts)
-		})
-		var own frontArrival
-		if len(starts) > 0 {
-			began := starts[len(starts)-1].at
-			for _, arrival := range r.front.arrivals(path) {
-				if !arrival.Arrived.Before(began) {
-					own = arrival
-					break
-				}
-			}
-		}
-		if own.Ended.IsZero() {
-			if settling.IsZero() {
-				settling = time.Now()
-			} else if time.Since(settling) > leftReadsSettle {
-				r.fail("backoff-past-a-minute", "%s's close_read row %d has failed %d times, and %s later the front shows no ended read of its results for its attempt %d (%d start lines of it)",
-					r.k2, read.id, read.attempts, leftReadsSettle, read.attempts, len(starts))
-			}
-			time.Sleep(leftReadsPoll)
-			continue
-		}
-		again := leftReadsMostTried(leftReadsOfKind(r.rowsOf(r.k2), record.OutboxKindCloseRead))
-		if again == nil || again.id != read.id || again.attempts != read.attempts || !again.nextAt.Equal(read.nextAt) {
-			time.Sleep(leftReadsPoll)
-			continue
-		}
-		wait := read.nextAt.Sub(own.Ended)
-		held := r.front.arrivals(path)
-		r.note("%s's close_read row %d has failed %d times; the read of its attempt %d reached the front at %s and ended at %s; the front has held %d reads of %s's results",
-			r.k2, read.id, read.attempts, read.attempts, leftReadsStamp(own.Arrived), leftReadsStamp(own.Ended), len(held), r.k2)
-		r.note("its next_at %s is %s after that read ended", leftReadsStamp(read.nextAt), wait.Round(time.Millisecond))
-		if wait < leftReadsPastAMinute {
-			r.fail("backoff-past-a-minute", "%s's close_read row, failed %d times, is due %s after its last read ended, want at least %s",
-				r.k2, read.attempts, wait.Round(time.Millisecond), leftReadsPastAMinute)
-		}
-		return
+		return read.attempts >= leftReadsFailures
+	}) {
+		r.fail(assertion, "%s did not record %d failed attempts within %s of the boot; its close_read row is %v", r.k2, leftReadsFailures, leftReadsFailuresWithin, read)
 	}
+	var own leftReadsTimedArrival
+	if !testwait.Holds(min(leftReadsSettle, time.Until(deadline)), leftReadsPoll, func() bool {
+		if !r.readyToAdvance(assertion) {
+			return false
+		}
+		own = r.arrivalOf(*read)
+		again := leftReadsMostTried(leftReadsOfKind(r.rowsOf(r.k2), record.OutboxKindCloseRead))
+		return !own.endedAt.IsZero() && again != nil && again.id == read.id && again.attempts == read.attempts && again.nextAt.Equal(read.nextAt)
+	}) {
+		r.fail(assertion, "%s's close_read row %d has failed %d times, but the front and outbox did not agree on the ended request for that attempt within %s",
+			r.k2, read.id, read.attempts, leftReadsSettle)
+	}
+	if !strings.Contains(read.lastError, context.DeadlineExceeded.Error()) {
+		r.fail(assertion, "%s's failed read %d did not record a deadline: %s", r.k2, read.attempts, read.lastError)
+	}
+	wait := read.nextAt.Sub(own.endedAt)
+	r.note("%s's close_read row %d has failed %d times; the read of its attempt %d reached the front at %s and ended at %s; the front has held %d reads of %s's results",
+		r.k2, read.id, read.attempts, read.attempts, leftReadsStamp(own.Arrived), leftReadsStamp(own.Ended), len(r.timed[r.k2]), r.k2)
+	r.note("its next_at %s is %s after that read's cancellation on the outbox clock", leftReadsStamp(read.nextAt), wait)
+	if wait < leftReadsPastAMinute {
+		r.fail(assertion, "%s's close_read row, failed %d times, is due %s after its last read ended, want at least %s",
+			r.k2, read.attempts, wait, leftReadsPastAMinute)
+	}
+}
+
+func (r *leftReadsProof) arrivalOf(read leftReadsRow) leftReadsTimedArrival {
+	starts := r.daemonLog.matching(func(line loggedRecord) bool {
+		return line.Message == leftReadsStartsLine && line.Attrs["issue"] == r.k2
+	})
+	for i := len(starts) - 1; i >= 0; i-- {
+		start := starts[i]
+		if start.Attrs["row"] != float64(read.id) || start.Attrs["attempt"] != float64(read.attempts) {
+			continue
+		}
+		for _, arrival := range r.timed[r.k2] {
+			if !arrival.Arrived.Before(start.at) && (i+1 == len(starts) || arrival.Arrived.Before(starts[i+1].at)) {
+				return arrival
+			}
+		}
+		break
+	}
+	return leftReadsTimedArrival{}
 }
 
 func (r *leftReadsProof) rowsOf(key string) []leftReadsRow {
