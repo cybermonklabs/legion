@@ -54,11 +54,8 @@ private theorem snap (merge : OpaqueMerge.State) :
   rw [sampled] <;> rfl
 
 private theorem foundDebt (merge : OpaqueMerge.State) :
-    (fenced {} merge).native.dutyDrain.cut (fenced {} merge).fleet 0 .a2 0 duty = some debt := by
-  change ((fenced {} merge).native.dutyDrain.snapshots address).orElse
-    (fun _ => (NativeDutyDrain.eligible (fenced {} merge).fleet 0 duty).filter fun current =>
-      !((fenced {} merge).native.dutyDrain.inherited address).any (fun prior => decide (prior.2 = current))) = some debt
-  rw [snap] <;> rfl
+    (fenced {} merge).native.dutyDrain.cut (fenced {} merge).fleet 0 .a2 0 duty = some debt :=
+  (NativeDutyDrain.State.frozenCut rfl).trans (snap merge)
 
 private theorem canRecord (merge : OpaqueMerge.State) :
     NativeDutyDrain.CanRecord (fenced {} merge).native.dutyDrain (fenced {} merge).fleet 0 .a2 0 duty decision :=
@@ -86,18 +83,13 @@ private theorem onlyCutDuty (merge : OpaqueMerge.State) (picked : NativeDuties.D
       simp [put, other]
     | refusal _ => rfl
     | parent _ => rfl
-  have noSourceAfter : NativeDutyDrain.source (recorded merge).fleet picked = none := by
-    cases picked <;> exact noSourceBefore
   have noBefore : NativeDutyDrain.eligible (before merge).fleet 0 picked = none := by
     simp [NativeDutyDrain.eligible, noSourceBefore]
-  have noAfter : NativeDutyDrain.eligible (recorded merge).fleet 0 picked = none := by
-    simp [NativeDutyDrain.eligible, noSourceAfter]
   have noSnapshot : (recorded merge).native.dutyDrain.snapshots (0, 0, picked) = none := by
     change (NativeDutyDrain.eligible (before merge).fleet 0 picked).orElse (fun _ => none) = none
     rw [noBefore]
     rfl
-  unfold NativeDutyDrain.State.cut at found
-  rw [noSnapshot, noAfter] at found
+  rw [NativeDutyDrain.State.frozenCut rfl, noSnapshot] at found
   cases found
 
 private theorem resolvesCarry (merge : OpaqueMerge.State) :
@@ -409,26 +401,6 @@ private theorem stoppedResolution (merge : OpaqueMerge.State) :
   NativeDutyDrain.State.resolveCancelled rfl rfl (fun written => written rfl)
     (Or.inl ⟨stoppedChild, stoppedAt merge, Or.inr (Or.inr ⟨⟨key, .person 0, 1⟩, rfl, rfl⟩)⟩)
 
-private theorem stoppedNotEligible (merge : OpaqueMerge.State) (picked : NativeDuties.Duty) :
-    NativeDutyDrain.eligible (stopped merge).fleet 0 picked = none := by
-  cases found : NativeDutyDrain.eligible (stopped merge).fleet 0 picked with
-  | none => rfl
-  | some other =>
-    obtain ⟨source, _, current, _⟩ := NativeDutyDrain.eligibleSource found
-    cases picked with
-    | refusal _ => cases source
-    | parent _ => cases source
-    | work id =>
-      by_cases same : id = 4
-      · subst id
-        have exactDebt : debt = other := Option.some.inj source
-        subst other
-        obtain ⟨actual, rowFound, epoch, _⟩ := current
-        have equal := Option.some.inj ((stoppedAt merge).symm.trans rowFound)
-        subst actual
-        cases epoch
-      · change ((put (fun _ => none) 4 (some owed)) id).map _ = some other at source
-        simp [put, same] at source
 
 private theorem stoppedCoverage (merge : OpaqueMerge.State) :
     (stopped merge).native.dutyDrain.covered (stopped merge).fleet 0 .a2 0 := by
@@ -437,16 +409,10 @@ private theorem stoppedCoverage (merge : OpaqueMerge.State) :
     rfl
   constructor
   · intro picked d found
-    unfold NativeDutyDrain.State.cut at found
-    rw [stoppedNotEligible] at found
-    change ((recorded merge).native.dutyDrain.snapshots (0, 0, picked)).orElse (fun _ => none) = some d at found
-    have snapshot : (recorded merge).native.dutyDrain.snapshots (0, 0, picked) = some d := by
-      cases known : (recorded merge).native.dutyDrain.snapshots (0, 0, picked) with
-      | none => rw [known] at found; cases found
-      | some exactDebt => simpa only [known, Option.orElse_some] using found
-    have earlier : (recorded merge).native.dutyDrain.cut (recorded merge).fleet 0 .a2 0 picked = some d := by
-      unfold NativeDutyDrain.State.cut
-      rw [snapshot] <;> rfl
+    have snapshot : (recorded merge).native.dutyDrain.snapshots (0, 0, picked) = some d :=
+      (NativeDutyDrain.State.frozenCut rfl).symm.trans found
+    have earlier : (recorded merge).native.dutyDrain.cut (recorded merge).fleet 0 .a2 0 picked = some d :=
+      (NativeDutyDrain.State.frozenCut rfl).trans snapshot
     have same := onlyCutDuty merge picked d earlier
     subst picked
     exact resolved

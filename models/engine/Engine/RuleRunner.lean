@@ -276,6 +276,7 @@ structure Rules where
   authorsForeignStart : Bool := false
   dropsDutyHandover : Bool := false
   replacesAfterFence : Bool := false
+  growsDutyCut : Bool := false
 
 def Rules.permitsSilentReplacement (rules : Rules) (s : State) (key : EscalationKey) (id : SessionId) : Prop :=
   (nativeDeciderOwns s.native.drain s.fleet key ∧
@@ -472,7 +473,7 @@ noncomputable def Rules.afterDutyDrain (rules : Rules) (s : State) (i : IssueId)
     NativeDutyDrain.State :=
   if s.native.limits.isNone || rules.dropsDutyHandover then s.native.dutyDrain else
     match phase, action with
-    | .active old, some none => s.native.dutyDrain.fence s.fleet i old epoch
+    | .active old, some none => s.native.dutyDrain.fence s.fleet i old epoch rules.growsDutyCut
     | .draining old _, some (some target) =>
       s.native.dutyDrain.conclude s.fleet i old (epoch - 1) target epoch
     | .draining old _, some none =>
