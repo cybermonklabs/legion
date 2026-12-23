@@ -1985,6 +1985,198 @@ theorem owedWorkerReleaseWithJointRecovery (merge : OpaqueMerge.State) :
 #print axioms alternatingSavedReadyServices
 #print axioms alternatingDrainCancellationServices
 #print axioms alternatingChoiceService
+private def workerWindows (merge : OpaqueMerge.State) : Nat → OfflineWindow
+  | 0 => workerOffline merge
+  | n + 1 => nextOffline (workerWindows merge n)
+
+/-- The worker's post-release trace uses the same five real recovery edges
+as the architect's trace, starting from the committed worker request. -/
+def workerAlternatingTail (merge : OpaqueMerge.State) (sender : RuleRunner.SenderState) : Runner Original where
+  state n := phaseState (workerWindows merge (n / 5)) (n % 5)
+  owner n := phaseOwner (n % 5)
+  event n := phaseEvent (workerWindows merge (n / 5)) (n % 5)
+  sender _ := sender
+  senderEvent _ := none
+  valid n := by
+    simp only [Nat.not_lt_zero, ite_false]
+    have step := phaseValid (workerWindows merge (n / 5)) (n % 5) (Nat.mod_lt _ (by decide))
+    dsimp only at step
+    by_cases boundary : n % 5 + 1 = 5
+    · have div : (n + 1) / 5 = n / 5 + 1 := by omega
+      have rem : (n + 1) % 5 = 0 := by omega
+      exact ⟨by simpa [boundary, div, rem, phaseState, workerWindows] using step.1, rfl, step.2.2⟩
+    · have div : (n + 1) / 5 = n / 5 := by omega
+      have rem : (n + 1) % 5 = n % 5 + 1 := by omega
+      exact ⟨by simpa [boundary, div, rem] using step.1, rfl, step.2.2⟩
+
+private theorem workerWindowFacts (merge : OpaqueMerge.State) (k : Nat) :
+    let s := (workerWindows merge k).state
+    fleet s = fleet (workerReleased merge) ∧
+      s.native.drain.rows = (Proofs.R12a.workerTapeState merge 13).native.drain.rows ∧
+      (timed s).now = k := by
+  induction k with
+  | zero => exact ⟨rfl, (workerOfflineRows merge).trans (workerReleaseRows merge), rfl⟩
+  | succ k prior =>
+    have rows := phaseRows (workerWindows merge k) 4
+    change (lostState (workerWindows merge k)).native.drain.rows = _ at rows
+    refine ⟨prior.1, rows.trans prior.2.1, ?_⟩
+    change (timed (workerWindows merge k).state).now + 1 = k + 1
+    rw [prior.2.2]
+
+theorem workerAlternatingFacts (merge : OpaqueMerge.State) (sender : RuleRunner.SenderState) :
+    let r := workerAlternatingTail merge sender
+    (∀ n, let s := r.state n
+      fleet s = { fleet (Proofs.R12a.workerTapeState merge 13) with release := .ready 1 } ∧
+      s.native.drain.rows = (Proofs.R12a.workerTapeState merge 13).native.drain.rows ∧
+      (s.native.drain.ledger s.fleet 0).phase = .active .a2 ∧
+      (s.native.drain.ledger s.fleet 0).epoch = 0 ∧
+      ¬ ((∀ c, s.gap = some c → c.connected = true) ∧
+        (s.native.drain.ledger s.fleet 0).process ≠ .crashed) ∧
+      ∀ t, ¬ RuleRunner.Step Original s .daemon (.gap (.fleet (.worker ⟨0, 0⟩ 4))) t) ∧
+    ClockRuns r := by
+  refine ⟨?_, ?_⟩
+  · intro n
+    let w := workerWindows merge (n / 5)
+    have stays := workerWindowFacts merge (n / 5)
+    have mode := phaseMode w (n % 5)
+    exact ⟨(phaseKeepsFleet w _).trans stays.1, (phaseRows w _).trans stays.2.1,
+      mode.1, mode.2, phaseNoOverlap w _, workerPhaseRejectsLaunch w _ _ _ rfl⟩
+  · intro n due
+    refine ⟨5 * (n + due), by omega, ?_⟩
+    change due ≤ (timed (phaseState (workerWindows merge (5 * (n + due) / 5)) ((5 * (n + due)) % 5))).now
+    have div : 5 * (n + due) / 5 = n + due := by omega
+    have rem : (5 * (n + due)) % 5 = 0 := by omega
+    rw [div, rem]
+    change due ≤ (timed (workerWindows merge (n + due)).state).now
+    rw [(workerWindowFacts merge _).2.2]
+    exact Nat.le_add_left _ _
+
+theorem workerAlternatingLabels (merge : OpaqueMerge.State) (sender : RuleRunner.SenderState) (k : Nat) :
+    let r := workerAlternatingTail merge sender
+    r.owner (5*k) = .dispatch ∧ r.event (5*k) = .drain (.crash 0) ∧
+    r.owner (5*k+1) = .daemon ∧ (∃ mark, r.event (5*k+1) = .gap (.reconnect mark)) ∧
+    r.owner (5*k+2) = .daemon ∧ r.event (5*k+2) = .gap (.fleet .tick) ∧
+    r.owner (5*k+3) = .daemon ∧ r.event (5*k+3) = .gap .disconnect ∧
+    r.owner (5*k+4) = .dispatch ∧ r.event (5*k+4) = .drain (.boot 0) := by
+  have h0 : (5*k) % 5 = 0 := by omega
+  have h1 : (5*k+1) % 5 = 1 := by omega
+  have h2 : (5*k+2) % 5 = 2 := by omega
+  have h3 : (5*k+3) % 5 = 3 := by omega
+  have h4 : (5*k+4) % 5 = 4 := by omega
+  simp [workerAlternatingTail, phaseOwner, phaseEvent, h0, h1, h2, h3, h4]
+
+#print axioms workerAlternatingTail
+#print axioms workerAlternatingFacts
+#print axioms workerAlternatingLabels
+
+private def workerPrefixState (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
+  if n ≤ 7 then prefixState merge n else
+  if n < 17 then tracked (Proofs.R12a.workerTapeState merge (n-4)) (grantCursor merge) else
+  match n with
+  | 17 => workerReadyGapBase merge
+  | 18 => workerPaused merge
+  | 19 => workerGotEnd merge
+  | 20 => workerReleased merge
+  | _ => (workerOffline merge).state
+
+private def workerPrefixEvent (n : Nat) : RuleRunner.Event :=
+  if n < 7 then prefixEvent n else
+  match n with
+  | 7 => .gap (.reconnect 3)
+  | 8 | 9 | 14 | 15 | 16 => match Proofs.R12a.workerTapeEvent (n-4) with
+    | .fleet event => .gap (.fleet event)
+    | other => other
+  | 17 => .gap (.fleet (.beginRelease 1))
+  | 18 => .releaseEndInput 1
+  | 19 => .gap (.fleet (.finishRelease 1))
+  | 20 => .gap .disconnect
+  | _ => Proofs.R12a.workerTapeEvent (n-4)
+
+private def workerPrefixOwner (n : Nat) : Part :=
+  if n < 7 then match n with | 0 | 1 | 3 | 4 => .dispatch | _ => .daemon
+  else if 8 ≤ n ∧ n < 17 then Proofs.R12a.workerTapeOwner (n-4) else .daemon
+
+/-- The worker trace shares the architect's grant transport and then follows
+the actual worker tape through the matched work commit and release finish. -/
+def workerAlternatingPrefix (merge : OpaqueMerge.State) : FairContinuation.Prefix Original 21 where
+  state := workerPrefixState merge
+  sender := prefixSender
+  owner := workerPrefixOwner
+  event := workerPrefixEvent
+  senderEvent := prefixSenderEvent
+  valid n within := by
+    by_cases early : n < 7
+    · have here : n ≤ 7 := by omega
+      have next : n+1 ≤ 7 := by omega
+      simpa [workerPrefixState, workerPrefixEvent, workerPrefixOwner, early, here, next, alternatingPrefix]
+        using (alternatingPrefix merge).valid n (by omega)
+    have caughtUp : RuleRunner.Step Original (atGrant merge) .daemon (.gap (.reconnect 3))
+        (tracked (grantLaunchState merge 4) (grantCursor merge)) :=
+      .gap (atGrant merge) rfl (.reconnect _ (Or.inr (show 1 < 3 by decide)))
+        (RuleRunner.State.keepsModeAtOfKeepsMode (by intro _ impossible; cases impossible)) trivial trivial trivial
+    let c := grantCursor merge
+    have observed {f : TimedFleet.State} : (c.withFleet f).beforeNewAct root := by
+      refine ⟨⟨.in_progress, rfl⟩, ?_⟩
+      rintro ⟨_, _, status, epoch, _, _, _, known, past⟩
+      have same : 0 = epoch :=
+        congrArg Prod.snd (Option.some.inj (show some (.in_progress, 0) = some (status, epoch) from known))
+      subst epoch
+      exact (Nat.not_lt_zero _) past
+    have starts := addTracking (grantLaunchStep merge 4 (by decide)) c rfl observed rfl
+      (by intro _ impossible; cases impossible)
+    have sends := addTracking (grantLaunchStep merge 5 (by decide)) c rfl
+      (by
+        intro actual known
+        have same : (⟨root, .architect, .pending⟩ : Attempt) = actual := Option.some.inj known
+        subst actual
+        exact observed) rfl (by intro _ impossible; cases impossible)
+    have ready := trackingRaw (Proofs.R12a.workerTapeStep merge 6 (by decide)).1 (Or.inl ⟨_, rfl⟩) c
+    have connects := trackingRaw (Proofs.R12a.workerTapeStep merge 7 (by decide)).1 (Or.inr (Or.inl ⟨_, rfl⟩)) c
+    have choice := trackingRaw (Proofs.R12a.workerTapeStep merge 8 (by decide)).1 (Or.inr (Or.inr (Or.inl ⟨_, _, rfl⟩))) c
+    have reader := trackingRaw (Proofs.R12a.workerTapeStep merge 9 (by decide)).1 (Or.inr (Or.inr (Or.inr ⟨_, _, rfl⟩))) c
+    have authored := addTracking (Proofs.R12a.workerTapeStep merge 10 (by decide)).1 c rfl trivial rfl
+      (by intro _ impossible; cases impossible)
+    have enqueued := addTracking (Proofs.R12a.workerTapeStep merge 11 (by decide)).1 c rfl trivial rfl
+      (by intro _ impossible; cases impossible)
+    have committed := addTracking (Proofs.R12a.workerTapeStep merge 12 (by decide)).1 c rfl trivial rfl
+      (by intro _ impossible; cases impossible)
+    let s := workerReadyGapBase merge
+    let t := workerPaused merge
+    have begins : TimedFleet.Step s.fleet .daemon (.beginRelease 1) t.fleet :=
+      .beginRelease _ _ _ _ (Or.inr (Or.inl rfl)) (.releaseBegan _ 0 1 rfl (by decide))
+    have on : RuleRunner.Step Original s .daemon (.gap (.fleet (.beginRelease 1))) t :=
+      trackedDaemon rfl rfl rfl rfl begins trivial ⟨trivial, Or.inl ⟨rfl, Or.inl (by decide)⟩⟩
+        (quietFleetDoesNotTouchDrain (Or.inr (Or.inl ⟨1, rfl⟩)) rfl)
+    have concludes : TimedFleet.Step (workerGotEnd merge).fleet .daemon (.finishRelease 1) (workerReleased merge).fleet :=
+      .finishRelease _ _ (.operator 0) _ rfl (.releaseFinished _ _ rfl)
+    have off : RuleRunner.Step Original (workerGotEnd merge) .daemon (.gap (.fleet (.finishRelease 1))) (workerReleased merge) :=
+      trackedDaemon rfl rfl rfl rfl concludes trivial ⟨trivial, rfl⟩
+        (quietFleetDoesNotTouchDrain (Or.inr (Or.inr ⟨1, rfl⟩)) rfl)
+    obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (show 7 ≤ n by omega)
+    rcases k with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | rest
+    · exact ⟨caughtUp, rfl, quietAllows rfl⟩
+    · exact ⟨starts, rfl, quietAllows rfl⟩
+    · exact ⟨sends, rfl, quietAllows rfl⟩
+    · exact ⟨ready, rfl, (Proofs.R12a.workerTapeStep merge 6 (by decide)).2.2⟩
+    · exact ⟨connects, rfl, (Proofs.R12a.workerTapeStep merge 7 (by decide)).2.2⟩
+    · exact ⟨choice, rfl, quietAllows rfl⟩
+    · exact ⟨reader, rfl, quietAllows rfl⟩
+    · exact ⟨authored, rfl, quietAllows rfl⟩
+    · exact ⟨enqueued, rfl, quietAllows rfl⟩
+    · exact ⟨committed, rfl, quietAllows rfl⟩
+    · exact ⟨on, rfl, quietAllows rfl⟩
+    · exact ⟨.releaseEndInput _ _, rfl, quietAllows rfl⟩
+    · exact ⟨off, rfl, quietAllows rfl⟩
+    · exact ⟨workerDisconnected merge, rfl, quietAllows rfl⟩
+    · omega
+
+def workerJoinedAlternation (merge : OpaqueMerge.State) : Runner Original :=
+  (workerAlternatingPrefix merge).join
+    (workerAlternatingTail merge ((workerAlternatingPrefix merge).sender 21)) rfl rfl rfl
+
+#print axioms workerAlternatingPrefix
+#print axioms workerJoinedAlternation
+
 #print axioms pendingReleaseSendNeedsJointRecovery
 #print axioms alternatingScopedServices
 #print axioms alternatingReleaseOperator
