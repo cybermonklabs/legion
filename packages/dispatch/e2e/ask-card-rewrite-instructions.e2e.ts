@@ -31,25 +31,6 @@ import { safariPress } from "./safari-press";
 import { expect, type Locator, type Page, type Request, test } from "./test";
 import { asUser } from "./users";
 
-/**
- * Rewrite with instructions (check c-card of dispatch://INFRA-8756), in the Inbox's reading
- * column and drawer, an issue's Conversation tab and a document's decision block, each at 1280 px
- * here and at 390 px in `iphone` (`@phone`): Shift+R, and the chevron's Rewrite with
- * instructions…, open a box above the question with the focus in its field; Escape closes it and
- * sends nothing; Enter and the ready choice Shorter each send the instructions as the request's
- * body, close the box, and the badge reads Rewriting… and then Rewritten; Escape and a send give
- * the focus back to the card's Rewrite control; the box refuses 2,001 characters; a run whose
- * stand-in reply changes an option's label reads Rewrite failed with the rule's sentence in its
- * tooltip, and below 1280 px on a line under the badge, and a press on that badge opens the box
- * with the instructions selected. `r` sends a Rewrite with no body, and an approval request's menu
- * has no such item. A run whose reply kept a label its instructions asked to change reads
- * Rewritten, its tooltip naming the rule first. The two rows of a ready choice pressed as Safari
- * presses run in WebKit too, at 1280 px (`webkit`) and 390 px (`webkit-iphone`).
- *
- * At the commit before the change (S2a, e6d4034e) every row of this file fails but the `r` rows
- * and the approval rows: its menu has no Rewrite with instructions…, and Shift+R opens nothing.
- */
-
 const INSTRUCTION_SURFACES: readonly Surface[] = [
   "reading pane",
   "inbox row",
@@ -57,26 +38,16 @@ const INSTRUCTION_SURFACES: readonly Surface[] = [
   "decision block",
 ];
 
-/** The width of the desktop half of each row; `iphone`'s own screen is the phone's half. */
 const DESKTOP_WIDTH = 1280;
 
-/** What the person types, the instructions the ready choice Shorter sends (the box's words,
- *  `REWRITE_INSTRUCTIONS_WORDS`), and an instruction that asks a rewrite to change an option's
- *  label, which no rewrite does. */
 const TYPED = "shorter, keep the term lease mirror";
 const SHORTER = "Make it shorter.";
 const RELABEL = "Rename the option Run it first to Go first.";
-/** The sentence of the rule of what a rewrite keeps that a changed label breaks
- *  (`reviewer.KeepOptionLabels.Sentence()`). */
 const LABEL_RULE = "A rewrite keeps each option's label.";
-/** The question's own line after each run of a row: Enter's, Shorter's, and the run whose reply
- *  changes a label, which is not applied. */
 const BY_TYPED = "Audit the flip first, or move the ledger first and audit after?";
 const BY_SHORTER = "Audit first, or move first?";
 const BY_RELABEL = "Audit the ledger first?";
 
-/** The stand-in's rewrite of the ask `askId` whose question's line `from` reads `to`, for the run
- *  of `instructions`. */
 async function instructedRule(
   askId: string,
   instructions: string,
@@ -89,20 +60,16 @@ async function instructedRule(
   });
 }
 
-/** Opens `surface` on `seeded` at the row's width: 1280 px, or the phone's own screen. */
 function openAtWidth(page: Page, surface: Surface, seeded: Seeded): Promise<Hand> {
   return openSurface(page, surface, seeded, isPhone(page) ? "phone" : "desktop", {
     width: DESKTOP_WIDTH,
   });
 }
 
-/** The path of the ask's Rewrite route: a Rewrite's with no `body`, and with one the route of a
- *  Rewrite with instructions, which a build that does not serve it answers 404. */
 function rewritePath(askId: string, body: unknown): string {
   return `/api/v1/asks/${askId}/${body === null ? "rewrites" : "instructed-rewrites"}`;
 }
 
-/** Whether `request` is a POST of either of the ask's Rewrite routes. */
 function isRewriteOf(askId: string, request: Request): boolean {
   const path = new URL(request.url()).pathname;
   return (
@@ -111,8 +78,6 @@ function isRewriteOf(askId: string, request: Request): boolean {
   );
 }
 
-/** Every POST of the ask's Rewrite routes the page sends from now on, by its body: the JSON it
- *  carries, or null where it carries none. */
 function rewritesSent(page: Page, askId: string): (string | null)[] {
   const sent: (string | null)[] = [];
   page.on("request", (request) => {
@@ -121,16 +86,11 @@ function rewritesSent(page: Page, askId: string): (string | null)[] {
   return sent;
 }
 
-/** The box a Rewrite's instructions are typed in, on what draws the card in hand (`Hand.frame`):
- *  the card itself, or a decision block's frame, whose header holds the box above the document's
- *  question; and its field. */
 function instructionsBox(hand: Hand): { box: Locator; field: Locator } {
   const box = hand.frame.locator("[data-rewrite-instructions]");
   return { box, field: box.locator("[data-rewrite-instructions-field]") };
 }
 
-/** The box stands between the card's header and the question, above the question, with the focus
- *  in its field. */
 async function expectOpenAboveQuestion(hand: Hand): Promise<void> {
   const { box, field } = instructionsBox(hand);
   await expect(field).toBeFocused();
@@ -146,10 +106,6 @@ async function expectOpenAboveQuestion(hand: Hand): Promise<void> {
     .toBe(true);
 }
 
-/** Makes `press`, which sends a Rewrite of the ask, and checks the request's route and body - the
- *  JSON `body` to the route of instructions, or none to Rewrite's where it is null - its `202`, the
- *  box closed, the focus back on the card's Rewrite control after a send from the box, and the
- *  badge reading Rewriting… and then Rewritten over the question's new line `line`. */
 async function sendsRewrite(
   page: Page,
   hand: Hand,
@@ -173,14 +129,10 @@ async function sendsRewrite(
   await expect(hand.question).toContainText(line);
 }
 
-/** The card's Rewrite control: the button of the menu that holds Rewrite and Rewrite with
- *  instructions…, which takes the focus back from the box after Escape and after a send. */
 function rewriteControl(hand: Hand): Locator {
   return hand.card.locator("[data-ask-menu-button]");
 }
 
-/** The line under the badge that says the rule which stopped or kept a run of instructions: drawn
- *  below 1280 px, where a touch screen draws no tooltip, and hidden at 1280 px. */
 async function expectRuleLine(page: Page, hand: Hand, rule: string): Promise<void> {
   const line = hand.frame.locator("[data-ask-rewrite-rule]");
   if (isPhone(page)) {
@@ -194,8 +146,6 @@ async function expectRuleLine(page: Page, hand: Hand, rule: string): Promise<voi
   }
 }
 
-/** The stand-in's reply to the run of `RELABEL`: the question's line `from` rewritten, and the
- *  first option's label changed, which no rewrite may do. */
 async function relabelRule(askId: string, from: string): Promise<FakeModelRule> {
   const reply = JSON.parse(
     await keptRewrite(askId, (question) => question.replace(from, BY_RELABEL))
@@ -207,8 +157,6 @@ async function relabelRule(askId: string, from: string): Promise<FakeModelRule> 
   );
 }
 
-/** Rewrite with instructions on one surface: Shift+R and Escape, the chevron's item, Enter,
- *  Shorter, 2,001 characters refused, and a run the rules stop, offered back from its badge. */
 async function instructionsOn(page: Page, surface: Surface): Promise<void> {
   await seedProject();
   const seeded = await seedSurface(surface);
@@ -217,8 +165,6 @@ async function instructionsOn(page: Page, surface: Surface): Promise<void> {
   const { box, field } = instructionsBox(hand);
   await expect(box).toHaveCount(0);
 
-  // Shift+R opens the box above the question with the focus in its field; Escape closes it, keeps
-  // what it holds, and sends nothing.
   await hand.grab();
   await page.keyboard.press("Shift+R");
   await expectOpenAboveQuestion(hand);
@@ -227,7 +173,6 @@ async function instructionsOn(page: Page, surface: Surface): Promise<void> {
   await expect(box).toHaveCount(0);
   await expect(rewriteControl(hand)).toBeFocused();
 
-  // The chevron's Rewrite with instructions…, right after Rewrite under its key, does the same.
   await hand.card.locator("[data-ask-menu-button]").click();
   const items = page.locator("[data-ask-menu] [data-ask-menu-item]");
   await expect(items.nth(0)).toHaveAttribute("data-ask-menu-item", "rewrite");
@@ -238,11 +183,9 @@ async function instructionsOn(page: Page, surface: Surface): Promise<void> {
   await item.click();
   await expectOpenAboveQuestion(hand);
   await expect(field).toHaveValue("draft");
-  // The barrier: a write let through by either opening had left before this read is answered.
   await page.evaluate(() => fetch("/auth/whoami").then(({ status }) => status));
   expect(sent).toEqual([]);
 
-  // Enter sends what the box holds.
   await setModelRules([await instructedRule(seeded.askId, TYPED, QUESTION, BY_TYPED)]);
   await field.fill(TYPED);
   await sendsRewrite(
@@ -254,7 +197,6 @@ async function instructionsOn(page: Page, surface: Surface): Promise<void> {
     BY_TYPED
   );
 
-  // A ready choice sends its own instructions at once.
   await setModelRules([await instructedRule(seeded.askId, SHORTER, BY_TYPED, BY_SHORTER)]);
   await hand.grab();
   await page.keyboard.press("Shift+R");
@@ -269,7 +211,6 @@ async function instructionsOn(page: Page, surface: Surface): Promise<void> {
     BY_SHORTER
   );
 
-  // The box refuses more than 2,000 characters, and sends nothing.
   await hand.grab();
   await page.keyboard.press("Shift+R");
   await expectOpenAboveQuestion(hand);
@@ -282,8 +223,6 @@ async function instructionsOn(page: Page, surface: Surface): Promise<void> {
   await page.evaluate(() => fetch("/auth/whoami").then(({ status }) => status));
   expect(sent).toHaveLength(2);
 
-  // A reply that changes an option's label is not applied: the badge names the rule, and a press
-  // on it opens the box with the instructions selected.
   await setModelRules([await relabelRule(seeded.askId, BY_SHORTER)]);
   await field.fill(RELABEL);
   const answered = page.waitForResponse((response) =>
@@ -312,7 +251,6 @@ async function instructionsOn(page: Page, surface: Surface): Promise<void> {
 
 for (const surface of INSTRUCTION_SURFACES) {
   // SLOW(>=2s): a seed, a page, three rewrites the stand-in holds for a moment each, and a refused
-  // one.
   test(`Rewrite with instructions on the ${surface} opens its box above the question, sends what it holds, and offers back what the rules stopped @phone`, async ({
     browser,
   }) => {
@@ -353,8 +291,6 @@ for (const surface of INSTRUCTION_SURFACES) {
   });
 }
 
-// Safari focuses no button a pointer press lands on: a press on a ready choice walks the focus
-// out of the box unless the box keeps it, and a box that closes then loses the choice's click.
 // SLOW(>=2s): a seed, a page and a rewrite the stand-in holds for a moment.
 test("a ready choice pressed as Safari presses it sends its instructions @webkit @phone", async ({
   browser,
@@ -386,10 +322,6 @@ test("a ready choice pressed as Safari presses it sends its instructions @webkit
   }
 });
 
-// The same press as Safari makes it, in three steps: the pointer moves onto Shorter, goes down and
-// comes up. Safari, and Firefox on macOS, give a button no focus on the press: its default action
-// blurs the field to the page, and the button takes the click at the release. The page's own
-// handlers run first; a press of a ready choice that none of them prevented blurs the field here.
 // SLOW(>=2s): a seed, a page and a rewrite.
 test("a ready choice pressed the Safari way, a move, a press and a release, still sends its words @webkit @phone", async ({
   browser,
@@ -420,8 +352,6 @@ test("a ready choice pressed the Safari way, a move, a press and a release, stil
     const choice = instructionsBox(hand).box.locator(
       '[data-rewrite-instructions-choice="shorter"]'
     );
-    // The box stands open above the question with the focus in its field (checked above), and
-    // nothing moves it until the press: one instant's box is where the pointer goes.
     const drawn = await choice.boundingBox();
     if (drawn === null) throw new Error("Shorter is not drawn");
     await page.mouse.move(drawn.x + drawn.width / 2, drawn.y + drawn.height / 2);
@@ -437,8 +367,6 @@ test("a ready choice pressed the Safari way, a move, a press and a release, stil
   }
 });
 
-// The box a failed run reopens holds its instructions selected; a person who moves the caret
-// first, then types, puts every key where the caret stands.
 // SLOW(>=2s): a seed, a page and a refused rewrite.
 test("in a box a failed run reopens, the keys typed after a move of the caret go where it stands @phone", async ({
   browser,
@@ -487,14 +415,12 @@ test("an approval request's menu holds no Rewrite with instructions…, and Shif
     const page = await alice.newPage();
     if (!isPhone(page)) await page.setViewportSize({ height: 900, width: DESKTOP_WIDTH });
     const sent = rewritesSent(page, id);
-    // The drawer draws every row as its own card, an approval request's too.
     await page.goto("/agents");
     await peekTrigger(page).click();
     const card = drawer(page).locator(`[data-inbox-row="${id}"] [data-ask-card="${id}"]`);
     await expect(card).toBeVisible();
     await card.locator("[data-ask-menu-button]").click();
     const items = page.locator("[data-ask-menu] [data-ask-menu-item]");
-    // The menu is drawn, with its items, before its absence of one is read.
     await expect(items.first()).toBeVisible();
     expect(
       await items.evaluateAll((all) => all.map((one) => one.getAttribute("data-ask-menu-item")))
@@ -512,8 +438,6 @@ test("an approval request's menu holds no Rewrite with instructions…, and Shif
   }
 });
 
-/** Instructions that ask for a change a rewrite does not make, and the stand-in's reply to them,
- *  which keeps the labels and names the rule that kept them (`kept`). */
 const KEEP_LABELS = "Rename the option Ship it to Ship now.";
 
 // SLOW(>=2s): a seed, a page and a rewrite the stand-in holds for a moment.

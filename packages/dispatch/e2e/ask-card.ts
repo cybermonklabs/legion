@@ -379,16 +379,10 @@ export async function rewriteCalls() {
   return (await modelRequests()).filter((request) => request.text.includes(REWRITE_PROMPT));
 }
 
-/** The block the model's input holds a Rewrite's instructions in (`reviewer/input.go`), which a
- *  rule's `contains` names so that it answers the run of those instructions alone. */
 export function instructed(instructions: string): string {
   return `<reader_instructions>\n${instructions}\n</reader_instructions>`;
 }
 
-/** A rewrite's answer (`rewriteText`, `keptRewrite`) as a run of instructions must give it: the
- *  schema of such a run requires `kept`, the names of the rules of what a rewrite keeps that kept
- *  a change the instructions asked for (`option_labels`), none by default. A run without
- *  instructions has no such field, and a reply to it must not carry one. */
 export function withKept(answer: string, kept: readonly string[] = []): string {
   return JSON.stringify({ ...(JSON.parse(answer) as object), kept });
 }

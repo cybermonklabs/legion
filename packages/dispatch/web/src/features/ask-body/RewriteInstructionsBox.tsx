@@ -29,20 +29,11 @@ import {
 } from "../../theme/shell-classes";
 import { ASK_MENU_WORDS, REWRITE_INSTRUCTIONS_WORDS } from "./ask-body-words";
 
-/** The most characters instructions hold, as the rewrite route counts them: code points of the
- *  text trimmed at both ends. */
 export const INSTRUCTIONS_MAX = 2_000;
-/** Past this many characters the box shows its count. */
 const COUNT_SHOWN_FROM = 1_800;
 
-/** Where a decision block draws the box: an element at the end of the block's header, so the box
- *  stands above the question the document holds, as it stands above the card's own question on
- *  every other surface. Set by `AskBlockCard` alone, around the card it mounts into the block's
- *  footer; null everywhere else. */
 export const BlockInstructionsSlot = createContext<HTMLElement | null>(null);
 
-/** The box's colours inside `NoTooltips`, each the page's: its frame on the question's tint, its
- *  field on the paper, its quiet words, and its refusal in the page's failed red. */
 const ON_PAGE = {
   failed: pageFailedText,
   field: `${pageHairBorder} ${pagePaperBg} ${pageInkText} placeholder:text-page-quiet ${focusBorder}`,
@@ -50,16 +41,6 @@ const ON_PAGE = {
   muted: pageMutedText,
 } as const;
 
-/**
- * The box a person types a Rewrite's instructions in, above the question it changes: a field,
- * whose Enter sends what it holds and whose Shift+Enter adds a line, and the ready choices, each
- * of which sends its own instructions at once. Escape, or the focus leaving the box, closes it,
- * and the host keeps what the field holds for the next opening. `selectAll` selects the text the
- * box opens with, as a failed run's instructions are offered back to change. While another run
- * holds the ask (`running`) the box says so and sends nothing. Escape and a send give the focus
- * back to the card's Rewrite control (`returnFocus`) before the box closes, so the person goes
- * on from the card; the focus leaving the box keeps where it went.
- */
 export function RewriteInstructionsBox({
   onClose,
   onSend,
@@ -82,9 +63,6 @@ export function RewriteInstructionsBox({
   const box = useRef<HTMLDivElement>(null);
   const id = useId();
   const [refusal, setRefusal] = useState<string | null>(null);
-  // The box takes the focus where it opens: the person opened it to type. It mounts afresh at each
-  // opening, so this runs once, with the selection it opened with: the host's `selectAll` turns
-  // false at the first change, and a caret the person moved then stays where they put it.
   const openedSelected = useRef(selectAll);
   useEffect(() => {
     const node = field.current;
@@ -104,10 +82,7 @@ export function RewriteInstructionsBox({
       onSend(words);
     }
   };
-  // What the box says under its choices: that a run holds the ask, or why it sent nothing.
   const notice = running ? ASK_MENU_WORDS.rewrite_refused : refusal;
-  // Escape and Enter are the box's alone: neither reaches the card, the drawer or the page. An
-  // input method's Enter or Escape (`inputMethodKey`) is the input method's.
   const keyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (inputMethodKey(event)) return;
     if (event.key === "Escape") {
@@ -130,9 +105,6 @@ export function RewriteInstructionsBox({
       onBlur={(event) => {
         if (!box.current?.contains(event.relatedTarget as Node | null)) onClose();
       }}
-      // A press inside the box, but for one on its field, keeps the focus in the field. Safari
-      // focuses no button a press lands on (`IssueActionsMenu.tsx`): a press on a choice would move
-      // the focus out of the box, which closes it before the choice's click lands.
       onMouseDown={(event) => {
         if (event.target !== field.current) event.preventDefault();
       }}
@@ -141,8 +113,7 @@ export function RewriteInstructionsBox({
       <label className={`block text-xs font-medium ${muted}`} htmlFor={`${id}-field`}>
         {REWRITE_INSTRUCTIONS_WORDS.label}
       </label>
-      {/* Instructions are the model's to follow and are sent to nobody, so this box takes no
-          reference picker: `rewrite-instructions` in `DISPATCH_WRITING_BOXES` says why. */}
+      {}
       <textarea
         aria-describedby={notice === null ? undefined : `${id}-refusal`}
         className={`block max-h-[40vh] min-h-11 w-full resize-none rounded-lg border px-3 py-2 text-sm font-normal outline-none field-sizing-content ${tooltips ? `${inputClasses(true)} ${textPrimaryOnSurface}` : ON_PAGE.field}`}

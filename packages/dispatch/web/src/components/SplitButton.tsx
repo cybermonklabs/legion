@@ -48,7 +48,6 @@ const ON_PAGE = {
 export interface SplitButtonItem {
   id: string;
   label: string;
-  /** The key as `KeyboardEvent.key` names it: an upper-case letter is that letter with Shift. */
   hotkey: string;
   refused?: string;
   run: () => void;

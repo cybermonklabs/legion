@@ -208,9 +208,6 @@ func (row askRewriteRow) textRewrite(bound time.Duration) (*model.TextRewrite, e
 	return rewritten, nil
 }
 
-// keptSentences is the sentence of each rule of what a rewrite keeps that kept names, in its
-// order and joined by a space (reviewer.Keep.Sentence), "" for none; a name of no rule tells
-// nothing.
 func keptSentences(kept []string) string {
 	sentences := make([]string, 0, len(kept))
 	for _, name := range kept {

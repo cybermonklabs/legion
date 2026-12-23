@@ -6,19 +6,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// rewriteInstructionsMax is the most characters a Rewrite's instructions hold, counted as code
-// points once the white space at both ends is trimmed: about 400 words, room for a long
-// instruction that stays small beside the record the model call sends.
 const rewriteInstructionsMax = 2_000
 
-// askRewriteInput is the body of POST /asks/{id}/instructed-rewrites: the person's own
-// instructions, which the rewrite follows within the rules of what a rewrite keeps. It is a route
-// of its own, not a member of POST /asks/{id}/rewrites, because a build that does not know the
-// member would rewrite without the instructions and answer 202
-// (docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once"); a build that
-// does not know this route answers 404, which the page sends again. For the same reason the route
-// refuses a member this type does not declare, rather than ignore it (instructedRewriteBody): a
-// member it takes later ships as a route of its own too.
 type askRewriteInput struct {
 	Instructions string `json:"instructions"`
 }

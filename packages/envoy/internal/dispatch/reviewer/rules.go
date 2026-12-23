@@ -97,7 +97,6 @@ type promptData struct {
 	Noslop, Phrases string
 }
 
-// keepLine is one rule of what a rewrite keeps as the prompt names it: its name and its sentence.
 type keepLine struct {
 	Name, Sentence string
 }

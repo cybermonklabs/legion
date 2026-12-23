@@ -49,8 +49,6 @@ export const AskBlockCard = memo(function AskBlockCard({
   useLayoutEffect(() => {
     host.header.parentElement?.setAttribute("data-dispatch-ask-state", facts.state);
   }, [host, facts.state]);
-  // Where the card's Rewrite instructions box stands: the header's end, above the question the
-  // document holds (`BlockInstructionsSlot`).
   const [instructionsSlot, setInstructionsSlot] = useState<HTMLDivElement | null>(null);
   const malformed = facts.malformedReason !== undefined;
   const answered = facts.state === "answered";

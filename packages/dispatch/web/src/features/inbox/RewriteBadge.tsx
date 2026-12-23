@@ -26,8 +26,6 @@ const REWRITING = "Rewriting…";
 const FAILED = "Rewrite failed";
 const REWRITTEN = "Rewritten";
 const ORIGINAL = "Original";
-/** How a press of Rewrite failed is told: it tries again, or, for a run of the person's own
- *  instructions, opens them again to change. */
 const TRY_AGAIN = "Try again (r)";
 const CHANGE_INSTRUCTIONS = "Change the instructions (Shift+R)";
 
@@ -114,7 +112,6 @@ export function RewriteBadge({
     : showingOriginal
       ? ON_PAGE.original
       : ON_PAGE.rewritten;
-  // The rules that kept what the instructions asked to change, where any did, come first.
   const reason = rewrite.reason;
   const kept = reason === undefined ? "" : `${reason} `;
   const tip = told(

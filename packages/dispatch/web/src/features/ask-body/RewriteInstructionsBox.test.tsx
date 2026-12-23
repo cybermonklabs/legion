@@ -7,12 +7,6 @@ import { type ReactNode, useState } from "react";
 import { ASK_MENU_WORDS, REWRITE_INSTRUCTIONS_WORDS } from "./ask-body-words";
 import { RewriteInstructionsBox } from "./RewriteInstructionsBox";
 
-// The box a Rewrite's instructions are typed in: the field takes the focus, Enter sends, Shift+Enter
-// adds a line, a ready choice sends its own words, Escape or the focus leaving closes it, and it
-// refuses an empty send and one past 2,000 characters.
-
-/** The box as its host holds it (`useAskRewrite`): what the field holds, kept across closings,
- *  and the selection it opens with, which the first change ends. */
 function Host({
   initial = "",
   onClose = () => {},
@@ -87,7 +81,6 @@ test("Enter on an empty field or white space sends nothing and says to type or p
     expect(field()).toHaveAccessibleDescription(REWRITE_INSTRUCTIONS_WORDS.empty);
     await user.keyboard("   {Enter}");
     expect(onSend).not.toHaveBeenCalled();
-    // Typing takes the refusal away until the next send.
     await user.keyboard("x");
     expect(screen.queryByRole("status")).toBeNull();
   } finally {
@@ -120,7 +113,6 @@ test("Escape closes the box and sends nothing", async () => {
   const onClose = mock(() => {});
   const outer = mock(() => {});
   const view = render(
-    // A key the box takes goes no further: a card's Escape would close more than the box.
     // biome-ignore lint/a11y/noStaticElementInteractions: the test's own listener above the box.
     <div onKeyDown={outer}>
       <Host onClose={onClose} onSend={onSend} />
@@ -149,7 +141,6 @@ test("the focus leaving the box closes it, and the focus moving inside it does n
   const onClose = mock(() => {});
   const view = render(<Host onClose={onClose} onSend={() => {}} />);
   try {
-    // The first choice is inside the box: Tab from the field to it closes nothing.
     await user.tab();
     expect(document.activeElement).toBe(
       screen.getByRole("button", { name: REWRITE_INSTRUCTIONS_WORDS.choices[0].label })
@@ -176,7 +167,6 @@ test("past 1,800 characters the box shows its count, and past 2,000 it refuses t
     expect(count()).toBeNull();
     await fill("a".repeat(1_801));
     expect(count()?.textContent).toBe("1,801 / 2,000");
-    // Characters are code points: 2,000 of them send, however many UTF-16 units they take.
     await fill("é".repeat(1_000) + "😀".repeat(1_000));
     expect(count()?.textContent).toBe("2,000 / 2,000");
     await user.keyboard("{Enter}");
@@ -206,8 +196,6 @@ test("a box opened with its text selected selects all of it, and one opened with
   }
 });
 
-// The box mounts afresh at each opening and selects what it opened with once: the first change
-// ends the host's selection, and the caret the person moved before it stays where they put it.
 test("in a box opened with its text selected, typing where the person put the caret keeps the caret there", async () => {
   const user = userEvent.setup();
   const view = render(<Host initial="change the labels" onSend={() => {}} selectAll />);
@@ -221,9 +209,6 @@ test("in a box opened with its text selected, typing where the person put the ca
   }
 });
 
-// Safari sends the Enter and the Escape that end an input method's composition after its
-// `compositionend`, with `isComposing` false and keyCode 229: they confirm a word, or drop a
-// candidate, and neither sends nor closes the box (`inputMethodKey`).
 test("an input method's Enter sends nothing and its Escape closes nothing", async () => {
   const user = userEvent.setup();
   const onSend = mock((_instructions: string) => {});
@@ -232,7 +217,6 @@ test("an input method's Enter sends nothing and its Escape closes nothing", asyn
   try {
     await user.keyboard("短く");
     for (const key of ["Enter", "Escape"]) {
-      // An input method's keys, which user-event cannot mark: Safari's after `compositionend`
       // (keyCode 229) and one inside the composition (`isComposing`).
       fireEvent.keyDown(field(), { isComposing: false, key, keyCode: 229 });
       fireEvent.keyDown(field(), { isComposing: true, key });
@@ -246,10 +230,6 @@ test("an input method's Enter sends nothing and its Escape closes nothing", asyn
   }
 });
 
-// Safari, and Firefox on macOS, give a button no focus on a mouse press: the press's default action
-// moves the focus from the field to the page, so the field's blur names no element, and the button
-// takes the click only at the release. The box closes on that blur, as its host closes it, so a
-// ready choice the box no longer draws at the release would send nothing.
 test("a ready choice pressed the Safari way, which moves no focus to it, still sends its words", () => {
   const onSend = mock((_instructions: string) => {});
   function ClosingHost(): ReactNode {
@@ -283,8 +263,6 @@ test("a ready choice pressed the Safari way, which moves no focus to it, still s
   }
 });
 
-// Escape and a send end the box's work, and the person goes on from the card: the focus goes back
-// to its Rewrite control, never to the page.
 test("Escape and a send give the focus back to the Rewrite control", async () => {
   const user = userEvent.setup();
   const onSend = mock((_instructions: string) => {});
@@ -306,8 +284,6 @@ test("Escape and a send give the focus back to the Rewrite control", async () =>
   }
 });
 
-// A box another run holds the ask under keeps what it holds, says that a rewrite is running, and
-// sends nothing, from Enter or from a ready choice, until that run ends.
 test("while another run holds the ask, the box says a rewrite is running and sends nothing", async () => {
   const user = userEvent.setup();
   const onSend = mock((_instructions: string) => {});

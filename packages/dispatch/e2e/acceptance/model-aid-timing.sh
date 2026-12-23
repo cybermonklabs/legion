@@ -44,8 +44,6 @@ if [[ -n "${SPLIT:-}" ]]; then
     unknown "SPLIT splits the page's RUM actions; the server's run records carry no $SPLIT field"
   [[ -n "${AID:-}" ]] || unknown "SPLIT needs AID: name the aid whose RUM actions carry $SPLIT"
 fi
-# How many shown presses each side of a SPLIT needs before it decides, and how far apart its two
-# p90s may be (R6 of INFRA-8756).
 readonly split_each=10 split_within_ms=1000
 if [[ -n "${FIXTURE:-}" ]]; then
   [[ -d "$FIXTURE" ]] || unknown "FIXTURE names $FIXTURE, which is no directory"
@@ -151,9 +149,6 @@ window() {
   IFS=$'\t' read -r shown first_at rows <<<"${line#*$'\t'}"
 }
 
-# split_window AID BUILDS FIELD: the shown presses of AID in the window BUILDS, split by FIELD
-# (`split` of each record): a line for each side and the verdict once `split_each` shown presses
-# stand on each side, else one line of each side's count. Sets `verdict`: pass, fail or open.
 split_window() {
   local out
   out="$(jq -rs --arg aid "$1" --arg builds "$2" --arg field "$3" \

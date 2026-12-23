@@ -10,20 +10,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 )
 
-// markInstruction is a reader's instructions the tests own, which no text of markerRecord holds.
 const markInstruction = "MARK-INSTRUCTION"
 
-// instructionRules are the rule sets of the marker Rewrites: the reader's words are on, so the
-// second part holds them.
 var instructionRules = []RuleSet{RuleNoslop, RuleReaderWords}
 
-// rewriteMarkers is a Rewrite of markerRecord with answer and instructions on an Anthropic
-// stand-in, and answers the parts of the user turn and the system prompt of its one request.
 func rewriteMarkers(t *testing.T, answer Answer, instructions string) ([]userPart, string) {
 	t.Helper()
 	reply := map[string]any{"body": "MARK-TEXT, again."}
 	if instructions != "" {
-		// The reply schema of a call with instructions has every reply name the rules it kept.
 		reply["kept"] = []string{}
 	}
 	stand := modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{Text: asJSON(t, reply)}})
@@ -103,8 +97,6 @@ func TestTheRefineOfARunWithInstructionsCarriesThem(t *testing.T) {
 	}
 }
 
-// keptReply is keptRewrite as a stand-in's reply that names kept, the rules an instruction asked
-// the rewrite to change and it kept.
 func keptReply(t *testing.T, kept []string) string {
 	t.Helper()
 	text := keptRewrite()

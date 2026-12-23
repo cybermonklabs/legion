@@ -249,8 +249,6 @@ func routeProbeBody(route apiRoute) string {
 		return `{"state":"approved"}`
 	case "POST /api/v1/messages/{id}/reply", "POST /api/v1/comments/{id}/reply":
 		return `{"actor":{"kind":"session","id":"s1"},"attempt":1,"body":"probe"}`
-	// The Rewrite routes refuse a member they do not declare before they read the ask
-	// (ask_rewrite_request.go): the plain one takes no body, and the instructed one instructions.
 	case "POST /api/v1/asks/{id}/rewrites":
 		return ""
 	case "POST /api/v1/asks/{id}/instructed-rewrites":

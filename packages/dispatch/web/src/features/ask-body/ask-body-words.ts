@@ -117,8 +117,6 @@ export const ASK_MENU_WORDS = Object.freeze({
   rewrite_with_instructions: "Rewrite with instructions…",
 } as const);
 
-/** The box a Rewrite's instructions are typed in (`RewriteInstructionsBox`): its field's label
- *  and hint, its ready choices and the instructions each sends, and why it sends nothing. */
 export const REWRITE_INSTRUCTIONS_WORDS = Object.freeze({
   choices: [
     { id: "shorter", instructions: "Make it shorter.", label: "Shorter" },

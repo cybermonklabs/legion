@@ -66,7 +66,6 @@ const WORDS = "flip audit";
 const MEANING = "The check that compares each ledger row with its mirror before the ledger moves.";
 const SIDE_ANSWER = "The flip audit is the nightly check of the ledger's mirror.";
 
-/** The instructions the row with instructions types into the box before each press. */
 const INSTRUCTIONS = "shorter, keep the term flip audit";
 
 const REWRITE_WATCH: AnswerWatch = {
@@ -136,7 +135,6 @@ async function measureRewrite(
   instructions?: string
 ): Promise<Measured> {
   if (!OWN_MODEL) {
-    // A run of instructions must answer with `kept`, and one without must not.
     const answer = await keptRewrite(seeded.askId);
     await setModelRules([
       rewriteRule(instructions === undefined ? answer : withKept(answer), {
@@ -262,8 +260,6 @@ test("Rewrite with an unresponsive asking session shows its rewrite at the model
 });
 
 // SLOW(>=2s): MODEL_AID_PRESSES Rewrites with instructions, each of a fresh ask whose asking
-// session Envoy reads as unresponsive, so that the row with instructions and the one without read
-// the same record and wait for nobody.
 test("Rewrite with instructions shows its rewrite at the model's speed", async ({
   page,
 }, testInfo) => {

@@ -6,9 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// plainRewriteBodyRefusal is POST /asks/{id}/rewrites's refusal of a body that holds anything: the
-// route takes none, and a Rewrite's instructions go to POST /asks/{id}/instructed-rewrites
-// (plainRewriteBody).
 var plainRewriteBodyRefusal = apicode.Refusal{Condition: apicode.RewriteBodyGiven, Code: apicode.InvalidJSON}
 
 var _ = declareRow(func(s *server) routeRow {

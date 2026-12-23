@@ -17,21 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
 
-// ask_rewrite_request.go serves the requests of a person's Rewrite: POST /asks/{id}/rewrites, a
-// Rewrite with no instructions, and POST /asks/{id}/instructed-rewrites, one with the person's
-// own, at /api/v1 and /api/v2. Both take their request to one core (serveAskRewrite), which starts
-// the run or answers the run that holds the ask (startAskRewrite, ask_rewrite.go) and records the
-// request under its route.
-
-// The routes a Rewrite request's writing_check_events row names: a Rewrite's, and one with the
-// person's instructions.
 const (
 	rewriteRequestedRoute           = "/api/v1/asks/{id}/rewrites"
 	instructedRewriteRequestedRoute = "/api/v1/asks/{id}/instructed-rewrites"
 )
 
-// rewriteAsk is POST /asks/{id}/rewrites, a Rewrite with no instructions. It takes no body, and one
-// that holds anything is refused before the ask is read (plainRewriteBody).
 func (s *server) rewriteAsk(w http.ResponseWriter, r *http.Request) {
 	person, ok := s.actingPerson(w, r)
 	if !ok || !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
@@ -44,9 +34,6 @@ func (s *server) rewriteAsk(w http.ResponseWriter, r *http.Request) {
 	s.serveAskRewrite(w, r, person, "", rewriteRequestedRoute)
 }
 
-// rewriteAskWithInstructions is POST /asks/{id}/instructed-rewrites: a body it cannot read, and
-// instructions more than their bound once trimmed, are refused before the ask is read
-// (instructedRewriteBody, rewriteInstructions).
 func (s *server) rewriteAskWithInstructions(w http.ResponseWriter, r *http.Request) {
 	person, ok := s.actingPerson(w, r)
 	if !ok || !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
@@ -63,11 +50,6 @@ func (s *server) rewriteAskWithInstructions(w http.ResponseWriter, r *http.Reque
 	s.serveAskRewrite(w, r, person, given, instructedRewriteRequestedRoute)
 }
 
-// plainRewriteBody refuses the body of POST /asks/{id}/rewrites, which takes none, unless it is
-// empty or white space alone: the page of every release sends its Rewrite with no body. A body that
-// holds anything else, an empty object among them, is 400 INVALID_JSON naming what it holds, and,
-// where that is instructions, the route they go to: a route that ignored the body would start a
-// Rewrite that read nothing of it and answer 202. It reads at most maxJSONRequestBytes of it.
 func plainRewriteBody(r *http.Request) error {
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxJSONRequestBytes))
 	if err != nil {
@@ -79,10 +61,6 @@ func plainRewriteBody(r *http.Request) error {
 	return errorf(apicode.InvalidJSON, "POST /asks/{id}/rewrites takes no body, and this one holds %s", jsonHeld(body))
 }
 
-// jsonHeld names what a JSON body holds, for a refusal of it: an object's members, quoted and
-// sorted, followed by the route a Rewrite's instructions go to where they are among them (matched
-// as encoding/json matches a member, ignoring case); an empty object; another JSON value by its
-// kind; or bytes that are no JSON.
 func jsonHeld(body []byte) string {
 	var value any
 	if json.Unmarshal(body, &value) != nil {
@@ -114,14 +92,6 @@ func jsonHeld(body []byte) string {
 	return "JSON null"
 }
 
-// instructedRewriteBody is the instructions the body of POST /asks/{id}/instructed-rewrites gives,
-// as the decoder read it: "" where the request carries no body, one it declares empty or one of
-// unknown length that holds no byte alike (v2BodyBytes), or where the body gives none ({}). Unlike
-// the decoder, which ignores a member its type does not declare
-// (docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once"), it refuses one,
-// 400 INVALID_JSON naming it, and instructions of null: a misspelled "instruction", or instructions
-// a client left unset, would otherwise start a Rewrite that read none and answer 202, the drop with
-// no error the route was made to end.
 func instructedRewriteBody(r *http.Request) (string, error) {
 	input, body := v2Body[askRewriteInput](r), v2BodyBytes(r)
 	if undeclared := undeclaredMembers(&input, body); len(undeclared) > 0 {
@@ -129,8 +99,6 @@ func instructedRewriteBody(r *http.Request) (string, error) {
 			quotedNames(undeclared))
 	}
 	if input.Instructions == "" {
-		// A string member decodes null as nothing at all, so whether the body named instructions
-		// null is read from the body itself, and only where the decode left none.
 		var named struct {
 			Instructions jsonMember `json:"instructions"`
 		}
@@ -142,7 +110,6 @@ func instructedRewriteBody(r *http.Request) (string, error) {
 	return input.Instructions, nil
 }
 
-// quotedNames is names, each quoted as Go quotes a string, joined by commas.
 func quotedNames(names []string) string {
 	quoted := make([]string, len(names))
 	for index, name := range names {
@@ -151,11 +118,6 @@ func quotedNames(names []string) string {
 	return strings.Join(quoted, ", ")
 }
 
-// serveAskRewrite starts person's Rewrite of the path's ask with instructions, "" for none, or
-// answers the run that holds it. An ask of a project the caller does not read answers exactly as an
-// ask that does not exist, as its stream does (readsProjectOf): the answer holds the ask's wording.
-// Every request for an ask the caller reads is recorded under route, whatever came of it, once its
-// transaction has ended.
 func (s *server) serveAskRewrite(w http.ResponseWriter, r *http.Request, person model.Actor, instructions, route string) {
 	if !s.readsProjectOf(w, r, s.projectOfAsk, errorf(apicode.NotFound, "no ask has the id %s", r.PathValue("id"))) {
 		return
@@ -184,9 +146,6 @@ func (s *server) serveAskRewrite(w http.ResponseWriter, r *http.Request, person 
 	WriteJSON(w, http.StatusAccepted, answer)
 }
 
-// rewriteInstructions is the instructions a Rewrite's body gave as its run keeps them: trimmed of
-// the white space at both ends, with line feeds alone (pmdoc.LineFeeds), "" for none. More than
-// rewriteInstructionsMax code points once trimmed is 400 REWRITE_INSTRUCTIONS_TOO_LONG.
 func rewriteInstructions(given string) (string, error) {
 	instructions := strings.TrimSpace(given)
 	if count := utf8.RuneCountInString(instructions); count > rewriteInstructionsMax {

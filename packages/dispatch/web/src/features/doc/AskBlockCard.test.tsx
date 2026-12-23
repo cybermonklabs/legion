@@ -824,9 +824,6 @@ test("Ask back on an issue document's decision posts a clarification on the issu
   }
 });
 
-// A decision block draws the Rewrite instructions box at the end of its own header, which the shell
-// puts above the question the document holds, never in the footer the card stands in under it; the
-// box sends what it holds as on any card, and closes.
 test("a decision block's Rewrite with instructions opens its box in the block's header, above the question", async () => {
   const rewriteAsk = spyOn(api, "rewriteAsk").mockResolvedValue({
     ask_id: ask.id,

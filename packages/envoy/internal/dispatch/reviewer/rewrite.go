@@ -30,8 +30,6 @@ type Rewritten struct {
 	Calls []Call
 }
 
-// rewriteReplyFields is a rewrite's reply as rewriteSchema has the model write it: the text, and
-// for a call with the reader's instructions, the names of the rules it kept.
 type rewriteReplyFields struct {
 	Text
 	Kept []string `json:"kept"`

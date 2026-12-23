@@ -18,9 +18,6 @@ interface RewritePress extends AskPress {
   readonly instructions?: string;
 }
 
-/** The box a Rewrite's instructions are typed in (`RewriteInstructionsBox`), while it is open:
- *  what its field holds, whether that text opens selected, whether a run holds the ask, and its
- *  acts. */
 export interface RewriteInstructions {
   readonly close: () => void;
   readonly running: boolean;
@@ -30,8 +27,6 @@ export interface RewriteInstructions {
   readonly text: string;
 }
 
-/** What the box holds for the ask `askId` while the card draws it: whether it is open, its text,
- *  and whether that text opens selected. */
 interface HeldBox {
   readonly askId: string;
   readonly open: boolean;
@@ -39,7 +34,6 @@ interface HeldBox {
   readonly text: string;
 }
 
-/** The box of the ask `askId` as the card first draws it: closed, and empty. */
 function closedBox(askId: string): HeldBox {
   return { askId, open: false, selectAll: false, text: "" };
 }
@@ -84,8 +78,6 @@ export function useAskRewrite({
       return promise;
     });
   const [box, setBox] = useState<HeldBox>(() => closedBox(ask.id));
-  // The box is the ask's: a host that draws one card for one ask after another draws the next
-  // ask's box closed and empty.
   const heldBox = box.askId === ask.id ? box : closedBox(ask.id);
   const changeBox = (change: (held: HeldBox) => HeldBox) =>
     setBox((held) => change(held.askId === ask.id ? held : closedBox(ask.id)));
@@ -94,9 +86,6 @@ export function useAskRewrite({
     label: (press: RewritePress) => `Rewrite of “${press.questionWords}”`,
     method: "POST",
     write: (press: RewritePress, bounds) => rewrite(press.ask.id, bounds, press.instructions),
-    // A press that found another run holding the ask started none, and that run follows other
-    // instructions or none: the box opens again with the person's own, which the box says it holds
-    // back while that run runs.
     onSuccess: (answer, press) => {
       if (
         answer !== null &&
@@ -164,7 +153,6 @@ export function useAskRewrite({
       ...(instructions === undefined ? {} : { instructions }),
     });
   };
-  // A failed run's instructions, which its badge and `Shift+R` offer back to change.
   const failedInstructions =
     shownRewrite?.state === "failed" ? shownRewrite.instructions : undefined;
   const openBox = (keyTarget?: Element | null) => {
@@ -192,7 +180,11 @@ export function useAskRewrite({
   const toggleOriginal = () => setShowingOriginal((shown) => !shown);
   return {
     badge: {
-      onRetry: isOpen ? (failedInstructions === undefined ? () => send() : () => openBox()) : undefined,
+      onRetry: isOpen
+        ? failedInstructions === undefined
+          ? () => send()
+          : () => openBox()
+        : undefined,
       onToggle: toggleOriginal,
       rewrite: shownRewrite,
       running: rewritePending,
@@ -200,8 +192,6 @@ export function useAskRewrite({
       toggleKey: "w",
     },
     draft,
-    // The box stays while a run holds the ask, which it says, and sends nothing until that run ends:
-    // it opens only where a press runs, or again for the instructions a press found a run holding.
     instructions:
       heldBox.open && isOpen && !isApproval
         ? {

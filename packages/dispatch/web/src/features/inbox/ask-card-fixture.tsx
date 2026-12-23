@@ -69,7 +69,6 @@ export function answeredAsk(overrides: Partial<Ask> = {}): Ask {
   };
 }
 
-/** An open question with two options, waiting on alice: `answeredAsk` before its answer. */
 export function openAsk(overrides: Partial<Ask> = {}): Ask {
   return answeredAsk({
     answer: null,
@@ -85,16 +84,13 @@ export function openAsk(overrides: Partial<Ask> = {}): Ask {
   });
 }
 
-/** When the rewrites of `openAsk` happened. */
 export const rewrittenAt = "2026-10-08T00:05:00Z";
 
-/** The ask the agent wrote, as Dispatch keeps it beside the rewrite. */
 export const agentWording: TextRewrite["original"] = {
   body: "R3 flip audit: go with B per the train?",
   options: [{ description: "Per the train.", label: "Ship" }, { label: "Hold" }],
 };
 
-/** The card for `ask` under the keymap its keys register with, as the app draws it. */
 export function keyedCard(ask: Ask) {
   return (
     <KeymapProvider>
@@ -103,7 +99,6 @@ export function keyedCard(ask: Ask) {
   );
 }
 
-/** The card drawn for the ask `id`, `openAsk`'s by default. */
 export function card(id = "ask-1") {
   return within(screen.getByTestId(`ask-${id}`));
 }

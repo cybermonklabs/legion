@@ -17,17 +17,9 @@ import {
   thread,
 } from "./ask-card-fixture";
 
-// Rewrite with instructions on the ask card (dispatch://INFRA-8756): `Shift+R` and the menu's
-// Rewrite with instructions… open a box above the question, Enter sends what it holds as the
-// Rewrite's instructions, a failed run of instructions offers them back, and `r` stays a Rewrite
-// with none.
-
 installAskCardApiMocks();
-// An option's name is empty until the Markdown engine has loaded (`markdown-engine.ts`), and the
-// rows read options by their names, so the engine is loaded before the rows begin.
 beforeAll(warmMarkdownRenderer);
 
-/** Dispatch's answer to a press of Rewrite on `ask`: the run started. */
 function startedRun(ask: Ask) {
   return {
     ask_id: ask.id,
@@ -41,13 +33,10 @@ function startedRun(ask: Ask) {
   };
 }
 
-/** The box a Rewrite's instructions are typed in, on the card drawn for `id`, where it is open. */
 function instructionsBox(id = "ask-1") {
   return card(id).queryByRole("textbox", { name: "Rewrite with instructions" });
 }
 
-// Shift+R opens the box between the card's header and the question, the focus in its field; Enter
-// sends what it holds as the Rewrite's instructions and closes it, and the run reads Rewriting….
 test("Shift+R opens the instructions box above the question, and Enter sends them and closes it", async () => {
   const user = userEvent.setup();
   const ask = openAsk();
@@ -73,7 +62,6 @@ test("Shift+R opens the instructions box above the question, and Enter sends the
       ])
     );
     expect(instructionsBox()).toBeNull();
-    // The send gives the focus back to the card's Rewrite control, the menu that holds Rewrite.
     expect(card().getByRole("button", { name: "More actions" })).toHaveFocus();
     expect((await card().findByRole("status")).textContent).toBe("Rewriting…");
   } finally {
@@ -83,11 +71,6 @@ test("Shift+R opens the instructions box above the question, and Enter sends the
   }
 });
 
-// Safari focuses no button a pointer press lands on: unless the page prevents the press's default,
-// it moves the focus to the first element above the button that takes one, or to the body. The
-// press here is a click whose `mousedown` does that where the page left its default, as WebKit's
-// walk does; the box then loses the focus before the choice's click. A ready choice pressed so
-// still sends its words.
 test("a ready choice pressed as Safari presses it sends its instructions", async () => {
   const user = userEvent.setup();
   const ask = openAsk();
@@ -117,8 +100,6 @@ test("a ready choice pressed as Safari presses it sends its instructions", async
   }
 });
 
-// The menu's item opens the same box. Escape closes it and sends nothing, and the box opens again
-// with what it held; `r` stays today's Rewrite, which sends no instructions at all.
 test("the menu's Rewrite with instructions… opens the box, Escape closes it with its text kept, and r sends none", async () => {
   const user = userEvent.setup();
   const ask = openAsk();
@@ -154,9 +135,6 @@ test("the menu's Rewrite with instructions… opens the box, Escape closes it wi
   }
 });
 
-// A run whose instructions a rule of what a rewrite keeps stopped offers them back: its tooltip
-// ends with the words that say so, and a press on the badge, or Shift+R, opens the box with them
-// all selected. `r` still sends a Rewrite with none.
 test("a failed run of instructions offers them back, selected, from its badge and from Shift+R", async () => {
   const user = userEvent.setup();
   const reason =
@@ -206,7 +184,6 @@ test("a failed run of instructions offers them back, selected, from its badge an
   }
 });
 
-// While a rewrite runs the item is refused with Rewrite's words, and Shift+R opens nothing.
 test("while a rewrite runs, Rewrite with instructions… is refused and Shift+R opens no box", async () => {
   const user = userEvent.setup();
   const ask = openAsk({
@@ -232,9 +209,6 @@ test("while a rewrite runs, Rewrite with instructions… is refused and Shift+R 
   }
 });
 
-// A press that finds another run holding the ask starts none, and Dispatch answers with that run,
-// which follows other instructions or none: the box opens again with the person's own words and
-// says a rewrite is running, so the words are neither lost nor taken as sent.
 test("a press that finds another run going keeps the box and its words, and says a rewrite is running", async () => {
   const user = userEvent.setup();
   const ask = openAsk();

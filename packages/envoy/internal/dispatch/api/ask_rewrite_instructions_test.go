@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
 
-// rewriteWith is alice's Rewrite of the ask id with the instructions body, answered as POST
-// /asks/{id}/instructed-rewrites answers it; rewriteWithout is her Rewrite with none, as POST
-// /asks/{id}/rewrites answers it.
 func (rig *rewriteRig) rewriteWith(id string, body any) *httptest.ResponseRecorder {
 	rig.t.Helper()
 	return dispatchRequest(rig.t, rig.handler, http.MethodPost, "/api/v1/asks/"+id+"/instructed-rewrites", body, "alice")
@@ -30,7 +27,6 @@ func (rig *rewriteRig) rewriteWithout(id string) *httptest.ResponseRecorder {
 	return dispatchRequest(rig.t, rig.handler, http.MethodPost, "/api/v1/asks/"+id+"/rewrites", nil, "alice")
 }
 
-// rawDispatchRequest sends the body as written, including malformed JSON.
 func rawDispatchRequest(method, target, body, login string) *http.Request {
 	request := httptest.NewRequest(method, target, strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
@@ -38,8 +34,6 @@ func rawDispatchRequest(method, target, body, login string) *http.Request {
 	return request
 }
 
-// rewriteUnsized is alice's instructed Rewrite of the ask id at version (v1 or v2) with an empty
-// body that declares no length, as a body sent chunked does (ContentLength -1).
 func (rig *rewriteRig) rewriteUnsized(id, version string) *httptest.ResponseRecorder {
 	rig.t.Helper()
 	request := rawDispatchRequest(http.MethodPost, "/api/"+version+"/asks/"+id+"/instructed-rewrites", "", "alice")
@@ -51,8 +45,6 @@ func (rig *rewriteRig) rewriteUnsized(id, version string) *httptest.ResponseReco
 	return response
 }
 
-// instructionsOf is what the ask id's ask_rewrites row holds as its run's instructions, nil for
-// none.
 func (rig *rewriteRig) instructionsOf(id string) *string {
 	rig.t.Helper()
 	var instructions *string
@@ -62,7 +54,6 @@ func (rig *rewriteRig) instructionsOf(id string) *string {
 	return instructions
 }
 
-// instructionsBlock is the block the model's input holds a run's instructions in.
 func instructionsBlock(instructions string) string {
 	return "<reader_instructions>\n" + instructions + "\n</reader_instructions>"
 }
@@ -76,7 +67,6 @@ func TestInstructionsOverTheirBoundAreRefused(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"steer"}, modeltest.Rule{Contains: "<reader_instructions>", Reply: modeltest.Reply{Text: keptAgainst(t)}})
 	id := rig.ask(rewriteQuestion)
-	// Code points of two and four bytes, so a bound counted in bytes or UTF-16 units refuses 2,000.
 	over := " " + strings.Repeat("é", 1_000) + strings.Repeat("😀", 1_001) + "\n"
 	refused := rig.rewriteWith(id, map[string]any{"instructions": over})
 	if refused.Code != http.StatusBadRequest {
@@ -310,7 +300,6 @@ func TestTheDocumentsDeclareABodyForTheInstructedRewriteAlone(t *testing.T) {
 	})
 }
 
-// countContaining is how many of requests hold text.
 func countContaining(requests []modeltest.Request, text string) int {
 	count := 0
 	for _, request := range requests {
@@ -366,8 +355,6 @@ func TestARewriteCarriesItsInstructions(t *testing.T) {
 		t.Fatalf("the ask's read carries rewrite %+v, want rewritten with the instructions and no reason", read)
 	}
 
-	// The next run, given no instructions, starts with none: its row's column is reset when it
-	// starts, its request holds no block, and its ask.edited no reason.
 	next := rig.rewrite(id)
 	if !next.Started || next.Rewrite.Instructions != "" {
 		t.Fatalf("the next Rewrite answered %+v, want a run started with no instructions", next)
@@ -434,9 +421,6 @@ func TestAnInstructionToBreakWhatARewriteKeepsFailsWithThatRule(t *testing.T) {
 	}
 }
 
-// withKept is reply, a stand-in's rewrite, with kept, the rules an instruction asked it to change
-// and it kept, as the reply schema of a call with instructions has every reply name them (none is
-// an empty list).
 func withKept(t *testing.T, reply string, kept ...string) string {
 	t.Helper()
 	var fields map[string]any
@@ -451,8 +435,6 @@ func withKept(t *testing.T, reply string, kept ...string) string {
 	return string(encoded)
 }
 
-// keptAgainst is the stand-in's rewrite of rewriteQuestion that keeps what a rewrite keeps, for a
-// call with instructions, naming kept.
 func keptAgainst(t *testing.T, kept ...string) string {
 	t.Helper()
 	return withKept(t, keptRewrite(t), kept...)

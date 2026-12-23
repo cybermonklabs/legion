@@ -746,10 +746,7 @@ export function AskBody({
         owner={askOwner}
         place="card"
       >
-        {/* The rule's line under the badge, then the box a Rewrite's instructions are typed in,
-            between the header and the question, the text it changes, on every surface that draws
-            the card; a decision block draws the box at the end of its own header, above the
-            document's question. */}
+        {}
         {ruleLine}
         {boxSlot === null ? instructionsBox : null}
         {inBlock ? (

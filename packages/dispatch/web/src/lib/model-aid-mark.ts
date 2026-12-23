@@ -10,8 +10,6 @@ export interface ModelAidPress {
   readonly instructions?: boolean;
 }
 
-/** What the press's action says of the press beside its aid and its outcome: whether a press of
- *  Rewrite gave instructions, where it says. */
 function pressFields(press: ModelAidPress): { instructions?: boolean } {
   return press.instructions === undefined ? {} : { instructions: press.instructions };
 }

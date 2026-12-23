@@ -85,9 +85,6 @@ test("a surface with no key for the original names none in the tooltip", () => {
   }
 });
 
-// A run of instructions that asked for a change a rewrite does not make, which the model kept,
-// is applied: its badge reads Rewritten, and its tooltip says first which rule kept that change,
-// as Rewrite failed's says why it failed; inside `NoTooltips` that is its description.
 test("a rewrite that kept what its instructions asked to change names the rule in its tooltip", () => {
   const reason = "A rewrite keeps each option's label.";
   const view = render(

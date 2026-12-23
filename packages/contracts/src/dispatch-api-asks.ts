@@ -247,8 +247,6 @@ export const WrittenAskEditEventPayloadSchema = z
         by: z.enum(TEXT_REWRITE_BY),
         asked_by: ActorSchema,
         reason: z.string(),
-        /** The names of the rules of what a rewrite keeps that the instructions asked this
-         *  rewrite to change and it kept; absent for none. */
         kept: z.array(z.string()).optional(),
         agent_answer: z.boolean().optional(),
         question_message: z.string().optional(),
