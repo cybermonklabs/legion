@@ -21,6 +21,7 @@ jobs:
     permissions:
       actions: read
       contents: read
+      statuses: read
     cache-mode: none
     env:
       JOB_TIMEOUT_MINUTES: 5
@@ -29,16 +30,17 @@ jobs:
     steps:
       - name: Require the exact main ref
         run: '[ "$GITHUB_REF" = refs/heads/main ]'
-      # The CI completion is a cue, not a source of code or artifacts.
+      # A full-suite status is a cue, not a source of code or artifacts.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           sparse-checkout: .github
           persist-credentials: false
-      - name: Check main history and its passing CI
+      - name: Check main history and its full-suite verdict
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
+          LEGION_FULL_SUITE_STATUS_ACTOR_ID: ${{ vars.LEGION_FULL_SUITE_STATUS_ACTOR_ID }}
         run: .github/scripts/release-tree-check.sh >> "$GITHUB_OUTPUT"
       - name: Require the tested commit to match the attestation source
         id: pin

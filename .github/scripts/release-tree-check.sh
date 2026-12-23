@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Admit only trees tested by the full CI push job. A merge train's final squash can
-# have the same tree as its staging head without having the same commit ID.
+# Release only a main tree for which the configured merge bot published a full-suite pass.
+# The merge train can test the same Git tree under a different commit ID.
 set -euo pipefail
 
 if [[ -n ${RELEASE_TREE_CHECK_GH:-} ]]; then
@@ -11,72 +11,83 @@ else
   gh_read() { gh_wait_reset gh "$@"; }
 fi
 
-commit=${COMMIT_SHA:-}
-resolve_main=false
-if [[ -z $commit ]]; then
-  [[ ${GITHUB_REF:-} == refs/heads/main ]] || exit 0
-  commit=${GITHUB_SHA:-}
-  [[ $commit =~ ^[0-9a-f]{40}$ ]] || { echo '::error::Invalid receiving source SHA.' >&2; exit 2; }
-  git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
-  if [[ $commit != "$(git rev-parse --verify 'refs/remotes/origin/main^{commit}')" ]]; then
-    # Main can advance before this check or between attempts. Check the receiving
-    # commit in the refreshed history rather than substituting the new tip.
-    depth=()
-    if [[ $(git rev-parse --is-shallow-repository) == true ]]; then
-      depth+=(--unshallow)
-    fi
-    git fetch --no-tags --filter=tree:0 "${depth[@]}" origin +refs/heads/main:refs/remotes/origin/main
-    if ! git merge-base --is-ancestor "$commit" refs/remotes/origin/main; then
-      echo "::notice::The release run's source is not in main's history." >&2
-      exit 0
-    fi
-  fi
-  tree=$(git rev-parse --verify "$commit^{tree}")
-  resolve_main=true
-else
-  tree=${COMMIT_TREE:-$(git rev-parse --verify "$commit^{tree}")}
-fi
-[[ $commit =~ ^[0-9a-f]{40}$ && $tree =~ ^[0-9a-f]{40}$ ]] || {
-  echo 'Expected a full commit and tree ID.' >&2
+[[ ${GITHUB_REF:-} == refs/heads/main ]] || exit 0
+commit=${GITHUB_SHA:-}
+poster=${LEGION_FULL_SUITE_STATUS_ACTOR_ID:-}
+[[ $commit =~ ^[0-9a-f]{40}$ ]] || { echo '::error::Invalid receiving source SHA.' >&2; exit 2; }
+[[ $poster =~ ^[1-9][0-9]*$ ]] || {
+  echo '::error::Set LEGION_FULL_SUITE_STATUS_ACTOR_ID to the GitHub bot user ID.' >&2
   exit 2
 }
 
-repo=$GITHUB_REPOSITORY
-since=$(date -u -d '3 days ago' +%F)
-runs=$(gh_read api --paginate "repos/$repo/actions/workflows/ci.yaml/runs?event=push&status=success&created=%3E%3D$since&per_page=100")
-candidates=$(jq -sr --arg repo "$repo" --arg tree "$tree" '
-  if length == 0 then error("missing workflow run response") else .[] end
-  | .workflow_runs | if type == "array" then .[] else error("invalid workflow run list") end
-  | select(.event == "push" and .status == "completed" and .conclusion == "success"
-    and .repository.full_name == $repo and .head_repository.full_name == $repo
-    and .head_commit.tree_id == $tree
-    and (.head_branch == "main" or (.head_branch | strings | startswith("automation/merge-bot/"))))
-  | [.id, .run_attempt, .head_sha] | @tsv' <<< "$runs")
+git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
+if [[ $commit != "$(git rev-parse --verify 'refs/remotes/origin/main^{commit}')" ]]; then
+  # Main can advance while this run waits. Check the receiving commit, not the new tip.
+  depth=()
+  if [[ $(git rev-parse --is-shallow-repository) == true ]]; then
+    depth+=(--unshallow)
+  fi
+  git fetch --no-tags --filter=tree:0 "${depth[@]}" origin +refs/heads/main:refs/remotes/origin/main
+  if ! git merge-base --is-ancestor "$commit" refs/remotes/origin/main; then
+    echo '::notice::The release run source is not in main history.' >&2
+    exit 0
+  fi
+fi
+tree=$(git rev-parse --verify "$commit^{tree}")
 
-while IFS=$'\t' read -r id attempt head; do
-  [[ -n $id ]] || continue
-  [[ $id =~ ^[1-9][0-9]*$ && $attempt =~ ^[1-9][0-9]*$ && $head =~ ^[0-9a-f]{40}$ ]] || {
-    echo 'Invalid CI run ID, attempt or head.' >&2
-    exit 2
-  }
-  # Read only the current attempt from the run listing. An earlier pass cannot
-  # cover a failed or skipped retry. The endpoint binds jobs that omit run_attempt.
-  jobs=$(gh_read api --paginate "repos/$repo/actions/runs/$id/attempts/$attempt/jobs?per_page=100")
-  verdict=$(jq -rs --argjson id "$id" --argjson attempt "$attempt" --arg head "$head" '
-    [ (if length == 0 then error("missing workflow job response") else .[] end)
-      | .jobs | if type == "array" then .[] else error("invalid workflow job list") end
-      | select(.name == "ci") ]
-    | length == 1 and (.[0] | .run_id == $id and (.run_attempt == null or .run_attempt == $attempt)
-      and .head_sha == $head and .status == "completed" and .conclusion == "success")' <<< "$jobs")
-  if [[ $verdict == true ]]; then
-    printf 'Tree %s was tested by push run %s (attempt %s).\n' "$tree" "$id" "$attempt" >&2
-    echo tested=true
-    if [[ $resolve_main == true ]]; then
-      printf 'release_sha=%s\n' "$commit"
-    fi
+repo=$GITHUB_REPOSITORY
+
+full_suite_passed() {
+  gh_read api --paginate "repos/$repo/commits/$1/statuses?per_page=100" |
+    jq -rs --arg poster "$poster" '
+      if length == 0 then error("missing commit status response") else . end
+      | [.[] | if type == "array" then .[] else error("invalid commit status page") end
+         | select(.context == "legion/full-suite" and (.creator.id | type == "number" and tostring == $poster))]
+      | first // {}
+      | .state == "success" and (.target_url | strings | test("^https://[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]+)?([/?#]|$)"))
+      // false'
+}
+
+accept_tree() {
+  printf 'Tree %s passed the full suite at %s.\n' "$tree" "$1" >&2
+  printf 'tested=true\nrelease_sha=%s\n' "$commit"
+}
+
+passed=$(full_suite_passed "$commit")
+if [[ $passed == true ]]; then
+  accept_tree "$commit"
+  exit 0
+fi
+
+# Ask only for commit and tree IDs. Read statuses separately, and only for matching trees.
+query='
+  query($owner: String!, $name: String!, $endCursor: String) {
+    repository(owner: $owner, name: $name) {
+      refs(refPrefix: "refs/heads/automation/merge-bot/", first: 100, after: $endCursor) {
+        nodes { target { ... on Commit { oid tree { oid } } } }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }'
+candidates=$(gh_read api --paginate graphql -f owner="${repo%%/*}" -f name="${repo#*/}" -f query="$query" |
+  jq -rs --arg tree "$tree" '
+    if length == 0 then error("missing train ref response") else . end
+    | [.[] | if (.errors // []) != [] then error("cannot read train refs") else . end
+       | .data.repository.refs.nodes
+       | if type == "array" then .[] else error("invalid train ref page") end
+       | .target | select(.tree.oid == $tree) | .oid]
+    | unique[]')
+
+while IFS= read -r head; do
+  [[ -n $head ]] || continue
+  [[ $head =~ ^[0-9a-f]{40}$ ]] || { echo 'Invalid tested head.' >&2; exit 2; }
+  [[ $head != "$commit" ]] || continue
+  passed=$(full_suite_passed "$head")
+  if [[ $passed == true ]]; then
+    accept_tree "$head"
     exit 0
   fi
 done <<< "$candidates"
 
-printf 'No passing CI push run found for tree %s.\n' "$tree" >&2
+printf 'No passing full-suite status found for tree %s.\n' "$tree" >&2
 echo tested=false

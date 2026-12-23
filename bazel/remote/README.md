@@ -25,22 +25,8 @@ Keep the file outside this checkout: every file of the checkout is an input of t
 
 ## GitHub Actions
 
-Pull requests build affected targets and run affected small tests on the job runner.
-Pushes to `main` and merge-train branches run the full suite.
-They use remote execution when the deployment sets the `BAZEL_REMOTE_EXECUTOR` repository secret.
-
-Set `BAZEL_REMOTE_INSTANCE` as a repository variable. Set these other values as repository secrets so GitHub masks them before it prints the job's environment:
-
-- `BAZEL_REMOTE_EXECUTOR`: the reachable `grpcs://` address for execution and caching.
-- `BAZEL_REMOTE_AUDIENCE`: the audience the service expects in the GitHub identity token.
-- `BAZEL_REMOTE_CA_CERTIFICATE`: the PEM certificate that signs the service certificate.
-- `BAZEL_REMOTE_IMAGE`: the executor's `docker://…@sha256:…` image, which Bazel includes in remote action keys.
-
-The service must accept only the configured repository and workflow on the allowed push refs.
-The credential helper asks GitHub for a short-lived token only when Bazel calls that service.
-Before uploading the reports, the job removes private executor settings and worker hostnames while keeping test outcomes and execution strategies.
-Tests marked `no-remote-exec` still run on the job runner.
-The generated execution platform keeps the Linux/x86-64 constraints and sends only `container-image` to the shared pool.
+The GitHub Actions workflow builds affected targets and runs their small tests on GitHub's runners, using the repository owner's Cloudflare cache.
+The merge bot runs the full suite on the deployment's runners. Configure the build service in the deployment, not in this repository's GitHub workflow.
 
 ## The platforms and the property sets
 

@@ -37,10 +37,7 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 on:
   push:
     branches: [main]
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
-    branches: ['automation/merge-bot/**']
+  status:
   workflow_dispatch:
     inputs:
       request_id:
@@ -53,12 +50,10 @@ permissions: {}
 concurrency:
   group: >-
     ${{ github.ref == 'refs/heads/main' &&
-        (github.event_name != 'workflow_run' ||
-         (github.event.workflow_run.path == '.github/workflows/ci.yaml' &&
-          github.event.workflow_run.head_repository.full_name == github.repository &&
-          github.event.workflow_run.conclusion == 'success' &&
-          github.event.workflow_run.event == 'push' &&
-          startsWith(github.event.workflow_run.head_branch, 'automation/merge-bot/'))) &&
+        (github.event_name != 'status' ||
+         (github.event.context == 'legion/full-suite' &&
+          github.event.state == 'success' &&
+          format('{0}', github.event.sender.id) == vars.LEGION_FULL_SUITE_STATUS_ACTOR_ID)) &&
         'release-production' || format('release-ignored-{0}', github.run_id) }}
   cancel-in-progress: false
 
@@ -143,21 +138,20 @@ env:
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
-  # A release is cut only from a main commit whose tree a passing CI run tested.
+  # A release is cut only from a main commit whose tree passed the full suite.
   # why: .github/scripts/release-tree-check.sh
   tree_tested:
     uses: ./.github/workflows/release-tree-tested.yaml
     with:
       relevant: >-
-        ${{ github.event_name != 'workflow_run' ||
-            (github.event.workflow_run.path == '.github/workflows/ci.yaml' &&
-             github.event.workflow_run.head_repository.full_name == github.repository &&
-             github.event.workflow_run.conclusion == 'success' &&
-             github.event.workflow_run.event == 'push' &&
-             startsWith(github.event.workflow_run.head_branch, 'automation/merge-bot/')) }}
+        ${{ github.event_name != 'status' ||
+            (github.event.context == 'legion/full-suite' &&
+             github.event.state == 'success' &&
+             format('{0}', github.event.sender.id) == vars.LEGION_FULL_SUITE_STATUS_ACTOR_ID) }}
     permissions:
       actions: read
       contents: read
+      statuses: read
 
   listener:
     needs: tree_tested

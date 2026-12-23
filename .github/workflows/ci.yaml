@@ -1,20 +1,9 @@
-# Pull requests build affected targets and run affected small tests. Main and the merge train
-# run the full suite and use remote execution when the deployment configures an executor.
+# Pull requests build affected targets and run affected small tests.
 name: CI
 
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-  push:
-    branches:
-      - main
-      - 'automation/merge-bot/**'
-  workflow_dispatch:
-    inputs:
-      labels:
-        description: Space-separated Bazel test labels
-        type: string
-        required: true
 
 permissions:
   contents: read
@@ -24,13 +13,10 @@ jobs:
     runs-on: ubuntu-24.04
     cache-mode: none
     timeout-minutes: 45
-    permissions:
-      contents: read
-      id-token: write # The executor accepts only the approved push workflow identity.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -38,47 +24,28 @@ jobs:
       - name: Find the comparison base
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
-          PUSH_BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            anchor=$PR_BASE
-            kind=pull-request
-          else
-            kind=merged-range
-            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-              anchor=HEAD^
-            elif [[ "$GITHUB_REF" == refs/heads/main ]]; then
-              anchor=$PUSH_BEFORE
-            else
-              anchor=origin/main
-            fi
-          fi
-          base=$(git merge-base HEAD "$anchor")
+          base=$(git merge-base HEAD "$PR_BASE")
           head=$(git rev-parse HEAD)
-          printf 'Testing %s against %s (%s)\n' "$head" "$base" "$kind"
+          printf 'Testing %s against %s (pull request)\n' "$head" "$base"
           {
-            printf 'LEGION_BASE_SHA=%s\nLEGION_BASE_KIND=%s\n' "$base" "$kind"
+            printf 'LEGION_BASE_SHA=%s\n' "$base"
             printf 'BEP_DIR=%s/bazel-bep\n' "$RUNNER_TEMP"
             printf 'TESTED_SHA=%s\n' "$head"
           } >> "$GITHUB_ENV"
 
       - uses: ./.github/actions/setup-bazel
         with:
-          bazel-diff: ${{ github.event_name == 'pull_request' }}
+          bazel-diff: 'true'
           host-go: 'true'
           export-go-env: 'true'
-          cache-r2-endpoint: ${{ (github.event_name != 'push' || secrets.BAZEL_REMOTE_EXECUTOR == '') && secrets.LEGION_CACHE_R2_ENDPOINT || '' }}
-          cache-r2-bucket: ${{ (github.event_name != 'push' || secrets.BAZEL_REMOTE_EXECUTOR == '') && secrets.LEGION_CACHE_R2_BUCKET || '' }}
-          cache-r2-access-key-id: ${{ (github.event_name != 'push' || secrets.BAZEL_REMOTE_EXECUTOR == '') && secrets.LEGION_CACHE_R2_ACCESS_KEY_ID || '' }}
-          cache-r2-secret-access-key: ${{ (github.event_name != 'push' || secrets.BAZEL_REMOTE_EXECUTOR == '') && secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY || '' }}
-
-      - name: Start the isolated Docker service for local tests
-        if: github.event_name == 'push'
-        run: bash bazel/tools/test-docker.sh start >> "$GITHUB_ENV"
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
 
       - name: Select affected targets with bazel-diff
-        if: github.event_name == 'pull_request'
         run: |
           set -euo pipefail
           scratch=$(mktemp -d "$RUNNER_TEMP/bazel-diff.XXXXXXXX")
@@ -110,98 +77,27 @@ jobs:
       - name: Build and test
         # Leave time in the job to upload the Build Event Protocol even when this step times out.
         timeout-minutes: 20
-        env:
-          TEST_LABELS: ${{ inputs.labels }}
-          BAZEL_REMOTE_EXECUTOR: ${{ github.event_name == 'push' && secrets.BAZEL_REMOTE_EXECUTOR || '' }}
-          BAZEL_REMOTE_INSTANCE: ${{ github.event_name == 'push' && vars.BAZEL_REMOTE_INSTANCE || '' }}
-          BAZEL_REMOTE_AUDIENCE: ${{ github.event_name == 'push' && secrets.BAZEL_REMOTE_AUDIENCE || '' }}
-          BAZEL_REMOTE_CA_CERTIFICATE: ${{ github.event_name == 'push' && secrets.BAZEL_REMOTE_CA_CERTIFICATE || '' }}
-          BAZEL_REMOTE_IMAGE: ${{ github.event_name == 'push' && secrets.BAZEL_REMOTE_IMAGE || '' }}
         run: |
           set -euo pipefail
           mkdir -p "$BEP_DIR"
           .github/scripts/ci-oom-kills.sh > "$RUNNER_TEMP/oom-kills-before"
-          registry_mode=head
-          if [[ "$LEGION_BASE_KIND" == merged-range ]]; then registry_mode=merged-range; fi
           bazel_flags=(--config=ci --remote_download_minimal
             "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA"
-            "--repo_env=LEGION_BASE_KIND=$LEGION_BASE_KIND"
-            "--repo_env=REGISTRY_MODE=$registry_mode"
+            --repo_env=LEGION_BASE_KIND=pull-request
+            --repo_env=REGISTRY_MODE=head
             "--repo_env=REGISTRY_HEAD_SHA=$TESTED_SHA"
             "--build_metadata=COMMIT_SHA=$TESTED_SHA"
             --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion)
-          if [[ -n ${LEGION_TEST_NET_CGROUP:-} ]]; then
-            # Local Docker tests must join the network-restricted test cgroup from their sandbox.
-            bazel_flags+=("--sandbox_writable_path=/sys/fs/cgroup$LEGION_TEST_NET_CGROUP")
-          fi
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            patterns="--target_pattern_file=$RUNNER_TEMP/affected-targets.txt"
-            # Unlike //..., Bazel-diff's explicit labels can include manual fixtures.
-            bazel build "${bazel_flags[@]}" "$patterns" --build_tag_filters=-manual \
-              --build_event_json_file="$BEP_DIR/build.json"
-            status=0
-            bazel test "${bazel_flags[@]}" "$patterns" --build_tests_only \
-              --test_tag_filters=-manual --test_size_filters=small \
-              --build_event_json_file="$BEP_DIR/bep.json" || status=$?
-            # Bazel exits 4 if none of the affected targets is an eligible test.
-            if [[ $status != 0 && $status != 4 ]]; then exit "$status"; fi
-          elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-            if [[ "$TEST_LABELS" == *$'\n'* || "$TEST_LABELS" == *$'\r'* ]]; then
-              echo 'Enter the test labels on one line.' >&2
-              exit 2
-            fi
-            read -r -a labels <<< "$TEST_LABELS"
-            if (( ${#labels[@]} == 0 )); then
-              echo 'Enter at least one Bazel test label.' >&2
-              exit 2
-            fi
-            for label in "${labels[@]}"; do
-              if [[ ! "$label" =~ ^(@@?[[:alnum:]_.+~-]+)?//[[:graph:]]*$ ]]; then
-                printf 'Not an absolute Bazel target label: %s\n' "$label" >&2
-                exit 2
-              fi
-            done
-            bazel test "${bazel_flags[@]}" --nocache_test_results \
-              --build_event_json_file="$BEP_DIR/bep.json" "${labels[@]}"
-          else
-            if [[ -n "$BAZEL_REMOTE_EXECUTOR" ]]; then
-              if [[ ! "$BAZEL_REMOTE_EXECUTOR" =~ ^grpcs://([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?)(:[0-9]+)?$ ]]; then
-                echo 'The remote executor must be a TLS gRPC endpoint with a DNS name.' >&2
-                exit 2
-              fi
-              host=${BASH_REMATCH[1]}
-              : "${BAZEL_REMOTE_INSTANCE:?Set the remote instance.}"
-              : "${BAZEL_REMOTE_AUDIENCE:?Set the GitHub identity token audience.}"
-              : "${BAZEL_REMOTE_CA_CERTIFICATE:?Set the public CA certificate.}"
-              if [[ ! "$BAZEL_REMOTE_IMAGE" =~ ^docker://[A-Za-z0-9._:/-]+@sha256:[a-f0-9]{64}$ ]]; then
-                echo 'Set a digest-pinned container image for remote execution.' >&2
-                exit 2
-              fi
-              python3 .github/scripts/ci-report-privacy.py --mask
-              remote=$(mktemp -d "$RUNNER_TEMP/bazel-remote.XXXXXXXX")
-              trap 'rm -f -- "$remote/ca.pem" "$remote/REPO.bazel" "$remote/BUILD.bazel"; rmdir -- "$remote"' EXIT
-              (
-                umask 077
-                printf '%s\n' "$BAZEL_REMOTE_CA_CERTIFICATE" > "$remote/ca.pem"
-                : > "$remote/REPO.bazel"
-                # Inherit Linux/x86-64 constraints, not the dedicated pools' scheduling
-                # keys. The shared pool routes on this digest alone.
-                printf 'platform(name = "executor", parents = ["@@//bazel/remote:linux_x86_64"], exec_properties = {"OSFamily": "", "arch": "", "container-image": "%s"}, visibility = ["//visibility:public"])\n' \
-                  "$BAZEL_REMOTE_IMAGE" > "$remote/BUILD.bazel"
-              )
-              bazel_flags+=(--config=remote
-                --platforms=//bazel/remote:linux_x86_64
-                "--inject_repository=ci_remote_platform=$remote"
-                --extra_execution_platforms=@ci_remote_platform//:executor
-                --host_platform=@ci_remote_platform//:executor
-                "--remote_executor=$BAZEL_REMOTE_EXECUTOR" "--remote_cache=$BAZEL_REMOTE_EXECUTOR"
-                "--remote_instance_name=$BAZEL_REMOTE_INSTANCE" "--tls_certificate=$remote/ca.pem"
-                "--credential_helper=$host=$PWD/.github/scripts/ci-bazel-oidc.py"
-                --credential_helper_cache_duration=60s
-                --nobuild_event_json_file_path_conversion)
-            fi
-            bazel test //... "${bazel_flags[@]}" --keep_going --build_event_json_file="$BEP_DIR/bep.json"
-          fi
+          patterns="--target_pattern_file=$RUNNER_TEMP/affected-targets.txt"
+          # Unlike //..., Bazel-diff's explicit labels can include manual fixtures.
+          bazel build "${bazel_flags[@]}" "$patterns" --build_tag_filters=-manual \
+            --build_event_json_file="$BEP_DIR/build.json"
+          status=0
+          bazel test "${bazel_flags[@]}" "$patterns" --build_tests_only \
+            --test_tag_filters=-manual --test_size_filters=small \
+            --build_event_json_file="$BEP_DIR/bep.json" || status=$?
+          # Bazel exits 4 if none of the affected targets is an eligible test.
+          if [[ $status != 0 && $status != 4 ]]; then exit "$status"; fi
 
       - name: Collect test reports
         if: always()
@@ -321,24 +217,10 @@ jobs:
                   pass
           PY
 
-      - name: Remove private executor settings from the reports
-        id: report_privacy
-        if: always()
-        env:
-          BAZEL_REMOTE_EXECUTOR: ${{ github.event_name == 'push' && secrets.BAZEL_REMOTE_EXECUTOR || '' }}
-          BAZEL_REMOTE_AUDIENCE: ${{ github.event_name == 'push' && secrets.BAZEL_REMOTE_AUDIENCE || '' }}
-          BAZEL_REMOTE_CA_CERTIFICATE: ${{ github.event_name == 'push' && secrets.BAZEL_REMOTE_CA_CERTIFICATE || '' }}
-          BAZEL_REMOTE_IMAGE: ${{ github.event_name == 'push' && secrets.BAZEL_REMOTE_IMAGE || '' }}
-        run: python3 .github/scripts/ci-report-privacy.py "$RUNNER_TEMP/bazel-bep"
-
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: always() && steps.report_privacy.outcome == 'success'
+        if: always()
         with:
           name: bazel-bep
           path: ${{ runner.temp }}/bazel-bep/
           retention-days: 14
           if-no-files-found: warn
-
-      - name: Stop the isolated Docker service
-        if: always() && github.event_name == 'push'
-        run: bash bazel/tools/test-docker.sh stop
