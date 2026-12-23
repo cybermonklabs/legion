@@ -21,7 +21,15 @@ SIM_PARTS = {
 
 # keep
 SIM_PART_TESTS = [
-    (kind, part, count, "TestSimulation%s%d" % (kind.capitalize(), part + 1))
+    (
+        kind,
+        part,
+        count,
+        "TestSimulation%s%d" % (
+            kind.capitalize(),
+            part + 1,
+        ),
+    )
     for kind, count in SIM_PARTS.items()
     for part in range(count)
 ]
@@ -77,7 +85,10 @@ go_test(
         "sim_test.go",
         "world_test.go",
     ],
-    args = ["-test.skip", anchored([name for _, _, _, name in SIM_PART_TESTS])],  # keep
+    args = [
+        "-test.skip",
+        anchored([name for _, _, _, name in SIM_PART_TESTS]),
+    ],  # keep
     deadline = 59,  # keep
     embed = [":sim"],
     gotags = ["simparts"],  # keep
@@ -116,7 +127,10 @@ go_test(
 # keep
 [
     go_test_part(
-        name = "sim_%s_%d_test" % (kind, part + 1),
+        name = "sim_%s_%d_test" % (
+            kind,
+            part + 1,
+        ),
         size = "small",
         of = "sim_test",
         args = [
