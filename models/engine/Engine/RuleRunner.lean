@@ -35,6 +35,8 @@ structure NativeState where
   pendingRelease : Option (Nat × ReleaseActor) := none
   releaseEnds : Table Nat Unit := fun _ => none
   releasePending : Table SessionId (Nat × StartClock) := fun _ => none
+  blockers : IssueId → List IssueId := fun _ => []
+  lastVerdict : Table IssueId Nat := fun _ => none
 
 def NativeState.recordReleaseEnd (s : NativeState) (release : Fleet.Release) (episode : Nat) : NativeState :=
   if release = .active episode then { s with releaseEnds := put s.releaseEnds episode (some ()) }
@@ -368,35 +370,62 @@ inductive VerdictSource where
   | other
   deriving DecidableEq
 
+inductive BlockerEdit where
+  | add | remove
+  deriving DecidableEq
+
 structure EligibilityVerdict where
   issue : IssueId
   eligibility : Admission.Eligibility
   source : VerdictSource
+  ordinal : Nat
+  edit : Option BlockerEdit := none
   deriving DecidableEq
 
 def EligibilityVerdict.event (verdict : EligibilityVerdict) : TimedFleet.Event :=
   .base (.admission (.eligibility verdict.issue))
 
-/-- Dispatch's reason for publishing the verdict. A protected-delivery verdict
-names the blocking issue and its selected, durably recorded train result. -/
+def EligibilityVerdict.nextBlockers (s : State) (verdict : EligibilityVerdict) : List IssueId :=
+  let old := s.native.blockers verdict.issue
+  match verdict.source, verdict.edit with
+  | .blockerEdit blocker, some .add => blocker :: old
+  | .blockerEdit blocker, some .remove => old.filter (· != blocker)
+  | _, _ => old
+
+private def recordedProtectedDelivery (s : State) (blocker pr : Nat) (b : Issue) : Prop :=
+  b.closeBasis.issueRevision = b.row.basis.revision ∧
+  b.closeBasis.deliveryResults pr = some .mergedIntoProtectedBase ∧
+  ∃ revision, s.native.finalization.Selected ⟨blocker, pr, revision⟩ ∧
+    s.native.finalization.recorded ⟨blocker, pr, revision⟩ = some .landedProtected
+
+private def blockerResolved (s : State) (blocker : IssueId) : Prop :=
+  ∃ b, s.fleet.fleet.engine.world.dispatch.issues blocker = some b ∧
+    (b.row.status = .done ∨ ∃ pr, recordedProtectedDelivery s blocker pr b)
+
+/-- The authoritative relation lives at Dispatch. A reserve sees only the
+published eligibility bit, never this relation or the delivery records. -/
 def EligibilityVerdict.authorized (s : State) (verdict : EligibilityVerdict) : Prop :=
+  verdict.ordinal = (s.native.lastVerdict verdict.issue).getD 0 + 1 ∧
+  (verdict.eligibility.blockersHold = true ↔ ∀ blocker ∈ verdict.nextBlockers s, blockerResolved s blocker) ∧
   ∃ issue, s.fleet.fleet.engine.world.dispatch.issues verdict.issue = some issue ∧
     issue.row.basis = verdict.eligibility.basis ∧
-    match verdict.source with
-    | .other => True
-    | .blockerEdit _ => False
-    | .protectedDelivery blocker pr =>
-      verdict.issue ≠ blocker ∧ verdict.eligibility.blockersHold = true ∧
-      s.fleet.fleet.eligibility verdict.issue = some ⟨issue.row.basis, false⟩ ∧
-      ∃ b revision, s.fleet.fleet.engine.world.dispatch.issues blocker = some b ∧
-        b.row.status ≠ .done ∧ b.closeBasis.issueRevision = b.row.basis.revision ∧
-        b.closeBasis.deliveryResults pr = some .mergedIntoProtectedBase ∧
-        s.native.finalization.Selected ⟨blocker, pr, revision⟩ ∧
-        s.native.finalization.recorded ⟨blocker, pr, revision⟩ = some .landedProtected
+    match verdict.source, verdict.edit with
+    | .other, none => True
+    | .blockerEdit blocker, some .add =>
+      verdict.issue ≠ blocker ∧ blocker ∉ s.native.blockers verdict.issue ∧
+      s.fleet.fleet.engine.world.dispatch.issues blocker ≠ none
+    | .blockerEdit blocker, some .remove => blocker ∈ s.native.blockers verdict.issue
+    | .protectedDelivery blocker pr, none =>
+      blocker ∈ s.native.blockers verdict.issue ∧ verdict.eligibility.blockersHold = true ∧
+      ∃ b, s.fleet.fleet.engine.world.dispatch.issues blocker = some b ∧
+        b.row.status ≠ .done ∧ recordedProtectedDelivery s blocker pr b
+    | _, _ => False
 
 def Rules.losesVerdict (rules : Rules) (verdict : EligibilityVerdict) : Prop :=
-  rules.admission = .missesProtectedVerdict ∧
-  ∃ blocker pr, verdict.source = .protectedDelivery blocker pr
+  match verdict.source with
+  | .protectedDelivery .. => rules.admission = .missesProtectedVerdict
+  | .blockerEdit _ => rules.admission = .usesStaleBlockerVerdict
+  | .other => False
 
 def Rules.creditsWrongDelivery (rules : Rules) (s : State)
     (key : NativeFinalization.DeliveryKey) (result : NativeFinalization.Result) : Prop :=
@@ -684,7 +713,9 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
       Step rules s .dispatch (.eligibility verdict) { s with
         fleet := next
         gap := s.gap.map fun cursor => { cursor with published := cursor.published + 1 }
-        native := s.native.captureFleet s.fleet verdict.event next }
+        native := { s.native.captureFleet s.fleet verdict.event next with
+          blockers := fun i => if i = verdict.issue then verdict.nextBlockers s else s.native.blockers i
+          lastVerdict := put s.native.lastVerdict verdict.issue (some verdict.ordinal) } }
   | creditWrongDelivery (s : State) (key : NativeFinalization.DeliveryKey)
       (result : NativeFinalization.Result) (owed : Nat) {next fleet finalization} (issue : Issue)
       (fault : rules.creditsWrongDelivery s key result)

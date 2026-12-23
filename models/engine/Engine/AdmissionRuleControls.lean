@@ -57,7 +57,7 @@ private def stage (s : State) (key : EscalationKey) (id : SessionId) : State :=
     starts := put s.starts id (some ⟨key, .architect, s.now + s.startLimit⟩) }
 
 inductive Variant where
-  | original | missesProtectedVerdict | ignoresGrantRevision | startsWithoutReservation
+  | original | missesProtectedVerdict | ignoresGrantRevision | startsWithoutReservation | usesStaleBlockerVerdict
   deriving DecidableEq, Repr
 
 inductive MoveWith (variant : Variant) : State → Part → Event → State → Prop where
