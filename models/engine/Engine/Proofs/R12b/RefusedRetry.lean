@@ -264,20 +264,10 @@ private theorem onlyNativeRetry (merge : OpaqueMerge.State) (n id : Nat) (t : Ru
 
 private def rebootLabel : TimedFleet.Event := .base (.engine (.engine .reboot))
 
-set_option maxHeartbeats 1000000 in
 private theorem originalRebootPulse (merge : OpaqueMerge.State) (n : Nat) :
     RuleRunner.Step Original (Settled.atClock (refusalReceipt merge) n) .daemon (.fleet rebootLabel)
-      (Settled.atClock (refusalReceipt merge) n) := by
-  let s := Settled.atClock (refusalReceipt merge) n
-  have actual : TimedFleet.Step s.fleet .daemon rebootLabel s.fleet :=
-    .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.reboot _) rfl) trivial trivial) trivial trivial
-  have drain : Original.permitsDrainFleet s rebootLabel s.fleet := by
-    refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
-    · rintro _ ⟨kind, _⟩ _ captured; cases kind <;> cases captured
-    · rintro _ ⟨kind, _⟩ captured; cases kind <;> cases captured
-  have moved := RuleRunner.Step.fleet (rules := Original) s (.native actual)
-    (by intro _ h; cases h) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ drain
-  exact moved
+      (Settled.atClock (refusalReceipt merge) n) :=
+  Settled.settledReboot _ rfl rfl rfl rfl rfl
 
 private def originalPolicy (merge : OpaqueMerge.State) : Policy Original Nat Bool :=
   Settled.policyWithRetryPulse (quiet merge) .original
@@ -397,21 +387,11 @@ private theorem labels {merge faulty} (tail : Runner (rules (armVariant faulty))
     change (p.join tail uniform start mail).owner (29 + k) = _ ∧
       (p.join tail uniform start mail).event (29 + k) = _ ∧ (p.join tail uniform start mail).senderEvent (29 + k) = _
     rw [p.joinOwnerAtTail, p.joinEventAtTail, p.joinSenderEventAtTail, Nat.add_comm 29 k]
-    have lateOwner : owner (k + 29) = .daemon := by
-      generalize k + 29 = n
-      refusal_cases n <;> first | rfl | omega
     have lateEvent : event faulty flags (k + 29) = (if flags k then pulse faulty else .fleet .tick) := by
-      have shift : k + 29 - 29 = k := Nat.add_sub_cancel k 29
-      have later : 29 ≤ k + 29 := by omega
-      generalize k + 29 = n at shift later ⊢
-      refusal_cases n <;> try omega
-      simp only [event, shift]
-    rw [lateOwner, lateEvent]
-    have lateSignal : signal (k + 29) = none := by
-      have later : 29 ≤ k + 29 := by omega
-      generalize k + 29 = n at later ⊢
-      refusal_cases n <;> first | rfl | omega
-    rw [lateSignal]
+      change (if flags (k + 29 - 29) then pulse faulty else .fleet .tick) = _
+      rw [Nat.add_sub_cancel]
+    change tail.owner k = .daemon ∧ tail.event k = event faulty flags (k + 29) ∧ tail.senderEvent k = none
+    rw [lateEvent]
     exact steps k
 
 attribute [local simp] entries owner event pulse signal RetryTrace.enqueueEvent RootShutdown.submit
@@ -423,10 +403,21 @@ attribute [local simp] NativeDuties.Event.timedEvent answerLabel rebootLabel
     nativeInputAt (if flag then pulse faulty else .fleet .tick) = none := by
   cases flag <;> cases faulty <;> rfl
 
+private theorem nativePulse (faulty : Bool) : nativeInputAt (pulse faulty) = none := by
+  cases faulty <;> rfl
+
+private theorem connectedPulse (flag faulty : Bool) (id : SessionId) :
+    timedEvent (if flag then pulse faulty else .fleet .tick) ≠ some (.connected id) := by
+  cases flag <;> cases faulty <;> intro impossible <;> cases impossible
+
+private theorem connectedAtCut (faulty : Bool) (id : SessionId) :
+    timedEvent (pulse faulty) ≠ some (.connected id) := by
+  cases faulty <;> intro impossible <;> cases impossible
+
 private theorem nativeFits {faulty} (r : Runner (rules (armVariant faulty))) (flags : Nat → Bool)
     (atEvent : ∀ n, r.event n = event faulty flags n) : NativeInputsFit r input := by
   constructor
-  · intro n e; rw [atEvent]; refusal_cases n <;> simp
+  · intro n e; rw [atEvent]; refusal_cases n <;> simp only [event, nativeQuietPulse, nativePulse] <;> simp
   · intro n e native arrived; rw [atEvent]
     cases faulty <;> refusal_cases n <;> simp at arrived ⊢
     all_goals first | (cases arrived; rfl) | (cases arrived; cases native)
@@ -441,9 +432,11 @@ private theorem runtimeFits {faulty} (r : Runner (rules (armVariant faulty))) (f
   · intro n stop; rw [atEvent]; cases faulty <;> refusal_cases n <;> simp <;> split <;> simp
   · intro n id seen
     simp only [Seen, atEvent] at seen
-    cases faulty <;> refusal_cases n <;> simp at seen
-    all_goals first | (cases seen; exact ⟨6, by decide, rfl⟩) | (split at seen <;> cases seen)
+    refusal_cases n <;> simp only [event, connectedPulse, connectedAtCut] at seen <;> simp at seen
+    cases seen
+    exact ⟨6, by decide, rfl⟩
 
+set_option maxHeartbeats 800000 in
 private theorem actorFits {faulty} (r : Runner (rules (armVariant faulty))) (flags : Nat → Bool)
     (labels : ∀ n, r.owner n = owner n ∧ r.event n = event faulty flags n ∧ r.senderEvent n = signal n) :
     (∀ n e, r.senderEvent n = none → r.owner n = .agent → timedEvent (r.event n) = some e →
@@ -501,8 +494,8 @@ private theorem inputFits {merge faulty} (tail : Runner (rules (armVariant fault
     cases faulty <;> refusal_cases n <;> simp at seen
     all_goals first
       | (cases seen; rw [((p.joinBefore tail uniform start mail).1 11 (by decide)).1]; exact ⟨_, rfl, rfl⟩)
-      | (split at seen <;> simp at seen)
-  · intro n episode; simp only [Seen, atEvent]; cases faulty <;> refusal_cases n <;> simp <;> split <;> simp
+      | (split at seen <;> try simp at seen <;> contradiction)
+  · intro n episode; simp only [Seen, atEvent]; cases faulty <;> refusal_cases n <;> simp <;> split <;> try simp
   · intro n episode; rw [atEvent]; cases faulty <;> refusal_cases n <;> simp <;> split <;> simp
   · intro n id; rw [atEvent]; cases faulty <;> refusal_cases n <;> simp <;> split <;> simp
   · intro n; rw [atEvent]; cases faulty <;> refusal_cases n <;> simp <;> split <;> simp
@@ -589,10 +582,10 @@ theorem replayedRefusalOfRequests (original : CertifiedOriginal Temporal Request
       b.senderEvent n = none := ⟨(bRuns.2 n).2.2.1, (bRuns.2 n).2.2.2.1, (bRuns.2 n).2.2.2.2.1⟩
   let good := p.join a aRuns.1 aStart aMail
   let bad := q.join b bRuns.1 bStart bMail
-  have aBoot : Boots good := startsAtBoot a aRuns.1 aStart aMail
-  have bBoot : Boots bad := startsAtBoot b bRuns.1 bStart bMail
-  have aFit : CausalInputs good input := inputFits a aRuns.1 aStart aMail flags aLabels
-  have bFit : CausalInputs bad input := inputFits b bRuns.1 bStart bMail flags bLabels
+  have aBoot : Boots good := startsAtBoot (faulty := false) a aRuns.1 aStart aMail
+  have bBoot : Boots bad := startsAtBoot (faulty := true) b bRuns.1 bStart bMail
+  have aFit : CausalInputs good input := inputFits (faulty := false) a aRuns.1 aStart aMail flags aLabels
+  have bFit : CausalInputs bad input := inputFits (faulty := true) b bRuns.1 bStart bMail flags bLabels
   have aTemporal := p.temporalJoin a aRuns.1 aStart aMail (noCarry merge false) aFair
   have bTemporal := q.temporalJoin b bRuns.1 bStart bMail (noCarry merge true) bFair
   have aBefore := p.joinBefore a aRuns.1 aStart aMail
@@ -614,7 +607,7 @@ theorem replayedRefusalOfRequests (original : CertifiedOriginal Temporal Request
     have b := bBefore.2 n (by omega)
     refusal_cases n <;> first | exact ⟨g.1.trans b.1.symm, g.2.1.trans b.2.1.symm, g.2.2.trans b.2.2.symm⟩ | omega
   · intro m later same
-    rw [(labels a aRuns.1 aStart aMail flags aLabels m).2.1] at same
+    rw [(labels (faulty := false) a aRuns.1 aStart aMail flags aLabels m).2.1] at same
     refusal_cases m <;> first | omega | cases same | (split at same <;> cases same)
   · intro requestSafe
     obtain ⟨c, found, _, absent, _⟩ := requestSafe.2.2.1 28 5 badRetry
