@@ -97,6 +97,7 @@ type WindowFacts struct {
 	Mergeable             string
 	MergeableReadAt       time.Time
 	ReviewDecision        string
+	GitHubReadiness       *mergewindow.GitHubReadiness
 	approvalCheck         *windowApprovalCheckRead
 	approvalCheckAnswered int64
 	checkRuns             []cistore.CheckRunRef
@@ -134,6 +135,7 @@ type WindowRepository struct {
 	ReviewsRead                  bool
 	Private                      bool
 	ReadAt                       time.Time
+	GitHubReadinessCompleteAt    *time.Time
 }
 
 // WindowPullRequest is one open pull request as the window reads it: its head row, read whole in
@@ -654,12 +656,12 @@ func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check 
 	err := q.QueryRow(ctx, `
 		select repo, default_branch, base_sha, required_checks, read_at, required_check_apps, merge_queue,
 			required_approving_review_count, require_code_owner_review, require_last_push_approval, required_review_thread_resolution,
-			required_reviewers, reviews_read, coalesce(private, false)
+			required_reviewers, reviews_read, coalesce(private, false), github_readiness_complete_at
 		from merge_window_repositories where repo = $1`, repo).
 		Scan(&repository.Repo, &repository.DefaultBranch, &repository.BaseSHA, &repository.RequiredChecks, &repository.ReadAt,
 			&repository.Rules.CheckApps, &mergeQueue,
 			&repository.Reviews.Approvals, &repository.Reviews.CodeOwners, &repository.Reviews.LastPushApproval, &repository.Reviews.ThreadResolution,
-			&repository.Reviews.RequiredReviewers, &repository.ReviewsRead, &repository.Private)
+			&repository.Reviews.RequiredReviewers, &repository.ReviewsRead, &repository.Private, &repository.GitHubReadinessCompleteAt)
 	repository.Rules.Read, repository.Rules.MergeQueue = mergeQueue != nil, mergeQueue != nil && *mergeQueue
 	switch {
 	case err == nil:
@@ -835,7 +837,8 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 			&f.queueStay,
 			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &causes, &p.cross, &p.closedRead, &f.Mergeable, &mergeableReadAt,
 			&checksHead, &settlement, &checksUnread, &p.linkedFrom, &p.claimIssue, &p.claimDeclared,
-			&checkHead, &checkName, &checkRun, &checkApp, &checkConclusion, &checkCompleted, &f.approvalCheckAnswered, &f.ReviewDecision); err != nil {
+			&checkHead, &checkName, &checkRun, &checkApp, &checkConclusion, &checkCompleted, &f.approvalCheckAnswered, &f.ReviewDecision,
+			&f.GitHubReadiness); err != nil {
 			return p, err
 		}
 		if factsHead == nil {
@@ -958,7 +961,12 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 			f.approval_check_head, f.approval_check_name, f.approval_check_run_id, f.approval_check_app_id,
 			f.approval_check_conclusion, f.approval_check_completed_at,
 			coalesce(f.approval_check_answered, 0),
-			case when f.review_decision_head = h.head_sha then coalesce(f.review_decision, '') else '' end
+			case when f.review_decision_head = h.head_sha then coalesce(f.review_decision, '') else '' end,
+			case when f.github_readiness->>'head' = h.head_sha and f.github_readiness->>'base_ref' = h.base_ref then
+				case when w.default_branch = h.base_ref and f.github_readiness->>'base' is distinct from w.base_sha
+					then f.github_readiness || jsonb_build_object('conflict', 'UNKNOWN', 'merge_checks', null)
+					else f.github_readiness end
+			end
 		from pull_request_heads h
 		left join pull_request_window_facts f on f.repo = $1 and f.number = h.number
 		left join merge_window_repositories w on w.repo = f.repo

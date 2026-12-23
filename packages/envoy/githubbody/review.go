@@ -9,6 +9,7 @@ type ReviewEvent struct {
 	Action string
 	Review struct {
 		ID          int64
+		NodeID      string `json:"node_id"`
 		Body, State string
 		CommitID    string     `json:"commit_id"`
 		HTMLURL     string     `json:"html_url"`

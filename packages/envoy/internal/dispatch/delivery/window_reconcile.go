@@ -55,11 +55,13 @@ type WindowReconcile struct {
 	ci                  CIRecords
 	repos               []string
 	every               []string
+	readiness           []string
 	logger              *slog.Logger
 	attributor          *Attributor
 	broker              *events.Broker
 	clock               clock.Clock
 	waiting             func(at time.Time, ok bool)
+	waitingReadiness    func()
 	fileChoosing        func()
 	rulesMu             sync.Mutex
 	rulesCache          map[string]windowRulesRead
@@ -115,6 +117,13 @@ func (r *WindowReconcile) WithEveryPullRequest(repos []string) *WindowReconcile 
 	return r
 }
 
+// WithGitHubReadiness records GitHub readiness for these repositories without changing
+// which pull requests the evaluator admits.
+func (r *WindowReconcile) WithGitHubReadiness(repos []string) *WindowReconcile {
+	r.readiness = slices.Clone(repos)
+	return r
+}
+
 type windowRepo struct{ full, owner, name string }
 
 func (repo windowRepo) gitHubName() string { return repo.owner + "/" + repo.name }
@@ -147,6 +156,12 @@ type windowPassCost struct {
 	github, wait                                   time.Duration
 	requests                                       githubapp.RequestCounter
 	unread                                         map[PullRequestKey]map[string]string
+
+	queryShare                                                 time.Duration
+	readinessRules                                             map[windowReadinessRuleKey]windowReadinessRuleResult
+	readinessDismissals                                        map[string]map[int][]windowReadinessDismissal
+	readinessSubjects, readinessCandidates, readinessRuleReads int
+	readinessRuleTime                                          time.Duration
 }
 
 func (c *windowPassCost) leftUnread(repo string, number int, cause string, facts ...string) {
@@ -221,9 +236,18 @@ const (
 //     until a repair pass reads it; another read waits for the next wake or pass.
 //   - A stale-mergeability batch that leaves more candidates brings the next attempt one gap
 //     later, even without a wake. A repair pass due sooner takes precedence.
-func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
+func (r *WindowReconcile) Run(ctx context.Context, leases, readinessLeases, sweepLeases duty.Leases, wake <-chan struct{}) {
 	if r == nil || len(r.repos) == 0 {
 		return
+	}
+	if len(r.readiness) != 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		if r.events != nil && wake != nil {
+			wake = r.splitReadinessWake(ctx, readinessLeases, wake)
+		}
+		go r.runGitHubReadinessSweep(ctx, sweepLeases, r.clock.Now().Add(windowReadinessSweepInterval))
 	}
 	var passFailed bool
 	pass := func(ctx context.Context) {
@@ -800,6 +824,13 @@ func (r *WindowReconcile) query(ctx context.Context, repo windowRepo, query stri
 		if err != nil {
 			err = fmt.Errorf("POST /graphql: %w", err)
 		}
+		if err == nil && cost.queryShare > 0 {
+			wait := githubapp.GraphQLWait(times.GitHub, cost.queryShare)
+			cost.wait += wait
+			if waitErr := r.clock.Sleep(asked, wait); waitErr != nil {
+				err = fmt.Errorf("pacing after POST /graphql: %w", waitErr)
+			}
+		}
 		return body, status, header, times, err
 	})
 	if err != nil {
@@ -847,6 +878,7 @@ type windowRulesRead struct {
 	checkApps           map[string][]int64
 	mergeQueue          bool
 	reviews             mergewindow.ReviewRules
+	byRuleset           map[int64][]githubapp.BranchRuleEvidence
 }
 
 func (r *WindowReconcile) readRules(ctx context.Context, repo windowRepo, branch string) (windowRulesRead, error) {
@@ -873,7 +905,7 @@ func (r *WindowReconcile) readRules(ctx context.Context, repo windowRepo, branch
 		return cached, nil
 	}
 	read := windowRulesRead{branch: branch, scope: scope, etag: result.ETag, required: result.Required, checkApps: result.CheckApps,
-		mergeQueue: result.MergeQueue, reviews: mergewindow.ReviewRules(result.Reviews)}
+		mergeQueue: result.MergeQueue, reviews: mergewindow.ReviewRules(result.Reviews), byRuleset: result.ByRuleset}
 	r.rulesMu.Lock()
 	if scope != "" && result.ETag != "" {
 		if r.rulesCache == nil {
@@ -1020,16 +1052,22 @@ type windowStack struct {
 }
 
 type windowGitHubPull struct {
-	Number              int                        `json:"number"`
-	State               string                     `json:"state"`
-	UpdatedAt           *time.Time                 `json:"updatedAt"`
-	Head                string                     `json:"headRefOid"`
-	HeadRef             string                     `json:"headRefName"`
-	BaseRef             string                     `json:"baseRefName"`
-	Cross               *bool                      `json:"isCrossRepository"`
-	Draft               bool                       `json:"isDraft"`
-	Mergeable           string                     `json:"mergeable"`
-	ReviewDecision      *string                    `json:"reviewDecision"`
+	dismissedReadinessReviews map[string]bool
+	Number                    int             `json:"number"`
+	State                     string          `json:"state"`
+	UpdatedAt                 *time.Time      `json:"updatedAt"`
+	Head                      string          `json:"headRefOid"`
+	HeadRef                   string          `json:"headRefName"`
+	BaseRef                   string          `json:"baseRefName"`
+	Cross                     *bool           `json:"isCrossRepository"`
+	Draft                     bool            `json:"isDraft"`
+	Mergeable                 string          `json:"mergeable"`
+	ReviewDecision            json.RawMessage `json:"reviewDecision"`
+	ReadinessBase             *struct {
+		Target windowReadinessOID `json:"target"`
+	} `json:"baseRef"`
+	ReadinessHead       json.RawMessage            `json:"readinessHead"`
+	ReadinessMerge      *windowReadinessMerge      `json:"potentialMergeCommit"`
 	Reviews             windowReviews              `json:"latestOpinionatedReviews"`
 	Stack               *windowStack               `json:"stack"`
 	StackUnread         bool                       `json:"-"`
@@ -1498,9 +1536,9 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 			checkConclusion, checkCompleted = &checkRun.Conclusion, &checkRun.CompletedAt
 		}
 	}
-	decision := "NONE"
-	if p.ReviewDecision != nil && *p.ReviewDecision != "" {
-		decision = *p.ReviewDecision
+	decision := windowReadinessReview(p.ReviewDecision)
+	if decision == "" {
+		decision = "NONE"
 	}
 	if _, err := tx.Exec(ctx, `
 		with stamp as materialized (select clock_timestamp() as written_at)

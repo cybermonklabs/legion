@@ -590,6 +590,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     fill-review-content-hashes: the four sequential boot repairs (bootRepairJobs in
 //     cmd/dispatch), which share one caller.
 //   - merge-window-reconcile: the merge window reconcile (delivery.WindowReconcile).
+//   - merge-window-github-readiness-repair: event-driven reads that can run while a census holds its lease.
+//   - merge-window-github-readiness-sweep: the independent completeness census and check reads.
 //   - merge-window: the merge window's evaluator (mergewindow.Run).
 //
 // Each name has one caller; each intake takes its own durable's name from its own goroutine,
@@ -637,18 +639,18 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // The Legion state intake (legion.Intake) is three of those callers - its durable's consumer
 // lease, its hold's statements and its hold's renewal (legion.ReserveLeases) - the keyword fill's
 // hold two more, the CI verify loop one more, the reference forms drain one more, the per-issue
-// Legion facts one more, the merge window reconcile one more, the merge window's evaluator one
-// more, the search items fill one more, the meaning vector fill one more, the check states settler
-// one more, the HNSW freeze one more, the four sequential boot repairs one more and the CI
-// intake's hold two more. The parent status repair before a process serves uses issue owner locks
-// instead of a lease. The HNSW freeze also opens one direct work connection
-// (HNSWFreezeConnections), so a serving process opens at most 130 connections
-// (ConnectionsPerProcess, including healthRetirementAllowance taken from sharedPoolSize). Three
-// such processes need 390 connections against the Dispatch deployment's configured 800. A tier
-// with max_connections=500 and three reserved slots admits three processes at that ceiling, not
-// four: 4*130=520 exceeds 497. A tier with 800 admits six (780 of 797), not seven. Count serving,
-// surge and terminating pods and other clients together, and read SHOW max_connections before
-// changing a deployment's replica or roll limits.
+// Legion facts one more, the merge window reconcile one more, its readiness repair and sweep
+// two more, the merge window's evaluator one more, the search items fill one more, the meaning
+// vector fill one more, the check states settler one more, the HNSW freeze one more, the four
+// sequential boot repairs one more and the CI intake's hold two more. The parent status repair
+// before a process serves uses issue owner locks instead of a lease. The HNSW freeze also opens
+// one direct work connection (HNSWFreezeConnections), so a serving process opens at most 132
+// connections (ConnectionsPerProcess, including healthRetirementAllowance taken from
+// sharedPoolSize). Three such processes need 396 connections against the Dispatch deployment's
+// configured 800. A tier with max_connections=500 and three reserved slots admits three processes
+// at that ceiling, not four: 4*132=528 exceeds 497. A tier with 800 admits six (792 of 797), not
+// seven. Count serving, surge and terminating pods and other clients together, and read
+// SHOW max_connections before changing a deployment's replica or roll limits.
 //
 // Nothing counts the callers by hand. Each of them reserves one of these connections by name
 // before the server starts any of its loops, whether or not this configuration runs that loop
@@ -662,7 +664,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 38
+const LeasePoolSize = 40
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -80,66 +79,12 @@ func (c *apiClient) collectVerdictDispatch(ctx context.Context, r *verdictTimeRe
 		return
 	}
 	r.Events = events
-	pulls := map[string]*issuePull{}
+	r.IssueAssociations = map[string][]issuePull{}
 	for _, issue := range r.namedIssues() {
-		if pull, err := c.issuePullOf(ctx, issue); r.readOK(err) {
-			pulls[issue] = pull
+		if pulls, err := c.verdictIssuePulls(ctx, issue); r.readOK(err) {
+			r.IssueAssociations[issue] = pulls
 		}
 	}
-	r.IssuePulls = pulls
-}
-
-func (c *apiClient) issuePullOf(ctx context.Context, issue string) (*issuePull, error) {
-	name := "v1/issues/" + url.PathEscape(issue)
-	var pull *issuePull
-	err := c.dispatchAnswer(ctx, "/api/"+name, name, url.Values{}, func(body io.Reader) error {
-		var err error
-		if pull, err = readIssuePull(json.NewDecoder(io.LimitReader(body, inputLimit)), issue); err != nil {
-			//nolint:staticcheck // ST1005: Dispatch is the service's proper name.
-			return fmt.Errorf("Dispatch %s: %w", name, err)
-		}
-		return nil
-	})
-	return pull, err
-}
-
-func readIssuePull(dec *json.Decoder, issue string) (*issuePull, error) {
-	invalid := errors.New("invalid JSON")
-	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
-		return nil, invalid
-	}
-	var key string
-	var pull *issuePull
-	stopped := false
-	for !stopped && dec.More() {
-		tok, err := dec.Token()
-		if err != nil {
-			return nil, invalid
-		}
-		member, _ := tok.(string)
-		if member == "artifacts" {
-			stopped = true
-			continue
-		}
-		target := any(&json.RawMessage{})
-		switch member {
-		case "key":
-			target = &key
-		case "pull_request":
-			target = &pull
-		}
-		if err := dec.Decode(target); err != nil {
-			return nil, invalid
-		}
-		stopped = member == "pull_request"
-	}
-	if !stopped {
-		return nil, errors.New("the answer ends with no artifacts, so it cannot say whether the issue has a pull request")
-	}
-	if !strings.EqualFold(key, issue) {
-		return nil, fmt.Errorf("the answer is of issue %q", key)
-	}
-	return pull, nil
 }
 
 func dispatchList[T any](ctx context.Context, c *apiClient, path string, query url.Values, key string) ([]T, error) {
@@ -174,7 +119,8 @@ func (c *apiClient) verdictEvents(ctx context.Context, day time.Time) ([]dispatc
 		}
 		for _, logged := range page {
 			event := dispatchEvent{ID: logged.ID, IssueKey: logged.IssueKey, Type: logged.Type, CreatedAt: logged.CreatedAt}
-			if !within(logged.CreatedAt, day, end) || !slices.Contains(journalEventTypes, logged.Type) {
+			if logged.CreatedAt.Before(day) || !slices.Contains(journalEventTypes, logged.Type) ||
+				!logged.CreatedAt.Before(end) && logged.Type != attributionEvent {
 				continue
 			}
 			if err := json.Unmarshal(logged.Payload, &event.Payload); err != nil {
@@ -200,17 +146,13 @@ func (c *apiClient) collectVerdictGitHub(ctx context.Context, r *verdictTimeReco
 	if activity, err := c.activitySince(ctx, r.Repo, day); r.readOK(err) {
 		r.Activity = activity
 	}
-	open, err := c.searchPRs(ctx, r.Repo, "is:open created:<="+r.Day)
-	if !r.readOK(err) {
-		return
-	}
-	closed, err := c.searchPRs(ctx, r.Repo, "is:closed created:<="+r.Day+" closed:>="+r.Day)
+	numbers, err := c.intervalPullNumbers(ctx, r.Repo, day, end)
 	if !r.readOK(err) {
 		return
 	}
 	r.PullRequests = []dayPull{}
-	for _, found := range append(open, closed...) {
-		p, err := c.dayPull(ctx, r.Repo, found.Number)
+	for _, number := range numbers {
+		p, err := c.dayPull(ctx, r.Repo, number)
 		if !r.readOK(err) {
 			continue
 		}

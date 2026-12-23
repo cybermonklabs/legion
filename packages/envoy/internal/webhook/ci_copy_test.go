@@ -145,6 +145,19 @@ func TestEachCIDeliveryIsStoredOnceOnItsGitHubLaneCISubject(t *testing.T) {
 				}
 			}
 			normalized := githubLaneEnvelopes(t, row.event, delivery, row.body)
+			if row.event == "status" || row.event == "check_run" {
+				var body map[string]any
+				if err := json.Unmarshal(row.body, &body); err != nil {
+					t.Fatal(err)
+				}
+				item, ok := contracts.GithubReadinessEnvelope(contracts.GithubEnvelopeInput{Event: row.event, Delivery: delivery, Body: body})
+				if !ok && row.event == "status" {
+					t.Fatal("the authorized status has no readiness envelope")
+				}
+				if ok {
+					normalized[item.Topic] = item
+				}
+			}
 			var subjects []string
 			var receipt *nats.RawStreamMsg
 			var rawSequence uint64
@@ -273,8 +286,122 @@ func TestAStatusFromAnyWebhookButTheAppsPublishesNoCopy(t *testing.T) {
 				t.Fatalf("status = %d %q, want 200", rec.Code, rec.Body.String())
 			}
 			held := rig.notificationSubjects(t)
-			if want := []string{"notifications.github.example-org.Hello-World.ci.status.success", "notifications.github.example-org.Hello-World.ci.receipt"}; row.copied && !slices.Equal(held, want) || !row.copied && len(held) != 0 {
-				t.Fatalf("%s holds %q, want a copy: %t", bus.Stream, held, row.copied)
+			want := []string{}
+			if row.copied {
+				want = append(want, "notifications.github.example-org.Hello-World.ci.receipt",
+					"notifications.github.example-org.Hello-World.ci.status.success", "notifications.github.example-org.Hello-World.readiness")
+			}
+			slices.Sort(held)
+			if !slices.Equal(held, want) {
+				t.Fatalf("%s holds %q, want %q", bus.Stream, held, want)
+			}
+		})
+	}
+}
+
+func TestSignedCheckRunReadinessUsesTheSameGateWithAndWithoutAPullRequest(t *testing.T) {
+	t.Parallel()
+	head := githubFixtureBody(t, "recorded/check_run-created.json")
+	merge := bodyVariant(t, head, func(body map[string]any) {
+		run := body["check_run"].(map[string]any)
+		run["head_sha"] = "0123456789abcdef0123456789abcdef01234567"
+		run["pull_requests"] = []any{}
+		run["check_suite"].(map[string]any)["head_branch"] = "refs/pull/2/merge"
+	})
+	const repository = "notifications.github.scrubbed-login-2.Hello-World"
+	const readiness = repository + ".readiness"
+	const copy = repository + ".ci.check_run.created"
+	const receipt = repository + ".ci.receipt"
+	for _, run := range []struct {
+		name     string
+		body     []byte
+		recorded int
+	}{
+		{"pull_request_head", head, 1},
+		{"test_merge_without_pull_request", merge, 0},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			t.Parallel()
+			for _, setting := range []struct {
+				name, targetID string
+				copies         bool
+				topics         []string
+			}{
+				{"authorized", ciCopyStatusApp, true, []string{readiness, copy, receipt}},
+				{"other_webhook", "5341240", true, []string{copy, receipt}},
+				{"copies_off", ciCopyStatusApp, false, nil},
+			} {
+				t.Run(setting.name, func(t *testing.T) {
+					publisher, recorder := &mockPublisher{}, &mockRecorder{}
+					handler := GitHubHandler("s", "@legion", "", publisher, recorder,
+						bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithCICopies(setting.copies), WithStatusApp(ciCopyStatusApp))
+					rec := serveSigned(handler, "check_run", uuid.NewString(), run.body, "integration", setting.targetID)
+					if rec.Code != http.StatusOK {
+						t.Fatalf("signed check run returned %d, want 200: %s", rec.Code, rec.Body.String())
+					}
+					if got := len(recorder.calls); got != run.recorded {
+						t.Errorf("recorded %d CI observations, want %d", got, run.recorded)
+					}
+					var topics []string
+					for _, item := range publisher.published {
+						topics = append(topics, item.Topic)
+					}
+					if !slices.Equal(topics, setting.topics) {
+						t.Errorf("published %q in order, want %q", topics, setting.topics)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestRulesetReadinessUsesTheAuthorizedWebhookAndBodySizeFallback(t *testing.T) {
+	t.Parallel()
+	const ready = "notifications.github.acme.widgets.readiness"
+	const branchRuleset = `{"action":"edited","repository":{"full_name":"acme/widgets"},"repository_ruleset":{"id":71,"target":"branch"}}`
+	tagRuleset := strings.Replace(branchRuleset, `"branch"`, `"tag"`, 1)
+	for _, row := range []struct {
+		name, event, targetID, body string
+		copies, tooLarge, published bool
+	}{
+		{name: "authorized with copies off", event: "repository_ruleset", targetID: ciCopyStatusApp, body: branchRuleset, published: true},
+		{name: "oversized body", event: "repository_ruleset", targetID: ciCopyStatusApp, body: branchRuleset, tooLarge: true, published: true},
+		{name: "another app", event: "repository_ruleset", targetID: "5341240", body: branchRuleset, copies: true},
+		{name: "non-branch ruleset", event: "repository_ruleset", targetID: ciCopyStatusApp, body: tagRuleset, copies: true},
+		{name: "status without context or state", event: "status", targetID: ciCopyStatusApp, body: `{"repository":{"full_name":"acme/widgets"}}`, copies: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			publisher := &bodyPublisher{tooLarge: row.tooLarge}
+			handler := GitHubHandler("s", "@legion", "", publisher, &mockRecorder{},
+				bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithStatusApp(ciCopyStatusApp),
+				WithBodies(true), WithCICopies(row.copies))
+			delivery := uuid.NewString()
+			rec := serveSigned(handler, row.event, delivery, []byte(row.body), "integration", row.targetID)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d %q, want 200", rec.Code, rec.Body.String())
+			}
+			if !row.published {
+				if len(publisher.published) != 0 {
+					t.Fatalf("published %+v, want no envelopes", publisher.published)
+				}
+				return
+			}
+			if len(publisher.published) != 1 {
+				t.Fatalf("published %+v, want one readiness envelope", publisher.published)
+			}
+			item := publisher.published[0]
+			if item.Topic != ready || item.GithubEvent != row.event {
+				t.Fatalf("published on %q with event %q, want %q with event %q", item.Topic, item.GithubEvent, ready, row.event)
+			}
+			if !row.tooLarge {
+				if item.GithubBody != row.body || item.GithubBodyOmitted != nil {
+					t.Fatalf("readiness envelope does not carry the ruleset body: %+v", item)
+				}
+				return
+			}
+			marker := item.GithubBodyOmitted
+			if publisher.refused != 1 || item.GithubBody != "" || marker == nil || marker.ObjectID != "71" || marker.Delivery != delivery {
+				t.Fatalf("body refused %d times, want one refusal and a marker for ruleset 71: %+v", publisher.refused, item)
 			}
 		})
 	}
@@ -286,7 +413,7 @@ type copyFailingPublisher struct {
 }
 
 func (p *copyFailingPublisher) PublishEachWithin(ctx context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) error {
-	if contracts.IsGithubNamedOnlySubject(item.Topic) {
+	if contracts.IsGithubCIKindSubject(item.Topic) {
 		return p.copyErr
 	}
 	return p.mockPublisher.PublishEachWithin(ctx, item, published)
@@ -324,6 +451,11 @@ func TestACopyThatIsNotStoredIsAnswered503AfterTheRecordAndTheEnvelopes(t *testi
 				topics = append(topics, item.Topic)
 			}
 			want := slices.Collect(maps.Keys(githubLaneEnvelopes(t, row.event, delivery, row.body)))
+			if item, ok := contracts.GithubReadinessEnvelope(contracts.GithubEnvelopeInput{
+				Event: row.event, Delivery: delivery, Body: payload,
+			}); ok {
+				want = append(want, item.Topic)
+			}
 			slices.Sort(topics)
 			slices.Sort(want)
 			if !slices.Equal(topics, want) {

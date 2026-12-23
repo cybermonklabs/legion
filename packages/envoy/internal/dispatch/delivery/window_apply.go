@@ -90,11 +90,13 @@ func streamSeqOf(ctx context.Context) uint64 {
 // windowPullRequestFields and its siblings, or the payload), the payload as decoded (nil from a
 // body), and, for a marker or a merge_conflict, the kind and the pull request it names.
 type windowSource struct {
-	repo   string
-	p      map[string]string
-	fields map[string]json.RawMessage
-	owes   string
-	number int
+	repo            string
+	p               map[string]string
+	fields          map[string]json.RawMessage
+	owes            string
+	number          int
+	readinessStatus *windowReadinessStatus
+	readinessPolicy *windowReadinessPolicy
 }
 
 // windowSourceOf is envelope as the window reads it, payload and fields being its decoded payload
@@ -106,6 +108,40 @@ type windowSource struct {
 // and its source names the repository and pull request its subject names, so the park records the
 // gap of that repository (parkWindowSource).
 func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[string]string, fields map[string]json.RawMessage) (windowSource, error) {
+	readinessTopic := strings.HasSuffix(envelope.Topic, "."+contracts.GithubReadinessKind)
+	if (payload["kind"] == "policy" || envelope.GithubEvent == "repository_ruleset") && !readinessTopic {
+		return windowSource{}, nil
+	}
+	if payload["kind"] == "readiness_status" || payload["kind"] == "readiness_check_run" {
+		event := "status"
+		if payload["kind"] == "readiness_check_run" {
+			event = "check_run"
+		}
+		if !readinessTopic || (envelope.GithubEvent != "" && envelope.GithubEvent != event) {
+			return windowSource{}, nil
+		}
+		repo, _, ok := windowSubjectOf(repos, envelope.Topic)
+		if !ok {
+			return windowSource{}, nil
+		}
+		s := windowReadinessStatus{SHA: payload["sha"], Context: payload["context"], State: payload["state"]}
+		if event == "check_run" {
+			s.Run, _ = strconv.ParseInt(payload["run"], 10, 64)
+			s.App, _ = strconv.ParseInt(payload["app"], 10, 64)
+			s.Conclusion = payload["conclusion"]
+			s.Rerequested = payload["action"] == "rerequested"
+			if s.Run <= 0 || s.App <= 0 {
+				return windowSource{repo: repo}, errWindowMalformed
+			}
+		}
+		if s.SHA == "" || s.Context == "" || s.State == "" || !strings.EqualFold(payload["repo"], repo) {
+			return windowSource{repo: repo}, errWindowMalformed
+		}
+		if at := envelopeTime(payload["created_at"]); at != nil {
+			s.At = *at
+		}
+		return windowSource{repo: repo, readinessStatus: &s}, nil
+	}
 	if repo, number, ok := windowMergeConflictOf(repos, envelope.Topic); ok {
 		return windowSource{repo: repo, owes: windowRepairMergeConflict, number: number}, nil
 	}
@@ -127,6 +163,9 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 		if !ok {
 			return windowSource{}, nil
 		}
+		if body.Event == "repository_ruleset" && payload["kind"] == "policy" {
+			return windowPayloadSource(repos, payload, fields), nil
+		}
 		if body.Event == "push" {
 			return windowSource{repo: repo, p: map[string]string{"kind": "push", "repo": repo, "ref": "refs/heads/" + strings.TrimPrefix(marker.ObjectName, "refs/heads/"),
 				"before": marker.Before, "after": marker.HeadSha, "code_owners_owed": "true"}}, nil
@@ -138,6 +177,7 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 		return windowSource{repo: repo, owes: windowRepairMarker, number: number}, nil
 	}
 	var p map[string]string
+	var policy *windowReadinessPolicy
 	switch body.Event {
 	case "pull_request":
 		event, err := githubbody.PullRequestOf(body)
@@ -157,6 +197,22 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 			return malformed(err)
 		}
 		p = windowPushFields(event)
+	case "repository_ruleset":
+		var event struct {
+			Action     string `json:"action"`
+			Repository struct {
+				FullName string `json:"full_name"`
+			} `json:"repository"`
+			Ruleset githubapp.BranchRulesetSnapshot `json:"repository_ruleset"`
+		}
+		if err := json.Unmarshal(body.Raw, &event); err != nil || event.Ruleset.ID <= 0 {
+			return malformed(errors.New("a ruleset delivery names no ruleset"))
+		}
+		if event.Ruleset.Target != "branch" {
+			return windowSource{}, nil
+		}
+		p = map[string]string{"kind": "policy", "repo": event.Repository.FullName, "action": event.Action}
+		policy = &windowReadinessPolicy{Action: event.Action, BranchRulesetSnapshot: event.Ruleset}
 	default:
 		return windowPayloadSource(repos, payload, fields), nil
 	}
@@ -164,7 +220,7 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 	if !ok {
 		return windowSource{}, nil
 	}
-	return windowSource{repo: repo, p: p}, nil
+	return windowSource{repo: repo, p: p, readinessPolicy: policy}, nil
 }
 
 // windowPayloadSource is a payload's envelope as the window reads it: none where it carries no
@@ -182,7 +238,7 @@ func windowPayloadSource(repos []string, payload map[string]string, fields map[s
 }
 
 // windowKinds are the payload kinds the window records (recordWindowFields).
-var windowKinds = map[string]bool{"pr": true, "review": true, "checks": true, "merge_group": true, "push": true}
+var windowKinds = map[string]bool{"pr": true, "review": true, "checks": true, "merge_group": true, "push": true, "policy": true}
 
 // windowSubjectOf is the repository of repos that a subject of GitHub's lane names
 // (notifications.github.<owner>.<repo>...), each name made a subject token as the listener makes
@@ -268,7 +324,8 @@ func windowReviewFields(event githubbody.ReviewEvent) map[string]string {
 		"kind": "review", "action": event.Action, "repo": event.Repository.FullName,
 		"number": strconv.FormatInt(event.PullRequest.Number, 10), "author": review.User.Login, "state": review.State,
 		"review_id": strconv.FormatInt(review.ID, 10), "submitted_at": windowTime(review.SubmittedAt),
-		"commit_id": review.CommitID, "head_sha": event.PullRequest.Head.SHA,
+		"review_node_id": review.NodeID,
+		"commit_id":      review.CommitID, "head_sha": event.PullRequest.Head.SHA,
 	}
 }
 
@@ -449,8 +506,14 @@ func applyWindowSourceTx(ctx context.Context, pool *store.Pool, ci CIRecords, ch
 // facts (recordWindowFields), the journal's rows (windowJournal) and what the event shows the
 // window owes beside them (oweWindowOverdue).
 func writeWindowSource(ctx context.Context, tx pgx.Tx, ci CIRecords, check mergewindow.ApprovalCheck, log *slog.Logger, source windowSource, queueAt *time.Time) error {
-	if source.owes != "" {
-		return oweWindowRepair(ctx, tx, source.repo, source.number, source.owes)
+	if source.owes != "" || source.readinessStatus != nil || source.p["kind"] == "policy" {
+		if err := invalidateWindowReadiness(ctx, tx, source); err != nil {
+			return err
+		}
+		if source.owes != "" {
+			return oweWindowRepair(ctx, tx, source.repo, source.number, source.owes)
+		}
+		return nil
 	}
 	repos := []string{source.repo}
 	formerBase, err := windowFormerBase(ctx, tx, repos, source.p)
@@ -460,6 +523,9 @@ func writeWindowSource(ctx context.Context, tx pgx.Tx, ci CIRecords, check merge
 	if _, err := recordWindowFields(ctx, tx, repos, check, source.p, source.fields); err != nil {
 		return err
 	}
+	if err := invalidateWindowReadiness(ctx, tx, source); err != nil {
+		return err
+	}
 	e := windowEnvelope{repo: source.repo, p: source.p, fields: source.fields}
 	journal, err := windowJournal(ctx, tx, ci, log, e, formerBase, queueAt)
 	if err != nil {
@@ -467,6 +533,11 @@ func writeWindowSource(ctx context.Context, tx pgx.Tx, ci CIRecords, check merge
 	}
 	for _, event := range journal {
 		if err := writeWindowEvent(ctx, tx, source.repo, event); err != nil {
+			return err
+		}
+	}
+	if p := source.p; p["kind"] == "pr" && (p["action"] == "labeled" || p["action"] == "unlabeled") {
+		if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, mergewindow.MergeWindowChannel, source.repo); err != nil {
 			return err
 		}
 	}

@@ -312,3 +312,25 @@ func TestABodyOfAnotherRepositoryGoesAsItsMarker(t *testing.T) {
 		})
 	}
 }
+
+func TestReadinessIsANamedOnlyKind(t *testing.T) {
+	t.Parallel()
+	const repository = "notifications.github.acme.widgets"
+	const readiness = repository + ".readiness"
+	if !slices.Contains(GithubTopicKinds, "readiness") || !IsGithubNamedOnlySubject(readiness) {
+		t.Fatal("readiness must be a known kind that wildcard subscribers do not receive")
+	}
+	if IsGithubCIKindSubject(readiness) {
+		t.Fatal("a readiness envelope must not be decoded as a raw CI copy")
+	}
+	if filtersTake(GithubSessionTopics(repository+".>"), readiness) {
+		t.Fatal("a wildcard session subscription takes a readiness event")
+	}
+	if filtersTake(GithubFiltersWithoutNamedOnly(repository), readiness) ||
+		!filtersTake(GithubFiltersWithoutCI(repository), readiness) {
+		t.Fatal("readiness must reach the keeper but not a general GitHub subscriber")
+	}
+	if got := GithubSessionTopics(readiness); !slices.Equal(got, []string{readiness}) {
+		t.Fatalf("an explicit readiness subscription expands to %q, want the same subject", got)
+	}
+}

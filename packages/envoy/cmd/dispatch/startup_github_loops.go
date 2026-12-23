@@ -168,9 +168,10 @@ func (startup *startupState) startGitHubLoops() {
 	}
 	switch {
 	case len(mergeWindow) > 0:
+		botRepos := mergeBotRepositories(boot.MergeBotModes, mergeWindow)
 		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), startup.windowReconcileRecords, mergeWindow, slog.Default()).
 			WithHeads(attributor, broker).WithApprovalCheck(approvalCheck).WithMergeableReadSince(startup.mergeableReadSince, processes.LiveWindow).
-			WithEveryPullRequest(mergeBotRepositories(boot.MergeBotModes, mergeWindow))
+			WithEveryPullRequest(botRepos).WithGitHubReadiness(botRepos)
 		// The repair pass stamps a repository's read time only while every message of the window's
 		// stream has been delivered to the delivery durable's holder (delivery.WindowEventFeed); with
 		// no NATS no event reaches the window, and only a cold start stamps it.
@@ -181,7 +182,7 @@ func (startup *startupState) startGitHubLoops() {
 		// which asks for reads of GitHub; the evaluator below is woken by the facts those reads write
 		// (mergewindow.MergeWindowChannel) and by Dispatch's events, never by a request for a read.
 		// Woken loop with recurring reconciliation passes.
-		go window.Run(ctx, windowReconcileLeases, windowRefreshWake)
+		go window.Run(ctx, windowReconcileLeases, leases.windowReadinessRepair, leases.windowReadinessSweep, windowRefreshWake)
 		// The window's evaluator posts the merge-window check run to each head whose verdict
 		// changed, through the App, asking the conflict worker for the answers it lacks. The merge
 		// bot is its hook: each pass that judges a repository hands it the evaluation, which it only

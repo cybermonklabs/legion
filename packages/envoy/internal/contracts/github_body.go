@@ -14,7 +14,7 @@ const GithubBodyHeadroom = 8 << 10
 
 var githubBodyEvents = []string{
 	"pull_request", "pull_request_review", "pull_request_review_comment", "issue_comment", "issues",
-	"sub_issues", "push", "merge_group",
+	"sub_issues", "push", "merge_group", "repository_ruleset",
 	GitHubAuthorityKindRepository, GitHubAuthorityKindInstallation,
 	GitHubAuthorityKindInstallationRepositories, GitHubAuthorityKindAuthorization,
 }
@@ -93,6 +93,8 @@ func githubBodyObject(event string, body map[string]any) EnvelopeGithubBodyOmitt
 		}
 	case "merge_group":
 		return EnvelopeGithubBodyOmitted{ObjectName: nestedString(body, "merge_group", "head_ref"), HeadSha: nestedString(body, "merge_group", "head_sha")}
+	case "repository_ruleset":
+		return EnvelopeGithubBodyOmitted{ObjectID: nestedNumberString(body, "repository_ruleset", "id")}
 	}
 	if IsGitHubAuthorityKind(event) {
 		for _, object := range []string{"repository", "installation", "sender"} {

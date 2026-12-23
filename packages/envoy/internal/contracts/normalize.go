@@ -57,6 +57,38 @@ func GithubEnvelope(input GithubEnvelopeInput) Envelope {
 	}
 }
 
+// GithubReadinessEnvelope normalizes an invalidation from the configured readiness App's
+// webhook. The ordinary GitHub event normalizer never emits this readiness envelope.
+func GithubReadinessEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
+	if input.Event != "status" && input.Event != "repository_ruleset" && input.Event != "check_run" {
+		return Envelope{}, false
+	}
+	owner, repo := githubRepo(input.Body)
+	item := GithubEnvelope(input)
+	if input.Event == "check_run" {
+		run, _ := input.Body["check_run"].(map[string]any)
+		o, ok := GithubCIObservation(input.Event, run, owner, repo, "")
+		if !ok || o.AppID == "" || o.Status == "" {
+			return Envelope{}, false
+		}
+		payload, _ := json.Marshal(map[string]string{
+			"kind": "readiness_check_run", "repo": owner + "/" + repo, "sha": o.SHA,
+			"context": o.CheckName, "state": o.Status, "conclusion": o.Conclusion,
+			"created_at": o.ObservedAt, "run": strconv.FormatUint(o.CheckRunID, 10), "app": o.AppID,
+			"action": stringValue(input.Body["action"]),
+		})
+		item.Payload = string(payload)
+	}
+	if item.Payload == "" || owner == "unknown" || repo == "unknown" {
+		return Envelope{}, false
+	}
+	item.Topic = GithubSubject(owner, repo, GithubReadinessKind)
+	if input.Event == "repository_ruleset" && input.Raw != nil {
+		item.GithubEvent, item.GithubBody = input.Event, string(input.Raw)
+	}
+	return item, true
+}
+
 // The two workflow files whose runs Dispatch records the results of, as GitHub's path names each
 // (workflow_run.path): CIResultsPath is the reusable workflow whose jobs run the checks and upload
 // their reports, run on a schedule at main or called, and CIResultsPushPath is its caller on a push
@@ -732,7 +764,7 @@ const GithubEventStreamsKind = "stream"
 var GithubTopicKinds = githubTopicKinds()
 
 func githubTopicKinds() []string {
-	kinds := []string{githubMentionKind, githubJobKind, githubDefaultBranchKind, GithubEventStreamsKind}
+	kinds := []string{githubMentionKind, githubJobKind, githubDefaultBranchKind, GithubEventStreamsKind, GithubReadinessKind}
 	for _, kind := range githubEventKinds {
 		kinds = append(kinds, kind)
 	}
@@ -749,8 +781,8 @@ func GithubFiltersWithoutCI(prefix string) []string {
 	return githubFiltersWithout(prefix, []string{GithubCIKind})
 }
 
-// GithubFiltersWithoutNamedOnly keeps webhook and settlement topics without the CI copies
-// or Event Streams kinds that sessions must name explicitly.
+// GithubFiltersWithoutNamedOnly keeps webhook and settlement topics without raw CI
+// copies, Event Streams events, or merge window readiness deliveries.
 func GithubFiltersWithoutNamedOnly(prefix string) []string {
 	return githubFiltersWithout(prefix, githubKindsNamedOnly)
 }
@@ -1118,8 +1150,25 @@ func githubPayload(event string, body map[string]any) string {
 			"commit_id":    nestedString(body, "review", "commit_id"),
 			"head_sha":     nestedString(body, "pull_request", "head", "sha"),
 		}
+		if node := nestedString(body, "review", "node_id"); node != "" {
+			data["review_node_id"] = node
+		}
 		markLegionFooter(data, reviewBody)
 		addCappedBody(data, reviewBody, maxEnvelopeBodyRunes)
+	case "repository_ruleset":
+		if nestedString(body, "repository_ruleset", "target") != "branch" {
+			return ""
+		}
+		data = map[string]string{"kind": "policy", "repo": repo, "action": action,
+			"ruleset_id":         nestedNumberString(body, "repository_ruleset", "id"),
+			"ruleset_updated_at": nestedString(body, "repository_ruleset", "updated_at")}
+	case "status":
+		sha, name, state := stringValue(body["sha"]), stringValue(body["context"]), stringValue(body["state"])
+		if sha == "" || name == "" || state == "" {
+			return ""
+		}
+		data = map[string]string{"kind": "readiness_status", "repo": repo, "sha": sha,
+			"context": name, "state": state, "created_at": stringValue(body["created_at"])}
 	case "pull_request":
 		data = map[string]string{
 			"kind":             "pr",

@@ -159,6 +159,31 @@ func TestEventStreamsRetentionUpgradeKeepsBacklogAndTheReaderFloor(t *testing.T)
 	}
 }
 
+func TestReadinessRetentionKeepsReadinessAfterTheGenerationEightUpgrade(t *testing.T) {
+	t.Parallel()
+	cluster, js := startClusterJetStream(t)
+	const readiness = "notifications.github.example.repo.readiness"
+	settings := thisGeneration
+	settings.generation = 8
+	old := RetentionDurableConfig()
+	old.Durable = retentionDurableName(settings.generation)
+	old.FilterSubjects = slices.DeleteFunc(old.FilterSubjects, func(filter string) bool {
+		return filter == "notifications.github.*.*.readiness" || filter == "notifications.github.*.*.readiness.>"
+	})
+	stored := interestStreamOfGeneration(t, js, settings, old)
+
+	startOnCluster(t, cluster, answered(t, withRetentionDurable(), WithInterestRetention(true))...)
+	cluster.AwaitMetaApplied(t)
+	if _, err := js.ConsumerInfo(Stream, old.Durable); !errors.Is(err, nats.ErrConsumerNotFound) {
+		t.Fatalf("generation 8 retention durable: %v; want not found after the upgrade", err)
+	}
+	ack, err := js.Publish(readiness, []byte(readiness))
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireStored(t, js, append(stored, ack.Sequence))
+}
+
 func TestAStartCreatesItsRetentionDurableBeforeItWritesTheStream(t *testing.T) {
 	t.Parallel()
 	cluster, js := startClusterJetStream(t)

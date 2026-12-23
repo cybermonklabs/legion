@@ -17,9 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The durable hears webhook subjects from Envoy's fixtures and cipher's Event Streams, without
-// reading raw CI copies. Copies are stored first so an overbroad filter hands one over before
-// the normal backlog.
+// The durable hears webhook and Event Streams subjects, but not raw CI copies or readiness.
+// Excluded subjects are stored first so an overbroad filter hands one over before the backlog.
 func TestTheGitHubConsumerHearsEveryGoldenSubjectButTheCICopies(t *testing.T) {
 	t.Parallel()
 	goldens, err := filepath.Glob(filepath.Join("..", "..", "..", "contracts", "fixtures", "github-envelopes", "*.json"))
@@ -55,10 +54,11 @@ func TestTheGitHubConsumerHearsEveryGoldenSubjectButTheCICopies(t *testing.T) {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
 	for _, repository := range repositories {
-		for _, kind := range []string{"workflow_job.completed", "workflow_run.requested", "check_run.created", "check_suite.completed", "status.success", "merge_group.checks_requested", "pull_request.enqueued"} {
+		for _, kind := range []string{"workflow_job.completed", "workflow_run.requested", "check_run.created", "check_suite.completed", "status.success", "merge_group.checks_requested", "pull_request.enqueued", "receipt"} {
 			publish(t, js, GitHubRepositoryPrefix(repository)+".ci."+kind, []byte(`{}`))
 		}
 		wanted = append(wanted, GitHubRepositoryPrefix(repository)+".stream.7.read")
+		publish(t, js, GitHubRepositoryPrefix(repository)+".readiness", []byte(`{}`))
 	}
 	for _, subject := range wanted {
 		publish(t, js, subject, []byte(`{}`))
@@ -77,14 +77,14 @@ func TestTheGitHubConsumerHearsEveryGoldenSubjectButTheCICopies(t *testing.T) {
 		heard = append(heard, msg.Subject())
 	}
 	if !slices.Equal(heard, wanted) {
-		t.Fatalf("the GitHub consumer of %v handed over %q, want webhook and Event Streams subjects but no CI copy, in order: %q", repositories, heard, wanted)
+		t.Fatalf("the GitHub consumer of %v handed over %q, want webhook and Event Streams subjects but no CI copy or readiness event, in order: %q", repositories, heard, wanted)
 	}
 	if info := consumerInfo(t, stream, githubConsumerName(spec.Project)); info.NumPending != 0 {
 		t.Fatalf("the GitHub consumer leaves %d messages pending past the goldens, want none", info.NumPending)
 	}
 }
 
-// The daemon explicitly follows Event Streams facts it decodes and excludes raw CI copies.
+// The daemon explicitly follows Event Streams facts and excludes raw CI copies and readiness.
 func TestTheDaemonNamesStreamWithoutFollowingCICopies(t *testing.T) {
 	t.Parallel()
 	repository := ghrepo.MustParse("acme/widgets")
@@ -94,7 +94,7 @@ func TestTheDaemonNamesStreamWithoutFollowingCICopies(t *testing.T) {
 	if !slices.Equal(filters, want) {
 		t.Errorf("the daemon's GitHub filters of %s are %q, want %q", repository, filters, want)
 	}
-	for _, subject := range []string{prefix + ".stream", prefix + ".ci.workflow_job.completed"} {
+	for _, subject := range []string{prefix + ".stream", prefix + ".ci.workflow_job.completed", prefix + ".ci.receipt", prefix + ".readiness"} {
 		if filtersTake(filters, subject) {
 			t.Errorf("the daemon's GitHub filters of %s take %s", repository, subject)
 		}

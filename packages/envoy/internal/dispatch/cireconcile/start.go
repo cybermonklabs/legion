@@ -19,6 +19,8 @@ import (
 // of the CI rollups (readRollups) in a minute on average. Each query after the first waits five
 // times the duration of the query before it (githubapp.GraphQLWait). The last query adds no
 // pause. A slot wait is not counted as time at GitHub for this pace.
+// The ordinary merge-window pass and its readiness sweep and event repair pace their own reads.
+// These rates are averages, not ceilings; a GitHub rate limit still stops affected calls.
 const RollupGraphQLTimePerMinute = 10 * time.Second
 
 // RollupShare is the share of the pass's period (Reconciler.PassTimeout, else Interval) a process's
