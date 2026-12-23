@@ -117,6 +117,179 @@ theorem retriesRecordedRefusal (merge : OpaqueMerge.State) :
       (.request (.retry 5)) (refusalReceipt merge) :=
   .request _ rfl (.retry _ 5 RetryTrace.duty rfl (Or.inr ⟨rfl, Or.inl ⟨rfl, rfl⟩⟩))
 
+private def finalMail (merge : OpaqueMerge.State) : RuleRunner.SenderState :=
+  (refusedReplyPrefix merge .original).sender 28
+
+private theorem onlyAt {α : Type} {id stored : Nat} {value observed : α}
+    (found : put (fun _ => (none : Option α)) stored (some value) id = some observed) : id = stored := by
+  by_cases same : id = stored
+  · exact same
+  · simp [put, same] at found
+
+private theorem noCandidate (merge : OpaqueMerge.State) (i : IssueId) (row : Issue) (route : Admission.Route) :
+    ¬ (fleet (refusalReceipt merge)).admission.candidate i row route := by
+  intro candidate
+  have atRoot : i = 0 := onlyAt candidate.1.2.2
+  subst i
+  have found : (world (refusalReceipt merge)).dispatch.issues 0 = some RootShutdown.parked :=
+    RootShutdown.stoppedRow (RetryTrace.requested merge)
+  have same := Option.some.inj (candidate.1.1.symm.trans found)
+  subst row
+  have stale := candidate.1.2.2
+  cases stale
+
+private theorem ended (merge : OpaqueMerge.State) (id : SessionId) (attempt : Attempt)
+    (found : (world (refusalReceipt merge)).daemon.attempts id = some attempt) : attempt.phase = .ended := by
+  by_cases same : id = 3
+  · subst id
+    have shape : some (⟨RootShutdown.key, .architect, .ended⟩ : Attempt) = some attempt := found
+    rw [← Option.some.inj shape]
+  · change (put (put (fun _ : SessionId => none) 3
+        (some (⟨RootShutdown.key, .architect, .pending⟩ : Attempt))) 3
+        (some (⟨RootShutdown.key, .architect, .running⟩ : Attempt)) id).map _ = some attempt at found
+    simp [put, same] at found
+
+private theorem nonWorkMail (merge : OpaqueMerge.State) (req : RuleRunner.RequestRef)
+    (nonWork : ∀ id, req ≠ .work id) (durable : RuleRunner.DurableReply (refusalReceipt merge) req ≠ none) :
+    (finalMail merge).reply req ≠ none := by
+  cases req with
+  | work id => exact (nonWork id rfl).elim
+  | parent key => exact (durable rfl).elim
+  | grant id =>
+    by_cases same : id = 3
+    · subst id; intro absent; cases absent
+    · have missing : RuleRunner.DurableReply (refusalReceipt merge) (.grant id) = none := by
+        change (put (fun _ : Nat => (none : Option Admission.Reply)) 3
+          (some (.committed ⟨0, 2⟩)) id).map RuleRunner.ReplyPayload.grant = none
+        simp [put, same]
+      exact (durable missing).elim
+  | terminal id =>
+    by_cases same : id = 4
+    · subst id; intro absent; cases absent
+    · have missing : RuleRunner.DurableReply (refusalReceipt merge) (.terminal id) = none := by
+        change (put (fun _ : Nat => (none : Option TerminalReply)) 4
+          (some .committed) id).map RuleRunner.ReplyPayload.terminal = none
+        simp [put, same]
+      exact (durable missing).elim
+
+private theorem quiet (merge : OpaqueMerge.State) : Settled.CutQuiet (refusalReceipt merge) (finalMail merge) := by
+  let s := refusalReceipt merge
+  have ledger (i : IssueId) :
+      (∃ mode, (s.native.drain.ledger s.fleet i).phase = .active mode) ∧
+      (s.native.drain.ledger s.fleet i).process = .running := by
+    have absent : s.native.drain.control i = none := rfl
+    unfold NativeDrain.State.ledger
+    rw [absent]
+    cases (NativeDrain.world s.fleet).dispatch.issues i <;> exact ⟨⟨_, rfl⟩, rfl⟩
+  refine {
+    unattached := rfl, ungapped := rfl, unbuffered := rfl, unqueued := rfl,
+    ready := ⟨0, rfl⟩, noReleaseActor := rfl, ended := ended merge,
+    noCandidate := noCandidate merge, noAdmitted := Settled.noAdmittedOfEmpty rfl,
+    noAge := fun _ => rfl, noRetry := fun _ => rfl,
+    noWake := (fun _ _ found => by cases found),
+    askCommitted := ?_, reportClosed := (fun _ _ found => by cases found),
+    decisionClosed := ?_, workAnswered := ?_, noParentPending := fun _ => rfl,
+    noParentOwed := fun _ => rfl, noParentChoice := fun _ => rfl, noParentDecision := fun _ => rfl,
+    noFailure := fun _ => rfl, noWorkerDue := fun _ _ => rfl, noSavedReady := fun _ => rfl,
+    noWorkerCancellation := fun _ => rfl,
+    outcomeRecorded := (fun _ _ found => by cases found), recordPublished := (fun _ _ found => by cases found),
+    ledgerActive := fun i => (ledger i).1, ledgerRunning := fun i => (ledger i).2,
+    grantAnswered := ?_, terminalAnswered := ?_, mailReceived := nonWorkMail merge,
+    notOffered := Contracts.Proofs.R12a2.CloseMail.receivedClearsOffers
+      (Contracts.Proofs.R12a2.CloseMail.receivedClearsOffers (fun _ => rfl)),
+    notExpired := Contracts.Proofs.R12a2.CloseMail.receivedClearsExpirations
+      (Contracts.Proofs.R12a2.CloseMail.receivedClearsExpirations (fun _ => rfl)) }
+  · intro id ask found
+    have same : id = 2 := onlyAt found
+    subst id; intro absent; cases absent
+  · intro id decision found
+    have same : id = 4 := onlyAt found
+    subst id; right; intro absent; cases absent
+  · intro id request found
+    have same : id = 5 := onlyAt found
+    subst id; intro absent; cases absent
+  · intro id res found
+    have same : id = 3 := onlyAt found
+    subst id; intro absent; cases absent
+  · intro id req found
+    have same : id = 4 := onlyAt found
+    subst id; intro absent; cases absent
+
+private def cursor : RequestTransport.Cursor := { id := 5, receipt := some .preconditionFailed }
+
+private theorem fromCursor {rules : Rules} {s t : RuleRunner.State} {p e}
+    (view : s.request = some cursor) (moved : RuleRunner.Step rules s p (.request e) t) :
+    ∃ next, RequestTransport.Step rules.request s.fleet cursor p e next := by
+  cases moved
+  expose_names
+  cases Option.some.inj (view.symm.trans tracked)
+  exact ⟨_, move⟩
+
+private theorem noPublish (merge : OpaqueMerge.State) (rules : Rules) (n id : Nat) (t : RuleRunner.State)
+    (moved : RuleRunner.Step rules (Settled.atClock (refusalReceipt merge) n) .dispatch (.request (.publish id)) t) :
+    False := by
+  obtain ⟨_, move⟩ := fromCursor rfl moved
+  cases move
+  have absent : (some WorkReply.preconditionFailed : Option WorkReply) = none := by assumption
+  cases absent
+
+private theorem noReceive (merge : OpaqueMerge.State) (rules : Rules) (n id : Nat) (t : RuleRunner.State)
+    (moved : RuleRunner.Step rules (Settled.atClock (refusalReceipt merge) n) .daemon (.request (.receive id)) t) :
+    False := by
+  obtain ⟨_, move⟩ := fromCursor rfl moved
+  cases move
+  obtain ⟨reply, impossible⟩ : ∃ r, (none : Option WorkReply) = some r := ⟨_, by assumption⟩
+  cases impossible
+
+private theorem noOriginalRetry (merge : OpaqueMerge.State) (n id : Nat) (t : RuleRunner.State)
+    (moved : RuleRunner.Step Original (Settled.atClock (refusalReceipt merge) n) .daemon (.request (.retry id)) t) :
+    False := by
+  obtain ⟨_, move⟩ := fromCursor rfl moved
+  have valid := RequestTransport.originalRetryUsesUnansweredSameId move
+  cases valid.1
+
+private theorem onlyNativeRetry (merge : OpaqueMerge.State) (n id : Nat) (t : RuleRunner.State)
+    (moved : RuleRunner.Step (rules .removesRetryContract) (Settled.atClock (refusalReceipt merge) n)
+      .daemon (.request (.retry id)) t) : id = 5 := by
+  obtain ⟨_, move⟩ := fromCursor rfl moved
+  cases move
+  expose_names
+  rcases allowed with ⟨⟨absent, _, _⟩, _⟩ | ⟨_, refusal | timeout⟩
+  · cases absent
+  · exact refusal.2
+  · cases timeout.1
+
+private def rebootLabel : TimedFleet.Event := .base (.engine (.engine .reboot))
+
+private theorem originalRebootPulse (merge : OpaqueMerge.State) (n : Nat) :
+    RuleRunner.Step Original (Settled.atClock (refusalReceipt merge) n) .daemon (.fleet rebootLabel)
+      (Settled.atClock (refusalReceipt merge) n) := by
+  let s := Settled.atClock (refusalReceipt merge) n
+  have actual : TimedFleet.Step s.fleet .daemon rebootLabel s.fleet :=
+    .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.reboot _) rfl) trivial trivial) trivial trivial
+  have drain : Original.permitsDrainFleet s rebootLabel s.fleet := by
+    refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ captured; cases kind <;> cases captured
+    · rintro _ ⟨kind, _⟩ captured; cases kind <;> cases captured
+  have moved := RuleRunner.Step.fleet (rules := Original) s (.native actual)
+    (by intro _ h; cases h) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ drain
+  exact moved
+
+private def originalPolicy (merge : OpaqueMerge.State) : Policy Original Nat Bool :=
+  Settled.policyWithRetryPulse (quiet merge) .original
+    (fun _ => Settled.emptyReleaseQuiet rfl _) (.fleet rebootLabel) (originalRebootPulse merge)
+    (noPublish merge Original) (noReceive merge Original) (fun n id t step => (noOriginalRetry merge n id t step).elim)
+
+private def mutantPolicy (merge : OpaqueMerge.State) : Policy (rules .removesRetryContract) Nat Bool :=
+  Settled.policyWithRetryPulse (quiet merge) .wrongRetry
+    (fun _ => Settled.emptyReleaseQuiet rfl _) (.request (.retry 5))
+    (fun n => .request _ rfl (.retry _ 5 RetryTrace.duty rfl (Or.inr ⟨rfl, Or.inl ⟨rfl, rfl⟩⟩)))
+    (noPublish merge _) (noReceive merge _)
+    (fun n id t step => congrArg (fun id => RuleRunner.Event.request (.retry id)) (onlyNativeRetry merge n id t step).symm)
+
+#print axioms originalPolicy
+#print axioms mutantPolicy
+
 #print axioms refusedReplyPrefix
 #print axioms refusedReplyPrefixEnds
 #print axioms retriesRecordedRefusal
