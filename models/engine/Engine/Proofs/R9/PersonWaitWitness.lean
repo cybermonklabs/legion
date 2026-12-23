@@ -147,7 +147,8 @@ theorem permittedPersonWaitWitness (merge : OpaqueMerge.State) :
     exact noLive ⟨id, _, live.2, rfl, rfl, Or.inl rfl⟩
   · exact ⟨answered, rfl, Or.inr (Or.inl trivial)⟩
   · exact ⟨_, rfl, rfl, rfl⟩
-  · exact liftWaitEdge woke .wakeWait rfl rfl rfl ⟨trivial, trivial⟩ rfl
+  · exact liftWaitEdge woke .wakeWait rfl rfl rfl
+      ⟨trivial, 3, ask, rfl, rfl, rfl, rfl, held, Or.inl ⟨personIssue, rfl, rfl, rfl, rfl, rfl⟩⟩ rfl
   · refine ⟨⟨personIssue, slot, List.mem_cons_self .., rfl, rfl, rfl, Or.inl rfl, ?_, Or.inl rfl⟩, noLive,
       personIssue, rfl, rfl, rfl, rfl, rfl⟩
     rintro ⟨_, _, impossible, _⟩

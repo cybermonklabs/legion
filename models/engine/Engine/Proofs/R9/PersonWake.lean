@@ -10,6 +10,8 @@ private abbrev wakeLabel (i : IssueId) : TimedFleet.Event := .base (.engine (.en
 a quiet sample with a connected replay route, without a live architect. -/
 theorem wakeEnabledAtAnsweredWait (s : RuleRunner.State) (key : EscalationKey) (ask : Nat)
     (wait : CurrentWait s key ask) (answered : (world s).dispatch.personAnswers ask = some ())
+    (held : (fleet s).hasAdmittedSlot key)
+    (owns : RuleRunner.nativeDeciderOwns s.native.drain s.fleet key)
     (quiet : s.native.pendingInput = none) (mode : s.keepsMode s.fleet)
     (replay : ∀ cursor, s.gap = some cursor → (cursor.withFleet s.fleet).connected = true) :
     ∃ event after, timedEvent event = some (wakeLabel key.issue) ∧
@@ -31,7 +33,8 @@ theorem wakeEnabledAtAnsweredWait (s : RuleRunner.State) (key : EscalationKey) (
     unfold RuleRunner.Rules.permitsNativeFleet
     split
     · trivial
-    · exact ⟨normal, trivial⟩
+    · exact ⟨normal, ask, payload, waiting, stored, answered, congrArg EscalationKey.issue belongs,
+        belongs.symm ▸ held, Or.inl (belongs.symm ▸ owns)⟩
   have drain : Original.permitsDrainFleet s (wakeLabel key.issue) t := by
     unfold RuleRunner.Rules.permitsDrainFleet
     split

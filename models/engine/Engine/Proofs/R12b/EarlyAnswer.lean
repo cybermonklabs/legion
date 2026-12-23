@@ -19,7 +19,8 @@ and leaves the wait present; servicing a label alone cannot certify a wake. -/
 theorem answeredWaitWakeFork (s : RuleRunner.State) (key : EscalationKey) (id : Nat)
     (registered : CurrentWait s key id) (answered : (world s).dispatch.personAnswers id = some ())
     (held : (fleet s).hasAdmittedSlot key) (unattached : s.modeIssue = none)
-    (unguarded : s.gap = none) (unbuffered : s.native.pendingInput = none) :
+    (unguarded : s.gap = none) (unbuffered : s.native.pendingInput = none)
+    (owns : RuleRunner.nativeDeciderOwns s.native.drain s.fleet key) :
     ∃ good bad,
       RuleRunner.Step Original s .daemon (.fleet (wake key.issue)) good ∧
       RuleRunner.Step dropsWakeRules s .daemon (.fleet (wake key.issue)) bad ∧
@@ -34,8 +35,13 @@ theorem answeredWaitWakeFork (s : RuleRunner.State) (key : EscalationKey) (id : 
     rw [unattached] at present
     cases present
   have native (rules : Rules) (f : TimedFleet.State) : rules.permitsNativeFleet s (wake key.issue) f := by
-    cases limits : s.native.limits <;>
-      simp [RuleRunner.Rules.permitsNativeFleet, limits, wake, RuleRunner.Rules.allowsNormal, unbuffered]
+    cases limits : s.native.limits with
+    | none => simp [RuleRunner.Rules.permitsNativeFleet, limits, wake]
+    | some limit =>
+      simp only [RuleRunner.Rules.permitsNativeFleet, limits, wake, RuleRunner.Rules.allowsNormal, unbuffered]
+      have heldAsk : (fleet s).hasAdmittedSlot ask.key := by rw [askKey]; exact held
+      have ownedAsk : RuleRunner.nativeDeciderOwns s.native.drain s.fleet ask.key := by rw [askKey]; exact owns
+      exact ⟨trivial, id, ask, waitAt, asked, answered, congrArg EscalationKey.issue askKey, heldAsk, Or.inl ownedAsk⟩
   have permit (rules : Rules) (f : TimedFleet.State)
       (rows : (NativeDrain.world f).dispatch.issues = (world s).dispatch.issues) :
       rules.permitsDrainFleet s (wake key.issue) f := by

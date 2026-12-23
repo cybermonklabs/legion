@@ -84,6 +84,7 @@ theorem originalFleetCanTrack {s t : RuleRunner.State} {p : Part} {e : TimedFlee
     | observed o => cases o <;> exact (nativeOnly trivial).elim
     | missesProtectedVerdict => contradiction
     | ignoresGrantRevision => contradiction
+    | commitsStoppedGrant => contradiction
     | startsWithoutReservation => contradiction
   | parent actual mode _ _ native drain =>
     cases actual with
