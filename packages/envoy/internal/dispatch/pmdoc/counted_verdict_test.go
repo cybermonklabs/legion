@@ -79,7 +79,8 @@ func (r countedReading) recordLine() string {
 }
 
 // countedLeaf names the builder unit and the bounds the leaf applies. A heavy body also measures
-// statements with preparation and allocation in the invoking build.
+// statements with preparation and allocation in the invoking build. A leaf with nLogNGrowth bounds
+// its growth by that of n log n in its units (nLogNSlack) rather than by linear growth.
 type countedLeaf struct {
 	name, unit         string
 	reading            countedReading
@@ -87,7 +88,13 @@ type countedLeaf struct {
 	fixedSize          bool
 	ceilingAtFullBody  bool
 	perCharacterGrowth bool
+	nLogNGrowth        bool
 }
+
+// nLogNSlack is the headroom over n log n's growth: at growthStep's sizes from 2,048 units it
+// bounds the growth by 20.4, which work that grows with n log n (10.2) or linearly (8) stays under
+// and work that grows with the square of the units (64) passes.
+const nLogNSlack = 2
 
 // countedSample keeps the builder's size apart from the body's length and the two builds' counts
 // apart. Searched bytes sum ParseWork and RenderWork; scan bytes count ScanWork alone.
@@ -142,17 +149,21 @@ func countedVerdict(leaf countedLeaf, samples [2]countedSample) (failures []stri
 		unit, slack = "body character", growthPerCharacter
 	}
 	growth := float64(units[1]) / float64(units[0])
-	limit := slack * growth
+	limit, model := slack*growth, "linear"
+	if leaf.nLogNGrowth {
+		limit = nLogNSlack * growth * math.Log(float64(units[1])) / math.Log(float64(units[0]))
+		model = "n log n"
+	}
 	checkGrowth := func(what string, before, after uint64, allowNone bool) {
 		if allowNone && before == 0 && after == 0 {
 			return
 		}
 		if before == 0 {
-			failures = append(failures, fmt.Sprintf("%s: counted no %s at %d %ss and %d at %d %ss: it is not linear in its %ss",
-				leaf.name, what, units[0], unit, after, units[1], unit, unit))
+			failures = append(failures, fmt.Sprintf("%s: counted no %s at %d %ss and %d at %d %ss: it is not %s in its %ss",
+				leaf.name, what, units[0], unit, after, units[1], unit, model, unit))
 		} else if ratio := float64(after) / float64(before); ratio > limit {
-			failures = append(failures, fmt.Sprintf("%s: %s grow from %d to %d, %.2f times over %.2f times the %ss, more than %.2f: it is not linear in its %ss",
-				leaf.name, what, before, after, ratio, growth, unit, limit, unit))
+			failures = append(failures, fmt.Sprintf("%s: %s grow from %d to %d, %.2f times over %.2f times the %ss, more than %.2f: it is not %s in its %ss",
+				leaf.name, what, before, after, ratio, growth, unit, limit, model, unit))
 		}
 	}
 	checkNondecreasing := func(what string, before, after uint64) {

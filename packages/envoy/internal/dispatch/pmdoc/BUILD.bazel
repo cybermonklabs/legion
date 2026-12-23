@@ -25,6 +25,7 @@ COUNTED = [
     "TestParseIsLinearInATableOfEscapedPipes",
     "TestParseIsLinearInFootnoteReferences",
     "TestRenderIsLinearOnRunsFootnoteLabelsAndLineFeeds",
+    "TestRenderWritesATextUnderManyMarksInNLogNWork",
     "TestSearchSnippetIsLinearInItsSource",
     "TestUnclosedRawHTMLShapesParseAndRenderLinearly",
     "TestUpdateIsLinearInTheBlockCount",
