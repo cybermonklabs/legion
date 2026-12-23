@@ -125,7 +125,7 @@ func Seed(t testing.TB, pool Pool, issue record.Issue, at phase.Phase) record.Is
 //
 // It refuses, naming why, a phase and a hold the rows cannot put an issue at: held with no hold,
 // held for the children (record.HoldForChildren, a hold only an earlier release wrote, which store
-// migration 20261223002503_obsolete_holds releases), awaiting_children with no wait on the
+// migration 20261223082430_obsolete_holds releases), awaiting_children with no wait on the
 // children, awaiting_person with no wait on a person, a wait
 // on a person at any other phase (the record holds it only in its own phase: issues_awaiting_shape),
 // a wait on the children of a generation with no plan rows, a wait of a plan of one task at any
@@ -182,14 +182,14 @@ func TaskOf(ctx context.Context, tx pgx.Tx, records record.Store, issue string, 
 // this release holds a task, so a test that needs a held row writes it here: a held task takes the
 // new reason and keeps whether its hold's origin is unknown (record.PlanTask.HoldOriginUnknown). A
 // hold for the children (record.HoldForChildren) is refused: store migration
-// 20261223002503_obsolete_holds releases each, so no reader of this release meets one, and a test
+// 20261223082430_obsolete_holds releases each, so no reader of this release meets one, and a test
 // of an earlier migration writes that row itself. The table refuses any other reason
 // (plan_tasks_hold_reason_check); a task that is not running or held, or that the plan does not
 // hold, is refused, naming it.
 func SeedHeldTask(ctx context.Context, tx pgx.Tx, task record.TaskID, reason record.HoldReason) error {
 	describe := fmt.Sprintf("seed task %s of %s at generation %d held for %q", task, task.Issue(), task.Generation(), reason)
 	if reason == record.HoldForChildren {
-		return fmt.Errorf("%s: only an earlier release held a task for its children, and store migration 20261223002503_obsolete_holds releases each", describe)
+		return fmt.Errorf("%s: only an earlier release held a task for its children, and store migration 20261223082430_obsolete_holds releases each", describe)
 	}
 	tag, err := tx.Exec(ctx, `update plan_tasks set state = 'held', hold_reason = $4
 		where issue = $1 and generation = $2 and task = $3 and state in ('running', 'held')`, task.Issue(), int64(task.Generation()), task.String(), string(reason))
@@ -359,7 +359,7 @@ func standingAt(issue record.Issue, at phase.Phase) (standing, error) {
 			return standing{}, errors.New("it names no hold (Hold)")
 		}
 		if issue.Hold.Reason == record.HoldForChildren {
-			return standing{}, errors.New("it is held for its children (record.HoldForChildren), a hold only an earlier release wrote, which store migration 20261223002503_obsolete_holds releases")
+			return standing{}, errors.New("it is held for its children (record.HoldForChildren), a hold only an earlier release wrote, which store migration 20261223082430_obsolete_holds releases")
 		}
 		if issue.Hold.From == phase.Admitted && issue.Hold.Reason == record.HoldTaskStopped {
 			// A task stopped before its first act stands stopped at no act, no step of it ran, and

@@ -665,7 +665,7 @@ const signOffTimeMigration = 20261217084900
 // runs; the release before writes those columns.
 const noRoundCountMigration = 20261217084908
 
-// obsoleteHoldsMigrationSuffix names 20261223002503_obsolete_holds, which reads issues.issue_state,
+// obsoleteHoldsMigrationSuffix names 20261223082430_obsolete_holds, which reads issues.issue_state,
 // a column the step runs add, so it applies only after the step runs; the release before holds
 // none of it either.
 const obsoleteHoldsMigrationSuffix = "_obsolete_holds.up.sql"

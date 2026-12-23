@@ -100,7 +100,7 @@ func retroBesideMergeHolds(t *testing.T, store *Store) map[string]string {
 // its held tasks at generation, which tx's seed held for a failed claim first: no writer of this
 // release holds an issue for its children, and its seeds refuse that hold (recordtest.SeedAt,
 // recordtest.SeedHeldTask), so a test of an earlier migration, whose rows the releases before
-// 20261223002503_obsolete_holds wrote, writes the reason itself, as those releases stored it.
+// 20261223082430_obsolete_holds wrote, writes the reason itself, as those releases stored it.
 func seedChildrenHold(ctx context.Context, tx pgx.Tx, key string, generation uint64) error {
 	tasks, err := tx.Exec(ctx, `update plan_tasks set hold_reason = 'children' where issue = $1 and generation = $2 and state = 'held'`, key, int64(generation))
 	if err != nil {
@@ -302,7 +302,7 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 // retro ended in merging and keeps its retro's start, so the release before reads a run that had
 // its retro, whose close owes none. LEGION-213's ended on a parent held from merging for its
 // children, its task held for its children at its merge's place as the releases before
-// 20261223002503_obsolete_holds held it (seedChildrenHold writes that reason over a failed claim's),
+// 20261223082430_obsolete_holds held it (seedChildrenHold writes that reason over a failed claim's),
 // LEGION-214's runs in merging, and LEGION-215's is open in merging with its start and
 // released claim's delivery queued: each loses that start too, so the release before reads a run
 // whose retro never started, and gives it its retro at its retro phase, at the hold's end or at

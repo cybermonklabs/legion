@@ -14,7 +14,7 @@
 -- of a merge the record already holds moves nothing (workflow's merged).
 -- Where the migration cannot tell what to start, it stops and names the row. The check
 -- store/obsolete_holds_precheck.sql counts each such stop before the upgrade
--- (docs/rollbacks/20261223002503_obsolete_holds.md).
+-- (docs/rollbacks/20261223082430_obsolete_holds.md).
 -- An issue held for its plan's unrecorded needs (hold reason plan-sinks), a hold this release no
 -- longer has, is released as an issue held for any other reason, and each task held beneath it as
 -- any other. No release takes an issue's merge from a plan of two or more tasks with no needs
@@ -51,12 +51,12 @@
 -- is no delivery in flight. The prompt is advisory and its words reach nobody. Every other row
 -- stays. Before the rollback, drop each such pair from every hook's `moves` in the deployment's
 -- configuration, which the preceding release's loader refuses
--- (docs/rollbacks/20261223002503_obsolete_holds.md).
+-- (docs/rollbacks/20261223082430_obsolete_holds.md).
 --
 -- begin;
 -- delete from outbox where kind = 'hook_prompt' and payload->>'from' = payload->>'to'
 --   and payload->>'to' in ('implementing', 'testing', 'reviewing');
--- delete from schema_version where version = 20261223002503;
+-- delete from schema_version where version = 20261223082430;
 -- commit;
 
 create temporary table obsolete_hold_issues on commit drop as

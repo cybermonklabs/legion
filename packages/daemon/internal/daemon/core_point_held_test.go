@@ -108,7 +108,7 @@ func duePoints(t *testing.T, pool *store.Pool, issue string) int {
 // the daemon repairs, logs "outbox row failed", naming the core the point is not the workflow
 // core's. Both run on the same seed and the same lane. An issue the workflow core held and stepped
 // no event of was one held for its plan's tasks that no task needs, a hold this release no longer
-// has: store migration 20261223002503_obsolete_holds stops the upgrade at every such plan.
+// has: store migration 20261223082430_obsolete_holds stops the upgrade at every such plan.
 func TestADuePointIsDeliveredAndAPointNoRunnerTakesIsAFailure(t *testing.T) {
 	t.Parallel()
 	t.Run("a due point of an open obligation is delivered", func(t *testing.T) {

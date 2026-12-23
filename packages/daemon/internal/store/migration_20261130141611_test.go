@@ -22,7 +22,7 @@ const observedStepRoleRelease = "the release whose writes of an issue record the
 // so does an issue at step whose plan rows are of another generation. Its way back, the last
 // paragraph of the migration's header, drops the column and deletes the migration's version row,
 // and the roll-forward fills the same values again. The roles are read before
-// 20261223002503_obsolete_holds, which releases LEGION-2's escalated hold and writes the standing
+// 20261223082430_obsolete_holds, which releases LEGION-2's escalated hold and writes the standing
 // it leaves.
 func TestTheObservedStepRoleIsFilledFromTheRunningStepOfAnIssueAtStep(t *testing.T) {
 	t.Parallel()

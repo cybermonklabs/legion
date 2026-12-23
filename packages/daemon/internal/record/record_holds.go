@@ -47,7 +47,7 @@ const HoldTaskStopped HoldReason = "task-stopped"
 // task's last step is not the owner's acceptance, while one of the holds on its acceptance held
 // it: an issue beneath it whose work had still to happen (WorkBeneath), a root that rested on its
 // approval still in the workflow, or an open Dispatch child of it (dispatch://INFRA-3320 R8). This
-// release writes none and reads none: store migration 20261223002503_obsolete_holds releases each,
+// release writes none and reads none: store migration 20261223082430_obsolete_holds releases each,
 // and the task's retro or merge then starts at its place. The value stays as the contract's frozen
 // word of the state's holdReason (api's holdReasons) and the word of the rows the tests of earlier
 // migrations write.
@@ -55,7 +55,7 @@ const HoldForChildren HoldReason = "children"
 
 // HoldPlanSinks is a hold an earlier release wrote of an issue whose plan of two or more tasks
 // recorded no needs. This release writes none and reads none: store migration
-// 20261223002503_obsolete_holds releases each. The value stays as the contract's frozen word of
+// 20261223082430_obsolete_holds releases each. The value stays as the contract's frozen word of
 // the state's holdReason (api's holdReasons) and the word of the rows the tests of earlier
 // migrations write.
 const HoldPlanSinks HoldReason = "plan-sinks"

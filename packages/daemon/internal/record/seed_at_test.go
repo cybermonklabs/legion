@@ -226,7 +226,7 @@ func seedStandingAt(issue Issue, at phase.Phase) (seedStanding, error) {
 			return seedStanding{}, errors.New("it names no hold (Hold)")
 		}
 		if issue.Hold.Reason == HoldForChildren {
-			return seedStanding{}, errors.New("it is held for its children (record.HoldForChildren), a hold only an earlier release wrote, which store migration 20261223002503_obsolete_holds releases")
+			return seedStanding{}, errors.New("it is held for its children (record.HoldForChildren), a hold only an earlier release wrote, which store migration 20261223082430_obsolete_holds releases")
 		}
 		if issue.Hold.From == phase.Admitted && issue.Hold.Reason == HoldTaskStopped {
 			// A task stopped before its first act stands stopped at no act, no step of it ran, and

@@ -162,7 +162,7 @@ func (s *Postgres) SetJoinResult(ctx context.Context, tx pgx.Tx, issue string, g
 // ReleaseTask writes the held task of the plan of issue at generation free of its hold, with no hold
 // reason and no unknown origin of its hold (PlanTask.HoldOriginUnknown), at the place it stands: the
 // end of its hold, which moves it nowhere. No writer of this release holds a task: the held rows it
-// meets are ones an earlier release left that store migration 20261223002503_obsolete_holds did not
+// meets are ones an earlier release left that store migration 20261223082430_obsolete_holds did not
 // release (a held task of an earlier generation, or of an issue done or verifying), and ones an
 // earlier release wrote after a way back past that migration. A task held at an act runs again
 // there. A task held at no act, whose first act never went out, waits there for that act again

@@ -14,7 +14,7 @@ import (
 
 // heldByFailure seeds a stored failed-claim hold, as a release before this one wrote it, for tests
 // that read such a row: nothing in this release writes one, and store migration
-// 20261223002503_obsolete_holds releases each at the upgrade. It holds the task of the claim's step
+// 20261223082430_obsolete_holds releases each at the upgrade. It holds the task of the claim's step
 // in place (recordtest.SeedHeldTask, with no reason). It writes the issue's phase from its tasks,
 // marks the issue as moved, and records when the hold began.
 func heldByFailure(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role) {

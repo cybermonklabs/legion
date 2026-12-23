@@ -453,7 +453,7 @@ func TestTwoDeploymentStepsAreTwoPlaces(t *testing.T) {
 
 // Several earlier custom steps share phase.Step, so the refusal must name their places and the
 // worker that can choose one with returnTo. An issue held for its worker's failed claim, which an
-// earlier release left, is not a case here: store migration 20261223002503_obsolete_holds releases
+// earlier release left, is not a case here: store migration 20261223082430_obsolete_holds releases
 // that hold at the upgrade (TestHeldEntryRecoveryThroughMigration), and no writer of this release
 // holds an issue that way.
 func TestABackwardMoveToStepNamesWhichStep(t *testing.T) {

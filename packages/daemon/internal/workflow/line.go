@@ -659,7 +659,7 @@ func (e *Engine) readRunning(ctx context.Context, tx pgx.Tx, s *TaskScope) error
 // the issue: the adoption into another tree (moveIntoTree) and admission's re-admission at a new
 // generation. A move of the task (moveTask) needs none, since a move of a held task ends its hold
 // (record.Store.MoveTask). No writer of this release holds a task, so the held tasks it releases
-// are ones an earlier release left that store migration 20261223002503_obsolete_holds did not
+// are ones an earlier release left that store migration 20261223082430_obsolete_holds did not
 // release (a held task of an earlier generation, or of an issue done or verifying), or wrote after
 // a way back past it.
 func (e *Engine) ReleaseHeldTasks(ctx context.Context, tx pgx.Tx, issue record.Issue) error {

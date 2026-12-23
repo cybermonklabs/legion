@@ -9,7 +9,7 @@ import (
 // The merger merges, so `merging` runs to the merge and `awaiting_merge` is gone. An issue the old
 // daemon left there, and a hold taken from there, stand in `merging` after 20261029120700, where the new
 // daemon reads them; the phase and held_from constraints then refuse the old value. They are read
-// right after 20261029120700: a later migration, 20261223002503_obsolete_holds, releases the hold
+// right after 20261029120700: a later migration, 20261223082430_obsolete_holds, releases the hold
 // taken from there as it releases every hold no writer of this release takes. The stopped columns
 // are read after every migration.
 func TestAwaitingMergeMigratesToMergingAndTheConstraintsSwap(t *testing.T) {
