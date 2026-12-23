@@ -723,7 +723,7 @@ func openConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.
 		return nil, err
 	}
 	created := existing.CachedInfo().Config
-	if config.Metadata[wakeGenerationMetadata] != "" {
+	if projectDurableGeneration(config) > 1 {
 		if err := requireProjectWakeGeneration(ctx, js, pool, config, created); err != nil {
 			return nil, err
 		}

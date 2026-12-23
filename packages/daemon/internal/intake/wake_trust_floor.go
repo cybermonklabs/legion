@@ -10,13 +10,16 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-const wakeGenerationMetadata = "envoy.wake_record_generation"
-
 func projectDurableGeneration(config jetstream.ConsumerConfig) int64 {
-	if generation, err := strconv.ParseInt(config.Metadata[wakeGenerationMetadata], 10, 64); err == nil && generation > 1 {
+	marker := config.Metadata[listenerwire.WakeRecordGenerationMetadata]
+	if marker == "" {
+		return 1
+	}
+	if generation, err := strconv.ParseInt(marker, 10, 64); err == nil && generation > 1 {
 		return generation
 	}
 	return 1

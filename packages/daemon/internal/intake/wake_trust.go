@@ -54,7 +54,7 @@ func (c *Consumers) openProjectWake(ctx context.Context, info *jetstream.StreamI
 		AckPolicy: jetstream.AckExplicitPolicy, AckWait: c.spec.AckWait, DeliverPolicy: jetstream.DeliverByStartSequencePolicy,
 		OptStartSeq: trust.Sequence + 1}
 	if trust.RecordGeneration > 1 {
-		config.Metadata = map[string]string{wakeGenerationMetadata: strconv.FormatInt(trust.RecordGeneration, 10)}
+		config.Metadata = map[string]string{listenerwire.WakeRecordGenerationMetadata: strconv.FormatInt(trust.RecordGeneration, 10)}
 	}
 	consumer, err := c.open(ctx, config)
 	if err != nil {

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -23,8 +24,8 @@ import (
 const wakeRetireStream = "ENVOY_NOTIFICATIONS"
 
 const wakeRetireUsage = `usage: envoy-infra wake-retire --servers <urls> --seed-file <operator-seed> --project <KEY> --record <superseding-wake-trust.json> --before <old-consumer-info.json> --receipt <new-retirement.jsonl>
-  Retires only the fixed project wake consumer after a stream rollback. Prevent its recreation
-  until this command exits and the receipt records a verified deletion. See the hub runbook.
+  Retires only the fixed project wake consumer after a stream rollback. Restart the daemon with
+  its replacement record, wait for 'awaiting retire', then run this command without stopping it.
   --servers takes comma-separated URLs for one hub. --seed-file takes an existing NATS admin seed file.
   --before takes the archived JetStream ConsumerInfo. --receipt must name a new file.
   Exit codes: 0 verified deletion; 1 refusal or failed operation; 2 usage.
@@ -72,6 +73,7 @@ type wakeRetireReceipt struct {
 	Boundary         uint64                  `json:"boundary_seq"`
 	PreviousBoundary uint64                  `json:"previous_boundary_seq"`
 	Before           *jetstream.ConsumerInfo `json:"before,omitempty"`
+	Replacement      *jetstream.ConsumerInfo `json:"replacement,omitempty"`
 }
 
 func retireProjectWake(ctx context.Context, opts wakeRetireOptions) (result error) {
@@ -217,8 +219,8 @@ func retireProjectWake(ctx context.Context, opts wakeRetireOptions) (result erro
 		return checkWakeRetireStream(info, record)
 	}
 
-	// JetStream deletes by name, not by creation time. Narrow the check-to-delete window and
-	// require the operator to prevent any concurrent replacement until verification completes.
+	// JetStream deletes by name, not by creation time. Recheck the old consumer before sending
+	// the one delete; do not run another retirement or restore while this command is active.
 	if err := checkStream(); err != nil {
 		return finish("not_deleted", err)
 	}
@@ -231,20 +233,39 @@ func retireProjectWake(ctx context.Context, opts wakeRetireOptions) (result erro
 	if err := stream.DeleteConsumer(work, name); err != nil {
 		return finish("delete_unconfirmed", wakeRetireRequestError(work, "delete the fixed project wake consumer", err))
 	}
-	after, err := stream.Consumer(work, name)
-	switch {
-	case errors.Is(err, jetstream.ErrConsumerNotFound):
-		if err := checkStream(); err != nil {
-			return finish("delete_unconfirmed", err)
-		}
-		return finish("deleted", nil)
-	case err != nil:
-		return finish("delete_unconfirmed", wakeRetireRequestError(work, "verify the fixed project wake consumer is absent", err))
-	case !after.CachedInfo().Created.Equal(archive.Created):
-		return finish("consumer_recreated", errors.New("the fixed consumer name now belongs to a replacement. No further delete was sent"))
-	default:
-		return finish("consumer_present", errors.New("the fixed consumer is still present. No further delete was sent"))
+	event, replacement, err := verifyWakeRetirement(work, stream, &archive, record.RecordGeneration, record.Sequence+1)
+	if err != nil {
+		return finish(event, err)
 	}
+	if err := checkStream(); err != nil {
+		return finish("delete_unconfirmed", err)
+	}
+	entry.Replacement = replacement
+	return finish(event, nil)
+}
+
+func verifyWakeRetirement(ctx context.Context, stream jetstream.Stream, before *jetstream.ConsumerInfo,
+	generation int64, start uint64) (string, *jetstream.ConsumerInfo, error) {
+	after, err := stream.Consumer(ctx, before.Name)
+	if errors.Is(err, jetstream.ErrConsumerNotFound) {
+		return "deleted", nil, nil
+	}
+	if err != nil {
+		return "delete_unconfirmed", nil, wakeRetireRequestError(ctx, "verify the fixed project wake consumer was retired", err)
+	}
+	info := after.CachedInfo()
+	if info.Created.Equal(before.Created) {
+		return "consumer_present", nil, errors.New("the old consumer is still present; no further delete was sent")
+	}
+	config := info.Config
+	if info.Stream == before.Stream && info.Name == before.Name && config.Durable == before.Name &&
+		config.FilterSubject == before.Config.FilterSubject && len(config.FilterSubjects) == 0 &&
+		config.DeliverSubject == "" && config.AckPolicy == jetstream.AckExplicitPolicy &&
+		config.DeliverPolicy == jetstream.DeliverByStartSequencePolicy && config.OptStartSeq == start &&
+		config.Metadata[listenerwire.WakeRecordGenerationMetadata] == strconv.FormatInt(generation, 10) {
+		return "deleted", info, nil
+	}
+	return "consumer_recreated", nil, errors.New("the fixed name belongs to an unverified replacement; no further delete was sent")
 }
 
 func checkWakeRetireStream(info *jetstream.StreamInfo, record listenerwire.WakeTrustRecord) error {

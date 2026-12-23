@@ -238,5 +238,23 @@ func TestWakeRetireOnJetStream(t *testing.T) {
 		require.ErrorIs(t, err, os.ErrNotExist)
 		assertIdentity(t, replacement)
 		assertOthers(t)
+
+		event, actual, err := verifyWakeRetirement(ctx, stream, old, 2, newStart)
+		require.ErrorContains(t, err, "unverified replacement")
+		require.Equal(t, "consumer_recreated", event)
+		require.Nil(t, actual)
+
+		require.NoError(t, stream.DeleteConsumer(ctx, target))
+		assertOnlyLiteralDelete(t)
+		config := replacement.Config
+		config.Metadata = map[string]string{"envoy.wake_record_generation": "2"}
+		successor, err := stream.CreateConsumer(ctx, config)
+		require.NoError(t, err)
+		event, actual, err = verifyWakeRetirement(ctx, stream, old, 2, newStart)
+		require.NoError(t, err, "the verified daemon replacement must confirm retirement")
+		require.Equal(t, "deleted", event)
+		require.NotNil(t, actual)
+		require.Equal(t, successor.CachedInfo().Created, actual.Created)
+		assertDeleteCount(t, 0)
 	})
 }

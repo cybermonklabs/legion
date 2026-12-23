@@ -2,7 +2,6 @@ package intake
 
 import (
 	"context"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -80,10 +79,22 @@ func TestFixedWakeTrustWaitsForRetirementAfterAStreamRollback(t *testing.T) {
 		t.Fatalf("archived boundary = %d, %v; want %d", archived, err, prior.Sequence)
 	}
 	applied := make(chan string, 4)
-	stop := runConsumers(t, readers, wakeTestHandler(applied))
+	defer runConsumers(t, readers, wakeTestHandler(applied))()
+	testwait.Eventually(t, "the daemon is running its project wake retry loop", func() bool {
+		return logLine(logs.String(), "shared wake intake only; waiting to open the project wake durable") != ""
+	})
+	if held := heldInfo(t, stream, wakeTestProject); held == nil || !held.Created.Equal(old.CachedInfo().Created) {
+		t.Fatalf("the old project durable must remain in place until the operator retires it: %+v", held)
+	}
 	// This is the operator's credential, not a delete by the daemon.
 	if err := stream.DeleteConsumer(ctx, wakeTestProject); err != nil {
 		t.Fatal(err)
+	}
+	if !testwait.Holds(projectWakeRetryInterval+spec.AckWait, testwait.Poll, func() bool {
+		held := heldInfo(t, stream, wakeTestProject)
+		return held != nil && !held.Created.Equal(old.CachedInfo().Created) && held.Config.OptStartSeq == first.Sequence
+	}) {
+		t.Fatal("the running daemon did not recreate the retired project wake durable within its next retry")
 	}
 	assertAcknowledgedThrough(t, stream, wakeTestProject, first)
 	requireWakeTestFact(t, applied, "first-after-rollback")
@@ -96,25 +107,17 @@ func TestFixedWakeTrustWaitsForRetirementAfterAStreamRollback(t *testing.T) {
 	shared := publishWakeTestFact(t, js, legionWakeSubject, "shared-after-rollback")
 	assertAcknowledgedThrough(t, stream, wakeTestShared, shared)
 	requireWakeTestFact(t, applied, "shared-after-rollback")
-	stop()
-	if err := os.Remove(spec.WakeTrustFile); err != nil {
-		t.Fatal(err)
-	}
-	restarted := openIntake(t, js, pool, spec)
-	if held := heldInfo(t, stream, wakeTestProject); held == nil || held.AckFloor.Stream != first.Sequence {
-		t.Fatalf("a boot with the committed generation must keep the replacement's ack floor: %+v", held)
-	}
 	// Old stored failures can name a sequence that exists again after the rollback.
 	// They are not evidence of a wake in the replacement generation.
 	for range 2 {
-		publishWakeTestFact(t, js, wakeTestPrivate, "on-the-restored-stream")
+		publish(t, js, "notifications.rollback-fixture", []byte("{}"))
 	}
 	oldFailure := storedGiveUpOf(t, pool, record.IntakeMessage{Project: spec.Project, Consumer: wakeTestProject,
 		Subject: wakeTestPrivate, StreamSeq: prior.Sequence + 1, StoredAt: time.Now(), WakeStreamID: wakeTestStreamID,
 		WakeRecordGeneration: 1, Payload: envelopeJSON(t, "old-failed-wake", "envoy",
 			`{"kind":"agent_message","session":"real","at":1793610000000}`)}, 1)
 	var replayed bool
-	replay, err := NewGiveUps(restarted.Records(), handlerFunc(func(_ context.Context, _ pgx.Tx, _ Fact) (Result, error) {
+	replay, err := NewGiveUps(readers.Records(), handlerFunc(func(_ context.Context, _ pgx.Tx, _ Fact) (Result, error) {
 		replayed = true
 		return Result{}, nil
 	}))

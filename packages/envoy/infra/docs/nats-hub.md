@@ -39,13 +39,11 @@ admin credential. The shared `legion-go-<KEY>-wake` consumer is unchanged.
 1. Follow the deployment's rollback procedure to capture the lower tail and archive the old
    consumer's raw JetStream `ConsumerInfo` JSON. Verify that the project's deployment uses
    fixed consumer names. Install the superseding wake trust record through the deployment
-   procedure. Confirm that the daemon commits the new boundary and reports `awaiting retire`.
-2. Stop all instances that can recreate the project's fixed wake consumer. Keep them stopped
-   until the command verifies the deletion. Do not replace the stream or change the consumer
-   while the command runs. JetStream deletes by name and cannot make that operation conditional
-   on the consumer's creation time.
-3. Run the command with the archive and superseding record from step 1. Use a new local file
-   for the receipt.
+   procedure.
+2. Restart the daemon once. Confirm that it commits the new boundary and reports `awaiting retire`.
+3. With the daemon still running, run the command with the archive and superseding record.
+   Use a new local file for the receipt. Do not do another retirement or restore in parallel:
+   JetStream deletes by name and cannot make that operation conditional on creation time.
 
    ```sh
    envoy-infra wake-retire \
@@ -57,14 +55,15 @@ admin credential. The shared `legion-go-<KEY>-wake` consumer is unchanged.
      --receipt wake-retirement.jsonl
    ```
 
-4. Keep the receipt. Its `prepared` line contains the old consumer's information. Resume the
-   project's daemon only after exit 0 and a `deleted` line, which records that JetStream
-   reported the exact name absent. Verify that the daemon recreates the fixed consumer at the
-   first sequence after the new boundary.
+4. Keep the receipt. Its `prepared` line contains the old consumer's information. Exit 0 and
+   a `deleted` line mean JetStream reported the exact old consumer gone. If the daemon had
+   already recreated the consumer before the command checked, the same line includes its
+   verified `replacement` information. Do not restart the daemon again. Verify that its next
+   retry opens the fixed consumer at the first sequence after the new boundary and reads a wake.
 
-On error, keep the daemon stopped. Compare the live stream identity, consumer creation time
-and start sequence with the saved inputs. Do not retry a delete whose outcome is unconfirmed.
-If the name belongs to a new consumer, the command does not delete it again.
+On error, compare the live stream identity, consumer creation time, and start sequence with the
+saved inputs. Do not retry a delete whose outcome is unconfirmed. If the name belongs to a new
+consumer, the command does not delete it again.
 
 ## What `gcp:NatsHub` deploys
 

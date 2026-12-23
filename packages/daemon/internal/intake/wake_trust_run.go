@@ -8,6 +8,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
+const projectWakeRetryInterval = 5 * time.Second
+
 func (c *Consumers) runProjectWake(ctx context.Context, handlers []Handler) error {
 	active := c.projectWake.Load()
 	var stop context.CancelFunc
@@ -33,7 +35,7 @@ func (c *Consumers) runProjectWake(ctx context.Context, handlers []Handler) erro
 		c.spec.Logger.Info("intake: shared wake intake only; waiting to open the project wake durable")
 	}
 
-	ticker := time.NewTicker(5 * time.Second)
+	ticker := time.NewTicker(projectWakeRetryInterval)
 	defer ticker.Stop()
 	var refused *listenerwire.WakeTrustRecord
 	for {

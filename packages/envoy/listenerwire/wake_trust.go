@@ -9,6 +9,9 @@ import (
 	"time"
 )
 
+// WakeRecordGenerationMetadata identifies the activation that created a project wake durable.
+const WakeRecordGenerationMetadata = "envoy.wake_record_generation"
+
 // WakeTrustRecord names the first trusted sequence boundary for a project's wake reader.
 // A replacement after a stream rollback names the capture it supersedes.
 type WakeTrustRecord struct {
