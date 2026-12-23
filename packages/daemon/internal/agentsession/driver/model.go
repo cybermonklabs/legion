@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/reqctx"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 )
 
@@ -30,12 +31,13 @@ func (m *modelRun) stop() {
 	m.cancel()
 }
 
-// modelResult is a model call's end: the seq of each attempt it recorded, in order.
+// modelResult is a model call's end, its recorded attempt seqs and any reply left for the loop.
 type modelResult struct {
-	run  *modelRun
-	seqs []int64
-	out  modelcall.Outcome
-	err  error
+	run     *modelRun
+	seqs    []int64
+	pending event.Event
+	out     modelcall.Outcome
+	err     error
 }
 
 // callModel starts the model call of a turn's step. Each attempt is written as a model_reply,
@@ -113,6 +115,7 @@ func (s *session) callModel(e core.CallModel) error {
 		}
 		defer cancel()
 		var written []int64
+		var pending event.Event
 		out, err := client.Call(ctx, routes, size, request, func(a modelcall.Attempt) error {
 			if ctx.Err() != nil {
 				return nil
@@ -121,6 +124,13 @@ func (s *session) callModel(e core.CallModel) error {
 			ev, err := modelcall.ReplyEvent(turn, step, requestSeq, a)
 			if err != nil {
 				return err
+			}
+			// The session loop owns the state needed to plan a tool. Failed attempts still
+			// commit here before the client can try another route.
+			if len(written) == 0 && a.Answered() && a.Code != event.CodeOutputLimit &&
+				slices.ContainsFunc(a.Result.Step.Blocks, func(b agentloop.Block) bool { return b.Kind == agentloop.ToolCallBlock }) {
+				pending = ev
+				return nil
 			}
 			seq, err := s.commit(ev)
 			if err != nil {
@@ -132,7 +142,7 @@ func (s *session) callModel(e core.CallModel) error {
 			}
 			return nil
 		})
-		done <- modelResult{run: run, seqs: written, out: out, err: err}
+		done <- modelResult{run: run, seqs: written, pending: pending, out: out, err: err}
 	}()
 	return nil
 }
@@ -157,6 +167,11 @@ func (s *session) modelFinished(r modelResult) error {
 		return r.err
 	}
 	e := core.CallModel{Turn: r.run.turn, Step: r.run.step}
+	if r.pending.Kind != "" {
+		if err := s.commitReplyPlan(e, r.pending); err != nil {
+			return err
+		}
+	}
 	failed := r.out.Answer == nil && !r.run.cancelled.Load() && s.ctx().Err() == nil
 	if failed && len(r.seqs) == 0 && r.out.Code != event.CodeCostLimit {
 		return s.failReply(e, event.CodeProviderError, errors.New("the model call recorded no attempt"))
@@ -182,6 +197,39 @@ func (s *session) modelFinished(r modelResult) error {
 		}
 	}
 	return s.callModel(e)
+}
+
+// commitReplyPlan attempts the two consecutive writes the loop would normally make. If the
+// database head has moved, the reply commits alone and the loop reads the intervening events
+// before it decides what to plan. The executor's fenced start is still a separate commit.
+func (s *session) commitReplyPlan(e core.CallModel, reply event.Event) error {
+	r, err := event.Decode[event.ModelReply](reply.Body)
+	if err != nil {
+		return err
+	}
+	atLimit := s.d.cfg.CostLimit > 0 && s.facts.turn.Usage.CostUSD+r.Usage.CostUSD >= s.d.cfg.CostLimit
+	if s.stillCalling(e) && r.RequestSeq == s.fed && !atLimit {
+		for item := range unansweredCalls(r.Items) {
+			id := core.CallID(item.CallID)
+			if slices.ContainsFunc(s.state.Calls, func(c core.Call) bool { return c.ID == id }) {
+				continue
+			}
+			plan := s.planItem(item, r.Turn)
+			ev, err := event.New(event.KindToolPlanned, event.AuthorDriver, plan)
+			if err != nil {
+				return err
+			}
+			if _, err = s.commit(reply, ev); !errors.Is(err, sessionlog.ErrHeadMoved) {
+				if err == nil {
+					s.planned[id] = plan
+				}
+				return err
+			}
+			break
+		}
+	}
+	_, err = s.commit(reply)
+	return err
 }
 
 // failReply records a model call that could not be made and the reason it ends the turn.

@@ -150,6 +150,95 @@ func BenchmarkToolTurnCore(b *testing.B) {
 	}
 }
 
+type replyPlanLog struct {
+	sessionlog.Log
+	batch func(context.Context, uuid.UUID, int64, []event.Event) ([]int64, error)
+}
+
+func (l replyPlanLog) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error) {
+	if len(evs) == 2 && evs[0].Kind == event.KindModelReply && evs[1].Kind == event.KindToolPlanned {
+		return l.batch(ctx, sid, epoch, evs)
+	}
+	return l.Log.Write(ctx, sid, epoch, evs...)
+}
+
+func TestAReplyAndItsFirstToolPlanCommitTogether(t *testing.T) {
+	for _, when := range []string{"no cancel", "before", "after"} {
+		t.Run(when, func(t *testing.T) {
+			r := newRig(t, rigOptions{lease: time.Minute})
+			r.agent("coder", "You code.")
+			r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+				if len(req.results()) != 0 {
+					return say("finished"), nil
+				}
+				return calls(toolCall{"call", "bash", `{"command":"echo finished"}`}), nil
+			}
+			sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
+			cancel := mustEvent(t, event.KindCancelRequested, event.AuthorGateway, event.CancelRequested{DeliveryID: "cancel"})
+			var batches atomic.Int32
+			r.start("driver", func(c *Config) {
+				c.Log = replyPlanLog{Log: r.log, batch: func(ctx context.Context, sid uuid.UUID, epoch int64, evs []event.Event) ([]int64, error) {
+					batches.Add(1)
+					appendCancel := func() error {
+						_, _, err := r.log.AppendInput(ctx, sid, testOwner, cancel, sessionlog.AppendOpts{})
+						return err
+					}
+					if when == "before" {
+						if err := appendCancel(); err != nil {
+							return nil, err
+						}
+					}
+					seqs, err := r.log.Write(ctx, sid, epoch, evs...)
+					if err == nil && when == "before" {
+						t.Error("the reply and plan committed after the observed head advanced")
+					}
+					if err == nil && when == "after" {
+						err = appendCancel()
+					}
+					return seqs, err
+				}}
+			})
+			r.send(sid, "d1", "go")
+			end := r.await(sid, "turn to end", turnEnded(1))
+			if got := batches.Load(); got != 1 {
+				t.Fatalf("the driver attempted %d reply-and-plan writes, want one", got)
+			}
+			var reply, plan int64
+			var starts, results int
+			for _, ev := range r.events(sid) {
+				switch ev.Kind {
+				case event.KindModelReply:
+					if reply == 0 {
+						reply = ev.Seq
+					}
+				case event.KindToolPlanned:
+					plan = ev.Seq
+				case event.KindToolStarted:
+					starts++
+				case event.KindToolResult:
+					results++
+				}
+			}
+			code := decode[event.TurnEnded](t, end).Code
+			if when == "before" {
+				if code != event.CodeCancelled || plan != 0 || starts != 0 || results != 0 {
+					t.Fatalf("cancel before the write: code %s, plan %d, starts/results %d/%d", code, plan, starts, results)
+				}
+				return
+			}
+			if reply == 0 || plan != reply+1 {
+				t.Fatalf("reply and plan are not consecutive: %d, %d", reply, plan)
+			}
+			if when == "after" && (code != event.CodeCancelled || starts != 0 || results != 0) {
+				t.Fatalf("cancel after the write: code %s, starts/results %d/%d", code, starts, results)
+			}
+			if when == "no cancel" && (code != event.CodeDone || starts != 1 || results != 1) {
+				t.Fatalf("without cancel: code %s, starts/results %d/%d", code, starts, results)
+			}
+		})
+	}
+}
+
 type wakeTestLog struct {
 	sessionlog.Log
 	empty, acquires atomic.Int32
