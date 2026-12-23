@@ -56,7 +56,9 @@ type BotFacts struct {
 // BotTake is one WouldTake answer. Running is whether the bot would take the pull request once
 // the facts that wait for the CI of its head pass: every other fact of R1 holds at its head
 // (RunningHolder), and of its issue's results every fact holds but before_merge results whose
-// answer at that head is not_completed, which Checks names by their block ids.
+// answer at that head is not_completed. Checks names the GitHub checks whose runs at that head
+// those results wait for (mergebot.IssueResults.NotCompletedRuns): public evidence, which GitHub
+// shows every reader of the repository, never the results' block ids, which belong to the issue.
 type BotTake struct {
 	Take, Running bool
 	Checks        []string

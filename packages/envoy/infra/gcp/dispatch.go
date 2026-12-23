@@ -1066,8 +1066,8 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return "mergeWindowQueueCaps", true
 		}
 	}
-	for repo := range args.MergeWindowRunningHolderLimits {
-		if bus.HoldsSeed(repo) {
+	for repo, limit := range args.MergeWindowRunningHolderLimits {
+		if bus.HoldsSeed(repo) || bus.HoldsSeed(limit) {
 			return "mergeWindowRunningHolderLimits", true
 		}
 	}

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
 )
 
@@ -141,10 +142,13 @@ func approvalFacts(pr PullRequest, rules []string, approval ApprovalCheck) (appr
 // decision at Head is APPROVED and its conflict result MERGEABLE, its state was read at Head, the
 // approval of the repository's mode holds there with every fact it reads read (approvalFacts), its
 // checks were read at Head, and no required check failed, was cancelled, ended without success, or
-// has no run and no check run that shows its CI runs. One whose required checks all passed is one
-// whose only fact that can still wait for the CI of its head is a before_merge result. The facts
-// only Dispatch holds, its issue's results and design gate and a group it left at its head, are
-// the merge bot's to judge (BotView.WouldTake, BotTake.Running). A running holder is not ready.
+// has no run and no check run that shows its CI runs. checks is the checks the window's readiness
+// requires (RequiredHeadChecks), and merge-bot where rules require it, which RunningRequiredChecks
+// judges where the rules take it from an App other than the bot's own. One whose required checks
+// all passed is one whose only fact that can still wait for the CI of its head is a before_merge
+// result. The facts only Dispatch holds, its issue's results and design gate and a group it left at
+// its head, are the merge bot's to judge (BotView.WouldTake, BotTake.Running). A running holder is
+// not ready.
 func RunningHolder(pr PullRequest, rules, checks []string, apps map[string][]int64, approval ApprovalCheck) ([]RunningCheck, bool) {
 	if pr.Draft || pr.Queued || QueuePlaceUnread(pr) || pr.Mergeable != MergeableYes || pr.ReviewDecision != ReviewDecisionApproved {
 		return nil, false
@@ -152,6 +156,9 @@ func RunningHolder(pr PullRequest, rules, checks []string, apps map[string][]int
 	approved, approvalCheck, _ := approvalFacts(pr, rules, approval)
 	if !approved.Ready || pr.ChecksHead == "" || pr.ChecksHead != pr.Head || slices.Contains(pr.Unread, UnreadChecks) {
 		return nil, false
+	}
+	if slices.Contains(rules, checknames.MergeBotCheck) && !slices.Contains(checks, checknames.MergeBotCheck) {
+		checks = append(slices.Clone(checks), checknames.MergeBotCheck)
 	}
 	return RunningRequiredChecks(pr, checks, apps, approvalCheck)
 }

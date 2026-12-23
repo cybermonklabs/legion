@@ -1877,3 +1877,31 @@ func TestMissingDirectAliasMarksThatPullUnread(t *testing.T) {
 		}
 	}
 }
+
+// A repository's first reconcile records its read in merge_window_repositories only once every
+// step of it has succeeded, after it has read the checks of its pull requests: no row holds the
+// rules it read while it reads them. Its read of #7's checks, ci-ok queued there, judges the head's
+// first required-check start by the rules the pass has just read, and stores that start at the
+// read's own time (spec R12, "The limit"). The repository has no row before the pass.
+func TestTheFirstReconcileStoresTheFirstRequiredCheckStart(t *testing.T) {
+	t.Parallel()
+	ci := &windowTestCI{}
+	ci.set(cistore.State{Generation: 1, Checks: map[string]cistore.Check{
+		"ci-ok": {Name: "ci-ok", CheckRunID: 1, Status: "queued"}}}, true, nil)
+	r, _ := newWindowTestReconcile(t, ci)
+	var rows int
+	if err := r.pool.QueryRow(t.Context(), `select count(*) from merge_window_repositories`).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("the repositories before the first reconcile: %d (%v); want none", rows, err)
+	}
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("the first reconcile: %v", err)
+	}
+	var start *time.Time
+	if err := r.pool.QueryRow(t.Context(), `select required_check_started_at from pull_request_window_checks
+		where repo = 'acme/widgets' and number = 7 and head_sha = 'head-7'`).Scan(&start); err != nil {
+		t.Fatalf("the checks row of #7 at head-7: %v", err)
+	}
+	if start == nil || start.Before(windowTestStart) || start.After(r.clock.Now()) {
+		t.Fatalf("the first required-check start of #7 at head-7 is %v; want the first reconcile's read, from %s to %s", start, windowTestStart, r.clock.Now())
+	}
+}

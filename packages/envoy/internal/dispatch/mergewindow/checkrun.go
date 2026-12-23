@@ -411,9 +411,10 @@ func (w *window) heldSentence(p PullRequest, h Holder) string {
 
 // runningSentence is what a held line says of q, a running holder (spec R12, "What it shows"):
 // that the CI of its head still runs, the check that shows it, each required check that still runs
-// there or, where it has no run yet, the check run that shows its CI runs, and each before_merge
-// check of its issue that waits for that CI (BotTake.Checks), and the time its limit ends, after
-// which the first window pass ends the hold.
+// there or, where it has no run yet, the check run that shows its CI runs, and each GitHub check
+// whose run a before_merge result of its issue waits for (BotTake.Checks), and the time its limit
+// ends, after which the first window pass ends the hold. It names only check runs GitHub shows
+// every reader of the repository, never a block id of the issue, whose project can be private.
 func (w *window) runningSentence(q int) string {
 	n := w.prs[q].Number
 	var shown []string
@@ -425,8 +426,12 @@ func (w *window) runningSentence(q int) string {
 		}
 	}
 	if w.s.Bot != nil {
-		for _, check := range w.s.Bot.Takes[n].Checks {
-			shown = append(shown, fmt.Sprintf("its issue's before_merge check %s waits for it", check))
+		take := w.s.Bot.Takes[n]
+		for _, check := range take.Checks {
+			shown = append(shown, fmt.Sprintf("%s shows it, and a before_merge result of its issue waits for it", check))
+		}
+		if len(shown) == 0 && take.Running {
+			shown = append(shown, "a before_merge result of its issue waits for it")
 		}
 	}
 	return fmt.Sprintf("#%d's CI still runs at its head: %s. #%d holds as a running holder until its limit ends at %s, and the first window pass after then ends that hold.",

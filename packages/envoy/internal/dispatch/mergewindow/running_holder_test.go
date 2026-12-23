@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -76,12 +77,14 @@ type holderRig struct {
 }
 
 // holderOptions shapes one case's fixture: unpinned adds the required check legacy, which the
-// rules pin to no App; ranks swaps A's and B's issues' board ranks; decision is GitHub's review
+// rules pin to no App; mergeBot, where set, adds the required check merge-bot, which the rules take
+// from that App alone; ranks swaps A's and B's issues' board ranks; decision is GitHub's review
 // decision of A ("" for APPROVED); first is A's first read, before A is approved and judged (nil
 // for the start state: pr-title passed and Actions' ci-ok run queued); bInFlight makes B's own
 // ci-ok fail at its head and B a member of a group in flight.
 type holderOptions struct {
 	unpinned  bool
+	mergeBot  int64
 	ranks     bool
 	decision  string
 	first     *holderRead
@@ -109,8 +112,14 @@ func newHolderRig(t *testing.T, opts holderOptions) *holderRig {
 	if opts.unpinned {
 		required = append(required, "legacy")
 	}
+	if opts.mergeBot != 0 {
+		required = append(required, checknames.MergeBotCheck)
+	}
 	h.RequireChecks(required...)
 	h.PinChecks(holderActions, "ci-ok", "pr-title")
+	if opts.mergeBot != 0 {
+		h.PinChecks(opts.mergeBot, checknames.MergeBotCheck)
+	}
 	aRank, bRank := "A", "M"
 	if opts.ranks {
 		aRank, bRank = bRank, aRank
@@ -205,22 +214,27 @@ func (r *holderRig) started(head string) time.Time {
 	return *start
 }
 
-// requireHolds fails the test unless B is held by A and B's verdict says A's CI still runs, says
-// clause of the check that shows it, and gives the end of A's limit from the first required-check
-// start Dispatch stored with head, A's head. It answers that start.
+// requireHolds fails the test unless B is held by A and B's verdict, and the summary of the check
+// run posted at B's head, say A's CI still runs, say clause of the check that shows it, and give
+// the end of A's limit from the first required-check start Dispatch stored with head, A's head. It
+// answers that start.
 func (r *holderRig) requireHolds(step, clause, head string) time.Time {
 	r.t.Helper()
 	r.requireHeld(r.t, step, 2, 1)
 	v, _ := r.verdict(r.t, 2)
 	start := r.started(head)
 	end := start.Add(holderLimit).UTC().Format(time.RFC3339)
+	run, ok := r.h.GitHub.LatestCheckRun(r.b)
+	if !ok || run.Conclusion != "failure" || run.Title != "Held by #1" {
+		r.t.Fatalf("%s: the check run at #2's head is %+v (posted %t); want a failure titled Held by #1", step, run, ok)
+	}
 	for _, want := range []string{"#1's CI still runs at its head: ", clause, "limit ends at " + end} {
 		if !strings.Contains(v.Line, want) {
 			r.t.Fatalf("%s: #2's held line does not say %q:\n%s", step, want, v.Line)
 		}
-	}
-	if run, ok := r.h.GitHub.LatestCheckRun(r.b); !ok || run.Conclusion != "failure" || run.Title != "Held by #1" {
-		r.t.Fatalf("%s: the check run at #2's head is %+v (posted %t); want a failure titled Held by #1", step, run, ok)
+		if !strings.Contains(run.Summary, want) {
+			r.t.Fatalf("%s: the summary of the check run at #2's head does not say %q:\n%s", step, want, run.Summary)
+		}
 	}
 	return start
 }
@@ -333,10 +347,20 @@ func TestMergeWindowRunningHolder(t *testing.T) {
 
 	t.Run("no_run_yet_holds", func(t *testing.T) {
 		t.Parallel()
-		first := holderRead{runs: []holderRun{completedRun("pr-title", "success", holderActions), runningRun("test-x86_64 (1)", holderActions)}}
+		// A's first read holds Actions' test-x86_64 (1) running and nothing else, so that read
+		// alone starts the limit; pr-title's pass is read 30 minutes later.
+		first := holderRead{runs: []holderRun{runningRun("test-x86_64 (1)", holderActions)}}
 		r := newHolderRig(t, holderOptions{first: &first})
+		r.at(r.firstRead, 30*time.Minute)
+		r.read(1, r.a, holderRead{runs: []holderRun{completedRun("pr-title", "success", holderActions), runningRun("test-x86_64 (1)", holderActions)}})
 		r.pass(false)
-		r.requireHolds("ci-ok with no run while Actions' test-x86_64 (1) runs", "ci-ok has no run yet, and test-x86_64 (1) shows it", r.a)
+		start := r.requireHolds("ci-ok with no run while Actions' test-x86_64 (1) runs", "ci-ok has no run yet, and test-x86_64 (1) shows it", r.a)
+		if start.Before(r.firstRead.Add(-time.Second)) || start.After(r.firstRead.Add(time.Minute)) {
+			t.Fatalf("the first required-check start is %s; want the evidence job's read at %s, not pr-title's 30 minutes on", start, r.firstRead)
+		}
+		r.at(start, holderLimit+time.Second)
+		r.pass(false)
+		r.requireFreed("the first pass after 90 minutes from the evidence job's read, 60 minutes after pr-title's")
 	})
 
 	t.Run("nothing_runs_holds_nothing", func(t *testing.T) {
@@ -435,8 +459,8 @@ func TestMergeWindowRunningHolder(t *testing.T) {
 		r.readResultsInProduction()
 		r.pass(false)
 		r.requireHolds("c1 not_completed and ci-ok pending", "ci-ok shows it", r.a)
-		if take := r.wouldTake(); take.Take || !take.Running || !slices.Equal(take.Checks, []string{"c1"}) || take.Unread != "" {
-			t.Fatalf("WouldTake of #1 answers %+v; want it taken once its CI passes, c1 waiting for that CI", take)
+		if take := r.wouldTake(); take.Take || !take.Running || !slices.Equal(take.Checks, []string{"go-checks"}) || take.Unread != "" {
+			t.Fatalf("WouldTake of #1 answers %+v; want it taken once its CI passes, c1 waiting for go-checks", take)
 		}
 	})
 
@@ -447,7 +471,7 @@ func TestMergeWindowRunningHolder(t *testing.T) {
 		r := newHolderRig(t, holderOptions{first: &first})
 		r.readResultsInProduction()
 		r.pass(false)
-		r.requireHolds("ci-ok and pr-title passed, c1 alone not_completed", "its issue's before_merge check c1 waits for it", r.a)
+		r.requireHolds("ci-ok and pr-title passed, c1 alone not_completed", "go-checks shows it, and a before_merge result of its issue waits for it", r.a)
 	})
 
 	t.Run("before_merge_failed_frees", func(t *testing.T) {
@@ -556,4 +580,66 @@ func TestMergeWindowRunningHolder(t *testing.T) {
 		r.pass(false)
 		r.requireFreed("A's review decision REVIEW_REQUIRED")
 	})
+}
+
+// A check run that completed with no conclusion shows no CI that still runs (spec R12, "The
+// facts"): beside ci-ok with no run, Actions' test-x86_64 (1) completed with none is no evidence
+// for ci-ok, so A is no running holder and B is free. A run of it still in progress is evidence
+// (no_run_yet_holds).
+func TestMergeWindowRunningHolderTakesNoCompletedRunAsEvidence(t *testing.T) {
+	t.Parallel()
+	first := holderRead{runs: []holderRun{completedRun("pr-title", "success", holderActions), completedRun("test-x86_64 (1)", "", holderActions)}}
+	r := newHolderRig(t, holderOptions{first: &first})
+	r.pass(false)
+	r.requireFreed("ci-ok with no run beside Actions' test-x86_64 (1) completed with no conclusion")
+}
+
+// The rules can take merge-bot from an App other than the bot's own (mergewindow.MergeBotApp):
+// then it is a check the bot does not post, and A needs its run as any required check's. Its
+// failure at A's head, while A's ci-ok is queued, makes A no running holder, so B is free. The
+// control is merge-bot taken from the bot's own App, the bot's output: its failure leaves A a
+// running holder of B.
+func TestMergeWindowRunningHolderRequiresMergeBotOfAnotherApp(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		app  int64
+		held bool
+	}{
+		{"merge-bot taken from GitHub Actions failed", holderActions, false},
+		{"control: merge-bot taken from the bot's own App failed", mergewindow.MergeBotApp, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			first := holderStart(completedRun(checknames.MergeBotCheck, "failure", row.app))
+			r := newHolderRig(t, holderOptions{first: &first, mergeBot: row.app})
+			r.pass(false)
+			if row.held {
+				r.requireHolds(row.name, "ci-ok shows it", r.a)
+				return
+			}
+			r.requireFreed(row.name)
+		})
+	}
+}
+
+// A's issue is of a private project, and GitHub shows the check run at B's head to every reader
+// of the repository: B's held line names go-checks, the check run c1 waits for, and no block id of
+// A's issue's Verification document (spec R12, "What it shows").
+func TestMergeWindowRunningHolderNamesOnlyPublicChecksOfAPrivateProject(t *testing.T) {
+	t.Parallel()
+	first := holderRead{runs: []holderRun{completedRun("pr-title", "success", holderActions), completedRun("ci-ok", "success", holderActions),
+		runningRun("go-checks", holderActions)}}
+	r := newHolderRig(t, holderOptions{first: &first})
+	r.h.Exec(`update projects set visibility = 'private' where key = 'ACME'`)
+	r.readResultsInProduction()
+	r.pass(false)
+	r.requireHolds("A's issue of a private project, c1 alone not_completed", "go-checks shows it, and a before_merge result of its issue waits for it", r.a)
+	run, _ := r.h.GitHub.LatestCheckRun(r.b)
+	v, _ := r.verdict(t, 2)
+	for _, text := range []string{run.Title, run.Summary, v.Line} {
+		if strings.Contains(text, "check c1") || strings.Contains(text, "c1 waits") {
+			t.Fatalf("the check run at #2's head names c1, a block id of A's issue of a private project:\n%s", text)
+		}
+	}
 }

@@ -890,6 +890,11 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			a.MergeWindowRepos = []string{"owner-a/repo-a"}
 			a.MergeWindowRunningHolderLimits = map[string]string{"owner-a/" + lower: "90m"}
 		}},
+		{"a seed as a running-holder limit's value", "mergeWindowRunningHolderLimits", func(a *gcp.DispatchArgs) {
+			a.MergeWindowImage = dispatchMergeWindowImage
+			a.MergeWindowRepos = []string{"owner-a/repo-a"}
+			a.MergeWindowRunningHolderLimits = map[string]string{"owner-a/repo-a": lower}
+		}},
 		{"a seed in a merge bot mode's repository", "mergeBotModes", func(a *gcp.DispatchArgs) {
 			a.MergeWindowImage = dispatchMergeWindowImage
 			a.MergeWindowRepos = []string{"owner-a/repo-a"}

@@ -50,6 +50,10 @@ const PrivateNamesCheck = "private-names"
 // that has not concluded, the gate's `ci` case not_completed (api's ciAnswerOf), while no failure
 // stands for the check at the head: a before_merge result that waits for the CI of the head
 // alone, which a running holder passes (spec R12, "Not ready"; RunningHolds). Ready still fails it.
+// NotCompletedRuns names, each once in order, the GitHub check of this repository whose run at the
+// head each of NotCompleted waits for (its ci_check, where its ci_repo names no other repository):
+// GitHub shows that run to every reader of the repository, as the issue's block ids are not shown,
+// so a held line names it and never the ids (mergewindow.BotTake.Checks).
 type IssueResults struct {
 	Read               bool
 	AcceptanceRequired bool
@@ -57,6 +61,7 @@ type IssueResults struct {
 	Failing            []string
 	NoBranchNoResult   []string
 	NotCompleted       []string
+	NotCompletedRuns   []string
 	CIHeads            int
 	DesignGateNotOpen  bool
 	StaleHead          *StaleHead

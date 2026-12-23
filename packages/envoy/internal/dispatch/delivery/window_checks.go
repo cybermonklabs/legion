@@ -208,12 +208,12 @@ func windowStatuses(s cistore.Summary) []mergewindow.CommitStatus {
 // (cistore.CheckRunRef.AppID, 0 for none), its conclusion, whether that conclusion failed or
 // was cancelled (cievidence.Conclusion.Class), read from the run itself and not from the group of
 // its name, which the newest run of the name decides whatever App posted it, and whether it is
-// queued or in progress (Running): a run whose record holds no conclusion word, as the listener's
-// record holds none for a run that has not completed (cistore.CheckRunRef.Conclusion). A run whose
-// record holds a conclusion of no result yet, pending or waiting, completed with no conclusion, so
-// it is not Running. A required check that the rules pin to an App is judged by its App's run
-// alone, which the four lists of windowCheckResults, merging every producer of a name, cannot tell.
-// nil where s holds no run.
+// queued or in progress (Running), by the status the settlement carries for a run that has not
+// completed (cistore.CheckRunRef.Status). A run that completed with no conclusion, and one whose
+// settlement carries no status, as a listener of the release before settles every run, is not
+// Running: it shows no CI that still runs. A required check that the rules pin to an App is judged
+// by its App's run alone, which the four lists of windowCheckResults, merging every producer of a
+// name, cannot tell. nil where s holds no run.
 func windowPullRequestCheckRuns(s cistore.Summary) []mergewindow.CheckRun {
 	refs := windowAppRuns(s)
 	if len(refs) == 0 {
@@ -223,16 +223,20 @@ func windowPullRequestCheckRuns(s cistore.Summary) []mergewindow.CheckRun {
 	for k, ref := range refs {
 		class := cievidence.Conclusion(ref.Conclusion).Class()
 		runs[k] = mergewindow.CheckRun{Name: ref.Name, Conclusion: ref.Conclusion, App: int64(ref.AppID),
-			Failed: class == cievidence.ClassFail || class == cievidence.ClassCancelled, Running: ref.Conclusion == ""}
+			Failed: class == cievidence.ClassFail || class == cievidence.ClassCancelled, Running: ref.Status == "queued" || ref.Status == "in_progress"}
 	}
 	return runs
 }
 
 // windowRequiredCheckStarted is whether view, a head's reduced view of its checks, holds the head's
-// first required-check start (mergewindow.RequiredCheckStarted) by the required checks and their
-// Apps that repo's last complete read of its default branch's rules recorded
-// (merge_window_repositories), read in tx; false where no read recorded them.
+// first required-check start (mergewindow.RequiredCheckStarted) by repo's required checks and their
+// Apps: those ctx carries, where a reconcile's read of repo has just read them
+// (withWindowCheckRules), and else those that repo's last complete read of its default branch's
+// rules recorded (merge_window_repositories), read in tx; false where neither holds them.
 func windowRequiredCheckStarted(ctx context.Context, tx pgx.Tx, repo string, view cistore.Summary) (bool, error) {
+	if rules, read := ctx.Value(windowCheckRulesKey{}).(windowCheckRules); read && strings.EqualFold(rules.repo, repo) {
+		return mergewindow.RequiredCheckStarted(windowPullRequestCheckRuns(view), windowStatuses(view), rules.required, rules.apps), nil
+	}
 	var required []string
 	var apps map[string][]int64
 	err := tx.QueryRow(ctx, `select required_checks, coalesce(required_check_apps, '{}'::jsonb) from merge_window_repositories where repo = $1`, repo).Scan(&required, &apps)
@@ -243,6 +247,26 @@ func windowRequiredCheckStarted(ctx context.Context, tx pgx.Tx, repo string, vie
 		return false, fmt.Errorf("read the required checks of %s: %w", repo, err)
 	}
 	return mergewindow.RequiredCheckStarted(windowPullRequestCheckRuns(view), windowStatuses(view), required, apps), nil
+}
+
+// windowCheckRules is repo's required checks and the Apps its rules take each of them from alone,
+// as a reconcile's read of its default branch's rules found them (windowRulesRead).
+type windowCheckRules struct {
+	repo     string
+	required []string
+	apps     map[string][]int64
+}
+
+// windowCheckRulesKey is the context key of the rules withWindowCheckRules gives a context.
+type windowCheckRulesKey struct{}
+
+// withWindowCheckRules is ctx carrying rules, which a reconcile's read of rules.repo has just read,
+// so its reads of that repository's checks judge a head's first required-check start by them
+// (windowRequiredCheckStarted): the read records them in merge_window_repositories only once every
+// step of it has succeeded, and on the repository's first read no row holds them yet, so the first
+// read of a head whose required check runs would otherwise store no start.
+func withWindowCheckRules(ctx context.Context, rules windowCheckRules) context.Context {
+	return context.WithValue(ctx, windowCheckRulesKey{}, rules)
 }
 
 // windowAppRuns is the newest run of each check name by each App that s, an observation or a

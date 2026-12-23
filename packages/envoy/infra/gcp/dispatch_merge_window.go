@@ -87,7 +87,9 @@ func dispatchMergeWindowQueueCaps(caps map[string]int) string {
 // refuseDispatchMergeWindowRunningHolderLimits refuses a mergeWindowRunningHolderLimits the app
 // would refuse at startup: a repository that is not one of repos, compared without case as the app
 // compares them, a limit that is not a Go duration of at least 1m, or one repository named twice
-// in two cases.
+// in two cases. A refused limit is named by its repository alone, never its value: the component
+// refuses a seed in either before this check (an NKey seed holds no duration), and a value is no
+// key the error should carry.
 func refuseDispatchMergeWindowRunningHolderLimits(limits map[string]string, repos []string) error {
 	named := map[string]bool{}
 	for _, repo := range slices.Sorted(maps.Keys(limits)) {
@@ -97,7 +99,7 @@ func refuseDispatchMergeWindowRunningHolderLimits(limits map[string]string, repo
 		case !slices.ContainsFunc(repos, func(r string) bool { return strings.ToLower(r) == lower }):
 			return core.InputErrorf("mergeWindowRunningHolderLimits", "mergeWindowRunningHolderLimits[%q]: %s is not a repository mergeWindowRepos names", repo, repo)
 		case err != nil || limit < time.Minute:
-			return core.InputErrorf("mergeWindowRunningHolderLimits", "mergeWindowRunningHolderLimits[%q] %q must be a Go duration of at least 1m", repo, limits[repo])
+			return core.InputErrorf("mergeWindowRunningHolderLimits", "mergeWindowRunningHolderLimits[%q] must be a Go duration of at least 1m", repo)
 		case named[lower]:
 			return core.InputErrorf("mergeWindowRunningHolderLimits", "mergeWindowRunningHolderLimits names %s twice", lower)
 		}

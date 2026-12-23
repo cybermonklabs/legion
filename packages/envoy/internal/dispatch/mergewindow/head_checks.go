@@ -33,6 +33,19 @@ func IsMergeOutputCheck(name string) bool {
 	return name == checknames.MergeWindowCheck || name == checknames.MergeOrderCheck || name == checknames.MergeBotCheck
 }
 
+// MergeBotApp is the GitHub App Dispatch posts merge-bot from, legion-implementer: the cutover's
+// ruleset takes merge-bot from this App alone (its integration_id).
+const MergeBotApp int64 = 5341240
+
+// otherAppsMergeBot is pins, the Apps the rules take merge-bot from alone, but the bot's own
+// (MergeBotApp). Merge-bot from another App is a check the bot does not post, so R1's readiness
+// needs its run like any required check's. The bot's own merge-bot, which it posts only right
+// before it merges, and merge-bot the rules pin to no App, which the bot's own run satisfies, are
+// its output and no input of its readiness (IsMergeOutputCheck).
+func otherAppsMergeBot(pins []int64) []int64 {
+	return slices.DeleteFunc(slices.Clone(pins), func(app int64) bool { return app == MergeBotApp })
+}
+
 // FirstUnsuccessfulCheck is the first of required, in its order, with no strict success at pr's
 // head. Each App named in BranchRules.CheckApps must have a run of the check that concluded
 // success and that the view does not group failed. An unpinned check succeeds
@@ -86,15 +99,20 @@ const (
 // RunningRequiredChecks is the required checks of required, in its order, whose CI still runs at
 // pr's ChecksHead, and ok, whether every other one passed there (spec R12, "The facts"). Each is
 // judged by R1's producer rules with apps, the Apps the rules take each check from alone
-// (requiredCheckStanding), which omit the window's checks and the bot's (IsMergeOutputCheck) and,
-// in check mode, approvalCheck's own App, which checkApproval judges, as requiredChecksRefusal
-// omits them. ok is false where a required check failed, was cancelled or ended without success,
-// or has no run and no check run that shows its CI runs.
+// (requiredCheckStanding), which omit the window's checks, the bot's own merge-bot and merge-bot
+// pinned to no App (IsMergeOutputCheck, otherAppsMergeBot), and, in check mode, approvalCheck's own
+// App, which checkApproval judges, as requiredChecksRefusal omits them. Merge-bot the rules take
+// from another App is judged by that App's run. ok is false where a required check failed, was
+// cancelled or ended without success, or has no run and no check run that shows its CI runs.
 func RunningRequiredChecks(pr PullRequest, required []string, apps map[string][]int64, approvalCheck ApprovalCheck) ([]RunningCheck, bool) {
 	var running []RunningCheck
 	for _, name := range required {
 		pins := apps[name]
 		switch {
+		case name == checknames.MergeBotCheck:
+			if pins = otherAppsMergeBot(pins); len(pins) == 0 {
+				continue
+			}
 		case IsMergeOutputCheck(name):
 			continue
 		case approvalCheck.Name != "" && name == approvalCheck.Name:
@@ -181,9 +199,12 @@ func unpinnedStanding(pr PullRequest, name string) (checkStanding, string) {
 			continue
 		}
 		counted = true
-		switch status.State {
-		case "success":
-		case "pending":
+		// A commit status's state is success, pending, failure or error: the conclusion table
+		// classes them as it classes the conclusions of the same words, and error, a word it does
+		// not name, as a fail.
+		switch cievidence.Conclusion(status.State).Class() {
+		case cievidence.ClassPass:
+		case cievidence.ClassNotCompleted:
 			runs = true
 		default:
 			return checkEnded, ""
@@ -217,14 +238,20 @@ func evidenceRun(runs []CheckRun, from func(CheckRun) bool) string {
 // RequiredCheckStarted is whether runs and statuses, a head's check runs and commit statuses, hold
 // the head's first required-check start (spec R12, "The limit"): a run or a status of a check of
 // required that counts by R1's producer rules with apps (requiredCheckStanding), or a check run that
-// counts as evidence for one (evidenceRun). The window's checks and the bot's are no required
-// check here (IsMergeOutputCheck).
+// counts as evidence for one (evidenceRun). The window's checks, the bot's own merge-bot and
+// merge-bot pinned to no App are no required check here (IsMergeOutputCheck, otherAppsMergeBot);
+// merge-bot the rules take from another App is, by that App's runs.
 func RequiredCheckStarted(runs []CheckRun, statuses []CommitStatus, required []string, apps map[string][]int64) bool {
 	for _, name := range required {
-		if IsMergeOutputCheck(name) {
+		pins := apps[name]
+		switch {
+		case name == checknames.MergeBotCheck:
+			if pins = otherAppsMergeBot(pins); len(pins) == 0 {
+				continue
+			}
+		case IsMergeOutputCheck(name):
 			continue
 		}
-		pins := apps[name]
 		from := func(CheckRun) bool { return true }
 		if len(pins) == 0 {
 			if slices.ContainsFunc(runs, func(r CheckRun) bool { return r.Name == name }) ||

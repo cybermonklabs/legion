@@ -236,6 +236,8 @@ func (g *GateReader) contentsToken(ctx context.Context, owner, name, repo string
 // holder passes. A failure standing for the check at head (no, fail; results_pass_stands.go) is no
 // part of it, nor is a run that failed, whose `ci` case is its conclusion, nor any check of a head
 // that is not the stored open head. Failing still names each, and Ready still fails it.
+// NotCompletedRuns names the ci_check of each, once, where its ci_repo names no other repository:
+// the GitHub check whose run at head it waits for, the public evidence a held line names.
 func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known bool) mergebot.IssueResults {
 	results := mergebot.IssueResults{Read: true}
 	interim := !slices.ContainsFunc(atHead, namesBranches)
@@ -255,6 +257,9 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 			results.Failing = append(results.Failing, check.BlockID)
 			if answer == model.PassStandsNo && reason == model.PassStandsReasonNoResult && check.CI != nil && check.CI.Case == ciCaseNotCompleted {
 				results.NotCompleted = append(results.NotCompleted, check.BlockID)
+				if check.CIRepo == "" && check.CICheck != "" && !slices.Contains(results.NotCompletedRuns, check.CICheck) {
+					results.NotCompletedRuns = append(results.NotCompletedRuns, check.CICheck)
+				}
 			}
 			_, readable := checkapply.RepoScope(check.CIRepo)
 			if !readable {

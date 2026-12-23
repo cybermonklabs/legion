@@ -239,7 +239,8 @@ func TestMergeWindowQueueCapsRender(t *testing.T) {
 // names a limit: each repository's `owner/name=<limit>`, in the order of their names, joined by
 // commas. Each repository is one of mergeWindowRepos, compared as Dispatch compares them, without
 // case, named once, and each limit is a Go duration of at least 1m; anything else is refused, as
-// Dispatch would refuse to start on it.
+// Dispatch would refuse to start on it, and a refused limit is named by its repository, never by
+// its value.
 func TestMergeWindowRunningHolderLimitsRender(t *testing.T) {
 	t.Parallel()
 	const variable = "DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS"
@@ -262,7 +263,7 @@ func TestMergeWindowRunningHolderLimitsRender(t *testing.T) {
 		},
 		{
 			name: "a limit under a minute", repos: []string{"owner-a/repo-a"}, limits: map[string]string{"owner-a/repo-a": "30s"},
-			wantError: `mergeWindowRunningHolderLimits["owner-a/repo-a"] "30s" must be a Go duration of at least 1m`,
+			wantError: `mergeWindowRunningHolderLimits["owner-a/repo-a"] must be a Go duration of at least 1m`,
 		},
 		{
 			name: "one repository in two cases", repos: []string{"owner-a/repo-a"}, limits: map[string]string{"owner-a/repo-a": "90m", "Owner-A/Repo-A": "1h"},
@@ -285,6 +286,9 @@ func TestMergeWindowRunningHolderLimitsRender(t *testing.T) {
 			m, _, err := constructDispatch(t, inputs, false)
 			if row.wantError != "" {
 				require.ErrorContains(t, err, row.wantError)
+				for _, limit := range row.limits {
+					require.NotContains(t, err.Error(), `"`+limit+`"`, "the refusal echoes a limit's value")
+				}
 				return
 			}
 			require.NoError(t, err)
