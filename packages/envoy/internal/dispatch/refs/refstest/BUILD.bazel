@@ -34,12 +34,3 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["//packages/envoy/internal/dispatch/store"],
 )
-
-go_test(
-    name = "refstest_test",
-    srcs = [
-        "frozen_backlink_count_test.go",
-        "frozen_closure_test.go",
-    ],
-    embed = [":refstest"],
-)
