@@ -189,7 +189,7 @@ const SCOPE_LABELS: Readonly<Record<DispatchTokenScope, string>> = {
   p0: SET_P0.label,
   person: ACT_AS_YOU.label,
   read: READ_ONLY.label,
-  settings: CHANGE_SETTINGS.label,
+  settings: "Settings",
 };
 
 /** The scopes `held` as the token list shows them: one short label each, on one line, in the

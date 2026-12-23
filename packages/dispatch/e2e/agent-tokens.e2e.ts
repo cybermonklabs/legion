@@ -473,6 +473,7 @@ const WRITABLE_SCOPE_LABELS: Readonly<Record<Exclude<DispatchTokenScope, "read">
   "issue-create": "Create issues",
   p0: "Set P0",
   person: "Act as you",
+  settings: "Settings",
 };
 
 /** Every choice of a scope that `dispatch-scope-choices.ts` exports, each with the description
