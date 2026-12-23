@@ -1,13 +1,7 @@
 #!/usr/bin/env bash
 # Decides whether .github/workflows/private-names.yaml's text step applies the deployment's list
-# alone (check-pr-text.sh's list-only mode) to a pull request edit. It writes `list_only=yes`
-# or `list_only=no` to GITHUB_OUTPUT and prints the reason.
 #
-# On a title edit pr-title.yaml's job applies the title rule and rules 1 to 3 of
 # check-private-names.sh, with the copies of pr-title.yaml, check-pr-text.sh,
-# check-private-names.sh and gh-read.sh in the pull request's merge commit. The list alone is
-# enough only where the edit changes no base, those copies are main's and that job runs:
-#   * the edit changes the title and not the base: an edit that also changes the base
 #     runs every rule, since it moves the base, and the comparison with main below establishes the
 #     companion's copies only when the base is main;
 #   * the pull request's base is main, the event's default branch (main where the event names
