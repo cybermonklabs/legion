@@ -1,5 +1,6 @@
 import Engine.Proofs.R12a2.CloseCleanup
 import Engine.Proofs.R12a2.CloseReceiptTail
+import Engine.Proofs.R12a2.SettledTail
 import Engine.Proofs.R12a2.ReadyFork
 
 namespace Engine.V7.Contracts.Proofs.R12a2
@@ -643,6 +644,382 @@ noncomputable def undeliveredReplyPrefix (merge : OpaqueMerge.State) (outside wr
   CloseReceiptTail.receiptPrefix (deliveredReplies merge outside wrong)
 
 #print axioms undeliveredReplyPrefix
+
+private theorem deliveredCleanIssue (merge : OpaqueMerge.State) (outside wrong : Bool) (i : IssueId) :
+    (world (deliveredClean merge outside wrong)).dispatch.issues i =
+      if i = 0 then some (terminalRow outside wrong) else none := by
+  by_cases same : i = 0
+  · subst i
+    cases outside <;> cases wrong <;> rfl
+  · rw [ite_eq_right same]
+    cases outside <;> cases wrong <;>
+      simp [deliveredClean, deliveredRetired, deliveredStopAnswer, deliveredCloseAnswer,
+        CloseCleanup.released, CloseCleanup.retired, afterStop, afterWrongClose, afterDenial,
+        World.stopFamily, TimedFleet.State.afterBase, Fleet.State.applyTerminal,
+        NativeTiming.retireOlder, withIssue, after, put, same]
+
+private theorem deliveredNoCandidate (merge : OpaqueMerge.State) (outside wrong : Bool) (i : IssueId)
+    (row : Issue) (route : Admission.Route) :
+    ¬ (fleet (deliveredClean merge outside wrong)).admission.candidate i row route := by
+  rintro ⟨⟨found, _, _⟩, launch, _⟩
+  change (world (deliveredClean merge outside wrong)).dispatch.issues i = some row at found
+  rw [deliveredCleanIssue] at found
+  by_cases same : i = 0
+  · subst i
+    have fixed : terminalRow outside wrong = row := Option.some.inj found
+    subst row
+    cases route with
+    | needsGrant => cases outside <;> cases wrong <;> cases launch
+    | alreadyWorking => rcases launch with h | h | h | h <;> cases outside <;> cases wrong <;> cases h
+  · rw [ite_eq_right same] at found
+    cases found
+
+private theorem deliveredGrantRows (merge : OpaqueMerge.State) (outside wrong : Bool) (id : Nat) :
+    (fleet (deliveredClean merge outside wrong)).grants id =
+      put (fun _ : Nat => none) 3 (some CloseCleanup.reservation) id ∧
+    (fleet (deliveredClean merge outside wrong)).grantReplies id =
+      put (fun _ : Nat => none) 3 (some (.committed ⟨0, 2⟩)) id := by
+  cases outside <;> cases wrong <;> exact ⟨rfl, rfl⟩
+
+private theorem deliveredTerminalRows (merge : OpaqueMerge.State) (outside wrong : Bool) (id : Nat) :
+    (fleet (deliveredClean merge outside wrong)).finalRequests id =
+      put (put (fun _ : Nat => none) 2 (some close.payload)) 8 (some stop) id ∧
+    (fleet (deliveredClean merge outside wrong)).finalReplies id =
+      put (put (fun _ : Nat => none) 2 (some (if wrong then .committed else .refused)))
+        8 (some (if wrong then .refused else .committed)) id := by
+  cases outside <;> cases wrong <;> exact ⟨rfl, rfl⟩
+
+private theorem deliveredMailSettled (merge : OpaqueMerge.State) (outside wrong : Bool) (req : RequestRef)
+    (durable : DurableReply (deliveredClean merge outside wrong) req ≠ none) :
+    (CloseReceiptTail.done (deliveredReplies merge outside wrong)).reply req ≠ none := by
+  let replies := deliveredReplies merge outside wrong
+  cases req with
+  | work id => cases outside <;> cases wrong <;> exact (durable rfl).elim
+  | parent k => cases outside <;> cases wrong <;> exact (durable rfl).elim
+  | grant id =>
+    by_cases same : id = 3
+    · subst id
+      rw [CloseReceiptTail.donePreservesGrant replies]
+      intro impossible
+      cases impossible
+    · change ((fleet (deliveredClean merge outside wrong)).grantReplies id).map ReplyPayload.grant ≠ none at durable
+      rw [(deliveredGrantRows merge outside wrong id).2] at durable
+      exact (durable (by simp [put, same])).elim
+  | terminal id =>
+    by_cases atClose : id = 2
+    · subst id
+      rw [CloseReceiptTail.doneRecordsClose replies]
+      intro impossible
+      cases impossible
+    · by_cases atStop : id = 8
+      · subst id
+        rw [CloseReceiptTail.doneRecordsStop replies]
+        intro impossible
+        cases impossible
+      · change ((fleet (deliveredClean merge outside wrong)).finalReplies id).map ReplyPayload.terminal ≠ none at durable
+        rw [(deliveredTerminalRows merge outside wrong id).2] at durable
+        exact (durable (by simp [put, atClose, atStop])).elim
+
+private theorem deliveredTrainSettled (merge : OpaqueMerge.State) (outside wrong : Bool) (id : NativeFinalization.DeliveryKey) :
+    let train := (deliveredClean merge outside wrong).native.finalization
+    (∀ result, train.outcomes id = some result → train.recorded id ≠ none) ∧
+    (∀ result, train.recorded id = some result → train.published id ≠ none) := by
+  cases outside
+  · cases wrong <;> exact ⟨fun _ impossible => by cases impossible, fun _ impossible => by cases impossible⟩
+  · cases wrong <;>
+      change (∀ result, put (fun _ => none) key (some .landedOutsideProtected) id = some result →
+          put (fun _ => none) key (some .landedOutsideProtected) id ≠ none) ∧
+        (∀ result, put (fun _ => none) key (some .landedOutsideProtected) id = some result →
+          put (fun _ => none) key (some .landedOutsideProtected) id ≠ none) <;>
+      exact ⟨fun _ found absent => by rw [absent] at found; cases found,
+        fun _ found absent => by rw [absent] at found; cases found⟩
+
+private theorem deliveredCleared (merge : OpaqueMerge.State) (outside wrong : Bool) :
+    SettledTail.Settled (deliveredClean merge outside wrong) (CloseReceiptTail.done (deliveredReplies merge outside wrong)) := by
+  refine {
+    unattached := ?_, ungapped := ?_, untracked := ?_, unbuffered := ?_, unqueued := ?_
+    noReleaseActor := ?_, ready := ⟨0, ?_⟩, attemptsEnded := ?_
+    noCandidates := deliveredNoCandidate merge outside wrong
+    noSlots := ?_, noEligibleAge := ?_, noRetry := ?_, noPersonWait := ?_
+    noAskIntent := ?_, noReport := ?_, noWorkChoice := ?_, noWorkRequests := ?_
+    noParentPending := ?_, noParentOwed := ?_, noParentChoice := ?_, noParentDecision := ?_
+    noWorkerFailure := ?_, noWorkerDue := ?_
+    finalizationRecorded := fun id => (deliveredTrainSettled merge outside wrong id).1
+    finalizationPublished := fun id => (deliveredTrainSettled merge outside wrong id).2
+    drainUp := ?_, grantAnswered := ?_, terminalAnswered := ?_
+    mailReceived := deliveredMailSettled merge outside wrong
+    mailNotOffered := CloseReceiptTail.doneClearsOffers _
+    mailNotExpired := CloseReceiptTail.doneClearsExpirations _ }
+  all_goals try (cases outside <;> cases wrong <;> rfl)
+  all_goals try (intro k; cases outside <;> cases wrong <;> rfl)
+  all_goals try (intro k since; cases outside <;> cases wrong <;> rfl)
+  · intro id a found
+    by_cases same : id = 3
+    · subst id
+      cases outside <;> cases wrong <;>
+        have eq : some { CloseCleanup.architect with phase := .ended } = some a := found <;>
+        exact congrArg Attempt.phase (Option.some.inj eq).symm
+    · cases outside <;> cases wrong <;>
+        change put (put (put (fun _ : SessionId => none) 3 (some _)) 3 (some CloseCleanup.architect))
+          3 (some { CloseCleanup.architect with phase := .ended }) id = some a at found <;>
+        simp [put, same] at found
+  · intro i
+    have noneRecorded : (deliveredClean merge outside wrong).native.drain.control i = none := by
+      cases outside <;> cases wrong <;> rfl
+    unfold NativeDrain.State.ledger
+    rw [noneRecorded]
+    cases row : (NativeDrain.world (deliveredClean merge outside wrong).fleet).dispatch.issues i <;>
+      first | (intro impossible; cases impossible) | (rw [row]; intro impossible; cases impossible)
+  · intro id reservation read absent
+    obtain ⟨requests, replies⟩ := deliveredGrantRows merge outside wrong id
+    rw [requests] at read
+    rw [replies] at absent
+    by_cases same : id = 3
+    · subst id; cases absent
+    · simp [put, same] at read
+  · intro id req read absent
+    obtain ⟨requests, replies⟩ := deliveredTerminalRows merge outside wrong id
+    rw [requests] at read
+    rw [replies] at absent
+    by_cases atClose : id = 2
+    · subst id; cases wrong <;> cases absent
+    · by_cases atStop : id = 8
+      · subst id; cases wrong <;> cases absent
+      · simp [put, atClose, atStop] at read
+
+noncomputable def undeliveredQuietTail (merge : OpaqueMerge.State) (outside wrong : Bool) : Runner (deliveredPolicy wrong) := by
+  cases wrong
+  · exact SettledTail.quietRun (deliveredCleared merge outside false) .original
+  · exact SettledTail.quietRun (deliveredCleared merge outside true) .undelivered
+
+theorem undeliveredQuietTailFair (merge : OpaqueMerge.State) (outside wrong : Bool) :
+    Temporal (undeliveredQuietTail merge outside wrong) := by
+  cases wrong
+  · exact SettledTail.quietRunTemporal (deliveredCleared merge outside false) .original
+  · exact SettledTail.quietRunTemporal (deliveredCleared merge outside true) .undelivered
+
+#print axioms undeliveredQuietTail
+#print axioms undeliveredQuietTailFair
+
+private theorem deliveryMutantFleet {s t : RuleRunner.State} {part e}
+    (move : RuleRunner.Step Original s part (.fleet e) t)
+    (timing : ∀ f, Original.permitsNativeFleet s e f → closeRules.permitsNativeFleet s e f) :
+    RuleRunner.Step closeRules s part (.fleet e) t := by
+  cases move with
+  | fleet raw mode gap permit parent native drain =>
+    exact .fleet _ (.native (Audit.originalStep raw)) mode gap permit parent (timing _ native) drain
+  | admission raw mode gap permit parent native drain =>
+    exact .admission _ raw mode gap permit parent (timing _ native) drain
+  | parent raw mode gap permit native drain =>
+    exact .parent _ raw mode gap permit (timing _ native) drain
+
+private theorem deliveryGrantEdge (merge : OpaqueMerge.State) (wrong : Bool) (n : Nat) (within : n < 6) :
+    RuleRunner.Step (deliveredPolicy wrong) (grantLaunchState merge n) (grantLaunchOwner n)
+      (grantLaunchEvent n) (grantLaunchState merge (n + 1)) := by
+  have move := grantLaunchStep merge n within
+  cases wrong
+  · exact move
+  · rcases n with _ | _ | _ | _ | _ | _ | n
+    · exact deliveryMutantFleet move (fun _ h => h)
+    · cases move
+      exact .eligibility _ _ (by assumption) (.native (Audit.originalStep (by assumption)))
+        (by assumption) (by assumption) (by assumption) (by assumption)
+    · exact deliveryMutantFleet move (fun _ h => h)
+    · exact deliveryMutantFleet move (fun _ h => h)
+    · exact deliveryMutantFleet move (fun _ h => h)
+    · apply deliveryMutantFleet move
+      intro f allowed
+      have cfg : (grantLaunchState merge 5).native.limits = some {} := rfl
+      simp only [Rules.permitsNativeFleet, cfg] at allowed ⊢
+      refine ⟨allowed.1, allowed.2.1, ?_⟩
+      intro attempt found
+      exact ⟨.inl (by
+        have same : (⟨close.key, .architect, .pending⟩ : Attempt) = attempt := Option.some.inj found
+        subst attempt
+        exact ⟨active, rfl, rfl, .inl rfl⟩), (allowed.2.2 attempt found).2⟩
+    · omega
+
+private def forkIndex (outside : Bool) : Nat := if outside then 16 else 14
+
+private noncomputable def deliveryTape (merge : OpaqueMerge.State) (outside wrong : Bool) (n : Nat) : RuleRunner.State :=
+  if n ≤ 6 then grantLaunchState merge n else
+  match n with
+  | 7 => configuredReadyBuffer merge
+  | 8 => accepted merge
+  | 9 => based merge
+  | 10 => check merge
+  | 11 => chose merge
+  | _ =>
+    if outside && n < 15 then
+      match n with
+      | 12 => outsideResult merge
+      | 13 => outsideRecorded merge
+      | _ => outsidePublished merge
+    else
+      match n - (forkIndex outside - 2) with
+      | 0 => beforeClose merge outside
+      | 1 => submitted merge outside
+      | 2 => submittedBoth merge outside
+      | 3 => deliveredCloseAnswer merge outside wrong
+      | 4 => deliveredStopAnswer merge outside wrong
+      | 5 => deliveredRetired merge outside wrong
+      | _ => deliveredClean merge outside wrong
+
+private def deliveryTapeEvent (outside : Bool) (n : Nat) : RuleRunner.Event :=
+  if n < 6 then grantLaunchEvent n else
+  match n with
+  | 6 => .ingress (.ready 3)
+  | 7 => .acceptReady 3
+  | 8 => .fleet basisEvent
+  | 9 => .duties (.check close.key basisCheck (some .holds) 10)
+  | 10 => .trainInput (.select key)
+  | 11 => .trainInput (if outside then .outcome key .landedOutsideProtected else .observeOpen key)
+  | _ =>
+    if outside && n < 14 then
+      if n = 12 then .duties (.finalized key .landedOutsideProtected 11)
+      else .finalization (.publish key .landedOutsideProtected)
+    else
+      match n - (forkIndex outside - 2) with
+      | 0 => .fleet submit
+      | 1 => .fleet stopSubmission
+      | 2 => .fleet answer
+      | 3 => .fleet (.base (.terminal (.answer 8)))
+      | 4 => .retireOlder 3
+      | _ => .fleet CloseCleanup.releaseEvent
+
+private def deliveryTapeOwner (outside : Bool) (n : Nat) : Part :=
+  if n < 6 then grantLaunchOwner n
+  else if n < 8 then .daemon
+  else if n ≤ 11 then if outside && n = 11 then .agent else .dispatch
+  else if n = forkIndex outside - 2 ∨ n = forkIndex outside - 1 then .agent
+  else if n < forkIndex outside + 2 then .dispatch else .daemon
+
+private theorem deliveredBasisEdge (merge : OpaqueMerge.State) (wrong : Bool) :
+    RuleRunner.Step (deliveredPolicy wrong) (accepted merge) .dispatch (.fleet basisEvent) (based merge) := by
+  cases wrong
+  · exact basisStep merge
+  · exact deliveryMutantFleet (basisStep merge) (fun _ h => h)
+
+private theorem deliveredCheckEdge (merge : OpaqueMerge.State) (wrong : Bool) :
+    RuleRunner.Step (deliveredPolicy wrong) (based merge) .dispatch
+      (.duties (.check close.key basisCheck (some .holds) 10)) (check merge) := by
+  cases wrong
+  · exact checkStep merge
+  · have move := checkStep merge
+    cases move
+    exact .duties _ (by assumption) (by assumption) (by assumption)
+
+private theorem deliveredSelectionEdge (merge : OpaqueMerge.State) (wrong : Bool) :
+    RuleRunner.Step (deliveredPolicy wrong) (check merge) .dispatch (.trainInput (.select key)) (chose merge) := by
+  cases wrong <;>
+    exact .trainInput _ (.accept (e := .select key) trivial (.select _ _ key checked rfl (by intro bad; cases bad)))
+      (by intro _ impossible; cases impossible)
+
+private theorem deliveredOpenEdge (merge : OpaqueMerge.State) (wrong : Bool) :
+    RuleRunner.Step (deliveredPolicy wrong) (chose merge) .dispatch (.trainInput (.observeOpen key))
+      (openSeen merge) := by
+  cases wrong <;>
+    exact .trainInput _ (.accept (e := .observeOpen key) trivial (.observeOpen _ _ key selected rfl rfl rfl rfl))
+      (by intro _ impossible; cases impossible)
+
+private theorem deliveredOutsideEdge (merge : OpaqueMerge.State) (wrong : Bool) :
+    RuleRunner.Step (deliveredPolicy wrong) (chose merge) .agent (.trainInput (.outcome key .landedOutsideProtected))
+      (outsideResult merge) := by
+  cases wrong <;>
+    exact .trainInput _ (.accept (e := .outcome key .landedOutsideProtected) trivial (.outcome _ _ key _ rfl))
+      (by intro _ impossible; cases impossible)
+
+private theorem deliveredRecordEdge (merge : OpaqueMerge.State) (wrong : Bool) :
+    RuleRunner.Step (deliveredPolicy wrong) (outsideResult merge) .dispatch
+      (.duties (.finalized key .landedOutsideProtected 11)) (outsideRecorded merge) := by
+  cases wrong <;>
+    exact .duties _ trivial (.finalized _ _ _ _ _ _ selected _ _ rfl (.record _ _ _ _ _ rfl rfl rfl) ⟨rfl, rfl⟩)
+      (by intro _ impossible; cases impossible)
+
+private theorem deliveredPublishEdge (merge : OpaqueMerge.State) (wrong : Bool) :
+    RuleRunner.Step (deliveredPolicy wrong) (outsideRecorded merge) .dispatch
+      (.finalization (.publish key .landedOutsideProtected)) (outsidePublished merge) := by
+  cases wrong <;> exact .finalization _ trivial (.publish _ _ _ _ rfl rfl) (by intro _ absent; cases absent)
+
+private theorem deliveredSubmitEdge (merge : OpaqueMerge.State) (outside wrong : Bool) :
+    RuleRunner.Step (deliveredPolicy wrong) (beforeClose merge outside) .agent (.fleet submit)
+      (submitted merge outside) := by
+  cases wrong
+  · exact submitStep merge outside
+  · exact deliveryMutantFleet (submitStep merge outside) (fun _ h => h)
+
+private theorem deliveredSubmitStopEdge (merge : OpaqueMerge.State) (outside wrong : Bool) :
+    RuleRunner.Step (deliveredPolicy wrong) (submitted merge outside) .agent (.fleet stopSubmission)
+      (submittedBoth merge outside) := by
+  cases wrong
+  · exact submitStop merge outside
+  · exact deliveryMutantFleet (submitStop merge outside) (fun _ h => h)
+
+private theorem deliveryLocal {rules : Rules} {s t : RuleRunner.State} {part e}
+    (step : RuleRunner.Step rules s part e t) (quiet : s.native.pendingInput = none) :
+    ComposedStep rules s {} part e none t {} :=
+  ⟨step, rfl, .inr (.inl (by simp [Rules.allowsNormal, quiet]))⟩
+
+private theorem deliveryTapeStep (merge : OpaqueMerge.State) (outside wrong : Bool) (n : Nat)
+    (within : n < forkIndex outside + 4) :
+    ComposedStep (deliveredPolicy wrong) (deliveryTape merge outside wrong n) {} (deliveryTapeOwner outside n)
+      (deliveryTapeEvent outside n) none (deliveryTape merge outside wrong (n + 1)) {} := by
+  by_cases boot : n < 6
+  · have h : n ≤ 6 := by omega
+    have j : n + 1 ≤ 6 := by omega
+    have quiet : (grantLaunchState merge n).native.pendingInput = none := by
+      rcases n with _ | _ | _ | _ | _ | _ | n <;> first | rfl | omega
+    simpa only [deliveryTape, deliveryTapeEvent, deliveryTapeOwner, h, j, boot, ite_true] using
+      deliveryLocal (deliveryGrantEdge merge wrong n boot) quiet
+  have bound : n < 20 := by cases outside <;> simp [forkIndex] at within <;> omega
+  have phases : n = 6 ∨ n = 7 ∨ n = 8 ∨ n = 9 ∨ n = 10 ∨ n = 11 ∨ n = 12 ∨
+      n = 13 ∨ n = 14 ∨ n = 15 ∨ n = 16 ∨ n = 17 ∨ n = 18 ∨ n = 19 := by omega
+  rcases phases with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  · exact deliveryLocal (configuredReadyIngress merge _) rfl
+  · exact ⟨configuredReadyHandler merge _ (by cases wrong <;> rfl), rfl, .inr (.inr ⟨_, rfl, .inl rfl⟩)⟩
+  · exact deliveryLocal (deliveredBasisEdge merge wrong) rfl
+  · exact deliveryLocal (deliveredCheckEdge merge wrong) rfl
+  · exact deliveryLocal (deliveredSelectionEdge merge wrong) rfl
+  · cases outside
+    · exact deliveryLocal (deliveredOpenEdge merge wrong) rfl
+    · exact deliveryLocal (deliveredOutsideEdge merge wrong) rfl
+  · cases outside
+    · exact deliveryLocal (deliveredSubmitEdge merge false wrong) rfl
+    · exact deliveryLocal (deliveredRecordEdge merge wrong) rfl
+  · cases outside
+    · exact deliveryLocal (deliveredSubmitStopEdge merge false wrong) rfl
+    · exact deliveryLocal (deliveredPublishEdge merge wrong) rfl
+  · cases outside
+    · exact deliveryLocal (deliveredCloseStep merge false wrong) rfl
+    · exact deliveryLocal (deliveredSubmitEdge merge true wrong) rfl
+  · cases outside
+    · exact deliveryLocal (deliveredStopStep merge false wrong) (by cases wrong <;> rfl)
+    · exact deliveryLocal (deliveredSubmitStopEdge merge true wrong) rfl
+  · cases outside
+    · exact deliveryLocal (deliveredRetireRelease merge false wrong).1 (by cases wrong <;> rfl)
+    · exact deliveryLocal (deliveredCloseStep merge true wrong) rfl
+  · cases outside
+    · exact deliveryLocal (deliveredRetireRelease merge false wrong).2 (by cases wrong <;> rfl)
+    · exact deliveryLocal (deliveredStopStep merge true wrong) (by cases wrong <;> rfl)
+  · cases outside
+    · simp [forkIndex] at within
+    · exact deliveryLocal (deliveredRetireRelease merge true wrong).1 (by cases wrong <;> rfl)
+  · cases outside
+    · simp [forkIndex] at within
+    · exact deliveryLocal (deliveredRetireRelease merge true wrong).2 (by cases wrong <;> rfl)
+
+/-- The two policies share the same real delivery observations and authored
+terminal requests. The tape stops just before the three reply exchanges. -/
+noncomputable def undeliveredEnginePrefix (merge : OpaqueMerge.State) (outside wrong : Bool) :
+    FairContinuation.Prefix (deliveredPolicy wrong) (forkIndex outside + 4) where
+  state := deliveryTape merge outside wrong
+  sender _ := {}
+  owner := deliveryTapeOwner outside
+  event := deliveryTapeEvent outside
+  senderEvent _ := none
+  valid := deliveryTapeStep merge outside wrong
+
+#print axioms undeliveredEnginePrefix
 
 #print axioms configuredUndeliveredClearsBothSlots
 
