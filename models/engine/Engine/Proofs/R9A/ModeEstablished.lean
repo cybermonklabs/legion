@@ -32,11 +32,11 @@ private theorem newIssueEstablishesMode {s t : RuleRunner.State} {p e i} {row : 
       subst issue
       exact observes
     exact (RuleRunner.Step.mode s move bound observes drain duties).preservesModeAttachment.2 known
-  case workerClock =>
-    cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;>
-      simp only [RuleRunner.Rules.afterWorkerClock] at notSame <;> exact (notSame rfl).elim
-  case workerDueSource =>
-    cases ‹WorkerDueSource.Step _ _ _ _ _ _ _› <;> exact (notSame rfl).elim
+  all_goals
+    first
+    | cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;>
+        simp only [RuleRunner.Rules.afterWorkerClock] at notSame <;> exact (notSame rfl).elim
+    | cases ‹WorkerDueSource.Step _ _ _ _ _ _ _› <;> exact (notSame rfl).elim
 
 /-- Before creation, an attached runner can tick with no row to observe.
 Once any issue exists, a real non-tick edge has established attachment

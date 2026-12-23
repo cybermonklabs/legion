@@ -77,8 +77,8 @@ private theorem moveCurrent {s t : World} {p e} (move : Move s p e t) :
   case resume =>
     expose_names
     exact editRow found (fun live _ => by simp [Issue.active, stopped] at live)
-  case reparent => exact editedStatus (by assumption) rfl
-  case recordBasis => exact editedStatus (by assumption) rfl
+  case reparent => expose_names; exact editedStatus found rfl
+  case recordBasis => expose_names; exact editedStatus existing rfl
   case close =>
     expose_names
     refine editRow current (fun _ impossible => ?_)
@@ -88,7 +88,7 @@ private theorem moveCurrent {s t : World} {p e} (move : Move s p e t) :
     expose_names
     have scope : key.issue = i := congrArg EscalationKey.issue epoch
     exact stopRows s key x actor (by simpa only [scope] using current)
-  case fenceMode => exact editedStatus (by assumption) rfl
+  case fenceMode => expose_names; exact editedStatus found rfl
 
 private theorem admissionAnswerCurrent (s : Admission.State) (r : Admission.Reservation) :
     CurrentRows s.world.dispatch.issues (s.answer r).2.dispatch.issues := by
@@ -107,7 +107,7 @@ private theorem fleetCurrent {s t : Fleet.State} {p e} (move : Fleet.Step s p e 
   case engine => exact moveCurrent (Engine.V7.projectsWorldStep (by assumption))
   case admission =>
     cases ‹Admission.Step _ _ _ _› <;> try exact sameRows _
-    case answer => exact admissionAnswerCurrent _ _
+    case answer => expose_names; exact admissionAnswerCurrent s.admission r
     case stopWaiting => exact stopRows _ _ _ _ (by assumption)
     case worldEvent => exact moveCurrent (by assumption)
     case external => contradiction
