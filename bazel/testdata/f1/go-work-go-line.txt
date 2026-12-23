@@ -382,7 +382,6 @@
 # expect: //packages/envoy/internal/shellword:shellword_test
 # expect: //packages/envoy/internal/smoke:smoke_test
 # expect: //packages/envoy/internal/store:store_test
-# expect: //packages/envoy/internal/testcleanup:testcleanup_test
 # expect: //packages/envoy/internal/testnats/cmd/natsd:natsd_test
 # expect: //packages/envoy/internal/testnats/hooktest/skiponly:skiponly_test
 # expect: //packages/envoy/internal/testnats/hooktest:hooktest_test
@@ -1314,7 +1313,6 @@
 //packages/envoy/internal/store:store_test
 //packages/envoy/internal/testbaseline:testbaseline
 //packages/envoy/internal/testcleanup:testcleanup
-//packages/envoy/internal/testcleanup:testcleanup_test
 //packages/envoy/internal/testnats/cmd/calloutd:calloutd
 //packages/envoy/internal/testnats/cmd/calloutd:calloutd_lib
 //packages/envoy/internal/testnats/cmd/natsd:natsd
