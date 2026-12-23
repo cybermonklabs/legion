@@ -5,8 +5,6 @@ import (
 	"slices"
 )
 
-// StagingPullFact carries current observed state and the recorded row version
-// against which a retirement must still be valid. Empty Version means no row.
 type StagingPullFact struct {
 	Number  int
 	State   PullRequestState
@@ -16,7 +14,6 @@ type StagingPullFact struct {
 
 type StagingPullReader func(context.Context, int) (StagingPullFact, error)
 
-// StagingHalfObsolete is whether every member has a known fact that shows it closed, merged or moved.
 func StagingHalfObsolete(members []Member, facts []StagingPullFact) bool {
 	if len(members) == 0 {
 		return false
@@ -34,8 +31,6 @@ func StagingHalfObsolete(members []Member, facts []StagingPullFact) bool {
 	return true
 }
 
-// The retirement and beyond-size paths share fresh answers within this step,
-// without treating a cached recorded row as the mandatory beyond-size read.
 func (b *Bot) stagingHalfPullReaders(repo string, budget *outcomeState) (StagingPullReader, StagingPullReader) {
 	type answer struct {
 		fact  StagingPullFact

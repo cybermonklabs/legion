@@ -15,15 +15,16 @@ go_library(
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/secrets",
         "//packages/envoy/internal/redirects",
+        "@com_github_google_uuid//:uuid",
         "@org_golang_x_oauth2//:oauth2",
     ],
 )
 
 go_test(
     name = "podperson_test",
+    size = "small",
     srcs = [
         "apiserver_test.go",
-        "audience_fixture_test.go",
         "podperson_test.go",
         "snapshot_identity_test.go",
     ],
@@ -31,7 +32,6 @@ go_test(
         ":podperson",
         "//packages/envoy/internal/cipher/groups/groupstest",
         "//packages/envoy/internal/cipher/identity",
-        "//packages/envoy/internal/cipher/podperson/podpersontest",
         "@org_golang_x_oauth2//:oauth2",
     ],
 )
