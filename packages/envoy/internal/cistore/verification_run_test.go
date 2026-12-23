@@ -824,6 +824,59 @@ func TestANewerTimeOfAMarkedVerificationRunRepublishes(t *testing.T) {
 	}
 }
 
+func TestAnUndatedMarkedFailureReplacesADatedPass(t *testing.T) {
+	for _, location := range []string{"primary", "secondary"} {
+		t.Run(location, func(t *testing.T) {
+			h := claimVerificationHead(t, WithVerificationApps([]string{windowApp, foreignApp}))
+			run := verificationObservation(3, "completed", "success", "2026-11-22T00:10:00Z", windowApp)
+			h.observe(t, run)
+			runs := []contracts.CIObservation{h.ciOK, h.window, run}
+			if location == "secondary" {
+				other := verificationObservation(9, "completed", "success", "2026-11-22T00:20:00Z", foreignApp)
+				h.observe(t, other)
+				runs = append(runs, other)
+			}
+			h.answer(t, h.request, runs...)
+			h.pass()
+			if h.pub.count() != 1 {
+				t.Fatalf("settlements = %d, want the first verified settlement", h.pub.count())
+			}
+			before, revision := recordRunsStored(t, h.s)
+			next := run
+			next.ObservedAt, next.Conclusion = "", "neutral"
+			if err := h.s.Record(t.Context(), next); err != nil {
+				t.Fatal(err)
+			}
+			if _, written := recordRunsStored(t, h.s); written != revision {
+				t.Fatalf("undated pass-equivalent observation rewrote the dated pass")
+			}
+			next.Conclusion = "failure"
+			if err := h.s.Record(t.Context(), next); err != nil {
+				t.Fatal(err)
+			}
+			after, _ := recordRunsStored(t, h.s)
+			got := after.Checks[verificationName].appRun()
+			if location == "secondary" {
+				got = after.ChecksByApp[verificationName][windowApp]
+			}
+			if got.CheckRunID != 3 || !got.Verification || got.Conclusion != "failure" || got.ObservedAt != "" ||
+				after.Generation <= before.Generation || after.SettledEmitted || after.SettledHash != before.SettledHash {
+				t.Fatalf("undated marked failure was not retained on the verified snapshot: run=%+v, generation=%d", got, after.Generation)
+			}
+			waitHeadCached(t, func(st State) bool { return st.Generation == after.Generation }, h.s)
+			h.pass()
+			summary := h.settlement(t)
+			want := CheckRunRef{Name: verificationName, ID: 3, AppID: 5341305, Conclusion: "failure"}
+			if h.pub.count() != 2 || !slices.Contains(append(summary.CheckRuns, summary.CheckRunsByApp...), want) {
+				t.Fatalf("want a second settlement with the undated failure, got %d: %+v", h.pub.count(), summary)
+			}
+			if rev, requested := heldRequest(t, h.s); requested {
+				t.Fatalf("wrote a second verification request at revision %d", rev)
+			}
+		})
+	}
+}
+
 func TestASecondaryMarkedVerificationRunRepublishesWithoutAnotherRequest(t *testing.T) {
 	for _, timing := range []string{"after_settlement", "during_publication"} {
 		t.Run(timing, func(t *testing.T) {
