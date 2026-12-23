@@ -20,10 +20,11 @@
  *  bearer registers, and the machine it is answered is one the fake derives from the bearer, which
  *  never holds the bearer's text (registrarOf), so a bearer that changes is another machine. Past
  *  the caller it keeps the broker's order of refusals, its codes, the generation rule, a name's
- *  binding for good to the machine that registered it first, and the retention of 24 hours. An
- *  admitted trade is answered by e2e/fake-broker.ts's tradeAnswer, as any session but a Legion
- *  daemon's is: a pane's trade of a legion-daemon: name is refused here, so no pane's token holds
- *  legion-status. */
+ *  binding for good to the machine that registered it first, and the retention of 24 hours. A body
+ *  outside a route's shape is 400 INVALID_REQUEST in the words the broker's readJSON refuses any
+ *  malformed body in. An admitted trade is answered by e2e/fake-broker.ts's tradeAnswer, as any
+ *  session but a Legion daemon's is: a pane's trade of a legion-daemon: name is refused here, so
+ *  no pane's token holds legion-status. */
 
 import { createHash } from "node:crypto";
 
@@ -46,6 +47,10 @@ const paneSessionRetentionMs = 24 * 60 * 60 * 1000;
 
 /** An RFC 7638 SHA-256 thumbprint as a registrar sends it (the broker's thumbprintShape). */
 const thumbprintShape = /^[A-Za-z0-9_-]{43}$/;
+
+/** The rule a session name is held to (exchange.SessionRule), in the broker's words. */
+const sessionRule =
+  "a session name is printable, carries no whitespace, '*' or '>', and is at most 200 bytes";
 
 /** The one sentence of every invalid_grant a pane's trade gets, so a caller cannot tell an
  *  unregistered session, a released one and another key apart (paneDecision's hint). */
@@ -75,17 +80,33 @@ function rowKey(machine: string, session: string): string {
   return `${machine}\u0000${session}`;
 }
 
-/** Whether a registration may name session and a pane trade under it (exchange.ValidSession and
- *  DaemonNamed): 1 to 200 bytes of printable characters with no white space, '*' or '>', opening
- *  neither a person's pod's prefix nor a Legion daemon's. */
-function paneSessionName(session: string): boolean {
+/** Whether session has the shape of a name a trade could carry, which a registration's body is
+ *  held to (the broker's paneSessionNamed, exchange.SessionRule): 1 to 200 bytes of printable
+ *  characters with no white space, '*' or '>', and not a person's pod's prefix with no pod after
+ *  it. A person's pod's name and a Legion daemon's have that shape too: the registration refuses
+ *  them after the body (reservedSession). */
+function sessionShaped(session: string): boolean {
   return (
+    session !== personPodSessionPrefix &&
     new TextEncoder().encode(session).length <= 200 &&
     /^[\p{L}\p{M}\p{N}\p{P}\p{S}]+$/u.test(session) &&
-    !/[*>]/.test(session) &&
-    !session.startsWith(personPodSessionPrefix) &&
-    !session.startsWith(legionDaemonSessionPrefix)
+    !/[*>]/.test(session)
   );
+}
+
+/** Whether session is another caller's own, which no pane registers or trades under: a person's
+ *  pod's or a Legion daemon's (exchange.PersonPodNamed and DaemonNamed). The fake holds no
+ *  exchange entry, so no session a machine's own entry fixes is among them. */
+function reservedSession(session: string): boolean {
+  return (
+    session.startsWith(personPodSessionPrefix) || session.startsWith(legionDaemonSessionPrefix)
+  );
+}
+
+/** A body outside a route's shape, refused 400 INVALID_REQUEST as the broker's readJSON refuses
+ *  any malformed body, why after its words. */
+function invalidBody(why: string): Response {
+  return brokerError(400, "INVALID_REQUEST", `body must be one valid JSON object: ${why}`);
 }
 
 /** The machine a pane route's caller is, or the refusal of it (paneMachine): a bearer and a token
@@ -107,51 +128,50 @@ function registrarOf(request: Request): string | Response {
 
 /** `POST /v1/oauth/exchange/pane-sessions` (registerPaneSession): exactly
  *  `{"session", "thumbprint", "generation"}`, refusing in the broker's order: the caller (401
- *  MACHINE_TOKEN_INVALID); the body (400 INVALID_REQUEST); the thumbprint, required (400
- *  THUMBPRINT_INVALID); the generation (400 GENERATION_INVALID); the session (400
- *  SESSION_INVALID); and the name's binding (409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR). A write
- *  of a lower generation than the live, unreleased row's changes nothing; every other sets the row
- *  whole and clears its release. The answer is the row as it stands after the write, beside the
- *  machine. */
+ *  MACHINE_TOKEN_INVALID); the body, 400 INVALID_REQUEST for any body outside the route's shape:
+ *  an unknown member, a member of another type, no session or one no trade could carry
+ *  (sessionShaped), no thumbprint or one that is not 43 base64url characters, or a negative
+ *  generation; the session, 400 SESSION_INVALID for another caller's own (reservedSession); and
+ *  the name's binding (409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR). An absent or null generation
+ *  is 0. A write of a lower generation than the live, unreleased row's changes nothing; every
+ *  other sets the row whole and clears its release. The answer is the row as it stands after the
+ *  write, beside the machine. */
 export async function registerPaneSession(pane: PaneState, request: Request): Promise<Response> {
   const machine = registrarOf(request);
   if (machine instanceof Response) return machine;
   const body = await strictBody(request, ["session", "thumbprint", "generation"]);
-  // A member that is absent or null is its zero value, as encoding/json reads it into the struct.
+  // A member that is absent or null decodes as encoding/json reads it into the broker's body: a
+  // missing session or thumbprint, and generation 0.
   if (
     body === undefined ||
     !(body.session == null || typeof body.session === "string") ||
     !(body.thumbprint == null || typeof body.thumbprint === "string") ||
     !(body.generation == null || Number.isSafeInteger(body.generation))
   ) {
-    return brokerError(
-      400,
-      "INVALID_REQUEST",
-      "the body is not POST /v1/oauth/exchange/pane-sessions's shape"
-    );
+    return invalidBody("the body is not POST /v1/oauth/exchange/pane-sessions's shape");
   }
   const session = (body.session as string | null | undefined) ?? "";
   const thumbprint = (body.thumbprint as string | null | undefined) ?? "";
   const generation = (body.generation as number | null | undefined) ?? 0;
+  if (!sessionShaped(session)) {
+    return invalidBody(`session is required, and ${sessionRule}`);
+  }
   if (!thumbprintShape.test(thumbprint)) {
-    return brokerError(
-      400,
-      "THUMBPRINT_INVALID",
-      "the thumbprint is required and must be a key's RFC 7638 SHA-256 thumbprint: 43 base64url characters, unpadded"
+    return invalidBody(
+      "thumbprint is required, and is a key's RFC 7638 SHA-256 thumbprint: 43 base64url characters, unpadded"
     );
   }
   if (generation < 0) {
-    return brokerError(
-      400,
-      "GENERATION_INVALID",
-      `the generation must be 0 or more, not ${generation}`
-    );
+    return invalidBody(`generation is 0 or more, not ${generation}`);
   }
-  if (!paneSessionName(session)) {
+  if (reservedSession(session)) {
+    const opens = session.startsWith(personPodSessionPrefix)
+      ? `${personPodSessionPrefix}, which the broker gives a person's pod alone, named for that pod's UID, so no caller states one for itself`
+      : `${legionDaemonSessionPrefix}, which only a Legion daemon's own entry fixes, so no request names one for itself`;
     return brokerError(
       400,
       "SESSION_INVALID",
-      `the registration of ${machine} names the session ${JSON.stringify(session)}, which no pane trades under: a session name is printable, carries no whitespace, '*' or '>', is at most 200 bytes, and opens neither ${personPodSessionPrefix} nor ${legionDaemonSessionPrefix}`
+      `exchange: the request names an unusable session: the registration of ${machine} names a session that opens ${opens}`
     );
   }
   const holder = pane.holders.get(session);
@@ -198,8 +218,9 @@ export async function registerPaneSession(pane: PaneState, request: Request): Pr
 }
 
 /** `POST /v1/oauth/exchange/pane-sessions/release` (releasePaneSession): exactly
- *  `{"session", "generation"}` (400 INVALID_REQUEST otherwise), a generation of 0 or more (400
- *  GENERATION_INVALID). The caller's live registration of the name is released when its
+ *  `{"session", "generation"}`, a generation of 0 or more, 0 when absent or null, and 400
+ *  INVALID_REQUEST for any body outside that shape. Any string is a name: one no registration
+ *  could take matches nothing. The caller's live registration of the name is released when its
  *  generation is at most the one named, and the answer counts it, 1, whether this call or an
  *  earlier one released it; a registration of a higher generation stays live and counts 0.
  *  Nothing is deleted, no expiry moves, and the name stays bound to the caller. */
@@ -212,20 +233,12 @@ export async function releasePaneSession(pane: PaneState, request: Request): Pro
     !(body.session == null || typeof body.session === "string") ||
     !(body.generation == null || Number.isSafeInteger(body.generation))
   ) {
-    return brokerError(
-      400,
-      "INVALID_REQUEST",
-      "the body is not POST /v1/oauth/exchange/pane-sessions/release's shape"
-    );
+    return invalidBody("the body is not POST /v1/oauth/exchange/pane-sessions/release's shape");
   }
   const session = (body.session as string | null | undefined) ?? "";
   const generation = (body.generation as number | null | undefined) ?? 0;
   if (generation < 0) {
-    return brokerError(
-      400,
-      "GENERATION_INVALID",
-      `the generation must be 0 or more, not ${generation}`
-    );
+    return invalidBody(`generation is 0 or more, not ${generation}`);
   }
   const row = pane.rows.get(rowKey(machine, session));
   let released = 0;
@@ -242,39 +255,23 @@ export async function releasePaneSession(pane: PaneState, request: Request): Pro
 /** The refusal of a pane's trade at `POST /v1/oauth/token`, or undefined for a pane's trade the
  *  registrations admit and for a trade that is no pane's, which the caller answers as it answers
  *  any other. key is the public key of the trade's DPoP proof, which the caller has already
- *  required. A trade carrying an actor token, or asking for the read scope, is invalid_request; a
- *  trade naming no machine, a session no registration could name (a Legion daemon's among them),
- *  a session the machine holds no live, unreleased registration of, or one bound to another key,
- *  is invalid_grant, in one sentence for all of them. */
+ *  required. A trade naming no machine, a session no registration could name (a person's pod's
+ *  and a Legion daemon's among them), a session the machine holds no live, unreleased
+ *  registration of, or one bound to another key, is invalid_grant, in one sentence for all of
+ *  them. Nothing else is refused here: the broker narrows a trade that asks for read as it
+ *  narrows every other trade, and handles an actor token beside a pane's trade as beside a pod's,
+ *  and the fake, which narrows no trade and reads no actor token (podTrade neither), answers such
+ *  an admitted trade as any other. */
 export async function paneTradeRefusal(
   pane: PaneState,
   form: URLSearchParams,
   key: JsonWebKey
 ): Promise<Response | undefined> {
   if (form.get("subject_token_type") !== subjectTokenTypePaneSession) return undefined;
-  if ((form.get("actor_token") ?? "") !== "" || (form.get("actor_token_type") ?? "") !== "") {
-    return Response.json(
-      {
-        error: "invalid_request",
-        error_description:
-          "A pane's trade carries no actor token: a pane acts for nobody but its own session.",
-      },
-      { status: 400 }
-    );
-  }
-  if ((form.get("scope") ?? "").split(" ").includes("read")) {
-    return Response.json(
-      {
-        error: "invalid_request",
-        error_description: "A pane's trade is minted whole and cannot trade for 'read'.",
-      },
-      { status: 400 }
-    );
-  }
   const machine = form.get("subject_token") ?? "";
   const session = form.get("session") ?? "";
   const row =
-    machine !== "" && paneSessionName(session)
+    machine !== "" && sessionShaped(session) && !reservedSession(session)
       ? pane.rows.get(rowKey(machine, session))
       : undefined;
   const jkt = await jwkThumbprint(key);
