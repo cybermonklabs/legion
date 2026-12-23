@@ -268,9 +268,6 @@ func (st *stepping) testingWaits(t Task, row Row, entry Run, cause string, move 
 // which stands in for it.
 func (st *stepping) tellTestingBoundOnce(t Task, row Row, entry Run, move testingMove) {
 	told := Told{Kind: ToldTestingBound, Key: testingReportKey(st.s, t, row)}
-	if slices.Contains(st.s.Told, told) {
-		return
-	}
 	st.s.Told = putTold(st.s.Told, told)
 	st.tellTestingWait(t, row, move)
 }
