@@ -38,7 +38,7 @@ var routePostV1IssuesKeyStatusChange = declareRoute(routeDecl{
 		"DISPATCH_PARENT_STATUS_RULE_PROJECTS does not list. A conflicting entry’s status is the value the planned writes " +
 		"would leave. The error text names the visible conflicting issues and " +
 		"their statuses. The planner makes at most " + countInWords(parentLockAttempts, "attempt") + " to lock the affected issues. " +
-		"If every attempt finds that the issues changed, it applies nothing.",
+		"If every attempt finds that the issues changed, it applies nothing." + closeBasisPreviewText + issueCloseChecksText,
 	Handler:          (*server).changeIssueStatus,
 	Replay:           statusChangeReplay,
 	Resumes:          true,
@@ -52,6 +52,7 @@ var routePostV1IssuesKeyStatusChange = declareRoute(routeDecl{
 			{Status: http.StatusConflict, Body: statusChangeConflict{}},
 			{Status: http.StatusConflict, Body: statusChangeRefusal{}},
 			{Status: http.StatusForbidden, Body: statusChangeRefusal{}},
+			{Status: http.StatusServiceUnavailable, Body: statusChangeRefusal{}},
 		},
 	},
 })
