@@ -353,9 +353,8 @@ const parallelProjects = [
   },
 ] satisfies Project[];
 
-// The complete nesting-layout specs in a project of their own, in the default selection so the
-// duplicate-row and no-browser listings still read them; the regular shards name their projects
-// and omit it (e2e/README.md, "The Playwright configuration").
+// The complete nesting-layout specs in a project of their own, in the default selection; the
+// regular shards name their projects and omit it (e2e/README.md, "The Playwright configuration").
 const nestingLayoutProject = {
   name: nestingLayoutProjectName,
   testMatch: nestingLayoutSpecs,
