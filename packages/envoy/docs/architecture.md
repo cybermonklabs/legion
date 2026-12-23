@@ -1369,9 +1369,9 @@ A kept lane's later walk of the send (`walkKeptRole`) writes no second line.
 The outbox's line has the class and caller `dispatch`, and names the event's id, the role route as `role:<role>` and the event's actor (`writeRoleSend`, `eventline.NewOutboxRoleSend`).
 The outbox writes it in `settleEvent`, for each role route the pass settles by itself, whatever the event comes to.
 A route reached, as a forward, a keep, the echo skip of its holder's own event, or the skip of a role name no claim can name, and a forward NATS refused for good are final, since the batch's record keeps them and no later pass sends them again, so their lines are written on every pass that settles them, one that releases the event included.
-A route backed off, and a route the batch dropped because a mention of the comment leaves its copy to that mention (`suppressesCurrentRoute`, `batchEvent.leftToAMention`), have their lines only on a pass that does not release the event.
+A route backed off, a route the batch dropped because a mention of the comment leaves its copy to that mention (`suppressesCurrentRoute`, `batchEvent.leftToAMention`), and, for an event with delivery intents, a route the batch skips because the mention's intent delivered the comment to the holder (`sendState` `skipped`), have their lines only on a pass that does not release the event.
 It also writes it where the batch first holds a role route as a `comment_fallback_copies` row (`holdFallbackCopy`, whose insert wrote the row), so that a held route has its line whatever ends that row.
-A pass that releases the event writes no line for a route backed off or left to a mention, since the pass that settles the event writes them, and no route that waits on a mention or that an earlier event holds back has a line, nor does the fallback pass (`publishFallbackCopies`).
+A pass that releases the event writes no line for a route backed off, left to a mention or skipped for an intent, since the pass that settles the event writes them, and no route that waits on a mention or that an earlier event holds back has a line, nor does the fallback pass (`publishFallbackCopies`).
 A route can have lines from more than one pass, so a count counts each pair of event id and role route once (`docs/queries/role_sends.sql`), and the outbox keeps no state for it.
 
 ### JetStream API errors
