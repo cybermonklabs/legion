@@ -75,13 +75,14 @@ const (
 	RenameTableCloseComments    RenameTable = "close_comments"
 	RenameTableFlowRuns         RenameTable = "flow_runs"
 	RenameTableFlowObservations RenameTable = "flow_merge_observations"
+	RenameTableFlowLegacyRepos  RenameTable = "flow_legacy_repos"
 )
 
 // RenameTables are the tables whose columns hold a repository name, in the order the rename pass
 // writes and logs them.
 var RenameTables = []RenameTable{RenameTableIssues, RenameTablePullRequests, RenameTableClearedPullRequests, RenameTableProductionChecks,
 	RenameTableRepoNotes, RenameTableMergeSnapshot, RenameTablePullRequestLinks, RenameTableOutbox, RenameTableReviewAssignments,
-	RenameTableCloseComments, RenameTableFlowRuns, RenameTableFlowObservations}
+	RenameTableCloseComments, RenameTableFlowRuns, RenameTableFlowObservations, RenameTableFlowLegacyRepos}
 
 // renamedPayloadKinds is each outbox kind whose payload names the repository of its pull request
 // (its key repo, since migration 20261204192929), as the SQL list the rename's reads and writes
@@ -324,6 +325,17 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 		return RenameWrite{}, fmt.Errorf("write %s over %s on the flow merge observations of %s: %w", to, from, issue, err)
 	}
 	written.Rows[RenameTableFlowObservations] = int(tag.RowsAffected())
+
+	var legacy int
+	if err := tx.QueryRow(ctx, `with moved as (
+			delete from flow_legacy_repos where project=(select project from issues where key=$1) and lower(repo)=lower($2)
+			returning project),
+		kept as (
+			insert into flow_legacy_repos (project, repo) select distinct project, $3 from moved on conflict do nothing)
+		select count(*) from moved`, issue, from, to).Scan(&legacy); err != nil {
+		return RenameWrite{}, fmt.Errorf("write %s over %s on the legacy flow repositories of %s: %w", to, from, issue, err)
+	}
+	written.Rows[RenameTableFlowLegacyRepos] = legacy
 
 	for _, write := range []struct {
 		table RenameTable
