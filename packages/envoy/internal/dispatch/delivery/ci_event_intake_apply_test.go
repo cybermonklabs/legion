@@ -152,10 +152,7 @@ func TestAPoisonMessageInABatchIsParkedAndTheOther99Apply(t *testing.T) {
 			if row.keys {
 				poisonKeysTable(t, r, "delivery-50")
 			}
-			var last uint64
-			for i := 1; i <= 100; i++ {
-				last = r.publishDelivery(ciTestKind, fmt.Sprintf("delivery-%d", i), `{}`)
-			}
+			last := r.publishDeliveries(ciTestKind, 100)
 			r.start()
 			r.awaitAckFloor(last)
 			rows := r.rows()
@@ -192,10 +189,7 @@ func TestAMessageThatFailsFiveTimesIsAppliedAloneAndParkedOnAnyError(t *testing.
 		return err
 	}), ciRigOptions{})
 	r.rowsTable()
-	var last uint64
-	for i := 1; i <= 100; i++ {
-		last = r.publishDelivery(ciTestKind, fmt.Sprintf("delivery-%d", i), `{}`)
-	}
+	last := r.publishDeliveries(ciTestKind, 100)
 	r.start()
 	r.awaitAckFloor(last)
 	parked, ok := r.parked(r.streamEpoch(), 7)

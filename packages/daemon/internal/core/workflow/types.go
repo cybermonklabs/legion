@@ -95,8 +95,11 @@ type State struct {
 	OpenRuns        []OpenRun
 	TreeWaits       bool
 	MergeCannotLand bool
-	OpenStep        StepEntry
-	LostWorkers     []LostWorker
+
+	AwaitingPerson bool
+	OwnState       string
+	OpenStep       StepEntry
+	LostWorkers    []LostWorker
 }
 
 type RoleEntry struct {
@@ -116,13 +119,12 @@ type PullRequest struct {
 	Head  string
 	Draft bool
 
-	Repo                string
-	Number              int64
-	Task                string
-	Branch              string
-	MergedIntoIssueBase bool
-	WorkingCopy         string
-	MergeForward        MergeForward
+	Repo         string
+	Number       int64
+	Task         string
+	Branch       string
+	WorkingCopy  string
+	MergeForward MergeForward
 
 	Pushes             []Push
 	MergeState         string
@@ -142,25 +144,24 @@ type PullRequest struct {
 }
 
 type Task struct {
-	ID                      string
-	Line                    []LineStep
-	At                      int64
-	State                   TaskState
-	Pass                    int64
-	OwnersRetro             bool
-	RetroHeldTold           []string
-	Needs                   []string
-	PassedHead              string
-	JoinedHead              string
-	JoinedInputs            []Input
-	JoinAttempt             int64
-	Wait                    string
-	JoinBlocked             bool
-	JoinUnqueued            bool
-	PullState               string
-	PullHead                string
-	PullMergeForward        MergeForward
-	PullMergedIntoIssueBase bool
+	ID               string
+	Line             []LineStep
+	At               int64
+	State            TaskState
+	Pass             int64
+	OwnersRetro      bool
+	RetroHeldTold    []string
+	Needs            []string
+	PassedHead       string
+	JoinedHead       string
+	JoinedInputs     []Input
+	JoinAttempt      int64
+	Wait             string
+	JoinBlocked      bool
+	JoinUnqueued     bool
+	PullState        string
+	PullHead         string
+	PullMergeForward MergeForward
 
 	AgentHeldByChildren bool
 	RetroHeldMovedBack  bool
@@ -276,9 +277,13 @@ const (
 
 	EventAgentAvailable EventKind = "agent_available"
 	EventAwaitAgent     EventKind = "await_agent"
-	EventBackward       EventKind = "backward"
-	EventRetry          EventKind = "retry"
-	EventWorkerLost     EventKind = "worker_lost"
+	// EventSignOff is the owner's sign-off of the task SignOffTask names, "" for none (the engine's
+	// signOff): judged, and refused, as the engine's sign_off route and fact judge it, otherwise the
+	// acceptance's row completes and the settle's sign-off pass runs.
+	EventSignOff    EventKind = "sign_off"
+	EventBackward   EventKind = "backward"
+	EventRetry      EventKind = "retry"
+	EventWorkerLost EventKind = "worker_lost"
 )
 
 type Event struct {
@@ -294,6 +299,8 @@ type Event struct {
 	AgentStart      Owe
 
 	Starting StartPlace
+
+	SignOffTask string
 
 	Backward   Backward
 	Retry      Retry
@@ -392,6 +399,11 @@ func NewSettle(at core.Time) Event {
 
 func NewSettleStartAgain(at core.Time, task string, place, entry int64, role string) Event {
 	return Event{Kind: EventSettleStart, At: at, Starting: StartPlace{Task: task, Place: place, Entry: entry, Role: role}}
+}
+
+// NewSignOff is the owner's sign-off of task, "" where the call names none.
+func NewSignOff(at core.Time, task string) Event {
+	return Event{Kind: EventSignOff, At: at, SignOffTask: task}
 }
 
 func NewBackward(at core.Time, b Backward) Event {
@@ -515,6 +527,7 @@ type Owe struct {
 	Failed        FailedInput
 	Resent        bool
 	FromAgentWait bool
+	Accepted      int64
 	Fresh         bool
 }
 
