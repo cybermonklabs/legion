@@ -406,6 +406,9 @@ parts.sh (sourced by run.sh and make-part.sh): the four Jobs of a frozen head (L
   Jobs of a frozen head" below.
 make-part.sh PART SNAPSHOT BASE HEAD MEASURE INPUTS_FILE RUN_ID [make-job.py option...] > job.json (in
   the issue pod): one of those Jobs, with today's one Job's resources and timing labels.
+climits_report.py --part L-V=DIR ... --part L-C=DIR, or --one DIR (in the issue pod): the one report
+  of c-limits, c-boot-read and c-v1-same over the four Jobs' kept outputs (or today's one Job's); "The
+  four Jobs of a frozen head" below.
 compare_carry.py, compare_physical.py, plan_statements.py, test_carry_proof.py: CompareRule's carry
   proof tools, taken unchanged: the capture comparison and the plan shapes, the physical readings and
   the carry gate, the plan step that writes scan-list.txt, and their tests.
@@ -885,6 +888,14 @@ template phase's evidence names the copy's object, generation, sha256 and lineag
 head report: the control judge's condition c, the control's latency keys against the head report's,
 is SKIP there, and a reader compares L-C's report with L-H's. make-part.sh writes each Job:
   bash make-part.sh L-V "<object> <generation> <sha256>" BASE HEAD MEASURE inputs.txt <run id>
+No Job holds every window now, so climits_report.py joins the four Jobs' kept outputs (each Job's
+phase archives unpacked, its verdicts-NN.txt and its log, in one directory per Job) into one report:
+each Job and the copy it restored (object, generation, sha256, lineage); each check's verdict line and
+the Job that gave it; the base's window (L-B) beside the head's (L-H, its fill window and its 30
+minutes), one line per report row with count, p50, p95, p99 and 5xx; and the control judge's
+condition c over the two Jobs, L-C's control report's latency keys against L-H's head report's, with
+its verdict (KEY-MATCH; the run exits 1 on a FAIL). Over today's one Job (--one) it prints the same
+rows, key match and checks.
 
 The script tests, in the issue pod with no database: tests/test-copy.sh runs the bucket functions,
 the key and Postgres checks, the restore's gates (a damaged object, another copy's bytes under the
@@ -895,6 +906,9 @@ runs the statement log of a pass, the plan step and the plan shapes against a ps
 Postgres would; tests/test-parts.sh runs the part check, run.sh's phase section for each part and for
 today's one Job in a sandbox of stubs (the phases and their order, the control build, a failed gate
 stopping the Job in its template phase), the maker and the control judge with no head report;
+tests/test-report.sh splits a constructed one-Job output into the four Jobs' outputs and requires
+climits_report.py's report of the four to agree with its report of the one, and the key match to
+fail where the control's keys differ from the head's;
 CompareRule's test_carry_proof.py tests its three tools (python3 -m unittest test_carry_proof, from
 this directory); tests/controls.sh breaks each rule in a scratch copy of these scripts and requires
 its cases to fail.

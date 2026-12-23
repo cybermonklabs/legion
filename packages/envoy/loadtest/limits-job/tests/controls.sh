@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# controls.sh [NAME...]: each rule that test-copy.sh, test-capture.sh and test-parts.sh hold, broken in a scratch copy
-# of the Job scripts, and the cases of that rule run against the copy (the test with JOB_DIR): every
+# controls.sh [NAME...]: each rule that test-copy.sh, test-capture.sh, test-parts.sh and
+# test-report.sh hold, broken in a scratch copy of the Job scripts, and the cases of that rule run
+# against the copy (the test with JOB_DIR): every
 # case of a control must fail. Prints CONTROL-OK (each case failed, as it must), CONTROL-MISSED (a
 # case passed with its rule broken) or CONTROL-NOOP (the change matched nothing) per control; exits 1
 # unless every control is CONTROL-OK. NAMEs run those controls alone.
@@ -77,4 +78,8 @@ control gate-before-phases $S run.sh 's/^copy_restore_template$/:/' gate_stops
 control judge-head-skip $S lib.sh 's/if head_path == "-":/if False:/' judge_without_head
 control maker-resources $S make-part.sh 's/--cpu 16/--cpu 8/' maker
 control maker-phases $S make-part.sh 's/LIMITS_PHASES=\${LIMITS_PART_PHASES\[\$part\]}/LIMITS_PHASES=readback/' maker
+R=test-report.sh
+control report-key-match $R climits_report.py 's/for label, diff in (("missing", hk - ck), ("extra", ck - hk)):/for label, diff in ():/' key_mismatch
+control report-base-beside-head $R climits_report.py 's/report(role\["L-B"\], "base-load", "step")/report(role["L-H"], "head-load", "step")/' agree
+control report-names-copy $R climits_report.py "s/ sha256={c\['sha256'\]}//" copies
 exit "$bad"
