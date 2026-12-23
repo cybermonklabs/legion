@@ -114,7 +114,10 @@ private theorem runnerAuthor {s t : RuleRunner.State} {p event}
     cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> simp only [RuleRunner.Rules.afterWorkerClock] <;> exact old
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›; exact old
   case drain =>
-    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first | exact old | exact timedAuthor (by assumption) old
+    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first
+    | exact old
+    | exact timedAuthor (by assumption) old
+    | (cases ‹Option Nat› <;> exact old)
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> first | exact old | exact dutyAuthor (by assumption) old
   case trainInput =>

@@ -62,6 +62,7 @@ private theorem drainKeepsResult {s t f g p event}
   | exact present
   | exact timedKeepsResult (by assumption) id present
   | exact putKeepsSome _ _ _ _ present
+  | (cases ‹Option Nat› <;> exact present)
 
 private theorem observedKeepsResult {s t : TimedFleet.State} {event}
     (move : AdmissionControls.DispatchObservation s event t) (id : Nat) : t.results id = s.results id := by

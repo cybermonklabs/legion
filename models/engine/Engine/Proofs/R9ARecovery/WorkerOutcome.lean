@@ -167,8 +167,6 @@ private theorem workerTimedStep {s t : RuleRunner.State} {p e key id}
     cases ‹NativeDuties.Event› <;> simp [NativeDuties.Event.timedEvent] at seen
     cases ‹NativeDuties.Duty› <;> simp at seen
   case eligibility => simp [RuleRunner.EligibilityVerdict.event] at seen
-  case dropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
-  case gapDropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
 
 private theorem timedWorkerWritesTurn {f g : TimedFleet.State} {p key id}
     (move : TimedFleet.Step f p (.worker key id) g) :

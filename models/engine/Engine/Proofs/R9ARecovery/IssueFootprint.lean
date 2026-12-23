@@ -192,6 +192,7 @@ private theorem drainRetains {s t f g p event} (move : NativeDrain.Step s f p ev
   cases move <;> first
   | exact unchanged rfl
   | exact timedRetains (by assumption)
+  | (cases ‹Option Nat› <;> exact unchanged rfl)
   | (expose_names; exact updated (old := x) found rfl (fun _ => sameShape rfl rfl))
 
 private theorem runnerRetains {s t : RuleRunner.State} {p event}

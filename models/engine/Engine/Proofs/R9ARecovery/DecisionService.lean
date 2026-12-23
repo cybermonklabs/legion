@@ -2,6 +2,8 @@ import Engine.Proofs.R9ARecovery.DecisionEffect
 import Engine.Proofs.R9A.DrainBootService
 import Engine.Proofs.R9A.WorkSubmission
 import Engine.Proofs.Outbox.WorkProgress
+import Engine.Proofs.R9A.DutyClockFrame
+import Engine.Proofs.R9ARecovery.ActionHistory
 
 namespace Engine.V7.Contracts.Proofs.R9ARecovery
 
@@ -313,5 +315,31 @@ theorem queuedNativeDecisionEventuallyRecordsOutcome (r : Runner Original) (boot
   exact ⟨m+1, Nat.le_succ_of_le later, queuedDecisionAnswerRecordsOutcome r m id transport d seen authored saved current native⟩
 
 #print axioms queuedNativeDecisionEventuallyRecordsOutcome
+
+private theorem debtPersists (r : Runner Original) (n m id : Nat) (later : n ≤ m)
+    (owed : OwedRecord) (known : (world (r.state n)).dispatch.obligations id = some owed) :
+    (world (r.state m)).dispatch.obligations id = some owed := by
+  obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
+  clear later
+  induction k with
+  | zero => simpa only [Nat.add_zero] using known
+  | succ k ih => exact R9A.workDeadlineStable r (n+k) id owed ih
+
+/-- Sampling an obligation before its decision, or long after, cannot
+substitute another run key or restart the obligation's clock. -/
+theorem authoredDecisionUsesObservedDebt (r : Runner Original) (boot : Boots r) (n m id : Nat)
+    (owed : OwedRecord) (d : AuthoredDecision) (later : n ≤ m)
+    (known : (world (r.state n)).dispatch.obligations id = some owed)
+    (authored : (world (r.state m)).agents.decisions id = some d) :
+    owed.key = d.key ∧ (world (r.state m)).dispatch.obligations id = some owed := by
+  obtain ⟨born, before, debt, _, _, _, original, key, _⟩ :=
+    storedDecisionHasExactAuthoredDebt r boot m id d authored
+  have debtAtDecision := debtPersists r born m id (Nat.le_of_lt before) debt original
+  have owedAtDecision := debtPersists r n m id later owed known
+  have same := Option.some.inj (debtAtDecision.symm.trans owedAtDecision)
+  subst debt
+  exact ⟨key, owedAtDecision⟩
+
+#print axioms authoredDecisionUsesObservedDebt
 
 end Engine.V7.Contracts.Proofs.R9ARecovery

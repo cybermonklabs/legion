@@ -97,6 +97,7 @@ private theorem nativeKeepsTerminalRows {s t : RuleRunner.State} {p event}
     cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first
     | exact timedKeepsTerminalRows (by assumption) id good
     | exact ⟨good, good⟩
+    | (cases ‹Option Nat› <;> exact ⟨good, good⟩)
   case workerClock =>
     cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> simp only [RuleRunner.Rules.afterWorkerClock] <;> exact ⟨good, good⟩
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›; exact ⟨good, good⟩

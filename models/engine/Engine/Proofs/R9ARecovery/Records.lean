@@ -17,6 +17,7 @@ import Engine.Proofs.R9ARecovery.DecisionAuthority
 import Engine.Proofs.R9ARecovery.ReleaseExit
 import Engine.Proofs.R9ARecovery.PreTicketOutcome
 import Engine.Proofs.R9ARecovery.TransferHistory
+import Engine.Proofs.R9ARecovery.DispositionOrigin
 
 namespace Engine.V7.Contracts.Proofs.R9ARecovery
 
