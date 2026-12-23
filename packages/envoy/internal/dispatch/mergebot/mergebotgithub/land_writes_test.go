@@ -177,8 +177,6 @@ func TestLandWritesSquashMergesPinnedToTheTestedHead(t *testing.T) {
 	for i, body := range bodies {
 		keys := 2
 		if i == 0 {
-			// The squash merge sends its message as commit_message, and no commit_title: GitHub's
-			// title stays the repository's squash setting's.
 			keys = 3
 			if body["commit_message"] != message {
 				t.Fatalf("squash merge body %v, want commit_message %q", body, message)
