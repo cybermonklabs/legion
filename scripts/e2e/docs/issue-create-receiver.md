@@ -1,6 +1,7 @@
 # issue-create-receiver.sh
 
-`bazel test //packages/envoy/cmd/dispatch:issue_create_receiver_test` runs the receiver against the pinned pre-migration producer, the current Dispatch server and broker, and PostgreSQL on loopback. The shell command below also builds and runs the source mutations.
+`bazel test //packages/envoy/cmd/dispatch:issue_create_receiver_test` runs the receiver against the pinned pre-migration producer, the current Dispatch server and broker, and PostgreSQL on loopback.
+The shell command below also builds and runs the source mutations.
 
 This proof runs the real Dispatch server, the real broker and the repository's `dispatch` command.
 The external identity providers are local fixtures, and so are the Kubernetes issuer and the daemon's registration of each pod's session ([the controller pod and the issue pod](#the-controller-pod-and-the-issue-pod)).

@@ -691,13 +691,16 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	// Boot must create step_sign_offs and the owner-plan selection table before installing their fence.
+	// Boot must create step_sign_offs and the owner-plan selection table before installing their
+	// fence, and the fence before shared_return_reports_fence and blocker_merge_reads, whose
+	// triggers call its function.
 	applyMigrationsByHand(t, st, slices.DeleteFunc(slices.Clone(all), func(migration migrations.Migration) bool {
 		return migration.Version == ownerToldMigration || migration.Version == stepRunsMigration ||
 			migration.Version == legacyReviewerRunsMigration || migration.Version == generationBoundsMigration ||
 			migration.Version == signOffTimeMigration || migration.Version == noRoundCountMigration ||
 			migration.Version == ownerPlanSelectionMigration || migration.Version == attestationBlockIdentityStamp ||
-			migration.Version == treeFenceMigration
+			migration.Version == treeFenceMigration || migration.Version == sharedReturnReportsFenceMigration ||
+			migration.Version == blockerMergeReadsMigration
 	}))
 	pool := st.Pool()
 	records := record.NewStore()
