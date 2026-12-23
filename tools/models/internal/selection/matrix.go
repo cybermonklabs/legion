@@ -38,8 +38,6 @@ func Matrix(ctx context.Context, root string, catalog []manifest.Model, o Option
 			legs = append(legs, matrixLeg(m, o.Depth, m.ID, ""))
 			continue
 		}
-		// A leg runs its own stages and reports the checks they decide; one that the --stage filter
-		// leaves no stage is not selected.
 		for _, split := range splits {
 			if !slices.ContainsFunc(split.Stages, func(stage string) bool { return slices.Contains(m.Stages, stage) }) {
 				continue
@@ -53,7 +51,6 @@ func Matrix(ctx context.Context, root string, catalog []manifest.Model, o Option
 	return legs, nil
 }
 
-// matrixLeg is the leg that runs m's selected stages and properties.
 func matrixLeg(m Model, depth, id, name string) Leg {
 	profile := m.Depths[depth]
 	leg := Leg{ID: id, Model: m.ID, Leg: name, Kind: m.Kind, Java: m.NeedsJava(depth), Lean: m.Kind == "lean"}
@@ -65,7 +62,6 @@ func matrixLeg(m Model, depth, id, name string) Leg {
 		leg.Fuzz = leg.Fuzz || fuzz
 		leg.Postgres = leg.Postgres || test.Postgres && (fuzz || slices.Contains(m.Stages, "go-tests"))
 	}
-	// The manifest permits families only at deep. The leg needs Bun only if it runs them.
 	leg.Bun = m.usesPinnedBun && m.RunsFamilies(depth)
 	return leg
 }

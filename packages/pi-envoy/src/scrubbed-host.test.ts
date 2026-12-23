@@ -4,15 +4,11 @@ import { holdSecret } from "@legion/contracts/held-secrets";
 import type { PiApi, RegisteredTool, SessionContext } from "@legion/pi-shared/pi-types";
 import { scrubbedHost, scrubbedLogger } from "./scrubbed-host";
 
-/** A host logger stand-in that records the arguments of each warning it is handed. */
 function recordingLogger() {
   const written: unknown[][] = [];
   return { written, logger: scrubbedLogger({ warn: (...args: unknown[]) => written.push(args) }) };
 }
 
-// The extension's log lines (`envoy: failed to deliver envelope …`, with the error that failed it)
-// go through the scrub of the secrets this process holds: a held value in a line's message or in a
-// field beside it is written as `<withheld>`.
 test("a held value in a log line's message and in its fields is written as <withheld>", () => {
   const held = holdSecret(`dsp_${randomBytes(24).toString("base64url")}`);
   const { written, logger } = recordingLogger();
@@ -27,7 +23,6 @@ test("a held value in a log line's message and in its fields is written as <with
   expect(JSON.stringify(written)).not.toContain(held.slice(4, 18));
 });
 
-// The control of the row above: a line that holds no held value is written as it was.
 test("a log line that holds no held value is written as it was", () => {
   holdSecret(`dsp_${randomBytes(24).toString("base64url")}`);
   const { written, logger } = recordingLogger();
@@ -39,10 +34,6 @@ test("a log line that holds no held value is written as it was", () => {
   ]);
 });
 
-// The host API's wrapper (TNQuality4140's P2 on 2fa6fbf7cf): an event handler's context and a
-// tool's `execute` context are the named parameters of `PiApi`'s `on` and `RegisteredTool`'s
-// `execute`, each scrubbing its notices, and `execute`'s other arguments reach the tool unchanged
-// in their own places. A tool's text parts and its thrown error are scrubbed; an image part is not.
 function host() {
   const notices: string[] = [];
   const handlers: ((event: unknown, context: SessionContext) => unknown)[] = [];
