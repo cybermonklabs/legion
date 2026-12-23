@@ -1,0 +1,35 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "goingrun",
+    srcs = [
+        "frames.go",
+        "interaction.go",
+        "lease.go",
+        "run.go",
+        "terminal.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/goingrun",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/modelrun",
+        "//packages/envoy/internal/dispatch/searchorigin",
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "goingrun_test",
+    srcs = ["goingrun_test.go"],
+    embed = [":goingrun"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

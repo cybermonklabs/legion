@@ -51,7 +51,7 @@ func readMemory(value *yaml.Node, key string) (Memory, error) {
 		return Memory{}, err
 	}
 	var memory Memory
-	if memory.Mode, err = readMode(fields["mode"], key+".mode"); err != nil {
+	if memory.Mode, err = readMode(fields["mode"], key+".mode", false); err != nil {
 		return Memory{}, err
 	}
 	if files := fields["config_files"]; files != nil {
