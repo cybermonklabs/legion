@@ -833,10 +833,10 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
       (architect : s.fleet.fleet.engine.world.currentArchitect owed.key attempt)
       (nudged : s.fleet.fleet.engine.world.daemon.nudged id = some nudge)
       (noPersonWait : ¬ s.fleet.fleet.engine.world.openPersonWait owed.key)
-      (due : (∃ delivered,
-        s.native.duties.reads (.work id, attempt) = some owed.key ∧
-        s.native.firstDeliveryAt (.work id, attempt) = some delivered ∧
-        max nudge delivered + limits.replace owed.key.issue ≤ s.fleet.now) ∨
+      (due : if rules.fleet = .dropsSilentReplacement then False else
+        (∃ delivered, s.native.duties.reads (.work id, attempt) = some owed.key ∧
+          s.native.firstDeliveryAt (.work id, attempt) = some delivered ∧
+          max nudge delivered + limits.replace owed.key.issue ≤ s.fleet.now) ∨
         (rules.replacesUnread = true ∧ nudge + limits.replace owed.key.issue ≤ s.fleet.now))
       (notRetained : s.native.workers.retained (id, owed.deadline) = none) :
       Step rules s .daemon (.replaceSilent id attempt) { s with

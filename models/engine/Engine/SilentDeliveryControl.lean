@@ -124,6 +124,25 @@ theorem deliveredSilenceCanReplace (merge : OpaqueMerge.State) :
   exact ⟨first, second, third, _, tick _ rfl rfl rfl, tick _ rfl rfl rfl, tick _ rfl rfl rfl,
     rfl, replaced, rfl, rfl, rfl⟩
 
+/-- Removing replacement leaves that exact delivered, overdue attempt live;
+the original still takes a replacement at the same cut. -/
+theorem deliveredSilenceReplacementRemoved (merge : OpaqueMerge.State) :
+    ∃ atLimit out,
+      Step {} atLimit .daemon (.replaceSilent 4 8) out ∧
+      (NativeDuties.world atLimit.fleet).daemon.attempts 8 = some ⟨key, .architect, .running⟩ ∧
+      (NativeDuties.world atLimit.fleet).dispatch.obligations 4 = some owed ∧
+      ∀ p next, ¬ Step { fleet := .dropsSilentReplacement } atLimit p (.replaceSilent 4 8) next := by
+  let atLimit := ticked (ticked (ticked (delivered merge)))
+  have original : Step {} atLimit .daemon (.replaceSilent 4 8) _ :=
+    .replaceSilent _ 4 8 owed limits 5 rfl rfl rfl (current merge) ⟨rfl, rfl⟩ rfl (waitingOnNoPerson merge)
+      (Or.inl ⟨9, rfl, rfl, show max 5 9 + 3 ≤ 12 by decide⟩) rfl
+  refine ⟨atLimit, _, original, rfl, rfl, ?_⟩
+  intro p next moved
+  cases moved
+  exact (by assumption : False)
+
+#print axioms deliveredSilenceReplacementRemoved
+
 #print axioms deliveredSilenceCanReplace
 #print axioms noReplacementBeforeDelivery
 #print axioms removedGuardReplacesBeforeDelivery
