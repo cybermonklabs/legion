@@ -23,7 +23,13 @@ func DeclareEngineWait(ctx context.Context, tx pgx.Tx, claim string, w EngineWai
 		return EngineWait{}, false, err
 	}
 	w.AttemptID, w.RunEpoch, w.ModeEpoch = attempt.ID, issue.RunEpoch, issue.ModeEpoch
-	w.DeclaredEventSeq = issue.AppliedEventSeq
+	var appliedOrder int64
+	if err := tx.QueryRow(ctx, `select greatest($2, coalesce(max(event_seq), 0)), coalesce(max(applied_order), 0)
+		from engine_wait_signals where project = $1`, issue.Project, issue.AppliedEventSeq).
+		Scan(&w.DeclaredEventSeq, &appliedOrder); err != nil {
+		return EngineWait{}, false, err
+	}
+	w.DeclaredAppliedOrder = &appliedOrder
 	return RegisterEngineWait(ctx, tx, w)
 }
 
@@ -35,18 +41,19 @@ type WaitPredicate struct {
 type EngineWait struct {
 	ID, AttemptID, Issue, SessionID, WaitingOn, State string
 	RunEpoch, ModeEpoch, DeclaredEventSeq             int64
+	DeclaredAppliedOrder                              *int64
 	Deadline, DeclaredAt                              time.Time
 	EndsOn                                            []WaitPredicate
 }
 
 const declaredWaitColumns = `wait_id, attempt_id::text, issue_key, run_epoch, mode_epoch,
-	session_id, waiting_on, ends_on, deadline, state, declared_at, declared_event_seq`
+	session_id, waiting_on, ends_on, deadline, state, declared_at, declared_event_seq, declared_applied_order`
 
 func readEngineWait(row pgx.Row) (EngineWait, bool, error) {
 	var w EngineWait
 	var predicates []byte
 	if err := row.Scan(&w.ID, &w.AttemptID, &w.Issue, &w.RunEpoch, &w.ModeEpoch, &w.SessionID,
-		&w.WaitingOn, &predicates, &w.Deadline, &w.State, &w.DeclaredAt, &w.DeclaredEventSeq); err != nil {
+		&w.WaitingOn, &predicates, &w.Deadline, &w.State, &w.DeclaredAt, &w.DeclaredEventSeq, &w.DeclaredAppliedOrder); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return EngineWait{}, false, nil
 		}
@@ -91,13 +98,13 @@ func RegisterEngineWait(ctx context.Context, tx pgx.Tx, w EngineWait) (EngineWai
 	}
 	stored, found, err = readEngineWait(tx.QueryRow(ctx, `insert into declared_waits
 		(attempt_id, wait_id, issue_key, run_epoch, mode_epoch, session_id, waiting_on, ends_on,
-		 deadline, state, declared_at, declared_event_seq)
+		 deadline, state, declared_at, declared_event_seq, declared_applied_order)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'open', $10,
 		 greatest($11, (select max(applied_event_seq) from engine_obligations where issue_key = $3),
-		   (select max(s.event_seq) from engine_wait_signals s join engine_issues i on i.issue_key = $3 and i.project = s.project)))
+		   (select max(s.event_seq) from engine_wait_signals s join engine_issues i on i.issue_key = $3 and i.project = s.project)), $12)
 		returning `+declaredWaitColumns,
 		w.AttemptID, w.ID, w.Issue, w.RunEpoch, w.ModeEpoch, w.SessionID, w.WaitingOn, ends,
-		w.Deadline, w.DeclaredAt, w.DeclaredEventSeq))
+		w.Deadline, w.DeclaredAt, w.DeclaredEventSeq, w.DeclaredAppliedOrder))
 	if err != nil {
 		return EngineWait{}, false, err
 	}
@@ -116,7 +123,7 @@ const matchingEngineWaitObligations = `from jsonb_array_elements(w.ends_on) p
 const newlyOpenedEngineWaitObligation = `o.first_open_event_seq > w.declared_event_seq`
 
 const currentEngineWaitRun = `i.issue_key = w.issue_key and i.run_epoch = w.run_epoch
-	and i.mode_epoch = w.mode_epoch and i.mode = 'a2' and i.status not in ('backlog', 'icebox', 'done', 'triage')`
+	and i.mode_epoch = w.mode_epoch and i.mode = 'a2' and i.status in ` + engineWorkingStatuses
 
 // ResolveEngineWait locks the same attempt first as registration. A queued timer cannot end
 // a newer wait, and an event committed while a wait registers is visible to the next read.

@@ -61,7 +61,6 @@ type workflowRuntime struct {
 	engineEvents       engineEventReader
 	engineFeed         jetstream.Consumer
 	engineWaitChanged  chan struct{}
-	engineReportWork   atomic.Bool
 	// runner is the workflow core's runner (workflowcore.RunnerUnder, under coreLimits), which
 	// decides what a phase worker's completion advances and is told each delivery of a task it owed.
 	runner *corerun.Runner[coredaemon.WorkflowState, coredaemon.WorkflowEvent, coredaemon.WorkflowEffect]

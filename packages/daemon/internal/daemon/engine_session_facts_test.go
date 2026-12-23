@@ -15,12 +15,137 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
+
+type engineTurnMessage struct {
+	Session string `json:"target_session"`
+	Text    string `json:"message"`
+	Key     string `json:"idempotency_key"`
+}
+
+func attachEngineFactSink(t *testing.T, w *workflowRuntime, issue string) (<-chan engineevent.EngineSessionFactRequest, <-chan engineTurnMessage) {
+	t.Helper()
+	facts := make(chan engineevent.EngineSessionFactRequest, 16)
+	turns := make(chan engineTurnMessage, 16)
+	path := "/api/v2/issues/" + issue
+	s := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		rw.Header().Set("Content-Type", "application/json")
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == path:
+			fmt.Fprintf(rw, `{"key":%q,"project":"TEST","status":"in_progress","last_seq":10}`, issue)
+		case r.Method == http.MethodPost && r.URL.Path == path+"/session-facts":
+			var fact engineevent.EngineSessionFactRequest
+			if err := decoder.Decode(&fact); err != nil {
+				http.Error(rw, err.Error(), http.StatusBadRequest)
+				return
+			}
+			facts <- fact
+			fmt.Fprintf(rw, `{"request_id":%q,"request_kind":"session_fact","answer":"committed","reason":null,"current_revision":10,"result":null}`, fact.RequestID)
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
+			var turn engineTurnMessage
+			if err := json.NewDecoder(r.Body).Decode(&turn); err != nil {
+				http.Error(rw, err.Error(), http.StatusBadRequest)
+				return
+			}
+			turns <- turn
+			fmt.Fprint(rw, `{"event_id":"work-delivered"}`)
+		default:
+			http.NotFound(rw, r)
+		}
+	}))
+	t.Cleanup(s.Close)
+	client := dispatch.New(s.URL, 1, nil)
+	w.dispatch, w.engineFacts = client, client
+	w.outbox.notices = notify.New(s.URL, "")
+	return facts, turns
+}
+
+type engineTestSpecs struct{ outboxSpecs }
+
+func (engineTestSpecs) EngineSpawnSpec(_ context.Context, _ supervise.Claim, start runtime.SessionStart) (runtime.SpawnSpec, error) {
+	return runtime.SpawnSpec{Session: start}, nil
+}
+
+func wireEngineRequestHooks(w *workflowRuntime) {
+	deps := &w.outbox.supervisor.deps
+	deps.EngineSpecs = engineTestSpecs{}
+	deps.PrepareEngineLaunch = w.prepareEngineLaunch
+	deps.RecordEngineReceipt = w.recordEngineReceipt
+	deps.RecordEngineEnd = w.recordEngineEnd
+}
+
+type engineReceiptInterposer struct {
+	engineSessionFactWriter
+	beforeReturn func()
+}
+
+func (d engineReceiptInterposer) PostEngineSessionFact(ctx context.Context, issue string, fact engineevent.EngineSessionFactRequest) (engineevent.EngineHTTPAnswer, error) {
+	answer, err := d.engineSessionFactWriter.PostEngineSessionFact(ctx, issue, fact)
+	if err == nil {
+		d.beforeReturn()
+	}
+	return answer, err
+}
+
+func TestEngineReceiptAcceptsWhileCancellationIsPending(t *testing.T) {
+	for _, when := range []string{"before_write", "during_write"} {
+		t.Run(when, func(t *testing.T) {
+			w, _, requested := newEngineRequestFixture(t)
+			ctx := pg.Worker(t.Context(), pg.ClassFacts)
+			facts, turns := attachEngineFactSink(t, w, requested.IssueKey)
+			const session = "cancelled-before-receipt"
+			const attemptID = "00000000-0000-4000-8000-000000000031"
+			c := supervise.Claim{Token: "legion-test-test-215-implementer", Issue: requested.IssueKey,
+				Role: claim.RoleImplementer, Generation: 1, Session: session}
+			transact := func(fn func(context.Context, pgx.Tx) error) {
+				t.Helper()
+				if err := store.Transact(ctx, w.pool, fn); err != nil {
+					t.Fatal(err)
+				}
+			}
+			transact(func(ctx context.Context, tx pgx.Tx) error {
+				a := record.SessionAttempt{ID: attemptID, Issue: c.Issue, Role: string(c.Role), RequestID: requested.Payload.RequestID,
+					Claim: string(c.Token), Revision: 10, RunEpoch: 2, ModeEpoch: 1, IntentAt: w.clockNow()}
+				if _, _, err := record.WantSessionAttempt(ctx, tx, a); err != nil {
+					return err
+				}
+				_, _, err := record.StartSessionAttempt(ctx, tx, a.ID, c.Generation, c.Session)
+				return err
+			})
+			cancel := func() {
+				transact(func(ctx context.Context, tx pgx.Tx) error {
+					return record.ScheduleEngineCancellation(ctx, tx, c.Issue, requested.Payload.RequestID, 2, 1, w.clockNow())
+				})
+			}
+			if when == "before_write" {
+				cancel()
+			} else {
+				w.engineFacts = engineReceiptInterposer{engineSessionFactWriter: w.engineFacts, beforeReturn: cancel}
+			}
+			if err := w.recordEngineReceipt(ctx, c); err != nil || len(facts) != 1 {
+				t.Fatalf("pending cancellation refused the take: error %v, wrote %d session facts", err, len(facts))
+			}
+			transact(func(ctx context.Context, tx pgx.Tx) error {
+				a, found, err := record.ReadSessionAttempt(ctx, tx, attemptID)
+				if err == nil && (!found || a.CancelDueAt == nil || a.ReceiptAt == nil || a.State != record.SessionRunning) {
+					t.Fatalf("the worker did not take its pending-cancel attempt: %+v, found %t", a, found)
+				}
+				return err
+			})
+			if err := w.deliverEngineFirstTurns(ctx, make(engineDeliveryRetries)); err != nil || len(turns) != 0 {
+				t.Fatalf("pending cancellation let work reach the worker: %v, %d turns", err, len(turns))
+			}
+		})
+	}
+}
 
 func TestEngineLaunchBindsStartingBeforeReady(t *testing.T) {
 	w, _, requested := newEngineRequestFixture(t)
@@ -154,6 +279,51 @@ func TestEngineLaunchBindsStartingBeforeReady(t *testing.T) {
 	}
 }
 
+func TestA2AgentKeyLostStartsFresh(t *testing.T) {
+	w, _, requested := newEngineRequestFixture(t)
+	ctx := pg.Worker(t.Context(), pg.ClassFacts)
+	c := supervise.Claim{Token: "legion-test-test-215-implementer", Project: "test", Tree: requested.IssueKey,
+		Issue: requested.IssueKey, Role: claim.RoleImplementer, Generation: 4, Session: "prior-keyed-session"}
+	attempt := record.SessionAttempt{ID: "00000000-0000-4000-8000-000000000029", Issue: c.Issue, AgentKey: "builder",
+		Revision: 10, RunEpoch: 2, ModeEpoch: 1, Role: string(c.Role), RequestID: requested.Payload.RequestID,
+		RuntimeHandle: requested.Payload.RuntimeHandle, Claim: string(c.Token), IntentAt: w.clockNow()}
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, _, err := record.WantSessionAttempt(ctx, tx, attempt)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	facts, _ := attachEngineFactSink(t, w, c.Issue)
+	prior, err := w.prepareEngineLaunch(ctx, c)
+	if err != nil || prior.SessionID != c.Session || len(facts) != 1 {
+		t.Fatalf("initial keyed reservation: %+v, facts %d, error %v", prior, len(facts), err)
+	}
+	original := <-facts
+	c.Session, c.SessionLost = "", supervise.SessionLossGone
+	fresh, err := w.prepareEngineLaunch(ctx, c)
+	if err != nil || fresh.SessionID == "" || fresh.SessionID == prior.SessionID || fresh.AttemptID != prior.AttemptID || len(facts) != 1 {
+		t.Fatalf("a missing keyed session did not reserve a fresh session for the same attempt: prior %+v, fresh %+v, facts %d, error %v", prior, fresh, len(facts), err)
+	}
+	lost := <-facts
+	if lost.State != "starting" || lost.Cause != "keyed_session_lost" ||
+		lost.RequestIDOfSession == nil || *lost.RequestIDOfSession != requested.Payload.RequestID ||
+		lost.SessionAttempt != prior.AttemptID || lost.SessionID == nil || *lost.SessionID != fresh.SessionID ||
+		lost.AgentKey == nil || *lost.AgentKey != "builder" || lost.RequestID == original.RequestID {
+		t.Fatalf("wrong keyed-session loss fact: %+v", lost)
+	}
+	c.Session = prior.SessionID
+	if err := w.recordEngineReceipt(ctx, c); !errors.Is(err, claim.SameAgentRefusal) || len(facts) != 0 {
+		t.Fatalf("old session took the replacement's work: facts %d, error %v", len(facts), err)
+	}
+	c.Session = fresh.SessionID
+	if err := w.recordEngineReceipt(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if len(facts) != 1 || (<-facts).State != "running" {
+		t.Fatal("the fresh session did not record a running receipt")
+	}
+}
+
 type engineLaunchFinder func(context.Context, runtime.EngineLaunch) (runtime.Locator, bool, error)
 
 func (f engineLaunchFinder) FindEngineLaunch(ctx context.Context, launch runtime.EngineLaunch) (runtime.Locator, bool, error) {
@@ -267,65 +437,5 @@ func TestEngineRelaunchFailsTheReceiptedArchitectAttempt(t *testing.T) {
 	if lost.SessionAttempt != old.ID || lost.State != "failed" || lost.Cause != "process_lost" ||
 		lost.SessionID == nil || *lost.SessionID != oldSession || replacing.SessionAttempt != start.AttemptID || replacing.State != "starting" {
 		t.Fatalf("wrong replacement facts: lost %+v, replacement %+v", lost, replacing)
-	}
-}
-
-func TestA2AgentKeyLostStartsFresh(t *testing.T) {
-	w, _, requested := newEngineRequestFixture(t)
-	ctx := pg.Worker(t.Context(), pg.ClassFacts)
-	const oldSession = "00000000-0000-4000-8000-000000000029"
-	c := supervise.Claim{Token: "legion-test-test-215-implementer", Project: "test", Tree: requested.IssueKey,
-		Issue: requested.IssueKey, Role: claim.RoleImplementer, Generation: 4, Session: oldSession}
-	attempt := record.SessionAttempt{ID: "00000000-0000-4000-8000-000000000030", Issue: c.Issue, AgentKey: "builder",
-		Revision: 10, RunEpoch: 2, ModeEpoch: 1, Role: string(c.Role), RequestID: requested.Payload.RequestID,
-		RuntimeHandle: requested.Payload.RuntimeHandle, Claim: string(c.Token), IntentAt: w.clockNow()}
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, _, err := record.WantSessionAttempt(ctx, tx, attempt)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	facts := make(chan engineevent.EngineSessionFactRequest, 4)
-	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-		rw.Header().Set("Content-Type", "application/json")
-		if r.Method != http.MethodPost || r.URL.Path != "/api/v2/issues/"+c.Issue+"/session-facts" {
-			http.NotFound(rw, r)
-			return
-		}
-		var fact engineevent.EngineSessionFactRequest
-		if err := json.NewDecoder(r.Body).Decode(&fact); err != nil {
-			http.Error(rw, err.Error(), http.StatusBadRequest)
-			return
-		}
-		facts <- fact
-		fmt.Fprintf(rw, `{"request_id":%q,"request_kind":"session_fact","answer":"committed","reason":null,"current_revision":10,"result":null}`, fact.RequestID)
-	}))
-	t.Cleanup(server.Close)
-	w.engineFacts = dispatch.New(server.URL, 1, nil)
-	prior, err := w.prepareEngineLaunch(ctx, c)
-	if err != nil || prior.SessionID != oldSession || len(facts) != 1 {
-		t.Fatalf("keyed launch did not reserve the prior conversation: %+v, facts %d, error %v", prior, len(facts), err)
-	}
-	original := <-facts
-	c.Session, c.SessionLost = "", supervise.SessionLossGone
-	fresh, err := w.prepareEngineLaunch(ctx, c)
-	if err != nil || fresh.SessionID == "" || fresh.SessionID == oldSession || fresh.AttemptID != prior.AttemptID || len(facts) != 1 {
-		t.Fatalf("lost keyed launch did not replace its session within the same attempt: %+v, facts %d, error %v", fresh, len(facts), err)
-	}
-	lost := <-facts
-	if lost.State != "starting" || lost.Cause != "keyed_session_lost" || lost.SessionID == nil || *lost.SessionID != fresh.SessionID ||
-		lost.AgentKey == nil || *lost.AgentKey != "builder" || lost.RequestID == original.RequestID {
-		t.Fatalf("wrong keyed-session loss fact: %+v", lost)
-	}
-	c.Session = oldSession
-	if err := w.recordEngineReceipt(ctx, c); !errors.Is(err, claim.SameAgentRefusal) || len(facts) != 0 {
-		t.Fatalf("the old session took the replacement's work: facts %d, error %v", len(facts), err)
-	}
-	c.Session = fresh.SessionID
-	if err := w.recordEngineReceipt(ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	if len(facts) != 1 || (<-facts).State != "running" {
-		t.Fatal("the replacement did not record a running receipt")
 	}
 }

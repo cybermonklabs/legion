@@ -1546,7 +1546,7 @@ func fillTable(t *builder) {
 
 	// A turn whose end runs a stale-plugin relaunch held for it (refreshPlugin) ends launching, or
 	// failed when that launch spends the claim's budget, as the stale-plugin row itself does.
-	t.row(onTurnEnd, "the turn ended", turnEnded, []ClaimState{StateIdle, StateWorking, StateLaunching, StateFailed}, StateWorking)
+	t.row(onTurnEnd, "the turn ended", turnEnded, []ClaimState{StateIdle, StateWorking, StateLaunching, StateFailed, StateRetired}, StateWorking)
 	// A turn the daemon never saw begin ends here: a claim registered while the agent's own turn
 	// was already running is ready rather than working, and the end is the only stream event of
 	// that turn it will ever get. The task it holds unread is sent now, which is what left three
@@ -1554,7 +1554,7 @@ func fillTable(t *builder) {
 	// INFRA-722, A9) — a send reached only through a turn the daemon watched begin waits on an
 	// event that has already happened.
 	t.row(onTurnEnd, "a turn the daemon never saw begin ended: send the task it holds", blindTurnEnded,
-		[]ClaimState{StateReady, StateIdle, StateWorking}, prompted...)
+		[]ClaimState{StateReady, StateIdle, StateWorking, StateRetired}, prompted...)
 	t.ignore(onTurnEnd, "the agent is not ready, so no turn of a delivery is in flight", unready...)
 	t.ignore(onTurnEnd, noProcess, gone...)
 
@@ -1579,7 +1579,7 @@ func fillTable(t *builder) {
 	t.ignore(onAnswered, noProcess, processless...)
 
 	t.row(onPromptResult, "the prompt's work ended: that names the turn it ran, and ends its delivery (busy, it records the claim working)", promptResulted,
-		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking}, StateReady, StateIdle, StateWorking)
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking, StateRetired}, StateReady, StateIdle, StateWorking)
 	t.ignore(onPromptResult, noSend, unready...)
 	t.ignore(onPromptResult, noSend, gone...)
 
@@ -1677,7 +1677,7 @@ func fillTable(t *builder) {
 	// plugin's relaunch held for the turn, which can end launching, failed or suspended, or a turn
 	// the agent is found in.
 	t.row(onRestoredResultTimer, "no result came within the bound for a task whose confirmation is in doubt: ask the agent about a prompt still outstanding, or take the task back to go out again", restoredResultDue,
-		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking}, prompted...)
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking, StateRetired}, prompted...)
 	t.ignore(onRestoredResultTimer, "the claim is in a turn or a compaction: a turn that starts counts the bound again from its own end (startTurn), and the end of a compaction arms it again, due at once where it has passed (armRestoredResult)",
 		StateWorking)
 	t.ignore(onRestoredResultTimer, "the bound is armed only over a ready or idle claim, and nothing takes such a claim to one of these states without letting its process go, which disarms every timer (letGo)",
@@ -1820,10 +1820,10 @@ func fillTable(t *builder) {
 	t.row(onTreeClose, "already retired", nothingToDo, nil, StateRetired)
 
 	t.row(onEngineDone, "release a reported session after its turn", completeEngineSession,
-		[]ClaimState{StateRetired}, StateReady, StateIdle)
-	t.ignore(onEngineDone, "the reported session is still turning, not ready, or has left",
+		[]ClaimState{StateRetired}, StateReady, StateIdle, StateWorking)
+	t.ignore(onEngineDone, "no ready worker holds the reported work",
 		StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected, StateRegistered,
-		StateWorking, StateSuspended, StateFailed, StateRetired)
+		StateSuspended, StateFailed, StateRetired)
 
 	t.row(onSpawnRetire, "release and retire the claim the operator's spawn stored but did not launch", spawnRetire, []ClaimState{StateRetired}, StateQueued)
 	t.ignore(onSpawnRetire, "only a queued claim without a locator can be retired by its spawn",
@@ -1899,7 +1899,7 @@ func fillTable(t *builder) {
 	t.ignore(onCompact, "no process of this claim is running, so it has no session to compact", gone...)
 
 	t.row(onCompactEnded, "the compaction is over: reset the run of provider errors it cleared, and send the owed task", compactEnded,
-		[]ClaimState{StateReady, StateIdle, StateWorking, StateLaunching, StateFailed}, StateWorking)
+		[]ClaimState{StateReady, StateIdle, StateWorking, StateLaunching, StateFailed, StateRetired}, StateWorking)
 	// A claim in one of these states holds no compaction, so the fence answers the end
 	// ErrCompactProcessGone before any of them is read (Machine.fence, ownsCompaction); each is
 	// still the table's word for the state, which every event of it must have.
@@ -3206,9 +3206,6 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 	if err := m.persist(ctx); err != nil {
 		return err
 	}
-	if m.deps.EngineTurnSettled != nil {
-		m.deps.EngineTurnSettled()
-	}
 	if err := m.settle(ctx); err != nil {
 		return err
 	}
@@ -3269,6 +3266,9 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 // that repoint relaunched is no longer ready or idle and raises nothing, and a relaunch raised over
 // one whose repoint the pacing parked decides nothing (relaunchAtReviewHead, launchWaits).
 func (m *Machine) afterTurn(ctx context.Context) error {
+	if ended, err := m.finishEngineWork(ctx); ended || err != nil {
+		return err
+	}
 	if held := m.staleRelaunch; held != nil {
 		m.staleRelaunch = nil
 		if err := m.refreshPlugin(ctx, *held, nil); err != nil {
@@ -3301,8 +3301,8 @@ func (m *Machine) afterTurn(ctx context.Context) error {
 // daemon never read, is a send that has not reached the agent — one waiting for the shim's hello,
 // one lost on the way — and this end is the first word that the agent can take it.
 func blindTurnEnded(m *Machine, ctx context.Context, _ Event) error {
-	if m.deps.EngineTurnSettled != nil {
-		m.deps.EngineTurnSettled()
+	if ended, err := m.finishEngineWork(ctx); ended || err != nil {
+		return err
 	}
 	m.reviewTurnEnded(ctx)
 	p := m.claim.Pending
@@ -4509,7 +4509,7 @@ func (m *Machine) end(ctx context.Context, cause string) error {
 	if err := m.release(ctx); err != nil {
 		return err
 	}
-	return m.retire(ctx, cause, releaseMade)
+	return m.retire(ctx, cause, releaseMade, "cancelled")
 }
 
 // rootStopRefusal is ErrRootStop with what stops the root's process in state instead: a suspension,
@@ -4584,21 +4584,35 @@ func completeEngineSession(m *Machine, ctx context.Context, ev Event) error {
 	if request.Generation != m.claim.Generation || request.Session != m.claim.Session {
 		return nil
 	}
+	m.engineCompletion = request
+	_, err := m.finishEngineWork(ctx)
+	return err
+}
+
+func (m *Machine) finishEngineWork(ctx context.Context) (bool, error) {
+	request := m.engineCompletion
+	if request.Session == "" || (m.claim.State != StateReady && m.claim.State != StateIdle) || m.resultPending() {
+		return false, nil
+	}
+	if request.Generation != m.claim.Generation || request.Session != m.claim.Session {
+		m.engineCompletion = EngineWorkDone{}
+		return false, nil
+	}
 	conn, connected := m.deps.Conns.Conn(m.claim.Token)
 	if !connected {
-		return fmt.Errorf("cannot complete %s without its worker connection", m.claim.Token)
+		return false, fmt.Errorf("cannot complete %s without its worker connection", m.claim.Token)
 	}
 	streaming, answered := m.streaming(ctx, conn)
 	if !answered {
-		return fmt.Errorf("cannot verify that %s finished its turn", m.claim.Token)
+		return false, fmt.Errorf("cannot verify that %s finished its turn", m.claim.Token)
 	}
 	if streaming {
-		return nil
+		return false, nil
 	}
 	if err := m.release(ctx); err != nil {
-		return err
+		return false, err
 	}
-	return m.retireWithEngineCause(ctx, noEnd, releaseMade, "voluntary")
+	return true, m.retire(ctx, noEnd, releaseMade, "voluntary")
 }
 
 // exit is the agent reporting its own end. A worker's or sub-architect's claim ends with it and is
@@ -4618,7 +4632,7 @@ func exit(m *Machine, ctx context.Context, ev Event) error {
 	if m.claim.treeRoot() {
 		return m.suspended(ctx, SuspendedByExit, nil, stopOwed)
 	}
-	return m.retire(ctx, noEnd, releaseOwed)
+	return m.retire(ctx, noEnd, releaseOwed, "voluntary")
 }
 
 // openPodUpdate records this claim's update round (PodUpdateOpen). The daemon's sweep posts the

@@ -1,5 +1,5 @@
 kind: Added
-body: A typed wait can name a Dispatch ask by ID or a child issue by key. The matching answer or status change wakes the wait.
+body: A typed wait can name a Dispatch ask by ID or a child issue by key. An answer satisfies the matching wait. A child status change that reaches the daemon after registration wakes its wait even if Dispatch published a higher event number for another issue first.
 time: 2026-12-23T13:13:45Z
 custom:
     Issue: INFRA-3570

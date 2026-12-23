@@ -2,10 +2,7 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -13,12 +10,12 @@ import (
 	"github.com/sjawhar/envoy/engineevent"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func newEngineRequestFixture(t *testing.T) (*workflowRuntime, *fake.Runtime, *engineevent.WorkSessionRequestedEngine) {
@@ -51,10 +48,24 @@ func applyEngineRequestAndStart(t *testing.T, ctx context.Context, w *workflowRu
 	}
 }
 
+func moveEngineFixtureToReview(t *testing.T, ctx context.Context, w *workflowRuntime, issue string) {
+	t.Helper()
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		applied, err := record.ApplyEngineIssueStatus(ctx, tx, record.EngineIssue{IssueKey: issue, Project: "TEST",
+			Status: "needs_review", Mode: "a2", Revision: 10, RunEpoch: 2, ModeEpoch: 1, AppliedEventSeq: 10})
+		if err == nil && !applied {
+			t.Fatal("the fixture did not move to needs_review")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestA2StartsOnlyRequestedSessions(t *testing.T) {
 	t.Parallel()
 	w, rt, fact := newEngineRequestFixture(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(pg.Worker(t.Context(), pg.ClassFacts), 15*time.Second)
 	defer cancel()
 	old := *fact
 	old.RunEpoch--
@@ -62,7 +73,14 @@ func TestA2StartsOnlyRequestedSessions(t *testing.T) {
 	if calls := rt.CallsOf("Spawn"); len(calls) != 0 {
 		t.Fatalf("an old-run request invoked %d launches", len(calls))
 	}
+	old = *fact
+	old.ModeEpoch++
+	applyEngineRequestAndStart(t, ctx, w, &old)
+	if calls := rt.CallsOf("Spawn"); len(calls) != 0 {
+		t.Fatalf("a mismatched-mode request invoked %d launches", len(calls))
+	}
 	applyEngineRequestAndStart(t, ctx, w, fact)
+	testwait.WithinPolling(t, 3*time.Second, testwait.Poll, "the current launch", func() bool { return len(rt.CallsOf("Spawn")) > 0 })
 	if calls := rt.CallsOf("Spawn"); len(calls) != 1 {
 		t.Fatalf("the current request invoked %d launches, want one", len(calls))
 	}
@@ -71,11 +89,12 @@ func TestA2StartsOnlyRequestedSessions(t *testing.T) {
 func TestA2RequestRetrySameIDStartsOnce(t *testing.T) {
 	t.Parallel()
 	w, rt, fact := newEngineRequestFixture(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(pg.Worker(t.Context(), pg.ClassFacts), 15*time.Second)
 	defer cancel()
 	for range 2 {
 		applyEngineRequestAndStart(t, ctx, w, fact)
 	}
+	testwait.WithinPolling(t, 3*time.Second, testwait.Poll, "the replayed launch", func() bool { return len(rt.CallsOf("Spawn")) > 0 })
 	if calls := rt.CallsOf("Spawn"); len(calls) != 1 {
 		t.Fatalf("two deliveries of a request invoked %d launches, want one", len(calls))
 	}
@@ -87,6 +106,7 @@ func TestA2AgentKeyBusyWaitsForEnd(t *testing.T) {
 	ctx := pg.Worker(t.Context(), pg.ClassFacts)
 	first.Payload.AgentKey = new("builder")
 	applyEngineRequestAndStart(t, ctx, w, first)
+	testwait.WithinPolling(t, 3*time.Second, testwait.Poll, "the first keyed launch", func() bool { return len(rt.CallsOf("Spawn")) > 0 })
 	calls := rt.CallsOf("Spawn")
 	if len(calls) != 1 {
 		t.Fatalf("first keyed request started %d processes", len(calls))
@@ -119,6 +139,7 @@ func TestA2AgentKeyBusyWaitsForEnd(t *testing.T) {
 	withoutKey.Payload.RequestID = "00000000-0000-4000-8000-000000000003"
 	withoutKey.Payload.AgentKey = nil
 	applyEngineRequestAndStart(t, ctx, w, &withoutKey)
+	testwait.WithinPolling(t, 3*time.Second, testwait.Poll, "the unkeyed launch", func() bool { return len(rt.CallsOf("Spawn")) > 1 })
 	if got := len(rt.CallsOf("Spawn")); got != 2 {
 		t.Fatalf("an unrelated fresh request was held behind the key: %d spawns", got)
 	}
@@ -128,6 +149,13 @@ func TestA2AgentKeyResumesConversation(t *testing.T) {
 	t.Parallel()
 	w, rt, next := newEngineRequestFixture(t)
 	ctx := pg.Worker(t.Context(), pg.ClassFacts)
+	wakeClock := newWaveClock()
+	w.now = wakeClock.Now
+	sup := w.outbox.supervisor
+	sup.deps.Clock = wakeClock
+	sup.deps.WakePace = parkedFor(wakeClock, time.Minute)
+	wireEngineRequestHooks(w)
+	facts, _ := attachEngineFactSink(t, w, next.IssueKey)
 	const session = "original-builder-session"
 	const transcript = "/sessions/original-builder-session.jsonl"
 	const token claim.Token = "legion-test-test-215-previous"
@@ -156,6 +184,39 @@ func TestA2AgentKeyResumesConversation(t *testing.T) {
 	}
 	next.Payload.AgentKey = new("builder")
 	applyEngineRequestAndStart(t, ctx, w, next)
+	if len(rt.CallsOf("Resume")) != 0 || len(facts) != 0 {
+		t.Fatal("the resume did not park before preparing its launch")
+	}
+	if err := w.settleEngineStarts(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(rt.CallsOf("Resume")) != 0 || len(facts) != 0 {
+		t.Fatal("reconsidering the wanted attempt released the parked launch early")
+	}
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		a, found, err := record.LiveSessionAttemptForClaim(ctx, tx, string(token))
+		if err == nil && (!found || a.State != record.SessionWanted || a.Cause != "") {
+			t.Fatalf("the still-parked request was judged as a lost conversation: %+v", a)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.WithinPolling(t, 5*time.Second, testwait.Poll, "the paced keyed resume", func() bool {
+		if len(rt.CallsOf("Resume")) != 0 {
+			return true
+		}
+		wakeClock.fireNext()
+		return false
+	})
+	if len(facts) != 1 {
+		t.Fatalf("one resume must reserve one session, got %d facts", len(facts))
+	}
+	fact := <-facts
+	if fact.State != "starting" || fact.Cause != "starting" || fact.SessionID == nil || *fact.SessionID != session ||
+		fact.RequestIDOfSession == nil || *fact.RequestIDOfSession != next.Payload.RequestID {
+		t.Fatalf("the parked request lost its existing conversation: %+v", fact)
+	}
 	resumed := rt.CallsOf("Resume")
 	if got := len(resumed); got != 1 || len(rt.CallsOf("Spawn")) != 0 {
 		t.Fatalf("key reuse made %d resume calls and %d fresh spawns, want one resume only", got, len(rt.CallsOf("Spawn")))
@@ -166,31 +227,22 @@ func TestA2AgentKeyResumesConversation(t *testing.T) {
 }
 
 func TestA2CancelEndsOnReceiptOrAtGrace(t *testing.T) {
-	for _, delivered := range []bool{true, false} {
-		t.Run(fmt.Sprintf("receipt=%t", delivered), func(t *testing.T) {
+	for _, test := range []struct {
+		name, status string
+		delivered    bool
+	}{
+		{"grace", "in_progress", false},
+		{"receipt", "in_progress", true},
+		{"receipt_in_needs_review", "needs_review", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
 			w, rt, requested := newEngineRequestFixture(t)
 			ctx := pg.Worker(t.Context(), pg.ClassFacts)
 			at := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 			w.now = func() time.Time { return at }
-			facts := make(chan engineevent.EngineSessionFactRequest, 4)
-			listener := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-				rw.Header().Set("Content-Type", "application/json")
-				if r.Method == http.MethodGet {
-					fmt.Fprintf(rw, `{"key":%q,"project":"TEST","status":"in_progress","last_seq":10}`, requested.IssueKey)
-					return
-				}
-				var fact engineevent.EngineSessionFactRequest
-				if err := json.NewDecoder(r.Body).Decode(&fact); err != nil {
-					http.Error(rw, err.Error(), http.StatusBadRequest)
-					return
-				}
-				facts <- fact
-				fmt.Fprintf(rw, `{"request_id":%q,"request_kind":"session_fact","answer":"committed","reason":null,"current_revision":10,"result":null}`, fact.RequestID)
-			}))
-			defer listener.Close()
-			client := dispatch.New(listener.URL, 1, nil)
-			w.dispatch, w.engineFacts = client, client
+			facts, _ := attachEngineFactSink(t, w, requested.IssueKey)
 			applyEngineRequestAndStart(t, ctx, w, requested)
+			testwait.WithinPolling(t, 3*time.Second, testwait.Poll, "the worker launch", func() bool { return len(rt.CallsOf("Spawn")) > 0 })
 			spawns := rt.CallsOf("Spawn")
 			if len(spawns) != 1 {
 				t.Fatalf("worker fixture started %d processes, want one", len(spawns))
@@ -211,6 +263,9 @@ func TestA2CancelEndsOnReceiptOrAtGrace(t *testing.T) {
 				return record.MarkEngineFirstTurn(ctx, tx, record.EngineFirstTurn{AttemptID: a.ID, SessionID: session}, at)
 			}); err != nil {
 				t.Fatal(err)
+			}
+			if test.status == "needs_review" {
+				moveEngineFixtureToReview(t, ctx, w, requested.IssueKey)
 			}
 			apply := func(kind string, seq int) {
 				t.Helper()
@@ -233,7 +288,7 @@ func TestA2CancelEndsOnReceiptOrAtGrace(t *testing.T) {
 			if stopped := len(rt.CallsOf("Release")); stopped != 0 || deadline == nil || !deadline.After(at) {
 				t.Fatalf("before receipt, releases %d, grace deadline %v", stopped, deadline)
 			}
-			if delivered {
+			if test.delivered {
 				at = at.Add(time.Millisecond)
 				apply("work.session_cancel_delivered", 12)
 			} else {

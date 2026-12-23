@@ -9,9 +9,26 @@ import (
 
 const SessionKeyLost = "keyed_session_lost"
 
+const (
+	engineInProgress      = "in_progress"
+	engineTesting         = "testing"
+	engineNeedsReview     = "needs_review"
+	engineRetro           = "retro"
+	engineWorkingStatuses = `('` + engineInProgress + `', '` + engineTesting + `', '` + engineNeedsReview + `', '` + engineRetro + `')`
+)
+
+func EngineIssueIsWorking(status string) bool {
+	switch status {
+	case engineInProgress, engineTesting, engineNeedsReview, engineRetro:
+		return true
+	default:
+		return false
+	}
+}
+
 const currentA2Request = `a.request_id is not null and exists (
 	select 1 from engine_issues i where i.issue_key = a.issue_key and i.project = $1
-	and i.mode = 'a2' and i.status = 'in_progress' and i.run_epoch = a.run_epoch and i.mode_epoch = a.mode_epoch)`
+	and i.mode = 'a2' and i.status in ` + engineWorkingStatuses + ` and i.run_epoch = a.run_epoch and i.mode_epoch = a.mode_epoch)`
 
 func ReadyEngineStarts(ctx context.Context, tx pgx.Tx, project string) ([]SessionAttempt, error) {
 	rows, err := tx.Query(ctx, `select `+sessionAttemptColumns+` from session_attempts a
@@ -39,8 +56,9 @@ func collectSessionAttempt(row pgx.CollectableRow) (SessionAttempt, error) {
 func PriorKeyedSession(ctx context.Context, tx pgx.Tx, a SessionAttempt) (SessionAttempt, bool, error) {
 	return readSessionAttempt(tx.QueryRow(ctx, `select `+sessionAttemptColumns+` from session_attempts
 		where issue_key = $1 and agent_key = $2 and attempt_id <> $3 and request_id is not null
+		and run_epoch = $4 and mode_epoch = $5
 		and receipt_at is not null and state in ('ended', 'failed', 'exhausted')
-		order by receipt_at desc, attempt_id desc limit 1`, a.Issue, a.AgentKey, a.ID))
+		order by receipt_at desc, attempt_id desc limit 1`, a.Issue, a.AgentKey, a.ID, a.RunEpoch, a.ModeEpoch))
 }
 
 func RouteEngineStart(ctx context.Context, tx pgx.Tx, id, claim, cause string) (bool, error) {

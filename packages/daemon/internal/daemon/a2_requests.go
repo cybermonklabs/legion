@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -40,7 +41,7 @@ func (w *workflowRuntime) applyA2SessionRequest(ctx context.Context, fact *engin
 	}
 	err = store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		issue, found, err := record.ReadEngineIssue(ctx, tx, fact.IssueKey)
-		if err != nil || !found || issue.Mode != "a2" || issue.Status != "in_progress" ||
+		if err != nil || !found || issue.Mode != "a2" || !record.EngineIssueIsWorking(issue.Status) ||
 			issue.RunEpoch != fact.RunEpoch || issue.ModeEpoch != fact.ModeEpoch {
 			return err
 		}
@@ -100,6 +101,8 @@ func (w *workflowRuntime) startEngineRequest(ctx context.Context, project string
 				return err
 			}
 			switch {
+			case known && attempt.Claim == prior.Claim && held.Session == prior.SessionID:
+				start = held
 			case known && prior.Role == attempt.Role && held.Session == prior.SessionID &&
 				(held.State == supervise.StateRetired || held.State == supervise.StateFailed):
 				start = held
@@ -122,21 +125,33 @@ func (w *workflowRuntime) startEngineRequest(ctx context.Context, project string
 	if err != nil {
 		return err
 	}
-	defer release()
+	var event supervise.Event
 	switch machine.View().State {
 	case supervise.StateQueued:
-		return machine.Handle(ctx, supervise.RequestSpawn{Claim: start.Token})
+		event = supervise.RequestSpawn{Claim: start.Token}
 	case supervise.StateRetired, supervise.StateFailed:
-		return machine.Handle(ctx, supervise.RequestRetry{Claim: start.Token})
+		event = supervise.RequestRetry{Claim: start.Token}
 	default:
+		release()
+		return nil
+	}
+	launched, done := machine.HandleStart(pg.Worker(sup.ctx, pg.ClassFacts), event)
+	select {
+	case err := <-done:
+		release()
+		return err
+	case <-launched:
+		go func() {
+			defer release()
+			if err := <-done; err != nil && sup.ctx.Err() == nil {
+				w.log.Warn("engine session launch ended with an error", "attempt", attempt.ID, "error", err)
+			}
+		}()
 		return nil
 	}
 }
 
 func (w *workflowRuntime) settleEngineCompletions(ctx context.Context) error {
-	// Arm the turn-end signal before reading completions so an end concurrent with
-	// this pass is not lost between the read and the supervisor's busy check.
-	w.engineReportWork.Store(true)
 	var pending []record.SessionAttempt
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -144,10 +159,6 @@ func (w *workflowRuntime) settleEngineCompletions(ctx context.Context) error {
 		return err
 	}); err != nil {
 		return err
-	}
-	if len(pending) == 0 {
-		w.engineReportWork.Store(false)
-		return nil
 	}
 	var result error
 	for _, attempt := range pending {
@@ -174,8 +185,6 @@ func (w *workflowRuntime) completeEngineRequest(ctx context.Context, a record.Se
 	if machine.View().State != supervise.StateRetired {
 		return nil
 	}
-	// The supervisor normally writes the fact. Boot can also find a retired claim
-	// whose previous daemon stopped it before the fact committed.
 	return w.recordEngineEnd(ctx, supervise.Claim{Token: token, Issue: a.Issue, Role: claim.Role(a.Role),
 		Generation: a.LaunchGeneration, Session: a.SessionID}, record.SessionEnded, "voluntary")
 }
@@ -223,8 +232,6 @@ func (w *workflowRuntime) cancelEngineSession(ctx context.Context, a record.Sess
 	} else if found {
 		release()
 	}
-	// A wanted request may never have had a process, and a retired claim may have stopped before
-	// the previous daemon finished writing the terminal fact.
 	return w.recordEngineEnd(ctx, supervise.Claim{Token: token, Issue: a.Issue, Role: claim.Role(a.Role),
 		Generation: a.LaunchGeneration, Session: a.SessionID}, record.SessionEnded, "cancelled")
 }

@@ -1616,7 +1616,6 @@ type Deps struct {
 	RecordEngineEnd     func(context.Context, Claim, string, string) error
 	RecordEngineReceipt func(context.Context, Claim) error
 	EngineOwnsIssue     func(context.Context, string) (bool, error)
-	EngineTurnSettled   func()
 	RecordClaimEnd      func(context.Context, Claim, ClaimEndKind) error
 
 	// ControllerSessionMaxAge is `controller_session_max_age_hours`: the age, read from its id (a
@@ -2611,7 +2610,8 @@ type Machine struct {
 	// deadline timer is: the daemon's boot pass and every orphan sweep post StalePlugin again for
 	// a claim still stale (refreshStalePlugins in internal/daemon), so a restart that forgets this
 	// mark finds the same claim again, and letGo drops it with the process it was made for.
-	staleRelaunch *string
+	staleRelaunch    *string
+	engineCompletion EngineWorkDone
 	// turnRepoint is a stale address held for the agent's turn to end: the runtime's
 	// StaleAddress over a process whose moved address leaves it working, its role profile alone
 	// (runtime.Observation.AfterTurn), which reached the claim in a turn (judge). Its end runs the
@@ -7435,15 +7435,7 @@ func (m *Machine) suspendProcess(ctx context.Context, cause string) error {
 // A launch the claim's issue pod's gate holds leaves it as this retirement's at the end of the
 // decision, so the start the gate grants next names a retirement as what ended its wait
 // (endPodPark, podRetirement).
-func (m *Machine) retire(ctx context.Context, cause string, released bool) error {
-	engineCause := "cancelled"
-	if !released {
-		engineCause = "voluntary"
-	}
-	return m.retireWithEngineCause(ctx, cause, released, engineCause)
-}
-
-func (m *Machine) retireWithEngineCause(ctx context.Context, cause string, released bool, engineCause string) error {
+func (m *Machine) retire(ctx context.Context, cause string, released bool, engineCause string) error {
 	loc := cloneLocator(m.claim.Locator)
 	after := m.letGo(ctx, cause)
 	if !released {
@@ -7609,6 +7601,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	}
 	m.held, m.heldLaunch = nil, false
 	m.staleRelaunch, m.turnRepoint = nil, nil
+	m.engineCompletion = EngineWorkDone{}
 	m.busyTurn = false
 	m.turnsDelivery, m.turnStartRead, m.cutTurnOf, m.carried, m.claim.EndedWork.SentAgain = "", false, "", sentences{}, ""
 	m.compacting, m.lostCompaction = nil, nil

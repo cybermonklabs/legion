@@ -179,9 +179,10 @@ func (w *workflowRuntime) deliverEngineFirstTurns(ctx context.Context, retries e
 	}
 	var result error
 	for _, turn := range turns {
+		text := "This is a new request for this agent key.\nRequest ID: " + turn.RequestID +
+			"\nDo the work in the \"Your work\" section of your session instructions."
 		err := retries.try(w, engineDeliveryKey{"deliver first turn", turn.AttemptID, ""}, func() error {
-			if err := w.sendEngineTurn(ctx, turn.SessionID, "engine-first-turn:"+turn.AttemptID,
-				"Begin the work described under Your work in your session instructions."); err != nil {
+			if err := w.sendEngineTurn(ctx, turn.SessionID, "engine-first-turn:"+turn.AttemptID, text); err != nil {
 				return err
 			}
 			return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
