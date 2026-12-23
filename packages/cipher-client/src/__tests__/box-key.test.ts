@@ -5,7 +5,7 @@
 // when it proves that key, so the box's client proves the key in its AGENT_SECRETS_KEY_DIR.
 
 import { describe, expect, jest, test } from "bun:test";
-import { mkdir, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -245,9 +245,10 @@ describe("an agent box's machine trade", () => {
   test("a launcher's enrollment that did not finish refuses the trade, proving no key of its own", async () => {
     // The key dir shows that a launcher began to enroll this box and the enrollment is not there:
     // the broker refused it (agentbox's enroll_failed removes key.pem and the marker and writes
-    // enrollment.error), a marker too old to wait on (stale), or one of the two files is missing
-    // or empty. The session's name may be unheld, so a trade with a key of the process's own would
-    // act as the machine under it; the client trades nothing instead.
+    // enrollment.error), a marker too old to wait on (stale), one of the two files is missing
+    // or empty, or an entry of a launcher's name is a link to nothing. The session's name may be
+    // unheld, so a trade with a key of the process's own would act as the machine under it; the
+    // client trades nothing instead.
     const broker = stubBroker(() => ({ body: accepted("box-access-token", 600) }));
     const cases: [string, (keyDir: string) => Promise<unknown>, string][] = [
       [
@@ -274,6 +275,13 @@ describe("an agent box's machine trade", () => {
         },
         "an empty enrollment",
       ],
+      ...[PENDING_MARKER, ENROLLMENT_ERROR_FILE, ROLE_KEY_FILE, ENROLLMENT_FILE].map(
+        (entry): [string, (keyDir: string) => Promise<unknown>, string] => [
+          `a dangling ${entry} link`,
+          (keyDir) => symlink(join(keyDir, "nothing-here"), join(keyDir, entry)),
+          "no key.pem and no enrollment",
+        ]
+      ),
     ];
     try {
       for (const [name, fill, holds] of cases) {

@@ -996,6 +996,18 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 			r.env["AGENT_SECRETS_KEY_DIR"] = r.keyDir()
 		}
 	}
+	// launcherLinks makes the rig's key directory named in AGENT_SECRETS_KEY_DIR, holding each of
+	// names as a link to a path that does not exist: a launcher's entry that a look through the link
+	// finds nothing behind.
+	launcherLinks := func(t *testing.T, r *chainRig, names ...string) {
+		t.Helper()
+		launcherFiles(t, r, true)
+		for _, name := range names {
+			if err := os.Symlink(filepath.Join(r.keyDir(), "nothing-here"), filepath.Join(r.keyDir(), name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	// unfinished is the check of a row whose key directory shows a launcher's enrollment that did
 	// not finish: exit 1 naming why, and no later source asked, the machine's among them.
 	unfinished := func(why string) func(*testing.T, *chainRig, *chainBroker, *gcptest.MetadataServer, int, string, string) {
@@ -1098,6 +1110,22 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 						return r.withMetadata()
 					},
 					check: unfinished("an enrollment with no key.pem"),
+				},
+				{
+					name: "a key directory whose enrollment.pending is a link to nothing",
+					setup: func(t *testing.T, r *chainRig, _ *chainBroker) *gcptest.MetadataServer {
+						launcherLinks(t, r, "enrollment.pending")
+						return r.withMetadata()
+					},
+					check: unfinished("a stale enrollment.pending"),
+				},
+				{
+					name: "a key directory whose key.pem is a link to nothing",
+					setup: func(t *testing.T, r *chainRig, _ *chainBroker) *gcptest.MetadataServer {
+						launcherLinks(t, r, "key.pem")
+						return r.withMetadata()
+					},
+					check: unfinished("a key.pem that cannot be read"),
 				},
 				{
 					name: "a key directory AGENT_SECRETS_KEY_DIR names that is a file",
