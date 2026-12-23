@@ -1178,8 +1178,9 @@ func TestIdentifierV1SubscriberRemovalSeedsBindBsRecordedWindow(t *testing.T) {
 // (identifierRefusalBuildFixture with the rewrite case's scripted run, as compareWarningAnswer
 // gives it, then identifierWarningComparison) of a rewrite case's ask_rewrites row. The stand-in's
 // scripted reply holds no question, so the run is predicted failed (actRowRewriteOutcome), and B's
-// failed row, its model aid times null, compares equal under WB-52; a rewritten row, a failed row
-// holding a time, and the same row with no scripted run each fail.
+// failed row, its model aid times and draft null and its heartbeat its start, compares equal under
+// WB-52; a rewritten row, a failed row holding a time or a draft, and the same row with no scripted
+// run each fail.
 func TestIdentifierActRowRewriteRunHoldsWB52ToItsScript(t *testing.T) {
 	t.Parallel()
 	if got := actRowRewriteOutcome(actRowRewriteReply); got != "failed" {
@@ -1216,10 +1217,11 @@ func TestIdentifierActRowRewriteRunHoldsWB52ToItsScript(t *testing.T) {
 			newIdentifierIDBinder(), nil, identifierEffectConfig{})
 	}
 	scripted := &identifierWToBRewriteRun{Outcome: actRowRewriteOutcome(actRowRewriteReply)}
+	started, finished := wtobTestWindows[1].Start.Add(100*time.Millisecond).Format(time.RFC3339Nano), wtobTestWindows[1].Start.Add(time.Second).Format(time.RFC3339Nano)
 	row := func(state string, times ...any) map[string]any {
-		image := map[string]any{"ask_id": "a-1", "state": state}
+		image := map[string]any{"ask_id": "a-1", "state": state, "started_at": started, "finished_at": finished}
 		if len(times) == 2 {
-			image["first_text_at"], image["refined_at"] = times[0], times[1]
+			image["first_text_at"], image["refined_at"], image["draft"], image["heartbeat_at"] = times[0], times[1], nil, started
 		}
 		return image
 	}
@@ -1232,10 +1234,12 @@ func TestIdentifierActRowRewriteRunHoldsWB52ToItsScript(t *testing.T) {
 			t.Errorf("%s: must fail naming %q: equal=%t %v", what, want, res.Equal, res.Differences)
 		}
 	}
-	at := wtobTestWindows[1].Start.Add(time.Second).Format(time.RFC3339Nano)
 	failsNaming("a rewritten row where the stand-in scripts a failed run", "WB-52",
-		judge(scripted, row("rewritten"), row("rewritten", at, nil)))
-	failsNaming("a failed row holding a time", "WB-52", judge(scripted, row("failed"), row("failed", at, nil)))
+		judge(scripted, row("rewritten"), row("rewritten", finished, nil)))
+	failsNaming("a failed row holding a time", "WB-52", judge(scripted, row("failed"), row("failed", finished, nil)))
+	drafted := row("failed", nil, nil)
+	drafted["draft"] = "Which option should proceed?"
+	failsNaming("a failed row holding a draft", "WB-52", judge(scripted, row("failed"), drafted))
 	failsNaming("the row with no scripted run", "first_text_at unexpected member on right", judge(nil, row("failed"), row("failed", nil, nil)))
 }
 

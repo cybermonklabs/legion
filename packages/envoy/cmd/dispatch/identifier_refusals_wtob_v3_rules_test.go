@@ -2860,6 +2860,20 @@ func wtobV3TestWB43(t *testing.T) {
 	if _, err := wtobWB43Judge(compareWToB, w, threeRunnerTables); err == nil || !strings.Contains(err.Error(), "WB-43: 629b2dfbb7's migration "+runner+" creates no table merge_bot_runner_event_failures") {
 		t.Fatalf("B's set whose %s lacks merge_bot_runner_event_failures must fail naming 629b2dfbb7, got %v", runner, err)
 	}
+	const private, forcePushes = "20261222135801_merge_window_repositories_private.up.sql", "20261222175400_merge_window_base_force_pushes.up.sql"
+	noPrivate := wtobMigrationSet{Commit: b.Commit, Migrations: maps.Clone(b.Migrations)}
+	delete(noPrivate.Migrations, private)
+	if _, err := wtobWB43Judge(compareWToB, w, noPrivate); err == nil || !strings.Contains(err.Error(), "WB-43: 58b8850a58's migration "+private+" is not in B's set less W's") {
+		t.Fatalf("B's set without %s must fail naming 58b8850a58, got %v", private, err)
+	}
+	oneForcePushTable := b.with(forcePushes, wtobMigrationStatements{Creates: []string{"merge_window_base_force_pushes"}})
+	if _, err := wtobWB43Judge(compareWToB, w, oneForcePushTable); err == nil || !strings.Contains(err.Error(), "WB-43: 5c6a79d7ef's migration "+forcePushes+" creates no table merge_window_file_bootstrap_budget") {
+		t.Fatalf("B's set whose %s lacks merge_window_file_bootstrap_budget must fail naming 5c6a79d7ef, got %v", forcePushes, err)
+	}
+	if absences := wtobSchemaAbsences(w, b); !slices.Contains(absences, "merge_window_repositories.private") || !slices.Contains(absences, "merge_window_base_force_pushes") ||
+		!slices.Contains(absences, "merge_window_file_bootstrap_budget") {
+		t.Fatalf("with no rule, W's lack of the B'' merge window table and columns must be named, got %v", absences)
+	}
 	journalKept := wtobMigrationSet{Commit: b.Commit, Migrations: maps.Clone(b.Migrations)}
 	delete(journalKept.Migrations, "20261221220100_merge_bot_drop_person_order_journal.up.sql")
 	if unexplained, err := wtobWB43Judge(compareWToB, w, journalKept); err != nil || !slices.Equal(unexplained, []string{"merge_bot_person_order_journal"}) {

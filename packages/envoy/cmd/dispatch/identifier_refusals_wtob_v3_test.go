@@ -2510,6 +2510,8 @@ var wtobWB43Migrations = []wtobWB43Migration{
 	{"06895a7b63", "20261221220000_merge_bot_pull_request_claims.up.sql", []string{"merge_bot_pull_request_claims"}, nil},
 	{"629b2dfbb7", "20261222054128_merge_bot_runner_events.up.sql",
 		[]string{"merge_bot_runner_event_positions", "merge_bot_runner_events", "merge_bot_runner_events_parked", "merge_bot_runner_event_failures"}, nil},
+	{"58b8850a58", "20261222135801_merge_window_repositories_private.up.sql", nil, []string{"merge_window_repositories.private"}},
+	{"5c6a79d7ef", "20261222175400_merge_window_base_force_pushes.up.sql", []string{"merge_window_base_force_pushes", "merge_window_file_bootstrap_budget"}, nil},
 }
 
 // wtobMigrationSet is one build's migrations of the tables of WB-43's and WB-49's families, by file

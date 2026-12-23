@@ -312,11 +312,12 @@ func wtobWB51SessionRows(k identifierWToBKeptReply, w, b *identifierRequestEffec
 
 // ---- WB-52: definitions and ask rewrites carry B's model aid times ----
 
-// wtobWB52Schema is WB-52's family: the columns 41c4cb205b (#10083) adds to definitions and
-// ask_rewrites, which W's schema lacks.
+// wtobWB52Schema is WB-52's family: the columns 41c4cb205b (#10083) and caad4bbb6d (#10285) add to
+// definitions and ask_rewrites, which W's schema lacks.
 var wtobWB52Schema = wtobSchemaEntry{id: "WB-52", family: []string{"definitions", "ask_rewrites"}, migrations: []wtobWB43Migration{
 	{"41c4cb205b", "20261217084804_model_aid_times.up.sql", nil,
 		[]string{"ask_rewrites.first_text_at", "ask_rewrites.refined_at", "definitions.started_at", "definitions.finished_at"}},
+	{"caad4bbb6d", "20261222175200_ask_rewrite_draft.up.sql", nil, []string{"ask_rewrites.draft", "ask_rewrites.heartbeat_at"}},
 }}
 
 // wtobWB52Judge is WB-52's judge of W's schema against B's (wtobSchemaJudge).
@@ -328,11 +329,14 @@ func wtobWB52Judge(mode identifierComparisonMode, w, b wtobMigrationSet) ([]stri
 // started at its start, finished after its model calls (api/definitions.go:198,321-327 at B).
 var wtobWB52Columns = []string{"started_at", "finished_at"}
 
-// wtobWB52RewriteColumns are the ask_rewrites columns of WB-52's migration, as a rewrite run writes
-// them: both empty at the run's start (api/ask_rewrite.go:215-220 at B ccd91893),
-// first_text_at with finished_at where the run writes its rewrite (:695) and refined_at where it
-// refines it (:709); a failed run writes neither (:965).
-var wtobWB52RewriteColumns = []string{"first_text_at", "refined_at"}
+// wtobWB52RewriteColumns are the ask_rewrites columns of WB-52's migrations, as a rewrite run
+// writes them at 298a7f84: its start clears all but heartbeat_at, which it sets with started_at
+// (api/ask_rewrite.go:217-222); the run beats heartbeat_at every 5 s while it runs (:350-356;
+// runHeartbeat, api/text_rewrites.go:45); a streamed snapshot whose question holds words writes
+// draft, the first one also first_text_at (api/ask_rewrite_stream.go:102-114); the end clears
+// draft, a written rewrite setting first_text_at where no draft did (:719-720), a refine refined_at
+// (:733), and a failed run leaving first_text_at as the drafts left it (:989).
+var wtobWB52RewriteColumns = []string{"first_text_at", "refined_at", "draft", "heartbeat_at"}
 
 // wtobWB52Answer permits, on a reply case's step that answers a definition its seed created
 // (identifierWToBFixture.DefinitionSeed), B's definitions row's model aid times bound to the seed's
@@ -392,10 +396,11 @@ func wtobWB52Stamped(columns []string) func(row r4TableRow) bool {
 	}
 }
 
-// wtobWB52RewriteRow permits B's first_text_at and refined_at in the after image of an ask_rewrites
-// row the request added, whose image W's lacks them, where the row's state is outcome, the one the
-// case's stand-in scripts (wtobWB52RewriteTimes). The two are taken out of B's image. A row that
-// held either before the window is none a rewrite the case starts adds, and is an error.
+// wtobWB52RewriteRow permits B's columns of WB-52's migrations (wtobWB52RewriteColumns) in the after
+// image of an ask_rewrites row the request added, whose image W's lacks them, where the row's state
+// is outcome, the one the case's stand-in scripts (wtobWB52RewriteTimes). They are taken out of
+// B's image. A row that held any of them before the window is none a rewrite the case starts adds,
+// and is an error.
 func wtobWB52RewriteRow(outcome string, window identifierTimeWindow) func(left, right any) (any, any, bool, error) {
 	return func(left, right any) (any, any, bool, error) {
 		l, lok := left.(map[string]any)
@@ -425,14 +430,42 @@ func wtobWB52RewriteRow(outcome string, window identifierTimeWindow) func(left, 
 	}
 }
 
+// wtobWB52Beat is how often a running rewrite beats its row's heartbeat_at (runHeartbeat,
+// api/text_rewrites.go:45 at 298a7f84), the first beat one period after its start.
+const wtobWB52Beat = 5 * time.Second
+
 // wtobWB52RewriteTimes holds a run's ask_rewrites image to outcome, the state the case's stand-in
-// scripts: the row's state is outcome; on a failed run both columns are null; on a rewritten one
-// first_text_at is the row's finished_at, inside window, the request's on B (its start at the
-// microsecond Postgres keeps), and refined_at is null or no earlier than first_text_at and inside
-// window.
+// scripts, which is rewritten exactly where the scripted reply holds a question
+// (actRowRewriteOutcome). The row's state is outcome, and its draft null, which the run's end
+// writes. Its heartbeat_at is no earlier than its started_at and no later than window's end, the
+// request's on B, and equals started_at where the run ended within wtobWB52Beat of its start. A run
+// whose reply holds no question streams no draft and fails, so its first_text_at and refined_at are
+// null. A rewritten run's first_text_at is no earlier than started_at and no later than finished_at,
+// inside window (its start at the microsecond Postgres keeps), and its refined_at null or no earlier
+// than first_text_at and inside window.
 func wtobWB52RewriteTimes(image map[string]any, outcome string, window identifierTimeWindow) error {
 	if image["state"] != any(outcome) {
 		return fmt.Errorf("B's ask_rewrites row is %s, where the case's stand-in scripts the run %s", wtobFxShownJSON(image["state"]), outcome)
+	}
+	if draft := image["draft"]; draft != nil {
+		return fmt.Errorf("B's ask_rewrites draft is %s, where the run's end clears it", wtobFxShownJSON(draft))
+	}
+	started, ok := wtobFxTime(image["started_at"])
+	if !ok {
+		return fmt.Errorf("B's ask_rewrites row holds started_at %s, not a time", wtobFxShownJSON(image["started_at"]))
+	}
+	beat, ok := wtobFxTime(image["heartbeat_at"])
+	if !ok {
+		return fmt.Errorf("B's ask_rewrites row holds heartbeat_at %s, not a time", wtobFxShownJSON(image["heartbeat_at"]))
+	}
+	if beat.Before(started) || beat.After(window.End) {
+		return fmt.Errorf("B's ask_rewrites heartbeat_at %s is outside the run's span, from its started_at %s to the request's window end %s",
+			beat.Format(time.RFC3339Nano), started.Format(time.RFC3339Nano), window.End.Format(time.RFC3339Nano))
+	}
+	finished, ended := wtobFxTime(image["finished_at"])
+	if ended && finished.Sub(started) < wtobWB52Beat && !beat.Equal(started) {
+		return fmt.Errorf("B's ask_rewrites heartbeat_at %s is not its started_at %s, where the run ended within %s of its start, before its first beat",
+			beat.Format(time.RFC3339Nano), started.Format(time.RFC3339Nano), wtobWB52Beat)
 	}
 	first, refined := image["first_text_at"], image["refined_at"]
 	if outcome != "rewritten" {
@@ -454,8 +487,9 @@ func wtobWB52RewriteTimes(image map[string]any, outcome string, window identifie
 	if !ok {
 		return fmt.Errorf("B's rewritten ask_rewrites row holds first_text_at %s, not a time", wtobFxShownJSON(first))
 	}
-	if finished, ok := wtobFxTime(image["finished_at"]); !ok || !finished.Equal(at) {
-		return fmt.Errorf("B's ask_rewrites first_text_at %s is not the run's finished_at %s", at.Format(time.RFC3339Nano), wtobFxShownJSON(image["finished_at"]))
+	if !ended || at.Before(started) || at.After(finished) {
+		return fmt.Errorf("B's ask_rewrites first_text_at %s is outside the run's span, from its started_at %s to its finished_at %s",
+			at.Format(time.RFC3339Nano), started.Format(time.RFC3339Nano), wtobFxShownJSON(image["finished_at"]))
 	}
 	if err := inside("first_text_at", at); err != nil {
 		return err
