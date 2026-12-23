@@ -43,8 +43,6 @@ func TestTheExecFormReleasesAGitHubProfileNarrowedByItsTarget(t *testing.T) {
 	type tokenRequest struct{ installation, body string }
 	var mu sync.Mutex
 	var asked []tokenRequest
-	// held is what each installation's account approved for the App, as GitHub's listing names it:
-	// every permission the profiles below ask for, most of them at write.
 	held := map[string]string{"actions": "write", "checks": "read", "contents": "write", "metadata": "read", "pull_requests": "write", "statuses": "write"}
 	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {

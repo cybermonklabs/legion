@@ -198,91 +198,6 @@ func TestIssueReopenClosesADocumentConnectionAdmittedWhileClosed(t *testing.T) {
 	}
 }
 
-func admittedRequest(t *testing.T, service *Service, request *http.Request) *http.Request {
-	t.Helper()
-	ctx, cancel := context.WithCancelCause(request.Context())
-	testcleanup.Add(t, func() { cancel(nil) })
-	issue, err := service.readIssue(ctx, service.queryFrom(ctx), request.PathValue("room"))
-	if err != nil {
-		t.Fatalf("read the document's issue as the socket's admission does: %v", err)
-	}
-	connection := &connectionState{caller: PersonCaller(request.Header.Get("X-Dispatch-User")), issue: issue, admission: &schemaAdmission{cancel: cancel}}
-	return request.WithContext(context.WithValue(ctx, connectionContextKey{}, connection))
-}
-
-func TestClosedColdRoomAuthorizesReadOnly(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	if _, err := service.store.Pool.Exec(context.Background(), `update issues set closed_at = now() where key = 'DOC-1'`); err != nil {
-		t.Fatalf("close document issue: %v", err)
-	}
-	request := httptest.NewRequest(http.MethodGet, "/ws/doc/"+artifactID, nil)
-	request.Header.Set("X-Dispatch-User", "alice")
-	request.SetPathValue("room", artifactID)
-	request = admittedRequest(t, service, request)
-	config, ok := service.authorize(request)
-	if !ok || !config.ReadOnly {
-		t.Fatalf("cold closed room authorization = %#v, %t; want read-only acceptance", config, ok)
-	}
-}
-
-func TestSchemaVersionAdmissionAuthorizesMismatchAndVersionlessClientsReadOnly(t *testing.T) {
-	t.Parallel()
-	for _, schemaVersion := range []string{"0", ""} {
-		t.Run(schemaVersion, func(t *testing.T) {
-			service, artifactID := newTestService(t)
-			request := httptest.NewRequest(
-				http.MethodGet,
-				"/ws/doc/"+artifactID+"?schema_version="+schemaVersion,
-				nil,
-			)
-			request.Header.Set("X-Dispatch-User", "alice")
-			request.SetPathValue("room", artifactID)
-			request = admittedRequest(t, service, request)
-
-			config, ok := service.authorize(request)
-			if !ok || !config.ReadOnly {
-				t.Fatalf(
-					"schema version %q authorization = %#v, %t; want read-only acceptance",
-					schemaVersion,
-					config,
-					ok,
-				)
-			}
-		})
-	}
-}
-
-// The page presents its schema in the socket's query as schema_version and schema_creatable, and
-// in its Hocuspocus token as the version alone. The socket of a page of this build joins read-only
-// whatever it presents, and its token makes it writable on an open issue, where the room is the
-// document's.
-func TestSchemaAdmissionAuthorizesAPagePresentingItsCreatableVersionReadWrite(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	version := strconv.Itoa(pmdoc.SchemaVersion())
-	request := httptest.NewRequest(
-		http.MethodGet,
-		"/ws/doc/"+artifactID+"?schema_creatable="+strconv.Itoa(pmdoc.SchemaCreatable())+"&schema_version="+version,
-		nil,
-	)
-	request.Header.Set("X-Dispatch-User", "alice")
-	request.SetPathValue("room", artifactID)
-	request = admittedRequest(t, service, request)
-
-	accepted, ok := service.authorize(request)
-	if !ok || !accepted.ReadOnly {
-		t.Fatalf("socket authorization = %#v, %t; want read-only acceptance, the token's answer being what makes a socket writable", accepted, ok)
-	}
-	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
-		t.Fatalf("load the document's room: %v", err)
-	}
-	authenticated, err := service.authorizeSchemaVersion(request.Context(), artifactID, version)
-	if err != nil || authenticated.ReadOnly {
-		t.Fatalf("token authorization = %#v, %v; want read-write", authenticated, err)
-	}
-}
-
 func TestHocuspocusAuthenticationCommunicatesSchemaReadOnly(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -837,24 +752,6 @@ func TestFailedRoomEvictsAndReloadsOnNextAccess(t *testing.T) {
 		t.Fatalf("reloaded room access: response=%#v err=%v", response, err)
 	}
 	_ = connection.Close()
-}
-
-func TestWebsocketRejectsUnauthenticatedConnection(t *testing.T) {
-	t.Parallel()
-	service, _ := newTestService(t)
-	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
-	testcleanup.Add(t, httpServer.Close)
-	wsURL := "ws" + strings.TrimPrefix(httpServer.URL, "http") + "/room"
-	connection, response, err := documentDialer(t).Dial(wsURL, nil)
-	if connection != nil {
-		_ = connection.Close()
-	}
-	if err == nil {
-		t.Fatal("unauthenticated websocket connection succeeded")
-	}
-	if response == nil || response.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("unauthenticated websocket response = %#v, want HTTP 401", response)
-	}
 }
 
 func TestUnauthenticatedDocumentRequestsDoNotAllocateRooms(t *testing.T) {

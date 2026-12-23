@@ -121,6 +121,11 @@ _CONNECTION_TESTS = glob(
     exclude = _LONG + _NATS_LIVE + _STACK_TESTS,
 )
 
+_DELIVERY_TESTS = [
+    "src/__tests__/consumer-delivery.test.ts",
+    "src/__tests__/delivery.test.ts",
+]
+
 [
     envoy_bun_test(
         name = name,
@@ -142,10 +147,11 @@ _CONNECTION_TESTS = glob(
             "bun_test",
             glob(
                 ["**/*.test.ts"],
-                exclude = _DISPATCH_CLI + _DISPATCH_PROXY + _DISPATCH_TESTS + _CONNECTION_TESTS + _NATS_LIVE + _LONG + _PACKAGE_EXPORTS + _STACK_TESTS,
+                exclude = _DELIVERY_TESTS + _DISPATCH_CLI + _DISPATCH_PROXY + _DISPATCH_TESTS + _CONNECTION_TESTS + _NATS_LIVE + _LONG + _PACKAGE_EXPORTS + _STACK_TESTS,
             ),
         ),
         ("bun_test_connections", _CONNECTION_TESTS),
+        ("bun_test_delivery", _DELIVERY_TESTS),
         ("bun_test_dispatch", _DISPATCH_TESTS),
         ("bun_test_dispatch_cli", _DISPATCH_CLI),
         ("bun_test_dispatch_proxy", _DISPATCH_PROXY),

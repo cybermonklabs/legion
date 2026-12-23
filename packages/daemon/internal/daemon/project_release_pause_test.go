@@ -236,38 +236,47 @@ func TestAReleaseIsRefusedWhileItsProjectIsPaused(t *testing.T) {
 	}
 }
 
-// While a project release runs — here held in the push wait of a
-// pod whose role was asked to push and does not answer — `legion project pause` answers 409
-// PROJECT_RELEASING, and nothing is paused and no role is stopped; once the release has finished,
-// the pause is taken. "Finished" is the release's finish of its acts (its record's finishedAt,
-// store.ProjectRelease.Runs), not the next boot: the daemon is not restarted between the two
+// A pod reports background work after its role answers the release's ask. The running release
+// holds the pod until that work ends. While it waits, `legion project pause` answers 409
+// PROJECT_RELEASING, pauses nothing, and stops no role. Once the release finishes, the pause is taken.
+// "Finished" means the release's record holds finishedAt (store.ProjectRelease.Runs).
+// The daemon is not restarted between the two
 // pauses, and the release's mark still holds every start when the second is taken.
 func TestAPauseIsRefusedWhileAReleaseRuns(t *testing.T) {
 	t.Parallel()
 	const check = "E18"
 	implementer := []claim.Role{claim.RoleImplementer}
+	answers := idleRigPlan{TakeTurn: true, Unpushed: &idleRigReadUnpushed{Commits: 2}, AnswerRelease: true}
 	rig := newIdleRigWith(t, idleRigOptions{Clock: supervise.RealClock{}, configure: pauseReleaseConfiguration},
-		idleRigSeed{name: "waiting", roles: implementer, plan: &idleRigPlan{TakeTurn: true, Unpushed: &idleRigReadUnpushed{Commits: 2}}},
+		idleRigSeed{name: "waiting", roles: implementer, plan: &answers},
 		idleRigSeed{name: "clean", roles: implementer, plan: &idleRigPlan{TakeTurn: true}})
 	legion := buildLegion(t)
 	rig.launchAll()
 	waiting := rig.issue("waiting")
+	token := rig.token(waiting)
+	idleRigEventually(t, "the waiting role's first turn to end", func() bool {
+		return rig.api.claim(token).LastTurnEnd != nil
+	})
+	working := answers
+	working.Background = []string{"async-job"}
+	rig.agents.setPlan(waiting.key, string(waiting.role), working)
+	rig.awaitReported(token, "async-job")
 
 	rig.awaitReportsSinceLastTurn()
 	args := rig.releaseArgs("--bound", "40s")
 	done := make(chan idleRigCommand, 1)
 	go func() { done <- legionRun(legion, args...) }()
-	idleRigEventually(t, "the release holding "+waiting.pod+" in its push wait", func() bool {
+	idleRigEventually(t, "the release holding "+waiting.pod+" for its background work", func() bool {
 		running, ok := rig.releaseNow()
 		if !ok || running.FinishedAt != nil {
 			return false
 		}
 		line, ok := releaseLineNow(running, waiting.pod)
-		return ok && line.Outcome == api.ReleaseWaiting && len(line.Asked) > 0
+		return ok && line.Outcome == api.ReleaseWaiting && len(line.Asked) == 1 && line.Asked[0].AnsweredAt != nil
 	})
 	running, _ := rig.readRelease()
 	before := rig.roleStates()
-	t.Logf("%s: release %d holds %s in its push wait; each role's state before the pause: %v", check, running.ID, waiting.pod, before)
+	t.Logf("%s: release %d holds %s for its background work; each role's state before the pause: %v", check, running.ID, waiting.pod, before)
 
 	const reason = "E18: a pause while the release runs"
 	refusedPause := rig.operatorCommand(check, legion, "project", "pause", "--reason", reason)
@@ -297,6 +306,8 @@ func TestAPauseIsRefusedWhileAReleaseRuns(t *testing.T) {
 		t.FailNow()
 	}
 
+	rig.agents.setPlan(waiting.key, string(waiting.role), answers)
+	rig.awaitReported(token, "")
 	ran, finished := awaitReleaseCommand(t, done)
 	if finished.FinishedAt == nil || finished.ID != running.ID {
 		t.Fatalf("legion project release exited %d printing %q (stderr %q), want release %d finished", ran.code, ran.stdout, ran.stderr, running.ID)

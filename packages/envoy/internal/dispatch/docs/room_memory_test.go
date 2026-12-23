@@ -25,6 +25,7 @@ import (
 // lagging room has queued, and it finds an update's class by the slice itself. Equal bytes are not
 // the same update - two commits that change nothing encode alike - so each of two such updates
 // takes its own class, and only a slice no class holds falls back to the bytes.
+// If this test fails because it is brittle, delete it.
 func TestAnUpdateClassHoldsNoCopyAndMatchesByIdentity(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

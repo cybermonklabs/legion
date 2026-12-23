@@ -1,63 +1,71 @@
-load("//bazel:ci_tools_excerpt.bzl", "ci_tools_excerpt")
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load("//bazel/sh:defs.bzl", "step_test")
+load("//bazel/tools:defs.bzl", "with_tools_test")
 
-# The row of .github/ci-tools.yaml the models command's validation reads: where an input family's
-# generator is the pinned quint, it takes Quint's version from the quint row
-# (tools/models/internal/manifest/family.go's generatorPins), on validate and on select alike. The
-# command reads the checkout's whole manifest, and finds the root by that file being there; no
-# program reads this excerpt. The targets below hold it so that their keys cover that row, and an
-# edit to any other row, or to a comment line, re-keys neither.
-ci_tools_excerpt(
-    name = "quint_pin_row",
-    ci_tools = "//:.github/ci-tools.yaml",
-    rows = ["quint"],
-)
-
-# The files the manifest names beside this package's own, which the models command reads to
-# validate and select the models: each model's code and model directory, its fault patches, the
-# airlock axioms script, the tool installer and the excerpt of the Quint row the validation reads
-# (:quint_pin_row). The stall-notice-envoy model's code paths are held by their packages' all_files.
+# Inputs read by manifest validation and test selection.
 _MANIFEST_READS = [
-    ":quint_pin_row",
-    ":tree",
-    "//.github/actions/install-model-tools:all_files",
+    ":manifest_paths",
+    "//:bazel_pins",
     "//:go_work",
     "//packages/envoy/cmd/dispatch:all_files",
     "//packages/envoy/cmd/listener:all_files",
-    "//packages/envoy/internal/cipher/proxyrules:tree",
+    "//packages/envoy/internal/cipher/proxyrules:all_files",
     "//packages/envoy/internal/dispatch/githubapp:all_files",
-    "//packages/envoy/internal/fold:all_files",
+    "//packages/envoy/internal/fold:go_files",
     "//packages/envoy/internal/mergestate:all_files",
     "//packages/envoy/internal/store:all_files",
     "//packages/envoy/internal/webhook:all_files",
     "//packages/envoy/listenerwire/native:all_files",
     "//packages/envoy/modelreplay/deliverypromise:all_files",
-    "//packages/envoy/modelreplay/fixturelock:tree",
+    "//packages/envoy/modelreplay/fixturelock:go_files",
     "//packages/envoy/modelreplay/roleepoch:tree",
     "//packages/envoy/scripts:airlock-lean-axioms.sh",
     "//tools/models/cmd/models",
 ]
 
+# The sandboxed runner also compiles the model's Go code and replays, including fault trees.
+# keep
+filegroup(
+    name = "model_reads",
+    testonly = True,
+    srcs = _MANIFEST_READS + [
+        "matrix-leg.sh",
+        "//packages/envoy/internal/mergestate:formal_model_go_srcs",
+        "//packages/envoy/modelreplay/fixturelock:fixture_go_srcs",
+    ],
+    visibility = [
+        "//packages/envoy/internal/mergestate:__pkg__",
+        "//packages/envoy/modelreplay/fixturelock:__pkg__",
+    ],
+)
+
 # Job test-arm64: the model manifest's validation, run from the root: `models validate`. `env` runs
 # the command by its runfiles path, which checkout.sh expands.
-step_test(
+with_tools_test(
     name = "formal_models_validate",
-    command = [
+    size = "small",
+    args = [
+        "--",
         "env",
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "validate",
     ],
     data = _MANIFEST_READS,
-    tags = ["no-sandbox"],
+    tags = ["block-network"],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "quint",
+        "source_tree",
+    ],
 )
 
 # Job test-arm64: each model `models select --depth ci` gives is a target of its own (matrix-leg.sh
 # run), whose ids this list names. This target fails, naming each, unless `models select --depth
 # ci` gives exactly these ids, so a model added to the manifest without its target fails here.
-step_test(
+with_tools_test(
     name = "formal_models_listed",
-    command = [
+    size = "small",
+    args = [
+        "--",
         "bash",
         "tests/models/matrix-leg.sh",
         "listed",
@@ -112,7 +120,13 @@ step_test(
         "stall-notice-envoy/quint",
     ],
     data = _MANIFEST_READS + ["matrix-leg.sh"],
-    tags = ["no-sandbox"],
+    tags = ["block-network"],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "jq",
+        "quint",
+        "source_tree",
+    ],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
@@ -194,4 +208,19 @@ filegroup(
         "stall-notice-envoy/**",
     ]),
     visibility = ["//tools/models/internal/runner:__pkg__"],
+)
+
+# The loader reads the model notes, Quint closure and planted fault patches.
+# keep
+filegroup(
+    name = "manifest_paths",
+    srcs = ["manifest.json"] + glob([
+        "**/*.patch",
+        "**/*.qnt",
+        "*/README.md",
+    ]),
+    visibility = [
+        "//tools/models/internal/manifest:__pkg__",
+        "//tools/models/internal/runner:__pkg__",
+    ],
 )

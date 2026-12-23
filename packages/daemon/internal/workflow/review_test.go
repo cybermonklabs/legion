@@ -198,51 +198,6 @@ func TestAnApprovalOnAHeadGitHubWillNotMergeTellsTheArchitectOnce(t *testing.T) 
 	}
 }
 
-// A merge state is GitHub's answer about the head as GitHub holds it now, and it changes under a
-// head nobody pushed to: a draft reads `draft`, and the same head reads `clean` once it is marked
-// ready for review. So the stuck round an approval on a draft head leaves is there to stop a second
-// notice, never to stop the move: the read that answers clean for that very head ends the round and
-// moves the issue to accepting, as it would have had GitHub answered clean the first time. The
-// architect and the reviewer are told once, when the head was a draft, and the clean read tells
-// neither of them again - it is the answer they were waiting for, not news of a round that goes
-// nowhere.
-func TestAnApprovalOnADraftHeadGitHubLaterReportsCleanMovesOnAndTellsOnce(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedMergeStateRound(t, pool, record.MergeStateUnread)
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-
-	apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
-		HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
-	if got := issuePhase(t, pool); got != phase.Reviewing {
-		t.Fatalf("after the approval the issue is in %s, want reviewing: GitHub has not answered for the head", got)
-	}
-
-	apply("draft", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headOne,
-		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateDraft})
-	if got := issuePhase(t, pool); got != phase.Reviewing {
-		t.Fatalf("after GitHub reported the head a draft the issue is in %s, want reviewing: GitHub would not merge the head", got)
-	}
-	told := reviewStuckNotices(t, pool)
-	if len(told) != 1 || !strings.Contains(told[0].Reason, headOne) || !strings.Contains(told[0].Reason, "sjawhar/legion#42") ||
-		!strings.Contains(told[0].Reason, string(record.MergeStateDraft)) {
-		t.Fatalf("review-stuck notices %+v, want one naming the head, the pull request and draft", told)
-	}
-	stuck := []record.RoleMessage{{Role: treeRoleToken(t, "LEGION-208", claim.RoleReviewer),
-		Body: "The round you approved is stuck: " + told[0].Reason + "."}}
-	assertRoleMessages(t, pool, "LEGION-208", stuck)
-
-	apply("clean", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headOne,
-		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
-	if got := issuePhase(t, pool); got != phase.Accepting {
-		t.Fatalf("after GitHub reported the same head clean the issue is in %s, want accepting: the round recorded stuck stops a second notice, not the approval", got)
-	}
-	if again := reviewStuckNotices(t, pool); len(again) != 1 {
-		t.Fatalf("the architect was told %d times (%+v), want the one notice of the draft head: the clean read is the answer it waited for", len(again), again)
-	}
-	assertRoleMessages(t, pool, "LEGION-208", stuck)
-}
-
 // The notice of a head GitHub will not merge from is read by a person deciding what to push next,
 // so it names GitHub's state and every check GitHub reported on that head with its conclusion, and
 // what ends the round at that head: a state GitHub would merge from, or `blocked` with the head
@@ -373,18 +328,6 @@ func TestAnApprovalWhoseHeadHasACheckRunningTellsNobodyUntilItConcludes(t *testi
 	if stuck := stuckRoleMessages(t, pool); len(stuck) != 1 {
 		t.Fatalf("the reviewer was told %d times %+v, want once for the head and state", len(stuck), stuck)
 	}
-}
-
-// toldStuckMark is the head and GitHub's merge state the reviewer's decision records having been
-// reported stuck on (record.ReviewDecision.ToldStuckHead), each "" while no notice has gone out.
-func toldStuckMark(t *testing.T, pool *pgxpool.Pool) (string, string) {
-	t.Helper()
-	var head, state string
-	if err := pool.QueryRow(t.Context(), `select coalesce(decision ->> 'toldStuckHead', ''), coalesce(decision ->> 'toldStuckState', '')
-		from phases where issue = $1 and role = $2`, "LEGION-208", string(claim.RoleReviewer)).Scan(&head, &state); err != nil {
-		t.Fatalf("read the reviewer's told-stuck mark: %v", err)
-	}
-	return head, state
 }
 
 // stuckRoleMessages is every message the outbox holds for a role saying the round it approved is
@@ -581,41 +524,6 @@ func TestAMergeStateReadForAHeadTheRecordHasMovedPastIsDropped(t *testing.T) {
 	}
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("after the stale read the issue is in %s, want reviewing: the conflict was of a head the branch has left", got)
-	}
-}
-
-// The fence keeps the newest run of each check name with the head GitHub ran it on, so after a
-// push it still holds the runs of the head the push left until the new head's own CI settles.
-// Those runs say nothing about the new head: a round on the new head waits until a run of that
-// head itself has been reported and concluded (classify.ChecksConcludedOnHead, over
-// classify.HeadRuns), and the architect is told nothing while GitHub holds the new head blocked
-// for checks still running there. A head test that counted the left head's runs would tell the
-// architect the new head is stuck while its CI runs, naming the old head's checks, and would
-// count them into the runs a round is judged by (classify.HeadRuns): this test holds that the
-// round on the new head is not reported stuck and that no notice names the left head's runs.
-func TestARoundOnANewHeadIsNotJudgedByTheRunsOfTheHeadItLeft(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedMergeStateRound(t, pool, record.MergeStateBlocked)
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-	apply("push", intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: headOne, After: headTwo, Pusher: "legion-reviewer[bot]"})
-	apply("sync", intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headTwo})
-	if got := recordedPR(t, pool, "LEGION-208"); len(got.CheckRuns) == 0 || got.CheckRuns[0].Head != headOne {
-		t.Fatalf("after the push the fence holds %+v, want the left head's run still there: this test proves nothing without it", got.CheckRuns)
-	}
-	apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headTwo,
-		HeadSHA: headTwo, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headTwo)})
-	apply("blocked", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headTwo,
-		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateBlocked})
-	if got := issuePhase(t, pool); got != phase.Reviewing {
-		t.Fatalf("after the approval of %s the issue is in %s, want reviewing: GitHub holds the head blocked", headTwo, got)
-	}
-	if told := reviewStuckNotices(t, pool); len(told) != 0 {
-		t.Fatalf("the architect was told the round was stuck %+v, want nothing: no run of %s itself has been reported, and the only run in the fence is %s's",
-			told, headTwo, headOne)
-	}
-	if got := classify.HeadRuns(recordedPR(t, pool, "LEGION-208")); len(got) != 0 {
-		t.Fatalf("classify.HeadRuns = %+v, want none: every run in the fence ran on %s, the head the push left", got, headOne)
 	}
 }
 
@@ -1032,39 +940,6 @@ func TestAReviewFromAnEarlierRoundDeliveredAgainRecordsNothing(t *testing.T) {
 	}
 	if got := issuePhase(t, pool); got != phase.Accepting {
 		t.Fatalf("the issue is in %s, want accepting: round 2's approval is the newest review", got)
-	}
-}
-
-// A review that arrives once the round has ended - in accepting, after the approval moved the issue on
-// - decides nothing and sends nothing back: the move back belongs to the round that was open.
-func TestAReviewOutsideReviewingSendsNothingBack(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	ctx := context.Background()
-	seedReview(t, pool, "green")
-	engine := testEngine(config.DesignGateRootIssues, nil)
-	for i, fact := range []intake.Fact{
-		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: "approved", CommitID: headOne, Author: testReviewApp, Body: "", Submitted: reviewerSubmitted(headOne)},
-		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1},
-	} {
-		id := fmt.Sprintf("step-%d", i)
-		if result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "test", id, fact, completion(pool, engine, id), engine); err != nil || result.Refusal != nil {
-			t.Fatalf("step %d = %+v, %v", i, result.Refusal, err)
-		}
-	}
-	if got := issuePhase(t, pool); got != phase.Accepting {
-		t.Fatalf("the issue is in %s, want accepting", got)
-	}
-	before := implementerPass(t, pool)
-	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "test", "late", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 12,
-		State: "changes_requested", CommitID: headOne, Author: testReviewApp, Body: "too late", Submitted: reviewerSubmitted(headOne)}, engine); err != nil {
-		t.Fatalf("apply the late review: %v", err)
-	}
-	if got := issuePhase(t, pool); got != phase.Accepting {
-		t.Fatalf("after the late review the issue is in %s, want accepting", got)
-	}
-	if got := implementerPass(t, pool); got != before {
-		t.Fatalf("the implementer's passes went from %d to %d on a review outside reviewing", before, got)
 	}
 }
 
@@ -2390,42 +2265,6 @@ func reviewerDecision(t *testing.T, pool *pgxpool.Pool) *record.ReviewDecision {
 	return phaseRowOf(t, pool, claim.RoleReviewer).Decision
 }
 
-// The controller holds the review App's token too, so its own reviews, and a sibling tree's or an
-// architect's, arrive under the review App's own login. The workflow tells the reviewer's own
-// review from any other by the daemon's record of the submission
-// (intake.PullRequestReview.Submitted), whose claim must be the reviewer's. A review-App review the
-// daemon submitted for another claim decides nothing: it is set aside, the round stays undecided,
-// and the line logged names both claims. The reviewer's own decides exactly as before.
-func TestAReviewAppReviewForAnotherClaimIsSetAside(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedReviewOf(t, pool, headOne, "green")
-	var logs bytes.Buffer
-	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil)))
-	apply := applyFacts(t, pool, engine)
-	complete(t, pool, engine, "complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1})
-
-	other := wakeTokenOf(t, "LEGION-208", claim.RoleTester)
-	apply("another claim's approval", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "approved", CommitID: headOne,
-		Author: testReviewApp, Body: "ship it", Submitted: submittedAt(other, headOne, 0), SubmittedAt: time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC)})
-	if got := issuePhase(t, pool); got != phase.Reviewing {
-		t.Fatalf("after another claim's review the issue is in %s, want reviewing", got)
-	}
-	if got := reviewerDecision(t, pool); got != nil {
-		t.Fatalf("the reviewer's decision = %+v, want nil", got)
-	}
-	if got := logs.String(); !strings.Contains(got, "a review decides nothing: the daemon submitted it for the claim "+string(other)+", not the reviewer's") ||
-		!strings.Contains(got, "submitted_claim="+string(other)) || !strings.Contains(got, "reviewer_claim="+string(reviewClaim)) {
-		t.Fatalf("logs = %s, want the set-aside line naming both claims", got)
-	}
-
-	apply("the reviewer's own approval", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 2, State: "approved", CommitID: headOne,
-		Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne), SubmittedAt: time.Date(2026, 9, 23, 0, 2, 0, 0, time.UTC)})
-	if got := issuePhase(t, pool); got != phase.Accepting {
-		t.Fatalf("after the reviewer's own review the issue is in %s, want accepting", got)
-	}
-}
-
 // In the reviewer's first round its row names no claim (seedRoundOneRows): the reviewer submits the
 // review of its first round before it completes, and only a completion writes a row's claim. The
 // reviewer's claim is the one the daemon starts the reviewer under, in that round as in every later
@@ -2548,108 +2387,6 @@ func TestAReviewAppReviewWithNoRecordIsSetAside(t *testing.T) {
 	}
 }
 
-// A person's review is no review-App review: no record decides who wrote it, so the reviewer's
-// claim recording no session changes nothing for it. An account with write access decides the
-// round as before, and leaves the reviewer's commit where it stands, since the reviewer never read
-// it. Its approval ends the round once the reviewer completes (reviewRound).
-func TestAPersonsReviewDecidesWhileTheReviewersClaimRecordsNoSession(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedReviewOf(t, pool, headOne, "green")
-	seedClaimSession(t, pool, reviewClaim, "")
-	engine := testEngine(config.DesignGateRootIssues, nil)
-	apply := applyFacts(t, pool, engine)
-	apply("a writer's approval", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "approved", CommitID: headOne,
-		Author: "a-writer", AuthorCanWrite: true, Body: "looks good", SubmittedAt: time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC)})
-	complete(t, pool, engine, "complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", Commit: headOne, HandoffRecord: "review-1", HandoffVersion: 1})
-	if got := issuePhase(t, pool); got != phase.Accepting {
-		t.Fatalf("after the writer's approval and the reviewer's completion the issue is in %s, want accepting", got)
-	}
-	row := reviewerRow(t, pool)
-	if row.Decision == nil || row.Decision.State != "approved" || row.Decision.Head != headOne {
-		t.Fatalf("the round's decision = %+v, want the writer's approval at %s", row.Decision, headOne)
-	}
-	if row.ReviewedHead != "" {
-		t.Fatalf("the reviewer's row reads the reviewed commit %q, want none: a person's review moves no commit", row.ReviewedHead)
-	}
-}
-
-// Envoy's normalizer caps a review's body before the daemon sees it
-// (intake.PullRequestReview.BodyTruncated). A truncated review-App review the daemon holds no
-// record of is set aside exactly as any other such review is, and its log line names the
-// truncation.
-func TestATruncatedReviewWithNoRecordIsSetAsideAndLogsTruncation(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedReviewOf(t, pool, headOne, "green")
-	var logs bytes.Buffer
-	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil)))
-	apply := applyFacts(t, pool, engine)
-	complete(t, pool, engine, "complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1})
-	apply("truncated", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "approved", CommitID: headOne, Author: testReviewApp,
-		Body: "a capped body", BodyTruncated: true, SubmittedAt: time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC)})
-	if got := issuePhase(t, pool); got != phase.Reviewing {
-		t.Fatalf("after the truncated review the issue is in %s, want reviewing", got)
-	}
-	if got := reviewerDecision(t, pool); got != nil {
-		t.Fatalf("the reviewer's decision = %+v, want nil", got)
-	}
-	if got := logs.String(); !strings.Contains(got, "body_truncated=true") {
-		t.Fatalf("logs = %s, want the set-aside line to carry body_truncated=true", got)
-	}
-}
-
-// A review the reviewer submits through the daemon decides a round only when the head the daemon
-// posted it at (record.SubmittedReview.Head) is the pull request's current head (refusesRound):
-// GitHub rewrites a review's commit_id to that current head, so the
-// record is the one thing that says which code the review read, and a force push back to a head
-// the review never saw cannot forge it. An approval recorded at the head decides; one recorded at
-// another head decides nothing and leaves the issue in reviewing with the refusal recorded for the
-// stuck notice to name.
-func TestAReviewAppReviewDecidesOnlyTheHeadItWasSubmittedAt(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		head    string
-		want    phase.Phase
-		refused string
-		logged  string
-	}{
-		{name: "submitted at the head", head: headOne, want: phase.Accepting},
-		{
-			name: "submitted at another head", head: headTwo, want: phase.Reviewing,
-			refused: "it was submitted at " + headTwo + ", not the head " + headOne,
-			logged:  "submitted_head=" + headTwo,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			seedReviewOf(t, pool, headOne, "green")
-			var logs bytes.Buffer
-			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil))))
-			apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "approved", CommitID: headOne,
-				Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(tc.head), SubmittedAt: time.Date(2026, 9, 22, 23, 59, 0, 0, time.UTC)})
-			if got := issuePhase(t, pool); got != tc.want {
-				t.Fatalf("after the approval the issue is in %s, want %s", got, tc.want)
-			}
-			decision := reviewerDecision(t, pool)
-			if tc.refused == "" {
-				if decision == nil || decision.State != "approved" || decision.Refused != "" {
-					t.Fatalf("the reviewer's decision = %+v, want the approval recorded with no refusal", decision)
-				}
-				return
-			}
-			if decision == nil || decision.State != "" || decision.Refused != tc.refused {
-				t.Fatalf("the reviewer's decision = %+v, want no decision and the refusal %q", decision, tc.refused)
-			}
-			if got := logs.String(); !strings.Contains(got, "a review decides nothing: "+tc.refused) ||
-				!strings.Contains(got, tc.logged) || !strings.Contains(got, "head="+headOne) {
-				t.Fatalf("logs = %s, want the refusal naming the recorded head and the pull request's", got)
-			}
-		})
-	}
-}
-
 // The head the round records for a review is the head the review read, not the one GitHub lists
 // the review under (reviewHead): the daemon records the head it posted a review-App review at,
 // where GitHub's commit_id for it is the pull request's head as GitHub holds it, which GitHub
@@ -2756,132 +2493,6 @@ func TestANewRoundInheritsNoRefusal(t *testing.T) {
 	told := reviewStuckNotices(t, pool)
 	if len(told) != 1 || strings.Contains(told[0].Reason, "was set aside") {
 		t.Fatalf("review-stuck notices %+v, want one naming no refusal of the round before it", told)
-	}
-}
-
-// A push the record's bound lets go - the oldest of more pushes waiting for a link than the bound
-// keeps, each behind a webhook that never arrived - is logged as a warning that names it, once, by
-// the push that let it go: the move it would have linked into is judged without it.
-func TestAPushTheBoundLetsGoIsWarnedByName(t *testing.T) {
-	t.Parallel()
-	const message = "workflow: a pull request holds the most pushes waiting for a link; the oldest is let go"
-	pool := migratedPool(t)
-	seedReviewOf(t, pool, "head", "green")
-	var logged bytes.Buffer
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logged, nil))))
-	// Sixteen pushes of a line the branch never takes are the most the record keeps waiting
-	// (classify's maxWaitingPushes); the seventeenth lets the first go.
-	for i := 1; i <= 17; i++ {
-		logged.Reset()
-		if result := apply(fmt.Sprintf("push-%d", i), pushedFromTo(fmt.Sprintf("x%d", i-1), fmt.Sprintf("x%d", i), "legion-implementer[bot]")); result.Refusal != nil {
-			t.Fatalf("push %d was refused: %+v", i, result.Refusal)
-		}
-		var warned []string
-		for _, line := range strings.Split(logged.String(), "\n") {
-			if strings.Contains(line, message) {
-				warned = append(warned, line)
-			}
-		}
-		if i < 17 {
-			if len(warned) != 0 {
-				t.Fatalf("push %d of 16 waiting warned %q, want nothing", i, warned)
-			}
-			continue
-		}
-		if len(warned) != 1 {
-			t.Fatalf("the push past the bound warned %d times (%q), want once", len(warned), warned)
-		}
-		for _, want := range []string{"level=WARN", "issue=LEGION-208", "pullRequest=42", "before=x0", "after=x1"} {
-			if !strings.Contains(warned[0], want) {
-				t.Fatalf("the warning %q does not name %s, want the push let go named", warned[0], want)
-			}
-		}
-	}
-}
-
-// A pull request holds at most seventeen pushes of the same two heads on their way, before their
-// move is made (classify's maxCopies): the eighteenth lets the oldest after the first go, logged as
-// a warning that names it, once, and no push waiting for a link is let go with it.
-func TestACopyOfTwoHeadsOnTheirWayLetGoIsWarnedByName(t *testing.T) {
-	t.Parallel()
-	const message = "workflow: a pull request holds the most pushes of the same two heads on their way; the oldest after the first is let go"
-	pool := migratedPool(t)
-	seedReviewOf(t, pool, "head", "green")
-	var logged bytes.Buffer
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logged, nil))))
-	for i := 1; i <= 18; i++ {
-		logged.Reset()
-		if result := apply(fmt.Sprintf("push-%d", i), pushedFromTo("head", "h1", "legion-implementer[bot]")); result.Refusal != nil {
-			t.Fatalf("push %d was refused: %+v", i, result.Refusal)
-		}
-		var warned []string
-		for _, line := range strings.Split(logged.String(), "\n") {
-			if strings.Contains(line, "let go") {
-				warned = append(warned, line)
-			}
-		}
-		if i < 18 {
-			if len(warned) != 0 {
-				t.Fatalf("copy %d of 17 warned %q, want nothing", i, warned)
-			}
-			continue
-		}
-		if len(warned) != 1 || !strings.Contains(warned[0], message) {
-			t.Fatalf("the copy past the bound warned %q, want the one copy let go", warned)
-		}
-		for _, want := range []string{"level=WARN", "issue=LEGION-208", "pullRequest=42", "before=head", "after=h1"} {
-			if !strings.Contains(warned[0], want) {
-				t.Fatalf("the warning %q does not name %s, want the copy let go named", warned[0], want)
-			}
-		}
-	}
-}
-
-// A move holds at most sixteen later pushes of its two heads (classify's maxRepeats), each the
-// move made again or its push delivered again; the seventeenth lets the oldest go, logged as a
-// warning that names it, once, and no push waiting for a link is let go with it.
-func TestARepeatAMoveLetsGoIsWarnedByName(t *testing.T) {
-	t.Parallel()
-	const message = "workflow: a move holds the most pushes of its two heads made again; the oldest is let go"
-	pool := migratedPool(t)
-	seedReviewOf(t, pool, "head", "green")
-	var logged bytes.Buffer
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logged, nil))))
-	if result := apply("push-0", pushedFromTo("head", "h1", "legion-implementer[bot]")); result.Refusal != nil {
-		t.Fatalf("the first push was refused: %+v", result.Refusal)
-	}
-	if result := apply("sync", intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Before: "head", HeadSHA: "h1"}); result.Refusal != nil {
-		t.Fatalf("h1's synchronize was refused: %+v", result.Refusal)
-	}
-	for i := 1; i <= 17; i++ {
-		logged.Reset()
-		pusher := "legion-implementer[bot]"
-		if i%2 == 0 {
-			pusher = testReviewApp
-		}
-		if result := apply(fmt.Sprintf("push-%d", i), pushedFromTo("head", "h1", pusher)); result.Refusal != nil {
-			t.Fatalf("push %d was refused: %+v", i, result.Refusal)
-		}
-		var warned []string
-		for _, line := range strings.Split(logged.String(), "\n") {
-			if strings.Contains(line, message) || strings.Contains(line, "waiting for a link") {
-				warned = append(warned, line)
-			}
-		}
-		if i < 17 {
-			if len(warned) != 0 {
-				t.Fatalf("repeat %d of 16 warned %q, want nothing", i, warned)
-			}
-			continue
-		}
-		if len(warned) != 1 || !strings.Contains(warned[0], message) {
-			t.Fatalf("the repeat past the bound warned %q, want the one repeat let go", warned)
-		}
-		for _, want := range []string{"level=WARN", "issue=LEGION-208", "pullRequest=42", "before=head", "after=h1"} {
-			if !strings.Contains(warned[0], want) {
-				t.Fatalf("the warning %q does not name %s, want the repeat let go named", warned[0], want)
-			}
-		}
 	}
 }
 

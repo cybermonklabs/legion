@@ -127,7 +127,6 @@ func TestTheBuiltCLIAgainstMoto(t *testing.T) {
 	if err := os.WriteFile(sharedConfig, []byte("[profile writer]\nregion = us-east-1\n\n[profile nobody]\nregion = us-east-1\n\n[profile credless]\nregion = us-east-1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// From here on moto checks every call against IAM. A form content type answers 500.
 	reset, err := http.Post(endpoint+"/moto-api/reset-auth", "text/plain", strings.NewReader("0"))
 	if err != nil {
 		t.Fatal(err)
@@ -164,8 +163,6 @@ func TestTheBuiltCLIAgainstMoto(t *testing.T) {
 		return stderr.String(), code
 	}
 	const writerARN = "arn:aws:iam::111122223333:user/writer"
-	// lent is a container credentials endpoint (AWS_CONTAINER_CREDENTIALS_FULL_URI) that lends
-	// writer's keys, as a machine's role would: the last of the SDK's sources these rows reach.
 	lent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"AccessKeyId":"` + writer.id + `","SecretAccessKey":"` + writer.secret + `","Token":"","Expiration":"2099-01-01T00:00:00Z"}`))
@@ -224,7 +221,6 @@ func TestTheBuiltCLIAgainstMoto(t *testing.T) {
 		}
 	})
 	t.Run("6 a profile variable the config does not hold stops the command", func(t *testing.T) {
-		// The SDK ignores a missing AWS_DEFAULT_PROFILE and would reach lent.
 		for _, variable := range []string{"AWS_DEFAULT_PROFILE", "AWS_PROFILE"} {
 			stderr, code := run(t, []string{variable + "=missing", "AWS_CONTAINER_CREDENTIALS_FULL_URI=" + lent.URL}, "", "show", "MOTO_TEST")
 			if want := "load your AWS sign-in: " + variable + " names a profile the shared config and credentials files do not hold (not printed)"; code != 1 || !strings.Contains(stderr, want) || strings.Contains(stderr, "missing") || strings.Contains(stderr, ": using ") {

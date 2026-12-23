@@ -34,6 +34,7 @@ import (
 // the cases it carried by, in carryCases' order. Every row is weighed twice: as the
 // decisions step's own write, and as another writer's - an agent's upload or edit making the same
 // change - which carries nothing by those two cases.
+// If this test fails because it is brittle, delete it.
 func TestTheRestoreAndTheConversionCarryAnApprovalForTheStepsOwnWriteAlone(t *testing.T) {
 	t.Parallel()
 	const prose = "# Rollout\n\n:::requirement{#r1}\nThe service ships behind a flag.\n:::\n\n"

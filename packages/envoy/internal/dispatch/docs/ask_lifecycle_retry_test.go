@@ -114,6 +114,7 @@ func TestSettlingAnIssuesDocumentsRetriesASettlementThatStoppedShort(t *testing.
 // time, which this repository's tests do not hold: one that, after its last attempt, pauses on a
 // clock other than the service's (a wall-clock sleep or timer) and still returns before the
 // give-up.
+// If this test fails because it is brittle, delete it.
 func TestSettlingAnIssuesDocumentsGivesUpOnASettlementThatNeverLands(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())

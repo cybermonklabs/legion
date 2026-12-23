@@ -263,7 +263,6 @@ fi
 # After any other letter, a rest that begins with a dash is read again as a word of its own,
 # `-<rest>`, as Playwright's parser does: `-x-output DIR` is `-x --output DIR`, and `-x-` ends
 # the options as `--` does.
-# e2e/__tests__/visual-run.test.ts reads both lists against that help and fails when they differ.
 # The status stays the container's however the lines go: a write to a closed stderr fails and is
 # ignored, and a write to a pipe whose reader has gone would raise SIGPIPE and end this shell
 # before the EXIT trap stopped the stack, so the signal is ignored from here on - after `docker`

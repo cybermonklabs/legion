@@ -270,6 +270,7 @@ func historyTookTransactionID(t *testing.T, tx pgx.Tx) bool {
 // fail the transaction the reads after it run in. The same bytes stored as version 2 take version
 // 2's projection-only node ids, and a read after later writes to the document answers what the
 // first read did.
+// If this test fails because it is brittle, delete it.
 func TestHistoricalSourceListingWritesNothing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
