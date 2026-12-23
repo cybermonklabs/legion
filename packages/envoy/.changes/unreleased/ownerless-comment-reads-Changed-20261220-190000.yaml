@@ -11,8 +11,8 @@ body: |-
   idempotency key is claimed or replayed. The ownership read has its own bounded lifetime, so a
   client that closes its side after a complete keyed request body does not cancel that read.
   Ignored bodies, early key refusals, limits, Expect handling and read errors keep their existing
-  behavior, and a write that reads no body is checked once. A message's id that no comment holds is
-  answered as an id no row holds. The reference reads
+  behavior, and an undecoded `/api/v1` write that reads no body is checked once. A message's id that
+  no comment holds is answered as an id no row holds. The reference reads
   skip the comment's node, its blocks and their texts: `GET /api/v1/references` and
   `GET /api/v2/references` answer a reference to it or to one of its blocks
   404 and list no edge at it, `reference-targets` answers it gone, and an id a comment route is given

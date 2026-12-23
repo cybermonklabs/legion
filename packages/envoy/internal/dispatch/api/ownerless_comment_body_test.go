@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net"
@@ -28,10 +29,10 @@ import (
 //     under a key in flight gets the key's refusal first;
 //   - on PATCH /api/v1/comments/{id}, over a connection, the whole body at its declared length,
 //     its sender's side then closed, answers 200 under a key of its own, which the keyed layer
-//     spools and runs, and 409 KEY_IN_FLIGHT under a key a first request holds in flight, which
-//     the layer answers from the key alone once it has the body's digest. The keyed layer runs on
-//     past a client gone after its body, so nothing judged after that body may fail on the
-//     client's going.
+//     spools and runs. A different body under an in-flight key answers 422 KEY_REUSED without
+//     changing the key or comment: a digest-read failure's fallback 409 must not satisfy the row.
+//     The keyed layer runs on past a client gone after its body, so the ownership read after
+//     that body must be independent of the client's close.
 func requireBodyPolicy(t *testing.T, tour *routeTour, walk []ownerlessWalkStep) {
 	t.Helper()
 	unread := map[string]bool{}
@@ -95,6 +96,18 @@ func requireBodyPolicy(t *testing.T, tour *routeTour, walk []ownerlessWalkStep) 
 		if err != nil {
 			t.Fatal(err)
 		}
+		heldState := func(key string) string {
+			t.Helper()
+			var state string
+			if err := tour.database.Pool.QueryRow(context.Background(), `
+				select jsonb_build_object('key', to_jsonb(k), 'comment', to_jsonb(c))::text
+				from request_keys k cross join comments c
+				where k.login = 'alice' and k.idempotency_key = $1 and c.id = $2
+			`, key, request.Path["id"]).Scan(&state); err != nil {
+				t.Fatalf("read the held key %s and comment %s: %v", key, request.Path["id"], err)
+			}
+			return state
+		}
 		for _, keyed := range []struct {
 			under  string
 			key    string
@@ -109,13 +122,21 @@ func requireBodyPolicy(t *testing.T, tour *routeTour, walk []ownerlessWalkStep) 
 				status: http.StatusConflict, code: contracts.IdempotencyKeyInFlight},
 			{under: "a key of its own, its whole body sent and its sender's side then closed", key: "ownerless-body-closed-" + uuid.NewString(), closed: true,
 				status: http.StatusOK},
-			{under: "a key in flight, its whole body sent and its sender's side then closed", key: "ownerless-body-closed-in-flight-" + uuid.NewString(),
-				held: true, closed: true, status: http.StatusConflict, code: contracts.IdempotencyKeyInFlight},
+			{under: "a key in flight, a different whole body sent and its sender's side then closed", key: "ownerless-body-closed-in-flight-" + uuid.NewString(),
+				held: true, closed: true, status: http.StatusUnprocessableEntity, code: apicode.KeyReused.V1Name()},
 		} {
+			var heldBefore string
 			if keyed.held {
-				held := tour.request(t, step.route, request, keyed.key)
+				first := request
+				if keyed.closed {
+					first.Body = map[string]any{"body": "The first request holds a different edit."}
+				}
+				held := tour.request(t, step.route, first, keyed.key)
 				held.SetPathValue("id", request.Path["id"])
 				holdRequestKey(t, tour.database, heldKey{login: "alice", key: keyed.key, request: held, pattern: step.route.Pattern})
+				if keyed.closed {
+					heldBefore = heldState(keyed.key)
+				}
 			}
 			sending := tour.request(t, step.route, request, keyed.key)
 			declared, sent := 100, ""
@@ -127,6 +148,12 @@ func requireBodyPolicy(t *testing.T, tour *routeTour, walk []ownerlessWalkStep) 
 			response, body := overTheWire(sending, declared, sent, keyed.closed)
 			if response.StatusCode != keyed.status || keyed.code != "" && refusalCode(body) != keyed.code {
 				t.Errorf("%s under %s: first answer %d %s, want %d %s", step.name, keyed.under, response.StatusCode, body, keyed.status, keyed.code)
+			}
+			if heldBefore != "" {
+				if after := heldState(keyed.key); after != heldBefore {
+					t.Errorf("%s under %s changed the held key or comment:\n%s\nwant\n%s",
+						step.name, keyed.under, after, heldBefore)
+				}
 			}
 		}
 	}
