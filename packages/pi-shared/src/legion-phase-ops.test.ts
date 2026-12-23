@@ -1084,7 +1084,8 @@ test("a plan role's completion sends its verdict and the commit it stands on, an
 test("a custom check without a pull request can report the input head without its task copy", async () => {
   const head = "a".repeat(40);
   const report = JSON.stringify({ head, summary: "Checked the recorded input." });
-  for (const prepared of [false, true]) {
+  for (const mode of ["no pull request", "pull request arrived during the check", "prepared copy"]) {
+    const prepared = mode === "prepared copy";
     const { ops, posted } = runtime(
       checker,
       stateAtPhase("step", {
@@ -1096,7 +1097,7 @@ test("a custom check without a pull request can report the input head without it
             role: "checker",
             claim: checker.claimToken,
             branch: "legion/LEGION-208.b",
-            ...(prepared ? { pullRequest: { repo: "acme/widgets", number: 7 } } : {}),
+            ...(mode === "no pull request" ? {} : { pullRequest: { repo: "acme/widgets", number: 7 } }),
           },
         ],
       }),
