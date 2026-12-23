@@ -169,7 +169,8 @@ e4_sub_owner_report() {
 e4_source_ready() {
   local source=$1
   e4_record "$source" "$run_dir/source-work-before.json" &&
-    jq -e '.custodian != null and ([.plan.selected_tasks[].task_id] | sort) == ["original", "unrelated"]' \
+    jq -e '.custodian != null and any(.plan.selected_tasks[]; .task_id == "handover-witness") and
+      any(.reports[]; .task_id == "handover-witness" and .outcome == "pass" and (.late | not))' \
       "$run_dir/source-work-before.json" >/dev/null
 }
 
@@ -247,14 +248,14 @@ run_architect_a2_e4() {
   e4_fixture sub-owner
   child=$issue
   cat >"$work/e4-role-$child" <<'EOF'
-This child has document-only work. Do not copy the parent's work. Your launch names the sub-owner request. Claim this issue and use the named parent, task and request from the launch to report that the fixture work is joined and passes. Use your work record's link as evidence. Do not close the child before that report is recorded.
+This child has document-only work. Your launch names the sub-owner request. Claim this issue and report the joined fixture work against the parent, task and request from the launch. Use your Dispatch issue link as evidence. After that pass, select a plan for two independent ready tasks, original and unrelated. Do not request either yourself; the parent will take on original. Keep this issue open.
 EOF
   e4_fixture handover-source
   source=$issue source_dir=$run_dir
   e4_fixture lifecycle-parent
   parent=$issue
   cat >"$work/e4-role-$source" <<EOF
-Start by selecting a plan in Dispatch for two ready tasks, original and unrelated. Do no worker starts. Wait on work.obligation_opened or the deadline and end your turn. When the receiving architect at $parent asks you to hand over the issue, record handover_acknowledge for $parent in your own issue's work record. Do not reparent the issue yourself.
+Select a plan in Dispatch with one task, handover-witness. Request an implementer for a document-only pass and wait for its report. Make no repository change. Keep your selected plan and attempts. When the receiving architect at $parent asks you to hand over the issue, record handover_acknowledge for $parent in your own issue's work record. Do not reparent the issue yourself.
 EOF
   cat >"$work/e4-role-$parent" <<EOF
 Ask the proof person whether the fixture greeting should use cedar or maple. Use a single Dispatch question for that choice. Declare an exact ask.answered wait and finish your turn. Decide its answer obligation after the wake.
@@ -266,7 +267,9 @@ After the keyed reports, request cancel-target with role implementer and agent_k
 
 Take in the unplanned, unclaimed issue $child under $parent with dispatch issue-update. Select a plan with task owned-child and sub_owner pointing to $child. Declare a wait on issue.status_changed for $child and end this turn. The driver starts the child after it sees the wait.
 
-Try to take over $source before it has acknowledged. Save the actual refusal at \$LEGION_E2E_RUN/e4-takeover-refusal.txt. Claim only original from that issue by selecting a local task with a qualified need on $source's original. Request that original with task_issue_key $source and task_id original. Leave unrelated with $source. Once the driver writes \$LEGION_E2E_RUN/e4-allow-handover, use Envoy to request its handover acknowledgment. After it acknowledges, use Dispatch to move the same issue under $parent.
+Claim only original from child $child after it selects its two independent tasks. Select a local task with a qualified need on $child's original task. Request that original task with task_issue_key $child and task_id original. Leave unrelated with $child.
+
+Try to take over $source before it has acknowledged. Save the actual refusal at \$LEGION_E2E_RUN/e4-takeover-refusal.txt. When the driver writes \$LEGION_E2E_RUN/e4-allow-handover, ask its architect to record the acknowledgment. After it records the acknowledgment, use Dispatch to move the same issue under $parent.
 
 After the takeover, select a plan with a task preparation whose only planned work is an independent review of a fixture change. Give it a preparation step with role implementer followed by reviewer. The implementer makes branch legion/$parent.preparation and opens a pull request before the reviewer acts. Have the reviewer approve it with legion gh and report the exact reviewed head. Do not merge the fixture pull request.
 EOF
@@ -342,8 +345,7 @@ EOF
 
   begin e4-handover
   until_true 600 "the live source to reject takeover without acknowledgment" e4_handover_refused "$source"
-  until_true 600 "only the original requested task to report under its original identity" e4_subset_claimed "$source"
-  cp "$run_dir/source-subset.json" "$run_dir/source-work-before.json"
+  until_true 600 "only the child's original requested task to report under its original identity" e4_subset_claimed "$child"
   : >"$work/e4-allow-handover"
   until_true 600 "the acknowledged takeover" e4_takeover "$source" "$parent"
   pass

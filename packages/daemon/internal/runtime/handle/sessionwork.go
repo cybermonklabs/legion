@@ -25,7 +25,7 @@ func (s SessionWork) Resolve(ctx context.Context, spec *runtime.SpawnSpec) (Work
 		return Work{}, nil
 	}
 	if s.Resolver == nil {
-		return Work{}, errors.New("set dispatch.runtime_token_file for runtime work reads")
+		return Work{}, errors.New("cannot read Dispatch work: set dispatch.runtime_token_file to the runtime's credential file")
 	}
 	work, err := s.Resolver.Resolve(ctx, spec.Session)
 	if err != nil {
@@ -84,24 +84,27 @@ func (s SessionWork) Compose(ctx context.Context, spec *runtime.SpawnSpec, work 
 
 func architectInstructions(work *ArchitectWork) string {
 	var out strings.Builder
-	fmt.Fprintf(&out, "## Work record at launch\n\nRevision %d. Read the current record before you decide.\n\n", work.RecordRevision)
-	if work.Kind != "" {
-		fmt.Fprintf(&out, "Architect kind: `%s`.\n\n", work.Kind)
+	fmt.Fprintf(&out, "## Work record at launch\n\nRecord revision %d. Read `dispatch work read --issue KEY` before you decide.\n\n", work.RecordRevision)
+	switch work.Kind {
+	case "root":
+		out.WriteString("This issue has no parent. You are its root architect.\n\n")
+	case "child":
+		out.WriteString("This issue has a parent. You are its child architect.\n\n")
 	}
-	out.WriteString("### Open obligations\n")
+	out.WriteString("### Open obligations\n\nDecide or defer each owed item by its deadline.\n")
 	if len(work.Obligations) == 0 {
 		out.WriteString("\nNone.\n")
 	}
 	for _, owed := range work.Obligations {
-		fmt.Fprintf(&out, "\n- `%s`: `%s` from `%s`, due %s", owed.ObligationID, owed.Kind, owed.SourceID, owed.Deadline)
+		fmt.Fprintf(&out, "\n- Owed item `%s` (`%s`), source record `%s`, due %s.", owed.ObligationID, owed.Kind, owed.SourceID, owed.Deadline)
 	}
-	out.WriteString("\n\n### Delivery set\n")
+	out.WriteString("\n\n### Delivery set\n\nThese pull request bindings record intended delivery, not a merge.\n")
 	if set := work.DeliverySet; set == nil {
 		out.WriteString("\nNone recorded.\n")
 	} else {
-		fmt.Fprintf(&out, "\n`%s`, recorded at work record revision %d for verification version %d.\n", set.Delivers, set.RecordRevision, set.VerificationVersion)
+		fmt.Fprintf(&out, "\n`delivers: %s` at work record revision %d, for version %d of the Verification document.\n", set.Delivers, set.RecordRevision, set.VerificationVersion)
 		for _, pr := range set.PullRequests {
-			fmt.Fprintf(&out, "\n- `%s#%d` delivers task `%s` (carrier issue `%s`).", pr.Repo, pr.Number, pr.TaskID, pr.CarrierIssue)
+			fmt.Fprintf(&out, "\n- Pull request `%s#%d` is bound to task `%s`. Issue `%s` carries the pull request.", pr.Repo, pr.Number, pr.TaskID, pr.CarrierIssue)
 		}
 	}
 	if len(work.SubOwnerOf) != 0 {
@@ -109,11 +112,15 @@ func architectInstructions(work *ArchitectWork) string {
 		for _, owned := range work.SubOwnerOf {
 			fmt.Fprintf(&out, "\n- You are the sub-owner of task `%s` in parent issue `%s`, request `%s`.", owned.TaskID, owned.ParentIssue, owned.RequestID)
 		}
-		out.WriteString("\n\nWhen your joined work passes, run `dispatch work report --issue PARENT --file FILE` once for each completed request. " +
-			"Use the named request as `session_request_id`, with `session_attempt: null` and `outcome: pass`. " +
-			"Read `dispatch read --issue PARENT --json` for `last_seq` (as `expected_revision`), `run_epoch`, and `mode_epoch`. " +
-			"Use a new envelope `request_id`, `authority_epoch: null`, `work_round: 1`, `round_id: null`, a summary and evidence of the joined revision. " +
-			"Use empty `attests` and `failed_tasks` and `rating: null` if none apply. Check that Dispatch records the report with `late: false`.")
+		out.WriteString("\n\nFor each listed request, join the required parts and check the joined work against the child's verification. " +
+			"After it passes, read `dispatch read --issue PARENT --json` for the listed parent issue. " +
+			"Copy `last_seq` to `expected_revision` and copy `run_epoch` and `mode_epoch` into a JSON report file.\n\n" +
+			"- Generate a new envelope `request_id` with `uuidgen`. Set `authority_epoch: null`, `work_round: 1` and `round_id: null`.\n" +
+			"- Use the listed `session_request_id`, `session_attempt: null` and `outcome: \"pass\"`. Give a `summary` of the work and verification.\n" +
+			"- In `evidence`, give `start_commit` and `end_commit` for the work you joined, and `link` to its verification. For document-only work, use null commits. Use `pull_requests: []` if there are no pull requests. For each pull request give `repo`, `number` and `head`.\n" +
+			"- Set `attests` and `failed_tasks` to `[]`, and `rating` to null for this joined-work report.\n\n" +
+			"Submit the file once with `dispatch work report --issue PARENT --file FILE`. Check for a recorded report with `late: false`. " +
+			"If it is late, read your current assignment and tell the parent architect. Report a current pass only against a current request.")
 	}
 	return out.String()
 }
