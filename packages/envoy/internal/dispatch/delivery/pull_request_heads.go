@@ -873,7 +873,7 @@ const unparkLinkedRead = `
 	)
 	select pg_notify('` + MergeWindowRefreshChannel + `', repo) from made_due`
 
-// upsertHeadQuery's proof (migration 20261223150002): a complete write stores a fresh marker,
+// upsertHeadQuery's proof (migration 20261223225502): a complete write stores a fresh marker,
 // attribution_whole_read_at, a moment past the row's own, as ForgetAttributionInputs moves
 // updated_at, so the trigger pull_request_heads_whole_read sees the write name it; an incomplete
 // one stores none. The commit keys follow the head the row ends with (upsertHeadKeys), so the check

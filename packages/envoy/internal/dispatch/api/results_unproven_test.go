@@ -26,24 +26,24 @@ import (
 )
 
 // results_unproven_test.go holds what a read does with a pull request head or merge a cut commit
-// list credited: migration 20261223150002 takes its trust, a read that names no commit reads its
+// list credited: migration 20261223225502 takes its trust, a read that names no commit reads its
 // history again (results_unproven.go), the check states settler reads it not known, and a read
 // that names a commit answers from the stored row.
 
 // wholeCommitListDowns are the rollbacks of the three migrations that mark the rows a whole read
-// wrote, 20261223150002 among them, which takes trust from the rows no whole read wrote, led by
-// that of 20261223150004, which changes 20261223150002's trigger function, in the order an
+// wrote, 20261223225502 among them, which takes trust from the rows no whole read wrote, led by
+// that of 20261223225504, which changes 20261223225502's trigger function, in the order an
 // operator runs them; rollBackTheWholeCommitList runs them to stand a database where the release
 // before served.
 var wholeCommitListDowns = []string{
-	"migrations/20261223150004_pull_request_incomplete_stamp.down.sql",
-	"migrations/20261223150003_delivery_pull_requests_whole_read.down.sql",
-	"migrations/20261223150002_pull_request_heads_whole_read.down.sql",
-	"migrations/20261223150001_commit_pull_reads_whole_answer.down.sql",
+	"migrations/20261223225504_pull_request_incomplete_stamp.down.sql",
+	"migrations/20261223225503_delivery_pull_requests_whole_read.down.sql",
+	"migrations/20261223225502_pull_request_heads_whole_read.down.sql",
+	"migrations/20261223225501_commit_pull_reads_whole_answer.down.sql",
 }
 
-// rollBackTheWholeCommitList runs the down files of 20261223150004, 20261223150003,
-// 20261223150002 and 20261223150001 on database, in that order, so its schema stands as the
+// rollBackTheWholeCommitList runs the down files of 20261223225504, 20261223225503,
+// 20261223225502 and 20261223225501 on database, in that order, so its schema stands as the
 // release before those migrations served it.
 func rollBackTheWholeCommitList(t *testing.T, database *store.Store) {
 	t.Helper()
@@ -54,13 +54,13 @@ func rollBackTheWholeCommitList(t *testing.T, database *store.Store) {
 		}
 		for _, step := range pgmigrate.Statements(string(down)) {
 			if _, err := database.Pool.Exec(context.Background(), step); err != nil {
-				t.Fatalf("roll the schema back before 20261223150001: %s: %s: %v", name, step, err)
+				t.Fatalf("roll the schema back before 20261223225501: %s: %s: %v", name, step, err)
 			}
 		}
 	}
 }
 
-// seedBeforeTheMigration rolls database back before 20261223150001 (rollBackTheWholeCommitList),
+// seedBeforeTheMigration rolls database back before 20261223225501 (rollBackTheWholeCommitList),
 // runs statement there, as the release before that migration wrote, and migrates database again,
 // as this build's boot does over a deployment that release served.
 func seedBeforeTheMigration(t *testing.T, database *store.Store, statement string, args ...any) {
@@ -491,7 +491,7 @@ func TestTheFlipOwesTheCreditedIssuesStates(t *testing.T) {
 
 // What a read at headCommit answers over TestACommitNamingReadOfAnUnprovenRowAnswersAsToday's issue
 // where no row holds a marker and no migration takes any trust. Read on 2026-12-21 at main
-// e8e1d26bdf25, the release before 20261223150001: in a jj workspace at that commit, a test of this
+// e8e1d26bdf25, the release before 20261223225501: in a jj workspace at that commit, a test of this
 // one's name wrote the same seed rows in that commit's schema, recorded the same results, made the
 // same reads and logged their answers, run from packages/envoy with
 //

@@ -6,6 +6,7 @@ import { z } from "zod";
 import {
   type ContractRecords,
   composeEntries,
+  type DaemonApiRecords,
   daemonApiRecords,
   entryFixtures,
 } from "./daemon-api-records";
@@ -408,6 +409,19 @@ function fixture(name: string): unknown {
   return JSON.parse(readFileSync(path.join(fixtureDir, name), "utf8"));
 }
 
+let contractShapes: unknown;
+function readContractFixture(name: string): unknown {
+  if (name !== "contract-shapes.json") return fixture(name);
+  if (contractShapes === undefined) contractShapes = fixture(name);
+  return contractShapes;
+}
+
+let daemonRecords: DaemonApiRecords | undefined;
+function readDaemonRecords(): DaemonApiRecords {
+  daemonRecords ??= daemonApiRecords(fixtureDir, readContractFixture);
+  return daemonRecords;
+}
+
 function isJsonObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -479,7 +493,7 @@ for (const name of goWrittenFixtures) {
   test(`every Go-written fixture parses to a value equal to the file: ${name}`, () => {
     const schema = schemas[name];
     expect(schema, `${name} has no schema in legion-api.test.ts`).toBeDefined();
-    const file = fixture(name);
+    const file = readContractFixture(name);
     const parsed = schema?.safeParse(file);
     expect(parsed?.error?.issues ?? [], `${name} failed the schema`).toEqual([]);
     const dropped = firstDroppedKey(file, parsed?.data);
@@ -706,7 +720,7 @@ function enumeratedFields(roots: Record<string, z.ZodType>): {
 
 // If this test fails because it is brittle, delete it.
 test("every enumerated field the daemon declares holds this build's own values", () => {
-  const build = daemonApiRecords(fixtureDir);
+  const build = readDaemonRecords();
   const rows = build.enumeratedFields;
   expect(rows.length).toBeGreaterThan(0);
   const { members, problems } = enumeratedFields(ANSWER_SCHEMAS);
@@ -761,7 +775,7 @@ test("every enumerated field the daemon declares holds this build's own values",
 
 // If this test fails because it is brittle, delete it.
 test("every key path the daemon serves this build's contract is one its schema names", () => {
-  const build = daemonApiRecords(fixtureDir);
+  const build = readDaemonRecords();
   const newest = build.records.filter((record) => record.contract === build.contract);
   expect(newest.length).toBeGreaterThan(0);
   const unnamed: string[] = [];

@@ -1,8 +1,8 @@
--- 20261223150003_delivery_pull_requests_whole_read.down.sql
+-- 20261223225503_delivery_pull_requests_whole_read.down.sql
 --
 -- The rollback an operator runs by hand on a lasting image rollback, with no process of the release
--- that carries 20261223150003 serving, after the down file of 20261223150004 and before those of
--- 20261223150002 and 20261223150001: it restores delivery_pull_requests as it stood before the
+-- that carries 20261223225503 serving, after the down file of 20261223225504 and before those of
+-- 20261223225502 and 20261223225501: it restores delivery_pull_requests as it stood before the
 -- up file, with delivery_pull_requests_changed and delivery_pull_requests_attribution_unread as
 -- 20261215043907 left them, and neither the trigger, its function nor the marker column. It locks
 -- delivery_pull_requests alone, so it never holds one table's lock while it waits for another's,
@@ -34,4 +34,4 @@ create index delivery_pull_requests_attribution_unread on delivery_pull_requests
     or attribution_inputs_stale)
     and not partial and unfetchable_at is null;
 
-delete from schema_migrations where version = 20261223150003;
+delete from schema_migrations where version = 20261223225503;

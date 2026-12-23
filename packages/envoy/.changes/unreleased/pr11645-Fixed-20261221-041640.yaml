@@ -55,7 +55,7 @@ body: |-
   complete, and a not-known line can name the earlier read its cause rests on
   (`docs/site/src/content/docs/dispatch/server/access-log.md`).
 
-  Migration `20261223150002` adds the mark a complete write of a pull request's head now stores
+  Migration `20261223225502` adds the mark a complete write of a pull request's head now stores
   beside its credit, and takes trust from every open or merged head row of a source a history can
   change, none of which holds it yet. While a release rolls, an older build's write that changes
   such a row's head, base branch, issue, source or completeness takes the mark away, and one that
@@ -64,7 +64,7 @@ body: |-
   A refusal of the history, pull request or repository can end that retry without proving the credit.
   A previous-release write at rule 16 is not selected again solely by that release's rule arm.
   Unread-row recovery and hourly open-parent reads still run during a rolling deploy or a rollback
-  without the down files. Migration `20261223150004` records the read that left an incomplete row
+  without the down files. Migration `20261223225504` records the read that left an incomplete row
   or last stamped it, with that read's error and time. An older build's write can clear that record.
 time: 2026-12-21T04:16:40Z
 custom:

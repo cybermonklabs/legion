@@ -109,7 +109,7 @@ const (
 	foldLegacyRule  foldWriter = "a row of rule 0"
 	// foldUnmarked is no writer's write: a delivery's complete write with its whole-read marker
 	// taken off and the whole-read trigger off, which would judge the row incomplete, so the row
-	// is complete with no marker, as 20261223150002's one-time update left a closed row.
+	// is complete with no marker, as 20261223225502's one-time update left a closed row.
 	foldUnmarked foldWriter = "a complete row with no marker"
 	foldAnswered foldWriter = "an answer of the request"
 	// foldRefusedRefresh is the request's refresh of the head's pull request, read at the head's

@@ -30,6 +30,26 @@ func GHConfigDir(stateDir string, token claim.Token) string {
 	return SecretFilePath(stateDir, string(token)+claim.GHDirSuffix)
 }
 
+// AgentSecretsDir is a tmux pane's own agent-secrets directory under dispatch_token_broker, its
+// AGENT_SECRETS_KEY_DIR: `<state_dir>/secrets/<claim>-agent_secrets`, holding the key.pem of the
+// key the pane's `dispatch` proves its trades at the secrets broker with, which each launch makes
+// afresh, and the record of the launch's registration of that key. It is named for its claim token
+// so the daemon prunes it with the claim's other secret files (ClaimOwns); its name holds a "_",
+// which no claim token holds, so it is never another claim's boot token file.
+func AgentSecretsDir(stateDir string, token claim.Token) string {
+	return SecretFilePath(stateDir, ClaimFile(token, agentSecretsDirName))
+}
+
+const agentSecretsDirName = "agent_secrets"
+
+// IsClaimDir reports whether name, a directory of SecretsDir, is named as a claim's directory is:
+// its gh directory (GHConfigDir) or its agent-secrets directory (AgentSecretsDir). Every other
+// directory there is the daemon's own, such as the provider-env directory, and outlives every
+// claim.
+func IsClaimDir(name string) bool {
+	return strings.HasSuffix(name, claim.GHDirSuffix) || strings.HasSuffix(name, "-"+agentSecretsDirName)
+}
+
 const RolePromptFile = "role-prompt.md"
 
 func ClaimFile(token claim.Token, name string) string {
@@ -44,13 +64,15 @@ var claimFiles = func() []string {
 	return names
 }()
 
+// claimFiles, each a file, and the claim's gh directory (GHConfigDir) and agent-secrets directory
+// (AgentSecretsDir), each a directory. A name is
 func ClaimOwns(token claim.Token, name string, dir bool) bool {
 	rest, ok := strings.CutPrefix(name, string(token))
 	switch {
 	case !ok:
 		return false
 	case dir:
-		return rest == claim.GHDirSuffix
+		return rest == claim.GHDirSuffix || rest == "-"+agentSecretsDirName
 	case rest == "":
 		return true
 	}

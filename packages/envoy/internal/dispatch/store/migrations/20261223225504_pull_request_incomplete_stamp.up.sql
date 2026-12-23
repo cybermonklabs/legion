@@ -1,4 +1,4 @@
--- 20261223150004_pull_request_incomplete_stamp.up.sql
+-- 20261223225504_pull_request_incomplete_stamp.up.sql
 --
 -- Records on a pull request's head row the read that left its attribution incomplete or last
 -- stamped it so, so a later read whose answer rests on the row, on this process or another, can
@@ -16,7 +16,7 @@
 --   pull_request_heads.attribution_incomplete_at
 --                        when that read was made.
 --
--- pull_request_heads_whole_read is replaced by a body that does all 20261223150002's did and, where
+-- pull_request_heads_whole_read is replaced by a body that does all 20261223225502's did and, where
 -- it takes trust from a complete row of an at-risk source with no marker, on insert and update
 -- alike, stamps the row with that judgement: no id, the cause 'judged before the whole
 -- commit-history read', the moment of the write. pull_request_heads_whole_read_stamp, before
@@ -31,7 +31,7 @@
 --
 -- An image rollback leaves the columns and both triggers, so the release before's writes clear and
 -- keep the stamps as above, and it reads none of the three. The .down.sql restores the schema
--- before this migration, 20261223150002's function among it; an operator runs it on a lasting
+-- before this migration, 20261223225502's function among it; an operator runs it on a lasting
 -- rollback.
 alter table pull_request_heads
   add column attribution_incomplete_by text,

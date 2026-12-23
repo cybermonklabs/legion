@@ -123,6 +123,40 @@ func ReconcileProgressThrough(ctx context.Context, pool *store.Pool, step, scope
 	return through, nil
 }
 
+const previousRunsProgressMargin = reconcileOverlap
+
+func previousRunsProgress(ctx context.Context, pool *store.Pool, kind DeliveryRunKind, repo, scope string, now time.Time) (time.Time, error) {
+	var through, saved time.Time
+	err := pool.QueryRow(ctx, `
+		select p.through, s.updated_at from delivery_reconcile_progress p cross join delivery_settings s
+		where p.step = $1 and p.scope = $2 and s.singleton
+	`, previousRunsStep(kind), scope).Scan(&through, &saved)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	if !through.After(saved.Add(previousRunsProgressMargin)) {
+		return time.Time{}, nil
+	}
+	floor, since := now.Add(-BackfillWindow), sinceThrough(through, now)
+	if !since.After(floor) {
+		return through, nil
+	}
+	var replaced bool
+	if err := pool.QueryRow(ctx, `
+		select exists (select 1 from delivery_runs r
+			where r.repo = $1 and r.kind = $2 and `+runCreatedAt+` >= $3 and `+runCreatedAt+` < $4
+				and exists (`+runJobRowUnderOtherProduction+`))
+	`, repo, string(kind), floor, since).Scan(&replaced); err != nil {
+		return time.Time{}, err
+	}
+	if replaced {
+		return time.Time{}, nil
+	}
+	return through, nil
+}
 func RecordReconcileProgress(ctx context.Context, pool *store.Pool, step, scope string, through time.Time) error {
 	_, err := pool.Exec(ctx, `
 		insert into delivery_reconcile_progress (step, scope, through)
@@ -527,14 +561,28 @@ var ErrRunGone = errors.New("the run is not stored")
 
 var ErrRunAttemptMoved = errors.New("the run's stored attempt is not the attempt read")
 
-func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int64, attempt *int, jobs []DeliveryRunJob, complete bool) error {
-	if complete {
-		for _, job := range jobs {
-			if jobUnfinished(job) {
-				return fmt.Errorf("complete jobs write for run %d includes running job %q", runID, job.Name)
-			}
-		}
-	}
+type JobsListing struct {
+	afterEnd bool
+	short    bool
+	attempt  *int
+}
+
+func ListedWhileRunning() JobsListing { return JobsListing{} }
+func ListedAfterEnd(attempt *int) JobsListing {
+	return listedAfterEnd(attempt, true)
+}
+func listedAfterEnd(attempt *int, whole bool) JobsListing {
+	return JobsListing{afterEnd: true, short: !whole, attempt: attempt}
+}
+
+const runJobsDigest = `(select sha256(convert_to(jsonb_agg(jsonb_build_array(
+		j.name, extract(epoch from j.started_at), extract(epoch from j.completed_at),
+		j.conclusion, j.apply_step, j.apply_step_conclusion) order by j.name collate "C")::text, 'UTF8'))
+	from delivery_run_jobs j where j.repo = r.repo and j.run_id = r.run_id)`
+
+func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int64, attempt *int, jobs []DeliveryRunJob, listing JobsListing) error {
+	complete := jobsComplete(jobs)
+	final := listing.afterEnd && !listing.short && complete
 	type foldedJob struct {
 		name                                       string
 		startedAt, completedAt                     *time.Time
@@ -573,17 +621,20 @@ func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 		names[i], started[i], completed[i], conclusions[i], steps[i], stepConclusions[i] =
 			row.name, row.startedAt, row.completedAt, row.conclusion, row.applyStep, row.applyStepConclusion
 	}
-	var found, current bool
-	return appliedOnce(ctx, pool, effectRunJobs, func(q dbWriter) error {
+	var found, current, proved bool
+	write := func(q dbWriter) error {
 		if err := q.QueryRow(ctx, `
 		with locked as materialized (
-			select repo, run_id, run_attempt from delivery_runs where repo = $1 and run_id = $2 for no key update
+			select repo, run_id, run_attempt,
+				$12 and completed_at is not null and run_attempt is not distinct from $11::integer as proves
+			from delivery_runs where repo = $1 and run_id = $2 for no key update
 		), read_attempt as materialized (
-			select repo, run_id from locked where run_attempt is not distinct from $10::integer
+			select repo, run_id, proves from locked where run_attempt is not distinct from $10::integer
 		), run as (
 			update delivery_runs r
 			set jobs_unfetchable_at = null, jobs_unfetchable_reason = null, jobs_complete = r.jobs_complete or $9,
-				jobs_complete_attempt = $10::integer
+				jobs_complete_attempt = $10::integer,
+				jobs_final_attempt = case when read_attempt.proves then coalesce($11::integer, 0) else r.jobs_final_attempt end
 			from read_attempt
 			where r.repo = read_attempt.repo and r.run_id = read_attempt.run_id
 		), job_rows as (
@@ -600,8 +651,8 @@ func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 				apply_step_conclusion = excluded.apply_step_conclusion
 			where delivery_run_jobs.completed_at is null or excluded.completed_at is not null
 		)
-		select exists (select 1 from locked), exists (select 1 from read_attempt)
-	`, repo, runID, names, started, completed, conclusions, steps, stepConclusions, complete, attempt).Scan(&found, &current); err != nil {
+		select exists (select 1 from locked), exists (select 1 from read_attempt), coalesce((select proves from read_attempt), false)
+	`, repo, runID, names, started, completed, conclusions, steps, stepConclusions, complete, attempt, listing.attempt, final).Scan(&found, &current, &proved); err != nil {
 			return fmt.Errorf("write the jobs of run %d: %w", runID, err)
 		}
 		if !found {
@@ -609,6 +660,19 @@ func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 		}
 		if !current {
 			return fmt.Errorf("write the jobs of attempt %s of run %d of %s: %w", attemptText(attempt), runID, repo, ErrRunAttemptMoved)
+		}
+		return nil
+	}
+	if !final {
+		return appliedOnce(ctx, pool, effectRunJobs, write)
+	}
+	return appliedInTx(ctx, pool, effectRunJobs, func(q dbWriter) error {
+		if err := write(q); err != nil || !proved {
+			return err
+		}
+		if _, err := q.Exec(ctx, `update delivery_runs r set jobs_final_digest = `+runJobsDigest+`
+			where r.repo = $1 and r.run_id = $2`, repo, runID); err != nil {
+			return fmt.Errorf("record the digest of the jobs of run %d: %w", runID, err)
 		}
 		return nil
 	})
@@ -621,7 +685,7 @@ func attemptText(attempt *int) string {
 	return strconv.Itoa(*attempt)
 }
 
-func JobsComplete(jobs []DeliveryRunJob) bool {
+func jobsComplete(jobs []DeliveryRunJob) bool {
 	if len(jobs) == 0 {
 		return false
 	}
@@ -662,54 +726,27 @@ func MarkRunJobsUnfetchable(ctx context.Context, pool *store.Pool, repo string, 
 	return err
 }
 
-func RunJobsUnfetchable(ctx context.Context, pool *store.Pool, repo string, runID int64) (bool, error) {
-	var unfetchableAt *time.Time
-	err := pool.QueryRow(ctx, `
-		select jobs_unfetchable_at from delivery_runs where repo = $1 and run_id = $2
-	`, repo, runID).Scan(&unfetchableAt)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false, nil
+func ListRunIDsSkippingJobs(ctx context.Context, pool *store.Pool, repo string, runs []FetchedRun) (map[int64]bool, error) {
+	ids := make([]int64, 0, len(runs))
+	attempts := make([]*int, 0, len(runs))
+	for _, run := range runs {
+		if run.CompletedAt != nil {
+			ids, attempts = append(ids, run.RunID), append(attempts, run.RunAttempt)
 		}
-		return false, err
 	}
-	return unfetchableAt != nil, nil
-}
-
-func ListUnfetchableRunIDs(ctx context.Context, pool *store.Pool, repo string, runIDs []int64) (map[int64]bool, error) {
-	unfetchable := make(map[int64]bool, len(runIDs))
-	if len(runIDs) == 0 {
-		return unfetchable, nil
-	}
-	rows, err := pool.Query(ctx, `
-		select run_id from delivery_runs
-		where repo = $1 and run_id = any($2) and jobs_unfetchable_at is not null
-	`, repo, runIDs)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		unfetchable[id] = true
-	}
-	return unfetchable, rows.Err()
-}
-
-func ListRunIDsSkippingJobs(ctx context.Context, pool *store.Pool, repo string, runIDs []int64) (map[int64]bool, error) {
-	skip := make(map[int64]bool, len(runIDs))
-	if len(runIDs) == 0 {
+	skip := make(map[int64]bool, len(ids))
+	if len(ids) == 0 {
 		return skip, nil
 	}
 	rows, err := pool.Query(ctx, `
-		select r.run_id from delivery_runs r
-		where r.repo = $1 and r.run_id = any($2)
-			and (r.jobs_unfetchable_at is not null
-				or (r.jobs_complete and exists (select 1 from delivery_run_jobs j where j.repo = r.repo and j.run_id = r.run_id)))
-	`, repo, runIDs)
+		select r.run_id
+		from unnest($2::bigint[], $3::integer[]) as listed (run_id, attempt)
+		join delivery_runs r on r.repo = $1 and r.run_id = listed.run_id
+		where r.jobs_unfetchable_at is not null
+			or (r.jobs_final_attempt = coalesce(listed.attempt, 0) and r.run_attempt is not distinct from listed.attempt
+				and r.jobs_final_digest is not null and r.jobs_final_digest = `+runJobsDigest+`
+				and not exists (`+runJobRowUnderOtherProduction+`))
+	`, repo, ids, attempts)
 	if err != nil {
 		return nil, err
 	}
@@ -723,6 +760,10 @@ func ListRunIDsSkippingJobs(ctx context.Context, pool *store.Pool, repo string, 
 	}
 	return skip, rows.Err()
 }
+
+const runJobRowUnderOtherProduction = `select 1 from delivery_run_jobs j cross join delivery_settings s
+	where s.singleton and j.repo = r.repo and j.run_id = r.run_id
+		and j.apply_step is distinct from case when j.name = any(s.production_job_names) then s.production_apply_step_name end`
 
 func ListRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int64) ([]DeliveryRunJob, error) {
 	rows, err := pool.Query(ctx, `select `+JobColumns+` from delivery_run_jobs where repo = $1 and run_id = $2`, repo, runID)

@@ -1,8 +1,8 @@
--- 20261223150001_commit_pull_reads_whole_answer.up.sql
+-- 20261223225501_commit_pull_reads_whole_answer.up.sql
 --
 -- The first of three migrations that mark which stored rows a whole read of a pull request's
--- commits wrote: this one commit_pull_reads, 20261223150002 pull_request_heads and
--- 20261223150003 delivery_pull_requests. It adds:
+-- commits wrote: this one commit_pull_reads, 20261223225502 pull_request_heads and
+-- 20261223225503 delivery_pull_requests. It adds:
 --
 --   commit_pull_reads.answered_whole_at
 --                        the marker of a recorded answer, which this build writes on each record.
@@ -15,13 +15,13 @@
 -- them: the release before's writers take these tables, and a pull request's advisory lock, in
 -- orders that would close a cycle with a migration that held two, and Postgres ends such a cycle
 -- with 40P01 after deadlock_timeout, before the runner's lock_timeout. A trigger that fires in
--- one of them may take a weaker lock on another table (20261223150002 says which). The column is
+-- one of them may take a weaker lock on another table (20261223225502 says which). The column is
 -- nullable with no default, a change to the catalog alone; the alter table takes ACCESS EXCLUSIVE
 -- on commit_pull_reads, which the runner's transaction holds to the commit.
 --
 -- An image rollback leaves the column and the trigger, and the release before reads neither. The
 -- .down.sql restores the schema before this migration; an operator runs it on a lasting rollback,
--- after the down files of 20261223150004, 20261223150003 and 20261223150002.
+-- after the down files of 20261223225504, 20261223225503 and 20261223225502.
 alter table commit_pull_reads add column answered_whole_at timestamptz;
 
 create function commit_pull_reads_whole_answer() returns trigger language plpgsql as $$

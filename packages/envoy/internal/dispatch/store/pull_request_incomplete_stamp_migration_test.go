@@ -9,7 +9,7 @@ import (
 
 // pullRequestIncompleteStampVersion is the migration that stamps a pull_request_heads row an
 // incomplete write left with the read that left it: its id, its cause and its time.
-const pullRequestIncompleteStampVersion = 20261223150004
+const pullRequestIncompleteStampVersion = 20261223225504
 
 // TestThePullRequestIncompleteStampMigration: after the migration, this build's incomplete write
 // stamps a row with its read and the release before's write, which names no stamp, clears a stamp
@@ -17,7 +17,7 @@ const pullRequestIncompleteStampVersion = 20261223150004
 // beside an attribution another read wrote; an update of checked_at alone keeps it. The flip of a
 // complete row of an at-risk source with no marker writes the stamp of the judgement it makes, with
 // no id, on insert and on update. The replaced trigger function still does all the whole-read
-// function of 20261223150002 did: an update of the release before that changes the issue, the
+// function of 20261223225502 did: an update of the release before that changes the issue, the
 // source or the completeness clears the marker, and one that moves the head or the base clears the
 // marker, the three key columns and attribution_history_decided.
 func TestThePullRequestIncompleteStampMigration(t *testing.T) {
