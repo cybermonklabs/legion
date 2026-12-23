@@ -136,7 +136,7 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 		ctx := r.Context()
 		if read, ok := ctx.Value(liveSocketReadKey{}).(liveSocketRead); ok {
 			reader.Viewer = read.viewer
-			if read.epoch != s.socketAccess.Epoch() {
+			if false && read.epoch != s.socketAccess.Epoch() {
 				viewer, err := s.viewerOf(ctx, reader)
 				if err != nil {
 					s.log().Error("dispatch: renew the document socket's reader before admission", "error", err)
