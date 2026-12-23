@@ -163,16 +163,16 @@ const (
 	// wait before it names a held head (cistore's heldAfter).
 	UnreadGrace = 10 * time.Minute
 
-	// UnreadPerPass is the most heads one pass takes up. A head whose records carry it on by
-	// themselves, as cistore's CarriesHead judges them (carriesHead: an overflowed record, or,
-	// beside a listener that marks records, one the webhooks marked that holds a check run or a
-	// suite; never a stopped one), costs one read of the CI bucket and no GitHub call. A head the
-	// pass reads from GitHub costs a read of two or three requests, RequestPace apart: some 200 such
-	// heads fill a pass's five minutes, and a pass with more ends on its bound and leaves the heads
-	// it did not reach for the passes after it. Beside a listener that writes no mark, every open
-	// head but an overflowed one is read, in turn (every one, stamped or not, where the process
-	// knows which listener ran in the last hour), the heads it has not read first, the newest event
-	// first, then those read longest ago (waits.go): some 2,700 open heads take about 70 minutes.
+	// UnreadPerPass is the most heads one pass takes up (unreadHeads, which leaves out the heads
+	// waits.go holds back), and the most heads whose CI record is due to expire it checks
+	// (checkExpired) or, when it cannot bind the CI record writer, marks (markDueWithoutBucket). A
+	// head it takes up whose records carry it on by themselves (carriesHead) costs one read of the
+	// CI bucket and no GitHub call, unless the process's first pass marked it to be read whole
+	// (readCarried). A head it reads from GitHub costs at least two requests, RequestPace apart
+	// (readWhole, and a stopped head's named-pull read), so a pass that reads ends on its
+	// five-minute bound, at some 200 such heads, before it reaches 500, and leaves the heads it did
+	// not reach for the passes after it; 500 bounds the rows each of those statements reads, and the
+	// bucket reads of a pass whose heads its records carry.
 	UnreadPerPass = 500
 )
 
