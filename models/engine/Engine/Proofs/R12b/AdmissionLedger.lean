@@ -57,9 +57,10 @@ private theorem ledgerNative {s t : RuleRunner.State} {p e} (step : RuleRunner.S
   case workerClock => cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> exact Or.inl ⟨rfl, rfl, rfl, rfl⟩
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›; exact Or.inl ⟨rfl, rfl, rfl, rfl⟩
   case drain =>
-    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first
+    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> try first
       | exact Or.inl ⟨rfl, rfl, rfl, rfl⟩
       | exact ledgerTimed (by assumption)
+    case cancelWorkerReservation => cases ‹Option Nat› <;> exact Or.inl ⟨rfl, rfl, rfl, rfl⟩
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> first
       | exact Or.inl ⟨rfl, rfl, rfl, rfl⟩
