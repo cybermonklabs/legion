@@ -17,26 +17,12 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 )
 
-// The defaults nats-server v2.15.1 gives a consumer's create where it leaves a setting unset
-// (setConsumerConfigDefaults, consumer.go :611-726) that hold for every server: a pull
-// consumer's max waiting (JSWaitQueueDefaultMax), an explicit or all ack's ack wait
-// (JsAckWaitDefault), and a pinned priority policy's timeout (JsDefaultPinnedTTL).
 const (
 	serverMaxWaiting = 512
 	serverAckWait    = 30 * time.Second
 	serverPinnedTTL  = 2 * time.Minute
 )
 
-// serverDefaulted is create as nats-server stores it (setConsumerConfigDefaults, consumer.go
-// :611-726), in every setting whose default holds whatever the stream and the server's limits:
-// max deliver 0 or below -1 is -1; max ack pending below -1 is -1; a negative max waiting, max
-// batch, max expires, max bytes, heartbeat, inactive threshold or priority timeout is 0; a pull
-// consumer with no max waiting has 512; an explicit or all ack with no ack wait has 30 s; a
-// backoff's first step is the ack wait; and a pinned priority policy with no timeout has 2 m. Not
-// here, since the stream's consumer limits or the server's and the account's limits decide them:
-// max ack pending 0, inactive threshold 0, and a pull consumer's max batch 0 (consumer.go
-// :684-713). Every family's create sets the first two, and the deployment sets no max batch limit
-// (consumernames README, stated limits).
 func serverDefaulted(create jetstream.ConsumerConfig) jetstream.ConsumerConfig {
 	if create.MaxDeliver == 0 || create.MaxDeliver < -1 {
 		create.MaxDeliver = -1
@@ -66,38 +52,17 @@ func serverDefaulted(create jetstream.ConsumerConfig) jetstream.ConsumerConfig {
 	return create
 }
 
-// serverMetadataPrefix begins every metadata key nats-server sets on a consumer itself
-// (JSRequiredLevelMetadataKey, JSServerVersionMetadataKey, JSServerLevelMetadataKey): it sets them
-// at each create and update, and answers them in the consumer's info.
 const serverMetadataPrefix = "_nats."
 
-// consumerSetting is what an adoption does with one setting of a consumer's configuration.
 type consumerSetting int
 
 const (
-	// settingName is the consumer's own name, which the family's record names.
 	settingName consumerSetting = iota
-	// settingStart is where the consumer starts, which consumernames.Names checks against the start
-	// its operation reserved.
 	settingStart
-	// settingFixed is a setting no update changes (nats-server v2.15.1 consumer.go
-	// checkNewConsumerConfig, :2537-2604; and pause_until, which the server sets back to the
-	// consumer's own on every update, jetstream_api.go :5261-5264, jetstream_cluster.go
-	// :12678-12680, so only a CONSUMER.PAUSE request changes it),
-	// or one an update writes to the server's record of the consumer and not to its delivery: a
-	// push consumer's deliver group, whose interest the server registered at the create
-	// (consumer.go :1865, :2780-2783). A candidate must hold the family's create's value, or it is
-	// refused.
 	settingFixed
-	// settingCorrected is a setting an update changes: the correction after an adoption writes the
-	// family's create's value (CorrectedConfig), so no candidate keeps another.
 	settingCorrected
 )
 
-// consumerSettings is every setting of a consumer's configuration as nats-server v2.15.1 answers
-// its info (server/consumer.go ConsumerConfig), by what an adoption does with it. It is the
-// adoption's allowlist: a setting the server answers that it does not name is refused, so a server
-// that adds one never has a candidate adopted on a setting this build cannot see.
 var consumerSettings = map[string]consumerSetting{
 	"durable_name": settingName,
 	"name":         settingName,
@@ -139,17 +104,11 @@ var consumerSettings = map[string]consumerSetting{
 	"priority_timeout":   settingCorrected,
 }
 
-// replyInbox reports whether subject is a reply inbox as a connection whose inboxes begin inbox
-// names one (nats.Conn.NewInbox): inbox, then one token.
 func replyInbox(subject, inbox string) bool {
 	token, ok := strings.CutPrefix(subject, inbox)
 	return ok && token != "" && !strings.ContainsAny(token, ".*> ")
 }
 
-// replyInboxPrefix is what every inbox the client's connections name begins with: its inbox prefix
-// (WithInboxPrefix, nats.CustomInboxPrefix) and a dot, or nats.go's _INBOX. for a client with none.
-// The listener's durable delivers to an inbox its own connection names (cmd/listener's
-// listenerDurableConfig), so an edge listener's is under _INBOX_envoy_edge_<machine id>.
 func (c *Client) replyInboxPrefix() string {
 	if prefix := c.Connection().Opts.InboxPrefix; prefix != "" {
 		return prefix + "."
@@ -188,15 +147,6 @@ func (c *Client) ConsumerAdoptable(ctx context.Context, name string, create jets
 	return nil
 }
 
-// adoptionRefusals names each setting of held, a consumer's configuration as the server answers
-// it, that refuses its adoption against create, the configuration its family's create sends, as
-// the server stores it (serverDefaulted): a setting the server answers that consumerSettings does
-// not name, and a setting no update changes (settingFixed) whose value is not create's. A setting
-// absent from one side reads as its zero value, as the server and nats.go leave a zero value out.
-// A deliver subject is compared by its kind, since the create gives a fresh reply inbox each time:
-// none for a pull consumer, and for a push one a reply inbox under inbox, the prefix every inbox of
-// the adopting connection begins with (replyInbox): one under another client's prefix, nats.go's
-// default or another edge machine's, delivers where the adopting client may not subscribe.
 func adoptionRefusals(held map[string]json.RawMessage, create jetstream.ConsumerConfig, inbox string) ([]string, error) {
 	create = serverDefaulted(create)
 	data, err := json.Marshal(create)
@@ -241,8 +191,6 @@ func adoptionRefusals(held map[string]json.RawMessage, create jetstream.Consumer
 	return why, nil
 }
 
-// sameSetting reports whether a and b, a setting's JSON on each side, are the same value, a setting
-// absent from a side being its zero value.
 func sameSetting(a, b json.RawMessage) bool {
 	if zero(a) || zero(b) {
 		return zero(a) && zero(b)
@@ -254,8 +202,6 @@ func sameSetting(a, b json.RawMessage) bool {
 	return reflect.DeepEqual(va, vb)
 }
 
-// zero reports whether raw, a setting's JSON, is absent or a zero value: null, false, 0, "", an
-// empty list or an empty object.
 func zero(raw json.RawMessage) bool {
 	if len(raw) == 0 {
 		return true
@@ -281,7 +227,6 @@ func zero(raw json.RawMessage) bool {
 	return false
 }
 
-// shown is raw, a setting's JSON, as a refusal names it: "none" for a zero value.
 func shown(raw json.RawMessage) string {
 	if zero(raw) {
 		return "none"
