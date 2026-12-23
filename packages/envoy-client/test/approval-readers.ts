@@ -1,8 +1,12 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join, sep } from "node:path";
+// What the approval reader inventory's client tests share. `captured` reads the answers
+// Dispatch's own routes gave (`packages/contracts/fixtures/approval-readers`, which
+// `TestTheApprovalReaderFixturesAreThisBuildsAnswers` in `packages/envoy/internal/dispatch/api`
+// captures), and `ADDED` is the members a later Dispatch may add that a test lays over them.
+import { readFileSync } from "node:fs";
 
 type Json = Record<string, unknown>;
 
+/** One captured fixture's answers, by scenario. */
 export function captured(name: string): Record<string, unknown> {
   return JSON.parse(
     readFileSync(
@@ -12,6 +16,8 @@ export function captured(name: string): Record<string, unknown> {
   ) as Record<string, unknown>;
 }
 
+/** Members a later Dispatch may add to an approval or a review: the source version of a carried
+ *  approval, the verdict on the latest version, and one no release names. */
 export const ADDED = {
   carried_from_version: 1,
   current_sha256: "a".repeat(64),
@@ -26,56 +32,4 @@ export function withAddedApproval(body: Json): Json {
     another_member_no_release_names: true,
     approval: { ...(approval as Json), ...ADDED },
   };
-}
-
-interface Inventory {
-  readonly readers: readonly {
-    readonly id: string;
-    readonly anchors: readonly (readonly [string, string])[];
-  }[];
-  readonly shape_parsers: readonly string[];
-  readonly deployed_sources: readonly string[];
-}
-
-export interface DeployedApprovalReaders {
-  readonly unregistered: readonly string[];
-  readonly deadAnchors: readonly string[];
-}
-
-const PACKAGES = join(import.meta.dir, "..", "..");
-
-export function deployedApprovalReaders(packageDir: string): DeployedApprovalReaders {
-  const inventory = JSON.parse(
-    readFileSync(new URL("../../contracts/testdata/approval-readers.json", import.meta.url), "utf8")
-  ) as Inventory;
-  const roots = inventory.deployed_sources.filter((root) => root.startsWith(`${packageDir}/`));
-  if (roots.length === 0) throw new Error(`the inventory scans no tree of ${packageDir}`);
-  const anchored = new Set(
-    inventory.readers.flatMap((reader) => reader.anchors.map(([file]) => file))
-  );
-  const parserName = new RegExp(`\\b(${inventory.shape_parsers.join("|")})\\b`);
-  const readers = roots.flatMap((root) => {
-    const sources = (readdirSync(join(PACKAGES, root), { recursive: true }) as string[])
-      .map((file) => `${root}/${file.split(sep).join("/")}`)
-      .filter(
-        (file) =>
-          /\.tsx?$/.test(file) &&
-          !/\.test\.tsx?$/.test(file) &&
-          !file.includes("/__tests__/") &&
-          !file.includes("/test/") &&
-          !file.includes("/testdata/")
-      );
-    if (sources.length === 0) throw new Error(`${root} holds no file the scan reads`);
-    return sources.filter((file) => parserName.test(readFileSync(join(PACKAGES, file), "utf8")));
-  });
-  const deadAnchors = inventory.readers.flatMap((reader) =>
-    reader.anchors
-      .filter(([file]) => roots.some((root) => file.startsWith(`${root}/`)))
-      .filter(([file, text]) => {
-        const path = join(PACKAGES, file);
-        return text === "" || !existsSync(path) || !readFileSync(path, "utf8").includes(text);
-      })
-      .map(([file, text]) => `${reader.id}: ${file}: ${JSON.stringify(text)}`)
-  );
-  return { unregistered: readers.filter((file) => !anchored.has(file)), deadAnchors };
 }

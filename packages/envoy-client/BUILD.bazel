@@ -445,7 +445,6 @@ filegroup(
     ) + [
         ":srcs",
         "//packages/contracts:api_documents",
-        "//packages/contracts:testdata/approval-readers.json",  # keep
         "//packages/test-fixtures:srcs",
     ],
     visibility = ["//visibility:public"],
