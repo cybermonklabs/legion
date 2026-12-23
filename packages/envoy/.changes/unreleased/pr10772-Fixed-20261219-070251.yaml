@@ -12,7 +12,11 @@ body: |-
     back by a reset in place of its naks. In the fixed naming mode a consumer past the stream's end
     is deleted only under a claim in the key-value bucket `envoy_consumer_repairs`, which the first
     such restart creates. New listener lines name a session and its case: three gaps of the fence,
-    and the WARN lines `ensure_under_reservation` and `deleted_under_claim`. Rollout order: the
+    and the WARN lines `ensure_under_reservation` and `deleted_under_claim`. A session relay whose
+    pull the server ends with its consumer-deleted answer now logs `session relay pull ended;
+    restarting at the ack floor` with the error `bus: the session consumer was deleted under its
+    pull: <consumer> (409 Consumer Deleted)`, where it read `bus: pull of session consumer
+    <consumer>: 409 Consumer Deleted`. Rollout order: the
     listener grant that holds consumer PAUSE and RESET and the repair bucket (#10707) must be served by
     every auth-callout replica, and the hub's own listener user must hold them, before a listener of
     this release starts; the listener now needs nats-server v2.14.0 and later, the first release with
