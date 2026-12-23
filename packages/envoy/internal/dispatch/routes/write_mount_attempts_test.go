@@ -178,11 +178,12 @@ func TestABrowserMountsOwnConflictRunsTheMountAgain(t *testing.T) {
 }
 
 // A link completion whose take of its flow conflicts on every attempt is the attempt runner's 503
-// WRITE_CONFLICT after the third, having exchanged no code, and that answer still ends the flow in
-// its browser, as every answer of the completion does: it deletes the flow cookie and sends
-// Cache-Control: no-store and Referrer-Policy: no-referrer, which the completion sets on the outer
-// writer before its attempts (clearingGitHubLinkFlow). The relay page cannot send the code again,
-// so a flow left live would hold its PKCE verifier and pending row for nothing.
+// WRITE_CONFLICT with Retry-After: 1 after the third, having exchanged no code, and that answer
+// still ends the flow in its browser, as every answer of the completion does: it deletes the flow
+// cookie once, at the cookie's own path, and sends Cache-Control: no-store and Referrer-Policy:
+// no-referrer, which the completion sets on the outer writer before its attempts
+// (clearingGitHubLinkFlow). The relay page cannot send the code again, so a cookie left in place
+// would keep the flow's PKCE verifier in the browser for nothing.
 func TestACompletionWhoseEveryAttemptConflictsStillEndsItsFlow(t *testing.T) {
 	t.Parallel()
 	attempts := &mountAttempts{path: githubLinkCompletePath, conflict: func(int) bool { return true }}
@@ -195,8 +196,17 @@ func TestACompletionWhoseEveryAttemptConflictsStillEndsItsFlow(t *testing.T) {
 	if got := attempts.ran(); !slices.Equal(got, []int{1, 2, 3}) {
 		t.Fatalf("the completion ran attempts %v, want 1, 2 and 3", got)
 	}
-	if cookie := flowCookieOf(response); cookie == nil || cookie.MaxAge >= 0 {
-		t.Errorf("the completion's flow cookie is %+v, want its deletion", cookie)
+	var deletions []*http.Cookie
+	for _, cookie := range response.Result().Cookies() {
+		if cookie.Name == githubLinkCookie {
+			deletions = append(deletions, cookie)
+		}
+	}
+	if len(deletions) != 1 || deletions[0].MaxAge >= 0 || deletions[0].Path != githubLinkCookiePath {
+		t.Errorf("the completion's flow cookies are %+v, want one deletion at %s", deletions, githubLinkCookiePath)
+	}
+	if got := response.Header().Get("Retry-After"); got != "1" {
+		t.Errorf("Retry-After is %q, want 1", got)
 	}
 	if got := response.Header().Get("Cache-Control"); got != "no-store" {
 		t.Errorf("Cache-Control is %q, want no-store", got)
@@ -210,10 +220,11 @@ func TestACompletionWhoseEveryAttemptConflictsStillEndsItsFlow(t *testing.T) {
 }
 
 // A link completion whose form cannot be read, its body ending in a read error, is answered its
-// own refusal, 400 GITHUB_LINK_PARAMS_INVALID for the form it could not read, with the headers it
-// set before the read: the flow cookie's deletion, Cache-Control: no-store and Referrer-Policy:
-// no-referrer. The attempt runner keeps a mount's own refusal when the body cannot be replayed.
-// The form names a code and a state, so a form read whole would be refused for its state instead.
+// own refusal, 400 GITHUB_LINK_PARAMS_INVALID for the form it could not read, with the headers the
+// completion sets before its attempts (clearingGitHubLinkFlow): the flow cookie's deletion,
+// Cache-Control: no-store and Referrer-Policy: no-referrer. The attempt runner keeps a mount's own
+// refusal when the body cannot be replayed. The form names a code and a state, so a form read whole
+// would be refused for its state instead.
 func TestACompletionWhoseFormCannotBeReadKeepsItsRefusalAndHeaders(t *testing.T) {
 	t.Parallel()
 	rig := newLinkCompletionRig(t, &linkGitHub{})

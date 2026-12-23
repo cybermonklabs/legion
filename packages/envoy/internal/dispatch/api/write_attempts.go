@@ -224,8 +224,7 @@ func (b *writeAttemptBody) refusal(limit routeBodyLimit) error {
 // JSON body that the /api/v2 decoder already read is reused as it is. An attempt whose read of
 // the body failed or passed the route's limit is not run again. It answers the body's refusal,
 // unless the route is a mount outside the API table (mount) whose own answer refuses with
-// something other than the attempt's own conflict: that answer stands with its headers, such as a
-// link completion's deletion of its flow cookie.
+// something other than the attempt's own conflict: that answer stands with its headers.
 func (s *server) writeAttempts(method, pattern string, limit routeBodyLimit, decoder *v2Decoder, handler http.HandlerFunc, mount bool) http.HandlerFunc {
 	label := [2]string{"route", method + " " + pattern}
 	s.writeAttemptsRetried.Declare(label)

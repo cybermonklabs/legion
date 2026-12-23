@@ -421,12 +421,13 @@ func (r *router) authGitHubRelay(w http.ResponseWriter, _ *http.Request) {
 // and GitHub not answering, or answering with no token or account, is 502 GITHUB_LINK_FAILED; a
 // token no connection keeps is revoked at GitHub. A write whose COMMIT answered an error that the
 // database then neither confirms nor refuses is 500 GITHUB_LINK_OUTCOME_UNKNOWN, and its token is
-// kept, since the connection may hold it. A store write that conflicts with another transaction on
-// every attempt is the attempt runner's 503 WRITE_CONFLICT, having exchanged no code; the flow ends
-// with it, as with every answer, so the person starts the link again in Settings. A server whose
-// link is unconfigured, or that keeps no connections, answers 503 GITHUB_LINK_UNCONFIGURED. A
-// completed link answers 200 {"ok": true}, which the relay document follows to Settings. Every
-// answer sends Cache-Control: no-store and Referrer-Policy: no-referrer, and none carries a token.
+// kept, since the connection may hold it. A take of the pending row that conflicts with another
+// transaction on each of its three attempts is the attempt runner's 503 WRITE_CONFLICT, having
+// exchanged no code; the flow ends with it, as with every answer, so the person starts the link
+// again in Settings. A server whose link is unconfigured, or that keeps no connections, answers
+// 503 GITHUB_LINK_UNCONFIGURED. A completed link answers 200 {"ok": true}, which the relay
+// document follows to Settings. Every answer sends Cache-Control: no-store and Referrer-Policy:
+// no-referrer, and none carries a token.
 func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 	if strings.TrimSpace(req.Header.Get("Authorization")) != "" {
 		writeAPIRefusal(w, req, apicode.BrowserSignInRequired, "a GitHub account link completes in the browser that started it, and this request carries a machine credential")
