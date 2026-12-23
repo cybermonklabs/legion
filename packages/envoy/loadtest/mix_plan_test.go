@@ -523,9 +523,11 @@ func TestAPlanOrAStepIsWrittenUnderItsOwnIssue(t *testing.T) {
 // An upload of the mix goes out as the multipart form Dispatch's upload route takes, its file of a
 // size the copy's uploads of the mix's day took (the file versions made in the day), and the
 // server stores it at that size; a copy with no upload of the day refuses a mix of more than
-// mixRefuseAbove uploads a day, naming the route. A copy of the seed holds no upload of that day:
-// its uploads are the seed's own, those of copy.json's write-target window, moved forward by the
-// copy's time shift as the copy moved every time, and the run's record says so.
+// mixRefuseAbove uploads a day, naming the route. A version of a document whose row records its
+// size and is stored as a delta, its markdown null as a file version's is, is no upload. A copy of
+// the seed holds no upload of that day: its uploads are the seed's own, those of copy.json's
+// write-target window, moved forward by the copy's time shift as the copy moved every time, and
+// the run's record says so.
 func TestAnUploadOfTheMixIsStoredAtASizeOfTheDaysUploads(t *testing.T) {
 	t.Parallel()
 	database, handler, keys := copyWithIssues(t, 1)
@@ -547,6 +549,14 @@ func TestAnUploadOfTheMixIsStoredAtASizeOfTheDaysUploads(t *testing.T) {
 	if handler.ServeHTTP(answer, dayUpload); answer.Code/100 != 2 {
 		t.Fatalf("the day's upload answered %d: %s", answer.Code, answer.Body.String())
 	}
+	var charter string
+	if err := database.Pool.QueryRow(ctx, `select id::text from artifacts where project_key = 'ACME' and name = 'charter.md'`).Scan(&charter); err != nil {
+		t.Fatalf("read the charter: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update artifact_versions set size = octet_length(markdown) where artifact_id = $1::uuid and number = 1`, charter); err != nil {
+		t.Fatalf("record the size of the charter's version 1: %v", err)
+	}
+	storeVersionAsDelta(t, ctx, database.Pool, charter, 1)
 	upload := readRoute(http.MethodPost, route, mixRefuseAbove, spreadOf("key", keys))
 	upload.Kind = kindWrite
 	day := mixSource{From: time.Now().Add(-time.Hour), To: time.Now().Add(time.Hour)}

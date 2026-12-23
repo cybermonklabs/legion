@@ -214,7 +214,11 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 	}
 	if slices.ContainsFunc(s.entries, func(e *mixEntry) bool { return mixUploads[e.Method+" "+e.Route] }) {
 		of, from, to := s.uploadWindow()
-		rows, err := conn.Query(ctx, `select size from public.artifact_versions where size is not null and markdown is null and created_at >= $1 and created_at < $2 limit $3`,
+		form, err := versionForm(ctx, conn)
+		if err != nil {
+			return p, fmt.Errorf("mix pools: the uploads of %s: %w", mixUploadsWords[of], err)
+		}
+		rows, err := conn.Query(ctx, `select v.size from public.artifact_versions v where v.size is not null and not `+form.IsDocument("v")+` and v.created_at >= $1 and v.created_at < $2 limit $3`,
 			from, to, mixPoolLimit)
 		if err != nil {
 			return p, fmt.Errorf("mix pools: the uploads of %s: %w", mixUploadsWords[of], err)

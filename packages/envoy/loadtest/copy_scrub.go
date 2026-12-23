@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // scrubWords is the deterministic prose vocabulary used to replace private text while preserving
@@ -293,7 +294,7 @@ func scrubPrivateData(ctx context.Context, database *store.Store, explicitPrivat
 			return nil, nil, fmt.Errorf("scrub table %s: %w", table, err)
 		}
 	}
-	if err := rehashPrivateVersionForms(ctx, database.Pool, privateProjects); err != nil {
+	if err := rehashPrivateVersionForms(ctx, database.Pool, privateProjects, seedBase); err != nil {
 		return nil, nil, err
 	}
 	if err := scrubPrivateValueTuples(ctx, database.Pool, colTypes, privateProjects, seedBase); err != nil {
@@ -727,11 +728,11 @@ func recomputePrivateSearchTextVersions(ctx context.Context, pool *store.Pool, p
 		update search_text_versions t
 		set search = case t.kind
 			when 'issue' then issue_search_vector(t.id, t.body,
-				(select a.markdown from public.artifact_versions a
+				(select %s from public.artifact_versions a
 				 where a.artifact_id = t.spec_artifact_id and a.number = t.spec_version))
 			else search_vector('', search_text(t.body))
 		end
-		where %s`, where), privateProjects)
+		where %s`, versions.TextOf("a"), where), privateProjects)
 	return err
 }
 

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // The copy's progress (Part B of the plan: `loadgen copy` is resumable). Every step writes its row
@@ -1022,7 +1023,7 @@ func (meta *copyTableMeta) replicaInsertSQL(rule copyTableRule, remapped []copyC
 					break
 				}
 			}
-			expr = fmt.Sprintf(`case t.kind when 'issue' then issue_search_vector(loadtest_copy.ids(t.id, $1), %s, (select a.markdown from public.artifact_versions a where a.artifact_id = loadtest_copy.uid(t.spec_artifact_id, $1) and a.number = t.spec_version)) else search_vector('', search_text(%s)) end`, bodyExpr, bodyExpr)
+			expr = fmt.Sprintf(`case t.kind when 'issue' then issue_search_vector(loadtest_copy.ids(t.id, $1), %s, (select %s from public.artifact_versions a where a.artifact_id = loadtest_copy.uid(t.spec_artifact_id, $1) and a.number = t.spec_version)) else search_vector('', search_text(%s)) end`, bodyExpr, versions.TextOf("a"), bodyExpr)
 		}
 		cols = append(cols, quoteIdent(c.Name))
 		exprs = append(exprs, expr)
@@ -1253,20 +1254,20 @@ func (mp *copyMultiplier) remapTexts(ctx context.Context, tx pgx.Tx, meta *copyT
 	return textCols, nil
 }
 
-// rooms gives each replica document whose newest version's markdown the remap changed a room of
-// one update made from that markdown (docs.CopySeedUpdate), appended with PgVersioned.AppendUpdateTx
+// rooms gives each replica document whose newest version's text the remap changed a room of one
+// update made from that text (docs.CopySeedUpdate), appended with PgVersioned.AppendUpdateTx
 // on the emptied room with the version's doc_update_version set in the same transaction. A
 // replica document whose text the remap left as it was keeps the copy of its source's room.
 func (mp *copyMultiplier) rooms(ctx context.Context, r int) error {
 	_, err := mp.runStep(ctx, copyStepRooms, "", r, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-		select ra.id::text, rv.markdown
+		select ra.id::text, rv.body
 		from loadtest_copy.src_artifacts s
 		join artifacts sa on sa.id = s.id
 		join artifacts ra on ra.id = loadtest_copy.uid(sa.id, $1)
-		join lateral (select markdown from artifact_versions where artifact_id = sa.id order by number desc limit 1) sv on true
-		join lateral (select markdown from artifact_versions where artifact_id = ra.id order by number desc limit 1) rv on true
-		where sa.kind = 'doc' and rv.markdown is not null and sv.markdown is distinct from rv.markdown
+		join lateral (select `+versions.TextOf("v")+` as body from artifact_versions v where v.artifact_id = sa.id order by v.number desc limit 1) sv on true
+		join lateral (select `+versions.TextOf("v")+` as body from artifact_versions v where v.artifact_id = ra.id order by v.number desc limit 1) rv on true
+		where sa.kind = 'doc' and rv.body is not null and sv.body is distinct from rv.body
 		order by ra.id`, r)
 		if err != nil {
 			return err

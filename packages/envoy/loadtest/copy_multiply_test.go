@@ -1100,12 +1100,22 @@ func TestEachReplicaTakesARankOfItsOwnInOrder(t *testing.T) {
 // TestCopyReplicatesSearchTextVersions proves that search_text_versions is kept and replicated
 // (not emptied and rebuilt with FillToHorizon), holding m times the source's rows with each
 // replica's keys, ids and search vectors, even when the event log holds an event payload that
-// FillToHorizon cannot read.
+// FillToHorizon cannot read. STV-1's spec is edited once and its first version stored as a delta,
+// so each replica's rows that name that version hold the words only its text has.
 func TestCopyReplicatesSearchTextVersions(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	writeSmallCopySource(t, database, "STV", 3)
+	var spec string
+	if err := database.Pool.QueryRow(ctx, `select id::text from artifacts where issue_key = 'STV-1' and is_primary`).Scan(&spec); err != nil {
+		t.Fatalf("read the spec of STV-1: %v", err)
+	}
+	t.Run("edit STV-1's spec", func(t *testing.T) {
+		copyTestPost(t, newCopyTestServer(t, database), "/api/v1/artifacts/"+spec+"/edits",
+			`{"ops":[{"op":"replace","find":"Copied text.","with":"Edited text."}]}`)
+	})
+	storeVersionAsDelta(t, ctx, database.Pool, spec, 1)
 
 	// Populate search_text_versions from the real server writes.
 	if err := textversions.FillToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
@@ -1160,6 +1170,27 @@ func TestCopyReplicatesSearchTextVersions(t *testing.T) {
 		}
 		if commentRows == 0 {
 			t.Errorf("search_text_versions holds no matching comment row for %s", key)
+		}
+		// "copied" is a word of version 1's text alone: version 2 replaced it.
+		for _, named := range []struct {
+			number int
+			holds  bool
+		}{{1, true}, {2, false}} {
+			var rows, matched int
+			if err := database.Pool.QueryRow(ctx, `
+				select count(*), count(*) filter (where search @@ plainto_tsquery('english', 'copied'))
+				from search_text_versions
+				where kind = 'issue' and id = $1 and spec_version = $2
+			`, key, named.number).Scan(&rows, &matched); err != nil {
+				t.Fatalf("read the rows of %s that name version %d of its spec: %v", key, named.number, err)
+			}
+			want := 0
+			if named.holds {
+				want = rows
+			}
+			if rows == 0 || matched != want {
+				t.Errorf("%d of the %d rows of %s that name version %d of its spec hold the word \"copied\", want %d", matched, rows, key, named.number, want)
+			}
 		}
 	}
 	// The fill cursor must have advanced to the copy's newest event.

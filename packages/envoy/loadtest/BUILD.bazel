@@ -385,6 +385,7 @@ go_test(
         "stublegion_test.go",
         "stubmergewindow_test.go",
         "testmain_test.go",
+        "version_delta_test.go",
         "webhooks_test.go",
     ],
     data = glob([

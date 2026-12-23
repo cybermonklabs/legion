@@ -236,13 +236,20 @@ func scanDistribution(ctx context.Context, pool *store.Pool, label, valueSQL str
 	return d, nil
 }
 
+// measureSizeDistributions reads the census's size distributions. A version's bytes are its
+// text's (versions.Form.DocumentSizeOf), read in form, the database's (versionForm): the census
+// reads the clone before the copy migrates it.
 func measureSizeDistributions(ctx context.Context, pool *store.Pool, recoveryPoint time.Time) (copySizeDistributions, error) {
-	// Bytes per issue: title + latest version markdown of each issue artifact + comments + asks + messages.
+	form, err := versionForm(ctx, pool)
+	if err != nil {
+		return copySizeDistributions{}, fmt.Errorf("census version form: %w", err)
+	}
+	// Bytes per issue: title + the text of the latest version of each issue artifact + comments + asks + messages.
 	issueBytes, err := scanDistribution(ctx, pool, "issue_bytes", `
 		with latest_docs as (
 			select distinct on (v.artifact_id)
 				a.issue_key,
-				octet_length(coalesce(v.markdown, ''))::bigint as bytes
+				coalesce(`+form.DocumentSizeOf("v")+`, 0)::bigint as bytes
 			from artifact_versions v
 			join artifacts a on a.id = v.artifact_id
 			where a.issue_key is not null

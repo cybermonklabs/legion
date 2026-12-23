@@ -53,10 +53,10 @@ func TestTheCopyReplacesThePrivateInsertsOfADeltaVersion(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = 'VPRIV'`); err != nil {
 		t.Fatalf("mark VPRIV private: %v", err)
 	}
-	privWhole := storeFirstVersionAsDelta(t, ctx, database, privArt)
-	pubWhole := storeFirstVersionAsDelta(t, ctx, database, pubArt)
-	privBefore := readDeltaForm(t, ctx, database.Pool, privArt)
-	pubBefore := readDeltaForm(t, ctx, database.Pool, pubArt)
+	privWhole := storeVersionAsDelta(t, ctx, database.Pool, privArt, 1)
+	pubWhole := storeVersionAsDelta(t, ctx, database.Pool, pubArt, 1)
+	privBefore := readDeltaForm(t, ctx, database.Pool, privArt, 1)
+	pubBefore := readDeltaForm(t, ctx, database.Pool, pubArt, 1)
 	if !strings.Contains(privBefore.delta, marker) {
 		t.Fatalf("the private delta %s inserts no %q, so the test checks no private insert", privBefore.delta, marker)
 	}
@@ -80,7 +80,7 @@ func TestTheCopyReplacesThePrivateInsertsOfADeltaVersion(t *testing.T) {
 		}
 	}
 
-	privAfter := readDeltaForm(t, ctx, database.Pool, privArt)
+	privAfter := readDeltaForm(t, ctx, database.Pool, privArt, 1)
 	if privAfter.versionID != privBefore.versionID || privAfter.base != privBefore.base || privAfter.length != privBefore.length {
 		t.Errorf("the private delta row is version %s, base %d, text length %d after the copy; want %s, %d, %d",
 			privAfter.versionID, privAfter.base, privAfter.length, privBefore.versionID, privBefore.base, privBefore.length)
@@ -96,9 +96,9 @@ func TestTheCopyReplacesThePrivateInsertsOfADeltaVersion(t *testing.T) {
 	if got := readDeltaVersion(t, ctx, database.Pool, privReplica); got != privText {
 		t.Errorf("the private delta version's replica reads %q, want its source's %q", got, privText)
 	}
-	compareReplicaForm(t, ctx, database.Pool, privAfter, readDeltaForm(t, ctx, database.Pool, privReplica))
+	compareReplicaForm(t, ctx, database.Pool, privAfter, readDeltaForm(t, ctx, database.Pool, privReplica, 1))
 
-	pubAfter := readDeltaForm(t, ctx, database.Pool, pubArt)
+	pubAfter := readDeltaForm(t, ctx, database.Pool, pubArt, 1)
 	if pubAfter.versionID != pubBefore.versionID || pubAfter.delta != pubBefore.delta || pubAfter.base != pubBefore.base ||
 		!bytes.Equal(pubAfter.sum, pubBefore.sum) || pubAfter.length != pubBefore.length {
 		t.Errorf("the public delta row is %+v after the copy, want it unchanged: %+v", pubAfter, pubBefore)
@@ -110,7 +110,7 @@ func TestTheCopyReplacesThePrivateInsertsOfADeltaVersion(t *testing.T) {
 	if got := readDeltaVersion(t, ctx, database.Pool, pubReplica); got != pubWhole {
 		t.Errorf("the public delta version's replica reads %q, want %q", got, pubWhole)
 	}
-	compareReplicaForm(t, ctx, database.Pool, pubAfter, readDeltaForm(t, ctx, database.Pool, pubReplica))
+	compareReplicaForm(t, ctx, database.Pool, pubAfter, readDeltaForm(t, ctx, database.Pool, pubReplica, 1))
 }
 
 // TestTheCopyRefusesAReplicaDeltaVersionItBreaks writes two public specs, each edited once, and
@@ -138,8 +138,8 @@ func TestTheCopyRefusesAReplicaDeltaVersionItBreaks(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `update projects set next_number = 10 where key = 'VREF'`); err != nil {
 		t.Fatalf("move VREF's next number: %v", err)
 	}
-	storeFirstVersionAsDelta(t, ctx, database, refArt)
-	storeFirstVersionAsDelta(t, ctx, database, badArt)
+	storeVersionAsDelta(t, ctx, database.Pool, refArt, 1)
+	storeVersionAsDelta(t, ctx, database.Pool, badArt, 1)
 	if _, err := database.Pool.Exec(ctx, `
 		update artifact_version_forms f set delta = jsonb_set(f.delta, '{0}', '[0, 100000]')
 		  from artifact_versions v
@@ -149,7 +149,7 @@ func TestTheCopyRefusesAReplicaDeltaVersionItBreaks(t *testing.T) {
 	if _, err := versions.Text(ctx, database.Pool, badArt, 1); !errors.Is(err, versions.ErrCorruptVersion) {
 		t.Fatalf("VBAD's delta version reads with error %v before the copy, want versions.ErrCorruptVersion", err)
 	}
-	refVersion := readDeltaForm(t, ctx, database.Pool, refArt).versionID
+	refVersion := readDeltaForm(t, ctx, database.Pool, refArt, 1).versionID
 	refReplica, badReplica := replicaOf(t, ctx, database.Pool, refArt), replicaOf(t, ctx, database.Pool, badArt)
 
 	_, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
@@ -173,6 +173,85 @@ func TestTheCopyRefusesAReplicaDeltaVersionItBreaks(t *testing.T) {
 	}
 	if got := readDeltaVersion(t, ctx, database.Pool, refArt); !strings.Contains(got, "VREF-1 ") {
 		t.Errorf("VREF's delta version reads %q after the refused copy, want its source text", got)
+	}
+}
+
+// TestTheScrubRecordsEveryVersionOfAPrivateDocumentWhoseLaterVersionIsADelta writes, through the
+// server, a spec of a private project edited twice, and stores its second version as the delta
+// versions.Encode builds from its third and its first as the delta it builds from its second
+// (storeVersionAsDelta), so version 1's delta applies to a delta version. It replaces the text of
+// the private version rows (scrubTableTextCols) and then runs rehashPrivateVersionForms, which
+// replaces the strings each delta inserts itself, so the scrub of the form rows' TextCols is left
+// out. Then the private string is in no version row and no form row; each delta keeps its copies
+// and the byte length of each insert, which holds other text; and each version reads through
+// versions.Text, which checks each step's length and SHA-256, as other text of its original's byte
+// length and lines, at the length and SHA-256 its form row records.
+func TestTheScrubRecordsEveryVersionOfAPrivateDocumentWhoseLaterVersionIsADelta(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	const marker = "WombatQuillSentinel"
+	var spec string
+	t.Run("write", func(t *testing.T) {
+		handler := newCopyTestServer(t, database)
+		spec = writeEditedSpec(t, ctx, handler, database.Pool, "VDEEP", "Shared opening line.", marker)
+		copyTestPost(t, handler, "/api/v1/artifacts/"+spec+"/edits",
+			`{"ops":[{"op":"replace","find":"The newer line holds plain words.","with":"The newest line holds other words."}]}`)
+	})
+	if t.Failed() {
+		t.FailNow()
+	}
+	newest, err := versions.Text(ctx, database.Pool, spec, 3)
+	if err != nil {
+		t.Fatalf("read version 3 of the spec, its second edit: %v", err)
+	}
+	originals := map[int]string{1: storeVersionAsDelta(t, ctx, database.Pool, spec, 1), 3: newest.Text}
+	originals[2] = storeVersionAsDelta(t, ctx, database.Pool, spec, 2)
+	before := map[int]string{1: readDeltaForm(t, ctx, database.Pool, spec, 1).delta, 2: readDeltaForm(t, ctx, database.Pool, spec, 2).delta}
+	if !strings.Contains(before[1], marker) {
+		t.Fatalf("version 1's delta %s inserts no %q, so the test checks no private insert", before[1], marker)
+	}
+
+	private := []string{"VDEEP"}
+	types, err := loadColumnTypes(ctx, database.Pool)
+	if err != nil {
+		t.Fatalf("loadColumnTypes: %v", err)
+	}
+	if err := scrubTableTextCols(ctx, database.Pool, "artifact_versions", copyRules["artifact_versions"], types["artifact_versions"], private, 7); err != nil {
+		t.Fatalf("scrub the private version rows: %v", err)
+	}
+	if err := rehashPrivateVersionForms(ctx, database.Pool, private, 7); err != nil {
+		t.Fatalf("rehashPrivateVersionForms: %v", err)
+	}
+
+	for _, table := range []string{"artifact_version_forms", "artifact_versions"} {
+		var held int
+		if err := database.Pool.QueryRow(ctx, `select count(*) from `+quoteIdent(table)+` t where strpos(lower(row_to_json(t)::text), $1) > 0`, strings.ToLower(marker)).Scan(&held); err != nil {
+			t.Fatalf("read %s after the scrub: %v", table, err)
+		}
+		if held > 0 {
+			t.Errorf("%s: %d rows still hold the private string %q after the scrub", table, held, marker)
+		}
+	}
+	for number := 1; number <= 3; number++ {
+		stored, err := versions.Text(ctx, database.Pool, spec, number)
+		if err != nil {
+			t.Errorf("version %d reads with error %v after the scrub", number, err)
+			continue
+		}
+		original := originals[number]
+		if stored.Text == original || len(stored.Text) != len(original) || strings.Count(stored.Text, "\n") != strings.Count(original, "\n") {
+			t.Errorf("version %d reads %q after the scrub, want other text of %q's %d bytes in %d lines", number, stored.Text, original, len(original), strings.Count(original, "\n"))
+		}
+		if number == 3 {
+			continue
+		}
+		form := readDeltaForm(t, ctx, database.Pool, spec, number)
+		sum := sha256.Sum256([]byte(stored.Text))
+		if form.length != len(stored.Text) || !bytes.Equal(form.sum, sum[:]) {
+			t.Errorf("version %d's form row records length %d and SHA-256 %x, want %d and %x, the text it reads", number, form.length, form.sum, len(stored.Text), sum)
+		}
+		compareScrubbedDelta(t, before[number], form.delta)
 	}
 }
 
@@ -200,49 +279,15 @@ func writeEditedSpec(t *testing.T, ctx context.Context, handler http.Handler, po
 	return spec
 }
 
-// storeFirstVersionAsDelta stores version 1 of artifactID, whole until now, as the delta that
-// versions.Encode builds from version 2, with its text's SHA-256 and byte length, and answers the
-// text. The server reads it back before the copy.
-func storeFirstVersionAsDelta(t *testing.T, ctx context.Context, database *store.Store, artifactID string) string {
-	t.Helper()
-	var first, second string
-	if err := database.Pool.QueryRow(ctx, `
-		select (select markdown from artifact_versions where artifact_id = $1::uuid and number = 1),
-		       (select markdown from artifact_versions where artifact_id = $1::uuid and number = 2)`, artifactID).Scan(&first, &second); err != nil {
-		t.Fatalf("read versions 1 and 2 of %s whole: %v", artifactID, err)
-	}
-	sum := sha256.Sum256([]byte(first))
-	tag, err := database.Pool.Exec(ctx, `
-		with form as (
-		  insert into artifact_version_forms as f (version_id, text_form, delta_base, delta, text_sha256, text_length)
-		  select v.id, 2, v.number + 1, $2::jsonb, $3, $4
-		    from artifact_versions v
-		   where v.artifact_id = $1::uuid and v.number = 1
-		  on conflict (version_id) do update
-		     set text_form = excluded.text_form, delta_base = excluded.delta_base, delta = excluded.delta,
-		         text_sha256 = excluded.text_sha256, text_length = excluded.text_length
-		  returning f.version_id
-		)
-		update artifact_versions v set markdown = null, content = null from form where v.id = form.version_id`,
-		artifactID, string(versions.Encode(second, first)), sum[:], len(first))
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("store version 1 of %s as a delta: %v (%d rows)", artifactID, err, tag.RowsAffected())
-	}
-	if got := readDeltaVersion(t, ctx, database.Pool, artifactID); got != first {
-		t.Fatalf("version 1 of %s reads %q as a delta, want %q", artifactID, got, first)
-	}
-	return first
-}
-
-// readDeltaForm reads the form row of version 1 of artifactID, which must be a delta row.
-func readDeltaForm(t *testing.T, ctx context.Context, pool *store.Pool, artifactID string) copyVersionForm {
+// readDeltaForm reads the form row of version number of artifactID, which must be a delta row.
+func readDeltaForm(t *testing.T, ctx context.Context, pool *store.Pool, artifactID string, number int) copyVersionForm {
 	t.Helper()
 	var f copyVersionForm
 	if err := pool.QueryRow(ctx, `
 		select f.version_id::text, f.delta::text, f.delta_base, f.text_sha256, f.text_length
 		  from artifact_version_forms f join artifact_versions v on v.id = f.version_id
-		 where v.artifact_id = $1::uuid and v.number = 1 and v.markdown is null and f.text_form = 2`, artifactID).Scan(&f.versionID, &f.delta, &f.base, &f.sum, &f.length); err != nil {
-		t.Fatalf("read the delta form row of version 1 of %s: %v", artifactID, err)
+		 where v.artifact_id = $1::uuid and v.number = $2 and v.markdown is null and f.text_form = 2`, artifactID, number).Scan(&f.versionID, &f.delta, &f.base, &f.sum, &f.length); err != nil {
+		t.Fatalf("read the delta form row of version %d of %s: %v", number, artifactID, err)
 	}
 	return f
 }

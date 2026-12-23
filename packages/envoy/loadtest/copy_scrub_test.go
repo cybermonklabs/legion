@@ -22,10 +22,13 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -615,5 +618,60 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 	// 8. Confirm public non-author text survived untouched.
 	if !strings.Contains(dumpText, publicKeep) {
 		t.Errorf("the data-only dump lost public text marker %q", publicKeep)
+	}
+}
+
+// TestTheScrubsSearchOfAnIssueHoldsTheWordsOfItsSpecVersionStoredAsADelta writes an issue whose
+// spec the server edits once, stores the spec's first version as a delta (storeVersionAsDelta),
+// fills search_text_versions, empties the issue's vectors and recomputes them as the scrub does
+// for a private project (recomputePrivateSearchTextVersions): each of the issue's rows that names
+// the first version holds "quokka", the word that version's text alone holds, and no row that
+// names the second does.
+func TestTheScrubsSearchOfAnIssueHoldsTheWordsOfItsSpecVersionStoredAsADelta(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	var spec string
+	t.Run("write", func(t *testing.T) {
+		handler := newCopyTestServer(t, database)
+		copyTestPost(t, handler, "/api/v1/projects", `{"key":"SCRD","name":"Scrubbed delta"}`)
+		copyTestPost(t, handler, "/api/v1/issues", `{"project":"SCRD","title":"Harbour crane calibration","spec":"# Spec\n\nQuokka line.\n"}`)
+		if err := database.Pool.QueryRow(ctx, `select id::text from artifacts where issue_key = 'SCRD-1' and is_primary`).Scan(&spec); err != nil {
+			t.Fatalf("read the spec of SCRD-1: %v", err)
+		}
+		copyTestPost(t, handler, "/api/v1/artifacts/"+spec+"/edits", `{"ops":[{"op":"replace","find":"Quokka line.","with":"Wombat line."}]}`)
+	})
+	if t.Failed() {
+		t.FailNow()
+	}
+	storeVersionAsDelta(t, ctx, database.Pool, spec, 1)
+	if err := textversions.FillToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
+		t.Fatalf("FillToHorizon: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update search_text_versions set search = ''::tsvector where project_key = 'SCRD'`); err != nil {
+		t.Fatalf("empty SCRD's search vectors: %v", err)
+	}
+	if err := recomputePrivateSearchTextVersions(ctx, database.Pool, []string{"SCRD"}); err != nil {
+		t.Fatalf("recomputePrivateSearchTextVersions: %v", err)
+	}
+	for _, named := range []struct {
+		number int
+		holds  bool
+	}{{1, true}, {2, false}} {
+		var rows, matched int
+		if err := database.Pool.QueryRow(ctx, `
+			select count(*), count(*) filter (where search @@ plainto_tsquery('english', 'quokka'))
+			from search_text_versions
+			where kind = 'issue' and id = 'SCRD-1' and spec_version = $1
+		`, named.number).Scan(&rows, &matched); err != nil {
+			t.Fatalf("read the rows of SCRD-1 that name version %d of its spec: %v", named.number, err)
+		}
+		want := 0
+		if named.holds {
+			want = rows
+		}
+		if rows == 0 || matched != want {
+			t.Errorf("%d of the %d rows of SCRD-1 that name version %d of its spec hold the word \"quokka\", want %d", matched, rows, named.number, want)
+		}
 	}
 }
