@@ -331,7 +331,6 @@ go_test(
     embed = [":loadtest_lib"],
 )
 
-# Exercise the dashboard's live and SSE streams on a loopback server.
 # gazelle:exclude dashboard_test.go
 # keep
 go_test(
