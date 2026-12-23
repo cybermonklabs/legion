@@ -147,14 +147,14 @@ type listing struct {
 }
 
 // typedPkg is one repository package of a listing, type-checked from its compiled Go files, with
-// each name the type checker finds undefined in its _test.go files.
+// the errors of each name the type checker finds undefined in its _test.go files, by name.
 type typedPkg struct {
 	id        string
 	files     []*ast.File
 	types     *types.Package
 	info      *types.Info
 	errs      []string
-	undefined []string
+	undefined map[string][]string
 }
 
 // parsedFile is one Go file of the head tree as the inventory parsed it, shared by every listing
@@ -386,7 +386,10 @@ func (l *listing) check(id string) *typedPkg {
 			if te, ok := err.(types.Error); ok {
 				name, undefined := strings.CutPrefix(te.Msg, "undefined: ")
 				if undefined && token.IsIdentifier(name) && strings.HasSuffix(te.Fset.Position(te.Pos).Filename, "_test.go") {
-					t.undefined = append(t.undefined, name)
+					if t.undefined == nil {
+						t.undefined = map[string][]string{}
+					}
+					t.undefined[name] = append(t.undefined[name], err.Error())
 				}
 			}
 		},
@@ -427,26 +430,29 @@ func (l *listing) reportTypeErrors() {
 // build that brings in each _test.go file of the root's directory, of the same package clause,
 // that it leaves out and that declares at package level a name the type checker finds undefined
 // in the root's test packages. It answers which names the test files use and which files declare
-// them, and reports false where the root's test packages leave no name undefined, where no such
-// file declares a name, and where those files' builds add no tag.
-func (l *listing) extension(importPath string) (goBuild, string, bool) {
+// them, and the type checker's errors of each name no such file declares, which adds no tag and
+// leaves the root's inventory incomplete whatever the extended build reads. It reports false
+// where the root's test packages leave no name undefined and where those files' builds add no
+// tag.
+func (l *listing) extension(importPath string) (goBuild, string, []string, bool) {
 	pkg := l.pkgs[importPath]
 	if pkg == nil {
-		return goBuild{}, "", false
+		return goBuild{}, "", nil, false
 	}
-	undefined := map[string]bool{}
+	undefined := map[string][]string{}
 	for _, id := range []string{importPath + " [" + importPath + ".test]", importPath + "_test [" + importPath + ".test]"} {
 		if l.pkgs[id] == nil {
 			continue
 		}
 		if t := l.check(id); t.types != nil {
-			for _, name := range t.undefined {
-				undefined[t.types.Name()+"."+name] = true
+			for name, errs := range t.undefined {
+				key := t.types.Name() + "." + name
+				undefined[key] = append(undefined[key], errs...)
 			}
 		}
 	}
 	if len(undefined) == 0 {
-		return goBuild{}, "", false
+		return goBuild{}, "", nil, false
 	}
 	tags := map[string]bool{}
 	if l.build.tags != "" {
@@ -466,7 +472,7 @@ func (l *listing) extension(importPath string) (goBuild, string, bool) {
 		}
 		var declares []string
 		declare := func(name string) {
-			if key := parsed.file.Name.Name + "." + name; undefined[key] {
+			if key := parsed.file.Name.Name + "." + name; len(undefined[key]) > 0 {
 				declares = append(declares, key)
 			}
 		}
@@ -511,20 +517,25 @@ func (l *listing) extension(importPath string) (goBuild, string, bool) {
 			tags[tag] = true
 		}
 	}
-	var names, files []string
+	var names, files, undeclared, unresolved []string
 	for _, key := range slices.Sorted(maps.Keys(undefined)) {
-		if len(declarers[key]) == 0 {
-			return goBuild{}, "", false
-		}
 		_, name, _ := strings.Cut(key, ".")
+		if len(declarers[key]) == 0 {
+			undeclared = append(undeclared, name)
+			unresolved = append(unresolved, undefined[key]...)
+			continue
+		}
 		names = append(names, name)
 		files = append(files, declarers[key]...)
 	}
 	if !added {
-		return goBuild{}, "", false
+		return goBuild{}, "", nil, false
 	}
 	why := fmt.Sprintf("its test files use %s, declared in %s", strings.Join(slices.Compact(slices.Sorted(slices.Values(names))), ", "), strings.Join(slices.Compact(slices.Sorted(slices.Values(files))), ", "))
-	return goBuild{goos: l.build.goos, goarch: l.build.goarch, tags: strings.Join(slices.Sorted(maps.Keys(tags)), ",")}, why, true
+	if len(undeclared) > 0 {
+		why += fmt.Sprintf(", and %s, which no test file of its package declares", strings.Join(slices.Compact(slices.Sorted(slices.Values(undeclared))), ", "))
+	}
+	return goBuild{goos: l.build.goos, goarch: l.build.goarch, tags: strings.Join(slices.Sorted(maps.Keys(tags)), ",")}, why, unresolved, true
 }
 
 // drop takes a root's test binary out of the listing: the binary and each package go list

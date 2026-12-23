@@ -133,7 +133,12 @@ type testEntry struct {
 // changes no package. Each module's selected directories are listed and type-checked in the
 // default build, with the directory of each changed file the head holds, and again in each build
 // that brings in test files the default build leaves out, whose tests alone that build
-// inventories. A directory whose test files need test files of their package that their build
+// inventories. Such a build lists each directory with a file it brings in whose test binary links
+// a changed package in the default build, in any such build, or, where the directory's test files
+// declare two or more builds with tags, in the build of all those tags together, unless the build
+// cannot make the directory's binary on its operating system: a change one build's files reach
+// can be what another's tests need, through the extension or through a package only the tags
+// together link. A directory whose test files need test files of their package that their build
 // leaves out is listed and type-checked once more, in the build extend finds, and its tests are
 // inventoried there. For each test it walks what the test reaches and records what reaches real
 // NATS, a socket, testing/synctest, clocktest.Fake and a call that does not resolve, and the
@@ -198,7 +203,8 @@ func (r *runner) testInventory(changes []change) []testEntry {
 	var entries []testEntry
 	for _, mod := range r.tree.modules {
 		builds := slices.SortedFunc(maps.Keys(fileBuilds[mod]), func(a, b goBuild) int { return strings.Compare(a.String(), b.String()) })
-		roots := r.linking(mod, goBuild{})
+		roots, _ := r.linking(mod, goBuild{}, "rdeps", "./...")
+		selected := maps.Clone(roots)
 		maps.Copy(roots, changedRoots[mod])
 		if len(roots) > 0 {
 			l := r.list(mod, goBuild{}, slices.Sorted(maps.Values(roots)))
@@ -208,11 +214,47 @@ func (r *runner) testInventory(changes []change) []testEntry {
 			}
 			entries = append(entries, r.inventoryOf(l, roots, nil)...)
 		}
+		picked, excluded := map[goBuild]map[string]string{}, map[goBuild]map[string]bool{}
+		tagSets := map[string]map[string]bool{}
+		for _, build := range builds {
+			picked[build], excluded[build] = r.linking(mod, build, "rdeps", "./...")
+			maps.Copy(selected, picked[build])
+			if build.tags == "" {
+				continue
+			}
+			for dir := range fileBuilds[mod][build] {
+				if tagSets[dir] == nil {
+					tagSets[dir] = map[string]bool{}
+				}
+				tagSets[dir][build.tags] = true
+			}
+		}
+		together := map[string][]string{}
+		for dir, sets := range tagSets {
+			if len(sets) < 2 {
+				continue
+			}
+			tags := map[string]bool{}
+			for set := range sets {
+				for _, tag := range strings.Split(set, ",") {
+					tags[tag] = true
+				}
+			}
+			all := strings.Join(slices.Sorted(maps.Keys(tags)), ",")
+			together[all] = append(together[all], importPathOf(mod, dir))
+		}
+		for _, all := range slices.Sorted(maps.Keys(together)) {
+			linked, _ := r.linking(mod, goBuild{tags: all}, "rdeps-together", slices.Sorted(slices.Values(together[all]))...)
+			maps.Copy(selected, linked)
+		}
 		extended := map[goBuild]*buildRoots{}
 		for _, build := range builds {
 			dirRoots := map[string]string{}
 			only := map[string]bool{}
-			for dir, importPath := range r.linking(mod, build) {
+			for dir, importPath := range selected {
+				if excluded[build][dir] {
+					continue
+				}
 				for _, file := range fileBuilds[mod][build][dir] {
 					dirRoots[dir] = importPath
 					only[file] = true
@@ -259,7 +301,8 @@ type buildRoots struct {
 // leaves out, whose test files need test files of their package that the build leaves out too,
 // to the build extension finds for it: out of roots, only and the listing, and into extended,
 // which one listing of each such build reads. A root extension finds no build for stays, and
-// the listing's findings say why it does not type-check.
+// the listing's findings say why it does not type-check. A moved root whose test files use a name
+// no test file of their package declares keeps the listing's finding of that name's errors.
 func (r *runner) extend(l *listing, roots map[string]string, only map[string]bool, extended map[goBuild]*buildRoots) {
 	if l.unlisted {
 		return
@@ -270,13 +313,16 @@ func (r *runner) extend(l *listing, roots map[string]string, only map[string]boo
 	checked := 0
 	for _, dir := range slices.Sorted(maps.Keys(roots)) {
 		importPath := roots[dir]
-		build, why, ok := l.extension(importPath)
+		build, why, unresolved, ok := l.extension(importPath)
 		checked++
 		activity.advance(checked)
 		if !ok {
 			continue
 		}
 		r.progress("extension %s: %s is read in %s, as %s", l.where(), dir, build, why)
+		if len(unresolved) > 0 {
+			l.incomplete("%s: its test files use names no test file of its package declares: %s", dir, strings.Join(unresolved, "; "))
+		}
 		if extended[build] == nil {
 			extended[build] = &buildRoots{roots: map[string]string{}, only: map[string]bool{}}
 		}
@@ -335,14 +381,16 @@ func (r *runner) testFileBuilds() map[module]map[goBuild]map[string][]string {
 	return out
 }
 
-// linking lists one module of the head tree in one build with go list -deps -test, which compiles
-// nothing, and names, by directory, the import path of each test binary there that links a
-// changed package, as changedIn reads it. The odatrace build is listed in forced-order-prepare.sh's
-// workspace. A binary the listing gives an error that links none may link one the listing could
-// not read, which is a finding, and so is a listing that fails.
-func (r *runner) linking(mod module, build goBuild) map[string]string {
+// linking lists packages of one module of the head tree, by patterns, in one build with go list
+// -deps -test, which compiles nothing, keeping its logs under step, and names, by directory, the
+// import path of each test binary there that links a changed package, as changedIn reads it, and
+// each directory whose test binary the build cannot make on its operating system, as
+// excludesBinary reads it. The odatrace build is listed in forced-order-prepare.sh's workspace. A
+// binary the listing gives an error that links none may link one the listing could not read,
+// which is a finding, and so is a listing that fails.
+func (r *runner) linking(mod module, build goBuild, step string, patterns ...string) (map[string]string, map[string]bool) {
 	started := time.Now()
-	picked := map[string]string{}
+	picked, excluded := map[string]string{}, map[string]bool{}
 	where := buildWhere(mod, build)
 	activity := r.activity("selection", where, 0)
 	defer activity.end()
@@ -353,7 +401,7 @@ func (r *runner) linking(mod module, build goBuild) map[string]string {
 		if prepared.problem != "" {
 			r.incompleteAt(where, prepared.problem)
 			r.progress("selection %s: not run, as its workspace is not ready, in %s", where, r.lap("selection", started))
-			return picked
+			return picked, excluded
 		}
 		env = append(env, prepared.env...)
 		args = append(args, prepared.flags...)
@@ -361,8 +409,8 @@ func (r *runner) linking(mod module, build goBuild) map[string]string {
 	if build.tags != "" {
 		args = append(args, "-tags="+build.tags)
 	}
-	args = append(args, "-json=ImportPath,Dir,Deps,Error,DepsErrors", "./...")
-	prefix := build.logPrefix("rdeps")
+	args = append(append(args, "-json=ImportPath,Dir,Deps,Error,DepsErrors"), patterns...)
+	prefix := build.logPrefix(step)
 	stdout, exit := r.runLogged(mod, prefix, append([]string{r.goWork(mod)}, env...), "go", args)
 	if exit != 0 {
 		r.incompleteAt(where, fmt.Sprintf("go list -deps -test, which selects the tests, exited %d (logs/%s)", exit, r.logName(prefix, mod, "err")))
@@ -390,6 +438,9 @@ func (r *runner) linking(mod module, build goBuild) map[string]string {
 		activity.advance(binaries)
 		main := pkgs[id]
 		if build.excludesBinary(main) {
+			if dir, inTree := r.treeDir(main); inTree {
+				excluded[dir] = true
+			}
 			continue
 		}
 		dir, inTree := r.treeDir(main)
@@ -409,7 +460,7 @@ func (r *runner) linking(mod module, build goBuild) map[string]string {
 		}
 	}
 	r.progress("selection %s: %s, %d linking a changed package, in %s", where, count(binaries, "test binary", "test binaries"), len(picked), r.lap("selection", started))
-	return picked
+	return picked, excluded
 }
 
 // noBuild reports whether a Go file of a tree has the build constraint ignore alone. A file it
