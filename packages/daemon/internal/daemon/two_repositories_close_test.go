@@ -177,6 +177,7 @@ func TestTwoPullRequestsInTwoRepositoriesCloseTheIssueAtTheLastMerge(t *testing.
 		{name: "a restart between the merges", reboot: true},
 	} {
 		t.Run(order.name, func(t *testing.T) {
+			t.Parallel()
 			w := newLinkedWalk(t)
 			w.toMerging()
 			w.link()
