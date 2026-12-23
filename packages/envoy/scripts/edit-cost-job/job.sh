@@ -437,26 +437,26 @@ runTree() {
 }
 
 # copyChildLinear supplies the benchmark and its shared test helpers without replacing production
-# code. These helpers match linear_test.go's transaction and alternating fixture byte for byte.
+# code. The helper matches linear_test.go's transaction byte for byte. The child base's
+# UpdateDocument takes no held tree, so the copied writer calls it without one; a copy whose call
+# no longer reads as the head's is refused rather than timed.
 copyChildLinear() {
   local into="$SRC/child-base/packages/envoy/internal/dispatch/pmdoc"
-  cp "$SRC/head/packages/envoy/internal/dispatch/pmdoc/scattered_replace_bench_test.go" \
-    "$into/scattered_replace_bench_test.go"
+  local held='UpdateDocument(txn, fragment, want, want.Node())'
+  grep -qF "$held" "$SRC/head/packages/envoy/internal/dispatch/pmdoc/scattered_replace_bench_test.go" || {
+    printf 'the head'\''s scattered_replace_bench_test.go no longer calls %s\n' "$held" >&2
+    return 1
+  }
+  sed "s/UpdateDocument(txn, fragment, want, want.Node())/UpdateDocument(txn, fragment, want)/" \
+    "$SRC/head/packages/envoy/internal/dispatch/pmdoc/scattered_replace_bench_test.go" \
+    > "$into/scattered_replace_bench_test.go"
   cat > "$into/scattered_replace_helpers_test.go" <<'GO'
 package pmdoc
 
-import (
-	"strings"
-
-	"github.com/reearth/ygo/crdt"
-)
+import "github.com/reearth/ygo/crdt"
 
 func updateDocument(doc *crdt.Doc, fragment *crdt.YXmlFragment, tree *Node) error {
 	return doc.TransactE(func(txn *crdt.Transaction) error { return Update(txn, fragment, tree) })
-}
-
-func alternatingDocument(blocks int) (*crdt.Doc, *crdt.YXmlFragment, error) {
-	return scatteredSeed(strings.Repeat("#\n\na\n\n", blocks/2))
 }
 GO
 }
@@ -475,11 +475,11 @@ runChildLinear() {
     benches='^(BenchmarkUpdateReplacingEveryOtherBlock|BenchmarkUpdateDocumentBlocksReplacingEveryOtherBlock|BenchmarkUpdateDocumentBlocksWalkingPerChangedBlock)$'
   fi
   (
-    cd "$dir"
-    go test "${tags[@]}" -c -o "$binary" ./internal/dispatch/pmdoc/
-    cd internal/dispatch/pmdoc
+    cd "$dir" &&
+      go test "${tags[@]}" -c -o "$binary" ./internal/dispatch/pmdoc/ &&
+      cd internal/dispatch/pmdoc || exit
     for _ in $(seq 1 "${LINEAR_SAMPLES:-20}"); do
-      "$binary" -test.run '^$' -test.bench "$benches" -test.benchmem -test.benchtime=50x -test.count=1
+      "$binary" -test.run '^$' -test.bench "$benches" -test.benchmem -test.benchtime=50x -test.count=1 || exit
     done
   ) > "$OUT/$tree-c-linear-walk.txt" 2>&1 || status=$?
   say "$tree c-linear-walk exit=$status"
