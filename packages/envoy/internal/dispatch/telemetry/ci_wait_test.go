@@ -35,6 +35,18 @@ func TestIssueCIWaitIntervals(t *testing.T) {
 	)
 }
 
+func TestIssueCIWaitReceiptsAndVisitSegments(t *testing.T) {
+	store := migratedStore(t)
+	holdTimelineRefreshes(t, store)
+	runStoreCases(t, store,
+		storeCase{"TestIssueCIWaitTreatsLaterMarkerAsUnknown", issueCIWaitTreatsLaterMarkerAsUnknown},
+		storeCase{"TestIssueCIWaitUnionsManyJobs", issueCIWaitUnionsManyJobs},
+		storeCase{"TestIssueCIWaitReconcilesRunAttemptByStart", issueCIWaitReconcilesRunAttemptByStart},
+		storeCase{"TestIssueCIWaitUnknownParentAttemptStaysUnknown", issueCIWaitUnknownParentAttemptStaysUnknown},
+		storeCase{"TestStageVisitSegmentsAddUpToTheVisit", stageVisitSegmentsAddUpToTheVisit},
+	)
+}
+
 type storeCase struct {
 	name string
 	run  func(*testing.T, *telemetrytest.Store)
@@ -57,7 +69,14 @@ func runStoreCases(t *testing.T, store *telemetrytest.Store, cases ...storeCase)
 func resetEventRows(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	store.Settle(t)
-	store.TruncateEventRows(t)
+	const tables = `SELECT DISTINCT table FROM system.parts
+WHERE active AND database = 'events' AND table != 'legion_schema_versions'`
+	admin := store.Client(telemetrytest.Admin)
+	for table := range strings.FieldsSeq(store.Query(t, telemetrytest.Admin, tables)) {
+		if err := admin.Exec(t.Context(), "TRUNCATE TABLE events."+table+" SYNC"); err != nil {
+			t.Fatalf("reset events.%s: %v", table, err)
+		}
+	}
 }
 
 // Two pull requests have overlapping jobs, and one has a rerun with no job.
@@ -475,10 +494,12 @@ SELECT 'acme/widgets','9999999999999999999999999999999999999999',99,1,'completed
 
 // An oversize later delivery makes an open end unknown, even when its marker
 // has neither a head SHA nor a workflow attempt. An earlier marker must not.
-func TestIssueCIWaitTreatsLaterMarkerAsUnknown(t *testing.T) {
-	for _, kind := range []string{"job", "run"} {
+func issueCIWaitTreatsLaterMarkerAsUnknown(t *testing.T, store *telemetrytest.Store) {
+	for i, kind := range []string{"job", "run"} {
 		t.Run(kind, func(t *testing.T) {
-			store := sharedStore.StartMigratedForData(t, telemetrytest.EnvOptions())
+			if i != 0 {
+				resetEventRows(t, store)
+			}
 			f := newTimelineFixture(t)
 			f.issue("TL-95", "issue.created", "2026-12-10T09:00:00Z", "2026-12-10T09:00:00Z", "in_progress", []string{"type:proof"}, nil, "")
 			f.dispatch("TL-95", "issue.pull_request_attribution_changed", "2026-12-10T09:00:00Z", daemon, map[string]any{"repo": "acme/widgets", "number": 95, "to": "TL-95"})
@@ -597,8 +618,7 @@ SELECT 'acme/widgets','%s','%s',%d,'%s','',1,'oversize',%s,'',now64(3)`, id, eve
 
 // Thousands of distinct boundaries must still produce a union within the
 // dispatch reader's time and memory limits.
-func TestIssueCIWaitUnionsManyJobs(t *testing.T) {
-	store := sharedStore.StartMigratedForData(t, telemetrytest.EnvOptions())
+func issueCIWaitUnionsManyJobs(t *testing.T, store *telemetrytest.Store) {
 	f := newTimelineFixture(t)
 	f.issue("TL-97", "issue.created", "2026-12-10T09:00:00Z", "2026-12-10T09:00:00Z", "in_progress", []string{"type:proof"}, nil, "")
 	f.dispatch("TL-97", "issue.pull_request_attribution_changed", "2026-12-10T09:00:00Z", daemon, map[string]any{"repo": "a/target", "number": 97, "to": "TL-97"})
@@ -889,8 +909,7 @@ VALUES ('a/target','1111111111111111111111111111111111111111',10,%d,'completed',
 }
 
 // A run delivery without an attempt and a completion for the same start are one attempt.
-func TestIssueCIWaitReconcilesRunAttemptByStart(t *testing.T) {
-	store := sharedStore.StartMigratedForData(t, telemetrytest.EnvOptions())
+func issueCIWaitReconcilesRunAttemptByStart(t *testing.T, store *telemetrytest.Store) {
 	addCIAttemptFixture(t, store)
 	admin := store.Client(telemetrytest.Admin)
 	const runs = `INSERT INTO events.ci_runs (repository,head_sha,run_id,run_attempt,action,action_rank,status,created_at,run_started_at,updated_at,received_at,written_at) VALUES
@@ -940,8 +959,7 @@ func TestIssueCIWaitReconcilesRunAttemptByStart(t *testing.T) {
 }
 
 // Two absent attempt numbers do not identify a job's workflow attempt.
-func TestIssueCIWaitUnknownParentAttemptStaysUnknown(t *testing.T) {
-	store := sharedStore.StartMigratedForData(t, telemetrytest.EnvOptions())
+func issueCIWaitUnknownParentAttemptStaysUnknown(t *testing.T, store *telemetrytest.Store) {
 	addCIAttemptFixture(t, store)
 	const priorRuns = "SELECT count() FROM events.issue_ci_runs(project = 'TL', issue_key = 'TL-120')"
 	if got := timelineRows(t, store, priorRuns); got != "0" {

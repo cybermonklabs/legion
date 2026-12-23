@@ -193,11 +193,7 @@ CONTAINER_PARTS = {
         "TestIssueCIWaits",
     ],
     "telemetry_containers_12_test": [
-        "TestIssueCIWaitReconcilesRunAttemptByStart",
-        "TestIssueCIWaitUnknownParentAttemptStaysUnknown",
-        "TestIssueCIWaitUnionsManyJobs",
-        "TestIssueCIWaitTreatsLaterMarkerAsUnknown",
-        "TestStageVisitSegmentsAddUpToTheVisit",
+        "TestIssueCIWaitReceiptsAndVisitSegments",
     ],
     "telemetry_containers_13_test": [
         "TestIssueCIWaitMarksStaleOpenUnknown",
