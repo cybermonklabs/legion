@@ -42,7 +42,6 @@ go_library(
 
 go_test(
     name = "paneuser_test",
-    size = "medium",
     srcs = [
         "bound_test.go",
         "deployment_test.go",

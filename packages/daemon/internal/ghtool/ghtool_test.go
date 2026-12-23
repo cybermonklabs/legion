@@ -184,7 +184,11 @@ func standInGH(t *testing.T, b behaviour) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(self, filepath.Join(dir, "gh")); err != nil {
+	if err := os.Symlink(self, filepath.Join(dir, standInExecutable)); err != nil {
+		t.Fatal(err)
+	}
+	shim := "#!/usr/bin/env -S \"GORACE=${GORACE} atexit_sleep_ms=0\" " + standInExecutable + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(shim), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	setBehaviour(t, dir, b)
@@ -347,6 +351,7 @@ func (f *fixture) wantEnv(owner string) []string {
 		"HOME=" + a.home, "XDG_CONFIG_HOME=" + a.config, "XDG_CACHE_HOME=" + a.cache, "XDG_DATA_HOME=" + a.data, "XDG_STATE_HOME=" + a.state,
 		"GH_CONFIG_DIR=" + filepath.Join(a.dir, "owners", owner), "GH_PATH=" + filepath.Join(a.dir, "bin", "gh"),
 		"GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GH_SPINNER_DISABLED=1", "NO_COLOR=1",
+		"GORACE= atexit_sleep_ms=0",
 	}))
 }
 
@@ -662,6 +667,7 @@ func TestACallNamingNoCommandOrNoRepositoryIsToldHowToCallTheTool(t *testing.T) 
 	withPullRequest.PullRequest = 7
 	for _, agent := range []Agent{withPullRequest, implementer} {
 		t.Run(fmt.Sprintf("pull request %d", agent.PullRequest), func(t *testing.T) {
+			t.Parallel()
 			f := newFixture(t, agent, behaviour{Stdout: "ran\n"})
 			seq := 0
 			for _, argv := range [][]string{{}, {"--version"}, {"--help"}, {"-h"}, {"status"}, {"repo", "clone", "x"}} {
@@ -1717,6 +1723,7 @@ func (c checkedStore) FinishAnswerToolCall(ctx context.Context, question string,
 }
 
 func TestACallTheLeakGuardRefusesNeverStartsGh(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, implementer, behaviour{Stdout: "posted\n"})
 	f.leakCheck(checkRefuses)
 	argv := []string{"pr", "comment", "5", "-R", "acme/widgets", "--body", "Done."}
@@ -1767,6 +1774,7 @@ func TestACheckThatCannotBeRunRefusesTheCall(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := newFixture(t, implementer, behaviour{Stdout: "posted\n"})
 			tc.setUp(f)
 			argv := []string{"pr", "comment", "5", "-R", "acme/widgets", "--body", "Done."}
@@ -1790,6 +1798,7 @@ func TestACheckThatCannotBeRunRefusesTheCall(t *testing.T) {
 }
 
 func TestACallWhoseRepositoryGitHubAnswers404ForIsRefused(t *testing.T) {
+	t.Parallel()
 	f := newRulesFixture(t, implementer, behaviour{Stdout: "posted\n", VisibilityRefused: leakguardtest.GhReadNotFound})
 	argv := []string{"pr", "comment", "5", "-R", "acme/widgets", "--body", "Done."}
 	got := f.run(1, argv...)
@@ -1838,6 +1847,7 @@ func TestACallTheLeakGuardClearsRunsAsBefore(t *testing.T) {
 		{name: "a check that asks for the call's standard input", check: checkReadsStdin, read: "checked stdin \n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := newFixture(t, implementer, behaviour{Stdout: "posted\n"})
 			f.leakCheck(tc.check)
 			argv := []string{"pr", "comment", "5", "-R", "acme/widgets", "--body", "Done."}
@@ -1873,6 +1883,7 @@ func TestACallTheLeakGuardClearsRunsAsBefore(t *testing.T) {
 func TestTheGuardReadsTheCallsRepositoryAndFiles(t *testing.T) {
 	t.Parallel()
 	t.Run("the repository the call targets, read by the real gh as the agent", func(t *testing.T) {
+		t.Parallel()
 		f := newRulesFixture(t, implementer, behaviour{Stdout: "gh's answer\n"})
 		f.answer.host.Environ = append(f.answer.host.Environ,
 			"GH_TOKEN=ghp_the_daemons_own", "GITHUB_TOKEN=ghp_the_daemons_own", "GH_PATH="+f.answer.wrapper)
@@ -1911,6 +1922,7 @@ func TestTheGuardReadsTheCallsRepositoryAndFiles(t *testing.T) {
 	})
 
 	t.Run("the files the parse found, which no command of this tool sends", func(t *testing.T) {
+		t.Parallel()
 		f := newRulesFixture(t, implementer, behaviour{Stdout: "posted\n"})
 		body := "-Fixed in abc123"
 		argv := []string{"pr", "comment", "5", "-R", "acme/widgets", "--body", body}
@@ -2003,6 +2015,7 @@ func TestALoopWriteNamingAPrivateNameOfTheDeploymentsRuleFileIsRefused(t *testin
 	const line = "The runner answers at " + leakguardtest.RulesHost + " today."
 	argv := []string{"pr", "comment", "5", "-R", "acme/widgets", "--body", line}
 	t.Run("the deployment names its rule file", func(t *testing.T) {
+		t.Parallel()
 		f := newRulesFixture(t, implementer, behaviour{Stdout: "posted\n"})
 		info, err := os.Stat(f.answer.rules)
 		if err != nil {
@@ -2038,6 +2051,7 @@ func TestALoopWriteNamingAPrivateNameOfTheDeploymentsRuleFileIsRefused(t *testin
 		}
 	})
 	t.Run("the deployment names none", func(t *testing.T) {
+		t.Parallel()
 		f := newFixture(t, implementer, behaviour{Stdout: "posted\n"})
 		if f.answer.rules != "" {
 			t.Errorf("the answer holds a rule file %s, want none", f.answer.rules)

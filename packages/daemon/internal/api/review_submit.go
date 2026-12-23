@@ -123,11 +123,25 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 			"the %s of %s submits no review through the daemon: only the reviewer and a role whose step is of the type review do; nothing was posted", role, grant.Issue))
 		return
 	}
-	target, refusal, err := s.reviewTarget(ctx, position, req.PullRequest)
+	target, refusal, err := s.reviewTarget(ctx, position, role, req.PullRequest)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read the pull request a review is of", "issue", grant.Issue)
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the pull request the review is of")
 		return
+	}
+	_, entry := c.ServingAt(position.issue.Generation, position.phase, role)
+	if role == claim.RoleReviewer && req.PullRequest != nil &&
+		(refusal == nil || refusal.Code == "REVIEW_PULL_REQUEST_NOT_ASSIGNED") {
+		answer, err := s.completedNamedReview(ctx, &req, &c, entry, target.HeadSHA)
+		if err != nil {
+			s.logRequestFailure(r, err, "api: read the completed review submission", "issue", grant.Issue)
+			s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the completed review submission")
+			return
+		}
+		if answer.ReviewID != 0 {
+			s.writeAnswer(w, r, AnswerReviewSubmit, http.StatusOK, answer)
+			return
+		}
 	}
 	if refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
@@ -139,7 +153,6 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 			req.Head, target.HeadSHA))
 		return
 	}
-	_, entry := c.ServingAt(position.issue.Generation, position.phase, role)
 	submitted := record.SubmittedReview{Issue: grant.Issue, Repo: target.Repo, Number: target.Number, Head: target.HeadSHA, Event: req.Event,
 		Claim: grant.Claim, Session: c.Session, Entry: entry, RecordedAt: s.now().UTC()}
 	submitted.Request = reviewRequestKey(submitted, req)
@@ -147,6 +160,11 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 	if err := store.Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		submitted, err = s.records.StartSubmittedReview(ctx, tx, submitted)
+		if assigned := target.assignment; err == nil && submitted.ReviewID != 0 && assigned != nil &&
+			submitted.Entry == entry && submitted.Number == assigned.Number && submitted.Head == assigned.Head &&
+			strings.EqualFold(submitted.Repo, assigned.Repo) {
+			return s.records.CompleteReviewAssignment(ctx, tx, *assigned)
+		}
 		return err
 	}); err != nil {
 		s.logRequestFailure(r, err, "api: record a review submission", "issue", grant.Issue)
@@ -187,13 +205,33 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 	fact := intake.PullRequestReview{Repo: submitted.Repo, Number: submitted.Number, ID: review.ID, SubmittedAt: review.SubmittedAt,
 		State: githubReviewStates[submitted.Event], CommitID: review.CommitID, HeadSHA: submitted.Head, Author: review.User.Login, Body: review.Body,
 		Submitted: &submitted}
-	if _, err := s.apply(ctx, "api", "review-submitted:"+submitted.Request, fact, submissionRecorder{records: s.records, submitted: submitted}); err != nil {
+	if _, err := s.apply(ctx, "api", "review-submitted:"+submitted.Request, fact,
+		submissionRecorder{records: s.records, submitted: submitted, assignment: target.assignment}); err != nil {
 		s.logRequestFailure(r, err, "api: apply a review the daemon submitted", "issue", grant.Issue, "review", review.ID)
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", fmt.Sprintf(
 			"GitHub took review %d, and the daemon could not record it; submit the same review again to recover the earlier review", review.ID))
 		return
 	}
 	s.writeAnswer(w, r, AnswerReviewSubmit, http.StatusOK, ReviewSubmitResponse{ReviewID: review.ID, Head: submitted.Head})
+}
+
+func (s *server) completedNamedReview(ctx context.Context, req *ReviewSubmitRequest, c *supervise.Claim, entry int64, currentHead string) (ReviewSubmitResponse, error) {
+	head := req.Head
+	if head == "" && c.ReviewLaunchGeneration == c.Generation {
+		head = c.ReviewLaunchHead
+	}
+	if head == currentHead || !reviewround.IsHead(head) {
+		return ReviewSubmitResponse{}, nil
+	}
+	key := reviewRequestKey(record.SubmittedReview{Claim: c.Token, Entry: entry,
+		Repo: req.PullRequest.Repo, Number: req.PullRequest.Number, Head: head}, *req)
+	var id int64
+	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		id, err = s.records.CompletedSubmittedReviewID(ctx, tx, c.Issue, key)
+		return err
+	})
+	return ReviewSubmitResponse{ReviewID: id, Head: head}, err
 }
 
 func reviewRequestRefusal(req ReviewSubmitRequest) *intake.Refusal {
@@ -233,27 +271,36 @@ func reviewRequestKey(submitted record.SubmittedReview, req ReviewSubmitRequest)
 	return hex.EncodeToString(sum[:])
 }
 
-func (s *server) reviewTarget(ctx context.Context, position completionPosition, named *ReviewPullRequest) (record.PullRequest, *intake.Refusal, error) {
+type reviewSubmissionTarget struct {
+	record.PullRequest
+	assignment *record.ReviewAssignment
+}
+
+func (s *server) reviewTarget(ctx context.Context, position completionPosition, role claim.Role, named *ReviewPullRequest) (reviewSubmissionTarget, *intake.Refusal, error) {
 	issue := position.issue
 	own := position.pullRequest
 	if position.noStep {
 		own = nil
 	}
+	var target *record.PullRequest
 	if named == nil || own != nil && strings.EqualFold(own.Repo, named.Repo) && own.Number == named.Number {
 		switch {
 		case own == nil:
-			return record.PullRequest{}, &intake.Refusal{Status: http.StatusConflict, Code: "REVIEW_NO_PULL_REQUEST", Message: fmt.Sprintf(
+			return reviewSubmissionTarget{}, &intake.Refusal{Status: http.StatusConflict, Code: "REVIEW_NO_PULL_REQUEST", Message: fmt.Sprintf(
 				"the record holds no pull request of this claim's task of %s; nothing was posted", issue.Key)}, nil
 		case own.State != record.PullRequestOpen || !reviewround.IsHead(own.HeadSHA):
-			return record.PullRequest{}, &intake.Refusal{Status: http.StatusConflict, Code: "REVIEW_NO_PULL_REQUEST", Message: fmt.Sprintf(
+			return reviewSubmissionTarget{}, &intake.Refusal{Status: http.StatusConflict, Code: "REVIEW_NO_PULL_REQUEST", Message: fmt.Sprintf(
 				"the record holds pull request %s#%d of %s %s at head %q, and only an open pull request at a full head takes a review; nothing was posted",
 				own.Repo, own.Number, issue.Key, own.State, own.HeadSHA)}, nil
 		}
-		return *own, nil, nil
+		if role != claim.RoleReviewer {
+			return reviewSubmissionTarget{PullRequest: *own}, nil, nil
+		}
+		target = own
 	}
-	var target *record.PullRequest
-	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		if worksLinks(position) {
+	var completing *record.ReviewAssignment
+	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
+		if target == nil && worksLinks(position) {
 			link, err := s.records.PullRequestLinkOf(ctx, tx, named.Repo, named.Number)
 			if err != nil {
 				return err
@@ -265,24 +312,40 @@ func (s *server) reviewTarget(ctx context.Context, position completionPosition, 
 				}
 				if row != nil && row.Issue == issue.Key && row.State == record.PullRequestOpen && reviewround.IsHead(row.HeadSHA) {
 					target = row
-					return nil
 				}
 			}
 		}
-		assigned, err := s.assignedReview(ctx, tx, issue.Key, named.Repo, named.Number)
-		if err != nil || assigned == nil {
+		var assigned *record.ReviewAssignment
+		var err error
+		switch {
+		case target == nil:
+			assigned, err = s.records.ReviewAssignmentOf(ctx, tx, issue.Key)
+		case role == claim.RoleReviewer:
+			assigned, err = record.ActiveReviewAssignment(ctx, s.records, tx, issue.Key)
+		}
+		if named == nil {
+			if assigned != nil && assigned.Number == own.Number && strings.EqualFold(assigned.Repo, own.Repo) && assigned.Head == own.HeadSHA {
+				completing = assigned
+			}
 			return err
 		}
-		target = assigned
+		if err != nil || assigned == nil || assigned.Number != named.Number || !strings.EqualFold(assigned.Repo, named.Repo) {
+			return err
+		}
+		pr := assigned.PullRequest()
+		target = &pr
+		if role == claim.RoleReviewer {
+			completing = assigned
+		}
 		return nil
 	})
 	if err != nil {
-		return record.PullRequest{}, nil, err
+		return reviewSubmissionTarget{}, nil, err
 	}
 	if target != nil {
-		return *target, nil, nil
+		return reviewSubmissionTarget{PullRequest: *target, assignment: completing}, nil, nil
 	}
-	return record.PullRequest{}, &intake.Refusal{Status: http.StatusConflict, Code: "REVIEW_PULL_REQUEST_NOT_ASSIGNED", Message: fmt.Sprintf(
+	return reviewSubmissionTarget{}, &intake.Refusal{Status: http.StatusConflict, Code: "REVIEW_PULL_REQUEST_NOT_ASSIGNED", Message: fmt.Sprintf(
 		"%s#%d is neither the pull request of this claim's task of %s, an open pull request the issue links that the task works, nor the pull request a review assignment of the issue records; nothing was posted",
 		named.Repo, named.Number, issue.Key)}, nil
 }
@@ -293,15 +356,6 @@ func worksLinks(position completionPosition) bool {
 	}
 	merging, _ := position.plan.MergingTask()
 	return position.task == merging
-}
-
-func (s *server) assignedReview(ctx context.Context, tx pgx.Tx, issue, repo string, number int) (*record.PullRequest, error) {
-	assigned, err := s.records.ReviewAssignmentOf(ctx, tx, issue)
-	if err != nil || assigned == nil || !strings.EqualFold(assigned.Repo, repo) || assigned.Number != number {
-		return nil, err
-	}
-	target := assigned.PullRequest()
-	return &target, nil
 }
 
 func (s *server) reviewClient(ctx context.Context, submitted record.SubmittedReview) (githubrest.Client, string, error) {
@@ -430,10 +484,14 @@ func sameReviewComments(got, want []ReviewComment) bool {
 }
 
 type submissionRecorder struct {
-	records   record.Store
-	submitted record.SubmittedReview
+	records    record.Store
+	submitted  record.SubmittedReview
+	assignment *record.ReviewAssignment
 }
 
 func (h submissionRecorder) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Result, error) {
-	return intake.Result{}, h.records.PutSubmittedReview(ctx, tx, h.submitted)
+	if err := h.records.PutSubmittedReview(ctx, tx, h.submitted); err != nil || h.assignment == nil {
+		return intake.Result{}, err
+	}
+	return intake.Result{}, h.records.CompleteReviewAssignment(ctx, tx, *h.assignment)
 }

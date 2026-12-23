@@ -149,6 +149,7 @@ func requireTheStateListAgrees(t *testing.T, st *store.Store, step, project, iss
 }
 
 func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -404,6 +405,7 @@ func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
 }
 
 func TestTheStateLanesListOffersWhatTheOutboxRulesOffer(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -531,6 +533,7 @@ func TestTheStateLanesListOffersWhatTheOutboxRulesOffer(t *testing.T) {
 }
 
 func TestEveryCommittedStateRowCarriesItsSequence(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

@@ -360,6 +360,7 @@ func TestSlackLoginFirstMintRefreshesFromTheSeed(t *testing.T) {
 }
 
 func TestSlackLoginServesTheStoredTokenWithMoreThanAnHourLeft(t *testing.T) {
+	t.Parallel()
 	f := newSlackFixture(t)
 	f.expectMint(slackAccess1)
 	f.now = f.now.Add(10 * time.Hour)
@@ -372,6 +373,7 @@ func TestSlackLoginServesTheStoredTokenWithMoreThanAnHourLeft(t *testing.T) {
 }
 
 func TestSlackLoginRefreshesWithTheStoredTokenUnderAnHour(t *testing.T) {
+	t.Parallel()
 	f := newSlackFixture(t)
 	f.expectMint(slackAccess1)
 	f.now = f.now.Add(11*time.Hour + time.Minute)
@@ -380,6 +382,7 @@ func TestSlackLoginRefreshesWithTheStoredTokenUnderAnHour(t *testing.T) {
 }
 
 func TestSlackLoginConcurrentMintsRefreshOnce(t *testing.T) {
+	t.Parallel()
 	f := newSlackFixture(t)
 	var waiters atomic.Int32
 	allWaiting := make(chan struct{})
@@ -418,6 +421,7 @@ func TestSlackLoginConcurrentMintsRefreshOnce(t *testing.T) {
 }
 
 func TestSlackLoginOkFalseIsNotATokenAnswer(t *testing.T) {
+	t.Parallel()
 	f := newSlackFixture(t)
 	f.serveRefresh = func(_ int, w http.ResponseWriter) {
 		_, _ = io.WriteString(w, `{"ok":false,"error":"invalid_refresh_token"}`)
@@ -454,6 +458,7 @@ func TestSlackLoginStoresBeforeAnswering(t *testing.T) {
 }
 
 func TestSlackLoginStoreFailureOnOneBrokerKeepsOneChain(t *testing.T) {
+	t.Parallel()
 	f := newSlackFixture(t)
 	f.expectMint(slackAccess1)
 	f.now = f.now.Add(11*time.Hour + time.Minute)
@@ -544,6 +549,7 @@ func TestSlackLoginExpiredClaimDoesNotRetryDuringAStoreOutage(t *testing.T) {
 }
 
 func TestSlackLoginCallerCancelDoesNotAbortARefresh(t *testing.T) {
+	t.Parallel()
 	f := newSlackFixture(t)
 	arrived, answer := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(answer) })
@@ -588,6 +594,7 @@ func TestSlackLoginRevokedCachedTokenRefreshesNow(t *testing.T) {
 }
 
 func TestSlackLoginSameSeedKeepsTheChainNewSeedStartsOne(t *testing.T) {
+	t.Parallel()
 	f := newSlackFixture(t)
 	f.expectMint(slackAccess1)
 	f.now = f.now.Add(time.Hour)
@@ -605,6 +612,7 @@ func TestSlackLoginSameSeedKeepsTheChainNewSeedStartsOne(t *testing.T) {
 }
 
 func TestSlackLoginRefusesWithoutAKey(t *testing.T) {
+	t.Parallel()
 	f := newSlackFixture(t)
 	f.minter.Sealer = nil
 	got, err := f.minter.Mint(t.Context(), f.req)
@@ -613,6 +621,7 @@ func TestSlackLoginRefusesWithoutAKey(t *testing.T) {
 }
 
 func TestSlackLoginOpenFailureDoesNotClaimTheRefresh(t *testing.T) {
+	t.Parallel()
 	f := newSlackFixture(t)
 	f.expectMint(slackAccess1)
 	f.now = f.now.Add(11*time.Hour + time.Minute)
@@ -681,6 +690,7 @@ func TestSlackLoginLostCommitReplyStillLogsRefreshed(t *testing.T) {
 }
 
 func TestSlackLoginDoesNotForwardTheRefreshTokenOnRedirect(t *testing.T) {
+	t.Parallel()
 	f := newSlackFixture(t)
 	var reached atomic.Bool
 	foreign := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -726,6 +736,7 @@ func startSlackMint(t *testing.T, minter *SlackLogin, req MintRequest) <-chan sl
 }
 
 func TestSlackLoginSupersededClaimCannotSettleOrStoreOverItsSuccessor(t *testing.T) {
+	t.Parallel()
 	for _, refuses := range []bool{false, true} {
 		t.Run(map[bool]string{false: "store", true: "settle"}[refuses], func(t *testing.T) {
 			f := newSlackFixture(t)
@@ -762,6 +773,7 @@ func TestSlackLoginSupersededClaimCannotSettleOrStoreOverItsSuccessor(t *testing
 }
 
 func TestSlackLoginSupersededBackgroundStoreCannotOverwriteAnUnchangedDigest(t *testing.T) {
+	t.Parallel()
 	f := newSlackFixture(t)
 	f.expectMint(slackAccess1)
 	f.now = f.now.Add(11*time.Hour + time.Minute)
@@ -795,6 +807,7 @@ func TestSlackLoginSupersededBackgroundStoreCannotOverwriteAnUnchangedDigest(t *
 }
 
 func TestSlackLoginOverlappingSeedsKeepTheNewerChain(t *testing.T) {
+	t.Parallel()
 	for _, oldFirst := range []bool{true, false} {
 		t.Run(map[bool]string{true: "old answer first", false: "old answer last"}[oldFirst], func(t *testing.T) {
 			f := newSlackFixture(t)
@@ -849,6 +862,7 @@ func TestSlackLoginOverlappingSeedsKeepTheNewerChain(t *testing.T) {
 }
 
 func TestSlackLoginWaiterChecksTheTokenStoredByAnotherReplica(t *testing.T) {
+	t.Parallel()
 	f := newSlackFixture(t)
 	arrived, waiting, reply := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(reply) })
@@ -886,6 +900,7 @@ func TestSlackLoginWaiterChecksTheTokenStoredByAnotherReplica(t *testing.T) {
 }
 
 func TestSlackLoginWaiterDoesNotRecreateADeletedSeed(t *testing.T) {
+	t.Parallel()
 	f := newSlackFixture(t)
 	f.expectMint(slackAccess1)
 	f.now = f.now.Add(11*time.Hour + time.Minute)
@@ -924,6 +939,7 @@ func (d *slackBeforeFirstTx) InTx(ctx context.Context, fn func(secretstore.Tx) e
 }
 
 func TestSlackLoginFirstReadDoesNotRecreateARetiredSeed(t *testing.T) {
+	t.Parallel()
 	f := newSlackFixture(t)
 	f.expectMint(slackAccess1)
 	waiting, resume := make(chan struct{}), make(chan struct{})
@@ -955,6 +971,7 @@ func TestSlackLoginFirstReadDoesNotRecreateARetiredSeed(t *testing.T) {
 }
 
 func TestSlackLoginSupersededWriterDoesNotReleaseARevokedToken(t *testing.T) {
+	t.Parallel()
 	f := newSlackFixture(t)
 	f.expectMint(slackAccess1)
 	f.now = f.now.Add(11*time.Hour + time.Minute)
@@ -1063,6 +1080,7 @@ func TestSlackLoginExpiredMarkerRequiresNewSignIn(t *testing.T) {
 }
 
 func TestSlackLoginRetriesOnlyExplicitRateLimitAfterNamedWait(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		statusCode int
@@ -1104,6 +1122,7 @@ type fakeDeadline struct {
 func (c fakeDeadline) Deadline() (time.Time, bool) { return c.deadline, true }
 
 func TestSlackLoginDoesNotRetryHTTP429WhenSourceLockUsesAttemptBudget(t *testing.T) {
+	t.Parallel()
 	f := newSlackFixture(t)
 	fake := clocktest.New(time.Now().Add(24 * time.Hour))
 	start := fake.Now()
@@ -1192,6 +1211,7 @@ func TestSlackLoginDoesNotRetryHTTP429WhenSourceLockUsesAttemptBudget(t *testing
 }
 
 func TestSlackLoginRetiredSeedDoesNotRetryHTTP429(t *testing.T) {
+	t.Parallel()
 	f := newSlackFixture(t)
 	f.expectMint(slackAccess1)
 	f.now = f.now.Add(12 * time.Hour)
@@ -1236,6 +1256,7 @@ func TestSlackLoginRetiredSeedDoesNotRetryHTTP429(t *testing.T) {
 }
 
 func TestSlackLoginUnspentRateLimitedTokenCanBeUsedByALaterMint(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, retryAfter string
 		body             string

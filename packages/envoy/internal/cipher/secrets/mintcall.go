@@ -116,7 +116,7 @@ func mintCall(mint *mintRetry, client *http.Client, request *http.Request, what,
 	ctx := request.Context()
 	resendable := request.Body == nil || request.Body == http.NoBody || request.GetBody != nil
 	for attempt := 1; ; attempt++ {
-		body, _, err := mintAttempt(client, request, attempt, mint.retry.now, what, who, want, limit, nil)
+		body, _, err := mintAttempt(client, request, attempt, mint.retry, what, who, want, limit, nil)
 		outcome, retry := classify(ctx, err)
 		mint.count(outcome, attempt)
 		if err == nil {
@@ -142,8 +142,14 @@ func (arm WaitArm) within(ctx context.Context, bound time.Duration) (context.Con
 	return arm(ctx, bound)
 }
 
-func mintAttempt(client *http.Client, request *http.Request, attempt int, now func() time.Time, what, who string, want int, limit int64, arm WaitArm) ([]byte, http.Header, error) {
-	ctx, cancel := arm.within(request.Context(), mintAttemptTimeout)
+func mintAttempt(client *http.Client, request *http.Request, attempt int, retry *Retry, what, who string, want int, limit int64, arm WaitArm) ([]byte, http.Header, error) {
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if arm != nil {
+		ctx, cancel = arm(request.Context(), mintAttemptTimeout)
+	} else {
+		ctx, cancel = retry.attemptContext(request.Context())
+	}
 	defer cancel()
 	var askedConnection, gotConnection atomic.Bool
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
@@ -173,7 +179,7 @@ func mintAttempt(client *http.Client, request *http.Request, attempt int, now fu
 	}
 	if response.StatusCode != want {
 		limited := rateLimited(who, response, body)
-		wait, named := serverWait(response.Header, limited, now())
+		wait, named := serverWait(response.Header, limited, retry.now())
 		return body, response.Header, &mintStatusError{what: what, who: who, code: response.StatusCode, rateLimited: limited, wait: wait, waitNamed: named}
 	}
 	return body, response.Header, nil
