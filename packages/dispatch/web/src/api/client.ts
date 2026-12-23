@@ -1401,6 +1401,20 @@ export class DispatchApiClient {
     return this.read("/api/v1/issues/{key}", { key });
   }
 
+  getIssueChildBranch(
+    key: string,
+    branch: string,
+    cursor: string | undefined,
+    signal: AbortSignal
+  ) {
+    return this.read(
+      "/api/v2/issues/{key}/tree",
+      { key },
+      { branch, cursor, kind: "issue" },
+      { signal }
+    );
+  }
+
   getIssueSummary(key: string) {
     return this.read("/api/v1/issues/{key}/summary", { key });
   }

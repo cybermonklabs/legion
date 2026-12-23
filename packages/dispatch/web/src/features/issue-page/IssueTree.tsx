@@ -78,6 +78,7 @@ export function IssueTree({
   addressActs,
   addressKey,
   artifacts,
+  childPageStatus,
   context,
   emptyLine,
   failedReads = NO_FAILED_READS,
@@ -99,6 +100,7 @@ export function IssueTree({
   addressActs?: RefObject<AbortController | undefined>;
   addressKey?: string;
   artifacts: ReadonlyMap<string, Artifact>;
+  childPageStatus?: ReactNode;
   context: ReadonlySet<string>;
   emptyLine?: string;
   failedReads?: readonly FailedRead[];
@@ -844,6 +846,7 @@ export function IssueTree({
         <ChangeDraftsProvider>
           <TreeRows
             artifacts={artifacts}
+            childPageStatus={childPageStatus}
             context={context}
             cycle={cycle}
             editing={editing}

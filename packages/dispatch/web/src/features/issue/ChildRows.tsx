@@ -1,19 +1,21 @@
-import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { createContext, type ReactNode, useContext, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { issueQuery } from "../../api/queries";
+import { type ChildIssuePages, useChildIssuePages } from "../../api/issue-child-branch";
 import type { IssueChild } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
 import { StatusPill } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { linkHoverText, linkText, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { statusText } from "../project/board-model";
+import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { Timestamp } from "../refs/Timestamp";
 import { openChildBlockers } from "./child-blockers";
 import { GitHubLink } from "./GitHubLink";
+
+export const ChildBranchOwner = createContext<string | undefined>(undefined);
 
 export function ChildBlockers({
   child,
@@ -48,21 +50,50 @@ export function ChildBlockers({
   );
 }
 
-function ExpandedChildren({ issueKey, level }: { issueKey: string; level: number }): ReactNode {
-  const issue = useQuery(issueQuery(issueKey));
-  if (issue.isError && issue.data === undefined) {
+export function ChildPageStatus({
+  page,
+  parent,
+}: {
+  page: ChildIssuePages;
+  parent: string;
+}): ReactNode {
+  if (page.failed) {
     return (
       <QueryError
-        message={`Could not read the children of ${issueKey}.`}
-        onRetry={() => void issue.refetch()}
-        retrying={issue.isFetching}
+        message={`Could not read the children of ${parent}.`}
+        onRetry={() => void page.retry()}
+        retrying={page.fetching}
       />
     );
   }
-  if (issue.data === undefined) return <p role="status">Reading…</p>;
-  const children = issue.data.children ?? [];
-  if (children.length === 0) return <p>No child issues</p>;
-  return <ChildRows items={children} level={level} />;
+  if (page.items === undefined) return <p role="status">Reading…</p>;
+  if (!page.more) return null;
+  return (
+    <button
+      className={`text-sm underline ${linkText} ${linkHoverText}`}
+      disabled={page.fetching}
+      onClick={() => void page.next()}
+      type="button"
+    >
+      Show more children
+      {page.remaining === null ? "" : ` (${page.remaining} remaining)`}
+    </button>
+  );
+}
+
+function ExpandedChildren({ issueKey, level }: { issueKey: string; level: number }): ReactNode {
+  const owner = useContext(ChildBranchOwner) ?? issueKey;
+  const page = useChildIssuePages(owner, issueKey);
+  return (
+    <>
+      {page.items === undefined ? null : page.items.length === 0 ? (
+        <p>No child issues</p>
+      ) : (
+        <ChildRows items={page.items} level={level} />
+      )}
+      <ChildPageStatus page={page} parent={issueKey} />
+    </>
+  );
 }
 
 export function ChildExpansion({
@@ -123,6 +154,11 @@ export function ChildRows({
             <span className={`text-sm ${textSecondaryOnSurface}`}>
               {child.subtree_done}/{child.subtree_total} done
             </span>
+            {child.claim == null ? null : (
+              <span className={`text-sm ${textSecondaryOnSurface}`}>
+                Held by <AgentName actor={child.claim.actor} author kind="static" />
+              </span>
+            )}
           </div>
           <ChildBlockers child={child} />
           <div

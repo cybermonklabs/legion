@@ -1,9 +1,10 @@
+import { refreshChildIssuePages } from "./issue-child-branch";
 import type { RefreshTarget } from "./query-refresh";
 import type { DispatchEvent } from "./types";
 
 type PageReadRefresh = (event: DispatchEvent, viewer: string | undefined) => RefreshTarget[];
 
-const PAGE_READ_REFRESHES: readonly PageReadRefresh[] = [];
+const PAGE_READ_REFRESHES: readonly PageReadRefresh[] = [refreshChildIssuePages];
 
 export function pageReadRefreshTargets(
   event: DispatchEvent,

@@ -1,5 +1,5 @@
 /** @stack real blocker statuses and expanded children come from the issue read. */
-import { createIssue, createProject, getIssue, patchIssue } from "./api";
+import { claimIssue, createIssue, createProject, getIssue, patchIssue } from "./api";
 import { expect, test } from "./test";
 import { expectNothingLater, watchLoad } from "./traffic";
 
@@ -70,5 +70,79 @@ for (const newPage of [false, true]) {
     ).toHaveAttribute("aria-expanded", "true");
     await expect(childRow.getByRole("link", { name: new RegExp(grandchild.title) })).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath("children-expanded.png") });
+  });
+
+  test(`Children pages twenty results and keeps the next branch closed on the ${newPage ? "new" : "current"} page @phone`, async ({
+    page,
+  }) => {
+    await createProject({ key: "PAGE", name: "Page bounds" });
+    const root = await createIssue({ project: "PAGE", title: "Root issue" });
+    const children = [];
+    for (let n = 0; n < 23; n++) {
+      children.push(
+        await createIssue({
+          project: "PAGE",
+          parent: root.key,
+          title: `Paged child ${String(n).padStart(2, "0")}`,
+        })
+      );
+    }
+    children.sort((a, b) => (a.key < b.key ? -1 : 1));
+    const later = children[21];
+    if (!later) throw new Error("fixture did not produce a second child page");
+    await claimIssue(later.key);
+    const grandchild = await createIssue({
+      project: "PAGE",
+      parent: later.key,
+      title: "Child of the second page",
+    });
+    const issue = await getIssue(root.key);
+    const holder = issue.children?.find((item) => item.key === later.key)?.claim?.actor.id;
+    if (!holder) throw new Error("fixture did not record the claim");
+
+    if (newPage) {
+      await page.goto("/settings");
+      await page
+        .getByRole("region", { name: "Preview" })
+        .getByRole("checkbox", { name: "New issue page", exact: true })
+        .check();
+    }
+    const gets: URL[] = [];
+    page.on("request", (request) => {
+      if (request.method() === "GET") gets.push(new URL(request.url()));
+    });
+    await page.goto(`/issues/${root.key}/children`);
+    // The outline's link is labelled with the key; its title is separate row text.
+    const link = (key: string) => page.locator(`a[href="/issues/${key}"]`).first();
+    const matches = children.map(({ key }) => `a[href="/issues/${key}"]`).join(",");
+    const childrenLinks = page.locator(matches);
+    const first = children[0];
+    if (!first) throw new Error("fixture did not produce a first child");
+    const laterLink = link(later.key);
+    const nestedLink = link(grandchild.key);
+    await expect(link(first.key)).toBeVisible();
+    await expect.soft(childrenLinks).toHaveCount(20, { timeout: 3_000 });
+    await expect.soft(laterLink).toHaveCount(0, { timeout: 3_000 });
+    const more = page.getByRole("button", { name: "Show more children" });
+    await expect.soft(more).toBeVisible({ timeout: 3_000 });
+    // Continue on the old page, which already renders every child but has no pager.
+    if (await more.isVisible()) await more.click();
+    await expect(childrenLinks).toHaveCount(23);
+    await expect(laterLink).toBeVisible();
+    await expect(nestedLink).toHaveCount(0);
+    const row = laterLink.locator("xpath=ancestor::*[self::li or @data-node-row][1]");
+    await expect.soft(row).toContainText(holder, { timeout: 3_000 });
+    await row.getByRole("button", { name: `Show the children of ${later.key}` }).click();
+    await expect(nestedLink).toBeVisible();
+    const branchReads = gets.filter(
+      (url) =>
+        url.pathname === `/api/v2/issues/${root.key}/tree` &&
+        url.searchParams.get("kind") === "issue"
+    );
+    expect
+      .soft(branchReads.map((url) => url.searchParams.get("branch") ?? root.key))
+      .toEqual([root.key, root.key, later.key]);
+    expect.soft(branchReads[1]?.searchParams.get("cursor")).toBeTruthy();
+    expect.soft(gets.some((url) => url.pathname === `/api/v1/issues/${later.key}`)).toBe(false);
   });
 }

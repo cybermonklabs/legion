@@ -2,6 +2,7 @@ import { type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef
 import { Link, Navigate, useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
+import { useChildIssuePages } from "../../../api/issue-child-branch";
 import { useLeavingWatch } from "../../../hooks/useFocusHandOff";
 import {
   primaryButtonBg,
@@ -9,6 +10,7 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../../theme/shell-classes";
+import { ChildBranchOwner, ChildPageStatus } from "../../issue/ChildRows";
 import { ItemMatchList } from "../../issue/ItemMatchList";
 import type { ItemLanding, ItemRoute } from "../../issue/useItemLanding";
 import { focusIsLoose } from "../../shell/roving";
@@ -47,9 +49,23 @@ export function BodySlot({
   const following = useFollowing();
   const specSlug = primarySpec(issue)?.slug;
   const address = issueAddress(route, search, hash, specSlug);
-  const { failed, namesHeld, published, reads, readsHeld, readsSettled, root } =
-    useOutlineReads(issue);
   const key = issue.key;
+  const readChildren = (issue.children?.length ?? 0) > 0 || route.kind === "children";
+  const childPages = useChildIssuePages(key, key, readChildren);
+  const outlineIssue = useMemo(
+    () => ({ ...issue, children: childPages.items ?? [] }),
+    [issue, childPages.items]
+  );
+  const {
+    failed,
+    namesHeld,
+    published,
+    reads,
+    readsHeld: outlineHeld,
+    readsSettled,
+    root,
+  } = useOutlineReads(outlineIssue);
+  const readsHeld = outlineHeld && (!readChildren || childPages.items !== undefined);
   const point = useCurrentPoint(root);
   const addressed = useAddressTarget(root, address);
   const fallback = useAddressFallback({
@@ -104,53 +120,63 @@ export function BodySlot({
   const isClosed = issue.closed_at !== null;
   return (
     <NoTooltips>
-      {}
-      <div
-        className="mx-auto flex w-full max-w-[1000px] min-w-0 flex-col max-[761px]:-mr-1 max-[761px]:-ml-2.5 max-[761px]:w-auto"
-        data-issue-body=""
-        ref={box}
-      >
-        {fallback?.kind === "landing" ? (
-          <ItemFallback fallback={fallback} key={following} retry={retry} takesFocus={takesFocus} />
-        ) : fallback?.kind === "absent" ? (
-          <NotFoundLine
-            {...ADDRESS_FALLBACK_WORDS[fallback.target.kind]}
-            issueKey={key}
-            key={following}
-            takesFocus={takesFocus}
-          />
-        ) : (
-          <IssueTree
-            addressActs={acts}
-            addressKey={following}
-            artifacts={artifacts}
-            context={view.context}
-            emptyLine={
-              address.filter === ""
-                ? EMPTY_STATE_LINES.conversation
-                : namesHeld
-                  ? EMPTY_STATE_LINES.no_match
-                  : undefined
-            }
-            failedReads={failed}
-            filtering={view.filtering}
-            focusReveal
-            holdsEscape={address.filter !== ""}
-            isClosed={isClosed}
-            {...(ancestor === undefined ? {} : { landingReport: KEY_REPORTS.agents_thread })}
-            onEditing={onEditing}
-            point={point}
-            published={published}
-            readsHeld={readsHeld}
-            readsSettled={readsSettled}
-            {...(request === undefined ? {} : { request })}
-            reveal={ancestor ?? addressed.reveal}
-            root={view.root}
-            rootRow={view.rootRow}
-          />
-        )}
-      </div>
-      {panels}
+      <ChildBranchOwner.Provider value={key}>
+        {}
+        <div
+          className="mx-auto flex w-full max-w-[1000px] min-w-0 flex-col max-[761px]:-mr-1 max-[761px]:-ml-2.5 max-[761px]:w-auto"
+          data-issue-body=""
+          ref={box}
+        >
+          {fallback?.kind === "landing" ? (
+            <ItemFallback
+              fallback={fallback}
+              key={following}
+              retry={retry}
+              takesFocus={takesFocus}
+            />
+          ) : fallback?.kind === "absent" ? (
+            <NotFoundLine
+              {...ADDRESS_FALLBACK_WORDS[fallback.target.kind]}
+              issueKey={key}
+              key={following}
+              takesFocus={takesFocus}
+            />
+          ) : (
+            <IssueTree
+              addressActs={acts}
+              addressKey={following}
+              artifacts={artifacts}
+              childPageStatus={
+                readChildren ? <ChildPageStatus page={childPages} parent={key} /> : undefined
+              }
+              context={view.context}
+              emptyLine={
+                address.filter === ""
+                  ? EMPTY_STATE_LINES.conversation
+                  : namesHeld
+                    ? EMPTY_STATE_LINES.no_match
+                    : undefined
+              }
+              failedReads={failed}
+              filtering={view.filtering}
+              focusReveal
+              holdsEscape={address.filter !== ""}
+              isClosed={isClosed}
+              {...(ancestor === undefined ? {} : { landingReport: KEY_REPORTS.agents_thread })}
+              onEditing={onEditing}
+              point={point}
+              published={published}
+              readsHeld={readsHeld}
+              readsSettled={readsSettled}
+              {...(request === undefined ? {} : { request })}
+              reveal={ancestor ?? addressed.reveal}
+              root={view.root}
+              rootRow={view.rootRow}
+            />
+          )}
+        </div>
+        {panels}
+      </ChildBranchOwner.Provider>
     </NoTooltips>
   );
 }
