@@ -236,10 +236,15 @@ func (a headAnswer) pending() bool {
 
 // readWhole reads head from GitHub whole -- every page of its check runs and its check suites,
 // and of its commit statuses where its token holds Commit statuses -- and answers what GitHub
-// said. A failure of the check listings is the read's; a status listing GitHub refuses costs the
-// head its statuses alone, named at WARN (statusesUnread), since a commit status takes no part in
-// whether a head is ready to settle. A rate limit or the caller's end is answered as the failure
-// it is, for the caller to read (stopAt, ctx.Err).
+// said. Every read of a head is still made when an event or a listener says the head's record may
+// be behind GitHub, which is the one thing an ETag kept from an earlier read could not say. It
+// passes no ETag of its own: the client makes each page's read conditional on the ETag of that
+// page's last answer (githubapp's ConditionalReads), so a head GitHub has not changed costs a
+// 304, which GitHub charges no rate-limit point for, and the read answers what that page last
+// answered. A failure of the check listings is the read's; a status listing GitHub refuses costs
+// the head its statuses alone, named at WARN (statusesUnread), since a commit status takes no
+// part in whether a head is ready to settle. A rate limit or the caller's end is answered as the
+// failure it is, for the caller to read (stopAt, ctx.Err).
 func (r *Reconciler) readWhole(ctx context.Context, head pullHead, c *counts) (headAnswer, error) {
 	var answer headAnswer
 	var err error

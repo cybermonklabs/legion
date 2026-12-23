@@ -369,6 +369,9 @@ func (r *rateReading) app(ctx context.Context, installations []githubapp.Install
 // holds is one that spent its budget, and its reading is the one that says so. The reading obeys
 // two holds: a secondary limit GitHub answered the installation's token with in this process
 // (held), and any hold the ledger keeps on every transport of the installation (ReadPastHold).
+// GET /rate_limit is read unconditionally (githubapp.Unconditional): its body is the GraphQL
+// counter, which must be GitHub's of that moment, and GitHub charges nothing for it, so a 304
+// would save nothing.
 func (r *rateReading) read(ctx context.Context, installation int64, reading *githubrate.Reading) (core, graphql githubrate.Bucket, err error) {
 	if err := r.held(installation); err != nil {
 		return core, graphql, err
@@ -384,7 +387,7 @@ func (r *rateReading) read(ctx context.Context, installation int64, reading *git
 	accepted, conflict := r.client.RateBucket(installation, githubrate.Core, core)
 	githubrate.WriteConflict(r.log, reading, githubrate.Core, &core, conflict)
 	core = accepted
-	body, status, header, err := r.pastHold(ctx, installation, token, "/rate_limit")
+	body, status, header, err := r.pastHold(githubapp.Unconditional(ctx), installation, token, "/rate_limit")
 	if err == nil {
 		err = githubapp.CheckResponse(status, header, body)
 	}
@@ -420,7 +423,10 @@ func (r *rateReading) held(installation int64) error {
 }
 
 // pastHold is githubapp.Client.ReadPastHold of path with token, sent unless a secondary limit
-// holds installation (held), as one GitHub answered an earlier read of this pass with can.
+// holds installation (held), as one GitHub answered an earlier read of this pass with can. Its
+// core reads are conditional on the answer the client kept for path: the workflows read's URL
+// repeats every pass, and the counter is read off the answer's headers, which on a 304 are
+// GitHub's of that moment.
 func (r *rateReading) pastHold(ctx context.Context, installation int64, token, path string) ([]byte, int, http.Header, error) {
 	if err := r.held(installation); err != nil {
 		return nil, 0, nil, err

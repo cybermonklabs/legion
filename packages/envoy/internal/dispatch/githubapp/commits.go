@@ -302,7 +302,8 @@ func RepoPath(owner, repo string) string {
 	return "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo)
 }
 
-// PageLimitError means GitHub named a next page after the caller's final page.
+// PageLimitError means the caller's final page may not be the listing's last: GitHub named a next
+// page after it, or it was a full page replayed for GitHub's 304, whose kept Link cannot say.
 type PageLimitError int
 
 func (limit PageLimitError) Error() string {

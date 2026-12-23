@@ -6,10 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -50,6 +53,69 @@ func startPollGitHub(t *testing.T, answer http.HandlerFunc) (*Client, *pollGitHu
 		fake.answer(w, r)
 	})
 	return client, fake
+}
+
+// pollToken is a token the client minted for installation 7, so its reads carry that
+// installation's scope and are conditional on the answers the client keeps (ConditionalReads).
+func pollToken(t *testing.T, client *Client) string {
+	t.Helper()
+	token, err := client.Token(t.Context(), 7)
+	if err != nil {
+		t.Fatalf("mint a token: %v", err)
+	}
+	return token
+}
+
+// revalidating answers installation 7's lookup and token mint, so a test reads with a token the
+// client minted (pollToken), and answers every other request body under the ETag pollETag, and
+// 304 with no body to a request naming it, which notModified counts.
+type revalidating struct {
+	body        string
+	notModified atomic.Int32
+}
+
+const pollETag = `"poll-1"`
+
+func (a *revalidating) serve(w http.ResponseWriter, r *http.Request) {
+	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/app/installations/7":
+		_, _ = fmt.Fprint(w, `{"id":7,"permissions":{"checks":"read","statuses":"read","metadata":"read"}}`)
+		return
+	case r.Method == http.MethodPost && r.URL.Path == "/app/installations/7/access_tokens":
+		w.WriteHeader(http.StatusCreated)
+		_, _ = fmt.Fprintf(w, `{"token":"ghs_poll_7","expires_at":%q,"permissions":{"checks":"read","statuses":"read","metadata":"read"}}`,
+			time.Now().Add(time.Hour).Format(time.RFC3339))
+		return
+	}
+	w.Header().Set("ETag", pollETag)
+	if r.Header.Get("If-None-Match") == pollETag {
+		a.notModified.Add(1)
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	_, _ = fmt.Fprint(w, a.body)
+}
+
+// readTwice fails t unless GitHub was sent two repository requests at path with query, the first
+// with no If-None-Match and the second with the first answer's ETag, and answered the second 304.
+// The token's mint (pollToken) is under /app/, so it is not one of them.
+func (f *pollGitHub) readTwice(t *testing.T, answer *revalidating, path, query string) {
+	t.Helper()
+	f.mu.Lock()
+	var requests []pollRequest
+	for _, request := range f.requests {
+		if strings.HasPrefix(request.path, "/repos/") {
+			requests = append(requests, request)
+		}
+	}
+	f.mu.Unlock()
+	want := []pollRequest{
+		{method: http.MethodGet, path: path, query: query},
+		{method: http.MethodGet, path: path, query: query, ifNoneMatch: pollETag, sent: true},
+	}
+	if !slices.Equal(requests, want) || answer.notModified.Load() != 1 {
+		t.Fatalf("GitHub was sent %+v and answered %d of them 304, want %+v and the second answered 304", requests, answer.notModified.Load(), want)
+	}
 }
 
 // last is the request GitHub was sent most recently.
@@ -119,26 +185,28 @@ func TestReadConditionalWithinSendsTheETagAndReadsA304(t *testing.T) {
 	}
 }
 
-// The listing asks for all attempts (not just GitHub's default latest) and
-// reads typed runs unconditionally. The raw read above still supports ETags.
-func TestCommitCheckRunsReadsEveryAttemptUnconditionally(t *testing.T) {
-	client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, checkObjects("check_runs", []map[string]any{
-			{"id": 11, "name": "unit", "status": "completed", "conclusion": "success"},
-			{"id": 12, "name": "lint", "status": "completed", "conclusion": "failure"},
-		}))
-	})
-	runs, err := client.CommitCheckRuns(t.Context(), "installation-token", "acme", "web", "c0ffee", 100, nil)
-	if err != nil {
-		t.Fatalf("CommitCheckRuns: %v", err)
+// The listing asks for every attempt of each run (filter=all, not GitHub's default of the latest
+// only), 100 to a page from page 1, and passes no ETag of its own. Its second read of an unchanged
+// commit is conditional on the answer the client kept (ConditionalReads): GitHub answers it 304
+// and the read gives the same typed runs.
+func TestCommitCheckRunsReadsEveryAttemptAndRevalidatesItsSecondRead(t *testing.T) {
+	t.Parallel()
+	answer := &revalidating{body: checkObjects("check_runs", []map[string]any{
+		{"id": 11, "name": "unit", "status": "completed", "conclusion": "success"},
+		{"id": 12, "name": "lint", "status": "completed", "conclusion": "failure"},
+	})}
+	client, fake := startPollGitHub(t, answer.serve)
+	token := pollToken(t, client)
+	for i := range 2 {
+		runs, err := client.CommitCheckRuns(t.Context(), token, "acme", "web", "c0ffee", 100, nil)
+		if err != nil {
+			t.Fatalf("CommitCheckRuns %d: %v", i+1, err)
+		}
+		if len(runs) != 2 || runs[1].GetName() != "lint" || runs[1].GetConclusion() != "failure" {
+			t.Fatalf("CommitCheckRuns %d = %+v, want two typed runs including failed lint", i+1, runs)
+		}
 	}
-	sent := fake.last(t)
-	if sent.path != "/repos/acme/web/commits/c0ffee/check-runs" || sent.query != "filter=all&page=1&per_page=100" || sent.sent {
-		t.Fatalf("CommitCheckRuns request = %+v, want filter=all, 100 a page, page 1 and no ETag", sent)
-	}
-	if len(runs) != 2 || runs[1].GetName() != "lint" || runs[1].GetConclusion() != "failure" {
-		t.Fatalf("CommitCheckRuns = %+v, want two typed runs including failed lint", runs)
-	}
+	fake.readTwice(t, answer, "/repos/acme/web/commits/c0ffee/check-runs", "filter=all&page=1&per_page=100")
 }
 
 func TestCommitCheckRunsAFullPageWithoutALinkIsLast(t *testing.T) {
@@ -156,46 +224,50 @@ func TestCommitCheckRunsAFullPageWithoutALinkIsLast(t *testing.T) {
 	}
 }
 
-func TestCommitCheckSuitesReadsTheListingUnconditionally(t *testing.T) {
-	client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, checkObjects("check_suites", []map[string]any{
-			{"id": 21, "status": "completed", "conclusion": "success", "app": map[string]any{"slug": "github-actions"}},
-		}))
-	})
-	suites, err := client.CommitCheckSuites(t.Context(), "installation-token", "acme", "web", "c0ffee", 100, nil)
-	if err != nil {
-		t.Fatalf("CommitCheckSuites: %v", err)
+// The check suites listing asks for 100 to a page from page 1 and passes no ETag of its own. Its
+// second read of an unchanged commit is conditional on the answer the client kept
+// (ConditionalReads): GitHub answers it 304 and the read gives the same typed suite.
+func TestCommitCheckSuitesReadsTheListingAndRevalidatesItsSecondRead(t *testing.T) {
+	t.Parallel()
+	answer := &revalidating{body: checkObjects("check_suites", []map[string]any{
+		{"id": 21, "status": "completed", "conclusion": "success", "app": map[string]any{"slug": "github-actions"}},
+	})}
+	client, fake := startPollGitHub(t, answer.serve)
+	token := pollToken(t, client)
+	for i := range 2 {
+		suites, err := client.CommitCheckSuites(t.Context(), token, "acme", "web", "c0ffee", 100, nil)
+		if err != nil {
+			t.Fatalf("CommitCheckSuites %d: %v", i+1, err)
+		}
+		if len(suites) != 1 || suites[0].GetID() != 21 || suites[0].App.GetSlug() != "github-actions" {
+			t.Fatalf("CommitCheckSuites %d = %+v, want one typed suite with id 21 and the App slug", i+1, suites)
+		}
 	}
-	sent := fake.last(t)
-	if sent.path != "/repos/acme/web/commits/c0ffee/check-suites" || sent.query != "page=1&per_page=100" || sent.sent {
-		t.Fatalf("CommitCheckSuites request = %+v, want 100 a page, page 1 and no ETag", sent)
-	}
-	if len(suites) != 1 || suites[0].GetID() != 21 || suites[0].App.GetSlug() != "github-actions" {
-		t.Fatalf("CommitCheckSuites = %+v, want one typed suite with id 21 and the App slug", suites)
-	}
+	fake.readTwice(t, answer, "/repos/acme/web/commits/c0ffee/check-suites", "page=1&per_page=100")
 }
 
-// CommitStatuses reads the statuses, not the combined state. It reads
-// unconditionally and preserves the repository refusal and missing-key errors.
-func TestCommitStatusesReadsTheListingUnconditionally(t *testing.T) {
-	client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `{"state":"failure","sha":"c0ffee","total_count":2,"statuses":[`+
-			`{"id":1,"context":"ci/build","state":"success","created_at":"2026-11-17T05:00:00Z","target_url":"https://ci.example.com/1","description":"built"},`+
-			`{"id":2,"context":"ci/lint","state":"failure","created_at":"2026-11-17T05:01:00Z","target_url":null,"description":null}]}`)
-	})
+// CommitStatuses reads the statuses, not the combined state, 100 to a page from page 1, and passes
+// no ETag of its own: its second read of an unchanged commit is conditional on the answer the
+// client kept (ConditionalReads), GitHub answers it 304, and the read gives the same statuses. It
+// keeps the repository refusal and missing-key errors.
+func TestCommitStatusesReadsTheListingAndRevalidatesItsSecondRead(t *testing.T) {
+	t.Parallel()
+	answer := &revalidating{body: `{"state":"failure","sha":"c0ffee","total_count":2,"statuses":[` +
+		`{"id":1,"context":"ci/build","state":"success","created_at":"2026-11-17T05:00:00Z","target_url":"https://ci.example.com/1","description":"built"},` +
+		`{"id":2,"context":"ci/lint","state":"failure","created_at":"2026-11-17T05:01:00Z","target_url":null,"description":null}]}`}
+	client, fake := startPollGitHub(t, answer.serve)
 	ctx := context.Background()
-
-	statuses, err := client.CommitStatuses(ctx, "installation-token", "acme", "web", "c0ffee", 100, nil)
-	if err != nil {
-		t.Fatalf("CommitStatuses: %v", err)
+	token := pollToken(t, client)
+	for i := range 2 {
+		statuses, err := client.CommitStatuses(ctx, token, "acme", "web", "c0ffee", 100, nil)
+		if err != nil {
+			t.Fatalf("CommitStatuses %d: %v", i+1, err)
+		}
+		if len(statuses) != 2 || statuses[1].GetContext() != "ci/lint" || statuses[1].GetState() != "failure" || statuses[1].TargetURL != nil {
+			t.Fatalf("CommitStatuses %d decoded %+v, want two typed statuses with the last target URL null", i+1, statuses)
+		}
 	}
-	sent := fake.last(t)
-	if sent.path != "/repos/acme/web/commits/c0ffee/status" || sent.query != "page=1&per_page=100" || sent.sent {
-		t.Fatalf("CommitStatuses request = %+v, want 100 a page, page 1 and no ETag", sent)
-	}
-	if len(statuses) != 2 || statuses[1].GetContext() != "ci/lint" || statuses[1].GetState() != "failure" || statuses[1].TargetURL != nil {
-		t.Fatalf("CommitStatuses decoded %+v, want two typed statuses with the last target URL null", statuses)
-	}
+	fake.readTwice(t, answer, "/repos/acme/web/commits/c0ffee/status", "page=1&per_page=100")
 
 	for _, status := range []int{http.StatusForbidden, http.StatusNotFound} {
 		refusing, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {

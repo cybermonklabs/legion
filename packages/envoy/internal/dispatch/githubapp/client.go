@@ -621,6 +621,11 @@ type Client struct {
 	// counter (githubrate.WithApp): the numeric id where the configuration names one, else the
 	// client ID, the one id the JWT itself names (an end-to-end App has no numeric id).
 	rateApp string
+	// conditional keeps the answers GitHub gave this client's GETs, so each repeated GET is
+	// conditional on the ETag of its last answer (ConditionalReads, conditionalRoundTrip): the
+	// process's one store where WithConditionalReads gave one, and one of the client's own
+	// otherwise.
+	conditional *ConditionalReads
 	// limitClock measures GraphQL request and slot wait time (graphQLAs), measures a
 	// rate-limited answer's wait (limitNow), and bounds the write of a limit to the shared ledger
 	// (limitRecordContext). It is clock.Real() unless WithRateLimitClock replaces it. It is apart
@@ -739,7 +744,11 @@ const installationsCacheTTL = 10 * time.Minute
 // and methods answer ErrNoAppKey — and an error only for a malformed key or an
 // API origin the REST client cannot be built on (buildREST), so a misconfigured
 // deployment fails at boot. base overrides the GitHub API origin
-// (DISPATCH_GITHUB_API_BASE); empty means api.github.com.
+// (DISPATCH_GITHUB_API_BASE); empty means api.github.com. Every client makes
+// each repeated GET conditional on the ETag of its last answer
+// (ConditionalReads), keeping the answers in the store WithConditionalReads
+// gives it, which a process shares between its clients, or else in one of its
+// own (NewConditionalReads).
 func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 	if app == nil || app.PEM == "" {
 		return nil, nil
@@ -805,6 +814,9 @@ func NewRepositoryReader(base string, source RepositoryTokenSource, options ...O
 func (c *Client) configureREST(options []Option) error {
 	for _, option := range options {
 		option(c)
+	}
+	if c.conditional == nil {
+		c.conditional = NewConditionalReads()
 	}
 	if c.http == nil {
 		// No Timeout here: the REST transport and send apply callTimeout to the
@@ -1071,7 +1083,8 @@ func (c *Client) listInstallations(ctx context.Context) ([]Installation, error) 
 		return nil, err
 	}
 	var installations []Installation
-	walk := pageWalk{perPage: installationsPerPage, maxPages: installationListingPages, capped: errInstallationPages}
+	var items int
+	walk := pageWalk{perPage: installationsPerPage, maxPages: installationListingPages, capped: errInstallationPages, items: &items}
 	err = c.walkPages("/app/installations", walk, func(target string, page int) (*github.Response, bool, error) {
 		body, status, _, response, err := c.readListPage(ctx, jwt, target, restOptions{scope: c.appScope}, nil)
 		if err == nil {
@@ -1084,6 +1097,7 @@ func (c *Client) listInstallations(ctx context.Context) ([]Installation, error) 
 		if err := json.Unmarshal(body, &payload); err != nil {
 			return nil, false, fmt.Errorf("decode installations (page %d): %w", page, ShownErr(err))
 		}
+		items = len(payload)
 		if len(payload) > maxInstallationEntries-len(installations) {
 			return nil, false, fmt.Errorf("%w: the App has more than %d installations", ErrInstallationListingTooLarge, maxInstallationEntries)
 		}
@@ -1263,25 +1277,38 @@ func listInstallationRepositories(ctx context.Context, c *Client, token string) 
 
 // Read performs GET path (an API path with its query, under the API origin) with an
 // installation token, returning GitHub's complete answer when it fits within the response limit.
+// The read is conditional on the ETag of the last answer the client kept for path
+// (ConditionalReads): GitHub's 304 comes back as that answer, status 200 and all, so the caller
+// never sees a 304. A 304 carries no Link, so the answer comes back with the kept answer's Link,
+// which can be out of date: a caller that pages by GitHub's Link header takes it as a hint, as
+// this package's own Link-paged readers do (ConditionalReads), or keeps validators of its own and
+// reads with ReadConditionalWithin, which is never conditional on a kept answer.
 func (c *Client) Read(ctx context.Context, token, path string) ([]byte, int, http.Header, error) {
 	return c.ReadWithin(ctx, token, path, responseLimit)
 }
 
 // ReadWithin is Read with the caller's own body limit, for a caller that keeps only part of a
-// large answer; a body past limit is a *ResponseTooLargeError.
+// large answer; a body past limit is a *ResponseTooLargeError. It is conditional as Read is.
 func (c *Client) ReadWithin(ctx context.Context, token, path string, limit int64) ([]byte, int, http.Header, error) {
-	return c.ReadConditionalWithin(ctx, token, path, "", limit)
+	if c == nil {
+		return nil, 0, nil, ErrNoAppKey
+	}
+	return c.readREST(ctx, http.MethodGet, c.base+path, token, restOptions{scope: c.TokenScope(token), limit: limit, raw: true})
 }
 
-// ReadConditionalWithin is ReadWithin with the ETag a caller remembered from this URL's last
-// answer: it sends If-None-Match, so GitHub answers 304 Not Modified when nothing changed, which
-// costs none of the rate limit. A 304 is a status the caller reads, with an empty body, never an
-// error. An empty etag sends no If-None-Match header, which is an unconditional read.
+// ReadConditionalWithin is the GET ReadWithin makes, for a caller that keeps its own validators
+// and reads GitHub's Link header. A non-empty etag, the ETag the caller remembered from this
+// URL's last answer, is sent as If-None-Match, so GitHub answers 304 Not Modified when nothing
+// changed, which costs none of the rate limit; a 304 is a status the caller reads, with an empty
+// body, never an error. An empty etag sends none, and the read is unconditional. The client's
+// conditional reads leave its requests alone whatever etag it passes (Unconditional): they add no
+// ETag of an answer they kept and keep none of its answers, since a 304 carries no Link, and a
+// kept answer's Link can be out of date for a page whose body has not changed (ConditionalReads).
 func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag string, limit int64) ([]byte, int, http.Header, error) {
 	if c == nil {
 		return nil, 0, nil, ErrNoAppKey
 	}
-	return c.readREST(ctx, http.MethodGet, c.base+path, token, restOptions{scope: c.TokenScope(token), etag: etag, limit: limit, raw: true})
+	return c.readREST(Unconditional(ctx), http.MethodGet, c.base+path, token, restOptions{scope: c.TokenScope(token), etag: etag, limit: limit, raw: true})
 }
 
 // GraphQL posts query/variables to the API origin's /graphql endpoint with an installation token,
@@ -1831,7 +1858,11 @@ func (c *Client) SecondaryUntil(installationID int64) time.Time {
 // of a hold that holds every transport (Limits.SharedWait), a secondary limit or one whose kind no
 // reader can tell, holds it as it holds Read, since GitHub may ban an integration that goes on
 // through a secondary limit. The REST transport still records and notes any limit GitHub answers,
-// and the body, status and headers are returned as data, as in Read.
+// and the body, status and headers are returned as data, as in Read. It is conditional on the
+// answer the client kept for path, as Read is: a 304 carries GitHub's own X-RateLimit-* fields,
+// which the kept answer comes back with (ConditionalReads), so a counter read off the headers is
+// GitHub's of that moment. A caller that reads its answer's body as GitHub's of that moment reads
+// under Unconditional.
 func (c *Client) ReadPastHold(ctx context.Context, token, path string) ([]byte, int, http.Header, error) {
 	if c == nil {
 		return nil, 0, nil, ErrNoAppKey

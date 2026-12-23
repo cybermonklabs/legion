@@ -829,8 +829,9 @@ func (p namedPullRead) fields() []any {
 }
 
 // readNamedPull reuses the whole read's installation token, scope, counter and pacing.
-// No ETag or SHA-wide pull-request listing can supply currentness evidence. Only a 200 with
-// every required field is usable; every refusal, missing field or mismatched number is an error.
+// No ETag or SHA-wide pull-request listing can supply currentness evidence, so the read is made
+// outside the client's conditional reads (githubapp.Unconditional). Only a 200 with every
+// required field is usable; every refusal, missing field or mismatched number is an error.
 func (r *Reconciler) readNamedPull(ctx context.Context, pull pullHead, c *counts) (evidence namedPullRead, at *stop, err error) {
 	if err := ctx.Err(); err != nil {
 		return evidence, nil, err
@@ -847,7 +848,7 @@ func (r *Reconciler) readNamedPull(ctx context.Context, pull pullHead, c *counts
 	}
 	path := githubapp.RepoPath(pull.owner, pull.repo) + "/pulls/" + pull.number
 	c.restRequests++
-	body, status, header, err := r.GitHub.Read(ctx, pull.token, path)
+	body, status, header, err := r.GitHub.Read(githubapp.Unconditional(ctx), pull.token, path)
 	evidence.readAt, evidence.status = r.clock(), status
 	if at := r.stopAt(err, pull.scope); at != nil {
 		return evidence, at, nil
