@@ -42,13 +42,14 @@ func recordRoomWire(t *testing.T, upstream string) *roomWire {
 				return
 			}
 			workers.Go(func() {
-				defer client.Close()
 				dial := net.Dialer{Timeout: 2 * time.Second}
 				server, err := dial.DialContext(t.Context(), "tcp", target.Host)
 				if err != nil {
+					// The close only ends the client's connection, and it releases the socket
+					// whatever error it returns.
+					_ = client.Close()
 					return
 				}
-				defer server.Close()
 				stream := new(bytes.Buffer)
 				recorder.mu.Lock()
 				recorder.streams = append(recorder.streams, stream)

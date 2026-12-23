@@ -1218,4 +1218,93 @@ describe("envoy OMP extension", () => {
       await fixture.handlers.get("session_shutdown")?.({}, context);
     }
   });
+
+  test("a call a page reads from behind a compaction's cut draws the start and the intent its start entry records", async () => {
+    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?agent-stream-tools-paged-start"
+    );
+    const fixture = createPi();
+    const session = "ses_tools_paged_start";
+    const at = (ms: number) => new Date(ms).toISOString();
+    const startedAt = 1_700_000_000_500;
+    const reply = {
+      content: [{ arguments: { command: "make" }, id: "old-call", name: "bash", type: "toolCall" }],
+      role: "assistant",
+      timestamp: 1_700_000_000_400,
+    };
+    const later = Array.from({ length: AGENT_STREAM_LIMITS.historyMessages }, (_, index) =>
+      journaled(
+        `later-${index}`,
+        index === 0 ? "t1" : `later-${index - 1}`,
+        prompt(`A later prompt, ${index}.`, 1_700_000_001_000 + index)
+      )
+    );
+    const branch: readonly BranchEntry[] = [
+      journaled("u1", null, prompt("Build it.", 1_700_000_000_300)),
+      journaled("r1", "u1", reply),
+      {
+        customType: "tool_execution_start",
+        data: {
+          intent: "Building the old tree",
+          startedAt: at(startedAt),
+          toolCallId: "old-call",
+          toolName: "bash",
+        },
+        id: "s1",
+        parentId: "r1",
+        timestamp: at(startedAt),
+        type: "custom",
+      },
+      journaled("t1", "s1", {
+        content: [{ text: "Built.", type: "text" }],
+        isError: false,
+        role: "toolResult",
+        timestamp: 1_700_000_000_600,
+        toolCallId: "old-call",
+        toolName: "bash",
+      }),
+      ...later,
+      {
+        firstKeptEntryId: "later-0",
+        id: "cut",
+        parentId: later.at(-1)?.id ?? null,
+        summary: "Built the old tree.",
+        timestamp: at(1_700_000_002_000),
+        tokensBefore: 1_000,
+        type: "compaction",
+      },
+    ];
+    const context = managed(session, () => branch);
+    await envoyExtension(fixture.pi);
+    await fixture.handlers.get("session_start")?.({}, context);
+    const calls = (frames: readonly AgentStreamFrame[]) =>
+      frames
+        .flatMap((frame) => (frame.kind === "message" ? frame.message.parts : []))
+        .flatMap((part) =>
+          part.type === "tool-call" && part.toolCallId === "old-call" ? [part] : []
+        );
+    try {
+      const control = natsState.controls.get(agentStreamControlSubject(session));
+      if (control === undefined) throw new Error("no control subscription");
+      control.push(JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }));
+      control.push(
+        JSON.stringify({ type: "replay", v: AGENT_STREAM_PROTOCOL }),
+        "inbox-paged-start-tail"
+      );
+      const tail = (await answerOn("inbox-paged-start-tail")) as {
+        readonly earlier?: string;
+        readonly frames: readonly AgentStreamFrame[];
+      };
+      expect(calls(tail.frames)).toEqual([]);
+      control.push(
+        JSON.stringify({ before: tail.earlier, type: "history", v: AGENT_STREAM_PROTOCOL }),
+        "inbox-paged-start"
+      );
+      const page = (await answerOn("inbox-paged-start")) as AgentStreamHistoryPage;
+      expect(calls(page.frames)).toMatchObject([{ startedAt, title: "Building the old tree" }]);
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
 });

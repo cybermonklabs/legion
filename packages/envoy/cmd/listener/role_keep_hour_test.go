@@ -2456,7 +2456,7 @@ func TestALapsedHolderIsKeptFor(t *testing.T) {
 		if err := first.harness.sessions.Put(holder, entry); err != nil {
 			t.Fatalf("register %s under process %s: %v", holder, stopped, err)
 		}
-		if _, err := first.harness.registry.SetRoleWithPrevious(rig.ctx, store.RoleClaimRequest{
+		if _, _, err := first.harness.registry.SetRoleWithPrevious(rig.ctx, store.RoleClaimRequest{
 			SessionID: holder, MachineID: "test-machine", ClientInstanceID: stopped, Role: role,
 		}); err != nil {
 			t.Fatalf("claim %s for %s under process %s: %v", role, holder, stopped, err)
@@ -2519,7 +2519,7 @@ func TestALapsedHolderIsKeptFor(t *testing.T) {
 		// renewed on it, and the claim route weighs that renewal against the live window on it
 		// (roleOwnSessionVerdict, store.Registry.ClaimRenewedWithin), so the claim stays renewed
 		// however long the row takes.
-		if _, err := first.harness.registry.SetRoleWithPrevious(rig.ctx, store.RoleClaimRequest{
+		if _, _, err := first.harness.registry.SetRoleWithPrevious(rig.ctx, store.RoleClaimRequest{
 			SessionID: holder, MachineID: "test-machine", ClientInstanceID: stalled, Role: role,
 		}); err != nil {
 			t.Fatalf("claim %s for %s under process %s: %v", role, holder, stalled, err)

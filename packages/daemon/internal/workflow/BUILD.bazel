@@ -120,6 +120,7 @@ go_library(
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/core",
         "//packages/daemon/internal/core/jjrevset",
+        "//packages/daemon/internal/core/workflow",
         "//packages/daemon/internal/corerun",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/experiment",
@@ -141,7 +142,6 @@ go_library(
         "//packages/daemon/internal/timewords",
         "//packages/daemon/internal/wait",
         "//packages/envoy/commitid",
-        "//packages/envoy/dispatchbody",
         "//packages/envoy/steprecord",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -270,6 +270,7 @@ go_test(
         "experiment_test.go",
         "fact_repository_test.go",
         "facts_of_a_task_test.go",
+        "failure_hold_test.go",
         "finished_attester_on_main_test.go",
         "finished_member_handover_test.go",
         "first_join_rejoin_test.go",
@@ -486,6 +487,7 @@ go_test(
         "retro_task_test.go",
         "return_carry_guard_test.go",
         "return_counts_test.go",
+        "returns_together_test.go",
         "review_partial_read_test.go",
         "review_range_deployment_test.go",
         "review_range_plan_test.go",
@@ -617,6 +619,9 @@ go_test(
         "wake_test.go",
         "who_approved_test.go",
         "worker_claim_test.go",
+        "worker_lost_bound_test.go",
+        "worker_lost_held_test.go",
+        "worker_lost_test.go",
         "working_copy_at_send_test.go",
         "working_copy_directory_full_stop_test.go",
         "working_copy_line_break_test.go",
@@ -650,7 +655,7 @@ go_test(
     # 20261220T194736Z-e8e1d26bdf25-5d8e and 20261220T194737Z-e8e1d26bdf25-3cd1), and its Postgres
     # server and test binary used 646 and 147 CPU-seconds of the first: 3.95 of the 4 CPUs.
     # Scheduled as one CPU, it ran 753 s of its 900 s deadline in group run 50656501393's
-    # test-arm64 (1) (job 156310041952): beside Lean builds at a load of 8.8 to 13.3 on the
+    # test-arm64 (1) (job 156310041952): beside other builds at a load of 8.8 to 13.3 on the
     # runner's 4 CPUs, its 1,287 CPU-seconds came to 1.7 cores. On the pod with its CPUs shared
     # with two stress-ng workers (--load 2) it ran 855.6 s (run 20261220T194736Z-e8e1d26bdf25-4242).
     tags = ["cpu:4"],  # keep
@@ -697,7 +702,6 @@ go_test(
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/wait",
-        "//packages/envoy/dispatchbody",
         "//packages/envoy/lockwaittest",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",

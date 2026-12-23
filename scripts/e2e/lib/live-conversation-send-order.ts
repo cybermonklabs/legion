@@ -52,21 +52,15 @@ import {
   steeringQueue,
 } from "./live-conversation-scenarios";
 
-/** One session the cases run on, and how its own records say it took a person's message. */
 type Runner = {
   label: "pi" | "cc";
   name: "Oh My Pi" | "Claude Code";
-  /** The rig's own record of the session, which a restart updates in place. */
   runtime: Runtime;
   journal: Journal;
-  /** Every case's words start with this, so each case finds its own rows. */
   prefix: string;
-  /** Each held turn's call and the reply its prompt asked for, which `answerOwed` settles. */
   owed: { line: number; reply: string }[];
 };
 
-/** The native row of the person's message `stored`: the user row of its exact words, which Oh My
- *  Pi tags with the Dispatch message. */
 function takenRow(runner: Pick<Runner, "label">, row: TranscriptRow, stored: StoredSend): boolean {
   return (
     exactUserText(row, stored.body) &&
@@ -74,12 +68,6 @@ function takenRow(runner: Pick<Runner, "label">, row: TranscriptRow, stored: Sto
   );
 }
 
-/**
- * Whether journal row `row` shows that the person's message `stored` entered the conversation: the
- * session's own row of it (`takenRow`), or a card that delivers it, as case 2 shows a Send can
- * become, which names its stored message (Oh My Pi's `details.dispatchMessageId`) or whose words
- * hold the Send's.
- */
 export function enteredConversation(
   runner: Pick<Runner, "label">,
   row: TranscriptRow,
@@ -92,15 +80,12 @@ export function enteredConversation(
   return words.join("\n").includes(stored.body);
 }
 
-/** The session's own rows of its journal from line `after` on. */
 async function rowsAfter(runner: Runner, after: number): Promise<TranscriptRow[]> {
   return only(runner.label, await runner.journal.read(), runner.runtime.id).filter(
     (row) => row.line > after
   );
 }
 
-/** A wait, under `label`, for the first of the session's rows after line `after` that `test`
- *  selects. */
 function seenAfter(
   runner: Runner,
   view: ConversationPage,
@@ -112,7 +97,6 @@ function seenAfter(
   return waitFor(label, async () => (await rowsAfter(runner, after)).find(test), ms, view.signal);
 }
 
-/** A reply the model wrote after line `after` that holds `marker`. */
 function replyAfter(runner: Runner, view: ConversationPage, after: number, marker: string) {
   return seenAfter(
     runner,
@@ -127,8 +111,6 @@ function replyAfter(runner: Runner, view: ConversationPage, after: number, marke
   );
 }
 
-/** A turn holding a foreground Bash call until the driver releases it: the call reads a line from
- *  a FIFO of the session's directory (`holdGate`). */
 type Held = {
   command: string;
   call: TranscriptRow;
@@ -136,7 +118,6 @@ type Held = {
   close: () => Promise<void>;
 };
 
-/** Starts a turn whose foreground Bash call holds on FIFO `gate` and then replies `reply`. */
 async function holdTurn(
   runner: Runner,
   view: ConversationPage,
@@ -155,12 +136,10 @@ async function holdTurn(
   const completion = new AbortController();
   const close = async () => {
     completion.abort();
-    // Unlinked first: a read already open sees end of file once the driver's end closes.
     await rm(path, { force: true });
     await handle.close().catch(() => {});
   };
   try {
-    // Its `prompt_result` comes only when the turn ends, after the driver releases the call.
     void sendRpc(
       runner.runtime,
       { message, type: "prompt" },
@@ -187,9 +166,6 @@ async function holdTurn(
   }
 }
 
-/** Oh My Pi's interrupt mode `wait`, so a Send queued during a foreground Bash call waits for the
- *  call rather than moving it to the background, and its steering mode `one-at-a-time` where
- *  `oneAtATime`, so one queued input goes in at each tool-batch boundary. Answers the restore. */
 async function piWait(
   runner: Runner,
   oneAtATime: boolean,
@@ -232,7 +208,6 @@ async function piWait(
   };
 }
 
-/** Oh My Pi's queue for its running turn, as `get_state` reports it, once `holds` accepts it. */
 function piQueued(
   runner: Runner,
   view: ConversationPage,
@@ -250,12 +225,9 @@ function piQueued(
   );
 }
 
-/**
- * The ids the bridge's log `log` gives the deliveries that wait for the turn's next step, in the
- * order it logged them: each the id claude-envoy wrote the delivery's inbox line under, which is
- * the plugin's own and names neither the Send's Dispatch message nor the card's event
- * (`createInboxNotifier` in `packages/claude-envoy/src/legion-inbox.ts`).
- */
+/** Each id the bridge logs is the one claude-envoy wrote the delivery's inbox line under, which
+ *  names neither the Send's Dispatch message nor the card's event (`createInboxNotifier` in
+ *  `packages/claude-envoy/src/legion-inbox.ts`). */
 export function bridgeWaiting(log: string): string[] {
   return log
     .split("\n")
@@ -265,30 +237,18 @@ export function bridgeWaiting(log: string): string[] {
     );
 }
 
-/** The log of the pane's bridge of this launch, its `stderr`, which Claude Code's own shares. */
 function bridgeLog(runner: Runner): Promise<string> {
   return Bun.file(runner.runtime.stderr)
     .text()
     .catch(() => "");
 }
 
-/** How many of the bridge's log lines say a delivery waits for the turn's next step. */
 async function bridgeWaits(runner: Runner): Promise<number> {
   return bridgeWaiting(await bridgeLog(runner)).length;
 }
 
-/** What Claude Code's pane holds of case 2's Send before the restart (`paneHolds`). */
 export type PaneHeld = { accepted_as: unknown; accepted_at: string; bridgeWaiting: string[] };
 
-/**
- * What Claude Code's pane holds of case 2's Send before the restart, once Dispatch's attempt of the
- * Send (`attempt`) is accepted with the peer's card's inbox line (`peerLine`) among the deliveries
- * the bridge's log (`log`) says wait for the turn's next step, and undefined until then.
- * claude-envoy hands the bridge one delivery at a time, each once Claude Code took the one before
- * (`createChannelDelivery` in `packages/claude-envoy/src/envoy-channel-server.ts`), so the Send
- * waits in its queue behind that card, which the held call keeps untaken, and the bridge logs no
- * line of the Send before the restart.
- */
 export function paneHolds(log: string, peerLine: string, attempt: Fields): PaneHeld | undefined {
   const waiting = bridgeWaiting(log);
   if (!waiting.includes(peerLine) || typeof attempt.accepted_at !== "string") return undefined;
@@ -299,7 +259,6 @@ export function paneHolds(log: string, peerLine: string, attempt: Fields): PaneH
   };
 }
 
-/** The attempt of stored message `stored` to `session`, as Dispatch keeps it. */
 async function attemptTo(rig: Rig, stored: StoredSend, session: string): Promise<Fields> {
   const url = new URL(`/api/v1/messages/${encodeURIComponent(stored.id)}`, rig.url);
   const answer = await fetch(url, {
@@ -311,9 +270,6 @@ async function attemptTo(rig: Rig, stored: StoredSend, session: string): Promise
   return blocks(message.deliveries).find((attempt) => attempt.session_id === session) ?? {};
 }
 
-/** A Send pressed in the live view, and what its row did until the stored read drew its message:
- *  its Send watch, and, once the driver found it bound, that binding and how many lines the
- *  session's journal held then, which `bindingOrder` judges it by. */
 type Pressed = {
   stored: StoredSend;
   bound?: { binding: SendBinding; journalAtBinding: number };
@@ -345,7 +301,6 @@ async function press(
   return { stored, ...(bound && { bound }), watch, failures };
 }
 
-/** A row of the thread a case places, and how to know it. */
 type Named = readonly [name: string, matches: (row: Row) => boolean];
 
 const sendRow =
@@ -361,13 +316,6 @@ const holding =
   (row: Row): boolean =>
     row.testId !== assistant && [row.event.body, ...row.text].some((part) => part?.includes(words));
 
-/**
- * The ids the thread can draw Oh My Pi's journal row `row` under: the id its stream gives a user
- * or assistant message (`keyFor` in packages/pi-shared/src/agent-stream.ts), its stream id, else
- * `a<timestamp>`, or `u<timestamp>` and `:<tag>` for a tagged one, and for a user message also the
- * id of the event the stream draws a prompt as, under its journal entry's own id (`piSource` in
- * live-conversation-scenarios.ts). None for any other row.
- */
 function piRowIds(row: TranscriptRow): string[] {
   const { role, streamId, tag, timestamp } = fields(row.message);
   if (row.type !== "message" || typeof timestamp !== "number") return [];
@@ -378,24 +326,11 @@ function piRowIds(row: TranscriptRow): string[] {
   const entry = text(row.id);
   return entry === "" ? [id] : [id, `e:omp:${entry}`];
 }
-/** The drawn row of Oh My Pi's journal row `row`, by an id the thread draws it under. */
 const piRow = (row: TranscriptRow) => {
   const ids = piRowIds(row);
   return (drawn: Row): boolean => ids.includes(drawn.id);
 };
 
-/**
- * The journal line of each key the thread can draw one of the session's rows of `rows` under, and
- * of `dispatch:<id>` for the row that took stored message `<id>`; a key several rows share stands
- * at the first of them. Oh My Pi's rows by the ids `piRowIds` gives them, by the event the stream
- * draws an entry as (`e:omp:<entry>`), and by a user message's tag or an Envoy card's
- * `details.dispatchMessageId` for the stored message it took. Claude Code's by `u:`, `a:` and `e:`
- * and a row's uuid, by `a:native:` and an assistant row's message id (`claudeRowStreamId` and
- * `claudeResponseStreamId` in packages/claude-envoy/src/agent-stream-claude.ts), and by what the
- * plugin keeps of a row's uuid beside the transcript (`.<session>.envoy-stream.jsonl`,
- * `createClaudeTranscript` in packages/claude-envoy/src/claude-transcript.ts): the step the row
- * is of (`a:<stepId>`, `claudeStepStreamId`) and the stored message the live view drew it as.
- */
 async function nativeLines(
   runner: Runner,
   rows: readonly TranscriptRow[]
@@ -440,8 +375,6 @@ async function nativeLines(
   return lines;
 }
 
-/** Whether journal row `row` is an input the session took: a person's or the driver's message, or
- *  Oh My Pi's Envoy card of a stored message, and no tool's result. */
 function inputRow(runner: Runner, row: TranscriptRow): boolean {
   if (runner.label === "pi") {
     return (
@@ -456,10 +389,6 @@ function inputRow(runner: Runner, row: TranscriptRow): boolean {
   );
 }
 
-/**
- * The binding of `pressed` judged by the session's order (`bindingProblems`), once the session
- * took the Send at journal line `take`, or never took it (`undefined`), and wrote its own turn.
- */
 async function bindingOrder(
   runner: Runner,
   pressed: Pressed,
@@ -469,7 +398,6 @@ async function bindingOrder(
   const { binding, journalAtBinding } = pressed.bound;
   const rows = await rowsAfter(runner, 0);
   const lines = await nativeLines(runner, rows);
-  // A Send the session never took has no input after its take.
   const after = take ?? Number.POSITIVE_INFINITY;
   const next = rows.find((row) => row.line > after && inputRow(runner, row))?.line ?? null;
   return bindingProblems(
@@ -480,8 +408,6 @@ async function bindingOrder(
   );
 }
 
-/** Oh My Pi's Bash call of `command` after journal line `after`, and that call's result once it
- *  holds `marker`. */
 async function bashAfter(
   runner: Runner,
   view: ConversationPage,
@@ -509,12 +435,6 @@ async function bashAfter(
   return { call, result };
 }
 
-/**
- * The thread once it draws each of `named` and holds still for 900 ms: where each stands, and a
- * failure, under `when`, for each one not drawn, drawn more than once, or drawn at or above the
- * one named before it. A timeout fails too; `rowFailures` excludes only the order failures.
- * `named` can be built from each observation's rows, for a row known only once it is drawn.
- */
 async function drawnOrder(
   view: ConversationPage,
   when: string,
@@ -555,11 +475,6 @@ async function drawnOrder(
   return { at: order.at, rows, failures: [...rowFailures, ...order.orderFailures], rowFailures };
 }
 
-/**
- * Where each of `named` stands in `rows`, top to bottom, with a failure under `when` for each one
- * not drawn or drawn more than once (`rowFailures`) and for each drawn at or above the one named
- * before it (`orderFailures`); `failures` holds both.
- */
 export function namedOrder(
   when: string,
   rows: readonly Row[],
@@ -591,7 +506,6 @@ export function namedOrder(
 
 /** The FIFO case 2's held Bash call reads (`holdTurn`). */
 const caseTwoGate = "local-order-case2";
-/** The words of case 2's held turn's prompt that name its gate. */
 const heldPrompt = `read -r _ < ./${caseTwoGate}`;
 
 /**
@@ -615,25 +529,9 @@ const heldName = "the held turn's prompt";
 const peerName = "the peer's Envoy message";
 const afterName = "the row written after the card";
 
-/**
- * A side of case 2's bounds on the Send: a drawn row the session wrote beside the card, by its id
- * and its journal line, or the row case 2's order names on its own that bounds the Send there
- * (`by`), with its drawn id and its journal line where it has them.
- */
 type CardBound = { id: string; line: number } | { by: string; id?: string; line?: number };
-/** Case 2's bounds in one observation (`cardBounds`), and the drawn rows no journal line keys. */
 type CardBounds = { above: CardBound; below: CardBound; unkeyed: string[] };
 
-/**
- * Case 2's bounds on the Send in one observation of `rows`. Above: the last drawn row the session
- * wrote before the card, after the peer's message and the held turn's prompt; with none drawn, the
- * peer's message bounds the Send where it landed between the press and the card, else the held
- * turn's prompt. Below: the first drawn row the session wrote after the card; with none drawn, or
- * where that is the driver's row, the driver's row bounds it. A drawn row between the held turn's
- * prompt and the driver's row with no journal line, other than the Send and the peer's message,
- * could be the card's neighbour on either side, so it is `unkeyed`, which fails the case
- * (`cardBoundProblems`) rather than leave a bound out.
- */
 export function cardBounds(rows: readonly Row[], c: CardCase): CardBounds {
   const held = holding(heldPrompt);
   const isPeer = holding(c.peer);
@@ -673,7 +571,6 @@ export function cardBounds(rows: readonly Row[], c: CardCase): CardBounds {
   return { above, below, unkeyed };
 }
 
-/** Why case 2 fails, under `when`, where `bounds` holds drawn rows no journal line keys. */
 export function cardBoundProblems(when: string, bounds: CardBounds): string[] {
   const { unkeyed } = bounds;
   if (unkeyed.length === 0) return [];
@@ -683,15 +580,6 @@ export function cardBoundProblems(when: string, bounds: CardBounds): string[] {
   ];
 }
 
-/**
- * The rows case 2 names in one observation of `rows`, top to bottom: the held turn's prompt, the
- * peer's Envoy message where it landed between the press and the card, the last row the session
- * wrote before the card and the first it wrote after it (`cardBounds`) around the Send, where a row
- * the session wrote beside the card bounds it rather than one named on its own, and the row the
- * driver wrote after the card's turn. A Send drawn at its press time stands above the peer's
- * message, and one drawn above the last row before the card or below the first row after it is
- * not at the card's place.
- */
 export function cardTakeOrder(c: CardCase): (rows: readonly Row[]) => Named[] {
   return (rows) => {
     const { above, below } = cardBounds(rows, c);
@@ -708,11 +596,6 @@ export function cardTakeOrder(c: CardCase): (rows: readonly Row[]) => Named[] {
   };
 }
 
-/**
- * Why case 2's run is invalid where the peer's Envoy message landed at journal line `peer`
- * anywhere but after the press, when the journal held `pressed` lines, and before the card that
- * took the Send, at line `card`: only there does it tell the card's place from the press time.
- */
 export function peerLanding(peer: number, pressed: number, card: number): string[] {
   const cannot = "so the reload cannot tell the card's place from the press time";
   if (peer <= pressed) {
@@ -728,14 +611,6 @@ export function peerLanding(peer: number, pressed: number, card: number): string
   return [];
 }
 
-/**
- * What case 2 reads of the session's journal rows `rows` from its held call on: the card that
- * delivers the Send (`stored`), written after the restart, at line `restart`, and the peer's
- * Envoy message (`peer`, its marker), or undefined until `rows` hold both. The take is the card
- * the session's transcript records, Oh My Pi's `envoy-message` naming the stored message or the
- * pane's card row holding the Send's words, and no reply is read: the session can take the
- * peer's message and the card in one turn, and which of them the model answers is its own choice.
- */
 export function cardTakeJournal(
   label: Runner["label"],
   rows: readonly TranscriptRow[],
@@ -756,12 +631,6 @@ export function cardTakeJournal(
   return card === undefined || peerRow === undefined ? undefined : { card, peer: peerRow };
 }
 
-/**
- * A row the driver writes once the session has settled after case 2's card, with no model turn:
- * one visible Envoy card of Oh My Pi's test extension holding `marker`, or the echo of a local
- * `/effort` on Claude Code's pane. Its journal line follows the card's, so a Send at the card's
- * place stands above it. Answers its line, what wrote it, and how a drawn row of it is known.
- */
 async function rowAfterCard(
   runner: Runner,
   view: ConversationPage,
@@ -794,10 +663,6 @@ async function rowAfterCard(
   return { line: echo.line, written, drawn: (row) => row.id === id };
 }
 
-/**
- * The reply of each of `held`, a held turn's call at journal line `line` and the reply its prompt
- * asked for, that no assistant row of `rows` after that call gives.
- */
 export function unansweredReplies(
   rows: readonly TranscriptRow[],
   held: readonly { line: number; reply: string }[]
@@ -816,11 +681,6 @@ export function unansweredReplies(
   );
 }
 
-/**
- * Asks the session for each reply its held turns asked for and it never gave
- * (`unansweredReplies`), and waits for each, so the next case's turn meets no request still open: a
- * model that still owes a reply can give it in place of what that turn asks, and make no call.
- */
 async function answerOwed(runner: Runner, view: ConversationPage): Promise<void> {
   const owed = unansweredReplies(await rowsAfter(runner, 0), runner.owed);
   runner.owed.length = 0;
@@ -834,14 +694,8 @@ async function answerOwed(runner: Runner, view: ConversationPage): Promise<void>
   for (const reply of owed) await replyAfter(runner, view, from, reply);
 }
 
-/** The presses of "Load earlier turns" one observation made (`pressEarlier`). */
 type EarlierPresses = { presses: number; start: boolean; failure?: string };
 
-/**
- * Presses the thread's own "Load earlier turns", as `checkPhase` does, until the thread draws each
- * of `named`, a page names no older one, or `earlierPresses` presses have each read a page: how
- * many did, whether one reached the conversation's start, and the error a press ended on.
- */
 async function pressEarlier(
   view: ConversationPage,
   named: readonly Named[]
@@ -871,7 +725,6 @@ async function pressEarlier(
   return earlier;
 }
 
-/** One case's report: its failures, or the verdict a case without any earns. */
 function caseReport(
   runner: Runner,
   kind: string,
@@ -891,21 +744,6 @@ function caseReport(
   };
 }
 
-/**
- * Case 1: a later Aside taken before an earlier Send that waits. A held foreground Bash call
- * keeps the turn running. Oh My Pi, in its `one-at-a-time` steering mode, holds a steer and then
- * the Send in its steering queue, and takes the Aside at the next step with the steer, the Send
- * one step later; its Aside asks for one Bash call, which with its result is the Aside's reply.
- * When each stored message is drawn, its Send is still the element drawn at its press, below only
- * rows the session took before it, with the focus and the reader's place kept (`bindingOrder`).
- * Once the session took both, the Aside and its reply stand above the Send, live and after a
- * reload. Oh My Pi runs this case on `anthropic/claude-sonnet-4-6`, since on the stack's default
- * model the session takes the Aside without making the Bash call it asks for; the case sets back
- * the model `get_state` reported once it ends, and its report names the model it ran on. Claude
- * Code's pane takes what waits in the order it came (the bridge's queue), so where its journal
- * shows the Send taken first, the case is one that runtime does not produce. The baseline, which
- * keeps press order until a reload, must draw the Send above the Aside while live.
- */
 async function laterAside(
   view: ConversationPage,
   rig: Rig,
@@ -918,8 +756,6 @@ async function laterAside(
   const prefix = `${runner.prefix}-CASE1`;
   const sendReply = `${prefix}-SEND-ACK`;
   const asideReply = `${prefix}-ASIDE-ACK`;
-  // Oh My Pi's Aside asks for a tool call beside the steer's, which the model makes more reliably
-  // than text beside a call.
   const asideCommand = `printf ${asideReply}`;
   const asideAsks =
     runner.label === "pi"
@@ -940,7 +776,6 @@ async function laterAside(
       if (typeof id !== "string" || typeof provider !== "string") {
         throw new Error("Pi did not report its model");
       }
-      // Set before the switch, so a switch whose answer never came is set back too.
       restoreModel = async () => {
         await sendRpc(
           runner.runtime,
@@ -1004,7 +839,6 @@ async function laterAside(
       "aside",
       baseline
     );
-    // The session accepted the Aside, which it hands its host at once.
     const accepted = await waitFor(
       "Dispatch's record that the session accepted the Aside",
       async () => {
@@ -1044,7 +878,6 @@ async function laterAside(
     const sendRowNative = await seenAfter(runner, view, from, "the Send's row", (row) =>
       takenRow(runner, row, send.stored)
     );
-    // Oh My Pi's Aside's reply is its Bash call and that call's result, drawn in the call's row.
     const asideCall =
       runner.label === "pi"
         ? await bashAfter(runner, view, asideRow.line, asideCommand, asideReply)
@@ -1071,10 +904,6 @@ async function laterAside(
       if (runner.label === "pi") {
         failures.push("Oh My Pi took the Aside after the earlier Send");
       } else {
-        // Claude Code's pane: `deliver` and `sendQueued` in
-        // packages/daemon/internal/claudebridge/bridge.go queue each delivery in arrival order,
-        // and packages/claude-envoy/src/legion-inbox.ts (`INBOX_CAPABILITIES`) gives an Aside the
-        // Send's handling.
         verdict = "runtime cannot produce";
         evidence.cannotProduce = {
           taken: "the Send before the Aside",
@@ -1114,30 +943,12 @@ async function laterAside(
   } finally {
     for (const close of closes) await close();
     await waitIdle(runner.runtime, signal).catch(() => {});
-    // Each restore swallows its own failure, so the other still runs.
     await restoreModel().catch(() => {});
     await restore().catch(() => {});
   }
   return caseReport(runner, kind, operation, failures, evidence, verdict);
 }
 
-/**
- * Case 2: a Send the session takes as a card after its direct relay closed. A held foreground
- * Bash call keeps the turn running, so the session holds the accepted Send unwritten: Oh My Pi in
- * its steering queue, with the attempt recorded handled in its journal, and Claude Code's pane in
- * claude-envoy's delivery queue, behind the peer's card (`paneHolds`). The session's process is
- * then killed and resumed under the same id, which closes the relay before the session took the
- * Send. The listener sends the frame again, the plugin finds the attempt already handled, and the
- * session takes it as a card that names the Dispatch message. Live and after a reload, the Send
- * stands where that card is: below the turn it was pressed in, the peer's message and the last
- * drawn row the session wrote before the card, above the first drawn row it wrote after it
- * (`cardBounds`), and above a row the driver writes after the card's turn (`rowAfterCard`), so it
- * does not wait (`cardTakeOrder`). A peer's Envoy message, sent once the held call runs and before
- * the press, waits ahead of the Send, so the session writes it after the restart and before the
- * card. It must land in the journal between the press and the card (`peerLanding`) before either
- * order names it. The take is the card the journal records (`cardTakeJournal`), and the case
- * waits on no reply of the model's.
- */
 async function cardTake(view: ConversationPage, rig: Rig, runner: Runner): Promise<Report> {
   const { signal } = view;
   const kind = "case 2: a Send taken as a card after its relay closed";
@@ -1153,10 +964,6 @@ async function cardTake(view: ConversationPage, rig: Rig, runner: Runner): Promi
   try {
     held = await holdTurn(runner, view, caseTwoGate, `${prefix}-HELD`, `${prefix}-HELD-ACK`);
     const heldLine = held.call.line;
-    // A peer's Envoy message, through the listener as any peer's, which the session can take only
-    // once the held call has ended. Sent before the press, it waits ahead of the Send, so its row
-    // stands after the press and before the card, where it tells the card's place from the press
-    // time after a reload.
     const peer = `${prefix}-PEER`;
     // The bridge logs the peer's card under the inbox line's own id, so the card's line is the
     // first delivery it logs as waiting after the card is sent. Any other line logged by the press
@@ -1288,9 +1095,6 @@ async function cardTake(view: ConversationPage, rig: Rig, runner: Runner): Promi
   return caseReport(runner, kind, operation, failures, evidence, "shown");
 }
 
-/** More rows the view draws than the replay keeps messages, none of them a model's turn: Oh My
- *  Pi's test extension shows visible Envoy cards, and Claude Code's pane runs local `/effort`
- *  commands, each two rows, its echo and its output. Answers how a drawn row of them is known. */
 async function evict(
   runner: Runner,
   view: ConversationPage,
@@ -1318,9 +1122,6 @@ async function evict(
   for (let index = 1; index <= count; index++) {
     await promptWhenIdle(runner.runtime, `/effort ${index % 2 === 0 ? "medium" : "high"}`, signal);
   }
-  // Each command writes its echo, drawn as `u:<uuid>`, then its output, a `local_command` row
-  // whose parent is the echo, drawn as `e:<uuid>`. Only those rows are padding: another command's
-  // output, such as the bridge's `/rename` at the session's start, is no padding row.
   const padding = await waitFor(
     "the padding commands' rows",
     async () => {
@@ -1348,17 +1149,8 @@ async function evict(
   return (row) => padding.has(row.id);
 }
 
-/** How long a reload makes a held Send again on its own (`KEPT_SEND_RESUME_MS` of
- *  packages/dispatch/web/src/features/writes/write-storage.ts), less a margin. */
 const RESUME_WINDOW_MS = 280000;
 
-/**
- * Where a reloaded Send drawn at index `send` stands in one settled observation, `when`, against
- * the rows the session wrote before its take (`earlier`) and after it (`later`), by
- * `takePlaceInversions`, with the ids of the rows around it. On the head each row on the wrong
- * side fails, as does a Send drawn as the thread's last row, which waits again. A baseline that
- * draws the Send at its stored time stands it above an earlier row: its `aboveEarlier`.
- */
 function takePlace(
   when: string,
   rows: readonly Row[],
@@ -1399,20 +1191,6 @@ function takePlace(
   return { failures, place };
 }
 
-/**
- * Case 3: a Send the session took, whose turn the replay no longer holds, then a reload. A held
- * foreground Bash call keeps a turn running and the Send waits behind it, so rows the session
- * writes after the press come before its take: Oh My Pi, in its `one-at-a-time` steering mode,
- * holds a steer asking for a second held call ahead of the Send and takes both first, and Claude
- * Code's pane keeps the Send in the bridge's queue until the held turn has replied. The page is
- * given no answer to the Send's POST (`holdSendAnswer`), so the write is still out at the reload
- * and the reloaded page restores it and makes it again. More rows than the replay keeps messages
- * follow the take. After the reload the Send stands at the take the page saw, not at its stored
- * time: above every padding row, and, once "Load earlier turns" draws the held turn's rows again,
- * below each row the session wrote before its take and above its reply, with no held controls.
- * The baseline, which draws the reloaded Send at its stored time, must draw it above a row the
- * session wrote before its take.
- */
 async function evictedTake(
   view: ConversationPage,
   runner: Runner,
@@ -1483,9 +1261,6 @@ async function evictedTake(
     const from = first.call.line;
     const journal: Record<string, number> = { heldCall: from };
     evidence.journal = journal;
-    // The held turn's rows the session writes after the press, then its take of the Send. Claude
-    // Code's stream names a reply by the bridge's step, which its journal does not hold, so the
-    // pane's held reply is known by its words; Oh My Pi's rows by the ids its stream gives them.
     let earlier: Named[];
     if (second === undefined) {
       journal.heldReply = (await replyAfter(runner, view, from, heldReply)).line;
@@ -1544,8 +1319,6 @@ async function evictedTake(
     await held.drop();
     held = undefined;
     const later: Named[] = [answer, ["a padding row", padding]];
-    // The replay holds the padding, and Dispatch's copy of the Send, which the page places at the
-    // take it saw; the take and the rows before it have left the replay.
     const reloaded = await drawnOrder(view, "after a reload", [["the Send", sendRow(send.stored)]]);
     failures.push(...reloaded.failures);
     if (!reloaded.rows.some(padding)) failures.push("after a reload: no padding row is drawn");
@@ -1558,7 +1331,6 @@ async function evictedTake(
       baseline
     );
     failures.push(...opening.failures);
-    // The pages "Load earlier turns" reads bring back the held turn's rows, the take and its reply.
     const when = "after a reload and Load earlier turns";
     const presses = await pressEarlier(view, named);
     if (presses.failure !== undefined) failures.push(`${when}: ${presses.failure}`);
@@ -1597,13 +1369,6 @@ async function evictedTake(
   );
 }
 
-/**
- * Case 4: a Send the session never takes. A held foreground Bash call keeps the turn running,
- * the session queues the Send, and the live view's Stop withdraws it: Dispatch records the
- * withdrawal, and the session's journal holds no row of it. A later turn follows. Live, the Send
- * stays the thread's last row, below that later turn; after a reload it stands at its stored time,
- * below the turn it was pressed in and above the later one.
- */
 async function neverTaken(view: ConversationPage, rig: Rig, runner: Runner): Promise<Report> {
   const { signal } = view;
   const kind = "case 4: a Send the session never takes";
@@ -1702,13 +1467,6 @@ async function neverTaken(view: ConversationPage, rig: Rig, runner: Runner): Pro
   return caseReport(runner, kind, operation, failures, evidence, "shown");
 }
 
-/**
- * c-send-order: four cases of a person's Send for the Oh My Pi session, then for the Claude Code
- * pane, each on the live view the case opens. The case that kills and resumes the session runs
- * last for each. A baseline (`control`) runs the one case its build must fail: case 1 on the head
- * whose accepted Send keeps its press place until a reload, case 3 on the head whose restored Send
- * stands at its stored time.
- */
 export async function sendOrderScenario(
   view: ConversationPage,
   rig: Rig,

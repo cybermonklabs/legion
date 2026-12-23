@@ -245,7 +245,7 @@ const THREADS_PAGE_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
  * which the query holds as its error rather than as an answer (`correctRefusal`). Each has a test
  * of the refusal's write (`corrected-post-families.test.ts`).
  */
-export const REFUSAL_FAMILIES: Readonly<Record<string, RefusalWrite>> = {
+const REFUSAL_FAMILIES: Readonly<Record<string, RefusalWrite>> = {
   /** The graph read every surface resolves an id written short through (`useWholeRouteRead`),
    *  which Dispatch refuses where the id names several items (`ID_AMBIGUOUS`), listing each with
    *  its first line for the match list (`ItemMatchList`). An edit adds its time (`edited_at`) to
@@ -287,8 +287,6 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   definition:
     "one of the reader's own definitions: the words they selected in an ask or a document, what the record says they mean, and the asking session's answer to its side question, which Dispatch keeps with the definition and writes as no message (`answerDefinitionFrame`)",
   delivery: "the delivery dashboard's prefix: runs, jobs and measures",
-  "delivery measures": "the delivery dashboard's measures",
-  "delivery pipeline": "the delivery pipeline's runs and jobs",
   "delivery run": "one deploy run with its jobs",
   "delivery timeline": "the delivery timeline's pull requests and runs",
   "delivery-settings": "the delivery timeline's configuration",
@@ -335,6 +333,7 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "priorities summary": "the two counts of work under no priority and parked under one",
   project: "a project's documents by name, as `artifacts` lists an issue's",
   "project-default-assignees": "each project's default assignee",
+  "project-flow": "a project's Delivery and Pipeline numbers, read from telemetry views",
   projects: "the projects",
   "references questions": "which asks a source cites, by id (census C.15)",
   related: "issues related by their words, printed by owner label alone (census C.15)",

@@ -126,11 +126,8 @@ func authoredKind(load nodeLoader) nodeKind {
 	return nodeKind{load: load, visibility: nodeVisibility{compares: comparesAuthor}, authorOnly: true, stated: true}
 }
 
-// credentialAuthoredKind registers a node kind that may hold a node reserved for its author and
-// whose predicate compares the whole acting credential (comparesCredential): the loader that
-// reads its nodes, every one of which binds that predicate. An interaction is registered by it,
-// since a run is read by the credential that made it, as the going stream reads its run
-// (model.Actor.SameCredential), and a run whose author is nobody by nobody.
+// credentialAuthoredKind registers an author-private kind that compares the whole credential.
+// Command-bar run interactions compare the person and scope instead.
 func credentialAuthoredKind(load nodeLoader) nodeKind {
 	return nodeKind{load: load, visibility: nodeVisibility{compares: comparesCredential}, authorOnly: true, stated: true}
 }
@@ -295,13 +292,17 @@ const (
 	comparesCredential
 )
 
-// authorIs is the comparison c states of the author a node's `made_by` column records and the
-// acting credential bound at param.
-func (c comparison) authorIs(column, param string) string {
-	if c == comparesCredential {
-		return graphstore.AuthorCredentialIsSQL(column, param)
+// authorIs compares the author in the row at alias with the credential bound at param.
+func (c comparison) authorIs(alias, param string) string {
+	column := alias + `.made_by`
+	proved := graphstore.AuthorIsSQL(column, param)
+	if c != comparesCredential {
+		return proved
 	}
-	return graphstore.AuthorIsSQL(column, param)
+	return `(case when ` + alias + `.kind = '` + graphstore.KindInteraction + `' and ` +
+		alias + `.attributes->>'` + graphstore.AttributeSource + `' = '` + graphstore.InteractionSourceAgentRun + `' then ` +
+		proved + ` and coalesce(` + param + `::jsonb @> '{"person_scope":true}'::jsonb, false) else ` +
+		graphstore.AuthorCredentialIsSQL(column, param) + ` end)`
 }
 
 // nodeVisibility is one node kind's visibility rule, the half of its registry entry that says
@@ -415,7 +416,7 @@ func VisibleKind(kind, address, param string) string {
 		return "false"
 	}
 	return VisibilityMarker + kind + ` */(` +
-		visibleWhere(`'`+StoredKindOf(kind)+`'`, address, entry.visibility.compares.authorIs(`visible_node.made_by`, param)) +
+		visibleWhere(`'`+StoredKindOf(kind)+`'`, address, entry.visibility.compares.authorIs(`visible_node`, param)) +
 		` and ` + notStaleOfLiteralKind(kind, address) + `)`
 }
 
@@ -670,7 +671,7 @@ func VisibleKindRow(kind, alias, param string) string {
 	if !held {
 		return "false"
 	}
-	return VisibilityMarker + kind + ` */(` + visibleHeldRow(alias, entry.visibility.compares.authorIs(alias+`.made_by`, param)) +
+	return VisibilityMarker + kind + ` */(` + visibleHeldRow(alias, entry.visibility.compares.authorIs(alias, param)) +
 		` and ` + notStaleOfLiteralKind(kind, alias+`.id`) + `)`
 }
 
@@ -749,7 +750,7 @@ func authorIsOfRow(alias, param string) string {
 		return proved
 	}
 	return `(case when ` + graphstore.AddressKindSQL(alias+`.kind`, alias+`.id`) + ` in (` + registrySQL.credentialCompared + `) then ` +
-		graphstore.AuthorCredentialIsSQL(alias+`.made_by`, param) + ` else ` + proved + ` end)`
+		comparesCredential.authorIs(alias, param) + ` else ` + proved + ` end)`
 }
 
 // storeAdmitsAuthor is the kinds the store takes a node reserved for its author of

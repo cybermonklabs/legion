@@ -4,7 +4,7 @@ import { waitFor } from "@testing-library/react";
 import { nextFrame } from "../../__tests__/frames";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
 import { heldLayouts } from "./held-layout";
-import { HELD_LAYOUT_ATTRIBUTE } from "./live-line";
+import { HELD_LAYOUT_ATTRIBUTE } from "./readers-line";
 
 afterEach(() => {
   document.body.replaceChildren();

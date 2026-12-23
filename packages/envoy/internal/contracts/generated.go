@@ -21,6 +21,7 @@ type Envelope = listenerwire.Envelope
 type EnvelopeFormat = listenerwire.EnvelopeFormat
 type UnsupportedEnvelopeFormatError = listenerwire.UnsupportedEnvelopeFormatError
 type EnvelopeSender = listenerwire.EnvelopeSender
+type EnvelopeGithubBodyOmitted = listenerwire.EnvelopeGithubBodyOmitted
 
 func ValidateWire(raw []byte) error {
 	var fields map[string]json.RawMessage
@@ -122,6 +123,9 @@ const IssueClaimUnresponsiveGrace = 1200000 * time.Millisecond
 // naming its event. Generated from MINTED_DEDUPE_KEY_PATTERN in packages/contracts, which the
 // hosts' dedupe reads too, so the stream and the hosts answer one question the same way.
 const MintedDedupeKeyPattern = "^(?:envoy\\.role\\.forward\\.)?(?:publish|agent\\.[^.]+)\\.(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"
+
+// GithubPushForcedField is the optional force flag in the GitHub push payload.
+const GithubPushForcedField = "forced"
 
 // ReceiptTimeoutCause is what a delivery attempt records when the listener never answered its
 // send. Generated from RECEIPT_TIMEOUT_CAUSE in packages/contracts so the string Dispatch writes
@@ -649,6 +653,14 @@ const (
 	StepOtherIssueCode = "STEP_OTHER_ISSUE"
 )
 
+const (
+	AssigneeAcceptanceTask       = "assignee-acceptance"
+	AssigneeAcceptancePlace      = 1
+	AssigneeAcceptanceKind       = "step"
+	AssigneeAcceptanceRole       = "acceptance"
+	AssigneeAcceptanceGeneration = 1
+)
+
 // The states of a step of an issue's plan in the steps read beside the results of a run that
 // ended: not started before any run of it, and running while its newest run has no end.
 // Generated from PLANNED_STEP_STATES in packages/contracts: Dispatch's steps read writes them.
@@ -1063,9 +1075,9 @@ const DispatchReadOnlyToken = "READ_ONLY_TOKEN"
 // DispatchApproveOnlyToken is the code of the 403 for a request by an approve-only token - the
 // token the secrets broker mints for a person's approve grant and spends through Cipher's proxy -
 // to a route outside the approve list and the caller-introspection routes, or for its answer
-// of an ask that is not an approval request: nothing ran and nothing was recorded. Generated
-// from DISPATCH_APPROVE_ONLY_TOKEN in packages/contracts so the server's refusal and every
-// client's reading of it cannot drift apart.
+// of an ask that is not an approval request: nothing ran, and the request wrote only the record
+// of the token's use. Generated from DISPATCH_APPROVE_ONLY_TOKEN in packages/contracts so the
+// server's refusal and every client's reading of it cannot drift apart.
 const DispatchApproveOnlyToken = "APPROVE_ONLY_TOKEN"
 
 // DispatchDelegationOnlyToken is the code of a 403 when a delegated session token requests an

@@ -2071,6 +2071,26 @@ export class DispatchApiClient {
     return this.read("/api/v1/projects/{key}/asks/waiting-count", { key });
   }
 
+  /** `GET /api/v2/projects/{key}/delivery`: the project's lead times and CI runs over the window
+   *  `from` to `to` (RFC 3339, `to` exclusive), each number as Dispatch's telemetry views compute
+   *  it. With no window Dispatch reads the last 7 days. A project the caller cannot see is 404
+   *  `PROJECT_NOT_FOUND`. */
+  getProjectDelivery(key: string, window?: { readonly from: string; readonly to: string }) {
+    return this.read(
+      "/api/v2/projects/{key}/delivery",
+      { key },
+      window === undefined ? {} : { from: window.from, to: window.to }
+    );
+  }
+
+  /** `GET /api/v2/projects/{key}/pipeline`: the project's CI runs, slowest and failing jobs and
+   *  lead times over the seven UTC days ending on `at`'s day (RFC 3339; now when absent), each
+   *  number as Dispatch's telemetry views compute it. A project the caller cannot see is 404
+   *  `PROJECT_NOT_FOUND`. */
+  getProjectPipeline(key: string, at?: string) {
+    return this.read("/api/v2/projects/{key}/pipeline", { key }, at === undefined ? {} : { at });
+  }
+
   /** `GET /api/v1/me/asks/by-session`: for each session that wrote an ask the Inbox lists, its
    *  asks waiting on the caller, its asks whose turn is the agent's and the keys of the issues
    *  its asks are on, ordered by session id, and no ask row: what the Agents page and a machine
@@ -3090,6 +3110,17 @@ export class DispatchApiClient {
    *  through, so the route table holds no route for what it answers. */
   githubRest(path: string, init: { readonly signal?: AbortSignal } = {}): Promise<Response> {
     return this.response(`/api/github/rest/${path.replace(/^\/+/, "")}`, init);
+  }
+
+  /** A read of one of Dispatch's event streams (`GET .../stream`): the response, its body the
+   *  caller's to read as `text/event-stream` (`readEventStream`), sent with the headers every read
+   *  carries and `lastEventId` as `Last-Event-ID` where given. A stream is quiet while nothing
+   *  changes, and Dispatch ends each one at its own bound, so no deadline holds it; `signal` ends
+   *  it. */
+  readStream(path: string, signal: AbortSignal, lastEventId?: string): Promise<Response> {
+    const headers: [string, string][] = [["Accept", "text/event-stream"]];
+    if (lastEventId !== undefined) headers.push(["Last-Event-ID", lastEventId]);
+    return this.response(path, { headers, signal }, null);
   }
 
   /** `GET /api/v1/credential-requests?approver=me`: every request the viewer may decide - the

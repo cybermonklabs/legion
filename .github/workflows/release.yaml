@@ -120,10 +120,11 @@ env:
     --patch-path tools/pinned/go-licenses/go.mod --patch-path tools/pinned/go-licenses/go.sum
     --patch-path .github/go-release-targets.json
     -- packages/daemon/ packages/daemon/internal/prompts/roles/
-    packages/envoy/awsbody/ packages/envoy/cicase/ packages/envoy/cievidence/ packages/envoy/commitid/
+    packages/envoy/awsbody/ packages/envoy/checknames/ packages/envoy/cicase/ packages/envoy/cievidence/ packages/envoy/commitid/
     packages/envoy/cipheraddr/ packages/envoy/cipherappops/ packages/envoy/cipherclient/ packages/envoy/consumernames/
     packages/envoy/consumernames/pgstore/
     packages/envoy/dispatchbody/ packages/envoy/fileerr/ packages/envoy/githubrate/ packages/envoy/httpoutage/
+    packages/envoy/githubrate/quotametrics/
     packages/envoy/internal/cipher/githubname/ packages/envoy/internal/cipher/oauthwire/
     packages/envoy/internal/cipher/proof/ packages/envoy/internal/cipher/record/ packages/envoy/internal/cipher/wire/
     packages/envoy/internal/cipherclient/
@@ -131,7 +132,7 @@ env:
     packages/envoy/internal/dispatch/bytelru/ packages/envoy/internal/dispatch/itemblocks/
     packages/envoy/internal/dispatch/memorybudget/ packages/envoy/internal/dispatch/model/ packages/envoy/internal/dispatch/pmdoc/
     packages/envoy/internal/dispatch/text/ packages/envoy/internal/dispatch/text/nuljson/ packages/envoy/internal/dpopproof/ packages/envoy/internal/fold/
-    packages/envoy/internal/googleidentity/ packages/envoy/internal/id/
+    packages/envoy/internal/googleidentity/ packages/envoy/internal/id/ packages/envoy/internal/metrics/
     packages/envoy/internal/nettimeout/ packages/envoy/internal/oauthrefusal/ packages/envoy/internal/oidc/ packages/envoy/internal/redact/
     packages/envoy/internal/redirects/ packages/envoy/internal/serverwait/
     packages/envoy/internal/weborigin/ packages/envoy/listenerwire/ packages/envoy/listenerwire/native/
@@ -182,17 +183,28 @@ jobs:
       packages: write
     with:
       release_sha: ${{ needs.tree_tested.outputs.release_sha }}
+    # A release Environment secret the call does not pass reads as empty in the publisher's jobs.
+    # why: .github/ci-notes/release.md#why-the-jobs-that-read-a-secret-run-on-the-release-environment
+    secrets:
+      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
 
   infra:
     needs: tree_tested
     if: always() && needs.tree_tested.result == 'success' && needs.tree_tested.outputs.release_sha != ''
     uses: ./.github/workflows/release-envoy-infra.yaml
+    # packages: write is for release-envoy-infra.yaml's nats_hub_publish, which pushes the nats-hub
+    # image to ghcr.io; a called workflow's job holds no scope its caller does not grant.
     permissions:
       attestations: write
       contents: write
       id-token: write
+      packages: write
     with:
       release_sha: ${{ needs.tree_tested.outputs.release_sha }}
+    # why: .github/ci-notes/release.md#why-the-jobs-that-read-a-secret-run-on-the-release-environment
+    secrets:
+      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
 
 
   legion_build:

@@ -1,6 +1,7 @@
 export * from "./actor-label";
 export * from "./agent-stream";
 export * from "./agent-stream-tools";
+export * from "./assignee-acceptance";
 export * from "./block-schema.generated";
 export * from "./check-results-words";
 export * from "./claim-holds";

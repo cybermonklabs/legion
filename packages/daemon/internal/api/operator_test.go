@@ -19,12 +19,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
@@ -183,8 +183,7 @@ func TestSpawnRefusesARequestItCannotName(t *testing.T) {
 		{"no tree", "tree is required", func(r *SpawnRequest) { r.Tree = "" }},
 		{"an issue that is not a key", `issue "legion-208" is not an issue key`, func(r *SpawnRequest) { r.Issue = "legion-208" }},
 		{"a tree that is not a key", `tree "208" is not an issue key`, func(r *SpawnRequest) { r.Tree = "208" }},
-		{"a role no agent holds", `role "controller" is not one of architect, planner, implementer, tester, reviewer, merger, or a role of this deployment`, func(r *SpawnRequest) { r.Role = "controller" }},
-		{"a role no setting defines", `role "checker" is not a spawnable role; deployment-defined roles: none`, func(r *SpawnRequest) { r.Role = "checker" }},
+		{"a role no agent holds", `role "controller" is not one the operator spawns (architect, planner, implementer, tester, reviewer, merger)`, func(r *SpawnRequest) { r.Role = "controller" }},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			body := spawnBody()
@@ -198,30 +197,24 @@ func TestSpawnRefusesARequestItCannotName(t *testing.T) {
 	}
 }
 
-// The route takes a name of the role grammar, and a launch of one that is neither Legion's nor a
-// role the deployment defines fails at each attempt after its claim row is written, so a mistyped
-// role is a 400 that names the roles the deployment has, and writes no claim and launches nothing.
-// "acceptance" is a role of a step in the deployment's table (plan.BuiltinRoles) and no claim's.
-// The controls are a role the deployment defines, which launches, and one of Legion's six, which
-// launches in a deployment that defines no role of its own.
-func TestSpawnRefusesARoleTheDeploymentDoesNotDefine(t *testing.T) {
+// The route spawns Legion's six roles alone, and a launch of any other name of the role grammar
+// fails at each attempt after its claim row is written, so such a name is a 400 that names the six,
+// and writes no claim and launches nothing. "acceptance" is a role of a step in the deployment's
+// table (plan.BuiltinRoles) and no claim's. The control is one of Legion's six, which launches.
+func TestSpawnRefusesARoleThatIsNoneOfLegionsSix(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		deployment plan.Deployment
-		role       claim.Role
-		refusal    string
+		name    string
+		role    claim.Role
+		refusal string
 	}{
-		{"a mistyped role of a deployment that defines the checker", checkerDeployment(), "chekcer",
-			`role "chekcer" is not a spawnable role; deployment-defined roles: checker`},
-		{"a role of a step that is no claim's", checkerDeployment(), "acceptance",
-			`role "acceptance" is not a spawnable role; deployment-defined roles: checker`},
-		{"the checker of a deployment that defines none", plan.Deployment{}, "checker",
-			`role "checker" is not a spawnable role; deployment-defined roles: none`},
-		{"the control: the checker of a deployment that defines it", checkerDeployment(), "checker", ""},
-		{"the control: Legion's tester", plan.Deployment{}, claim.RoleTester, ""},
+		{"a role of a step that is no claim's", "acceptance",
+			`role "acceptance" is not one the operator spawns (architect, planner, implementer, tester, reviewer, merger)`},
+		{"a role an issue's plan may define", "checker",
+			`role "checker" is not one the operator spawns (architect, planner, implementer, tester, reviewer, merger)`},
+		{"the control: Legion's tester", claim.RoleTester, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarnessIn(t, true, tc.deployment)
+			h := newHarnessDeps(t, true)
 			body := spawnBody()
 			body.Role = tc.role
 			noDraw := func(context.Context, pgx.Tx) error { return nil }
@@ -1915,7 +1908,7 @@ func TestForgetSessionRechecksItsSessionInsideTheMachine(t *testing.T) {
 	}
 	close(resumeForget)
 
-	wantRefusal(t, <-response, http.StatusConflict,
+	wantRefusal(t, testwait.Receive(t, "the forget-session answer", response), http.StatusConflict,
 		"forget-session refused: legion-legion-legion-208-architect records session ses_replacement; pass --session ses_replacement to start fresh")
 	if got := h.stored(architectToken); got.State != supervise.StateSuspended || got.Session != "ses_replacement" || got.SessionFile != "/sessions/ses_replacement.jsonl" {
 		t.Fatalf("paused forget changed the replacement claim to %+v", got)
@@ -1961,7 +1954,7 @@ func TestForgetSessionRefusesDaemonStopAfterPreflight(t *testing.T) {
 	beginStop()
 	close(resumeForget)
 
-	wantRefusal(t, <-response, http.StatusServiceUnavailable, "forget-session refused: the daemon is stopping; ask again once it is back")
+	wantRefusal(t, testwait.Receive(t, "the forget-session answer", response), http.StatusServiceUnavailable, "forget-session refused: the daemon is stopping; ask again once it is back")
 	if got := h.stored(architectToken); got.State != supervise.StateSuspended || got.Session != "ses_architect" || got.SessionFile != "/sessions/ses_architect.jsonl" {
 		t.Fatalf("stopped forget changed the claim to %+v", got)
 	}

@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -20,8 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -109,13 +108,8 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !claim.IsRole(req.Role) {
-		s.refuse(w, r, http.StatusBadRequest, fmt.Sprintf("role %q is not one of %s", req.Role, roleList()))
-		return
-	}
-	if !claim.IsBuiltin(req.Role) && !s.spawnableDeploymentRole(string(req.Role)) {
-		s.refuse(w, r, http.StatusBadRequest, fmt.Sprintf("role %q is not a spawnable role; deployment-defined roles: %s",
-			req.Role, s.deploymentRoleNames()))
+	if !claim.IsBuiltin(req.Role) {
+		s.refuse(w, r, http.StatusBadRequest, fmt.Sprintf("role %q is not one the operator spawns (%s)", req.Role, runtime.JoinRoles(claim.Roles)))
 		return
 	}
 	token, err := s.workerToken(r.Context(), req.Issue, req.Role, req.PlanTask)
@@ -222,28 +216,6 @@ func waitsForPodRound(m *supervise.Machine, err error) bool {
 	return pod != nil && errors.Is(err, runtime.ErrAwaitingPodRound)
 }
 
-// spawnableDeploymentRole says whether role is a role of the deployment the operator may start: one
-// the deployment's settings define that runs as the phase step and is none of Legion's six. The
-// plan's built-in steps, including owner acceptance, are not deployment roles.
-func (s *server) spawnableDeploymentRole(role string) bool {
-	return plan.RunsAs(role) == phase.Step && !claim.IsBuiltin(claim.Role(role)) && s.deployment.Defines(role)
-}
-
-// deploymentRoleNames lists the spawnable roles configured in addition to Legion's six.
-func (s *server) deploymentRoleNames() string {
-	var names []string
-	for role := range s.deployment.Roles {
-		if s.spawnableDeploymentRole(role) {
-			names = append(names, role)
-		}
-	}
-	if len(names) == 0 {
-		return "none"
-	}
-	sort.Strings(names)
-	return strings.Join(names, ", ")
-}
-
 // drawExperiments draws the tree-unit experiments the project declares for tree, for the open
 // that creates the tree's lifecycle row to run in its own transaction
 // (store.Store.OpenOperatorTreeLifecycle, experiment.DrawAndRecord): one answer per experiment,
@@ -254,7 +226,7 @@ func (s *server) deploymentRoleNames() string {
 // nothing is refused and no record is invented.
 func (s *server) drawExperiments(tree string) func(ctx context.Context, tx pgx.Tx) error {
 	return func(ctx context.Context, tx pgx.Tx) error {
-		return experiment.DrawAndRecord(ctx, tx, s.records, tree, s.experiments, config.ExperimentTree, s.source, s.now())
+		return experiment.DrawAndRecord(ctx, tx, s.records, tree, s.experiments, config.ExperimentTree, s.source, s.now(), time.Time{})
 	}
 }
 

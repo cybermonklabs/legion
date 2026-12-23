@@ -21,6 +21,9 @@ import {
 import { watchRequest } from "./agent-stream-harness"
 import { waitFor } from "./channel-session-harness"
 import { codexSession, ROW_TIMEOUT_MS, startReopenServer } from "./reopen-server"
+import { rowReleases } from "./row-release"
+
+const releases = rowReleases()
 
 /** A Codex thread id, in the shape Codex gives one. */
 const SESSION = "019a0f3c-5b1e-7d2a-9c4f-0b1d2e3f4a5c"
@@ -84,31 +87,28 @@ test(
         if (record === undefined) throw new Error("the session record was not written")
         await writeCodexSessionRecord(file, { ...record, transcript_path: rollout })
       },
+      releases,
     })
     const { broker } = run
-    try {
-      const control = agentStreamControlSubject(SESSION)
-      await waitFor(
-        async () => broker.subscribed.includes(control),
-        "the live view's control subject",
-        run.state,
-      )
-      broker.deliver(control, JSON.stringify(watchRequest))
-      let subagents: readonly AgentStreamSubagent[] | undefined
-      await waitFor(
-        async () => {
-          subagents = lastSubagents(broker.published)
-          return subagents !== undefined && subagents.length > 0
-        },
-        "the subagents frame",
-        run.state,
-      )
-      expect(subagents?.map(({ id, state }) => ({ id, state }))).toEqual([
-        { id: CHILD, state: "pending" },
-      ])
-    } finally {
-      await run.stop()
-    }
+    const control = agentStreamControlSubject(SESSION)
+    await waitFor(
+      async () => broker.subscribed.includes(control),
+      "the live view's control subject",
+      run.state,
+    )
+    broker.deliver(control, JSON.stringify(watchRequest))
+    let subagents: readonly AgentStreamSubagent[] | undefined
+    await waitFor(
+      async () => {
+        subagents = lastSubagents(broker.published)
+        return subagents !== undefined && subagents.length > 0
+      },
+      "the subagents frame",
+      run.state,
+    )
+    expect(subagents?.map(({ id, state }) => ({ id, state }))).toEqual([
+      { id: CHILD, state: "pending" },
+    ])
   },
   ROW_TIMEOUT_MS,
 )

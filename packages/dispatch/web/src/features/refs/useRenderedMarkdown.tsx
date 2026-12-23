@@ -28,9 +28,9 @@ import { drawGitHubSnippets } from "./github-snippets";
 import { releaseHeldImages, useHeldMarkdown } from "./held-markdown";
 import { TextAskCard } from "./markdown-cards";
 import {
+  type AnswerSlot,
   type MarkdownEngine,
   type MarkdownRendering,
-  type ParseDraft,
   type RawHtml,
   renderWithEngine,
   type SoftBreaks,
@@ -768,7 +768,7 @@ export function useRenderedMarkdown(
   const renders = useRef(0);
   const readyRender = useRef(0);
   const replacingPaint = useRef<(() => void) | undefined>(undefined);
-  const parseDraft = useRef<ParseDraft>({});
+  const answerSlot = useRef<AnswerSlot>({});
   /** A running preserving paint and the latest ready answer, if one arrived while it ran. */
   const preservingPaint = useRef<PreservingPaintRunner | undefined>(undefined);
   const drawing = useRef<(() => void) | undefined>(undefined);
@@ -1096,7 +1096,7 @@ export function useRenderedMarkdown(
       // before it pauses, so this element is still given that answer after it has asked for a
       // newer frame, and of its frames' answers the cache keeps only the last to land
       // (`markdown-engine.ts`).
-      { draft: parseDraft.current, keepAPostedParse: true }
+      { keepAPostedParse: true, slot: answerSlot.current }
     );
     return cancelRender;
   }, [

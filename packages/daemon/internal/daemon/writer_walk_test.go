@@ -163,7 +163,11 @@ func walkLockSites(module string) ([]lockSite, []string, error) {
 				if _, take := barrierCalls[callee]; take && !strings.HasPrefix(callee, "treelock.") {
 					return true
 				}
-				if !lifecycleTakes[callee] && !strings.HasPrefix(callee, "treelock.") {
+				// Only a take is refused in a plain transaction's closure: a treelock call that takes no
+				// lock and marks no record (a read's guard, treelock.ProjectRead, or a scope's constructor)
+				// may sit there, as internal/record's fence test puts a read's guard on the context the
+				// read runs under.
+				if _, take := barrierCalls[callee]; !take && !lifecycleTakes[callee] {
 					return true
 				}
 				if opener := plainOpener(stack); opener != "" {
@@ -219,7 +223,7 @@ func formatNode(out *bytes.Buffer, fset *token.FileSet, node ast.Node) error {
 // end and re-hold, and the finish of a refused no-reader notice), and the workflow core's runner
 // and its lock of the composition.
 var wantLockSites = []string{
-	"internal/corerun/apply.go Runner.Apply store.TransactScoped(treelock.Exclusive())",
+	"internal/corerun/apply.go Runner.ApplyJudged store.TransactScoped(treelock.Exclusive())",
 	"internal/corerun/apply.go Runner.DeliverPoint store.TransactScoped(treelock.Exclusive())",
 	"internal/corerun/workflowcore/composed.go composedCore.LockComposition treelock.Ensure(treelock.Ensure)",
 	"internal/api/pod_release.go server.confirmPodRelease store.TransactScoped(treelock.Exclusive())",
@@ -254,6 +258,7 @@ var wantLockSites = []string{
 	"internal/store/idle.go Store.ReleaseIdleIssue TransactScoped(treelock.Exclusive())",
 	"internal/store/idle.go Store.declinePodDelete TransactScoped(treelock.Exclusive())",
 	"internal/store/idle.go releaseIdleIssueTx treelock.Ensure(treelock.Ensure)",
+	"internal/store/issue_release.go NoteConfirmedIssueReleaseTx treelock.Ensure(treelock.Ensure)",
 	"internal/store/issue_release.go Store.issueRelease TransactScoped(treelock.Exclusive())",
 	"internal/store/issue_suspend.go Store.IssueSuspension TransactScoped(treelock.Exclusive())",
 	"internal/store/pause.go Store.Pause TransactScoped(treelock.Exclusive())",

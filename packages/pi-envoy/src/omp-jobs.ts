@@ -13,6 +13,7 @@ import type {
   AgentWorkOwned,
   AgentWorkResult,
 } from "@legion/pi-shared/agent-work";
+import { readOnce } from "@legion/pi-shared/read-once";
 import type { OmpLiveCut } from "./omp-live-ended";
 import { fields, text } from "./omp-tool-kinds";
 import {
@@ -69,12 +70,19 @@ export function snapshotChild(job: Record<string, unknown>): string | undefined 
   return text(job.agentId) ?? text(job.agentUrlId) ?? text(job.jobId) ?? text(job.id);
 }
 
+/** The jobs an `async-result` message reports, read once per process for every reader: its
+ *  details hold the background jobs' output, which each read parses whole. */
+const reportedJobs = readOnce((record: object) => {
+  const jobs = fields(fields(record)?.details)?.jobs;
+  return Array.isArray(jobs) ? jobs : undefined;
+});
+
 /** The children the `async-result` message `record` reports the end of, by the id the session's
  *  work keeps each under, in its order; none for any other record. */
 export function asyncResultChildren(record: Record<string, unknown>): string[] {
   if (record.customType !== ASYNC_RESULT) return [];
-  const jobs = fields(record.details)?.jobs;
-  if (!Array.isArray(jobs)) return [];
+  const jobs = reportedJobs(record);
+  if (jobs === undefined) return [];
   return jobs.flatMap((item) => {
     const job = fields(item);
     const id = job === undefined ? undefined : snapshotChild(job);
@@ -164,7 +172,7 @@ export function jobRecord(raw: unknown): JobRecord | undefined {
     return { at: Number.isFinite(recordedAt) ? recordedAt : entryTime(raw), kind: "exit" };
   }
   if (entry?.type === "custom_message" && entry.customType === ASYNC_RESULT) {
-    return { at: entryTime(raw), jobs: fields(entry.details)?.jobs, kind: "jobs" };
+    return { at: entryTime(raw), jobs: reportedJobs(entry), kind: "jobs" };
   }
   const result = entry?.type === "message" ? callResult(entry.message) : undefined;
   return result === undefined ? undefined : resultRecord(result);

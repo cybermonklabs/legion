@@ -17,7 +17,7 @@ import {
 import { AgentWork, type AgentWorkResult } from "@legion/pi-shared/agent-work";
 import { ForgottenChildren } from "@legion/pi-shared/forgotten-children";
 import type { HostSessionStorage } from "@legion/pi-shared/pi-types";
-import { OmpCallRecords } from "./omp-call-records";
+import { OmpCallRecords, type ReplyIndex } from "./omp-call-records";
 import { activityOf, childTitle, recentKey } from "./omp-child-cards";
 import { imageIn, messageImages } from "./omp-images";
 import {
@@ -253,6 +253,12 @@ export class OmpAgentStreamTools {
     },
     result: (message, content) => this.#describeResult(message, content),
   };
+
+  /** The index of each reply's call entries, which the projection walk of the session's branch
+   *  fills (`transcriptMessageStream`), and a restore begins again. */
+  get replies(): ReplyIndex {
+    return this.#calls.replies;
+  }
 
   /**
    * Reads `branch` again from its start: the call starts of its live part (from `liveStart`, the

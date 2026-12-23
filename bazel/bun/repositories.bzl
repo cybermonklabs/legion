@@ -94,14 +94,13 @@ bun_toolchain = repository_rule(
     doc = "The Bun binary for the host, at .bun-version's release and its .github/ci-tools.yaml digest.",
 )
 
-def _copy(rctx, base, path):
-    """Copies a file under base into the repository, byte for byte, and watches it."""
-    rctx.file(path, rctx.read(base.get_child(path)), executable = False, legacy_utf8 = False)
+def _copy(rctx, base, path, prefix):
+    rctx.file(prefix + path, rctx.read(base.get_child(path)), executable = False, legacy_utf8 = False)
 
-def _bun_install_impl(rctx):
-    # The manifest's own directory: the workspace's root, or a project of its own below it.
-    base = rctx.path(rctx.attr.package_json).dirname
-    manifest = json.decode(rctx.read(rctx.attr.package_json))
+def copy_bun_install_inputs(rctx, package_json, prefix = ""):
+    """Copy the install's manifests, lockfile, file dependencies and patches."""
+    base = rctx.path(package_json).dirname
+    manifest = json.decode(rctx.read(package_json))
     inputs = ["bun.lock", "package.json"]
     workspaces = manifest.get("workspaces", [])
     for workspace in workspaces:
@@ -112,14 +111,18 @@ def _bun_install_impl(rctx):
                 if spec.startswith("file:"):
                     inputs.append(_normalize(workspace + "/" + spec[len("file:"):]))
     for path in inputs:
-        _copy(rctx, base, path)
+        _copy(rctx, base, path, prefix)
     # A project without patches/ names none in its package.json, which is watched: adding one
     # changes that file, and the install runs again.
     patches = base.get_child("patches")
     if patches.exists:
         rctx.watch_tree(patches)
         for patch in patches.readdir():
-            _copy(rctx, base, "patches/" + patch.basename)
+            _copy(rctx, base, "patches/" + patch.basename, prefix)
+    return workspaces
+
+def _bun_install_impl(rctx):
+    workspaces = copy_bun_install_inputs(rctx, rctx.attr.package_json)
 
     # Bun's install cache lives in this repository's own directory and goes with the install:
     # no path outside Bazel holds a byte of it.

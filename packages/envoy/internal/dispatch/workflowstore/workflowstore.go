@@ -212,6 +212,8 @@ var (
 // the node (workflow_nodes.made_by): a legion-daemon session for a run the daemon recorded, and a
 // person, with the session it acted through, for an acceptance the assignee recorded
 // (PutOwnAcceptance).
+// MadeAt is the first write's time (workflow_nodes.made_at); a retry does not move it.
+// The counted IssuesSteps read leaves MadeAt zero.
 type Step struct {
 	ID, Issue, Project, Task, Kind, Role, Type, Agent, Session, Model, SetModel, Profile, Result, Report string
 	StartCommit, EndCommit, FixCheck                                                                     string
@@ -223,14 +225,8 @@ type Step struct {
 	PullRequest                                                                                          *StepPullRequest
 	Answers                                                                                              *[]StepAnswer
 	StartedAt, EndedAt                                                                                   *time.Time
+	MadeAt                                                                                               time.Time
 	MadeBy                                                                                               model.Actor
-}
-
-// MadeBySession says whether the session named made the run: its write made the node, which the
-// row's made_by names. The caller names the session, so this package needs no spelling of the
-// Legion daemon's own (api's legionDaemonSessionOf).
-func (step Step) MadeBySession(session string) bool {
-	return session != "" && step.MadeBy.Kind == "session" && step.MadeBy.ID == session
 }
 
 // StepAnswer is one model that answered a run's agent, with its count of calls, 1 or more. Its
@@ -261,7 +257,8 @@ type StepExperiment struct {
 // StepPullRequest is the pull request a run worked on: its repository, owner/name as GitHub names
 // it, and its number. They are one value, so a run never holds or is written a repository without
 // its number, nor a number without its repository. A write's Repo "" or Number 0 states none of
-// that half, which the write refuses.
+// that half, which the write refuses. The Legion daemon names the pull request the run worked on
+// from its step record.
 type StepPullRequest struct {
 	Repo   string
 	Number int

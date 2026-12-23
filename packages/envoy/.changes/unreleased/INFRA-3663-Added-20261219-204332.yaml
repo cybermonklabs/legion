@@ -7,17 +7,20 @@ body: |-
   action). A status's copy is published only when the merge window's App (`ENVOY_MERGE_WINDOW_APP_ID`)
   delivered it through its webhook; the start line of `ENVOY_GITHUB_CI_COPIES=on` names that App as
   `status_app_id`, or says no status is copied while it is unset.
-  A body past the hub's maximum payload is published as a marker
-  that names the delivery, its object and, for a status, its context. A check run or check suite is
-  recorded in the CI record first, and the delivery is answered 503 when its copy is not stored.
+  A body past the hub's maximum payload is published as a marker that names the delivery, its
+  object and, for a status, its context. The broker expires both representations after 12 hours.
+  The listener then publishes a body-free receipt on `notifications.github.<owner>.<repo>.ci.receipt`
+  with a 24-hour lifetime. A check run or check suite is recorded in the CI record first.
+  The delivery is answered 503 if the stream does not acknowledge the copy and its receipt.
   A copy's `github published` line names the delivery's `object_id` and `change_key` beside the
   App's `target_id`; a `workflow_job`'s identity is its job id and its status and conclusion.
   Every other envelope of the delivery is published as before, and so is the CI lane while
   `ENVOY_CI_LANE` is on. Dispatch's delivery intake filters for webhook and settlement kinds
   (consumer generation 3), and Dispatch's NATS grant allows creating that durable with no filter
-  in its subject. The daemon, the retention durable and sessions on a GitHub wildcard still
-  receive cipher's Event Streams subjects. A session receives a CI copy or marker only through a
-  GitHub topic that names the `ci` kind, such as `notifications.github.<owner>.<repo>.ci.>`.
+  in its subject. The daemon explicitly follows `stream.>` for each repository it reads; the
+  retention durable also keeps Event Streams. A session receives Event Streams or raw CI copies
+  only by naming the corresponding kind, for example `notifications.github.<owner>.<repo>.stream.>`
+  or `notifications.github.<owner>.<repo>.ci.>`.
   An edge session must also hold the repository through one of its projects.
 
   Dispatch at this release creates its delivery durable `delivery-events` with several filter

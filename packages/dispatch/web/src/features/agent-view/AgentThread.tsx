@@ -944,7 +944,7 @@ export function AgentThread({
   // renders a fresh node once a reset clears the error it was holding, and the hook binds its
   // listener and its observers to whichever node it is given.
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
-  const [floorSpacer, setFloorSpacer] = useState<HTMLDivElement | null>(null);
+  const floorSpacer = useRef<HTMLDivElement>(null);
   const follow = useLiveFollow({
     contentIds,
     earlierIds,
@@ -1207,7 +1207,7 @@ export function AgentThread({
                 <div
                   aria-hidden="true"
                   className="pointer-events-none invisible absolute top-0 left-0 h-[calc(100%_+_var(--live-scroll-floor))] w-px"
-                  ref={setFloorSpacer}
+                  ref={floorSpacer}
                 />
               </ThreadPrimitive.Viewport>
               {follow.atEnd || reading ? null : (

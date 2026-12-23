@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -469,16 +468,15 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		refused(t, h.complete(completionOf(t, planner, "plan", "", 1)), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
 	})
 
-	// The workflow holds the issue on the fact that its tester's claim failed, and held is a phase
-	// no role works (record.Issue.RunWorkerAt names none). The claim asked with is that tester's: the
-	// harness applies the fact and does not fail the claim, so the answer is read through the
-	// record's hold alone (a failed claim is answered nothing before the record is read,
+	// heldByFailure seeds a stored failure hold without failing the tester's claim. No role works
+	// a held phase (record.Issue.RunWorkerAt names none), so the hold alone decides what the tester
+	// is owed (a failed claim is answered nothing before the record is read,
 	// TestClaimOwedIsNothingOnceTheDaemonHasFailedTheClaim).
 	t.Run("a phase no role works", func(t *testing.T) {
-		h, engine, _ := newEntryHarness(t)
+		h, _, _ := newEntryHarness(t)
 		owedIssue(t, h)
 		_, tester := implemented(t, h)
-		applyEntryFact(t, h, engine, "tester-failed", intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleTester, Reason: "the process died"})
+		heldByFailure(t, h, "LEGION-208", phase.Testing)
 		assertIssuePhase(t, h, phase.Held)
 		tester.owesNothing(t)
 		refused(t, h.complete(completionOf(t, tester, "test", headSHA, 1)), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
@@ -839,7 +837,7 @@ var checkerAtStep = []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kin
 
 // At step the role that works the issue is the role of its running step, which the issue names
 // (record.Issue.RunningAt), not the phase: the claim of that role, serving the issue's run, owes the
-// step, and the claim of another role of the deployment, or of one of Legion's own, serving the
+// step, and the claim of another role of the issue's plan, or of one of Legion's own, serving the
 // same run, owes nothing there. The fault is a rule that reads the phase alone, which names no
 // role at step, so the running step's own claim would owe nothing.
 func TestClaimOwedAtAStepIsTheRunningStepsRoles(t *testing.T) {
@@ -878,18 +876,16 @@ func TestClaimOwedAtAStepIsNothingWhileAMergeForwardHoldsTheStepsRole(t *testing
 }
 
 // POST /legion/v1/claims/owed at a step, through the server and the store: the route takes a
-// role the deployment defines as a phase worker (isPhaseWorker), and reads the role of the running
-// step from the issue's plan rows (record.Issue.Running). In `implementer checker` at step 2, the
-// checker's claim owes its step's work, and the claim of the critic, another role of the
-// deployment, owes nothing; each is named the architect that owns it, as every phase worker on a
-// recorded issue is. A gate that took Legion's six alone would answer both with nothing at all,
-// no architect named, and a rule that read the phase alone would owe the checker nothing.
+// role the plan defines as a phase worker (isPhaseWorker), and reads the role of the running step
+// from the issue's plan rows (record.Issue.Running). In `implementer checker` at step 2, the
+// checker's claim owes its step's work, and the claim of the critic, another role of the plan,
+// owes nothing; each is named the architect that owns it, as every phase worker on a recorded
+// issue is. A gate that took Legion's six alone would answer both with nothing at all, no
+// architect named, and a rule that read the phase alone would owe the checker nothing.
 func TestTheOwedRouteAtAStepOwesTheRunningStepsRoleItsWork(t *testing.T) {
 	const key = "LEGION-208"
-	deployment := checkerDeployment()
-	deployment.Roles["critic"] = plan.RoleDef{Name: "critic", Type: plan.TypeReview}
 	h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Deployment: deployment})
+		Steps: config.DesignGateRootIssues.Steps()})
 	seedCheckerStep(t, h, key)
 	seedIssueAt(t, h, key, phase.Step)
 	seedEntry(t, h, key, "checker", 1)

@@ -1,7 +1,7 @@
 import { createContext, type RefObject, useContext, useLayoutEffect } from "react";
 
 import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
-import { HELD_LAYOUT_ATTRIBUTE } from "./live-line";
+import { HELD_LAYOUT_ATTRIBUTE } from "./readers-line";
 import { ReasoningThread } from "./reasoning-body";
 
 /**

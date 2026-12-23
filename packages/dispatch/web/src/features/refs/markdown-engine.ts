@@ -173,7 +173,7 @@ const PARSE_TIME_LIMIT_MS = 10_000;
  *  the agent live view's reasoning parts, which it draws again each time the reader comes back
  *  near them (`ReasoningBody`): the bodies of its band of nine screens, about 18 parts over the
  *  worker's threshold at a desktop pane's width, and one answer for the streaming turn growing
- *  among them, however many of its frames the worker parses (`ParseDraft`). */
+ *  among them, however many of its frames the worker parses (`AnswerSlot`). */
 const ANSWER_LIMIT = 32;
 
 /**
@@ -212,14 +212,15 @@ export function parsesInTheWorker(markdown: string): boolean {
 export type ParseWorkerFactory = () => Worker;
 
 /**
- * One element's place in the answer cache, which a caller that hands one element text after
- * text passes with each of its renders (`RenderWithEngineOptions.draft`), and which only the
- * engine reads and writes. A turn streaming into the live view is such an element: each answer
- * it is given, a stale frame's (`keepAPostedParse`) as much as the newest, stands for a frame it
- * soon moves on from, so each takes the place of the one before, and a stream the worker parses
- * many frames of pushes no other body's answer out.
+ * One element's one place in the answer cache (`RenderWithEngineOptions.slot`), which only the
+ * engine reads and writes: each answer the element's own ask puts in the cache takes the place of
+ * the one it put there before. `useRenderedMarkdown` gives every element it draws one, so a turn
+ * streaming into the live view, whose every answer, a stale frame's (`keepAPostedParse`) as much
+ * as the newest, stands for a frame it soon moves on from, pushes no other body's answer out,
+ * however many of its frames the worker parses. An element shown a text it showed before, rather
+ * than one more frame of a stream, may parse it again; a finished body keeps the answer it holds.
  */
-export interface ParseDraft {
+export interface AnswerSlot {
   /** The key of the answer this element's own ask last put in the cache. */
   held?: string;
 }
@@ -239,8 +240,8 @@ interface SentBody extends WorkerJob {
   /** Its entry in the answer cache, and its place in the queue: the soft-break policy, the
    *  raw-HTML policy and the source. */
   readonly key: string;
-  /** The element that asked for it, where its caller names one. */
-  readonly draft: ParseDraft | undefined;
+  /** The slot of the element that asked for it, where its caller names one. */
+  readonly slot: AnswerSlot | undefined;
   readonly markdown: string;
   readonly rawHtml: RawHtml;
   readonly softBreaks: SoftBreaks;
@@ -252,12 +253,12 @@ let deadlineMs = PARSE_TIME_LIMIT_MS;
 const answers = new Map<string, ParsedAnswer>();
 
 /** Keeps `answer` as `body`'s, in place of the answer the element that asked for it put in
- *  before (`ParseDraft`). */
+ *  before (`AnswerSlot`). */
 function remember(body: SentBody, answer: ParsedAnswer): void {
-  const { draft, key } = body;
-  if (draft !== undefined) {
-    if (draft.held !== undefined) answers.delete(draft.held);
-    draft.held = key;
+  const { key, slot } = body;
+  if (slot !== undefined) {
+    if (slot.held !== undefined) answers.delete(slot.held);
+    slot.held = key;
   }
   rememberUpTo(answers, ANSWER_LIMIT, key, answer);
 }
@@ -387,10 +388,10 @@ export interface RenderWithEngineOptions {
    *  on from would read as the wrong one - and off is the default: a cancelled render runs no
    *  more. */
   readonly keepAPostedParse?: boolean;
-  /** The element asking, the same object on each of its renders: of the answers to the texts it
-   *  asks for, the cache keeps only the one that landed last (`ParseDraft`). Without it every
-   *  answer is kept. */
-  readonly draft?: ParseDraft;
+  /** The asking element's place in the cache, the same object on each of its renders: of the
+   *  answers to the texts it asks for, the cache keeps only the one that landed last
+   *  (`AnswerSlot`). Without it every answer is kept. */
+  readonly slot?: AnswerSlot;
 }
 
 /** Renders a body with a loaded engine: the server's tree drawn for a stored text; otherwise
@@ -403,7 +404,7 @@ function renderLoaded(
   softBreaks: SoftBreaks,
   rawHtml: RawHtml,
   render: (rendering: MarkdownRendering) => void,
-  { draft, keepAPostedParse = false }: RenderWithEngineOptions
+  { keepAPostedParse = false, slot }: RenderWithEngineOptions
 ): () => void {
   if (tree !== undefined) {
     // A stored text is drawn from the tree the server read it into, however long it is: there
@@ -446,7 +447,7 @@ function renderLoaded(
   render({ engine, openMermaidFence: undefined, parsed: undefined, pending: true });
   return parseQueue.wait(
     key,
-    () => ({ draft, engine, key, markdown, rawHtml, softBreaks }),
+    () => ({ engine, key, markdown, rawHtml, slot, softBreaks }),
     ({ openMermaidFence, parsed }) => {
       render({ engine, openMermaidFence, parsed, pending: false });
     },

@@ -32,7 +32,6 @@ export type NativePiProviderProof = {
   addedTools: string[];
 };
 
-// The measured host fixture uses these five Responses events, with no tool calls.
 function modelReply(turn: number, reply: string): Response {
   const item = {
     id: `msg_${turn}`,
@@ -157,7 +156,6 @@ export async function nativePiAppendixScenario(
   await Promise.all([cwd, tmp, sessions, agent].map((path) => mkdir(path, { recursive: true })));
   let requests = 0;
   let provider: NativePiProviderProof | undefined;
-  // This credential is valid only for this run's loopback provider.
   const apiKey = crypto.randomUUID();
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -275,7 +273,6 @@ export async function nativePiAppendixScenario(
       throw new Error("The native Pi journal lacks the priming session ID or exact reply");
     }
 
-    // A named Oh My Pi profile reads Envoy configuration from its agent directory.
     await writeFile(join(agent, "envoy.json"), await readFile(envoyConfig, { signal }), {
       mode: 0o600,
     });
@@ -321,7 +318,6 @@ export async function nativePiAppendixScenario(
         throw new Error("Pi RPC did not resume the primed native journal");
       }
       await view.open(id);
-      // The runtime answers replay on the same control subject that arms live delivery.
       await waitFor(
         "the browser's watch on the primed Pi reply",
         async () =>
@@ -499,7 +495,6 @@ export async function nativePiAppendixScenario(
     }
   } finally {
     await server.stop(true);
-    // Keep evidence, but not the copy of the stack's agent token.
     await rm(home, { recursive: true, force: true });
   }
 }

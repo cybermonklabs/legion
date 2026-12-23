@@ -64,7 +64,19 @@ notifications.github.<owner>.<repo>.workflow.<file>.<action>  a workflow run wit
 notifications.github.<owner>.<repo>.default_branch.workflow.<file>.<action>.<event>  the same run, when it ran on the default branch
 notifications.github.<owner>.<repo>.job.<run_id>.completed    a finished Actions job on the default branch, of a run with no pull request
 notifications.github.<owner>.<repo>.ci.<event>.<action>       a CI delivery whole, GitHub's body as its payload
+notifications.github.<owner>.<repo>.stream.<n>.<type>         a watched pull request's GitHub Event Streams event (cipher's)
 ```
+
+An agent session receives `ci` and `stream` topics only when its subscription names that kind.
+For example, `notifications.github.<owner>.<repo>.>` takes repository events other than those two
+kinds. To follow one, use `notifications.github.<owner>.<repo>.ci.>` or `….stream.>`. A wildcard
+in the owner or repository position does not replace the kind name. The Legion daemon names
+`stream.>` for each repository it reads; Dispatch's intake excludes both kinds.
+
+With `ENVOY_GITHUB_BODIES=on`, each event of a non-CI kind also carries GitHub's own body
+(`github_event`, `github_body`), or, for a body too large for one message, a marker
+(`github_body_omitted`) that names the delivery's object and keeps the capped `payload`. Unset, the
+events are as before; a reader of the body falls back to `payload` for an event without one.
 
 With `ENVOY_GITHUB_CI_COPIES=on`, the listener also publishes each CI delivery whole on its `ci`
 subject: `workflow_job`, `workflow_run`, `check_run`, `check_suite`, `merge_group`, `status`
@@ -76,6 +88,10 @@ copies. A session following `notifications.github.<owner>.<repo>.>` does not rec
 `notifications.github.<owner>.<repo>.ci.>` to follow them.
 The copy's `source_event_id` is GitHub's delivery GUID and its deduplication key is
 `github-ci.<GUID>`. A normalized envelope of the same delivery uses `github.<GUID>`.
+
+The GitHub push payload's optional `forced` field carries the strings `"true"` or `"false"`,
+from GitHub's Boolean flag.
+A push from an older listener can omit it.
 
 The pull-request (`kind: "pr"`) payload carries `draft` as `"true"` or `"false"`.
 `stack_read: "true"` means the listener read stack membership: a stack supplies
@@ -1611,8 +1627,8 @@ set may name an older one, so `up` builds its image from the checkout, on the pi
 move it in `.env` (`NATS_PORT`, `NATS_MONITOR_PORT`, `ENVOY_LISTENER_PORT`) and use that port
 wherever a command or the `envoy.json` below names the default.
 
-The file pins nats-server 2.15.4 by digest: the release Envoy's own tests run their embedded server
-on and the clustered hub runs, and the one an earlier file's store was measured to open on (below). It needs a 2.15 release
+The file pins nats-server 2.15.4 by digest: the upstream release of the version Envoy's go.mod
+requires, and the one an earlier file's store was measured to open on (below). It needs a 2.15 release
 because the consumer cap the listener sets replaces a limit only 2.15 and later apply: from 2.15 a
 stream that sets no cap is capped by the server at its own default of 1000, where an older server
 leaves such a stream with no limit at all and the listener leaves it as it is. What an older server

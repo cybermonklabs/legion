@@ -14,7 +14,7 @@ type MaterializeHistoryMessage<M, Body> = (message: M) => Promise<Body>;
 
 export interface AgentStreamHistoryRead<M, Body = M> {
   /** Host messages or index entries supplying just the metadata needed to select a page. */
-  readonly messages: Iterable<M>;
+  readonly messages: readonly M[];
   readonly dispatchMessageIdOf?: (message: Body) => string | undefined;
   /** The place a host that places its rows itself gave a message (`AgentStreamPosition`), as it
    *  gives a live one: the walk counts the message there rather than placing it again, and
@@ -468,6 +468,93 @@ export function selectHistoryPage<T extends OrderedHistoryEntry>(
     if (keepNewestHistoryEntry(candidates, entry)) more = true;
   }
   return found ? { candidates, more } : undefined;
+}
+
+/** A row of a transcript a page index holds (`TranscriptRows`): its slot, the place its first
+ *  record took, and where the source's array holds its last record, which a page reads when it
+ *  draws the row, since a source can replace a record in place with the row's newer words. */
+export interface TranscriptRow extends OrderedHistoryEntry {
+  at: number;
+  position: number;
+}
+
+/** The first of `rows`, which stand in place order, at or after `position`. */
+function firstAtOrAfter(
+  rows: readonly OrderedHistoryEntry[],
+  position: OrderedHistoryEntry | HistoryPosition
+): number {
+  let low = 0;
+  let high = rows.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    const row = rows[mid];
+    if (row !== undefined && compareHistory(row, position) < 0) low = mid + 1;
+    else high = mid;
+  }
+  return low;
+}
+
+/** The rows of a transcript, each slot once, in place order, from one walk of an array of
+ *  messages a source handed, and the rows of them a page reads (`page`). */
+export class TranscriptRows {
+  readonly #rows: TranscriptRow[] = [];
+  readonly #bySlot = new Map<string, TranscriptRow>();
+  /** Whether `#rows` holds a row out of place order, which a page sorts before it reads them. */
+  #unsorted = false;
+
+  /** Keeps the record of slot `key` at `position` of the array, placed at `at`. A slot already
+   *  held keeps the place its first record took, and reads its last record. */
+  add(key: string, at: number, position: number): void {
+    const held = this.#bySlot.get(key);
+    if (held !== undefined) {
+      held.position = position;
+      return;
+    }
+    const row: TranscriptRow = { at, key, position };
+    const last = this.#rows.at(-1);
+    if (last !== undefined && compareHistory(last, row) > 0) this.#unsorted = true;
+    this.#rows.push(row);
+    this.#bySlot.set(key, row);
+  }
+
+  /** Moves slot `key`'s row, where one is held, to `at`. */
+  move(key: string, at: number): void {
+    const row = this.#bySlot.get(key);
+    if (row === undefined || row.at === at) return;
+    if (this.#unsorted) {
+      row.at = at;
+      return;
+    }
+    this.#rows.splice(firstAtOrAfter(this.#rows, row), 1);
+    row.at = at;
+    this.#rows.splice(firstAtOrAfter(this.#rows, row), 0, row);
+  }
+
+  row(key: string): TranscriptRow | undefined {
+    return this.#bySlot.get(key);
+  }
+
+  /** The rows a page before `boundary` reads, of slots `held` does not hold: the first at or after
+   *  `boundary`, which tells the page whether its boundary still stands (`selectHistoryPage`), and
+   *  the `historyMessages` + 1 newest before it, so the page knows whether rows stand before the
+   *  ones it keeps. */
+  page(boundary: HistoryBoundary, held: { has(key: string): boolean }): TranscriptRow[] {
+    if (this.#unsorted) {
+      this.#rows.sort(compareHistory);
+      this.#unsorted = false;
+    }
+    const rows = this.#rows;
+    const end = boundary === "tail" ? rows.length : firstAtOrAfter(rows, boundary);
+    const page: TranscriptRow[] = [];
+    const edge = rows[end];
+    if (edge !== undefined && !held.has(edge.key)) page.push(edge);
+    const limit = page.length + AGENT_STREAM_LIMITS.historyMessages + 1;
+    for (let index = end - 1; index >= 0 && page.length < limit; index -= 1) {
+      const row = rows[index];
+      if (row !== undefined && !held.has(row.key)) page.push(row);
+    }
+    return page;
+  }
 }
 
 export async function buildHistoryPage<T extends OrderedHistoryEntry>(

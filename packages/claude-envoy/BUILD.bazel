@@ -130,15 +130,14 @@ _SAME_TEST_SCRIPT = same_test_script(
     "bun run test:main && bun run test:alone",
 )
 
-# The test files `test:alone` runs one after another in one process, and `test:main` ignores
-# (--path-ignore-patterns): each runs beside no other test file, for the reasons bun_test_alone's
-# comment gives.
+# The real-host and open-asks files run in bun_test_alone, not the wider test:main worker pool.
 _ALONE = [
     "tests/open-asks-hook.test.ts",
     "tests/answers-claude.test.ts",
     "tests/legion-phase-hook-claude.test.ts",
     "tests/stop-open-asks-claude.test.ts",
     "tests/codex-real.test.ts",
+    "tests/codex-real-terminal.test.ts",
 ]
 
 # The test file bun_test_build_inputs runs by name; bun_test's `test:main` run leaves it out
@@ -191,37 +190,21 @@ bun_test(
     tmpdir_left_empty = True,
 )
 
-# Job test-arm64: the test script's second command (`bun run test:alone`): the files of _ALONE one
-# after another in one process, each beside no other test file and with no bound changed, as the
-# package's `"//"` note sets out. None reads the package's dist/ or legion/, so no build runs first.
-# tests/open-asks-hook.test.ts: the hook's Dispatch read ends at 3 s (OPEN_ASKS_TIMEOUT_MS), a
-# production bound; above the file's calibrated rung a starved host may not finish the credential
-# trade (the six broker-route rows) or the 2 MB read (the large-summary row) inside it. It
-# executes hooks from source.
-# tests/answers-claude.test.ts, tests/legion-phase-hook-claude.test.ts and
-# tests/stop-open-asks-claude.test.ts drive the pinned Claude Code, and tests/codex-real.test.ts
-# the pinned Codex: each a declared tool (tools, bazel/tools/defs.bzl), which sets
-# LEGION_TEST_CLAUDE and LEGION_TEST_CODEX to the binary .claude-code-pin and .codex-pin name, so
-# no leg installs either. codex-real.test.ts's real-references row hung beside other files in
-# bun_test in CI (job 150545040111) and passed in runs of the files one after another.
-# answers-claude.test.ts, legion-phase-hook-claude.test.ts, stop-open-asks-claude.test.ts and
-# codex-real.test.ts each build the plugin they run (scripts/build.ts) into a temporary directory
-# outside the copy. The reference rows of answers-claude.test.ts and codex-real.test.ts relay over
-# the NATS server LEGION_TEST_NATS_URL names, which the target inherits from the run, and start one
-# under the runner's Docker when it is unset, as on the test-arm64 leg; that daemon is outside the
-# sandbox's mounts, so the target runs outside it. None of the five reads LEGION_E2E.
+# The real-host and open-asks files run in separate Bun workers under the same four-CPU
+# reservation. The open-asks rows keep the hook's production deadlines. The other files build
+# the plugin they run in private directories. The Claude and Codex pins are declared tools.
+# The reference cases use separate session IDs on the target's private NATS service.
 bun_test(
     name = "bun_test_alone",
+    size = "large",
     timeout = "long",
     srcs = _ALONE,
     before = _SAME_TEST_SCRIPT,
     data = _TEST_DATA,
-    env_inherit = ["LEGION_TEST_NATS_URL"],
     script = "test:alone",
+    services = ["nats"],
     tags = [
         "cpu:4",
-        "no-sandbox",
-        "requires-network",
     ],
     tmpdir_left_empty = True,
     tools = [
@@ -336,9 +319,7 @@ filegroup(
 # The Codex conversation frames packages/dispatch/e2e/agent-codex-kinds.e2e.ts and
 # agent-reasoning-open.e2e.ts read when their modules load, and the Claude Code thinking frames
 # agent-reasoning-open.e2e.ts reads: the browser group that runs each spec takes them through the
-# spec's entry in packages/dispatch/e2e/browser-reads.bzl, and the harness lane's
-# e2e/__tests__/row-configurations.test.ts and row-map.test.ts list every spec, which loads them
-# (//packages/dispatch:bun_test_harness). The web lane's
+# spec's entry in packages/dispatch/e2e/browser-reads.bzl. The web lane's
 # web/src/features/agent-view/AgentConversationPage.test.tsx reads the Codex frames too
 # (//packages/dispatch:bun_test).
 filegroup(
@@ -348,15 +329,6 @@ filegroup(
         "tests/fixtures/codex/conversation-kinds.frames.json",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
-)
-
-# The same frames, which scripts/e2e/lib/live-conversation-sender-check.test.ts reads as the head's
-# host's (`codexFixtureFrames` in scripts/e2e/lib/live-conversation-codex.ts), for
-# //scripts/e2e/lib:bun_test.
-filegroup(
-    name = "reads_scripts_e2e_lib_tests",
-    srcs = ["tests/fixtures/codex/conversation-kinds.frames.json"],
-    visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
 # The Codex failed-turn frames web/src/features/agent-view/AgentThread.boundary.test.tsx draws, as
@@ -381,6 +353,19 @@ filegroup(
         "//packages/envoy-client:__pkg__",
         "//packages/pi-envoy:__pkg__",
     ],
+)
+
+filegroup(
+    name = "callout_plugin",
+    srcs = [
+        ":channel_server",
+        "//:.agents/plugins/marketplace.json",
+        "//:bun_install_inputs",
+        "//packages/contracts:daemon_api_fixtures",
+        "//packages/envoy-client:dispatch_cli",
+        "//scripts:third-party-notices.ts",
+    ],
+    visibility = ["//scripts:__pkg__"],
 )
 
 # //:bun_install_inputs holds the manifest of every workspace package, and a Bun test that runs in

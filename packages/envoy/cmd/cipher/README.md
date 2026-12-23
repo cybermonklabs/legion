@@ -121,8 +121,8 @@ value without one.
 
 `--type` names what the broker mints a release from rather than releasing the stored value as it
 is: `github-app`, `github-app-kms`, `github-installations`, `google-login`, `azure-login`,
-`google-service-account`, `anthropic-federation` or `userdata`, or `none` for a stored secret.
-The docs site's
+`google-service-account`, `anthropic-federation`, `slack-login` or `userdata`, or `none` for a
+stored secret. The docs site's
 [Concepts](https://cybermonklabs.github.io/legion/broker/concepts/#requests-and-grants) page says
 what each type's value holds and what its release returns.
 
@@ -229,7 +229,26 @@ this order, and needs no registered agent session:
    helper unit installed), or the helper answers `NOT_A_SESSION`, as it does for a process that
    only inherited `AGENT_SECRETS_HELPER_SOCK`. A stopped helper (no socket where that variable
    names one or the unit is installed), a socket that does not answer, `NO_CREDENTIAL` or any
-   other refusal stops the command.
+   other refusal stops the command. The session is the one registered at the caller or its
+   nearest ancestor, except under omp's service broker (`omp __omp_worker_daemon_broker`, which
+   runs the `bash` services of every omp session in a project): there it is the session of the
+   process that asked for the service, which the caller's own `OMP_SERVICE_REQUESTER` names
+   (`<boot id>:<pid>:<start ticks>`), by the same rule from that process. pi-envoy sets that
+   variable in each omp's environment to name that omp, over any value it inherited, and omp
+   passes it to each service it starts; `agent-secrets register --exec` sets it in the
+   environment its command starts with, to name the session's root (`register`, below), which is
+   what an omp without pi-envoy passes on. A requester that itself runs under the broker (an omp
+   run as another omp's service) is followed to the process the variable it was started with
+   names, through at most four processes, so its services and its own commands sign as that
+   process's session. The helper refuses (`SERVICE_SESSION_UNKNOWN`) a caller whose variable is
+   unset in its environment or set empty, malformed, or names another boot's process, a process
+   that exited or is another one, or one in no registered session, and one whose chain of
+   requesters under the broker repeats a process, runs past four, or meets such a value. The value
+   is the requester's claim: any process of the same user can set it, as it can stop the helper
+   or run `enroll --helper` (above), and the helper does not authenticate it. The helper knows the
+   broker by its argv, an executable and that argument alone, and an executable named `omp` or
+   `omp.<suffix>`: the broker a compiled omp starts. A broker of an omp run from source, or of a
+   renamed binary, is not known, and its services keep the ancestry rule.
 4. `machine`: the machine's own cloud identity, found with no setting from the Google exchange
    audience the broker answers in `GET /v1/settings`: an `external_account` file
    `GOOGLE_APPLICATION_CREDENTIALS` names, of any `credential_source` (an X.509 certificate's
@@ -583,6 +602,42 @@ against a helper from before this (one that would pin the ended command), it ref
 and says to relaunch the session under `register --exec -- omp …`, rather than print `enrolled`
 for an identity nothing can use; upgrade the helper before the client.
 
+`--exec` also starts the command with `OMP_SERVICE_REQUESTER` naming the session's root: the
+command itself where it became a new session's root or the helper did not answer, and otherwise
+the root of the session it joined. A register run inside an existing session's tree joins that
+session and makes no root of its own (from under omp's service broker, the session above the
+broker). The helper names that root by its pid alone, so `register` reads its start ticks after
+the answer and names it only while it is still an ancestor of the command; otherwise the command
+names itself. An omp with pi-envoy names itself in its own environment over that value, and the
+helper follows the value the command started with when that omp is itself under the broker
+(`helper`, above). Its limits:
+
+- An omp that loads no pi-envoy and was not started by this release's `register --exec` names
+  nothing itself. Where its environment lacks the variable, it hands its services the broker's
+  own value: the broker gives a service whose environment lacks the variable its own, that of the
+  omp that started the broker. Those services sign as that omp's session, as every service under
+  the broker did before this release, or are refused where the broker holds no value either.
+  Where it inherited another session's value, it hands its services that value, and they sign as
+  that session, also where the omp runs its own broker (before this release they signed as the
+  session of the omp that started the broker). A launcher that starts omp without `register`, as
+  when no helper answers, should export `OMP_SERVICE_REQUESTER=` (empty) first: its services
+  then carry the empty value, which the helper refuses.
+- An omp launched without the variable (not under `register --exec`) in a project whose `.env`
+  file declares `OMP_SERVICE_REQUESTER` drops pi-envoy's value from the environment it gives
+  commands and services, so its services take the broker's value as above.
+- A service started with an `OMP_SERVICE_REQUESTER` of its own (in the environment its start
+  names) carries that value.
+- A service signs only while the process its value names lives: a service that outlives the omp
+  that asked for it, a nested omp's included, is refused once that omp exits, even while the
+  session's root lives on.
+- An omp run as a service through `register --exec` names the session above the broker, which
+  is the session of the omp that started the broker, not always the one whose service it is.
+- `register` checks that the root it names is still its ancestor by reading each ancestor's
+  parent by pid, as the helper's own walks do, so a pid an ancestor gave up during that walk and
+  another process took is read as that process.
+
+Start omp under `register --exec`.
+
 A session that works on a private Dispatch project names it when it starts, so the broker
 releases that project's secrets to it: set `AGENT_SECRETS_PROJECTS` to the project keys, separated
 by spaces (`AGENT_SECRETS_PROJECTS="PRIV CORE"`), or pass `register --projects` (and
@@ -773,9 +828,15 @@ cd packages/envoy
 go test ./cmd/cipher/... ./cmd/cipher-helper/...
 ```
 
-To exercise the pilot socket with both stock clients on Linux, set
-`GH_PILOT_TEST_BIN=/path/to/gh-2.98.0:/path/to/gh-2.106.0` and
-`BROKER_TEST_DATABASE_URL` to a test PostgreSQL server, then run:
+On Linux, Bazel starts PostgreSQL and runs both pinned GitHub CLI releases:
+
+```sh
+bazel test //packages/envoy/cmd/cipher:cipher_github_session_test
+```
+
+For a native Go run on Linux, set `GH_PILOT_TEST_BIN` to the absolute paths of both stock
+clients (`/path/to/gh-2.98.0:/path/to/gh-2.106.0`) and `BROKER_TEST_DATABASE_URL` to a test
+PostgreSQL server, then run from `packages/envoy`:
 
 ```sh
 go test ./cmd/cipher -run '^TestGitHubSession' -count=1 -v

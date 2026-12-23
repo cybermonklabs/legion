@@ -25,12 +25,6 @@ export const nativeResourceMarker = "CONVERSATION-CENSUS-MCP";
 export const nativeResourceReply = "NATIVE-RESOURCE-ACK";
 export const nativeInstructionsMarker = "CONVERSATION-TTY-ROOT-MEMORY";
 
-/**
- * A loopback model for a terminal whose turns need an answer but no script: every Messages
- * request is answered `reply`, streamed where it asks for a stream, and any other request 404.
- * `requests` counts the Messages requests, so a caller can show that an input asked the model
- * nothing.
- */
 export function startStandInModel(reply: string): {
   url: string;
   requests(): number;
@@ -273,11 +267,6 @@ export function terminalSettings(
   };
 }
 
-/**
- * Start the rig's already installed Claude Code pin without the caller's HOME or credentials but
- * `provider`'s key, with `terminalSettings`. The model is a loopback stand-in at `modelUrl`, or,
- * with `provider`, the served stack's model at `modelUrl`, under that provider's key and model.
- */
 export async function startNativeTerminal(options: {
   scratch: string;
   cli: string;
@@ -322,7 +311,6 @@ export async function startNativeTerminal(options: {
   let stopping: Promise<void> | undefined;
 
   const onAbort = () => {
-    // Startup or the caller's finally awaits this same cleanup promise.
     void stop().catch(() => undefined);
   };
   function stop(): Promise<void> {
@@ -333,7 +321,6 @@ export async function startNativeTerminal(options: {
     signal.removeEventListener("abort", onAbort);
     try {
       if (child) {
-        // The stdio MCP processes can outlive Claude briefly. Kill the whole isolated group.
         try {
           process.kill(-child.pid, "SIGKILL");
         } catch (error) {
@@ -356,7 +343,6 @@ export async function startNativeTerminal(options: {
     const mcp = join(config, "mcp.json");
     const listed = join(root, "resources-listed");
     const pluginDir = resolve(plugin);
-    // Match the pin's journal directory encoding, using its physical cwd (no symlink aliases).
     const journal = new Journal(
       join(config, "projects", cwd.replaceAll(/[^a-zA-Z0-9]/g, "-"), `${id}.jsonl`)
     );
@@ -463,7 +449,6 @@ export async function startNativeTerminal(options: {
           DISABLE_TELEMETRY: "1",
           DISABLE_ERROR_REPORTING: "1",
           DISABLE_NON_ESSENTIAL_MODEL_CALLS: "1",
-          // A rig that runs Claude Code through bunx keeps its package cache where the run put it.
           ...(process.env.BUN_INSTALL_CACHE_DIR === undefined
             ? {}
             : { BUN_INSTALL_CACHE_DIR: process.env.BUN_INSTALL_CACHE_DIR }),

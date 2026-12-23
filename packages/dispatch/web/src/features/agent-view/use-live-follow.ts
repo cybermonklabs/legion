@@ -20,25 +20,27 @@
  * every place it holds (`onPlace`), and coming back to a session puts the reader where they were
  * rather than at the live end.
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { moveTheBox, putTheBoxAt, thePageLeftIt } from "../doc/readers-place";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
+import type { LivePlace } from "./live-views";
 import {
+  awaitingTurns,
   type HeldLine,
-  holdLineIn,
+  holdTheLine,
   LineHolds,
   lineThrough,
   measuredLine,
+  placedTurn,
   ROW_CHANGES,
   readingLineAt,
   relinedTurn,
   rememberTurn,
+  renderedIds,
+  showsIds,
   THE_TOP,
-  TURN_ID_ATTRIBUTE,
-  TURN_SELECTOR,
-} from "./live-line";
-import type { LivePlace } from "./live-views";
+} from "./readers-line";
 
 const END_TOLERANCE_PX = 1;
 /** The custom property AgentThread's inert spacer (`useLiveFollow`'s `spacer`) adds this range
@@ -128,47 +130,6 @@ export function restoreKeyboardLiveEnd(element: HTMLElement): void {
   if (top !== before) pendingKeyboardEnds.set(element, top);
 }
 
-function renderedIds(element: HTMLElement): readonly string[] {
-  return [...element.querySelectorAll<HTMLElement>(TURN_SELECTOR)].map(
-    (turn) => turn.getAttribute(TURN_ID_ATTRIBUTE) ?? ""
-  );
-}
-
-/** Whether the turns on screen are exactly these ids, in this order. */
-function showsIds(element: HTMLElement, ids: readonly string[]): boolean {
-  const shown = renderedIds(element);
-  return shown.length === ids.length && shown.every((id, index) => id === ids[index]);
-}
-
-/** The turn a place names: the one under its own id, else the Dispatch turn its Send was stored
- *  as. Not a `[data-message-id="…"]` selector: the key is the session's to choose, and nothing
- *  promises it is a valid CSS string. */
-function placedTurn(element: HTMLElement, place: LivePlace): HTMLElement | undefined {
-  let fallback: HTMLElement | undefined;
-  for (const candidate of element.querySelectorAll<HTMLElement>(TURN_SELECTOR)) {
-    const id = candidate.getAttribute(TURN_ID_ATTRIBUTE);
-    if (id === place.id) return candidate;
-    if (id === place.dispatchTurn) fallback = candidate;
-  }
-  return fallback;
-}
-
-/**
- * Whether the view still waits for the transcript it is to put a reader back into: it holds a
- * place and draws no turn at all.
- *
- * The shell mounts a view that wakes before its session has answered its subscription, and a
- * rebuild reaches the DOM a commit after the ids that carried it, so an empty scroller is a
- * state every waking view passes through. It is trivially at its live end (`atLiveEnd`) and
- * holds no turn to measure, which makes it evidence neither that the reader is following nor
- * that the turn they were on is gone - and reading it as either forgets where they were, the
- * place R2 keeps across a sleep. So nothing is decided there: the commit that draws the turns
- * decides, with the turns in hand.
- */
-function awaitingTurns(element: HTMLElement, place: LivePlace | null): boolean {
-  return place !== null && element.querySelector(TURN_SELECTOR) === null;
-}
-
 export function useLiveFollow({
   contentIds,
   earlierIds,
@@ -218,8 +179,9 @@ export function useLiveFollow({
   /** Bumped once per replay merged into the transcript. */
   replayCount: number;
   /** The inert child of `viewport` whose `LIVE_SCROLL_FLOOR` keeps a minimum scroll range while
-   *  the reader follows the live end. */
-  spacer: HTMLElement | null;
+   *  the reader follows the live end: a ref, the same for the view's life, since nothing binds to
+   *  the node and each write reads it then. */
+  spacer: RefObject<HTMLElement | null>;
   /** A waking Send may need the first Dispatch read even after the live replay has arrived. */
   storedPending?: boolean;
   /** The scroller itself, not a ref holding it: the view renders it inside an error boundary,
@@ -288,24 +250,23 @@ export function useLiveFollow({
   // Where to report the place held: read from the commit that is current, never from the render
   // a listener was made in.
   const report = useRef(onPlace);
-  const floorSpacer = useRef(spacer);
   useLayoutEffect(() => {
-    floorSpacer.current = spacer;
     ids.current = contentIds;
     olderIds.current = earlierIds;
     inFront.current = front;
     report.current = onPlace;
   });
 
-  const setScrollFloor = useCallback((extent: number) => {
-    if (scrollFloor.current === extent) return;
-    scrollFloor.current = extent;
-    if (extent === 0) {
-      floorSpacer.current?.style.removeProperty(LIVE_SCROLL_FLOOR);
-    } else {
-      floorSpacer.current?.style.setProperty(LIVE_SCROLL_FLOOR, `${extent}px`);
-    }
-  }, []);
+  const setScrollFloor = useCallback(
+    (extent: number) => {
+      if (scrollFloor.current === extent) return;
+      scrollFloor.current = extent;
+      const floor = spacer.current?.style;
+      if (extent === 0) floor?.removeProperty(LIVE_SCROLL_FLOOR);
+      else floor?.setProperty(LIVE_SCROLL_FLOOR, `${extent}px`);
+    },
+    [spacer]
+  );
 
   /** The place the reader holds now, kept here and told to the store that holds it for this
    *  view's next waking: `null` whenever they are following the live end. */
@@ -614,10 +575,10 @@ export function useLiveFollow({
       const lineKept = (relined ?? held)?.find(onPage);
       const block = widthHeld.current ? reading.current?.find(onPage) : undefined;
       if (held != null && lineKept !== undefined && !(newWidth && block !== undefined)) {
-        line.current = holdLineIn(element, relined ?? held, lineKept);
+        line.current = holdTheLine(element, relined ?? held, lineKept);
         keepReading(element);
       } else if (reading.current !== null && block !== undefined) {
-        reading.current = holdLineIn(element, reading.current, block);
+        reading.current = holdTheLine(element, reading.current, block);
         readingWidth.current = element.clientWidth;
         if (held != null) {
           line.current = measuredLine(

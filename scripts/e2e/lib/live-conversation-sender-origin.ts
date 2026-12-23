@@ -34,7 +34,6 @@ import {
 } from "./live-conversation-scenarios";
 import { type TerminalInputs, terminalSenderOrigin } from "./live-conversation-terminal-cases";
 
-/** Whole runtime-shaped blocks, sent as a person's own words through both native input paths. */
 function pastedBlocks(tag: string): { kind: string; body: string }[] {
   return [
     {
@@ -64,7 +63,6 @@ function pastedBlocks(tag: string): { kind: string; body: string }[] {
   ];
 }
 
-/** Each failed native operation invalidates every report that depends on it. */
 function judged(reports: Report[], failed: (report: Report) => string | undefined): Report[] {
   for (const report of reports) {
     const failure = failed(report);
@@ -75,17 +73,9 @@ function judged(reports: Report[], failed: (report: Report) => string | undefine
   return reports;
 }
 
-/**
- * Whether journal row `row` is the pane's row of a person's Send of `body`: a user row, no meta row
- * and no tool result, of its exact words, that the pane wrote after the Send was made, when the
- * journal held `after` lines, and never the card's: not the card's own row (`card.uuid`), whose
- * words a Send of the card's text repeats, nor a row that holds the card's `id:` line
- * (`card.event`) unless the bridge's inputs watch mapped it to an inbox line (`line`) and the
- * card's own row to another (`card.line`). A Send of the card's text holds that line too, and only
- * the line that put a row in tells the person's paste from the bridge's redelivery of the card, so
- * a row of the card's words is the Send's only where both lines are known and differ. Each such
- * row carries the Send, a redelivery's among them.
- */
+/** A Send of the card's text holds the card's `id:` line too, and only the inbox line that put a
+ *  row in tells the person's paste from the bridge's redelivery of the card, so a row of the card's
+ *  words is the Send's only where both lines are known and differ. */
 export function paneSendRow(
   row: TranscriptRow,
   body: string,
@@ -126,16 +116,6 @@ export function paneCardRow(
   );
 }
 
-/**
- * What the bridge, Dispatch and the transcript hold of one delivery to the pane, which a case's
- * report records: the delivery's id, a Send's stored message or the card's listener event; the id
- * of each inbox line the plugin wrote that put in a row carrying it, as the bridge reported the
- * row's input; the bridge's deliveries of those lines, unknown where the watch mapped no line for
- * some row that carries it, or, for the Send of the card's text, for the card's own row
- * (`unmappedCard`, that row's uuid); a Send's accepts in Dispatch's log, each `[attempt, status]`;
- * and the transcript rows that carry it. Only a Send's unknown count fails its case
- * (`bridgeCountProblem`).
- */
 export type PaneDelivery = {
   deliveryId: string;
   lines: string[];
@@ -145,18 +125,6 @@ export type PaneDelivery = {
   transcriptRows: number;
 };
 
-/**
- * `PaneDelivery` of `deliveryId` from the ids of the plugin's inbox lines that carried it
- * (`lines`), the bridge's log of each launch of the pane (`bridge`), Dispatch's log for a Send
- * (`dispatch`, undefined for the card) and the count of transcript rows that carry the delivery
- * (`carriers`), which the inputs watch maps each to one line: with fewer lines than carriers, a row
- * came in by a line no count can name, so the bridge's deliveries are unknown. So are they for the
- * Send of the card's text where the watch mapped the card's own row, `unmappedCard`, to no line:
- * no row of the card's words is then known to be the Send's (`paneSendRow`). The bridge logs each
- * line it takes once, under the id the plugin wrote it with: `Envoy delivery <line> starts a turn`
- * where the pane is idle, and `Envoy delivery <line> waits for the next step` where a turn runs
- * (`deliver` in packages/daemon/internal/claudebridge/bridge.go).
- */
 export function paneDelivery(
   deliveryId: string,
   lines: readonly string[],
@@ -232,11 +200,6 @@ export function countedReports(
   return reports;
 }
 
-/**
- * The failure of the padding when the pane stays busy past its one retry (`padWhenIdle`), as a
- * bridge that redelivers a Send leaves it: the busy answer, and the counts of each delivery that
- * reached the pane more than once, or of every delivery where none did.
- */
 export function busyPaneFailure(
   answer: string,
   deliveries: readonly { kind: string; delivery: PaneDelivery }[]
@@ -254,8 +217,6 @@ export function busyPaneFailure(
   return `the Claude Code pane stayed busy after the bridge's deliveries (${answer}): ${named.join("; ")}`;
 }
 
-/** The real Claude Code pane's delivered card and pasted Sends, including restart and history,
- *  and the text of the card the pane took, which the person pastes. */
 async function claudeOrigin(
   view: ConversationPage,
   rig: Rig,
@@ -290,7 +251,6 @@ async function claudeOrigin(
   const cardOperation = "Envoy card to the Claude Code pane";
   let cardEvent = "";
   let cardText = "";
-  // The row the card became, as the pane took it, before the person's paste of the card.
   let cardRow: TranscriptRow | undefined;
   await attempt(cardOperation, async () => {
     cardEvent = await deliverEnvoy(
@@ -306,7 +266,6 @@ async function claudeOrigin(
     );
     cardText = messageBody(cardRow).join("\n");
   });
-  // Each delivery to the pane, whose counts every report of its case records.
   const deliveries: {
     kind: string;
     operation: string;
@@ -328,7 +287,6 @@ async function claudeOrigin(
   // be the person's Send of them.
   const unmappedCard = () =>
     cardRow !== undefined && cardLine() === undefined ? text(cardRow.uuid) : undefined;
-  // The journal's length when the person sent the card's words, which repeat the card's own.
   let pasteAt = Number.POSITIVE_INFINITY;
   const cardCarriers = (rows: TranscriptRow[]) =>
     rows.filter((row) => paneCardRow(row, cardEvent, pasteAt, cardLine(), lineOf(row)));
@@ -341,9 +299,6 @@ async function claudeOrigin(
   });
   const cases: Check[] = [
     {
-      // That row's native id alone (`claudeSource`) names the case's frame and row, as for a Codex
-      // card: no words are matched, since the person's paste of the card and the resumed session's
-      // start context hold them too.
       baseline: "missing",
       carriers: cardCarriers,
       eventBody: claudeEnvoyBody,
@@ -406,8 +361,6 @@ async function claudeOrigin(
       testId: user,
     });
   }
-  // What the bridge's logs since the stack started, Dispatch's log and the transcript hold of each
-  // delivery now.
   const counted = async () => {
     const logs = (await readdir(runtime.home)).filter((name) => /^stderr-\d+\.log$/.test(name));
     const [bridge, dispatch, rows] = await Promise.all([
@@ -541,12 +494,6 @@ async function claudeOrigin(
   return { reports: [...reports, ...unreportedFailures(failures, reports, phase)], cardText };
 }
 
-/**
- * Native Codex owns sender-origin only; the other Codex scenarios retain their stand-in rig. On
- * the head, the Claude Code pane's cases follow, then the person's pasted blocks in a Claude Code
- * and an Oh My Pi terminal (`terminalSenderOrigin`): the card the pane took, a realtime
- * delegation block and a command-output block.
- */
 export async function senderOriginScenario(
   view: ConversationPage,
   rig: Rig,

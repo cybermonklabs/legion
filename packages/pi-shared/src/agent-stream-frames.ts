@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import {
   AGENT_STREAM_EVENT_ID_PREFIX,
   AGENT_STREAM_LIMITS,
@@ -31,6 +30,8 @@ import {
   type OrderedHistoryEntry,
 } from "./agent-stream-history";
 import { settledCallStatus } from "./call-status";
+import { contentText } from "./card-content";
+import { storedFacts, storedTag, stringField } from "./read-once";
 
 /**
  * A message and its content parts as an Oh My Pi `message_*` handler receives them. Every field
@@ -196,38 +197,36 @@ export function readMessage(raw: unknown, untimed?: number): ReadableMessage | n
     timestamp,
     toolCallId: typeof message.toolCallId === "string" ? message.toolCallId : undefined,
     toolName: typeof message.toolName === "string" ? message.toolName : undefined,
-    tag: typeof message.tag === "string" ? message.tag : undefined,
+    tag: readTag(message),
   };
 }
 
-/** A string field of an object the host handed over, if it is one. */
-function stringField(value: unknown, field: string): string | undefined {
-  if (typeof value !== "object" || value === null) return undefined;
-  const found: unknown = Reflect.get(value, field);
-  return typeof found === "string" && found !== "" ? found : undefined;
+/** A message's tag: a user or custom message's through `storedTag`, since an older entry's tag
+ *  sits behind an accessor that reads its record again, and on walks of the whole branch. */
+function readTag(message: HostMessage): string | undefined {
+  if (message.role === "user" || message.role === "custom") return storedTag(message);
+  return typeof message.tag === "string" ? message.tag : undefined;
 }
 
 /** Whether `host` is an Envoy card this stream carries: every `envoy-message` the session
  *  displays but the copy of a report the stream already holds (`DispatchMessageCardDetails`). */
 function streamedCard(host: HostMessage): boolean {
   if (host.customType !== ENVOY_CARD || host.display !== true) return false;
-  const { details } = host;
+  const { details } = storedFacts(host);
   return (
-    stringField(details, "dispatchMessageId") === undefined ||
-    typeof details !== "object" ||
-    details === null ||
-    Reflect.get(details, "localNotice") !== true
+    stringField(details, "dispatchMessageId") === undefined || details?.["localNotice"] !== true
   );
 }
 
 /** The ring slot a message occupies, or null for a message this build does not carry. A tagged
  *  user message's slot names its tag too: two Sends can be stamped in the same millisecond. So
- *  does a card's: the wake's id for it, else the event it shows, else a digest of what it says.
- *  A card that names neither (one of the plugin's own notices) has nothing else that holds across
- *  its records: the pinned Oh My Pi hands `message_end` a copy of the message `message_start`
- *  was handed (`cloneMessageNotification`, `extensibility/extensions/lifecycle-mirror.ts`), and a
- *  process that takes up the session reads it from the transcript (`restore`). Two such notices
- *  stamped in the same millisecond say different things. */
+ *  does a card's (`StoredFacts.cardKey`): the wake's id for it, else the event it shows, else the
+ *  Dispatch message it reports, else a digest of what it says. A card that names none of those
+ *  (one of the plugin's own notices) has nothing else that holds across its records: the pinned
+ *  Oh My Pi hands `message_end` a copy of the message `message_start` was handed
+ *  (`cloneMessageNotification`, `extensibility/extensions/lifecycle-mirror.ts`), and a process
+ *  that takes up the session reads it from the transcript (`restore`). Two such notices stamped
+ *  in the same millisecond say different things. */
 export function keyFor(message: ReadableMessage): string | null {
   if (message.role === "toolResult") {
     return message.toolCallId === undefined ? null : `t:${message.toolCallId}`;
@@ -247,13 +246,8 @@ export function keyFor(message: ReadableMessage): string | null {
   }
   if (message.role === "custom") {
     if (!streamedCard(message.host)) return null;
-    const { details } = message.host;
-    const card =
-      stringField(details, "envoyCard") ??
-      stringField(details, "event_id") ??
-      stringField(details, "dispatchMessageId") ??
-      createHash("sha256").update(contentText(message.host.content)).digest("hex").slice(0, 16);
-    return `m:${agentStreamPiCardId(message.timestamp, card)}`;
+    const { cardKey } = storedFacts(message.host);
+    return cardKey === undefined ? null : `m:${agentStreamPiCardId(message.timestamp, cardKey)}`;
   }
   if (message.role !== "user") return null;
   return message.tag === undefined
@@ -381,20 +375,6 @@ export function failedReplyEvent(raw: unknown): FailedReplyEvent | undefined {
     : { content: words, id, origin: "Oh My Pi", role: "event", timestamp: message.timestamp };
 }
 
-/** Flattens a message's content parts to plain text, which is how a tool result reads. */
-function contentText(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  const pieces: string[] = [];
-  for (const raw of content) {
-    if (typeof raw !== "object" || raw === null) continue;
-    const part = raw as HostPart;
-    if (typeof part.text === "string") pieces.push(part.text);
-    else if (typeof part.type === "string") pieces.push(blockPlaceholder(part.type));
-  }
-  return pieces.join("\n");
-}
-
 /** A clipped substring must not retain an arbitrarily large backing string. UTF-16 preserves
  *  even a lone surrogate, which the wire serializes as a JSON escape. */
 function retainedText(text: string, max: number): string {
@@ -445,12 +425,25 @@ export function detachedEvent(host: HostMessage): HostMessage {
  * its text, so nothing of the host's object is shared. The host rewrites its own objects in place
  * (a prune blanks a tool result's content, `blankToolResult` in
  * `packages/agent/src/compaction/pruning.ts`), and a ring entry must keep what its message said
- * when the ring took it.
+ * when the ring took it. A message's tag and a card's details are copied from what `storedFacts`
+ * read of them, a card's details kept to the fields that name it, since an older message's
+ * accessor would read its stored record back again. Of the custom messages, only an Envoy card,
+ * the one the ring gives a slot (`keyFor`), reaches here; the details of any other message, which
+ * `storedFacts` does not read, are cloned through the host's accessor.
  */
 export function detached(raw: unknown): unknown {
   if (typeof raw !== "object" || raw === null) return raw;
+  const { details, tag } = storedFacts(raw);
   const copy: Record<string, unknown> = {};
   for (const field of Object.keys(raw)) {
+    if (field === "tag" && tag !== undefined) {
+      copy[field] = tag;
+      continue;
+    }
+    if (field === "details" && details !== undefined) {
+      copy[field] = { ...details };
+      continue;
+    }
     const value: unknown = Reflect.get(raw, field);
     try {
       copy[field] = structuredClone(value);

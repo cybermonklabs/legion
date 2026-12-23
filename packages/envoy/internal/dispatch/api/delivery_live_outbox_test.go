@@ -2,8 +2,6 @@ package api
 
 import (
 	"context"
-	"maps"
-	"slices"
 	"testing"
 	"time"
 
@@ -76,13 +74,13 @@ func TestAChangeACrashLeftPendingWakesASubscribedViewOnceTheBootDrains(t *testin
 // delivery_changes_pending until a drain moves it into delivery_changes, and the hub drains the
 // outbox itself before each read of the change log (deliveryHub.catchUpChanges calls
 // delivery.DrainPending). So a pending issue_facts row whose writer did not drain it still moves
-// into the change log when the hub wakes to read, and its delta reaches the subscribed `legion`
-// view of that project with no drain by hand.
+// into the change log when the hub wakes to read, and marks the subscribed `legion` view of that
+// project, which recomputes, with no drain by hand.
 //
 // The listener is blind here (dial refuses every connection), so nothing wakes the hub while the
 // row sits in the outbox and the test sees the row still pending before catchUpNow wakes it.
 // Negative control: remove delivery.DrainPending from deliveryHub.catchUpChanges; catchUpNow
-// leaves the row in delivery_changes_pending and sends no delta.
+// leaves the row in delivery_changes_pending and recomputes nothing.
 func TestTheHubDrainsBeforeItReadsTheLog(t *testing.T) {
 	t.Parallel()
 	rig := newHubRig(t, func(hub *deliveryHub) {
@@ -124,9 +122,5 @@ func TestTheHubDrainsBeforeItReadsTheLog(t *testing.T) {
 		t.Fatalf("%d changes are still pending after the hub woke to read the log: the hub did not drain the outbox first", pending)
 	}
 	rig.waitFor(t, mark, "recompute of the Legion board after the hub drained the outbox", recomputeOfView(t, frame))
-	delta := conn.delta(t, "b")
-	if _, sent := delta.Maps["issues"]["HUB-4"]; !sent {
-		t.Fatalf("the delta after the hub's drain carries the issues entries %v, want HUB-4's", slices.Sorted(maps.Keys(delta.Maps["issues"])))
-	}
-	t.Log("the hub drained the pending issue_facts change before reading the log and sent HUB-4's entry to the subscribed legion view")
+	t.Log("the hub drained the pending issue_facts change before reading the log and recomputed the subscribed legion view")
 }

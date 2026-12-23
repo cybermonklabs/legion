@@ -8,8 +8,6 @@ type Mode = "handoff" | "tail";
 type Connection = { id: string; initialized: boolean };
 type Socket = ServerWebSocket<Connection>;
 
-/** A scripted realtime v2 peer for the unmodified Codex release `.codex-pin` names, not a realtime
- *  model. */
 export function startLocalRealtimeBackend(evidenceDirectory: string): {
   baseUrl: string;
   sentFramesFile: string;
@@ -35,9 +33,7 @@ export function startLocalRealtimeBackend(evidenceDirectory: string): {
   function send(socket: Socket, frame: Fields): void {
     const payload = JSON.stringify(frame);
     const timestamp = new Date().toISOString();
-    // A negative result is queued under backpressure; zero means Bun dropped the frame.
     if (socket.sendText(payload) === 0) throw new Error("Realtime server frame was not sent");
-    // Synchronous appends keep frame order and leave no buffered evidence to lose on stop.
     appendFileSync(
       sentFramesFile,
       `${JSON.stringify({ timestamp, connectionId: socket.data.id, action: "sent", frame })}\n`
@@ -49,7 +45,6 @@ export function startLocalRealtimeBackend(evidenceDirectory: string): {
     try {
       event = fields(JSON.parse(payload));
     } catch {
-      // JSON parser errors can quote instructions from the rejected payload.
       throw new Error("Realtime client sent invalid JSON");
     }
     if (typeof event.type !== "string") throw new Error("Realtime client event has no type");
@@ -62,13 +57,11 @@ export function startLocalRealtimeBackend(evidenceDirectory: string): {
       return;
     }
     if (!socket.data.initialized) throw new Error("Expected session.update before client events");
-    // Codex asks for a model response after a background result. No model executes here.
     if (event.type === "response.create") return;
     if (event.type !== "conversation.item.create") {
       throw new Error("Unsupported realtime client event type");
     }
     const item = fields(event.item);
-    // Native handoff completion and steer acknowledgements are not another user request.
     if (item.type === "function_call_output") {
       if (typeof item.call_id !== "string" || typeof item.output !== "string") {
         throw new Error("Malformed realtime function_call_output");
@@ -88,10 +81,8 @@ export function startLocalRealtimeBackend(evidenceDirectory: string): {
       parts.push(part.text);
     }
     const text = parts.join("\n");
-    // Background results have role user too. Handing them back would form a feedback loop.
     if (text.startsWith("[BACKEND] ")) return;
     if (!text.startsWith("[USER] ")) throw new Error("Realtime user message has no [USER] prefix");
-    // Unarmed user input never causes an automatic handoff or transcription.
     if (pending === undefined) return;
     if (pending === "handoff") {
       send(socket, {
@@ -151,7 +142,6 @@ export function startLocalRealtimeBackend(evidenceDirectory: string): {
           if (typeof payload !== "string") throw new Error("Realtime client sent a binary frame");
           receive(socket, payload);
         } catch (error) {
-          // Bun handlers cannot reject the owner's RPC. Surface this on arm/close instead.
           failure = error instanceof Error ? error : new Error("Local realtime backend failed");
           socket.close(1011, "Local realtime backend failed");
         }
@@ -170,7 +160,6 @@ export function startLocalRealtimeBackend(evidenceDirectory: string): {
     },
     close() {
       closing ??= (async () => {
-        // Native voice stop closes only its socket; the server stays up until this owner closes it.
         await server.stop(true);
         if (failure) throw failure;
         if (pending !== undefined) {

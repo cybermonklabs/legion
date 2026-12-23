@@ -122,10 +122,6 @@ type Tool = {
   form?: readonly FormQuestion[];
 } & ({ kind: "call" } | { kind: "result"; output: string });
 type QueueWitness = { eventId: string; callId: string; callRow: string; bridgeLogLine: number };
-/**
- * A Pi Send pressed while a held Bash call kept the turn running: `get_state` once the session
- * had queued it, and the journal lines that must come in this order.
- */
 export type HeldTurnWitness = {
   firstCallId: string;
   steer: string;
@@ -159,10 +155,6 @@ export type Check = {
    *  `personText`: its own row only, by its id, and its words the person's literal input
    *  (`typedTerminal`). */
   typed?: boolean;
-  /**
-   * Each row of the transcript that carries the case's delivery, a redelivery among them: each
-   * must be drawn by one row, and, for a Send, as the person's own (`carrierProblems`).
-   */
   carriers?: (rows: TranscriptRow[]) => TranscriptRow[];
   queue?: QueueWitness;
   heldTurn?: HeldTurnWitness;
@@ -207,12 +199,8 @@ type Observation = {
    *  still failed at its last read; none where it did not settle for a cause of its own. */
   holding: string[];
   capturedFrames: number;
-  /** The ids of the rows the last read found drawn, top to bottom. */
   ids: string[];
-  /** Those of `ids` that a frame of this document's replay drew (`replayedRowIds`). */
   replayed: string[];
-  /** The journal line of the native row each of `ids` draws, where `checkPhase`'s `journalLine`
-   *  knows it (`drawnLines`); empty without one. */
   lines: (number | undefined)[];
   /** Every row the last read found drawn (`PageRecord`). */
   page: PageRecord;
@@ -228,13 +216,10 @@ function unsettled(which: string, observed: Observation | undefined): string {
 }
 /** The size of the replay a document opened on (`replaySize`). */
 export type ReplaySize = { frames: number; messages: number; bytes: number };
-/** One observation's presses of the thread's "Load earlier turns" (`checkPhase`'s `pages`). */
 type EarlierTurns = {
-  /** The opening replay before the first press, each case expected absent from it. */
   opening: Observation;
   replay: ReplaySize;
   presses: number;
-  /** A page answered with no older page: the presses reached the conversation's start. */
   start: boolean;
   failure?: string;
 };
@@ -299,15 +284,6 @@ export type LiteralInput = {
   dispatchMessageId?: string;
 };
 
-/**
- * Remove only the declared literal body of its own identified input, once. All other text,
- * including another row with identical tags, remains subject to the fixture exposure guard.
- * Frames require byte-exact words; only DOM whitespace is normalized. A stored Dispatch message the
- * observation names decides which input it is, whatever its native id: a frame or a drawn row
- * names one in `dispatchMessageId` (a row's `data-dispatch-turn`), and a row without one names it
- * where its own id is that message's key, `dispatch:<id>`, as a stored Send's row is after a
- * reload. A frame's own id never names one: the view draws a raw id of that form under another key.
- */
 export function literalTagsExposed(
   inputs: readonly LiteralInput[],
   observation: {
@@ -340,12 +316,6 @@ export function literalTagsExposed(
   return excludedMarkers.some((marker) => remaining.includes(marker));
 }
 
-/**
- * The words of a person's message a frame carries, which `literalTagsExposed` removes from it: a
- * card that delivers a Dispatch message names its `sender`, and holds the heading
- * `Envoy message from <sender>:` as its first text part and the message's words as its second; any
- * other frame holds them as its one text part.
- */
 export function frameBody(message: Fields): string | undefined {
   const parts = blocks(message.parts);
   if (typeof message.sender === "string") {
@@ -358,20 +328,12 @@ export function frameBody(message: Fields): string | undefined {
   return parts.length === 1 && parts[0]?.type === "text" ? text(parts[0].text) : undefined;
 }
 
-// A Send made from this view keeps its local key and names its Dispatch message in
-// `data-dispatch-turn`.
 const dispatchKey = (row: Row) => row.dispatchTurn ?? row.id;
 
 /** Whether a drawn row's key is a Send's: its stored Dispatch message's (`dispatch:<id>`) or, until
  *  Dispatch stores it, the view's own (`send:<id>`). */
 const isSendKey = (key: string) => key.startsWith("dispatch:") || key.startsWith("send:");
 
-/**
- * The ids of the rows of `rows` that a frame of the replay in `wires` drew: a row keyed by the
- * frame's message, or by the stored Dispatch message that message takes over (`dispatch:<id>`).
- * Dispatch draws its own copy of each stored Send whether or not the replay holds the session's
- * row of it, so a copy no replayed frame takes over is no row of the replay; the pages place it.
- */
 export function replayedRowIds(rows: readonly Row[], wires: readonly Wire[]): string[] {
   const replayed = new Set<string>();
   for (const { frame, mode } of wires) {
@@ -387,12 +349,6 @@ export function replayedRowIds(rows: readonly Row[], wires: readonly Wire[]): st
   );
 }
 
-/**
- * The cases a settled observation drew below the first row the opening replay drew, by each case's
- * place in it (`shown`, -1 where it drew none): `settled` holds that observation's row ids and
- * `replayed` the opening's replayed rows (`replayedRowIds`). A row a history page drew is older
- * than every row of the replay, so it stands above all of them.
- */
 export function drawnBelowReplay(
   replayed: readonly string[],
   settled: readonly string[],
@@ -405,18 +361,8 @@ export function drawnBelowReplay(
   );
 }
 
-/** A case's native journal line, and where an observation drew the case (`Result.index`). */
 type Placed = { line: number; index: number; shown: number };
 
-/**
- * Transcript order: each pair of cases an observation drew in another order than the journal's,
- * `current` drawn at or above `previous`, whose native row the journal wrote on an earlier line, or
- * on the same line as an earlier item: one row of a bundled entry draws each of its items, and a
- * case's frame id ends in its item's place in it (`<entry>:<n>`). Two cases of one line that do not
- * both name an item of it have no order between them. Tool results are nested in the earlier
- * call's card, not placed at the later journal line, and a Pi mode's `message_end` row can be
- * written before its host predecessor (`Check.nativeOrder`), so neither takes a place.
- */
 export function journalOrderInversions(
   selected: readonly (Pick<Selected, "row" | "hook" | "tool"> & { id?: string })[],
   observed: readonly Pick<Result, "index">[]
@@ -440,12 +386,6 @@ export function journalOrderInversions(
   );
 }
 
-/**
- * The journal line of the native row each of `rows` draws, where `lineOf` knows it: its own
- * message frame's, or, for a row keyed by a stored Dispatch message (`dispatch:<id>`), that of the
- * frame that takes the message over. A tool result is drawn in its call's card, so that card's row
- * stands at the call's line, not the result's.
- */
 export function drawnLines(
   rows: readonly Row[],
   messages: ReadonlyMap<string, Fields>,
@@ -462,12 +402,6 @@ export function drawnLines(
   });
 }
 
-/**
- * Each case of `placed` an observation drew out of its place among all of its rows, `ids` top to
- * bottom, `lines` the journal line of each one's native row (`drawnLines`): above a row the
- * journal wrote before the case's own, or below one it wrote after, named by `against`. A case
- * whose own drawn row the journal does not place at the case's line has no `against`.
- */
 export function misplacedAmongRows(
   placed: readonly Placed[],
   ids: readonly string[],
@@ -483,17 +417,8 @@ export function misplacedAmongRows(
   });
 }
 
-/** A row of one observation, by its name, and every index the observation draws it at. */
 type DrawnAt = readonly [name: string, at: readonly number[]];
 
-/**
- * Where a Send stands in one observation against the row that took it: `send` is its index (-1
- * where it is not drawn), `earlier` the rows the session wrote before its take and `later` those
- * it wrote after. Answers the earlier rows drawn below the Send and the later rows drawn above it,
- * by name; a row not drawn stands on neither side. A Send drawn at its stored time, not where the
- * session took it, stands above the rows written between its press and its take (`aboveEarlier`),
- * and one that waits again stands below every later row (`belowLater`).
- */
 export function takePlaceInversions(
   send: number,
   earlier: readonly DrawnAt[],
@@ -512,10 +437,6 @@ export function takePlaceInversions(
 }
 
 function currentFrames(wires: Wire[], mode: "frame" | "replay", liveReplay = false): Captured {
-  // Keep final snapshots, including malformed ones: newer output cannot be excused by an
-  // earlier, valid frame for the same ID. Never compare the transport sequence across reloads.
-  // A history page the thread read belongs to either observation, and with `liveReplay` so does
-  // a replay the live document asked for.
   const messages = new Map<string, Fields>();
   const results = new Map<string, Fields>();
   for (const { frame, mode: actual } of wires) {
@@ -531,10 +452,6 @@ function currentFrames(wires: Wire[], mode: "frame" | "replay", liveReplay = fal
   return { messages, results };
 }
 
-/** A person's whole input typed or pasted at a terminal: the selected row is a Claude Code or Oh
- *  My Pi terminal's row of it, which its case declares (`Check.typed`), or Codex's own
- *  UserMessage, on which Codex recorded the terminal's client id. A queued Dispatch Send also has
- *  a client id, but it is judged by its Dispatch message instead. */
 function typedTerminal(check: Check, row: TranscriptRow | undefined): boolean {
   const item = fields(fields(row?.payload).item);
   return (
@@ -544,12 +461,6 @@ function typedTerminal(check: Check, row: TranscriptRow | undefined): boolean {
   );
 }
 
-/**
- * Whether the web under test draws a case with a source as an event row naming that source. A web
- * with event rows draws so every event a head plugin sends and, of an old plugin's rows, only an
- * Oh My Pi Envoy card, whose id names it a card whatever plugin sent it. A web that predates event
- * rows (`predatesEventRows`) draws each as the person's row, its source heading first.
- */
 function drawnAsEvent(check: Check, baseline: boolean, predatesEventRows: boolean): boolean {
   return check.source !== undefined && !predatesEventRows && (!baseline || check.piCard === true);
 }
@@ -562,7 +473,6 @@ export type Web = Pick<ConversationPage, "olderDispatch" | "predatesEventRows">;
  *  not predate them (`ConversationPage.predatesEventRows`). */
 export const EVENT_ROWS_FIRST = "f048df29d712c8c7b0d725cebac776f4e8d40b20";
 
-/** A drawn row's first line of words. */
 function firstLine(row: Row): string {
   const words = (row.text.find((part) => part.trim() !== "") ?? "").trimStart();
   const end = words.indexOf("\n");
@@ -580,15 +490,6 @@ function endingBody(parts: readonly Fields[], words: string): string[] | undefin
   return said.join("\n").includes(words) ? said : undefined;
 }
 
-/**
- * Why the rows the thread draws of a case's carriers (`carriers`, `Check.carriers`) fail the case.
- * The thread draws a transcript row under its uuid (`u:<uuid>`, or `e:<uuid>` as an event), and a
- * Send's own row, under the view's key or `dispatch:<id>`, can draw only the first carrier whose
- * frame names the Send's stored message, where that carrier has no row of its own. Each carrier
- * must be drawn by one row, and for a Send (`dispatch`) as the person's own and never beside
- * Dispatch's own copy of the Send, a row of the Send that no carrier's frame took over. Any other
- * row `assess` takes for the case (`matched`, indexes into `rows`) draws it twice too.
- */
 function carrierProblems(
   carriers: readonly TranscriptRow[],
   rows: readonly Row[],
@@ -674,15 +575,11 @@ export function assess(
   const baselinePersonId = expected === "wrong source" ? check.baselinePersonId : undefined;
   const event = check.source !== undefined;
   const styledEvent = drawnAsEvent(check, baseline, web.predatesEventRows);
-  // A head plugin's event on a web that predates event rows: the person's row, drawn from the
-  // exact frame, its source heading first. An old plugin's event stays its baseline's row.
   const legacyEvent = event && web.predatesEventRows && !baseline;
   const uuid = text(row?.uuid);
   const dispatch = check.dispatch;
   const typed = typedTerminal(check, row);
   const marker = check.marker;
-  // On head, two native rows can legitimately have the same text (for example, a style reminder).
-  // The baseline's negative control also looks for the words under an unrelated identity.
   const attachmentWords =
     expected === "missing" && check.attachment?.version !== undefined
       ? check.attachment.first
@@ -712,7 +609,6 @@ export function assess(
       ...compactions,
     ].filter((id) => id !== nativeId)
   );
-  // Still refuse the old generic heading in the baseline, even under a different row ID.
   const oldAttachmentLabel =
     baseline && check.attachment?.version !== undefined
       ? `Claude Code ${check.attachment.kind}:`
@@ -738,9 +634,7 @@ export function assess(
     const nativeMatch =
       (nativeId !== undefined && message.id === nativeId) ||
       (row && baselinePersonId && message.id === baselinePersonId(row)) ||
-      // Where the row is expected missing, any frame of it counts, whatever sender it names.
       ((event || expected === "missing") && uuid !== "" && text(message.id).endsWith(`:${uuid}`));
-    // A typed terminal input is its own native row only: equal words elsewhere are another input.
     if (typed) return nativeMatch;
     if (
       nativeMatch ||
@@ -750,9 +644,6 @@ export function assess(
         asText(parts).some((part) => part.includes(attachmentWords))) ||
       (dispatch &&
         (message.dispatchMessageId === dispatch.id ||
-          // A known Send is joined by its Dispatch message alone: equal words in another row are
-          // another input. Only an omission guard still counts any row of its words, since the
-          // control must see the Send wherever the view drew it, tagged or not.
           (expected === "missing" &&
             message.role === "user" &&
             parts.some((part) => part.type === "text" && part.text === dispatch.body))))
@@ -770,7 +661,6 @@ export function assess(
     }
     return (
       message.role === check.role &&
-      // A separate runtime event can quote the input, such as a file mention or an answer context.
       (event || !isAgentStreamEventId(text(message.id))) &&
       others?.has(text(message.id)) !== true &&
       asText(parts).some(matchesMarker)
@@ -798,10 +688,6 @@ export function assess(
   const matchesDom = rows.flatMap((shown, index) => {
     if (ids.has(shown.id) || (nativeId !== undefined && shown.id === nativeId)) return [index];
     if (summaries.has(shown.id)) return [];
-    // The page draws Dispatch's own copy of a stored Send whatever the session does, so where the
-    // session's row of it is expected missing, that copy is not counted, and where it must be
-    // absent (`withheld`), as before any press of "Load earlier turns", it is counted only once a
-    // frame of the session's row takes it over (`replayedRowIds`).
     if (dispatch && dispatchKey(shown) === `dispatch:${dispatch.id}`) {
       if (expected === "withheld") return taken ? [index] : [];
       if (expected !== "missing") return [index];
@@ -829,8 +715,6 @@ export function assess(
     ) {
       return [index];
     }
-    // A separate runtime event can quote the input, as for its frame above; an older web draws
-    // that event as a person's row too, under its own `e:` id.
     const separateEvent = !event && isAgentStreamEventId(shown.id);
     if (
       (marker !== undefined &&
@@ -872,8 +756,6 @@ export function assess(
         preview.length < displayBody.length &&
         displayBody.startsWith(preview.slice(0, -1)) &&
         !preview.includes(piLongTail)));
-  // Whether the frame is the event's exact frame: its source heading, then its body, or a Pi
-  // Envoy card's single part. Only the branches of a row drawn from an event read it.
   const isEventFrame = (): boolean => {
     if (message.role !== "user" || message.id !== nativeId) return false;
     if (label === undefined || body === undefined) return false;
@@ -912,14 +794,9 @@ export function assess(
       ["style", styled],
     ];
   } else if (tool) {
-    // Join by the exact wire turn and its tool-part slot, and check that the card at that slot
-    // renders that call's name, command and result. A plugin of this checkout sends the call as
-    // the case's kind, with the title the session's record gives it, and this checkout's card
-    // names the call and heads it with that kind's words and then that title. A baseline runs
-    // an older release's plugins, which send no kind and no title, so the card heads the call
-    // with its tool's name. `main`'s older card names no call and names its tool, and passes
-    // only on a run whose web may be that old: an older Dispatch's, or a baseline's, which is
-    // `main`'s unless the run names another.
+    // A baseline runs an older release's plugins, which send no kind and no title, so its card
+    // heads the call with its tool's name; `main`'s older card names no call and names its tool,
+    // and passes only on a run whose web may be that old.
     const card = dom.tools[slot];
     const args = text(call?.argsText);
     const title = normalize(tool.title);
@@ -988,9 +865,6 @@ export function assess(
       ],
     ];
   } else if (legacyEvent) {
-    // That web renders the row's words as markdown, so they are not the frame's raw words: the
-    // exact frame holds every word, and the row, drawn under the frame's own id, starts with
-    // the frame's source heading.
     conditions = [
       ["event frame", isEventFrame()],
       ["row id", dom.id === nativeId],
@@ -1105,11 +979,8 @@ export function assess(
         ...(tool && { card: dom.tools[slot] }),
       })
     : undefined;
-  // Each row taken for the case, which a run judged against another run's drawing pairs with that
-  // run's row of the same order (`referenceProblems`). An event row's words are its source and
-  // body, read against the row's own frame, or against the case's frame where it has one row. A
-  // row's place counts only the rows above it that are no Send's: a Send stands at its journal
-  // place, which can differ from `main`'s, and so moves no other row's place.
+  // A Send stands at its journal place, which can differ from `main`'s, so it moves no other row's
+  // place.
   const places: number[] = [];
   let place = 0;
   for (const shown of rows) {
@@ -1164,7 +1035,6 @@ export type Result = Observed & {
   bodyLength?: number;
   openedFromFolded?: boolean;
   domDigest?: string;
-  /** Why the rows drawn of the case's carriers (`Check.carriers`) fail it, by `carrierProblems`. */
   carried?: string[];
   /** For a picture case on the head, whether its row drew each picture's bytes. */
   pictureDrawn?: boolean;
@@ -1186,7 +1056,6 @@ function nativeWitness(row: TranscriptRow): NativeWitness {
   };
 }
 
-/** This row drawn at or above a case the journal wrote before it (`journalOrderInversions`). */
 type OrderInversion = {
   against: string;
   againstLine: number;
@@ -1230,23 +1099,15 @@ export type Report = {
     | "misattribution witnessed"
     | "withheld"
     | "ordering defect witnessed"
-    /** A case the runtime does not produce, named with its transcript and source evidence. */
     | "runtime cannot produce";
   beforeReload?: Result;
   afterReload?: Result;
-  /** On a baseline that expects the wrong order, this row's inversions in each observation. */
   orderInversions?: { beforeReload: OrderInversion[]; afterReload: OrderInversion[] };
-  /** A row older than the replay window: what each opening replay showed of it before the first
-   *  press of "Load earlier turns". */
   openingReplay?: { beforeReload?: Result; afterReload?: Result };
-  /** A phase of such rows: each observation's presses, whether they reached the start, the rows
-   *  the opening drew and the size of the replay it opened on. */
   earlierTurns?: Record<
     "beforeReload" | "afterReload",
     (Pick<EarlierTurns, "presses" | "start" | "replay"> & { openingRows: number }) | undefined
   >;
-  /** A phase of such rows: the rows that pushed them out of the replay window, their characters,
-   *  and the model calls made while they were written. */
   padding?: { rows: number; characters: number; modelCalls: number };
   witness?: NativeWitness | HookWitness;
   nativeAttachment?: AttachmentReceipt & { beforeReloadMode: "frame" | "replay" };
@@ -1262,8 +1123,6 @@ export type Report = {
     wholeDom: true;
     allFrameKinds: true;
   };
-  /** What a focused case read of the runtime, the transport and the page beside its rows: the
-   *  native take or card, the delivery record, the Send's binding, the order it checked. */
   evidence?: Record<string, unknown>;
   /** Against `main`'s drawing, each pair of rows whose words the run does not compare, for a
    *  person to judge (`unjudgedWords`). */
@@ -1342,8 +1201,6 @@ export function problems(observed: Result, expected: Baseline): Failure[] {
     ];
   }
   const failures: string[] = [];
-  // Where transcript rows carry the case, each has its own row and frame, so the case is judged by
-  // carrier, not by one count of its rows and frames.
   if (observed.carried === undefined) {
     if (observed.count !== 1) {
       failures.push(`${observed.count} matching rendered rows, expected one`);
@@ -1433,13 +1290,6 @@ export function pageRecord(
   return page;
 }
 
-/**
- * The ids of the journal rows whose words no frame or drawn row may show (`checkPhase`'s exposure
- * guard): each tool's output and, on a baseline judged by its own expectations, each slash
- * command's output, which that baseline's older plugins draw nothing of. The head draws a
- * command's words, checked as a `Claude Code command output` case of their own, and so does a
- * baseline judged against `main`'s own drawing (`referenced`), wherever `main` draws them.
- */
 export function excludedRowIds(
   rows: readonly TranscriptRow[],
   baseline: boolean,
@@ -1462,10 +1312,6 @@ export function excludedRowIds(
   );
 }
 
-/**
- * The lines of Dispatch's log that refuse or fail what a session or a view asked: every error,
- * every warning that names an agent, a frame or a stream, and every request answered 4xx or 5xx.
- */
 export function dispatchLogRefusals(log: string): string[] {
   const lines = log.split("\n");
   return lines.filter(
@@ -1476,27 +1322,16 @@ export function dispatchLogRefusals(log: string): string[] {
   );
 }
 
-/** What a page recorded of its browser errors and of its history support probe, for its session. */
 export type HistoryProbeRecord = Pick<
   ConversationPage,
   "errors" | "historyProbeErrors" | "historyProbeResponses" | "historyProbeFailures" | "session"
 >;
 
-/**
- * How many console errors Chromium logs of `answers`, a page's answers to its history support
- * probe: one for each answer of 400 or more, after the answer itself.
- */
+/** Chromium logs one console error for each answer of 400 or more, after the answer itself. */
 export function historyProbeErrorsLogged(answers: readonly HistoryProbeResponse[]): number {
   return answers.filter(({ status }) => status >= 400).length;
 }
 
-/**
- * What a page's document has not yet recorded of the history support probes it sent: each probe
- * still in flight (`inFlight`, by address), with no answer and no failure, and, by their count,
- * the console errors still to come of `document`'s answers (`historyProbeErrorsLogged`).
- * `document` holds only what that document recorded of its own probes, since a probe an earlier
- * document sent owes it nothing. `historyProbeExcused` reads both the answers and those errors.
- */
 export function historyProbesOwed(
   inFlight: readonly string[],
   document: Pick<HistoryProbeRecord, "historyProbeErrors" | "historyProbeResponses">
@@ -1511,16 +1346,10 @@ export function historyProbesOwed(
   ];
 }
 
-/** A row of the thread as a watch of it read the row at one change: its id and its words. */
 export type WatchedRow = { id: string; text: string };
 
-/** A change at which a watch of the thread found one marker's words in more than one row. */
 export type DoubledMarker = { change: number; at: number; marker: string; ids: string[] };
 
-/**
- * A watch of the thread's rows for `markers`: the changes it saw, the most rows each marker's
- * words stood in at any one change (`seen`), and each change at which they stood in more than one.
- */
 export type RowWatch = {
   markers: readonly string[];
   changes: number;
@@ -1528,7 +1357,6 @@ export type RowWatch = {
   doubled: DoubledMarker[];
 };
 
-/** Records in `watch` its `change`th change, `at` ms into it, at which the thread drew `rows`. */
 export function noteWatchedRows(
   watch: RowWatch,
   change: number,
@@ -1543,11 +1371,6 @@ export function noteWatchedRows(
   }
 }
 
-/**
- * What is wrong with `watch`: one that saw no change observed nothing, one that never read a row
- * of a marker of `drawn` says nothing of that marker, and each doubled marker is a row drawn beside
- * another of its words.
- */
 export function rowWatchProblems(watch: RowWatch, drawn: readonly string[]): string[] {
   return [
     ...(watch.changes === 0 ? ["the thread watch saw no change of the thread's rows"] : []),
@@ -1561,7 +1384,6 @@ export function rowWatchProblems(watch: RowWatch, drawn: readonly string[]): str
   ];
 }
 
-/** Every string in a wire value, decoded, so a guard reads words rather than JSON escapes. */
 function stringLeaves(value: unknown): string {
   if (typeof value === "string") return value;
   return value !== null && typeof value === "object"
@@ -1569,8 +1391,6 @@ function stringLeaves(value: unknown): string {
     : "";
 }
 
-/** What a failed operation reports: the first line of its error, or `failed` where that line is
- *  empty or the operation threw something other than an error. */
 export function failureStatus(error: unknown): string {
   return (error instanceof Error ? error.message.split("\n", 1)[0] : "") || "failed";
 }
@@ -1706,8 +1526,6 @@ export function windowReport(
   };
 }
 
-/** A report for each failed operation of `phase` that no report of `reports` names, so an
- *  operation that failed before it could make its case still fails the run. */
 export function unreportedFailures(
   failures: ReadonlyMap<string, string>,
   reports: readonly Report[],
@@ -1728,36 +1546,8 @@ export function unreportedFailures(
   );
 }
 
-/**
- * Where the session's journal places a pending Send's take, read once the case is done with the
- * Send: the line of the row that took it (null for a Send the session never took), the line of the
- * next input the session took after that one (null where it took none), and how many lines the
- * journal held when the driver found the Send bound (`waitBound`), which came after the record
- * that bound it.
- */
 export type SendTake = { line: number | null; next: number | null; journalAtBinding: number };
 
-/**
- * What a pending Send's row did up to the record that set its `data-dispatch-turn` to its stored
- * message (`SendOrder.turn`), judged by the session's order and not by when rows came. The Send
- * must be the element drawn at the press, drawn once, with the focus in the composer or the Send
- * row (`binding`, the first poll that found it bound). At that record each row above it must be
- * one the session took before it took the Send (`take`), and each row below it one of the Send's
- * own turn: written after that take and before the next input the session took. `lineOf` answers
- * the journal line of the row a key names, its own or, for `dispatch:<id>`, the one that took
- * stored message `<id>`. A row is placed by what its key (`SendOrder.shown`, `TurnChange.ids`)
- * names:
- * - another stored message stands at the line of the row that took it, where the journal held
- *   that line when the binding was found; else it is a Send the session had not taken, as is a
- *   Send of this view whose stored message the page had not named (`send:<key>`). Dispatch keeps
- *   such Sends in the order they were pressed, so one may stand only above a Send the session had
- *   not taken either, and only where the thread drew it before the press.
- * - any other key is the session's own row. One the thread drew before the press was written
- *   before the press, so before the take; any other must be a key `lineOf` answers, or it fails,
- *   named. The composer stands outside the thread, so no key names it.
- * A row drawn after that record, its own turn's among them, is no part of this, so where the poll
- * found the Send decides nothing.
- */
 export function bindingProblems(
   binding: SendBinding,
   order: SendOrder,
@@ -1775,14 +1565,12 @@ export function bindingProblems(
     failures.push("the Send was not among the thread's rows at the record that bound it");
   } else {
     const shown = new Set(order.shown);
-    // A Send the session never took has no row after its take, and none of its own turn.
     const taken = take.line ?? Number.POSITIVE_INFINITY;
     const next = take.next ?? Number.POSITIVE_INFINITY;
     const waited = taken > take.journalAtBinding;
     for (const [index, key] of turn.ids.entries()) {
       if (index === turn.index) continue;
       const side = index < turn.index ? "above" : "below";
-      // A journal line, a row drawn before the press, or a Send the session had not taken.
       let place: number | "pressed" | "waiting" | undefined;
       if (isSendKey(key)) {
         const at = key.startsWith("dispatch:") ? lineOf(key) : undefined;
@@ -1827,12 +1615,6 @@ export function bindingProblems(
   return failures;
 }
 
-/**
- * What a Send watch (`ConversationPage.send`) says went wrong while the Send was pending: a Send
- * row never drawn or drawn again, the focus moved by a row drawn above it, or the reader's place
- * moved by one. A `heldTurn` Send also needs its reader inside the pending Send, and a checked row
- * that moved the Send down the transcript while the reader stood there.
- */
 export function sendWatchProblems(watch: SendWatch, heldTurn: boolean): string[] {
   const failures: string[] = [];
   const aboveSend = watch.insertions.filter((insertion) => insertion.aboveSend);
@@ -1848,7 +1630,6 @@ export function sendWatchProblems(watch: SendWatch, heldTurn: boolean): string[]
   const insideSend = readerTarget === "inside-send";
   const samples = [
     ...whileScrolled,
-    // A resize or frame callback can move the reader after a checked row was recorded.
     ...(whileScrolled.some((insertion) => insertion.window === finalPlace.window)
       ? [finalPlace]
       : []),
@@ -1861,9 +1642,6 @@ export function sendWatchProblems(watch: SendWatch, heldTurn: boolean): string[]
         sample.anchorTop === null ||
         sample.scrollTop === null ||
         Math.abs(sample.anchorTop - place.anchorTop) > 1 ||
-        // A row drawn above the Send comes in below a history anchor, so holding the reader
-        // there moves nothing. Inside the Send, holding the reader moves the box by the
-        // row's height, so the Send's own offset is the whole place.
         (!insideSend && Math.abs(sample.scrollTop - place.scrollTop) > 1)
       );
     })
@@ -1880,8 +1658,6 @@ export function sendWatchProblems(watch: SendWatch, heldTurn: boolean): string[]
     if (Object.values(baselines).some((place) => place !== null && !inside(place))) {
       failures.push("the reader's place was not inside the pending Send");
     }
-    // The Send's place in the transcript is the box's offset plus the Send's own: rows drawn
-    // above the Send move it down by their height, whether or not the reader is held.
     const witnessed = whileScrolled.some((sample) => {
       const place = sample.window && baselines[sample.window];
       return (
@@ -1903,11 +1679,6 @@ export function sendWatchProblems(watch: SendWatch, heldTurn: boolean): string[]
   return failures;
 }
 
-/**
- * Why one observation's presses of "Load earlier turns" (`when`) fail, where the session offers
- * history pages (`historyOffered`), which the presses must read back to its start, or answers
- * none, as a baseline's does.
- */
 export function earlierTurnsProblems(
   when: string,
   {
@@ -1925,8 +1696,6 @@ export function earlierTurnsProblems(
   if (opening.ids.length === 0) {
     failures.push(`${when}: the thread drew no rows`);
   } else if (opening.replayed.length === 0) {
-    // The replay's own rows bound the pages' rows, and a baseline that drew none of them would
-    // witness no omission of the pages; a stored Send Dispatch drew alone is no such row.
     failures.push(`${when}: the thread drew no row of the session's replay`);
   }
   if (!historyOffered) {
@@ -2194,44 +1963,16 @@ async function preparePhase({
   mode: "frame" | "replay";
   baseline: boolean;
   globalPrivateValues?: readonly string[];
-  /**
-   * Every case's row is older than the replay window, and the view opened after it: each row
-   * must be absent from the opening replay, then drawn from the history pages that pressing the
-   * thread's "Load earlier turns" reads, at most this many presses an observation, above every
-   * row the replay drew.
-   */
   pages?: number;
-  /**
-   * False for a baseline session that answers no history page: each observation's presses must
-   * then read none, and the `earlier turns` report witnesses that omission.
-   */
   historyOffered?: boolean;
-  /**
-   * Where the phase's journal (`rows`) wrote the native row a frame names, by the frame's message
-   * id, or undefined where it wrote none. With it, each Dispatch Send must stand, in each settled
-   * observation, below every drawn row whose native row the journal wrote before the Send's own
-   * and above every one it wrote after: its place among all the rows, not only among the cases.
-   */
   journalLine?: (rows: TranscriptRow[]) => (frameId: string) => number | undefined;
-  /**
-   * `main`'s own drawing of the same sessions: each case is judged against what `main`'s view
-   * drew of it (`referenceProblems`), not against its baseline expectation.
-   */
   reference?: Drawing;
-  /**
-   * The session replaces its conversation while the view is live (a branch move), and the live
-   * document draws the new conversation from the replay it then asks for: the live observation
-   * reads that replay's frames beside the live ones.
-   */
   liveReplay?: boolean;
 }): Promise<PhaseRun> {
   const expected = cases.map((check): Baseline => {
     if (!baseline && check.baseline !== "withheld") return "shown";
-    // Against `main`'s own drawing, a Send stands at the head's take order, its journal place,
-    // which no baseline's wrong order excuses.
     return reference !== undefined && check.baseline === "wrong order" ? "shown" : check.baseline;
   });
-  // That drawing of each case, taken in the order the cases come, or why the reference has none.
   const recorded: (ReferenceCase | string | undefined)[] =
     reference === undefined ? [] : cases.map((check) => reference.take(phase, check));
   // A case `main` drew stands where `main`'s rows stand, which `referenceProblems` judges row by row
@@ -2338,7 +2079,6 @@ async function preparePhase({
     found !== undefined &&
     (found.privateValues.some((path) => containsPrivatePath(value, path)) ||
       found.guardValues.some((guard) => value.includes(guard)));
-  // Opt-in fixture guards apply to every captured frame and the whole DOM, not only joined UUIDs.
   const globalGuards =
     globalPrivateValues === undefined
       ? []
@@ -2351,8 +2091,6 @@ async function preparePhase({
           ]),
         ].filter((value) => value !== "");
   const wireGuards = globalGuards.map((value) => JSON.stringify(value).slice(1, -1));
-  // A person's Send may hold any words, a Claude Code row's tags among them, and its own words
-  // are no excluded fixture data.
   const literalInputs: LiteralInput[] = cases.flatMap((check, index) => {
     const row = selected[index]?.row;
     const body = check.dispatch?.body ?? (typedTerminal(check, row) ? check.personText : undefined);
@@ -2379,21 +2117,14 @@ async function preparePhase({
     literalTagsExposed(literalInputs, { id, value, dispatchMessageId, body, dom }) ||
     (!event &&
       eventOnlyMarkers.some(
-        (marker) =>
-          value.includes(marker) &&
-          // An answered ask also arrives as an ordinary, independently visible Envoy card.
-          !(marker === DISPATCH_ANSWER && /^c\d+:/.test(id))
+        (marker) => value.includes(marker) && !(marker === DISPATCH_ANSWER && /^c\d+:/.test(id))
       )) ||
     (!baseline &&
       value.includes(LEGACY_TASK) &&
       taskBookkeeping.some((marker) => value.includes(marker)));
   const expandTools = cases.some((check) => check.tool !== undefined);
-  // The head's plugins on a web older than the head's (c-old-clients step 2): that web keeps its
-  // own place for a Send, so no check of the head's Send placement holds it there; c-send-order
-  // and c-shown-local prove that placement at the head.
   const sendPlacement = baseline || !view.olderDispatch;
-  // The cases this web draws as event rows (`drawnAsEvent`), which a folded run of subagent calls
-  // can hide, so the browser opens runs to read them; the mode cases' own rows are the head's alone.
+  // A folded run of subagent calls can hide a case's event row, so the browser opens runs first.
   const eventIds = new Set<string>();
   const modeIds = new Set<string>();
   for (const [index, check] of cases.entries()) {
@@ -2405,11 +2136,6 @@ async function preparePhase({
     if (!baseline && selected[index]?.hook?.kind === "native message_end") modeIds.add(id);
   }
   const lineOf = journalLine?.(journalRows);
-  /**
-   * What is wrong with case `index` as an observation found it (`when`, undefined for an opening
-   * replay before any press): against `main`'s own drawing of it where a reference holds that,
-   * else against what the case expects (`wanted`).
-   */
   const judge = (
     when: "beforeReload" | "afterReload" | undefined,
     result: Result,
@@ -2420,7 +2146,6 @@ async function preparePhase({
     if (when === undefined || record === undefined) {
       return problems(result, wanted[index] ?? "shown");
     }
-    // The case's report names what the reference lacks.
     if (typeof record === "string") return [];
     const check = cases[index];
     return referenceProblems(result, record[when], {
@@ -2455,7 +2180,6 @@ async function preparePhase({
         "the browser to draw this phase's settled rows",
         async (budget) => {
           const frames = currentFrames(view.frames, transport, liveReplay);
-          // Every event's fold opens; runs, which can hide a case's event row, open for its read.
           const rows = await view.rows(budget, expandTools, eventIds);
           drawn = rows;
           if (globalGuards.length > 0) {
@@ -2503,14 +2227,9 @@ async function preparePhase({
             });
             page = pageRecord(rows, frames.messages, new Set(restyled));
           }
-          // The section notice must be absent everywhere. The other input guards still
-          // allow a model to quote context in its own reply.
           exposed ||= rows.some((row) => {
             const value = [row.event.source, row.event.body, ...row.text].join("\n");
             if (value.includes(piInstructionMarker)) return true;
-            // A Dispatch that predates event rows draws an event frame or a Pi Envoy card as a
-            // person's row; that row still carries the event's words, so it is judged as the
-            // event it came from.
             const event =
               row.testId === eventRow ||
               (view.predatesEventRows &&
@@ -2564,8 +2283,6 @@ async function preparePhase({
             settledAt = undefined;
             return undefined;
           }
-          // Omitted cases have no arrival to wait for. Give them one collective observation
-          // window after the ordinary controls settle, then require the same result on replay.
           // `main`'s view, which waits for no row, waits for a frame it captured to be drawn too.
           const projection = JSON.stringify([
             results.map(({ domId, domDigest, wireKeys }) => [domId, domDigest, wireKeys]),
@@ -2619,15 +2336,10 @@ async function preparePhase({
       page,
     };
   };
-  // Absent from what the view opened on: no frame of the row's own identity and no row of it or
-  // of its words (`withheld`). Its heading alone does not count, as a newer row can share it.
   const absent = cases.map((): Baseline => "withheld");
-  /** The opening replay without the rows, then presses of "Load earlier turns" back to the
-   *  conversation's start, at most `limit`. */
   const observeEarlier = async (transport: "frame" | "replay", limit: number) => {
     const earlier: Omit<EarlierTurns, "opening" | "replay"> = { presses: 0, start: false };
     try {
-      // The thread draws the replay before a row can be absent from what it drew.
       await waitFor(
         "the opening replay's rows",
         async (budget) =>
@@ -2719,8 +2431,6 @@ async function preparePhase({
       const replay = replayObservation;
       const replayEarlier = replayEarlierTurns;
       view.clearCapture();
-      // Each observation with presses, and the cases its settled thread drew below the first row the
-      // opening replay drew (`drawnBelowReplay`). A stored Send that replay had no row of is no bound.
       const paged = (
         [
           ["opening replay", liveEarlier, live],

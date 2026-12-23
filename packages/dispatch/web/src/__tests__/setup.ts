@@ -4,6 +4,7 @@
 import { afterAll, afterEach, beforeEach, expect, jest } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { themeTokenDeclarations } from "@legion/design/checks/built-css-tokens";
 import { timeLeft } from "@legion/test-fixtures/wait";
 import { configure, getConfig } from "@testing-library/react";
 // happy-dom has no IndexedDB; the store of a document's unsent edits (`@legion/proof-editor`'s
@@ -29,7 +30,6 @@ import { resetWriteStorage } from "../features/writes/write-storage";
 import { type Writes, watchWriteStores } from "../features/writes/write-store";
 import { resetFirstLoads } from "../lib/first-load";
 import { resetReadObservation } from "../lib/read-observation";
-import { themeTokenDeclarations } from "../theme/built-css-tokens";
 import {
   failOnActMessages,
   installActMessageRecorder,
@@ -53,9 +53,7 @@ expect.extend(reportableJestDomMatchers());
 // `jest.useFakeTimers()` takes the real-clock path and polls timers the test is holding still:
 // a wait whose node is already there passes by its first synchronous check, and a wait that
 // needs the clock to move can never end. That is what dispatch://INFRA-983 measured on a 2-core
-// pod, where four of its files fail 16 tests without this line; on the pod this line was written
-// in, nothing discriminates it, so `testing-library-fake-timers.test.tsx` holds it in place by
-// asserting the global rather than by timing a wait, and says so.
+// pod, where four of its files fail 16 tests without this line.
 (globalThis as unknown as { jest: typeof jest }).jest = jest;
 
 // Two budgets, because a 2-core pod with its cores busy is slower than either default and a suite

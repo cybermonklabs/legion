@@ -291,11 +291,10 @@ describe("parseAsOfAbsent", () => {
   });
 });
 
-// The ten-member place object, written once on this side of the wire. The same literal is the
-// one GET /api/v1/agents must answer key for key in
-// packages/envoy/internal/dispatch/api/agents_test.go (tmuxPlaceWire, asserted there as an exact
-// key set), so the two sides can only agree on these names: a member renamed here alone fails
-// this file's typecheck, and one renamed in Go alone fails that test. Keep the two identical.
+// The ten-member place object, written once on this side of the wire. The Go side's names are the
+// bytes of packages/envoy/internal/dispatch/api/testdata/agents_list.json, which
+// TestTheAgentsListAnswersTheSameBytes holds: a member renamed here alone fails this file's
+// typecheck, and one renamed in Go alone changes those bytes. Keep the two identical.
 test("carries a session's whole tmux place", () => {
   const agent = {
     capabilities: ["btw"],

@@ -346,6 +346,7 @@ export interface BeforeAgentStartEvent {
    *  result starts (`extensibility/extensions/types.ts:1273-1290` at
    *  `v18.18.6-sami.20261219-064046`). Absent on a host without it. */
   readonly reason?: "prompt" | "revive" | "wake";
+  readonly systemPrompt?: readonly string[];
 }
 
 export interface ExtensionMessage {
@@ -360,6 +361,7 @@ export interface ExtensionMessage {
 export interface BeforeAgentStartResult {
   readonly message?: ExtensionMessage;
   readonly systemPrompt?: readonly string[];
+  readonly replaceSystemPromptPrefix?: boolean;
 }
 
 export interface ToolCallEvent {

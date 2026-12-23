@@ -225,9 +225,14 @@ var (
 // route_api_v2_<path>+<method>.go holding one declareRow, never as a routeDecl file (but a test
 // hook, which is one) and never as a mux.HandleFunc line (routes()).
 type routeDecl struct {
-	Method      string
-	Pattern     string
-	Auth        routeAuth
+	Method  string
+	Pattern string
+	Auth    routeAuth
+	// Sight is what a caller that does not see a row the route reads or writes reaches
+	// (sightClass): register refuses a table holding a route that states none
+	// (sightClassRefusals), so a route added later reaches no caller until someone has read its
+	// handler and classed it.
+	Sight       sightClass
 	Description string
 	// Handler is the server's method that serves the route, as a method expression:
 	// (*server).getIssue. routes() binds it to the server it builds the table for.
@@ -615,7 +620,7 @@ const searchDeclaresTen = "This route declares all ten members and as_of, and an
 // the parties. It is one definition for the reason searchDescription is: the
 // emitter writes a description into the committed OpenAPI document and every generated client,
 // where a sentence left behind on one row would stand as the other route's contract.
-const commentPartiesDescription = "A party address the body writes names that party, as an entry of mentions does. dispatch://agent/<session id> names a session and dispatch://role/<token> names a role, and the comment is delivered to each in the mode delivery names - btw, aside or steer - and in steer when the request names none. The same address inside a fenced code block, an indented code block or a code span names nobody. A person address, dispatch://person/<login>, names a reader of the record, and nothing is delivered to a person. The array and the body make one party set: over 10 delivering parties in it is 400 MENTION_INPUT. A target of a form no delivery route takes is also 400 MENTION_INPUT, whether the array or the body names it. For example, a session ID that contains a dot or a colon cannot be used as a delivery target."
+const commentPartiesDescription = "A comment delivers dispatch://agent/<session id> and dispatch://role/<token> references outside code to the named sessions and roles. Delivery is btw, aside or steer (the default). An inline [@Name](dispatch://person/<login>) link outside code or a person:<login> target adds the thread to the named person's Inbox if they can read its project and did not write the comment. A person citation without @ does not notify anyone. The response's people field lists the people reached. People do not count toward the limit of 10 session and role targets. A malformed target or an explicit person target whose login has never signed in is refused with 400 MENTION_INPUT."
 
 // unsettledText is what the reads of a document's text say of unsettled (versionOfText).
 // A description is no comment, so the sentence is written once.

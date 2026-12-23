@@ -98,14 +98,15 @@ export function nearCardsStore(): NearCardsStore {
   // since only the screen's report brings a card back near once the band has let it go.
   const released = new Set<string>();
   const listeners = keyedListeners();
-  const comeNear = (id: string) => {
+  /** Counts the card `id` near, telling its listeners where it was not. */
+  const countNear = (id: string) => {
     if (near.has(id)) return;
     near.add(id);
     listeners.tell(id);
   };
   const cameNear = (id: string) => {
     released.delete(id);
-    comeNear(id);
+    countNear(id);
   };
   const wentFar = (id: string) => {
     if (!near.delete(id)) return;
@@ -121,7 +122,7 @@ export function nearCardsStore(): NearCardsStore {
     released: (id) => released.has(id),
     keep: (id) => {
       if (released.has(id) || near.has(id)) return;
-      comeNear(id);
+      countNear(id);
       keptNear?.(id);
     },
     subscribe: listeners.subscribe,

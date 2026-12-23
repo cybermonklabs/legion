@@ -21,8 +21,8 @@ import {
 import { PendingSendLabel } from "../conversation/PendingSendTurn";
 import { AGENT_EVENT_PART, type AgentEventData, type AgentEventKind } from "./conversation";
 import { readDispatchMarks } from "./dispatch-marks";
-import { TURN_PART_ATTRIBUTE } from "./live-line";
 import { RunMemberBox } from "./parts/tool-group";
+import { TURN_PART_ATTRIBUTE } from "./readers-line";
 import { heldLines } from "./reasoning-body";
 import { turnMember } from "./thread-runs";
 

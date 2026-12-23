@@ -7,7 +7,7 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/internal/dispatch/store",
-        "//packages/envoy/pgdsn",
+        "//packages/envoy/pgdsn/pgdsnflag",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],

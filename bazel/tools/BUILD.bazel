@@ -191,10 +191,13 @@ linux_tool(
     target = "nats-server",
 )
 
-linux_tool(
+# The nats-server the Go modules link: packages/envoy/go.mod replaces nats-server with the
+# nats-server fork's release (VERSION 2.15.4), and go_deps builds it from that module. Every Bazel
+# test that starts a 2.15.4 server runs it.
+alias(
     name = "nats_server_2_15_4",
-    repository = "nats_server",
-    target = "nats-server",
+    actual = "@com_github_nats_io_nats_server_v2//:v2",
+    visibility = ["//visibility:public"],
 )
 
 linux_tool(

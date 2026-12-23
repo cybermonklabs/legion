@@ -30,6 +30,12 @@ export {
 } from "./envelope.generated";
 
 /**
+ * The optional string-valued force flag in a GitHub push envelope's payload.
+ * Only `"true"` identifies a rewrite; older listeners omit the field.
+ */
+export const GITHUB_PUSH_FORCED_FIELD = "forced";
+
+/**
  * The shape of a dedupe key the code that sends a message mints once for it: the listener's own
  * `publish.<id>` and `agent.<session>.<id>` (`id.New`, 32 hex digits, `cmd/listener/api.go`), the
  * same two around the shared transport's idempotency key (`crypto.randomUUID`,

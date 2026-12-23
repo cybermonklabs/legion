@@ -15,16 +15,17 @@
 // no rest between them, textversions.FillToHorizonUnpaced, to the newest seeded event). A Dispatch
 // server started on the seeded database rewrites none of those; a server that rewrote them would
 // make the two sides of a before-and-after measurement two different data sets. Each asks and
-// ask_followers row names its ask's node, and no issue holds an ask api.RepairIssueAsks would
-// withdraw or restore, so a server's boot runs neither the decisions step's first phase
-// (graphcensus.BackfillAsks) nor that repair over a seeded row. No block ask names its issue's
+// ask_followers row names its ask's node, and no issue holds an ask the server's ask repair
+// (api.RunIssueAskRepair) would withdraw or restore, so neither the decisions step's first phase
+// (graphcensus.BackfillAsks) nor that repair acts on a seeded row. No block ask names its issue's
 // spec (planAsks), so the step's ticks find no work for its restore (graphcensus.ReadRestoreWork)
 // and /healthz answers decisions_step_owed 0. Where the schema has meaning vectors, the seed
 // creates each project's partition after creating its projects and before writing vectors, so the
-// server's first partition pass has no seeded vectors to move or owners to repair. A server's
-// first boot still runs the passes the seed does not settle - among them the session_titles fill,
-// the embeddings project_key fill, the text tree fill, the refs forms index and the coverage counts
-// fill - and none of them writes a document_search or search table row.
+// server's first partition pass has no seeded vectors to move or owners to repair. The release
+// step (envoy-dispatch migrate, or a step-off boot) still runs, from their start, the release
+// passes the seed does not settle, among them the session_titles fill. A serving process runs the
+// embeddings project_key fill, the text tree fill, the refs forms index and the coverage counts
+// fill. None of them writes a document_search or search table row.
 //
 // Beside that data set it writes the Legion history of the largest project (write_legion.go): the
 // daemon's setting and its observations, the runs and the plans the daemon recorded, a stored
@@ -57,8 +58,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/pgdsn/pgdsnflag"
 )
 
 func main() {
@@ -88,7 +90,7 @@ const (
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	// Go's flag package quotes the argument it refuses (`invalid value "--database-url=<dsn>" for
 	// flag -scale`, `bad flag syntax: ---database-url=<dsn>`), so its own output is discarded and
-	// the refusal names the flag alone (pgdsn.FlagRefusal).
+	// the refusal names the flag alone (pgdsnflag.FlagRefusal).
 	flags := flag.NewFlagSet("dispatch-seed", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	databaseURL := flags.String("database-url", "", "the Postgres URL of the database to fill (required)")
@@ -96,9 +98,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	scale := flags.Float64("scale", 1, fmt.Sprintf("multiplier on the selected corpus, from %g to %g; 0.01 seeds about 200 issues in the default corpus", minScale, maxScale))
 	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database or build its search indexes; use it as somebody else migrated it")
 	plan := flags.Bool("plan", false, "print searchable item counts as JSON without a database")
+	inboxReader := flags.String("inbox-reader", "", "with expert-press, give this login a heavy reader's Inbox: 150 open asks waiting on it, 600 Inbox threads (80 unread), 40 agent conversations (10 unread), 1,000 dismissed threads and 300 answered asks")
 	if err := flags.Parse(args); err != nil {
 		if !errors.Is(err, flag.ErrHelp) {
-			fmt.Fprintf(stderr, "dispatch-seed: %s; the argument is not printed, since it can be a database URL and its password\n", pgdsn.FlagRefusal(flags.Name(), err))
+			fmt.Fprintf(stderr, "dispatch-seed: %s; the argument is not printed, since it can be a database URL and its password\n", pgdsnflag.FlagRefusal(flags.Name(), err))
 		}
 		flags.SetOutput(stderr)
 		flags.PrintDefaults()
@@ -120,7 +123,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		if forbidden {
 			return 2
 		}
-	} else if err := pgdsn.CheckFlag("--database-url", *databaseURL); err != nil {
+	} else if err := pgdsnflag.CheckFlag("--database-url", *databaseURL); err != nil {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
 		return 2
 	}
@@ -133,8 +136,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "dispatch-seed: --profile must be omitted or set to expert-press")
 		return 2
 	}
+	login := strings.TrimSpace(*inboxReader)
+	if login != "" && (*profile != expertPressProfile || strings.ContainsAny(login, " \t\n") || !strings.Contains(login, "@")) {
+		_, _ = fmt.Fprintln(stderr, "dispatch-seed: --inbox-reader takes a login such as reader@example.com, with --profile expert-press")
+		return 2
+	}
 	if *plan {
-		counts, err := planSearch(ctx, seedSizes(*profile, *scale))
+		sizes := seedSizes(*profile, *scale)
+		sizes.inboxReader = model.CanonicalLogin(login)
+		counts, err := planSearch(ctx, sizes)
 		if err == nil {
 			err = json.NewEncoder(stdout).Encode(counts)
 		}
@@ -144,7 +154,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
-	if err := Seed(ctx, Options{DatabaseURL: *databaseURL, Profile: *profile, Scale: *scale, Migrate: !*noMigrate, Out: stdout}); err != nil {
+	if err := Seed(ctx, Options{DatabaseURL: *databaseURL, Profile: *profile, Scale: *scale, Migrate: !*noMigrate,
+		InboxReader: login, Out: stdout}); err != nil {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
 		return 1
 	}
@@ -159,6 +170,9 @@ type Options struct {
 	Scale       float64
 	Migrate     bool
 	Out         io.Writer
+	// InboxReader, with the expert-press profile, is the login --inbox-reader gives a heavy
+	// reader's Inbox (inbox_reader.go).
+	InboxReader string
 }
 
 // Seed fills the database Options names and reports every row count, distribution and measurement
@@ -179,6 +193,9 @@ func Seed(ctx context.Context, options Options) error {
 		return errors.New("profile must be empty or expert-press")
 	}
 	s := seedSizes(options.Profile, options.Scale)
+	if s.expertPress {
+		s.inboxReader = model.CanonicalLogin(options.InboxReader)
+	}
 	out := options.Out
 	if out == nil {
 		out = io.Discard

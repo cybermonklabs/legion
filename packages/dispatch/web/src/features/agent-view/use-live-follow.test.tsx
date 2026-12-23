@@ -1,12 +1,12 @@
 import { expect, jest, spyOn, test } from "bun:test";
 import { act, render } from "@testing-library/react";
-import { type ReactNode, useCallback, useState } from "react";
+import { type ReactNode, useCallback, useRef, useState } from "react";
 
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { thePageLeftItThere } from "../doc/readers-place";
-import { HELD_LAYOUT_ATTRIBUTE } from "./live-line";
 import type { LivePlace } from "./live-views";
+import { HELD_LAYOUT_ATTRIBUTE } from "./readers-line";
 import {
   atLiveEnd,
   LIVE_SCROLL_FLOOR,
@@ -230,7 +230,7 @@ function Harness({
   // The element itself, held the way `AgentThread` holds it: a callback ref into state, so a
   // replaced node reaches the hook.
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
-  const [spacer, setSpacer] = useState<HTMLDivElement | null>(null);
+  const spacer = useRef<HTMLDivElement>(null);
   // The geometry must be on the element before the hook's own layout effects read it, and React
   // attaches a child's ref before the parent's effects run.
   const attach = useCallback(
@@ -266,7 +266,7 @@ function Harness({
           <div data-message-id={id} key={id} />
         ))}
       </div>
-      <div data-floor-spacer="" ref={setSpacer} />
+      <div data-floor-spacer="" ref={spacer} />
     </div>
   );
 }

@@ -89,7 +89,11 @@ func ImageStore(t testing.TB) []testcontainers.ContainerCustomizer {
 			t.Errorf("remove the store volume %s: %v", name, err)
 			return
 		}
-		defer provider.Close()
+		defer func() {
+			if err := provider.Close(); err != nil {
+				t.Errorf("close the Docker provider that removes the store volume %s: %v", name, err)
+			}
+		}()
 		if err := provider.Client().VolumeRemove(context.Background(), name, true); err != nil {
 			t.Errorf("remove the store volume %s: %v", name, err)
 		}
@@ -191,12 +195,12 @@ func startImageAt(image, config string, serverArgs []string, host string, port i
 
 // localDaemon reports whether the Docker daemon testcontainers reaches runs on this machine
 // (localDaemonHost of the host testcontainers places it at).
-func localDaemon(ctx context.Context) (bool, error) {
+func localDaemon(ctx context.Context) (local bool, err error) {
 	provider, err := testcontainers.NewDockerProvider()
 	if err != nil {
 		return false, err
 	}
-	defer provider.Close()
+	defer func() { err = errors.Join(err, provider.Close()) }()
 	host, err := provider.DaemonHost(ctx)
 	if err != nil {
 		return false, err

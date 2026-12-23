@@ -20,6 +20,7 @@ import { FakeNatsServer } from "./fake-nats-server"
 import { modSocketScratch, sessionModSocket } from "./mod-socket-scratch"
 import { type NatsGate, natsGate } from "./nats-gate"
 import { collected } from "./row-deadline"
+import { processState, type Release, settledNaming, UNCANCELLABLE } from "./row-release"
 import { socketOwner } from "./socket-owner"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
@@ -190,6 +191,9 @@ export interface ReopenServerOptions {
   /** Whether the gate in front of the hub starts open (the default), or shut: the server's first
    *  dial is then refused, and dialed again, until the row opens it. */
   readonly gateOpen?: boolean
+  /** The row's releases (`rowReleases`): the start adds the release of each thing it starts as
+   *  soon as it exists, so a start that fails leaves them to the row's `afterEach` too. */
+  readonly releases: Release[]
 }
 
 export interface ReopenServer {
@@ -208,14 +212,41 @@ export interface ReopenServer {
   /** Closed for good: the hub refuses the session twice and nats.js gives up, and every redial is
    *  refused until the gate opens again. */
   closeForGood(): Promise<void>
-  stop(): Promise<void>
 }
 
 export async function startReopenServer(options: ReopenServerOptions): Promise<ReopenServer> {
+  const { releases } = options
+  // Made before the hub, gate and listener start, so a give-up here leaves none of them running.
+  const stateDirectory = await settledNaming(
+    "the server's state directory (modSocketScratch's mkdtemp)",
+    modSocketScratch("ce-reopen-"),
+    { abandoned: UNCANCELLABLE },
+  )
+  // Added before the server's release, so releaseTogether, which starts the last added first, has
+  // sent the server its kill before this removal starts. Bun's recursive rm (measured on 1.4.4)
+  // removes again until the directory is gone, the entries a dying server adds while it walks too.
+  releases.push(async () => {
+    await settledNaming(
+      `the removal of the state directory ${stateDirectory}`,
+      rm(stateDirectory, { recursive: true, force: true }),
+      { abandoned: UNCANCELLABLE },
+    )
+  })
   const relay = deliverSubject(options.sessionId)
   const broker = new FakeNatsServer({
     ...(options.nonce === undefined ? {} : { nonce: options.nonce }),
     ...(options.brokerHost === undefined ? {} : { host: options.brokerHost }),
+  })
+  releases.push(async () => {
+    try {
+      await settledNaming("the hub's clients to close (FakeNatsServer.stop)", broker.stop(), {
+        state: () => `live connections ${broker.liveConnections}`,
+      })
+    } catch (error) {
+      // A client that never closes would hold the hub's listener, and its socket, past the row.
+      broker.vanish()
+      throw error
+    }
   })
   // Each carried client's owner: the owner of the connection from its port to the gate's address
   // and port, not of any socket on its port, since Linux gives one ephemeral port to connects to
@@ -229,6 +260,7 @@ export async function startReopenServer(options: ReopenServerOptions): Promise<R
     const expected = serverPid === undefined ? {} : { expected: serverPid }
     owners.set(leg.clientPort, socketOwner(leg.clientPort, gateEnd, expected))
   })
+  releases.push(async () => gate.stop())
   const gateUrl = new URL(gate.url)
   const gateEnd = { host: gateUrl.hostname, port: Number(gateUrl.port) }
   if (options.gateOpen !== false) gate.open()
@@ -268,19 +300,10 @@ export async function startReopenServer(options: ReopenServerOptions): Promise<R
       return Response.json({ error: "not found" }, { status: 404 })
     },
   })
-  const stateDirectory = await modSocketScratch("ce-reopen-")
-  const cleanUp = async (): Promise<void> => {
+  releases.push(async () => {
     listener.stop(true)
-    gate.stop()
-    await broker.stop()
-    await rm(stateDirectory, { recursive: true, force: true })
-  }
-  try {
-    await options.prepare?.(stateDirectory)
-  } catch (error) {
-    await cleanUp()
-    throw error
-  }
+  })
+  await options.prepare?.(stateDirectory)
   const server = Bun.spawn([process.execPath, entry, ...(options.args ?? [])], {
     cwd: stateDirectory,
     env: {
@@ -300,17 +323,17 @@ export async function startReopenServer(options: ReopenServerOptions): Promise<R
     stderr: "pipe",
   })
   serverPid = server.pid
+  releases.push(async () => {
+    server.kill("SIGKILL")
+    const exit = `the server's exit after SIGKILL (pid ${server.pid})`
+    await settledNaming(exit, server.exited, { state: () => processState(server.pid) })
+  })
   const stderr = collected(server.stderr)
   const stderrEnded = stderr.ended.then(() => undefined)
   const relaySubscriptions = (): number =>
     broker.subscribed.filter((subject) => subject === relay).length
   const state = (): string =>
     `exit code ${server.exitCode}; signal ${server.signalCode}; relay subscriptions ${relaySubscriptions()}; live connections ${broker.liveConnections}; stderr:\n${stderr.text()}`
-  const stop = async (): Promise<void> => {
-    server.kill("SIGKILL")
-    await server.exited
-    await cleanUp()
-  }
   const describeConnects = async (): Promise<string> => {
     const seen = await Promise.all(
       broker.connects.map(async (connect, index) => {
@@ -326,33 +349,28 @@ export async function startReopenServer(options: ReopenServerOptions): Promise<R
   }
   const waitForStart = options.waitForStart ?? ((what, probe) => waitFor(probe, what, state))
   const serving = { server, stderrEnded, state }
-  try {
-    // A server that ends first is named with its exit and stderr. A server writing Bun's
-    // transpiler cache into its empty HOME (`./transpiler-cache.ts`) had written nothing in 30 s
-    // at a load near 1,000.
+  // A server that ends first is named with its exit and stderr. A server writing Bun's
+  // transpiler cache into its empty HOME (`./transpiler-cache.ts`) had written nothing in 30 s
+  // at a load near 1,000.
+  await waitForStart(
+    "the server's first stderr line",
+    whileServing(
+      serving,
+      () => stderr.text().length > 0 || deliveries.length > 0,
+      "the server ended before its first stderr line",
+      () => stderr.text().length > 0,
+    ),
+  )
+  if (options.awaitRegistration !== false) {
+    // A server that printed its first line and then ended is named with its end at once too.
     await waitForStart(
-      "the server's first stderr line",
+      "the session's first registration and its relay subscription",
       whileServing(
         serving,
-        () => stderr.text().length > 0 || deliveries.length > 0,
-        "the server ended before its first stderr line",
-        () => stderr.text().length > 0,
+        () => deliveries.length > 0 && relaySubscriptions() === 1,
+        "the server ended before its first registration",
       ),
     )
-    if (options.awaitRegistration !== false) {
-      // A server that printed its first line and then ended is named with its end at once too.
-      await waitForStart(
-        "the session's first registration and its relay subscription",
-        whileServing(
-          serving,
-          () => deliveries.length > 0 && relaySubscriptions() === 1,
-          "the server ended before its first registration",
-        ),
-      )
-    }
-  } catch (error) {
-    await stop()
-    throw error
   }
   return {
     broker,
@@ -373,6 +391,5 @@ export async function startReopenServer(options: ReopenServerOptions): Promise<R
       gate.shut()
       await broker.closeClients()
     },
-    stop,
   }
 }

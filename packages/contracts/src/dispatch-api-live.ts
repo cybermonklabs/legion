@@ -36,16 +36,15 @@ export type DeliveryLiveView =
 
 /** The timeline's lists sent item by item, by id. */
 export type DeliveryLiveList = "prs" | "runs" | "session_groups";
-/** The body field each map is sent out of, by the map's name: the timeline's four maps, and a
- *  Legion board's `issues`, the stored facts of each issue it carries. */
+/** The body field each map is sent out of, by the map's name: the timeline's four maps. A Legion
+ *  board has no map: each of its fields is sent whole. */
 interface DeliveryLiveMapFields {
   readonly issue_titles: DeliveryTimelineWithMeasures["issue_titles"];
   readonly session_titles: DeliveryTimelineWithMeasures["session_titles"];
   readonly session_pr_counts: DeliveryTimelineWithMeasures["session_pr_counts"];
   readonly components: DeliveryTimelineWithMeasures["components"];
-  readonly issues: LegionBoardResponse["issues"];
 }
-/** The maps sent entry by entry, by key: the timeline's, and a `legion` view's `issues`. */
+/** The maps sent entry by entry, by key: the timeline's. */
 export type DeliveryLiveMap = keyof DeliveryLiveMapFields;
 /** The timeline's two-level count maps, sent count by count: `{facet: {value: count}}`. */
 export type DeliveryLiveCounts = "facet_counts" | "color_counts";

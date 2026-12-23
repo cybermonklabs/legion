@@ -57,22 +57,14 @@ bun_test(
     script = "test:jj",
 )
 
-# What the typecheck reads. The control test of live-conversation.ts's history-page-omits-python
-# reads them too (//scripts:control_live_conversation_history_page_omits_python).
-filegroup(
-    name = "typecheck_files",
-    srcs = glob(["**"]) + [
+# Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
+bun_script_test(
+    name = "typecheck",
+    data = glob(["**"]) + [
         "//packages/contracts:api_documents",
         "//packages/envoy-client:test_support",
         "//packages/test-fixtures:srcs",
     ],
-    visibility = ["//scripts:__pkg__"],
-)
-
-# Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
-bun_script_test(
-    name = "typecheck",
-    data = [":typecheck_files"],
 )
 
 # The sources a package that imports @legion/pi-shared reads: its modules, the manifest and

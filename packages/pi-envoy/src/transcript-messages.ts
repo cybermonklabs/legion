@@ -10,14 +10,18 @@ import {
   failedReplyEvent,
   failedReplyEventId,
 } from "@legion/pi-shared/agent-stream";
+import { readOnce, STORED_SOURCE, storedFacts, storedTag } from "@legion/pi-shared/read-once";
 import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
+import type { ReplyIndex } from "./omp-call-records";
 import { asyncResultChildren } from "./omp-jobs";
-import { ANSWERS_SENT_ENTRY, isAnswersSent } from "./session-answers-context";
+import {
+  ANSWERS_SENT_ENTRY,
+  answersSentRecord,
+  isAnswersSentRecord,
+} from "./session-answers-context";
 
-/** The branch record of the Dispatch instructions inserted in the main conversation. */
 export const DISPATCH_FIRST_ENTRY = "envoy-dispatch-first";
 
-/** Transcript-only metadata for the two inputs that Oh My Pi does not journal as messages. */
 export const RUNTIME_CONTEXT_ENTRY = "envoy-runtime-context";
 
 const SYSTEM_PROMPT_CHANGE = "system-prompt-change";
@@ -27,7 +31,6 @@ type RuntimeContextKind = "prewalk-plan" | "vibe-mode-context";
 interface RuntimeContextRecord {
   readonly kind: RuntimeContextKind;
   readonly text: string;
-  /** The preceding host message's fingerprint, only when its journal write is still pending. */
   readonly after?: string;
 }
 
@@ -40,7 +43,7 @@ export interface UserTurnOriginRecord {
   readonly origin: UserTurnOrigin;
 }
 
-function fields(value: unknown): Record<string, unknown> | undefined {
+export function fields(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null
     ? (value as Record<string, unknown>)
     : undefined;
@@ -67,7 +70,6 @@ function addImages(parts: ConversationPart[], value: unknown): void {
   }
 }
 
-/** Copy only conversation text and image placeholders, never the image data or other fields. */
 function conversationContent(content: unknown): ConversationContent {
   if (!Array.isArray(content)) return text(content);
   const parts: ConversationPart[] = [];
@@ -134,6 +136,11 @@ export function nativeRuntimeContext(raw: unknown): RuntimeContextRecord | undef
   };
 }
 
+const runtimeContextRecordOnce = readOnce((value: object) => {
+  const entry = fields(value);
+  return entry === undefined ? undefined : runtimeContextRecord(entry);
+});
+
 function runtimeContextRecord(entry: Record<string, unknown>): RuntimeContextRecord | undefined {
   if (entry.type !== "custom" || entry.customType !== RUNTIME_CONTEXT_ENTRY) return undefined;
   const data = fields(entry.data);
@@ -149,9 +156,6 @@ function runtimeContextRecord(entry: Record<string, unknown>): RuntimeContextRec
   return { kind, text, ...(typeof after === "string" && { after }) };
 }
 
-/** Join a native notification to its host journal entry without recording the message's data.
- * Use the host's timestamp as identity, not as order. Custom entries store that same timestamp
- * in ISO form. Assistant content can differ on the display and persistence paths. */
 export function nativeMessageFingerprint(raw: unknown): string | undefined {
   const message = fields(raw);
   if (message === undefined) return undefined;
@@ -175,7 +179,6 @@ function messageFingerprint(
     case "custom":
     case "hookMessage": {
       const { customType, tag } = message;
-      // The prompt change notice is matched without reading the prompt it quotes.
       const content = customType === SYSTEM_PROMPT_CHANGE ? undefined : message.content;
       identity = [customType, content, tag];
       break;
@@ -202,11 +205,6 @@ export function journalMessageFingerprint(raw: unknown): string | undefined {
   return messageFingerprint(entry, "custom", entryTime(entry));
 }
 
-/** The host commits ordinary message ends on its own queue. If a runtime note was appended before
- * its predecessor committed, project it just after that predecessor. For a growing branch, do not
- * expose the unsettled suffix before its predecessor arrives. Replay uses the physical position if
- * the host never wrote the predecessor, for example a dropped error response. The returned end
- * is the first uninspected physical index, regardless of the visible order. */
 export function runtimeTranscriptOrder(
   branch: readonly unknown[],
   start: number,
@@ -219,7 +217,7 @@ export function runtimeTranscriptOrder(
   for (let index = start; index < branch.length; index += 1) {
     const raw = branch[index];
     const entry = fields(raw);
-    const after = entry === undefined ? undefined : runtimeContextRecord(entry)?.after;
+    const after = entry === undefined ? undefined : runtimeContextRecordOnce(entry)?.after;
     if (after !== undefined) {
       if (first === -1) first = index;
       waiting ??= new Map();
@@ -311,12 +309,10 @@ export function transcriptGain(
   return { branch, end, entries, kind: "append" };
 }
 
-/** Visible Envoy cards use their existing sender and Dispatch message deduplication path. */
 function isDisplayedEnvoyCard(message: Record<string, unknown>): boolean {
   return message.customType === "envoy-message" && message.display === true;
 }
 
-/** Host roles handled by the ordinary publisher, not the branch-event reader. */
 export function ordinaryStreamMessage(raw: unknown): boolean {
   const message = fields(raw);
   if (message === undefined) return false;
@@ -335,7 +331,6 @@ export function ordinaryStreamMessage(raw: unknown): boolean {
 
 export interface NativeUserTurn {
   readonly role: "user" | "custom";
-  /** The host's stamp; a turn with none stands a millisecond after the row before it. */
   readonly timestamp?: unknown;
   readonly content: unknown;
   readonly tag?: string;
@@ -345,7 +340,6 @@ function isTypedSkill(message: Record<string, unknown>): boolean {
   return message.customType === "skill-prompt" && message.attribution === "user";
 }
 
-/** An actual user message, not the host's synthetic or agent-attributed context. */
 export function nativeUserTurn(message: unknown): message is NativeUserTurn {
   const value = fields(message);
   return (
@@ -355,38 +349,44 @@ export function nativeUserTurn(message: unknown): message is NativeUserTurn {
 }
 
 export function isControllerStartTurn(turn: NativeUserTurn): boolean {
-  return turn.role === "user" && turn.tag === CONTROLLER_START_TAG;
+  return turn.role === "user" && storedTag(turn) === CONTROLLER_START_TAG;
 }
+
+const typedSkillTurn = readOnce((value: object): NativeUserTurn | undefined => {
+  const entry = fields(value);
+  if (entry === undefined) return undefined;
+  const timestamp = entryTime(entry);
+  if (!Number.isFinite(timestamp)) return undefined;
+  const { tag } = storedFacts(entry);
+  const turn = {
+    role: "custom" as const,
+    timestamp,
+    get content(): unknown {
+      return entry.content;
+    },
+    ...(tag !== undefined && { tag }),
+  };
+  Object.defineProperty(turn, STORED_SOURCE, { value: entry });
+  return turn;
+});
 
 export function journalUserTurn(raw: unknown): NativeUserTurn | undefined {
   const entry = fields(raw);
   if (entry?.type === "message" && nativeUserTurn(entry.message)) return entry.message;
   if (entry?.type !== "custom_message" || !isTypedSkill(entry)) return undefined;
-  const timestamp = entryTime(entry);
-  if (!Number.isFinite(timestamp)) return undefined;
-  return {
-    role: "custom",
-    timestamp,
-    content: entry.content,
-    ...(typeof entry.tag === "string" && { tag: entry.tag }),
-  };
+  return typedSkillTurn(entry);
 }
 
 function userTurnKey(message: NativeUserTurn): string {
-  const tag = typeof message.tag === "string" ? message.tag : "";
-  return `${message.role}:${String(message.timestamp)}:${tag}`;
+  return `${message.role}:${String(message.timestamp)}:${storedTag(message) ?? ""}`;
 }
 
-/** Join notifications to committed records by the host's message timestamp and optional tag.
- * The durable key is the entry id, which survives branch moves and detached notifications. */
 export class UserTurnOrigins {
   readonly #written = new Map<string, UserTurnOrigin>();
   readonly #observed = new Map<string, { origin: UserTurnOrigin; bound: boolean }>();
   #historicalTerminalTurns: Set<string> | undefined;
 
   restore(entries: readonly unknown[], managedTerminal: boolean): void {
-    // The watcher can see a new terminal turn before its notifications arrive. Treat it as
-    // interactive by default, but leave the origin of already loaded turns as recorded.
     const historical =
       managedTerminal && this.#historicalTerminalTurns === undefined
         ? new Set<string>()
@@ -455,7 +455,6 @@ export class UserTurnOrigins {
       this.#observed.size === 0 ? undefined : this.#observed.get(userTurnKey(message));
     if (observed !== undefined) observed.bound = true;
     const existing = this.#written.get(id);
-    // The controller tag is already durable; it needs no second journal record.
     if (!dispatch && existing !== "dispatch" && isControllerStartTurn(message)) {
       return "legion-controller";
     }
@@ -492,7 +491,6 @@ function customEventOrigin(message: Record<string, unknown>): string | undefined
   if (isDisplayedEnvoyCard(message)) return undefined;
   switch (message.customType) {
     case "instruction-section-notice":
-      // The host copies changed sections of its base system prompt into this notice.
       return undefined;
     case "async-result":
       return "Oh My Pi background result";
@@ -501,7 +499,6 @@ function customEventOrigin(message: Record<string, unknown>): string | undefined
     case "tool-roster-notice":
       return "Oh My Pi tool roster notice";
     case "envoy-message":
-      // Dispatch already draws a stored delivery or the report it produced.
       return text(fields(message.details)?.dispatchMessageId) === undefined
         ? "Envoy notice"
         : undefined;
@@ -624,7 +621,6 @@ function customMessageContent(message: Record<string, unknown>): ConversationCon
     }
     return names.length === 0 ? undefined : `Added tools: ${names.join(", ")}.`;
   }
-  // The bridge stores the sender's words separately from the model's escaped IRC envelope.
   if (customType === "irc:incoming") {
     const words = text(fields(message.details)?.message);
     if (words !== undefined) return words;
@@ -632,15 +628,13 @@ function customMessageContent(message: Record<string, unknown>): ConversationCon
   return conversationContent(message.content);
 }
 
-/** The host marks direct /skill: invocations with attribution "user" and stores the typed
- * prompt separately from the expanded skill. Older records have only the name and arguments. */
 function typedSkillMessage(entry: Record<string, unknown>, message: Record<string, unknown>) {
   if (!isTypedSkill(message)) return undefined;
   const id = transcriptEntryId(entry);
   const timestamp = entryTime(entry);
   if (id === undefined || !Number.isFinite(timestamp)) return undefined;
 
-  const details = fields(message.details);
+  const { details, tag } = storedFacts(message);
   let words = text(details?.prompt);
   if (words === undefined) {
     const name = text(details?.name);
@@ -653,7 +647,7 @@ function typedSkillMessage(entry: Record<string, unknown>, message: Record<strin
     role: "user" as const,
     streamId: `u:omp:${id}`,
     timestamp,
-    ...(typeof message.tag === "string" && { tag: message.tag }),
+    ...(tag !== undefined && { tag }),
     get content(): ConversationContent {
       const content = message.content;
       if (!Array.isArray(content)) return command;
@@ -664,10 +658,6 @@ function typedSkillMessage(entry: Record<string, unknown>, message: Record<strin
   };
 }
 
-/** A host transcript entry with no ordinary stream frame. Use the journal entry's id both live
- * and after a process restart. Read the message text only when the publisher takes the row. An
- * `async-result` names the children whose end it reports, by the ids the `subagents` frame gives
- * them, read from its job records (`asyncResultChildren`). */
 function transcriptEvent(entry: Record<string, unknown>): AgentStreamEvent | undefined {
   let origin: string;
   let readContent: () => ConversationContent;
@@ -686,7 +676,6 @@ function transcriptEvent(entry: Record<string, unknown>): AgentStreamEvent | und
           readContent = () => conversationContent(message.content);
           break;
         case "custom": {
-          // Native migration keeps the entry id but changes the nested hook role to `custom`.
           const source = customEventOrigin(message);
           if (source === undefined) return undefined;
           origin = source;
@@ -740,14 +729,13 @@ function transcriptEvent(entry: Record<string, unknown>): AgentStreamEvent | und
           readContent = () => text(fields(entry.data)?.content);
           break;
         case ANSWERS_SENT_ENTRY: {
-          const data = entry.data;
-          if (!isAnswersSent(data)) return undefined;
+          if (!isAnswersSentRecord(entry)) return undefined;
           origin = "Envoy Dispatch answers context";
-          readContent = () => data.blocks.join("\n\n");
+          readContent = () => answersSentRecord(entry)?.blocks.join("\n\n") ?? "";
           break;
         }
         case RUNTIME_CONTEXT_ENTRY: {
-          const data = runtimeContextRecord(entry);
+          const data = runtimeContextRecordOnce(entry);
           if (data === undefined) return undefined;
           origin = "Oh My Pi runtime";
           readContent = () => capAgentStreamText(data.text, AGENT_STREAM_LIMITS.partChars);
@@ -774,13 +762,10 @@ function transcriptEvent(entry: Record<string, unknown>): AgentStreamEvent | und
       return undefined;
   }
   const id = transcriptEntryId(entry);
-  // A queued execution can finish in one turn and enter the transcript in a later turn.
   const timestamp = entryTime(entry);
   if (id === undefined || !Number.isFinite(timestamp)) {
     return undefined;
   }
-  // Dispatch-first has one wire row per conversation. The host still supplies its journal
-  // identity and time, just as it does for other event rows.
   const event = {
     id:
       entry.type === "custom" && entry.customType === DISPATCH_FIRST_ENTRY
@@ -833,10 +818,9 @@ function readEntry(
  *  `branchWithSummary`, `:11501-11518`, at the pinned tag). */
 export function discardedEntryId(raw: unknown): string | undefined {
   const entry = fields(raw);
-  const details = fields(entry?.details);
-  return entry?.type === "branch_summary" && details?.kind === DISCARDED_ENTRY_MARKER
-    ? text(details.discardedEntryId)
-    : undefined;
+  if (entry?.type !== "branch_summary") return undefined;
+  const details = fields(entry.details);
+  return details?.kind === DISCARDED_ENTRY_MARKER ? text(details.discardedEntryId) : undefined;
 }
 
 /**
@@ -867,6 +851,13 @@ export interface RetriedReplyEvent {
   readonly event: AgentStreamEvent | undefined;
 }
 
+/** Whether `raw` is the record a retry saga writes as it stamps the attempts it settled
+ *  (`retriedReplyEvents`), read from its type alone. */
+export function stampsReplies(raw: unknown): boolean {
+  const entry = fields(raw);
+  return entry?.type === "custom" && entry.customType === ENTRY_PATCH;
+}
+
 /**
  * Each failed reply a retry saga settled at `entry`, where `entry` is the record the saga writes as
  * it stamps each attempt it retried, recovered or superseded (`#markPendingRetryErrors` and
@@ -882,11 +873,7 @@ export function retriedReplyEvents(
   raw: unknown,
   entryOf: (id: string) => unknown
 ): RetriedReplyEvent[] {
-  const entry = fields(raw);
-  const patches =
-    entry?.type === "custom" && entry.customType === ENTRY_PATCH
-      ? fields(entry.data)?.patches
-      : undefined;
+  const patches = stampsReplies(raw) ? fields(fields(raw)?.data)?.patches : undefined;
   if (!Array.isArray(patches)) return [];
   return patches.flatMap((item) => {
     const patch = fields(item);
@@ -903,8 +890,12 @@ export function retriedReplyEvents(
       : [{ event: failedReplyEvent({ ...message, retryRecovery }), id }];
   });
 }
-/** Project one journal record, sharing the ordinary message keys with live notifications.
- *  `entryOf` reads any entry of the session, one off the branch included. */
+
+const projections = new WeakMap<
+  object,
+  { readonly origin: LegionTurnOrigin | undefined; readonly message: unknown }
+>();
+
 export function transcriptMessage(
   raw: unknown,
   legionOrigin?: LegionTurnOrigin,
@@ -913,10 +904,24 @@ export function transcriptMessage(
   const entry = fields(raw);
   if (entry === undefined) return undefined;
   const message = entry.type === "message" ? entry.message : undefined;
-  if (ordinaryStreamMessage(message)) {
-    return legionOrigin !== undefined && nativeUserTurn(message)
-      ? legionTurn(entry, message, legionOrigin)
-      : message;
+  if (ordinaryStreamMessage(message) && (legionOrigin === undefined || !nativeUserTurn(message))) {
+    return message;
+  }
+  const kept = projections.get(entry);
+  if (kept !== undefined && kept.origin === legionOrigin) return kept.message;
+  const projected = projectEntry(entry, message, legionOrigin, entryOf);
+  if (projected !== undefined) projections.set(entry, { origin: legionOrigin, message: projected });
+  return projected;
+}
+
+function projectEntry(
+  entry: Record<string, unknown>,
+  message: unknown,
+  legionOrigin: LegionTurnOrigin | undefined,
+  entryOf: ((id: string) => unknown) | undefined
+): unknown {
+  if (legionOrigin !== undefined && ordinaryStreamMessage(message) && nativeUserTurn(message)) {
+    return legionTurn(entry, message, legionOrigin);
   }
   const custom = entry.type === "custom_message" ? entry : fields(message);
   if (custom !== undefined && (entry.type === "custom_message" || custom.role === "custom")) {
@@ -928,7 +933,7 @@ export function transcriptMessage(
   if (entry.type === "custom_message" && isDisplayedEnvoyCard(entry)) {
     const timestamp = entryTime(entry);
     if (!Number.isFinite(timestamp)) return undefined;
-    return {
+    const card = {
       customType: entry.customType,
       display: true,
       role: "custom",
@@ -941,24 +946,33 @@ export function transcriptMessage(
         return entry.details;
       },
     };
+    Object.defineProperty(card, STORED_SOURCE, { value: entry });
+    return card;
   }
   return droppedReply(entry, entryOf) ?? transcriptEvent(entry);
 }
 
-/** Project the retained branch oldest first, each failed reply followed by the notice of its
- *  failure (`failedReplyEvent`), as the live view records it, in the words the newest retry stamp
- *  of the reply gives where `entryOf` is given (`retriedReplyEvents`): a transcript read from the
- *  storage, as a subagent's own page reads it, holds that stamp only in its record, where a loaded
- *  session holds it on the reply too. Compaction may cut off the instructions marker, but it does
- *  not start a new conversation. Read only marker metadata before the cut. `entryOf` reads any
- *  entry of the session (`transcriptMessage`). */
-export function transcriptMessages(
+export function placedByWholeBranch(entry: unknown): boolean {
+  const value = fields(entry);
+  return value !== undefined && runtimeContextRecordOnce(value)?.after !== undefined;
+}
+
+export interface TranscriptProjection {
+  readonly hasDispatchFirst: boolean;
+  readonly placedByWholeBranch: boolean;
+}
+
+/** Each failed reply is followed by the notice of its failure (`failedReplyEvent`), in the words
+ *  the newest retry stamp of the reply gives where `entryOf` is given: a transcript read from the
+ *  storage, as a subagent's own page reads it, holds that stamp only in its record. `replies`
+ *  indexes each reply's call entries as the walk passes them. */
+export function* transcriptMessageStream(
   branch: readonly unknown[],
   live: readonly unknown[],
   legionOriginOf?: (entry: unknown) => LegionTurnOrigin | undefined,
-  entryOf?: (id: string) => unknown
-): { readonly messages: unknown[]; readonly hasDispatchFirst: boolean } {
-  const messages: unknown[] = [];
+  entryOf?: (id: string) => unknown,
+  replies?: ReplyIndex
+): Generator<unknown, TranscriptProjection, undefined> {
   let hasDispatchFirst = false;
   for (let index = branch.length - 1; index >= 0; index -= 1) {
     const entry = fields(branch[index]);
@@ -966,7 +980,7 @@ export function transcriptMessages(
     if (entry?.type !== "custom" || entry.customType !== DISPATCH_FIRST_ENTRY) continue;
     const marker = transcriptEvent(entry);
     if (marker === undefined) continue;
-    if (index < branch.length - live.length) messages.push(marker);
+    if (index < branch.length - live.length) yield marker;
     hasDispatchFirst = true;
     break;
   }
@@ -977,14 +991,33 @@ export function transcriptMessages(
       for (const { event, id } of retriedReplyEvents(entry, entryOf)) retried.set(id, event);
     }
   }
+  let wholeBranch = false;
   for (const entry of ordered) {
+    replies?.add(entry);
+    if (!wholeBranch && placedByWholeBranch(entry)) wholeBranch = true;
     const message = transcriptMessage(entry, legionOriginOf?.(entry), entryOf);
     if (message === undefined) continue;
-    messages.push(message);
+    yield message;
     const id = retried.size === 0 ? undefined : failedReplyEventId(message);
     const ending =
       id !== undefined && retried.has(id) ? retried.get(id) : failedReplyEvent(message);
-    if (ending !== undefined) messages.push(ending);
+    if (ending !== undefined) yield ending;
   }
-  return { hasDispatchFirst, messages };
+  return { hasDispatchFirst, placedByWholeBranch: wholeBranch };
+}
+
+export function transcriptMessages(
+  branch: readonly unknown[],
+  live: readonly unknown[],
+  legionOriginOf?: (entry: unknown) => LegionTurnOrigin | undefined,
+  entryOf?: (id: string) => unknown,
+  replies?: ReplyIndex
+): TranscriptProjection & { readonly messages: unknown[] } {
+  const messages: unknown[] = [];
+  const stream = transcriptMessageStream(branch, live, legionOriginOf, entryOf, replies);
+  for (;;) {
+    const step = stream.next();
+    if (step.done === true) return { ...step.value, messages };
+    messages.push(step.value);
+  }
 }

@@ -1,9 +1,10 @@
 // When each call of an Oh My Pi session started and ended, how it ended and its intent: from the
 // host's live `tool_execution_*` events, the journal's `tool_execution_start` entries and each
-// call's result, and from the older part of a restored branch, read back only when a page needs a
-// call stamped there.
+// call's result, and for the older part of a restored branch, from the entries the projection walk
+// of the branch indexed under each reply (`ReplyIndex`), read only for a reply a page draws.
+import { readOnce } from "@legion/pi-shared/read-once";
 import { fields, text } from "./omp-tool-kinds";
-import { callResult, entryTime, isTime, TOOL_EXECUTION_START } from "./omp-turn-rules";
+import { callResult, isTime, TOOL_EXECUTION_START } from "./omp-turn-rules";
 
 export interface CallRecord {
   startedAt?: number;
@@ -12,48 +13,103 @@ export interface CallRecord {
   ended?: "completed" | "failed";
 }
 
-/** The older part of a restored branch whose call starts are read only when a page needs one. */
-interface UnreadStarts {
-  readonly branch: readonly unknown[];
-  /** Entries before this index are not read yet. */
-  end: number;
-  /** A message stamped before this time may be among them. */
-  readonly before: number;
+interface CallStart {
+  readonly toolCallId: string;
+  readonly startedAt?: number;
+  readonly intent?: string;
+}
+
+/** A `tool_execution_start` entry's call, read once per process: the release keeps the entry's
+ *  data in its store, so each read parses the stored record. */
+const callStart = readOnce((value: object): CallStart | undefined => {
+  const data = fields(fields(value)?.data);
+  const toolCallId = text(data?.toolCallId);
+  if (data === undefined || toolCallId === undefined) return undefined;
+  const startedAt = Date.parse(String(data.startedAt));
+  const intent = text(data.intent);
+  return {
+    toolCallId,
+    ...(Number.isFinite(startedAt) && { startedAt }),
+    ...(intent !== undefined && { intent }),
+  };
+});
+
+interface ReplySpan {
+  readonly starts: unknown[];
+  readonly results: unknown[];
+}
+
+/**
+ * The start and result entries that follow each reply on a session's branch, by the reply's stamp,
+ * from the entries a walk of the branch passes, in their order: each reply opens a span that each
+ * later start and result entry joins, read from each entry's type and role alone, so the walk
+ * reads no stored record. A walk of the whole branch begins it again (`begin`); a walk of the
+ * entries the branch gained since goes on from where the last walk ended.
+ */
+export class ReplyIndex {
+  readonly #spans = new Map<number, ReplySpan>();
+  #open: ReplySpan | undefined;
+
+  begin(): void {
+    this.#spans.clear();
+    this.#open = undefined;
+  }
+
+  add(raw: unknown): void {
+    const entry = fields(raw);
+    if (entry === undefined) return;
+    const { type } = entry;
+    if (type === "message") {
+      const message = fields(entry.message);
+      if (message?.role === "assistant" && isTime(message.timestamp)) {
+        this.#open = { results: [], starts: [] };
+        this.#spans.set(message.timestamp, this.#open);
+      } else if (message?.role === "toolResult") {
+        this.#open?.results.push(raw);
+      }
+    } else if (type === "custom" && entry.customType === TOOL_EXECUTION_START) {
+      this.#open?.starts.push(raw);
+    }
+  }
+
+  span(stamp: number): ReplySpan | undefined {
+    return this.#spans.get(stamp);
+  }
 }
 
 export class OmpCallRecords {
   readonly #calls = new Map<string, CallRecord>();
-  #unread: UnreadStarts | undefined;
+  /** Filled by the projection walk of the session's branch (`transcriptMessageStream`). */
+  readonly replies = new ReplyIndex();
 
-  /** Forgets every call, then reads those of the live part of `branch` (from `liveStart`), the
-   *  part before it left for `record` to read back. */
+  /** Forgets every call and every reply indexed, then reads the calls of the live part of
+   *  `branch` (from `liveStart`). */
   restore(branch: readonly unknown[], liveStart: number): void {
     this.#calls.clear();
+    this.replies.begin();
     for (let index = liveStart; index < branch.length; index += 1) this.note(branch[index]);
-    this.#unread =
-      liveStart > 0
-        ? {
-            before: entryTime(branch[liveStart]) ?? Number.POSITIVE_INFINITY,
-            branch,
-            end: liveStart,
-          }
-        : undefined;
   }
 
   /** A call's start from its journal entry, or its end from its result's. */
   note(raw: unknown): void {
     const entry = fields(raw);
     if (entry?.type === "custom" && entry.customType === TOOL_EXECUTION_START) {
-      const data = fields(entry.data);
-      const toolCallId = text(data?.toolCallId);
-      if (data === undefined || toolCallId === undefined) return;
-      const startedAt = Date.parse(String(data.startedAt));
-      const call = this.#call(toolCallId);
-      if (Number.isFinite(startedAt)) call.startedAt ??= startedAt;
-      call.intent ??= text(data.intent);
-      return;
+      this.#noteStart(entry);
+    } else if (entry?.type === "message") {
+      this.#noteResult(entry);
     }
-    const result = entry?.type === "message" ? callResult(entry.message) : undefined;
+  }
+
+  #noteStart(entry: Record<string, unknown>): void {
+    const start = callStart(entry);
+    if (start === undefined) return;
+    const call = this.#call(start.toolCallId);
+    call.startedAt ??= start.startedAt;
+    call.intent ??= start.intent;
+  }
+
+  #noteResult(entry: Record<string, unknown>): void {
+    const result = callResult(entry.message);
     if (result === undefined) return;
     const call = this.#call(result.toolCallId);
     if (result.at !== undefined) call.endedAt ??= result.at;
@@ -80,18 +136,20 @@ export class OmpCallRecords {
     return this.#calls.get(toolCallId);
   }
 
-  /** A call's record, reading the older part of the branch back for a call stamped there. */
+  /** A call's record, noting, for a call of the reply stamped `timestamp`, the start and result
+   *  entries the projection walk indexed under that reply alone (`replies`). */
   record(toolCallId: string, timestamp: unknown): CallRecord | undefined {
     const known = this.#calls.get(toolCallId);
     if (known?.startedAt !== undefined) return known;
-    const unread = this.#unread;
-    if (unread === undefined || !isTime(timestamp) || timestamp >= unread.before) return known;
-    // Newest first, so a page read back from the newest needs only the entries since the last.
-    while (unread.end > 0 && this.#calls.get(toolCallId)?.startedAt === undefined) {
-      unread.end -= 1;
-      this.note(unread.branch[unread.end]);
+    const span = isTime(timestamp) ? this.replies.span(timestamp) : undefined;
+    for (const raw of span?.starts ?? []) {
+      const entry = fields(raw);
+      if (entry !== undefined) this.#noteStart(entry);
     }
-    if (unread.end === 0) this.#unread = undefined;
+    for (const raw of span?.results ?? []) {
+      const entry = fields(raw);
+      if (entry !== undefined) this.#noteResult(entry);
+    }
     return this.#calls.get(toolCallId);
   }
 

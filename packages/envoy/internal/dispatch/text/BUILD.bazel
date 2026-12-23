@@ -10,6 +10,7 @@ go_library(
         "digit_byte.go",
         "head_runes.go",
         "origins.go",
+        "reference_images.go",
         "refs.go",
         "storable_text.go",
         "units16.go",
@@ -68,6 +69,7 @@ exports_files(
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
         "//packages/envoy/internal/dispatch/refs:__pkg__",
         "//packages/envoy/internal/dispatch/text/mentions:__pkg__",
+        "//packages/envoy/loadtest:__pkg__",
     ],
 )
 

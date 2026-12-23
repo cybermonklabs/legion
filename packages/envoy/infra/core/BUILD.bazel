@@ -2,6 +2,13 @@ load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
 # gazelle:build_tags natslive
 
+# The migration gate checks that it can read the exact auth.conf that Render writes.
+# keep
+exports_files(
+    ["testdata/authorization-callout.golden"],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+)
+
 go_library(
     name = "core",
     srcs = [
@@ -41,6 +48,7 @@ go_test(
         "lanes_test.go",
         "listener_env_test.go",
         "machine_id_test.go",
+        "nats_auth_clickhouse_test.go",
         "nats_auth_live_test.go",
         "nats_auth_test.go",
         "nats_auth_unchanged_test.go",
