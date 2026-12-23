@@ -45,6 +45,7 @@ go_library(
         "walk.go",
         "walk_rules.go",
         "writes.go",
+        "writes_built.go",
         "writes_calls.go",
         "writes_handed.go",
         "writes_runs.go",
@@ -97,7 +98,11 @@ go_analysis_test(
     embed = [":capabilitycensus"],
     deps = [
         "//packages/envoy/internal/lint/internal/linttest",
+        "//packages/envoy/internal/lint/internal/program",
         "//packages/envoy/internal/lint/internal/report",
+        "//packages/envoy/internal/lint/internal/sqltext",
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
+        "@com_github_wasilibs_go_pgquery//:go-pgquery",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
 )
