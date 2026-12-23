@@ -47,7 +47,7 @@ private def episodeDebt (active completed : Nat) : RuleRunner.ReleaseDebt :=
 
 private def nextDebt (s : RuleRunner.State) (event : TimedFleet.Event) : RuleRunner.ReleaseDebt :=
   match event with
-  | .finishRelease episode => releaseDebt s.fleet episode
+  | .finishRelease episode => { releaseDebt s.fleet episode with issued := s.native.releaseDebt.issued }
   | _ => s.native.releaseDebt
 
 private inductive Quiet : TimedFleet.Event → Prop where
