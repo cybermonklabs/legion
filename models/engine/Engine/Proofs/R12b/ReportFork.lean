@@ -18,7 +18,6 @@ private theorem answerCaptureUnaffected {s : RuleRunner.State} {t : TimedFleet.S
     orphanReportRules.permitsDrainFleet s (answer id) (Audit.restoreObligations s.fleet t) := by
   cases configured : s.native.limits <;>
     simp only [RuleRunner.Rules.permitsDrainFleet, configured] at guard ⊢
-  · trivial
   · rcases guard with ⟨frames, _, commits⟩
     refine ⟨frames, ?_, ?_⟩
     · rintro i ⟨kind, rid⟩ effect new

@@ -101,10 +101,10 @@ theorem noRetryCursorPersists {r : Runner { request := .dropsTimedOutRetry }} {n
     cases tag : r.senderEvent (n + d) with
     | none =>
       rw [tag] at composed
-      exact noReplayKeepsCursor (selected _ past) ih timedOut offWire (noReplay _ past) composed.1
+      exact noReplayKeepsCursor (selected _ past) (ih past) timedOut offWire (noReplay _ past) composed.1
     | some action =>
       rw [tag] at composed
-      exact (congrArg RuleRunner.State.request composed.2.1.1).trans ih
+      exact (congrArg RuleRunner.State.request composed.2.1.1).trans (ih past)
 
 #print axioms noRetryCursorPersists
 
