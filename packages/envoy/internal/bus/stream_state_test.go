@@ -70,21 +70,13 @@ func lostStreamRead(t *testing.T, options ...ConnectOption) (*SessionConsumers, 
 	return consumers, relay, answered
 }
 
-func ensureFresh(ctx context.Context, consumers *SessionConsumers, sessionID string) error {
-	start, err := consumers.Ensure(ctx, sessionID, []string{contracts.LegacyAgentSubject(sessionID)}, 0)
-	if err == nil && !start.Created {
-		err = fmt.Errorf("Ensure of a session with no consumer = %+v, want it created", start)
-	}
-	return err
-}
-
 // If this test fails because it is brittle, delete it.
 func TestALostStreamReadHoldsAnotherSessionsCreateOnlyForTheOverlap(t *testing.T) {
 	t.Parallel()
 	overlap := clocktest.New(time.Now())
 	consumers, _, lost := lostStreamRead(t, WithStreamReadOverlapClock(overlap))
 	overlap.AwaitArmedAt(t, "the lost stream read's overlap on the row's clock", overlap.Now().Add(sessionStreamReadOverlap))
-	created := createWaitingBehindALostRead(t, consumers, "ses_create_behind_a_lost_read")
+	created := createWaitingBehindALostRead(t, consumers, "the create behind the lost stream read", "ses_create_behind_a_lost_read")
 	overlap.Advance(sessionStreamReadOverlap)
 	testwait.UntilBeforeAnswer(t, "the create behind the lost stream read to answer", "the lost stream read", lost, func() (int, bool) {
 		return len(created), len(created) > 0
@@ -105,30 +97,11 @@ func TestABurstOfCreatesBehindALostStreamReadSharesOneRead(t *testing.T) {
 	consumers, relay, lost := lostStreamRead(t, WithStreamReadOverlapClock(overlap))
 	overlap.AwaitArmedAt(t, "the lost stream read's overlap on the row's clock", overlap.Now().Add(sessionStreamReadOverlap))
 
-	ctx := testwait.Context(t)
-	created := make(chan error, burst)
-	ids := make(chan uint64, burst)
-	for i := range burst {
-		go func() {
-			ids <- goroutinetest.ID()
-			created <- ensureFresh(ctx, consumers, fmt.Sprintf("ses_burst_behind_a_lost_read_%d", i))
-		}()
+	sessionIDs := make([]string, burst)
+	for i := range sessionIDs {
+		sessionIDs[i] = fmt.Sprintf("ses_burst_behind_a_lost_read_%d", i)
 	}
-	headers := make([]string, burst)
-	for i := range headers {
-		headers[i] = fmt.Sprintf("goroutine %d ", testwait.Receive(t, "a create of the burst to start", ids))
-	}
-	testwait.Until(t, fmt.Sprintf("the %d creates of the burst to wait on the read behind the lost one (the last read is how many wait)", burst), func() (int, bool) {
-		waiting := 0
-		for _, trace := range goroutinetest.Traces() {
-			for _, header := range headers {
-				if strings.HasPrefix(trace, header) && strings.Contains(trace, ".(*streamRead).wait(") {
-					waiting++
-				}
-			}
-		}
-		return waiting, waiting == burst
-	})
+	created := createWaitingBehindALostRead(t, consumers, fmt.Sprintf("the %d creates of the burst", burst), sessionIDs...)
 	overlap.Advance(sessionStreamReadOverlap)
 	testwait.UntilBeforeAnswer(t, fmt.Sprintf("the %d creates of the burst behind the lost stream read to answer", burst), "the lost stream read", lost, func() (int, bool) {
 		return len(created), len(created) == burst
@@ -175,19 +148,39 @@ func TestClientStreamIDAnswersErrNoStreamIDForAStreamWithNoIdentity(t *testing.T
 	}
 }
 
-func createWaitingBehindALostRead(t *testing.T, consumers *SessionConsumers, sessionID string) <-chan error {
+func createWaitingBehindALostRead(t *testing.T, consumers *SessionConsumers, what string, sessionIDs ...string) <-chan error {
 	t.Helper()
 	ctx := testwait.Context(t)
-	created := make(chan error, 1)
-	ids := make(chan uint64, 1)
-	go func() {
-		ids <- goroutinetest.ID()
-		created <- ensureFresh(ctx, consumers, sessionID)
-	}()
-	id := testwait.Receive(t, "the create behind the lost stream read to start", ids)
-	testwait.UntilBeforeAnswer(t, "the create behind the lost stream read to wait on the read behind the lost one (the last read is its goroutine's trace)", "the create", created, func() (string, bool) {
-		trace, _ := goroutinetest.Trace(id)
-		return trace, strings.Contains(trace, ".(*streamRead).wait(")
+	created := make(chan error, len(sessionIDs))
+	ids := make(chan uint64, len(sessionIDs))
+	for _, sessionID := range sessionIDs {
+		go func() {
+			ids <- goroutinetest.ID()
+			created <- ensureFresh(ctx, consumers, sessionID)
+		}()
+	}
+	headers := make([]string, len(sessionIDs))
+	for i := range headers {
+		headers[i] = fmt.Sprintf("goroutine %d ", testwait.Receive(t, what+" to start", ids))
+	}
+	testwait.UntilBeforeAnswer(t, what+" to wait on the read behind the lost one (the last read is how many wait)", "a create", created, func() (int, bool) {
+		waiting := 0
+		for _, trace := range goroutinetest.Traces() {
+			for _, header := range headers {
+				if strings.HasPrefix(trace, header) && strings.Contains(trace, ".(*streamRead).wait(") {
+					waiting++
+				}
+			}
+		}
+		return waiting, waiting == len(headers)
 	})
 	return created
+}
+
+func ensureFresh(ctx context.Context, consumers *SessionConsumers, sessionID string) error {
+	start, err := consumers.Ensure(ctx, sessionID, []string{contracts.LegacyAgentSubject(sessionID)}, 0)
+	if err == nil && !start.Created {
+		err = fmt.Errorf("Ensure of a session with no consumer = %+v, want it created", start)
+	}
+	return err
 }

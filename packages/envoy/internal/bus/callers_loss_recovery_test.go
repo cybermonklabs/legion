@@ -117,6 +117,9 @@ func lostWhileCut(t *testing.T, hold *testnats.ReplyHold, client *Client, what s
 	}
 }
 
+// answeredOnceBack needs client's keeper on a held clock (WithKeepClock(clocktest.Held())):
+// reconnectWaits counts the reconnect waits of the whole client, and a keeper pass on the wall
+// clock can wait during the cut and raise it, so the row would pass when the call it checks never waited.
 func answeredOnceBack(t *testing.T, hold *testnats.ReplyHold, client *Client, what string, held <-chan *testnats.HeldReplies, answers <-chan error) error {
 	t.Helper()
 	awaitWithheld(t, what, held, noFlush, answers)
