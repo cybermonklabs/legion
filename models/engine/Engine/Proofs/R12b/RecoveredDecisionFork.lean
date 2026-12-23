@@ -28,7 +28,8 @@ private theorem lawfulCommit (s : TimedFleet.State) (w : DecisionIntentProbe)
     decided := put before.dispatch.decided w.obligation (some d.work)
     work := fun issue => if issue = owed.key.issue then work else before.dispatch.work issue } }
   have commit : Move before .dispatch (.workCommitted w.obligation d) applied :=
-    .commitWork before w.obligation d owed row work found answers current authored authority undecided writes
+    .commitWork before w.obligation d owed row work found answers (by rwa [answers]) authored authority undecided
+      (by rwa [answers])
   let response : WorkState := { s.fleet.work with
     engine := { s.fleet.engine with world := applied }
     replies := put s.fleet.workReplies w.transport (some .committed) }
@@ -36,15 +37,18 @@ private theorem lawfulCommit (s : TimedFleet.State) (w : DecisionIntentProbe)
   have valid : TimedFleet.Step s .dispatch (answer w.transport) t :=
     .base _ _ _ _ (.work _ _ _ _ (.execute _ w.transport _ applied pending.queued pending.unanswered commit) trivial)
       trivial trivial
+  have result : t.fleet = s.fleet.applyWork response := afterBaseFleet _ _ _
   refine ⟨t, valid, ?_, ?_, ?_⟩
-  · change put s.fleet.workReplies w.transport (some .committed) w.transport = _
+  · rw [result]
+    change put s.fleet.workReplies w.transport (some .committed) w.transport = _
     simp [put]
-  · change put before.dispatch.decided w.obligation (some d.work) w.obligation = _
+  · rw [result]
+    change put before.dispatch.decided w.obligation (some d.work) w.obligation = _
     simp [put]
-  · have atRow : before.dispatch.work owed.key.issue d.request = none := by
-      rw [answers]; exact pending.freshWork
+  · rw [result]
+    have atRow : before.dispatch.work d.key.issue d.request = none := pending.freshWork
     change (if d.key.issue = owed.key.issue then work else before.dispatch.work d.key.issue) d.request = _
-    rw [← answers, if_pos rfl]
+    rw [if_pos (congrArg EscalationKey.issue answers.symm)]
     unfold V3.writeWork at writes
     rw [atRow] at writes
     split at writes
@@ -96,11 +100,13 @@ theorem pairedTerminalReceiptEdges (s : TimedFleet.State) (id : Nat) (req : Term
   have actual : TimedFleet.Step s .dispatch (.base (.terminal (.answer id))) t :=
     .base _ _ _ _ (.terminal _ _ _ _
       (.accept _ id req after queued pending commit) trivial) trivial trivial
+  have result : t.fleet = s.fleet.applyTerminal response := afterBaseFleet _ _ _
   have wrote : t.fleet.finalReplies id = some .committed := by
+    rw [result]
     change put s.fleet.finalReplies id (some .committed) id = _
     simp [put]
   exact ⟨t, .native actual, .dropsRecoveredTerminalReceipt s t id req rfl armed queued pending actual wrote,
-    wrote, NativeDuties.terminalEffectOfCommit commit⟩
+    wrote, by rw [result]; exact NativeDuties.terminalEffectOfCommit commit⟩
 
 #print axioms pairedTerminalReceiptEdges
 
