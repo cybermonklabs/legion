@@ -468,6 +468,73 @@ func TestStepFStatusReceiptDoesNotHoldASameNameCheckRun(t *testing.T) {
 	}
 }
 
+func TestStepFReceiptCoverageOfInteriorOutage(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		unobserved time.Duration
+		lostBoth   bool
+		wantAlarms int
+	}{
+		{"receipt_window_elapsed", 25 * time.Hour, true, 1},
+		{"recent_quiet_watch", time.Hour, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newStepFRig(t, "2m", true)
+			if tc.lostBoth {
+				receipt := r.missedRun(73003, "step-f-expired-interior-receipt")
+				// Scale 12h and 24h to 3s and 6s for the messages, not the shared stream.
+				seq := publishTTLItem(t, r.repairRig, receipt, receipt.DedupeKey, "6s")
+				r.expire(false)
+				testwait.Until(t, "broker to expire the matching receipt", func() (error, bool) {
+					_, err := r.js.GetMsg(bus.Stream, seq)
+					return err, errors.Is(err, natsgo.ErrMsgNotFound)
+				})
+			}
+			state := r.stream()
+			oldest, err := r.js.GetMsg(bus.Stream, state.FirstSeq)
+			if err != nil || state.Epoch != r.epoch || state.FirstSeq >= r.floor ||
+				state.MaxAge != 72*time.Hour || oldest.Subject != stepFPush("unused").Topic {
+				t.Fatalf("need the original 72h stream with an unrelated message older than checkpoint %d: state=%+v message=%+v err=%v",
+					r.floor, state, oldest, err)
+			}
+			// Keep the actual checkpoint sequence and epoch. Model elapsed time in
+			// Postgres against the broker clock, including an old applied event even
+			// when the consumer had a more recent quiet watch.
+			tag, err := r.pool.Exec(t.Context(), `update ci_event_positions
+				set last_applied_published_at=$1, behind_since=$2
+				where durable=$3 and worker=0 and stream_epoch=$4 and last_applied_seq=$5`,
+				state.Now.Add(-25*time.Hour), state.Now.Add(-tc.unobserved), bus.DispatchCIDurable, r.epoch, int64(r.floor))
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("age the committed outage checkpoint: %v (%v)", tag, err)
+			}
+			if held, _ := r.debts(); held != 0 {
+				t.Fatalf("no receipt may have reached Postgres before resume: got %d", held)
+			}
+
+			_, stop := r.start()
+			r.awaitFetches(2)
+			p, ok := r.ciRig.position()
+			if !ok || p.epoch != r.epoch || p.lastApplied != int64(r.floor) ||
+				p.behindSince == nil || p.behindSince.Before(state.Now.Truncate(time.Microsecond)) {
+				t.Fatalf("resumed consumer did not complete a quiet watch on the original checkpoint: %+v", p)
+			}
+			r.clock.set(state.Now)
+			stop()
+			if got := r.coverageAlarms(); got != tc.wantAlarms {
+				t.Errorf("coverage-unknown alerts after resume: got %d, want %d", got, tc.wantAlarms)
+			}
+			r.step.Run(t.Context(), time.Now().Add(20*time.Second))
+			if strings.Contains(r.stepLogs.String(), "dispatch ci loss recovery: pass failed") {
+				t.Errorf("repair pass failed: %s", r.stepLogs.String())
+			}
+			if got := r.gh.Requests(); len(got) != 0 {
+				t.Errorf("missing receipts authorize no GitHub requests: got %v", got)
+			}
+		})
+	}
+}
+
 func TestStepFStaleUnrelatedPrefixDoesNotPageOnEveryWatch(t *testing.T) {
 	t.Parallel()
 	r := newStepFRig(t, stepFExpiredTTL)
