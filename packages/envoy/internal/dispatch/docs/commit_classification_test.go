@@ -3034,6 +3034,7 @@ func warmWriteRows() []warmWriteRow {
 // rises by one for each publish that takes a rendering and by none for any other: head only.
 //
 // If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // countRenders records every document render the process makes, in the package variable documentRenders.
 func TestAWarmWritesPublishTakesItsRenderingOnlyOnItsForksState(t *testing.T) {
 	for _, row := range warmWriteRows() {

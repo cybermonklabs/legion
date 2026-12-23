@@ -30,6 +30,7 @@ const (
 // record, and every saved version. The replaced history's client is retired.
 //
 // If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it holds a history of a million items.
 func TestAnEditPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 	service, artifactID := newTestService(t)
@@ -177,6 +178,7 @@ func TestAnEditsRebuildIsRefusedByARoomLoadingInAnotherProcess(t *testing.T) {
 // edit because another process may hold its room.
 //
 // If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it holds a history of a million items.
 func TestAnEditsRebuildIsRefusedByAMemberSilentPastTheWait(t *testing.T) {
 	service, artifactID := newTestService(t)

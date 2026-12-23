@@ -920,6 +920,7 @@ func TestTheRestoreWritesAClosedIssuesSpec(t *testing.T) {
 //     final sweep writes it state="resolved" (WriteIssueAskStates, markUnindexed). The fleet is
 //     then one build, and the restore, which moves only the blocks the index holds, leaves the
 //     block in the decisions document, whose version it writes.
+//
 // If this test fails because it is brittle, delete it.
 func TestEveryVersionTheRestoreWritesHoldsNoneOfTheEightOnABlockWithNoAskRowThatIsNoCopy(t *testing.T) {
 	t.Parallel()

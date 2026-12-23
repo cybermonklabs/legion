@@ -125,6 +125,7 @@ func TestAwarenessSetOnOneProcessReachesAReaderOnTheOther(t *testing.T) {
 // the readers here, which send none.
 //
 // If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it holds five readers' cursors to reaching a reader on the other process within one second, and among the package's parallel tests the relay took longer (envoy-go-docs-finalizers job 137379091221).
 func TestEveryReaderMovingAtOnceOnOneProcessReachesAReaderOnTheOther(t *testing.T) {
 	pair := newProcessPair(t)

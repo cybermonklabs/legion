@@ -66,6 +66,7 @@ func rebuildDocument(t *testing.T, service *Service, artifactID string, markdown
 // read the old history the transaction has not yet replaced; once it commits, the room opens.
 //
 // If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it writes the package variable coldReadTimeout (letTheColdFoldFinish). It also adds hundreds of megabytes: its history and cold read are those of TestAnUndecodableHistoryLoadsAsDocumentUnloadable, which peaks at 543 MB of HeapInuse without the race detector; the detector multiplies that, and beside the package's other tests that would take the binary past the memory its race targets reserve (BUILD.bazel).
 func TestRebuildDocumentRestoresDocumentThatCannotLoad(t *testing.T) {
 	database := storetest.Open(t)
@@ -383,6 +384,7 @@ func TestARebuildFromAVersionHoldingAnElementThisBuildCannotCreateRestoresIt(t *
 // million items, from 320 KB of markdown, and replace no history.
 //
 // If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // alone under the race detector it holds 509 to 623 MB of live heap after a collection, and its heap reaches 0.95 to 1.19 GB (build-cluster runs legion-race-docssoak-1 and -3); with the detector's shadow of it that is about three times as much, so beside the package's other tests it would take the binary past the memory its race targets reserve.
 func TestARebuildWhoseSeedPassesTheItemCapIsRefusedAsTooLarge(t *testing.T) {
 	database := storetest.Open(t)

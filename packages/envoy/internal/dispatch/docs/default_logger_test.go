@@ -28,6 +28,7 @@ import (
 // QueueReview whose warning goes anywhere but the default the third.
 //
 // If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it sets the process's default logger (logtest.SetDefault), which is what it tests.
 func TestAServiceWithNoLoggerWritesWhereTheDefaultPointsAtEachLine(t *testing.T) {
 	ctx := context.Background()

@@ -149,6 +149,7 @@ func TestAnAskEditKeepsInlineCodeInItsOptionsAndItsQuestion(t *testing.T) {
 //     stands, and so does a sub-item promoted to one.
 //
 // If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // installs pmdoc's process-wide block schema. Both manifests are built from the shipped one before either is installed.
 func TestAnOptionMovedOutOfAnOpenBlockOfAWaitingTypeIsRefused(t *testing.T) {
 	pollWaits := pmdoctest.WaitingCopySchema("poll")

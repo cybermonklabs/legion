@@ -91,6 +91,7 @@ func requireTaskSizes(t *testing.T, service *Service, artifactID, what string) {
 // changes another paragraph, and the comment's mark stands on its quote again.
 //
 // If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // a case installs the process-wide manifest of the build before the raise.
 func TestAnUploadOverAnOpenAnchorKeepsTheSizeItsTaskHolds(t *testing.T) {
 	for _, test := range []struct {
@@ -206,6 +207,7 @@ func TestASettlementStampsASizedTaskWhoseIDIsRepeated(t *testing.T) {
 // build of the release before takes it, and the size is written in the stored form.
 //
 // If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it installs the process-wide manifest of the build before the raise.
 func TestAnEditBesideASizedTaskWhoseIDIsRepeatedKeepsTheSizes(t *testing.T) {
 	useTheBuildBeforeTheRaise(t)
@@ -257,6 +259,7 @@ func TestAnEditBesideASizedTaskWhoseIDIsRepeatedKeepsTheSizes(t *testing.T) {
 // stored form.
 //
 // If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it installs the process-wide manifest of the build before the raise.
 func TestWritesBesideACopiedTaskOfAnotherSizeKeepBothSizes(t *testing.T) {
 	useTheBuildBeforeTheRaise(t)
@@ -312,6 +315,7 @@ func TestWritesBesideACopiedTaskOfAnotherSizeKeepBothSizes(t *testing.T) {
 // copy has an id of its own.
 //
 // If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it installs the process-wide manifest of the build before the raise.
 func TestAnUploadGivingACopysSizeToATaskThatHoldsNoneIsTaken(t *testing.T) {
 	useTheBuildBeforeTheRaise(t)
@@ -372,6 +376,7 @@ const splitPlan = ":::plan_task{#a}\nAlpha.\n\nBeta.\n\nGamma.\n:::\n\nNotes.\n"
 // the schema, which the route answers 400 INVALID_MARKDOWN, and leaves the document as it was.
 //
 // If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // a case installs the process-wide manifest of the build before the raise.
 func TestAnAcceptThatSetsOrChangesASizeIsTakenBeforeAndAfterTheRaise(t *testing.T) {
 	splitTask := func(minutes any) func(*testing.T, *Service, string) {

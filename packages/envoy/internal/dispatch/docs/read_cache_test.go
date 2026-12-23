@@ -270,6 +270,7 @@ func TestALoadedDocumentIsTheLoadedStateDecoded(t *testing.T) {
 // the unavailable service any failed room or store answers.
 //
 // If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it writes the package variable coldReadTimeout (letTheColdFoldFinish). It also adds hundreds of megabytes: with oversizedHistory it peaks at 543 MB of HeapInuse without the race detector; the detector multiplies that, and beside the package's other tests that would take the binary past the memory its race targets reserve (BUILD.bazel).
 func TestAnUndecodableHistoryLoadsAsDocumentUnloadable(t *testing.T) {
 	database := storetest.Open(t)

@@ -361,6 +361,7 @@ func TestTheCopiesOfAnAskAreFoundByItsBlockIDAsWritten(t *testing.T) {
 // openers of each waiting type (pmdoc.WaitingOpeners), not only the first's or the last's.
 //
 // If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // installs pmdoc's process-wide block schema.
 func TestTheCopiesOfABlockOfEachWaitingTypeAreFound(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, pmdoctest.BothWaitingSchema("poll"))

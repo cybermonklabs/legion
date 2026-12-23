@@ -24,6 +24,7 @@ import (
 // existing block id, comment anchor and margin record survives the spec's rebuilt history.
 //
 // If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it holds a history of about a million CRDT items, as the upload regression does.
 func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testing.T) {
 	const (
