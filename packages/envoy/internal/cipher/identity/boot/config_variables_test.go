@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	bootregistry "github.com/sjawhar/envoy/internal/cipher/identity/boot/registry"
 	"github.com/sjawhar/envoy/internal/cipher/identity/github"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
@@ -456,7 +457,7 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 			},
 			// Load refuses the audience without the hub the auth service answers, as it does
 			// every BROKER_NATS_* setting; that a Google service needs this audience is the
-			// registry's refusal at boot (boot.Open), where the verifiers are built.
+			// registry's refusal at boot (bootregistry.Open), where the verifiers are built.
 			badWithoutNATS: true,
 			bad:            map[string]string{"BROKER_NATS_GOOGLE_AUDIENCE": varNATSGoogleAud},
 			refusal:        "a BROKER_NATS_* setting is set, and BROKER_NATS_URLS is not: the NATS auth service needs the hub it answers",
@@ -501,7 +502,7 @@ func TestTheExchangeBootLineCountsEveryKindOfWorkflow(t *testing.T) {
 		"BROKER_EXCHANGE_JOB_WORKFLOWS":    varRepository + "=.github/workflows/job.yaml=" + varRef + "=" + varProject,
 		"BROKER_EXCHANGE_RESULT_WORKFLOWS": varRepository + "=.github/workflows/ci-results.yaml=refs/heads/main=refs/heads/*=" + varProject + "=" + varPerson,
 	})
-	if _, err := boot.Open(context.Background(), settings, func(context.Context, string) (*oidc.Keys, error) {
+	if _, err := bootregistry.Open(context.Background(), settings, func(context.Context, string) (*oidc.Keys, error) {
 		return oidc.NewKeysAt(varGitHubIssuer), nil
 	}); err != nil {
 		t.Fatalf("Open: %v", err)

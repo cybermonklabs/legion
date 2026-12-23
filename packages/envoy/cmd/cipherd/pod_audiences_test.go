@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/podclient"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
-	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	bootregistry "github.com/sjawhar/envoy/internal/cipher/identity/boot/registry"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
@@ -526,7 +526,7 @@ func TestTheBrokerBinaryRefusesAPodAudienceListAtStart(t *testing.T) {
 
 // TestTheBrokerBuildsOnePodVerifierForTheListAndKeepsTheNATSAudienceApart: with
 // BROKER_K8S_OIDC_AUDIENCE listing two audiences and the NATS auth service on, the boot
-// (identityboot.Open) reads the cluster issuer once, through the Kubernetes provider's own issuer
+// (bootregistry.Open) reads the cluster issuer once, through the Kubernetes provider's own issuer
 // set, whose issuers it answers, and not through keysFor, and builds every verifier of the
 // cluster's tokens on that one set, which the issuer then serves once for all of them: the pod
 // verifier takes a token of each listed audience and refuses one of the NATS audience, and the
@@ -567,7 +567,7 @@ func TestTheBrokerBuildsOnePodVerifierForTheListAndKeepsTheNATSAudienceApart(t *
 	t.Run("two listed audiences beside the NATS auth service", func(t *testing.T) {
 		asked = nil
 		cfg := load(t, []string{"BROKER_K8S_OIDC_ISSUER=" + cluster.URL(), "BROKER_K8S_OIDC_AUDIENCE=" + podAudienceList}, nats)
-		identities, err := identityboot.Open(t.Context(), cfg.Identity, readKeys)
+		identities, err := bootregistry.Open(t.Context(), cfg.Identity, readKeys)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -612,7 +612,7 @@ func TestTheBrokerBuildsOnePodVerifierForTheListAndKeepsTheNATSAudienceApart(t *
 
 	t.Run("neither setting", func(t *testing.T) {
 		asked = nil
-		identities, err := identityboot.Open(t.Context(), load(t).Identity, readKeys)
+		identities, err := bootregistry.Open(t.Context(), load(t).Identity, readKeys)
 		if err != nil {
 			t.Fatal(err)
 		}

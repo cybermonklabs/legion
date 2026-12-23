@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/identity"
-	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	bootregistry "github.com/sjawhar/envoy/internal/cipher/identity/boot/registry"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 )
@@ -22,7 +22,7 @@ const (
 // each kind, an edge listener of each kind, both audiences together, and a broker that lists no
 // service at all.
 //
-// It drives boot.Open with the listed services, so the boot's own check (the loop over
+// It drives bootregistry.Open with the listed services, so the boot's own check (the loop over
 // Shared.NATSServices) is what answers: taking that loop out fails these rows, where a
 // test calling Settings.Serves by hand would still pass.
 func TestEveryListedNATSServiceNeedsItsKindsAudience(t *testing.T) {
@@ -65,7 +65,7 @@ func TestEveryListedNATSServiceNeedsItsKindsAudience(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			settings := settingsOf(t, withAudiences(c.k8s, c.google)).WithShared(identity.Shared{NATSServices: c.services})
 			reads := &countingKeys{reads: map[string]int{}}
-			b, err := boot.Open(context.Background(), settings, reads.keys)
+			b, err := bootregistry.Open(context.Background(), settings, reads.keys)
 			if len(c.refusal) == 0 {
 				if err != nil {
 					t.Fatalf("Open = %v, want the boot to take it", err)

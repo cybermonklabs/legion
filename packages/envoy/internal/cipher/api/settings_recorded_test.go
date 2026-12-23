@@ -42,6 +42,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	bootregistry "github.com/sjawhar/envoy/internal/cipher/identity/boot/registry"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
@@ -70,9 +71,9 @@ func identityFields(t *testing.T) map[string]string {
 	}
 	// No token is verified here, so the issuer's keys are never read: the registry asks for them
 	// once per issuer, and this answers an empty set rather than reaching Google.
-	built, err := boot.Open(t.Context(), settings, func(context.Context, string) (*oidc.Keys, error) { return &oidc.Keys{}, nil })
+	built, err := bootregistry.Open(t.Context(), settings, func(context.Context, string) (*oidc.Keys, error) { return &oidc.Keys{}, nil })
 	if err != nil {
-		t.Fatalf("boot.Open: %v", err)
+		t.Fatalf("bootregistry.Open: %v", err)
 	}
 	if built.SettingsFields["google_exchange_audience"] == "" {
 		t.Fatal("the identity registry answers no google_exchange_audience for a broker that lists a machine fleet, so this test would compare a body the record's field is missing from")

@@ -3728,7 +3728,7 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 	}
 	// Every listed service is a caller of the auth service too, whose own kind of NATS audience
-	// it needs. That is Open's to refuse, where the verifiers are built (boot.Open), so this
+	// it needs. That is Open's to refuse, where the verifiers are built (bootregistry.Open), so this
 	// function hands it the entries and holds nothing to an audience itself. A service that is
 	// no edge listener is no caller of the API, so its kind joins callerKinds only above.
 	var natsServices []identity.NATSService

@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	bootregistry "github.com/sjawhar/envoy/internal/cipher/identity/boot/registry"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
@@ -37,7 +37,7 @@ func TestGoogleAndGithubKeyReadsStayFatalAtBoot(t *testing.T) {
 				}
 				return oidc.NewKeys(ctx, issuer)
 			}
-			b, err := boot.Open(t.Context(), settingsOf(t, everyIssuer(i)), keysFor)
+			b, err := bootregistry.Open(t.Context(), settingsOf(t, everyIssuer(i)), keysFor)
 			if row.failing != "" {
 				if !errors.Is(err, unread) {
 					t.Fatalf("Open with %s unreadable = %v, want the boot refused with keysFor's error", row.name, err)

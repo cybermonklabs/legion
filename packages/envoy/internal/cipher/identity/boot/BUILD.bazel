@@ -7,10 +7,10 @@ BOUNDARY = ["TestEachProviderStaysInItsPackage"]
 go_library(
     name = "boot",
     srcs = [
-        "boot.go",
         "github.go",
         "google.go",
         "kubernetes.go",
+        "settings.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/identity/boot",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -20,8 +20,6 @@ go_library(
         "//packages/envoy/internal/cipher/identity/github",
         "//packages/envoy/internal/cipher/identity/google",
         "//packages/envoy/internal/cipher/identity/kubernetes",
-        "//packages/envoy/internal/cipher/settingsfields",
-        "//packages/envoy/internal/oidc",
     ],
 )
 
@@ -68,6 +66,7 @@ go_test(
         "//packages/envoy/internal/cipher/enroll/enrolltest",
         "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/boot/registry",
         "//packages/envoy/internal/cipher/identity/github",
         "//packages/envoy/internal/cipher/identity/google",
         "//packages/envoy/internal/cipher/identity/kubernetes",

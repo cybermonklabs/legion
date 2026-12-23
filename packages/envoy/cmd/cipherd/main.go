@@ -50,7 +50,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/groups"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
-	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	bootregistry "github.com/sjawhar/envoy/internal/cipher/identity/boot/registry"
 	"github.com/sjawhar/envoy/internal/cipher/judge"
 	"github.com/sjawhar/envoy/internal/cipher/kmssign"
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
@@ -463,7 +463,7 @@ func main() {
 		// so a pod's exchange, login and enrolment key on one decision of whom it acts for.
 		cfg.Identity = cfg.Identity.WithPersonPods(persons)
 	}
-	identities, err := identityboot.Open(ctx, cfg.Identity, issuerKeys)
+	identities, err := bootregistry.Open(ctx, cfg.Identity, issuerKeys)
 	fatal(err)
 	// The URL of the first issuer of BROKER_K8S_OIDC_ISSUER, written into each Kubernetes row that
 	// records no issuer before anything reads one (recordFirstIssuer).
@@ -631,7 +631,7 @@ func main() {
 	fatal(err)
 	// The exchange's identity providers, which hold the issuers whose tokens it accepts as a
 	// subject token and the listed identities read above. The grant is composed either way: a
-	// broker told about no issuer accepts no subject token at all, which boot.Open said once at
+	// broker told about no issuer accepts no subject token at all, which bootregistry.Open said once at
 	// boot rather than leaving an operator to read it out of a refusal. The launcher credential
 	// and the sign-in are minted and recorded only for a type whose provider names one. The
 	// entries BROKER_EXCHANGE_INTROSPECTORS binds mint tokens that the readers it names alone read
@@ -795,7 +795,7 @@ func main() {
 	detached := &api.Detached{}
 	// The verifiers of the platform tokens the NATS auth service's services present: each identity
 	// provider's own, for the use the auth service makes of them (identity.UseNATS), which
-	// identityboot.Open configured with that kind's NATS audience and refused a start without one
+	// bootregistry.Open configured with that kind's NATS audience and refused a start without one
 	// (boot.natsAudiences). A broker that runs no auth service holds none.
 	natsTokens := natscallout.PlatformTokens{Verifiers: identities.Registry.Callers(identity.UseNATS)}
 	deps := api.Deps{PublicURL: cfg.PublicURL, RereadRate: rereadRate, Detached: detached,
@@ -2046,7 +2046,7 @@ func wireJudge(ctx context.Context, cfg config.Config, m *requests.Machine, disp
 // The boot is not refused over one, since the list may be derived from another source than the
 // logins and a refusal would turn a mismatch into an outage; each such registrar gets a WARN line
 // naming it instead.
-func logPodRegistrars(cfg config.Config, identities identityboot.Boot) {
+func logPodRegistrars(cfg config.Config, identities bootregistry.Boot) {
 	slog.Info("pod-session registrars", "entries", len(cfg.PodRegistrars), "registration_audience", identities.PodRegistration != nil)
 	for _, registrar := range cfg.PodRegistrars.Registrars() {
 		if _, login := cfg.ServiceLogins[registrar]; !login {

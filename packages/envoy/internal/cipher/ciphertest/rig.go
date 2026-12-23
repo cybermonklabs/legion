@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	bootregistry "github.com/sjawhar/envoy/internal/cipher/identity/boot/registry"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
@@ -836,7 +837,7 @@ const MachineLoginURL = "https://dispatch.example/credentials/machine"
 // machine and person audiences, and the one fleet BROKER_SIGNIN_DEVICE_AUDIENCE needs, with still
 // no sign-in domain. A second cluster issuer names the two first and second, both taken by the
 // exchange (WithSecondCluster).
-func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer, listings ...map[string]string) identityboot.Boot {
+func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer, listings ...map[string]string) bootregistry.Boot {
 	t.Helper()
 	env := map[string]string{
 		"BROKER_K8S_OIDC_ISSUER": issuer.URL(), "BROKER_K8S_OIDC_AUDIENCE": podAudience,
@@ -876,12 +877,12 @@ func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer,
 // against the closed issuer's address, and so to whatever server a later test of the binary
 // started on that port, which counted a GET /.well-known/openid-configuration no request of its
 // own had made (INFRA-6469).
-func bootIdentities(t testing.TB, env map[string]string) identityboot.Boot {
+func bootIdentities(t testing.TB, env map[string]string) bootregistry.Boot {
 	t.Helper()
-	b, err := identityboot.Open(t.Context(), identitySettings(t, env),
+	b, err := bootregistry.Open(t.Context(), identitySettings(t, env),
 		func(ctx context.Context, url string) (*oidc.Keys, error) { return oidc.NewKeys(ctx, url) })
 	if err != nil {
-		t.Fatalf("identityboot.Open: %v", err)
+		t.Fatalf("bootregistry.Open: %v", err)
 	}
 	return b
 }
@@ -913,7 +914,7 @@ func ClusterPods(t testing.TB, issuer, audience string) identity.PodVerifier {
 
 // clusterBoot is the identity registry of a broker told about one cluster, whose projected tokens
 // issuer signs, held to audience.
-func clusterBoot(t testing.TB, issuer, audience string) identityboot.Boot {
+func clusterBoot(t testing.TB, issuer, audience string) bootregistry.Boot {
 	t.Helper()
 	return bootIdentities(t, map[string]string{"BROKER_K8S_OIDC_ISSUER": issuer, "BROKER_K8S_OIDC_AUDIENCE": audience})
 }

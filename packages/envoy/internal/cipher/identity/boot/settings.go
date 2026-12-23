@@ -1,50 +1,16 @@
-// Package boot is the broker's registry of caller identity providers: one file per provider,
-// behind the build tag !cipher_no_<kind>, registers how that provider reads its own BROKER_*
-// variables and how it is built from them, Load reads every provider's settings, and Open builds
-// the identity.Registry cmd/cipherd verifies every caller token through. A provider package never
-// registers itself: this directory lists the providers of a build, and a build tag removes one.
-//
-// It imports no configuration package: internal/cipher/config reads its own settings through
-// Load and holds the answer whole (config.Config.Identity), so nothing here reads a variable a
-// provider does not own.
+// Package boot reads the registered identity providers’ settings.
 package boot
 
 import (
-	"context"
 	"fmt"
+	"iter"
 	"log/slog"
 	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
-	"github.com/sjawhar/envoy/internal/cipher/settingsfields"
-	"github.com/sjawhar/envoy/internal/oidc"
 )
-
-// KeysFunc reads an issuer's published key set at boot, a failed read refusing the boot:
-// oidc.NewKeys in production, a seam for a test that must not reach a real issuer.
-type KeysFunc func(ctx context.Context, issuer string) (*oidc.Keys, error)
-
-// Boot is what Open built: the registry, the pod verifiers enrollment and the pod-session
-// registration route read, and the providers' fields of GET /v1/settings.
-type Boot struct {
-	Registry *identity.Registry
-	// Pods verifies a pod's enrollment token and a service's login token at the pod provider's
-	// own audience; nil on a broker told about no cluster.
-	Pods identity.PodVerifier
-	// PodRegistration verifies a registration's pod token at BROKER_POD_REGISTRATION_AUDIENCE,
-	// against the issuer its iss names, on the key sets Pods reads; nil on a broker with no such
-	// audience.
-	PodRegistration identity.PodVerifier
-	// Issuers is the pod provider's issuers, BROKER_K8S_OIDC_ISSUER's in its order: what the
-	// enrollment service and the request machine read the issuer a credential or an enrollment
-	// records against (oidc.IssuerName); nil on a broker told about no cluster.
-	Issuers []oidc.NamedIssuer
-	// SettingsFields are the providers' own fields of GET /v1/settings, by JSON name, which the
-	// broker merges with its store's (settingsfields.Merge); never nil.
-	SettingsFields map[string]string
-}
 
 // Settings is every registered provider's own parsed configuration, as Load read it from the
 // broker's environment: one value per kind, in rank order. config holds it whole and reads no
@@ -495,79 +461,10 @@ func ParsePodPrincipal(setting, text, principal string) (string, error) {
 	return "", fmt.Errorf("%s names a pod's account, and this build of cipherd holds no identity provider that reads one", setting)
 }
 
-// Open builds every provider of this build from its own settings, in listingRank order, reading
-// each issuer's keys once through keysFor, but for the issuers a provider reads itself in the
-// background until ctx ends, and the registry of them with the caller verifiers each use is
-// authenticated with. A provider refuses an entry it cannot serve as it is built, so two entries
-// of different providers that fix one session name are refused for the one built first
-// (TestTwoProvidersEntriesAreRefusedForTheWorkflowFirst).
-func Open(ctx context.Context, s Settings, keysFor KeysFunc) (Boot, error) {
-	read := map[string]*oidc.Keys{}
-	keys := func(issuer string) (*oidc.Keys, error) {
-		if k, ok := read[issuer]; ok {
-			return k, nil
-		}
-		k, err := keysFor(ctx, issuer)
-		if err != nil {
-			return nil, err
-		}
-		read[issuer] = k
-		return k, nil
-	}
-	var b Boot
-	providers := make([]identity.Provider, 0, len(entries))
-	callers := map[identity.Use][]identity.CallerVerifier{}
-	settings := map[string]string{}
-	for _, e := range entriesByListing() {
-		opened, err := s.configOf(e.kind).Open(ctx, keys)
-		if err != nil {
-			return Boot{}, err
-		}
-		providers = append(providers, opened.Provider)
-		for _, use := range []identity.Use{identity.UseAPI, identity.UseNATS} {
-			if verifier, ok := opened.Callers[use]; ok {
-				callers[use] = append(callers[use], verifier)
-			}
-		}
-		if opened.Pods != nil {
-			b.Pods = opened.Pods
-		}
-		if opened.PodRegistration != nil {
-			b.PodRegistration = opened.PodRegistration
-		}
-		if opened.Issuers != nil {
-			b.Issuers = opened.Issuers
-		}
-		if err := settingsfields.Merge(settings, opened.Settings); err != nil {
-			return Boot{}, fmt.Errorf("identity: the %s provider's settings fields: %w", e.kind, err)
-		}
-	}
-	registry, err := identity.NewRegistry(providers, callers)
-	if err != nil {
-		return Boot{}, err
-	}
-	// Every listed service of the NATS auth service needs its own kind's NATS audience: without
-	// it the auth service could not verify that service's token, so a broker that would refuse
-	// every one of its connections refuses to start instead. It is checked here, where the
-	// verifiers are built, rather than where the settings are read, because a broker that runs
-	// no auth service lists no service here and holds none of them to an audience.
-	for _, service := range s.shared.NATSServices {
-		if !slices.ContainsFunc(callers[identity.UseNATS], func(v identity.CallerVerifier) bool { return v.Kind() == service.Kind }) {
-			if err := s.Serves(service.Kind, identity.UseNATS, identity.Site{Setting: "BROKER_NATS_SERVICES", Entry: service.Name}); err != nil {
-				return Boot{}, err
-			}
-		}
-	}
-	b.Registry = registry
-	b.SettingsFields = settings
-	s.logExchange()
-	return b, nil
-}
-
-// logExchange says once at boot which subject token issuers the exchange accepts, rather than
+// LogExchange says once at boot which subject token issuers the exchange accepts, rather than
 // leaving an operator to read it out of a refusal: one line from each provider that accepts one,
 // and one line saying so when none does.
-func (s Settings) logExchange() {
+func (s Settings) LogExchange() {
 	var logged bool
 	for _, e := range entries {
 		if logs, ok := s.configOf(e.kind).(identity.LoggingConfig); ok {
@@ -641,4 +538,28 @@ func (b ServiceBindings) Services() []string {
 	}
 	slices.Sort(services)
 	return slices.Compact(services)
+}
+
+// OpeningConfigs returns the number of registered providers and their configurations in listing
+// order. The configurations already carry the broker settings shared by all providers.
+func (s Settings) OpeningConfigs() (int, iter.Seq2[identity.Kind, identity.ProviderConfig]) {
+	return len(entries), func(yield func(identity.Kind, identity.ProviderConfig) bool) {
+		for _, e := range entriesByListing() {
+			if !yield(e.kind, s.configOf(e.kind)) {
+				return
+			}
+		}
+	}
+}
+
+// CheckNATSAudiences refuses a listed service whose kind cannot verify its NATS token.
+func (s Settings) CheckNATSAudiences(callers []identity.CallerVerifier) error {
+	for _, service := range s.shared.NATSServices {
+		if !slices.ContainsFunc(callers, func(v identity.CallerVerifier) bool { return v.Kind() == service.Kind }) {
+			if err := s.Serves(service.Kind, identity.UseNATS, identity.Site{Setting: "BROKER_NATS_SERVICES", Entry: service.Name}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
