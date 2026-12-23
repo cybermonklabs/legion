@@ -143,6 +143,7 @@ func TestEveryPolicyOperationNamesItsRecipient(t *testing.T) {
 		fault.EnvoyPublish:                {fault.EnvoyBoundary, fault.Architect},
 		fault.EnvoyPublishKept:            {fault.EnvoyBoundary, fault.Architect},
 		fault.EnvoyStatePublish:           {fault.EnvoyBoundary, fault.Controller},
+		fault.EnvoyWorkerPublish:          {fault.EnvoyBoundary, fault.Controller},
 		fault.EnvoyRegistrationGet:        {fault.EnvoyBoundary, fault.Architect},
 		fault.EnvoyRegistrationDelete:     {fault.EnvoyBoundary, fault.Architect},
 		fault.EnvoyRoleLookup:             {fault.EnvoyBoundary, fault.Architect},
