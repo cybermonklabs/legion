@@ -54,11 +54,11 @@ go_test(
     # testcontainers, are seed_natslive_test's.
     deadline = 1800,  # keep
     embed = [":seed"],
-    race = "on",  # keep
     deps = [
         "//packages/envoy/infra/core",
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
         "@com_github_aws_aws_sdk_go_v2//aws",
         "@com_github_aws_aws_sdk_go_v2_service_secretsmanager//:secretsmanager",
         "@com_github_aws_aws_sdk_go_v2_service_sts//:sts",

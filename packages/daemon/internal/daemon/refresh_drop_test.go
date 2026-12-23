@@ -94,8 +94,9 @@ func TestARefreshPassTheStopHaltsGivesBackEveryCreditItCouldNotPost(t *testing.T
 // drops what it still holds (supervisor.halt, inbox.close), so a credited post waiting there
 // reaches no machine, and the post is that credit's one holder until a machine decides it.
 //
-// Each machine's feed is held inside a first event that carries no fact (an IssueTurnEnded) until
-// the halt has closed its inbox, so every post the pass makes after it waits in that inbox.
+// Each machine's feed is held inside a first event that carries no fact (a prompt retry's timer
+// that no task armed, which the machine's fence drops) until the halt has closed its inbox, so
+// every post the pass makes after it waits in that inbox.
 //
 // The negative control is the release of a dropped post's credit removed from inbox.close: the
 // gate then holds the rate's worth of credits nothing will ever give back, and grants none.
@@ -110,7 +111,7 @@ func TestAStopAfterTheRefreshPassDeliveredItsPostsGivesBackEveryCreditTheyCarry(
 	letGo := func() { letGoOnce.Do(func() { close(hold) }) }
 	t.Cleanup(letGo)
 	sup.beforeDecision = func(_ claim.Token, ev supervise.Event) {
-		if _, first := ev.(supervise.IssueTurnEnded); first {
+		if timer, first := ev.(supervise.Timer); first && timer.Kind == supervise.TimerPromptRetry {
 			holding.Done()
 			<-hold
 		}
@@ -120,11 +121,11 @@ func TestAStopAfterTheRefreshPassDeliveredItsPostsGivesBackEveryCreditTheyCarry(
 		t.Fatalf("restore: %v", err)
 	}
 	for _, c := range claims {
-		if !sup.post(c.Token, supervise.IssueTurnEnded{Claim: c.Token}) {
+		if !sup.post(c.Token, supervise.Timer{Claim: c.Token, Kind: supervise.TimerPromptRetry}) {
 			t.Fatalf("the event that holds %s's feed was not delivered", c.Token)
 		}
 	}
-	holding.Wait()
+	testwait.Returns(t, "every machine's feed to take its first event", holding.Wait)
 
 	gate := supervise.NewRefreshGate(rate)
 	s := &supervision{log: quietLogger(), supervisor: sup, claims: claims, plan: plan{pluginRelaunchable: true},
@@ -137,7 +138,7 @@ func TestAStopAfterTheRefreshPassDeliveredItsPostsGivesBackEveryCreditTheyCarry(
 
 	sup.halt()
 	letGo()
-	sup.feeding.Wait()
+	testwait.Returns(t, "the supervisor's feeds to end after the halt", sup.feeding.Wait)
 
 	if granted := grantedAfter(gate, rate); granted != rate {
 		t.Fatalf("the gate granted %d admissions after a stop dropped the pass's %d delivered posts, want %d: each dropped post's credit goes back to the gate",
@@ -233,7 +234,7 @@ func TestARefreshPassSpendsNoCreditOnAClaimThatLeftTheLaneSinceItsSnapshot(t *te
 			}
 			letGo()
 			sup.halt()
-			sup.feeding.Wait()
+			testwait.Returns(t, "the supervisor's feeds to end after the halt", sup.feeding.Wait)
 			mu.Lock()
 			defer mu.Unlock()
 			want := 0

@@ -187,6 +187,14 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261212092902_delivery_rank_visibility_trigger": {
 			"projects": {"ShareRowExclusiveLock"},
 		},
+		// Adding the nullable token_write takes duty_holds' ACCESS EXCLUSIVE for the catalog write
+		// alone. duty_holds is no held relation: the transactions that read it, the text-versions
+		// fill's batch and the outbox's role-expiry check, are short, and each attempt's wait for the
+		// lock is bounded by pgmigrate's LockTimeout (the migration's comment names what that wait
+		// costs).
+		"20261222023259_duty_holds_token_write": {
+			"duty_holds": {"AccessExclusiveLock"},
+		},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

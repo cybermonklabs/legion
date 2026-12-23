@@ -915,17 +915,19 @@ func (s *Server) notEnrolled(st enrollmentState) Response {
 	return Response{Code: CodeNotEnrolled, Error: msg}
 }
 
-// resolveDescendant keeps peer's pidfd open through Registry.Root's ancestry walk, exactly like
+// resolveDescendant keeps peer's pidfd open through Registry.Signer's ancestry walk, exactly like
 // register's "existing session" path, and re-verifies peer.PID() == pid before trusting a
-// non-nil match — otherwise a pid the kernel reused mid-walk could tie a signed proof, a signed
-// request object, or a forced revoke to the wrong session (impersonation for sign/signRequest,
-// denial of service for unregister). peer is closed on every return path, so every caller
-// (sign, signRequest, unregister) must return resp unchanged the moment ok is false, never
-// touching peer again. notASession is the CodeNotASession error text: sign and signRequest name
-// the registration command, unregister does not (its own long-standing wording).
+// non-nil match or the caller's own OMP_SERVICE_REQUESTER that the walk read under omp's service
+// broker — otherwise a pid the kernel reused mid-walk could tie a signed proof, a signed request
+// object, or a forced revoke to the wrong session (impersonation for sign/signRequest, denial of
+// service for unregister). peer is closed on every return path, so every caller (sign,
+// signRequest, unregister) must return resp unchanged the moment ok is false, never touching peer
+// again. notASession is the CodeNotASession error text: sign and signRequest name the
+// registration command, unregister does not (its own long-standing wording). A caller under the
+// broker for which Signer names no session is refused with CodeServiceSession and Signer's reason.
 func (s *Server) resolveDescendant(peer *Peer, pid int, notASession string) (*Session, Response, bool) {
-	sess := s.Registry.Root(pid)
-	if sess == nil {
+	sess, refused := s.Registry.Signer(pid)
+	if sess == nil && refused == nil {
 		peer.Close()
 		return nil, Response{Code: CodeNotASession, Error: notASession}, false
 	}
@@ -934,6 +936,9 @@ func (s *Server) resolveDescendant(peer *Peer, pid int, notASession string) (*Se
 		return nil, Response{Code: CodeUnidentified, Error: "the peer no longer matches the identified pid"}, false
 	}
 	peer.Close()
+	if refused != nil {
+		return nil, Response{Code: CodeServiceSession, Error: refused.Error()}, false
+	}
 	return sess, Response{}, true
 }
 
