@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
@@ -102,5 +103,34 @@ func TestTheAuditTableRefusesEveryChangeToItsRows(t *testing.T) {
 		if err := attempt("none", statement); err != nil {
 			t.Errorf("control: with the trigger dropped, %s answered %v, want it to pass, so the test would not see what refuses it", statement, err)
 		}
+	}
+}
+
+func TestCredentialRequestsAreAppendOnlyAndTakeOneDecision(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := t.Context()
+	const id = "deadbeef00000000000000000000000000000000000000000000000000000000"
+	if _, err := st.Pool.Exec(ctx, `insert into credential_requests (id, body, kind, approver, expires_at)
+		values ($1, 'body', 'agent_secret', 'alice', now() + interval '1 hour')`, id); err != nil {
+		t.Fatalf("insert the credential request: %v", err)
+	}
+	var denied *pgconn.PgError
+	if _, err := st.Pool.Exec(ctx, `update credential_requests set code = 'x' where id = $1`, id); !errors.As(err, &denied) || denied.Code != "P0001" {
+		t.Fatalf("update the credential request = %v, want the trigger's SQLSTATE P0001", err)
+	}
+
+	const insertEvent = `insert into credential_request_events (record_id, event, actor) values ($1, $2, 'alice')`
+	if _, err := st.Pool.Exec(ctx, insertEvent, id, "approved"); err != nil {
+		t.Fatalf("append the first decision: %v", err)
+	}
+	for _, event := range []string{"approved", "denied", "expired", "cancelled"} {
+		t.Run(event, func(t *testing.T) {
+			if _, err := st.Pool.Exec(ctx, insertEvent, id, event); !store.IsUniqueViolation(err) {
+				t.Fatalf("append %q after approval = %v, want a unique violation", event, err)
+			}
+		})
+	}
+	if _, err := st.Pool.Exec(ctx, insertEvent, id, "revoked"); err != nil {
+		t.Fatalf("append a revocation after approval: %v", err)
 	}
 }

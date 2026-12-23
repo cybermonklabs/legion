@@ -88,9 +88,6 @@ const pendingBytes = 64 << 20
 // none. So the decision gets 1.5 s, and the dial, the request's trip here and the answer's trip
 // back get the other 0.5 s. A decision that runs past it is refused naming the step it was in,
 // whatever it decided, so no connection is admitted past its budget.
-//
-// A test can give its replica a larger budget through replicaSettings: at 2.5 s the same blocking
-// stub makes a client fail its connect, which is the control in deadline_test.go.
 const decideBudget = 1500 * time.Millisecond
 
 // budgetRefusal is what a decision that ran past its budget is refused with, naming the step it
@@ -509,9 +506,11 @@ func (s *Service) close() {
 // awaitDelivered waits, for drainBound at most, for the subscription's delivery goroutine to end
 // (delivered), which it does once the subscription has ended and its last callback has returned.
 func (s *Service) awaitDelivered() {
+	timer := s.clock.NewTimer(drainBound)
+	defer timer.Stop()
 	select {
 	case <-s.delivered:
-	case <-time.After(drainBound):
+	case <-timer.C():
 	}
 }
 

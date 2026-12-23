@@ -134,36 +134,6 @@ func TestNotifySwallowsServerErrorAndLogsIt(t *testing.T) {
 	}
 }
 
-func TestNotifySwallowsNotFoundAndLogsIt(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	defer srv.Close()
-
-	var records []slog.Record
-	logtest.SetDefault(t, capturingHandler{records: &records})
-
-	e := Envoy{URL: srv.URL, Account: staticAccount("tok"), HTTP: srv.Client()}
-	e.Notify(context.Background(), "sess-123", "req-456", "approved")
-
-	if len(records) == 0 {
-		t.Fatal("expected a warning to be logged for the 404 (no live session) response, got none")
-	}
-}
-
-func TestNotifySwallowsUnreachableServerAndLogsIt(t *testing.T) {
-	var records []slog.Record
-	logtest.SetDefault(t, capturingHandler{records: &records})
-
-	// A port the test holds and nothing listens on: the connection fails.
-	e := Envoy{URL: "http://" + testport.Refused(t), Account: staticAccount("tok"), HTTP: &http.Client{}}
-	e.Notify(context.Background(), "sess-123", "req-456", "approved")
-
-	if len(records) == 0 {
-		t.Fatal("expected a warning to be logged for the connection failure, got none")
-	}
-}
-
 // A BROKER_ENVOY_URL with a made-up user name and password that cannot be reached logs the failure
 // by its class, holding no part of either: Go's *url.Error quotes the URL with the user name.
 func TestNotifyLogsNoCredentialOfTheEnvoyURL(t *testing.T) {

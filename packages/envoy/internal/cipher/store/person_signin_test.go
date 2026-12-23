@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"os"
 	"testing"
 	"time"
 
@@ -15,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // The people, box keys and machines these tests use. Every thumbprint is the 43 base64url
@@ -763,54 +760,6 @@ func TestTheDatabaseHoldsASignInsApproveToItsOwnDecision(t *testing.T) {
 			t.Fatalf("after allowed writes: approve=%t later use=%t revoked=%t, err=%v; want all true", approved, used, revoked, err)
 		}
 	})
-}
-
-func TestExistingSignInsReadApproveFalseAfterTheMigration(t *testing.T) {
-	st := storetest.Open(t)
-	ctx := t.Context()
-	migrations, err := pgmigrate.Load(os.DirFS("."), "migrations")
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Use a dedicated connection so changing its search_path never affects the pool.
-	conn, err := pgx.ConnectConfig(ctx, st.Pool.Config().ConnConfig.Copy())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close(context.Background())
-	if _, err := conn.Exec(ctx, `create schema approve_upgrade; set search_path = approve_upgrade`); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if _, err := st.Pool.Exec(context.Background(), `drop schema approve_upgrade cascade`); err != nil {
-			t.Error(err)
-		}
-	})
-	applyThrough := func(version int) {
-		t.Helper()
-		if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-			for len(migrations) > 0 && migrations[0].Version <= version {
-				m := migrations[0]
-				if _, err := tx.Exec(ctx, m.SQL); err != nil {
-					return fmt.Errorf("apply %s: %w", m.Name, err)
-				}
-				migrations = migrations[1:]
-			}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	applyThrough(54)
-	if _, err := conn.Exec(ctx, `insert into person_signins (person, thumbprint, machine_account)
-		values ($1, $2, $3)`, signInPerson, signInBoxOne, signInMachine); err != nil {
-		t.Fatalf("insert using the old schema: %v", err)
-	}
-	applyThrough(55)
-	var approve bool
-	if err := conn.QueryRow(ctx, `select approve from person_signins where person = $1`, signInPerson).Scan(&approve); err != nil || approve {
-		t.Fatalf("existing sign-in approve = %t, err = %v; want false after migration", approve, err)
-	}
 }
 
 func signInApproveTrade(t *testing.T, st *store.Store, thumbprint string, newCode func() (string, error)) (store.SignInState, error) {

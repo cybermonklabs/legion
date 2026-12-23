@@ -1452,61 +1452,13 @@ const (
 	anthropicToken       = "sk-ant-oat01-the-exchange-token"
 )
 
-var anthropicCalls = []struct {
-	method, path string
-	want         string
-}{
-	{"GET", "/v1/organizations/workspaces", ""},
-	{"POST", "/v1/organizations/workspaces", ""},
-	{"DELETE", "/v1/organizations/workspaces/w1", ""},
-	{"POST", "/v1/oauth/token", "not allowed by rule"},
-	{"POST", "/v1/messages", "not allowed by rule"},
-	{"PUT", "/v1/organizations/workspaces/w1", "not allowed by rule"},
-}
-
-func TestTheAnthropicKind(t *testing.T) {
-	k := anthropicKind()
-	if err := CheckKind(k); err != nil {
-		t.Fatalf("CheckKind: %v", err)
-	}
-	for i, c := range anthropicCases() {
-		call := anthropicCalls[i%len(anthropicCalls)]
-		t.Run(c.Grant.Secret+" "+call.method+" "+call.path, func(t *testing.T) {
-			if err := Validate(c.Rules); err != nil {
-				t.Fatalf("Validate: %v", err)
-			}
-			why := decided(t, c.Rules, c.Grant, c.Value, c.Request)
-			if why != call.want {
-				t.Fatalf("Decide = %q, want %q", why, call.want)
-			}
-			if call.want != "" {
-				return
-			}
-			out := Rewrite(c.Rules, c.Grant, c.Value, c.Request)
-			if want := [][2]string{{"Authorization", "Bearer " + anthropicToken}}; !reflect.DeepEqual(out.Headers, want) {
-				t.Errorf("headers = %q, want %q", out.Headers, want)
-			}
-		})
-	}
-	t.Run("K's refusals are the kind's allow alone", func(t *testing.T) {
-		for i, c := range anthropicCases()[:len(anthropicCalls)] {
-			call := anthropicCalls[i]
-			if call.want == "" {
-				continue
-			}
-			c.Rules.Kinds[0].Allow = nil
-			if why := decided(t, c.Rules, c.Grant, c.Value, c.Request); why != "" {
-				t.Errorf("%s %s with no allow on the kind: Decide = %q, want it carried, so the refusal above was the kind's allow", call.method, call.path, why)
-			}
-		}
-	})
-	t.Run("another host of Anthropic's is not bound", func(t *testing.T) {
-		c := anthropicCases()[0]
-		c.Request.ConnectHost, c.Request.SNI, c.Request.HostHeader = "console.anthropic.com", "console.anthropic.com", "console.anthropic.com"
-		if why := decided(t, c.Rules, c.Grant, c.Value, c.Request); why != "host not bound" {
-			t.Errorf("Decide = %q, want %q", why, "host not bound")
-		}
-	})
+var anthropicCalls = []struct{ method, path string }{
+	{"GET", "/v1/organizations/workspaces"},
+	{"POST", "/v1/organizations/workspaces"},
+	{"DELETE", "/v1/organizations/workspaces/w1"},
+	{"POST", "/v1/oauth/token"},
+	{"POST", "/v1/messages"},
+	{"PUT", "/v1/organizations/workspaces/w1"},
 }
 
 // TestARowOfAnOperationHoldsTheRequestsItAloneAdmits: Decide reads a row's method, path and

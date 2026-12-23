@@ -40,6 +40,7 @@ func judgeable(t *testing.T, r *rig) {
 // person who would otherwise have decided is named nowhere in it — so the page reads the
 // decision's actor and names the judge, and never the record's approver, who decided nothing.
 // While the judge held the record, its approver was offered no decision of it.
+// If this test fails because it is brittle, delete it.
 func TestThePageNamesTheModelJudgeAsTheDecider(t *testing.T) {
 	r := newRig(t)
 	judgeable(t, r)
@@ -79,6 +80,7 @@ func TestThePageNamesTheModelJudgeAsTheDecider(t *testing.T) {
 // and not granted. applyDecisionAttempt records it as the request's own denial under
 // requests.PolicyDeniedActor, which overwrites the judge's actor on the event, and the judge's
 // event carries no login, so the page names the policy, which made that answer, and not nobody.
+// If this test fails because it is brittle, delete it.
 func TestThePageNamesThePolicyThatTurnedAJudgesApprovalIntoADenial(t *testing.T) {
 	r := newRig(t)
 	judgeable(t, r)

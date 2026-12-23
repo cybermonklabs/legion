@@ -31,41 +31,23 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// slowIntrospect answers each session's token after wait, giving up when ctx ends, as a broker
-// whose database is slow does.
-func slowIntrospect(wait time.Duration, sessions ...*session) Deps {
-	answer := introspector(sessions...)
-	return Deps{Introspect: func(ctx context.Context, token string) (oauthwire.Introspection, error) {
-		select {
-		case <-ctx.Done():
-			return oauthwire.Introspection{}, ctx.Err()
-		case <-time.After(wait):
-		}
-		return answer(ctx, token)
-	}}
-}
-
-// connectAll connects every session at once and answers each one's error and how long its connect
-// took, in the order of sessions.
-func connectAll(t *testing.T, url string, sessions []*session) ([]error, []time.Duration) {
+func connectAll(t *testing.T, url string, sessions []*session) []error {
 	t.Helper()
 	errs := make([]error, len(sessions))
-	took := make([]time.Duration, len(sessions))
 	var wait sync.WaitGroup
 	for index, s := range sessions {
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
-			began := time.Now()
 			nc, err := connectSession(t, url, s, nil)
-			took[index], errs[index] = time.Since(began), err
+			errs[index] = err
 			if err == nil {
 				nc.Close()
 			}
 		}()
 	}
 	wait.Wait()
-	return errs, took
+	return errs
 }
 
 func sessionsNamed(t *testing.T, prefix string, n int) []*session {
@@ -108,8 +90,7 @@ func TestTheBudgetCountsTheTimeARequestWaitsForASlot(t *testing.T) {
 
 	results := make(chan []error, 1)
 	go func() {
-		errs, _ := connectAll(t, url, sessions)
-		results <- errs
+		results <- connectAll(t, url, sessions)
 	}()
 	fake.AwaitArmedAt(t, "first introspection", start.Add(introspectionTime))
 	testwait.Until(t, "two requests waiting for the slot", func() (int64, bool) {
@@ -565,8 +546,7 @@ func TestAClosingReplicaAnswersTheRequestsItHolds(t *testing.T) {
 
 	results := make(chan []error, 1)
 	go func() {
-		errs, _ := connectAll(t, url, sessions)
-		results <- errs
+		results <- connectAll(t, url, sessions)
 	}()
 	testwait.Receive(t, "first delivery held", hold.entered)
 	// Pending counts the request at the hold too: nats.go takes a message off the subscription's
@@ -900,37 +880,55 @@ func TestCloseWaitsForTheRequestItWasDeliveringWhenItUnsubscribed(t *testing.T) 
 	keys := testnats.NewCalloutKeys(t)
 	server, url := startQuickCalloutServer(t, keys)
 	held := newSession(t, "ses_held", 15*time.Minute)
-	var started, finished atomic.Int32
-	// No event shows Close waiting on its wait group. A Close that skips waiting for delivery
-	// can return before the test releases it; give the decision a second of its own latency so
-	// the decision still cannot finish first if Close returns just after release.
-	const closeWaitsMargin = time.Second
-	deps := Deps{Introspect: introspector(held)}
+	start := time.Now()
+	fake := clocktest.New(start)
+	deciding, decided := make(chan struct{}), make(chan struct{})
+	gate := make(chan struct{})
+	release := sync.OnceFunc(func() { close(gate) })
+	deps := Deps{Clock: fake, Introspect: introspector(held)}
 	service := startTuned(t, url, keys, deps, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
-		started.Add(1)
-		defer finished.Add(1)
-		testwait.Pause(closeWaitsMargin)
+		close(deciding)
+		<-gate
+		defer close(decided)
 		return Decide(ctx, deps, services, req)
 	}, replicaHoldDelivery(hold))
 	t.Cleanup(hold.release)
+	t.Cleanup(release)
 	hold.arm()
 	connectSessionInBackground(t, url, held)
 	testwait.Receive(t, "the request held in delivery", hold.entered)
 
 	server.Stop(t)
 	awaitStatus(t, "the replica reconnecting", nats.RECONNECTING, service.conn)
-	closed := make(chan int32, 1)
+	closed := make(chan bool, 1)
 	go func() {
 		service.Close()
-		closed <- finished.Load()
+		select {
+		case <-decided:
+			closed <- true
+		default:
+			closed <- false
+		}
 	}()
-	testwait.Until(t, "the closing replica unsubscribed", func() (bool, bool) {
-		valid := service.sub.IsValid()
-		return valid, !valid
+	waiting := testwait.Until(t, "Close to wait for delivery or return without it", func() (bool, bool) {
+		select {
+		case <-closed:
+			return false, true
+		default:
+			return true, armedAt(fake, start.Add(drainBound)) == 1
+		}
 	})
+	require.True(t, waiting, "Close returned without waiting for delivery")
+	require.False(t, service.sub.IsValid(), "Close was not waiting after unsubscribing")
 	hold.release()
-	require.EqualValues(t, 1, testwait.Receive(t, "Close to return", closed),
-		"Close returned before the decision of the request it was delivering ended (%d started)", started.Load())
+	testwait.Receive(t, "the decision for the released delivery to start", deciding)
+	select {
+	case <-closed:
+		t.Fatal("Close returned while the decision was held")
+	default:
+	}
+	release()
+	require.True(t, testwait.Receive(t, "Close to return", closed), "Close returned before the decision ended")
 }
 
 // A request the hub has already given up on is dropped without a decision, and the broker is never

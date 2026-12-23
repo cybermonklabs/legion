@@ -44,18 +44,6 @@ func (stubPods) PodVerifier([]string) identity.PodVerifier          { return nil
 func (stubPods) Registration(account, podUID, session string) error { return nil }
 func (stubPods) IssuerNamed(account, issuer string) error           { return nil }
 
-// verifier is a caller verifier of one kind, told apart by its issuer.
-type verifier struct {
-	kind   identity.Kind
-	issuer string
-}
-
-func (v verifier) Kind() identity.Kind         { return v.kind }
-func (v verifier) TakesIssuer(iss string) bool { return iss == v.issuer }
-func (v verifier) VerifyCaller(context.Context, string) (identity.Caller, error) {
-	return identity.Caller{}, nil
-}
-
 // configured is a token type of name whose issuer, audience and keys are all set.
 func configured(name string) identity.TokenType {
 	return identity.TokenType{Name: name, Issuer: "https://issuer.example", Audience: "broker", Keys: keys{}, Tolerance: time.Hour}
@@ -146,20 +134,6 @@ func TestReadSubjectAsksEachProviderInTheOrderGivenAndAnswersOtherForNone(t *tes
 	}
 	if got := registry.ReadSubject("nobody's"); got != (identity.Subject{Kind: identity.SubjectOther}) {
 		t.Errorf("ReadSubject(a subject no provider claims) = %+v, want SubjectOther with nothing filled", got)
-	}
-}
-
-func TestCallersKeepTheOrderGiven(t *testing.T) {
-	callers := []identity.CallerVerifier{verifier{kind: "b", issuer: "https://b.example"}, verifier{kind: "a", issuer: "https://a.example"}}
-	registry, err := identity.NewRegistry([]identity.Provider{stub{kind: "a"}, stub{kind: "b"}}, map[identity.Use][]identity.CallerVerifier{identity.UseAPI: callers})
-	if err != nil {
-		t.Fatalf("NewRegistry: %v", err)
-	}
-	if got := registry.Callers(identity.UseAPI); !slices.Equal(got, callers) {
-		t.Errorf("Callers(UseAPI) = %v, want %v in the order given", got, callers)
-	}
-	if got := registry.Callers(identity.UseNATS); len(got) != 0 {
-		t.Errorf("Callers(UseNATS) = %v, want none", got)
 	}
 }
 

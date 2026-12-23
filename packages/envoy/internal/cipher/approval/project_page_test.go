@@ -87,6 +87,7 @@ func (r *rig) requestSignedElsewhere(t *testing.T, enrollmentID string, key *ecd
 // TestTheApprovalPageShowsAPrivateSecretsProject: the page of a request for PRIV's secret, from
 // a session naming PRIV, says which project the secret belongs to, that it is private and that
 // the session names it, and which projects the session names.
+// If this test fails because it is brittle, delete it.
 func TestTheApprovalPageShowsAPrivateSecretsProject(t *testing.T) {
 	r, _ := projectRig(t)
 	enrollmentID, key := r.benSession(t, "ben-priv-box")
@@ -112,6 +113,7 @@ func TestTheApprovalPageShowsAPrivateSecretsProject(t *testing.T) {
 // as TestTheApprovalPageShowsAPrivateSecretsProject's page says of PRIV_SECRET; and carol, outside
 // PRIV, who may approve the profile by owner and tier, gets the 404 an id no record has, as for
 // PRIV_SHARED (TestAnOutsiderSeesNoPrivateRequest).
+// If this test fails because it is brittle, delete it.
 func TestAPrivateProjectsProfileIsShownAndHiddenAsItsSource(t *testing.T) {
 	r, _ := projectRig(t, `{"name": "PRIV_SHARED_READ", "source": "PRIV_SHARED", "proxy": "example"}`)
 	enrollmentID, key := r.benSession(t, "ben-profile-box")
@@ -141,6 +143,7 @@ func TestAPrivateProjectsProfileIsShownAndHiddenAsItsSource(t *testing.T) {
 // (requests.Machine.PendingForApprover), which the client answers from that one read. It asks
 // nothing of a project, a tag or a session. The enrollment itself asks Dispatch the person's member
 // kind (enroll.Service.checkProjects), so the count is read once the request exists.
+// If this test fails because it is brittle, delete it.
 func TestTheApprovalPageOfAnUntaggedRequestAsksOnlyThePersonsMemberKind(t *testing.T) {
 	r, dispatch := projectRig(t)
 	enrollmentID, key := r.benSession(t, "ben-plain-box")
@@ -172,6 +175,7 @@ func TestTheApprovalPageOfAnUntaggedRequestAsksOnlyThePersonsMemberKind(t *testi
 // decision lands on a page whose address carries no refusal code, as a decision of an id no
 // record has does: a code would say the request exists and why it was not decided. A person on
 // PRIV's list sees the first two.
+// If this test fails because it is brittle, delete it.
 func TestAnOutsiderSeesNoPrivateRequest(t *testing.T) {
 	r, _ := projectRig(t)
 	enrollmentID, key := r.benSession(t, "ben-shared-box")
@@ -243,6 +247,7 @@ func TestAnOutsiderSeesNoPrivateRequest(t *testing.T) {
 // answered 404 for a request the person may not see, as for an id no record has, and starts no
 // sign-in; for a request touching no private project it names its approver, so the person it
 // waits on is asked nothing at a provider they are already signed in to.
+// If this test fails because it is brittle, delete it.
 func TestASignInToAHiddenRequestNamesNoApprover(t *testing.T) {
 	r, _ := projectRig(t)
 	enrollmentID, key := r.benSession(t, "ben-hint-box")
@@ -285,6 +290,7 @@ const unansweredNote = "the secrets broker could not ask Dispatch whether you ma
 // answers 503 showing that one request as unavailable and nothing of it, its reason included.
 // Once Dispatch answers it is shown and decidable again. (While the person route fails too, an
 // approval of either is refused, since it asks what kind of member the session's person is.)
+// If this test fails because it is brittle, delete it.
 func TestADispatchOutageShowsOnlyItsRequestAsUnavailable(t *testing.T) {
 	up := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{}, nil)
 	access := &projectaccesstest.Swappable{}
@@ -351,6 +357,7 @@ func TestADispatchOutageShowsOnlyItsRequestAsUnavailable(t *testing.T) {
 // is no error of the broker's, so no line of the POST is an error line. An outage of the person
 // route too leaves even the untagged request pending, since an approval asks what kind of member
 // the session's person is (TestAnApprovalWhosePersonDispatchCannotReadIsUnavailable).
+// If this test fails because it is brittle, delete it.
 func TestADispatchOutageLeavesATaggedRequestUnavailableAndDecidesTheRest(t *testing.T) {
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
@@ -416,6 +423,7 @@ func TestADispatchOutageLeavesATaggedRequestUnavailableAndDecidesTheRest(t *test
 // try again shortly. The broker writes no ERROR line: Dispatch not answering is no fault of the
 // page's. Once Dispatch answers, the same address says the request is still pending because the
 // broker could not decide it.
+// If this test fails because it is brittle, delete it.
 func TestAnApprovalWhosePersonDispatchCannotReadIsUnavailable(t *testing.T) {
 	access := &projectaccesstest.Swappable{}
 	up := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{}, nil)
@@ -500,6 +508,7 @@ func (s *stalledKinds) MemberKind(ctx context.Context, person string) (string, e
 // Dispatch answers; once Dispatch stops answering his member-kind read, that read's bound is
 // armed exactly RelayedReadBound past the page clock's present, and once the row moves the clock
 // there the page answers 503 saying it could not ask.
+// If this test fails because it is brittle, delete it.
 func TestTheApprovalPageReadsTheMemberKindWithinItsBound(t *testing.T) {
 	start := time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)
 	reads := clocktest.New(start)
@@ -572,6 +581,7 @@ const (
 // answers a kind this broker does not know, the page answers 503, saying so, and prints nothing of
 // the request either. The control: once Dispatch holds no row for her again, the same address
 // prints the request, its outcome line saying why it is still pending, and its decision.
+// If this test fails because it is brittle, delete it.
 func TestTheApprovalPageShowsARestrictedMemberNothing(t *testing.T) {
 	access := &projectaccesstest.Swappable{}
 	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{}, nil)

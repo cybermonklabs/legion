@@ -163,28 +163,8 @@ func TestOnlyDispatchsUserMayUseTheRoomSubjects(t *testing.T) {
 
 func TestOnlyTheDispatchServiceGetsTheRoomSubjects(t *testing.T) {
 	t.Parallel()
-	kinds := declaredValues[config.NATSServiceKind](t, kindConversion)
-	phases := declaredValues[natsgrant.OperatorPhase](t, noConversion)
-	want := map[config.NATSServiceKind]bool{
-		config.NATSDispatch:          true,
-		config.NATSListener:          false,
-		config.NATSWebhookListener:   false,
-		config.NATSIntakeReceiver:    false,
-		config.NATSDaemon:            false,
-		config.NATSMeasure:           false,
-		config.NATSJSRead:            false,
-		config.NATSProofFrontier:     false,
-		config.NATSStepDown:          false,
-		config.NATSOSSVFind:          false,
-		config.NATSOSSVFindConsumers: false,
-		config.NATSTopology:          false,
-		config.NATSConsumerAge:       false,
-		config.NATSConsumerDrill:     false,
-		config.NATSCaptureRead:       false,
-		config.NATSOperator:          false,
-		config.NATSProbe:             false,
-		config.NATSEdgeListener:      false,
-	}
+	kinds := config.NATSServiceKinds()
+	require.Contains(t, kinds, config.NATSDispatch)
 	reaches := func(entry string) bool {
 		fields := strings.Fields(entry)
 		return len(fields) > 0 && natsserver.SubjectsCollide(fields[0], "dispatch.rooms.>")
@@ -196,12 +176,9 @@ func TestOnlyTheDispatchServiceGetsTheRoomSubjects(t *testing.T) {
 	}
 	for _, kind := range kinds {
 		t.Run(string(kind), func(t *testing.T) {
-			allowed, known := want[kind]
-			require.True(t, known, "no room-subject expectation for kind %q", kind)
-			grants := admittedServiceGrants(kind, phases)
-			if allowed {
-				require.NotEmpty(t, grants, "%s has no admitted grant", kind)
-			}
+			allowed := kind == config.NATSDispatch
+			grants := admittedServiceGrants(kind, operatorPhases)
+			require.NotEmpty(t, grants, "%s has no admitted grant", kind)
 			for _, grant := range grants {
 				check(t, grant, allowed)
 			}

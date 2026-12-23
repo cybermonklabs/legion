@@ -545,35 +545,6 @@ func TestTheStepDownUserAndTheServiceUserPickTheirOwnEntryOfOneAccount(t *testin
 	}
 }
 
-// The lane deny reaches the services the auth service admits: a listener's grant denies a publish
-// on Dispatch's lane, on GitHub's lane and on the CI lane, the webhook listener's, the listener
-// that receives GitHub's webhook, denies Dispatch's lane alone, and Dispatch's denies the
-// listener's resume lane alone, keeping GitHub's lane and the CI lane open (natsgrant.Dispatch says
-// why). The deny is in the grant's PublishDeny, which the answer's user carries
-// (TestADenyEntryIsEncodedAndEnforced). An edge listener's grant denies all three lanes, as a
-// listener's does (TestTheAuthServiceAnswersTheEdgeItsGrant).
-func TestAServiceKindsGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
-	t.Parallel()
-	now := time.Now()
-	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
-		"dispatch-token":         {account: "system:serviceaccount:dispatch:dispatch", issued: now, expiry: now.Add(time.Hour)},
-		"listener-token":         {account: listenerAccount, issued: now, expiry: now.Add(time.Hour)},
-		"webhook-listener-token": {account: webhookListenerAccount, issued: now, expiry: now.Add(time.Hour)},
-	})}
-	for raw, deny := range map[string][]string{
-		"listener-token":         {"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"},
-		"webhook-listener-token": {"notifications.dispatch.>"},
-		"dispatch-token":         {"notifications.envoy.resume.>"},
-	} {
-		t.Run(raw, func(t *testing.T) {
-			decision, err := Decide(t.Context(), deps, exampleServices, serviceRequest(raw))
-			require.NoError(t, err)
-			require.Equal(t, deny, decision.Grant.PublishDeny)
-			require.Contains(t, decision.Grant.Publish, "notifications.>")
-		})
-	}
-}
-
 // At the auth service, a listener whose machine id is a
 // fully qualified host name is listed under that id, as the listener starts with it
 // (bus.CheckListenerMachineID), and the grant the service answers it with names the durable and

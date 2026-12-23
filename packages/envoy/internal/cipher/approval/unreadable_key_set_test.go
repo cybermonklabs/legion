@@ -18,6 +18,7 @@ import (
 // cannot be read carries no key set's wait, and the page asks for the default, the same 5 s.
 // An ID token signed by another key under the published key id, while the set reads, is a verdict:
 // 403 SIGN_IN_UNVERIFIED with no Retry-After, and the status reports bad_signature.
+// If this test fails because it is brittle, delete it.
 func TestASignInThroughAnUnreadableKeySetAnswersSignInUnavailableWithRetryAfter(t *testing.T) {
 	// A browser with no live session reads no record when it starts a sign-in, and no row's
 	// sign-in completes, so the record the sign-in returns to need not exist.

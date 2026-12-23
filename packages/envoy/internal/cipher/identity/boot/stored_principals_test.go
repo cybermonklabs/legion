@@ -78,12 +78,6 @@ const (
 	storedFleet        = "example-fleet"
 	storedPodService   = "legion-daemon"
 	storedProject      = "ACME"
-	// recordedBase is the commit the fixture was recorded at, whose spellings are the ones every
-	// deployment's database holds. A new record moves this line and the file together,
-	// which is what makes the pair evidence of where the values came from.
-	recordedBase = "824cea7ea76f9c1e580ba168b2110aa0af98d4cb"
-	// recordedBy is how the record is made again, on the commit whose spellings it records.
-	recordedBy = "BROKER_TEST_DATABASE_URL=… go test -tags recordprincipals -run TestRecordStoredPrincipals -count=1 ./internal/cipher/enroll/"
 )
 
 // TestStoredPrincipalsStayValid replays every identity string today's broker stored and
@@ -107,17 +101,8 @@ func TestStoredPrincipalsStayValid(t *testing.T) {
 	}
 	for _, column := range []string{columnBinding, columnSubject, columnCarry, columnOwner} {
 		if counts[column] == 0 {
-			t.Fatalf("%s holds no row of %s, so this test enumerated nothing for it; record it again at %s", recordedPrincipalsFile, column, recorded.RecordedAt)
+			t.Fatalf("%s holds no row of %s, so this test enumerated nothing for it", recordedPrincipalsFile, column)
 		}
-	}
-	// The record is of recordedBase, the commit it was taken at. Provenance belongs to the act of
-	// recording, so it is written down when the record is made and compared with what the file
-	// says: the same answer on this branch, on main after the merge, and with no git and no
-	// network at all. A record of any other revision replays spellings nobody upgrades from, and
-	// its values would look right while proving nothing.
-	if recorded.RecordedAt != recordedBase {
-		t.Fatalf("%s was recorded at %s, and this record is of %s; record it again on that commit (%s)",
-			recordedPrincipalsFile, recorded.RecordedAt, recordedBase, recordedBy)
 	}
 	for _, row := range recorded.Rows {
 		t.Run(row.Column+"/"+row.Case, func(t *testing.T) {

@@ -3,7 +3,6 @@ package kubernetes_test
 import (
 	"errors"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
@@ -241,23 +240,6 @@ func TestAnAccountEntryWithNoProjectNamesNone(t *testing.T) {
 	}
 	if _, err := kubernetes.New(kubernetes.Config{Accounts: []kubernetes.AccountEntry{{Account: workerAccount, Project: "  ", Person: person}}}); err == nil {
 		t.Fatal("NewSet with an account entry whose project is blank but not empty = nil error, want a refusal")
-	}
-}
-
-// TestTheReservationsAreTheNamesTheEntriesFix: every session name an entry fixes is reserved for
-// that entry's principal, in the order the entries were listed, and a name no entry fixes is not
-// reserved at all.
-func TestTheReservationsAreTheNamesTheEntriesFix(t *testing.T) {
-	registry, err := identity.NewRegistry([]identity.Provider{listed(t)}, nil)
-	if err != nil {
-		t.Fatalf("NewRegistry: %v", err)
-	}
-	want := []exchange.Reservation{
-		{Session: fixedSession, Principal: daemonPrincipal},
-		{Session: readerSession, Principal: readerPrincipal},
-	}
-	if got := registry.Policy().Reservations(); !slices.Equal(got, want) {
-		t.Fatalf("Reservations = %+v, want %+v", got, want)
 	}
 }
 

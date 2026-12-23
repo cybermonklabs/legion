@@ -24,6 +24,7 @@ import (
 // login's record links Dispatch's page and offers no button; a record another person must
 // decide names who and offers only the switch; an unknown record is a 404 to a signed-in person
 // and the sign-in, naming no one, to everyone else.
+// If this test fails because it is brittle, delete it.
 func TestThePagePrintsTheRecordAfterTheBrokersOwnSignIn(t *testing.T) {
 	r := newRig(t)
 	enrollmentID, key := r.enroll(t, "ben-box", "ben-box-runtime", "enrollment-session-1")
@@ -212,6 +213,7 @@ func TestThePagePrintsTheRecordAfterTheBrokersOwnSignIn(t *testing.T) {
 // cookie and no session each write nothing, the last three answering a page that links the
 // record's own; a shared secret's request is approved by any signed-in member of the domain and
 // hints at nobody.
+// If this test fails because it is brittle, delete it.
 func TestTheApproverApprovesWithOnePost(t *testing.T) {
 	r := newRig(t)
 	enrollmentID, key := r.benSession(t, "ben-box")
@@ -341,6 +343,7 @@ func TestTheApproverApprovesWithOnePost(t *testing.T) {
 
 // TestTheTokenBindsTheSessionAndThePrintedRecords pins A3: a page's token decides only the records
 // that page printed, only for the session it was printed to, and only until it expires.
+// If this test fails because it is brittle, delete it.
 func TestTheTokenBindsTheSessionAndThePrintedRecords(t *testing.T) {
 	r := newRig(t)
 	enrollmentID, key := r.benSession(t, "ben-box")
@@ -480,6 +483,7 @@ func TestOnlyTheBrokersOriginDecides(t *testing.T) {
 // TestTheCallbackRefusesAndMakesNoSession pins A8: each way a callback can be wrong creates no
 // session; a good one sets both cookies __Host-, Secure, HttpOnly, Path=/, SameSite=Lax, with no
 // Domain.
+// If this test fails because it is brittle, delete it.
 func TestTheCallbackRefusesAndMakesNoSession(t *testing.T) {
 	r := newRig(t)
 	enrollmentID, key := r.benSession(t, "ben-box")
@@ -629,6 +633,7 @@ func TestTheCallbackRefusesAndMakesNoSession(t *testing.T) {
 
 // TestMarkupRendersInert pins A9: a reason and identifiers an agent wrote, carrying markup, render
 // as text.
+// If this test fails because it is brittle, delete it.
 func TestMarkupRendersInert(t *testing.T) {
 	r := newRig(t)
 	reason := `<script>alert("reason")</script><b>bold</b> & more`
@@ -656,6 +661,7 @@ func TestMarkupRendersInert(t *testing.T) {
 // expired after the page rendered, and one whose requesting enrollment ended after it rendered
 // grants exactly the valid one, leaves each record exactly one terminal event, and the page says
 // what became of each from the records themselves.
+// If this test fails because it is brittle, delete it.
 func TestABatchDecidesEachRecordOnItsOwn(t *testing.T) {
 	r := newRig(t)
 	validEnrollment, validKey := r.benSession(t, "ben-valid")

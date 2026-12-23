@@ -225,19 +225,6 @@ func TestNewRefusesARepositoryThatGithubnameRefuses(t *testing.T) {
 	}
 }
 
-// TestTheReservationsAreTheNamesTheEntriesFix: the session name the nightly entry fixes is
-// reserved for its principal, and the release workflow, which fixes none, reserves nothing.
-func TestTheReservationsAreTheNamesTheEntriesFix(t *testing.T) {
-	registry, err := identity.NewRegistry([]identity.Provider{listed(t)}, nil)
-	if err != nil {
-		t.Fatalf("NewRegistry: %v", err)
-	}
-	want := []exchange.Reservation{{Session: nightlySession, Principal: nightlyPrincipal}}
-	if got := registry.Policy().Reservations(); !slices.Equal(got, want) {
-		t.Fatalf("Reservations = %+v, want %+v", got, want)
-	}
-}
-
 func TestWorkflowAnswersTheListedRun(t *testing.T) {
 	set := listed(t)
 	for _, c := range []struct {

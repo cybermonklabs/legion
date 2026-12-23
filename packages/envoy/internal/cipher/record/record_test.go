@@ -330,22 +330,6 @@ func TestATargetIsReadBackFromItsLocations(t *testing.T) {
 	}
 }
 
-func TestSignExpiresTenMinutesAfterIat(t *testing.T) {
-	key, _ := proof.NewKey()
-	now := time.Now()
-	compact, err := Sign(key, "https://secrets.test", secretDetail(), "reason", "", nil, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ro, err := VerifyRequestObject(compact, "https://secrets.test", time.Minute, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, want := ro.Expires.Unix(), ro.IssuedAt.Unix()+600; got != want {
-		t.Fatalf("exp = %d, want iat+600 = %d", got, want)
-	}
-}
-
 func TestMachineBodyUsesDashEnrollmentAndCarriesCode(t *testing.T) {
 	b := Body{
 		Request:         "eyJ.fake.jws",

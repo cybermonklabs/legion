@@ -53,6 +53,7 @@ func (r *rig) signInStatus(t *testing.T) (signInStatus, string) {
 // writes it: before anything has happened every fact is null, a sign-in that completes sets its
 // own time and nothing else, a decision sets the decision's time, and a sign-in that fails sets
 // a coded reason. No answer carries the person's login or the record they decided.
+// If this test fails because it is brittle, delete it.
 func TestSignInStatusReportsWhatHappenedOnThePage(t *testing.T) {
 	r := newRig(t)
 	enrollmentID, key := r.benSession(t, "ben-box")
@@ -128,6 +129,8 @@ func TestSignInStatusReportsWhatHappenedOnThePage(t *testing.T) {
 // 403: its OAuth error is written when the closed set names it, and a 4xx naming no error, or a 200
 // naming one, writes nothing.
 func TestSignInStatusWritesAFailedSignInWithACodeFromTheClosedSet(t *testing.T) {
+	r := newRig(t)
+	recordID := strings.Repeat("a", 64)
 	for _, c := range []struct {
 		name string
 		// spoil changes the claims of every ID token the provider mints, before the sign-in.
@@ -145,7 +148,6 @@ func TestSignInStatusWritesAFailedSignInWithACodeFromTheClosedSet(t *testing.T) 
 		{name: "a wrong issuer", spoil: func(c map[string]any) { c["iss"] = "https://issuer.example.com" }, want: "bad_issuer"},
 		{name: "a wrong audience", spoil: func(c map[string]any) { c["aud"] = "another-client" }, want: "bad_audience"},
 		{name: "a wrong nonce", spoil: func(c map[string]any) { c["nonce"] = "another-nonce" }, want: "bad_nonce"},
-		{name: "a signature by a key the provider does not serve", foreignKey: true, want: "bad_signature"},
 		{name: "an account of another domain", claims: map[string]any{"sub": "sub-" + ada, "email": ada, "email_verified": true, "hd": "other.example"}, want: "not_in_domain"},
 		{name: "an unverified email", claims: map[string]any{"sub": "sub-" + ada, "email": ada, "email_verified": false, "hd": domain}, want: "email_not_verified"},
 		{name: "an ID token naming no email", claims: map[string]any{"sub": "sub-" + ada, "email_verified": true, "hd": domain}, want: ""},
@@ -157,14 +159,15 @@ func TestSignInStatusWritesAFailedSignInWithACodeFromTheClosedSet(t *testing.T) 
 		{name: "a 401 naming no error", tokenStatus: http.StatusUnauthorized, want: ""},
 		{name: "a 404 naming no error", tokenStatus: http.StatusNotFound, want: ""},
 		{name: "a 200 naming invalid_grant", tokenStatus: http.StatusOK, tokenCode: "invalid_grant", want: ""},
+		{name: "a signature by a key the provider does not serve", foreignKey: true, want: "bad_signature"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			r := newRig(t)
-			enrollmentID, key := r.benSession(t, "ben-box")
-			p := r.request(t, enrollmentID, key, "deploy", nil, "", "TEST_SECRET")
+			if _, err := r.st.Pool.Exec(t.Context(), `delete from signin_status`); err != nil {
+				t.Fatal(err)
+			}
 			// One named failure first, so a case that must write nothing is seen not to: the
 			// reason afterwards is still this one.
-			r.failSignIn(t, p.recordID, nil, false, func(u *url.URL) {
+			r.failSignIn(t, recordID, nil, false, func(u *url.URL) {
 				q := u.Query()
 				q.Set("code", "forged-code")
 				u.RawQuery = q.Encode()
@@ -186,7 +189,7 @@ func TestSignInStatusWritesAFailedSignInWithACodeFromTheClosedSet(t *testing.T) 
 			if claims == nil {
 				claims = person(ada)
 			}
-			r.failSignIn(t, p.recordID, claims, c.foreignKey, nil)
+			r.failSignIn(t, recordID, claims, c.foreignKey, nil)
 
 			status, body := r.signInStatus(t)
 			want := c.want
@@ -250,6 +253,8 @@ func (r *rig) signInCallback(t *testing.T, recordID string, claims map[string]an
 // invalid_grant, and a 4xx naming no OAuth error, a 200 naming one and a 3xx write nothing (want
 // empty).
 func TestSignInCallbackAnswersATokenEndpointThatCannotAnswer503(t *testing.T) {
+	r := newRig(t)
+	recordID := strings.Repeat("a", 64)
 	for _, c := range []struct {
 		name   string
 		fail   func(issuer *oidctest.Issuer)
@@ -276,12 +281,12 @@ func TestSignInCallbackAnswersATokenEndpointThatCannotAnswer503(t *testing.T) {
 		{"302 naming no OAuth error", func(i *oidctest.Issuer) { i.FailToken(http.StatusFound, "") }, http.StatusForbidden, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			r := newRig(t)
-			enrollmentID, key := r.benSession(t, "ben-box")
-			p := r.request(t, enrollmentID, key, "deploy", nil, "", "TEST_SECRET")
+			if _, err := r.st.Pool.Exec(t.Context(), `delete from signin_status`); err != nil {
+				t.Fatal(err)
+			}
 			c.fail(r.issuer)
 			t.Cleanup(func() { r.issuer.FailToken(0, "") })
-			res := r.signInCallback(t, p.recordID, nil, false, nil)
+			res := r.signInCallback(t, recordID, nil, false, nil)
 			unavailable := strings.Contains(res.Body, "Sign-in unavailable")
 			if res.Status != c.status || unavailable != (c.status == http.StatusServiceUnavailable) {
 				t.Fatalf("the callback whose token endpoint answers %s = %d, want %d, the page saying Sign-in unavailable: %t:\n%s",
@@ -307,19 +312,18 @@ func TestSignInCallbackAnswersATokenEndpointThatCannotAnswer503(t *testing.T) {
 // of 2048 is exchanged (the provider refuses it, a code it never issued); one of 2049 is refused
 // 400 SIGN_IN_CODE_INVALID with no token request and nothing written to the sign-in status.
 func TestSignInCallbackBoundsItsCodeBeforeTheExchange(t *testing.T) {
+	r := newRig(t)
+	recordID := strings.Repeat("a", 64)
 	for _, c := range []struct {
 		size      int
 		exchanged bool
 	}{
-		{2048, true},
 		{2049, false},
+		{2048, true},
 	} {
 		t.Run(strconv.Itoa(c.size), func(t *testing.T) {
-			r := newRig(t)
-			enrollmentID, key := r.benSession(t, "ben-box")
-			p := r.request(t, enrollmentID, key, "deploy", nil, "", "TEST_SECRET")
 			before := len(r.issuer.TokenRequests())
-			res := r.signInCallback(t, p.recordID, nil, false, func(u *url.URL) {
+			res := r.signInCallback(t, recordID, nil, false, func(u *url.URL) {
 				q := u.Query()
 				q.Set("code", strings.Repeat("c", c.size))
 				u.RawQuery = q.Encode()

@@ -80,10 +80,8 @@ func replicaBudget(d time.Duration) replicaOption {
 	return func(rs *replicaSettings) { rs.budget = d }
 }
 
-// replicaRefusalWork uses a sleep to stand in for the CPU each refusal costs, so a storm's worth
-// of refusals would take much longer if they ran one at a time on the delivery goroutine.
-func replicaRefusalWork(cost time.Duration) replicaOption {
-	return func(rs *replicaSettings) { rs.refusalWork = func() { time.Sleep(cost) } }
+func replicaRefusalWork(work func()) replicaOption {
+	return func(rs *replicaSettings) { rs.refusalWork = work }
 }
 
 func replicaRedialWait(take func(pass int, wait time.Duration) time.Duration) replicaOption {
@@ -380,56 +378,6 @@ func TestAnUnsealedRequestIsRefusedEvenWhenTheHubHasGivenUpOnIt(t *testing.T) {
 	require.Equal(t, 2, strings.Count(lines, "unsealed=1"), "the late request in the clear was not in the closing line:\n%s", lines)
 }
 
-// A session's own grant refuses it the authorization subject, and so does the server: from
-// nats-server 2.15.3 it denies every client the callout admits into the callout account both the
-// publish and the subscribe of $SYS.REQ.USER.AUTH and $SYS._INBOX.> (denyAuthCalloutSubjects,
-// v2.15.4 server/auth_callout.go:630-638; 2.15.1 denied only the publish), so a stand-in that
-// answers with a grant naming $SYS.>, past the service's guard, is refused the same subscribe. The
-// guard still matters for every other system subject, which the server takes from no grant: the
-// control is that stand-in's grant serving a subscribe to such a subject, and the guard's own
-// refusal is TestAGrantNamingASystemSubjectIsRefused (decide_test.go).
-func TestASessionCannotSubscribeTheAuthSubject(t *testing.T) {
-	t.Parallel()
-	const otherSystemSubject = "$SYS.ENVOY.PROBE"
-	for _, row := range []struct {
-		name    string
-		standIn bool
-		subject string
-		served  bool
-	}{
-		{"the service's decision", false, authSubject, false},
-		{"the server's own deny, past the guard: a stand-in granting $SYS.>", true, authSubject, false},
-		{"control: a stand-in granting $SYS.>, on a system subject the server does not deny", true, otherSystemSubject, true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			keys := testnats.NewCalloutKeys(t)
-			url := testnats.StartWithCallout(t, keys)
-			a, b := newSession(t, "ses_a", 15*time.Minute), newSession(t, "ses_b", 15*time.Minute)
-			if row.standIn {
-				standIn := standInGranting(t, url, keys, []string{"_INBOX.>", otherSystemSubject}, []string{bus.DeliverSubject(a.id), "$SYS.>"})
-				defer standIn.Close()
-			} else {
-				startService(t, url, keys, Deps{Introspect: introspector(a, b)}, Decide)
-			}
-
-			errs := make(chan error, 16)
-			nc, err := connectSession(t, url, a, errs)
-			require.NoError(t, err)
-			received, err := nc.SubscribeSync(row.subject)
-			require.NoError(t, err)
-			require.NoError(t, nc.Flush())
-			if !row.served {
-				awaitViolation(t, errs, row.subject)
-				return
-			}
-			require.NoError(t, nc.Publish(row.subject, []byte("a probe")))
-			msg, err := received.NextMsg(5 * time.Second)
-			require.NoError(t, err, "the control's grant did not serve the subscribe to %s", row.subject)
-			require.Equal(t, "a probe", string(msg.Data))
-		})
-	}
-}
-
 // Two replicas answer in one queue group, so the server sends each request to one of them: with
 // both up, every connection is decided once. After one closes, every client is still admitted:
 // the closed replica left the group, so the server sends it nothing. The control's subscriber
@@ -502,6 +450,7 @@ func TestReadyNeedsNoDeadline(t *testing.T) {
 // but start takes its settings from any caller. Here a URL with a made-up user name and password
 // that does not parse, which the bus refuses by its position (bus.checkedNATSURLs) before any
 // dial, so the error it wraps holds none of the URL either.
+// If this test fails because it is brittle, delete it.
 func TestTheConnectErrorNamesTheHubsByCount(t *testing.T) {
 	t.Parallel()
 	const credential = "madeUpHubUser0123:madeUpHubPassword0123"

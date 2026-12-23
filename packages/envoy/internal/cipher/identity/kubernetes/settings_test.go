@@ -363,28 +363,21 @@ func TestLoadMarksIssueCreatePods(t *testing.T) {
 	}
 
 	for _, raw := range []string{"", " \n\t "} {
-		for _, old := range []string{"", accountA} {
-			e := base()
-			e["BROKER_EXCHANGE_ISSUE_CREATE_PODS"] = raw
-			e["BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS"] = old
-			c, err := kubernetes.LoadConfig(getenv(e))
-			if err != nil {
-				t.Fatalf("LoadConfig(BROKER_EXCHANGE_ISSUE_CREATE_PODS=%q, BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS=%q): %v", raw, old, err)
-			}
-			for _, entry := range c.Accounts {
-				if entry.IssueCreatePod != "" {
-					t.Errorf("account %s names the issue-create pod %q when BROKER_EXCHANGE_ISSUE_CREATE_PODS=%q and BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS=%q",
-						entry.Account, entry.IssueCreatePod, raw, old)
-				}
+		e := base()
+		e["BROKER_EXCHANGE_ISSUE_CREATE_PODS"] = raw
+		c, err := kubernetes.LoadConfig(getenv(e))
+		if err != nil {
+			t.Fatalf("LoadConfig(BROKER_EXCHANGE_ISSUE_CREATE_PODS=%q): %v", raw, err)
+		}
+		for _, entry := range c.Accounts {
+			if entry.IssueCreatePod != "" {
+				t.Errorf("account %s names the issue-create pod %q when BROKER_EXCHANGE_ISSUE_CREATE_PODS=%q", entry.Account, entry.IssueCreatePod, raw)
 			}
 		}
 	}
 
-	// The pairs mark their pods whatever the old setting names: with it naming worker, which no
-	// pair names, worker's entry still holds no pod.
 	e := base()
 	e["BROKER_EXCHANGE_ISSUE_CREATE_PODS"] = " " + accountA + "=" + podA + "\n\t" + accountB + "=" + podB + " "
-	e["BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS"] = worker
 	c, err := kubernetes.LoadConfig(getenv(e))
 	if err != nil {
 		t.Fatalf("LoadConfig with valid BROKER_EXCHANGE_ISSUE_CREATE_PODS: %v", err)

@@ -104,6 +104,8 @@ func TestANewRequestObjectRefusesAnUnstorableRuneInEveryStoredField(t *testing.T
 			_, err := verify(t, claimsWith(f.set, "a\u0000b"))
 			if !errors.Is(err, ErrRequestInvalid) || !strings.Contains(err.Error(), f.refusal) {
 				t.Errorf("a NUL in %s = %v, want ErrRequestInvalid naming %q", f.name, err, f.refusal)
+			} else if strings.ContainsRune(err.Error(), '\x00') {
+				t.Errorf("the refusal of a NUL in %s quotes the rune: %q", f.name, err)
 			}
 		}
 	})
@@ -126,6 +128,8 @@ func TestANewRequestObjectRefusesAnUnstorableRuneInEveryStoredField(t *testing.T
 				_, err := verify(t, claimsWith(f.set, "a"+string(row.r)+"b"))
 				if !errors.Is(err, ErrRequestInvalid) || !strings.Contains(err.Error(), f.refusal) {
 					t.Errorf("%U (%s) in %s = %v, want ErrRequestInvalid naming %q", row.r, row.category, f.name, err, f.refusal)
+				} else if strings.ContainsRune(err.Error(), row.r) {
+					t.Errorf("the refusal of %U in %s quotes the rune: %q", row.r, f.name, err)
 				}
 			}
 		}

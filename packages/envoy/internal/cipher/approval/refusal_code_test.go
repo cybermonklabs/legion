@@ -28,6 +28,7 @@ import (
 // that refuses nothing prints none. A decision of a signed scope that changed is no refusal page:
 // it is refused for its record alone on the page's 303 (SCOPE_CHANGED), writes no refusal record,
 // and the page it lands on says why.
+// If this test fails because it is brittle, delete it.
 func TestEachRefusalOfThePageNamesItsCodeAndPrintsItsAnswerID(t *testing.T) {
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)

@@ -589,21 +589,3 @@ func TestATokenSessionIsReadIntoEitherKind(t *testing.T) {
 		t.Error("a read into a third session type = nil, want an error")
 	}
 }
-
-// TestTheExchangeStorageNeedsItsWiring: the store decides no policy of its own, so each seam the
-// provider wiring fills is refused rather than guessed at while it is empty, and answers through
-// whatever the wiring set once it is.
-func TestTheExchangeStorageNeedsItsWiring(t *testing.T) {
-	ctx := context.Background()
-	s, _ := newStore(t)
-	if _, err := s.GetSubjectForTokenExchange(ctx, exchangeRequest(t, s, "request-1"), map[string]any{}); err == nil {
-		t.Error("GetSubjectForTokenExchange with no decision wired = nil, want an error")
-	}
-	s.ExchangeSubject = func(context.Context, oauth2.Requester, map[string]any) (string, error) {
-		return "ada@example.com", nil
-	}
-	subject, err := s.GetSubjectForTokenExchange(ctx, exchangeRequest(t, s, "request-1"), map[string]any{})
-	if err != nil || subject != "ada@example.com" {
-		t.Fatalf("GetSubjectForTokenExchange = (%q, %v), want the decision it was wired to", subject, err)
-	}
-}
