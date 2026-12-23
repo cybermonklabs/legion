@@ -4384,9 +4384,11 @@ func TestIdentifierOwnRowsJoinTheRowsTheyName(t *testing.T) {
 // meaning_vectors_owner_repairs row the request added under its own post's window kind and owner,
 // but not another post's, nor one under another item's kind or a kind no trigger queues, nor a
 // repair the window updated; a text_trees row of a text an own row holds, but not of another text,
-// nor a tree that is not the text's, nor one of another parser version; and the delivery change
-// rows logged for the request's own session-group rows, but not an update, a delete, an extra row
-// or a seq at or below the window's first.
+// nor a tree that is not the text's, nor one of another parser version; the tree of the reason each
+// review route records, which each route declares (identifierRouteWriteTables), but not a tree of
+// another text, nor one the route's compared set leaves out; and the delivery change rows logged
+// for the request's own session-group rows, but not an update, a delete, an extra row or a seq at
+// or below the window's first.
 func TestIdentifierOwnRowsJoinAsTheirWritersFormThem(t *testing.T) {
 	t.Parallel()
 	row := func(key string, before, after map[string]any) r4TableRow {
@@ -4524,6 +4526,40 @@ func TestIdentifierOwnRowsJoinAsTheirWritersFormThem(t *testing.T) {
 			problems := trees(c.of, c.treeOf, c.version)
 			if len(problems) != 1 || !strings.HasPrefix(problems[0], "table text_trees row #") {
 				t.Errorf("%s must fail main-control at its text_trees row: %v", c.name, problems)
+			}
+		}
+	})
+
+	t.Run("the-reason-tree-of-each-review-route", func(t *testing.T) {
+		const artifact, review, reason = "0195d1a0-3242-7000-8000-0000000000e1", "0195d1a0-3242-7000-8000-0000000000e2", "A revision is needed."
+		bytea := func(b []byte) string { return `\x` + hex.EncodeToString(b) }
+		for _, route := range []struct{ pattern, path string }{
+			{"/api/v1/artifacts/{id}/reviews", "/api/v1/artifacts/" + artifact + "/reviews"},
+			{"/api/v1/artifacts/{id}/versions/{number}/reviews", "/api/v1/artifacts/" + artifact + "/versions/1/reviews"},
+			{"/api/v2/artifacts/{id}/reviews", "/api/v2/artifacts/" + artifact + "/reviews"},
+		} {
+			declared := identifierBuiltRequest{Method: http.MethodPost, Path: route.path,
+				ExtraTables: identifierWithTables(identifierRouteWrites(http.MethodPost, route.pattern), []string{"artifact_reviews"})}
+			undeclared := declared
+			undeclared.ExtraTables = slices.DeleteFunc(slices.Clone(declared.ExtraTables), func(table string) bool { return table == "text_trees" })
+			trees := func(req identifierBuiltRequest, of string) []string {
+				sum := pmdoc.TextSum(of)
+				key := fmt.Sprintf("sum=%s,mode=%d,version=%d", bytea(sum[:]), pmdoc.DisplayLatest, pmdoc.DisplayTreeVersion)
+				return judge(req, 0, map[string][]r4TableRow{
+					"artifact_reviews": {row("id="+review, nil, map[string]any{"id": review, "artifact_id": artifact, "state": "changes_requested", "reason": reason})},
+					"text_trees": {row(key, nil, map[string]any{"sum": bytea(sum[:]), "mode": json.Number(strconv.Itoa(int(pmdoc.DisplayLatest))),
+						"version": json.Number(strconv.Itoa(pmdoc.DisplayTreeVersion)), "tree": bytea(pmdoc.DisplayTreeToStore(of, pmdoc.DisplayLatest)), "created_at": "2026-12-14T12:00:00Z"})},
+				})
+			}
+			if problems := trees(declared, reason); len(problems) != 0 {
+				t.Errorf("POST %s: the tree of the reason the review recorded must join the review: %v", route.pattern, problems)
+			}
+			if problems := trees(declared, "Another reason."); len(problems) != 1 || !strings.HasPrefix(problems[0], "table text_trees row #") {
+				t.Errorf("POST %s: a tree of a text no own row holds must fail at its text_trees row: %v", route.pattern, problems)
+			}
+			if problems := trees(undeclared, reason); len(problems) != 1 ||
+				!strings.HasPrefix(problems[0], "table text_trees: 1 rows changed outside the tables this request may change") {
+				t.Errorf("POST %s: the reason's tree where the compared set leaves out text_trees must fail naming the table: %v", route.pattern, problems)
 			}
 		}
 	})
