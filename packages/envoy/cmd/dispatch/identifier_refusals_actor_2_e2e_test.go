@@ -1744,7 +1744,7 @@ func TestIdentifierOwnSessionRemovalPredictsBsAudience(t *testing.T) {
 		c := wtobTestCase(r, w, ro.observed, actorStepFixture(actorReplyObs{}, ro))
 		wtobTestClassify(t, &c, wtobShapeEmptyOrArray)
 		var rules identifierWToBRules
-		err := wtobWB4cAnswer(&c, &rules)
+		err := wtobTestBuilders(wtobWB4aAnswer, wtobWB4cAnswer)(&c, &rules)
 		return rules, err
 	}
 	at := r4TableLocation("request_keys", "login=alice,idempotency_key="+key, "after.headers").canonicalPath()
