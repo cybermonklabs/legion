@@ -73,6 +73,7 @@ export * from "./dispatch-api-core";
 export * from "./dispatch-api-delivery";
 export * from "./dispatch-api-documents";
 export * from "./dispatch-api-events";
+export * from "./dispatch-api-fence";
 export * from "./dispatch-api-graph";
 export * from "./dispatch-api-history";
 export * from "./dispatch-api-history-absent";

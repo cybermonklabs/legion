@@ -1,5 +1,5 @@
 // Package docs is the document service, whose documentRooms no longer takes its SQL from its
-// callers.
+// callers and whose releaseConditionalEdit is gone.
 package docs
 
 import (
@@ -18,13 +18,8 @@ func (s *Service) failRoomLocked(ctx context.Context) {
 	go func() { _ = s.pool.Begin(ctx) }()
 }
 
-func (s *Service) releaseConditionalEdit(ctx context.Context) {
-	_ = s.pool.Exec(ctx, "update edit_queue set count = count - 1")
-}
-
 // Settle reads the rooms and fails one.
 func (s *Service) Settle(ctx context.Context) {
 	_ = s.documentRooms(ctx)
 	s.failRoomLocked(ctx)
-	s.releaseConditionalEdit(ctx)
 }

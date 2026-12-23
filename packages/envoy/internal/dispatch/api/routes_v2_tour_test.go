@@ -76,7 +76,9 @@ type tourStep struct {
 	// whose path names none. Never a {session_id}, the {id} of an agent mark or the
 	// app-installation and forward-merge reads' {owner}/{repo}, which keep today's answer
 	// (ruling A), nor the snippet read's {owner}/{repo}, whose answer tells no reader which
-	// repositories projects name.
+	// repositories projects name, nor the {key} of a raise of the Legion fence, which no caller is
+	// answered a 404 for: the project check's 403 PROJECT_SCOPE to the daemon's token and the
+	// raise's 403 FENCE_WRITER to every other caller (namesAStoredObject, TestV2Refusals).
 	Missing []tourMissing
 	// NoCredential is the 401 code the route answers a request with no credential, where it is
 	// not the identity layer's NO_IDENTITY; empty where it is.

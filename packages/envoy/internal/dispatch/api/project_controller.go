@@ -117,6 +117,23 @@ func queryProjectControllerMatch(ctx context.Context, q queryer, statement, proj
 	return true, nil
 }
 
+// refuseUnseenProject answers nil when actor sees the project key, by the request's one read of
+// what it sees (viewerAt, the read the sight gate held this path's project to); errProjectNotFound
+// when it does not, since a key no project holds and a private project the caller does not see
+// are one answer (project_scope.go); and the read's error where it fails. getLegionFence calls
+// it.
+func (s *server) refuseUnseenProject(ctx context.Context, actor model.Actor, key string) error {
+	viewer, err := s.viewerAt(ctx, actor)
+	if err != nil {
+		return err
+	}
+	// Sees is sorted by key under collate "C", which is Go's byte order of strings.
+	if _, sees := slices.BinarySearch(viewer.Sees, key); !sees {
+		return errProjectNotFound()
+	}
+	return nil
+}
+
 func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {
 	actor, _, err := s.optionalActor(r)
 	if err != nil {

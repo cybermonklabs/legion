@@ -45,6 +45,7 @@ go_test(
         "//packages/envoy/modelreplay/fixturelock:tree",  # keep
         "//packages/envoy/modelreplay/roleepoch:tree",  # keep
         "//packages/envoy/scripts:airlock-lean-axioms.sh",  # keep
+        "//tests/models:dispatch_fence_manifest_paths",  # keep
         "//tests/models:tree",  # keep
         "//tools:go.mod",  # keep
     ],

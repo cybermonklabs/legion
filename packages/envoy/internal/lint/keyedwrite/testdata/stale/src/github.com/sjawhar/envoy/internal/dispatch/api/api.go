@@ -1,6 +1,6 @@
 // Package api holds stale entries of keyedwrite's censuses: writeComment renamed (the plant),
-// persistSuggestions gone, commitRetryIntent no longer reached, retryCommentMention reading
-// through no pool statement, loadMessage sending nothing
+// commitRetryIntent no longer reached, retryCommentMention reading through no pool statement,
+// loadMessage sending nothing
 // through an interface, writeNearCopyCheck handed the pool, lockInboxReadOwners calling no lock it
 // is handed, writeMarksIn handing its lock in place rather than in a variable,
 // resolveBroadcastSessions starting no goroutine, and route declarations whose method, pattern,

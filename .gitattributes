@@ -113,6 +113,7 @@ REPO.bazel     quality-class=config
 
 # Single files that their kind does not name.
 tests/models/**/faults/*.patch                     quality-class=test-data
+packages/envoy/internal/dispatch/legion/fencemodel/faults/*.patch quality-class=test-data
 packages/pi-legion/scripts/**/*.go                 quality-class=go-script
 scripts/e2e/lib/*.go                               quality-class=go-script
 .github/actions/setup-bazel/sandbox.bazelrc         quality-class=config
