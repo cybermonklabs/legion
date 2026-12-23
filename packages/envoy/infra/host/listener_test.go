@@ -4,10 +4,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/pulumi/pulumi-command/sdk/go/command"
 	"github.com/pulumi/pulumi-docker/sdk/v5/go/docker"
@@ -18,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/host"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 const (
@@ -507,7 +512,7 @@ func readGolden(t *testing.T, name string) string {
 	return string(b)
 }
 
-func TestListenerWatchdogTextsAreTheDockerHostProgramsByteForByte(t *testing.T) {
+func TestListenerWatchdogTextsAreTheirGoldens(t *testing.T) {
 	t.Parallel()
 	cmd, m := watchdogOf(t, exampleArgs())
 
@@ -544,4 +549,113 @@ func TestListenerWatchdogOnAnotherPortMovesOnlyItsTwoPortLines(t *testing.T) {
 		{`  "healthcheck_cmd": "curl -sf http://127.0.0.1:9020/healthz"`, `  "healthcheck_cmd": "curl -sf http://127.0.0.1:9021/healthz"`},
 	}, changed)
 	require.Equal(t, readGolden(t, "watchdog-delete.golden"), cmd.Inputs["delete"].StringValue())
+}
+
+// deployWatchdog is deploy/envoy-watchdog.sh, the other script that recreates a removed listener
+// container, from a watchdog.json of the same fields as the one the component writes.
+const deployWatchdog = "../../deploy/envoy-watchdog.sh"
+
+// removedListenerDocker stands in for docker on a host whose listener container was removed:
+// inspect fails as Docker's does for a container it has no record of, and each run writes its
+// arguments, one a line, to the next numbered file of the directory DOCKER_RUNS names. Any other
+// call fails, naming itself.
+const removedListenerDocker = `#!/bin/sh
+case "$1" in
+inspect)
+	echo "Error: No such object: $4" >&2
+	exit 1
+	;;
+run)
+	n=0
+	while [ -e "$DOCKER_RUNS/$n" ]; do n=$((n + 1)); done
+	printf '%s\n' "$@" >"$DOCKER_RUNS/$n"
+	;;
+*)
+	echo "docker $*: not a call for a removed container" >&2
+	exit 2
+	;;
+esac
+`
+
+// heredocOf returns the body of the heredoc that create writes to path, which the line end closes.
+func heredocOf(t *testing.T, create, path, end string) string {
+	t.Helper()
+	_, rest, found := strings.Cut(create, "cat > "+path+" << '"+end+"'\n")
+	require.True(t, found, "the create command writes %s", path)
+	body, _, found := strings.Cut(rest, "\n"+end+"\n")
+	require.True(t, found, "the heredoc of %s ends at a line %s", path, end)
+	return body
+}
+
+// recreateRemovedListener runs bash with args, a watchdog script and its arguments, on a host
+// whose listener container was removed (removedListenerDocker), with this machine's jq, and
+// returns the arguments of the one docker run the script made.
+func recreateRemovedListener(t *testing.T, args ...string) []string {
+	t.Helper()
+	bin, runs := t.TempDir(), t.TempDir()
+	require.NoError(t, testexec.WriteFile(filepath.Join(bin, "docker"), []byte(removedListenerDocker), 0o700))
+	cmd := exec.CommandContext(t.Context(), "bash", args...)
+	cmd.Env = []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"), "DOCKER_RUNS=" + runs}
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "bash %q: %s", args, out)
+	calls, err := os.ReadDir(runs)
+	require.NoError(t, err)
+	require.Len(t, calls, 1, "bash %q made one docker run: %s", args, out)
+	recorded, err := os.ReadFile(filepath.Join(runs, calls[0].Name()))
+	require.NoError(t, err)
+	return strings.Split(strings.TrimSuffix(string(recorded), "\n"), "\n")
+}
+
+// stopTimeoutOf returns the stop timeout that the arguments of a docker run give the container,
+// and whether they give one.
+func stopTimeoutOf(t *testing.T, args []string) (time.Duration, bool) {
+	t.Helper()
+	for i, arg := range args {
+		value, given := strings.CutPrefix(arg, "--stop-timeout=")
+		if !given && arg == "--stop-timeout" && i+1 < len(args) {
+			value, given = args[i+1], true
+		}
+		if given {
+			seconds, err := strconv.Atoi(value)
+			require.NoError(t, err, "docker run %q", args)
+			return time.Duration(seconds) * time.Second, true
+		}
+	}
+	return 0, false
+}
+
+// A listener takes up to 28 seconds to exit once a stop begins (stopBudget in cmd/listener), and
+// Docker kills a container created with no --stop-timeout 10 seconds after its stop signal. So each
+// script that recreates a removed listener container gives it the 30 seconds Pulumi gives the
+// container it makes: the script the component renders, run with the watchdog.json it renders,
+// and deploy/envoy-watchdog.sh, run with that same file.
+func TestEachWatchdogRecreatesARemovedListenerWithA30SecondStopTimeout(t *testing.T) {
+	t.Parallel()
+	cmd, _ := watchdogOf(t, exampleArgs())
+	create := cmd.Inputs["create"].StringValue()
+	dir := t.TempDir()
+	config := filepath.Join(dir, "watchdog.json")
+	require.NoError(t, os.WriteFile(config, []byte(heredocOf(t, create, "/etc/envoy/watchdog.json", "CFGEOF")), 0o600))
+	const configLine = `CONFIG="/etc/envoy/watchdog.json"`
+	script := heredocOf(t, create, "/usr/local/bin/envoy-watchdog", "SCRIPTEOF")
+	require.Equal(t, 1, strings.Count(script, configLine), "the rendered script names its config once")
+	rendered := filepath.Join(dir, "envoy-watchdog")
+	require.NoError(t, os.WriteFile(rendered, []byte(strings.Replace(script, configLine, "CONFIG="+core.ShellQuote(config), 1)), 0o600))
+
+	for _, watchdog := range []struct {
+		name string
+		args []string
+	}{
+		{"the rendered envoy-watchdog", []string{rendered}},
+		{"deploy/envoy-watchdog.sh", []string{deployWatchdog, config}},
+	} {
+		t.Run(watchdog.name, func(t *testing.T) {
+			t.Parallel()
+			args := recreateRemovedListener(t, watchdog.args...)
+			require.Equal(t, exampleImage, args[len(args)-1], "docker run %q recreates the listener from its image", args)
+			got, given := stopTimeoutOf(t, args)
+			require.True(t, given, "%s recreates a removed listener with docker run %q, which gives no --stop-timeout, so Docker gives the container its default of 10 seconds to stop, under the listener's 28-second stop budget: want 30 seconds", watchdog.name, args)
+			require.Equal(t, 30*time.Second, got, "%s recreates a removed listener with docker run %q: want a stop timeout of 30 seconds, above the listener's 28-second stop budget", watchdog.name, args)
+		})
+	}
 }
