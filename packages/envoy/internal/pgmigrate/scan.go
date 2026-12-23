@@ -27,15 +27,31 @@ const nonTransactionalMarker = directivePrefix + "non-transactional"
 // names neither the marker nor the line above it. A replaces line written above the marker is the
 // usual way to get there. The marker's words inside a literal, or as part of a longer comment, are
 // text and declare nothing.
-func misplacedMarker(name, sql string) error {
+//
+// It refuses as well a baseline's directive (baselineDirectives) as a comment of its own on any line
+// but the first header lines of sql, its baseline header where it is a baseline (readBaseline), none
+// of an ordinary file: the header is read from the top alone, so a covers line written further down
+// would cover nothing while its author believes it does, and an ordinary file that names a commit
+// or a covered file is no baseline.
+func misplacedMarker(name, sql string, header int) error {
 	return scanSQL(sql, func(token sqlToken) error {
-		if token.kind != sqlComment || token.start == 0 ||
-			strings.TrimSuffix(sql[token.start:token.end], "\r") != nonTransactionalMarker {
+		if token.kind != sqlComment {
 			return nil
 		}
-		return fmt.Errorf(
-			"migration %s line %d: the %s marker is read on the first line alone, so this file would run in a transaction: put the marker on its first line, and any replaces line after it",
-			name, lineOf(sql, token.start), nonTransactionalMarker)
+		text := strings.TrimSuffix(sql[token.start:token.end], "\r")
+		if token.start != 0 && text == nonTransactionalMarker {
+			return fmt.Errorf(
+				"migration %s line %d: the %s marker is read on the first line alone, so this file would run in a transaction: put the marker on its first line, and any replaces line after it",
+				name, lineOf(sql, token.start), nonTransactionalMarker)
+		}
+		if directive, ok := baselineDirectiveAt(text); ok {
+			if line := lineOf(sql, token.start); line > header {
+				return fmt.Errorf(
+					"migration %s line %d: %s is read only in a baseline's header, its first line's %s, the from and release lines after it and the covers lines right after those",
+					name, line, directive, baselineMarker)
+			}
+		}
+		return nil
 	})
 }
 
@@ -67,10 +83,10 @@ var errFirstStatement = errors.New("the migration's first statement")
 // declaration but is not of that form; a value that is not a positive Go duration Postgres takes
 // whole as a statement_timeout (pinnable: a whole number of milliseconds up to 2147483647 ms, so
 // no bound is rounded, and none to 0, which turns the bound off); and a second declaration. It
-// answers zero where the file declares none.
-func statementTimeoutDeclaration(name, sql string) (time.Duration, error) {
+// answers the bound and the line that declares it, and zero for both where the file declares none.
+func statementTimeoutDeclaration(name, sql string) (time.Duration, int, error) {
 	if !containsFold(sql, statementTimeoutMarker) {
-		return 0, nil
+		return 0, 0, nil
 	}
 	var declared time.Duration
 	declaredLine := 0
@@ -112,9 +128,9 @@ func statementTimeoutDeclaration(name, sql string) (time.Duration, error) {
 		return nil
 	})
 	if len(problems) > 0 {
-		return 0, errors.Join(problems...)
+		return 0, 0, errors.Join(problems...)
 	}
-	return declared, nil
+	return declared, declaredLine, nil
 }
 
 // The scanner here reads SQL text as Postgres 18 reads it. It does not reason about the grammar:
