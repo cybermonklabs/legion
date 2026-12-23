@@ -328,7 +328,11 @@ describe.skipIf(!dispatchStackEnabled)(
 
       const ran = await writeResult(runAt(at, 105, { ref }), at);
       const said = `${ran.stderr}${ran.stdout}`;
-      expect({ code: ran.code, named: said.includes("error_description"), quoted: said.includes(ref) }).toEqual({
+      expect({
+        code: ran.code,
+        named: said.includes("error_description"),
+        quoted: said.includes(ref),
+      }).toEqual({
         code: 1,
         named: true,
         quoted: false,
