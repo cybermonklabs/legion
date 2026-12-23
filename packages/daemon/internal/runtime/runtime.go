@@ -111,7 +111,6 @@ const (
 	TakesVolume Takes = "volume"
 )
 
-// made it (internal/daemon's finishStanding): what it takes, and the uid of its target. A
 type RecordedAct struct {
 	Takes  Takes
 	Target string
@@ -129,7 +128,6 @@ const (
 	ActMade
 )
 
-// finishStanding): a replacement whose call failed, or whose daemon stopped, after its act
 type ActReader interface {
 	ReadAct(ctx context.Context, issue string, act RecordedAct, decide func(context.Context, ActState) error) error
 }

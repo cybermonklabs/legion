@@ -8,11 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// walk, and so does a claim whose pod the runtime reads as built without its role
-// pod-update scheduler's walk opens no round (walkPodUpdates), so neither opens one: a round would
-// ask the pod's roles again and replace a pod the release asks and deletes itself. The walk after
-// the mark is clear opens it.
-//
 // The negative control is the walk without its read of the mark: it opens the round while the
 // release holds.
 func TestAReleasedDaemonOpensNoRoundForAClaimThatWaitsOnItsPod(t *testing.T) {

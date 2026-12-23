@@ -24,7 +24,6 @@ type PodReplacement struct {
 	Record      []byte
 }
 
-// (internal/daemon's finishStanding; the Legion reviewer's Important on #5285 at 69e00593).
 func (r PodReplacement) Targets() []runtime.RecordedAct {
 	if r.WithPod && r.PodUID != "" {
 		return []runtime.RecordedAct{r.Act, runtime.PodAct(r.PodUID)}

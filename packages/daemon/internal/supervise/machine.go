@@ -1092,8 +1092,6 @@ func (m *Machine) ReleaseUncertainLaunch(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-// sweep (internal/daemon's walkPodUpdates) tells one round once however many ticks find it
-//
 // The lock is taken without waiting, as PublishUpdateAsk takes it: a relaunch holds it through the
 // runtime's resume for minutes, and the sweep's walk that tells a round decides every issue after
 // it. Held, the call answers ErrMachineBusy having stamped nothing, and the next walk tells the
@@ -1182,10 +1180,6 @@ func writesHeldUntil(at time.Time) error {
 		at.UTC().Format(time.RFC3339)))
 }
 
-// is already set, and answers ErrMachineBusy, stamping nothing, when the machine's lock is held,
-// the claim's writes are held back (askHeld) or a write is owed. A write the rule owes keeps the
-// stamp, owes it and reports true; a write the rule refuses takes the stamp back and is returned
-// with false, and its read of the claim's row is the machine's own (deferRefusal), not the caller's.
 func (m *Machine) markRound(ctx context.Context, round string, mark **time.Time) (bool, error) {
 	if !m.mu.TryLock() {
 		return false, ErrMachineBusy
@@ -1401,7 +1395,6 @@ func (m *Machine) AwaitsPod() (*runtime.Locator, time.Time) {
 	return cloneLocator(view.AwaitsPod), view.AwaitsPodSince
 }
 
-// of every claim it groups (internal/daemon's podUpdateGroups), as it reads AwaitsPod, and for
 func (m *Machine) RegisteredPods() RegisteredPods {
 	return m.view.Load().RegisteredPods.clone()
 }

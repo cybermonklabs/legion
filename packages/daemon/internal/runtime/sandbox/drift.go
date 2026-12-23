@@ -236,12 +236,9 @@ func (r *Runtime) IssuePodDrift(ctx context.Context, issue, podUID string, roles
 	return r.drift(ctx, name, podUID, roles, issue)
 }
 
-// for each role's own App's owners (narrowedOwners), which reads the slot's Secret, the stored
-// no read beyond the stored objects. A reading that waits on no read of the API server
-// (runtime.StoredReads) takes every slot's last answer and starts each slot's next read before it
-// answers: the first slot whose last answer is a failed read answers that failure, and else a slot
-// with no answer yet answers runtime.ErrReadPending. A live read answers its first slot's failure
-// at once: reading the later slots would change nothing it answers and wait up to apiTimeout each.
+// A stored reading visits every slot before it answers a failure, so each slot starts its next
+// read in the same walk; a live read answers its first failure at once, since the later slots
+// would change nothing it answers and wait up to apiTimeout each.
 func (r *Runtime) drift(ctx context.Context, name, podUID string, roles []claim.Role, of string) (runtime.DriftReasons, error) {
 	u, err := r.storedObject(name)
 	if err != nil {

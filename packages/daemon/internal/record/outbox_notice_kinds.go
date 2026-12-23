@@ -48,7 +48,6 @@ func (n ControllerNotice) validateObligation() error {
 	return nil
 }
 
-// that pod by issue at the bound. It is told once per round (the daemon's walkPodUpdates).
 const (
 	TriageNotice              NoticeKind = "triage"
 	SlotFreeNotice            NoticeKind = "slot-free"
