@@ -131,9 +131,19 @@ func TestAVersionThatRemovesATaskWithImplementationWorkIsRefused(t *testing.T) {
 			version := laterVersion(t, root.Key, root.Generation, 2,
 				keyed(t, "a", "", []string{"tester:a"}), keyed(t, "z", "", []string{"reviewer:z"}, "a"))
 			if tc.work == nil {
+				// A rollback reader can still see an old approval binding for b, even
+				// though the plan's current task b has no work that prevents removal.
+				binding := record.SlotBinding{Tree: root.Tree, Generation: root.Generation, Task: "b",
+					PullRequest: 2, ReviewEntry: 1, Head: "old-head", ApprovedAt: time.Now()}
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					return record.NewStore().BindSlot(t.Context(), tx, root.Key, binding)
+				})
 				mustTake(t, "version 2", apply(id, version))
 				if tasks := tasksOf(t, pool, engine, root.Key); len(tasks) != 2 || tasks["a"].Task != "a" || tasks["z"].Task != "z" {
 					t.Fatalf("the tasks of %s after version 2 removed b = %+v, want a and z", root.Key, tasks)
+				}
+				if got := issueOf(t, pool, engine, root.Key).SlotBinding; got != nil {
+					t.Fatalf("version 2 removed b but retained its approval binding: %+v", got)
 				}
 				return
 			}

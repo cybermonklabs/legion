@@ -357,19 +357,6 @@ func TestTaskTransitionsClearOnlyObsoleteApprovalBindings(t *testing.T) {
 						t.Fatalf("refusing replacement changed the stopped task: %+v", old)
 					}
 					assertBinding(t, pool, work, &binding)
-
-					// The workflow refused to drop implementation work. Exercise the store's
-					// cleanup separately, so starting a replacement cannot hide a stale approval.
-					inTx(t, pool, func(tx pgx.Tx) {
-						if err := record.NewStore().DeleteTasks(t.Context(), tx, work, 1, []string{"a"}); err != nil {
-							t.Fatal(err)
-						}
-					})
-					assertBinding(t, pool, work, nil)
-					var old int
-					if err := pool.QueryRow(t.Context(), "select count(*) from plan_tasks where issue = $1 and task = 'a'", work).Scan(&old); err != nil || old != 0 {
-						t.Fatalf("removed task a still has %d rows: %v", old, err)
-					}
 					return
 				}
 				applyOwnersCall(t, pool, admission, "new-plan", version)
