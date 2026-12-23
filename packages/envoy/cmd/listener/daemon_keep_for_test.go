@@ -22,17 +22,17 @@ import (
 // proves (daemonAnswer).
 const daemonSession = "legion-daemon:EXAMPLE"
 
-// TestADaemonsTokenAsksForAKeepTime: the Legion daemon publishes each notice to its recipient's role
-// with a keep time (keep_for), so Envoy keeps the notice for the role's next holder for the time the
-// daemon's notice core waits on it, and the daemon keeps no message of its own. A publish under the
-// daemon's own broker token (daemonCaller) to a role of its own project, naming its own session as
-// the sender and asking for 60 minutes, is kept on the role's 60-minute lane and answered 202 kept.
-// The controls keep nothing: every token that is no daemon's (notDaemonAnswers), whose keep time is
-// refused 403 naming keep_for, as before; the daemon's publish under source dispatch, which a keep
-// time from any caller but Dispatch's principal does not make Dispatch's own, refused 400 naming
-// source; its keep time above Envoy's one-hour keep, refused 400 naming keep_for; its keep time for
-// another project's role, refused 403 naming keep_for; and its keep time with no sender session,
-// whose copy would end telling no one, refused 404 as every such publish to a role nobody holds.
+// TestADaemonsTokenAsksForAKeepTime: a Legion daemon's own broker token may ask Envoy to keep a
+// message to a role of its own project for a time it chooses, up to Envoy's one-hour keep
+// (keep_for, parseKeepFor). A publish under the daemon's own broker token (daemonCaller) to a role
+// of its own project, naming its own session as the sender and asking for 60 minutes, is kept on
+// the role's 60-minute lane and answered 202 kept. The controls keep nothing: every token that is
+// no daemon's (notDaemonAnswers), whose keep time is refused 403 naming keep_for; the daemon's
+// publish under source dispatch, which a keep time from any caller but Dispatch's principal does
+// not make Dispatch's own, refused 400 naming source; its keep time above Envoy's one-hour keep,
+// refused 400 naming keep_for; its keep time for another project's role, refused 403 naming
+// keep_for; and its keep time with no sender session, whose copy would end telling no one, refused
+// 404 as every such publish to a role nobody holds.
 func TestADaemonsTokenAsksForAKeepTime(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerRig(t)

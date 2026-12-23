@@ -1940,9 +1940,9 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// here — a prompt-injected one among them — could wake pods at will and keep that gate open
 		// with a report dated in the future. Only the listener publishes one, and it does so
 		// directly (wake.go), so each is refused in each form the stream stores. A project's report
-		// subject is refused the same way: a Legion daemon's notice core ends a notice at a receipt
-		// it reads there and moves one on at a dead letter (bus.LegionReportSubject), and only the
-		// listener stores a report, directly (keptRoleReceipt, keptRoleDeadLetter).
+		// subject is refused the same way: only the listener stores a report there, directly: the
+		// receipt and the dead letter of a role message that project's daemon published under its
+		// own session (bus.LegionReportSubject; keptRoleReceipt, keptRoleDeadLetter).
 		for _, form := range contracts.TopicForms(strings.TrimSpace(request.Topic)) {
 			if bus.IsLegionWakeSubject(form) {
 				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,

@@ -43,9 +43,9 @@ const (
 // A session of an edge listener that answers a frame done sends its receipt as any other does: the
 // edge's grant publishes the report subject of each project it serves (natsgrant.Edge). The
 // receipt goes to the sending daemon's project (daemonReports), not the role's; the two are one
-// while a daemon publishes to its own project's roles, as the notice core does. A receipt of a
-// daemon's message to a role of a project the edge serves, from a daemon of a project it does not,
-// is refused by NATS, logged at ERROR and not sent again. A
+// while a daemon publishes to its own project's roles. A receipt of a daemon's message to a role
+// of a project the edge serves, from a daemon of a project it does not, is refused by NATS, logged
+// at ERROR and not sent again. A
 // done means the session's client wrote the frame or gave it up (relayReplyDone): a client that
 // could not show a message after its host's retries shows the session a failure notice naming it,
 // and answers done, so its receipt says the session holds the message, readable in its inbox.

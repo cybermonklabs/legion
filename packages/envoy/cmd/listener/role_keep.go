@@ -2528,12 +2528,13 @@ const (
 // a send under the same key is the same request, which Envoy can answer as it answered the first
 // one without sending the message to any session. A copy whose sender asked for receipts
 // (bus.Keep.Receipts, a Legion daemon's role publish under its own session, daemonSendsAsItself)
-// has its letter stored on the daemon's report subject (daemonReports, bus.LegionReportSubject) in
-// place of the sender's agent subject, with source_dedupe_key carrying that key, so the daemon's
-// notice core maps the letter onto its notice by a field, on a subject a shared listener writes
-// for every project, an edge listener only for the projects it serves, and no session (natsgrant.Edge,
-// natsgrant.Session). Every other sender's letter stays on its agent subject and carries no key,
-// so a sender that only named a daemon's session has no letter read as the daemon's.
+// has its letter stored on the daemon's report subject (daemonReports, bus.LegionReportSubject),
+// which a shared listener writes for every project, an edge listener only for the projects it
+// serves, and no session (natsgrant.Edge, natsgrant.Session), in place of the sender's agent
+// subject, with source_dedupe_key carrying that key, so the letter names the sender's message by a
+// field and not only in its text. Every other sender's letter stays on its agent subject and
+// carries no key, so no letter of a sender that only named a daemon's session goes on the
+// daemon's report subject.
 func keptRoleDeadLetter(role string, stored bus.StoredMessage, item contracts.Envelope, dropped time.Time, drop keptRoleDrop) (contracts.Envelope, string) {
 	key := deadLetterKeyPrefix + role + "." + strconv.FormatUint(stored.Sequence, 10)
 	senderKey := keptCopyKey(item, stored.MsgID, role)
@@ -2609,7 +2610,7 @@ func owedReceipt(role, msgID, key string, item contracts.Envelope, keep bus.Keep
 // took; it returns the receipt and the message id it is published under. It is a stored envelope
 // from source envoy on the report subject of the daemon that sent the message (daemonReports),
 // with no source_session of its own, as the daemon's dead letter is (keptRoleDeadLetter), and
-// source_event_id names the message, so the daemon reads it as the end of the message it published.
+// source_event_id names the message it reports on.
 // A frame whose sender is no daemon's session sends none: the bool is false, and no receipt is
 // stored on any agent subject. Its dedupe key and its message id are both owed.ID, so the
 // stream holds one receipt for each message and holder however many relays send it, and its event
