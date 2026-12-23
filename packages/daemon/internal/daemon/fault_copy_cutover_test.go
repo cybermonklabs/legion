@@ -275,6 +275,66 @@ func TestAnOldIntakeBatchIsRoutedPerGiveUp(t *testing.T) {
 	}
 }
 
+func TestAnOldGitHubControllerBatchDoesNotGuessItsRecipients(t *testing.T) {
+	t.Parallel()
+	const project, issue = "LEGION", "LEGION-2"
+	const (
+		consumer = "legion-go-LEGION-github"
+		subject  = "notifications.github.acme.widgets.pr.41"
+		eventID  = "old-github-pull-request"
+		recordID = 80003
+	)
+	clock := time.Now().UTC().Truncate(time.Microsecond)
+	runner, listener := routedOutbox(t, &bytes.Buffer{}, func() time.Time { return clock })
+	installFaultCopyArchitect(t, runner)
+	if err := store.Transact(t.Context(), runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return runner.records.PutPullRequest(ctx, tx, record.PullRequest{
+			Repo: "acme/widgets", Number: 41, Issue: issue, Generation: 1,
+			Branch: "legion/LEGION-2", HeadSHA: "a", State: record.PullRequestOpen,
+		})
+	}); err != nil {
+		t.Fatalf("seed a local pull request association: %v", err)
+	}
+	at := clock.Add(-time.Minute)
+	batch := record.ControllerNotice{Kind: "intake-gave-up", Count: 1, GiveUps: []record.NoticeGiveUp{
+		{ID: recordID, Consumer: consumer, Subject: subject},
+	}}
+	batchID := enqueueFaultCopy(t, runner, project, batch, at, at)
+	raw := `{"kind":"pr","action":"opened","repo":"acme/widgets","number":"41","head_repo":"acme/widgets","head_ref":"legion/LEGION-2","head_sha":"a","base_ref":"main"}`
+	payload, err := json.Marshal(map[string]any{
+		"event_id": eventID, "source": "github", "source_event_id": "old-delivery-41",
+		"topic": subject, "dedupe_key": "github.old-delivery-41", "issued_at": at.UnixMilli(),
+		"payload_summary": "opened a pull request", "payload": raw, "trace_id": eventID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runner.pool.Exec(t.Context(), `insert into intake_failures
+		(id, project, consumer, subject, stream_seq, stored_at, payload, event_source, event_id,
+		 first_failed_at, updated_at, deliveries, ended_delivery, last_error, given_up_at, give_up_reason, notice_id)
+		values ($1, $2, $3, $4, 41, $5, $6, 'github', $7, $5, $5, 21, 21, 'old failure', $5, 'bound', $8)`,
+		recordID, project, consumer, []byte(subject), at, payload, eventID, batchID); err != nil {
+		t.Fatalf("seed the historical GitHub failure: %v", err)
+	}
+	oldKey := retainFaultCopy(t, runner, batchID, project, batch, at, clock)
+	drainFaultCopies(t, runner)
+	applyFaultCopyDeadLetter(t, runner, "late-github-batch-report", oldKey)
+	clock = clock.Add(time.Minute)
+	drainFaultCopies(t, runner)
+	assertNoFaultCopyToController(t, listener)
+	if topics := listener.attemptedTopics(); len(topics) != 0 {
+		t.Errorf("historical GitHub batch and late report attempted %v; want no publication without authoritative ownership", topics)
+	}
+	if left := outboxRows(t, runner.pool); left != 0 {
+		t.Errorf("outbox holds %d rows after settling the historical batch; want zero", left)
+	}
+	var stillGivenUp bool
+	if err := runner.pool.QueryRow(t.Context(), `select given_up_at is not null and closed_at is null
+		from intake_failures where id = $1`, recordID).Scan(&stillGivenUp); err != nil || !stillGivenUp {
+		t.Errorf("historical give-up remains available for replay: %t, error %v; want true", stillGivenUp, err)
+	}
+}
+
 func TestAGivenUpEventIsPublishedToTheExactClaim(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-2"

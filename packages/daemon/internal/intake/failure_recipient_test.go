@@ -70,6 +70,39 @@ func TestAnEventNoLegionIssueOwnsIsDroppedAtOnce(t *testing.T) {
 	}
 }
 
+func TestALegacyGitHubEnvelopeDoesNotProveNoIssueOwnsIt(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	registerCaptureController(t, pool)
+	// This publication predates the ownership answer. Its branch name cannot prove that
+	// Dispatch has no association for the pull request.
+	const branch = "legion/CAPTURE-999"
+	data := githubEventEnvelope(t, "legacy-owner-missing", map[string]any{
+		"kind": "pr", "action": "opened", "number": "42", "head_ref": branch,
+		"head_repo": "sjawhar/legion", "head_sha": "head-42", "base_ref": "main",
+	})
+	logs := &lockedBuffer{}
+	d := openFailureRecipientDelivery(t, pool, boundSpec(logs, 2, time.Nanosecond),
+		githubConsumerName("CAPTURE"), "notifications.github.sjawhar.legion.pr.42", data)
+	var seen Fact
+	got := d.apply(t, 1, handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
+		seen = fact
+		return Result{}, errAlwaysFails
+	}))
+	if pr, ok := seen.(PullRequestOpened); !ok || pr.Number != 42 || pr.Branch != branch {
+		t.Fatalf("handler received %#v; want the legacy PR event to reach the injected handler failure", seen)
+	}
+	if got != failureDeliveryNak {
+		t.Errorf("the broker reported %s for a failed legacy envelope with no ownership answer; want %s", got, failureDeliveryNak)
+	}
+	if notices := readFailureRecipientNotices(t, pool); len(notices) != 0 {
+		t.Errorf("the failed legacy publication queued notices: %+v; want none", notices)
+	}
+	if strings.Contains(logs.String(), giveUpLine) {
+		t.Errorf("the first failure of the legacy publication wrote a give-up line:\n%s", logs)
+	}
+}
+
 func TestAGivenUpListenerWakeReachesItsClaim(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

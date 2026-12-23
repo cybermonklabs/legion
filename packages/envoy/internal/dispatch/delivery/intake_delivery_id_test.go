@@ -17,7 +17,7 @@ import (
 
 // publishDelivery publishes one envelope of GitHub's delivery on topic, a new message each time:
 // the same delivery seen again, as NATS's redelivery or Dispatch's redelivery sweep hands it back.
-func publishDelivery(t *testing.T, natsClient *bus.Client, topic, delivery string, fields map[string]string) {
+func publishDelivery(t *testing.T, natsClient *bus.Client, topic, delivery string, fields map[string]string) string {
 	t.Helper()
 	payload, err := json.Marshal(fields)
 	if err != nil {
@@ -30,6 +30,7 @@ func publishDelivery(t *testing.T, natsClient *bus.Client, topic, delivery strin
 	}); err != nil {
 		t.Fatalf("publish %s: %v", topic, err)
 	}
+	return id
 }
 
 // appliedEffects is each effect stored for delivery, with its count.
@@ -194,6 +195,96 @@ func TestADeliverySeenAgainWritesNoSecondEffect(t *testing.T) {
 	} {
 		if got := count(t, ctx, pool, effect.statement, effect.args...); got != 1 {
 			t.Errorf("%d %s, want 1", got, effect.what)
+		}
+	}
+}
+
+func TestGitHubIntakeKeepsTheAttributionOfTheExactDelivery(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	first := seedHeadIssue(t, ctx, pool, 953)
+	later := seedHeadIssue(t, ctx, pool, 954)
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{})
+	})
+	broker := events.NewBroker()
+	natsClient := intakeTestClient(t)
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(),
+		broker, loadedSettingsCache(t, ctx, pool), NewAttributor())
+	startIntake(t, intake)
+	awaitBoundDurable(t, natsClient)
+
+	const sha = "3333333333333333333333333333333333333333"
+	at := time.Now().UTC().Truncate(time.Second)
+	publish := func(id, action string, number int, branch string, cut bool, at time.Time) string {
+		t.Helper()
+		topic := contracts.GithubResourceSubject("acme", "widgets", "pr", strconv.Itoa(number))
+		eventID := publishDelivery(t, natsClient, topic, id, map[string]string{
+			"kind": "pr", "action": action, "merged": "false", "repo": "acme/widgets", "number": strconv.Itoa(number),
+			"head_repo": "acme/widgets", "head_ref": branch, "base_ref": "main", "head_sha": sha,
+			"title": "Implement a widget", "url": fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
+			"updated_at": at.Format(time.RFC3339), "body_truncated": strconv.FormatBool(cut),
+		})
+		awaitAcknowledged(t, natsClient)
+		return eventID
+	}
+	// Neither the unchanged owner nor an explicitly unowned PR creates an attribution
+	// move. The applied receipt, not the existence of a move, must carry these answers.
+	opened := publish("owner-opened", "opened", 42, "legion/"+first, false, at)
+	unchanged := publish("owner-unchanged", "edited", 42, "legion/"+first, false, at.Add(time.Second))
+	unowned := publish("owner-unowned", "opened", 43, "legion/HEAD-99999", false, at)
+	unread := publish("owner-unread", "opened", 44, "legion/"+first, true, at)
+	for _, tc := range []struct {
+		number   int
+		complete bool
+	}{{43, true}, {44, false}} {
+		var complete bool
+		var issue *string
+		if err := pool.QueryRow(ctx, `select attribution_complete, issue_key
+			from pull_request_heads where repo = 'acme/widgets' and number = $1`, tc.number).Scan(&complete, &issue); err != nil {
+			t.Fatalf("read attribution of #%d: %v", tc.number, err)
+		}
+		if complete != tc.complete || issue != nil {
+			t.Fatalf("attribution of #%d = complete:%t issue:%v; want complete:%t and no issue",
+				tc.number, complete, issue, tc.complete)
+		}
+	}
+	if got := attributionEvents(t, ctx, pool, first); len(got) != 1 {
+		t.Errorf("first issue has %d attribution moves before the reassignment; want just the opening", len(got))
+	}
+	head := attributedHeadRow(42, &later, sourceBranch)
+	head.HeadSHA = sha
+	movedAt := at.Add(2 * time.Second)
+	head.EventAt = &movedAt
+	if err := UpsertPullRequestHead(ctx, pool, broker, head); err != nil {
+		t.Fatalf("reassign the same pull request and head: %v", err)
+	}
+	if got := readHead(t, ctx, pool, "acme/widgets", 42); got.HeadSHA != sha || got.IssueKey == nil || *got.IssueKey != later {
+		t.Fatalf("current pull request head = %+v; want %s attributed to %s", got, sha, later)
+	}
+	type owner struct{ event, kind, project, issue string }
+	for _, tc := range []struct {
+		delivery string
+		want     owner
+	}{
+		{"owner-opened", owner{opened, "issue", "DLVY", first}},
+		{"owner-unchanged", owner{unchanged, "issue", "DLVY", first}},
+		{"owner-unowned", owner{unowned, "unowned", "", ""}},
+		{"owner-unread", owner{unread, "unread", "", ""}},
+	} {
+		var got owner
+		// A build before these fields exist answers empty values rather than a SQL parse
+		// error: the red control detects missing provenance on a receipt that really committed.
+		if err := pool.QueryRow(ctx, `select coalesce(to_jsonb(d)->>'intake_owner_event', ''),
+			coalesce(to_jsonb(d)->>'intake_owner_kind', ''), coalesce(to_jsonb(d)->>'intake_owner_project', ''),
+			coalesce(to_jsonb(d)->>'intake_owner_issue', '')
+			from applied_deliveries d where delivery_id = $1 and effect = $2`,
+			tc.delivery, effectPullRequestHead).Scan(&got.event, &got.kind, &got.project, &got.issue); err != nil {
+			t.Errorf("read committed receipt %s: %v", tc.delivery, err)
+		} else if got != tc.want {
+			t.Errorf("receipt %s has %+v after reassignment at the same head; want %+v", tc.delivery, got, tc.want)
 		}
 	}
 }

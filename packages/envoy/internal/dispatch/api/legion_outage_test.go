@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -56,6 +57,41 @@ func TestLegionOutageAcceptsOnlyItsProvenProjectDaemon(t *testing.T) {
 	got := rig.serve(caller.presenting(t, http.MethodPost, path, "daemon", body))
 	if got.Code != http.StatusOK {
 		t.Fatalf("proven project daemon: %d %s, want 200", got.Code, got.Body.String())
+	}
+}
+
+func TestLegionIntakeOwnerRequiresTheProjectDaemonAndDoesNotGuess(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true})
+	project := brokerTestProject
+	if got := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": "Intake"}); got.Code != http.StatusCreated {
+		t.Fatalf("create project: %d %s", got.Code, got.Body.String())
+	}
+	caller := newBrokerCaller(t)
+	path := "/api/v2/projects/" + project + "/legion-intake-owner?sequence=41&event_id=missing-receipt"
+	rig.broker.Says("intake-non-daemon", liveNamedToken(caller.jkt))
+	rig.broker.Says("intake-daemon", liveDaemonToken(caller.jkt))
+	other := liveDaemonToken(caller.jkt)
+	other.Session = "legion-daemon:OTHER"
+	other.Projects = []string{"OTHER"}
+	rig.broker.Says("intake-other-daemon", other)
+
+	for _, token := range []string{"intake-non-daemon", "intake-other-daemon"} {
+		got := rig.serve(caller.presenting(t, http.MethodGet, path, token, nil))
+		if got.Code != http.StatusForbidden {
+			t.Errorf("%s: status %d %s; want 403", token, got.Code, got.Body.String())
+		}
+	}
+	got := rig.serve(caller.presenting(t, http.MethodGet, path, "intake-daemon", nil))
+	if got.Code != http.StatusOK {
+		t.Fatalf("receipt not visible to Dispatch: %d %s; want 200 with an unread answer", got.Code, got.Body.String())
+	}
+	var answer struct {
+		Kind  string `json:"kind"`
+		Issue string `json:"issue"`
+	}
+	if err := json.Unmarshal(got.Body.Bytes(), &answer); err != nil || answer.Kind != "unread" || answer.Issue != "" {
+		t.Errorf("receipt not visible to Dispatch: %+v, %v; want unread with no issue", answer, err)
 	}
 }
 
