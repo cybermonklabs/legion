@@ -126,6 +126,26 @@ type storedNoticeRig struct {
 
 func newStoredNoticeRig(t *testing.T) *storedNoticeRig {
 	t.Helper()
+	// The window is a hang guard, not the subject. Rows count the kept durable's deliveries
+	// (Delivered.Consumer) to say a notice was acknowledged at its first delivery, and a delivery
+	// they would count comes either from the nak of a handling that failed, after NakDelay, which
+	// is what they catch, or from the window lapsing before an acknowledgement reaches the server,
+	// which is the broker's. The window is testwait.Remaining (testwait.DefaultSpan unless the
+	// binary's deadline is nearer), so that lapse needs the whole of it to pass first: a handling
+	// of these rows' notices took 214.5 ms at its largest over 144 handlings on a shared runner of
+	// 2 CPUs, and an acknowledgement's measured trip was 516.8 ms at its largest, both far below
+	// it. The progress keeper reports nothing: it ticks at a third of the window (spec.AckWait/3
+	// in consume.go), long after each handling ends.
+	return newStoredNoticeRigWithin(t, testwait.Remaining(t))
+}
+
+// newStoredNoticeRigWithin is newStoredNoticeRig whose consumers' acknowledgement window is
+// ackWait, for a row whose notice comes back to a restarted daemon only once the window of its
+// first delivery lapses. Such a row counts no delivery and no line each delivery writes, such as
+// the line dropping one as already applied: a short window lets the server make a message due
+// again before a slow acknowledgement reaches it.
+func newStoredNoticeRigWithin(t *testing.T, ackWait time.Duration) *storedNoticeRig {
+	t.Helper()
 	url := workflowNATS(t)
 	admin, err := jetstream.New(testnats.Connect(t, url))
 	if err != nil {
@@ -148,7 +168,7 @@ func newStoredNoticeRig(t *testing.T) *storedNoticeRig {
 	}
 	r.runner = &outbox{log: log, pool: r.pool, dispatchProject: storedNoticeProject, project: "infra", records: record.NewStore(),
 		supervisor: sup, now: func() time.Time { return r.clock }}
-	r.spec = intake.ConsumerSpec{Project: storedNoticeProject, AckWait: time.Second, NakDelay: 25 * time.Millisecond, Logger: log,
+	r.spec = intake.ConsumerSpec{Project: storedNoticeProject, AckWait: ackWait, NakDelay: 25 * time.Millisecond, Logger: log,
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the stored notices' daemon"),
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the stored notices' daemon")}
 	// The daemon's first boot creates its durables, each starting at the next message, before any
@@ -594,7 +614,7 @@ func (h loseTheAcknowledgement) Apply(ctx context.Context, _ pgx.Tx, fact intake
 // state neither passes the id's mark nor asks for another copy.
 func TestTheDaemonAppliesAStoredExpiryNoticeOnce(t *testing.T) {
 	t.Parallel()
-	r := newStoredNoticeRig(t)
+	r := newStoredNoticeRigWithin(t, time.Second)
 	duplicateOf := func(id string) []map[string]any {
 		return slices.DeleteFunc(r.lines(), func(line map[string]any) bool {
 			delivered, _ := line["delivered"].(float64)
@@ -653,8 +673,8 @@ func TestTheDaemonAppliesAStoredExpiryNoticeOnce(t *testing.T) {
 		r.acknowledged(seq)
 		stop()
 		appliedOnce(c, "delivered again")
-		if dropped := duplicateOf(c.NatsMsgID); len(dropped) != 1 {
-			t.Errorf("%s's second delivery wrote %v, want one line dropping it as applied under its complete id", name, dropped)
+		if len(duplicateOf(c.NatsMsgID)) == 0 {
+			t.Errorf("no line dropped %s's delivery to the restarted daemon as applied under its complete id, want one", name)
 		}
 	}
 
@@ -705,12 +725,6 @@ func TestTheDaemonAcknowledgesAStoredControllerNoticeWithNoLine(t *testing.T) {
 	}
 	body := c.body(t)
 	for _, line := range r.lines() {
-		// Intake names the id of a fact that outlived the rig's one-second acknowledgement window,
-		// as one does on a loaded machine; that line reports how long the fact ran, not what it
-		// did, so it alone is no line of the notice's.
-		if line["msg"] == "an intake fact outlived its acknowledgement window and was held in progress while it ran" {
-			continue
-		}
 		for _, value := range line {
 			if text := fmt.Sprint(value); strings.Contains(text, c.NatsMsgID) || strings.Contains(text, body.DedupeKey) ||
 				strings.Contains(text, body.OriginalTopic) {
