@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -307,8 +308,11 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 	stale := false
 	for delivering.Err() == nil && !c.gone.Load() {
 		messages, err := c.nats.FetchCI(delivering, c.durable, ciFetchMax, c.tuning.fetchWait)
+		if hook := c.tuning.afterFetch.Load(); hook != nil {
+			(*hook)(delivering, len(messages))
+		}
 		if delivering.Err() != nil {
-			handBack(messages)
+			c.handBack(messages)
 			return
 		}
 		failed := err != nil
@@ -325,13 +329,13 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 				if delivering.Err() == nil {
 					c.tuning.log.Error("dispatch ci intake: check the durable and the stream", "error", err)
 				}
-				handBack(messages)
+				c.handBack(messages)
 				c.pause(delivering)
 				return
 			}
 			stale = false
 			if failed && c.epoch.Load() != epoch {
-				handBack(messages)
+				c.handBack(messages)
 				messages = nil
 			}
 		}
@@ -361,10 +365,21 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 }
 
 // handBack hands messages back for the durable to deliver again at once, where it still holds them.
-func handBack(messages []bus.CIMessage) {
+func (c *CIIntake) handBack(messages []bus.CIMessage) {
 	for _, msg := range messages {
-		_ = msg.Nak()
+		_ = c.answered(msg, eventline.AckNak, msg.Nak())
 	}
+}
+
+// answered writes the envoy.durable_ack line of an answer the intake sent the durable for msg, once
+// the client sent it (sendErr nil), and answers sendErr.
+func (c *CIIntake) answered(msg bus.CIMessage, outcome eventline.AckOutcome, sendErr error) error {
+	if sendErr == nil {
+		eventline.NewDurableAck(c.durable, msg.Subject, &nats.MsgMetadata{
+			Sequence: nats.SequencePair{Stream: msg.StreamSeq, Consumer: msg.ConsumerSeq}, NumDelivered: msg.NumDelivered,
+		}, outcome).Write()
+	}
+	return sendErr
 }
 
 // pause waits the current backoff after a failure, doubling it for the next.
@@ -457,14 +472,14 @@ func (c *CIIntake) handle(ctx context.Context, messages []bus.CIMessage) {
 		inFlight[msg.StreamSeq] = msg.Published
 	}
 	c.open.fetched(inFlight)
-	if err := recordCIFetch(ctx, c.pool, c.durable, epoch, newestSeq, newest, oldest); err != nil {
+	if err := c.recordFetch(ctx, epoch, newestSeq, newest, oldest); err != nil {
 		c.tuning.log.Error("dispatch ci intake: record the fetch", "error", err)
 		for _, msg := range batch {
-			_ = msg.Nak()
+			_ = c.answered(msg, eventline.AckNak, msg.Nak())
 			c.open.settled(msg.StreamSeq, settledHandedBack)
 		}
 		for _, msg := range alone {
-			_ = msg.Nak()
+			_ = c.answered(msg, eventline.AckNak, msg.Nak())
 			c.open.settled(msg.StreamSeq, settledHandedBack)
 		}
 		c.pause(ctx)
@@ -476,6 +491,16 @@ func (c *CIIntake) handle(ctx context.Context, messages []bus.CIMessage) {
 	for _, msg := range alone {
 		c.apply(ctx, epoch, []bus.CIMessage{msg}, true)
 	}
+}
+
+// recordFetch records a fetch's messages as open (recordCIFetch).
+func (c *CIIntake) recordFetch(ctx context.Context, epoch int64, newestSeq uint64, newest, oldest time.Time) error {
+	if hook := c.tuning.beforeFetchRecord.Load(); hook != nil {
+		if err := (*hook)(); err != nil {
+			return err
+		}
+	}
+	return recordCIFetch(ctx, c.pool, c.durable, epoch, newestSeq, newest, oldest)
 }
 
 // apply applies messages in one transaction, alone where it applies one message delivered
@@ -507,7 +532,7 @@ func (c *CIIntake) apply(ctx context.Context, epoch int64, messages []bus.CIMess
 			c.tuning.log.Error("dispatch ci intake: a batch failed; it is handed back", "messages", len(messages), "error", err)
 		}
 		for _, msg := range messages {
-			_ = msg.Nak()
+			_ = c.answered(msg, eventline.AckNak, msg.Nak())
 			c.open.settled(msg.StreamSeq, settledHandedBack)
 		}
 		c.pause(ctx)
@@ -557,7 +582,8 @@ const ciDuplicate = "dispatch ci intake: refused a copy of a message already app
 // settle acts on one committed message's outcome: an acknowledgement, a hold's start, or a hand-back
 // with the RetryLater delay; and counts it. A refused message is acknowledged, counted and logged
 // with its stream epoch and sequence: at ERROR, but a duplicate at WARN, since a GitHub redelivery
-// past the stream's duplicate window and a lost acknowledgement also leave one (D6).
+// past the stream's duplicate window and a lost acknowledgement also leave one (D6). The line of an
+// acknowledgement says what it ends (ciAckOutcome).
 func (c *CIIntake) settle(msg bus.CIMessage, result cievents.Result, epoch int64) {
 	if result.Parked != "" {
 		c.metrics.parked.Inc([2]string{"kind", result.Kind}, [2]string{"reason", result.Parked})
@@ -586,13 +612,27 @@ func (c *CIIntake) settle(msg bus.CIMessage, result cievents.Result, epoch int64
 		c.startHold(msg, result.Kind)
 	case cievents.HandBackLater:
 		c.forgetPending(msg.StreamSeq)
-		_ = msg.NakWithDelay(c.tuning.retryLaterDelay)
+		_ = c.answered(msg, eventline.AckNak, msg.NakWithDelay(c.tuning.retryLaterDelay))
 		c.open.settled(msg.StreamSeq, settledHandedBack)
 	default:
 		c.forgetPending(msg.StreamSeq)
-		_ = msg.Ack()
+		_ = c.answered(msg, ciAckOutcome(result), msg.Ack())
 		c.open.settled(msg.StreamSeq, settledAcknowledged)
 	}
+}
+
+// ciAckOutcome is what the acknowledgement of a committed message ends: a give-up for a message the
+// intake will never apply, one parked poison or undecodable or refused for its subject, since the
+// replayer takes only the rows parked for a missing handler; an acknowledgement otherwise, of a
+// message applied, parked for a later build's handler to replay, or refused as a copy of one applied
+// or parked for a missing handler.
+func ciAckOutcome(result cievents.Result) eventline.AckOutcome {
+	switch {
+	case result.Parked == cievents.ParkedPoison, result.Parked == cievents.ParkedUndecodable,
+		result.Refused == cievents.RefusedSubject:
+		return eventline.AckGiveUp
+	}
+	return eventline.AckAck
 }
 
 // canHold is a live message's CanHold: fewer than maxHeld messages held, counting the holds granted
@@ -631,7 +671,7 @@ func (c *CIIntake) startHold(msg bus.CIMessage, kind string) {
 		Ack: func() error {
 			defer end()
 			c.open.released(msg.StreamSeq, false)
-			err := msg.Ack()
+			err := c.answered(msg, eventline.AckAck, msg.Ack())
 			if err == nil {
 				counted.Do(func() { c.metrics.applied.Inc([2]string{"kind", kind}) })
 			}
@@ -640,7 +680,7 @@ func (c *CIIntake) startHold(msg bus.CIMessage, kind string) {
 		NakWithDelay: func(delay time.Duration) error {
 			defer end()
 			c.open.released(msg.StreamSeq, true)
-			return msg.NakWithDelay(delay)
+			return c.answered(msg, eventline.AckNak, msg.NakWithDelay(delay))
 		},
 		InProgress: msg.InProgress,
 		StreamSeq:  msg.StreamSeq,

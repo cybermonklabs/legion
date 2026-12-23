@@ -1215,14 +1215,19 @@ Every line, a mark among them, carries these keys:
 A line holds no message body, header, full subject, credential or hook URL: a line about a stored message names its subject family (`eventline.SubjectFamily`), never its subject.
 
 A program starts its `Log` once (`eventline.Start`), before its first NATS connection, so that no answer of its start goes unwritten: the listener and Dispatch in `main`, the intake receiver in `run` once its settings are read, and the daemon in its command's `start` right before `daemon.Run`.
-Dispatch's `main` also starts it before `redeliver-webhooks`, the one subcommand that connects to NATS, and stops it before that subcommand's exit; no other subcommand starts a `Log` or writes a line.
+Each Dispatch subcommand that connects to NATS, `ci-purge` and `redeliver-webhooks`, starts it in its row of the subcommand table (`writesLines`, `cmd/dispatch/subcommands.go`) and stops it before the subcommand returns its exit code; no other subcommand starts a `Log` or writes a line.
+The listener's `main` starts its `Log` before it reads its one command besides serving, `envoy-listener raise-holder-epochs`, which connects to NATS and exits through `exitListener`, which stops the `Log` first; the `Log` awaits a count of roles held that the raise never registers, so the raise writes no mark.
 A second start in one process panics, since a process has one lifetime.
 Before the start, and in a program that never starts one (`envoy-infra`, `envoy-mcp`, `natstail`), every write does nothing.
 
-A write waits for no output, so a line written under a lock or in an ordered or timed step holds none of them up: the `Log` gives the line its number and its time in one step and puts it in a queue of 4096 lines, and one goroutine writes the queue to standard error in the order of the numbers.
-A line that finds the queue full, because standard error takes nothing, is lost, and its number is a gap.
-Each program stops its `Log` right before it exits (`eventline.Stop`): the stop ends the marks and writes what is queued, waiting at most 5 seconds, so a clean stop loses no line unless standard error takes nothing for that long, and a line written after it is still queued and written.
-An exit that skips the stop, such as `os.Exit` at a failed start, can lose the lines still queued.
+A write waits for no output, so a line written under a lock or in an ordered or timed step holds none of them up: the `Log` gives the line its number and its time in one step and puts it in a queue of at most 4096 lines and 4 MiB of their strings, and one goroutine writes the queue to standard error in the order of the numbers.
+A line that finds the queue full, by its count of lines or by their bytes, because standard error takes nothing, is lost, and its number is a gap.
+Each program stops its `Log` right before each exit after its start (`eventline.StopBy`): the stop ends the marks and writes what is queued until a deadline, and returns by that deadline, so a clean stop loses no line unless standard error takes nothing until then.
+A line written after the stop is still numbered, queued and written in its turn.
+`eventline.Stop` stops by a deadline 5 seconds away.
+Dispatch's server stops it through one exit (`exit`, and `stopLines` at the end of `main`): on a stop a signal began, by half a second before its 30-second stop budget (`stopGrace`) has passed since the signal, so the exit still comes before the runtime's kill, and on every other exit as `eventline.Stop` does; its subcommands stop it with `eventline.Stop`.
+The listener stops it on every exit after its start: its ordered shutdown (`shutdownListener`) with `eventline.StopBy` at the stop's own deadline, `stopBudget` after the stop began, so the drain takes only what the stop's steps leave of that budget; every other exit, a failed start among them, through `exitListener` (and `fatalListener`), which calls `eventline.Stop` before `os.Exit`.
+Only a panic or a kill skips the stop and can lose the lines still queued.
 
 The listener's own delivery lines (`Logger.DeliveryLog`) stay as they are, and so does its role-send line `listener publish role send`, which names the holder, not the caller.
 They are operator lines at its decision points, some at debug level, with no stamp and no line sequence, and no count reads them.
@@ -1294,6 +1299,11 @@ Each builds the line with `eventline.NewDurableAck` from the delivery's metadata
   The event intake also acknowledges, without decoding it, each message its durable's filters deliver that it does not handle, GitHub's job messages among them, so a job message writes an `ack` on `delivery-events` as well as the one the job intake (`JobIntake.deliver`, `jobs.go`) writes on `delivery-jobs`.
   The legion intake (`legion.Intake.deliver`) answers through `HeldMessage`: a message released after `stateMaxHolds` hand-backs with its read still owed is acknowledged with `HeldMessage.GiveUp`, which writes `give_up`, and a message whose hold a write of the project's Legion setting ended, superseded by that write, with `HeldMessage.Ack`, which writes `ack`.
   The merge bot's runner consumer (`mergebot.RunnerConsumer`), on `merge-bot-runner-events` (`bus.DispatchMergeBotRunnerDurable`), writes `ack` for the acknowledgement of an event that applied, `nak` for each send-back, whether its stream's identity was unread or not the bound one or its apply failed, and `give_up` and no `ack` for the acknowledgement that parks an event at its `poisonBound`th failed apply, each only where the client sent the answer.
+  The CI intake (`CIIntake`), on `dispatch-ci` (`bus.DispatchCIDurable`), writes each line only where the client sent the answer.
+  Each of its hand-backs, with a delay or without, of a held message or not, writes `nak`.
+  An acknowledgement of a message the intake will never apply, one parked `poison` or `undecodable` or refused for its subject, writes `give_up` and no `ack`, since the intake's replay takes only the rows parked `no_handler` (`ciAckOutcome`).
+  Every other acknowledgement writes `ack`: of a message applied, of one parked `no_handler`, which a later build's handler replays, of a copy refused as a duplicate of one applied or parked `no_handler`, and a held message's.
+  A copy of a message the intake holds, and a message whose metadata does not parse, get no answer and so no line.
 
 - The daemon, on its `legion-go-<project>-*` durables (`internal/intake`), naming each by `consumernames.LogicalOf`, and with no name where the metadata did not parse: `ackMessage` writes `ack`, `nakResolve` writes `nak`, and `termMessage`, whose every caller is a give-up, writes `give_up`, each only where the client sent the answer.
 
@@ -1311,6 +1321,7 @@ A check run that the listener records also carries `observation`, what its CI re
 A delivery that names no pull request, which the listener folds into each record it holds of the commit (`cistore.Store.RecordHeld`), takes one decision from what each of those records decided (`heldDecision`): new where any record took it as new, otherwise a change where any changed with it, and otherwise a redelivery, each record having held it already.
 So it is `stored` where it was new to or changed any record, a check run's observation `new` or `change`, and `duplicate` where each record of the commit held it already, a check run's observation `redelivery`.
 A commit with no record adds nothing to the result, and neither does a record past its bounds that refused the delivery, which the delivery goes on past.
+A held write that fails after it wrote some records of the commit is `refused`, and a check run's line still carries the observation those records made of it (`heldDecision`).
 The receiver records no check run, and its line for Slack's `url_verification` has the result `ignored`.
 A reading takes the lines of the program that serves the public route, never the listener's and the receiver's added together.
 
@@ -1326,7 +1337,7 @@ An answer the API's own layer (`apiAuth`) gives before the route's handler runs 
 `internal/session` writes `envoy.session_start`, with `how` `registered`, where a write of `SessionRegistry` that read no earlier registration of the session lands its entry (`writeEntryAt`), once for each such entry.
 It writes `envoy.session_end` only where a delete ended a stored registration: `clean_stop` from the delete route, in `Delete` where the delete took a writer's record (an absent key, a delete marker and a record the server wrote end nothing) and in `DeleteIf` where its fenced delete landed; and `reaped` from the reaper, in `deleteGone` where its fenced delete landed.
 So a repeated delete, or one of a session that a lapse or the reaper already ended, writes none.
-A record that lapses at the bucket's maximum age has no delete and reaches every listener's session cache (`SessionRegistry.OnLapse`), so its `lapsed` line is written once, by the listener whose consumer sweep then deletes the session's consumer (`sessionDelivery.tryDelete`, `session_consumer_delete.go`), or whose retry by name lands after that delete failed.
+A record that lapses at the bucket's maximum age has no delete and reaches every listener's session cache (`SessionRegistry.OnLapse`), so its `lapsed` line is written once, by the listener whose delete of the session's consumer lands (`sessionDelivery.tryDelete`, `session_consumer_delete.go`): its sweep pass's, or, after that delete failed, the retry by name's or a later pass's, since the name a failed delete keeps holds the lapse for whichever delete lands.
 A session whose consumer the server removes at its inactive threshold (`bus.InactiveThresholdFor`, which a listener derives above the sweep's worst bound) before any sweep or retry delete lands has no end line.
 
 ### Role sends
@@ -1396,6 +1407,7 @@ The measurement reads the production deployment alone, where the intake receiver
 At production's rates as read in December 2026, the lines are about 6 to 7 million a day: about 23 to 33 acknowledgements on service durables a second, 4 to 5 session delivery outcomes a second, 24 webhook deliveries a second and 16 JetStream API errors a second.
 The census registration records add about 1.9 million a day (21.9 a second), so the lines and records together are about 7.7 to 8.6 million a day.
 At about 1 KiB that Cloud Logging bills for each entry, that is about 8 GiB a day, about $4 a day at $0.50 for each GiB after the free 50 GiB each month ([pricing](https://cloud.google.com/products/observability/pricing)); at ten times the load, it is about $40 a day.
+The lines of `dispatch-ci`, one for each answer of Dispatch's CI intake, come to at most about 2 million a day, about 2 GiB and about $1 a day, by GitHub's webhook rate on 2026-12-01.
 No line is sampled.
 A line for each JetStream API call, not only each error, would double the volume, so the totals of calls come from the servers.
 Envoy's log handler has no level setting (`internal/logging`, `slog.LevelInfo`), so a deployment that does not want the lines drops them with an exclusion filter on their event names in its log router, which keeps them out of storage and billing ([exclusion filters](https://cloud.google.com/logging/docs/routing/overview#exclusions)).
@@ -1406,7 +1418,7 @@ At ten times the load, one node's listeners can pass that rate, and the agent ca
 
 The listener writes four kinds of INFO record for the empty-instance count, the count of accepted registrations whose client instance id is empty: registration records, relay-socket records, process records and a stopping record (`cmd/listener/census_records.go`).
 They are always written, with no setting, through the listener's own logger's handler (`logging.New`, whose keys are `time`, `level` and `msg`), not `eventline`'s handler, and they stay apart from the relay log records above: their own message, `envoy census record`, and their own keys.
-Each record takes the lines' path to standard error (`eventline.Hand`): it goes into the `Log`'s queue in its turn among the lines and waits for no output, and one the full queue has no room for is lost, as a gap in the record sequence ("The form of a line", above).
+Each record takes the lines' path to standard error (`eventline.Hand`): it goes into the `Log`'s queue in its turn among the lines and waits for no output, and one the queue has no room for, by its count of entries or by the bytes they hold, is lost, as a gap in the record sequence ("The form of a line", above).
 The listener serves no metric series for them.
 No record carries a payload, a request body, a frame, a token or a DPoP proof.
 No record changes a request, a delivery, a wait, a role outcome, the panic handling of `net/http` or a close frame, and none waits for standard error.
@@ -1441,7 +1453,7 @@ A panic before any status gives an uncommitted record with no status, never an i
 | `refusal_code` | a refusal names one | the refusal's `code`, or its `reason` |
 | `refusal_fields` | a refusal names any | the fields the refusal names, its `expected` |
 | `body` | always | `decoded` for a body the route decoded, `undecoded` for one it never decoded: a method it refuses, a body past the limit, a body that is no JSON |
-| `session_id`, `plugin`, `plugin_version` | decoded | the session id, trimmed, and the plugin and its version the body names |
+| `session_id`, `plugin`, `plugin_version` | decoded | the session id, trimmed, and the plugin and its version the body names, each cut to its first 256 bytes at a character boundary (`censusSuppliedBytes`) |
 | `topics` | decoded | the number of topics the body names |
 | `resume` | decoded | whether the registration carries a resume point |
 | `client_instance_id_empty` | decoded | whether the body's trimmed `client_instance_id` is empty, which an omitted, an empty and a blank value all are |
@@ -1474,7 +1486,7 @@ Its `record_seq` is the latest number at that moment.
 Where `Shutdown` completed and no relay socket was open, because the listener serves none or the count was zero, the stopping record is the lifetime's last record, and no tail follows it.
 Otherwise a record can follow it, with a higher number: a registration whose request `Shutdown` did not wait for, or an edge listener's socket that was in its upgrade or not yet attached, which `relaySockets.stop` does not end.
 No later record shows the loss of such a record, so that stopping record starts an unproven tail, which ends at the process's exit.
-The exit follows the stopping record at once on every stop path, since `shutdownListener` calls `os.Exit` right after the ordered stop, and on a signal stop Kubernetes kills the process by the end of the pod's termination grace period at the latest: 60 seconds for the session listener's pod in the deployment's configuration, and 40 seconds for the clustered hub's listener (`clusteredHubListenerGraceSeconds`, `infra/gcp/clusteredhub_listener.go`).
+The exit follows the stopping record within the stop's budget on every stop path: `shutdownListener` writes what its `Log` still queues until `stopBudget` after the stop began (`eventline.StopBy`), never past that deadline, then calls `os.Exit`; and on a signal stop Kubernetes kills the process by the end of the pod's termination grace period at the latest: 60 seconds for the session listener's pod in the deployment's configuration, and 40 seconds for the clustered hub's listener (`clusteredHubListenerGraceSeconds`, `infra/gcp/clusteredhub_listener.go`).
 So the reading names that tail from the stopping record's time to 60 seconds after it, or to the start of the replica's next lifetime where that comes first, on every listener.
 A killed process writes no stopping record.
 

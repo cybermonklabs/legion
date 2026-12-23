@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"context"
 	"log/slog"
 	"sync/atomic"
 	"time"
@@ -46,6 +47,13 @@ type ciIntakeTuning struct {
 	// before the position's write and the commit; an error it answers fails the batch as a commit
 	// that failed does, and a wait in it is a slow commit. Nil outside tests.
 	beforeCommit atomic.Pointer[func() error]
+	// beforeFetchRecord, when set, runs before each fetch's record of its messages as open
+	// (recordCIFetch); an error it answers is the record's, as a write that failed. Nil outside tests.
+	beforeFetchRecord atomic.Pointer[func() error]
+	// afterFetch, when set, runs as each fetch returns, told the delivery's context and how many
+	// messages the fetch brought, before the intake reads whether the delivery has ended: a wait in
+	// it holds the fetched batch. Nil outside tests.
+	afterFetch atomic.Pointer[func(ctx context.Context, n int)]
 	// fetched, when set, runs after each fetch, told how many messages it brought, once the batch
 	// and the replay that follows it are done. Nil outside tests.
 	fetched atomic.Pointer[func(n int)]

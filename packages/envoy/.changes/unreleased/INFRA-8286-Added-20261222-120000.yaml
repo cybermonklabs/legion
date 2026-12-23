@@ -4,12 +4,19 @@ body: |-
   error for each event the traffic measurement counts: `envoy.delivery` for each delivery outcome
   to a session or a role, `envoy.durable_ack` for each acknowledgement, nak, term and give-up on a
   service durable, `envoy.webhook`, `envoy.deregistration`, `envoy.session_start`,
-  `envoy.session_end`, `envoy.role_send` and `envoy.jetstream_api_error`. Each line is one JSON
-  object in Cloud Logging's form and carries the process's stamp: `program`, `replica`,
-  `lifetime_id`, `lifetime_start` and `line`, the next number of a sequence every line of the
-  process takes. Every 60 seconds each program writes an `envoy.mark` line with the last number it
-  issued, and the listener's mark also names the roles it holds, so a lost line shows as a gap.
-  At production's rates the lines are about 6 to 7 million a day, about $4 a day in Cloud Logging;
+  `envoy.session_end`, `envoy.role_send` and `envoy.jetstream_api_error`. Dispatch's CI intake
+  writes `envoy.durable_ack` on `dispatch-ci`: `nak` for each hand-back, `give_up` and no `ack` for
+  the acknowledgement of a message it will never apply (parked as poison or undecodable, or refused
+  for its subject), and `ack` for every other acknowledgement (of a message applied, parked for a
+  missing handler, which a later build replays, or refused as a duplicate, and of a held message).
+  Each line is one JSON object in Cloud Logging's form and carries the process's stamp: `program`,
+  `replica`, `lifetime_id`, `lifetime_start` and `line`, the next number of a sequence every line
+  of the process takes. Every 60 seconds each program writes an `envoy.mark` line with the last
+  number it issued, and the listener's mark also names the roles it holds, so a lost line shows as
+  a gap.
+  At production's rates the lines are about 6 to 7 million a day, about $4 a day in Cloud Logging,
+  and `dispatch-ci`'s add at most about 2 million a day, about $1 a day, by GitHub's webhook rate on
+  2026-12-01;
   Envoy's log handler has no level setting, so a deployment that does not want them drops them with
   an exclusion filter on their event names. `docs/architecture.md`, "Event lines", lists each line,
   its keys and where each program writes it.
