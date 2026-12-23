@@ -1,6 +1,7 @@
 import { closeSync, mkdirSync, openSync, readFileSync, statSync } from "node:fs";
 import * as path from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { goOutput } from "@legion/test-fixtures/go-command";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import type { Subprocess } from "bun";
@@ -190,22 +191,21 @@ export async function buildGoBinaries(build: GoBuild): Promise<void> {
   // test hooks and DISPATCH_TEST_* settings the stacks set. This one build gives the tag to every
   // binary it makes, where Bazel's stack bundle tags only the server; the others are unchanged by it.
   const args = ["build", "-tags", "testhooks", "-o", `${build.bin}${path.sep}`, ...build.packages];
-  const spawned = Bun.spawn(["go", ...args], {
-    cwd: module,
-    ...(build.env === undefined ? {} : { env: { ...build.env } }),
-    stdout: "pipe",
-    stderr: "pipe",
-    // Left out when unset: claude-envoy compiles this file with exactOptionalPropertyTypes.
-    // SIGINT, not SIGTERM: cmd/go handles it, waiting for its compile and link and removing $WORK.
-    ...(build.signal === undefined ? {} : { signal: build.signal, killSignal: "SIGINT" }),
-  });
-  const [stderr, code] = await Promise.all([new Response(spawned.stderr).text(), spawned.exited]);
+  let failure: unknown;
+  try {
+    await goOutput(args, {
+      cwd: module,
+      // Each left out when unset: claude-envoy compiles this file with exactOptionalPropertyTypes.
+      ...(build.env === undefined ? {} : { env: build.env }),
+      ...(build.signal === undefined ? {} : { signal: build.signal }),
+    });
+  } catch (error) {
+    failure = error;
+  }
   if (build.signal?.aborted === true) {
     throw new Error(`go build ${build.packages.join(" ")} was stopped: its start was stopped`);
   }
-  if (code !== 0) {
-    throw new Error(`go build ${build.packages.join(" ")} in ${module} exited ${code}: ${stderr}`);
-  }
+  if (failure !== undefined) throw failure;
 }
 
 /**

@@ -83,7 +83,6 @@ type State struct {
 	Applied     []Applied
 	Owed        []Owed
 	LastEffect  core.EffectID
-	PlanRoles   []string
 
 	OutOfWorkflow bool
 
@@ -685,7 +684,7 @@ type Owe struct {
 	// holds it where the agent is busy): the sign-off pass's move (settleSignOffs) and the
 	// attestation settle's move out of an acceptance. It is the place before the acceptance, so 0
 	// where the acceptance is the line's first place, and 0 on every other start (INFRA-6532 S4;
-	// LEGION 2026-12-18 00:59Z and 01:16Z; the copy's acceptedMove). The carrier reads it, so the
+	// LEGION 2026-12-18 00:59Z and 01:16Z). The carrier reads it, so the
 	// engine no longer infers a sign-off from the state's shape.
 	Accepted int64
 	// Fresh says the start this owe makes retries its claim in a fresh session, as a retry asks: a

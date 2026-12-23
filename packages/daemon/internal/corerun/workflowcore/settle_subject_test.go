@@ -14,10 +14,9 @@ import (
 
 // A Settle loads the own pull request of a task
 // that stands at its merge's gate, so the move into its merge takes a merge already made and owes no
-// merger start. The Lean copy states it as the loader's contract on a Settle's state
-// (Cores/Workflow/MergedGate.lean GatePullLoaded; Faults/MergedGateUnloaded.lean breaks it). A task
-// signed off at its owner's acceptance comes after those two: the settle's sign-off pass moves it into
-// the step after the acceptance, whose start reads its pull request as a report's does.
+// merger start. A task signed off at its owner's acceptance comes after those two: the settle's
+// sign-off pass moves it into the step after the acceptance, whose start reads its pull request as a
+// report's does.
 func TestTheSettleLoadsThePullRequestOfTheTaskAtItsMergeGate(t *testing.T) {
 	t.Parallel()
 	impl := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "impl", Implements: true}

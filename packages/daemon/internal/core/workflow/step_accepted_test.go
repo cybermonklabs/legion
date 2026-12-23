@@ -11,7 +11,7 @@ import (
 // names 2, the reviewer's step, by the settle's sign-off pass and by the sign_off event alike, and
 // so does the agent wait that holds that start where the retro's agent is busy, whose kept start
 // names none. Every other start names none: the agent wait an AwaitAgent event answers with, and
-// the start an agent's release owes (the copy's AcceptedPlaceCases).
+// the start an agent's release owes.
 func TestASignOffsStartNamesTheAcceptedPlace(t *testing.T) {
 	t.Parallel()
 	owes := func(effects []Effect) (kinds []EffectKind, accepted []int64) {

@@ -10,7 +10,7 @@ import (
 )
 
 // The owner's sign-off as an event of the core (EventSignOff), each case matched to the engine's
-// test of the same case and to CHECK's SignOffEventCases.lean.
+// test of the same case.
 
 // accepting is atSignOff before the sign-off: the acceptance's row holds no completion.
 func accepting() State {

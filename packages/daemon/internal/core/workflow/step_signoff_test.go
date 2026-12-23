@@ -166,7 +166,7 @@ func signOffSequences() []sequence {
 }
 
 // On a plan that attests the owner's sign-off moves the task as every move on moves it (the review
-// of cybermonklabs/legion#11047, M1; the copy's SignOffCases.attesting_held and attesting_moves): on
+// of cybermonklabs/legion#11047, M1): on
 // the default steps' line the acceptance is the task's last step and the line merges, so the move
 // reads the merge's gate, which nothing opens, and the task waits for its attestation at its
 // acceptance, its acceptance's run ended passed; on a line with no merge the task moves on to its
