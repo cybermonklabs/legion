@@ -381,7 +381,6 @@ import {
 } from "../src/transcript-branch";
 import {
   DISPATCH_FIRST_ENTRY,
-  fields,
   isControllerStartTurn,
   journalMessageFingerprint,
   journalUserTurn,
@@ -3783,15 +3782,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     };
   };
 
-  /** Fixes the stop of each reply of `entries` the ring heard end at what its copy of that reply
-   *  holds, as appended, before a walk reads it (`AgentStreamPublisher.keepHeardStop`). */
-  const keepHeardStops = (stream: AgentStreamPublisher, entries: readonly unknown[]): void => {
-    for (const entry of entries) {
-      const value = fields(entry);
-      if (value?.type === "message") stream.keepHeardStop(value.message);
-    }
-  };
-
   const projectStreamBranch = (
     stream: AgentStreamPublisher,
     branch: readonly unknown[],
@@ -3800,10 +3790,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     session: string,
     dispatchIdOf: (message: unknown) => string | undefined
   ): unknown[] => {
-    keepHeardStops(stream, live);
     const { hasDispatchFirst, messages } = transcriptMessages(
       branch,
       live,
+      stream.keepHeardStop,
       streamTurnOrigins(stream, branch, context, session, dispatchIdOf),
       (id) => context.sessionManager.getEntry?.(id)
     );
@@ -3876,8 +3866,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         ) {
           const added = active.slice(kept.length);
           if (!added.some((entry) => placedByWholeBranch(entry) || stampsReplies(entry))) {
-            keepHeardStops(ring, added);
-            const grown = transcriptMessages(added, added, origins, entryOf, replies);
+            const grown = transcriptMessages(
+              added,
+              added,
+              ring.keepHeardStop,
+              origins,
+              entryOf,
+              replies
+            );
             if (grown.hasDispatchFirst) agentStreamDispatchFirst.add(ring);
             for (const message of grown.messages) kept.messages.push(message);
             kept.length = active.length;
@@ -3892,6 +3888,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           const stream = transcriptMessageStream(
             active,
             active.slice(start),
+            ring.keepHeardStop,
             origins,
             entryOf,
             replies
@@ -3907,8 +3904,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               return;
             }
             messages.push(step.value);
-            // Before the walk reads the notice of the reply it just gave.
-            ring.keepHeardStop(step.value);
             yield step.value;
           }
         })();

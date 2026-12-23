@@ -1,7 +1,7 @@
 diff --git a/packages/dispatch/web/src/features/agent-view/conversation.ts b/packages/dispatch/web/src/features/agent-view/conversation.ts
 --- a/packages/dispatch/web/src/features/agent-view/conversation.ts
 +++ b/packages/dispatch/web/src/features/agent-view/conversation.ts
-@@ -861,7 +861,7 @@
+@@ -699,7 +699,7 @@
    const noTurnRuns = state.turn?.running === false;
    const later = laterTurns(state.messages);
    const slot = state.subagents?.subagents;
@@ -10,7 +10,7 @@ diff --git a/packages/dispatch/web/src/features/agent-view/conversation.ts b/pac
      const calls = message.parts.filter((part): part is ToolCallPart => part.type === "tool-call");
      const results = calls.map((call) => state.results[call.toolCallId]);
      const ended = calls.length > 0 && (noTurnRuns || later[index] === true);
-@@ -883,6 +883,17 @@
+@@ -719,6 +719,17 @@
      CONVERTED.set(message, { children, ended, message: converted, results, slot });
      return converted ?? [];
    });
@@ -27,4 +27,4 @@ diff --git a/packages/dispatch/web/src/features/agent-view/conversation.ts b/pac
 +  });
  }
  
- /**
+ export function currentModel(state: AgentConversation): string | undefined {

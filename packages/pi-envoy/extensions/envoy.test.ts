@@ -20871,6 +20871,160 @@ describe("envoy OMP extension", () => {
       await fixture.handlers.get("session_shutdown")?.({}, context);
     });
 
+    // The release appends a reply as its `message_end` copy holds it and can rewrite the reply's
+    // `errorId` on the object its entry holds after that, which a reload never reads (`replyStop`).
+    // Each row walks the branch in that gap, before the journal reader took the entry: the copy
+    // `message_end` handed holds `AIError.Flag.UserInterrupt`, under which the terminal draws no
+    // line, and the rewrite leaves only `AIError.Flag.Abort`.
+    const INTERRUPTED = {
+      content: [{ text: "Reading the", type: "text" }],
+      errorId: 0x0400_0000,
+      errorMessage: "Request was aborted",
+      model: "claude-opus-5",
+      provider: "anthropic",
+      role: "assistant",
+      stopReason: "aborted",
+    };
+    const ABORT_FLAG = 0x0800_0000;
+    /** A branch of message entries, each the child of the one before it. */
+    const messageBranch = () => {
+      const branch: Record<string, unknown>[] = [];
+      const append = (message: Record<string, unknown>) => {
+        branch.push({
+          type: "message",
+          id: `m${branch.length}`,
+          parentId: branch.at(-1)?.id ?? null,
+          timestamp: new Date(Number(message.timestamp)).toISOString(),
+          message,
+        });
+      };
+      return { append, branch };
+    };
+
+    test("a history read's walk of the branch draws no line under a reply a person interrupted on a later page, after the release rewrote its errorId", async () => {
+      const { append, branch } = messageBranch();
+      let at = Date.now();
+      append({ role: "user", content: [{ type: "text", text: "Fix the build." }], timestamp: at });
+      const { context, fixture } = await bootDirectSession("stop-generator-walk", {
+        branch,
+        entries: branch,
+      });
+      await armedReplay();
+      const turns = async (count: number) => {
+        for (let index = 0; index < count; index += 1) {
+          at += 1;
+          const message = {
+            role: "user",
+            content: [{ type: "text", text: `Turn ${index}.` }],
+            timestamp: at,
+          };
+          append(message);
+          await fixture.handlers.get("message_end")?.({ message }, context);
+        }
+      };
+      await turns(AGENT_STREAM_LIMITS.historyMessages + 10);
+      const evicted = await controlAnswer({ type: "replay", v: 1 }, "inbox-stop-walk-replay");
+
+      at += 1;
+      const reply = at;
+      const appended = { ...INTERRUPTED, timestamp: reply };
+      await fixture.handlers.get("message_end")?.({ message: structuredClone(appended) }, context);
+      append({ ...structuredClone(appended), errorId: ABORT_FLAG });
+      await controlAnswer({ type: "history", v: 1, before: evicted.earlier }, "inbox-stop-walk-1");
+
+      await turns(AGENT_STREAM_LIMITS.historyMessages + 10);
+      const replay = await controlAnswer({ type: "replay", v: 1 }, "inbox-stop-walk-replay-2");
+      const page = await controlAnswer(
+        { type: "history", v: 1, before: replay.earlier },
+        "inbox-stop-walk-2"
+      );
+      const paged = page.frames.flatMap((frame) =>
+        frame.kind === "message" ? [frame.message.id] : []
+      );
+      expect(paged).toContain(`a${reply}`);
+      expect(paged).not.toContain(`e:omp:failed:a${reply}`);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    });
+
+    test("the journal's first read of the branch draws no line under a reply a person interrupted, after the release rewrote its errorId", async () => {
+      const branch: Record<string, unknown>[] = [];
+      const { context, fixture } = await bootDirectSession("stop-branch-projection", {
+        branch,
+        entries: branch,
+      });
+      await attachViewer();
+      const at = Date.now();
+      const appended = { ...INTERRUPTED, timestamp: at };
+      await fixture.handlers.get("message_end")?.({ message: structuredClone(appended) }, context);
+      branch.push({
+        type: "message",
+        id: "interrupted",
+        parentId: null,
+        timestamp: new Date(at).toISOString(),
+        message: { ...structuredClone(appended), errorId: ABORT_FLAG },
+      });
+
+      const replay = await controlAnswer({ type: "replay", v: 1 }, "inbox-stop-projection");
+      const published = natsState.published.flatMap((each) =>
+        each.subject === framesSubject
+          ? [JSON.parse(new TextDecoder().decode(each.data)) as AgentStreamFrame]
+          : []
+      );
+      const drawn = [...published, ...replay.frames].flatMap((frame) =>
+        frame.kind === "message" ? [frame.message.id] : []
+      );
+      expect(drawn).toContain(`a${at}`);
+      expect(drawn).not.toContain(`e:omp:failed:a${at}`);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    });
+
+    test("a failed reply the ring heard end before the journal took it keeps its notice right after it while the session runs on", async () => {
+      const { append, branch } = messageBranch();
+      let at = Date.now();
+      append({ role: "user", content: [{ type: "text", text: "Fix the build." }], timestamp: at });
+      const { context, fixture } = await bootDirectSession("notice-place", {
+        branch,
+        entries: branch,
+      });
+      await armedReplay();
+      at += 1;
+      const reply = at;
+      const failed = {
+        content: [],
+        errorMessage: "429 Too Many Requests",
+        model: "claude-opus-5",
+        provider: "anthropic",
+        role: "assistant",
+        stopReason: "error",
+        timestamp: reply,
+      };
+      await fixture.handlers.get("message_end")?.({ message: structuredClone(failed) }, context);
+      append(structuredClone(failed));
+      for (let index = 0; index < 3; index += 1) {
+        at += 1;
+        const message = {
+          role: "user",
+          content: [{ type: "text", text: `Turn ${index}.` }],
+          timestamp: at,
+        };
+        append(message);
+        await fixture.handlers.get("message_end")?.({ message }, context);
+      }
+
+      const replay = await controlAnswer({ type: "replay", v: 1 }, "inbox-notice-place");
+      const drawn = replay.frames.flatMap((frame) =>
+        frame.kind === "message" ? [frame.message.id] : []
+      );
+      expect(drawn.slice(drawn.indexOf(`a${reply}`))).toEqual([
+        `a${reply}`,
+        `e:omp:failed:a${reply}`,
+        `u${reply + 1}`,
+        `u${reply + 2}`,
+        `u${reply + 3}`,
+      ]);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    });
+
     test("carries the window the host reports once a turn's message ends", async () => {
       const { context, fixture } = await bootDirectSession("context-frame-message", {
         contextUsage: () => ({ contextWindow: 200_000, percent: 25, tokens: 50_000 }),

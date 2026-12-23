@@ -157,7 +157,7 @@ function session(
 function restored(branch: readonly Entry[]) {
   const pair = session(branch);
   pair.tools.restore(branch, 0);
-  pair.publisher.restore(transcriptMessages(branch, branch).messages);
+  pair.publisher.restore(transcriptMessages(branch, branch, pair.publisher.keepHeardStop).messages);
   pair.publisher.noteViewer();
   return pair;
 }
@@ -392,7 +392,9 @@ describe("Oh My Pi's tool calls in the live view", () => {
     const afterFirst = branch.findIndex((each) => each.message?.toolCallId === TODO_INIT) + 1;
     const later = session(branch);
     later.tools.restore(branch, afterFirst);
-    later.publisher.restore(transcriptMessages(branch, branch.slice(afterFirst)).messages);
+    later.publisher.restore(
+      transcriptMessages(branch, branch.slice(afterFirst), later.publisher.keepHeardStop).messages
+    );
     later.publisher.noteViewer();
     const replayed = later.publisher.replay("s1").frames;
     expect(results(replayed).has(TODO_INIT)).toBe(false);
@@ -915,7 +917,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
     ];
     const { publisher, tools } = session(branch);
     tools.restore(branch, 0);
-    publisher.restore(transcriptMessages(branch, branch).messages);
+    publisher.restore(transcriptMessages(branch, branch, publisher.keepHeardStop).messages);
     publisher.noteViewer();
     const [frame] = publisher.replay("s1").frames;
     if (frame?.kind !== "message") throw new Error("the replay holds no message");
@@ -979,7 +981,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
       const whole = [...branch, ...endings];
       const { publisher, tools } = session(whole);
       tools.restore(whole, 0, jobs);
-      publisher.restore(transcriptMessages(whole, whole).messages);
+      publisher.restore(transcriptMessages(whole, whole, publisher.keepHeardStop).messages);
       publisher.noteViewer();
       return results(publisher.replay("s1").frames).get("b1")?.status;
     };
@@ -1039,7 +1041,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
       { served: () => ({ earlier: [], start: 1_500 }) }
     );
     tools.restore(branch, 0, []);
-    publisher.restore(transcriptMessages(branch, branch).messages);
+    publisher.restore(transcriptMessages(branch, branch, publisher.keepHeardStop).messages);
     publisher.noteViewer();
     expect(results(publisher.replay("s1").frames).get("b1")).toMatchObject({
       endedAt: 1_200,
@@ -1266,7 +1268,9 @@ describe("Oh My Pi's tool calls in the live view", () => {
     ].map((entry, index, all) => ({ ...entry, parentId: all[index - 1]?.id ?? null }));
     const own = session(records);
     own.tools.restore(records, 0);
-    own.publisher.restore(transcriptMessages(records, records).messages);
+    own.publisher.restore(
+      transcriptMessages(records, records, own.publisher.keepHeardStop).messages
+    );
     own.publisher.noteViewer();
     const rows = results(own.publisher.replay("s1").frames);
     const inRows = ["k1", "k2"].map((id) => rows.get(id)?.status);
@@ -2693,7 +2697,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
     const statusOf = (branch: readonly unknown[]) => {
       const { publisher, tools } = session(branch);
       tools.restore(branch, 0);
-      publisher.restore(transcriptMessages(branch, branch).messages);
+      publisher.restore(transcriptMessages(branch, branch, publisher.keepHeardStop).messages);
       publisher.noteViewer();
       return results(publisher.replay("s1").frames).get("early")?.status;
     };
@@ -2774,7 +2778,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
       const statusOf = (listed: readonly OmpJob[]) => {
         const { publisher, tools } = session(branch, "");
         tools.restore(branch, 0, listed);
-        publisher.restore(transcriptMessages(branch, branch).messages);
+        publisher.restore(transcriptMessages(branch, branch, publisher.keepHeardStop).messages);
         publisher.noteViewer();
         return results(publisher.replay("s1").frames).get(TASK)?.status;
       };

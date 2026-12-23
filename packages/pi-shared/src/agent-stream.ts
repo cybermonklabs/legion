@@ -44,7 +44,7 @@ import {
   type FrameOf,
   frameMaker,
   type HostMessage,
-  keepReplyStop,
+  keepHeardStop,
   type RingEntry,
   readMessage,
   readSlot,
@@ -1217,7 +1217,7 @@ export class AgentStreamPublisher {
         if (!this.#deps.journalOrder) continue;
         held.delete(key);
         if (!previous.streaming) {
-          this.#keepHeardStop(raw, previous);
+          keepHeardStop(raw, previous);
           this.#history.set(key, { ...previous, committed: true });
           continue;
         }
@@ -1235,19 +1235,16 @@ export class AgentStreamPublisher {
     this.#evict();
   }
 
-  keepHeardStop(raw: unknown): void {
+  /** The projection's stop hook (`transcriptMessageStream`), an arrow so a walk passes it unbound:
+   *  fixes the stop of the reply `raw` at the ring's copy of it, where the ring holds one
+   *  (`keepHeardStop`). */
+  readonly keepHeardStop = (raw: unknown): void => {
     if (typeof raw !== "object" || raw === null || (raw as HostMessage).role !== "assistant")
       return;
     const slot = readSlot(raw, undefined);
-    const previous = slot === null ? undefined : this.#history.get(slot.key);
-    if (previous !== undefined) this.#keepHeardStop(raw, previous);
-  }
-
-  #keepHeardStop(raw: unknown, previous: RingEntry): void {
-    const heard = previous.message;
-    if (typeof raw !== "object" || raw === null || previous.streaming) return;
-    if (heard.role === "assistant" && heard.host !== raw) keepReplyStop(raw, heard.host);
-  }
+    const heard = slot === null ? undefined : this.#history.get(slot.key);
+    if (heard !== undefined) keepHeardStop(raw, heard);
+  };
 
   #kindOf(written: boolean, committed: boolean): ConversationRow {
     if (!written) return "report";
@@ -1298,16 +1295,20 @@ export class AgentStreamPublisher {
     const { key, message } = slot;
     const stillStreaming = message.role === "assistant" && streaming;
     const previous = this.#history.get(key);
+    const firstCommit = committed && previous?.committed !== true;
+    // A notice the ring heard with its reply is committed with the reply's record, its words as
+    // heard, or it would stay a draft that every later row's count pushes past.
+    const heardEvent = firstCommit && previous !== undefined;
     if (
       this.#settled.has(key) &&
-      (stillStreaming || (message.role === "event" && !bringsWords(previous, message)))
+      (stillStreaming ||
+        (message.role === "event" && !heardEvent && !bringsWords(previous, message)))
     ) {
       return { moved: [] };
     }
     if (source === "update" && this.#cleared !== undefined && previous === undefined) {
       return { moved: [] };
     }
-    const firstCommit = committed && previous?.committed !== true;
     if (
       previous?.committed &&
       !previous.streaming &&
@@ -1318,7 +1319,7 @@ export class AgentStreamPublisher {
     const unplaced = given === undefined;
     let kept = message;
     if (firstCommit && previous !== undefined && !previous.streaming) {
-      this.#keepHeardStop(raw, previous);
+      keepHeardStop(raw, previous);
       kept = previous.message;
     } else if (message.role === "event") kept = { ...message, host: detachedEvent(message.host) };
     else if (firstCommit && unplaced) kept = { ...message, host: detached(raw) as HostMessage };

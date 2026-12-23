@@ -1592,6 +1592,29 @@ describe("the session's plan and subagents", () => {
     ]);
   });
 
+  test("a full replay sets the plan and the subagents between the context and the commands", () => {
+    const { publisher } = harness();
+    publisher.record(SUBJECT, assistant(50, [{ text: "Working on it.", type: "text" }]), false);
+    publisher.setCommands(SUBJECT, [{ name: "compact", source: "builtin" }]);
+    publisher.setSubagents(SUBJECT, [child], 0, 0);
+    publisher.setPlan(SUBJECT, plan, "toolu_todo");
+    publisher.setContext(SUBJECT, { contextWindow: 32_768, percent: 25, tokens: 8_192 });
+    publisher.setSettings(SUBJECT, { reported: false });
+    publisher.setTurn(SUBJECT, { running: true, stoppable: true, turnId: "turn-1" });
+    publisher.noteViewer();
+
+    const { frames } = publisher.replay("s1", ["plan", "subagents"]);
+    expect(frames.map((frame) => frame.kind)).toEqual([
+      "message",
+      "turn",
+      "settings",
+      "context",
+      "plan",
+      "subagents",
+      "commands",
+    ]);
+  });
+
   test("the same list again is no news, and an arming viewer gets both live", () => {
     const { published, publisher } = harness();
     publisher.setPlan(SUBJECT, plan);
@@ -2732,6 +2755,37 @@ describe("a reply Oh My Pi ended in an error", () => {
     const entry = { ...structuredClone(appended), errorId: 0x0800_0000 };
     publisher.keepHeardStop(entry);
     expect(failedReplyEvent(entry)?.content).toBe("The operation was aborted");
+  });
+
+  test("a notice the ring heard with its reply is committed with the reply's record and stays right after it as later rows are counted, and a later record of it changes nothing", () => {
+    const publisher = new AgentStreamPublisher({
+      failedReply: failedReplyEvent,
+      journalOrder: true,
+      now: () => 1_000,
+      publish: () => undefined,
+    });
+    publisher.noteViewer();
+    const reply = failedReply(50, { errorMessage: "429 Too Many Requests" });
+    publisher.record(SUBJECT, structuredClone(reply), false);
+    publisher.record(SUBJECT, reply, false, undefined, "journal");
+    publisher.record(SUBJECT, user(51, "Go on."), false, undefined, "journal");
+    publisher.record(SUBJECT, user(52, "And then."), false, undefined, "journal");
+    const repeat = {
+      content: "Error: other words",
+      id: "omp:failed:a50",
+      origin: "Oh My Pi",
+      role: "event",
+      timestamp: 50,
+    };
+    publisher.record(SUBJECT, repeat, false);
+    publisher.record(SUBJECT, repeat, false, undefined, "journal");
+
+    const rows = rowsOf(replayedRows(publisher));
+    expect(rows.map(({ id }) => id)).toEqual(["a50", "e:omp:failed:a50", "u51", "u52"]);
+    expect(rows[1]?.parts).toEqual([
+      { text: "Oh My Pi:", type: "text" },
+      { text: "Error: 429 Too Many Requests", type: "text" },
+    ]);
   });
 });
 

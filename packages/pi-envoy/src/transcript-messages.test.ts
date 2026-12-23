@@ -17,6 +17,9 @@ type Projected = { readonly origin?: unknown; readonly content?: unknown } | und
 
 const GENERIC = "Oh My Pi plug-in or hook context";
 
+/** The stop hook of a walk whose messages no ring heard. */
+const NO_RING = () => undefined;
+
 // If this test fails because it is brittle, delete it.
 test("a message another agent sends over IRC names that agent and carries its words", () => {
   const words = "Use a dedicated Chromium context and report the timings.";
@@ -98,7 +101,7 @@ test("a user turn the transcript holds with no time reaches the live view a mill
     { id: "e3", message: { content: "And then.", role: "user" }, parentId: "e2", type: "message" },
   ];
   expect(nativeUserTurn(daemonTurn)).toBe(true);
-  const { messages } = transcriptMessages(branch, branch, (entry) =>
+  const { messages } = transcriptMessages(branch, branch, NO_RING, (entry) =>
     entry === branch[1] ? "legion-daemon" : undefined
   );
   const publisher = new AgentStreamPublisher({
@@ -144,7 +147,7 @@ test("a compaction's summary reaches the live view as a compaction, a branch sum
     now: () => 1_000,
     publish: () => undefined,
   });
-  publisher.restore(transcriptMessages(branch, branch).messages);
+  publisher.restore(transcriptMessages(branch, branch, publisher.keepHeardStop).messages);
   publisher.noteViewer();
 
   const shown = publisher
@@ -199,7 +202,9 @@ test("an async-result names the children whose end it reports, by the ids the su
   expect(sent?.kind === "message" && sent.message.subagentIds).toEqual(["ChronicPerch"]);
 
   const read = ompPublisher();
-  read.publisher.restore(transcriptMessages([delivered], [delivered]).messages);
+  read.publisher.restore(
+    transcriptMessages([delivered], [delivered], read.publisher.keepHeardStop).messages
+  );
   const replayed = read.publisher.replay("s1").frames.find((frame) => frame.kind === "message");
   expect(replayed?.kind === "message" && replayed.message.subagentIds).toEqual(["ChronicPerch"]);
 });
@@ -228,7 +233,9 @@ function rows(frames: readonly AgentStreamFrame[]): Row[] {
 /** The rows a process that takes the session up replays, its ring filled from the branch. */
 function replayedRows(branch: readonly unknown[], entryOf: (id: string) => unknown) {
   const resumed = ompPublisher();
-  resumed.publisher.restore(transcriptMessages(branch, branch, undefined, entryOf).messages);
+  resumed.publisher.restore(
+    transcriptMessages(branch, branch, resumed.publisher.keepHeardStop, undefined, entryOf).messages
+  );
   return rows(resumed.publisher.replay("s1").frames);
 }
 
@@ -238,6 +245,7 @@ function liveSession(entryOf: (id: string) => unknown) {
   const { published, publisher } = ompPublisher();
   return {
     ended: (message: unknown) => publisher.record(SUBJECT, message, false),
+    keepHeardStop: publisher.keepHeardStop,
     journal: (entry: unknown) => {
       for (const { event, id } of retriedReplyEvents(entry, entryOf)) {
         publisher.reviseEvent(SUBJECT, id, event);
@@ -381,7 +389,7 @@ test("a held reply the release dropped on its retry replays as it was shown live
 // reply's `errorId` on the object the entry holds (`#classifyRetryMessage` and
 // `isRetryableReasonlessAbort`, `session/turn-recovery.ts:2373-2390`, `:2410-2433`, called at
 // `session/agent-session.ts:7845`), and no record writes that to the session's file.
-test("an aborted reply whose errorId the release rewrites after its message_end draws its appended line live, in a walk of its entry and after a reload", () => {
+test("an aborted reply whose errorId the release rewrites after its message_end draws its appended line live, in a walk of its entry before the journal reads it and after a reload", () => {
   const appended = {
     content: [{ text: "Reading the", type: "text" }],
     errorMessage: "The operation was aborted",
@@ -401,6 +409,15 @@ test("an aborted reply whose errorId the release rewrites after its message_end 
   // `AIError.Flag.Abort` (`packages/ai/src/error/flags.ts:41`), by which the terminal reads the
   // reply as one that gave no reason.
   Object.assign(aborted.message, { errorId: 0x0800_0000 });
+  expect(
+    transcriptMessages(branch, branch, live.keepHeardStop, undefined, entryOf).messages
+  ).toContainEqual({
+    content: "The operation was aborted",
+    id: "omp:failed:a200",
+    origin: "Oh My Pi",
+    role: "event",
+    timestamp: 200,
+  });
   live.journal(aborted);
 
   const shown = rows(live.published);
@@ -538,7 +555,8 @@ test("a retry stamp's patches are read once for the live view and every walk, an
   const branch = [messageEntry("u1", null, PROMPT), attempt, messageEntry("a2", "f1", DONE), stamp];
   const entryOf = entries(...branch);
   retriedReplyEvents(stamp, entryOf);
-  for (let walk = 0; walk < 2; walk++) transcriptMessages(branch, branch, undefined, entryOf);
+  for (let walk = 0; walk < 2; walk++)
+    transcriptMessages(branch, branch, NO_RING, undefined, entryOf);
   expect(patchReads).toBe(1);
   expect(contentReads).toBe(0);
 });
@@ -619,7 +637,14 @@ test("a branch projected a message at a time reads an entry's message only once 
     { ...retryStamp("e20", RECOVERED), parentId: "e49", timestamp: "1970-01-01T00:00:00.200Z" },
   ];
   const entryOf = entries(...branch);
-  const stream = transcriptMessageStream(branch, branch, undefined, entryOf, new ReplyIndex());
+  const stream = transcriptMessageStream(
+    branch,
+    branch,
+    NO_RING,
+    undefined,
+    entryOf,
+    new ReplyIndex()
+  );
   const shown: unknown[] = [];
   let step = stream.next();
   const readsForTheFirst = reads;
@@ -637,6 +662,6 @@ test("a branch projected a message at a time reads an entry's message only once 
     timestamp: 120,
   });
   expect(shown).toEqual(
-    transcriptMessages(branch, branch, undefined, entryOf, new ReplyIndex()).messages
+    transcriptMessages(branch, branch, NO_RING, undefined, entryOf, new ReplyIndex()).messages
   );
 });

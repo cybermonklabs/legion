@@ -621,6 +621,8 @@ export class OmpAgentStreamTools {
     const { messages } = transcriptMessages(
       branch,
       branch.slice(transcriptHistoryStart(branch)),
+      // No ring of this binding heard a child's message_end (`replyStop`'s child-page gap).
+      () => undefined,
       undefined,
       entryOf
     );
@@ -831,9 +833,9 @@ export class OmpAgentStreamTools {
    *  call's view gives each child it started as its row shows it now (`ForgottenChildren.started`,
    *  `UnheldChildren.started`). */
   #describeResult(raw: unknown, content: unknown): AgentStreamToolResultFields | undefined {
-    const end = callEnd(raw);
-    if (end === undefined) return undefined;
-    const message = raw as Record<string, unknown>;
+    const message = fields(raw);
+    const end = callEnd(message);
+    if (end === undefined || message === undefined) return undefined;
     const { at, isError, toolCallId } = end;
     const scope = this.#scope;
     const record = scope === undefined ? this.#calls.get(toolCallId) : undefined;

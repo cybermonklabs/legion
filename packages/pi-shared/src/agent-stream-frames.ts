@@ -226,10 +226,12 @@ const recordedStops = new WeakMap<object, Partial<ReplyStop>>();
  * parse its stored record on each read. The first read fixes the value, since the release rewrites
  * a reply's `errorMessage` and `errorId` on the object its entry holds after it appended the entry
  * (`session/turn-recovery.ts:2011-2012` at the retry cap; `:2388`, `:2431` and `:2591` as it
- * classifies a failed reply at the run's end), which no record of the session's file follows, so a
+ * classifies a failed reply at the run's end, and `AIError.classifyMessage`,
+ * `packages/ai/src/error/flags.ts:1317`, which `session/turn-recovery.ts:2376` and
+ * `session/agent-session.ts:7650` reach), which no record of the session's file follows, so a
  * reload reads the reply as appended. The live view fixes it from the copy of the reply the release
  * handed `message_end`, which holds it as appended, where the ring still holds that copy as the
- * journal or a walk of it reaches the reply (`keepReplyStop`). Where it no longer does, past the
+ * journal or a walk of it reaches the reply (`keepHeardStop`). Where it no longer does, past the
  * ring's bound or after a move or a reset cleared the ring, and on a child's page read through the
  * child's binding, the first read of the entry's own object fixes it, a rewrite made before that
  * read included.
@@ -244,10 +246,14 @@ function replyStop(value: object): ReplyStop {
   return stop;
 }
 
-/** Fixes the stop of `reply` at the one `from`, a copy of the same reply, holds, under what a later
- *  record says of it (`keepRecordedStop`). */
-export function keepReplyStop(reply: object, from: object): void {
-  replyStops.set(reply, { ...replyStop(from), ...recordedStops.get(reply) });
+/** Fixes the stop of the reply `raw` at the one `heard`, the ring's entry of the same reply, holds,
+ *  under what a later record says of it (`keepRecordedStop`). */
+export function keepHeardStop(raw: unknown, heard: RingEntry): void {
+  const { message } = heard;
+  if (typeof raw !== "object" || raw === null || heard.streaming) return;
+  if (message.role === "assistant" && message.host !== raw) {
+    replyStops.set(raw, { ...replyStop(message.host), ...recordedStops.get(raw) });
+  }
 }
 
 /** Fixes what a later record of the release says of the stop of `reply`, in place of the reply's

@@ -861,11 +861,14 @@ export interface TranscriptProjection {
 
 /** Each failed reply is followed by the notice of its failure (`failedReplyEvent`), in the words
  *  the newest retry stamp of the reply gives: a transcript read from the storage, as a subagent's
- *  own page reads it, holds that stamp only in its record. `replies` indexes each reply's call
- *  entries as the walk passes them. */
+ *  own page reads it, holds that stamp only in its record. The ring's `message_end` copy holds a
+ *  reply's stop as appended, before the release's in-place rewrites (`replyStop`), so the walk
+ *  calls `keepHeardStop` before reading its notice. `replies` indexes each reply's call entries
+ *  as the walk passes them. */
 export function* transcriptMessageStream(
   branch: readonly unknown[],
   live: readonly unknown[],
+  keepHeardStop: (message: unknown) => void,
   legionOriginOf?: (entry: unknown) => LegionTurnOrigin | undefined,
   entryOf?: (id: string) => unknown,
   replies?: ReplyIndex
@@ -896,6 +899,7 @@ export function* transcriptMessageStream(
     if (message === undefined) continue;
     yield message;
     const id = stamped.size === 0 ? undefined : text(fields(entry)?.id);
+    keepHeardStop(message);
     const ending = failedReplyEvent(message, id === undefined ? undefined : stamped.get(id));
     if (ending !== undefined) yield ending;
   }
@@ -905,12 +909,20 @@ export function* transcriptMessageStream(
 export function transcriptMessages(
   branch: readonly unknown[],
   live: readonly unknown[],
+  keepHeardStop: (message: unknown) => void,
   legionOriginOf?: (entry: unknown) => LegionTurnOrigin | undefined,
   entryOf?: (id: string) => unknown,
   replies?: ReplyIndex
 ): TranscriptProjection & { readonly messages: unknown[] } {
   const messages: unknown[] = [];
-  const stream = transcriptMessageStream(branch, live, legionOriginOf, entryOf, replies);
+  const stream = transcriptMessageStream(
+    branch,
+    live,
+    keepHeardStop,
+    legionOriginOf,
+    entryOf,
+    replies
+  );
   for (;;) {
     const step = stream.next();
     if (step.done === true) return { ...step.value, messages };

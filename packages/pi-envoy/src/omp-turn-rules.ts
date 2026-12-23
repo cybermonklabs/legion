@@ -68,10 +68,10 @@ export function callEnd(raw: unknown): CallEnd | undefined {
 
 /** The call result the message `raw` gives; undefined for any message that is no call's result. */
 export function callResult(raw: unknown): CallResult | undefined {
-  const end = callEnd(raw);
-  if (end === undefined) return undefined;
-  const { details, toolName } = raw as { readonly details?: unknown; readonly toolName?: unknown };
-  return { ...end, details, toolName: text(toolName) ?? "" };
+  const message = fields(raw);
+  const end = callEnd(message);
+  if (end === undefined || message === undefined) return undefined;
+  return { ...end, details: message.details, toolName: text(message.toolName) ?? "" };
 }
 
 /** Whether `message` is the result of a `yield` that answers for the run, past which the release

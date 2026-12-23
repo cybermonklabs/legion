@@ -1,8 +1,7 @@
 diff --git a/packages/pi-shared/src/agent-stream-history.ts b/packages/pi-shared/src/agent-stream-history.ts
-index 6f05d84..c3fe9ab 100644
 --- a/packages/pi-shared/src/agent-stream-history.ts
 +++ b/packages/pi-shared/src/agent-stream-history.ts
-@@ -481,6 +481,12 @@
+@@ -462,6 +462,12 @@
      const projected = project(entry);
      const body = projected instanceof Promise ? await projected : projected;
      if (body === undefined) return undefined;
@@ -13,5 +12,5 @@ index 6f05d84..c3fe9ab 100644
 +      continue;
 +    }
      const { frame, bytes } = fitHistoryFrame(body);
-     // An unrepresentable identity cannot be shortened without changing the frame's key. Step
-     // past it, so a page cut never returns the same cursor and attempts this row forever.
+     if (bytes > MAX_HISTORY_FRAME_BYTES) {
+       kept.first = entry;
