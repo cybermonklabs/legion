@@ -103,6 +103,27 @@ test("an agent's reply after a pass answered the retry cannot-tell is stored ove
     throw new Error(`${formatOrder(order)} settled as ${result.key}`)
 })
 
+// Beside the mod, a Send handed over before a restart that the mod never answered may still be
+// written by the mod, which writes an Envoy event once. The broker's redelivery of the frame that
+// handed it over keeps that frame's event id, so the restarted process hands the Send over again,
+// and the mod's record of the event keeps it from running twice: one write and one receipt.
+// Control: a broker redelivery under a new event id, which gets the cannot-tell reply instead.
+test("beside the mod, the broker's redelivery of the frame that handed a Send over before a restart, which the mod never answered, hands it over again", async () => {
+  const variant = { kind: "plain", mode: "mod-prompt" } as const
+  const order = labelledOrder({ host: "claude", ...variant }, [
+    "frame@0.1",
+    "accept(0/accept/1)",
+    "answer(0/accept/1)",
+    "restart@0.1",
+  ])
+  const result = await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
+  expect(result.observed).toMatchObject({
+    written: 1,
+    replyPosts: 0,
+    dispatch: { writeReceipt: "written", stored: "none" },
+  })
+})
+
 for (const variant of CLAUDE_ORDER_VARIANTS) {
   test(`a Stop before any restarted frame withdraws the restored Send (${variant.kind}/${variant.mode})`, async () => {
     const order = labelledOrder({ host: "claude", ...variant }, [

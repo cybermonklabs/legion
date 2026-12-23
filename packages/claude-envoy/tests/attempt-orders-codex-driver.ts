@@ -574,9 +574,9 @@ export class CodexOrderDriver implements HostDriver {
     const before = JSON.stringify([this.dispatch.posts.length, saved])
     const relay = unacknowledgedAttempts(this.#frames, this.dispatch.attempts, process.generation)
     if (relay.acknowledged) this.#acknowledged = true
-    for (const attempt of relay.waiting) {
-      if (!this.#continuations.take(`frame#${attempt}`)) continue
-      enqueueRelayFrame(this.#frames, process, this.#body, attempt)
+    for (const frame of relay.waiting) {
+      if (!this.#continuations.take(`frame#${frame.attempt}`)) continue
+      enqueueRelayFrame(this.#frames, process, this.#body, frame.attempt, frame.eventId)
       await this.flush()
       if (this.#external() !== before) return true
     }

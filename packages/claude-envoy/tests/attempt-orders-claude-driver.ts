@@ -29,10 +29,12 @@
  *   - A restart. The process dies with every host gate it held: no held inbox line, prompt,
  *     command or notice of a dead process is ever answered, its fetch is dead, and its timers are
  *     held on the fake clock until the order ends. The new process reads the same state file.
- *   - The relay. Each frame is one `enqueue` under an Envoy event id of its own. A frame's ACK
+ *   - The relay. Each frame is one `enqueue`. A new delivery of an attempt, the initial frame, a
+ *     `redeliver` and the retry's, comes under an Envoy event id of its own; the broker's
+ *     redelivery of a frame keeps that frame's id, as a JetStream redelivery does. A frame's ACK
  *     (its enqueue settled) is held at the broker through the prefix; a dead process's ACKs never
- *     arrive. At settlement the live process's ACK arrives, or the broker sends a frame again
- *     where none was acknowledged.
+ *     arrive. At settlement the live process's ACK arrives, or the broker sends again the oldest
+ *     frame of an attempt that no ACK reached.
  *   - The person's retry and the agent's reply. The retry is a frame of the message's next
  *     attempt, an Aside (`personSend`), which Claude Code takes the way it takes a Send: the
  *     bridge's inbox line carries no mode (`INBOX_CAPABILITIES`, ../src/legion-inbox.ts), and
@@ -323,18 +325,21 @@ interface RelayProcess {
 }
 
 /** The relay hands `process`'s channel one frame of `attempt` of the person's Send with `body`,
- *  under an Envoy event id of its own, and `frames` records whether its ACK would reach the
- *  broker: the frame's enqueue settled (`acknowledged`), or failed or was left for a redelivery. */
+ *  under the Envoy event id `eventId`: a new one for a new delivery, and for the broker's
+ *  redelivery the id of the frame it sends again (`unacknowledgedAttempts`). `frames` records
+ *  whether its ACK would reach the broker: the frame's enqueue settled (`acknowledged`), or failed
+ *  or was left for a redelivery. */
 export function enqueueRelayFrame(
   frames: RelayFrame[],
   process: RelayProcess,
   body: string,
   attempt = 1,
+  eventId = `evt-attempt-${frames.length + 1}`,
 ): void {
   const frame: RelayFrame = {
     generation: process.generation,
     attempt,
-    eventId: `evt-attempt-${frames.length + 1}`,
+    eventId,
     outcome: "in flight",
   }
   frames.push(frame)
@@ -356,25 +361,34 @@ export function enqueueRelayFrame(
     )
 }
 
-/** The attempts of the message whose frames in `generation` no ACK has reached the broker for yet
- *  and none is in flight: the frames the broker sends again at settlement, one per attempt. */
+/** The frames the broker sends again at settlement, one for each attempt of the message whose
+ *  frames in `generation` no ACK has reached the broker for yet and none is in flight: the oldest
+ *  frame of that attempt no ACK reached, which the broker still holds, and where every frame of it
+ *  was acknowledged in an earlier process, its first. A redelivery keeps that frame's event id. */
 export function unacknowledgedAttempts(
   frames: readonly RelayFrame[],
   attempts: readonly number[],
   generation: number,
-): { readonly waiting: readonly number[]; readonly acknowledged: boolean } {
+): { readonly waiting: readonly RelayFrame[]; readonly acknowledged: boolean } {
   const live = frames.filter((frame) => frame.generation === generation)
   const acknowledged = attempts.every((attempt) =>
     live.some((frame) => frame.attempt === attempt && frame.outcome === "acknowledged"),
   )
-  const waiting = attempts.filter(
-    (attempt) =>
-      !live.some(
-        (frame) =>
-          frame.attempt === attempt &&
-          (frame.outcome === "acknowledged" || frame.outcome === "in flight"),
-      ),
-  )
+  const waiting = attempts
+    .filter(
+      (attempt) =>
+        !live.some(
+          (frame) =>
+            frame.attempt === attempt &&
+            (frame.outcome === "acknowledged" || frame.outcome === "in flight"),
+        ),
+    )
+    .map((attempt) => {
+      const ofAttempt = frames.filter((frame) => frame.attempt === attempt)
+      const again = ofAttempt.find((frame) => frame.outcome !== "acknowledged") ?? ofAttempt[0]
+      if (again === undefined) throw new Error(`the relay sent no frame of attempt ${attempt}`)
+      return again
+    })
   return { waiting, acknowledged }
 }
 
@@ -1005,9 +1019,9 @@ export class ClaudeOrderDriver implements HostDriver {
     const before = JSON.stringify([this.dispatch.posts.length, saved])
     const relay = unacknowledgedAttempts(this.#frames, this.dispatch.attempts, process.generation)
     if (relay.acknowledged) this.#acknowledged = true
-    for (const attempt of relay.waiting) {
-      if (!this.#continuations.take(`frame#${attempt}`)) continue
-      this.#enqueue(attempt)
+    for (const frame of relay.waiting) {
+      if (!this.#continuations.take(`frame#${frame.attempt}`)) continue
+      enqueueRelayFrame(this.#frames, process, this.#body, frame.attempt, frame.eventId)
       await this.flush()
       if (this.#external() !== before) return true
     }
