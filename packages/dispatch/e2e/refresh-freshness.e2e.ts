@@ -167,7 +167,7 @@ test("inbox: an issue closed while the Inbox read is in flight drops its ask fro
 
     // The Inbox read the new ask owes is composed with the ask and held; the close lands while it
     // is in flight.
-    const held = await holdNextRead(page, /\/api\/v2\/me\/inbox(?![^#]*shape=counts)(\?|$)/);
+    const held = await holdNextRead(page, /\/api\/v1\/inbox(\?|$)/);
     const ask = await createAsk(closing.key, { question: "An ask whose issue closes" }, bob);
     await held.arrived;
     const projectsRead = page.waitForRequest(
@@ -365,8 +365,7 @@ test("budget: a document in another project citing 25 documents reads no issue d
         { intervals: [50, 50, 100, 200, 500] }
       )
       .toBe(0);
-    // The Inbox number's read: the one Inbox read's counts, the only form an issue page sends.
-    expect(gets, "the page's opening reads").toContain("/api/v2/me/inbox");
+    expect(gets, "the page's opening reads").toContain("/api/v1/me/asks/waiting-count");
     gets.length = 0;
 
     // One document in another project whose one paragraph cites 25 documents.
@@ -383,7 +382,7 @@ test("budget: a document in another project citing 25 documents reads no issue d
     const unrelated = gets.filter(
       (path) =>
         path === `/api/v1/issues/${issue.key}` ||
-        path === "/api/v2/me/inbox" ||
+        path === "/api/v1/me/asks/waiting-count" ||
         /^\/api\/v1\/issues\/[^/]+\/(asks|comments|messages)$/.test(path)
     );
     expect(unrelated, "reads of what a citation in another project cannot change").toEqual([]);

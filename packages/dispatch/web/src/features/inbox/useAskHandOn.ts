@@ -2,7 +2,7 @@ import { type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react
 import { createContext, useContext, useMemo } from "react";
 
 import { askHandOnRequest, type WriteMethod } from "../../api/client";
-import { inboxAsksKeys, inboxKey, myAsksKey, myInboxKey, whoAmIQuery } from "../../api/queries";
+import { inboxQuery, myAsksKey, whoAmIQuery } from "../../api/queries";
 import type { Ask, InboxRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
 import type { KeptNote } from "../writes/KeptWriteNotice";
@@ -109,14 +109,12 @@ const HAND_ON_METHOD: WriteMethod = "PUT";
 function handOnWrite(
   queryClient: QueryClient
 ): KeyedWriteOptions<unknown, HandOnPress, [QueryKey, InboxRow[] | undefined][]> {
+  const inboxKey = inboxQuery().queryKey;
   // The card says why its hand-on was refused, where the reader pressed it. A read of the Inbox
   // asked while the hand-on is out waits until Dispatch has taken it (its answer or the ask's
   // `ask.asked_of` event): Dispatch can answer it before, with the person from before the press.
   return {
-    holds: (press) => ({
-      endsOn: askWritten(press.ask.id, ["ask.asked_of"]),
-      keys: inboxAsksKeys(queryClient),
-    }),
+    holds: (press) => ({ endsOn: askWritten(press.ask.id, ["ask.asked_of"]), keys: [inboxKey] }),
     inline: true,
     label: ({ askedOf }) => `Ask handed to ${askedOf}`,
     made: HAND_ON_STOPPED_WORDS.made,
@@ -163,7 +161,6 @@ function handOnWrite(
       // The ask counts hold no row the press could patch, so the reader's Inbox number moves on
       // this read as well as on the `ask.asked_of` event's.
       void queryClient.invalidateQueries({ queryKey: myAsksKey });
-      void queryClient.invalidateQueries({ queryKey: myInboxKey });
     },
     request: (press) => askHandOnRequest(press.ask.id, press.askedOf),
     subject: (press) => handOnSubject(press.ask.id),

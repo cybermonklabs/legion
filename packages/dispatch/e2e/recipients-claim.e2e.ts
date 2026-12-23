@@ -15,7 +15,6 @@ import {
 } from "./api";
 import { openAskRecipients } from "./ask-card";
 import { inboxRow } from "./inbox-pane";
-import { inboxAnswerAsks, inboxRead, withInboxAnswerAsks } from "./pick-writes";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -262,10 +261,11 @@ test("unfollowing a follower while a role route's holder is unknown says the rou
     const body = (await response.json()) as Record<string, unknown>;
     await route.fulfill({ json: { ...body, ...unknownReach }, response });
   });
-  await page.route(inboxRead, async (route) => {
+  await page.route("**/api/v1/inbox*", async (route) => {
     const response = await route.fetch();
+    const rows = (await response.json()) as { id: string; thread: Record<string, unknown> }[];
     await route.fulfill({
-      json: withInboxAnswerAsks(await response.json(), (row) =>
+      json: rows.map((row) =>
         row.id === ask.id ? { ...row, thread: { ...row.thread, ...unknownReach } } : row
       ),
       response,
@@ -408,12 +408,12 @@ test("a claim that lands while the Inbox is loading reaches the card that mounts
   const releaseFirst = Promise.withResolvers<void>();
   let staleClaimant: unknown;
   let inboxRequests = 0;
-  await page.route(inboxRead, async (route) => {
+  await page.route("**/api/v1/inbox*", async (route) => {
     inboxRequests += 1;
     if (inboxRequests === 1) {
       const response = await route.fetch();
-      staleClaimant = inboxAnswerAsks(await response.json()).find((row) => row.id === ask.id)
-        ?.thread.claimant;
+      const rows = (await response.json()) as { id: string; thread: { claimant: unknown } }[];
+      staleClaimant = rows.find((row) => row.id === ask.id)?.thread.claimant;
       firstFetched.resolve();
       await releaseFirst.promise;
       await route.fulfill({ response });

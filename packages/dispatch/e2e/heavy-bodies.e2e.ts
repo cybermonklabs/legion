@@ -371,8 +371,7 @@ test("the Inbox's ask card draws a reply of 8,000 list items without holding the
         await page.goto("/");
         await expect(card).toBeVisible();
       },
-      // The one Inbox read in its list form, never its counts alone.
-      reset: /\/api\/v2\/me\/inbox(?![^#]*shape=counts)(\?.*)?$/,
+      reset: /\/api\/v1\/inbox(\?.*)?$/,
     });
     await expectSettled(card);
     record(measured);

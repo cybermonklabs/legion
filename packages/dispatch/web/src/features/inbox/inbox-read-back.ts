@@ -1,6 +1,6 @@
 import { partialMatchKey, type QueryClient } from "@tanstack/react-query";
 
-import { inboxKey, inboxThreadsKey, myRepliesKey } from "../../api/queries";
+import { inboxQuery, inboxThreadsKey, myRepliesKey } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 
 export const INBOX_NOT_REFRESHED = "The Inbox has not refreshed.";
@@ -14,5 +14,5 @@ export async function readInboxAfterSend(client: QueryClient, refreshAsks = true
   });
   const threads = invalidateWaitingForPaused(client, inboxThreadsKey);
   if (!refreshAsks) return threads;
-  await Promise.all([invalidateWaitingForPaused(client, inboxKey), threads]);
+  await Promise.all([invalidateWaitingForPaused(client, inboxQuery().queryKey), threads]);
 }

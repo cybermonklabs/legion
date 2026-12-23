@@ -43,6 +43,7 @@ import { liveViewsSignedIn, liveViewsSignedOut } from "./features/agent-view/liv
 import { MountedLiveViews } from "./features/agent-view/MountedLiveViews";
 import { clampColumnWidth, DEFAULT_COLUMN_WIDTH } from "./features/agent-view/workspace-width";
 import { legacyPinnedIds, useAgentPinWrite } from "./features/agents/pins";
+import { totalUnreadReplies, unreadRepliesLabel } from "./features/agents/unread";
 import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversation/unsent-drafts";
 import { TextAskBlockCard } from "./features/doc/AskBlockCard";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
@@ -553,6 +554,23 @@ function CompactInboxBadge({ onInboxPage }: { onInboxPage: boolean }): ReactNode
   );
 }
 
+/** The compact top bar's link to the Agents page while replies of agents wait unread, with their
+ *  count, and nothing while none does. It reads the total itself, so an answer of the agent states
+ *  draws it again only when the total moves, and never the shell. */
+function CompactUnreadReplies(): ReactNode {
+  const unread =
+    useQuery({ ...userAgentStateQuery(), refetchOnMount: false, select: totalUnreadReplies })
+      .data ?? 0;
+  return unread === 0 ? null : (
+    <Link
+      className={`whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}`}
+      to="/agents"
+    >
+      {unreadRepliesLabel(unread)}
+    </Link>
+  );
+}
+
 /** The issue frame's icon rail, with the Inbox number it reads itself, so an answer of the
  *  number's reads draws the rail again and not the shell. */
 function ShellIconRail(props: Omit<ComponentProps<typeof IconRail>, "inboxCount">): ReactNode {
@@ -561,9 +579,9 @@ function ShellIconRail(props: Omit<ComponentProps<typeof IconRail>, "inboxCount"
 
 /** The reads the shell holds on every page, whatever the page draws: the Inbox number's, which it
  *  fetches and whose credential list it polls, and the reader's agent states. It draws nothing:
- *  each element that shows one of them reads it itself (`CompactInboxBadge`, `ShellIconRail`,
- *  the sidebar), because a read in `AppShell` draws the shell again at each answer, and with it
- *  the whole page. */
+ *  each element that shows one of them reads it itself (`CompactInboxBadge`,
+ *  `CompactUnreadReplies`, `ShellIconRail`, the sidebar), because a read in `AppShell` draws the
+ *  shell again at each answer, and with it the whole page. */
 function ShellReads(): null {
   useInboxCountReads();
   useQuery({ ...userAgentStateQuery(), notifyOnChangeProps: [] });
@@ -1163,6 +1181,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
                     <CompactInboxBadge onInboxPage={false} />
                   </>
                 )}
+                <CompactUnreadReplies />
               </span>
             </div>
             <div className="flex shrink-0 items-center">

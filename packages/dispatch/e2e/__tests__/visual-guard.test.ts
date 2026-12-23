@@ -305,11 +305,6 @@ test("a read's route is the table's most specific, a literal segment over a wild
   expect(routeOf("/api/v1/issues/resolve")).toBe("/api/v1/issues/resolve");
   expect(routeOf("/api/v1/issues/CORE-1")).toBe("/api/v1/issues/{key}");
   expect(routeOf("/api/v1/issuesX")).toBeUndefined();
-  // The /api/v2 routes are the table's too: the v2 document's GET routes, which the same Go tests
-  // hold to the route table.
-  expect(routeOf("/api/v2/me/inbox")).toBe("/api/v2/me/inbox");
-  expect(routeOf("/api/v2/issues/CORE-1/references")).toBe("/api/v2/issues/{key}/references");
-  expect(routeOf("/api/v2/me/inboxX")).toBeUndefined();
 });
 
 test("a read is listed only where the list names the route the table serves it by", () => {
@@ -323,8 +318,6 @@ test("a read is listed only where the list names the route the table serves it b
       ])
     )
   ).toEqual([]);
-  // The Inbox's one read, by its path, as the guard records a read (its counts form too).
-  expect(unlistedShotReads(new Set(["/api/v2/me/inbox"]))).toEqual([]);
   // A sign-in read the list names.
   expect(unlistedShotReads(new Set(["/auth/whoami"]))).toEqual([]);
   // A route the list does not name, though a listed wildcard would match its path, a path no

@@ -13,9 +13,9 @@
  *
  * A load fails on either of two rules. An element that has painted is removed while the page
  * draws another element of the same tag with the same text (`redrawsOf`). Or the page paints its
- * empty state and then a row (`emptyThenRow`). Every second load holds the Inbox's read (the one
- * Inbox read, asks and threads together) `HOLD_MS` before it lets it go, and fails if no Inbox
- * read reached the hold. Nothing writes while the loads run, so no row's data changes under them.
+ * empty state and then a row (`emptyThenRow`). Every second load holds the Inbox's thread read
+ * `HOLD_MS` before it lets it go, and fails if no thread read reached the hold. Nothing writes
+ * while the loads run, so no row's data changes under them.
  *
  * It is a measurement, not a row of the browser lane: twenty loads of eight views, eight seconds
  * each, are about twenty minutes. So it runs only when `DISPATCH_E2E_COLD_LOADS` names how many
@@ -36,7 +36,6 @@ import { setLiveSessions } from "./agents";
 import { createAsk, createIssue, createProject, getInbox, requestApproval } from "./api";
 import { decisionBlock } from "./inbox-reading-pane";
 import { asSession, seedAgentThread, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
-import { inboxRead } from "./pick-writes";
 import { type BrowserContext, expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -58,9 +57,9 @@ const LOADS = coldLoadCount();
 const CLONE = process.env.DISPATCH_E2E_COLD_LOAD_CLONE === "1";
 /** How long each load is recorded for, from the navigation's start. */
 const RECORD_MS = 8_000;
-/** How long every second load holds the Inbox's read before it lets it go: the order a slow
- *  server gives, where the list answers after the shell's other reads. The page starts it only
- *  once the sign-in read has answered (`Inbox.tsx`, `useInboxThreadRows.ts`). */
+/** How long every second load holds the Inbox's thread read before it lets it go: the order a
+ *  slow server gives, where the thread read answers after the asks read. The page starts the
+ *  thread read only once the sign-in read has answered (`useInboxThreadRows.ts`). */
 const HOLD_MS = 200;
 /** The reading column stands beside the list from 1280 px: the expert's desktop. */
 const VIEWPORT = { height: 950, width: 1440 };
@@ -406,8 +405,8 @@ async function seedEveryType(): Promise<void> {
 }
 
 /** One cold load: a new context with the HTTP cache off, recorded for `RECORD_MS`. A held load
- *  (`hold`) holds each of the Inbox's reads `HOLD_MS` before it lets it go, and `held` counts the
- *  reads it held. */
+ *  (`hold`) holds each of the Inbox's thread reads `HOLD_MS` before it lets it go, and `held`
+ *  counts the thread reads it held. */
 async function coldLoad(
   context: BrowserContext,
   path: string,
@@ -419,14 +418,17 @@ async function coldLoad(
   await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
   let held = 0;
   if (hold) {
-    // The Inbox's own read, the one Inbox read in its list form (`readMyInbox`).
-    await page.route(inboxRead, async (route) => {
-      held += 1;
-      // The hold is the measured condition: the Inbox read answers `HOLD_MS` late, as a slow
-      // server answers it.
-      await page.waitForTimeout(HOLD_MS);
-      await route.continue();
-    });
+    // The Inbox's own thread read (`inboxThreadsQuery`).
+    await page.route(
+      (url) => url.pathname === "/api/v1/me/replies" && url.searchParams.get("state") === "inbox",
+      async (route) => {
+        held += 1;
+        // The hold is the measured condition: the thread read answers `HOLD_MS` late, after the
+        // asks read, as a slow server answers it.
+        await page.waitForTimeout(HOLD_MS);
+        await route.continue();
+      }
+    );
   }
   const started = Date.now();
   await page.goto(path, { waitUntil: "commit" });
@@ -479,7 +481,7 @@ for (const view of VIEWS) {
         if (landed.pathname !== "/" || landed.searchParams.get("type") !== view.query) {
           failures.push(`load ${load}: landed on ${address}`);
         }
-        if (hold && held === 0) failures.push(`load ${load}: held no Inbox read`);
+        if (hold && held === 0) failures.push(`load ${load}: held no thread read`);
         if (painted.length === 0) failures.push(`load ${load}: painted no row`);
         const allowed: readonly (string | null)[] | undefined = view.types;
         if (allowed !== undefined && types.some((type) => !allowed.includes(type))) {

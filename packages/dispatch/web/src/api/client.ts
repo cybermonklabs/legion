@@ -30,7 +30,6 @@ import {
 } from "@legion/contracts/dispatch-api-constants";
 import {
   DISPATCH_AGENT_HISTORY_PROBE_HEADER,
-  DISPATCH_AS_OF_HEADER,
   DISPATCH_ASKS_HEADER,
   type DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
   type DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
@@ -41,7 +40,7 @@ import {
   DISPATCH_WEB_BUILD_HEADER,
   readGitHubSnippetMetadata,
 } from "@legion/contracts/dispatch-api-limits";
-import type { CommentBodyInput, CommentBodyV2, MeInbox } from "@legion/contracts/dispatch-api-v2";
+import type { CommentBodyInput, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
 
 import {
   type BrowserRequestTiming,
@@ -1344,12 +1343,6 @@ function statesOfList(
     });
 }
 
-/** One answer of the one Inbox read (`getMyInbox`): its body, and the time it was read at, which
- *  bounds a write over what it listed (Mark all read, a Select-all dismiss). */
-export interface MyInboxRead {
-  readonly answer: MeInbox;
-  readonly asOf: string;
-}
 export class DispatchApiClient {
   /** `upload` is the transport of a multipart form; left out, it goes by `fetchImpl`, which
    *  reports no upload progress, so an upload's deadline then runs from its send. `wait` is how
@@ -2047,44 +2040,16 @@ export class DispatchApiClient {
     return this.read("/api/v1/priorities/{id}/history", { id });
   }
 
-  /** `GET /api/v1/inbox`: every open ask the caller's Inbox lists, unpaged. No page reads it: the
-   *  Inbox reads `getMyInbox`. The unit suite answers the one read from it (`__tests__/network.ts`)
-   *  until the route is deleted (INFRA-1152's task E). */
+  /** `GET /api/v1/inbox`: every open ask the caller's Inbox lists, unpaged. The Inbox page and its
+   *  drawer read it (`inboxQuery`) and no other surface does: a count reads the count reads
+   *  below. */
   getInbox() {
     return this.read("/api/v1/inbox", {});
   }
 
-  /** `GET /api/v2/me/inbox`: the one Inbox read - the asks waiting on `waiting_on` (`me`, the
-   *  default, one person's email or login, or `anyone`) with each ask's thread, every thread and
-   *  agent conversation in the caller's Inbox, and the counts the Inbox number adds up
-   *  (`counts.needs_you`). `shape: "counts"` answers the counts alone. The time the answer was
-   *  read at comes in the `Dispatch-As-Of` header, which the server sends on every answer, so an
-   *  unchanged re-read keeps its ETag and is answered 304; an answer without it fails the read
-   *  rather than take the browser's clock as that time. The Inbox page, its drawer and the Inbox
-   *  number read it, and nothing else does. */
-  getMyInbox(
-    query: { readonly waiting_on?: string; readonly shape?: "counts" | "list" } = {}
-  ): Promise<MyInboxRead> {
-    return this.exchange(
-      routeUrl("/api/v2/me/inbox", {}, query),
-      {},
-      undefined,
-      async (response) => {
-        const asOf = response.headers.get(DISPATCH_AS_OF_HEADER);
-        if (asOf === null) {
-          throw new Error(
-            `GET /api/v2/me/inbox answered without its ${DISPATCH_AS_OF_HEADER} header`
-          );
-        }
-        return { answer: (await response.json()) as MeInbox, asOf };
-      }
-    );
-  }
-
   /** `GET /api/v1/me/asks/waiting-count`: how many open asks wait on the caller, by the rule
-   *  `waitingOnYou` applies to the Inbox's rows, and no ask row. No page reads it: the Inbox number
-   *  reads `getMyInbox`'s counts. The unit suite answers those counts from it
-   *  (`__tests__/network.ts`) until the route is deleted (INFRA-1152's task E). */
+   *  `waitingOnYou` applies to the Inbox's rows, and no ask row: the asks part of the Inbox
+   *  number (`useInboxCount`). Needs the `person` scope, like the Inbox itself. */
   getAsksWaitingCount() {
     return this.read("/api/v1/me/asks/waiting-count", {});
   }

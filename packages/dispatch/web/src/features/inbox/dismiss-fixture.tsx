@@ -14,7 +14,7 @@ import {
   inboxQuery,
   inboxThreadsQuery,
   myAnswersQuery,
-  myInboxCountQuery,
+  myRepliesCountQuery,
   whoAmIQuery,
 } from "../../api/queries";
 import type {
@@ -64,12 +64,7 @@ export function seedInbox(
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   client.setQueryData(inboxQuery().queryKey, [...asks]);
   client.setQueryData(inboxThreadsQuery().queryKey, threadsRead(rows));
-  client.setQueryData(myInboxCountQuery().queryKey, {
-    asks_waiting: 0,
-    by_type: {},
-    needs_you: rows.length,
-    threads_unread: rows.length,
-  });
+  client.setQueryData(myRepliesCountQuery().queryKey, rows.length);
   client.setQueryData(myAnswersQuery().queryKey, { pageParams: [0], pages: [answers] });
   return client;
 }
