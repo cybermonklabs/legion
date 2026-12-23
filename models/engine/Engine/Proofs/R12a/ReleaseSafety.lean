@@ -23,7 +23,7 @@ private theorem releaseMove {s t : RuleRunner.State} {p label e}
     | contradiction
     | cases ‹AdmissionControls.DispatchObservation _ _ _› <;> contradiction
   case gap =>
-    cases ‹GapControls.Step _ _ _ _ _› <;> simp [RuleRunner.Event.capturedFleet] at seen
+    cases ‹GapControls.Step _ _ _ _ _› <;> simp at seen
     subst e
     assumption
   case parent =>
@@ -35,9 +35,12 @@ private theorem releaseMove {s t : RuleRunner.State} {p label e}
     subst e
     exact relevant.elim
   case dutyInput =>
-    cases ‹NativeDuties.Duty› <;> simp_all [ReleaseAct]
+    cases ‹NativeDuties.Duty› <;> simp at seen
+    subst e
+    exact relevant.elim
   case duties =>
-    cases ‹NativeDuties.Event› <;> simp_all [NativeDuties.Event.timedEvent, ReleaseAct]
+    cases ‹NativeDuties.Event› <;> simp [NativeDuties.Event.timedEvent] at seen <;>
+      subst e <;> exact relevant.elim
   case eligibility =>
     subst e
     exact relevant.elim

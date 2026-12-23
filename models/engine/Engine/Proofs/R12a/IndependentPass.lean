@@ -3,6 +3,7 @@ import Engine.Contracts
 namespace Engine.V7.Contracts.Proofs.R12a
 
 open Engine.V6
+open TimedFleet
 open NativeFinalization (DeliveryKey TaskKey)
 
 private theorem implementerStays {s t : NativeFinalization.State} {before after p event}
@@ -88,7 +89,8 @@ private theorem sealedImplementers (r : Runner Original) {key check n m} (bound 
     by_cases prior : n ≤ k
     · obtain ⟨standing, fixed⟩ := ih prior
       rcases originalFinalizationEdge r k with ⟨_, _, step⟩ | same
-      · exact ⟨step.approvalPreserved standing, (step.approvedImplementersFixed key check standing task).trans fixed⟩
+      · exact ⟨step.approvalPreserved key check standing,
+          (step.approvedImplementersFixed key check standing task).trans fixed⟩
       · simpa only [same] using And.intro standing fixed
     · have same : n = k + 1 := by omega
       subst n

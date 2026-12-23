@@ -35,11 +35,21 @@ private theorem quietReceipt {before after : TimedFleet.State} {event} (quiet : 
 
 private theorem quietDrain {before after : TimedFleet.State} {event} (quiet : Quiet event)
     (d : NativeDrain.State) : d.afterFleet before event after = d := by
-  cases d
+  have effects (i : IssueId) :
+      (fun a => (NativeDrain.captureQueue d before after event i a).orElse fun _ => (d.rows i).effects a) =
+      (d.rows i).effects := by
+    funext a
+    simp [quietQueue quiet]
+  have receipts (i : IssueId) :
+      (fun a => if NativeDrain.captureCommit before after event i a then
+        ((d.rows i).effects a).map OpaqueModeDrain.Effect.epoch else (d.rows i).receipts a) =
+      (d.rows i).receipts := by
+    funext a
+    simp [quietReceipt quiet]
   unfold NativeDrain.State.afterFleet
   congr 1
   funext i
-  congr 1 <;> funext address <;> simp [quietQueue quiet, quietReceipt quiet]
+  rw [effects i, receipts i]
 
 private theorem snapshotMove {rules : Rules} {release nextRelease who nextWho ends now nextNow e}
     (quiet : Quiet e)
@@ -53,7 +63,8 @@ private theorem snapshotMove {rules : Rules} {release nextRelease who nextWho en
   have permits : rules.permitsDrainFleet s e t.fleet :=
     NativeDrain.State.permitsUntracked (fun _ => rfl) (fun _ _ => rfl) (quietQueue quiet _)
       (fun _ _ impossible => by cases impossible)
-  have actual : RuleRunner.Step rules s .daemon (.fleet e) { s with fleet := t.fleet,
+  have actual : RuleRunner.Step rules s .daemon (.fleet e) {
+      s with fleet := t.fleet
       native := s.native.captureFleet s.fleet e t.fleet } :=
     .fleet _ move (by simp [RuleRunner.State.keepsMode, s, snapshot]) rfl
       (by cases quiet <;> trivial)
@@ -123,11 +134,17 @@ private def staleRun (bad : Bool) : Runner (selectedRules bad) where
   sender _ := {}
   senderEvent _ := none
   valid n := by
-    simp only [Nat.not_lt_zero, if_false]
-    exact ⟨staleStep bad n, rfl, Or.inr (Or.inl trivial)⟩
+    have empty : (staleState bad n).native.pendingInput = none := by
+      rcases n with _ | (_ | (_ | (_ | (_ | (_ | (_ | (_ | n))))))) <;> cases bad <;> rfl
+    simp only [Nat.not_lt_zero, ite_false]
+    exact ⟨staleStep bad n, rfl, Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, empty]))⟩
 
 private theorem staleBoot (bad : Bool) : Boots (staleRun bad) := by
-  exact ⟨⟨_, _, _, rfl⟩, ⟨_, rfl⟩, fun _ h => by cases h, fun _ h => by cases h, rfl, rfl⟩
+  refine ⟨⟨_, _, _, rfl⟩, ⟨.a2, rfl⟩, ?_, ?_, rfl, rfl⟩
+  · intro cursor missing
+    cases missing
+  · intro cursor missing
+    cases missing
 
 /-- Begin and finish episode 1, begin episode 2, then replay the old end.
 Both runners saw the exact same raw replay. Only the selected mutant reopens. -/
