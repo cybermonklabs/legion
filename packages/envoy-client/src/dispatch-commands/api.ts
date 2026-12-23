@@ -142,6 +142,7 @@ export const WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v1/markdown/round-trip", commands: ["artifact"] },
   { method: "POST", pattern: "/api/v1/markdown/file-round-trip", commands: ["artifact"] },
   { method: "POST", pattern: "/api/v1/projects", commands: ["project"] },
+  { method: "PATCH", pattern: "/api/v2/projects/{key}", commands: ["project-update"] },
   {
     method: "PUT",
     pattern: "/api/v1/projects/{key}/proven-sessions",

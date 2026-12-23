@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   type DispatchToolSpec,
   dispatchToolSchema,
@@ -7,6 +10,7 @@ import {
 } from "@legion/contracts";
 import { z } from "zod";
 import { fakeDispatchFetch } from "../../test/fake-dispatch";
+import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
 import {
   COMMANDS_OUTSIDE_THE_SPECS,
@@ -25,6 +29,7 @@ import { executeDispatchTool } from "../dispatch-execute";
 import { NotUtf8Error } from "../dispatch-file-text";
 import {
   architectureSource,
+  issueBody,
   projectBody,
   specSourceBody,
 } from "./dispatch-command-surface-responses";
@@ -1448,10 +1453,66 @@ function run(tool: string, args: Record<string, unknown>, answer: () => Response
     exec: async (file, argv) => {
       throw new Error(`unexpected command: ${file} ${argv.join(" ")}`);
     },
-    fetchImpl: dispatch.fetchImpl,
+    fetchImpl: keyedLayer(dispatch.fetchImpl) as typeof fetch,
   });
   return { result, requests: dispatch.calls };
 }
+
+test("work close retries the exact request after Dispatch commits but loses the answer", async () => {
+  const state = mkdtempSync(join(tmpdir(), "dispatch-close-"));
+  const work = "/api/v2/issues/CORE-1/work-record";
+  let revision = 4;
+  let firstBody: string | undefined;
+  const dispatch = fakeDispatchFetch({
+    handler: (call) => {
+      switch (`${call.method} ${call.url.pathname}`) {
+        case `GET ${work}`:
+          return Response.json({
+            run_epoch: 1,
+            mode_epoch: 1,
+            authority_epoch: 1,
+            record_revision: revision,
+          });
+        case "GET /api/v1/issues/CORE-1":
+          return Response.json({ ...issueBody("CORE-1"), last_seq: revision });
+        case `POST ${work}/decisions`: {
+          if (firstBody === undefined) {
+            firstBody = call.body;
+            revision++;
+            return Response.json({ error: "Bad gateway" }, { status: 502 });
+          }
+          expect(call.body).toBe(firstBody);
+          const { request_id } = JSON.parse(call.body);
+          return Response.json({ request_id, answer: "accepted", current_revision: revision });
+        }
+        default:
+          throw new Error(`unexpected ${call.method} ${call.url.pathname}`);
+      }
+    },
+  });
+  const invoke = (args: Record<string, unknown>) =>
+    executeDispatchTool({
+      tool: "dispatch_work_close",
+      args,
+      cwd: "/workspace",
+      host: "omp",
+      sessionId: "session-1",
+      config,
+      env: { DISPATCH_STATE_DIR: state },
+      fetchImpl: dispatch.fetchImpl,
+    });
+  const args = { issue: "CORE-1", result: "verified" };
+  try {
+    const error: unknown = await invoke(args).catch((err: unknown) => err);
+    expect(firstBody).toBeDefined();
+    const id = JSON.parse(firstBody ?? "{}").request_id as string;
+    expect(String(error)).toContain(`--request-id ${id}`);
+    expect((await invoke({ ...args, request_id: id })).text).toContain(id);
+    expect(dispatch.calls.map((call) => call.method)).toEqual(["GET", "GET", "POST", "POST"]);
+  } finally {
+    rmSync(state, { recursive: true });
+  }
+});
 
 // `dispatch project-update` turns a project's proven-sessions setting on with a PUT and off with a
 // DELETE of `/api/v1/projects/{key}/proven-sessions`, and prints the setting as Dispatch answered

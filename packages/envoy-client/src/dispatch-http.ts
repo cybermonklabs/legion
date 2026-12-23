@@ -2823,12 +2823,12 @@ export class DispatchClient {
   }
 
   async updateProjectDefaultMode(project: string, mode: "a1" | "a2", provenSessions?: boolean) {
-    const answer = await this.sendRoute(
-      "PATCH",
-      `/api/v2/projects/${encodeURIComponent(project)}`,
-      JSON.stringify({ default_mode: mode, proven_sessions: provenSessions })
-    );
-    return WRITE_ROWS.updateProjectDefaultMode.parse("payload" in answer ? answer.payload : null);
+    return this.#write<
+      Pick<Project, "key" | "name" | "proven_sessions"> & { default_mode: "a1" | "a2" }
+    >("PATCH", ["api", "v2", "projects", project], WRITE_ROWS.updateProjectDefaultMode, {
+      default_mode: mode,
+      proven_sessions: provenSessions,
+    });
   }
 
   /** `GET /api/v1/projects/{key}/architecture-sources`: the project's architecture sources, one

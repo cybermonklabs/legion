@@ -1,6 +1,8 @@
-import { resolve } from "node:path";
+import { linkSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { readFileText } from "../dispatch-file-text";
 import type { RouteAnswer } from "../dispatch-http";
+import { sessionStateRoot, writeAtomically } from "../dispatch-session-directory";
 import { type CommandContext, type DispatchToolResult, optionalString, stringArg } from "./context";
 import { refusalWithCode } from "./failures";
 
@@ -53,7 +55,7 @@ export function workReportCommand(context: CommandContext): Promise<DispatchTool
   return sendWorkFile(context, "POST", "reports");
 }
 
-export async function workCloseCommand(context: CommandContext): Promise<DispatchToolResult> {
+async function newCloseBody(context: CommandContext, requestID: string): Promise<string> {
   const path = workPath(context);
   const issue = stringArg(context.args, "issue");
   const answer = await context.client.readRoute(path);
@@ -67,7 +69,7 @@ export async function workCloseCommand(context: CommandContext): Promise<Dispatc
   const issueRow = await context.client.getIssue(issue);
   const reason = optionalString(context.args, "reason");
   const body = {
-    request_id: crypto.randomUUID(),
+    request_id: requestID,
     run_epoch,
     mode_epoch,
     authority_epoch,
@@ -85,13 +87,61 @@ export async function workCloseCommand(context: CommandContext): Promise<Dispatc
       },
     ],
   };
+  return JSON.stringify(body);
+}
+
+// Dispatch checks the original body as well as the ID. Save the exact bytes before sending,
+// since rereading the revisions after a committed close would create a different request.
+export async function workCloseCommand(context: CommandContext): Promise<DispatchToolResult> {
+  const requestID = (
+    optionalString(context.args, "request_id") ?? crypto.randomUUID()
+  ).toLowerCase();
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(requestID)) {
+    throw new Error("dispatch work close: --request-id must be a UUID.");
+  }
+  const path = workPath(context);
+  const command = JSON.stringify([
+    context.input.config.url,
+    path,
+    context.args.result,
+    context.args.child ?? context.args.issue,
+    context.args.reason,
+  ]);
+  const directory = join(sessionStateRoot(context.input.env ?? process.env), "work-close");
+  const file = join(directory, `${requestID}.json`);
+  let saved: { command: string; body: string };
+  try {
+    saved = JSON.parse(readFileSync(file, "utf8"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    const body = await newCloseBody(context, requestID);
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    const temp = `${file}.${crypto.randomUUID()}.new`;
+    writeAtomically(temp, JSON.stringify({ command, body }));
+    try {
+      linkSync(temp, file);
+    } catch (conflict) {
+      if ((conflict as NodeJS.ErrnoException).code !== "EEXIST") throw conflict;
+    } finally {
+      rmSync(temp);
+    }
+    saved = JSON.parse(readFileSync(file, "utf8"));
+  }
+  if (saved.command !== command || typeof saved.body !== "string") {
+    throw new Error(`dispatch work close: --request-id ${requestID} belongs to another request.`);
+  }
   try {
     return jsonAnswer(
-      await context.client.sendRoute("POST", `${path}/decisions`, JSON.stringify(body), {
+      await context.client.sendRoute("POST", `${path}/decisions`, saved.body, {
         engineAnswer: true,
       })
     );
   } catch (error) {
-    throw refusalWithCode(error);
+    const advice = `retry this close with --request-id ${requestID}`;
+    const refused = refusalWithCode(error, advice);
+    if (refused !== error) throw refused;
+    throw new Error(`${error instanceof Error ? error.message : String(error)}; ${advice}`, {
+      cause: error,
+    });
   }
 }

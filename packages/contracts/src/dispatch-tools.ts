@@ -3964,6 +3964,10 @@ export const dispatchToolSpecs = [
         .describe("Child issue to close, if different from the architect's issue.")
         .optional(),
       reason: z.string().describe("Reason for cancellation.").optional(),
+      request_id: z
+        .string()
+        .describe("Request ID printed by an earlier close. Reuses that request.")
+        .optional(),
     }),
     strict: true,
   },

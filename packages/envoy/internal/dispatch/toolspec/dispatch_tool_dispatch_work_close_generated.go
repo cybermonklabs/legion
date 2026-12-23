@@ -15,6 +15,7 @@ var tool_dispatch_work_close = dispatchToolEntry{
 			{Name: "result", Kind: ToolFieldEnum, Required: true, Description: "The close result.", Values: []string{"verified", "cancelled"}},
 			{Name: "child", Kind: ToolFieldString, Description: "Child issue to close, if different from the architect's issue."},
 			{Name: "reason", Kind: ToolFieldString, Description: "Reason for cancellation."},
+			{Name: "request_id", Kind: ToolFieldString, Description: "Request ID printed by an earlier close. Reuses that request."},
 		},
 		Example: json.RawMessage("{\"issue\":\"CORE-1\",\"result\":\"verified\"}"),
 	},
