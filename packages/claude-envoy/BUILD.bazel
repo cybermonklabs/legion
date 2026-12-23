@@ -56,6 +56,7 @@ _PRELOADS = [
     "tests/no-outside-services-preload.ts",
     "tests/no-transpiler-cache-preload.ts",
     "tests/transpiler-cache.ts",
+    "//packages/cipher-client:srcs",
     "//packages/contracts:srcs",
 ]
 
