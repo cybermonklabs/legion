@@ -879,30 +879,36 @@ func TestCloseRechecksResultChangedWhileReadingGitHub(t *testing.T) {
 
 func TestACloseWhoseInputsChangeOnEveryAttemptAnswers503(t *testing.T) {
 	t.Parallel()
-	var settlement closeCheckBeforeSettlementDocs
-	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documents := docs.New(docs.Deps{Store: database, Settle: time.Hour})
-		shutDownAtEnd(t, documents)
-		settlement.API = documents
-		return &settlement
-	})
+	handler, database, served, fake := readThroughGitHub(t, closeCheckRepo)
+	settlement := &closeCheckBeforeSettlementDocs{API: served.deps.Docs}
+	served.deps.Docs = settlement
 	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Replayed close with moving inputs").Key
 	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary))
-	head := closeCheckStoredMerge(t, database, issue)
-	closeCheckResult(t, handler, issue, "k1", "pass", head)
+	closeCheckStoredMerge(t, database, issue)
+	closeCheckResult(t, handler, issue, "k1", "pass", headCommit)
+	fake.answers(openPullAt(91, issue))
+	forgetCommitPullReads(t, served)
 	attempts := 0
 	settlement.before = func(key string) {
 		if key == issue {
 			attempts++
-			closeCheckResult(t, handler, issue, "k1", "pass", head)
+			closeCheckResult(t, handler, issue, "k1", "pass", headCommit)
 		}
 	}
-	answer := closeCheckPatch(t, handler, issue, "done")
+	close := keyedSend(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"})
+	const key = "retry-close-after-changing-checks"
+	answer := close(key)
 	closeCheckRefusal(t, answer, http.StatusServiceUnavailable, "ISSUE_CHECKS_CHANGED", "Retry the close")
 	if attempts != 3 {
 		t.Errorf("close started %d attempts with changing inputs, want three", attempts)
 	}
 	closeCheckStatus(t, database, issue, "triage", false)
+	if got := countRows(t, database, `select count(*) from pull_request_heads where repo = $1 and number = 91 and issue_key = $2`, closeCheckRepo, issue); got != 1 {
+		t.Fatalf("refused close stored %d discovered heads, want one", got)
+	}
+	settlement.before = func(string) {}
+	requireTaken(t, "retry after the checks stop changing", close(key), http.StatusOK)
+	closeCheckStatus(t, database, issue, "done", true)
 }
 
 func TestAStatusChangeDryRunStoresNoHeadItDiscovers(t *testing.T) {
@@ -1003,11 +1009,15 @@ func TestACascadeRereadsVerificationAfterSettlingAPendingBrowserEdit(t *testing.
 		}
 	}}
 
-	answer := rig.asPerson(t, http.MethodPost, legionStatusChangePath(parent), map[string]any{
+	const requestKey = "close-with-browser-edit"
+	answer := keyedRequest(t, rig.handler, http.MethodPost, legionStatusChangePath(parent), map[string]any{
 		"status": "done", "include_children": true,
-	})
+	}, "alice", requestKey)
 	closeCheckRefusal(t, answer, http.StatusConflict, closeCheckNotPassing, "k2 (no, no_result)", "dispatch results --issue "+child)
 	closeCheckNoChanges(t, answer)
+	if got := countRows(t, rig.database, `select count(*) from request_keys where idempotency_key = $1 and committed_at is not null`, requestKey); got != 0 {
+		t.Errorf("refused close marked %d keys committed after saving the document, want none", got)
+	}
 	closeCheckStatus(t, rig.database, parent, "in_progress", false)
 	for _, key := range []string{sibling, child, grandchild} {
 		closeCheckStatus(t, rig.database, key, "todo", false)

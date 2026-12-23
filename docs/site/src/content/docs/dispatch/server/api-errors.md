@@ -18,5 +18,9 @@ A v2 operation that lists its refusal codes and their statuses does so in `x-ref
 - `409 ISSUE_CLOSE_BASIS_CHANGED`: the same request would change the basis for judging the close.
   Save the issue's links, repository, or parent in a separate write before you retry.
 
+For a close sent with an `Idempotency-Key`, retry a 503 with the same key. A 409 refusal
+is replayed under that key; after you fix the cause, send the close with a new key.
+Saving pull request facts during a check read does not commit the close.
+
 A refusal leaves the issue status unchanged. If Dispatch saved pending document edits before a
 recheck, the new document versions stay saved. See [Statuses](/legion/dispatch/issues-and-projects/#statuses).
