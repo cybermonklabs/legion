@@ -1,12 +1,12 @@
 diff --git a/packages/dispatch/web/src/features/steps/StepsTab.tsx b/packages/dispatch/web/src/features/steps/StepsTab.tsx
 --- a/packages/dispatch/web/src/features/steps/StepsTab.tsx
 +++ b/packages/dispatch/web/src/features/steps/StepsTab.tsx
-@@ -373,7 +373,7 @@
-  *  its record. A write that lane fails waits at most 64 s before it is tried again, so the list
-  *  covers a record that needed one or two retries. A record later than the last read shows at the
-  *  next start. */
+@@ -312,7 +312,7 @@
+   );
+ }
+ 
 -const CATCH_UP_READS_MS = [2_000, 5_000, 15_000, 45_000, 120_000, 300_000] as const;
 +const CATCH_UP_READS_MS = [1_000, 5_000, 15_000, 45_000, 120_000, 300_000] as const;
  
- /**
-  * Reads the issue's records at once and at each of `CATCH_UP_READS_MS` after every start: the tab
+ export function useCatchUp(issueKey: string, shown: boolean): void {
+   const queryClient = useQueryClient();

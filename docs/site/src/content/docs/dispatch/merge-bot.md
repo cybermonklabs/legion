@@ -327,6 +327,33 @@ failures also leave the half pending while the latest group's ready members can 
 A half whose heads are proven changed or closed is retired under version-fenced publication
 locks.
 
+When the bot consumes a half, each member that the half's selection or a fresh read of its head
+left out leaves the split with a `not_ready` departure. The bot tells the member's issue. The
+departure is no exclusion. The bot writes it in the same transaction as the consume: the start of
+the half's staging, the consume of a half emptied by eligibility, or the retirement of an obsolete
+half. A half that stays pending records nothing. One case is the fallback to the latest group's
+members after unreadable heads. Its members are judged again when the half is consumed.
+
+The departure's test names the cause. It is one of these:
+
+- the group's left-out reason and fact at that head;
+- the group's evidence at that head (`verdicts`): the window's rendered verdict, whatever it is,
+  or, for a draft or a pull request whose trunk is not the default branch, that snapshot fact
+  (the window judges neither);
+- a new head, with the old and new heads;
+- a unit hold or cooldown;
+- a fresh read that failed (the error goes to the log, not to the issue);
+- the layer below, which left;
+- an excluded head (`left_staging`);
+- for a pull request absent from the window's read, that the read behind the group did not
+  include it.
+
+A member that closed or merged is not told. The group keeps evidence only for the members of
+in-flight stagings and pending halves. A half is part of a staging that was in flight until its
+split, so a half consumed with a group recorded before the split still finds its members'
+evidence. The evidence and each left-out row's head are part of the group: a pass that changes
+either records a new group. A line that changes for any other open pull request does not.
+
 See [splitStaging and startStaging](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging.go),
 [ReadStagingSelection and SelectStagingCandidates](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_selection.go),
 [NextHalf and ConsumeStagingHalf](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/staging_halves.go),
@@ -787,8 +814,7 @@ branch's tip explicitly when `--base` is a synthetic chain. The chain must conta
 if the default branch has moved beyond it, build a new chain from that tip.
 Each candidate's head must be in the clone. The plan goes to standard output as JSON,
 and a summary to standard error.
-If a candidate's head differs between the candidate and open lists, refresh both lists and
-check approvals again at the new head before you retry.
+If a candidate's head differs between the candidate and open lists, refresh both lists before you retry.
 
 - The planner chooses the largest conflict-free set that includes every member's prerequisites
   and all available required candidates. Lower rank wins ties, then lower pull request number.
@@ -814,9 +840,8 @@ check approvals again at the new head before you retry.
 - For `fork-points`, `merge-main` means merge the default branch. With `merge-base-branch`,
   merge the lower branch identified in `members`, which may be below the candidate's base branch.
 
-While round 1 runs in continuous integration, round 2's owners merge its chain head and obtain
-approval at the new heads. Refresh the open pull request list and write only the candidates
-approved at their current heads to `round-2-candidates.json`. Use the default branch's tip for
+Refresh the open pull request list and write only the candidates
+approved to `round-2-candidates.json`. Use the default branch's tip for
 `--main` and the first chain's head for `--base`. Pass the pull requests squashed into that base
 with `--landed`. The original head identifies a stacked layer, and the squash commit tells the
 planner when that layer entered the chain. Both commits must exist in the clone.
@@ -848,8 +873,6 @@ It leaves the candidate out in these cases:
   lower layer's current branch into the candidate's branch. Only on a first run
   (`--base` equals `--main`) can the planner use the old revision's own merge base, and only
   if the lower is based on the default branch and the old revision has one merge base with it.
-
-After updating the branch, obtain approval at the new head before planning again.
 
 ## Operator checks
 

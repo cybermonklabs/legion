@@ -1,12 +1,12 @@
 diff --git a/packages/dispatch/web/src/features/issue-page/HistoryHandoff.tsx b/packages/dispatch/web/src/features/issue-page/HistoryHandoff.tsx
 --- a/packages/dispatch/web/src/features/issue-page/HistoryHandoff.tsx
 +++ b/packages/dispatch/web/src/features/issue-page/HistoryHandoff.tsx
-@@ -223,7 +223,7 @@
+@@ -148,7 +148,7 @@
        <span className="mt-1 block" id={id} ref={failure}>
          <DetailsErrorLine
            failure={failures}
 -          message={ANSWER_LINES.handoff_unreadable}
 +          message={ANSWER_LINES.steps_unreadable}
-           // The Retry goes with its line once the read it sends lands. The press moves no focus,
-           // and the line's going hands it on (`retry`). A press while that read is out sends
-           // nothing more (`HandoffBodyLoader.retry`), so a second press made before React draws
+           onRetry={() => loader?.retry(handoffId)}
+           {...retry}
+           retrying={read?.reading === true}

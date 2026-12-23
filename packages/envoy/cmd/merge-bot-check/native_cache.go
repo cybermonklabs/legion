@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 )
 
-// cacheInvocation projects only cache options from Bazel's canonical command
-// line. Cache URLs retain only scheme and host. Credential options are not recorded.
 type cacheInvocation struct {
 	ID          string            `json:"id"`
 	Command     string            `json:"command"`

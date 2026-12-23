@@ -12,13 +12,13 @@ diff --git a/packages/dispatch/web/src/features/issue-page/details-more.tsx b/pa
  import { primarySpec } from "../../api/issue-cache";
 +import { issueStepsQuery } from "../../api/queries";
  import type { IssueDetails, UserState } from "../../api/types";
+ import { pressOfWrite, type WritePress } from "../../components/focus-place";
  import { useDelayedFocus } from "../../components/reader-acts";
- import { useLeavingWatch } from "../../hooks/useFocusHandOff";
-@@ -460,6 +462,7 @@
+@@ -346,6 +348,7 @@
+   ]);
    const drawsHistory = drawer?.open === true || opensHistory;
-   // Details is open: where it is a column of the page rather than a drawer, wherever it is drawn.
    const open = drawer === undefined || drawer.open;
 +  useQuery({ ...issueStepsQuery(issue.key), enabled: !open && !opensPanel });
-   // The reader's read mark for this visit, where the history draws the line that says what is
-   // new: where it stood when the history first drew for this issue, and lower once it has
-   // been moved back elsewhere, never higher. It is held here and not in the history, which is
+   const lastReadSeq = stateForIssue(state, issue.key).last_read_seq;
+   const visitMark = useRef<{ readonly issue: string; readonly seq: number } | undefined>(undefined);
+   const held = visitMark.current?.issue === issue.key ? visitMark.current : undefined;

@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// goalJournalRowOf is the index of the journal row whose layers hold pull request number.
 func goalJournalRowOf(t *testing.T, r *goalRecord, number int) int {
 	t.Helper()
 	for i, row := range r.Journal {
@@ -51,8 +50,6 @@ func TestGoalLinksEachLandedCommitThroughTheJournal(t *testing.T) {
 			row.Staging = "019b0234-1234-7000-8000-000000000009"
 			r.Journal = append(r.Journal, row)
 		}, fixtureCase{"two receipts", 3, "#2's commit landed-2 maps to 2 receipts of the merge bot"}},
-		// merge is the row before the post, which mergebot's ConfirmMerge never confirms: one with a
-		// confirmed_at planted is still no receipt.
 		{"a row still at intent, with a planted confirmed_at", nil, func(t *testing.T, r *goalRecord) {
 			row := &r.Journal[goalJournalRowOf(t, r, 2)]
 			confirmed := row.IntendedAt.Add(time.Second)
@@ -101,8 +98,6 @@ func TestGoalLinksEachLandedCommitThroughTheJournal(t *testing.T) {
 			fixtureCase{"another run", 3, "run 999 of the record is not the staging's run 201 completed at attempt 1"}},
 		{"an incomplete evidence run", nil, func(t *testing.T, r *goalRecord) { r.Landed[0].Evidence.Run.Status = "in_progress" },
 			fixtureCase{"incomplete run", 3, "is not the staging's run 201 completed at attempt 1"}},
-		// The bot judges its staging push run at attempt 1 alone: evidence recorded at another
-		// attempt is UNKNOWN.
 		{"a re-run attempt as evidence", nil, func(t *testing.T, r *goalRecord) { r.Landed[0].Evidence.Run.Attempt = 2 },
 			fixtureCase{"attempt 2", 3, "is not the staging's run 201 completed at attempt 1"}},
 		{"an evidence run with no attempt", nil, func(t *testing.T, r *goalRecord) { r.Landed[0].Evidence.Run.Attempt = 0 },
@@ -117,7 +112,6 @@ func TestGoalLinksEachLandedCommitThroughTheJournal(t *testing.T) {
 			fixtureCase{"no run", 3, "its staging run cannot be read: staging " + staging + " has no exact-tree evidence run"}},
 		{"an evidence run of no jobs", nil, func(t *testing.T, r *goalRecord) { r.Landed[0].Evidence.Jobs = nil },
 			fixtureCase{"no jobs", 3, "landed commit landed-c evidence enumerated no jobs"}},
-		// With no landed record, since no landing binds: the one fault is the merges main lacks.
 		{"a staging's merges not on main's first-parent history", nil, func(t *testing.T, r *goalRecord) {
 			r.MainHistory.Commits = slices.DeleteFunc(r.MainHistory.Commits, func(c goalCommit) bool { return c.Pulls[0].Number >= 1 && c.Pulls[0].Number <= 3 })
 			r.Landed = nil
@@ -130,8 +124,6 @@ func TestGoalLinksEachLandedCommitThroughTheJournal(t *testing.T) {
 		}, fixtureCase{"week", 0, ""}},
 		{"the evidence rule fails through the receipt", goalFailedTest, func(*testing.T, *goalRecord) {},
 			fixtureCase{"failed test", 1, "landed commit landed-c, the last merge of staging " + staging + " (#1, #2, #3), added failed target //tests:new"}},
-		// A failed job's targets count only from its complete failed-target file of the current
-		// version, and only for a job that failed, not one that timed out: anything else is UNKNOWN.
 		{"an incomplete failed-target file", goalFailedTest, func(t *testing.T, r *goalRecord) {
 			r.Landed[0].Evidence.FailedTargets["31"].Complete = false
 		}, fixtureCase{"incomplete", 3, "landed commit landed-c evidence job test-x86_64 (2) has no complete failed-target file"}},
@@ -159,6 +151,7 @@ func TestGoalLinksEachLandedCommitThroughTheJournal(t *testing.T) {
 // rule. A merge the receipts bind is judged whatever merged_by reads. Where the week's failed-test
 // rule is UNKNOWN for want of readable evidence, the waits, the floor, the backlog and the
 // cancellation rule are still computed and reported.
+// If this test fails because it is brittle, delete it.
 func TestGoalReportsPartialGroupsAndOtherIdentities(t *testing.T) {
 	t.Parallel()
 	const staging = "019b0234-1234-7000-8000-000000000001"

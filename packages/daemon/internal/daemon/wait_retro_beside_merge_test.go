@@ -1,11 +1,3 @@
-// The retro beside the merge declares a wait on its own run (Spec v147 R34; the parallel retro's
-// part of v-wait-acceptance, Verification v102), through the whole daemon over the real Dispatch of
-// this package's tests (ownerStepsRig, owner_steps_rig_test.go), the fake runtime and a test clock
-// (hourClock): the retro's agent declares through POST /legion/v1/claims/wait with its registration
-// secret, and the wait is stored on the retro's own run, of kind retro, while the merger, another
-// session, merges the task and the issue closes. Neither waits on it. The wait's time then reaches
-// the retro's agent while its run is open, and a report of the retro before that time ends the wait
-// with the run, and nothing is delivered.
 package daemon
 
 import (
@@ -27,34 +19,11 @@ import (
 )
 
 const (
-	// retroWaitAhead is how far ahead of the declaration the retro's agent names its next check,
-	// on the test clock. It is past the one-minute minimum of the release before, so a refusal
-	// of the case is the retro's and not the minimum's.
-	retroWaitAhead = 10 * time.Minute
-	// retroWaitingOn is what the retro's agent says it waits for.
-	retroWaitingOn = "the deploy of the merge to finish before the retro reads its numbers"
-	// retroWaitOutboxSweep is how often the rig's daemon sweeps its outbox lanes
-	// (overrides.outboxSweep, outboxLease in production): the outbox lists a row due on the wall
-	// clock, and the test makes the wait_due row due by SQL once the test clock is past the wait's
-	// time (retroWaitWalk.timeComes), as doneByChecksRig.wakeComesDue does its wake, so the row
-	// runs at the next sweep.
+	retroWaitAhead       = 10 * time.Minute
+	retroWaitingOn       = "the deploy of the merge to finish before the retro reads its numbers"
 	retroWaitOutboxSweep = time.Second
 )
 
-// TestAParallelRetroWaitsOnItsOwnRun is the retro beside the merge declaring a wait while the
-// merger merges its task. In both cases the route answers 200 and stores the wait on the retro's
-// own run (its step_starts run of kind retro, of task a, under the implementer's claim) and on no
-// run of the merger's.
-//
-// In the first case the retro's agent ends its turn with the retro open; the merger, another
-// session, registers and takes its task of the merging phase, GitHub's merge of the pull request
-// moves the issue on, and the issue closes, each within the walk's bound while the wait stands. At
-// the wait's time on the test clock the retro's agent is sent the task that says its wait's time
-// came, and the wait ends with the cause "its time came", the retro's run still open.
-//
-// In the second case the retro reports before the wait's time: the report ends the retro's run,
-// and the wait ends with it ("run ended"). At the wait's time the timer finds no standing wait:
-// no start naming the wait is written, and the retro's agent is sent nothing.
 func TestAParallelRetroWaitsOnItsOwnRun(t *testing.T) {
 	t.Parallel()
 	t.Run("its time reaches the retro's agent after the merge and the close", func(t *testing.T) {
@@ -141,19 +110,12 @@ func TestAParallelRetroWaitsOnItsOwnRun(t *testing.T) {
 	})
 }
 
-// retroWaitWalk is one walk of the retro beside the merge: the owner's rig on a test clock, and the
-// implementer's claimant, the retro's agent, in the turn of the retro's task.
 type retroWaitWalk struct {
 	r     *ownerStepsRig
 	clock *hourClock
 	agent *stepClaimant
 }
 
-// newRetroWaitWalk walks an issue on the plan `implementer planner tester`
-// (TestAStepThatReadsAPullRequestWaitsForAnImplementer's walk; the tester attests a's work, which
-// register_plan needs) to the tester's pass, which moves it into merging, starts its merger and
-// gives the implementer the retro beside the merge as a task of no phase, which the implementer
-// takes. Every outbox row the database writes is recorded (recordOutboxWrites).
 func newRetroWaitWalk(t *testing.T) *retroWaitWalk {
 	t.Helper()
 	clock := &hourClock{}
@@ -176,9 +138,6 @@ func newRetroWaitWalk(t *testing.T) *retroWaitWalk {
 	return &retroWaitWalk{r: r, clock: clock, agent: implementer}
 }
 
-// declare is the retro's agent declaring its wait through the route, retroWaitAhead ahead on the
-// test clock, and answers the wait the route answered: 200, on the retro's own run, stored there,
-// and on no run of the merger's.
 func (w *retroWaitWalk) declare() api.WaitView {
 	t := w.r.t
 	t.Helper()
@@ -214,9 +173,6 @@ func (w *retroWaitWalk) declare() api.WaitView {
 	return got
 }
 
-// timeComes moves the test clock past the wait's time and makes its wait_due row due on the wall
-// clock, which the outbox lists rows by (retroWaitOutboxSweep). The row must still be queued, due
-// at the wait's time, as doneByChecksRig.wakeComesDue reads its wake's row.
 func (w *retroWaitWalk) timeComes(wait api.WaitView) {
 	t := w.r.t
 	t.Helper()
@@ -237,10 +193,6 @@ func (w *retroWaitWalk) timeComes(wait api.WaitView) {
 	}
 }
 
-// startComesDue waits for the wait's time to end it ("its time came") and makes the one start that
-// time queued due on the wall clock too: the engine stamps the row due at its own clock, the test
-// clock timeComes moved on, and the outbox lists rows by the wall clock, as pauseDaemonRig.makeDue
-// reads the two. The end and the start are written in one fact.
 func (w *retroWaitWalk) startComesDue(wait api.WaitView) {
 	t := w.r.t
 	t.Helper()
@@ -260,8 +212,6 @@ func (w *retroWaitWalk) startComesDue(wait api.WaitView) {
 	}
 }
 
-// writtenStarts is the payload of each supervise row naming the wait id that the database wrote
-// since the walk began (recordOutboxWrites), run or still queued.
 func (w *retroWaitWalk) writtenStarts(id string) []string {
 	t := w.r.t
 	t.Helper()
@@ -277,7 +227,6 @@ func (w *retroWaitWalk) writtenStarts(id string) []string {
 	return starts
 }
 
-// storedRetroWait is the run that holds a declared wait, as step_starts holds it.
 type storedRetroWait struct {
 	kind, task, claim, mark string
 	place, starts           int64
@@ -285,7 +234,6 @@ type storedRetroWait struct {
 	cause, by               string
 }
 
-// storedWait is the run of the walk's issue whose declared wait is id.
 func (w *retroWaitWalk) storedWait(id string) storedRetroWait {
 	t := w.r.t
 	t.Helper()
@@ -299,11 +247,6 @@ func (w *retroWaitWalk) storedWait(id string) storedRetroWait {
 	return s
 }
 
-// waitLines is each line of the daemon's own log about the retro agent's waits: the workflow's
-// refusal and declaration of a wait (wait: refused, wait: declared), the route's own refusals, and
-// the outbox's and the supervisor's lines of a wait-time start, those naming id where id is set.
-// A wait's end is logged on the process's default logger (the workflow's endRunWait), so its cause
-// is read from the stored wait (storedWait), which each failure names beside these lines.
 func (w *retroWaitWalk) waitLines(id string) string {
 	var lines []string
 	for line := range strings.Lines(w.r.logs.String()) {
