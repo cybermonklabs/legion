@@ -73,6 +73,26 @@ func heapTaskFixtureMarkdown(prose string) string {
 	return b.String()
 }
 
+// heapAsksChecksFixtureMarkdown is the first 64 KiB of prose, cut at a block's end, followed by
+// asks and checks, one after the other: the blocks whose carry units the render records of every
+// room's layout (the census pmdoc.RenderWithLayout records), which held many times the bytes of
+// their own text where a layout kept a measure of such a document. The prose kept holds the text
+// the edit arms change, which opens the fixture.
+func heapAsksChecksFixtureMarkdown(prose string) string {
+	head := prose[:min(len(prose), 64<<10)]
+	if end := strings.LastIndex(head, "\n\n"); end > 0 {
+		head = head[:end]
+	}
+	var b strings.Builder
+	b.WriteString(strings.TrimRight(head, "\n"))
+	for block := range 400 {
+		fmt.Fprintf(&b, "\n\n:::ask{#q%d urgency=\"low\"}\nShip part %d now?\n\n- Yes: Now.\n- No: Later.\n:::", block, block)
+		fmt.Fprintf(&b, "\n\n:::check{#k%d subject=\"code\" program=\"worker\"}\nPart %d passes its check.\n:::", block, block)
+	}
+	b.WriteString("\n")
+	return b.String()
+}
+
 type preparedHeapFixture struct {
 	state     []byte
 	canonical string
@@ -94,12 +114,14 @@ func TestAnEditedRoomHoldsOneCopyOfItsDocument(t *testing.T) {
 	proseMD := heapFixtureMarkdown(t)
 	askMD := heapAskFixtureMarkdown(t, proseMD)
 	taskMD := heapTaskFixtureMarkdown(proseMD)
+	asksChecksMD := heapAsksChecksFixtureMarkdown(proseMD)
 
 	proseFixture, proseTemplateID, _ := prepareHeapFixture(t, service, 1, proseMD)
 	askFixture, askTemplateID, _ := prepareHeapFixture(t, service, 1, askMD)
-	taskFixture, taskTemplateID, lastDoc := prepareHeapFixture(t, service, 1, taskMD)
+	taskFixture, taskTemplateID, _ := prepareHeapFixture(t, service, 1, taskMD)
+	asksChecksFixture, asksChecksTemplateID, lastDoc := prepareHeapFixture(t, service, 1, asksChecksMD)
 
-	allDocs := []string{proseTemplateID, askTemplateID, taskTemplateID}
+	allDocs := []string{proseTemplateID, askTemplateID, taskTemplateID, asksChecksTemplateID}
 	// Warm the websocket, child-peer, and read paths once on a throwaway load and unload.
 	lastDoc = warmHeapService(t, service, httpServer.URL, "DOC-1", proseTemplateID, proseFixture.sha256, allDocs, lastDoc)
 
@@ -115,6 +137,11 @@ func TestAnEditedRoomHoldsOneCopyOfItsDocument(t *testing.T) {
 		4: make([]int64, 0, heapTestTrials),
 	}
 	taskDeltas := map[int][]int64{
+		2: make([]int64, 0, heapTestTrials),
+		3: make([]int64, 0, heapTestTrials),
+		4: make([]int64, 0, heapTestTrials),
+	}
+	asksChecksDeltas := map[int][]int64{
 		2: make([]int64, 0, heapTestTrials),
 		3: make([]int64, 0, heapTestTrials),
 		4: make([]int64, 0, heapTestTrials),
@@ -173,6 +200,22 @@ func TestAnEditedRoomHoldsOneCopyOfItsDocument(t *testing.T) {
 		k4, lastDoc = measureEditedArm(t, service, httpServer.URL, taskIssueKey, taskDocID, taskFixture.sha256, false, allDocs, lastDoc)
 		logHeapDelta(t, treeCommit, "task", 4, trial, k4)
 		taskDeltas[4] = append(taskDeltas[4], k4)
+
+		checksIssueNum := trial + 300
+		checksIssueKey := fmt.Sprintf("DOC-%d", checksIssueNum)
+		checksDocID := seedHeapTrialDocument(t, service, checksIssueNum, asksChecksFixture.canonical, asksChecksFixture.state)
+		allDocs = append(allDocs, checksDocID)
+
+		var c2, c3, c4 int64
+		c2, c3, lastDoc = measureReadAndBlocksArms(t, service, httpServer.URL, checksIssueKey, checksDocID, asksChecksFixture.sha256, true, allDocs, lastDoc)
+		logHeapDelta(t, treeCommit, "asks-checks", 2, trial, c2)
+		logHeapDelta(t, treeCommit, "asks-checks", 3, trial, c3)
+		asksChecksDeltas[2] = append(asksChecksDeltas[2], c2)
+		asksChecksDeltas[3] = append(asksChecksDeltas[3], c3)
+
+		c4, lastDoc = measureEditedArm(t, service, httpServer.URL, checksIssueKey, checksDocID, asksChecksFixture.sha256, true, allDocs, lastDoc)
+		logHeapDelta(t, treeCommit, "asks-checks", 4, trial, c4)
+		asksChecksDeltas[4] = append(asksChecksDeltas[4], c4)
 	}
 
 	proseFigures := map[int]int64{
@@ -201,12 +244,20 @@ func TestAnEditedRoomHoldsOneCopyOfItsDocument(t *testing.T) {
 	for _, arm := range []int{2, 3, 4} {
 		t.Logf("room-heap: figure tree=%s fixture=task arm=%d bytes=%d", treeCommit, arm, taskFigures[arm])
 	}
+	asksChecksFigures := map[int]int64{
+		2: slices.Min(asksChecksDeltas[2]),
+		3: slices.Min(asksChecksDeltas[3]),
+		4: slices.Min(asksChecksDeltas[4]),
+	}
+	for _, arm := range []int{2, 3, 4} {
+		t.Logf("room-heap: figure tree=%s fixture=asks-checks arm=%d bytes=%d", treeCommit, arm, asksChecksFigures[arm])
+	}
 	// Each figure is the least of its trials; its spread across them is logged beside it, so a
-	// comparison of two trees can say whether their ranges overlap (R10402d asked it of ask arm 4).
+	// comparison of two trees can say whether their ranges overlap.
 	for _, fixture := range []struct {
 		name   string
 		deltas map[int][]int64
-	}{{"prose", proseDeltas}, {"ask", askDeltas}, {"task", taskDeltas}} {
+	}{{"prose", proseDeltas}, {"ask", askDeltas}, {"task", taskDeltas}, {"asks-checks", asksChecksDeltas}} {
 		for _, arm := range []int{1, 2, 3, 4} {
 			if trials := fixture.deltas[arm]; len(trials) > 0 {
 				t.Logf("room-heap: spread tree=%s fixture=%s arm=%d min=%d max=%d", treeCommit, fixture.name, arm, slices.Min(trials), slices.Max(trials))
@@ -221,6 +272,8 @@ func TestAnEditedRoomHoldsOneCopyOfItsDocument(t *testing.T) {
 	assertHeapRatio(t, treeCommit, "ask", 4, askFigures[4], 2, askFigures[2])
 	assertHeapRatio(t, treeCommit, "task", 3, taskFigures[3], 2, taskFigures[2])
 	assertHeapRatio(t, treeCommit, "task", 4, taskFigures[4], 2, taskFigures[2])
+	assertHeapRatio(t, treeCommit, "asks-checks", 3, asksChecksFigures[3], 2, asksChecksFigures[2])
+	assertHeapRatio(t, treeCommit, "asks-checks", 4, asksChecksFigures[4], 2, asksChecksFigures[2])
 }
 
 func prepareHeapFixture(t *testing.T, service *Service, issueNumber int, markdown string) (preparedHeapFixture, string, weak.Pointer[crdt.Doc]) {
