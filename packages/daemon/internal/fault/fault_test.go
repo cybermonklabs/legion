@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
-// checkFault checks the recorded fields and that callers can still read the
-// outside error, without testing the formatting of that outside system.
 func checkFault(t *testing.T, got *fault.Error, boundary fault.Boundary, op fault.Op, class fault.Class, code string, cause error) {
 	t.Helper()
 	if got == nil || got.Boundary != boundary || got.Op != op || got.Class != class || got.Code != code {
@@ -22,8 +20,6 @@ func checkFault(t *testing.T, got *fault.Error, boundary fault.Boundary, op faul
 	}
 }
 
-// TestAnErrorNoPolicyKnowsIsTransientAndRecordedUnknown also checks that a
-// wrapped classification retains its original cause.
 func TestAnErrorNoPolicyKnowsIsTransientAndRecordedUnknown(t *testing.T) {
 	t.Parallel()
 	cause := errors.New("the test's outside error")
@@ -46,8 +42,6 @@ func TestAnErrorNoPolicyKnowsIsTransientAndRecordedUnknown(t *testing.T) {
 	}
 }
 
-// TestTheBackoffDoublesFromOneSecondToSixtyFour holds the zero-based schedule
-// for transaction, startup and outbox retries.
 func TestTheBackoffDoublesFromOneSecondToSixtyFour(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ attempt, seconds int }{
@@ -59,9 +53,6 @@ func TestTheBackoffDoublesFromOneSecondToSixtyFour(t *testing.T) {
 	}
 }
 
-// TestBackoffUpToDoublesToItsBound holds the delay of a read that retries up to a bound: one
-// second at attempt zero and below, doubled at each attempt, then the bound from the first doubling
-// past it on, including at an attempt whose shift would pass the duration's width.
 func TestBackoffUpToDoublesToItsBound(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

@@ -19,7 +19,6 @@ import (
 var globalPaths = []string{manifest.Path, "tools/models", "tools/go.mod", "tools/go.sum", manifest.ToolRows, ".github/scripts/ci-tools.sh",
 	"go.work", "go.work.sum", ".github/workflows/ci.yaml"}
 
-// Git runs git at the repository root and returns its stdout.
 func Git(ctx context.Context, root string, args ...string) (string, error) {
 	out := checker.Capture(ctx, checker.Command{Args: append([]string{"git"}, args...), Dir: root, Timeout: 30 * time.Second, SplitStderr: true})
 	if err := ctx.Err(); err != nil {
@@ -255,7 +254,6 @@ func GoTags(tags []string) []string {
 	return []string{"-tags", strings.Join(tags, ",")}
 }
 
-// List returns repository-local dependencies and their source, test, and external test embeds.
 func (p *Packages) List(ctx context.Context, test manifest.GoTest) (map[string][]string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

@@ -9,19 +9,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// newsRoot is the root of the tree every case of OwedNews's table stands on.
 const newsRoot = "LEGION-100"
 
-// newsSpecDoc and newsCriteriaDoc are the root's primary and Verification documents.
 const (
 	newsSpecDoc     = "doc-spec"
 	newsCriteriaDoc = "doc-criteria"
 )
 
-// newsMember is a member of newsRoot's tree standing in at, in the workflow, running the step of
-// today's line that runs as at, where one does (RunningOf of a run with no plan rows): a role is
-// read from a step the issue runs (Issue.RunWorkerAt), never from its phase alone. The step names
-// no agent, as a step whose plan names none, so its news is the issue's own record (ToldRow).
 func newsMember(key string, at phase.Phase) Issue {
 	member := Issue{Key: key, Tree: newsRoot, Phase: at, Status: "in_progress", Generation: 1}
 	for _, step := range RunningOf(PhaseCopy{Phase: at}, false, nil) {
@@ -31,7 +25,6 @@ func newsMember(key string, at phase.Phase) Issue {
 	return member
 }
 
-// newsGate is a row of step at its document's latest version, approved at approved (0 for none).
 func newsGate(step DesignStep, latest, approved int) DesignGate {
 	document := newsSpecDoc
 	if step == DesignStepCriteria {
@@ -44,7 +37,6 @@ func newsGate(step DesignStep, latest, approved int) DesignGate {
 	return gate
 }
 
-// newsRows is gates by step.
 func newsRows(gates ...DesignGate) map[DesignStep]DesignGate {
 	rows := map[DesignStep]DesignGate{}
 	for _, gate := range gates {
@@ -53,7 +45,6 @@ func newsRows(gates ...DesignGate) map[DesignStep]DesignGate {
 	return rows
 }
 
-// holderTook and architectTook are the told rows of issue's holder and of the root's architect.
 func holderTook(issue string, versions map[DesignStep]int) DesignTold {
 	return DesignTold{Issue: issue, Audience: AudienceHolder, Versions: versions}
 }
@@ -62,14 +53,11 @@ func architectTook(versions map[DesignStep]int) DesignTold {
 	return DesignTold{Issue: newsRoot, Audience: AudienceArchitect, Versions: versions}
 }
 
-// owingTheOpening is told owing the gate's opening (DesignTold.OpeningOwed).
 func owingTheOpening(told DesignTold) DesignTold {
 	told.OpeningOwed = true
 	return told
 }
 
-// specNews and criteriaNews are the items of a step's document from a told version to the approved
-// one; a nil from is a version the record does not know.
 func specNews(from *int, to int) NewsItem {
 	return NewsItem{Step: DesignStepSpec, ArtifactID: newsSpecDoc, From: from, To: to}
 }
@@ -78,14 +66,6 @@ func criteriaNews(from *int, to int) NewsItem {
 	return NewsItem{Step: DesignStepCriteria, ArtifactID: newsCriteriaDoc, From: from, To: to}
 }
 
-// OwedNews is the one rule for what a tree owes of its approved design, and each row of this table
-// is one of its conditions: the step must be one the tree is gated on, the standing gate open, the
-// approved version above what the holder took or a version the record does not know, the step one
-// that concerns the member, the member in the workflow with a phase someone holds in a tree that
-// does not linger, and its pull request not merged. A row that owes the opening while the gate
-// stands open is owed that opening, with no item where it is owed none. The root architect's row is
-// weighed on its own rule beside the members'. Each member owed nothing is named with the first
-// reason that holds (UntoldReason), the hold of the gate or the linger last.
 func TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken(t *testing.T) {
 	specOnly := []DesignStep{DesignStepSpec}
 	child, sibling, third := "LEGION-101", "LEGION-102", "LEGION-103"
@@ -308,11 +288,6 @@ func TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken(t *testing.T) {
 	}
 }
 
-// Each agent that holds a step of a member is owed what its own record lacks: a member whose two
-// running tasks are worked by agents p and q, each with a holder record of its own, the spec
-// approved at version 5, p's record at version 4 and q's at 5, owes one entry, p's, from 4 to 5,
-// and q, which took 5, nothing. Read as one row for each issue and audience, the row the later
-// credit wrote stands at 5 and the member owes nothing, so p is never told.
 func TestOwedNewsOwesEachAgentWhatItHasNotTaken(t *testing.T) {
 	member := newsMember(newsRoot, phase.Step)
 	member.Running = []RunningStep{
@@ -336,8 +311,6 @@ func TestOwedNewsOwesEachAgentWhatItHasNotTaken(t *testing.T) {
 	}
 }
 
-// The plan's name does not replace the claim an existing run recorded. Each worker's news is
-// weighed on that claim's own record, as its holder lookup and every later send weigh it.
 func TestOwedNewsUsesTheRecordOfEachStepsStoredClaim(t *testing.T) {
 	t.Parallel()
 	tx := runFixtureTx(t)
@@ -368,20 +341,6 @@ func TestOwedNewsUsesTheRecordOfEachStepsStoredClaim(t *testing.T) {
 	}
 }
 
-// A member that runs no step is weighed on every record of its agents, folded into one: each
-// step's highest version any of them took, and the opening of the record whose opening was written
-// last (DesignTold.OpeningMark). A merged child whose accepting start wrote the issue's own record
-// at spec 3, and whose implementer took spec 4 in its retro, owes nothing of spec 4, so the
-// criteria the root approves then leave it not concerned, not merged. A done root whose own record
-// took spec 5 and whose implementer took criteria 2 took both. A done child whose merger's record
-// took the opening after its implementer's was settled owed took the opening. A child waiting on a
-// person, whose implementer's record was settled owed after its planner's was settled not owed,
-// owes it, and so does one whose two records tie at the highest mark, either of them owing it, in
-// either order. A child whose tester's record was settled owed at a reopening, and whose
-// implementer came back on its own record, not owed since the close before it, owes the opening
-// while it waits on a person, and so does a child whose merge GitHub made, which started no merger:
-// no record of the merge was written, and the tester's is the last written. A done child none of
-// whose records took spec 5 is still owed it, and names its phase.
 func TestOwedNewsWeighsAMemberThatRunsNoStepOnEveryRecordOfItsAgents(t *testing.T) {
 	child := "LEGION-101"
 	took := func(issue string, agent claim.Agent, versions map[DesignStep]int) DesignTold {
