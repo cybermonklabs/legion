@@ -540,24 +540,22 @@ func byReach(active, marks []Mark, ahead *marksAhead, index int, wwwBare bool, s
 
 // marksAhead is a run's texts as byReach reads them after a text: for each text and each mark it
 // is written under, how many texts in a row from it are written under that mark. It is counted
-// once for each spelling, from the last text back, so that ordering a run reads each text's marks
-// once, not once for each earlier text whose marks reach it.
+// from the last text back once for each way spelledMarks spells the texts, which reads only
+// wwwBare and the spelling's bareEmails, so that ordering a run reads each text's marks at most
+// four times, not once for each earlier text whose marks reach it.
 type marksAhead struct {
 	nodes       []*Node
 	escapePipes bool
-	counted     map[spelledAs][]textAhead
+	counted     map[[2]bool]*textsAhead
 }
 
-type spelledAs struct {
-	spelling runSpelling
-	wwwBare  bool
-}
-
-// textAhead is, for one text, how many texts in a row from it are written under each of its marks:
-// by exact identity key, and, for a mark whose key is not exact, the text's marks under that key.
-type textAhead struct {
-	texts   map[string]int
-	inexact map[string][]Mark
+// textsAhead is, for each text, its marks and how many texts in a row from it are written under
+// each of them, by identity key. Where some mark's key is not exact, keys cannot count its reach,
+// and reach scans the texts' marks with sameMark instead.
+type textsAhead struct {
+	marks [][]Mark
+	runs  []map[string]int
+	exact bool
 }
 
 // reach is how many texts in a row from ahead.nodes[from] are written under mark in spelling.
@@ -565,45 +563,41 @@ func (a *marksAhead) reach(from int, mark *keyedMark, wwwBare bool, spelling run
 	if from >= len(a.nodes) {
 		return 0
 	}
-	texts := a.count(spelledAs{spelling: spelling, wwwBare: wwwBare})
-	id := mark.identity()
-	if id.exact {
-		return texts[from].texts[id.key]
+	texts := a.count(wwwBare, spelling.bareEmails)
+	if id := mark.identity(); texts.exact && id.exact {
+		return texts.runs[from][id.key]
 	}
 	reached := 0
-	for from+reached < len(texts) && containsSameMark(texts[from+reached].inexact[id.key], mark.Mark) {
+	for from+reached < len(a.nodes) && containsSameMark(texts.marks[from+reached], mark.Mark) {
 		reached++
 	}
 	return reached
 }
 
-func (a *marksAhead) count(as spelledAs) []textAhead {
-	if texts, ok := a.counted[as]; ok {
+func (a *marksAhead) count(wwwBare, bareEmails bool) *textsAhead {
+	spelledAs := [2]bool{wwwBare, bareEmails}
+	if texts, ok := a.counted[spelledAs]; ok {
 		return texts
 	}
-	texts := make([]textAhead, len(a.nodes))
+	spelling := runSpelling{bareEmails: bareEmails}
+	texts := &textsAhead{marks: make([][]Mark, len(a.nodes)), runs: make([]map[string]int, len(a.nodes)), exact: true}
 	for at := len(a.nodes) - 1; at >= 0; at-- {
-		marks := spelledMarks(a.nodes[at], a.escapePipes, as.wwwBare, as.spelling)
-		texts[at].texts = make(map[string]int, len(marks))
+		marks := spelledMarks(a.nodes[at], a.escapePipes, wwwBare, spelling)
+		runs := make(map[string]int, len(marks))
 		for _, mark := range marks {
 			id := identityOf(mark)
-			if !id.exact {
-				if texts[at].inexact == nil {
-					texts[at].inexact = make(map[string][]Mark)
-				}
-				texts[at].inexact[id.key] = append(texts[at].inexact[id.key], mark)
-				continue
-			}
-			texts[at].texts[id.key] = 1
-			if at+1 < len(texts) {
-				texts[at].texts[id.key] += texts[at+1].texts[id.key]
+			texts.exact = texts.exact && id.exact
+			runs[id.key] = 1
+			if at+1 < len(a.nodes) {
+				runs[id.key] += texts.runs[at+1][id.key]
 			}
 		}
+		texts.marks[at], texts.runs[at] = marks, runs
 	}
 	if a.counted == nil {
-		a.counted = make(map[spelledAs][]textAhead)
+		a.counted = make(map[[2]bool]*textsAhead)
 	}
-	a.counted[as] = texts
+	a.counted[spelledAs] = texts
 	return texts
 }
 

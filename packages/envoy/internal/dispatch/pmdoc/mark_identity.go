@@ -7,13 +7,12 @@ import (
 	"slices"
 
 	"github.com/reearth/ygo/crdt"
-	yencoding "github.com/reearth/ygo/encoding"
 )
 
 // markIdentity is a mark's identity key. Two marks whose keys are both exact are equal under
 // sameMark exactly when their keys are equal, so a lookup finds such a mark by its key alone. A
-// mark holding a value of a kind no reader gives is keyed by that value's Go type, its key is not
-// exact, and sameMark tells apart the marks under it.
+// mark whose key is not exact holds a value of a kind no reader gives, or a core of another type
+// than its mark type's codec decodes; a lookup finds it by sameMark.
 type markIdentity struct {
 	key   string
 	exact bool
@@ -22,10 +21,11 @@ type markIdentity struct {
 // identityOf writes each part of a mark that sameMark compares in one form for every pair that
 // sameMark finds equal (attrs.go: comparableCore, equalAttr, sameAttrMap, sameCarriedValue,
 // sameRawAttrValue, sameAttrNumber), each part tagged and each string prefixed with its length.
+// It copies the bytes of every attribute the mark holds.
 func identityOf(mark Mark) markIdentity {
 	b := identityWriter{exact: true}
 	b.text(mark.Type)
-	b.core(mark.Attrs.Core)
+	b.core(mark.Type, mark.Attrs.Core)
 	b.carried(mark.Attrs.carried)
 	return markIdentity{key: string(b.buf), exact: b.exact}
 }
@@ -65,61 +65,50 @@ func (b *identityWriter) flag(set bool) {
 	}
 }
 
-func (b *identityWriter) stringAttr(a Attr[string]) {
-	b.flag(a.state == attrHeld)
-	b.text(a.value)
+// coreField is a typed field of a mark's core: writeIdentity writes it as equalAttr compares it,
+// whether it is held and its value, and reports whether it differs from an absent field.
+type coreField interface {
+	writeIdentity(*identityWriter) bool
 }
 
-func (b *identityWriter) boolAttr(a Attr[bool]) {
+func (a Attr[T]) writeIdentity(b *identityWriter) bool {
 	b.flag(a.state == attrHeld)
-	b.flag(a.value)
+	b.strict(a.value)
+	return a.state == attrHeld || !reflect.ValueOf(&a.value).Elem().IsZero()
 }
 
-// core writes a mark's typed fields as its type's equalMark compares them. A core whose every field
-// is unheld and empty, as its type's zero value is, is written as no core, since comparableCore
-// finds a nil core equal to it; a mark's type decides its core's type (markAttrCodecs), so two
-// such cores never differ in type.
-func (b *identityWriter) core(core CoreMarkAttrs) {
-	var tag byte
-	var texts []Attr[string]
-	var flags []Attr[bool]
-	switch core := core.(type) {
-	case nil:
-	case LinkAttrs:
-		tag, texts = 'L', []Attr[string]{core.Href, core.Title}
-	case StrongAttrs:
-		tag, texts = 'S', []Attr[string]{core.Marker}
-	case EmphasisAttrs:
-		tag, texts = 'E', []Attr[string]{core.Marker}
-	case RecordMarkAttrs:
-		tag, texts = 'R', []Attr[string]{core.ID, core.By}
-	case SuggestionMarkAttrs:
-		tag = 'P'
-		texts = []Attr[string]{core.ID, core.Kind, core.By, core.Content, core.Status, core.CreatedAt,
-			core.RunID, core.FocusAreaID, core.FocusAreaName, core.AgentID, core.ProposalID,
-			core.DebugAutoFixedQuotesReason}
-		flags = []Attr[bool]{core.Provisional, core.Orchestrator, core.DebugAutoFixedQuotes}
-	default:
-		b.unknown(core)
-		return
+// markCoreTypes is the core type each mark type's codec decodes (markAttrCodecs).
+var markCoreTypes = func() map[string]reflect.Type {
+	types := make(map[string]reflect.Type, len(markAttrCodecs))
+	for typ := range markAttrCodecs {
+		types[typ] = reflect.TypeOf(decodeMarkAttrs(typ, map[string]any{}, false).Core)
 	}
-	if !slices.ContainsFunc(texts, setAttr) && !slices.ContainsFunc(flags, setAttr) {
+	return types
+}()
+
+// core writes a mark's typed fields, each as equalAttr compares it, as its type's equalMark does:
+// every field of the core. A core whose fields all equal an absent field is written as no core,
+// since comparableCore finds a nil core equal to it. A core of another type than typ's codec
+// decodes is not keyed, since comparableCore finds it equal to a nil core and to no other.
+func (b *identityWriter) core(typ string, core CoreMarkAttrs) {
+	if core == nil {
 		b.tag('0')
 		return
 	}
-	b.tag(tag)
-	for _, field := range texts {
-		b.stringAttr(field)
+	value := reflect.ValueOf(core)
+	if value.Type() != markCoreTypes[typ] {
+		b.unknown(core)
+		return
 	}
-	for _, field := range flags {
-		b.boolAttr(field)
+	start := len(b.buf)
+	b.tag('c')
+	set := false
+	for field := range value.NumField() {
+		set = value.Field(field).Interface().(coreField).writeIdentity(b) || set
 	}
-}
-
-// setAttr reports whether a differs from an absent field under equalAttr.
-func setAttr[T comparable](a Attr[T]) bool {
-	var zero T
-	return a.state == attrHeld || a.value != zero
+	if !set {
+		b.buf = append(b.buf[:start], '0')
+	}
 }
 
 // carried writes a mark's unrecognized values as sameAttrMap compares them with sameCarriedValue:
@@ -139,8 +128,8 @@ func (b *identityWriter) carried(carried carriedAttrs) {
 	}
 }
 
-// loose writes v as sameCarriedValue compares it: a number by its value whatever its Go type, and
-// a list of any or of strings element by element, a nil list as an empty one.
+// loose writes v as sameCarriedValue compares it: an int, int64, float32 or float64 by its value
+// (coreNumber), and a list of any or of strings element by element, a nil list as an empty one.
 func (b *identityWriter) loose(v any) {
 	if n, ok := coreNumber(v); ok {
 		b.tag('n')
@@ -203,9 +192,6 @@ func (b *identityWriter) strict(v any) {
 	case int64:
 		b.tag('I')
 		b.integer(v)
-	case yencoding.BigInt:
-		b.tag('G')
-		b.integer(int64(v))
 	case []string:
 		b.list('S', v == nil, len(v))
 		for _, item := range v {
@@ -215,8 +201,37 @@ func (b *identityWriter) strict(v any) {
 		b.list('B', v == nil, len(v))
 		b.buf = append(b.buf, v...)
 	default:
+		b.scalar(v)
+	}
+}
+
+// scalar writes a value of any other integer, string or boolean type as reflect.DeepEqual compares
+// it: by its type, named by its package path and name, and its value. Yjs's 64-bit integer
+// (ygo's encoding.BigInt) is one.
+func (b *identityWriter) scalar(v any) {
+	value := reflect.ValueOf(v)
+	switch value.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		b.typeOf(value)
+		b.integer(value.Int())
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		b.typeOf(value)
+		b.buf = binary.AppendUvarint(b.buf, value.Uint())
+	case reflect.String:
+		b.typeOf(value)
+		b.text(value.String())
+	case reflect.Bool:
+		b.typeOf(value)
+		b.flag(value.Bool())
+	default:
 		b.unknown(v)
 	}
+}
+
+func (b *identityWriter) typeOf(value reflect.Value) {
+	b.tag('k')
+	b.text(value.Type().PkgPath())
+	b.text(value.Type().Name())
 }
 
 func (b *identityWriter) list(tag byte, isNil bool, n int) {
@@ -271,50 +286,41 @@ func keyedMarks(marks []Mark) []keyedMark {
 const scannedMarks = 16
 
 // markLookup answers containsSameMark for one list of marks, read for each mark of another list.
-// A list longer than scannedMarks is filed by identity key: a mark whose key is exact is found by
-// its key alone, and one whose key is not among the distinct marks filed under that key, by
-// sameMark.
+// A list longer than scannedMarks whose every key is exact is a set of keys, and a mark whose key
+// is exact is found by its key alone. A shorter list, a list holding a mark whose key is not exact,
+// and a sought mark whose key is not exact are scanned with sameMark.
 type markLookup struct {
-	scanned []keyedMark
-	filed   bool
-	keys    map[string]struct{}
-	inexact map[string][]Mark
+	marks []keyedMark
+	keys  map[string]struct{}
 }
 
 func lookupOf(marks []keyedMark) markLookup {
 	if len(marks) <= scannedMarks {
-		return markLookup{scanned: marks}
+		return markLookup{marks: marks}
 	}
-	lookup := markLookup{filed: true, keys: make(map[string]struct{}, len(marks))}
+	keys := make(map[string]struct{}, len(marks))
 	for i := range marks {
 		id := marks[i].identity()
-		switch {
-		case id.exact:
-			lookup.keys[id.key] = struct{}{}
-		case !containsSameMark(lookup.inexact[id.key], marks[i].Mark):
-			if lookup.inexact == nil {
-				lookup.inexact = make(map[string][]Mark)
-			}
-			lookup.inexact[id.key] = append(lookup.inexact[id.key], marks[i].Mark)
+		if !id.exact {
+			return markLookup{marks: marks}
 		}
+		keys[id.key] = struct{}{}
 	}
-	return lookup
+	return markLookup{marks: marks, keys: keys}
 }
 
 // has reports what containsSameMark reports for the looked-up list and mark.
 func (l markLookup) has(mark *keyedMark) bool {
-	if !l.filed {
-		for i := range l.scanned {
-			if sameMark(l.scanned[i].Mark, mark.Mark) {
-				return true
-			}
+	if l.keys != nil {
+		if id := mark.identity(); id.exact {
+			_, ok := l.keys[id.key]
+			return ok
 		}
-		return false
 	}
-	id := mark.identity()
-	if id.exact {
-		_, ok := l.keys[id.key]
-		return ok
+	for i := range l.marks {
+		if sameMark(l.marks[i].Mark, mark.Mark) {
+			return true
+		}
 	}
-	return containsSameMark(l.inexact[id.key], mark.Mark)
+	return false
 }

@@ -37,9 +37,9 @@ func tiePositions(t *testing.T, marks []Mark) []int {
 	return positions
 }
 
-// mainRankOrder is marks in the order main's exchange sort leaves them: for each position in turn,
-// every later mark of a lower rank than the one standing there swaps into it.
-func mainRankOrder(marks []Mark) []Mark {
+// exchangeSortOrder is marks in the order the exchange sort by rank leaves them: for each position
+// in turn, every later mark of a lower rank than the one standing there swaps into it.
+func exchangeSortOrder(marks []Mark) []Mark {
 	marks = slices.Clone(marks)
 	for i := range marks {
 		for j := i + 1; j < len(marks); j++ {
@@ -67,7 +67,7 @@ func TestEveryMarkListKeepsTheExchangeSortsOrder(t *testing.T) {
 	tiesReordered := 0
 	check := func(name string, types []string) {
 		t.Helper()
-		want := tiePositions(t, mainRankOrder(tieMarks(types)))
+		want := tiePositions(t, exchangeSortOrder(tieMarks(types)))
 		marks := tieMarks(types)
 		rankExchanges(marks)
 		if got := tiePositions(t, marks); !slices.Equal(got, want) {
@@ -129,7 +129,7 @@ func TestEveryMarkListKeepsTheExchangeSortsOrder(t *testing.T) {
 
 // visibleMarks sorts a text's marks by type name (sortMarks) before it orders them by rank, so a
 // list of one kind, or of kinds whose names already sort by rank, reorders no tie, and a stable sort
-// in place of orderByRank gives main's order there. Marks cycling strong, emphasis and
+// in place of orderByRank gives the exchange sort's order there. Marks cycling strong, emphasis and
 // strike_through reorder ties, and 17 of them are the fewest that rankExchanges orders.
 func TestVisibleMarksKeepsMainsOrderOfMarksCyclingThreeKinds(t *testing.T) {
 	t.Parallel()
@@ -138,27 +138,27 @@ func TestVisibleMarksKeepsMainsOrderOfMarksCyclingThreeKinds(t *testing.T) {
 	for position := range types {
 		types[position] = cycle[position%len(cycle)]
 	}
-	mains := tieMarks(types)
-	sortMarks(mains)
-	want := tiePositions(t, mainRankOrder(mains))
+	sorted := tieMarks(types)
+	sortMarks(sorted)
+	want := tiePositions(t, exchangeSortOrder(sorted))
 	if got := tiePositions(t, visibleMarks(tieMarks(types))); !slices.Equal(got, want) {
-		t.Fatalf("visibleMarks ordered the marks from positions %v, main from %v", got, want)
+		t.Fatalf("visibleMarks ordered the marks from positions %v, the exchange sort from %v", got, want)
 	}
-	slices.SortStableFunc(mains, byRank)
-	if slices.Equal(tiePositions(t, mains), want) {
-		t.Fatal("main's order of these marks is a stable sort's, so the case reorders no tie")
+	slices.SortStableFunc(sorted, byRank)
+	if slices.Equal(tiePositions(t, sorted), want) {
+		t.Fatal("the exchange sort's order of these marks is a stable sort's, so the case reorders no tie")
 	}
 }
 
-// mainOrderMarks is orderMarks as main wrote it, whose helpers scan a neighbour's marks for each
-// mark (containsSameMark).
-func mainOrderMarks(active, next []Mark, nodes []*Node, index int, escapePipes, wwwBare bool, spelling runSpelling) ([]Mark, []Mark) {
+// scanOrderMarks is orderMarks with helpers that scan a neighbour's marks for each mark
+// (containsSameMark), the order the lookups must keep.
+func scanOrderMarks(active, next []Mark, nodes []*Node, index int, escapePipes, wwwBare bool, spelling runSpelling) ([]Mark, []Mark) {
 	var following []Mark
 	if index+1 < len(nodes) {
 		following = spelledMarks(nodes[index+1], escapePipes, wwwBare, spelling)
 	}
 	keepingOpen := func(active, marks, following []Mark) []Mark {
-		kept := mainSharedOpenMarks(active, marks)
+		kept := scanSharedOpenMarks(active, marks)
 		ordered := append(make([]Mark, 0, len(marks)), active[:kept]...)
 		for _, carried := range []bool{true, false} {
 			for _, mark := range marks {
@@ -170,7 +170,7 @@ func mainOrderMarks(active, next []Mark, nodes []*Node, index int, escapePipes, 
 		return codeInnermost(ordered)
 	}
 	byReach := func(active, marks []Mark, index int) []Mark {
-		kept := mainSharedOpenMarks(active, marks)
+		kept := scanSharedOpenMarks(active, marks)
 		ordered := append(make([]Mark, 0, len(marks)), active[:kept]...)
 		type reach struct {
 			mark  Mark
@@ -231,7 +231,7 @@ func mainOrderMarks(active, next []Mark, nodes []*Node, index int, escapePipes, 
 	return next, following
 }
 
-func mainSharedOpenMarks(active, marks []Mark) int {
+func scanSharedOpenMarks(active, marks []Mark) int {
 	kept := 0
 	for kept < len(active) && containsSameMark(marks, active[kept]) {
 		kept++
@@ -239,7 +239,7 @@ func mainSharedOpenMarks(active, marks []Mark) int {
 	return kept
 }
 
-func mainClosesOrOpensDelimiterBeside(beside, text *Node) bool {
+func scanClosesOrOpensDelimiterBeside(beside, text *Node) bool {
 	if beside.Type != "text" || !hasDelimiterMark(beside.Marks) {
 		return false
 	}
@@ -267,6 +267,8 @@ var neighbourMarks = []Mark{
 	{Type: "emphasis", Attrs: MarkAttrs{carried: carriedAttrs{"x": 1.0, "y": nil}}},
 	{Type: "emphasis", Attrs: MarkAttrs{carried: carriedAttrs{"x": map[string]any{"n": int64(1)}}}},
 	{Type: "emphasis", Attrs: MarkAttrs{carried: carriedAttrs{"x": map[string]any{"n": 1.0}}}},
+	{Type: "emphasis", Attrs: MarkAttrs{carried: carriedAttrs{"x": "1", "y": "2"}}},
+	{Type: "emphasis", Attrs: MarkAttrs{carried: carriedAttrs{"x": "1", "y": "3"}}},
 	{Type: "strike_through"},
 	{Type: "inlineCode"},
 	{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://a.example")}}},
@@ -275,14 +277,14 @@ var neighbourMarks = []Mark{
 	{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1")}}},
 }
 
-// Runs of two and three neighbouring texts that share marks are ordered as main ordered them, in
-// each order that reads a neighbour's marks (marksKeptOpen, marksByReach, marksReopened), and are
-// found to close or open a delimiter beside each other as main found them: the lookups that read a
-// neighbour's marks (markLookup) answer as main's scan of them did. Among the runs are texts under
-// fewer marks than a lookup scans and under more, which it files by key; a text after one that
-// shares fewer than all of its open marks from the outermost, where keepingOpen and byReach keep
-// open only those it shares; and marks that the next two texts both carry, which byReach ranks
-// equally far.
+// Runs of two and three neighbouring texts that share marks are ordered as scanOrderMarks orders
+// them, in each order that reads a neighbour's marks (marksKeptOpen, marksByReach,
+// marksReopened), and are found to close or open a delimiter beside each other as a scan finds
+// them: the lookups that read a neighbour's marks (markLookup) answer as a scan of them does.
+// Among the runs are texts under fewer marks than a lookup scans and under more, which it files
+// by key; a text after one that shares fewer than all of its open marks from the outermost, where
+// keepingOpen and byReach keep open only those it shares; and marks that the next two texts both
+// carry, which byReach ranks equally far.
 func TestOrderMarksKeepsMainsOrderForNeighbouringTexts(t *testing.T) {
 	t.Parallel()
 	random := rand.New(rand.NewPCG(3417, 3829))
@@ -321,7 +323,7 @@ func TestOrderMarksKeepsMainsOrderForNeighbouringTexts(t *testing.T) {
 			var active []Mark
 			for index, node := range nodes {
 				next := spelledMarks(node, false, true, spelling)
-				if kept := mainSharedOpenMarks(active, next); slices.ContainsFunc(next, func(mark Mark) bool { return containsSameMark(active[kept:], mark) }) {
+				if kept := scanSharedOpenMarks(active, next); slices.ContainsFunc(next, func(mark Mark) bool { return containsSameMark(active[kept:], mark) }) {
 					sharedFewer++
 				}
 				if index+2 < len(nodes) {
@@ -333,17 +335,17 @@ func TestOrderMarksKeepsMainsOrderForNeighbouringTexts(t *testing.T) {
 					}
 				}
 				gotNext, gotFollowing := orderMarks(active, next, ahead, index, true, spelling)
-				wantNext, wantFollowing := mainOrderMarks(active, spelledMarks(node, false, true, spelling), nodes, index, false, true, spelling)
+				wantNext, wantFollowing := scanOrderMarks(active, spelledMarks(node, false, true, spelling), nodes, index, false, true, spelling)
 				if !reflect.DeepEqual(gotNext, wantNext) || !reflect.DeepEqual(gotFollowing, wantFollowing) {
-					t.Fatalf("trial %d, order %d, text %d: orderMarks gave %v then %v, main %v then %v", trial, order, index, gotNext, gotFollowing, wantNext, wantFollowing)
+					t.Fatalf("trial %d, order %d, text %d: orderMarks gave %v then %v, the scan %v then %v", trial, order, index, gotNext, gotFollowing, wantNext, wantFollowing)
 				}
 				active = gotNext
 			}
 		}
 		for index := 1; index < len(nodes); index++ {
 			for _, pair := range [][2]*Node{{nodes[index-1], nodes[index]}, {nodes[index], nodes[index-1]}} {
-				if got, want := closesOrOpensDelimiterBeside(pair[0], pair[1]), mainClosesOrOpensDelimiterBeside(pair[0], pair[1]); got != want {
-					t.Fatalf("trial %d, texts %d and %d: closesOrOpensDelimiterBeside is %v, main's %v", trial, index-1, index, got, want)
+				if got, want := closesOrOpensDelimiterBeside(pair[0], pair[1]), scanClosesOrOpensDelimiterBeside(pair[0], pair[1]); got != want {
+					t.Fatalf("trial %d, texts %d and %d: closesOrOpensDelimiterBeside is %v, the scan's %v", trial, index-1, index, got, want)
 				}
 			}
 		}
@@ -477,10 +479,13 @@ func sharedMarkShape() countedShape {
 // the renderer does when that order is the spelling it tries: a first text under k links, k the
 // square root of size, which end one text apart with the innermost first, and a strong mark from
 // the second text to the last. Each link that ends leaves the strong mark outside the marks kept
-// open, so byReach counts again how far it reaches. A body character is a text's character.
+// open, so byReach counts again how far it reaches. The sizes are 16 times apart, where counting
+// each text's reach anew grows with the texts to the power 1.5 and n log n's bound is 46.2. A body
+// character is a text's character.
 func staircaseShape() countedShape {
 	leaf := linearShape("a staircase of texts ordered by reach", "orderMarks", "text")
 	leaf.nLogNGrowth = true
+	leaf.sizes = [2]int{512, 8192}
 	leaf.prepare = func(t *testing.T, size int) (int, int, func() countedResult) {
 		steps := int(math.Sqrt(float64(size)))
 		nodes := make([]*Node, size)
@@ -520,5 +525,5 @@ var manyMarksReadings = map[string]linearReading{
 	"two texts under marks alternating emphasis and strong, each with a value of its own/RenderWithLayout":                 {256, countedReading{past: 15002.629464285714, most: 14850.841796875, scanMost: 9.078125, pastMost: 50351.02946428572, bytesPastMost: 142290.7330357143, targetC: 17.046875, bytesTargetC: 17.046875}},
 	"two texts under marks alternating emphasis and strong, valued a nested int64 1 or float64 1 in turn/RenderWithLayout": {128, countedReading{past: 62592.45424107143, most: 62371.681640625, scanMost: 36.578125, pastMost: 80315.25424107144, bytesPastMost: 635574.5375, targetC: 17.09375, bytesTargetC: 17.09375}},
 	"one-character texts under one strong mark/RenderWithLayout":                                                           {2048, countedReading{past: 108, most: 108.3662109375, pastMost: 432, bytesPastMost: 56.504464285714285, targetC: 0.5, bytesTargetC: 0.5}},
-	"a staircase of texts ordered by reach/orderMarks":                                                                     {2048, countedReading{past: 1939.539271763393, most: 1859.8696899414062, pastMost: 7758.157087053572, bytesPastMost: 24026.124776785713, targetC: 0.5, bytesTargetC: 0.5}},
+	"a staircase of texts ordered by reach/orderMarks":                                                                     {512, countedReading{past: 1774.5384114583333, most: 1730.117431640625, pastMost: 5691.338411458333, bytesPastMost: 18551.13125, targetC: 0.5, bytesTargetC: 0.5}},
 }
