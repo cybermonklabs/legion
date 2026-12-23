@@ -227,7 +227,7 @@ describe("publishConfirmationText", () => {
     expect(timeless).not.toContain(notice);
   });
 
-  test("names the holder for a role publish, not a plain topic", () => {
+  test("names the holder a delivered role message reached, and nothing else for a plain topic", () => {
     const plain = publishConfirmationText(
       { envelope: { event_id: "event-team", topic: "notifications.team.deploy-squad.all" } },
       { senderNamed: true }
