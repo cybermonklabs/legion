@@ -372,10 +372,14 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	recordRead("reconcile pull request heads", headErr)
 	recordRead("reconcile parent pull requests", parentErr)
 	recordRead("close pull requests", closeErr)
-	recordRead("reconcile deploy workflow runs", r.reconcileWorkflow(ctx, owner, repo, settings.DeployRepo, settings.DeployWorkflowPath, DeliveryRunKindDeploy, production, now))
+	// jobs counts both workflow steps' jobs reads, which the pass logs once below, so the log shows
+	// how many jobs requests a pass made and how many the stored jobs spared it.
+	var jobs jobReads
+	recordRead("reconcile deploy workflow runs", r.reconcileWorkflow(ctx, owner, repo, settings.DeployRepo, settings.DeployWorkflowPath, DeliveryRunKindDeploy, production, now, &jobs))
 	if settings.PRChecksWorkflowPath != settings.DeployWorkflowPath {
-		recordRead("reconcile PR-checks workflow runs", r.reconcileWorkflow(ctx, owner, repo, settings.DeployRepo, settings.PRChecksWorkflowPath, DeliveryRunKindPRChecks, production, now))
+		recordRead("reconcile PR-checks workflow runs", r.reconcileWorkflow(ctx, owner, repo, settings.DeployRepo, settings.PRChecksWorkflowPath, DeliveryRunKindPRChecks, production, now, &jobs))
 	}
+	slog.Info("dispatch delivery: reconcile workflow run jobs", "jobs_read", jobs.read, "jobs_skipped", jobs.skipped)
 	// The runs backfills log and resume their own failures and never reach record(): a rate limit
 	// one meets must not hold last_reconcile_at or set last_error while every regular step
 	// succeeded. Each walks at most backfillWindowsPerPass hours a pass. The created_at backfill
@@ -452,9 +456,29 @@ func searchProgressScope(settings DeliverySettings) string {
 		strings.Join(settings.PopulationAuthors, ","), strings.Join(settings.ExcludedRepos, ","), settings.DeployRepo)
 }
 
-// runsProgressScope names what a run listing's recorded progress was measured against.
+// runsProgressScope names what a run listing's recorded progress was measured against: the
+// workflow. The backfills (backfillRuns) record theirs under it alone, as every release does, so
+// a deploy or a turn of the older replica's release during the roll resumes them. A pass that read
+// replaced settings can still leave a backfill row (StartBackfillProgress inserts one after
+// PutSettings deleted it), whose runs hold jobs stored under the old rule; the regular step reaches
+// them, since its progress names the rule (runsStepScope) and so starts again over the backfill
+// window after a change.
 func runsProgressScope(repoFull, workflowPath string) string {
 	return repoFull + " " + workflowPath
+}
+
+// runsStepScope is the regular runs step's scope: the workflow, and the production job names and
+// apply step its runs' jobs were stored under (RunJobs). PutSettings deletes every progress row,
+// but a pass that read the settings before a change still records progress after each window;
+// under the old rule's scope that progress says nothing to a pass under the new rule, which lists
+// the whole backfill window again and so reaches the runs that pass stored under the old rule
+// (ListRunIDsSkippingJobs reads their jobs again).
+func runsStepScope(repoFull, workflowPath string, production Production) string {
+	applyStep := "none"
+	if production.ApplyStep != nil {
+		applyStep = strconv.Quote(*production.ApplyStep)
+	}
+	return fmt.Sprintf("%s production=%q apply=%s", runsProgressScope(repoFull, workflowPath), production.JobNames, applyStep)
 }
 
 // stepSince is where one step's window starts: the 28-day backfill when the step has no usable
@@ -464,18 +488,43 @@ func runsProgressScope(repoFull, workflowPath string) string {
 // server down for a month) catches up to the window the timeline actually shows rather than
 // re-reading history nothing displays.
 func (r *Reconcile) stepSince(ctx context.Context, step, scope string, now time.Time) (time.Time, error) {
+	through, err := ReconcileProgressThrough(ctx, r.pool, step, scope)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read %s progress: %w", step, err)
+	}
+	return sinceThrough(through, now), nil
+}
+
+// sinceThrough is where a step whose progress stands at through, zero where it has none, starts
+// its window at now (stepSince).
+func sinceThrough(through, now time.Time) time.Time {
 	floor := now.Add(-BackfillWindow)
+	if through.IsZero() {
+		return floor
+	}
+	if since := through.Add(-reconcileOverlap); since.After(floor) {
+		return since
+	}
+	return floor
+}
+
+// runsStepSince is stepSince for kind's regular runs step. Where the step has no progress of its
+// own under scope, as at its first pass after the deploy that names it, it starts from the
+// progress the previous release keeps for the step where that progress can stand for the
+// production rule in force (previousRunsProgress), rather than from the backfill window, whose
+// listing reads the jobs of every completed run in it once more.
+func (r *Reconcile) runsStepSince(ctx context.Context, kind DeliveryRunKind, repoFull, workflowPath, scope string, now time.Time) (time.Time, error) {
+	step := runsStep(kind)
 	through, err := ReconcileProgressThrough(ctx, r.pool, step, scope)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("read %s progress: %w", step, err)
 	}
 	if through.IsZero() {
-		return floor, nil
+		if through, err = previousRunsProgress(ctx, r.pool, kind, repoFull, runsProgressScope(repoFull, workflowPath), now); err != nil {
+			return time.Time{}, fmt.Errorf("read %s progress: %w", previousRunsStep(kind), err)
+		}
 	}
-	if since := through.Add(-reconcileOverlap); since.After(floor) {
-		return since, nil
-	}
-	return floor, nil
+	return sinceThrough(through, now), nil
 }
 
 // mergedPullRequestsStep names one installation's merged-PR search progress. Per installation
@@ -942,46 +991,56 @@ func (r *Reconcile) completePartialPullRequest(ctx context.Context, pr DeliveryP
 }
 
 // runsWindow bounds how many runs one window of a run listing hands to reconcileWorkflow's
-// visitor, and so how much work a failed pass redoes. Unlike a search window, every completed
-// run in it costs its own jobs request, so 100 runs is about ten listing pages plus a hundred
-// jobs requests -- a couple of minutes -- where GitHub's own 1,000-result cap would be most of
-// an hour and a rate limit part way through would throw all of it away.
+// visitor, and so how much work a failed pass redoes. Unlike a search window, a completed run in
+// it whose jobs the pass has not stored costs its own jobs request, so 100 runs read for the first
+// time are about ten listing pages plus a hundred jobs requests -- a couple of minutes -- where
+// GitHub's own 1,000-result cap would be most of an hour and a rate limit part way through would
+// throw all of it away.
 const runsWindow = 100
 
-// runsStep names one workflow kind's run-listing progress.
+// runsStep names one workflow kind's regular run-listing progress, under runsStepScope. Releases
+// whose scope holds no production rule keep theirs as previousRunsStep, under the workflow alone;
+// delivery_reconcile_progress keeps one row per step, so a shared name would let two releases
+// replace each other's row at each turn of a roll and list the backfill window again.
 func runsStep(kind DeliveryRunKind) string {
+	return previousRunsStep(kind) + "/production"
+}
+
+// previousRunsStep is the name under which a release whose regular runs step's scope holds no
+// production rule keeps that step's progress.
+func previousRunsStep(kind DeliveryRunKind) string {
 	return "runs/" + string(kind)
 }
 
-// completedRunIDs is the ids of runs that have concluded: the only runs whose jobs a pass lists,
-// so the only ones its skip-set queries need to ask about.
-func completedRunIDs(runs []FetchedRun) []int64 {
-	ids := make([]int64, 0, len(runs))
-	for _, run := range runs {
-		if run.CompletedAt != nil {
-			ids = append(ids, run.RunID)
-		}
-	}
-	return ids
+// jobReads counts, across the workflow steps of one pass, the completed runs whose jobs the pass
+// read from GitHub (read: each call of ListWorkflowRunJobs, a failed one too) and the completed
+// runs it read no jobs of because ListRunIDsSkippingJobs named them (skipped). runOnce logs both
+// once a pass. The runs backfills hand reconcileRun a nil *jobReads, which counts nothing: their
+// reads are not part of that line.
+type jobReads struct {
+	read, skipped int
 }
 
 // reconcileWorkflow walks kind's workflow runs created since this step's own recorded progress,
-// in windows, and upserts each run plus (for a concluded run) its jobs. Each completed window
-// records the step's progress, but only while every window before it in this pass succeeded: a
-// run whose jobs this pass could not fetch must be reachable again on a later pass, so progress
-// stops at the window holding it while every later window is still imported.
+// in windows, and upserts each run plus (for a concluded run whose stored jobs may be missing
+// some) its jobs. Each completed window records the step's progress, but only while every window
+// before it in this pass succeeded: a run whose jobs this pass could not fetch must be reachable
+// again on a later pass, so progress stops at the window holding it while every later window is
+// still imported.
 //
 // Returns a combined error naming every run reconcileRun failed on, rather than only logging
 // it: a rate-limited or otherwise-failed per-run fetch (most often the jobs listing, since the
 // runs listing above it already succeeded) must not let this pass report itself healthy.
-// Reads which of a window's completed runs already carry a jobs-unfetchable mark in one bulk
-// query (ListUnfetchableRunIDs) per window, instead of reconcileRun running its own
-// RunJobsUnfetchable point query once per completed run on every pass -- the overwhelming
-// majority of runs were never marked, and this package already bulk-fetches this way one
-// function away (ListPartialPullRequests feeding reconcilePartialPullRequests).
-func (r *Reconcile) reconcileWorkflow(ctx context.Context, owner, repo, repoFull, workflowPath string, kind DeliveryRunKind, production Production, until time.Time) error {
-	step, scope := runsStep(kind), runsProgressScope(repoFull, workflowPath)
-	since, err := r.stepSince(ctx, step, scope, until)
+//
+// Reads which of a window's completed runs it reads no jobs of in one bulk query per window
+// (ListRunIDsSkippingJobs, which the runs backfills read too; its doc states which runs it names),
+// before it stores the window's runs. One query a window, rather than a point query per completed
+// run on every pass, is the shape this package already uses one function away
+// (ListPartialPullRequests feeding reconcilePartialPullRequests). reads counts each completed run
+// as read or skipped (jobReads).
+func (r *Reconcile) reconcileWorkflow(ctx context.Context, owner, repo, repoFull, workflowPath string, kind DeliveryRunKind, production Production, until time.Time, reads *jobReads) error {
+	step, scope := runsStep(kind), runsStepScope(repoFull, workflowPath, production)
+	since, err := r.runsStepSince(ctx, kind, repoFull, workflowPath, scope, until)
 	if err != nil {
 		return err
 	}
@@ -991,10 +1050,10 @@ func (r *Reconcile) reconcileWorkflow(ctx context.Context, owner, repo, repoFull
 	blocked := false
 
 	visit := func(windowUntil time.Time, runs []FetchedRun) error {
-		jobsUnfetchable, err := ListUnfetchableRunIDs(ctx, r.pool, repoFull, completedRunIDs(runs))
+		skipJobs, err := ListRunIDsSkippingJobs(ctx, r.pool, repoFull, runs)
 		if err != nil {
 			blocked = true
-			return fmt.Errorf("list unfetchable %s run jobs: %w", kind, err)
+			return fmt.Errorf("list %s runs whose jobs the pass skips: %w", kind, err)
 		}
 		// The deploy-run listing judges what its writes recovered (logRecoveredRuns), from the
 		// window's rows as they were before it wrote them, including on a rate limit's early return.
@@ -1013,7 +1072,7 @@ func (r *Reconcile) reconcileWorkflow(ctx context.Context, owner, repo, repoFull
 			if kind == DeliveryRunKindDeploy {
 				written = runs[:i+1]
 			}
-			err := r.reconcileRun(ctx, owner, repo, repoFull, kind, production, run, jobsUnfetchable)
+			err := r.reconcileRun(ctx, owner, repo, repoFull, kind, production, run, skipJobs, reads)
 			if err == nil {
 				continue
 			}
@@ -1058,21 +1117,30 @@ func (r *Reconcile) reconcileWorkflow(ctx context.Context, owner, repo, repoFull
 // commit's timestamp (head_commit.timestamp, read into FetchedRun.HeadCommitAt by
 // github_runs.go's fetchedRunFromItem), unlike the live webhook envelope intake.go handles, which
 // re-verifies the whole run against GitHub rather than trusting the envelope -- and, once it has
-// concluded, its jobs. A run whose jobs listing already carries a jobs-unfetchable mark
-// (jobsUnfetchable, reconcileWorkflow's own bulk ListUnfetchableRunIDs read, from an earlier
-// pass's permanent 404) is skipped rather than re-fetched: the same treatment
-// completePartialPullRequest gives an already-unfetchable pull request.
-func (r *Reconcile) reconcileRun(ctx context.Context, owner, repo, repoFull string, kind DeliveryRunKind, production Production, run FetchedRun, jobsUnfetchable map[int64]bool) error {
+// concluded, its jobs, unless skipJobs names the run. skipJobs is its caller's bulk
+// ListRunIDsSkippingJobs read (reconcileWorkflow's, or backfillWindow's), whose doc states which
+// runs it names; a run it names for an earlier pass's permanent 404 gets the same treatment
+// completePartialPullRequest gives an already-unfetchable pull request. The listing is stored as
+// one made after the listed attempt ended, whole or not (listedAfterEnd), since the run listing
+// showed it ended before the jobs were listed. A non-nil reads counts the concluded run as read or
+// skipped (jobReads).
+func (r *Reconcile) reconcileRun(ctx context.Context, owner, repo, repoFull string, kind DeliveryRunKind, production Production, run FetchedRun, skipJobs map[int64]bool, reads *jobReads) error {
 	if err := UpsertRun(ctx, r.pool, StoredRun(repoFull, kind, run)); err != nil {
 		return fmt.Errorf("upsert run: %w", err)
 	}
 	if run.CompletedAt == nil {
 		return nil
 	}
-	if jobsUnfetchable[run.RunID] {
+	if skipJobs[run.RunID] {
+		if reads != nil {
+			reads.skipped++
+		}
 		return nil
 	}
-	fetchedJobs, err := ListWorkflowRunJobs(ctx, r.clock, r.github, owner, repo, run.RunID)
+	if reads != nil {
+		reads.read++
+	}
+	fetchedJobs, whole, err := ListWorkflowRunJobs(ctx, r.clock, r.github, owner, repo, run.RunID)
 	if err != nil {
 		if errors.Is(err, ErrRunNotFound) || errors.Is(err, githubapp.ErrNoInstallation) {
 			if markErr := MarkRunJobsUnfetchable(ctx, r.pool, repoFull, run.RunID, err.Error()); markErr != nil {
@@ -1083,7 +1151,7 @@ func (r *Reconcile) reconcileRun(ctx context.Context, owner, repo, repoFull stri
 		return fmt.Errorf("list jobs: %w", err)
 	}
 	jobs := RunJobs(repoFull, run.RunID, fetchedJobs, production)
-	return UpsertRunJobs(ctx, r.pool, repoFull, run.RunID, run.RunAttempt, jobs, JobsComplete(jobs))
+	return UpsertRunJobs(ctx, r.pool, repoFull, run.RunID, run.RunAttempt, jobs, listedAfterEnd(run.RunAttempt, whole))
 }
 
 // mapRunConclusionPtr is mapRunConclusion of FetchedRun.Conclusion's pointer, nil while a run is
