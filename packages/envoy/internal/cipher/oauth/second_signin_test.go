@@ -66,14 +66,14 @@ func TestASecondSignInProviderIsHeldToTheHolderRule(t *testing.T) {
 		}
 		request := httptest.NewRequest(http.MethodPost, "https://broker.example/v1/oauth/token", nil)
 		session := &oauthstore.ExchangeSession{}
-		key, err := p.holderKey(t.Context(), request, secondSignInType, session, true)
+		key, err := p.holderKey(request, nil, secondSignInType, session, true)
 		if err == nil {
 			t.Fatalf("a sign-in's read trade with no DPoP-Holder proof was given the holder key %q, want the refusal", key)
 		}
 		if !strings.Contains(describe(err), "DPoP-Holder") {
 			t.Errorf("the refusal reads %q, which does not name the DPoP-Holder proof", describe(err))
 		}
-		if key, err := p.holderKey(t.Context(), request, secondSignInType, session, false); err != nil || key != "" {
+		if key, err := p.holderKey(request, nil, secondSignInType, session, false); err != nil || key != "" {
 			t.Errorf("a trade asking for no read = %q, %v; want no holder key and no refusal", key, err)
 		}
 	})

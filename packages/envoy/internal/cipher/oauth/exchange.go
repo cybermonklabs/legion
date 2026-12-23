@@ -16,6 +16,7 @@ import (
 	"authelia.com/provider/oauth2"
 	"authelia.com/provider/oauth2/compose"
 	"authelia.com/provider/oauth2/handler/rfc8693"
+	"authelia.com/provider/oauth2/handler/rfc9449"
 	"authelia.com/provider/oauth2/token/jose"
 	"authelia.com/provider/oauth2/token/jwt"
 
@@ -173,8 +174,7 @@ var subjectTokenAlgorithms = []jose.SignatureAlgorithm{
 // check then ends by 6 seconds, the route's 8 less the reserve, so every wait has ended by 6
 // seconds, whichever ran. exchangeReadLimit is the hold gate's own bound on one ask of Dispatch;
 // exchangeReadReserve is what the steps after the waits have: the read of a kept member kind
-// (projectaccess's keptReadTimeout, 1 second), the hold's kept row, the holder proof's replay
-// check (holderKey) and the transaction.
+// (projectaccess's keptReadTimeout, 1 second), the hold's kept row and the transaction.
 const (
 	exchangeReadLimit   = 3 * time.Second
 	exchangeReadReserve = 2 * time.Second
@@ -594,18 +594,19 @@ func (c ExchangeConfig) customJWTTypeFactory(config oauth2.Configurator, storage
 // person's approve trade, for a proxy placeholder and a grant (grantResult, grantApprove) in place
 // of any token.
 //
-// It runs in two halves. The first reads the request outside any transaction: the library
-// validates it, which writes nothing the token depends on — the DPoP proof's and a GitHub token's
-// single-use markers, each one statement that commits on its own, so a refused trade has spent
-// its proof and its run token as every client expects, since each mints both afresh — and the
-// decision is made (decide: the three JWT types through Store.ExchangeSubject while the library
-// validates, the machine access-token type once it has). A read trade's holder proof is read and
-// spent then too, its single-use marker committing on its own as the DPoP proof's does. Then the
-// claims decided are held to what Dispatch says (projectAccess). That question is an HTTP call,
-// and it is asked here, before the transaction begins, so a Dispatch that is slow to answer holds
-// no row lock and no pooled connection of the broker's: the rule internal/cipher/projectaccess
-// states for every caller.
-// An invalid approve flag is refused before the library validates and spends the proofs.
+// It runs in two halves. The first reads the request outside any transaction. The trade's DPoP
+// proof and a read trade's DPoP-Holder proof are checked as it starts, before anything it waits on
+// (proofOnArrival), each proof's single-use marker committing on its own. Then the library
+// validates the request, which writes nothing the token depends on — a GitHub token's single-use
+// marker, one statement that commits on its own, so a refused trade has spent its proofs and its
+// run token as every client expects, since each mints them afresh — and takes the DPoP proof's
+// verdict reached as the trade arrived (arrivalStrategy), and the decision is made (decide: the
+// three JWT types through Store.ExchangeSubject while the library validates, the machine
+// access-token type once it has). Then the claims decided are held to what Dispatch says
+// (projectAccess). That question is an HTTP call, and it is asked here, before the transaction
+// begins, so a Dispatch that is slow to answer holds no row lock and no pooled connection of the
+// broker's: the rule internal/cipher/projectaccess states for every caller.
+// An invalid approve flag is refused before any proof is checked and spent.
 //
 // The second half runs in one transaction (oauthstore.TxFrom carries it), because the broker's
 // own step writes: the session name it claims and the token it is claimed for must land together
@@ -680,6 +681,10 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		p.writeError(ctx, w, nil, err)
 		return
 	}
+	if arrived := p.proofOnArrival(ctx, r, "DPoP"); arrived != nil {
+		ctx = context.WithValue(ctx, arrivedProofKey{}, arrived)
+	}
+	holderProof := p.proofOnArrival(ctx, r, oauthwire.HeaderDPoPHolder)
 	if err := p.reserveSessions(ctx); err != nil {
 		p.writeError(ctx, w, nil, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
 		return
@@ -740,7 +745,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		}
 	}
 	held := p.heldRefusal(ctx, personOf(session))
-	holder, err := p.holderKey(ctx, r, subjectTokenType, session, read)
+	holder, err := p.holderKey(r, holderProof, subjectTokenType, session, read)
 	if err != nil {
 		p.writeError(ctx, w, request, err)
 		return
@@ -1006,11 +1011,12 @@ func (p *Provider) signIn(subjectTokenType string) bool {
 }
 
 // holderKey reads a trade's holder proof (oauthwire.HeaderDPoPHolder) and answers the thumbprint
-// of the key it proves, or "" for a trade that sends none. The proof is verified with the
-// library's own DPoP strategy (Provider.holderProofs) against the request's own method and URL,
-// which the broker's route has already set to api.Deps.PublicURL and the path, as the DPoP proof's
-// check reads them, with the same skew and replay table, so a holder proof is spent once.
-// api.Deps.PublicURL is BROKER_PUBLIC_URL, or BROKER_EDGE_URL at the edge (api.RegisterEdge).
+// of the key it proves, or "" for a trade that sends none. held is the proof's verdict, reached as
+// the trade arrived (proofOnArrival) with the library's own DPoP strategy (Provider.proofs)
+// against the request's own method and URL, which the broker's route has already set to
+// api.Deps.PublicURL and the path, as the DPoP proof's check reads them, with the same skew and
+// replay table, so a holder proof is spent once. api.Deps.PublicURL is BROKER_PUBLIC_URL, or
+// BROKER_EDGE_URL at the edge (api.RegisterEdge).
 //
 // Each refusal is invalid_request naming the header: a holder proof on a trade that does not ask
 // for oauthwire.ScopeRead; a holder proof that does not verify; a holder key that is the DPoP
@@ -1020,7 +1026,7 @@ func (p *Provider) signIn(subjectTokenType string) bool {
 // token, so the token must be bound to a key of its own whatever the box key's state. Every other
 // read trade may send a holder proof, and one whose proof key holds a launcher credential is
 // refused without one when the token is stored (oauthstore.Store.CreateAccessTokenSession).
-func (p *Provider) holderKey(ctx context.Context, r *http.Request, subjectTokenType string, session *oauthstore.ExchangeSession, read bool) (string, error) {
+func (p *Provider) holderKey(r *http.Request, held *arrivedProof, subjectTokenType string, session *oauthstore.ExchangeSession, read bool) (string, error) {
 	proofs := r.Header.Values(oauthwire.HeaderDPoPHolder)
 	switch {
 	case len(proofs) == 0 && read && p.signIn(subjectTokenType):
@@ -1032,7 +1038,7 @@ func (p *Provider) holderKey(ctx context.Context, r *http.Request, subjectTokenT
 	case len(proofs) > 1:
 		return "", oauth2.ErrInvalidRequest.WithHint(holderProofRefused)
 	}
-	proof, err := p.holderProofs.ValidateDPoPProof(ctx, r.Method, oauth2.RequestURL(r), proofs[0], p.holderNonce)
+	proof, err := held.parsed, held.err
 	if errors.Is(err, oauth2.ErrServerError) {
 		return "", err
 	}
@@ -1043,6 +1049,63 @@ func (p *Provider) holderKey(ctx context.Context, r *http.Request, subjectTokenT
 		return "", oauth2.ErrInvalidRequest.WithHint("The DPoP-Holder proof is signed with the key the DPoP proof is signed with, and the holder's key is a key of its own.")
 	}
 	return proof.Thumbprint, nil
+}
+
+// arrivedProof is the verdict on the one proof a header of an exchange request carries, reached as
+// the trade arrived (proofOnArrival): the proof parsed, or why it was refused, with the method,
+// target URL and proof it was reached for.
+type arrivedProof struct {
+	method, target, proof string
+	parsed                *oauth2.DPoPProof
+	err                   error
+}
+
+// proofOnArrival checks the proof the header of r carries, where it carries exactly one, with the
+// library's own DPoP strategy (Provider.proofs) against the request's own method and URL, and
+// answers nil where it carries none or several, which the reader of the header refuses on its own:
+// the library's binding handler for DPoP, holderKey for oauthwire.HeaderDPoPHolder.
+//
+// exchangeGrant calls it before anything the exchange waits on: the session names' reservation
+// (reserveSessions), the subject token's key set or its issuer's discovery document (keyFunc) and
+// Dispatch's answers (heldRefusal, projectAccess). RFC 9449 (Sections 4.3 and 11.1) accepts a
+// proof only for a limited time after its creation, which bounds how long a client holds it and
+// how long a captured one can be replayed; a proof checked after the broker's own waits would be
+// aged by them too, up to the token route's bound, and a proof sent fresh refused. The window and
+// the replay marker stay the library's: the marker is written here, until the window closes, so a
+// proof is spent even where the library then refuses the trade for something else.
+func (p *Provider) proofOnArrival(ctx context.Context, r *http.Request, header string) *arrivedProof {
+	proofs := r.Header.Values(header)
+	if len(proofs) != 1 {
+		return nil
+	}
+	arrived := &arrivedProof{method: r.Method, target: oauth2.RequestURL(r), proof: proofs[0]}
+	arrived.parsed, arrived.err = p.proofs.ValidateDPoPProof(ctx, arrived.method, arrived.target, arrived.proof, p.proofNonce)
+	return arrived
+}
+
+// arrivedProofKey is the context key of an exchange's DPoP proof's arrivedProof, which
+// arrivalStrategy answers the library's binding handler with.
+type arrivedProofKey struct{}
+
+// arrivalStrategy is the token endpoint's DPoP strategy (oauth2.Config.DPoPStrategy): the library's
+// own (Provider.proofs), except that the binding handler's check of an exchange's DPoP proof is
+// answered with the verdict proofOnArrival reached for that method, URL and proof, which the
+// exchange's context carries. The binding handler runs only once the grant handler has validated
+// the subject token, after any wait for its issuer's key set, so the answers keep the library's
+// order, a refused subject token's first, while the proof is judged as it was when the trade
+// arrived. A proof of any other grant, whose context carries no verdict, is checked as the binding
+// handler asks.
+type arrivalStrategy struct {
+	*rfc9449.DefaultStrategy
+}
+
+// ValidateDPoPProof answers the verdict ctx carries for method, requestURL and proof, or else the
+// library's own check of proof.
+func (s arrivalStrategy) ValidateDPoPProof(ctx context.Context, method, requestURL, proof string, requireNonce bool) (*oauth2.DPoPProof, error) {
+	if arrived, ok := ctx.Value(arrivedProofKey{}).(*arrivedProof); ok && arrived.method == method && arrived.target == requestURL && arrived.proof == proof {
+		return arrived.parsed, arrived.err
+	}
+	return s.DefaultStrategy.ValidateDPoPProof(ctx, method, requestURL, proof, requireNonce)
 }
 
 // reserveSessions holds every session name an entry fixes for that entry's principal

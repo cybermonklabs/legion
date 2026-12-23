@@ -111,13 +111,14 @@ type Provider struct {
 	// reservations are the session names the exchange's entries fix, each mapped to the
 	// principal it belongs to, which reserveSessions holds before this provider's first exchange.
 	reservations map[string]string
-	// holderProofs checks a read trade's DPoP-Holder proof (oauthwire.HeaderDPoPHolder) with the
-	// library's own DPoP strategy on the provider's configuration and store: the DPoP skew and
-	// lifespan the token endpoint's own proof check uses, and the same replay table
-	// (oauth_dpop_proofs). holderNonce is whether that configuration asks a proof for the
-	// server's nonce.
-	holderProofs *rfc9449.DefaultStrategy
-	holderNonce  bool
+	// proofs is the library's own DPoP strategy on the provider's configuration and store: the
+	// DPoP skew and lifespan, and the replay table (oauth_dpop_proofs). It checks an exchange's
+	// DPoP and DPoP-Holder proofs as the exchange starts (proofOnArrival) and a delegation's DPoP
+	// proof on its refusal (writeDelegationError), and the token endpoint's binding handler checks
+	// every other DPoP proof with it (arrivalStrategy). proofNonce is whether that configuration
+	// asks a proof for the server's nonce.
+	proofs     *rfc9449.DefaultStrategy
+	proofNonce bool
 	// reserved says reserveSessions has held them; reserving serializes the first exchanges
 	// while it does.
 	reserved  atomic.Bool
@@ -305,6 +306,8 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 		DefaultRequestedTokenType:   tokenTypeAccessToken,
 	}
 	cfg.ClientAuthenticationStrategy = newExchangeClientAuth(store, cfg)
+	proofs := rfc9449.NewDefaultStrategy(cfg, store)
+	cfg.DPoPStrategy = arrivalStrategy{proofs}
 	strategy := &codeStrategy{HMACCoreStrategy: compose.NewOAuth2HMACStrategy(cfg)}
 	var factories []compose.Factory
 	grantTypes := []string{string(oauth2.GrantTypeRefreshToken), string(oauth2.GrantTypeTokenExchange)}
@@ -334,8 +337,8 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 		subjectTokenTypes: subjectTokenTypes(cfg.RFC8693TokenTypes, c.Exchange.Registry),
 		dpopAlgorithms:    cfg.GetDPoPAllowedJWSAlgorithms(context.Background()),
 		reservations:      reservations,
-		holderProofs:      rfc9449.NewDefaultStrategy(cfg, store),
-		holderNonce:       cfg.GetDPoPNonceRequired(context.Background()),
+		proofs:            proofs,
+		proofNonce:        cfg.GetDPoPNonceRequired(context.Background()),
 	}
 	if store != nil {
 		store.ExchangeSubject = p.decide

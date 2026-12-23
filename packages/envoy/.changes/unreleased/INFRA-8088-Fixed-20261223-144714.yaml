@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  The secrets broker's token exchange checks a trade's DPoP proof, and a read trade's DPoP-Holder
+  proof, when the trade arrives, before it waits for its subject token's key set, Dispatch or the
+  session names' reservation. A proof sent fresh is no longer refused `invalid_dpop_proof` (or,
+  for the holder proof, `invalid_request`) because the broker's first read of an issuer's key set
+  took longer than the proof's window. The window (`BROKER_PROOF_SKEW_SECONDS` and the library's
+  one-second lifespan) and the single use of each proof are unchanged; a trade that is then
+  refused for another reason has spent its proofs too.
+time: 2026-12-23T14:47:14Z
+custom:
+  Issue: INFRA-8088

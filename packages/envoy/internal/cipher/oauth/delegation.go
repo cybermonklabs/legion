@@ -368,7 +368,7 @@ func (p *Provider) writeDelegationError(w http.ResponseWriter, r *http.Request, 
 			if len(proofs) != 1 || proofs[0] == "" {
 				proofErr = oauth2.ErrInvalidDPoPProof.WithHint("The delegation request requires one DPoP proof.")
 			} else {
-				proof, checkErr := p.holderProofs.ValidateDPoPProof(ctx, r.Method, oauth2.RequestURL(r), proofs[0], p.holderNonce)
+				proof, checkErr := p.proofs.ValidateDPoPProof(ctx, r.Method, oauth2.RequestURL(r), proofs[0], p.proofNonce)
 				proofErr = checkErr
 				if checkErr == nil {
 					bound, _ := actor.GetSession().(oauth2.DPoPBoundSession)
