@@ -380,6 +380,8 @@ var sightSnapshotResolves = map[string]string{
 	"GET /api/v1/search/results":               "runKeywordSearch reads the hits and the grants it holds them to in one snapshot (TestASearchHoldsItsRowsToTheGrantsOfItsOwnSnapshot)",
 	"GET /api/v2/search-results":               "runKeywordSearch reads the hits and the grants it holds them to in one snapshot (TestASearchHoldsItsRowsToTheGrantsOfItsOwnSnapshot)",
 	"GET /api/v1/projects/{key}/related":       "relatedKeywordSearch reads the candidates and the grants it holds them to in one snapshot (TestARelatedCheckHoldsItsRowsToTheGrantsOfItsOwnSnapshot)",
+
+	"GET /api/v2/issues/{key}/force-start-requests/{request_id}": "forceStartForRequest reads the request and its issue's visibility grants in one snapshot",
 }
 
 // seedEmptyProject builds EMPTY, a public project with one issue and one project document, their
