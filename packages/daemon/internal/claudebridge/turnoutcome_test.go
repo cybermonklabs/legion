@@ -115,15 +115,14 @@ func newReportingRigOn(t *testing.T, clock Clock, args ...string) *reportingRig 
 	return r
 }
 
-// reported is the next turn the bridge reported, waited for until deadlineMargin before the test
-// binary's deadline (deadlineWait).
+// reported is the next turn the bridge reported, waited for under waitBound.
 func (r *reportingRig) reported() claim.TurnOutcomeRequest {
 	r.t.Helper()
 	select {
 	case report := <-r.reports:
 		return report
-	case <-time.After(deadlineWait(r.t)):
-		r.t.Fatalf("the bridge reported no turn, %s before the test binary's deadline; the bridge logged:\n%s", deadlineMargin, r.log)
+	case <-time.After(waitBound(r.t)):
+		r.t.Fatalf("the bridge reported no turn before its testwait bound expired; the bridge logged:\n%s", r.log)
 		return claim.TurnOutcomeRequest{}
 	}
 }

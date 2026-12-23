@@ -238,6 +238,36 @@ func TestConfigSourceStopsWhenTheReportIsCanceled(t *testing.T) {
 	}
 }
 
+// TestNarrowedReadsStopWhenTheNarrowerContextEnds: the report narrows Env's reads to the job's
+// deadline before the tools run. A read that starts after that narrower context ends fails at once,
+// although the report's context is still live. (run.Execute names the narrower context's cause.)
+func TestNarrowedReadsStopWhenTheNarrowerContextEnds(t *testing.T) {
+	repo := testgit.Init(t, map[string]string{
+		".gitattributes": "*.sh quality-class=shell\n",
+		"unread.sh":      "echo unread\n",
+		".unread.json":   "{}\n",
+	})
+	rev := testgit.Git(t, repo, "rev-parse", "HEAD")
+	report, stopReport := context.WithCancel(context.Background())
+	defer stopReport()
+	env, err := NewEnv(report, repo, rev, rev, t.TempDir(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, endJob := context.WithCancel(report)
+	env.Narrow(job)
+	endJob()
+	if classes, err := env.Classes("head", []string{"unread.sh"}); err == nil || len(classes) != 0 || !strings.Contains(err.Error(), context.Canceled.Error()) {
+		t.Fatalf("Classes after the narrower context ended = %v, %v; want a cancellation error", classes, err)
+	}
+	if path, _, err := env.ConfigSource(".unread.json"); err == nil || path != "" || !strings.Contains(err.Error(), context.Canceled.Error()) {
+		t.Fatalf("ConfigSource after the narrower context ended = %q, %v; want a cancellation error", path, err)
+	}
+	if report.Err() != nil {
+		t.Fatal("the report's own context ended; the test must show the narrower one stops the read")
+	}
+}
+
 func TestSelectionReadCancellationNamesTheReportCause(t *testing.T) {
 	repo := testgit.Init(t, map[string]string{
 		".gitattributes": "*.sh quality-class=shell\n",

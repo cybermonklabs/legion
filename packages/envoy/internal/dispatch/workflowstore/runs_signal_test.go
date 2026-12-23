@@ -105,7 +105,7 @@ func TestAStepWriteSignalsItsIssueAtCommit(t *testing.T) {
 			t.Fatalf("begin the write: %v", err)
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
-		if _, err := PutStep(ctx, tx, startOf(implementer(uuid.NewString()), minute(0)), daemon, minute(0)); err != nil {
+		if _, _, err := PutStep(ctx, tx, startOf(implementer(uuid.NewString()), minute(0)), daemon, minute(0)); err != nil {
 			t.Fatalf("write the run: %v", err)
 		}
 		// The marker commits while the write is still open, so it comes first unless the write
@@ -130,7 +130,7 @@ func TestAStepWriteSignalsItsIssueAtCommit(t *testing.T) {
 		if err != nil {
 			t.Fatalf("begin the write rolled back: %v", err)
 		}
-		if _, err := PutStep(ctx, tx, startOf(implementer(uuid.NewString()), minute(1)), daemon, minute(1)); err != nil {
+		if _, _, err := PutStep(ctx, tx, startOf(implementer(uuid.NewString()), minute(1)), daemon, minute(1)); err != nil {
 			t.Fatalf("write the run rolled back: %v", err)
 		}
 		if err := tx.Rollback(ctx); err != nil {

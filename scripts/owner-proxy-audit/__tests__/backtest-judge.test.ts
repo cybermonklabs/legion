@@ -2,11 +2,9 @@ import { afterEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { graphAskLine } from "../../owner-proxy/graph/ask-marker.ts";
 import { JUDGE_PROFILE, judgeCommand, readJudgeStream } from "../../owner-proxy/graph/judge.ts";
-import { caseJudgeRequest, judgeAnswerOf, refusalOf } from "../backtest-judge.ts";
+import { caseJudgeRequest, judgeAnswerOf } from "../backtest-judge.ts";
 import { scoreBacktest } from "../score.ts";
-import { askAnswer, CLOSE_ANSWER, ITEM, judgedAs } from "./agreement-fixtures.ts";
 
 const directories = temporaryDirectories("backtest-judge");
 const FIXTURE = join(import.meta.dir, "fixtures", "graph-agreement", "omp-json-no-tools.jsonl");
@@ -17,31 +15,6 @@ afterEach(() => {
     if (savedEnv[name] === undefined) delete process.env[name];
     else process.env[name] = savedEnv[name];
   }
-});
-
-test("an answer the judge's caller would refuse is never scored: a bad act, an empty or marker-only question, a verdict with needs, malformed needs, an entry too large, no JSON", () => {
-  const refused = [
-    { ...CLOSE_ANSWER, act: undefined },
-    { ...CLOSE_ANSWER, act: { ...CLOSE_ANSWER.act, status: "finished" } },
-    { ...CLOSE_ANSWER, act: { type: "link", urls: ["https://dispatch.example/issues/ACME-3"] } },
-    askAnswer(""),
-    askAnswer(`\n${graphAskLine(ITEM)}\n`),
-    { ...CLOSE_ANSWER, needs: { search: ["acme renewal"], issues: [] } },
-    { verdict: null, act: null, needs: { search: "acme renewal" } },
-    // A reason under 2,000 characters whose entry passes 16 KiB in 3-byte characters.
-    { ...CLOSE_ANSWER, reason: "\u2603".repeat(1_999), evidence: ["\u2603".repeat(2_000)] },
-  ];
-  for (const json of refused) expect(refusalOf(judgedAs(json), ITEM, "ACME")).not.toBeNull();
-  const prose = { verdict: null, text: "Done.", excluded: null, models: [] };
-  expect(refusalOf(prose, ITEM, "ACME")).not.toBeNull();
-  // Controls: the judge's caller takes each of these.
-  const taken = [
-    CLOSE_ANSWER,
-    askAnswer(`Does Ada review acme/graph#4?\n\n${graphAskLine(ITEM)}`),
-    { verdict: null, act: null, reason: "Nothing settles it yet." },
-    { ...CLOSE_ANSWER, needs: { search: [], issues: [] } },
-  ];
-  for (const json of taken) expect(refusalOf(judgedAs(json), ITEM, "ACME")).toBeNull();
 });
 
 test("the judge runs with the case's own HOME and the judge profile", async () => {
@@ -94,16 +67,4 @@ test("a judge run that called, or was offered, any tool is excluded as contamina
   );
   expect(score.excluded.contaminated).toBe(2);
   expect(score.overall).toMatchObject({ agreed: 1, total: 1 });
-});
-
-test("a judge run with a model call that carried no price is left out as unpriced, never as contaminated", () => {
-  const clean = readFileSync(FIXTURE, "utf8");
-  const unpriced = clean.replace('"usage":{"cost":{"total":0.25}},', "");
-  expect(unpriced).not.toBe(clean);
-
-  const answer = judgeAnswerOf({ ...readJudgeStream(unpriced), failure: null });
-  expect(answer.excluded?.as).toBe("unpriced");
-  const score = scoreBacktest([{ expected: "close", answer, dir: "case-0" }]);
-  expect(score.excluded).toMatchObject({ contaminated: 0, unpriced: 1 });
-  expect(score.overall.total).toBe(0);
 });

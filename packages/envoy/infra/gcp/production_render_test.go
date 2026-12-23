@@ -510,6 +510,8 @@ func prodRenderComputed(args pulumi.MockResourceArgs) (string, resource.Property
 		out["connectionName"] = resource.NewProperty("example-project:us-central1:example-dispatch")
 	case "random:index/randomPassword:RandomPassword":
 		out["result"] = resource.NewProperty(args.Name + "-result")
+	case dispatchVAPIDKeyType:
+		out["base64"] = resource.MakeSecret(resource.NewProperty(dispatchVAPIDFixtureBase64))
 	case "kubernetes:core/v1:Secret":
 		out["metadata"] = resource.NewProperty(registeredMetadataWith(args, "resourceVersion", args.Name+"-resource-version"))
 	case "kubernetes:core/v1:ServiceAccount":
@@ -563,7 +565,11 @@ func prodRenderConstruct(t *testing.T, engine *prodRenderEngine, shape prodRende
 	require.NoError(t, err, "serve the fake engine")
 	host, err := comProvider.NewHostClient(engineAddr)
 	require.NoError(t, err, "dial the fake engine")
-	defer host.Close()
+	defer func() {
+		if err := host.Close(); err != nil {
+			t.Errorf("close the fake engine's client: %v", err)
+		}
+	}()
 	monitor := &prodRenderMonitor{ResourceMonitorServer: fake.NewResourceMonitorServer(engine.mocks), mocks: engine.mocks}
 	monitorAddr, _, err := fake.StartMonitorServer(ctx, monitor)
 	require.NoError(t, err, "serve the monitor")
