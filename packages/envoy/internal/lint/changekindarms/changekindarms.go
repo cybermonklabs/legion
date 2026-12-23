@@ -43,19 +43,13 @@ var Analyzer = &analysis.Analyzer{
 }
 
 const (
-	// apiPackage is the package whose classifiers the rule reads, and deliveryPackage the package
-	// whose kinds they must name.
 	apiPackage      = routes.APIPackage
 	deliveryPackage = "github.com/sjawhar/envoy/internal/dispatch/delivery"
-	// kindPrefix starts the name of each kind of change.
-	kindPrefix = "ChangeKind"
-	// classifierFile is the file of package api that declares the two classifiers, and
-	// classifier and rowClassifier their names.
-	classifierFile = "delivery_live_hub_intake.go"
-	classifier     = "touchedBy"
-	rowClassifier  = "touchedByDeliveryRow"
-	// kindField is the field of a change whose switch the cases are read from.
-	kindField = "Kind"
+	kindPrefix      = "ChangeKind"
+	classifierFile  = "delivery_live_hub_intake.go"
+	classifier      = "touchedBy"
+	rowClassifier   = "touchedByDeliveryRow"
+	kindField       = "Kind"
 )
 
 func run(pass *analysis.Pass) (any, error) {
@@ -96,8 +90,6 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// casesOnKind is each constant of delivery that a case of statement names, where statement is a
-// switch on <x>.Kind.
 func casesOnKind(pass *analysis.Pass, statement ast.Stmt) []*types.Const {
 	switchOn, ok := statement.(*ast.SwitchStmt)
 	if !ok {
@@ -126,8 +118,6 @@ func casesOnKind(pass *analysis.Pass, statement ast.Stmt) []*types.Const {
 	return kinds
 }
 
-// changeKinds is each constant whose name starts ChangeKind in the scope of the delivery package
-// pkg imports, sorted by name, or nil where it imports none.
 func changeKinds(pkg *types.Package) []*types.Const {
 	for _, imported := range pkg.Imports() {
 		if imported.Path() != deliveryPackage {

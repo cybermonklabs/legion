@@ -70,17 +70,10 @@ var OwnerRowLockSites = map[string][]string{
 	"internal/dispatch/events/broker.go": {"lockEventOwner"},
 }
 
-// ownerLockTables are the tables the room lock's rule covers: the two owner rows of a document,
-// the project they belong to, and asks, a foreign-key parent a settlement holds across the room
-// lock.
 var ownerLockTables = []string{"issues", "artifacts", "projects", "asks"}
 
-// ownerRowTables are the tables whose rows are owners (store.LockOwner): an issue, a document no
-// issue owns, a project.
 var ownerRowTables = []string{"issues", "artifacts", "projects"}
 
-// The clauses and tables the rules read, their words apart by \s+ so this source folds to no
-// lock clause of its own.
 var (
 	updateClause   = regexp.MustCompile(`\bfor\s+update\b`)
 	rowLockClause  = regexp.MustCompile(`\bfor\s+(?:update|no\s+key\s+update|share|key\s+share)\b`)
@@ -98,11 +91,8 @@ func run(pass *analysis.Pass) (any, error) {
 		if !ok {
 			continue
 		}
-		// One statement written twice where it is declared (a constant's name and its value)
-		// is one offence, reported where it is first found.
 		seen := map[string]bool{}
 		for _, statement := range file.Statements() {
-			// Both lock clauses open with "for" and a space, the fold's one space between words.
 			if !strings.Contains(statement.Text, "for ") {
 				continue
 			}
@@ -128,8 +118,6 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// locksTableAtItsLevel reports whether a lock clause of statement that clause matches has a table
-// that table matches in the query level it locks (lockedLevel).
 func locksTableAtItsLevel(statement string, clause, table *regexp.Regexp) bool {
 	clauses := clause.FindAllStringIndex(statement, -1)
 	if clauses == nil {
@@ -144,15 +132,6 @@ func locksTableAtItsLevel(statement string, clause, table *regexp.Regexp) bool {
 	return false
 }
 
-// lockedLevel is the text of statement a lock clause at offset at is matched against. A clause
-// locks rows of its own select's from: each table there, and each table of a subquery or a view
-// there, but no table of a WITH query the select reads, which locks rows only by a clause of its
-// own. So a clause inside parentheses - a WITH query's body, a subquery - is matched against the
-// closest group around it, the groups nested in it included, which holds the whole of its select.
-// A clause outside every group is matched against the whole statement, its WITH queries and the
-// subqueries of its conditions included, which is wider than the rows it locks; so is any clause of
-// a statement whose parentheses or quotes do not pair up (sqlGroups), as a splice of an unresolved
-// operand's literals can leave them.
 func lockedLevel(statement string, groups [][2]int, paired bool, at int) string {
 	if !paired {
 		return statement
@@ -166,10 +145,6 @@ func lockedLevel(statement string, groups [][2]int, paired bool, at int) string 
 	return level
 }
 
-// sqlGroups returns the span of each parenthesised group of statement, the offsets of its "(" and
-// its ")", and whether the statement's parentheses and quotes pair up. A parenthesis inside a
-// quoted literal or identifier is no group's; a quote doubled inside a literal, which escapes it,
-// closes the literal and opens it again, which leaves the pairing as it was.
 func sqlGroups(statement string) ([][2]int, bool) {
 	var groups [][2]int
 	var open []int
@@ -196,9 +171,6 @@ func sqlGroups(statement string) ([][2]int, bool) {
 	return groups, quote == 0 && len(open) == 0
 }
 
-// ownerRowLockSite is whether statement, in the file at path within the module, is in a function
-// or a package-level value OwnerRowLockSites allows. An entry names a file by the end of its
-// path.
 func ownerRowLockSite(path string, statement sqltext.Statement) bool {
 	for file, sites := range OwnerRowLockSites {
 		if !strings.HasSuffix("/"+path, "/"+file) {
@@ -212,7 +184,6 @@ func ownerRowLockSite(path string, statement sqltext.Statement) bool {
 	return false
 }
 
-// where is the function or the package-level value statement is declared in, or "".
 func where(statement sqltext.Statement) string {
 	if statement.Function != "" {
 		return statement.Function
@@ -220,7 +191,6 @@ func where(statement sqltext.Statement) string {
 	return statement.Value
 }
 
-// place names where statement is, as a message opens with it.
 func place(statement sqltext.Statement) string {
 	if name := where(statement); name != "" {
 		return "the statement in " + name
