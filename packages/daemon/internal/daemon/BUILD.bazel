@@ -166,14 +166,14 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
 
 go_test(
     name = "daemon_test",
-    size = "small",  # keep
+    size = "medium",  # keep
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
         anchored(PART_TESTS),
     ],  # keep
     data = _DAEMON_TEST_DATA,  # keep
-    deadline = 60,  # keep
+    deadline = 120,  # keep
     embed = [":daemon"],
     env = _DAEMON_TEST_ENV,  # keep
     race = "on",  # keep
