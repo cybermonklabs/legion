@@ -77,11 +77,6 @@ start_scratch_dispatch() {
   dispatch_base="http://127.0.0.1:$port_dispatch"
 }
 
-# scratch_legion_config prints the legion.yaml keys every scratch rig's daemon takes: the run's
-# project, port, store, state directory, Oh My Pi, Envoy, NATS and Dispatch, the design gate off,
-# so the architect's gate registration starts planning with no human approval, one issue admitted
-# at a time and the wake pacing off. A caller adds its own keys (its worker backends, its
-# github_apps block) and scratch_pane_env after it.
 scratch_legion_config() {
   cat <<EOF
 project: $project

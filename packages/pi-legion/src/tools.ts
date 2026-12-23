@@ -1960,7 +1960,7 @@ export function createLegionTool(deps: {
       "When you wait, call declare_wait with waiting_on, a wake_at deadline, and the events in ends_on. " +
       "For a person's answer use {type: 'ask.answered', id: ASK_ID}. " +
       "For a child's status use {type: 'issue.status_changed', id: CHILD_KEY}. " +
-      "Use read_build to inspect the plugin and daemon builds.",
+      "Use read_build to inspect the plugin build and the contract version reported by the daemon.",
     parameters: z.object({
       op: z.enum(reporting ? workerOps : architectOps),
       waiting_on: phaseOp.waiting_on,

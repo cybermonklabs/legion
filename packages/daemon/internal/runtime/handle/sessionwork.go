@@ -153,7 +153,7 @@ func architectInstructions(work *ArchitectWork) string {
 			"Use the check requirements in the approved Verification document of your child issue.\n\n" +
 			"Read `dispatch read --issue PARENT --json` for the row's `parent_issue`. " +
 			"Copy `last_seq` to `expected_revision`. Copy `run_epoch` and `mode_epoch` to the top level of the JSON report.\n\n" +
-			"- Set top-level `request_id` to a new ID from `uuidgen`. Set `authority_epoch: null`, `work_round: 1`, and `round_id: null`.\n" +
+			"- Set top-level `request_id` to a new ID from `uuidgen`. Read your child issue's work record with `dispatch work read --issue KEY`. Copy its integer `authority_epoch`. Set `work_round: 1` and `round_id: null`.\n" +
 			"- Copy the row's `session_request_id`. Set `session_attempt: null`, `outcome: \"pass\"`, and `summary` to what passed.\n" +
 			"- In `evidence`, set `start_commit` to the starting revision and `end_commit` to the tested joined revision. Use null commits for document-only work. " +
 			"Link the test run as `link`. For each pull request use `repo` in `owner/repo` form, `number`, and the tested `head`. Use `pull_requests: []` if there are none.\n" +
