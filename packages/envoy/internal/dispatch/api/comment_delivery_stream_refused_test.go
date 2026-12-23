@@ -1,17 +1,18 @@
 package api
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A stream refusal settles the comment's attempt, rather than looking like a listener
-// replacement that the sender or delivery sweep should send through again.
+// A stream refusal settles the comment's delivery at its first try, as the listener's own answer,
+// rather than as a take-over or an outage that the relay sends through again.
 func TestACommentDeliveryTheStreamRefusesIsRecordedAsTheListenersRefusal(t *testing.T) {
 	t.Parallel()
 	const refusal = "envoy: the message bus stream refused the message, and refuses it however often it is sent: nats: invalid operation on sealed stream"
@@ -28,14 +29,22 @@ func TestACommentDeliveryTheStreamRefusesIsRecordedAsTheListenersRefusal(t *test
 		lookup.Config.Handler.ServeHTTP(w, r)
 	}))
 	defer listener.Close()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.URL, clock: clocktest.Held(),
-	})
+	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held(), relay: true})
 	issue := createInteractionIssue(t, handler, "TEST", "A stream refuses a comment", "before")
-	comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
-		"body": "This comment cannot be stored.", "mentions": []map[string]any{{"target": "session:s1"}},
-	}))
-	attempts := settledCommentDeliveries(t, database, comment.ID)
+	post := func(body string) string {
+		return decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
+			"body": body, "mentions": []map[string]any{{"target": "session:s1"}},
+		})).ID
+	}
+	comment := post("This comment cannot be stored.")
+	tried := testwait.Until(t, "the relay's first try of the refused comment", func() ([]model.DeliveryIntent, bool) {
+		intents := intentsOf(t, database, comment)
+		return intents, len(intents) == 1 && (intents[0].LastError != nil || intents[0].State != model.IntentPending)
+	})
+	if intent := tried[0]; intent.State != model.IntentFailed {
+		t.Fatalf("the stream-refused intent = %+v, want it settled failed at its first try", intent)
+	}
+	attempts := settledCommentDeliveries(t, database, comment)
 	if len(attempts) != 1 {
 		t.Fatalf("the refused comment has %d attempts, want one: %+v", len(attempts), attempts)
 	}
@@ -43,14 +52,14 @@ func TestACommentDeliveryTheStreamRefusesIsRecordedAsTheListenersRefusal(t *test
 	if attempt.State != "failed" || attempt.Error == nil || *attempt.Error != refusal || attempt.EnvelopeID != nil {
 		t.Fatalf("the stream-refused attempt = %+v (error %v), want failed with exactly the listener's refusal %q and no envelope", attempt, attempt.Error, refusal)
 	}
-	ageAttempts(t, database, comment.ID)
-	if err := served.resumeOwedDeliveries(context.Background()); err != nil {
-		t.Fatalf("sweep after the refusal: %v", err)
+
+	ageAttempts(t, database, comment)
+	wakeTheRelay(t, database)
+	settledCommentDeliveries(t, database, post("The next comment to the same session."))
+	if got := sends.Load(); got != 2 {
+		t.Fatalf("the listener received %d sends, want the refused comment's one try and the next comment's, with no resend", got)
 	}
-	if got := sends.Load(); got != 1 {
-		t.Fatalf("the listener received %d sends, want the one refused attempt and no resend", got)
-	}
-	if after := settledCommentDeliveries(t, database, comment.ID); len(after) != 1 || after[0].State != "failed" {
-		t.Fatalf("attempts after the delivery sweep = %+v, want the original failed attempt alone", after)
+	if after := settledCommentDeliveries(t, database, comment); len(after) != 1 || after[0].State != "failed" {
+		t.Fatalf("attempts after the relay's next pass = %+v, want the original failed attempt alone", after)
 	}
 }

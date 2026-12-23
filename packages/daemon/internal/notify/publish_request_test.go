@@ -60,7 +60,7 @@ func publishCaptured(t *testing.T, fixture publishfixture.Fixture, sent []byte) 
 	var holder string
 	var err error
 	if request.Keep {
-		_, err = publisher.PublishKept(context.Background(), request.Topic, request.Message,
+		_, _, err = publisher.PublishKept(context.Background(), request.Topic, request.Message,
 			json.RawMessage(request.Payload), request.DedupeKey)
 	} else {
 		holder, err = publisher.Publish(context.Background(), request.Topic, request.Message,

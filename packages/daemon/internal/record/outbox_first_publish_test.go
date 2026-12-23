@@ -80,7 +80,7 @@ func TestARowKeepsItsFirstPublishUntilItIsGone(t *testing.T) {
 	}
 
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.RetryOutbox(ctx, tx, id, run.LeaseToken, now, "the listener answered 503", nil))
+		must(t, records.RetryOutbox(ctx, tx, id, run.LeaseToken, OutboxRetry{NextAt: now, LastError: "the listener answered 503"}))
 	})
 	again := claim(now)
 	if again.FirstPublish == nil || *again.FirstPublish != first {
