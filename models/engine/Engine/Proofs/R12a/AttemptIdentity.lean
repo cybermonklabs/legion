@@ -112,9 +112,9 @@ private theorem originalStepIdentity {s t : RuleRunner.State} {p e}
     unfold NativeTiming.acceptReady
     have stable := coreIdentity received
     split <;> exact stable
-  case applyStop =>
+  case applyStop stop buffered =>
     intro id a found
-    by_cases older : NativeTiming.retires (Original.stopFromView _ _) a
+    by_cases older : NativeTiming.retires (Original.stopFromView s stop) a
     · exact ⟨.ended, by rw [NativeTiming.applyStopExactly _ _ _ _ found, ite_eq_left older]⟩
     · exact ⟨a.phase, by rw [NativeTiming.applyStopExactly _ _ _ _ found, ite_eq_right older]⟩
   case expireQueue =>

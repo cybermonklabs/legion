@@ -106,6 +106,8 @@ private theorem fleetCurrency {s t : Fleet.State} {p e} (move : Fleet.Step s p e
     ∀ key, CurrencyAt s.engine t.engine key := by
   cases move <;> try exact fun _ => unchanged rfl rfl rfl rfl
   case engine => exact engineCurrency (by assumption)
+  case work => cases ‹WorkStep _ _ _ _› <;> first | exact fun _ => unchanged rfl rfl rfl rfl | contradiction
+  case terminal => cases ‹TerminalStep _ _ _ _› <;> first | exact fun _ => unchanged rfl rfl rfl rfl | contradiction
 
 private theorem timedCurrency {s t : TimedFleet.State} {p e} (move : TimedFleet.Step s p e t) :
     ∀ key, CurrencyAt s.fleet.engine t.fleet.engine key := fleetCurrency (TimedFleet.projectsFleet move)
