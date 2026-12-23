@@ -675,21 +675,21 @@ def DutyFinalAt {rules : Rules} (r : Runner rules) (m : Nat) (address : NativeDu
   (r.state m).native.dutyDrain.dispositions address = none ∧
   (r.state (m + 1)).native.dutyDrain.dispositions address = some final
 
-/-- A fence is not itself a disposition. The exact row is first recorded
-during that drain and a carried source is installed by that drain's CAS. -/
+/-- Check the final row at or after the observation cut. A carry proposal
+may precede that cut, but only a final disposition settles the old debt. -/
 def DutyModeDispositionAt {rules : Rules} (r : Runner rules) (n : Nat)
     (key : EscalationKey) (duty : DutyId) (old fence : Nat) : Prop :=
   DutyFenceAt r key.issue old fence ∧
-  ∃ m ≥ n, fence < m ∧ DutyDrainAt (r.state m) key.issue old ∧ ∃ record,
+  ∃ m, fence < m ∧ DutyDrainAt (r.state m) key.issue old ∧ ∃ record,
     r.event m = .dutyDrain key.issue old duty.native record ∧
     record.debt.key = key ∧ DutyClock (r.state n) duty = some (record.debt.since, record.debt.deadline) ∧
     let address : NativeDutyDrain.Address := (key.issue, old, duty.native)
-    ((record.conclusion ≠ .carry ∧ DutyFinalAt r m address record ∧
+    ((n ≤ m ∧ record.conclusion ≠ .carry ∧ DutyFinalAt r m address record ∧
       (r.state (m + 1)).native.dutyDrain.successors address = none) ∨
      (record.conclusion = .carry ∧
       (r.state m).native.dutyDrain.proposals address = none ∧
       (r.state (m + 1)).native.dutyDrain.proposals address = some record ∧
-      ∃ settled > m, ∃ final, DutyFinalAt r settled address final ∧
+      ∃ settled > m, n ≤ settled ∧ ∃ final, DutyFinalAt r settled address final ∧
         final.debt.key = key ∧ final.debt.since = record.debt.since ∧ final.debt.deadline = record.debt.deadline ∧
         (∀ stamp, record.debt.nudged = some stamp → final.debt.nudged = some stamp) ∧
         ((final.conclusion ≠ .carry ∧ (r.state (settled + 1)).native.dutyDrain.successors address = none ∧
@@ -1522,11 +1522,35 @@ def LegacyDutySource {rules : Rules} (r : Runner rules) (n : Nat)
     DutyOpen (r.state n) key duty ∧ DutyClock (r.state n) duty = some (debt.since, debt.deadline) ∧
     LegacyDeciderOwns r n key (some source)
 
+/-- The native fence had this open duty. The covered switch installed its
+recorded carry under A1 before the observation cut. Native responsibility
+has not resumed since then, even if this is the first executable cut. -/
+def LegacyCarriedDuty {rules : Rules} (r : Runner rules) (n : Nat)
+    (key : EscalationKey) (duty : DutyId) : Prop :=
+  ∃ fence settled old res snapshot debt, fence < settled ∧ settled < n ∧
+    IssueFenceAt r key.issue old fence .a2 .a1 ∧ CutoverRunAt (r.state fence) key old res ∧
+    let address : NativeDutyDrain.Address := (key.issue, old, duty.native)
+    (r.state (fence + 1)).native.dutyDrain.snapshots address = some snapshot ∧
+    snapshot.key = key ∧ debt.key = key ∧
+    debt.since = snapshot.since ∧ debt.deadline = snapshot.deadline ∧
+    (∀ stamp, snapshot.nudged = some stamp → debt.nudged = some stamp) ∧
+    (∀ k, fence < k → k ≤ settled →
+      CutoverRunAt (r.state k) key (old + 1) res ∧
+      IssueDrainPhase (r.state k) key.issue .a2 .a1) ∧
+    CutoverConclusion r settled key.issue (old + 1) .a2 .a1 false ∧
+    DutyFinalAt r settled address ⟨debt, .carry⟩ ∧
+    (r.state (settled + 1)).native.dutyDrain.successors address = some ⟨debt, .a1, old + 1⟩ ∧
+    NativeDutyDrain.source (timed (r.state (settled + 1))) duty.native = some debt ∧
+    (∀ k, settled < k → k ≤ n →
+      res ∈ (fleet (r.state k)).occupied ∧ (timed (r.state k)).current key ∧
+      ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).phase ≠ .active .a2) ∧
+    DutyClock (r.state n) duty = some (debt.since, debt.deadline) ∧ LegacyDeciderOwns r n key
+
 def LiveDelivery {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   ∀ n key duty attempt, FirstExecutable r n key duty → (world (r.state n)).currentArchitect key attempt →
     ¬ LegacyDutySource r n key duty →
     DeliveryOutcome r b n key duty ∨ DepartedDuty r b n key duty attempt ∨ DutyModeDisposition r n key duty ∨
-      LateDutyCutover r b n key duty
+      LateDutyCutover r b n key duty ∨ LegacyCarriedDuty r n key duty
 
 def r9A {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   StartProgress r b ∧ ReleaseGap r b ∧ ReadyFrameService r b ∧ WorkSubmission r ∧ OutboxProgress r ∧
