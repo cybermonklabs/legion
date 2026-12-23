@@ -1,5 +1,6 @@
 import Engine.Proofs.R9.DrainEnable
 import Engine.Proofs.R9.CutoverAttachedFrame
+import Engine.Proofs.R9.AttachedBoot
 import Engine.Proofs.Outbox.DrainPhase
 
 namespace Engine.V7.Contracts.Proofs.R9BSilent
