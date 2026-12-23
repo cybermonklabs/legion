@@ -19,7 +19,7 @@ func runMCPCredential(t *testing.T) {
 			Env: "LEGION_HARNESS_E2E_MCPSERVER", Mode: 0o755,
 		},
 		{
-			Source:    os.Getenv("LEGION_HARNESS_CREDENTIAL_FIXTURES"),
+			Source:    credentialFixtureSource(),
 			GuestPath: GuestDir + "/testdata/credential-fixtures.json", Mode: 0o644,
 		},
 	})

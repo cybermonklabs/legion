@@ -4,6 +4,8 @@ load("//packages/daemon/internal/agentsession/credentialtest:defs.bzl", "CREDENT
 
 # Run this live proof only through prove-devbox-guards.sh.
 # gazelle:exclude devbox_guards_test.go
+# gazelle:build_tags harnesslive
+# gazelle:exclude smoke_live_test.go
 
 # The long tests, each a part of its own with a deadline of its own.
 # keep
@@ -14,7 +16,16 @@ STEP_TESTS = [
 ]
 
 # keep
-MEMORY_TESTS = ["TestDriverMemory"]
+MEMORY_PARTS = [
+    ("turns_run", "TestDriverMemoryTurnsRun", "large", 540),
+    ("turns_split", "TestDriverMemoryTurnsSplit", "large", 540),
+    ("checkpoint_history_run", "TestDriverMemoryCheckpointHistoryRun", "large", 720),
+    ("checkpoint_history_split", "TestDriverMemoryCheckpointHistorySplit", "large", 720),
+    ("a10", "TestDriverMemoryA10", "medium", 240),
+]
+
+# keep
+MEMORY_TESTS = [test for _, test, _, _ in MEMORY_PARTS]
 
 # keep
 TOOLUSER_TESTS = [
@@ -47,7 +58,7 @@ E2E_DATA = glob(["testdata/**"]) + [
 
 # keep
 TOOLUSER_ENV = E2E_ENV | CREDENTIAL_ENV | {
-    "LEGION_HARNESS_CREDENTIAL_FIXTURES": "$(rlocationpath :testdata/credential-fixtures.json)",
+    "LEGION_HARNESS_E2E_DEFAULT_CREDENTIAL_FIXTURES": "$(rlocationpath :testdata/credential-fixtures.json)",
     "LEGION_HARNESS_E2E_SCENARIO": "$(rlocationpath :testdata/scenario.yaml)",
     "LEGION_TEST_CREDENTIAL_GUEST": "$(rlocationpath :e2e_credential_guest)",
 }
@@ -169,7 +180,7 @@ go_test_part(
         of = "e2e_test",
         args = [
             "-test.run",
-            "^TestDriverMemory$$/" + mode + "/" + case,
+            anchored([test]),
         ],
         deadline = deadline,
         # Memory readings must not compete with other test binaries.
@@ -180,13 +191,7 @@ go_test_part(
         ],
         visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
     )
-    for part, mode, case, size, deadline in [
-        ("turns_run", "^run$$", "^turns_not_sessions$$", "large", 540),
-        ("turns_split", "^split$$", "^turns_not_sessions$$", "large", 540),
-        ("checkpoint_history_run", "^run$$", "^checkpoint_history$$", "large", 720),
-        ("checkpoint_history_split", "^split$$", "^checkpoint_history$$", "large", 720),
-        ("a10", "^(run|split)$$", "^a10$$", "medium", 240),
-    ]
+    for part, test, size, deadline in MEMORY_PARTS
 ]
 
 # keep

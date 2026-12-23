@@ -30,7 +30,7 @@ _TESTS = {
         attrs = {
             "deadline": 900,
             "env": _E2E_ENV | CREDENTIAL_ENV | {
-                "LEGION_HARNESS_CREDENTIAL_FIXTURES": "$(rlocationpath :testdata/credential-fixtures.json)",
+                "LEGION_HARNESS_E2E_DEFAULT_CREDENTIAL_FIXTURES": "$(rlocationpath :testdata/credential-fixtures.json)",
                 "LEGION_HARNESS_E2E_SCENARIO": "$(rlocationpath :testdata/scenario.yaml)",
                 "LEGION_TEST_CREDENTIAL_GUEST": "$(rlocationpath :e2e_credential_guest)",
             },

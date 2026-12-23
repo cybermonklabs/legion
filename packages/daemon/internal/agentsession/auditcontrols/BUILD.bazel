@@ -338,15 +338,15 @@ _CORE = "//packages/daemon/internal/core/agentsession"
 [
     audit_control(
         name = "control_audit_retain_per_session_state_while_busy_" + mode,
-        filter = "TestDriverMemory/" + mode + "/turns_not_sessions",
+        filter = test_name,
         library = _HARNESS + "driver",
         message = "busy memory grew with the session count",
         patch = "retain-per-session-state-while-busy.patch",
         test = "e2e_memory_turns_" + mode,
     )
-    for mode in [
-        "run",
-        "split",
+    for mode, test_name in [
+        ("run", "TestDriverMemoryTurnsRun"),
+        ("split", "TestDriverMemoryTurnsSplit"),
     ]
 ]
 

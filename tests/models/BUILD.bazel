@@ -153,8 +153,11 @@ harness_test(
     name = "agentsession_steps",
     size = "small",
     src = "agentsession/steps-agree.sh",
-    args = ["tests/models/agentsession/protocol.qnt"],
-    data = ["agentsession/protocol.qnt"],
+    args = ["$(rootpath agentsession/protocol.qnt)"],
+    data = [
+        "agentsession/protocol.qnt",
+        "//:bazel_pins",
+    ],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

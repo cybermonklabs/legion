@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.test.sh: nineteen cases for refusals, events and verdicts.
+# packages/envoy/scripts/forced-order.test.sh: refusals, preparation, events and verdicts.
 # Each refusal case requires a non-zero exit and its own message, with nothing printed past the
 # refusal. A stand-in that fails earlier must fail each refusal case. The summary, interleaved
 # and -split-bus cases use a temporary Go module. Needs internal/testnats/hooktest/skiponly/.
@@ -62,25 +62,17 @@ refused() {
 # A package whose forced-order tests all skip runs no forced-order test.
 refused skip-only 'forced-order.sh: no TestForcedOrder test ran in: github.com/sjawhar/envoy/internal/testnats/hooktest/skiponly' \
   '^ok[[:space:]]' ./internal/testnats/hooktest/skiponly/
-# -drop names a hold point; a name that is none is refused before any line of nats-server is cut
-# and before the build, so a control never "fails" on a compile error.
+
+# Refuse missing arguments and invalid replacement sources before calling a provider or building tests.
 refused drop-not-a-point 'forced-order.sh: -drop stream: no hook of nats-server ' \
   'dropped [0-9]+ hook line|^# github.com/nats-io/nats-server' -drop stream ./internal/testnats/hooktest/
-# -server with an empty value is no version, not the default.
 refused server-empty "forced-order.sh: -server '' names no version" \
   '^=== RUN' -server '' ./internal/testnats/hooktest/
-# -timeout with an empty value is no duration, not go test's 10 minutes.
 refused timeout-empty "forced-order.sh: -timeout '' names no duration" \
   '^=== RUN' -timeout '' ./internal/testnats/hooktest/
-# -C with an empty value names no module, not the caller's directory.
 refused c-empty "forced-order.sh: -C '' names no module directory" \
   '^=== RUN' -C '' ./internal/testnats/hooktest/
-# A module whose go.mod replaces nats-server requires one version and links another, and the
-# hooked copy would take the replacement's place: the script refuses it rather than hook the
-# version the requirement names. The fixture replaces it with a local module, so no go command
-# needs the network; its directory is not named for the case, whose log is $out/<case name>. It
-# is a module with no workspace, so the case runs with GOWORK=off: a go.work in a directory above
-# $TMPDIR would otherwise take it in, and the script would refuse that workspace instead.
+
 mkdir -p "$out/replacing-module/fork"
 printf 'module github.com/nats-io/nats-server/v2\n\ngo 1.21\n' >"$out/replacing-module/fork/go.mod"
 printf 'module example.com/replaced\n\ngo 1.21\n\nrequire github.com/nats-io/nats-server/v2 v2.15.4\n\nreplace github.com/nats-io/nats-server/v2 => ./fork\n' \
@@ -88,10 +80,6 @@ printf 'module example.com/replaced\n\ngo 1.21\n\nrequire github.com/nats-io/nat
 GOWORK=off refused replaced 'replaces github.com/nats-io/nats-server/v2 with ./fork' \
   '^forced-order.sh: nats-server v[0-9]' -C "$out/replacing-module" .
 
-# A workspace whose go.work replaces a module with a directory: the script's copy of go.work is in
-# another directory, where the relative path would name something else, so it refuses it. A
-# replace with a module version, as the root go.work's gorilla/websocket hold is, is copied: every
-# other case here runs under that go.work.
 mkdir -p "$out/replacing-workspace/fork"
 printf 'module example.com/fork\n\ngo 1.21\n' >"$out/replacing-workspace/fork/go.mod"
 printf 'module example.com/inworkspace\n\ngo 1.21\n' >"$out/replacing-workspace/go.mod"
@@ -100,8 +88,28 @@ GOWORK="$out/replacing-workspace/go.work" refused workspace-directory-replace \
   'replaces 1 module(s) with a directory, which the copy of it cannot carry' \
   '^forced-order.sh: nats-server v[0-9]' -C "$out/replacing-workspace" .
 
-# The failing fixture prints a line shaped like a package's `ok` line.
-# The log must show it once, alongside Go's verdict lines and without an appended summary.
+refused prepare-missing-dir "forced-order.sh: -prepare '$out/no-prepare-dir' names no directory" \
+  '^GOWORK=' -prepare "$out/no-prepare-dir"
+
+mkdir "$out/prepared"
+status=0
+(cd "$envoy" && scripts/forced-order.sh -prepare "$out/prepared") >"$out/prepare.out" 2>"$out/prepare.err" || status=$?
+gowork="$(sed -n 's/^GOWORK=//p' "$out/prepare.out")"
+resolved=""
+[ -z "$gowork" ] ||
+  resolved="$(cd "$envoy" && GOWORK="$gowork" go list -m -f '{{with .Replace}}{{.Dir}}{{end}}' github.com/nats-io/nats-server/v2 2>"$out/prepare-list.err")"
+if [ "$status" -eq 0 ] && [ "$(wc -l <"$out/prepare.out")" -eq 1 ] && [ "$gowork" = "$out/prepared/go.work" ] &&
+  [ "$resolved" = "$out/prepared/nats-server" ] && [ -f "$resolved/server/zz_measure.go" ] &&
+  ! grep -q '^=== RUN' "$out/prepare.err"; then
+  echo "PASS prepare: GOWORK=$gowork, in which nats-server resolves to the hooked copy $resolved"
+else
+  echo "FAIL prepare: exit $status, GOWORK '$gowork', nats-server resolves to '$resolved'"
+  cat "$out/prepare.out" "$out/prepare.err" "$out/prepare-list.err" 2>/dev/null
+  failed=$((failed + 1))
+fi
+
+# The fixture module: package mixed passes, fails and skips one forced-order test, and package pass
+# passes one.
 fixture="$out/summary-module"
 mkdir -p "$fixture/mixed" "$fixture/pass" "$out/summary-runner" "$out/local"
 printf 'module example.com/summary\n\ngo 1.21\n\nrequire github.com/nats-io/nats-server/v2 v2.15.4\n' >"$fixture/go.mod"
@@ -373,5 +381,5 @@ else
   failed=$((failed + 1))
 fi
 
-echo "forced-order.test.sh: $failed failed of 19"
+echo "forced-order.test.sh: $failed failed of 21"
 [ "$failed" -eq 0 ]
