@@ -1,9 +1,9 @@
-name: INFRA-8350 sealed native clock sizing
-# Measurement branch only. Each row runs //tools/moves/cmd/legion-carry:native_clock_test twice on
-# one runner: a warm-up with the network, which fills the runner's repository cache and Go module
-# cache, then a timed pass that takes its Go modules from that cache as a file proxy with Bazel's
-# downloader off and no remote cache, as a sealed test would. Every other workflow of this tree
-# starts on a push to main or automation/merge-bot/** alone, so this push starts no other run.
+name: INFRA-8350 sealed native clock discovery
+# Measurement branch only. One run of //tools/moves/cmd/legion-carry:native_clock_test with the
+# network, a fresh Go module cache and no remote cache, which records every repository the nested
+# Bazel fetched (its `bazel mod show_repo` definition) and every Go module file it downloaded, so a
+# sealed test can declare them. Every other workflow of this tree starts on a push to main or
+# automation/merge-bot/** alone, so this push starts no other run.
 on:
   push:
     branches:
@@ -13,32 +13,18 @@ permissions:
 env:
   TARGET: //tools/moves/cmd/legion-carry:native_clock_test
 jobs:
-  size:
-    name: size (${{ matrix.row }})
-    runs-on: ubuntu-24.04-arm
+  discover:
+    name: discover (${{ matrix.machine }})
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 150
-    cache-mode: none
     strategy:
       fail-fast: false
       matrix:
         include:
-          - row: single-cpu3
-            cpu: "3"
-          - row: lever1-cpu2
-            cpu: "2"
-            prefill: "true"
-          - row: shard-dispatch-cpu2
-            cpu: "2"
-            include: "^packages/envoy/internal/dispatch/"
-          - row: shard-cipher-cpu2
-            cpu: "2"
-            include: "^packages/envoy/internal/cipher/"
-          - row: shard-other-cpu2
-            cpu: "2"
-            exclude: "^packages/envoy/(internal/(dispatch|cipher)|infra)/"
-          - row: shard-infra-cpu2
-            cpu: "2"
-            include: "^packages/envoy/infra/"
+          - machine: arm64
+            runner: ubuntu-24.04-arm
+          - machine: x86_64
+            runner: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,68 +37,36 @@ jobs:
         with:
           restore-cache: "false"
           export-go-env: "true"
-      - name: Measure
-        env:
-          ROW_CPU: ${{ matrix.cpu }}
-          ROW_PREFILL: ${{ matrix.prefill }}
-          ROW_INCLUDE: ${{ matrix.include }}
-          ROW_EXCLUDE: ${{ matrix.exclude }}
+      - name: Discover
         run: |
           set -uo pipefail
-          out=$RUNNER_TEMP/measure
+          out=$RUNNER_TEMP/discover
           mkdir -p "$out"
-          nproc > "$out/nproc.txt"
-          free -m > "$out/free.txt"
-          df -h > "$out/df-start.txt"
+          export GOMODCACHE=$RUNNER_TEMP/fresh-gomodcache
+          mkdir -p "$GOMODCACHE"
           ( while :; do
               awk -v t="$(date +%s)" '/^MemTotal:/{m=$2} /^MemAvailable:/{a=$2} END{print t "\t" int((m-a)/1024)}' /proc/meminfo
               sleep 2
             done ) > "$out/memory-used-mib.tsv" &
           sampler=$!
-          modcache=$(go env GOMODCACHE)
-          echo "GOMODCACHE=$modcache" > "$out/go-env.txt"
-          export CLOCK_SHARD_INCLUDE=$ROW_INCLUDE CLOCK_SHARD_EXCLUDE=$ROW_EXCLUDE
-          # Each pass runs in a scope of 14G with no swap, so an out-of-memory kill ends the pass,
-          # not the runner, and the evidence still uploads. The outer server starts in that scope.
-          capped() {
-            bazel shutdown >/dev/null 2>&1 || true
-            sudo -E systemd-run --scope --quiet -p MemoryMax=14G -p MemorySwapMax=0 \
-              --uid="$(id -u)" --gid="$(id -g)" env PATH="$PATH" HOME="$HOME" "$@"
-          }
-          pass() {
-            local name=$1 start end status=0
-            shift
-            start=$(date +%s)
-            capped env "$@" bazel test --config=ci --nocache_test_results --nozip_undeclared_test_outputs --test_output=errors \
-              --test_env=CLOCK_CPU --test_env=CLOCK_DISK_CACHE --test_env=CLOCK_HOST_MODCACHE --test_env=CLOCK_GOPROXY \
-              --test_env=CLOCK_SHARD_INCLUDE --test_env=CLOCK_SHARD_EXCLUDE \
-              --build_event_json_file="$out/$name.outer-bep.json" "$TARGET" || status=$?
-            end=$(date +%s)
-            printf '%s\t%s\t%s\t%s\n' "$name" "$start" "$end" "$status" | tee -a "$out/passes.tsv"
-            mkdir -p "$out/$name"
-            cp -RL "$(bazel info --config=ci bazel-testlogs)/tools/moves/cmd/legion-carry/native_clock_test/." "$out/$name/" || true
-            df -h > "$out/$name/df.txt"
-            return "$status"
-          }
-          pass warm CLOCK_CPU=2 CLOCK_DISK_CACHE= CLOCK_HOST_MODCACHE=1 CLOCK_GOPROXY=
-          dc=
-          if [ "$ROW_PREFILL" = true ]; then
-            dc=$RUNNER_TEMP/nested-disk-cache
-            start=$(date +%s)
-            prefill=0
-            capped env CLOCK_CPU="$ROW_CPU" bash .github/scripts/measure-clock-prefill.sh "$dc" "$out/prefill" || prefill=$?
-            printf 'prefill\t%s\t%s\t%s\n' "$start" "$(date +%s)" "$prefill" | tee -a "$out/passes.tsv"
-          fi
-          if ! pass sealed CLOCK_CPU="$ROW_CPU" CLOCK_DISK_CACHE="$dc" CLOCK_HOST_MODCACHE= CLOCK_GOPROXY="file://$modcache/cache/download"; then
-            pass hostcache CLOCK_CPU="$ROW_CPU" CLOCK_DISK_CACHE="$dc" CLOCK_HOST_MODCACHE=1 CLOCK_GOPROXY=
-          fi
+          cache=$(sed -n 's/^common --repository_cache=//p' "$HOME/.bazelrc" | tail -1)
+          echo "$cache" > "$out/repository-cache-path.txt"
+          bazel build --config=ci "$TARGET"
+          find "$cache" -type f | sort > "$out/cache-before.txt"
+          start=$(date +%s)
+          status=0
+          CLOCK_CPU=2 bazel test --config=ci --nocache_test_results --nozip_undeclared_test_outputs --test_output=errors \
+            --test_env=CLOCK_CPU --test_env=GOMODCACHE "$TARGET" || status=$?
+          printf 'test\t%s\t%s\t%s\n' "$start" "$(date +%s)" "$status" | tee "$out/passes.tsv"
+          find "$cache" -type f | sort > "$out/cache-after.txt"
+          comm -13 "$out/cache-before.txt" "$out/cache-after.txt" > "$out/cache-added.txt"
+          cp -RL "$(bazel info --config=ci bazel-testlogs)/tools/moves/cmd/legion-carry/native_clock_test/." "$out/test/" || true
+          ( cd "$GOMODCACHE/cache/download" && find . -name '*.mod' -o -name '*.zip' | sort ) > "$out/gomodcache-files.txt" || true
           kill "$sampler"
-          wait "$sampler" || true
-          df -h > "$out/df-end.txt"
-          cat "$out/passes.tsv"
+          exit "$status"
       - if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: sealed-measure-${{ matrix.row }}
-          path: ${{ runner.temp }}/measure
+          name: sealed-discover-${{ matrix.machine }}
+          path: ${{ runner.temp }}/discover
           if-no-files-found: error

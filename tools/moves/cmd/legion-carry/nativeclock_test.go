@@ -374,6 +374,58 @@ func TestNativeClockBuild(t *testing.T) {
 	nativeClockSnapshot(t, c, out, "fresh-gazelle")
 	c.tool(t, "git", append([]string{"restore", "--source=" + head, "--worktree", "--"}, nativeClockBuildFiles(moved)...)...)
 	c.requireGazelleClean(t)
+	nativeClockDiscover(t, c, out)
+}
+
+// nativeClockDiscover (discovery branch only) records every repository the scenario's Bazel
+// fetched, with the definition `bazel mod show_repo` gives, and every Go module file the
+// repositories downloaded.
+func nativeClockDiscover(t *testing.T, c *nativeCheckout, out string) {
+	code, base, stderr := c.bazel("info", "output_base")
+	if code != 0 {
+		t.Fatalf("output_base: %s", stderr)
+	}
+	external := filepath.Join(strings.TrimSpace(base), "external")
+	entries, err := os.ReadDir(external)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var repos []string
+	for _, e := range entries {
+		if e.IsDir() {
+			repos = append(repos, "@@"+e.Name())
+		}
+	}
+	nativeClockWrite(t, filepath.Join(out, "discover", "repos.txt"), []byte(strings.Join(repos, "\n")+"\n"))
+	for i := 0; i < len(repos); i += 50 {
+		end := min(i+50, len(repos))
+		code, stdout, stderr := c.bazel(append([]string{"mod", "show_repo"}, repos[i:end]...)...)
+		nativeClockWrite(t, filepath.Join(out, "discover", fmt.Sprintf("show_repo-%03d.txt", i)), []byte(fmt.Sprintf("exit %d\n%s\n--- stderr\n%s", code, stdout, stderr)))
+	}
+	var modules []string
+	filepath.WalkDir(external, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		if !d.IsDir() && strings.Contains(p, "/cache/download/") && (strings.HasSuffix(p, ".zip") || strings.HasSuffix(p, ".mod")) {
+			modules = append(modules, strings.TrimPrefix(p, external+"/"))
+		}
+		return nil
+	})
+	nativeClockWrite(t, filepath.Join(out, "discover", "module-files.txt"), []byte(strings.Join(modules, "\n")+"\n"))
+	if gomodcache := os.Getenv("GOMODCACHE"); gomodcache != "" {
+		var host []string
+		filepath.WalkDir(filepath.Join(gomodcache, "cache", "download"), func(p string, d os.DirEntry, err error) error {
+			if err == nil && !d.IsDir() && (strings.HasSuffix(p, ".zip") || strings.HasSuffix(p, ".mod")) {
+				host = append(host, strings.TrimPrefix(p, gomodcache+"/"))
+			}
+			return nil
+		})
+		nativeClockWrite(t, filepath.Join(out, "discover", "host-module-files.txt"), []byte(strings.Join(host, "\n")+"\n"))
+	}
 }
 
 // nativeClockCacheConfiguration reads the runner's own .bazelrc, which setup-bazel writes and the
