@@ -137,9 +137,8 @@ func TestLiveSetupCarriesTheRepositoryAsAnArgument(t *testing.T) {
 // allowlist liveSetupScript names and nothing else: the role's GIT_CONFIG_* entries, its PATH and
 // LEGION_GH_OWNERS_DIR, an empty HOME and the four fixed variables, whatever else the role's
 // environment holds.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (newSetupRig).
 func TestLiveSetupRunsBeforeTheAgent(t *testing.T) {
+	t.Parallel()
 	r := newSetupRig(t, private)
 	r.roleEnv()
 	global := filepath.Join(r.root, "gitconfig")
@@ -152,7 +151,7 @@ func TestLiveSetupRunsBeforeTheAgent(t *testing.T) {
 		"GIT_CONFIG_GLOBAL": global, "GIT_CONFIG_PARAMETERS": "'http.extraheader'='Authorization: bearer fake-token'",
 		"HTTPS_PROXY": "http://127.0.0.1:9", "LC_ALL": "de_DE.UTF-8", "LANG": "de_DE.UTF-8",
 	} {
-		t.Setenv(name, value)
+		r.setenv(name, value)
 	}
 	agentPID := filepath.Join(r.root, "agent-pid")
 	agent := []string{"/bin/sh", "-c", `printf '%s\n' "$$" >"$1"; printf '%s:%s/%s\n' "$LEGION_ROLE" "$POD_UID" "$LEGION_GENERATION" >>"$LEGION_E2E_MARKER"`, "agent", agentPID}
@@ -219,9 +218,8 @@ func TestLiveSetupRunsBeforeTheAgent(t *testing.T) {
 // and names why it refuses anything else: a control that succeeded proves the repository needs no
 // helper, and one that failed for another reason (no DNS, a GitHub 503, its timeout) proves nothing
 // about the helper, so that reason, redacted, is the checkpoint's message.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (newSetupRig).
 func TestLiveSetupNegativeControl(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		network setupNetwork
 		helper  bool
@@ -254,6 +252,7 @@ func TestLiveSetupNegativeControl(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			r := newSetupRig(t, tc.network)
 			if tc.helper {
 				r.roleEnv()
@@ -585,15 +584,16 @@ func TestSetupMarkerLeakFindsAJWTOutsideTheRecordsPaths(t *testing.T) {
 // as git=ok with the control refused. The server answers neither call, and the record is the one
 // the probe gives without that .git.
 func TestLiveSetupIgnoresARepositoryAboveItsDirectory(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newSetupRig).
+	t.Parallel()
 	for name, helper := range map[string]string{
 		"the role's helper": workspace.GitHubCredentialHelper,
 		"a broken helper":   "!different git-credential",
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			r := newSetupRig(t, private)
 			r.roleEnv()
-			t.Setenv("GIT_CONFIG_VALUE_1", helper)
+			r.setenv("GIT_CONFIG_VALUE_1", helper)
 			clean := r.probe(r.start)
 
 			var requests atomic.Int32
@@ -647,7 +647,7 @@ func TestSetupGitProblemRefusesTheCloneDirectory(t *testing.T) {
 // of it receives (poisons names what each would do), with the role's helper and with another: each
 // one's record and environments are the ones the probe gives without it.
 func TestLiveSetupIgnoresTheRoleEnvironmentGitVariables(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newSetupRig).
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		helper, class, git string
 	}{
@@ -655,10 +655,11 @@ func TestLiveSetupIgnoresTheRoleEnvironmentGitVariables(t *testing.T) {
 		"another helper":    {helper: "!different git-credential", class: "other", git: "failed"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			r := newSetupRig(t, private)
 			clone := r.configuredClone()
 			r.roleEnv()
-			t.Setenv("GIT_CONFIG_VALUE_1", tc.helper)
+			r.setenv("GIT_CONFIG_VALUE_1", tc.helper)
 			clean := r.probe(clone)
 			if clean.helper != tc.class || clean.git != tc.git || clean.gitWithoutHelper != "refused" {
 				t.Fatalf("clean record = helper %q, git %q, git_without_helper %q; want %q, %q and refused", clean.helper, clean.git, clean.gitWithoutHelper, tc.class, tc.git)
@@ -666,14 +667,12 @@ func TestLiveSetupIgnoresTheRoleEnvironmentGitVariables(t *testing.T) {
 			cleanEnv := r.environments()
 			for poison, variables := range r.poisons() {
 				t.Run(poison, func(t *testing.T) {
-					for variable, value := range variables {
-						t.Setenv(variable, value)
-					}
-					poisoned := r.probe(clone)
+					p := r.with(t, variables)
+					poisoned := p.probe(clone)
 					if got, want := setupOutcome(poisoned), setupOutcome(clean); got != want {
 						t.Errorf("record = %s, want the record without %s, %s", got, poison, want)
 					}
-					if got := r.environments(); !maps.EqualFunc(got, cleanEnv, slices.Equal) {
+					if got := p.environments(); !maps.EqualFunc(got, cleanEnv, slices.Equal) {
 						t.Errorf("git environments =\n%v\nwant the ones without %s\n%v", got, poison, cleanEnv)
 					}
 				})
@@ -685,9 +684,8 @@ func TestLiveSetupIgnoresTheRoleEnvironmentGitVariables(t *testing.T) {
 // `git config -z` ends each record with a NUL, so a value's newlines stay inside it: a local helper
 // whose value forges two command-scope records, an empty reset and Legion's helper, reads as the one
 // local record it is.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (newSetupRig).
 func TestLiveSetupReadsEachConfigRecordWhole(t *testing.T) {
+	t.Parallel()
 	r := newSetupRig(t, private)
 	clone := r.plainClone()
 	forged := "x\ncommand\tcredential.https://github.com.helper \ncommand\tcredential.https://github.com.helper " + workspace.GitHubCredentialHelper
@@ -699,11 +697,11 @@ func TestLiveSetupReadsEachConfigRecordWhole(t *testing.T) {
 }
 
 func TestLiveSetupNeverRecordsAHelperValue(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newSetupRig).
+	t.Parallel()
 	const poison = "not-a-real-token"
 	r := newSetupRig(t, private)
 	r.roleEnv()
-	t.Setenv("GIT_CONFIG_VALUE_1", workspace.GitHubCredentialHelper+"\tfuture="+poison)
+	r.setenv("GIT_CONFIG_VALUE_1", workspace.GitHubCredentialHelper+"\tfuture="+poison)
 	stderr, lines := r.run(r.start, []string{"/bin/true"})
 	for _, text := range append([]string{stderr}, lines...) {
 		if strings.Contains(text, poison) {
@@ -729,7 +727,7 @@ func TestLiveSetupNeverRecordsAHelperValue(t *testing.T) {
 // Every role is told XDG_CONFIG_HOME, and git reads $XDG_CONFIG_HOME/git/config as its
 // global scope when GIT_CONFIG_GLOBAL is unset, so a helper written there must not count.
 func TestLiveSetupIgnoresTheXDGGlobalConfig(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newSetupRig).
+	t.Parallel()
 	r := newSetupRig(t, private)
 	xdg := filepath.Join(r.root, "xdg")
 	if err := os.MkdirAll(filepath.Join(xdg, "git"), 0o700); err != nil {
@@ -738,7 +736,7 @@ func TestLiveSetupIgnoresTheXDGGlobalConfig(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(xdg, "git", "config"), []byte("[credential \"https://github.com\"]\n\thelper = !xdg-global-helper\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("XDG_CONFIG_HOME", xdg)
+	r.setenv("XDG_CONFIG_HOME", xdg)
 	r.roleEnv()
 	setup := r.probe(r.start)
 	if setup.helper != "expected" || setup.helperLines != "2" {
@@ -747,16 +745,17 @@ func TestLiveSetupIgnoresTheXDGGlobalConfig(t *testing.T) {
 }
 
 func TestLiveSetupClassifiesGitCredentialEnv(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newSetupRig).
+	t.Parallel()
 	for name, changed := range map[string]bool{
 		"the runtime helper": false,
 		"a changed helper":   true,
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			r := newSetupRig(t, private)
 			r.roleEnv()
 			if changed {
-				t.Setenv("GIT_CONFIG_VALUE_1", "!different git-credential")
+				r.setenv("GIT_CONFIG_VALUE_1", "!different git-credential")
 			}
 			setup := r.probe(r.start)
 			want := "expected"
@@ -770,15 +769,15 @@ func TestLiveSetupClassifiesGitCredentialEnv(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process (newSetupRig).
 func TestLiveSetupClassifiesEffectiveRepositoryHelpers(t *testing.T) {
+	t.Parallel()
 	extra := func(key, value string) func(t *testing.T, r *setupRig, clone string) {
 		return func(t *testing.T, r *setupRig, _ string) {
 			r.roleEnv()
 			index := strconv.Itoa(len(gitConfigPairs))
-			t.Setenv("GIT_CONFIG_COUNT", strconv.Itoa(len(gitConfigPairs)+1))
-			t.Setenv("GIT_CONFIG_KEY_"+index, key)
-			t.Setenv("GIT_CONFIG_VALUE_"+index, value)
+			r.setenv("GIT_CONFIG_COUNT", strconv.Itoa(len(gitConfigPairs)+1))
+			r.setenv("GIT_CONFIG_KEY_"+index, key)
+			r.setenv("GIT_CONFIG_VALUE_"+index, value)
 		}
 	}
 	for name, tc := range map[string]struct {
@@ -818,6 +817,7 @@ func TestLiveSetupClassifiesEffectiveRepositoryHelpers(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			r := newSetupRig(t, private)
 			clone := r.configuredClone()
 			tc.configure(t, r, clone)
@@ -904,6 +904,7 @@ type setupRig struct {
 	t                                          *testing.T
 	root, start, bin, audit, owners, tmp, home string
 	marker, realGit                            string
+	env                                        map[string]string
 }
 
 // setupNetwork is how the rig's fake ls-remote ends when nothing authenticates it. The three
@@ -1065,11 +1066,9 @@ func newSetupRig(t *testing.T, network setupNetwork) *setupRig {
 		}
 	}
 	// The test process may inherit command-scope git entries of its own; the rig starts with none.
-	for name, value := range map[string]string{
+	r.env = map[string]string{
 		"GIT_CONFIG_COUNT": "0", "LEGION_E2E_MARKER": r.marker, "LEGION_ROLE": "architect", "POD_UID": "pod-1",
 		"LEGION_GENERATION": "3", "LEGION_GH_OWNERS_DIR": r.owners, "TMPDIR": r.tmp,
-	} {
-		t.Setenv(name, value)
 	}
 	return r
 }
@@ -1077,8 +1076,25 @@ func newSetupRig(t *testing.T, network setupNetwork) *setupRig {
 // roleEnv sets the role's command-scope git entries, GitConfigEnv's as the runtime sets them.
 func (r *setupRig) roleEnv() {
 	for _, variable := range GitConfigEnv() {
-		r.t.Setenv(variable.Name, variable.Value)
+		r.setenv(variable.Name, variable.Value)
 	}
+}
+
+func (r *setupRig) setenv(name, value string) { r.env[name] = value }
+
+func (r *setupRig) environ() []string {
+	environ := os.Environ()
+	for name, value := range r.env {
+		environ = append(environ, name+"="+value)
+	}
+	return environ
+}
+
+func (r *setupRig) with(t *testing.T, env map[string]string) *setupRig {
+	planted := *r
+	planted.t, planted.env = t, maps.Clone(r.env)
+	maps.Copy(planted.env, env)
+	return &planted
 }
 
 // mktemp puts a mktemp first on the rig's PATH whose `mktemp -d` makes its directory from
@@ -1155,15 +1171,11 @@ func (r *setupRig) git(args ...string) {
 	// create one need as their parent, so the helper runs there rather than in the directory the
 	// test process happens to have.
 	//
-	// The command carries an environment of its own because a test may plant a git variable with
-	// t.Setenv long after this package's TestMain guard has run:
-	// TestLiveSetupIgnoresTheRoleEnvironmentGitVariables plants the maps setupRig.poisons returns,
-	// GIT_DIR and GIT_COMMON_DIR naming the repository the rig forges among them. GIT_DIR outranks
-	// the directory a command runs in, so a command with no Env of its own would write into that
-	// repository rather than into the rig's own (TestFixtureCommandsIgnoreAPlantedRepository). The
-	// home is the rig's, so every fixture of one rig reads one git and jj configuration, and the
-	// environment is built for each call, so a variable the test plants after the rig was made is
-	// still left out.
+	// The command carries an environment of its own, so no git variable of the test process's
+	// reaches it: GIT_DIR outranks the directory a command runs in, so a command with no Env of its
+	// own would write into the repository it names rather than into the rig's own
+	// (TestFixtureCommandsIgnoreAPlantedRepository). The home is the rig's, so every fixture of one
+	// rig reads one git and jj configuration.
 	output, err := fixturegit.Isolated(r.t, r.home).Try(r.root, append([]string{r.realGit}, args...)...)
 	if err != nil {
 		r.t.Fatalf("git %q: %v: %s", args, err, output)
@@ -1183,7 +1195,7 @@ func (r *setupRig) run(start string, agent []string) (string, []string) {
 	if err := os.Remove(r.marker); err != nil && !os.IsNotExist(err) {
 		r.t.Fatal(err)
 	}
-	got := runStart(r.t, start, r.bin, "", "", nil, liveSetup(setupRigRepository(r.t)), agent)
+	got := runStartIn(r.t, r.environ(), start, r.bin, "", "", nil, liveSetup(setupRigRepository(r.t)), agent)
 	if got.exit != 0 {
 		r.t.Fatalf("the wrapper exited %d: %s", got.exit, got.stderr)
 	}
