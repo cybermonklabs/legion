@@ -3,7 +3,7 @@
 The legs, as many as the selection needs and at most 15 ([legs from the selection](ci-job-targets.md#legs-from-the-selection)), run tests tagged `x86_64` without `browser`, using the [shared test-leg steps](ci-job-test-arm64.md).
 The tag is for a machine requirement: a pinned tool or image with no arm64 build, the linux-x64 build of the pinned Oh My Pi release, or Playwright using the runner's libraries.
 A source language alone is no reason to choose x86_64.
-Playwright preparation is .github/scripts/dispatch-e2e-prepare.sh, which reads the leg's manifest facts and no label: `playwright` (a test reaches `//packages/dispatch:e2e_data`) builds the contracts bundle; `dispatch_host`, from the tag `leg-prepare:dispatch-host` on a Dispatch Playwright target that runs on the host, installs packages/dispatch's Chromium and pulls the pinned Postgres image; `docs_chromium`, from the tag `leg-prepare:docs-chromium` on `//docs/site:build`, installs docs/site's Chromium.
+`dispatch-e2e-prepare.sh` reads the leg's manifest facts, not the labels. When a test reaches `//packages/dispatch:e2e_data`, the `playwright` fact tells the script to build the contracts bundle. The `dispatch_host` fact comes from `leg-prepare:dispatch-host`. For that fact, the script also installs Dispatch's Chromium and pulls the pinned PostgreSQL image.
 A new target gets a preparation by declaring its tag; no list of names in a script decides it.
 
 ## Earlier Dispatch builds
@@ -59,11 +59,6 @@ A reader outside the x86_64 class refuses the selection, as the image is linux/a
 A `smoke-image` job built the image before: after `targets`, and before any x86_64 or browser leg could start, since both jobs needed it for its artifact.
 It took 5.2 to 5.6 minutes in runs 49453248856 (cold) and 49459318325 (warm), both at c01806ec, as its build never takes a cached result, so those legs started about six minutes after the arm64 legs.
 No browser target reads the image.
-
-## Other image builds
-
-The worker image target builds where the graph reaches it in a merge group, train or daily run, and on a dispatch of `main` or of `test-x86_64` ([where CI builds it](ci-job-worker-image.md#where-ci-builds-the-worker-image)); a pull request leaves it out, as it is `external` and its timeout is eternal, so a pull request's run builds no image.
-CI builds and probes without publishing; the release workflows own publication and attestation.
 
 ## The intake receiver's image
 

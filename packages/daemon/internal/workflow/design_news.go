@@ -12,31 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// News is everything one delivery's news of the approved design is rendered from (RenderNews):
-// the record as it stands when the delivery is sent, read in the one transaction that sends it,
-// never as it stood when the delivery was composed. Nothing here reads the record: the daemon's
-// send hands it all.
-//
-// Audience says whom the text speaks to, and so which of its two forms it takes:
-// record.AudienceHolder is the session holding Issue's phase (a worker, or the architect that owns
-// an issue standing in accepting), told what changed for that one issue; record.AudienceArchitect
-// is the tree root's architect, told of the whole tree in one summary (Members).
-//
-// Tree is the tree root, whose documents the gate holds and on which every pointer reads them.
-// Steps are the deployment's gated steps and Gates the tree root's gate rows by step, as the
-// transaction reads them (record.Store.GatesOf): the gate sentence is said of them, so a news task
-// composed while the gate stood open and sent after a later version closed it says closed. Each
-// row carries its own Step, as the store writes it.
-//
-// OpeningOwed is the audience's told row's own flag (record.DesignTold.OpeningOwed): the gate
-// opened while the audience was owed news, so the news leads with the gate sentence in place of
-// the opening's role message.
-//
-// Items is what the audience is told, each with its recorded change set, or with the review
-// history that could not say which version the audience took: the holder's items for Issue, or the
-// architect row's own items for the tree. The send has already dropped every item that no longer
-// stands (the daemon's itemStands, which asks StepApprovalStands) and every item the record cannot
-// tell yet, so each one here is said as given.
 type News struct {
 	Audience    record.DesignAudience
 	Tree        string
@@ -50,13 +25,6 @@ type News struct {
 	Members     []NewsMember
 }
 
-// NewsChange is one step's approved version as news names it: the step, and either the recorded
-// change set of the pair (Changes, record.DesignChanges), whose VersionPair is the version the
-// audience took (From, 0 for none approved before To) and the version approved now (To), or, where
-// the audience's told row knows no version of the step and Dispatch's review history could not say
-// which it took, that failed read (HistoryUnread, record.DesignHistoryUnread), with Changes unused:
-// no earlier version is known, so no pair is named, and the item is said as a version the daemon
-// could not read, with the reason, never as a first approval.
 type NewsChange struct {
 	Step          record.DesignStep
 	Changes       record.DesignChanges
@@ -89,15 +57,6 @@ func (c NewsChange) to() int {
 	return c.Changes.To
 }
 
-// NewsMember is one member of a tree as the root architect's summary names it: its key, its phase,
-// the role that works it there (Role: the role of its stored open run there, record.Issue.RunWorkerAt,
-// since every custom step runs as phase.Step), what its news is (State), and, for a member
-// owed news, the items its holder is owed. Architect is the key of the issue whose architect holds
-// the member in accepting, where that is an architect other than the tree root's: the member's own,
-// or one between it and the root (the owner walk, record.OwningIssue). The summary names that
-// architect as the one told. Every other member has none. Back is the phases a move back of the
-// member reaches where the root architect answers it in accepting (NewsYouAnswer), as News.Back is
-// the holder's.
 type NewsMember struct {
 	Issue     string
 	Phase     phase.Phase
@@ -108,110 +67,26 @@ type NewsMember struct {
 	Back      []phase.Phase
 }
 
-// NewsState is what one member of a tree is told of an approved version, as its root architect's
-// summary says it: owed news and sent now, owed news that waits until its holder takes the task it
-// holds, owed news and waiting for the next start of its phase, owed news its root architect
-// answers itself, or told nothing, for one reason. The daemon picks it from the same facts
-// record.OwedNews reads, the delivery it queued, and the change set.
 type NewsState string
 
 const (
-	// NewsSentNow is a member owed news whose holder gets a task carrying it now: a news-only
-	// start to the claim given its phase's current entry, or, for a member in accepting, to the
-	// child's architect that owns it (NewsMember.Architect).
-	NewsSentNow NewsState = "sent-now"
-	// NewsWaitsForTask is a member owed news whose holder, or the child's architect that owns it in
-	// accepting, holds a task its worker has not taken yet. That claim takes no second task while
-	// one is pending, so no news-only start goes to it now: the news waits until a turn takes that
-	// task. The task can carry the news itself; otherwise the sweep's next reconcile queues the
-	// start that tells it once the task is taken.
-	NewsWaitsForTask NewsState = "waits-for-task"
-	// NewsAtNextStart is a member owed news that the next start of its phase's holder carries: a
-	// claim owed its phase start, or a phase whose holder has not started yet.
-	NewsAtNextStart NewsState = "next-start"
-	// NewsYouAnswer is a member in accepting that the root architect owns: the architect holds
-	// its phase, so it answers the news itself, by sign_off or by a move back. A member in
-	// accepting that another architect owns is told as that architect's claim is told, and the
-	// summary names that architect (NewsMember.Architect).
-	NewsYouAnswer NewsState = "you-answer"
-	// NewsWorkUnchanged is a member told nothing because no version it is owed changes anything of
-	// its work: each approved version differs from the version it took in ask blocks alone,
-	// or in nothing at all (record.DesignChanges.WorkUnchanged). One state says both, because the
-	// reconcile raises such a member by one rule (the daemon's settlementOf) whatever mix of the
-	// two its steps hold, so its words must be true of each mix.
-	NewsWorkUnchanged NewsState = "work-unchanged"
-	// NewsNotConcerned is a member told nothing because the only step that changed is criteria,
-	// whose checks are the tree root's alone to prove.
-	NewsNotConcerned NewsState = "not-concerned"
-	// NewsAlreadyTaken is a member told nothing because its phase already took the approved
-	// version: one released after the approval, whose first entry took it as its baseline, or
-	// one whose news was confirmed.
-	NewsAlreadyTaken NewsState = "already-taken"
-	// NewsAdmitted is a member told nothing because it has not started: its first phase starts
-	// from the approved version.
-	NewsAdmitted NewsState = "admitted"
-	// NewsAwaitingPerson is a member told nothing while it waits on a person, since no phase
-	// holder works it.
-	NewsAwaitingPerson NewsState = "awaiting-person"
-	// NewsStopped is a member told nothing while it stands in held (record.UntoldHeld), whatever
-	// holds it (its stopped task, the issues beneath it or its failed worker): the release that
-	// moves it back into a phase carries what it is owed then.
-	NewsStopped NewsState = "stopped"
-	// NewsAwaitingChildren is a parent told nothing while it stands in awaiting_children, a
-	// Dispatch child of it open (record.UntoldAwaitingChildren): no restart moves it back, and the
-	// admission pass's return once no child of it is open (ReturnFromChildren) carries what it is
-	// owed then.
+	NewsSentNow          NewsState = "sent-now"
+	NewsWaitsForTask     NewsState = "waits-for-task"
+	NewsAtNextStart      NewsState = "next-start"
+	NewsYouAnswer        NewsState = "you-answer"
+	NewsWorkUnchanged    NewsState = "work-unchanged"
+	NewsNotConcerned     NewsState = "not-concerned"
+	NewsAlreadyTaken     NewsState = "already-taken"
+	NewsAdmitted         NewsState = "admitted"
+	NewsAwaitingPerson   NewsState = "awaiting-person"
+	NewsStopped          NewsState = "stopped"
 	NewsAwaitingChildren NewsState = "awaiting-children"
-	// NewsDone is a member told nothing because its work is done.
-	NewsDone NewsState = "done"
-	// NewsOutOfWorkflow is a member told nothing because its Dispatch status takes it out of the
-	// workflow (record.InWorkflow).
-	NewsOutOfWorkflow NewsState = "out-of-workflow"
-	// NewsMerged is a member told nothing because its pull request has merged, and merged work
-	// never moves back. The summary gives the architect the duty that follows.
-	NewsMerged NewsState = "merged"
-	// NewsGateClosed is a member told nothing yet because the standing gate closed again before
-	// the summary was sent: record.OwedNews owes nothing while it is closed, so no task carries
-	// the member's news and no start will until a person approves the version now with its
-	// reviewer. It is said in place of the states that name a task or a start.
-	NewsGateClosed NewsState = "gate-closed"
+	NewsDone             NewsState = "done"
+	NewsOutOfWorkflow    NewsState = "out-of-workflow"
+	NewsMerged           NewsState = "merged"
+	NewsGateClosed       NewsState = "gate-closed"
 )
 
-// RenderNews is the one place the text of news of an approved design is written, in the form its
-// Audience takes. It is pure: the daemon's send reads the record in one transaction, drops what
-// no longer stands, and hands it the rest (News).
-//
-// Both forms lead with the gate sentence when the opening is owed to the audience, said of the
-// gate as it stands at send (gateAtSend): the opened message while the standing gate is open,
-// naming the step approved last, and, where a gated step stands open on an ancestor's approval,
-// each such step with the approval it stands on (gateOpenedMessage); and the closed sentence,
-// naming the version that closed it, once a later version has, with the ending of its audience,
-// a merger's for a holder of merging (gateClosedSentence). tellGateMoved writes both through the
-// same two functions, so the gate sentence of a news task is the role message's own words, and
-// news sent after the gate closed again says so.
-//
-// To a holder it then names, for each step, the version pair as the version its phase last took,
-// the sections and the typed blocks that changed (requirements and the other non-check blocks for
-// spec, checks for criteria), or the reason the change list could not be read, and
-// the `dispatch doc-read` command that prints the new version. A section is a `##` section, named
-// by its heading, or a run of the text outside every section, named by where it stands
-// (sectionName). A step whose earlier version Dispatch's review history could not give is named
-// as the new version since a version the daemon could not read, with the reason that history
-// could not be read, and the same command. One closing sentence names the rule the role's prompt
-// carries for answering it. A holder whose every item changed nothing of the work
-// (record.DesignChanges.WorkUnchanged: ask blocks alone, or nothing at all) is told only that
-// nothing its issue holds changed, and why, with no list and no rule, since there is nothing to
-// answer: that is the one news task of such a version, sent where the opening is owed to it.
-//
-// To the root architect it names each pair of versions this news tells of with its change list,
-// or why a pair changed nothing any issue holds, then every member of the tree with its phase and
-// what it is told: owed news sent now, owed news that waits until its holder takes the task it
-// holds, owed news its next start carries, owed news the architect answers itself in accepting, or
-// told nothing with the reason. A merged member carries the architect's duty: its pull request can
-// take no new work, so the work goes to an issue of the tree whose pull request is still open, or
-// to a person.
-//
-// It names no notice kind: a phase worker's session holds no notice.
 func RenderNews(news News) string {
 	var paragraphs []string
 	if news.OpeningOwed {
@@ -308,18 +183,6 @@ func acceptingAnswer(subject string, back []phase.Phase) string {
 	return fmt.Sprintf("sign %s off with `sign_off`, or call `request_backward_move` to move it back to %s", subject, listed(named, "or"))
 }
 
-// MoveBackTargets is the phases a move back of an issue standing in accepting reaches, on line,
-// the phases its task walks (Walk.Line, LineOf): each phase that stands once before accepting, in
-// the line's order, as the walk's backward rows reach it (backwardRows). A phase that stands at
-// more than one place before it, two steps of roles the issue's plan defines that run as step, names
-// no one place, and a move back to it is refused (Walk.backwardPlace), so it is left out: the
-// answer of the news (acceptingAnswer) names no phase a move would be refused for, where the task
-// has no step for it or more than one, and leaves out none a move reaches. A task that needs other
-// tasks may run `acceptance:owner` as its first step (plan.Supported takes it where the task has no
-// step of the type implementation), and a move back of it reaches none: its targets are empty, not
-// nil. A line that holds no accepting is an error, since no issue stands in accepting on it, and so
-// is a line whose steps before the acceptance a move back reaches none of, a record the news cannot
-// answer.
 func MoveBackTargets(line []phase.Phase) ([]phase.Phase, error) {
 	at := slices.Index(line, phase.Accepting)
 	if at < 0 {
