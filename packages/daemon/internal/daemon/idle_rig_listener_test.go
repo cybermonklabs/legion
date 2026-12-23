@@ -160,7 +160,7 @@ func idleRigAdvanceListenerWait(t *testing.T, watch idleRigAckWatch, rig *idleWa
 		var item listenerwire.Envelope
 		return json.Unmarshal(message.Data, &item) == nil && item.EventID == event
 	})
-	if bytes.Equal(bytes.TrimSpace(ack.Data), []byte("+ACK")) && len(delays) > 1 && idleRigCapRefused(t, rig, session, event) {
+	if bytes.Equal(bytes.TrimSpace(ack.Data), []byte("+ACK")) && idleRigCapRefused(t, rig, session, event) {
 		return
 	}
 	for _, delay := range delays {
