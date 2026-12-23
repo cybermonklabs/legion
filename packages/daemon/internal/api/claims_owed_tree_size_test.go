@@ -21,13 +21,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// largeTree is the issue count of the large tree the owed route is asked about here: twice the 514
-// issues of INFRA's largest tree, read from the INFRA daemon's GET /legion/v1/state on 2026-11-23.
 const largeTree = 1024
 
-// statementCount counts the statements a pool's connections send: each Exec, Query and QueryRow
-// (pgx.QueryTracer), a transaction's begin and commit among them, and each query of a batch
-// (pgx.BatchTracer), so a read split into one statement per row is counted however it is sent.
 type statementCount struct{ sent atomic.Int64 }
 
 func (c *statementCount) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
@@ -47,8 +42,6 @@ func (c *statementCount) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBa
 
 func (*statementCount) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-// serveOwedOver has h's server read the records through records over pool, as the daemon wires the
-// owed route.
 func serveOwedOver(h *harness, pool *store.Pool, records record.Store) {
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
@@ -56,26 +49,12 @@ func serveOwedOver(h *harness, pool *store.Pool, records record.Store) {
 	}).Handler
 }
 
-// owedChain is a tree of size issues in one chain, each issue the parent of the next, with the
-// claims the owner walk weighs on it: the root's architect, which holds its role, an architect the
-// daemon retired on every issue below the root, as a child's architect is once the child closes,
-// and the planner of the issue at the chain's bottom, which asks what it owes.
-//
-// It is the shape on which the walk does the most (record.OwningIssue, which OwnerWalk.Architect
-// ends): the walk climbs one parent at a time from the asking issue and stops at the first
-// architect that holds its role, else at the root. From the bottom of a chain whose architects
-// below the root are all retired, it asks about every issue of the tree and passes each over, and
-// the read of their claims (record.ArchitectRuns) answers a row for each. A wide tree of the same
-// size ends the walk after a few parents.
 type owedChain struct {
 	size      int
 	architect liveClaim
 	planner   liveClaim
 }
 
-// seedOwedChain records a chain of size issues numbered from LEGION-<first>, its root, with a
-// retired architect on each issue below the root, in one transaction, and launches the root's
-// architect and the bottom issue's planner.
 func seedOwedChain(t *testing.T, h *harness, first, size int) owedChain {
 	t.Helper()
 	root, bottom := fmt.Sprintf("LEGION-%d", first), fmt.Sprintf("LEGION-%d", first+size-1)
@@ -83,8 +62,6 @@ func seedOwedChain(t *testing.T, h *harness, first, size int) owedChain {
 		var parent *string
 		for n := first; n < first+size; n++ {
 			key := fmt.Sprintf("LEGION-%d", n)
-			// Generation 1, the run admission starts an issue on: a claim serves a run of its
-			// issue, and one of generation 0, which no run has, owes nothing (record.PhaseOwed).
 			if _, err := recordtest.SeedAt(ctx, tx, record.NewStore(), record.Issue{
 				Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: key, Parent: parent,
 				Status: "in_progress", Generation: 1,
@@ -116,8 +93,6 @@ func seedOwedChain(t *testing.T, h *harness, first, size int) owedChain {
 	}
 }
 
-// ask is the planner's ask of what it owes, held to the answer the chain gives — the planning
-// phase of its issue, owned by the root's architect — and the time the route took to answer it.
 func (c owedChain) ask(t *testing.T) time.Duration {
 	t.Helper()
 	start := time.Now()
@@ -129,7 +104,6 @@ func (c owedChain) ask(t *testing.T) time.Duration {
 	return elapsed
 }
 
-// milliseconds is d in milliseconds, to a fraction of one.
 func milliseconds(d time.Duration) float64 {
 	return float64(d.Microseconds()) / 1000
 }

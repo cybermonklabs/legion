@@ -23,7 +23,7 @@ const RegistryDir = "tools/moves/registry"
 // The rule's scope is every Go file of the repository that go would read from its directory
 // (Scope.eligible), the Dispatch server tree below and the helper packages below. A list line
 // follows its file through the moves of RegistryDir since a change's base (WithMoves, Groups), so
-// a change that records a move renames the lines of each file it moves, and the list's comparison
+// a change that records a move renames the lines of each file it moves, and the lists' comparison
 // with the base's joins the two names.
 var (
 	// serverTree is the Dispatch server tree, relative to the repository root, where the rule
@@ -49,13 +49,16 @@ var (
 const member = "\x00.go"
 
 // Scope is one tree as the rule reads it: its .go files, each by its path relative to the tree's
-// root with slashes, and the maps of RegistryDir that a list line follows, in the order they apply
+// root with slashes, its lists (ListName) and the directories of its Bazel packages, those that
+// hold a BUILD file, and the maps of RegistryDir that a list line follows, in the order they apply
 // (WithMoves).
 type Scope struct {
-	root   string
-	files  map[string]bool
-	sorted []string
-	maps   []move
+	root     string
+	files    map[string]bool
+	sorted   []string
+	lists    []string
+	packages map[string]bool
+	maps     []move
 }
 
 // move is one map of RegistryDir, as far as the rule follows it: its id, kind, sources and
@@ -68,10 +71,11 @@ type move struct {
 	manifest     string
 }
 
-// ReadScope reads the tree whose root is root: its .go files (a walk that skips .git and
-// node_modules). It follows no map (WithMoves).
+// ReadScope reads the tree whose root is root: its .go files, its lists and its packages (a walk
+// that skips .git and node_modules). It follows no map (WithMoves).
 func ReadScope(root string) (Scope, error) {
-	files := map[string]bool{}
+	files, packages := map[string]bool{}, map[string]bool{}
+	var lists []string
 	err := filepath.WalkDir(root, func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -82,17 +86,50 @@ func ReadScope(root string) (Scope, error) {
 			}
 			return nil
 		}
-		if relative, err := filepath.Rel(root, name); err != nil {
+		relative, err := filepath.Rel(root, name)
+		if err != nil {
 			return err
-		} else if strings.HasSuffix(relative, ".go") {
-			files[filepath.ToSlash(relative)] = true
+		}
+		relative = filepath.ToSlash(relative)
+		switch base := path.Base(relative); {
+		case strings.HasSuffix(base, ".go"):
+			files[relative] = true
+		case base == ListName && !slices.Contains(strings.Split(relative, "/"), "testdata"):
+			lists = append(lists, relative)
+		case base == "BUILD.bazel" || base == "BUILD":
+			packages[path.Dir(relative)] = true
 		}
 		return nil
 	})
 	if err != nil {
 		return Scope{}, err
 	}
-	return Scope{root: root, files: files, sorted: slices.Sorted(maps.Keys(files))}, nil
+	slices.Sort(lists)
+	return Scope{root: root, files: files, sorted: slices.Sorted(maps.Keys(files)), lists: lists, packages: packages}, nil
+}
+
+// packageOf answers the directory of the Bazel package that holds file: the nearest directory at or
+// above the file's own that holds a BUILD file, "." for the root package.
+func (s Scope) packageOf(file string) string {
+	dir := path.Dir(file)
+	for dir != "." && !s.packages[dir] {
+		dir = path.Dir(dir)
+	}
+	return dir
+}
+
+// packageLists answers the tree's lists that sit beside a BUILD file, and as strays the others,
+// which grant nothing; in a tree that holds no BUILD file, the data of a Bazel test, each list is
+// one beside its package's.
+func (s Scope) packageLists() (lists, strays []string) {
+	for _, file := range s.lists {
+		if len(s.packages) == 0 || s.packages[path.Dir(file)] {
+			lists = append(lists, file)
+		} else {
+			strays = append(strays, file)
+		}
+	}
+	return lists, strays
 }
 
 // WithMoves answers the scope following the maps of RegistryDir that moves holds, in the order they

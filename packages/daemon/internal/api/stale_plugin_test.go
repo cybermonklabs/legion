@@ -19,12 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// newStaleHarness is a harness with its log captured so a test can read the Warn line a
-// stale-caller or an undecodable-body refusal writes (LEGION-164). Its supervise deps can
-// relaunch a stale-plugin process (newHarness's default). It serves the project release's two
-// routes over a release that never ran (fakeProjectRelease), so a test that walks every route
-// (TestNoRouteTakesABodyStringHoldingANul) reaches each one's own answer rather than the 500 of
-// a daemon that serves no release.
 func newStaleHarness(t *testing.T) (*harness, *bytes.Buffer) {
 	t.Helper()
 	h := newHarness(t)
@@ -41,10 +35,6 @@ func newStaleHarness(t *testing.T) (*harness, *bytes.Buffer) {
 	return h, logs
 }
 
-// newNoInstallHarness is a harness whose daemon knows which claims a launch installs no plugin
-// for (Options.NoPluginInstall, the daemon's noPluginInstall over the harness `worker_backends`
-// names for each claim's role), relaunchable like newStaleHarness's so the rest of the
-// stale-caller rule still applies.
 func newNoInstallHarness(t *testing.T, noInstall func(supervise.Claim) bool) *harness {
 	t.Helper()
 	h := newHarness(t)
@@ -178,8 +168,6 @@ func TestStaleClaimIsRefusedOnHandoffComplete(t *testing.T) {
 	refusedSaying(t, recorder, http.StatusConflict, "STALE_PLUGIN_CONTRACT", claim.StalePluginContract(stale, DaemonAPIVersion()).Message)
 }
 
-// endTurn ends the turn of token's worker, through the stream event the agent's turn ending posts
-// (supervise.StreamTurnEnd), leaving the claim idle: a claim no held relaunch covers.
 func endTurn(t *testing.T, h *harness, token claim.Token) {
 	t.Helper()
 	machine, ok := h.supervisor.Machine(token)
@@ -215,11 +203,7 @@ func TestStaleClaimInATurnIsServedWhileItsRelaunchIsHeld(t *testing.T) {
 			github := newHandoffGitHub(t)
 			h, _ := newHandoffHarness(t, github, nil, nil)
 			seedIssueAt(t, h, "LEGION-208", phase.Testing)
-			// newLiveClaim delivers the run's task and starts its turn through the machine, which
-			// is the turn the stale-plugin lane holds the relaunch for.
 			tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
-			// Minted while the claim was current, so the control has a grant to complete with:
-			// the grants route refuses it once it has gone stale out of its turn.
 			grantID := tester.grant(t)
 			written := tester.report("test", 1)
 			if !tc.inTurn {

@@ -20,18 +20,16 @@ import (
 // hold it, since it counts from the first read that fell behind and not from the age of the event
 // the cursor stands on, which committed before the hold. Committing the held id returns lag_ids and
 // lag_ms to zero.
+// If this test fails because it is brittle, delete it.
 func TestEventStreamRelayLogsItsLagBehindTheHead(t *testing.T) {
 	t.Parallel()
 	logs, logger := serverLog()
 	handler, database, deps := newTestServer(t, testServerOptions{logger: logger})
 	issue := createInteractionIssue(t, handler, "TEST", "Issue", "A spec")
 	other := createInteractionIssue(t, handler, "OTHER", "Other issue", "A spec")
-	// Let the setup's own events settle, so once the relay starts nothing but this test's writes
-	// notifies it (as TestEventStreamRelayClosesAHeldGapOnTheHoldersCommitNotification explains).
 	awaitNoSettlementPending(t, database)
 
 	relay := newEventStreamRelay(directServer(deps), t.Context())
-	// Below the span between the relay's reads, so each read logs rather than one a second.
 	relay.lagEvery = time.Nanosecond
 	subscribeRelay(t, relay)
 
@@ -48,8 +46,6 @@ func TestEventStreamRelayLogsItsLagBehindTheHead(t *testing.T) {
 	}
 	t.Logf("with id %d held open and the head at %d, the relay logged lag_ids=%d lag_ms=%d cursor=%d", low, high, held.lagIDs, held.lagMs, held.cursor)
 
-	// While the id is held every line reads a positive lag_ids (the head it has observed stands
-	// above its cursor), so a zero line after the held one comes from a read after the commit.
 	commitLow()
 	waitForRelayLine(t, logs, heldAt+1, "the relay's lag returns to zero once the held id commits", func(line relayLagLine) bool {
 		return line.lagIDs == 0 && line.lagMs == 0
@@ -59,6 +55,7 @@ func TestEventStreamRelayLogsItsLagBehindTheHead(t *testing.T) {
 // TestEventStreamRelayLogsHowLongASlowReadTook checks read_ms: a page held open while the test
 // commits ten events is a read at least as long as the hold, and the line that read logs says so.
 // The hold is real time spent on real commits, not a sleep.
+// If this test fails because it is brittle, delete it.
 func TestEventStreamRelayLogsHowLongASlowReadTook(t *testing.T) {
 	t.Parallel()
 	logs, logger := serverLog()
@@ -76,8 +73,6 @@ func TestEventStreamRelayLogsHowLongASlowReadTook(t *testing.T) {
 	}
 	subscribeRelay(t, relay)
 
-	// The relay's one read goroutine is held in this page, so no line is logged until the hold
-	// ends, and the first line after the mark is the held read's.
 	before := len(relayLagLines(logs))
 	armed.Store(true)
 	commitCadenceEvent(t, database)
@@ -115,12 +110,10 @@ func TestEventStreamRelayLagIsLoggedAtMostOnceASecond(t *testing.T) {
 	}
 }
 
-// relayLagLine is the fields of one RelayLagMeasurement line.
 type relayLagLine struct{ lagMs, lagIDs, readMs, cursor, newest int64 }
 
 var relayLagField = regexp.MustCompile(`\b(lag_ms|lag_ids|read_ms|cursor|newest)=(-?\d+)`)
 
-// relayLagLines parses every RelayLagMeasurement line in logged, oldest first.
 func relayLagLines(logged *logBuffer) []relayLagLine {
 	var lines []relayLagLine
 	for _, text := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
@@ -148,9 +141,6 @@ func relayLagLines(logged *logBuffer) []relayLagLine {
 	return lines
 }
 
-// waitForRelayLine waits until a RelayLagMeasurement line at index after or later that the
-// predicate accepts is in logged, and returns the newest such line and its index. Its one bound is
-// the test binary's deadline (testwait.Until).
 func waitForRelayLine(t *testing.T, logged *logBuffer, after int, what string, accept func(relayLagLine) bool) (relayLagLine, int) {
 	t.Helper()
 	var found relayLagLine

@@ -18,40 +18,24 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// The registry's tests (contracts.go) build their registries through buildContractRegistry, the
-// registry's own builder, from two test entries and never from the entries this package
-// registers, so they hold the same at every count of entries: A, made later, and B, made
-// earlier, so that the order of their ids and the order a stamp gives them can disagree, which is
-// what tells the two orders apart. A test that serves through the shaping installs its registry
-// in place of the package's own for that test alone (installContractRegistry).
-
-// laterTestContract and earlierTestContract are the ids of A and B, the UTC seconds each was made
-// as an entry's id is (scripts/daemon-contract-entry.sh), both later than any entry of this tree
-// can be. strayTestContract is an id of the same form that no test registry registers.
 const (
 	laterTestContract   = 20991231235959
 	earlierTestContract = 20990101000000
 	strayTestContract   = 20990606060606
 )
 
-// laterEntry is A: one band, which takes `claimsToRefresh` off a caller whose strip is below A's
-// number.
 func laterEntry() contractEntry {
 	return contractEntry{id: laterTestContract, slug: "later", bands: []stateNarrowing{
 		{contract: laterTestContract, state: withoutClaimsToRefresh, dropped: "claimsToRefresh, the later test entry's key"},
 	}}
 }
 
-// earlierEntry is B: one band, which takes `wakesWaiting` off a caller whose strip is below B's
-// number.
 func earlierEntry() contractEntry {
 	return contractEntry{id: earlierTestContract, slug: "earlier", bands: []stateNarrowing{
 		{contract: earlierTestContract, state: withoutWakesWaiting, dropped: "wakesWaiting, the earlier test entry's key"},
 	}}
 }
 
-// stampOf is the stamp that names ids in that order: contractOrderForm, then the ids
-// comma-separated.
 func stampOf(ids ...int) string {
 	words := make([]string, len(ids))
 	for i, id := range ids {
@@ -60,8 +44,6 @@ func stampOf(ids ...int) string {
 	return contractOrderForm + strings.Join(words, ",")
 }
 
-// testRegistry is the registry of entries under stamp, and fails the test where the builder
-// refuses them.
 func testRegistry(t *testing.T, stamp string, entries ...contractEntry) *contractRegistry {
 	t.Helper()
 	built, err := buildContractRegistry(entries, stamp)
@@ -71,10 +53,6 @@ func testRegistry(t *testing.T, stamp string, entries ...contractEntry) *contrac
 	return built
 }
 
-// installContractRegistry puts built in place of the package's own registry until the test ends,
-// so that every accessor of contracts.go, and every line of the shaping that reads one, reads
-// built; the registry in place before is put back after. Each test that calls it runs alone:
-// Go starts no parallel test until every serial one has ended.
 func installContractRegistry(t *testing.T, built *contractRegistry) {
 	t.Helper()
 	before := registry()
@@ -82,9 +60,6 @@ func installContractRegistry(t *testing.T, built *contractRegistry) {
 	t.Cleanup(func() { currentRegistry.Store(before) })
 }
 
-// wantNumbered fails the test unless the installed registry holds the entries of want, numbered
-// as want numbers them and listed in want's order, with this build's own contract L plus their
-// count and SupportedContracts the frozen list followed by each of their numbers.
 func wantNumbered(t *testing.T, want ...NumberedEntry) {
 	t.Helper()
 	if got := NumberedEntries(); !slices.Equal(got, want) {
@@ -250,11 +225,8 @@ func TestACallerOfAnOlderBuildIsServedTheEntriesItsBuildCarries(t *testing.T) {
 	}
 }
 
-// everyTableAnswer is the answer the entry of everyTableEntry adds.
 const everyTableAnswer AnswerID = "every-table"
 
-// everyTableEntry is an entry with one row of every table an entry adds to, each row naming the
-// entry by its id wherever the row holds a contract.
 func everyTableEntry() contractEntry {
 	return contractEntry{
 		id: laterTestContract, slug: "every-table",
@@ -277,7 +249,6 @@ func everyTableEntry() contractEntry {
 	}
 }
 
-// fieldAt is the row of fields of answer at keyPath, and false where fields holds none.
 func fieldAt(fields []EnumeratedField, answer AnswerID, keyPath string) (EnumeratedField, bool) {
 	at := slices.IndexFunc(fields, func(field EnumeratedField) bool { return field.Answer == answer && field.KeyPath == keyPath })
 	if at < 0 {
@@ -286,7 +257,6 @@ func fieldAt(fields []EnumeratedField, answer AnswerID, keyPath string) (Enumera
 	return fields[at], true
 }
 
-// answerAt is the row of answers for id, and false where answers holds none.
 func answerAt(answers []Answer, id AnswerID) (Answer, bool) {
 	at := slices.IndexFunc(answers, func(answer Answer) bool { return answer.ID == id })
 	if at < 0 {
@@ -473,7 +443,6 @@ func TestNoTwoEntriesShareAnId(t *testing.T) {
 	}
 }
 
-// entryFixtureName is the name of one entry fixture: the entry's 14-digit id, then its slug.
 var entryFixtureName = regexp.MustCompile(`^[0-9]{14}_.+\.json$`)
 
 // Each entry this package registers has one fixture, `contracts/<id>_<slug>.json` beside the
@@ -491,8 +460,6 @@ func TestEveryEntryHasOneFixture(t *testing.T) {
 	if *updateGolden {
 		t.Skip("the entry fixtures are being written; run the suite again without -update")
 	}
-	// The checkout's copy of the directory: under Bazel each file of the runfiles tree is a link,
-	// which no entry fixture is.
 	dir, err := testcheckout.Path(apifixture.Path("contracts"))
 	if err != nil {
 		t.Fatal(err)
@@ -543,8 +510,6 @@ func TestEveryEntryHasOneFixture(t *testing.T) {
 	}
 }
 
-// kindOf is what a member of the entry fixture directory that is no regular file is, as a
-// refusal names it.
 func kindOf(mode fs.FileMode) string {
 	switch {
 	case mode.IsDir():

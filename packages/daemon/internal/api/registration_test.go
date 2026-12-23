@@ -24,10 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// registrationBroker is the secrets broker's pod-session registration as the machines reach it
-// (supervise.Registrar): it records each registration's first write — the pod, the session, the
-// thumbprint and the pod token that write presented — and whether the daemon has stopped
-// renewing it.
 type registrationBroker struct {
 	mu      sync.Mutex
 	written []registration
@@ -55,10 +51,6 @@ func (b *registrationBroker) registrations() []registration {
 	return slices.Clone(b.written)
 }
 
-// noEnrollments is the broker's enrollment routes as a deployment with agent_secrets set reaches
-// them: every pod enrolls. The registration needs them on, since it reads the pod token the
-// shim's hello carries and the machine keeps that hello's identity only for a broker it enrolls
-// with.
 type noEnrollments struct{}
 
 func (noEnrollments) Enroll(_ context.Context, e supervise.PodEnrollment) (string, error) {
@@ -71,10 +63,6 @@ func (noEnrollments) Carried(context.Context, []string) ([]supervise.CarriedEnro
 	return []supervise.CarriedEnrollment{}, nil
 }
 
-// newRegistrationHarness is newHarness under a Kubernetes deployment that enrolls its pods, and
-// registers each role's session for its pod when registrar is non-nil — the daemon's wiring with
-// runtime.kubernetes.agent_secrets.exchange_audience set — and registers nothing when it is nil,
-// the wiring with the key unset.
 func newRegistrationHarness(t *testing.T, registrar supervise.Registrar) *harness {
 	t.Helper()
 	h := newHarness(t)
@@ -83,15 +71,11 @@ func newRegistrationHarness(t *testing.T, registrar supervise.Registrar) *harnes
 	return h
 }
 
-// podToken is a projected token of the pod uid, as a shim's hello carries it: a JWT whose exp
-// lies far past the harness's clock, so the first write presents it as it is.
 func podToken(uid string) string {
 	payload := base64.RawURLEncoding.EncodeToString(fmt.Appendf(nil, `{"exp":4102444800,"pod":%q}`, uid))
 	return "eyJhbGciOiJSUzI1NiJ9." + payload + ".signature-of-" + uid
 }
 
-// podOfToken is the pod uid podToken wrote into a token, as the broker reads it from the token a
-// write presents.
 func podOfToken(token string) string {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
@@ -106,8 +90,6 @@ func podOfToken(token string) string {
 	return claims.Pod
 }
 
-// inPod scripts the next launch of the fake runtime — a Spawn, or a Resume when resume is set —
-// to start token's role in the issue pod uid, at generation.
 func inPod(h *harness, token claim.Token, uid string, generation uint64, resume bool) runtime.Locator {
 	loc := runtime.Locator{
 		Runtime: runtime.RuntimeSandbox, Claim: token, Incarnation: runtime.SandboxIncarnation(uid, generation),
@@ -121,9 +103,6 @@ func inPod(h *harness, token claim.Token, uid string, generation uint64, resume 
 	return loc
 }
 
-// hello is token's shim connecting to the daemon at its claim's current generation, carrying the
-// pod's token and the thumbprint of the role's own key: what the stream listener hands the
-// machine.
 func (h *harness) hello(token claim.Token, uid, thumbprint string) {
 	h.t.Helper()
 	m, _ := h.supervisor.Machine(token)
@@ -135,8 +114,6 @@ func (h *harness) hello(token claim.Token, uid, thumbprint string) {
 	}
 }
 
-// connected registers a connection for token's claim, as the stream listener does at the hello,
-// whose shim reads uid's projected token when the daemon asks for it again.
 func (h *harness) connected(token claim.Token, uid string) *fake.Conn {
 	conn := fake.NewConn()
 	conn.SetAgentSecretsToken(podToken(uid) + "-read-again")
@@ -144,16 +121,11 @@ func (h *harness) connected(token claim.Token, uid string) *fake.Conn {
 	return conn
 }
 
-// roleRun is what one role's run through the routes left: what its registration answered, and
-// how many registrations the broker held at each step.
 type roleRun struct {
 	answer                              claim.RegisterResponse
 	atHello, atRegistration, afterReady int
 }
 
-// runRole launches role on the issue into pod uid, has its shim say hello naming thumbprint,
-// registers its agent under session through the route, and has it say it is ready, counting the
-// registrations the broker holds after the hello and after the registration's answer.
 func runRole(h *harness, b *registrationBroker, role claim.Role, uid, session, thumbprint string) (claim.Token, roleRun) {
 	h.t.Helper()
 	token, err := claim.NewToken(testProject, "LEGION-840", role)
@@ -183,7 +155,6 @@ func runRole(h *harness, b *registrationBroker, role claim.Role, uid, session, t
 	return token, run
 }
 
-// claudeSession is the session the Sandbox runtime chose for the Claude Code role's launch.
 const claudeSession = "0b7c1d3e-5f60-4a72-8b94-c5d6e7f80912"
 
 // TestTheDaemonRegistersEachRoleSession: under a deployment that sets exchange_audience, the
@@ -338,10 +309,6 @@ func TestARelaunchRegistersTheResumedSession(t *testing.T) {
 	}
 }
 
-// exchangeBroker is POST /v1/oauth/exchange/pod-sessions as the broker serves it, for the
-// agent-secrets client's own renewer: each write registers the pod its token names for the
-// session, bound to the thumbprint the write sends, and is answered as the registration now
-// stands.
 type exchangeBroker struct {
 	t      *testing.T
 	mu     sync.Mutex
@@ -373,9 +340,6 @@ func (b *exchangeBroker) received() []registration {
 	return slices.Clone(b.writes)
 }
 
-// renewals is the clock the registrations renew by, fired by hand: the harness's other timers
-// never fire, and each renewal advances the shared clock to its due moment so the client's limiter
-// sees the elapsed renewal interval.
 type renewals struct {
 	stillClock
 	mu      sync.Mutex
@@ -416,8 +380,6 @@ func (r *renewals) after(d time.Duration, f func()) func() bool {
 	}
 }
 
-// fireAll runs one renewal cycle across every armed registration in deadline order, including any
-// short paced queue turn that sibling renewals sharing one client arm in that cycle.
 func (r *renewals) fireAll() {
 	r.mu.Lock()
 	var target time.Time
@@ -456,8 +418,6 @@ func (r *renewals) fireAll() {
 	}
 }
 
-// clientRegistrar is the daemon's Registrar over the agent-secrets client's own renewer, as the
-// daemon's adapter wires it (internal/daemon/registrations.go), on the test's renewals.
 type clientRegistrar struct {
 	client   *cipher.Client
 	renewals *renewals
@@ -555,7 +515,6 @@ func TestNoRegistrationWithoutTheKey(t *testing.T) {
 		}
 		for _, token := range []claim.Token{tester, implementer} {
 			c := h.stored(token)
-			// Both are random per launch and per registration, in either run.
 			c.CapabilityHash, c.BootTokenHash = nil, nil
 			o.claims = append(o.claims, c)
 		}
@@ -598,7 +557,6 @@ func asJSON(t *testing.T, v any) string {
 	return string(raw)
 }
 
-// differingFields is the top-level JSON fields a and b hold differently.
 func differingFields(t *testing.T, a, b any) []string {
 	t.Helper()
 	var left, right map[string]any

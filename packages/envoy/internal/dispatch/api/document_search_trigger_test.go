@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// documentSearchTriggerFixture is one issue and one document with two versions, which migration
-// 20261101182454's trigger has written into document_search: version 1 holds triggerOldWord and
-// version 2 triggerWord. Each test below writes on from there.
 type documentSearchTriggerFixture struct {
 	handler  http.Handler
 	database *store.Store
@@ -30,11 +27,6 @@ const (
 
 func newDocumentSearchTriggerFixture(t *testing.T) documentSearchTriggerFixture {
 	t.Helper()
-	// settle: an hour, so the document's room does not settle between a test's own writes of
-	// artifact_versions: a settlement then versions the room's text as one more number, which is
-	// none of these tests' subject. At the test server's default of 20 ms, under load one did,
-	// and document_search named version 5 where the test wrote 4 (envoy-go-race-api job
-	// 137442425018).
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	issue := createInteractionIssue(t, handler, "TRIG", "Range survey", "The herd crosses in spring.")
 	document := uploadIssueDocument(t, handler, issue.Key, "field-notes.md", "# Field notes\n\nQuagga sightings in the north.\n")
@@ -42,16 +34,12 @@ func newDocumentSearchTriggerFixture(t *testing.T) documentSearchTriggerFixture 
 	return documentSearchTriggerFixture{handler: handler, database: database, issueKey: issue.Key, document: document.ID}
 }
 
-// documentSearchStored is one row of document_search as these tests read it: its version, that
-// version's time, and its vector's lexemes, which Postgres unnests rather than the test parsing
-// the vector's text form.
 type documentSearchStored struct {
 	number    int
 	createdAt time.Time
 	lexemes   []string
 }
 
-// readDocumentSearchRow reads a document's row, and whether it has one at all.
 func readDocumentSearchRow(t *testing.T, database *store.Store, artifactID string) (documentSearchStored, bool) {
 	t.Helper()
 	var row documentSearchStored
@@ -68,8 +56,6 @@ func readDocumentSearchRow(t *testing.T, database *store.Store, artifactID strin
 	return row, true
 }
 
-// requireDocumentSearchRow fails unless the document's row names version number and its vector
-// holds holds and not lacks; either word empty asks nothing of it.
 func requireDocumentSearchRow(t *testing.T, database *store.Store, artifactID string, number int, holds, lacks string) documentSearchStored {
 	t.Helper()
 	row, found := readDocumentSearchRow(t, database, artifactID)

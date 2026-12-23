@@ -13,15 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// heldParentOfTwoTasks seeds LEGION-208, a parent whose plan holds two tasks, on the line of the
-// retro beside the merge, which its run's row of run_retros records (MarkRunStarted, as its start
-// writes it for a run of this release): task a, `implementer`, done at its step on the issue's own
-// branch legion/LEGION-208, whose pull request #42 merged; and task b, `implementer reviewer`,
-// which needs a and so is the task that merges, at its review on its own branch
-// legion/LEGION-208.b, whose pull request #45 is open. heldParentChild is in implementing beneath
-// it. b's review is approved, which holds the parent from merging for its children
-// (holdBeforeRetro), and the child's done releases it (StartHeldRetro). It answers the store, the
-// engine and the outbox mark taken before the release.
 func heldParentOfTwoTasks(t *testing.T) (*pgxpool.Pool, *Engine, int64) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -68,8 +59,6 @@ func heldParentOfTwoTasks(t *testing.T) (*pgxpool.Pool, *Engine, int64) {
 	return pool, engine, mark
 }
 
-// laterTaskText writes version 2 of the plan of key at generation, which gives task the text text
-// and keeps every other task, its steps and where each stands as the store holds them (PutPlan).
 func laterTaskText(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, task, text string) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {

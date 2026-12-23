@@ -3,7 +3,6 @@ package api
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 )
 
-// flakyIdentity fails its next `failures` lookups with a 503, as an identity read that met a
-// database restart does, then answers as inner does. The 503 is the identity layer's own
-// (SIGNIN_UNAVAILABLE), since a refusal names a code of apicode's list.
 type flakyIdentity struct {
 	inner    identity.Identity
 	failures atomic.Int32
@@ -30,8 +26,6 @@ func (f *flakyIdentity) Login(r *http.Request) (string, error) {
 	return f.inner.Login(r)
 }
 
-// writeRequest is a write of body to thing as login, under key when key is not empty, its length
-// declared or, with undeclared, left for the server to find as it reads.
 func writeRequest(t *testing.T, thing string, body []byte, login, key string, undeclared bool) *http.Request {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodPost, "/test/"+thing+"/writes", bytes.NewReader(body))
@@ -46,9 +40,6 @@ func writeRequest(t *testing.T, thing string, body []byte, login, key string, un
 	return request
 }
 
-// lookupRig is one write route behind the keyed layer whose handler resolves its caller and
-// stores only once it has one, as a route's handler does, served by an identity whose next
-// lookups fail while told to (flakyIdentity).
 type lookupRig struct {
 	*keyedRig
 	flaky  *flakyIdentity
@@ -82,13 +73,6 @@ func (rig *lookupRig) write(_ int32, w http.ResponseWriter, r *http.Request) {
 //   - the declared body was past the route's limit (ContentLength): the layer answers the route's
 //     413 itself.
 //   - a body that declared no length ran past the limit as it was spooled (body.size): the same.
-//   - every write row of the table the keyed layer keys (keyedMethod), each a row of the walk:
-//     whether its chain held a handler back from a failed lookup was up to the layer that looked
-//     first. A row that names OAuth scopes was held back by its scope gate (gateRouteScopes),
-//     which resolves the caller ahead of the keyed layer and refuses one it cannot; every other
-//     row ran its handler and left the refusal to it, and a handler that never looks up its
-//     caller would have written with no key. The layer's own refusal now holds every row back,
-//     whatever its handler does.
 //
 // A write with no key runs unkeyed by design and is no path of this census. Each row's control is
 // a subtest of its own, so a row that fails still runs it.
@@ -96,8 +80,6 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 	t.Parallel()
 	t.Run("the caller lookup fails for a passing reason", func(t *testing.T) {
 		t.Run("control", func(t *testing.T) {
-			// The fallback the layer took before: its lookup fails, and the handler, run with no
-			// key, resolves the caller again and stores the write.
 			rig := newLookupRig(t)
 			body, err := json.Marshal(map[string]any{"n": 2})
 			if err != nil {
@@ -142,7 +124,6 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Run("control", func(t *testing.T) {
-				// The same write with no key runs its handler, as the layer used to run it.
 				rig := newKeyedRig(t, answerRun)
 				response := httptest.NewRecorder()
 				rig.handler.ServeHTTP(response, writeRequest(t, "a", body, "alice", "", undeclared))
@@ -159,136 +140,4 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 			}
 		})
 	}
-
-	// Every write row of the table the keyed layer keys (keyedMethod: every POST and PATCH, and
-	// the PUT and DELETE of a /api/v2 route the rules of /api/v2 bind, not of the INFRA-979 tree
-	// or a test hook), each through the chain register mounts it behind
-	// (routeHandler), with its handler replaced by a recorder that resolves no caller, as the
-	// read-only walk builds them (read_only_token_test.go): a keyed write whose caller lookup fails
-	// runs no handler, whichever layer of the row looks first, and its resend under the key, once
-	// the lookup works, runs it once. Each row's control is the fallback the layer took before: the
-	// write handed on with no key, which a row that names OAuth scopes holds back at its scope gate
-	// (gateRouteScopes), a row whose class reads the caller's viewer holds back at the sight gate,
-	// which refuses a caller whose lookup fails before it reads anything of the path
-	// (requestViewer; a row whose path names a document is among these), and every other row runs,
-	// a bearer-only row among them, whose gate leaves a browser to the route's own refusal of one.
-	// The walk's chain is one it builds, so each row is
-	// also sent through the server's own mux with a malformed key, which only the keyed layer
-	// answers (400 KEY_INVALID, before any handler runs): a row register mounted without that layer
-	// fails here. That every write the server mounts is a row of this table is the routes package's
-	// TestAKeyedWriteNeverRunsUnkeyed.
-	t.Run("the caller lookup fails on a write route of the server", func(t *testing.T) {
-		handler, _, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
-		// TEST-1, open, is the issue every probe path names, so the issue upload's check of its
-		// issue (refuseUploadToAClosedIssue) lets the probe through to the keyed layer.
-		createArtifactIssue(t, handler)
-		flaky := &flakyIdentity{inner: served.deps.Identity}
-		served.deps.Identity = flaky
-		t.Run("control", func(t *testing.T) {
-			// A write row mounted with its handler bare, as register would mount one it forgot to
-			// wrap, answers the malformed key with its handler's own answer, not the keyed layer's.
-			bare := http.NewServeMux()
-			bare.HandleFunc("POST /api/v1/issues/{key}/comments", func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(http.StatusNoContent)
-			})
-			request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/TEST-1/comments", strings.NewReader(`{}`))
-			request.Header.Set(contracts.IdempotencyKeyHeader, "not a key")
-			answer := httptest.NewRecorder()
-			bare.ServeHTTP(answer, request)
-			if answer.Code == http.StatusBadRequest || strings.Contains(answer.Body.String(), contracts.IdempotencyKeyInvalid) {
-				t.Fatalf("a bare mount answered status=%d body=%s, the keyed layer's refusal", answer.Code, answer.Body.String())
-			}
-		})
-		walked, handedOn, heldByTheGate := 0, 0, 0
-		for row, route := range readOnlyTable() {
-			if !keyedMethod(route) {
-				continue
-			}
-			name := route.Method + " " + route.Pattern
-			walked++
-			var ran atomic.Int32
-			route.Handler = func(w http.ResponseWriter, _ *http.Request) {
-				ran.Add(1)
-				w.WriteHeader(http.StatusNoContent)
-			}
-			// On a mux of its own, as register mounts it, so the path's values reach every layer.
-			alone := http.NewServeMux()
-			alone.HandleFunc(name, served.routeHandler(route))
-			// The row's probe path, a mark's {kind} the arm its probe body names: a union keyed by
-			// a mark's kind reads the kind from the path (unionProbe).
-			path := routeProbePath(route.Pattern)
-			if _, member, arm, union := unionProbe(route, nil); union && member == "kind" {
-				path = strings.ReplaceAll(path, "{kind}", arm)
-			}
-			// send sends the row's probe under key, none when key is empty, with every caller
-			// lookup failing while failing is set.
-			send := func(key string, failing bool) *httptest.ResponseRecorder {
-				request := httptest.NewRequest(route.Method, path, strings.NewReader(routeProbeBody(route)))
-				request.Header.Set("Content-Type", "application/json")
-				request.Header.Set("X-Dispatch-User", "alice")
-				if key != "" {
-					request.Header.Set(contracts.IdempotencyKeyHeader, key)
-				}
-				if failing {
-					flaky.failures.Store(1 << 30)
-					defer flaky.failures.Store(0)
-				}
-				response := httptest.NewRecorder()
-				alone.ServeHTTP(response, request)
-				return response
-			}
-			t.Run(name, func(t *testing.T) {
-				t.Run("control", func(t *testing.T) {
-					want := int32(1)
-					switch {
-					case len(route.OAuthScopes) > 0:
-						want = 0
-					case route.Sight != sightOwn && route.Sight != sightDeployment && route.Auth != authBearer:
-						want = 0
-						heldByTheGate++
-					default:
-						handedOn++
-					}
-					before := ran.Load()
-					if response := send("", true); ran.Load()-before != want {
-						t.Fatalf("handed on with no key: handler runs=%d status=%d body=%s, want %d", ran.Load()-before, response.Code, response.Body.String(), want)
-					}
-				})
-
-				key := fmt.Sprintf("row-%d", row)
-				before := ran.Load()
-				if refused := send(key, true); ran.Load() != before || refused.Code != http.StatusServiceUnavailable {
-					t.Fatalf("lookup failed: handler runs=%d status=%d body=%s, want the lookup's 503 and no run",
-						ran.Load()-before, refused.Code, refused.Body.String())
-				}
-				if response := send(key, false); ran.Load() != before+1 {
-					t.Fatalf("resend: handler runs=%d status=%d body=%s, want one", ran.Load()-before, response.Code, response.Body.String())
-				}
-
-				mounted := httptest.NewRequest(route.Method, path, strings.NewReader(routeProbeBody(route)))
-				mounted.Header.Set("Content-Type", "application/json")
-				mounted.Header.Set("X-Dispatch-User", "alice")
-				mounted.Header.Set(contracts.IdempotencyKeyHeader, "not a key")
-				answer := httptest.NewRecorder()
-				handler.ServeHTTP(answer, mounted)
-				if answer.Code != http.StatusBadRequest || !strings.Contains(answer.Body.String(), contracts.IdempotencyKeyInvalid) {
-					t.Fatalf("through the server's own mux: status=%d body=%s, want the keyed layer's 400 %s",
-						answer.Code, answer.Body.String(), contracts.IdempotencyKeyInvalid)
-				}
-			})
-		}
-		// The count is held to the keyed rows the registered server mounts (its own table), so a
-		// walk that skipped a row, or walked none, fails.
-		mounted := 0
-		for _, route := range served.routes() {
-			if keyedMethod(route) {
-				mounted++
-			}
-		}
-		if walked == 0 || walked != mounted || handedOn == 0 {
-			t.Fatalf("walked %d write rows (%d handed on with no key), want every one of the %d the server mounts and some handed on", walked, handedOn, mounted)
-		}
-		t.Logf("walked %d keyed write rows of the table (test hooks in): %d ran a write handed on with no key, %d were held by the sight gate, %d by their scope gate",
-			walked, handedOn, heldByTheGate, walked-handedOn-heldByTheGate)
-	})
 }

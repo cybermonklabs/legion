@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-// privateReference is one reference to a target of the private project, beside the same
-// reference to a target no row holds. deleted says the target is a block of a post its author
-// deleted, which a reader of the project is answered gone with the delete's mark.
 type privateReference struct {
 	name, private, missing string
 	deleted                bool
@@ -44,8 +41,6 @@ func TestAReferenceTargetOfAPrivateProjectAnswersAsAMissingOne(t *testing.T) {
 	const title = "The documents of " + privateTestProject
 	issue, handbook := "dispatch://"+rig.private.issue, rig.private.address()
 	noIssue, noHandbook := "dispatch://"+missingIssue, "dispatch://"+missingProject+"/artifact/"+rig.private.documentSlug
-	// pairs reads a missing answer as the private one: each id no row holds as the private
-	// project's, then the missing issue's key and the missing project's.
 	var pairs []string
 	item := func(name, insert, owner string) (private, missing string) {
 		t.Helper()
@@ -132,8 +127,6 @@ func TestAReferenceTargetOfAPrivateProjectAnswersAsAMissingOne(t *testing.T) {
 	}
 }
 
-// referenceTargetMembers is the members a reference-targets read answers: the targets of GET
-// /api/v1/reference-targets, or the items of the page GET /api/v2/reference-targets answers.
 func referenceTargetMembers(t *testing.T, response *httptest.ResponseRecorder) []displaymodel.ReferenceTarget {
 	t.Helper()
 	answer := decodeBody[struct {
@@ -143,8 +136,6 @@ func referenceTargetMembers(t *testing.T, response *httptest.ResponseRecorder) [
 	return append(answer.Targets, answer.Items...)
 }
 
-// carriedBeyondGone is member as JSON where it carries anything but its reference, its kind and
-// gone, which is all a target no row holds is answered, and "" where it carries nothing more.
 func carriedBeyondGone(t *testing.T, member displaymodel.ReferenceTarget) string {
 	t.Helper()
 	got, err := json.Marshal(member)

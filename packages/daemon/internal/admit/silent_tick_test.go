@@ -14,22 +14,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// silenceBound is the bound these ticks read a worker's silence against, as a deployment's
-// `worker_silence_minutes` sets it (config.Config.WorkerSilence, registered with
-// UseWorkerSilence). It is the shipped default, and both steps below are placed against it: the
-// silent worker's is hours past it and the healthy one's well inside it.
 const silenceBound = 30 * time.Minute
 
-// backgroundBound is the longer bound these ticks read a worker's own report of background work
-// against, as a deployment's `worker_background_hours` sets it (config.Config.WorkerBackground,
-// registered with UseWorkerSilence beside silenceBound). It is the shipped default.
 const backgroundBound = 4 * time.Hour
 
-// reportedBackground stamps the claim of key's worker with its own session's report of
-// background work running, made at at and the first of its stretch, in the columns the record
-// reads (record.RoleClaim ActivityAt, ActivityBackground and ActivityBackgroundSince). It is a
-// write of its own for the reason steppedAt is: the daemon writes these columns by a call of their
-// own (store's PutClaimActivity), which reportsBackgroundEvery drives.
 func reportedBackground(t *testing.T, pool *pgxpool.Pool, key string, at time.Time) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), `update claims set activity_at = $2, activity_background = true,
@@ -38,15 +26,6 @@ func reportedBackground(t *testing.T, pool *pgxpool.Pool, key string, at time.Ti
 	}
 }
 
-// steppedAt stamps token's claim with the moment its agent last stepped, in the two columns the
-// record reads (record.RoleClaim.Step): the step itself, and the start of the turn it was taken
-// in, ten minutes before it. The turn start is the earlier of the two on purpose, so the moment
-// the list names is the step's own (supervise.StepRecord.LastStep) and a read of the wrong
-// column would show.
-//
-// It is a write of its own because the claim fixtures of this package write the claim row alone
-// and these columns are written by a call of their own in the daemon too (store's PutClaimStep,
-// which no write of a whole claim carries).
 func steppedAt(t *testing.T, pool *pgxpool.Pool, token claim.Token, at time.Time) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), `update claims set step_at = $2, turn_started_at = $3 where token = $1`,
@@ -55,13 +34,6 @@ func steppedAt(t *testing.T, pool *pgxpool.Pool, token claim.Token, at time.Time
 	}
 }
 
-// seedPhaseWorker records a running root in the phase its own worker works, holding one of the
-// cap's slots where that phase keeps one (record.KeepsSlot, seedQuietRoot), with that worker's
-// claim up and between turns (supervise.StateReady) holding no task, and the moment its agent
-// last stepped. That is every term of the rule but the one each case varies, which is how old
-// the step is (workflow.SilentPhaseWorker). A root seeded in merging has no live binding.
-// If it had a slot, the pass would release it and send a second notice beside the tick these
-// cases read.
 func seedPhaseWorker(t *testing.T, pool *pgxpool.Pool, key, rank string, stands phase.Phase, role claim.Role, lastStep time.Time) {
 	t.Helper()
 	working := seedQuietRoot(t, pool, key, rank, stands)
@@ -69,9 +41,6 @@ func seedPhaseWorker(t *testing.T, pool *pgxpool.Pool, key, rank string, stands 
 	steppedAt(t, pool, token, lastStep)
 }
 
-// tickNotice is the tick wake this pass queued for the controller, and fails the test where the
-// pass queued anything else: these cases are about what one tick carries, so a second controller
-// notice in the outbox would make the assertions below read the wrong row.
 func tickNotice(t *testing.T, pool *pgxpool.Pool) record.Notice {
 	t.Helper()
 	var queued []record.ControllerNotice
@@ -133,12 +102,6 @@ func TestControllerTickNamesTheSilentIssues(t *testing.T) {
 			t.Errorf("the tick says the silence is %q, want %q: the length a reader of the day's report needs at a glance", named.Silent, want)
 		}
 	})
-	// A worker whose own session reports background work running is one the daemon never
-	// prompts, and once that report has stood past the background bound the tick names it, with
-	// the moment of the report, as the `worker-background-stalled` notice names it to its
-	// architect (workflow.BackgroundStalledWorker). Both workers here last stepped hours ago, so
-	// both are past the silence bound, and both reports explain that quiet to the silence rule;
-	// they differ in the age of the report alone, and the one inside its bound is not named.
 	t.Run("a background report past its bound beside one inside it", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 2)
@@ -183,11 +146,6 @@ func TestControllerTickNamesTheSilentIssues(t *testing.T) {
 			t.Fatalf("the tick names %#v as silent, want no list at all: every worker of this record stepped inside the bound", silent)
 		}
 	})
-	// A merge moves its issue on to verifying (closeMerged), and a merger whose issue still stands
-	// in merging on a merged pull request, its phase over by the merge (workflow.PhaseFinished), is
-	// owed no turn however long it is quiet. Both roots here stand in merging with a merger silent
-	// as long; they differ in the state of their pull request alone, and the tick names the one
-	// whose merge is not done.
 	t.Run("a merged root's merger beside an unmerged one", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 2)
@@ -216,10 +174,6 @@ func TestControllerTickNamesTheSilentIssues(t *testing.T) {
 				silent)
 		}
 	})
-	// A role whose completion of this phase entry the workflow accepted is owed no turn
-	// (workflow.PhaseWorkerOwedTurn), and the silence handler leaves it alone, so the tick does
-	// too. Both roots stand in implementing with an implementer silent as long; they differ in
-	// the completion moment of their implementer's phase row alone.
 	t.Run("a role whose completion was accepted beside one still working", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 2)

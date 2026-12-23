@@ -15,23 +15,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The hand-over is a door into the workflow with no Dispatch event and no PATCH of its own: the
-// outbox re-admits a child as a root of its own from the record and the durable fence, so nothing
-// of the issue's Dispatch state reaches admission here but what the outbox's own read answered.
-// That read's repository is what the fact carries (intake.Handover.ResolvedRepo), and these tests
-// read what admission makes of it — the same following of Dispatch's resolution a live event and
-// the boot listing make (the engine's ApplyRepositoryChange). dispatch://INFRA-2865 measured what
-// its absence costs: a new generation opened on the repository the issue had left.
-
-// fencedRoot is the done root whose linger after its sign-off has ended, and fencedChild the member
-// that linger's end hands to Legion as a root of its own.
 const fencedRoot, fencedChild = "LEGION-208", "LEGION-209"
 
-// seedHandOverFence records that root and that child, both on repo at branch, the child in a run
-// of its own, with the durable fence the linger's hand-over wrote for it.
 func seedHandOverFence(t *testing.T, pool *pgxpool.Pool, repo, branch string) {
 	t.Helper()
-	// The linger has ended: the hand-over row stands only once it has (workflow's lingerExpired).
 	until := fixedNow.Add(-time.Hour)
 	parent := fencedRoot
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -52,17 +39,11 @@ func seedHandOverFence(t *testing.T, pool *pgxpool.Pool, repo, branch string) {
 	})
 }
 
-// consumeHandOver applies the fact the outbox applies to complete the hand-over, carrying resolved
-// as the repository its Dispatch read answered with — "" for a read that answered none — and what
-// the outbox's preparation of it read of GitHub for that repository (the daemon's
-// prepareHandover), as testRepositories answers it.
 func consumeHandOver(t *testing.T, pool *pgxpool.Pool, admission *Admission, resolved string) {
 	t.Helper()
 	consumeHandOverRead(t, pool, admission, resolved, 0)
 }
 
-// consumeHandOverRead is consumeHandOver with the sequence Dispatch had run to at the outbox's
-// read (intake.Handover.Seq), 0 for none.
 func consumeHandOverRead(t *testing.T, pool *pgxpool.Pool, admission *Admission, resolved string, seq int64) {
 	t.Helper()
 	read := testRepositories.prepared(intake.DispatchIssue{ResolvedRepo: resolved})
@@ -74,7 +55,6 @@ func consumeHandOverRead(t *testing.T, pool *pgxpool.Pool, admission *Admission,
 	}
 }
 
-// handOverMessages is every Dispatch message the hand-over queued, in the order they were queued.
 func handOverMessages(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()
 	var bodies []string
@@ -86,8 +66,6 @@ func handOverMessages(t *testing.T, pool *pgxpool.Pool) []string {
 	return bodies
 }
 
-// assertReadmitted fails unless the child came back as a root of its own at its next generation:
-// the hand-over's own work, which no repository question moves.
 func assertReadmitted(t *testing.T, got record.Issue) {
 	t.Helper()
 	if got.Tree != fencedChild || got.Generation != 2 || got.LingerUntil != nil {
@@ -196,9 +174,6 @@ func TestAHandOverWhoseReadIsOlderThanTheRecordCorrectsNothing(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			seedHandOverFence(t, pool, "acme/widgets", "main")
-			// The child is todo and handed to Legion already, as Dispatch shows it where the
-			// outbox makes no write, so a person's edit of it admits no orphan and the fence stays
-			// for the hand-over (admit's orphan).
 			child := issue(t, pool, fencedChild)
 			child.Status = "todo"
 			putIssue(t, pool, child)

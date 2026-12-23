@@ -12,20 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 )
 
-// The tests in this file read the expansion's own Go names (jj_expand.go): its parser of the read
-// of the aliases, against reads captured from jj's releases, and its list of built-in commands,
-// against the pod's wrapper's and jj's own. The tests of the expansion through each form of
-// Legion's jj are in jj_expand_test.go, which names nothing the change adds.
-
-// capturedConfigLists are the reads of the aliases (jjAliasRead) captured from jj's releases, each
-// in a scratch repository whose configuration holds one shape:
-// testdata/jj-config-list/<release>/<shape>.txt holds on its first line the command that made it,
-// then that command's standard output, then a line `--- stderr`, then its standard error, then a
-// line `--- exit <status>`.
 const capturedConfigLists = "testdata/jj-config-list"
 
-// capturedConfigList is one capture's command, standard output, standard error and exit status:
-// what the command printed (capturedRun), cut at its line `--- stderr`.
 func capturedConfigList(t *testing.T, path string) (command, stdout, stderr string, code int) {
 	t.Helper()
 	command, printed, code := capturedRun(t, path)
@@ -36,15 +24,8 @@ func capturedConfigList(t *testing.T, path string) (command, stdout, stderr stri
 	return command, stdout, stderr, code
 }
 
-// capturedAliases is what the parser must give of every capture that it reads without an error:
-// jj's own default aliases, which --include-defaults lists.
 var capturedAliases = map[string][]string{"b": {"bookmark"}, "ci": {"commit"}, "desc": {"describe"}, "st": {"status"}}
 
-// capturedShape is what the parser must give of a capture of one shape: aliases, each alias the
-// shape defines with the words it expands to, beside jj's defaults (capturedAliases); unexpandable,
-// an alias that alias answers jjUnexpandable for; defaults, ui.default-command; values, each
-// value of a table-form alias, in JSON, by its name; builtins, the names of jj's warnings; and
-// failed, whether the read is jjUnexpandable itself.
 type capturedShape struct {
 	aliases      map[string][]string
 	unexpandable string
@@ -54,7 +35,6 @@ type capturedShape struct {
 	failed       bool
 }
 
-// capturedShapes are the shapes each release's captures hold, by file name.
 var capturedShapes = map[string]capturedShape{
 	"lists":          {aliases: map[string][]string{"p": {"git", "push"}, "pp": {"p"}, "l": {"log", "-r", "@", "--no-graph"}}},
 	"string":         {unexpandable: "x"},

@@ -37,7 +37,6 @@ func TestTheFirstStallArmReadsNoTaskOfAnotherRole(t *testing.T) {
 	}
 }
 
-// architectStallRunReads counts the open-step reads while keeping every store read real.
 type architectStallRunReads struct {
 	record.Store
 	open int
