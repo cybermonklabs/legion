@@ -650,11 +650,6 @@ type Service struct {
 	// schemaRechecks counts the re-check's passes and the sockets they closed
 	// (recheckSchemaAdmissions); the test hooks serve it (SchemaRechecks).
 	schemaRechecks schemaRecheckCounts
-	// schemaRecheckWindow is the re-check's period (schemaRecheckPeriod); zero, which New leaves
-	// it, means the registry's live window, processes.LiveWindow. Only a test sets it, before it
-	// starts RunSchemaAdmission, to see the ticker's passes in milliseconds: a test that wrote
-	// processes.LiveWindow instead would change the window under every test beside it.
-	schemaRecheckWindow time.Duration
 	// renderings holds, for each resident room document, a weak pointer to the rendering state its
 	// room keeps (weak.Pointer[roomRendering]), which classifies its commits and feeds its
 	// resident reads, keyed by a weak pointer to that document (keepRendering).
