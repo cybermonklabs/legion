@@ -1,10 +1,11 @@
-package api
+package indexretirement
 
 import (
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"slices"
 	"testing"
 	"time"
@@ -13,10 +14,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func TestMain(m *testing.M) {
+	os.Exit(storetest.Main(m))
+}
 
 func retiredGraphStands(t *testing.T, database *store.Store) bool {
 	t.Helper()
@@ -53,7 +59,7 @@ func recordedMessages(recorder *logtest.Recorder, level slog.Level) []string {
 
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the task's lines.
 func TestTheIndexRetirementWaitsForServingAndTriesAgainUntilTheKeyIsFree(t *testing.T) {
-	_, database := newTestHandlerWithStore(t)
+	database := storetest.Open(t)
 	ctx := context.Background()
 	rebuildRetiredIndexes(t, database)
 	holder, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
