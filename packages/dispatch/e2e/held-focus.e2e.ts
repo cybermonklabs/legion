@@ -1347,8 +1347,10 @@ test("Margin issue Retry keeps keyboard focus and says it is busy while retrying
     loaded.artifacts ?? [],
     "Margin issue Retry: the issue has no visible primary artifact"
   ).not.toContainEqual(expect.objectContaining({ id: loaded.primary_artifact_id }));
-  const heading = page.getByRole("heading", { exact: true, level: 1, name: title });
-  await expect(heading).toBeVisible();
+  const readTitle = `${issue.key} · ${title} · Dispatch`;
+  await expect(page, "Margin issue Retry: the issue page draws the issue it read").toHaveTitle(
+    readTitle
+  );
   const sheet = page.getByTestId("margin-sheet");
   await expect(sheet, "Margin issue Retry: the issue page draws its margin").toBeVisible();
   const refuse = async (route: Route) => {
@@ -1363,7 +1365,7 @@ test("Margin issue Retry keeps keyboard focus and says it is busy while retrying
     sheet.getByText("Could not load this issue's margin."),
     "Margin issue Retry: the refresh of the issue failed"
   ).toBeVisible();
-  await expect(heading, "Margin issue Retry: the page keeps the issue it read").toBeVisible();
+  await expect(page, "Margin issue Retry: the page keeps the issue it read").toHaveTitle(readTitle);
   await page.unroute(read, refuse);
   await checkPress(button(sheet, "Retry"), "Margin issue Retry", /Retrying/, "GET", read);
 });
