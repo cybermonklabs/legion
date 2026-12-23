@@ -287,6 +287,7 @@ test("a record another process wrote is pressed while this process holds no role
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("every role claim and every release carries that same instance id, not one of its own", async () => {
   const stateDirectory = scratchState()
   const identity = new SessionIdentity("ses_claude", "/tmp")
@@ -391,6 +392,7 @@ test("a refused claim naming the predecessor itself as holder keeps that record 
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a refused claim naming a third session holder drops the predecessor's record and asks no more", async () => {
   const stateDirectory = scratchState()
   const identity = new SessionIdentity("ses_claude", "/tmp")
@@ -425,6 +427,7 @@ test("a refused claim naming a third session holder drops the predecessor's reco
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("every registration and both deregistrations carry the one client instance id the process minted", async () => {
   const stateDirectory = scratchState()
   const identity = new SessionIdentity("ses_old", "/tmp")

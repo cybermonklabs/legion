@@ -165,11 +165,6 @@ go_library(
     ],
 )
 
-# The census of the copy's writers reads every production Go file of the daemon: it is
-# record_copy_writers_test's, whose data is //packages/daemon:tree; record_test skips it, so a
-# change to the daemon outside this package's data reaches that part alone.
-COPY_WRITERS = ["TestEveryWriterOfTheCopyIsAReading"]
-
 # These fence checks read the daemon's source as well as the migrated database.
 FENCE_READ_TESTS = [
     "TestEveryProjectReadOfTreeStateRefusesUnderATreeScope",
@@ -375,7 +370,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(CHECK_STATES_TESTS + COPY_WRITERS + FENCE_READ_TESTS),
+        anchored(CHECK_STATES_TESTS + FENCE_READ_TESTS),
     ],  # keep
     data = [
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
@@ -442,23 +437,6 @@ go_test_part(
         "//packages/daemon/internal/store:testdata/claims-statements.txt",
     ],
     deadline = 300,
-)
-
-# keep
-go_test_part(
-    name = "record_copy_writers_test",
-    of = "record_test",
-    args = [
-        "-test.run",
-        anchored(COPY_WRITERS),
-    ],
-    data = ["//packages/daemon:tree"],
-    # The census reads files alone, and testpg.Main opens no database until a test clones one, so
-    # it starts no Postgres.
-    tags = [
-        "no-test-services",
-        "x86_64",
-    ],
 )
 
 # keep

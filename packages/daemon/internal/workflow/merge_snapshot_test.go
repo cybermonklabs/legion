@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"context"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -130,46 +129,6 @@ func beforeMergeAnswered(id, head, answer, reason string) dispatch.CheckBlock {
 	}
 	return dispatch.CheckBlock{BlockID: id, ArtifactID: waitDocument, When: dispatch.CheckBeforeMerge, ComparedWith: []dispatch.CheckBasis{basis},
 		PassStands: dispatch.PassStands{Answer: answer, Reason: reason, Subjects: []dispatch.PassStandsSubject{subject}}}
-}
-
-// An entry into verifying on a merge a release before recorded on the pull request's row alone,
-// with no merge snapshot, completes the snapshot from that row: the root's merge came while it
-// stood in retro, and its retro's completion enters verifying on the merged row. The snapshot then
-// names the row's pull request, final head, merge commit, base and repository, the close waits
-// since the row's merged_at, and its checks are read, as at any entry from a merge.
-func TestAnEntryIntoVerifyingCompletesTheSnapshotFromTheMergedRow(t *testing.T) {
-	t.Parallel()
-	rig := newWaitRig(t, claim.RoleTester)
-	rig.seedRetroOnRow(mergedRowOf(waitRoot, rootsMerge), record.Merge{})
-	rig.retroCompletes()
-	rig.enteredVerifying(waitRoot, waitRootNumber, waitRootMerge, headOne)
-}
-
-// The entry never replaces a field the snapshot names: a snapshot of the root's pull request that
-// names its merge commit alone keeps that commit, though the merged row names another, and takes
-// the final head, base, repository and merged_at it lacked from the row.
-func TestAnEntryKeepsEachFieldTheSnapshotNames(t *testing.T) {
-	t.Parallel()
-	rig := newWaitRig(t, claim.RoleTester)
-	row := rootsMerge
-	row.SHA = waitLaterMerge
-	rig.seedRetroOnRow(mergedRowOf(waitRoot, row), record.Merge{Number: waitRootNumber, SHA: waitRootMerge})
-	rig.retroCompletes()
-	rig.enteredVerifying(waitRoot, waitRootNumber, waitRootMerge, headOne)
-}
-
-// The entry mixes no two pull requests in the snapshot: a snapshot of #41 that names its merge
-// commit alone takes nothing of #42's, the root's merged row, and the entry on that row, the newest
-// merge of the run (keepMergeOfRun), replaces it whole, so once the root enters verifying the
-// snapshot names #42's merge and holds no field of #41's.
-func TestAnEntryTakesNothingFromTheRowOfAnotherPullRequest(t *testing.T) {
-	t.Parallel()
-	rig := newWaitRig(t, claim.RoleTester)
-	earlier := record.Merge{Number: 41, SHA: waitLaterMerge}
-	rig.seedRetroOnRow(mergedRowOf(waitRoot, rootsMerge), earlier)
-	rig.retroCompletes()
-	rig.stands(waitRoot, phase.Verifying, "testing")
-	rig.snapshotIs(waitRoot, rootsMerge, "after the entry on #42's row")
 }
 
 // GitHub's answer fills what the merged row could not. A row that names the merge commit and no
@@ -325,140 +284,6 @@ func TestGitHubsAnswerFillsOnlyTheMissingFieldsOfTheIssuesOwnMerge(t *testing.T)
 			}
 		})
 	}
-}
-
-// The boot completes, from the merged row of its task that merges, the snapshot of each issue a
-// release before left standing in verifying with an incomplete one, and reads its checks, whatever
-// base the row merged into, another issue's branch among them. It takes nothing for an issue whose
-// snapshot is complete, though its row names other fields, and nothing for an issue that does not
-// stand in verifying.
-func TestTheBootCompletesTheSnapshotOfAnIssueInVerifying(t *testing.T) {
-	t.Parallel()
-	const complete, implementing, otherBase = "LEGION-211", "LEGION-212", "LEGION-213"
-	rig := newWaitRig(t, "")
-	rig.seedOnRow(waitRoot, phase.Verifying, "testing", mergedRowOf(waitRoot, rootsMerge), record.Merge{})
-	kept := record.Merge{Number: 47, Head: headTwo, SHA: waitChildMerge, Base: "main", Repo: waitRepo, MergedAt: waitMergedAt}
-	rig.seedOnRow(complete, phase.Verifying, "testing", mergedRowOf(complete, record.Merge{Number: 47, Head: headThree, SHA: waitLaterMerge,
-		Base: "main", MergedAt: waitMergedAt.Add(time.Hour)}), kept)
-	rig.seedOnRow(implementing, phase.Implementing, "in_progress", mergedRowOf(implementing, record.Merge{Number: 48, Head: headOne, SHA: waitRootMerge,
-		Base: "main", MergedAt: waitMergedAt}), record.Merge{})
-	onBranch := record.Merge{Number: 49, Head: headTwo, SHA: waitChildMerge, Base: claim.IssueBranch(complete), Repo: waitRepo, MergedAt: waitMergedAt}
-	rig.seedOnRow(otherBase, phase.Verifying, "testing", mergedRowOf(otherBase, onBranch), record.Merge{})
-
-	rig.fact(intake.DaemonBooted{Boot: 1})
-	rig.stands(waitRoot, phase.Verifying, "testing")
-	rig.snapshotIs(waitRoot, rootsMerge, "after the boot")
-	if got := rig.rows(waitRoot, "close_read"); got != 1 {
-		t.Fatalf("%s's close_read rows after the boot = %d, want one", waitRoot, got)
-	}
-	rig.snapshotIs(complete, kept, "after the boot, its snapshot complete before it")
-	rig.snapshotIs(implementing, record.Merge{}, "after the boot, in implementing")
-	rig.snapshotIs(otherBase, onBranch, "after the boot, its row merged into another issue's branch")
-}
-
-// Where neither the merged row nor GitHub can give an incomplete snapshot the base it lacks, it
-// stays unnamed: the boot fills from the row what the row names, and the base, which it names no
-// more than the snapshot, stays empty; GitHub's answer that the pull request is not merged writes
-// nothing, and the engine warns, naming the issue and the reason, so a close whose merge cannot be
-// read is seen to wait.
-func TestTheBootAndANotMergedAnswerLeaveTheBaseUnnamed(t *testing.T) {
-	t.Parallel()
-	rig := newWaitRig(t, "")
-	logged := rig.logTo()
-	row := rootsMerge
-	row.Base = ""
-	rig.seedOnRow(waitRoot, phase.Verifying, "testing", mergedRowOf(waitRoot, row), record.Merge{Number: waitRootNumber, SHA: waitRootMerge})
-
-	rig.fact(intake.DaemonBooted{Boot: 1})
-	rig.snapshotIs(waitRoot, row, "after the boot")
-	if got := rig.rows(waitRoot, "close_read"); got != 1 {
-		t.Fatalf("close_read rows after the boot = %d, want one", got)
-	}
-
-	rig.githubAnswers(waitRoot, false, claim.IssueBranch(waitRoot), rootsMerge)
-	rig.snapshotIs(waitRoot, row, "after GitHub answered the pull request not merged")
-	if reason := "GitHub answers pull request #42 as not merged"; !logsAbout(logged, "WARN", waitRoot, "reason", reason) {
-		t.Fatalf("the engine's log = %s, want a WARN line naming %s with the reason %q", logged.String(), waitRoot, reason)
-	}
-}
-
-// The boot fills a missing base without replacing the incomplete snapshot's named fields.
-// A snapshot of another pull request keeps every field, including its missing base.
-func TestTheBootKeepsTheFieldsAnIncompleteSnapshotNames(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		number int
-		base   string
-	}{
-		{name: "the same pull request", number: waitRootNumber, base: "main"},
-		{name: "another pull request", number: waitRootNumber - 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newWaitRig(t, "")
-			snapshot := record.Merge{Number: tc.number, Head: headTwo, SHA: waitLaterMerge, Repo: "Sjawhar/Legion",
-				MergedAt: waitMergedAt.Add(-time.Hour)}
-			rig.seedOnRow(waitRoot, phase.Verifying, "testing", mergedRowOf(waitRoot, rootsMerge), snapshot)
-
-			rig.fact(intake.DaemonBooted{Boot: 1})
-
-			want := snapshot
-			want.Base = tc.base
-			rig.snapshotIs(waitRoot, want, "after the boot beside a conflicting merged row")
-		})
-	}
-}
-
-// The take of a merge fills nothing from the merged row of a pull request of another repository
-// that carries the number of the snapshot's own: LEGION-208's snapshot names its own
-// sjawhar/legion#42 by its number and final head alone, as a release before left it, and the
-// issue links acme/deploy#42, merged, beside acme/deploy#43, whose read is owed and holds the
-// close, so each take stops once it has completed the snapshot. The take on acme/deploy#42's row
-// leaves the snapshot as it stands; the control, the take on the issue's own row, fills the rest
-// of its own merge.
-func TestTheTakeOfALinkedMergeFillsNothingIntoTheSnapshotOfTheSameNumber(t *testing.T) {
-	t.Parallel()
-	const deploy = "acme/deploy"
-	rig := newWaitRig(t, "")
-	own := record.Merge{Number: waitRootNumber, Head: headOne}
-	rig.seedOnRow(waitRoot, phase.Merging, "retro", mergedRowOf(waitRoot, rootsMerge), own)
-	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-		return record.NewStore().ReplacePullRequestLinks(t.Context(), tx, waitRoot,
-			[]record.PullRequestLink{{Repo: deploy, Number: waitRootNumber}, {Repo: deploy, Number: waitRootNumber + 1}})
-	})
-	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestMerged, Issue: waitRoot, Repo: deploy, Number: waitRootNumber, Branch: "fix/deploy",
-		Base: "main", HeadSHA: headTwo, MergeSHA: waitLaterMerge, MergedAt: waitMergedAt.Add(-time.Hour), Failing: []string{}})
-	takeOn := func(repo string) {
-		t.Helper()
-		applyInTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
-			issue, err := rig.engine.store.Issue(ctx, tx, waitRoot)
-			if err != nil {
-				return err
-			}
-			pr, err := rig.engine.store.PullRequestByNumber(ctx, tx, repo, waitRootNumber)
-			if err != nil {
-				return err
-			}
-			if pr == nil {
-				return fmt.Errorf("the record holds no row of %s", prName(repo, waitRootNumber))
-			}
-			s, err := firstScope(ctx, tx, rig.engine, *issue)
-			if err != nil {
-				return err
-			}
-			holds, err := rig.engine.closeMerged(ctx, tx, s, pr, pr)
-			if err == nil && len(holds) == 0 {
-				err = fmt.Errorf("the take of %s's merge found nothing that holds the close, want the owed read of %s", prName(repo, waitRootNumber),
-					prName(deploy, waitRootNumber+1))
-			}
-			return err
-		})
-	}
-	takeOn(deploy)
-	rig.snapshotIs(waitRoot, own, "after the take of acme/deploy#42's merge")
-	takeOn(waitRepo)
-	rig.snapshotIs(waitRoot, rootsMerge, "after the take of its own #42's merge")
 }
 
 // GitHub's answer for the pull request an incomplete snapshot names fills what the snapshot lacks

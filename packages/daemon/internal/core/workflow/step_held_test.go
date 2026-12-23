@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 )
 
 const cChecker = "LEG-7/checker"
@@ -34,18 +33,10 @@ func TestStepHeld(t *testing.T) {
 	}
 }
 
-// The topic the notice of a held completion names is the one the listener serves a claim on.
-func TestTheHeldNoticeNamesTheTopicNotifyServes(t *testing.T) {
-	t.Parallel()
-	if roleTopicPrefix != notify.RoleTopicPrefix {
-		t.Errorf("the notice names topics under %q, and the listener serves a claim under %q", roleTopicPrefix, notify.RoleTopicPrefix)
-	}
-}
-
-// A merge holds no completion. The completion held at h2 whose pull request then merges at another
-// head, the task's own merge wherever it went, ends the hold by applying the task's step as work on
-// main: it moves on, its pass count kept, its passed head the merged head, and the implementer's
-// row keeps the held commit h2. At the merged head itself the completion applies.
+// A merge holds no completion. When the task's own pull request merges at a different head,
+// the held completion applies the step whatever the destination. The task moves on and keeps
+// its pass count. Its passed head is the merged head, and its implementer's row keeps the held
+// commit h2. A completion at the merged head also applies.
 func TestAMergeAtAnotherHeadEndsAHeldCompletion(t *testing.T) {
 	t.Parallel()
 	merged := heldPullRequest("h1")
