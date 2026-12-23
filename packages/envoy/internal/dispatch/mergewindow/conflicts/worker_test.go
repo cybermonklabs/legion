@@ -295,11 +295,11 @@ func TestWorkerCachesImmutableAnswersAndKeepsQuestionOrder(t *testing.T) {
 
 // TestWorkerMaintenanceKeepsWhatItFetched runs the worker with maintenance off, then on, then with
 // the origin gone, each time with a new handler, whose first request moves the base and so moves
-// aside the comparison store the comparisons before it wrote into. The passes delete what that
-// base move and a stopped pass left in the trash, delete none of the loose objects the comparisons
-// wrote into the store since, and leave only promisor packs; and a worker with an empty cache,
-// whose first request moves that store aside too, still answers every question from the packs the
-// passes kept.
+// aside the loose objects the comparisons before it wrote into the comparison store, keeping its
+// packs. The passes delete what that base move and a stopped pass left in the trash, delete none
+// of the loose objects the comparisons wrote into the store since, and leave only promisor packs;
+// and a worker with an empty cache, whose first request moves those loose objects aside too, still
+// answers every question from the packs the clone and the store kept.
 //
 //nolint:paralleltest // it sets the package variable maintainEvery (conflicts.SetMaintainEvery).
 func TestWorkerMaintenanceKeepsWhatItFetched(t *testing.T) {

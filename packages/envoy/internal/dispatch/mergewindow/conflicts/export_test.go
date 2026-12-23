@@ -59,6 +59,12 @@ func SetPackLimits(t testing.TB, store, clone int) {
 	t.Cleanup(func() { storePackLimit, clonePackLimit = oldStore, oldClone })
 }
 
+// StoreBudget is storeBudget, and StoreCheckEvery is storeCheckEvery, as the package sets them.
+func StoreBudget() int64 { return storeBudget }
+
+// StoreCheckEvery is storeCheckEvery: how many units of work run between two store checks.
+func StoreCheckEvery() int64 { return storeCheckEvery }
+
 // PauseRepack makes each maintenance pass stop just before its repack, where it holds no lock,
 // until release is called or t ends. A pass that stops sends on reached, when reached has room.
 // A test that calls it stays serial: the pause is the package's.

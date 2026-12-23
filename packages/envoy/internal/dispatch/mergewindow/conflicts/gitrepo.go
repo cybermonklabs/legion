@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -63,11 +64,14 @@ var storePackLimit = 1024
 var clonePackLimit = 256
 
 // storeCheckEvery is how many units of work (workedN) a repository runs between two checks of its
-// comparison store, maintenanceTrash and packs (storeOver, clonePacksOver), each of which reads the
-// size of every file in the store and trash. The worker answered 1,000 to 3,700 questions a minute
-// on 2026-12-22, so 1024 checks at most about every 20 seconds and at least about once a minute,
-// while the store grows by 240 MiB at most: little beside the budget.
-var storeCheckEvery int64 = 1024
+// comparison store, maintenanceTrash and packs (storeOver, clonePacksOver). A unit is a question
+// git judges, a fetch or a forward-merge answer; an answer from the cache is none, so the peak of
+// 2026-12-22 was about 110 units a minute beside about 240 MiB a minute of store growth. 128 then
+// checks about every 70 seconds, while the store grows by about 280 MiB, so the store and trash
+// reach storeBudget and about 0.3 GiB before a check starts the pass that drops them. A check
+// reads the volume's use first (statfs) and walks the store and trash only where the volume uses
+// more than the budget.
+var storeCheckEvery int64 = 128
 
 // comparisonStore is the clone's comparison store, an object directory beside its own objects that
 // every git of a comparison, a landing, a staging and a forward-merge answer writes into, with the
@@ -159,8 +163,8 @@ var keepFetchedRefs = 1024
 // before objects for the pass's third stage and for a base move, so no fetch runs while they move
 // files aside. objects lets comparisons read and write the comparison store together, and gives a
 // maintenance pass the clone alone while it moves the rolled packs aside, with the comparison
-// store where it or the trash is over its bounds (storeOver), and a base move while it clears the kept
-// results and moves the comparison store aside. base is the base whose results the kept landings,
+// store where it or the trash is over its bounds (storeOver), and a base move while it clears the
+// kept results and moves the comparison store's loose objects aside. base is the base whose results the kept landings,
 // step-2 merges, renames, change diffs and protected-head summaries hold, nil before the first
 // (enterBase). Comparisons borrow bare repositories from compPool under
 // scratch, so simultaneous questions cannot move each other's change, priority and landed names,
@@ -715,38 +719,51 @@ func (r *repository) workedN(ctx context.Context, n int64) {
 	}
 }
 
-// errOverBudget stops storeOver's walk once it has counted more than storeBudget.
+// errOverBudget stops a walk of diskUse once it has counted more than its limit.
 var errOverBudget = errors.New("over the store budget")
 
 // storeOver answers whether the clone's comparison store holds more than storePackLimit packs, or
-// it and maintenanceTrash take more than storeBudget bytes of the volume: each file and directory
-// in them counts its size rounded up to whole 4 KiB blocks, as the volume's blocks hold them. It
-// stops once it has counted more than the budget; it takes no lock, and an entry it cannot read
-// counts nothing.
+// it and maintenanceTrash take more than storeBudget bytes of the volume (diskUse). Where the
+// volume as a whole uses no more than storeBudget (statfs), they cannot either, and it walks
+// neither. It takes no lock.
 func (r *repository) storeOver() bool {
 	if packCount(filepath.Join(r.store(), "pack")) > storePackLimit {
 		return true
 	}
+	var volume syscall.Statfs_t
+	if syscall.Statfs(r.dir, &volume) == nil && int64(volume.Blocks-volume.Bfree)*int64(volume.Bsize) <= storeBudget {
+		return false
+	}
 	used := int64(0)
 	for _, dir := range []string{comparisonStore, maintenanceTrash} {
-		err := filepath.WalkDir(filepath.Join(r.dir, dir), func(_ string, entry fs.DirEntry, err error) error {
-			if err != nil {
-				return nil
-			}
-			info, err := entry.Info()
-			if err != nil {
-				return nil
-			}
-			if used += (info.Size() + 4095) &^ 4095; used > storeBudget {
-				return errOverBudget
-			}
-			return nil
-		})
-		if errors.Is(err, errOverBudget) {
+		n, over := diskUse(filepath.Join(r.dir, dir), storeBudget-used)
+		if over {
 			return true
 		}
+		used += n
 	}
 	return false
+}
+
+// diskUse answers how many bytes of the volume the files and directories under dir take, each its
+// size rounded up to whole 4 KiB blocks, as the volume's blocks hold them, and whether that is
+// more than limit, where it stops counting; a negative limit counts everything. An entry it cannot
+// read counts nothing.
+func diskUse(dir string, limit int64) (used int64, over bool) {
+	err := filepath.WalkDir(dir, func(_ string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return nil
+		}
+		if used += (info.Size() + 4095) &^ 4095; limit >= 0 && used > limit {
+			return errOverBudget
+		}
+		return nil
+	})
+	return used, errors.Is(err, errOverBudget)
 }
 
 // clonePacksOver answers whether the clone's own objects hold more than clonePackLimit packs.
@@ -803,7 +820,8 @@ func (r *repository) startMaintenance(ctx context.Context) {
 // newer base's results, which the requests after it still use. Any other base, a newer one, the
 // first r sees, or one with no tie to the recorded base, as after a force-push, moves the base: no
 // question asks the old base's results again, since their keys carry the base, so the move clears
-// them, records base, and moves the comparison store aside for the next maintenance pass to delete
+// them, records base, and moves the comparison store's loose objects aside for the next
+// maintenance pass to delete, keeping its packs
 // (moveBase). Stats lists each move.
 //
 // It moves nothing where precedes answers an error, as when ctx has ended or git fails, or where
@@ -1219,7 +1237,7 @@ func (r *repository) judgeUnchanged(ctx context.Context, token, base string, q Q
 // ancestor or another new commit prevents carry: a merge of the base that has more than two
 // parents or cannot be re-merged cleanly to its recorded tree.
 // Re-merges can fetch blobs under token and write objects into the comparison store, which the
-// next comparison's base move drops (moveBase), or a pass that finds the store over its bounds
+// next comparison's base move moves aside, as loose objects (moveBase), or a pass that finds the store over its bounds
 // (dropStore). The range reads only the requested base, not r's recorded base, and the memo keeps
 // each re-merge's verdict by merge SHA. Moving the recorded base
 // invalidates neither, so forwardAll need not enterBase. A re-merge whose context ends answers
@@ -1391,6 +1409,11 @@ func (g *gitRunner) addsBaseAncestry(ctx context.Context, added map[string]bool,
 // how long the pass held the questions off; and whether it dropped the comparison store.
 func (r *repository) maintain(ctx context.Context) (held time.Duration, droppedStore bool, err error) {
 	droppedStore = r.storeOver()
+	if droppedStore {
+		storeBytes, _ := diskUse(r.store(), -1)
+		trashBytes, _ := diskUse(filepath.Join(r.dir, maintenanceTrash), -1)
+		slog.Info("merge window: a maintenance pass drops the comparison store", "repository", r.dir, "store_bytes", storeBytes, "trash_bytes", trashBytes, "store_packs", packCount(filepath.Join(r.store(), "pack")))
+	}
 	// Without a trash directory, dropRolled deletes the rolled packs and the comparison store
 	// under the lock instead, and collectTrash deletes the entries of maintenanceTrash in place.
 	trashes := filepath.Join(r.dir, maintenanceTrash)
