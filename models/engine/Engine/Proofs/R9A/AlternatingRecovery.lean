@@ -1649,12 +1649,10 @@ theorem pendingReleaseSendWithJointRecovery (merge : OpaqueMerge.State) :
         · cases stored : (s.native.drain.rows i).effects (.start, 3) with
           | none => simp [NativeDrain.captureQueue, stored] at queued
           | some stamp =>
-            change (match (s.native.drain.rows i).effects (.start, 3) with
-              | some effect => if 0 = i ∧ t.sent 3 = some () then
-                  some { effect with kind := .executionGrant } else none
-              | none => none) = some effect at queued
-            rw [stored] at queued
-            simp [Ne.symm exactIssue] at queued
+            have storedAttempt : (NativeDrain.world s.fleet).daemon.attempts 3 = some attempt := rfl
+            simp only [NativeDrain.captureQueue, if_pos rfl, storedAttempt, stored] at queued
+            have impossible : attempt.key.issue ≠ i := Ne.symm exactIssue
+            simp [impossible] at queued
       · simp [NativeDrain.captureQueue, exactId] at queued
     · rintro i ⟨kind, id⟩ commit
       cases kind <;> try cases commit
@@ -1687,7 +1685,7 @@ private theorem trackingRaw {s t : RuleRunner.State} {p e} (move : RuleRunner.St
     exact .acceptReady _ _ _ _ (by assumption) (by assumption) (by assumption) (by assumption)
       (by assumption) (by assumption) (by assumption) (by assumption)
   · cases move
-    exact .openChoice _ _ _ _ _ (by assumption) (by assumption) (by assumption) (by assumption)
+    exact .openChoice _ _ _ _ _ (by assumption) (by assumption) (by assumption) (by assumption) (by assumption)
   · cases move
     exact .dutyInput _ (by assumption) (by assumption)
 
@@ -1729,8 +1727,8 @@ private theorem workerTapeTracked (merge : OpaqueMerge.State) :
     (by intro _ impossible; cases impossible)
   have committed := addTracking (Proofs.R12a.workerTapeStep merge 12 (by decide)).1 c rfl trivial rfl
     (by intro _ impossible; cases impossible)
-  have prefix := RuleRunner.Path.next (trackedGrantPrefix merge) caughtUp
-  have pastStart := RuleRunner.Path.next (.next prefix starts) sends
+  have fromBoot := RuleRunner.Path.next (trackedGrantPrefix merge) caughtUp
+  have pastStart := RuleRunner.Path.next (.next fromBoot starts) sends
   have pastFirstTurn := RuleRunner.Path.next (.next pastStart ready) connects
   have pastChoice := RuleRunner.Path.next (.next pastFirstTurn choice) reader
   exact .next (.next (.next pastChoice authored) enqueued) committed
@@ -1780,10 +1778,136 @@ private def workerOffline (merge : OpaqueMerge.State) : OfflineWindow where
   epoch := rfl
   others := fun _ _ => rfl
 
+private theorem quietDrainRows (s : NativeDrain.State) (f t : TimedFleet.State) (e : TimedFleet.Event)
+    (quiet : e = .tick ∨ (∃ n, e = .beginRelease n) ∨ ∃ n, e = .finishRelease n) :
+    (s.afterFleet f e t).rows = s.rows := by
+  funext i
+  unfold NativeDrain.State.afterFleet
+  have effects : (fun a => (NativeDrain.captureQueue s f t e i a).orElse fun _ => (s.rows i).effects a) =
+      (s.rows i).effects := by
+    funext a
+    obtain ⟨kind, id⟩ := a
+    rcases quiet with rfl | ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> cases kind <;> rfl
+  have receipts : (fun a => if NativeDrain.captureCommit f t e i a then
+      ((s.rows i).effects a).map OpaqueModeDrain.Effect.epoch else (s.rows i).receipts a) = (s.rows i).receipts := by
+    funext a
+    obtain ⟨kind, id⟩ := a
+    rcases quiet with rfl | ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> cases kind <;> rfl
+  rw [effects, receipts]
+
+private theorem quietNativeRows (s : RuleRunner.State) (t : TimedFleet.State) (e : TimedFleet.Event)
+    (quiet : e = .tick ∨ (∃ n, e = .beginRelease n) ∨ ∃ n, e = .finishRelease n) :
+    (s.native.captureFleet s.fleet e t).drain.rows = s.native.drain.rows := by
+  cases cfg : s.native.limits
+  · simp [RuleRunner.NativeState.captureFleet, cfg]
+  · simpa only [RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet, cfg] using
+      quietDrainRows s.native.drain s.fleet t e quiet
+
+private theorem phaseRows (w : OfflineWindow) (phase : Nat) :
+    (phaseState w phase).native.drain.rows = w.state.native.drain.rows := by
+  have onlineRows : (onlineState w).native.drain.rows = w.state.native.drain.rows := by
+    change ((crashState w).native.captureGap _ (.reconnect _) _).drain.rows = _
+    cases cfg : (crashState w).native.limits <;> simp [RuleRunner.NativeState.captureGap, cfg] <;> rfl
+  have tickRows : (tickState w).native.drain.rows = w.state.native.drain.rows :=
+    (quietNativeRows (onlineState w) _ .tick (Or.inl rfl)).trans onlineRows
+  rcases phase with _ | _ | _ | _ | rest
+  · rfl
+  · rfl
+  · exact onlineRows
+  · exact tickRows
+  · change ((tickState w).native.captureGap _ .disconnect _).drain.rows = _
+    cases cfg : (tickState w).native.limits <;> simpa [RuleRunner.NativeState.captureGap, cfg] using tickRows
+
+private theorem workerReleaseRows (merge : OpaqueMerge.State) :
+    (workerReleased merge).native.drain.rows = (Proofs.R12a.workerTapeState merge 13).native.drain.rows := by
+  have drains := quietNativeRows (workerReadyGapBase merge) (workerPaused merge).fleet (.beginRelease 1)
+    (Or.inr (Or.inl ⟨1, rfl⟩))
+  have finishes := quietNativeRows (workerGotEnd merge) (workerReleased merge).fleet (.finishRelease 1)
+    (Or.inr (Or.inr ⟨1, rfl⟩))
+  exact finishes.trans drains
+
+private theorem workerReleaseCurrentAuthority (merge : OpaqueMerge.State) :
+    RuleRunner.currentWorkerAuthorization (workerReleased merge).native.drain (workerReleased merge).fleet root 4 := by
+  have worldFrame : NativeDrain.world (workerReleased merge).fleet =
+      NativeDrain.world (Proofs.R12a.workerTapeState merge 13).fleet := rfl
+  unfold RuleRunner.currentWorkerAuthorization
+  rw [worldFrame, workerReleaseRows]
+  exact Proofs.R12a.workerTapeNativeAuthorization merge
+
+private theorem workerReleaseRoot (merge : OpaqueMerge.State) :
+    (world (workerReleased merge)).dispatch.issues 0 = some { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ } := rfl
+
+private theorem workerReleaseSlot (merge : OpaqueMerge.State) : (fleet (workerReleased merge)).hasAdmittedSlot root :=
+  ⟨⟨3, root, ⟨1, 0⟩, .needsGrant⟩, List.mem_cons_self .., rfl, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩
+
 private theorem releasedWorkerOwed (merge : OpaqueMerge.State) : WorkerOwed (workerReleased merge) root 4 := by
   let row : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
-  exact ⟨⟨row, rfl, rfl, Or.inl rfl⟩, ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩, rfl,
-    ⟨row, rfl, rfl, rfl, rfl, rfl⟩, Proofs.R12a.workerTapeNativeAuthorization merge⟩
+  have found := workerReleaseRoot merge
+  exact ⟨⟨row, found, rfl, Or.inl rfl⟩, workerReleaseSlot merge, rfl,
+    ⟨row, found, rfl, rfl, rfl, rfl⟩, workerReleaseCurrentAuthority merge⟩
+
+private theorem workerOfflineRows (merge : OpaqueMerge.State) :
+    (workerOffline merge).state.native.drain.rows = (workerReleased merge).native.drain.rows := rfl
+
+private theorem workerOwedAcrossPhase (merge : OpaqueMerge.State) (phase : Nat) :
+    WorkerOwed (phaseState (workerOffline merge) phase) root 4 ∧
+      (fleet (phaseState (workerOffline merge) phase)).release = .ready 1 := by
+  let w := workerOffline merge
+  let s := phaseState w phase
+  have keepFleet : fleet s = fleet (workerReleased merge) := phaseKeepsFleet w phase
+  have keepRows : s.native.drain.rows = (workerReleased merge).native.drain.rows :=
+    (phaseRows w phase).trans (workerOfflineRows merge)
+  have keepWorld : NativeDrain.world s.fleet = NativeDrain.world (workerReleased merge).fleet :=
+    congrArg (fun f : Fleet.State => f.engine.world) keepFleet
+  have authority : RuleRunner.currentWorkerAuthorization s.native.drain s.fleet root 4 := by
+    unfold RuleRunner.currentWorkerAuthorization
+    rw [keepWorld, keepRows]
+    exact workerReleaseCurrentAuthority merge
+  have mode := phaseMode w phase
+  obtain ⟨current, admitted, noAttempt, ⟨row, found, same, stepless, _, epoch⟩, _⟩ := releasedWorkerOwed merge
+  have afterFound : (world s).dispatch.issues 0 = some row :=
+    (congrArg (fun world => world.dispatch.issues 0) keepWorld).trans found
+  have epochZero : row.modeEpoch = 0 := epoch.symm
+  exact ⟨⟨(congrArg (fun f => ({ (workerReleased merge).fleet with fleet := f } : TimedFleet.State).current root)
+      keepFleet).mpr current, (congrArg (fun f : Fleet.State => f.hasAdmittedSlot root) keepFleet).mpr admitted,
+    (congrArg (fun w => w.daemon.attempts 4) keepWorld).trans noAttempt,
+    ⟨row, afterFound, same, stepless, mode.1, mode.2.trans epochZero.symm⟩, authority⟩,
+    (congrArg Fleet.State.release keepFleet).trans rfl⟩
+
+private theorem phaseLimitsConfigured (w : OfflineWindow) (phase : Nat) :
+    ∃ limits, (phaseState w phase).native.limits = some limits := by
+  have cfg : (phaseState w phase).native.limits.isSome = true := by
+    rcases phase with _ | _ | _ | _ | rest
+    · exact w.configured
+    · exact w.configured
+    · change (onlineState w).native.limits.isSome = true
+      rw [onlineLimits]
+      exact w.configured
+    · change (onlineState w).native.limits.isSome = true
+      rw [onlineLimits]
+      exact w.configured
+    · exact (nextOffline w).configured
+  cases eq : (phaseState w phase).native.limits with
+  | none => rw [eq] at cfg; cases cfg
+  | some limits => exact ⟨limits, rfl⟩
+
+private theorem workerDisconnected (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (workerReleased merge) .daemon (.gap .disconnect) (workerOffline merge).state :=
+  disconnectEdge (s := workerReleased merge) (c := workerCursor merge) rfl rfl rfl
+
+private theorem workerPhaseRejectsLaunch (w : OfflineWindow) (phase : Nat) (key : EscalationKey)
+    (id : SessionId) (rootIssue : key.issue = 0) (t : RuleRunner.State) :
+    ¬ RuleRunner.Step Original (phaseState w phase) .daemon (.gap (.fleet (.worker key id))) t := by
+  intro action
+  obtain ⟨cursor, tracks⟩ := phaseGap w phase
+  obtain ⟨limits, cfg⟩ := phaseLimitsConfigured w phase
+  obtain ⟨online, live⟩ := trackedWorkerUsesJointWindow tracks cfg action
+  rw [rootIssue] at live
+  refine phaseNoOverlap w phase ⟨?_, live⟩
+  intro observed present
+  have same := Option.some.inj (tracks.symm.trans present)
+  subst observed
+  exact online
 
 /-- Both separate recoveries can run in an ordered release gap while the
 same committed, current-mode worker is owed and cannot get an intent. -/
@@ -1792,23 +1916,8 @@ theorem owedWorkerReleaseNeedsJointRecovery (merge : OpaqueMerge.State) :
     RuleRunner.Path Original (tracked (grantLaunchState merge 0) (baseCursor merge)) w.state ∧
     (∀ phase, WorkerOwed (phaseState w phase) root 4 ∧ (fleet (phaseState w phase)).release = .ready 1) ∧
     ∀ phase t, ¬ RuleRunner.Step Original (phaseState w phase) .daemon (.gap (.fleet (.worker root 4))) t := by
-  let w := workerOffline merge
-  have split : RuleRunner.Step Original (workerReleased merge) .daemon (.gap .disconnect) w.state :=
-    disconnectEdge (s := workerReleased merge) (c := workerCursor merge) rfl rfl rfl
-  refine ⟨.next (trackedWorkerReleasePrefix merge) split, ?_, ?_⟩
-  · intro phase
-    have owed := releasedWorkerOwed merge
-    rcases phase with _ | _ | _ | _ | others <;> exact ⟨owed, rfl⟩
-  · intro phase t action
-    obtain ⟨cursor, tracks⟩ := phaseGap w phase
-    have cfg : (phaseState w phase).native.limits = some ({} : Limits) := by
-      rcases phase with _ | _ | _ | _ | others <;> rfl
-    obtain ⟨online, live⟩ := trackedWorkerUsesJointWindow tracks cfg action
-    refine phaseNoOverlap w phase ⟨?_, live⟩
-    intro observed present
-    have same := Option.some.inj (tracks.symm.trans present)
-    subst observed
-    exact online
+  exact ⟨.next (trackedWorkerReleasePrefix merge) (workerDisconnected merge), workerOwedAcrossPhase merge,
+    fun phase t => workerPhaseRejectsLaunch (workerOffline merge) phase root 4 rfl t⟩
 
 #print axioms owedWorkerReleaseNeedsJointRecovery
 #print axioms pendingReleaseSendWithJointRecovery
