@@ -32,6 +32,45 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// mainPriorityNewestEventQuery is the whole text that priorityNewestEventQuery sent at commit
+// cdb2baa0c3f9f6392aa3fb1aeb8cbb9c812af5b1, before the statement read the event of last_seq of
+// each member, with priorityMemberTerms (its seed priorityRelationSeed), parentDepthCapSQL and
+// priorityProjectFilter written out as they were at that commit. It is the oracle of the tests
+// below, held letter for letter. A text built from the package's own constants would move with
+// them, and the two sides would then agree however the read changed. Its walk over the members
+// is mainNewestEventWalk, the frozen text of that walk, which it is built from: so the oracle
+// carries main's walk by construction, and the walk has one frozen text.
+const mainPriorityNewestEventQuery = `with recursive members_seed as (
+		select ($1::text[])[i] as key, ($2::text[])[i] as priority
+		from generate_subscripts($1::text[], 1) as seed(i)
+	), ` + mainNewestEventWalk + `, members as (
+		select distinct key, priority from members_spread
+	)
+	select m.priority, max(e.created_at)
+	from members m
+	join issues i on i.key = m.key
+	join events e on e.issue_key = i.key
+	where (cardinality($3::text[]) = 0 or i.project_key = any($3::text[]))
+	group by m.priority`
+
+// mainNewestEventWalk is main's walk over the members of each priority, the recursive CTE that
+// newestEventWalkCTE names, frozen letter for letter as it stood at that commit. It is the walk
+// that mainPriorityNewestEventQuery is built from, so the buffers the plan test reads off the walk
+// of main's plans (requireWalkWithinMains) are this walk's. Each step joins issues on parent_key,
+// and the planner hashes issues for it from one read of the table where it sizes the walk from
+// the relations, which is what the bound on the read's walk is read against. The read's own walk
+// is priorityMemberWalk, this walk with its step taken through the children term, which the
+// statements themselves splice, so the walk holds read the walk the read runs. The walk keyed
+// through issues_parent_key (priorityNewestEventKeyedWalkQuery) is the control both walk holds
+// must fail.
+const mainNewestEventWalk = `members_spread as (
+		select s.key, s.priority, 0 as depth from members_seed s
+		union all
+		select c.key, m.priority, m.depth + 1
+		from members_spread m join issues c on c.parent_key = m.key
+		where m.depth < 32
+	)`
+
 // newestEventIndex is the unique (issue_key, seq) of events: the one index the newest event under
 // a priority reads, once for each member issue.
 const newestEventIndex = "events_issue_key_seq_key"
@@ -181,9 +220,22 @@ func seedNewestEventCorpus(t *testing.T) newestEventCorpus {
 // main's text and the texts with the walk keyed take as their seed.
 func priorityCorpusSeed(t *testing.T, database *store.Store, priorities []string) (keys, ids []string) {
 	t.Helper()
-	keys, ids, err := readPriorityCorpusSeed(t.Context(), database, priorities)
+	rows, err := database.Pool.Query(context.Background(),
+		`with recursive `+priorityMemberTerms+` select key, priority from members_seed order by key, priority`, priorities)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("read the relations of the corpus's priorities: %v", err)
+	}
+	defer rows.Close()
+	keys, ids = []string{}, []string{}
+	for rows.Next() {
+		var key, id string
+		if err := rows.Scan(&key, &id); err != nil {
+			t.Fatalf("read a relation of the corpus's priorities: %v", err)
+		}
+		keys, ids = append(keys, key), append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the relations of the corpus's priorities: %v", err)
 	}
 	return keys, ids
 }
@@ -204,9 +256,28 @@ var newestEventScopes = []struct {
 // the texts are compared as sets of rows.
 func newestEventTimes(t *testing.T, database *store.Store, statement string, seedKeys, seedIDs, projects []string) map[string]time.Time {
 	t.Helper()
-	times, err := readNewestEventTimes(t.Context(), database, statement, seedKeys, seedIDs, projects)
+	rows, err := database.Pool.Query(context.Background(), statement, seedKeys, seedIDs, projects)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("run the newest event statement: %v", err)
+	}
+	defer rows.Close()
+	times := map[string]time.Time{}
+	for rows.Next() {
+		var id string
+		var newest *time.Time
+		if err := rows.Scan(&id, &newest); err != nil {
+			t.Fatalf("read a row of the newest event statement: %v", err)
+		}
+		if newest == nil {
+			t.Fatalf("the newest event statement answers %s with no time", id)
+		}
+		if _, twice := times[id]; twice {
+			t.Fatalf("the newest event statement answers %s twice", id)
+		}
+		times[id] = *newest
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the rows of the newest event statement: %v", err)
 	}
 	return times
 }
@@ -217,9 +288,19 @@ func newestEventTimes(t *testing.T, database *store.Store, statement string, see
 // answers it.
 func priorityReadNewestEvents(t *testing.T, database *store.Store, statement string, priorities, projects []string) map[string]time.Time {
 	t.Helper()
-	times, err := readPriorityNewestEvents(t.Context(), database, statement, priorities, projects)
-	if err != nil {
-		t.Fatal(err)
+	var answer priorityReadAnswer
+	if err := database.Pool.QueryRow(context.Background(), statement, priorities, projects).Scan(answer.targets()...); err != nil {
+		t.Fatalf("run the priorities read's statement: %v", err)
+	}
+	times := map[string]time.Time{}
+	for _, newest := range answer.newest {
+		if newest.At == nil {
+			t.Fatalf("the priorities read's statement answers %s with no time", newest.Priority)
+		}
+		if _, twice := times[newest.Priority]; twice {
+			t.Fatalf("the priorities read's statement answers %s twice", newest.Priority)
+		}
+		times[newest.Priority] = *newest.At
 	}
 	return times
 }

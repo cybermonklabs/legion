@@ -102,7 +102,7 @@ go_test(
         "workflow_feed_test.go",
     ],
     data = [
-        "//packages/envoy/internal/dispatch/legion/metrics:files_main_6fe28d84_any_sql",  # keep
+        "//packages/envoy/internal/dispatch/legion/metrics:files_testdata_main_6fe28d84_any_sql",  # keep
         "//packages/envoy/internal/dispatch/legion/metrics:testdata/golden_issue_parts.json",  # keep
     ],
     embed = [":legionfacts"],

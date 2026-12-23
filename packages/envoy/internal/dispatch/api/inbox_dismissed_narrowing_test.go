@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"io"
 	"math"
 	"net/http"
 	"net/url"
@@ -100,15 +99,8 @@ func seedDismissedNarrowing(t *testing.T) *dismissedScaleShape {
 	// Keep the regular Inbox threads alongside both dismissal piles. With only the
 	// dismissed seed in this table, PostgreSQL can choose to scan the entire table
 	// for the small pile instead of using the partial index the scale test holds.
-	trace := &dismissedScaleTrace{}
-	handler, database, _ := newTestServer(t, testServerOptions{tracer: trace})
-	shape := &dismissedScaleShape{
-		name: "one page", handler: handler, database: database, trace: trace,
-		dismissedReplies: dismissedNarrowingReplies, dismissedAgents: dismissedNarrowingAgents,
-	}
-	if err := seedDismissedScale(t.Context(), io.Discard, shape); err != nil {
-		t.Fatal(err)
-	}
+	shape := seedDismissedScale(t, "one page", dismissedNarrowingReplies, dismissedNarrowingAgents)
+	database := shape.database
 
 	ctx := context.Background()
 	var tied, agents int
@@ -150,13 +142,9 @@ const dismissedNarrowingMarks = `
 
 func dismissedNarrowingOrder(t *testing.T, shape *dismissedScaleShape) []string {
 	t.Helper()
-	order, err := dismissedScaleStrings(t.Context(), shape, `
+	return dismissedScaleStrings(t, shape, `
 		select kind || ':' || id::text from (`+dismissedNarrowingMarks+`) marked
 		order by at desc, id desc`, dismissedScaleLogin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return order
 }
 
 func putBackOldestReplies(t *testing.T, shape *dismissedScaleShape, count int) {
@@ -184,10 +172,8 @@ func putBackOldestReplies(t *testing.T, shape *dismissedScaleShape, count int) {
 // index under either plan; sum the actual rows of the two generic plans as scanRowsOf counts them.
 func explainDismissedNarrowing(t *testing.T, shape *dismissedScaleShape, name string) float64 {
 	t.Helper()
-	ctx := t.Context()
-	if _, err := runDismissedScaleFirstPage(context.WithValue(ctx, dismissedScaleTraced{}, true), shape); err != nil {
-		t.Fatal(err)
-	}
+	ctx := context.Background()
+	runDismissedScaleFirstPage(context.WithValue(ctx, dismissedScaleTraced{}, true), t, shape)
 	sent := shape.trace.take()
 	connection, err := shape.database.Pool.Acquire(ctx)
 	if err != nil {
@@ -216,10 +202,7 @@ func explainDismissedNarrowing(t *testing.T, shape *dismissedScaleShape, name st
 			{"generic", true},
 		} {
 			label := name + " / " + arm.name + " / " + plan.name
-			work, explained, _, err := countDismissedScale(ctx, io.Discard, connection.Conn(), label, statement.sql, statement.args, plan.generic)
-			if err != nil {
-				t.Fatal(err)
-			}
+			work, explained := countDismissedScale(t, connection.Conn(), label, statement.sql, statement.args, plan.generic)
 			if int64(work.answered) != statement.rows {
 				t.Fatalf("%s answers %.0f rows, want %d from the route's trace", label, work.answered, statement.rows)
 			}

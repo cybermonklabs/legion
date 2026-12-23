@@ -3,7 +3,6 @@ package benchtime
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 // planForValues and genericPlan name the two plans topBuffers reads a statement under, in every
@@ -85,15 +85,12 @@ func (b Buffers) Plans() []PlanBuffers { return []PlanBuffers{b.ForValues, b.Gen
 // as a literal (PreparedArguments) and the statement is prepared with the literals' types. A
 // prepared statement belongs to the session rather than to the transaction, so it is deallocated
 // after the rollback.
-func (m *Measurement) ReadBuffers(name string, statement Statement) (Buffers, error) {
-	forValues, err := m.explainBuffers(name, planForValues, "", statement)
-	if err != nil {
-		return Buffers{}, err
-	}
+func (r *Runner) topBuffers(t *testing.T, name string, statement Statement) Buffers {
+	t.Helper()
+	forValues := r.explainBuffers(t, name, planForValues, "", statement)
 	generic := statement
 	generic.Setup = append(slices.Clone(statement.Setup), "set local plan_cache_mode = force_generic_plan")
-	forGeneric, err := m.explainBuffers(name, genericPlan, buffersStatement, generic)
-	return Buffers{ForValues: forValues, Generic: forGeneric}, err
+	return Buffers{ForValues: forValues, Generic: r.explainBuffers(t, name, genericPlan, buffersStatement, generic)}
 }
 
 // ReadBuffers is topBuffers for a caller outside the package, which logs nothing: it answers the
@@ -103,11 +100,7 @@ func (m *Measurement) ReadBuffers(name string, statement Statement) (Buffers, er
 // is, in a failure.
 func (r *Runner) ReadBuffers(t *testing.T, name string, statement Statement) Buffers {
 	t.Helper()
-	buffers, err := r.forTest(t).ReadBuffers(name, statement)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return buffers
+	return r.topBuffers(t, name, statement)
 }
 
 // PreparedArguments writes each of arguments as the type a statement is prepared with for it and
@@ -119,41 +112,31 @@ func (r *Runner) ReadBuffers(t *testing.T, name string, statement Statement) Buf
 // the argument's place.
 func PreparedArguments(t *testing.T, name string, arguments ...any) (parameters, literals []string) {
 	t.Helper()
-	parameters, literals, err := preparedArguments(name, arguments...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return parameters, literals
-}
-
-func preparedArguments(name string, arguments ...any) (parameters, literals []string, err error) {
 	parameters = make([]string, 0, len(arguments))
 	literals = make([]string, 0, len(arguments))
 	for index, argument := range arguments {
 		parameter, literal, err := sqlLiteral(argument)
 		if err != nil {
-			return nil, nil, fmt.Errorf("%s: the argument $%d: %w", name, index+1, err)
+			t.Fatalf("%s: the argument $%d: %v", name, index+1, err)
 		}
 		parameters = append(parameters, parameter)
 		literals = append(literals, literal)
 	}
-	return parameters, literals, nil
+	return parameters, literals
 }
 
 // preparedForm is statement as a PREPARE under the name prepared, with each argument's type, and
 // as the EXECUTE of it that writes each argument in as a literal (PreparedArguments). name says
 // which statement it is, in a failure.
-func preparedForm(name, prepared string, statement Statement) (string, string, error) {
-	types, literals, err := preparedArguments(name, statement.Args...)
-	if err != nil {
-		return "", "", err
-	}
+func preparedForm(t *testing.T, name, prepared string, statement Statement) (string, string) {
+	t.Helper()
+	types, literals := PreparedArguments(t, name, statement.Args...)
 	prepare, execute := "prepare "+prepared, "execute "+prepared
 	if len(types) > 0 {
 		prepare += " (" + strings.Join(types, ", ") + ")"
 		execute += "(" + strings.Join(literals, ", ") + ")"
 	}
-	return prepare + " as " + statement.SQL, execute, nil
+	return prepare + " as " + statement.SQL, execute
 }
 
 // ReportCachedPlans runs each side of a pair as a prepared statement cachedPlanExecutions times on
@@ -166,51 +149,38 @@ func preparedForm(name, prepared string, statement Statement) (string, string, e
 // run its cached generic plan, which topBuffers, forcing one plan or the other, does not.
 func (r *Runner) ReportCachedPlans(t *testing.T, name string, before, after Statement) {
 	t.Helper()
-	if err := r.forTest(t).ReportCachedPlans(name, before, after); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// ReportCachedPlans reports which plan PostgreSQL chose across repeated executions of each side.
-func (m *Measurement) ReportCachedPlans(name string, before, after Statement) error {
+	ctx := context.Background()
 	var cacheMode string
-	if err := m.Conn().QueryRow(m.ctx, "select current_setting('plan_cache_mode')").Scan(&cacheMode); err != nil {
-		return fmt.Errorf("%s: read plan_cache_mode: %w", name, err)
+	if err := r.conn.QueryRow(ctx, "select current_setting('plan_cache_mode')").Scan(&cacheMode); err != nil {
+		t.Fatalf("%s: read plan_cache_mode: %v", name, err)
 	}
-	if err := m.cachedPlans(name, beforeSide, cacheMode, before); err != nil {
-		return err
-	}
-	return m.cachedPlans(name, afterSide, cacheMode, after)
+	r.cachedPlans(t, name, beforeSide, cacheMode, before)
+	r.cachedPlans(t, name, afterSide, cacheMode, after)
 }
 
 // cachedPlans is one side of ReportCachedPlans. The statement is prepared once, executed
 // cachedPlanExecutions times, and deallocated, a failed run's too.
-func (m *Measurement) cachedPlans(name, side, cacheMode string, statement Statement) (result error) {
-	ctx, conn := m.ctx, m.Conn()
+func (r *Runner) cachedPlans(t *testing.T, name, side, cacheMode string, statement Statement) {
+	t.Helper()
+	ctx := context.Background()
 	measured := name + ": " + side
-	prepare, execute, err := preparedForm(measured, cachedPlansStatement, statement)
-	if err != nil {
-		return err
-	}
-	if _, err := conn.Exec(ctx, prepare); err != nil {
-		return fmt.Errorf("%s: prepare the statement: %w", measured, err)
+	prepare, execute := preparedForm(t, measured, cachedPlansStatement, statement)
+	if _, err := r.conn.Exec(ctx, prepare); err != nil {
+		t.Fatalf("%s: prepare the statement: %v", measured, err)
 	}
 	defer func() {
-		if _, err := conn.Exec(context.WithoutCancel(ctx), "deallocate "+cachedPlansStatement); err != nil {
-			result = errors.Join(result, fmt.Errorf("%s: deallocate the prepared statement: %w", measured, err))
+		if _, err := r.conn.Exec(ctx, "deallocate "+cachedPlansStatement); err != nil {
+			t.Errorf("%s: deallocate the prepared statement: %v", measured, err)
 		}
 	}()
 	var generics int64
 	for execution := 1; execution <= cachedPlanExecutions; execution++ {
 		mode := fmt.Sprintf("execution %d of %d of the prepared statement, under plan_cache_mode %s", execution, cachedPlanExecutions, cacheMode)
-		reading, err := m.explainBuffers(measured, mode, "", Statement{SQL: execute, Setup: statement.Setup})
-		if err != nil {
-			return err
-		}
+		reading := r.explainBuffers(t, measured, mode, "", Statement{SQL: execute, Setup: statement.Setup})
 		var genericCount, customCount int64
-		if err := conn.QueryRow(ctx, `select generic_plans, custom_plans from pg_prepared_statements where name = $1`,
+		if err := r.conn.QueryRow(ctx, `select generic_plans, custom_plans from pg_prepared_statements where name = $1`,
 			cachedPlansStatement).Scan(&genericCount, &customCount); err != nil {
-			return fmt.Errorf("%s: read the plan counts of the prepared statement after %s: %w", measured, mode, err)
+			t.Fatalf("%s: read the plan counts of the prepared statement after %s: %v", measured, mode, err)
 		}
 		ran := "a plan made for its values"
 		if genericCount > generics {
@@ -220,12 +190,11 @@ func (m *Measurement) cachedPlans(name, side, cacheMode string, statement Statem
 		line := fmt.Sprintf("%s: %s %s ran %s and reads %d shared buffers at its top node (%d hit, %d read); pg_prepared_statements counts %d generic and %d custom plans",
 			name, side, mode, ran, reading.Shared(), reading.Hit, reading.Read, genericCount, customCount)
 		if execution < cachedPlanLogged {
-			m.logf("%s", line)
+			t.Log(line)
 			continue
 		}
-		m.logf("%s, its plan:\n%s", line, reading.Explained)
+		t.Logf("%s, its plan:\n%s", line, reading.Explained)
 	}
-	return nil
 }
 
 // explainBuffers is one reading of topBuffers or of ReportCachedPlans: in a transaction it rolls
@@ -233,15 +202,12 @@ func (m *Measurement) cachedPlans(name, side, cacheMode string, statement Statem
 // a statement, it prepares statement under that name after the Setup (preparedForm) and explains
 // the EXECUTE of it instead, and deallocates that name after the rollback, a failed run's too, so
 // the next reading can prepare its own under the same name.
-func (m *Measurement) explainBuffers(name, mode, prepared string, statement Statement) (reading PlanBuffers, result error) {
-	ctx, conn := m.ctx, m.Conn()
+func (r *Runner) explainBuffers(t *testing.T, name, mode, prepared string, statement Statement) PlanBuffers {
+	t.Helper()
+	ctx := context.Background()
 	prepare, explained, arguments := "", statement.SQL, statement.Args
 	if prepared != "" {
-		var err error
-		prepare, explained, err = preparedForm(name, prepared, statement)
-		if err != nil {
-			return PlanBuffers{}, err
-		}
+		prepare, explained = preparedForm(t, name, prepared, statement)
 		arguments = nil
 	}
 	held := false
@@ -249,34 +215,34 @@ func (m *Measurement) explainBuffers(name, mode, prepared string, statement Stat
 		if !held {
 			return
 		}
-		if _, err := conn.Exec(context.WithoutCancel(ctx), "deallocate "+prepared); err != nil {
-			result = errors.Join(result, fmt.Errorf("%s: deallocate the statement %s's buffers were read under: %w", name, mode, err))
+		if _, err := r.conn.Exec(ctx, "deallocate "+prepared); err != nil {
+			t.Errorf("%s: deallocate the statement %s's buffers were read under: %v", name, mode, err)
 		}
 	}()
-	tx, err := conn.Begin(ctx)
+	tx, err := r.conn.Begin(ctx)
 	if err != nil {
-		return PlanBuffers{}, fmt.Errorf("%s: begin the reading of %s: %w", name, mode, err)
+		t.Fatalf("%s: begin the reading of %s: %v", name, mode, err)
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	defer func() { _ = tx.Rollback(ctx) }()
 	for _, setting := range statement.Setup {
 		if _, err := tx.Exec(ctx, setting); err != nil {
-			return PlanBuffers{}, fmt.Errorf("%s: %s before the reading of %s: %w", name, setting, mode, err)
+			t.Fatalf("%s: %s before the reading of %s: %v", name, setting, mode, err)
 		}
 	}
 	if prepare != "" {
 		if _, err := tx.Exec(ctx, prepare); err != nil {
-			return PlanBuffers{}, fmt.Errorf("%s: prepare the statement for %s: %w", name, mode, err)
+			t.Fatalf("%s: prepare the statement for %s: %v", name, mode, err)
 		}
 		held = true
 	}
 	var raw []byte
 	if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+explained, arguments...).Scan(&raw); err != nil {
-		return PlanBuffers{}, fmt.Errorf("%s: explain %s: %w", name, mode, err)
+		t.Fatalf("%s: explain %s: %v", name, mode, err)
 	}
 	if err := tx.Rollback(ctx); err != nil {
-		return PlanBuffers{}, fmt.Errorf("%s: roll back the reading of %s: %w", name, mode, err)
+		t.Fatalf("%s: roll back the reading of %s: %v", name, mode, err)
 	}
-	return readPlanBuffers(name, mode, raw)
+	return planBuffersOf(t, name, mode, raw)
 }
 
 // planBuffersOf is the reading of raw, one `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` answer, taken
@@ -285,38 +251,17 @@ func (m *Measurement) explainBuffers(name, mode, prepared string, statement Stat
 // read as zero would pass for the fastest run there is, so it fails t (executionTime).
 func planBuffersOf(t testing.TB, name, mode string, raw []byte) PlanBuffers {
 	t.Helper()
-	buffers, err := readPlanBuffers(name, mode, raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return buffers
-}
-
-func readPlanBuffers(name, mode string, raw []byte) (PlanBuffers, error) {
-	var plans []struct {
-		Plan json.RawMessage `json:"Plan"`
-	}
-	if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
-		return PlanBuffers{}, fmt.Errorf("%s: %s: expected one EXPLAIN plan: %v:\n%s", name, mode, err, raw)
-	}
-	var top struct {
-		Type string  `json:"Node Type"`
-		Hit  float64 `json:"Shared Hit Blocks"`
-		Read float64 `json:"Shared Read Blocks"`
-		Rows float64 `json:"Actual Rows"`
-	}
-	if err := json.Unmarshal(plans[0].Plan, &top); err != nil || top.Type == "" {
-		return PlanBuffers{}, fmt.Errorf("%s: %s: expected one EXPLAIN plan node: %v:\n%s", name, mode, err, raw)
-	}
+	plan := explaintest.OnePlan(t, raw)
+	top := explaintest.Nodes(t, plan)[0]
 	execution, err := executionTime(raw)
 	if err != nil {
-		return PlanBuffers{}, fmt.Errorf("%s: %s: %w:\n%s", name, mode, err, raw)
+		t.Fatalf("%s: %s: %v:\n%s", name, mode, err, raw)
 	}
 	return PlanBuffers{
-		Mode: mode, Hit: int64(top.Hit), Read: int64(top.Read),
+		Mode: mode, Hit: int64(top.SharedHitBlocks), Read: int64(top.SharedReadBlocks),
 		Rows: int64(top.Rows), Execution: execution,
-		Explained: raw, Plan: plans[0].Plan,
-	}, nil
+		Explained: raw, Plan: plan,
+	}
 }
 
 // executionTime is the "Execution Time" of raw, an `EXPLAIN (ANALYZE, FORMAT JSON)` answer, which
@@ -385,39 +330,18 @@ func sqlLiteral(argument any) (string, string, error) {
 // it answers both readings, for a caller that reads more of the plans.
 func (r *Runner) PairBuffers(t *testing.T, name string, before, after Statement) (Buffers, Buffers) {
 	t.Helper()
-	beforeBuffers := r.ReadBuffers(t, name+": "+beforeSide, before)
-	afterBuffers := r.ReadBuffers(t, name+": "+afterSide, after)
-	if err := reportBufferPair(t.Logf, name, beforeBuffers, afterBuffers); err != nil {
-		t.Error(err)
-	}
-	return beforeBuffers, afterBuffers
-}
-
-// PairBuffers reports both plans of each side and requires fewer shared buffers on both after plans.
-func (m *Measurement) PairBuffers(name string, before, after Statement) (Buffers, Buffers, error) {
-	a, err := m.ReadBuffers(name+": "+beforeSide, before)
-	if err != nil {
-		return Buffers{}, Buffers{}, err
-	}
-	b, err := m.ReadBuffers(name+": "+afterSide, after)
-	if err != nil {
-		return a, Buffers{}, err
-	}
-	return a, b, reportBufferPair(m.logf, name, a, b)
-}
-
-func reportBufferPair(logf func(string, ...any), name string, beforeBuffers, afterBuffers Buffers) error {
-	logBuffers(logf, name, beforeSide, beforeBuffers)
-	logBuffers(logf, name, afterSide, afterBuffers)
+	beforeBuffers := r.topBuffers(t, name+": "+beforeSide, before)
+	afterBuffers := r.topBuffers(t, name+": "+afterSide, after)
+	logBuffers(t, name, beforeSide, beforeBuffers)
+	logBuffers(t, name, afterSide, afterBuffers)
 	afterPlans := afterBuffers.Plans()
-	var failures error
 	for index, plan := range beforeBuffers.Plans() {
 		if read := afterPlans[index]; read.Shared() >= plan.Shared() {
-			failures = errors.Join(failures, fmt.Errorf("%s: under %s the after text's top node reads %d shared buffers, not fewer than the before text's %d; %s",
-				name, plan.Mode, read.Shared(), plan.Shared(), plansLogged(name)))
+			t.Errorf("%s: under %s the after text's top node reads %d shared buffers, not fewer than the before text's %d; %s",
+				name, plan.Mode, read.Shared(), plan.Shared(), plansLogged(name))
 		}
 	}
-	return failures
+	return beforeBuffers, afterBuffers
 }
 
 // ReportBuffers reads the after side's buffers as PairBuffers does, logs both sides as it does,
@@ -426,22 +350,10 @@ func reportBufferPair(logf func(string, ...any), name string, beforeBuffers, aft
 // answers it), so the text it may replace is not run again; it answers the after side's.
 func (r *Runner) ReportBuffers(t *testing.T, name string, before Buffers, after Statement) Buffers {
 	t.Helper()
-	afterBuffers, err := r.forTest(t).ReportBuffers(name, before, after)
-	if err != nil {
-		t.Fatal(err)
-	}
+	afterBuffers := r.topBuffers(t, name+": "+afterSide, after)
+	logBuffers(t, name, beforeSide, before)
+	logBuffers(t, name, afterSide, afterBuffers)
 	return afterBuffers
-}
-
-// ReportBuffers reports a new reading beside an existing before reading, with no bound.
-func (m *Measurement) ReportBuffers(name string, before Buffers, after Statement) (Buffers, error) {
-	afterBuffers, err := m.ReadBuffers(name+": "+afterSide, after)
-	if err != nil {
-		return Buffers{}, err
-	}
-	logBuffers(m.logf, name, beforeSide, before)
-	logBuffers(m.logf, name, afterSide, afterBuffers)
-	return afterBuffers, nil
 }
 
 // AfterBuffers reads one statement's buffers as topBuffers does, logs them as PairBuffers logs
@@ -449,26 +361,15 @@ func (m *Measurement) ReportBuffers(name string, before Buffers, after Statement
 // AfterSeries times it.
 func (r *Runner) AfterBuffers(t *testing.T, name string, after Statement) {
 	t.Helper()
-	if err := r.forTest(t).AfterBuffers(name, after); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// AfterBuffers reports the after side's buffer counts and plans, with no bound.
-func (m *Measurement) AfterBuffers(name string, after Statement) error {
-	buffers, err := m.ReadBuffers(name+": "+afterSide, after)
-	if err != nil {
-		return err
-	}
-	logBuffers(m.logf, name, afterSide, buffers)
-	return nil
+	logBuffers(t, name, afterSide, r.topBuffers(t, name+": "+afterSide, after))
 }
 
 // logBuffers is the one line each plan's buffers are reported in, with the plan, so that a count
 // can never reach a log without the side and the plan it was read from.
-func logBuffers(logf func(string, ...any), name, side string, buffers Buffers) {
+func logBuffers(t *testing.T, name, side string, buffers Buffers) {
+	t.Helper()
 	for _, plan := range buffers.Plans() {
-		logf("%s: %s under %s reads %d shared buffers at its top node (%d hit, %d read), its plan:\n%s",
+		t.Logf("%s: %s under %s reads %d shared buffers at its top node (%d hit, %d read), its plan:\n%s",
 			name, side, plan.Mode, plan.Shared(), plan.Hit, plan.Read, plan.Explained)
 	}
 }

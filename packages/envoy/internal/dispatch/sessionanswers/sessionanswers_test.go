@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
+const serverVisibility = `{"all":true}`
+
 // TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), under
 // storetest.MainEager, which makes the answers fixture's template (answersTemplate) and the message
 // deliveries' template (messageDeliveriesTemplate) before the tests, so the tests that clone them

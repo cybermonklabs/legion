@@ -29,10 +29,10 @@ const (
 //
 // Two of the requests are on the seed of cmd/dispatch-seed --scale 1 (ten projects, the largest of
 // 8,000 issues) that the database DISPATCH_BENCH_DATABASE_URL names holds: the seed takes about an
-// hour to write, so the test takes a database a build Job seeded, as statement-timings does.
-// CI leaves the variable unset, so there the test reads the last requests alone and says so in
-// its first line; c-plan-stable's run refuses to start without the variable.
-// The two are the largest project's list as the project list sends it
+// hour to write, so the test reads one a build Job wrote rather than writing its own, as
+// TestStatementTimings does. CI leaves the variable unset, so there the test reads the last
+// requests alone and says so in its first line; c-plan-stable's run refuses to start without the
+// variable. The two are the largest project's list as the project list sends it
 // (`?project=<p>&open=true`), and the same list with moves and no `open`, an API caller's shape
 // that reads the components of every issue of the project. The last are on the corpus of
 // production's counts (seedListCorpus): the priorities page's parked list as the page sends it

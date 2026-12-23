@@ -294,9 +294,7 @@ func TestRefreshRebuildsInFullAfterTheOldReleaseWroteTheRow(t *testing.T) {
 		t.Fatalf("the pass ran in mode %q, want %q", applied.Mode, searchTermModeStep)
 	}
 
-	if _, err := runMainSearchTermStatsRebuild(t.Context(), fixture.database, fixture.project); err != nil {
-		t.Fatal(err)
-	}
+	runMainSearchTermStatsRebuild(t, fixture.database, fixture.project)
 	fixture.addTermComment(t, "The alidade needs a new pin.")
 
 	next := refreshTermStatsPass(t, fixture.database, fixture.project)

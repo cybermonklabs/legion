@@ -18,25 +18,58 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// seededWriter is the actor every bulk-written row carries: alice, who is one of the two people
+// the test server records (seedPeople), so a row she wrote reads as a person's write.
+const seededWriter = `{"kind":"user","id":"alice"}`
+
+// The columns each bulk write names, in the order its rows carry them. Every column left out
+// either has a default or is one nothing here writes (an issue's assignee, claim and repository,
+// an event's owner other than the issue).
 var (
-	seededIssueColumns = []string{
+	seededProjectColumns = []string{"key", "name", "default_assignee", "next_number", "created_at"}
+	seededIssueColumns   = []string{
 		"key", "project_key", "number", "title", "status", "parent_key", "created_by",
 		"created_at", "updated_at", "closed_at", "rank", "last_seq",
 	}
 	seededEventColumns = []string{"issue_key", "seq", "type", "actor", "payload", "notify", "published_at", "created_at"}
+	seededNodeColumns  = []string{
+		"kind", "id", "supertag", "visibility", "state", "attributes", "made_at", "made_by", "source_event",
+	}
+	seededTupleColumns = []string{"from_kind", "from_id", "kind", "to_kind", "to_id", "at", "who", "source_event", "asserted"}
 )
 
+// copySeededRows writes rows into one table by COPY, and fails the test unless every one lands:
+// a corpus that landed short is a measurement of a corpus nobody meant to build.
 func copySeededRows(t testing.TB, database *store.Store, table string, columns []string, rows [][]any) {
 	t.Helper()
-	if err := copyCorpusRows(context.Background(), database, table, columns, rows); err != nil {
-		t.Fatal(err)
+	if len(rows) == 0 {
+		return
 	}
+	landed, err := database.Pool.CopyFrom(context.Background(), pgx.Identifier{table}, columns, pgx.CopyFromRows(rows))
+	if err != nil {
+		t.Fatalf("copy %d rows into %s: %v", len(rows), table, err)
+	}
+	if landed != int64(len(rows)) {
+		t.Fatalf("%d of %d rows landed in %s", landed, len(rows), table)
+	}
+}
+
+// seededProject is one project row: its key, its default assignee, which every project names
+// (20261111210103_projects_default_assignee_not_null) and which is alice, the seeded writer, and
+// how many issues the seed writes under it, which is what `next_number` continues from.
+func seededProject(key string, issues int, at time.Time) []any {
+	return []any{key, key + " project", "alice", issues + 1, at}
 }
 
 // seededIssueRow is one issue of a bulk corpus, in the shape the columns above take. A closed
@@ -85,13 +118,55 @@ func seededIssuePayload(t testing.TB, status string, changed ...string) string {
 	return string(payload)
 }
 
+// seededPriorityNode is one priority node row: the attributes a person writes, and the three the
+// store decides. The rank is the key the one order is drawn by (prioritystore.List), so a seed
+// writes keys that sort into the order it meant.
 func seededPriorityNode(t testing.TB, id, title, description, owner, rank string, at time.Time) []any {
 	t.Helper()
-	row, err := priorityCorpusNode(id, title, description, owner, rank, at)
+	attributes, err := json.Marshal(map[string]string{
+		prioritystore.AttributeTitle:       title,
+		prioritystore.AttributeDescription: description,
+		prioritystore.AttributeOwner:       owner,
+		prioritystore.AttributeRank:        rank,
+	})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("encode the attributes of %s: %v", id, err)
 	}
-	return row
+	return []any{
+		prioritystore.KindPriority, id, prioritystore.KindPriority, prioritystore.VisibilityProject,
+		prioritystore.StateLive, string(attributes), at, seededWriter, prioritystore.NoEvent,
+	}
+}
+
+// seededAdvancesTuple is one asserted `advances` relation: the issue at the near end, the
+// priority at the far end, as prioritystore.Advance writes it.
+func seededAdvancesTuple(issueKey, priority string, at time.Time) []any {
+	return []any{
+		prioritystore.KindIssue, issueKey, prioritystore.RelationAdvances,
+		prioritystore.KindPriority, priority, at, seededWriter, prioritystore.NoEvent, true,
+	}
+}
+
+// retractedAdvancesTuple is the retraction of an `advances` relation, as prioritystore.Retract
+// appends one: the relation's own row with asserted false. Written after the assertion, it is
+// the newer of the pair, so the relation stands retracted.
+func retractedAdvancesTuple(issueKey, priority string, at time.Time) []any {
+	tuple := seededAdvancesTuple(issueKey, priority, at)
+	tuple[slices.Index(seededTupleColumns, "asserted")] = false
+	return tuple
+}
+
+// seededIssueKey is the key an issue of a bulk corpus carries: the project's key and its number,
+// which is the spelling every route writes and every read addresses.
+func seededIssueKey(project string, number int) string {
+	return fmt.Sprintf("%s-%d", project, number)
+}
+
+// seededRank is the board key a bulk-written issue takes. The listing orders by status, then by
+// this key, then by creation and the issue's own key, so zero-padded decimals put a corpus in
+// the order its indexes run and a page of it is the rows the seed meant to be on it.
+func seededRank(index int) string {
+	return fmt.Sprintf("%08d", index)
 }
 
 // issuesLastEventAtFillMigration is the migration that fills each issue's newest-event pair

@@ -747,14 +747,10 @@ func requireOwnDismissalClears(t *testing.T) {
 
 	const otherThreads = 1000
 	shape := &dismissedScaleShape{handler: f.handler, database: f.database, issue: f.issue}
-	if err := dismissedScaleCommentPairs(t.Context(), shape, dismissedScalePileLabel, otherThreads, dismissedScalePileAge); err != nil {
-		t.Fatal(err)
-	}
-	if err := markDismissedScaleThreads(t.Context(), shape, otherThreads); err != nil {
-		t.Fatal(err)
-	}
+	dismissedScaleCommentPairs(t, shape, dismissedScalePileLabel, otherThreads, dismissedScalePileAge)
+	markDismissedScaleThreads(t, shape, otherThreads)
 	readOtherDismissals := func() []string {
-		rows, err := dismissedScaleStrings(t.Context(), shape, `
+		return dismissedScaleStrings(t, shape, `
 			select concat(login, ':', id, ':', dismissed_at, ':', written_by) from (
 				select login, thread_id as id, dismissed_at, xmin::text as written_by from user_threads
 				where dismissed_at is not null and thread_id <> $1
@@ -763,10 +759,6 @@ func requireOwnDismissalClears(t *testing.T) {
 				where message_id <> $2
 			) marks order by login, id
 		`, ask.ID, root.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return rows
 	}
 	otherBefore := readOtherDismissals()
 	if len(otherBefore) != otherThreads {

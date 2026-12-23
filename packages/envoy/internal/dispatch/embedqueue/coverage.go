@@ -846,7 +846,7 @@ var ErrCoverageFoldBehind = fmt.Errorf(
 // identity's model; failed, of the dead ones not current; lacking is computed in Go. A not-indexed
 // kind's count is its one class. Each kind's row answers the six columns main's coverage
 // statement answered (mainRouteCoverageStatement in this package's tests, the text of
-// measuredata/main_route_coverage_statement.sql), after two that every row carries: how many delta
+// testdata/main_route_coverage_statement.sql), after two that every row carries: how many delta
 // rows the statement read, and whether the counts are filled.
 //
 // What it reads does not grow with the corpus: a base row for each class, the bounded delta rows,

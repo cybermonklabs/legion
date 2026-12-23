@@ -22,8 +22,6 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { SEND_DEADLINE_MS, stoppedWriteNote } from "../writes/keyed-write";
 import { SessionGroupsEditor } from "./SessionGroupsEditor";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -41,15 +39,11 @@ const crew: DeliverySessionGroup = {
 const titles = { s1: "Planner one", s2: "Planner two", s3: "Reviewer" };
 const counts = { s1: 3, s2: 2, s3: 1 };
 
-/** A drawn editor: `draw` draws it again over `groups`, and `queryClient` is its client. */
 interface DrawnEditor {
   readonly draw: (groups: readonly DeliverySessionGroup[]) => void;
   readonly queryClient: QueryClient;
 }
 
-/** The editor over `groups`, as the Delivery page draws it; `draw` draws it again, over the same
- *  client, over the groups a live update brings, as the page does. `inMain` draws it in the
- *  shell's main content, as the app shell draws it. */
 function renderEditor(
   groups: readonly DeliverySessionGroup[] = [],
   values: {
@@ -90,8 +84,6 @@ function renderEditor(
   return { draw: (next) => view.rerender(editor(next)), queryClient };
 }
 
-/** A Delivery page's timeline read in `queryClient`'s cache, holding `groups` as the live socket
- *  wrote its snapshot, with no observer. */
 function seedTimeline(queryClient: QueryClient, groups: readonly DeliverySessionGroup[]) {
   const timeline = deliveryTimelineQuery({ kind: "timeline", window: { preset: 28 }, query: "" });
   queryClient.getQueryCache().build(queryClient, {
@@ -123,10 +115,6 @@ test("it lists the window's sessions busiest first, each with its title, count a
   }
 });
 
-// INFRA-3135, round 27: while a new window's read is out the page's answer is the previous
-// window's, so the editor it opens is given that window's counts and told they are not counted
-// (`counted` false). It lists those sessions still, each with its group, but draws no count beside
-// one; given the window's own answer it draws each count again.
 test("an editor whose counts are not counted lists each session and its group with no count, and draws the counts once they are", () => {
   renderEditor([crew], { counted: false });
   try {
@@ -140,10 +128,8 @@ test("an editor whose counts are not counted lists each session and its group wi
       expect.stringContaining("Reviewer"),
     ]);
     expect(held.filter((text) => /\b\d+ PRs?\b/u.test(text))).toEqual([]);
-    // Planner two's group, with no separator left where its count would have been.
     expect(held[1]).toContain("Release crew");
     expect(held[1]).not.toContain("·");
-    // A session in no group draws nothing beside its name, not an empty box.
     expect(
       rows.flatMap((row) => [...row.children].filter((part) => part.textContent === ""))
     ).toEqual([]);
@@ -166,15 +152,11 @@ test("an editor whose counts are not counted lists each session and its group wi
   }
 });
 
-// Each session is an agent: the checkbox's label keeps its name, and its live link sits beside
-// the label, outside it.
 test("each session's checkbox is named by its agent, with its live link beside the label", () => {
   renderEditor([]);
   try {
     const checkbox = screen.getByRole("checkbox", { name: "Planner one" });
     const label = checkbox.closest("label");
-    // The name shortens to an ellipsis in a narrow editor, so the title is its whole shown name,
-    // and the full session id, which tells apart two sessions whose short ids are the same.
     expect(label?.getAttribute("title")).toBe("Planner one (s1)");
     const live = screen.getByRole("link", { name: "Open live conversation with Planner one" });
     expect(live).toHaveAttribute("href", "/agents/s1/live");
@@ -185,8 +167,6 @@ test("each session's checkbox is named by its agent, with its live link beside t
   }
 });
 
-// A session the registry lists reads by its current title, not the one the delivery read stored;
-// a session whose stored title is its own id has none, and reads by its short id.
 test("a session reads by its registry title, else its stored title, else its short id", () => {
   renderEditor([], {
     agents: [
@@ -240,15 +220,11 @@ test("create: two selected sessions and a name become a group; the live views he
   }
 });
 
-// Each write lands and the live update carrying it draws the group anew, as the page draws it,
-// before the next press: a group's buttons are held from a write's landing until that update.
 test("rename, add, remove and delete each write their one change", async () => {
   const user = userEvent.setup();
   const update = spyOn(api, "updateDeliverySessionGroup").mockResolvedValue(crew);
   const remove = spyOn(api, "deleteDeliverySessionGroup").mockResolvedValue(undefined);
   const { draw, queryClient } = renderEditor([crew]);
-  /** Draws `next`, the live update carrying the write just made, once that write has landed, and
-   *  answers the group's card as it is drawn now. */
   const drawn = async (next: DeliverySessionGroup) => {
     await waitFor(() => expect(queryClient.isMutating()).toBe(0));
     draw([next]);
@@ -290,8 +266,6 @@ test("rename, add, remove and delete each write their one change", async () => {
   }
 });
 
-// A change the reader stopped may have been saved: the editor says so, and that each button is
-// a press of its own, rather than a failure it cannot know of.
 test("a change the reader stopped says it may have been saved, not that it failed", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -316,7 +290,6 @@ test("a change the reader stopped says it may have been saved, not that it faile
   }
 });
 
-// A held button is held by `aria-disabled`, never `disabled`, so it keeps the focus.
 test("group actions are held while a save is pending", async () => {
   const user = userEvent.setup();
   let settle: (value: DeliverySessionGroup) => void = () => {};
@@ -350,31 +323,21 @@ test("group actions are held while a save is pending", async () => {
   }
 });
 
-/** `group`'s Remove of Planner two and its Delete group, which a write of the group holds. */
 function groupButtons(group: HTMLElement): HTMLButtonElement[] {
   return ["Remove Planner two", "Delete group"].map(
     (name) => within(group).getByRole("button", { name }) as HTMLButtonElement
   );
 }
 
-/** `element` as a string a failed assertion prints whole: the body, else its label, else its
- *  text. */
 function named(element: Element | null): string {
   if (element === null || element === document.body) return "the body";
   return element.getAttribute("aria-label") ?? element.textContent?.trim() ?? element.tagName;
 }
 
-// A write of a group that lands keeps its buttons held until the live update carrying it is
-// drawn: the card is keyed by the group's id, so that update fills the same card in place, and
-// the group's new `updated_at` ends the hold. Filled, the card's buttons are free again. On the
-// held clock, so a second after the landing - when the editor has long heard that the write is no
-// longer out - is a moment the row picks.
 test("a group's buttons stay held after its write lands, until the live update carrying it is drawn", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const removed = { ...crew, sessions: ["s9"], updated_at: "2026-10-11T00:01:00Z" };
-  // Held, and given inside `act` after the press, as docs/testing/the-act-rule-of-a-dispatch-unit-test.md ("The act rule of a Dispatch
-  // unit test") says.
   const answer = Promise.withResolvers<DeliverySessionGroup>();
   const update = spyOn(api, "updateDeliverySessionGroup").mockReturnValue(answer.promise);
   const { draw, queryClient } = renderEditor([crew]);
@@ -401,13 +364,9 @@ test("a group's buttons stay held after its write lands, until the live update c
   }
 });
 
-// The live update that would carry the write never comes - the stream is down, say - so the
-// hold ends at the app's write deadline, and the group's buttons are free again.
 test("a group's buttons held for a live update that never comes are free again at the write deadline", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
-  // Held, and given inside `act` after the press, as docs/testing/the-act-rule-of-a-dispatch-unit-test.md ("The act rule of a Dispatch
-  // unit test") says.
   const answer = Promise.withResolvers<DeliverySessionGroup>();
   const update = spyOn(api, "updateDeliverySessionGroup").mockReturnValue(answer.promise);
   const { queryClient } = renderEditor([crew]);
@@ -418,7 +377,6 @@ test("a group's buttons held for a live update that never comes are free again a
     await act(async () => answer.resolve(crew));
     await jump(0);
     expect(queryClient.isMutating()).toBe(0);
-    // Held from the landing, a second short of the deadline still, and free again past it.
     await jump(SEND_DEADLINE_MS - 1_000);
     for (const button of groupButtons(group))
       expect(button).toHaveAttribute("aria-disabled", "true");
@@ -431,14 +389,9 @@ test("a group's buttons held for a live update that never comes are free again a
   }
 });
 
-// The hold that the write deadline ends says why on the group's card, as every hold through a
-// read does at its bound: the live update that would carry the write has not come, in the words
-// the card says for the groups that update would bring. The line goes once that update is drawn.
 test("a group's write whose live update never comes says why on its card at the write deadline, until the update is drawn", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
-  // Held, and given inside `act` after the press, as docs/testing/the-act-rule-of-a-dispatch-unit-test.md ("The act rule of a Dispatch
-  // unit test") says.
   const answer = Promise.withResolvers<DeliverySessionGroup>();
   const update = spyOn(api, "updateDeliverySessionGroup").mockReturnValue(answer.promise);
   const { draw } = renderEditor([crew]);
@@ -466,10 +419,6 @@ test("a group's write whose live update never comes says why on its card at the 
   }
 });
 
-/** Lets the write that `pressed` made land, with Chromium's way with a button that turns disabled
- *  (`emulateChromiumFocusFixup`): `pressed` is held by `aria-disabled`, which no engine takes the
- *  focus off, and keeps the focus. Then draws `next`, the live update carrying the write, and
- *  waits a frame and two tasks. */
 async function landAndDraw(
   pressed: HTMLButtonElement,
   next: readonly DeliverySessionGroup[],
@@ -484,17 +433,9 @@ async function landAndDraw(
   await afterFrameAndTasks();
 }
 
-// A card's button is held from its press until the live update carrying its write is drawn, by
-// `aria-disabled`, so Chromium does not take the focus off it as it would off a disabled button.
-// The card is keyed by the group's id, so that update fills it in place: Rename stays the same
-// element, still held now that the name is the stored one, and keeps the focus through the write
-// and after it - never the page's body, nor the Name box of a card drawn anew, where the reader's
-// next key would be typed.
 test("Rename pressed keeps the focus through its write, and once the live update draws the renamed group", async () => {
   const user = userEvent.setup();
   const renamed = { ...crew, name: "Ship crew", updated_at: "2026-10-11T00:01:00Z" };
-  // Held, and given inside `act` after the press, as docs/testing/the-act-rule-of-a-dispatch-unit-test.md ("The act rule of a Dispatch
-  // unit test") says.
   const answer = Promise.withResolvers<DeliverySessionGroup>();
   const update = spyOn(api, "updateDeliverySessionGroup").mockReturnValue(answer.promise);
   const restoreFocus = emulateChromiumFocusFixup();
@@ -504,12 +445,10 @@ test("Rename pressed keeps the focus through its write, and once the live update
     const name = within(group).getByLabelText("Name") as HTMLInputElement;
     await user.clear(name);
     await user.click(name);
-    // Typed with spaces around it; the server stores the name trimmed.
     await user.paste(" Ship crew ");
     const rename = within(group).getByRole("button", { name: "Rename" }) as HTMLButtonElement;
     await user.click(rename);
     await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
-    // The write is out: Rename keeps the focus, held.
     await afterFrameAndTasks();
     expect(named(document.activeElement)).toBe("Rename");
     expect(rename).toHaveAttribute("aria-disabled", "true");
@@ -527,9 +466,6 @@ test("Rename pressed keeps the focus through its write, and once the live update
   }
 });
 
-// The same for Add selected: the editor lets go of the selection as the write lands, so the
-// button is still held by `aria-disabled` once the update is drawn, with no session left to add,
-// and keeps the focus it has held since the press.
 test("Add selected keeps the focus once the live update draws the group with the sessions added", async () => {
   const user = userEvent.setup();
   const added = { ...crew, sessions: ["s2", "s9", "s3"], updated_at: "2026-10-11T00:01:00Z" };
@@ -554,9 +490,6 @@ test("Add selected keeps the focus once the live update draws the group with the
   }
 });
 
-// A member's Remove goes with that member by design. It keeps the focus while its write is out
-// and until the live update carrying it is drawn. The card stays through that update, keyed by
-// the group's id, never drawn anew.
 test("a member's Remove keeps the focus, held, until the live update that takes it away with its member is drawn, and the card stays", async () => {
   const user = userEvent.setup();
   const removed = { ...crew, sessions: ["s9"], updated_at: "2026-10-11T00:01:00Z" };
@@ -579,9 +512,6 @@ test("a member's Remove keeps the focus, held, until the live update that takes 
   }
 });
 
-// Delete group keeps the focus while its write is out and until the live update carrying it is
-// drawn. Of the only group, that update takes the Groups section away with its card. Create
-// group stays held then, with nothing to create, but in the Tab order (`aria-disabled`).
 test("Delete group of the only group keeps the focus, held, until its live update takes the card away, and Create group stays held", async () => {
   const user = userEvent.setup();
   const remove = spyOn(api, "deleteDeliverySessionGroup").mockResolvedValue(undefined);
@@ -604,10 +534,6 @@ test("Delete group of the only group keeps the focus, held, until its live updat
   }
 });
 
-// Rename pressed by Enter is held from its press until the live update carrying its write is
-// drawn (`useHoldUntilDrawn`), by `aria-disabled`, which Chromium does not take the focus off. It
-// keeps the focus through the write and once that update is drawn, held then because the name is
-// now the stored one.
 test("a Rename by Enter keeps the focus, held, through its write and once its live update is drawn", async () => {
   const user = userEvent.setup();
   const renamed = { ...crew, name: "Ship crew", updated_at: "2026-10-11T00:01:00Z" };
@@ -634,14 +560,9 @@ test("a Rename by Enter keeps the focus, held, through its write and once its li
   }
 });
 
-// The live update carrying a write can be drawn before the write's answer comes back. The card's
-// hold waits for that update, which is drawn already, and Rename, held because the name is now the
-// stored one, keeps the focus once the answer lands.
 test("a Rename whose live update is drawn before its answer keeps the focus once the answer lands", async () => {
   const user = userEvent.setup();
   const renamed = { ...crew, name: "Ship crew", updated_at: "2026-10-11T00:01:00Z" };
-  // Held, and given inside `act` after the press, as docs/testing/the-act-rule-of-a-dispatch-unit-test.md ("The act rule of a Dispatch
-  // unit test") says.
   const answer = Promise.withResolvers<DeliverySessionGroup>();
   const update = spyOn(api, "updateDeliverySessionGroup").mockReturnValue(answer.promise);
   const editor = renderEditor([crew], { inMain: true });
@@ -654,11 +575,9 @@ test("a Rename whose live update is drawn before its answer keeps the focus once
     const rename = within(group).getByRole("button", { name: "Rename" }) as HTMLButtonElement;
     await user.click(rename);
     await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
-    // The live update carrying the rename, drawn while its write is still out.
     editor.draw([renamed]);
     await act(async () => answer.resolve(renamed));
     await waitFor(() => expect(editor.queryClient.isMutating()).toBe(0));
-    // A frame and two tasks after the answer, Rename still holds the focus.
     await afterFrameAndTasks();
     expect(named(document.activeElement)).toBe("Rename");
   } finally {
@@ -667,15 +586,9 @@ test("a Rename whose live update is drawn before its answer keeps the focus once
   }
 });
 
-// The live update carrying a write can come in the same batch as the write's answer. The landing
-// puts the card's hold on, and the render that would draw that hold draws the update's version
-// already, so it lets the hold go before any commit has drawn it. Rename, held because the name
-// is now the stored one, keeps the focus once both are drawn.
 test("a Rename whose live update comes in the same batch as its answer keeps the focus once both are drawn", async () => {
   const user = userEvent.setup();
   const renamed = { ...crew, name: "Ship crew", updated_at: "2026-10-11T00:01:00Z" };
-  // Held, and given inside `act` after the press, as docs/testing/the-act-rule-of-a-dispatch-unit-test.md ("The act rule of a Dispatch
-  // unit test") says.
   const answer = Promise.withResolvers<DeliverySessionGroup>();
   const update = spyOn(api, "updateDeliverySessionGroup").mockReturnValue(answer.promise);
   const editor = renderEditor([crew], { inMain: true });
@@ -687,10 +600,6 @@ test("a Rename whose live update comes in the same batch as its answer keeps the
     await user.paste("Ship crew");
     await user.click(within(group).getByRole("button", { name: "Rename" }));
     await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
-    // The answer lands in a chain of microtasks, and inside `act` React commits nothing until the
-    // task they run in ends. So the card's hold is put on while the card still draws the group it
-    // was pressed on, and the live update drawn in that task is drawn in the same render as that
-    // hold.
     await act(async () => {
       answer.resolve(renamed);
       for (let turn = 0; turn < 100 && editor.queryClient.isMutating() > 0; turn += 1) {
@@ -699,7 +608,6 @@ test("a Rename whose live update comes in the same batch as its answer keeps the
       expect(editor.queryClient.isMutating()).toBe(0);
       editor.draw([renamed]);
     });
-    // A frame and two tasks after both are drawn, Rename still holds the focus.
     await afterFrameAndTasks();
     expect(named(document.activeElement)).toBe("Rename");
   } finally {
@@ -708,8 +616,6 @@ test("a Rename whose live update comes in the same batch as its answer keeps the
   }
 });
 
-// Create group, its group made and drawn, is held after it with its name box emptied: it has
-// nothing to create.
 test("Create group stays held once its group is made and drawn", async () => {
   const user = userEvent.setup();
   const made: DeliverySessionGroup = {
@@ -737,14 +643,8 @@ test("Create group stays held once its group is made and drawn", async () => {
   }
 });
 
-// Create group is held while its write is out, and while it has nothing to create, by
-// `aria-disabled`, never `disabled`. A disabled button drops the focus to the page's body in a
-// browser, and does here under `emulateChromiumFocusFixup`. The create lands and empties the name,
-// so the pressed button keeps the focus through the write and after it, and a second press, by key
-// or by pointer, sends nothing.
 test("Create group keeps the focus while its write is out and once it has emptied the name, and a second press sends nothing", async () => {
   const user = userEvent.setup();
-  // The create's answer, held until the case gives it inside `act`.
   const answer = Promise.withResolvers<DeliverySessionGroup>();
   const create = spyOn(api, "createDeliverySessionGroup").mockReturnValue(answer.promise);
   const stopFocusFixup = emulateChromiumFocusFixup();
@@ -774,8 +674,6 @@ test("Create group keeps the focus while its write is out and once it has emptie
   }
 });
 
-// Each member is an agent linked to its live conversation; one no pull request of the window
-// names has no stored title, so it reads by its short id.
 test("group members link to their live conversations, an untitled one by its short id", () => {
   renderEditor([crew]);
   try {
@@ -794,8 +692,6 @@ test("group members link to their live conversations, an untitled one by its sho
   }
 });
 
-// The Layout rule (`web/src/AGENTS.md`), point 3: a group's sessions are a list as long as its
-// data, so the group shows ten chips, each with its ✕, and one "+N" that shows the rest in place.
 test("a group shows ten of its sessions and a +N that shows the rest", async () => {
   const user = userEvent.setup();
   const sessions = Array.from({ length: 12 }, (_, index) => `member-${index + 1}`);
@@ -813,9 +709,6 @@ test("a group shows ten of its sessions and a +N that shows the rest", async () 
   }
 });
 
-// The Layout rule (`web/src/AGENTS.md`), point 6: a group the reader opened past its "+N" stays
-// open when the group changes: a write moves its `updated_at`, and the card, kept by its group's
-// id, keeps its `CappedGroup` and the reader's choice in it.
 test("a group's opened sessions stay open after a member past the tenth is removed", async () => {
   const user = userEvent.setup();
   const sessions = Array.from({ length: 12 }, (_, index) => `member-${index + 1}`);
@@ -834,9 +727,6 @@ test("a group's opened sessions stay open after a member past the tenth is remov
   }
 });
 
-// The Layout rule (`web/src/AGENTS.md`), point 6: a change to the group from elsewhere - a
-// member removed, another tab's rename - redraws its card in place and keeps the reader's rename
-// draft. With no draft, the field shows the group's name as it now stands.
 test("a group's rename draft survives a change to the group, and with no draft the field follows a rename", async () => {
   const user = userEvent.setup();
   const other: DeliverySessionGroup = { ...crew, id: "2", name: "Night crew", sessions: ["s3"] };
@@ -859,8 +749,6 @@ test("a group's rename draft survives a change to the group, and with no draft t
   }
 });
 
-// A space typed after a group's name, to start its next word, stays as the reader typed it, and
-// the caret after it, so the next word is a word of its own rather than run into the name.
 test("a space typed after a group's name stays, so the next word is a word of its own", async () => {
   const user = userEvent.setup();
   renderEditor([{ ...crew, name: "Ship" }]);
@@ -877,9 +765,6 @@ test("a space typed after a group's name stays, so the next word is a word of it
   }
 });
 
-// A rename sent with a space after its last word is saved without it. Once the group's name is
-// the one this card's Rename sent, the field follows the group's name again, and so shows a later
-// rename from another tab, rather than keep the reader's old text with Rename live over it.
 test("a rename sent with a trailing space follows the group's name once it lands, and then another tab's rename", async () => {
   const user = userEvent.setup();
   const update = spyOn(api, "updateDeliverySessionGroup").mockResolvedValue({
@@ -913,8 +798,6 @@ test("a rename sent with a trailing space follows the group's name once it lands
   }
 });
 
-// A rename Dispatch refused is no rename of this card's: the space the reader typed after its last
-// word stays as typed when another tab then renames the group to the name it trims to.
 test("a refused rename keeps its trailing space when another tab renames the group to the name it trims to", async () => {
   const user = userEvent.setup();
   const update = spyOn(api, "updateDeliverySessionGroup").mockRejectedValue(
@@ -949,9 +832,6 @@ test("a refused rename keeps its trailing space when another tab renames the gro
   }
 });
 
-// Another tab's rename that lands while this card's Rename is still out is no answer to it: the
-// space the reader typed after its last word stays as typed, and the field follows the group's
-// name once this card's Rename lands.
 test("a rename still out keeps its trailing space under another tab's rename to that name, until it lands", async () => {
   const user = userEvent.setup();
   const answer = Promise.withResolvers<DeliverySessionGroup>();
@@ -982,10 +862,6 @@ test("a rename still out keeps its trailing space under another tab's rename to 
   }
 });
 
-// This card's Rename lands, and Dispatch's delta for it has not reached the editor; another tab
-// then renames the same group. The Rename's answer is the group from its landing on, written into
-// the page's groups read as well, so the field follows the newer name, rather than keep this
-// card's old draft over it with Rename live.
 test("a landed rename whose delta never arrives follows another tab's later rename of the group", async () => {
   const user = userEvent.setup();
   const renamed = { ...crew, name: "Ship crew", updated_at: "2026-10-12T00:00:00Z" };
@@ -1018,10 +894,6 @@ test("a landed rename whose delta never arrives follows another tab's later rena
   }
 });
 
-// Dispatch took this card's Rename and had no answer to give for it (`409 KEY_COMMITTED`): the
-// group stands as the reads that landing starts answer it, so the draft stays as typed until a
-// version of the group other than the one in effect at that landing arrives - the group as it
-// was, redrawn, is no answer - and then follows the group's name.
 test("a rename landed with no answer keeps its draft until a version of the group other than the one at its landing arrives", async () => {
   const user = userEvent.setup();
   const update = spyOn(api, "updateDeliverySessionGroup").mockRejectedValue(
@@ -1056,10 +928,6 @@ test("a rename landed with no answer keeps its draft until a version of the grou
   }
 });
 
-// Another tab renames the group while this card's Rename is out, and this Rename then lands with
-// no answer to give (`409 KEY_COMMITTED`). The other tab's rename is the version in effect at the
-// landing, no answer to this Rename: the draft stays as typed until the read the landing starts
-// answers a version after it, and then follows the group's name.
 test("a rename landed with no answer waits for the read its landing starts, past another tab's rename that arrived while it was out", async () => {
   const user = userEvent.setup();
   const answer = Promise.withResolvers<DeliverySessionGroup>();
@@ -1119,9 +987,6 @@ test("a refusal shows as the server wrote it", async () => {
   }
 });
 
-// One refusal speaks for every group, so it names the group it was about, and goes once that
-// group is renamed or removed - from another tab, or by another person - rather than stand beside
-// groups it was never about, naming one that is not there.
 test("a refusal goes once the group it was about is renamed or removed", async () => {
   const user = userEvent.setup();
   const remove = spyOn(api, "deleteDeliverySessionGroup").mockRejectedValue(
@@ -1154,9 +1019,6 @@ test("a refusal goes once the group it was about is renamed or removed", async (
   }
 });
 
-// Dispatch made the group and lost its answer (`409 KEY_COMMITTED`): a landing, not a refusal. The
-// name and the selection go, so a second press makes nothing, and the editor says what was made
-// instead of showing a refusal.
 test("a group made with its answer lost clears the form and says so, and a second press makes nothing", async () => {
   const user = userEvent.setup();
   const create = spyOn(api, "createDeliverySessionGroup").mockRejectedValue(

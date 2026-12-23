@@ -1,12 +1,4 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-load("//packages/envoy/internal/dispatch:measurement.bzl", "measurement_library")
-
-# These sources are compiled only for the operator command and the test fixtures.
-# gazelle:exclude coverage_comparison.go
-# gazelle:exclude coverage_corpus.go
-# gazelle:exclude coverage_reads.go
-# gazelle:exclude coverage_scale.go
-# gazelle:exclude coverage_scale_report.go
 
 # The rows whose bound is on time, which run alone (exclusive-if-local) so nothing else loads their machine.
 # keep
@@ -16,6 +8,14 @@ ALONE = [
     "TestReserveTokensSharesItsBudgetAcrossConnections",
     "TestScanPassReturnsWhenThePendingRowsFallDue",
     "TestTheIdentityStepsRunOnceTheQueueFirstEmbeds",
+]
+
+# The coverage scale measurement creates and drops databases, so it needs a dedicated
+# PostgreSQL server. packages/envoy/scripts/coverage-scale.sh starts that server and
+# passes its URL in DISPATCH_COVERAGE_SCALE_URL.
+# keep
+MEASUREMENTS = [
+    "TestCoverageStatementScale",
 ]
 
 go_library(
@@ -45,37 +45,6 @@ go_library(
     ],
 )
 
-# Compiles the live package and the measurement entry points together, so a measurement can
-# call the same private statements as Dispatch without adding an API to the production target.
-# keep
-measurement_library(
-    name = "coverage_measure_lib",
-    srcs = [
-        "coverage_comparison.go",
-        "coverage_corpus.go",
-        "coverage_reads.go",
-        "coverage_scale.go",
-        "coverage_scale_report.go",
-    ],
-    embed = [":embedqueue"],
-    embedsrcs = [
-        "measuredata/coverage_corpus.sql",
-        "measuredata/main_coverage_query.sql",
-        "measuredata/main_route_coverage_settings.sql",
-        "measuredata/main_route_coverage_statement.sql",
-    ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/embedqueue",
-    visibility = ["//packages/envoy/internal/dispatch/embedqueue/cmd/coverage-measure:__pkg__"],
-    deps = [
-        "//packages/envoy/internal/dispatch/embed",
-        "//packages/envoy/internal/dispatch/model",
-        "//packages/envoy/internal/dispatch/store",
-        "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgconn",
-        "@com_github_jackc_pgx_v5//pgxpool",
-    ],
-)
-
 go_test(
     name = "embedqueue_test",
     timeout = "long",  # keep
@@ -83,14 +52,13 @@ go_test(
         "active_test.go",
         "call_bound_test.go",
         "commit_chunks_test.go",
-        "coverage_comparison.go",  # keep
-        "coverage_corpus.go",  # keep
-        "coverage_corpus_test.go",
         "coverage_counts_test.go",
         "coverage_embedder_change_test.go",
         "coverage_foreign_rows_test.go",
+        "coverage_main_statement_test.go",
         "coverage_oracle_test.go",
         "coverage_rows_test.go",
+        "coverage_scale_test.go",
         "coverage_sources_test.go",
         "coverage_stale_statistics_test.go",
         "coverage_test.go",
@@ -105,20 +73,20 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(ALONE),
+        anchored(ALONE + MEASUREMENTS),
     ],  # keep
-    data = [
+    data = glob(["testdata/**"]) + [
         "//:files_docs_all",  # keep
         "//docs/site:all_files",  # keep
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
         "//skills:tree",  # keep
     ],
     embed = [":embedqueue"],
     embedsrcs = [
-        "measuredata/coverage_corpus.sql",
-        "measuredata/main_coverage_query.sql",
-        "measuredata/main_route_coverage_settings.sql",
-        "measuredata/main_route_coverage_statement.sql",
-    ],  # keep
+        "testdata/main_coverage_query.sql",
+        "testdata/main_route_coverage_settings.sql",
+        "testdata/main_route_coverage_statement.sql",
+    ],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
@@ -136,6 +104,7 @@ go_test(
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/pglisten",
+        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -161,13 +130,33 @@ go_test_part(
     ],
 )
 
+# MEASUREMENTS, by hand only: tagged manual, so no CI selection names it.
+# keep
+go_test_part(
+    name = "embedqueue_measurements_test",
+    of = "embedqueue_test",
+    args = [
+        "-test.run",
+        anchored(MEASUREMENTS),
+    ],
+    env_inherit = [
+        "COVERAGE_SCALE_SERVE",
+        "DISPATCH_COVERAGE_SCALES",
+        "DISPATCH_COVERAGE_SCALE_URL",
+    ],
+    tags = [
+        "ci-excluded",
+        "manual",
+    ],
+)
+
 # Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
-        "measuredata/main_coverage_query.sql",
-        "measuredata/main_route_coverage_settings.sql",
-        "measuredata/main_route_coverage_statement.sql",
+        "testdata/main_coverage_query.sql",
+        "testdata/main_route_coverage_settings.sql",
+        "testdata/main_route_coverage_statement.sql",
     ],
     visibility = [
         "//packages/envoy/cmd/dispatch:__pkg__",

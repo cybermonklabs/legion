@@ -7,14 +7,14 @@ package legionfacts
 // statement its narrow pass sent, each occurrence of it (TestAPassKeepsMainsOtherStatements). It
 // is recorded in a copy of that commit, not in a workspace, into which only this file,
 // legion/legiontest/legiontest.go as fa1a7917 holds it, and the eight statements of
-// ../legion/metrics/main-6fe28d84/ (main's own text of the reads this head rewrote,
+// ../legion/metrics/testdata/main-6fe28d84/ (main's own text of the reads this head rewrote,
 // rewrittenReads) are copied, so no production file of 6fe28d84 changes:
 //
 //	d=$(mktemp -d "$TMPDIR/main-6fe28d84.XXXXXX") && git archive 6fe28d84 | tar -x -C "$d"
 //	git show fa1a7917:packages/envoy/internal/dispatch/legion/legiontest/legiontest.go >"$d/packages/envoy/internal/dispatch/legion/legiontest/legiontest.go"
 //	cp packages/envoy/internal/dispatch/legionfacts/main_pass_oracle_test.go "$d/packages/envoy/internal/dispatch/legionfacts/"
-//	mkdir -p "$d/packages/envoy/internal/dispatch/legion/metrics/main-6fe28d84"
-//	cp packages/envoy/internal/dispatch/legion/metrics/main-6fe28d84/*.sql "$d/packages/envoy/internal/dispatch/legion/metrics/main-6fe28d84/"
+//	mkdir -p "$d/packages/envoy/internal/dispatch/legion/metrics/testdata/main-6fe28d84"
+//	cp packages/envoy/internal/dispatch/legion/metrics/testdata/main-6fe28d84/*.sql "$d/packages/envoy/internal/dispatch/legion/metrics/testdata/main-6fe28d84/"
 //	(cd "$d/packages/envoy" && DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" LEGIONFACTS_RECORD_MAIN_PASS=1 GOWORK=off \
 //		go test -count=1 -run '^(TestAPassWritesMainsFactsAndFilings|TestAPassKeepsMainsOtherStatements)$' ./internal/dispatch/legionfacts/)
 //
@@ -73,7 +73,7 @@ var mainPassFile = filepath.Join("testdata", "main-6fe28d84-pass.json")
 // session_issues.sql is legionfacts' sessionIssues' (legionfacts/feeds.go:494-518), and
 // read_event_page.sql is readEventPage's (feeds.go:253-265). A recording fails unless main's
 // narrow pass sends each of the eight exactly as its file holds it.
-var mainStatementsDir = filepath.Join("..", "legion", "metrics", "main-6fe28d84")
+var mainStatementsDir = filepath.Join("..", "legion", "metrics", "testdata", "main-6fe28d84")
 
 // rewrittenRead is one read of a narrow pass whose statement this head rewrote: the function that
 // sends it (read), main's text of it (mainFile, in mainStatementsDir) and this head's text in its

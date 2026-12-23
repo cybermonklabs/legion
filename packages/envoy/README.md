@@ -102,17 +102,34 @@ The committed file holds nothing between those markers, so `golangci-lint run -c
 run that includes it passes `-timeout 20m` (`docs/testing/gos-package-deadline.md` at the
 repository root).
 
-The code rules under `internal/lint` run only through the vet tool `cmd/code-rules`: plain
-`go vet ./...` runs none of them, so the last line builds the tool and vets the module with
-it. That vet starts from an empty `GOCACHE`, because a vet result's cache key holds only the
-files the build compiles: with a warm cache, go vet reuses a package's result after a change to a
-file its build leaves out, which some analyzers also read (`pass.IgnoredFiles`). CI runs the same
-vet with `GOOS=linux` as the Bazel test
-`//packages/envoy:code_rules_vet`, once for each tag set that
-`.github/scripts/go_build_tags.py . linux <arch>` prints, so it compiles every file of the module
-that linux builds under some tags. It starts from an empty `GOCACHE` under its own
-`TEST_TMPDIR`, for the same reason (`go_code_rules_vet` in `bazel/go/defs.bzl` at the repository
-root).
+Plain `go vet ./...` runs none of the code rules under `internal/lint`, so the last line builds
+their vet tool `cmd/code-rules` and vets the module with it. That vet starts from an empty
+`GOCACHE`, because a vet result's cache key holds only the files the build compiles: with a warm
+cache, go vet reuses a package's result after a change to a file its build leaves out, which some
+analyzers also read (`pass.IgnoredFiles`). Bazel runs the same analyzers beside each non-race
+compile of a package in this module (`//bazel/go:nogo`). The package's result includes its
+declared files even if the build leaves them out. `//packages/envoy:code_rules_vet` fails on
+findings under the Linux tag sets, and `//packages/envoy:code_rules_vet_tag_sets` checks those
+sets against the source build constraints.
+
+The sleep rule of the tests, `internal/lint/testsleep`, is no analyzer: it reads every test file
+of the repository, whatever Go module holds it, by its syntax. Each Bazel package that holds a Go
+file, in its own directory or in a subdirectory with no BUILD file, has a Bazel test
+`:go_sleep_test` that judges the package's files against its lines of
+`internal/lint/testsleep/sleeps.txt`, and `//packages/envoy/internal/lint/testsleep:testsleep_test`
+judges the list itself. A sleep that stays is a line of the list with its reason; a change that
+removes one lowers or deletes its line. Run the list's test with
+`--repo_env=LEGION_BASE_SHA=<commit>` to compare the list with that commit's; without a base it
+judges the list against `seed.txt` alone. `sleeplist check -root <checkout>` makes both judgments
+over a whole checkout outside Bazel, and `sleeplist census -root <checkout>` prints the census
+`seed.txt` is held to.
+
+When first widening the Dispatch-only list, `seed.txt` must equal the census of the exact
+base commit, and `sleeps.txt` must equal the merged tree's census.
+Recount after merging that base, keep existing reasons, and give each new or increased entry
+a reason grounded in its source; the test does not read the base's census, so compare
+`sleeplist census` over a checkout of that base with `seed.txt`.
+After the first expansion, both inventories keep their shrink-only rules.
 
 `./...` here does not build `infra/`, a Go module of its own that imports packages of this
 one (`internal/bus` and `internal/contracts` among them): after a change to one of them,
@@ -129,10 +146,13 @@ The Bazel targets in each package's `BUILD.bazel` show how CI runs each, in the 
 `internal/dispatch/pmdoc` tests compare with the browser editor through bun scripts in `pmdoc/gen`: they need `bun` and a `bun install` at the repository root.
 Without `bun` they skip, except where `CI` is set, where they fail.
 
-`modelreplay` tests need the pinned Quint and its Rust evaluator from `.github/ci-tools.yaml`; the package is outside `internal/` so that another module's model replays, the daemon's among them, can import it.
-From the repository root, run `bash .github/actions/install-model-tools/install.sh <tools dir>`, on a host its header comment describes.
-Add the directory of the printed `QUINT` to `PATH` and export the printed `QUINT_HOME`.
-The tests fail if Quint or its evaluator is missing.
+Model replays run with the pinned Quint CLI and Rust evaluator. The daemon's replays also import
+`modelreplay`. Bazel replay targets put the CLI on `PATH`, set `QUINT_HOME`, and declare the pin
+rows as `QUINT_ROW` and `QUINT_EVALUATOR_ROW`.
+
+For a direct run, use `bash .github/actions/install-model-tools/install.sh <tools dir>` from the
+repository root on a host the script supports. Add the printed CLI's directory to `PATH` and
+export `QUINT_HOME`. The replays fail if a required tool or pin is missing.
 
 `internal/dispatch/api`'s `TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce` runs a `pg_dump` and a `pg_restore` that can read the server's version, and fails without them; `requireR3RestoreTools` says where it looks for them.
 
@@ -317,6 +337,7 @@ The deployment constraints and address-limit caveat below remain outside those c
 ## The listener's conditional role claim
 
 `roleSetHandler` (`cmd/listener/api.go`) implements the conditional role claim; a comment in its body says why the listener does not authenticate the caller-named predecessor.
+A third holder is refused with status 409 and, where the caller may see it, the holder's session ID, with the `holder_epoch` of that holder's claim where the claim carries one.
 `POST /v1/roles/set` refuses `if_holder_session_id`, so the separate route lets a client identify an older listener that cannot enforce the condition.
 
 ## Private projects on a shared listener

@@ -239,8 +239,6 @@ func TestRevokingAReplacedAccountEndsWhatItAndNoAccountMade(t *testing.T) {
 	ts.pageSession(t, testApprover, "replaced page", &replaced)
 	ts.pageSession(t, testApprover, "legacy page", nil)
 	ts.pageSession(t, testApprover, "holder page", &holder)
-	// Another address's session under the very account replaced here: the revoke is of one
-	// address, so the account's `sub` alone ends nothing.
 	ts.pageSession(t, signInGrace, "grace page", &replaced)
 
 	got := ts.revokedSubject(t, testApprover, replaced, holder, 1)
@@ -287,6 +285,7 @@ func TestRevokingAReplacedAccountEndsWhatItAndNoAccountMade(t *testing.T) {
 // TestTheSubjectRevokeRefusesARequestItCannotServe: a body missing any of its five fields, or
 // naming one account as both the replaced one and the holder, is 400 with the code that says
 // which, and records nothing: the account it named still approves.
+// If this test fails because it is brittle, delete it.
 func TestTheSubjectRevokeRefusesARequestItCannotServe(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)

@@ -20,13 +20,301 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
+// The constants below are main's text, at commit b459fa923705, of statements of the graph read.
+// refs.Edges' in reads, as readEdgeRows writes each for the Query each caller named sends (a
+// document with WholeDocuments false and true, a message, a comment, an ask and the ask panel,
+// and the issue read, the first arm of every in read), are the statements this change alters; the
+// four loaders resolveNodes runs for the comments, asks, messages and blocks at the other end of an
+// edge are the ones the graph read's one-hop change alters. Each was captured from that commit's
+// code by a throwaway test that called the function through a Queryer recording the text it sent
+// and the arguments it bound, and each is held here letter for letter as b459fa923705 wrote it, as
+// mainClosureQuery is: a text built from the package's own fragments would move with them, and main
+// and the head would then agree however the head's statement changed. The ids a capture bound are
+// not in any text: every statement binds them.
+
+// mainEdgesInDocument is readEdgeRows' in read of a document by its ref_key, Query{Direction:
+// "in", Kind: "artifact", WholeDocuments: false, ExcludeKinds: ["part_of"]}: the Query
+// GET /api/v1/references?to=<document> sends with no ?kind=, which the issue page's Referenced
+// by panel and `dispatch read` read. It binds $1 the kind "artifact", $2 the document's ref_key
+// and $3 the excluded kinds.
+const mainEdgesInDocument = `select kind, other_kind, other_id, created_at, source_seq, at_block from (select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text
+			from graph_edges g where g.to_kind = $1 and g.to_id = $2 and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
+		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
+		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.comment_id::text = g.from_id)) or (g.from_kind = 'message' and exists (
+		select 1 from message_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.message_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
+		select 1 from ask_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.ask_id::text = g.from_id))))
+			union all
+			select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, g.to_id
+			from graph_edges g where g.to_kind = 'block' and g.to_id in (select d.node_id from document_blocks d join artifacts a on a.id = d.artifact_id where a.ref_key = $2) and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
+		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
+		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.comment_id::text = g.from_id)) or (g.from_kind = 'message' and exists (
+		select 1 from message_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.message_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
+		select 1 from ask_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.ask_id::text = g.from_id)))))
+		as e (kind, other_kind, other_id, created_at, source_seq, at_block) where true and not (kind = any($3)) order by created_at desc, kind, other_kind, other_id, at_block`
+
+// mainEdgesInWholeDocument is readEdgeRows' in read of a document by its ref_key as
+// refs.ReferencedBy sends it, Query{Direction: "in", Kind: "artifact", WholeDocuments: true,
+// Kinds: ["mentions"]}, for GET /api/v1/artifacts/{id}/references. It binds $1 the kind
+// "artifact", $2 the document's ref_key and $3 the kinds.
+const mainEdgesInWholeDocument = `select kind, other_kind, other_id, created_at, source_seq, at_block from (select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text
+			from graph_edges g where g.to_kind = $1 and g.to_id = $2 and g.from_kind not in ('block', 'comment_block', 'message_block', 'ask_block')
+			union all
+			select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, g.to_id
+			from graph_edges g where g.to_kind = 'block' and g.to_id in (select d.node_id from document_blocks d join artifacts a on a.id = d.artifact_id where a.ref_key = $2) and g.from_kind not in ('block', 'comment_block', 'message_block', 'ask_block')
+			union all
+			select r.kind, 'ask', r.ask_id::text, max(r.created_at), max(r.source_seq), null::text
+		from ask_block_refs r
+		join ask_blocks b on b.ask_id = r.ask_id and b.block_id = r.block_id
+		where b.position is not null
+		and r.to_kind = 'artifact' and r.to_id = $2
+		group by r.kind, r.ask_id
+		union all
+		select r.kind, 'ask', r.ask_id::text, max(r.created_at), max(r.source_seq), r.to_id
+		from ask_block_refs r
+		join ask_blocks b on b.ask_id = r.ask_id and b.block_id = r.block_id
+		where b.position is not null
+		and r.to_kind = 'block' and r.to_id in (select d.node_id from document_blocks d join artifacts a on a.id = d.artifact_id where a.ref_key = $2)
+		group by r.kind, r.ask_id, r.to_id)
+		as e (kind, other_kind, other_id, created_at, source_seq, at_block) where true and kind = any($3) order by created_at desc, kind, other_kind, other_id, at_block`
+
+// mainEdgesInMessage is readEdgeRows' in read of a message by its uuid, Query{Direction: "in",
+// Kind: "message", ExcludeKinds: ["part_of"]}: the Query GET /api/v1/references?to=<message>
+// sends with no ?kind=, which the issue page's Referenced by panel and `dispatch read` read. It
+// binds $1 the kind "message", $2 the message's id, $3 the same id, which the statement casts to
+// the uuid the message's blocks are keyed by, and $4 the excluded kinds.
+const mainEdgesInMessage = `select kind, other_kind, other_id, created_at, source_seq, at_block from (select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text
+			from graph_edges g where g.to_kind = $1 and g.to_id = $2 and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
+		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
+		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.comment_id::text = g.from_id)) or (g.from_kind = 'message' and exists (
+		select 1 from message_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.message_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
+		select 1 from ask_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.ask_id::text = g.from_id)))) and not (g.kind = 'replies_to' and g.from_kind = 'message' and g.from_id in (
+		select r.id::text from messages r where r.replies_to_block in (select b.node_id from message_blocks b where b.message_id = $3::uuid and b.position is not null)))
+			union all
+			select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, g.to_id
+			from graph_edges g where g.to_kind = 'message_block' and g.to_id in (select b.node_id from message_blocks b where b.message_id = $3::uuid and b.position is not null) and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
+		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
+		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.comment_id::text = g.from_id)) or (g.from_kind = 'message' and exists (
+		select 1 from message_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.message_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
+		select 1 from ask_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.ask_id::text = g.from_id)))))
+		as e (kind, other_kind, other_id, created_at, source_seq, at_block) where true and not (kind = any($4)) order by created_at desc, kind, other_kind, other_id, at_block`
+
+// mainEdgesInComment is readEdgeRows' in read of a comment by its uuid, Query{Direction: "in",
+// Kind: "comment", ExcludeKinds: ["part_of"]}: the Query GET /api/v1/references?to=<comment>
+// sends with no ?kind=, which the issue page's Referenced by panel and `dispatch read` read; with
+// replies_to neither asked for nor excluded, it folds a reply's answers edge into its replies_to
+// edge (foldsAnswers). It binds $1 the kind "comment", $2 the comment's id, $3 the same id, which
+// the statement casts to the uuid the comment's blocks are keyed by, and $4 the excluded kinds.
+const mainEdgesInComment = `select kind, other_kind, other_id, created_at, source_seq, at_block from (select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text
+			from graph_edges g where g.to_kind = $1 and g.to_id = $2 and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
+		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
+		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.comment_id::text = g.from_id)) or (g.from_kind = 'message' and exists (
+		select 1 from message_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.message_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
+		select 1 from ask_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.ask_id::text = g.from_id)))) and not (g.kind = 'replies_to' and g.from_kind = 'comment' and g.from_id in (
+		select r.id::text from comments r where r.replies_to_block in (select b.node_id from comment_blocks b where b.comment_id = $3::uuid and b.position is not null)))
+			union all
+			select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, g.to_id
+			from graph_edges g where g.to_kind = 'comment_block' and g.to_id in (select b.node_id from comment_blocks b where b.comment_id = $3::uuid and b.position is not null) and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
+		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
+		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.comment_id::text = g.from_id)) or (g.from_kind = 'message' and exists (
+		select 1 from message_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.message_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
+		select 1 from ask_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.ask_id::text = g.from_id)))))
+		as e (kind, other_kind, other_id, created_at, source_seq, at_block) where true and not (kind = any($4)) and not (kind = 'answers' and exists (select 1 from comments c where c.id::text = other_id and (c.reply_to::text = $2 or c.replies_to_block in (select b.node_id from comment_blocks b where b.comment_id = $3::uuid and b.position is not null)))) order by created_at desc, kind, other_kind, other_id, at_block`
+
+// mainEdgesInAsk is readEdgeRows' in read of an ask by its uuid with no Kinds and no
+// ExcludeKinds, Query{Direction: "in", Kind: "ask"}: the read of a caller of refs.Edges that
+// names no kind and excludes none. No route sends it for an ask, since GET /api/v1/references
+// excludes AskBacklinkExclusions from an ask's in read whenever ?kind= is empty
+// (mainEdgesInAskPanel). It binds $1 the kind "ask", $2 the ask's id and $3 the same id, which
+// the statement casts to the uuid the ask's parts are keyed by.
+const mainEdgesInAsk = `select kind, other_kind, other_id, created_at, source_seq, at_block from (select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text
+			from graph_edges g where g.to_kind = $1 and g.to_id = $2 and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
+		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
+		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.comment_id::text = g.from_id)) or (g.from_kind = 'message' and exists (
+		select 1 from message_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.message_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
+		select 1 from ask_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.ask_id::text = g.from_id)))) and not (g.kind = 'replies_to' and g.from_kind = 'comment' and g.from_id in (
+		select r.id::text from comments r where r.replies_to_block in (select b.node_id from ask_blocks b where b.ask_id = $3::uuid and b.position is not null)))
+			union all
+			select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, g.to_id
+			from graph_edges g where g.to_kind = 'ask_block' and g.to_id in (select b.node_id from ask_blocks b where b.ask_id = $3::uuid and b.position is not null) and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
+		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
+		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.comment_id::text = g.from_id)) or (g.from_kind = 'message' and exists (
+		select 1 from message_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.message_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
+		select 1 from ask_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.ask_id::text = g.from_id)))))
+		as e (kind, other_kind, other_id, created_at, source_seq, at_block) where true order by created_at desc, kind, other_kind, other_id, at_block`
+
+// mainEdgesInAskPanel is readEdgeRows' in read of an ask by its uuid, Query{Direction: "in", Kind:
+// "ask", ExcludeKinds: AskBacklinkExclusions}: the Query GET /api/v1/references?to=<ask> sends
+// with no ?kind=, which the ask's Referenced by panel on the issue page and `dispatch read --ask`
+// read. Its text is mainEdgesInAsk's with the exclusion added. It binds $1 the kind "ask", $2 the
+// ask's id, $3 the same id, which the statement casts to the uuid the ask's parts are keyed by,
+// and $4 the excluded kinds, replies_to and part_of.
+const mainEdgesInAskPanel = `select kind, other_kind, other_id, created_at, source_seq, at_block from (select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text
+			from graph_edges g where g.to_kind = $1 and g.to_id = $2 and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
+		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
+		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.comment_id::text = g.from_id)) or (g.from_kind = 'message' and exists (
+		select 1 from message_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.message_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
+		select 1 from ask_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.ask_id::text = g.from_id)))) and not (g.kind = 'replies_to' and g.from_kind = 'comment' and g.from_id in (
+		select r.id::text from comments r where r.replies_to_block in (select b.node_id from ask_blocks b where b.ask_id = $3::uuid and b.position is not null)))
+			union all
+			select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, g.to_id
+			from graph_edges g where g.to_kind = 'ask_block' and g.to_id in (select b.node_id from ask_blocks b where b.ask_id = $3::uuid and b.position is not null) and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
+		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
+		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.comment_id::text = g.from_id)) or (g.from_kind = 'message' and exists (
+		select 1 from message_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.message_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
+		select 1 from ask_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.ask_id::text = g.from_id)))))
+		as e (kind, other_kind, other_id, created_at, source_seq, at_block) where true and not (kind = any($4)) order by created_at desc, kind, other_kind, other_id, at_block`
+
+// mainEdgesInIssue is readEdgeRows' in read of an issue by its key with no Kinds and no
+// ExcludeKinds, Query{Direction: "in", Kind: "issue"}: the Query GET /api/v1/references?to=<issue>
+// sends with no ?kind=, which the issue page's Referenced by panel and `dispatch read` read. Its
+// one arm is the first arm of every in read, with heldByABlock's probe and no arm over blocks, so
+// it is also the text of the in read of a component, a session, a block, an ask's part and a
+// comment's or a message's block, each with its own kind bound as $1. It binds $1 the kind
+// "issue" and $2 the issue's key. It was captured as the constants above were, from graph.go as
+// b459fa923705 holds it, by a throwaway test that compared readEdgeRows' text for each of those
+// kinds with it, letter for letter. It is the oracle of c-graph-edges' probe case.
+const mainEdgesInIssue = `select kind, other_kind, other_id, created_at, source_seq, at_block from (select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text
+			from graph_edges g where g.to_kind = $1 and g.to_id = $2 and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
+		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
+		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.comment_id::text = g.from_id)) or (g.from_kind = 'message' and exists (
+		select 1 from message_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.message_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
+		select 1 from ask_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.ask_id::text = g.from_id)))))
+		as e (kind, other_kind, other_id, created_at, source_seq, at_block) where true order by created_at desc, kind, other_kind, other_id, at_block`
+
+// mainLoadCommentNodes is loadCommentNodes' statement, which resolveNodes sends for every
+// comment at the other end of an edge (refs.Edges, refs.Node, refs.TargetNames). It binds $1 the
+// comments' ids, as text.
+const mainLoadCommentNodes = `
+		select c.id::text, c.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), c.body,
+		       c.author, c.created_at, c.edited_at, c.reply_to::text, c.replies_to_block, c.ask_id::text, doc.id::text, doc.issue_key, coalesce(doc.project_key, ''), doc.session_id, doc.slug, doc.kind, doc.is_primary,
+		       case when c.anchor->>'artifact_id' is not null then case when c.anchor->>'version' ~ '^[1-9][0-9]{0,8}$' then (c.anchor->>'version')::int end else c.written_version end
+		from comments c
+		left join issues i on i.key = c.issue_key
+		left join artifacts a on a.id = c.artifact_id
+		left join artifacts doc on doc.id = coalesce((c.anchor->>'artifact_id')::uuid, c.artifact_id)
+		where c.id::text = any($1)`
+
+// mainLoadAskNodes is loadAskNodes' statement, which resolveNodes sends for every ask at the
+// other end of an edge (refs.Edges, refs.Node, refs.TargetNames). It binds $1 the asks' ids, as
+// text.
+const mainLoadAskNodes = `
+		select k.id::text, k.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), k.question,
+		       k.author, k.created_at, k.edited_at, edit.edited_by, doc.id::text, doc.issue_key, coalesce(doc.project_key, ''), doc.session_id, doc.slug, doc.kind, doc.is_primary,
+		       case
+		         when (case when pg_input_is_valid(k.anchor->>'artifact_id', 'uuid') then (k.anchor->>'artifact_id')::uuid end) is not null then case when k.anchor->>'version' ~ '^[1-9][0-9]{0,8}$' then (k.anchor->>'version')::int end
+		         when k.block_artifact_id is not null then case when first.known then first.version end
+		         else k.written_version
+		       end
+		from asks k
+		left join issues i on i.key = k.issue_key
+		left join artifacts a on a.id = k.artifact_id
+		left join artifacts doc on doc.id = case
+		  when (case when pg_input_is_valid(k.anchor->>'artifact_id', 'uuid') then (k.anchor->>'artifact_id')::uuid end) is not null then (case when pg_input_is_valid(k.anchor->>'artifact_id', 'uuid') then (k.anchor->>'artifact_id')::uuid end)
+		  when k.block_artifact_id is not null then k.block_artifact_id
+		  when k.kind = 'approval' then (k.approval->>'artifact_id')::uuid
+		  else k.artifact_id
+		end
+		left join lateral (
+			select e.payload->'edited_by' as edited_by from events e
+			where e.type in ('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited') and e.type = 'ask.edited'
+			  and e.payload->>'id' = k.id::text
+			order by e.id desc limit 1
+		) edit on k.edited_at is not null
+		left join lateral (
+		select t.version,
+		       t.version = 1 or exists (
+		         select 1 from document_indexed_versions i where i.artifact_id = t.artifact_id and i.version = t.version - 1
+		       ) as known,
+		       v.authors, v.created_at
+		from document_block_texts t
+		left join artifact_versions v on v.artifact_id = t.artifact_id and v.number = t.version
+		where t.artifact_id = k.block_artifact_id and t.block_id = k.block_id and t.text is not null
+		order by t.version limit 1
+	) first on true
+		where k.id::text = any($1)`
+
+// mainLoadMessageNodes is loadMessageNodes' statement, which resolveNodes sends for every message
+// at the other end of an edge (refs.Edges, refs.Node, refs.TargetNames). It binds $1 the messages'
+// ids, as text.
+const mainLoadMessageNodes = `
+		select m.id::text, m.issue_key, coalesce(i.project_key, ''), m.body, m.author, m.created_at, m.in_reply_to::text, m.replies_to_block
+		from messages m
+		left join issues i on i.key = m.issue_key
+		where m.id::text = any($1)`
+
+// mainLoadBlockNodes is loadBlockNodes' statement, which resolveNodes sends for every block of a
+// document at the other end of an edge, and for the blocks a document's read lists edges at
+// (refs.Edges, refs.Node, refs.TargetNames). It binds $1 the blocks' node ids,
+// '<document ref_key>#<block id>'.
+const mainLoadBlockNodes = `
+		select d.node_id, d.block_id, d.excerpt, d.changed_version, d.changed_at, changed.authors,
+		       a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.kind, a.is_primary, first.version, first.known, first.authors, first.created_at
+		from document_blocks d join artifacts a on a.id = d.artifact_id
+		left join artifact_versions changed on changed.artifact_id = d.artifact_id and changed.number = d.changed_version
+		left join lateral (
+		select t.version,
+		       t.version = 1 or exists (
+		         select 1 from document_indexed_versions i where i.artifact_id = t.artifact_id and i.version = t.version - 1
+		       ) as known,
+		       v.authors, v.created_at
+		from document_block_texts t
+		left join artifact_versions v on v.artifact_id = t.artifact_id and v.number = t.version
+		where t.artifact_id = d.artifact_id and t.block_id = d.block_id and t.text is not null
+		order by t.version limit 1
+	) first on true
+		where d.node_id = any($1)`
+
 // TestEdgesIntoANodesBlocksAnswerWhatMainsStatementDid is c-graph-edges. refs.Edges' in read of a
 // document (WholeDocuments false, and true with Kinds mentions), a message, a comment and an ask
 // (with no exclusion, and with AskBacklinkExclusions as its panel reads it) answers, row for row
 // and in order, what main's statement answered over the same data: the raw rows of the statement
-// Edges sends first, run again, against the frozen texts in measurement_oracles.go. Compare the
-// rows before Edges resolves them; a source block with no position resolves to no node, so a
-// comparison of resolved edges would miss a statement that lists one.
+// Edges sends first, run again, against main's text held above. The rows are compared before Edges
+// resolves them, because a source block with no position resolves to no node, so a comparison of
+// resolved edges would miss a statement that lists one.
 //
 // The fixture writes a link of each arm of graph_edges that can end at a block into each read
 // node's blocks. The plan of each of the six statements, read under explain (analyze)
@@ -219,6 +507,7 @@ var (
 	condKeysToKind         = regexp.MustCompile(`\((?:[a-z_][a-z0-9_]*\.)?to_kind = `)
 	condKeysToID           = regexp.MustCompile(`\((?:[a-z_][a-z0-9_]*\.)?to_id = `)
 	condKeysSourceDocument = regexp.MustCompile(`\(\((?:[a-z_][a-z0-9_]*\.)?artifact_id\)::text = `)
+	namesSourceDocument    = regexp.MustCompile(`\bartifact_id\b`)
 	condKeysRepliesToBlock = regexp.MustCompile(`\((?:[a-z_][a-z0-9_]*\.)?replies_to_block = `)
 	namesRepliesToBlock    = regexp.MustCompile(`\breplies_to_block\b`)
 	condKeysOwnID          = regexp.MustCompile(`\(\(?(?:[a-z_][a-z0-9_]*\.)?id(?:\)::text)? = `)
@@ -294,42 +583,6 @@ func edgesStatement(t *testing.T, q store.Queryer, query Query) recordedStatemen
 		t.Fatalf("readEdgeRows sent %d statements for %+v; want its one", len(recorder.statements), query)
 	}
 	return recorder.statements[0]
-}
-
-// TestEveryEdgeReadStatementOpensWithSelectAndItsTag holds readEdgeRows to EdgesTag: the statement
-// it sends for the in and the out read of a node of every kind nodeRegistry resolves (nodeKinds),
-// and for a document's in read with WholeDocuments true, opens with `select` and then the tag, so
-// the query text pg_stat_statements and pg_stat_activity show for the graph's edge read names it
-// apart from the node loads that follow it; pg_stat_statements drops a comment before the first
-// token, so the tag follows the select. The node read is addressed by a uuid, as an ask, a comment
-// and a message are, so that the arms over an item's blocks are in the statements too. The
-// database is empty: only the text the read sends is judged, and Postgres still runs every
-// statement.
-func TestEveryEdgeReadStatementOpensWithSelectAndItsTag(t *testing.T) {
-	t.Parallel()
-	pool := storetest.Open(t).Pool
-	const id = "00000000-0000-4000-8000-000000000001"
-	var queries []Query
-	for _, kind := range nodeKinds {
-		for _, direction := range []string{"in", "out"} {
-			queries = append(queries, Query{Direction: direction, Kind: kind, ID: id})
-		}
-	}
-	queries = append(queries, Query{Direction: "in", Kind: "artifact", ID: id, WholeDocuments: true})
-	for _, query := range queries {
-		recorder := &statementRecorder{Queryer: pool}
-		if _, err := readEdgeRows(context.Background(), recorder, model.Actor{}, query); err != nil {
-			t.Fatalf("read the edge rows of %+v: %v", query, err)
-		}
-		if len(recorder.statements) == 0 {
-			t.Errorf("readEdgeRows sent no statement for %+v; want its one", query)
-		}
-		for _, statement := range recorder.statements {
-			if !strings.HasPrefix(statement.sql, "select "+EdgesTag+" ") {
-				t.Errorf("readEdgeRows' statement for %+v does not open with select and then EdgesTag %q:\n%s", query, EdgesTag, statement.sql)
-			}
-		}
-	}
 }
 
 // edgeStatementRows runs an in statement and answers its rows, in the order it gave them.

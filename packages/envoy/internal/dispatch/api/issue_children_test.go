@@ -15,6 +15,33 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
+// mainIssueChildrenQuery is the children statement main runs, held here letter for letter as
+// the oracle of the comparison below. It is a copy of the text this change replaced, not text
+// built from the package's own constant: a statement built from that would move with it, and
+// the two sides would agree however the rollup changed. parentDepthCap is written as the 32
+// main spliced into it for the same reason.
+const mainIssueChildrenQuery = `
+		with recursive subtree as (
+			select key as root, key, 1 as depth from issues where parent_key = $1
+			union
+			select s.root, i.key, s.depth + 1
+			from issues i join subtree s on i.parent_key = s.key
+			where s.depth < 32
+		), rollup as (
+			select s.root,
+			       count(distinct s.key) as total,
+			       count(distinct s.key) filter (where i.status = 'done') as done,
+			       max(i.updated_at) as active_at
+			from subtree s join issues i on i.key = s.key
+			group by s.root
+		)
+		select c.key, c.title, c.status, r.done, r.total, r.active_at,
+		       coalesce((select json_agg(json_build_object('url', l.url, 'kind', l.kind) order by l.url)
+		                 from issue_external_links l where l.issue_key = c.key), '[]')
+		from issues c join rollup r on r.root = c.key
+		where c.parent_key = $1 order by c.key
+	`
+
 // issueChildrenFixture is a root with two children, one of which carries a subtree three levels
 // deep holding a done issue and an issue with external links: the rollup counts, the newest
 // updated_at and the links are each decided by a different row, so a wrong rollup shows. One

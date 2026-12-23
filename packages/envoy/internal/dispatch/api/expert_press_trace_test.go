@@ -2,20 +2,27 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -25,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestExpertPressStatementCounts(t *testing.T) {
@@ -83,6 +91,10 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// same viewer, so it adds no statement here, where no project is private and that viewer sees
 	// every row; where one is, it reads whether the caller sees the ask or the issue too
 	// (seenAskStatement, seenIssueStatement).
+	// The Send commits its attempt and its delivery intent and sends nothing itself: after its
+	// commit it reads its attempt once the outbox's relay has settled it (the rig's
+	// afterDeliveryCommit), then the receipt that settle appended (awaitRelayOutcome, relayReceipts),
+	// and the listener's send and its settle are the relay's, on no request (dispatch://INFRA-7343).
 	// The change of the block's answer rewrites the answer's part, a block the ask's index held, so
 	// its batch ends with the mark of the replies naming that part (refs.ItemIndexing.Queue, one
 	// statement in the batch's last round trip); the first answer only adds the part, which no
@@ -94,7 +106,7 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		expertPressKeptComments:      9,
 		"cookie-post-answer":         36,
 		"cookie-post-comment":        35,
-		expertPressSendName:          37,
+		expertPressSendName:          26,
 		expertPressBlockAnswer:       50,
 		expertPressBlockAnswerChange: 56,
 		expertPressAskReply:          37,
@@ -121,7 +133,7 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		expertPressKeptComments:      9,
 		"cookie-post-answer":         12,
 		"cookie-post-comment":        11,
-		expertPressSendName:          22,
+		expertPressSendName:          12,
 		expertPressBlockAnswer:       17,
 		expertPressBlockAnswerChange: 21,
 		expertPressAskReply:          12,
@@ -241,12 +253,48 @@ func (c *statementCounter) sentAs(sql string) []sentStatement {
 }
 
 const (
+	expertPressSendName        = "cookie-keyed-send"
+	expertPressCommentsTree    = "0.body_tree"
 	expertPressColdComments    = "cookie-get-comments-cold"
 	expertPressKeptComments    = "cookie-get-comments-kept"
 	expertPressSession         = "s1"
 	expertPressStoredComment   = "A **stored** comment for the expert press trace."
 	expertPressBaselineComment = expertPressStoredComment + " (1)"
+	expertPressNewComment      = "A **new** comment for the expert press trace."
+	expertPressSendBody        = "Please check the sample."
 )
+
+type expertPressCase struct {
+	name, method, path string
+	body               any
+	status             int
+	bearer             bool
+	treePath           string
+	// withoutTrees sends a cookie request without Dispatch-Trees; importFirst holds the Inbox
+	// read's ask statement until its importer holds a connection (inbox.WithImportFirst), so the
+	// read takes its import shape whichever half would end first.
+	withoutTrees, importFirst bool
+}
+
+func expertPressCases(issueKey, askID, option string) (reads, writes []expertPressCase) {
+	askPath := "/api/v1/asks/" + askID
+	commentsPath := "/api/v1/issues/" + issueKey + "/comments"
+	answer := map[string]any{"text": "Proceed with the sample."}
+	if option != "" {
+		answer["selected"] = []string{option}
+	}
+	reads = []expertPressCase{
+		{name: "cookie-get-ask", method: http.MethodGet, path: askPath, status: http.StatusOK, treePath: "ask.question_tree"},
+		{name: "bearer-get-ask", method: http.MethodGet, path: askPath, status: http.StatusOK, bearer: true, treePath: "ask.question_tree"},
+		{name: "cookie-get-comments", method: http.MethodGet, path: commentsPath, status: http.StatusOK, treePath: expertPressCommentsTree},
+	}
+	writes = []expertPressCase{
+		{name: "cookie-post-answer", method: http.MethodPost, path: askPath + "/answer", status: http.StatusOK, body: answer},
+		{name: "cookie-post-comment", method: http.MethodPost, path: commentsPath, status: http.StatusCreated,
+			body: map[string]string{"body": expertPressNewComment}},
+	}
+	return reads, writes
+}
 
 func seedSmallExpertPress(t *testing.T, rig *expertPressRig, commentBody string) (issueKey, askID string) {
 	t.Helper()
@@ -389,12 +437,13 @@ func (rig *expertPressRig) settle(t *testing.T, artifactID string) {
 }
 
 type expertPressRig struct {
-	database  *store.Store
-	handler   http.Handler
-	documents *docs.Service
-	cookie    *http.Cookie
-	sends     *broadcastListener
-	sendTrace expertPressRequestTrace // One Send per rig, the only listener request we time.
+	database    *store.Store
+	handler     http.Handler
+	documents   *docs.Service
+	cookie      *http.Cookie
+	sends       *broadcastListener
+	sendTrace   expertPressRequestTrace // One Send per rig, the only listener request we time.
+	responseDir string
 
 	// Only set for TestExpertPressStatementCounts.
 	wantStatements map[string]int
@@ -420,15 +469,37 @@ func newExpertPressRig(t *testing.T, database *store.Store, sessionsJSON string)
 	}
 	// The settle delay is past every -timeout this package runs under (xidFixtureSettlesNothing),
 	// so no settlement runs on its own timer during a test and the quiet wait counts none armed;
-	// a test settles a document when it needs it settled (settle).
+	// a test settles a document when it needs it settled (settle). The relay runs beside the
+	// server: the baseline's answers carry each press's side question as the relay sent it.
 	var deps Deps
-	rig.handler, _, deps = newTestServer(t, testServerOptions{
+	var served *server
+	rig.handler, _, deps, served = newRegisteredTestServer(t, testServerOptions{
 		store:    database,
 		tracer:   tracer,
 		identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
 		envoyURL: listener.URL,
 		settle:   xidFixtureSettlesNothing,
+		relay:    true,
 	})
+	// A Send commits its delivery intent and sends nothing itself; its request then reads its
+	// attempt until the outbox's relay beside the server has settled it (awaitRelayOutcome): once
+	// where the relay settled first, twice where it settled while the request waited. The rig holds
+	// each such request between its commit and its wait until the relay has settled the attempt,
+	// read on a context no trace counts, so the request reads it once, settled, on every run.
+	served.afterDeliveryCommit = func(_ context.Context, write deliveryWrite) {
+		if write.PostKind != model.IntentPostMessage {
+			return
+		}
+		testwait.Until(t, "the relay to settle the send's attempt", func() (string, bool) {
+			var state string
+			if err := database.Pool.QueryRow(t.Context(), `
+				select state from message_deliveries where message_id = $1 order by attempt desc limit 1
+			`, write.PostID).Scan(&state); err != nil {
+				t.Fatalf("read the send's attempt: %v", err)
+			}
+			return state, state != model.DeliveryStatePending
+		})
+	}
 	var ok bool
 	if rig.documents, ok = deps.Docs.(*docs.Service); !ok {
 		t.Fatalf("the test server's document service is a %T, want *docs.Service", deps.Docs)
@@ -488,9 +559,16 @@ func (rig *expertPressRig) traced(t *testing.T, tc expertPressCase) (*httptest.R
 	rig.handler.ServeHTTP(response, request)
 	elapsed := time.Since(started)
 	statements, roundTrips := trace.statementCounter.mark(), trace.roundTrips()
-	trace.log(t.Logf, request, response, started, elapsed, statements, roundTrips, observeListener)
+	trace.log(t, request, response, started, elapsed, statements, roundTrips, observeListener)
 
 	body := response.Body.Bytes()
+	if rig.responseDir != "" {
+		path := filepath.Join(rig.responseDir, tc.name+".json")
+		if err := os.WriteFile(path, body, 0o600); err != nil {
+			t.Fatalf("save response bytes: %v", err)
+		}
+		t.Logf("raw_response=%s", path)
+	}
 	if response.Code != tc.status {
 		snippet := body[:min(512, len(body))]
 		t.Fatalf("status=%d, want %d; first %d response bytes: %q", response.Code, tc.status, len(snippet), snippet)
@@ -556,4 +634,233 @@ func decodeExpertPressBody[T any](t *testing.T, response *httptest.ResponseRecor
 		t.Fatalf("decode response: %v", err)
 	}
 	return value
+}
+
+type expertPressTraceKey struct{}
+
+type expertPressSpanKind string
+
+const (
+	expertPressQuery             expertPressSpanKind = "db_query"
+	expertPressBatch             expertPressSpanKind = "db_batch"
+	expertPressAcquire           expertPressSpanKind = "db_pool_acquire"
+	expertPressListenerFirstByte expertPressSpanKind = "fake_listener_client_to_first_byte"
+)
+
+type expertPressEvent struct {
+	kind    expertPressSpanKind
+	sql     string
+	start   time.Time
+	elapsed time.Duration
+	pid     uint32
+	failed  bool
+}
+
+type expertPressRequestTrace struct {
+	statementCounter
+	mu           sync.Mutex
+	events       []expertPressEvent
+	listenerFrom time.Time
+	listenerName string
+}
+
+// The tracer shares no state between requests or pools. The marker selects the measured
+// requests. The access-log timing marker excludes work detached via detachedFrom,
+// even when a background write starts before ServeHTTP returns.
+type expertPressTracer struct{}
+
+func expertPressTraceOf(ctx context.Context) *expertPressRequestTrace {
+	trace, _ := ctx.Value(expertPressTraceKey{}).(*expertPressRequestTrace)
+	if trace == nil || accesslog.TimingOf(ctx) == nil {
+		return nil
+	}
+	return trace
+}
+
+type expertPressSpan struct {
+	trace *expertPressRequestTrace
+	start time.Time
+	sql   string
+}
+
+func (expertPressTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if trace := expertPressTraceOf(ctx); trace != nil {
+		span := expertPressSpan{trace: trace, start: time.Now(), sql: data.SQL}
+		ctx = trace.statementCounter.TraceQueryStart(ctx, conn, data)
+		return context.WithValue(ctx, expertPressQuery, span)
+	}
+	return ctx
+}
+
+func (expertPressTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	if span, ok := ctx.Value(expertPressQuery).(expertPressSpan); ok {
+		span.trace.statementCounter.TraceQueryEnd(ctx, conn, data)
+		span.record(expertPressQuery, span.sql, conn, data.Err)
+	}
+}
+
+func (expertPressTracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if trace := expertPressTraceOf(ctx); trace != nil {
+		span := expertPressSpan{trace: trace, start: time.Now()}
+		ctx = trace.statementCounter.TraceBatchStart(ctx, conn, data)
+		return context.WithValue(ctx, expertPressBatch, span)
+	}
+	return ctx
+}
+
+func (expertPressTracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	if span, ok := ctx.Value(expertPressBatch).(expertPressSpan); ok {
+		span.trace.statementCounter.TraceBatchQuery(ctx, conn, data)
+		// pgx consumes the results in order. This is cumulative from batch start,
+		// including any earlier results and client work, not a server time per query.
+		span.record("db_batch_statement_cumulative", data.SQL, conn, data.Err)
+	}
+}
+
+func (expertPressTracer) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchEndData) {
+	if span, ok := ctx.Value(expertPressBatch).(expertPressSpan); ok {
+		span.trace.statementCounter.TraceBatchEnd(ctx, conn, data)
+		span.record(expertPressBatch, "", conn, data.Err)
+	}
+}
+
+func (expertPressTracer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
+	if trace := expertPressTraceOf(ctx); trace != nil {
+		return context.WithValue(ctx, expertPressAcquire, expertPressSpan{trace: trace, start: time.Now()})
+	}
+	return ctx
+}
+
+func (expertPressTracer) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool, data pgxpool.TraceAcquireEndData) {
+	if span, ok := ctx.Value(expertPressAcquire).(expertPressSpan); ok {
+		span.record(expertPressAcquire, "", data.Conn, data.Err)
+	}
+}
+
+func (span expertPressSpan) record(kind expertPressSpanKind, sql string, conn *pgx.Conn, err error) {
+	elapsed := time.Since(span.start)
+	var pid uint32
+	if conn != nil {
+		pid = conn.PgConn().PID()
+	}
+	span.trace.mu.Lock()
+	defer span.trace.mu.Unlock()
+	span.trace.events = append(span.trace.events, expertPressEvent{
+		kind: kind, sql: sql, start: span.start, elapsed: elapsed, pid: pid, failed: err != nil,
+	})
+}
+
+// The direct Send's listener calls are sequential. These hooks measure the real
+// client's time to first byte, including connection acquisition, against a local
+// fake. They measure neither fake service alone nor a production delivery receipt.
+func (trace *expertPressRequestTrace) listenerRequestStarted(_ string) {
+	trace.mu.Lock()
+	defer trace.mu.Unlock()
+	trace.listenerFrom = time.Now()
+	trace.listenerName = ""
+}
+
+// The fixture receives each request after GetConn and before the first byte. The
+// intercept only names the call; the existing fake serves it.
+func (trace *expertPressRequestTrace) listenerRequestReceived(_ http.ResponseWriter, r *http.Request) bool {
+	trace.mu.Lock()
+	defer trace.mu.Unlock()
+	if !trace.listenerFrom.IsZero() {
+		trace.listenerName = r.Method + " " + r.URL.Path
+	}
+	return false
+}
+
+func (trace *expertPressRequestTrace) listenerFirstByte() {
+	now := time.Now()
+	trace.mu.Lock()
+	defer trace.mu.Unlock()
+	if start := trace.listenerFrom; !start.IsZero() {
+		trace.events = append(trace.events, expertPressEvent{
+			kind: expertPressListenerFirstByte, sql: trace.listenerName, start: start, elapsed: now.Sub(start),
+		})
+		trace.listenerFrom = time.Time{}
+	}
+}
+
+// roundTrips is how many round trips the request's statements took: one for each query the
+// tracer saw end, begin and commit among them, and one for each batch, whatever the batch held.
+func (trace *expertPressRequestTrace) roundTrips() int {
+	trace.mu.Lock()
+	defer trace.mu.Unlock()
+	trips := 0
+	for _, event := range trace.events {
+		if event.kind == expertPressQuery || event.kind == expertPressBatch {
+			trips++
+		}
+	}
+	return trips
+}
+
+func (trace *expertPressRequestTrace) log(t *testing.T, request *http.Request, response *httptest.ResponseRecorder, started time.Time, elapsed time.Duration, statements, roundTrips int, observeListener bool) {
+	t.Helper()
+	trace.mu.Lock()
+	defer trace.mu.Unlock()
+	var dbElapsed, acquireElapsed time.Duration
+	for _, event := range trace.events {
+		switch event.kind {
+		case expertPressQuery, expertPressBatch:
+			dbElapsed += event.elapsed
+		case expertPressAcquire:
+			acquireElapsed += event.elapsed
+		}
+	}
+	// These are sums of client-side spans, which can overlap. Count a batch's span
+	// once in the sum. Query spans include consumption of rows, not just server work.
+	t.Logf("%s %s status=%d bytes=%d sha256=%x handler_started_utc=%s handler_elapsed=%s statements=%d round_trips=%d db_client_elapsed_sum=%s db_pool_acquire_elapsed_sum=%s",
+		request.Method, request.URL.Path, response.Code, response.Body.Len(), sha256.Sum256(response.Body.Bytes()),
+		started.UTC().Format(time.RFC3339Nano), elapsed, statements, roundTrips, dbElapsed, acquireElapsed)
+	for _, event := range trace.events {
+		offset := event.start.Sub(started)
+		switch {
+		case event.kind == expertPressListenerFirstByte:
+			t.Logf("%s offset=%s elapsed=%s request=%q", event.kind, offset, event.elapsed, event.sql)
+		case event.sql != "":
+			t.Logf("%s offset=%s elapsed=%s failed=%t backend_pid=%d sql=%q", event.kind, offset, event.elapsed, event.failed,
+				event.pid, strings.Join(strings.Fields(event.sql), " "))
+		default:
+			t.Logf("%s offset=%s elapsed=%s failed=%t backend_pid=%d", event.kind, offset, event.elapsed, event.failed, event.pid)
+		}
+	}
+	if observeListener {
+		trace.logFirstAttempt(t, started)
+	}
+}
+
+// Bound the first attempt on the baseline path from the pending route lookup to
+// completion of the settlement COMMIT on the UPDATE's connection. This includes
+// both listener calls, Dispatch work and database waits, not receipt by an agent.
+// A path with different SQL markers should not manufacture the same measurement.
+func (trace *expertPressRequestTrace) logFirstAttempt(t *testing.T, started time.Time) {
+	t.Helper()
+	var from time.Time
+	var settlePID uint32
+	var sawSend bool
+	for _, event := range trace.events {
+		if event.failed {
+			continue
+		}
+		if event.kind == expertPressListenerFirstByte && event.sql == "POST /v1/messages/send" {
+			sawSend = true
+		}
+		if event.kind != expertPressQuery {
+			continue
+		}
+		switch sql := strings.TrimSpace(event.sql); {
+		case from.IsZero() && strings.HasPrefix(sql, "select session_id from message_deliveries"):
+			from = event.start
+		case sawSend && strings.HasPrefix(sql, "update message_deliveries set envelope_id"):
+			settlePID = event.pid
+		case !from.IsZero() && settlePID != 0 && event.pid == settlePID && sql == "commit":
+			t.Logf("first_attempt_client_bounds offset=%s elapsed=%s start=pending_route_lookup_start end=settle_commit_end settle_backend_pid=%d",
+				from.Sub(started), event.start.Add(event.elapsed).Sub(from), settlePID)
+			return
+		}
+	}
+	t.Log("first_attempt_client_bounds unavailable: pending route lookup, fake send POST or settlement commit marker not found")
 }

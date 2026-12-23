@@ -11,6 +11,18 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
+// mainAgentLastActivityQuery is the statement main runs for the agents list's last activity,
+// held here letter for letter as the oracle of the comparison below. It is a copy of the text
+// this change replaced, not text built from the package's own constant: a statement built from
+// that would move with it, and the two sides would agree however the read changed.
+const mainAgentLastActivityQuery = `
+		select actor->>'id', max(created_at)
+		from events
+		where actor->>'kind' = 'session'
+			and actor->>'id' = any($1::text[])
+		group by actor->>'id'
+	`
+
 // agentActivitySessions are the sessions the fixture below is read for: one with several
 // events, one with a single event, one whose only events are not its own, and one the events
 // table has never heard of. The last two are what the comparison rests on, because `cross join

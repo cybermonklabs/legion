@@ -19,6 +19,30 @@ import (
 // function sent it, text and arguments (statementRecorder), over a fixture written in bulk so the
 // planner plans it from real sizes (loadFixture), and by the plan it ran under (explainAnalyzed).
 
+// recordedStatement is one statement a statementRecorder passed on, its text and the arguments
+// it bound, as the caller sent them.
+type recordedStatement struct {
+	sql  string
+	args []any
+}
+
+// statementRecorder forwards each statement and records it in order, so a test can run the
+// function's own statement again for its rows or its plan.
+type statementRecorder struct {
+	store.Queryer
+	statements []recordedStatement
+}
+
+func (r *statementRecorder) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	r.statements = append(r.statements, recordedStatement{sql: sql, args: args})
+	return r.Queryer.Query(ctx, sql, args...)
+}
+
+func (r *statementRecorder) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	r.statements = append(r.statements, recordedStatement{sql: sql, args: args})
+	return r.Queryer.QueryRow(ctx, sql, args...)
+}
+
 // copyText writes rows into columns of table in one COPY of the text format, on tx's connection,
 // and fails the test unless every row landed. The text format takes each value as its column's
 // type reads its text, so a uuid, a jsonb document, an array or a time is written the way SQL
@@ -93,7 +117,7 @@ type copyTable struct {
 // tables, copies each table's rows (copyText) in the order of tables, each after every table its
 // foreign keys name, turns the triggers on again and commits, then analyzes every table of
 // tables, so the planner plans from the tables' real sizes. The triggers are on again before the
-// commit, so no other session sees them off, as measuredata/coverage_corpus.sql of embedqueue loads
+// commit, so no other session sees them off, as testdata/coverage_corpus.sql of embedqueue loads
 // its corpus; one test login owns every table, so it may turn them off. They write the search
 // vectors, the owed queues, the user threads, the watermarks and the embeddings, which no read
 // of these tests reads, and they were most of a load's time. artifacts_ref_key is one of them, so

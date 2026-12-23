@@ -17,6 +17,157 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// The laterals and resolution rules below freeze main's SQL rather than reading the package's
+// constants: building the oracle from those would make both sides agree however the rule changed.
+// The listing projection independently includes the creator, the creation time, the closing
+// time and the delivery-rank revision (0 for an issue with no revision row) now required by the
+// summary contract; the inherited joins, filters and ordering stay unchanged.
+// parentDepthCap is written as the 32 main spliced into them for the same reason.
+const mainIssueComponentsLateral = `
+	left join lateral (
+		with recursive chain as (
+			select i.key as key, i.parent_key, 0 as depth
+			union
+			select p.key, p.parent_key, c.depth + 1
+			from issues p join chain c on p.key = c.parent_key
+			where c.depth < 32
+		), owner as (
+			select c.key, ic.mode, ic.reason
+			from chain c join issue_components ic on ic.issue_key = c.key
+			order by c.depth limit 1
+		)
+		select o.key as owner_key, o.mode, o.reason,
+		       coalesce((select array_agg(m.component_id order by m.component_id)
+		                 from issue_component_members m
+		                 join components x on x.project_key = m.project_key and x.id = m.component_id
+		                 where m.issue_key = o.key), '{}'::text[]) as ids,
+		       coalesce((select array_agg(m.component_id order by m.component_id)
+		                 from issue_component_members m
+		                 where m.issue_key = o.key
+		                   and not exists (select 1 from components x where x.project_key = m.project_key and x.id = m.component_id)), '{}'::text[]) as unknown
+		from owner o
+	) comp on true`
+
+// mainIssueRepoLateral is main's repository lateral, except for the one read that migration
+// 20261119000230 moved: where main read the project's default from the repository mapping's row
+// marked is_default, this copy reads it from projects.default_repo. So the comparison proves that
+// each read resolves an issue's repository as main's lateral does, and that an issue whose chain
+// names no repository resolves to its project's default_repo.
+const mainIssueRepoLateral = `
+	left join lateral (
+		with recursive chain as (
+			select i.parent_key, i.repo, 0 as depth
+			union all
+			select p.parent_key, p.repo, c.depth + 1
+			from issues p join chain c on p.key = c.parent_key
+			where c.repo is null and c.depth < 32
+		)
+		select
+			coalesce(
+				(select c.repo from chain c where c.repo is not null order by c.depth limit 1),
+				(select d.default_repo from projects d where d.key = i.project_key)
+			) as resolved,
+			exists (
+				select 1 from chain c
+				where c.depth = 32 and c.repo is null and c.parent_key is not null
+			) as too_deep
+	) repo on true`
+
+const mainIssueProgressLateral = `
+	left join lateral (
+		select count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
+		from issues c where c.parent_key = i.key
+	) progress on true`
+
+// mainIssueStatusCase is the order main's statements wrote, from model.IssueStatuses as it stood.
+const mainIssueStatusCase = `case i.status
+		when 'triage' then 1
+		when 'icebox' then 2
+		when 'backlog' then 3
+		when 'todo' then 4
+		when 'in_progress' then 5
+		when 'testing' then 6
+		when 'needs_review' then 7
+		when 'retro' then 8
+		when 'done' then 9
+		end`
+
+const mainIssueSummaryHead = `
+	select i.key, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,
+	       coalesce((select array_agg(l.target_key order by l.target_key) from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by'), '{}'),
+	       i.assignee, i.route, i.updated_at, i.last_seq,
+	       coalesce((select r.revision from delivery_rank_issue_revisions r where r.issue_key = i.key), 0),
+	       i.created_by, i.created_at,
+	       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and a.is_primary), ''),
+	       i.claimed_by, i.claimed_at,
+	       count(a.id) filter (where i.closed_at is null),
+	       i.tasks_done, i.tasks_total, progress.children_done, progress.children_total,
+	       comp.owner_key, comp.mode, comp.reason, comp.ids, comp.unknown,
+	       i.repo, repo.resolved, repo.too_deep, to_char(i.due_date, 'YYYY-MM-DD'), i.closed_at
+	from issues i`
+
+const mainIssueSummaryTail = `
+	left join asks a on a.issue_key = i.key and a.state = 'open'
+	` + mainIssueProgressLateral + `
+	` + mainIssueComponentsLateral + `
+	` + mainIssueRepoLateral + `
+	where ($1 = '' or i.project_key = $1)
+	  and ($2 = '' or i.status = $2)
+	  and ($3 = '' or i.parent_key = $3)
+	  and ($4::timestamptz is null or i.updated_at >= $4)
+	  and ($5::text[] = '{}' or (select array_agg(lower(label)) from unnest(i.labels) as label) @> $5)
+	  and (not $6::boolean or i.closed_at is null)
+	  and ((cardinality($7::smallint[]) = 0 and not $8::boolean)
+	       or i.priority = any($7::smallint[])
+	       or ($8::boolean and i.priority is null))
+	group by i.key, progress.children_done, progress.children_total, comp.owner_key, comp.mode, comp.reason, comp.ids, comp.unknown, repo.resolved, repo.too_deep
+	order by ` + mainIssueStatusCase + `, i.rank asc, i.created_at asc, i.key asc
+`
+
+const (
+	mainListIssuesQuery       = mainIssueSummaryHead + mainIssueSummaryTail
+	mainListPinnedIssuesQuery = mainIssueSummaryHead + `
+	join user_issue_state s on s.issue_key = i.key and s.login = $9 and s.pinned` + mainIssueSummaryTail
+)
+
+// mainIssueReadFacts, mainTreeIssueFacts and mainDeliveryIssueFacts are what main's laterals
+// answered at the three reads that splice them beside the listing: the issue read, the
+// architecture tree and the delivery timeline's issue facts. Each selects the key and the
+// resolved columns alone, which is the whole of what this change moved at those reads; the rest
+// of each statement is untouched text, and its route's own tests cover it.
+const (
+	mainIssueReadFacts = `
+		select i.key, comp.owner_key, comp.mode, comp.reason, comp.ids, comp.unknown,
+		       i.repo, repo.resolved, repo.too_deep,
+		       i.tasks_done, i.tasks_total, progress.children_done, progress.children_total
+		from issues i` + mainIssueProgressLateral + mainIssueComponentsLateral + mainIssueRepoLateral + `
+		where i.key = $1`
+	mainTreeIssueFacts = `
+		select i.key, comp.owner_key, comp.mode, comp.reason, comp.ids, comp.unknown
+		from issues i` + mainIssueComponentsLateral + `
+		where i.project_key = $1
+		order by ` + mainIssueStatusCase + `, i.rank asc, i.created_at asc`
+	mainDeliveryIssueFacts = `
+		select i.key, coalesce(comp.ids, '{}'::text[])
+		from issues i` + mainIssueComponentsLateral + `
+		where i.key = any($1)`
+)
+
+// mainProjectList is the project list main ran: one subquery for each project row.
+const mainProjectList = `
+		select p.key, p.name, (
+			select count(*)
+			from asks a
+			left join issues i on i.key = a.issue_key
+			left join artifacts ar on ar.id = a.artifact_id
+			where a.state = 'open'
+			  and coalesce(i.project_key, ar.project_key) = p.key
+			  and (i.key is null or i.closed_at is null)
+		), p.created_at
+		from projects p
+		order by p.key
+	`
+
 // The listing's four statements answer, row for row, what main's one statement answered over the
 // same rows: the unpaged read whole, and the paged read the slice of it the caller asked for,
 // with the count beside it. The paged read carries two columns of its own ahead of the issue's,

@@ -1,34 +1,4 @@
 #!/usr/bin/env bash
-# Copies one project's history from a Dispatch server into a JSONL file for the corpus-measure
-# command near-copy-replay. The command walks the project forward in time, applies every title,
-# spec, status and parent change up to each create, and runs the real gate for that create
-# against the project as it stood then.
-#
-# This export has different records from related-recall.sh. Give each command the file its
-# export script produced.
-#
-# Per issue of the project the file carries its key, its creation time, its primary document's
-# id, and the four histories the replay applies:
-#
-#   status_history   from issue.created (the status it was filed in), issue.closed, and every
-#                    issue.updated whose `changed` holds `status`
-#   parent_history   from issue.created and every issue.updated whose `changed` holds `parent`
-#   title_history    from issue.created and every issue.updated that changed the title
-#   ancestors        the `ancestors` of the issue.created payload, which events written before
-#                    that field existed do not carry; for those the parent chain as it stands now
-#                    is read from the issue rows instead
-#
-# and the spec versions a replay needs: version 1 of every issue (the text a create was filed
-# with, which is what a query replays), the latest version created at or before the window's
-# start, and every version created inside the window. A candidate's text at a create is the
-# latest of those at or before it.
-#
-# The queries are every create inside the window, and each pair named with --pair, whose query
-# issue is replayed whatever its creation time: the four pairs INFRA-1160's Verification document
-# names were filed before the window.
-#
-# The file is production data: it is written with mode 600, and nothing from it is committed.
-# Only GET requests are made, one at a time. stdout gets counts only.
 set -euo pipefail
 
 usage() {
@@ -82,10 +52,6 @@ readonly scripts_dir
 # shellcheck source-path=SCRIPTDIR source=lib/dispatch-export.sh
 . "${scripts_dir}/lib/dispatch-export.sh"
 
-# dispatch_export_open checks DISPATCH_URL, DISPATCH_TOKEN_FILE, curl and jq, sets base and
-# workdir, takes the EXIT trap that removes workdir, and writes the token header curl reads.
-# get, uri, times, list_issue_keys, list_events and markdown come from the same file: this
-# export and related-recall.sh read a Dispatch project the same way, from one copy of it.
 dispatch_export_open near-copy-replay
 readonly base workdir
 mkdir "$workdir/issues" "$workdir/events"
@@ -95,13 +61,9 @@ window_from="$(pad "$from")"
 window_to="$(pad "$to")"
 readonly window_from window_to
 
-# Every issue of the project, all statuses.
 list_issue_keys "$project" "$workdir/keys"
 readonly issues_read="$(wc -l <"$workdir/keys")"
 
-# One file per issue: the fields the replay needs, with its primary document's versions (number
-# and time only). is_primary is not set on every artifact row, so the primary document is the one
-# primary_artifact_id names.
 # shellcheck disable=SC2016 # $id is jq's variable, not a shell expansion
 readonly issue_summary="$times"'{key, title, created_at: (.created_at | t), status, parent,
   spec_artifact: .primary_artifact_id,
@@ -116,13 +78,6 @@ while read -r key; do
   fi
 done <"$workdir/keys"
 
-# histories reads an issue's four histories from its events. Each history is the value at each
-# point it changed, oldest first, and the first entry is the issue as it was created, so a replay
-# that takes the last entry at or before a time always finds one.
-#
-# `changed` names the fields an issue.updated wrote; an event written before that field existed
-# carries none, so such an event is read as a change of every field it can carry, which only adds
-# an entry with the value already in force.
 # shellcheck disable=SC2016 # the $ names below are jq's variables
 readonly histories="$times"'
 def changes($field): [.[]
@@ -140,8 +95,6 @@ def changes($field): [.[]
   ancestors: ([.[] | select(.type == "issue.created") | .payload.ancestors] | first)
 }'
 
-# The ancestors an issue.created written before that field existed does not carry: the parent
-# chain as the issue rows stand now, parent first.
 ancestors_now() {
   local key="$1" chain=() parent depth=0
   while ((depth < 32)); do
@@ -173,7 +126,6 @@ while read -r key; do
   fi
 done <"$workdir/keys"
 
-# The queries: every create inside the window, and every --pair's query whatever its time.
 printf '%s\n' "${pairs[@]+"${pairs[@]}"}" | sed '/^$/d' | jq -Rsc 'split("\n") | map(select(. != "")
   | split("=") | {record: "pair", query: .[0], target: .[1]})' >"$workdir/pairs.json"
 : >"$workdir/queries"
@@ -185,9 +137,6 @@ jq -r '.[] | .query' "$workdir/pairs.json" >>"$workdir/queries"
 sort -u "$workdir/queries" -o "$workdir/queries"
 readonly query_count="$(wc -l <"$workdir/queries")"
 
-# The versions each issue needs: version 1 (the text it was filed with, which a query replays and
-# which is also a candidate's text until its first edit), the latest created at or before the
-# window's start, and every version created inside the window.
 : >"$workdir/output.jsonl"
 version_count=0
 while read -r key; do

@@ -46,6 +46,12 @@ func fillTextVersions(t *testing.T, database *store.Store) {
 	}
 }
 
+// asOfReachMargin is the margin the stores of the as-of searches' servers compute the keyword
+// table's reach with (store.Store.TextVersionsReachMargin), on the server and on the fill alike:
+// 50 ms where every serving process computes it with 1 s, so each search at a cut waits that much
+// less on the database's clock (fillTextVersionsPast).
+const asOfReachMargin = 50 * time.Millisecond
+
 // fillTextVersionsPast waits until the keyword table's fill has stored a reach at or past cut, so
 // a search at cut reads the stored reach alone (TextVersionsAt): it is neither refused nor made to
 // compute the reach again. A reach stays the store's margin (TextVersionsReachMargin; zero is 1 s)

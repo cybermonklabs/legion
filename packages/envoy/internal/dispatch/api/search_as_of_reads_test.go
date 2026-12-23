@@ -2,7 +2,7 @@
 // shared buffers each arm's plan hit and read, against the windows its corpus sets for its test to
 // check, the blocks its walk may read and what the arm may read beyond its walk for each window its
 // test checks, on a corpus the test makes up with the synthetic corpus's builder
-// (as_of_meaning_cost.go, newCutReadsCorpus). search_as_of_oracle_test.go holds each arm's
+// (as_of_meaning_cost_test.go, newCutReadsCorpus). search_as_of_oracle_test.go holds each arm's
 // walk at a cut to main's on the same corpus, by the rules of search_as_of_walk_rules_test.go.
 package api
 
@@ -153,7 +153,7 @@ const cutReadsWindowStream = 3 << 32
 // window its test checks (that map says why the bound is the arm's own reads, and why the windows
 // checked and the walk have bounds of their own). The corpus is newCutReadsCorpus's at
 // cutReadsCounts: the synthetic corpus's (newAsOfSyntheticCorpus), its present tables derived from
-// its event log and its keyword table filled as the as-of-meaning-cost command builds it,
+// its event log and its keyword table filled as TestAsOfMeaningCostOnASyntheticCorpus builds it,
 // with every window embedded before the cut, an hour after the corpus's newest event, so no item
 // changed after the cut. Each window's vector is at a cosine of 0.3 to 0.95 with the query's
 // (loadCutReadsWindows), so every window passes searchMeaningFloor and each arm joins its item for

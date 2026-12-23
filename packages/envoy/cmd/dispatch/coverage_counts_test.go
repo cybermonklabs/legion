@@ -30,12 +30,12 @@ const (
 	coverageFillFailedLine = `level=ERROR msg="dispatch embedqueue: coverage counts fill failed; it runs again later"`
 )
 
-// embedqueueMeasuredata holds the frozen coverage texts shared by the measurement and tests:
-// the statement before the kept counts (main_coverage_query.sql,
+// embedqueueTestdata is the directory of embedqueue's tests that holds its frozen coverage texts,
+// each a file those tests embed: the statement before the kept counts (main_coverage_query.sql,
 // mainCoverageQuery there), main's route statement (main_route_coverage_statement.sql,
 // mainRouteCoverageStatement) and the settings main ran it under
 // (main_route_coverage_settings.sql, mainRouteCoverageSettings).
-const embedqueueMeasuredata = "../../internal/dispatch/embedqueue/measuredata"
+const embedqueueTestdata = "../../internal/dispatch/embedqueue/testdata"
 
 // coverageOracles are embedqueue's two frozen coverage statements, which every answer of the
 // route is compared with: before, the statement before the kept counts (mainCoverageQuery); route,
@@ -46,12 +46,12 @@ type coverageOracles struct {
 }
 
 // readCoverageOracles reads the two frozen statements and the route's settings from the files
-// embedqueue embeds (embedqueueMeasuredata), so the server's answers are held to the one
+// embedqueue's tests embed (embedqueueTestdata), so the server's answers are held to the one
 // frozen text the package's own tests hold the report to, and not to a second copy.
 func readCoverageOracles(t *testing.T) coverageOracles {
 	t.Helper()
 	read := func(name string) string {
-		text, err := os.ReadFile(filepath.Join(embedqueueMeasuredata, name))
+		text, err := os.ReadFile(filepath.Join(embedqueueTestdata, name))
 		if err != nil {
 			t.Fatalf("read embedqueue's frozen coverage text: %v", err)
 		}

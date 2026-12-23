@@ -906,11 +906,19 @@ func presentSearchArguments(t testing.TB, ctx context.Context, database *store.S
 // and not written.
 func bm25ReadAnswered(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, arguments []any) []any {
 	t.Helper()
-	answer, err := readBM25MeasurementArguments(ctx, database, parameters, arguments)
+	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("begin the bm25 read's transaction: %v", err)
 	}
-	return answer
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	read, err := readBM25ForTest(ctx, tx, parameters, SearchStatementBound)
+	if err != nil {
+		t.Fatalf("run the bm25 read for %q: %v", parameters.text, err)
+	}
+	if read, err = countBM25(ctx, tx, parameters, read); err != nil {
+		t.Fatalf("run the capped count for %q: %v", parameters.text, err)
+	}
+	return searchBM25StatementArguments(arguments, read)
 }
 
 // presentKeywordArguments is presentSearchArguments for the keyword statement of the present.
@@ -925,6 +933,22 @@ func presentMeaningArguments(t testing.TB, ctx context.Context, database *store.
 	t.Helper()
 	return presentSearchArguments(t, ctx, database, parameters,
 		searchMeaningQueryArguments(ctx, parameters, vector, identity))
+}
+
+// mainAt4975Arguments is what main's statements at 497581c7 (search_oracle_test.go) bind for the
+// search this build binds arguments for (searchQueryArguments, or searchMeaningQueryArguments for
+// a meaning statement): main's q opened with the broadened run's two values, its words and the
+// words it excludes, before the four this build's opener binds, and both are empty for the query
+// as typed, which is every search's first run. Main's list has two empty texts
+// after the statement's own eight, or its eleven for a meaning statement, and
+// predates the viewer and the two snippet-origin arguments at the end.
+func mainAt4975Arguments(arguments []any, meaning bool) []any {
+	arguments = searchArgumentsWithoutOrigins(arguments)
+	opener := 8
+	if meaning {
+		opener = 11
+	}
+	return slices.Concat(arguments[:opener], []any{"", ""}, arguments[opener:len(arguments)-1])
 }
 
 // requirePresentAnswer holds got, a statement of the present's answer for parameters, to want,
@@ -1006,7 +1030,17 @@ func bm25ReadOn(parameters searchParameters, path searchBM25Path) string {
 // database, with the query's own reading (searchBM25PathFor, readSearchEngine).
 func searchPathOf(t testing.TB, database *store.Store, parameters searchParameters) searchBM25Path {
 	t.Helper()
-	path, err := readSearchPath(t.Context(), database, parameters)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	engine, err := readSearchEngine(ctx, tx, parameters.text)
+	if err != nil {
+		t.Fatalf("read %q: %v", parameters.text, err)
+	}
+	path, err := searchBM25PathFor(ctx, tx, parameters, engine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1059,7 +1093,10 @@ func explainBM25Read(t testing.TB, ctx context.Context, database *store.Store, e
 
 // readBM25ForTest prepares a bare test transaction as the search transaction is prepared.
 func readBM25ForTest(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound time.Duration) (searchBM25Read, error) {
-	return readBM25InBareTransaction(ctx, tx, parameters, bound)
+	if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
+		return searchBM25Read{}, err
+	}
+	return readBM25(ctx, tx, parameters, bound)
 }
 
 // searchItemsRead is one node of a plan that reads search_items, as the bm25 plan assertions read

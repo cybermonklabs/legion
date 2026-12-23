@@ -94,16 +94,16 @@ func (c counted) String() string {
 	return strings.Join(parts, ", ")
 }
 
-// identityStatementCounter counts the statements a process's store sent (storetest.SentStore)
-// from the last take on.
-type identityStatementCounter struct {
+// statementCounter counts the statements a process's store sent (storetest.SentStore) from the
+// last take on.
+type statementCounter struct {
 	sent *storetest.SentStatements
 	from int
 }
 
 // take counts the identity statements and use writes sent since the last take. It fails t when
 // the recorder could not read a connection, since an unread statement may be one it counts.
-func (c *identityStatementCounter) take(t *testing.T) counted {
+func (c *statementCounter) take(t *testing.T) counted {
 	t.Helper()
 	if blind := c.sent.Blind(); len(blind) > 0 {
 		t.Fatalf("the statement recorder could not read what the server sent: %v", blind)
@@ -130,7 +130,7 @@ func (c *identityStatementCounter) take(t *testing.T) counted {
 // process built with api.DepsInput.IdentityCacheOff.
 type cacheProcess struct {
 	raw      *store.Store
-	counter  *identityStatementCounter
+	counter  *statementCounter
 	people   *peoplestore.PgPeopleStore
 	sessions *peoplestore.PgSessionStore
 	cache    *identity.Cache
@@ -146,7 +146,7 @@ func newCacheStores(t *testing.T, off bool, raw *store.Store) (*cacheProcess, *s
 	recorded := storetest.SentStore(t, raw, sent)
 	process := &cacheProcess{
 		raw:      raw,
-		counter:  &identityStatementCounter{sent: sent},
+		counter:  &statementCounter{sent: sent},
 		people:   peoplestore.NewPgPeopleStore(recorded.Pool, cacheSigningKey, nil),
 		sessions: peoplestore.NewPgSessionStore(recorded.Pool),
 		clock:    clocktest.New(time.Now()),

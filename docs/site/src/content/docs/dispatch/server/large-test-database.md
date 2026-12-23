@@ -131,30 +131,30 @@ Do not use the seed database itself or the API suite's test database.
 From the repository root, run:
 
 ```sh
-bazel run //packages/envoy/cmd/corpus-measure -- expert-press \
-  --database-url 'postgres://legion_test@127.0.0.1:5433/dispatch_press_trace?sslmode=disable' \
-  --scale 1
+DISPATCH_EXPERT_PRESS_DATABASE_URL='postgres://legion_test@127.0.0.1:5433/dispatch_press_trace?sslmode=disable' \
+DISPATCH_EXPERT_PRESS_SCALE=1 \
+go test -v -count=1 -run '^TestExpertPressRoutesOnSeededCorpus$' ./packages/envoy/internal/dispatch/api
 ```
 
-Use `--scale 0.001` for a clone of the reduced seed.
-The command requires the URL shown above. It refuses connection fallbacks, extra PostgreSQL startup parameters, pending migrations, and a census that does not match the selected scale.
+Use `DISPATCH_EXPERT_PRESS_SCALE=0.001` for a clone of the reduced seed.
+The test skips when the URL is unset, and refuses other URLs, connection fallbacks, extra PostgreSQL startup parameters, pending migrations, and a census that does not match the selected scale.
 It does not migrate, truncate, seed, or drop a database.
 It does create test login state, answer two seeded asks, post two comments, and store a Send and its first delivery attempt, so discard the clone after the run, including after a failure.
-Use a fresh clone for each run; do not run the command concurrently against one clone.
-Run the trace by itself when measuring latency so other work does not compete for CPU and PostgreSQL resources.
+Use a fresh clone for each run; do not run this test concurrently against one clone.
+Run the trace by itself when measuring latency so other tests do not compete for CPU and PostgreSQL resources.
 
-The command uses the lower median nonempty and busiest public, open subjects, counting every row the unpaged comment and ask reads return.
+The test uses the lower median nonempty and busiest public, open subjects, counting every row the unpaged comment and ask reads return.
 It runs the reads before the writes, with display trees on cookie requests, and traces one Send to a seeded session through a fake listener.
 The log gives the route start in UTC and PostgreSQL backend PIDs to match against separately captured server timings.
-The SQL timings are client spans; batch statement markers are cumulative within the batch.
+The SQL timings in the test are client spans; batch statement markers are cumulative within the batch.
 The listener's first-byte marks are for its fake registry GET and send POST, not agent receipt.
 The first-attempt span uses the pending lookup and settlement commit where those SQL markers are present.
 The census and subject selection read the clone before measurement, so this is not a cold PostgreSQL cache or production latency check.
 
 By default, the log records only the byte count and SHA-256 of each successful response body.
 An unexpected status can print the first 512 response bytes even when raw capture is disabled.
-To keep the raw bytes for comparison, pass `--response-dir` with an existing private directory outside the repository, such as one under `$TMPDIR`.
-The command logs the files it writes in a new subdirectory there. Delete them when the comparison is complete.
+To keep the raw bytes for comparison, set `DISPATCH_EXPERT_PRESS_RESPONSE_DIR` to an existing private output directory outside the repository, such as one under `$TMPDIR`.
+The test logs the files it writes in a new subdirectory there; delete them when the comparison is complete.
 
 Run the statement-count regression test separately on a small fixture; it does not need a seeded clone:
 

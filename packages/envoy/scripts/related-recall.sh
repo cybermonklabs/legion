@@ -1,24 +1,4 @@
 #!/usr/bin/env bash
-# Copies one project's pairs of issues closed one into the other, and every other issue they
-# compete with, from a Dispatch server into a JSONL file for the corpus-measure commands
-# related-recall and related-check-latency. A pair is a done issue
-# whose close reason names one other issue that covers it: "Duplicate of", "Duplicate:", "Folded
-# into", "Covered by" or "Superseded by", in any case, followed by a Dispatch issue reference
-# (a Dispatch link to KEY, a bare KEY-123 of one of the server's projects, or an /issues/KEY link). The
-# close reason is the issue's last top-level message posted at or before its close: closing with a
-# reason posts the reason as a message just before the close (envoy-client's
-# dispatch_issue_update), and the issue.closed event carries no reason. A reason naming only a pull
-# request, several issues or the issue itself is not a pair, and is counted by what it names. A
-# reason its author deleted since has no words left to name anything, and is counted as deleted.
-#
-# The query is the later-filed issue of a pair as it was filed: its title at its creation and its
-# spec at version 1. That is the closed issue when the issue it names came first (forward) and the
-# named issue when that came later (reversed). The target is the earlier issue, its title and spec
-# as of the query's filing, so a target's spec edited after the close (closers copy the closed
-# issue's text over) cannot hold the query's own words.
-#
-# The file is production data: it is written with mode 600, and nothing from it is committed.
-# Only GET requests are made, one at a time. stdout gets counts only.
 set -euo pipefail
 
 if (($# != 2)); then
@@ -32,18 +12,12 @@ readonly scripts_dir
 # shellcheck source-path=SCRIPTDIR source=lib/dispatch-export.sh
 . "${scripts_dir}/lib/dispatch-export.sh"
 
-# dispatch_export_open checks DISPATCH_URL, DISPATCH_TOKEN_FILE, curl and jq, sets base and
-# workdir, takes the EXIT trap that removes workdir, and writes the token header curl reads.
-# get, uri, times, list_issue_keys, list_events and markdown come from the same file: this
-# export and near-copy-replay.sh read a Dispatch project the same way, from one copy of it.
 dispatch_export_open related-recall
 readonly base workdir
 mkdir "$workdir/issues"
 
-# Every issue of the project, all statuses.
 list_issue_keys "$project" "$workdir/keys"
 
-# One file per issue: its row, with its primary document's versions (number and time only).
 # shellcheck disable=SC2016 # $id is jq's variable, not a shell expansion
 readonly issue_summary="$times"'{key, title, created_at: (.created_at | t), updated_at: (.updated_at | t), closed_at: (.closed_at | t), status, project,
   spec_artifact: .primary_artifact_id,
@@ -52,16 +26,8 @@ while read -r key; do
   get "/issues/$(uri "$key")" | jq "$issue_summary" >"$workdir/issues/$key.json"
 done <"$workdir/keys"
 
-# The server's project keys: a bare KEY-123 names an issue only when KEY is one of them, so a name
-# such as UTF-8 is not read as an issue.
 projects="$(get /projects | jq -c '[.[].key]')"
 
-# close_reason classifies a done issue's close reason, read from its message threads ($row its
-# summary, $key its key, $projects the server's project keys). A wording names what follows it,
-# past spaces and opening quotes, brackets or emphasis: an issue reference starting there, or a
-# pull request (#123, owner/repo#123, PR 123, a pull request link). A reference that goes on into
-# a path or an anchor names something inside an issue, not the issue. The regular expressions use
-# no look-around, which some jq implementations lack.
 # shellcheck disable=SC2016 # $row, $key and the rest are jq's variables, not shell expansions
 readonly close_reason='
 def refs($projects):
@@ -95,7 +61,6 @@ $row[0].closed_at as $closed
     elif ($others | length) > 1 then {kind: "several_issues", wording: $hit.wording}
     else {kind: "pair", wording: $hit.wording, survivor: $hit.issue} end'
 
-# Each done issue's close reason, classified.
 : >"$workdir/closes.jsonl"
 while read -r key; do
   row="$workdir/issues/$key.json"
@@ -104,13 +69,9 @@ while read -r key; do
     jq -c --arg key "$key" --argjson projects "$projects" --slurpfile row "$row" "$times$close_reason" >>"$workdir/closes.jsonl"
 done <"$workdir/keys"
 
-# One pair per two issues: a pair named by two closes (each issue closed into the other) is
-# counted once, by the first close.
 jq -sc 'map(select(.kind == "pair")) | group_by([.closed, .survivor] | sort) | map(sort_by(.closed_at) | .[0] + {closes: length})
   | sort_by(.closed_at) | .[]' "$workdir/closes.jsonl" >"$workdir/found.jsonl"
 
-# Each pair kept, with its query and target, or left out with its reason. A named issue outside
-# the listing is read once to tell another project's issue from one that does not exist.
 : >"$workdir/pairs.jsonl"
 while read -r pair; do
   closed="$(jq -r .closed <<<"$pair")"
@@ -124,8 +85,6 @@ while read -r pair; do
       4) reason=survivor_not_found ;;
       *) exit 1 ;;
     esac
-    # An issue of this project the listing did not hold would be a listing fault, not a pair to
-    # score; it is counted apart so it cannot pass as another project's.
     if [[ "$status" == 0 && "$(jq -r .project <<<"$survivor_row")" == "$project" ]]; then
       reason=survivor_not_listed
     fi
@@ -141,16 +100,12 @@ while read -r pair; do
     | $pair + {reason: "", direction, query: .query.key, target: .target.key, query_created_at: .query.created_at}' >>"$workdir/pairs.jsonl"
 done <"$workdir/found.jsonl"
 
-# titles prints an issue's titles over time, [{created_at, title}], from its issue.created and
-# issue.updated events, each of which carries the whole issue.
 titles() {
   list_events "$1" "$workdir/events"
   jq -sc "$times"'[.[] | select(.type == "issue.created" or .type == "issue.updated") | {created_at: (.created_at | t), title: .payload.title}]
     | reduce .[] as $e ([]; if (last | .title) == $e.title then . else . + [$e] end)' "$workdir/events"
 }
 
-# The versions each issue needs beyond its latest: version 1 of a kept pair's query, and of a kept
-# pair's target the latest created at or before the query's filing.
 jq -sc '[.[] | select(.reason == "")]' "$workdir/pairs.jsonl" >"$workdir/kept.json"
 : >"$workdir/output.jsonl"
 while read -r key; do
@@ -188,7 +143,6 @@ done <"$workdir/keys"
 jq -c '.[] | {record: "pair", closed, survivor, wording, direction, query, target, query_created_at}' "$workdir/kept.json" >>"$workdir/output.jsonl"
 mv "$workdir/output.jsonl" "$output"
 
-# A chain is a kept pair whose named issue was itself closed into another issue.
 jq -rs --argjson issues "$(wc -l <"$workdir/keys")" --slurpfile closes "$workdir/closes.jsonl" '
   def directions: "\(length) (forward \(map(select(.direction == "forward")) | length), reversed \(map(select(.direction == "reversed")) | length))";
   ($closes | map(select(.kind == "pair") | .closed) | unique) as $closed

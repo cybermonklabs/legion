@@ -158,6 +158,36 @@ func mainExcerptColumns(excerpts map[Target]model.GraphExcerpt) (kinds, ids, blo
 	return kinds, ids, blockIDs, texts
 }
 
+// mainStoredExcerpts is main's StoredExcerpts: by citing document, the excerpt each mention of
+// (toKind, toID) serves who, a mention that is owed or holds no text being absent.
+func mainStoredExcerpts(ctx context.Context, q store.Queryer, who model.Actor, toKind, toID string) (map[string]model.GraphExcerpt, error) {
+	rows, err := q.Query(ctx, `
+		select r.from_id, coalesce(r.excerpt_block_id, ''), r.excerpt_text from refs r
+		join artifacts a on a.id = r.from_id::uuid
+		where r.to_kind = $1 and r.to_id = $2 and r.from_kind = 'artifact'
+		  and r.excerpt_text is not null and r.excerpt_version is not null
+		  and `+VisibleKind("artifact", "a.ref_key", "$3")+`
+		  and `+VisibleKind("block", `a.ref_key || '#' || r.excerpt_block_id`, "$3")+`
+	`, toKind, toID, VisibilityArg(who))
+	if err != nil {
+		return nil, fmt.Errorf("read reference excerpts: %w", err)
+	}
+	defer rows.Close()
+	excerpts := make(map[string]model.GraphExcerpt)
+	for rows.Next() {
+		var fromID string
+		var excerpt model.GraphExcerpt
+		if err := rows.Scan(&fromID, &excerpt.BlockID, &excerpt.Text); err != nil {
+			return nil, fmt.Errorf("scan reference excerpt: %w", err)
+		}
+		excerpts[fromID] = excerpt
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read reference excerpts: %w", err)
+	}
+	return excerpts, nil
+}
+
 // mainDriftedExcerptsAtQuery is main's driftedExcerptsAtQuery: in id order and at most $1, the
 // documents some of whose mentions are owed, through refs_excerpt_drift, less those waiting out a
 // backoff of their latest version that is not due by $2 (the database's now() where null).
@@ -205,6 +235,23 @@ func mainClearExcerpts(b *store.WriteBatch, fromID string) {
 	b.Queue("mark the reference excerpts of "+fromID+" owed", `
 		update refs set excerpt_version = null where from_kind = 'artifact' and from_id = $1
 	`, fromID)
+}
+
+// mainMarkStaleExcerpts is main's MarkStaleExcerpts: every artifact mention whose excerpt is older
+// than its document's latest version set owed, in one statement over every mention holding one,
+// and how many it set.
+func mainMarkStaleExcerpts(ctx context.Context, q Execer) (int64, error) {
+	tag, err := q.Exec(ctx, `
+		update refs r set excerpt_version = null
+		where r.from_kind = 'artifact' and r.excerpt_version is not null
+		  and r.excerpt_version < (
+		    select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = r.from_id::uuid
+		  )
+	`)
+	if err != nil {
+		return 0, fmt.Errorf("mark stale reference excerpts: %w", err)
+	}
+	return tag.RowsAffected(), nil
 }
 
 // The statement oracle. The helpers below write and read databases through one build's excerpt

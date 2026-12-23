@@ -57,11 +57,14 @@ const duplicateCandidateLimit = 5
 // The two bars the near-copy score is read against. A score is the share of the new text's picked
 // rarest-word weight that a candidate holds, so both are fractions of one.
 //
-// The corpus-measure command near-copy-replay measures both bars against the project's state
-// at each create. Use the frozen near-copy-corpus.jsonl attached to dispatch://INFRA-1160
-// to reproduce the calibration. The command reports the rates at each bar and fails if either
-// exceeds its ceiling. A change to the term picker, the project's term statistics or the
-// scoring statement invalidates the calibration; run the command again after the change.
+// TestNearCopyRefusalReplay measures them: it replays every create of INFRA from 2026-10-20 to
+// 2026-11-04 against the project as it stood at each create, over the corpus
+// `near-copy-corpus.jsonl` attached to dispatch://INFRA-1160, and reports the false-refusal and
+// nudge rates at each bar. It holds the two constants to the ceilings the spec gives them, but
+// it is env-gated and CI never runs it (near_copy_replay_test.go), so nothing fails when the
+// numbers below go stale. A change to the term picker, to the project's term statistics or to
+// the scoring statement invalidates this calibration, and the replay is the recalibration to
+// run by hand after it.
 const (
 	// duplicateRefuseScore is the score at or above which a create is refused 409
 	// POSSIBLE_DUPLICATE. At most 5% of the creates the replay judges not duplicates may reach it

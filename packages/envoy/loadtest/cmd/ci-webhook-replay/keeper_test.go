@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// A keeper leaves out the CI copies only where it has a filter and none of its filters matches a
-// subject the observer's CI pattern (ciCopyFilter) matches: a wildcard in the first token, a
-// repository's whole lane and an explicit CI filter all reach the copies, and a keeper with no
-// filter reaches every subject.
 func TestAKeeperLeavesOutTheCICopiesOnlyWhereNoFilterReachesThem(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -38,7 +34,6 @@ func TestAKeeperLeavesOutTheCICopiesOnlyWhereNoFilterReachesThem(t *testing.T) {
 	}
 }
 
-// keeperFilters reads both of a consumer's filter fields and leaves out the empty one.
 func TestAKeepersFiltersAreReadFromBothFields(t *testing.T) {
 	t.Parallel()
 	filters, err := keeperFilters([]byte(`{"config":{"filter_subject":"","filter_subjects":["notifications.dispatch.>","*.github.>"]}}`))
@@ -47,7 +42,6 @@ func TestAKeepersFiltersAreReadFromBothFields(t *testing.T) {
 	}
 }
 
-// The keeper the listener makes (bus.RetentionDurableConfig) leaves out the CI copies.
 func TestTheListenersKeeperLeavesOutTheCICopies(t *testing.T) {
 	t.Parallel()
 	filters := bus.RetentionDurableConfig().FilterSubjects
@@ -56,9 +50,6 @@ func TestTheListenersKeeperLeavesOutTheCICopies(t *testing.T) {
 	}
 }
 
-// keeper exits 0 for a keeper that leaves out the CI copies, 1 for one a filter of which reaches
-// them, and 2 (UNKNOWN) where it cannot judge: no info file, info that does not decode, or a keeper
-// with no filter.
 func TestTheKeeperCommandTellsAReachFromAKeeperItCannotJudge(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

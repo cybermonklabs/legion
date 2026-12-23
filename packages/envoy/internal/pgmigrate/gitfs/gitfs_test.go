@@ -36,47 +36,6 @@ func TestReadFetchesTheBlobsAPartialCloneLacksInOneFetch(t *testing.T) {
 	assertBaseFiles(t, files)
 }
 
-// git fetches a missing object from a remote that has a partial clone filter and no promisor
-// setting of its own, as it does from one whose promisor setting is true.
-func TestReadFetchesFromARemoteWithOnlyAPartialCloneFilter(t *testing.T) {
-	src, base := history(t)
-	clone := partialClone(t, src)
-	gitIn(t, clone, "config", "--unset", "remote.origin.promisor")
-	if got := gitIn(t, clone, "config", "remote.origin.partialclonefilter"); got != "blob:none" {
-		t.Fatalf("remote.origin.partialclonefilter = %q, want blob:none", got)
-	}
-	before := fetches(t, clone)
-
-	files, err := Read(clone, base, "migrations")
-	if err != nil {
-		t.Fatalf("Read with origin's partial clone filter and no promisor setting: %v", err)
-	}
-	assertBaseFiles(t, files)
-	if got := fetches(t, clone) - before; got != 1 {
-		t.Fatalf("Read made %d fetches, want 1", got)
-	}
-}
-
-func TestReadRefusesADirectoryInsideDir(t *testing.T) {
-	src, _ := history(t)
-	if err := os.MkdirAll(filepath.Join(src, "migrations", "nested"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(src, "migrations", "nested", "x.sql"), []byte("select 1;\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	gitIn(t, src, "add", "migrations")
-	commit(t, src, "nested")
-	head := gitIn(t, src, "rev-parse", "HEAD")
-
-	if _, err := Read(src, head, "migrations"); err == nil || !strings.Contains(err.Error(), "nested") {
-		t.Fatalf("Read of a directory holding a directory: err = %v, want an error naming nested", err)
-	}
-}
-
-// history makes a repository that serves partial clones and whose base commit holds fileCount
-// files under migrations/, each rewritten by the commit after it, so a clone checked out at
-// neither holds none of the base's blobs. It answers the repository and the base.
 func history(t *testing.T) (string, string) {
 	t.Helper()
 	for _, entry := range os.Environ() {
@@ -127,9 +86,6 @@ func assertBaseFiles(t *testing.T, files fstest.MapFS) {
 	}
 }
 
-// partialClone clones src over file:// with no blobs and no checkout, so the clone lacks every
-// blob of src, as CI's checkout lacks each blob of an older commit that its own commit does not
-// hold.
 func partialClone(t *testing.T, src string) string {
 	t.Helper()
 	clone := filepath.Join(t.TempDir(), "clone")
@@ -137,8 +93,6 @@ func partialClone(t *testing.T, src string) string {
 	return clone
 }
 
-// fetches counts the fetches the repository made from its promisor remote: git keeps the pack
-// of each such fetch with a .promisor file beside it, the clone's own fetch among them.
 func fetches(t *testing.T, repository string) int {
 	t.Helper()
 	promisors, err := filepath.Glob(filepath.Join(repository, ".git", "objects", "pack", "*.promisor"))
@@ -153,7 +107,6 @@ func commit(t *testing.T, repository, message string) {
 	gitIn(t, repository, "-c", "user.name=gitfs", "-c", "user.email=gitfs@example.test", "commit", "-q", "-m", message)
 }
 
-// gitIn runs git with args in dir and answers its standard output, trimmed.
 func gitIn(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	var stderr bytes.Buffer

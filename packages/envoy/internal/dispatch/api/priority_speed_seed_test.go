@@ -224,12 +224,31 @@ func seedSpeedCorpus(t *testing.T) speedCorpusShape {
 	}
 }
 
-// bootFill stops the test unless every seeded projection has recorded its fill as done.
+// bootFill answers a helper that runs each of passes over a database in turn, as a deployment's
+// boot runs them once this release has migrated the store, and stops the test unless each fill
+// then reads done. The rows a corpus wrote by COPY fired the triggers that keep the projection, so
+// each fill recomputes the rows they wrote and records itself done, and a server over the corpus
+// then reads the projection, as a filled deployment's does.
+//
+// Every corpus it fills was written after the migrations, with the triggers in place, so no write
+// can have missed them, and each fill's wait for write transactions older than its migration_xid
+// guards nothing here. That wait counts the write transactions of every database on the server, and
+// other tests write theirs on it at the same time, some as one long transaction, so each record's
+// migration_xid is set below every transaction id first, which ends the wait at its first read.
 func bootFill(passes ...*store.CursorFill) func(testing.TB, *store.Store) {
 	return func(t testing.TB, database *store.Store) {
 		t.Helper()
-		if err := seedCursorFills(context.Background(), database, passes...); err != nil {
-			t.Fatal(err)
+		ctx := context.Background()
+		for _, pass := range passes {
+			if _, err := database.Pool.Exec(ctx, `update `+pass.Table()+` set migration_xid = '0'::xid8`); err != nil {
+				t.Fatalf("set %s's migration_xid below every transaction: %v", pass.Table(), err)
+			}
+			if _, err := pass.Run(ctx, database); err != nil {
+				t.Fatalf("run the %s fill: %v", pass.Name(), err)
+			}
+			if finished, err := pass.Done(ctx, database); err != nil || !finished {
+				t.Fatalf("after the fill, %s reads done = %t (%v), want done", pass.Table(), finished, err)
+			}
 		}
 	}
 }

@@ -47,6 +47,17 @@ func decodeThreadPage(t *testing.T, body []byte, status int, target string) thre
 	return page
 }
 
+func pageThreadID(route string, row map[string]any) string {
+	switch route {
+	case "comments":
+		row, _ = row["comment"].(map[string]any)
+	case "messages":
+		row, _ = row["message"].(map[string]any)
+	}
+	id, _ := row["id"].(string)
+	return id
+}
+
 type expectedThread struct{ id, at string }
 
 func checkThreadPage(t *testing.T, route string, page threadPageJSON, want []expectedThread, remaining int) {

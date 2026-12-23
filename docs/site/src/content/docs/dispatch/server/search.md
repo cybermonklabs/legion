@@ -357,7 +357,7 @@ A kind the index does not hold is `400 INVALID_QUERY`: a party and a component a
 Measure a ranking or latency change on a copy of the production corpus, in a `builds` Job as the evaluation account, with `scripts/search-measure/copy_run.py` ([The copy run](https://github.com/cybermonklabs/legion/blob/main/scripts/search-measure/README.md#the-copy-run)).
 `packages/envoy/scripts/corpus-copy.sh` restores a search corpus in that Job; for its own tests it restores a local directory that holds a dump of a seeded database.
 The nightly evaluation-export path is not enabled until the evaluation account, the current-schema restore and the embedder-rate record land (INFRA-5535); until then the copy's `search_items` is empty, so the keyword arm measures nothing.
-In the Job, `search-smoke.sh --no-snippets` prints totals and result identifiers without snippets or delete marks. Add `search-latency-compare.sh` to the `head` build's scripts with `{main_tree}` as its argument to run the `search-latency` measurement from both builds on the same copy. See [Measuring search on a copy of the corpus](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/scripts/README.md#measuring-search-on-a-copy-of-the-corpus).
+In the Job, `search-smoke.sh --no-snippets` prints totals and result identifiers without snippets or delete marks, and `search-latency-compare.sh`, named in the `head` build's scripts with `{main_tree}` as its argument, alternates `TestSearchLatencyOnCorpus` between `main` and `head` on the same copy (`packages/envoy/scripts/README.md`, "Measuring search on a copy of the corpus").
 
 ### Search records
 
@@ -461,13 +461,7 @@ the gate refuses an open issue of the project, outside the new issue's ancestors
 A candidate at or above `duplicateRefuseScore` refuses the create once the refusal's row in `near_copy_checks` is known to be written;
 when that row cannot be written, the create goes in unchecked and its `201` names the candidate in `advice.suggestions.near_copy_check` (below);
 the closest one at or above `duplicateNudgeScore` and below the refusal is named to the filer as `advice.suggestions.likely_duplicate`, which refuses nothing.
-The `near-copy-replay` measurement calibrates both bars on a frozen export of a project's history from `packages/envoy/scripts/near-copy-replay.sh`.
-A change to the term picker or scoring statement invalidates that calibration.
-
-```bash
-bazel run //packages/envoy/cmd/corpus-measure -- near-copy-replay \
-  --database-url "$DATABASE_URL" --corpus "$CORPUS"
-```
+Both bars are set by `TestNearCopyRefusalReplay` over a frozen export of a project's history (`packages/envoy/scripts/near-copy-replay.sh`), and a change to the term picker or to the scoring statement invalidates that calibration.
 A candidate's snippet is its title as written, escaped, with a word marked where its lexemes, or the lexemes of one of its parts, are among the terms the check matched against that candidate (`candidateSnippet`).
 The statement reads the title's tokens with `ts_parse` over `search_text` of it, numbered in the parser's order, each with the lexemes the `english` configuration gives it, so a title is never cut or balanced, a tag the title holds stands in it as written, one over 2,047 bytes included, and a U+E000 or U+E001 it holds is a character like any other.
 The parser reads a compound, such as `near-copy` or an address, and then its parts, and the snippet writes a compound once; a space `search_text` added is left out, and where the tokens do not write the title byte for byte, the snippet is the title as written with no mark.

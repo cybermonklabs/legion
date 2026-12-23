@@ -192,7 +192,7 @@ func writeReadBoundsBaseline(ctx context.Context, database *store.Store) error {
 //   - reads the exact same rows of each table when a sibling issue of the tree grows from 10 events
 //     to 10,010 (5,000 person comments and 5,000 repeated comments of a session already on it).
 //
-// Control: main's four frozen statements (main-6fe28d84/) on the same fixture, in a
+// Control: main's four frozen statements (testdata/main-6fe28d84/) on the same fixture, in a
 // rolled-back transaction that first drops the two new partial indexes, read 10,000 more rows of
 // events and fail this test's check.
 func TestEachFactsReadReadsItsTablesThroughAnIndex(t *testing.T) {
