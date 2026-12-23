@@ -302,6 +302,9 @@ func TestASecondReplayAnswersAlreadyAppliedAndWritesTheDuplicateLine(t *testing.
 	if !strings.Contains(line, "level=INFO") || !strings.Contains(line, "subject=") {
 		t.Errorf("the duplicate line is not at info with its subject: %s", line)
 	}
+	if logValue(line, "delivery_seq") != "" {
+		t.Errorf("the duplicate replay names a delivery sequence: %s", line)
+	}
 }
 
 // A message the live handling acknowledges with no transaction closes, replayed, as no fact: a

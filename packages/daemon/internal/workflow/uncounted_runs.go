@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -27,19 +26,16 @@ import (
 // ends it (settleRuns), and the record names its claim (record.RunsAStepOn), so a fact that
 // agent's request applies waits for the agent's stream first. A place whose latest run is open or
 // ended is a run a start counted, or one a boot before this one opened, and stays as it stands, so
-// a boot that runs again opens nothing. A step whose role or model the deployment no longer defines
-// gets none either (Walk.lostWork): no agent of it can run, and the engine refused its start
-// (refuseLostStart), so the task stands there with its start owed and no run. Nor does a step whose
-// start the engine refused that way and the core still owes, whose role or model this deployment
-// defines again (CoreEvents.Refused): no release started it, and the boot's fact starts it
-// (booted's handBackRefusedStarts). Nor does any step of an issue held for its plan's tasks that no
-// task needs (record.SinksHold): the version that ends the hold starts each task it leaves standing
-// at a step with no open run (endSinksHold), the starts the hold deferred among them, and a step the
-// release before started, which then starts again at its next entry. It answers how many runs it
-// opened. The daemon runs it at each boot, before any fact applies (internal/daemon's
-// openUncountedRuns).
+// a boot that runs again opens nothing. A step whose model the deployment does not list has
+// no run: the engine refused its start. This pass must also leave a previously refused start
+// alone when its model comes back: the boot fact reuses the original obligation
+// (handBackRefusedStarts). No step of an issue held for its plan's tasks that no task needs
+// gets a run either (record.SinksHold): the version that ends the hold starts each task it
+// leaves standing at a step with no open run (endSinksHold), the starts the hold deferred among
+// them, and a step the release before started, which then starts again at its next entry. It
+// answers how many runs it opened. The daemon runs it at each boot, before any fact applies
+// (internal/daemon's openUncountedRuns).
 func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) {
-	ctx = pods.WithClaimRoles(ctx, e.claimRoles)
 	issues, err := e.store.LiveIssues(ctx, tx, e.cfg.Project)
 	if err != nil {
 		return 0, err
@@ -59,7 +55,6 @@ func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) 
 		}
 	}
 	read := func(key string) (*record.Issue, error) { return e.store.Issue(ctx, tx, key) }
-	// No fact runs at the boot, so no linger is closed by one (mergeCanLand).
 	booting := &factRuns{}
 	opened := 0
 	for _, issue := range issues {
@@ -67,14 +62,9 @@ func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) 
 		if err != nil {
 			return 0, err
 		}
-		// An issue held for its plan's unrecorded needs gets no run: a step of it with no
-		// run may be a start a fact made during the hold, which the core refused and the version
-		// that ends the hold makes (giveStarts, endSinksHold), and an open run there would read as
-		// that start made, so the version would start nothing and the start would be lost.
 		if _, held := record.SinksHold(issue, stored); held {
 			continue
 		}
-		// The issue's experiment variant is read once, at the first run of it opened here.
 		var drawn *record.StepExperiment
 		drawnRead := false
 		for _, s := range scopesOn(issue, stored) {
@@ -103,7 +93,6 @@ func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) 
 			if err != nil {
 				return 0, err
 			}
-			// A merge with no agent has no run; the boot writes its record whole.
 			if agent == "" {
 				if err := e.recordUpgradedMerge(ctx, tx, issue, s.taskID, step); err != nil {
 					return 0, err
@@ -128,8 +117,6 @@ func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) 
 			if err != nil {
 				return 0, err
 			}
-			// The pass read this place's row as missing or uncounted in this transaction, under the
-			// lock every fact applies under, so the store opens it: a refusal is a broken read.
 			if !first {
 				return 0, fmt.Errorf("open the uncounted run of %s at %+v: the store holds it counted, which this pass read as not", issue.Key, step.place)
 			}

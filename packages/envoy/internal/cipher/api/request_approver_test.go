@@ -1,7 +1,3 @@
-// request_approver_test.go pins the approver POST /v1/requests and GET /v1/requests/{id} answer:
-// whom the request's credential-request record names to decide it, a person's login or anyone
-// signed in to the broker's approval page, so the asking session can tell whom it waits on. A
-// request no person decides answers null.
 package api_test
 
 import (
@@ -107,6 +103,7 @@ func (ts *testServer) statusOf(t *testing.T, key *ecdsa.PrivateKey, enrollmentID
 // human-tier secret names record.AnyoneApprover; and a request the policy decided at once - an
 // agent-tier secret its session gets without asking, a service's secret granted to that service's
 // pod, or a service's secret denied to a person's session - answers approver null, present.
+// If this test fails because it is brittle, delete it.
 func TestARequestNamesWhomItWaitsOn(t *testing.T) {
 	t.Parallel()
 	ts := newApproverTestServer(t)
@@ -154,6 +151,7 @@ func TestARequestNamesWhomItWaitsOn(t *testing.T) {
 // on the first owner's pending list and off the new owner's; that first owner may still deny it,
 // and the denied request still names them; and a new session's request, which the current policy
 // decides, names the new owner.
+// If this test fails because it is brittle, delete it.
 func TestARequestKeepsTheApproverItsRecordNamesAfterTheOwnerChanges(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)

@@ -23,7 +23,7 @@ import (
 )
 
 // The release's workspace read gathers session names from every stored claim of the issue, not
-// only Legion's six built-in roles: a deployment-defined role's claim (checker) and two keyed
+// only Legion's six built-in roles: a plan-defined role's claim (checker) and two keyed
 // agents of one role (implementer-1, implementer-2) each have their sessions carried in
 // UnpushedRead.Sessions, while another issue's claim is left out.
 func TestTheReleaseReadCountsTheSessionsOfEveryClaimOfTheIssue(t *testing.T) {
@@ -309,7 +309,6 @@ func TestTheReleaseAsksAndWaitsForEachAgentOfOneRole(t *testing.T) {
 			}
 			pair.m.Wait()
 		}
-		// Neither agent is in a turn now, yet impl2 has not answered, so the release keeps waiting.
 		select {
 		case raw := <-records.finished:
 			t.Fatalf("the release finished after only %s answered, while %s had not: %s", impl1, impl2, raw)

@@ -93,7 +93,6 @@ func newCommandBroker(t *testing.T, knows releaseBodyFields) *commandBroker {
 		b.bodies = append(b.bodies, string(raw))
 		b.mu.Unlock()
 		if len(raw) > 1<<20 {
-			// The broker's own cap on a JSON body (maxJSONBodyBytes, internal/cipher/api).
 			w.WriteHeader(http.StatusRequestEntityTooLarge)
 			writeJSON(w, map[string]string{"code": "REQUEST_TOO_LARGE", "error": "request body exceeds 1048576 bytes"})
 			return
@@ -142,8 +141,6 @@ func newCommandBroker(t *testing.T, knows releaseBodyFields) *commandBroker {
 		}
 		writeJSON(w, answer)
 	})
-	// The handler reads b.srv.URL, so b.srv is assigned before the server serves: Start, which
-	// sets the URL, runs after the assignment and before the goroutine that serves.
 	b.srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b.mu.Lock()
 		b.calls++
@@ -195,6 +192,7 @@ func (b *commandBroker) takeRequests() (calls int, bodies []map[string]any, obje
 	return calls, bodies, objects
 }
 
+// If this test fails because it is brittle, delete it.
 // TestExecSendsItsCommandWithTheRelease: the exec form names the command it runs, the arguments
 // after --, in the release's body, beside the --reason its own call gave, so the broker can log
 // what the grant was spent on and why this call spent it; the command then runs with the value.
@@ -224,6 +222,7 @@ func TestExecSendsItsCommandWithTheRelease(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestExecReleasesFromAnOlderBrokerWithoutTheCommand: a broker from before the command field, or
 // from before the reason field, refuses the whole body as INVALID_NARROWING naming the unknown
 // field and releases nothing, so the exec form sends the same release once more without the

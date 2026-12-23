@@ -4,7 +4,10 @@ go_library(
     name = "appendonly",
     srcs = ["appendonly.go"],
     importpath = "github.com/sjawhar/envoy/internal/lint/appendonly",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/lint/internal/report",
         "//packages/envoy/internal/lint/internal/sqltext",
@@ -15,6 +18,7 @@ go_library(
 
 go_analysis_test(
     name = "appendonly_test",
+    size = "small",
     srcs = ["appendonly_test.go"],
     data = glob(["testdata/**"]),
     deps = [

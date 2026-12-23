@@ -23,6 +23,7 @@ const rolledBackBusyWords = "Agent is already processing a turn; the Claude Code
 // answer from. A refusal of a command the bridge does not support carries no code, and is no busy
 // answer.
 func TestTheBridgesBusyRefusalCarriesTheBusyCodeAndTheEarlierWords(t *testing.T) {
+	t.Parallel()
 	decode := func(t *testing.T, frame map[string]any) shimwire.Response {
 		t.Helper()
 		line, err := json.Marshal(frame)

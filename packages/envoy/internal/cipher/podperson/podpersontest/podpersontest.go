@@ -1,7 +1,3 @@
-// Package podpersontest is a stand-in of a person's pods' cluster, as podperson.Persons reads it:
-// the tokens its API server accepts, each for one pod, and its pods with their labels. Cluster
-// answers in process (podperson.Cluster); Serve answers over HTTP as the Kubernetes API server
-// does, for a broker process a test starts.
 package podpersontest
 
 import (

@@ -12,7 +12,6 @@ const (
 	undecidedSuffix = " or a REQUEST_CHANGES ends the round, from an account with write access to the repository or from the reviewer's own submit_review, which the daemon posts as the review App at the head its record holds (a review-App review the daemon did not submit for the reviewer's claim, or one it posted at a head the pull request has left, decides nothing), and a COMMENT decides nothing"
 	reviewerTopic   = "notifications.role." + cReviewer
 	headChecksLine  = "GitHub reported on head h2: unit success"
-	mergeWaitsWords = ". The issue waits in reviewing until GitHub reports that head clean, unstable or has_hooks, or blocked with the head MERGEABLE, no check or status of it running, every check run it reported there concluded and no review request open"
 )
 
 func TestStepReviewRounds(t *testing.T) {
@@ -189,7 +188,7 @@ func reviewSequences() []sequence {
 		s.Linked = []PullRequest{{State: PullRequestOpen, Head: "l1", Repo: "o/r", Number: 9}}
 	})
 	behind := reviewing(approved("h2"), pull(func(pr *PullRequest) { pr.MergeState, pr.Checks = "behind", headChecksLine }))
-	behindWords := "the reviewer approved head h2 on pull request o/r#7, and GitHub reports that head behind rather than one it would merge. " + headChecksLine + mergeWaitsWords
+	behindWords := "the reviewer approved head h2 on pull request o/r#7, and GitHub reports that head behind rather than one it would merge. " + headChecksLine
 	blocked := func(change func(*PullRequest)) State {
 		return reviewing(approved("h2"), pull(func(pr *PullRequest) {
 			pr.MergeState, pr.Mergeability, pr.HeadChecks, pr.Checks = MergeStateBlocked, MergeabilityMergeable, "concluded", headChecksLine
@@ -203,10 +202,10 @@ func reviewSequences() []sequence {
 	})
 	const nullAt = 1000 + nullMergeableTellAfter
 	nullWords := "the reviewer approved head h2 on pull request o/r#7, and GitHub reports that head blocked rather than one it would merge. GitHub has answered `mergeable` null for it on 1 read(s) in a row since 1970-01-01T00:00:01Z, and has not computed whether it merges cleanly into its base; the daemon reads it again. " +
-		headChecksLine + mergeWaitsWords
+		headChecksLine
 	requested := blocked(func(pr *PullRequest) { pr.ReviewRequests = 2 })
 	requestedWords := "the reviewer approved head h2 on pull request o/r#7, and GitHub reports that head blocked rather than one it would merge. GitHub holds 2 review request(s) open on the pull request: a review it asked a person, a team or a code owner for and that is not given yet. " +
-		headChecksLine + mergeWaitsWords
+		headChecksLine
 	olderEvidence := blocked(func(pr *PullRequest) { pr.ReviewRequests, pr.EvidenceReadAt = 2, 50 })
 	onItsWay := reviewing(approved("h2"), pull(func(pr *PullRequest) { pr.Pushes = []Push{{Before: "h2", SHA: "h3"}} }))
 	person := reviewing(ReviewDecision{State: DecisionApproved, Head: "h2", Person: true}, pull(nil))
@@ -226,10 +225,9 @@ func reviewSequences() []sequence {
 	testingWithLinks := with(atTesting(), func(s *State) {
 		s.Linked = []PullRequest{{State: PullRequestOpen, Head: "l1", Repo: "o/r", Number: 9, Decision: approved("l1")}}
 	})
-	legacy := func(roles []string) State {
+	legacy := func(reviewed string) State {
 		return with(reviewStepTask(2), func(s *State) {
-			s.PlanRoles = roles
-			s.Runs[1].Reviewed = "h1"
+			s.Runs[1].Reviewed = reviewed
 			s.Rows = []Row{{Task: "d", Place: 2, Role: "auditor", Claim: cAuditor, ReviewedHead: "h1"}}
 		})
 	}
@@ -238,7 +236,6 @@ func reviewSequences() []sequence {
 			Completed: 200, ReviewedHead: "h1", Reviews: reviews}
 	}
 	legacyAtCheck := with(reviewStepTask(3), func(s *State) {
-		s.PlanRoles = []string{"auditor"}
 		s.Runs[1].Reviewed = "h1"
 		s.Runs = append(s.Runs, Run{Task: "d", Place: 3, Role: "checker", Claim: "LEG-7/checker", Entry: 1, Given: true})
 		s.Rows = []Row{{Task: "d", Place: 2, Role: "auditor", Claim: cAuditor, Commit: "h1", Verdict: VerdictPass, Completed: 50, ReviewedHead: "h1"}}
@@ -540,11 +537,11 @@ func reviewSequences() []sequence {
 			},
 		},
 		{
-			name:    "a completion of a plan role's review step credits the head its row holds from before the history to its proven run",
+			name:    "a review step's completion credits the head its row holds from before the history to its proven run",
 			control: "the completion credits no head its row holds from before the history",
-			start:   legacy([]string{"auditor"}),
+			start:   legacy("h1"),
 			steps: []step{
-				{NewReport(200, auditorOn("d", VerdictPass)), with(legacy([]string{"auditor"}), func(s *State) {
+				{NewReport(200, auditorOn("d", VerdictPass)), with(legacy("h1"), func(s *State) {
 					s.Applied = []Applied{{Key: "auditor-pass"}}
 					s.MovedAt = 200
 					s.Rows = []Row{auditorRow([]ReviewRead{{Claim: cAuditor, Head: "h1", Entry: 1}})}
@@ -559,11 +556,11 @@ func reviewSequences() []sequence {
 			},
 		},
 		{
-			name:    "a completion of a deployment role's review step keeps the one head its row holds",
-			control: "a role the plan does not define is read as the plan's, so its head is credited",
-			start:   legacy(nil),
+			name:    "a review step's completion does not credit a head to a run that did not review it",
+			control: "the old head is credited to the run without proof that it read the head",
+			start:   legacy(""),
 			steps: []step{
-				{NewReport(200, auditorOn("d", VerdictPass)), with(legacy(nil), func(s *State) {
+				{NewReport(200, auditorOn("d", VerdictPass)), with(legacy(""), func(s *State) {
 					s.Applied = []Applied{{Key: "auditor-pass"}}
 					s.MovedAt = 200
 					s.Rows = []Row{auditorRow(nil)}

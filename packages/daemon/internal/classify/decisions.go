@@ -1515,8 +1515,8 @@ func FirstConflictReadWaits(pr record.PullRequest) bool {
 // is one too, since it works on a branch whose pull request is open. The issue keeps that phase
 // while the role asked merges.
 //
-// It reads the place and never the phase, because every step of a role the deployment or the
-// issue's plan defines runs as step: `checker implementer linter` reads step at place 1 and at
+// It reads the place and never the phase, because every step of a role the issue's plan defines
+// runs as step: `checker implementer linter` reads step at place 1 and at
 // place 3, and only the place says that the checker's comes before the implementer's and the
 // linter's after it. The caller hands it the place the task stands at while its issue stands where
 // it does (the workflow's Walk.placeIn of record.PlacedAt, so a hold counts as standing at the
@@ -1624,7 +1624,7 @@ func reviewOpen(current phase.Phase, hold *record.Hold, reviewerRuns bool) bool 
 // (ConflictDefersForRound), and not where the merge comes next (MergeComesNext), which covers
 // merging (record.ConflictMergeNext), a hold counting as the phase it is held from
 // (record.StandsAtOf). On the default steps that is implementing; a planner's step after the
-// implementer, a step of a role the deployment defines, and an acceptance a step of the task
+// implementer, a step of a role the issue's plan defines, and an acceptance a step of the task
 // follows are others. ConflictReadsHeadChecks answers true wherever it holds, so the read that
 // confirms a conflict there gives the rollup the decision waits on.
 func conflictDecidedByBaseRules(current phase.Phase, hold *record.Hold, line []phase.Phase) bool {
@@ -1638,7 +1638,7 @@ func conflictDecidedByBaseRules(current phase.Phase, hold *record.Hold, line []p
 // and reviewer the reviewer's phase row (nil reads as no technical handoff). It never reads the
 // issue's aggregate phase copy. It holds where ConflictNeedsMerge decides on those checks:
 // in phases decided by the base's rules (conflictDecidedByBaseRules: implementing, a planner's
-// step after the implementer, a step of a role the deployment defines, an acceptance a step of
+// step after the implementer, a step of a role the issue's plan defines, an acceptance a step of
 // the task follows, and held from each),
 // where a required check with no pass waits while a check of the head runs; and in an open review
 // round (reviewOpen: reviewing, or a join whose review step runs, as tester+reviewer runs at

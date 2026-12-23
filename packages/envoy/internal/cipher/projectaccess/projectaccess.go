@@ -139,10 +139,10 @@ const maxAnswerBytes = 64 << 10
 // question a call to Dispatch and nothing else.
 const maxCached = 4096
 
-// The paths of Dispatch's two routes.
 const (
-	projectPath = "/api/v1/access/projects/"
-	personPath  = "/api/v1/access/person"
+	projectPath      = "/api/v1/projects/"
+	membershipSuffix = "/membership"
+	personPath       = "/api/v1/access/person"
 	// projectNotFoundCode is the code Dispatch's project route answers a project it does not
 	// hold with, beside its 404; a 404 with any other code is no answer about a project.
 	projectNotFoundCode = "PROJECT_NOT_FOUND"
@@ -554,15 +554,11 @@ func (c *Client) Access(ctx context.Context, project, person string) (Answer, er
 		query.Set("person", key.person)
 	}
 	asked := c.now()
-	// The answer's own fields, and slack_channels beside them through a pointer, in one decode:
-	// "no key", the answer of a Dispatch that does not send the key, must read differently from
-	// "an empty list", which a []string alone could not say. Answer's own SlackChannels is
-	// json:"-", so the key reaches this field and no other.
 	var wire struct {
 		Answer
 		SlackChannels *[]string `json:"slack_channels"`
 	}
-	status, err := c.get(ctx, projectPath+url.PathEscape(project), query, &wire)
+	status, err := c.get(ctx, projectPath+url.PathEscape(project)+membershipSuffix, query, &wire)
 	switch {
 	case err != nil && c.kept != nil && orKept(ctx) && Unanswered(err):
 		return c.keptProject(ctx, key, err)
@@ -574,8 +570,6 @@ func (c *Client) Access(ctx context.Context, project, person string) (Answer, er
 		return Answer{}, &ProjectNotFoundError{Project: project, AskedAt: asked}
 	}
 	answer := wire.Answer
-	// A visibility that is neither of the two is no answer: it is never kept, and no caller can
-	// read it as public, which is what a missing field would otherwise decode to beside Private.
 	if !answer.Public() && !answer.Private() {
 		return Answer{}, fmt.Errorf("%w: %q for %s", ErrUnknownVisibility, answer.Visibility, project)
 	}

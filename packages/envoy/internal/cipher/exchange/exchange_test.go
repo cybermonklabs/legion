@@ -132,8 +132,6 @@ func build(accounts []kubernetes.AccountEntry, reads []kubernetes.ReadEntry, wor
 	if err != nil {
 		return listedSet{}, err
 	}
-	// The providers in the order given (listingRank), the order the broker builds them in: a
-	// pod's entries, then a workflow's, then a machine's.
 	registry, err := identity.NewRegistry([]identity.Provider{pods, runs, fleets}, nil)
 	if err != nil {
 		return listedSet{}, err
@@ -248,9 +246,6 @@ func TestNewSetRefusesAnEntryItCannotServe(t *testing.T) {
 			accounts: []kubernetes.AccountEntry{account}, workflows: []github.WorkflowEntry{flow}, names: workerAccount},
 		{name: "a session name a machine and an account fix",
 			accounts: []kubernetes.AccountEntry{account}, machines: []google.GoogleEntry{machine}, names: pinnedAccount},
-		// An entry names a person and its project, or a job list, and never both; a workflow entry
-		// that names neither mints a token answerable to nobody. An account entry that names
-		// neither acts as the account itself (TestAnAccountEntryMayNameNoPerson).
 		{name: "a job account that names a person too",
 			accounts: []kubernetes.AccountEntry{with(func(e *kubernetes.AccountEntry) { e.Project, e.Job = "", jobList(t, project) })}, names: workerAccount},
 		{name: "a job account that names a project too",
@@ -404,8 +399,6 @@ func TestListedAnswersEachEntrysListing(t *testing.T) {
 // does. The answer is the caller's own copy, so the set stays as it was built.
 func TestTheReservationsAreTheNamesTheEntriesFix(t *testing.T) {
 	set := listed(t)
-	// The listings in the order the broker composes them — a pod's entries, then a workflow's,
-	// then a machine's — and each provider's entries in its own order.
 	want := []exchange.Reservation{
 		{Session: fixedSession, Principal: daemonPrincipal},
 		{Session: jobPodSession, Principal: fixedJobPrincipal},
@@ -496,7 +489,6 @@ func TestMachineActsForTheApproverAndWritesEveryProjectThePersonMay(t *testing.T
 	if !reflect.DeepEqual(claims, want) {
 		t.Fatalf("Machine = %+v, want %+v: a machine credential that asked for no project names none and says which absence that is", claims, want)
 	}
-	// Another machine of the same person is the same principal: the name belongs to the person.
 	other, err := set.Machine("77777777-8888-9999-aaaa-bbbbbbbbbbbb", person, "ada-devbox", nil, exchange.ApproverUnrestricted, nil)
 	if err != nil || !reflect.DeepEqual(other, want) {
 		t.Fatalf("Machine(another credential of %s) = %+v, %v; want %+v", person, other, err, want)

@@ -1,0 +1,24 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "note": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "state": {
+      "enum": [
+        "configured",
+        "not_configured",
+        "failed"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "state",
+    "note"
+  ],
+  "type": "object"
+}

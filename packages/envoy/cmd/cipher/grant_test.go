@@ -1,6 +1,3 @@
-// packages/envoy/cmd/cipher/grant_test.go
-// What one row of `agent-secrets grant list` says about who approved a grant and who decided it,
-// and which broker route `agent-secrets grant revoke` takes, run against a stand-in broker.
 package main
 
 import (
@@ -237,12 +234,9 @@ func TestGrantRevokeInsideASessionIsASessionCommand(t *testing.T) {
 		writePendingMarker(t, r.keyDir(), 0)
 		fixture := t.TempDir()
 		writeSessionFiles(t, fixture, "launcher-enrollment")
-		// A day, so that the bound cannot end the wait within the shared test wait; the launcher
-		// changes the key dir once the call says it waits for that change (playTheLauncher).
 		r.env["AGENT_SECRETS_ENROLL_WAIT"] = "24h"
 
 		grantID := uuid.NewString()
-		// The rig leaves AGENT_SECRETS_KEY_DIR unset, so the call names its key dir by the default.
 		const named = "$XDG_RUNTIME_DIR/agent-secrets (AGENT_SECRETS_KEY_DIR is unset)"
 		c := startCall(t, r.command("grant", "revoke", grantID))
 		playTheLauncher(t, c, r.keyDir(), named, fixture, "24h0m0s")

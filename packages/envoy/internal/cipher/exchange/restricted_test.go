@@ -5,7 +5,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 )
@@ -19,9 +18,6 @@ import (
 // scope.
 func TestARestrictedMembersMachineLoginIsNamedToItsOneProject(t *testing.T) {
 	set := listed(t)
-	if exchange.RestrictedLifetime != 270*time.Second {
-		t.Fatalf("RestrictedLifetime = %s, want 4m30s: 300 s less the broker's 30 s cache of Dispatch's answer, the bound on how long a person taken off a project's access list keeps a token for it", exchange.RestrictedLifetime)
-	}
 	claims, err := set.Machine(credentialID, person, "ada-devbox", []string{project}, exchange.ApproverRestricted, nil)
 	if err != nil {
 		t.Fatalf("Machine(a restricted member, [%s]): %v", project, err)

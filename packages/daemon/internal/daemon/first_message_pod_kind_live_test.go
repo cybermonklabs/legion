@@ -64,11 +64,7 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	r.cfg.Runtime = podConfig.Runtime
 	r.cfg.DaemonURL = podURLForward(t, host, r.cfg.DaemonURL)
 	r.cfg.EnvoyURL = podURLForward(t, host, r.front.url)
-	// The rig's daemon is on dispatch_token_broker (workflowConfig). Under kubernetes no launch
-	// carries a Dispatch token, so the panes' bearer file has no reader, and the loader refuses it.
 	r.cfg.DispatchURL, r.cfg.DispatchTokenBroker, r.cfg.DispatchTokenFile = podURLForward(t, host, r.scratch.base), true, ""
-	// The daemon signs each Dispatch request for the forward's origin, which Dispatch refuses
-	// unless DISPATCH_PROOF_ORIGINS names it.
 	r.scratch.acceptProofsAt(r.cfg.DispatchURL)
 	r.cfg.NatsURLs = []string{podURLForward(t, host, r.nats.url)}
 	storeURL, err := url.Parse(r.cfg.PostgresDSN)
@@ -88,7 +84,6 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// ctx serves the whole proof, which live_rig_proof runs under -test.timeout=90m.
 	ctx := testwait.Context(t, testwait.Span(90*time.Minute))
 	secret, err := liveProvidersSecret(r.cfg, quietLogger())
 	if err != nil {
@@ -187,7 +182,6 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	firstMessagePodOneProcess(t, r, kubeconfig, kubecontext, tester, pod)
 	firstMessagePodSessionCount(t, r, 2)
 
-	// The reviewer reviews only a recorded pull request.
 	recordFirstMessagePullRequest(t, r, issue, firstMessagePodRepository)
 	comment := "FIRST-POD-DISPATCH-" + issue
 	postFirstMessageComment(t, r.scratch.base, issue, reviewer, comment)
@@ -326,41 +320,47 @@ func firstMessagePodRoles(t *testing.T, kubeconfig, kubecontext, namespace, pod 
 	return roles
 }
 
-// configureFirstMessagePodModel points every pod's Oh My Pi at the model endpoint model, through a
-// relay on host: the rig's profile models.yml, with the rig's own stand-in endpoint replaced, and an
-// overlay naming the rig's model, mounted from a ConfigMap of the project.
+type kindPodModelFile struct {
+	name, mountPath, contents string
+}
+
 func configureFirstMessagePodModel(t *testing.T, r *rig, client *kubernetes.Clientset, host, model string) {
+	t.Helper()
+	configureKindPodModel(t, r, client, podURLForward(t, host, model), "first-message")
+}
+
+func configureKindPodModel(t *testing.T, r *rig, client *kubernetes.Clientset, external, prefix string, files ...kindPodModelFile) {
 	t.Helper()
 	agent := filepath.Join(r.home, ".omp", "profiles", r.profile, "agent")
 	models, err := os.ReadFile(filepath.Join(agent, "models.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	external := podURLForward(t, host, model)
 	if strings.Count(string(models), r.standin.url) != 1 {
 		t.Fatalf("stand-in endpoint not found once in %s", models)
 	}
 	models = []byte(strings.Replace(string(models), r.standin.url, external, 1))
-	name := "first-message-model-" + r.project
-	ns := r.cfg.Runtime.Kubernetes.Namespace
+	volume := prefix + "-model"
+	name, ns := volume+"-"+r.project, r.cfg.Runtime.Kubernetes.Namespace
+	overlay := "/etc/legion-" + prefix + "/overlay.yml"
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}, Data: map[string]string{"models.yml": string(models), "overlay.yml": "modelRoles:\n  default: " + r.model + "\n"}}
+	for _, file := range files {
+		cm.Data[file.name] = file.contents
+	}
 	if _, err := client.CoreV1().ConfigMaps(ns).Create(testwait.Context(t), cm, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = client.CoreV1().ConfigMaps(ns).Delete(context.Background(), name, metav1.DeleteOptions{}) })
-	// The pod block already trusts the broker's CA and runs as the account the broker lets trade
-	// (firstMessagePodBroker); the model's files join it.
 	pod := &r.cfg.Runtime.Kubernetes.Pod
-	pod.Env["PI_CONFIG_FILES"] = "/etc/legion-first-message/overlay.yml"
-	pod.Volumes = append(pod.Volumes, corev1.Volume{Name: "first-message-model", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: name}}}})
-	pod.VolumeMounts = append(pod.VolumeMounts, corev1.VolumeMount{Name: "first-message-model", MountPath: "/home/legion/.omp/profiles/legion/agent/models.yml", SubPath: "models.yml", ReadOnly: true},
-		corev1.VolumeMount{Name: "first-message-model", MountPath: "/etc/legion-first-message/overlay.yml", SubPath: "overlay.yml", ReadOnly: true})
+	pod.Env["PI_CONFIG_FILES"] = overlay
+	pod.Volumes = append(pod.Volumes, corev1.Volume{Name: volume, VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: name}}}})
+	pod.VolumeMounts = append(pod.VolumeMounts, corev1.VolumeMount{Name: volume, MountPath: "/home/legion/.omp/profiles/legion/agent/models.yml", SubPath: "models.yml", ReadOnly: true},
+		corev1.VolumeMount{Name: volume, MountPath: overlay, SubPath: "overlay.yml", ReadOnly: true})
+	for _, file := range files {
+		pod.VolumeMounts = append(pod.VolumeMounts, corev1.VolumeMount{Name: volume, MountPath: file.mountPath, SubPath: file.name, ReadOnly: true})
+	}
 }
 
-// firstMessagePodBroker is the members of the proof's runtime.kubernetes block that put it on b,
-// the broker scripts/e2e/first-message-pod-kind.sh starts (lib/kind-broker.sh), at that block's
-// indent: b as agent_secrets, and a pod block that trusts b's CA and runs as the account b lets
-// trade.
 func firstMessagePodBroker(t *testing.T, b kindBroker) string {
 	t.Helper()
 	body, err := yaml.Marshal(map[string]any{"agent_secrets": b.agentSecrets(), "pod": b.trustedBy(map[string]any{})})
@@ -458,8 +458,6 @@ func podTCPForward(t *testing.T, host, target string) string {
 	return net.JoinHostPort(host, strconv.Itoa(listener.Addr().(*net.TCPAddr).Port))
 }
 
-// firstMessagePodTokens gives the real worker a usable jj identity while retaining the rig's fake
-// leases. It hands each mint's repositories to the recorder as they came.
 type firstMessagePodTokens struct {
 	*workflowTokenRecorder
 }

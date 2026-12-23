@@ -1,7 +1,3 @@
-// packages/envoy/cmd/cipher/secret_broker_calls_test.go
-//
-// R5: no secret form asks the broker for a credential in order to sign in to the store. Each form
-// runs on each store with the fake broker behind a recorder that notes every call it is asked.
 package main
 
 import (
@@ -73,8 +69,6 @@ func TestNoSecretFormAsksTheBrokerForACredential(t *testing.T) {
 			t.Run(form.args[0], func(t *testing.T) {
 				before := len(calls())
 				useStdin(t, form.stdin)
-				// A store with no restore call refuses `restore` instead of running it, naming
-				// secretstore.ErrNoRestore; it still asks the broker what this test judges.
 				noRestore := form.args[0] == "restore" && !store.restores()
 				want := 0
 				if noRestore {

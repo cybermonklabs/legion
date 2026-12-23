@@ -69,6 +69,14 @@ func releaseResult(t *testing.T, env map[string]string, code int, want string, a
 	return out + errOut
 }
 
+// releaseWaitSnapshot runs the real command and lets the test subprocess context bound its read.
+func releaseWaitSnapshot(t *testing.T, env map[string]string, code int, want string, flags ...string) string {
+	t.Helper()
+	env = maps.Clone(env)
+	env["DISPATCH_TEST_HOOKS"], env["DISPATCH_TEST_MIGRATE_WAIT_ONCE"] = "1", "1"
+	return releaseResult(t, env, code, want, append([]string{"migrate", "wait"}, flags...)...)
+}
+
 func migrateSQL(t *testing.T, db *store.Store, sql string, args ...any) {
 	t.Helper()
 	if _, err := db.Pool.Exec(testwait.Context(t), sql, args...); err != nil {
@@ -153,8 +161,8 @@ func migrateEmbeddedVersions(t *testing.T, db *store.Store) {
 	}
 }
 
-//nolint:paralleltest // its migrate wait --timeout 2s must exit 0 within those two seconds, a wall-clock bound load could make a correct product miss.
 func TestMigrateAppliesEveryEmbeddedMigrationAndEveryPassThenExitsZero(t *testing.T) {
+	t.Parallel()
 	dsn := storetest.Empty(t)
 	env := migrateEnv(t, dsn)
 	id, err := hashReleaseExecutable(cmdtest.Build(t, "envoy-dispatch", serverTag))
@@ -163,7 +171,7 @@ func TestMigrateAppliesEveryEmbeddedMigrationAndEveryPassThenExitsZero(t *testin
 	}
 	releaseResult(t, env, 0, id, "migrate")
 	migrateEmbeddedVersions(t, openReleaseDB(t, dsn))
-	releaseResult(t, env, 0, "", "migrate", "wait", "--timeout", "2s")
+	releaseWaitSnapshot(t, env, 0, "")
 }
 
 func TestMigrateWritesNoServerProcessesRowAndAnnouncesNothing(t *testing.T) {
@@ -183,7 +191,7 @@ func TestMigrateWritesNoServerProcessesRowAndAnnouncesNothing(t *testing.T) {
 	}
 }
 
-// Allow a readiness snapshot to finish even when the test database shares a busy runner.
+// The slow-read control holds a read through this CLI budget.
 const releaseTestTimeout = "1500ms"
 
 const migrateProject = `
@@ -261,8 +269,8 @@ func migrateRefuseWrite(t *testing.T, db *store.Store, table, verb, when string)
 		fmt.Sprintf(`create trigger refuse_migrate_write before %s on %s for each row %sexecute function refuse_migrate_write()`, verb, table, when))
 }
 
-//nolint:paralleltest // each row's migrate wait --timeout releaseTestTimeout must read readiness within those 1500 ms to name its undone pass, a wall-clock bound load could break: a wait that reads nothing in time names only the database.
 func TestMigrateExitsNonZeroWhenARequiredPassFails(t *testing.T) {
+	t.Parallel()
 	for _, pass := range releasePasses {
 		t.Run(pass.Name, func(t *testing.T) {
 			row, ok := undoneReleasePass[pass.Name]
@@ -280,18 +288,48 @@ func TestMigrateExitsNonZeroWhenARequiredPassFails(t *testing.T) {
 			if !strings.Contains(text, "test refused the write") {
 				t.Fatalf("the pass failed before the staged trigger: %s", text)
 			}
-			releaseResult(t, env, 1, row.missing, "migrate", "wait", "--timeout", releaseTestTimeout)
+			releaseWaitSnapshot(t, env, 1, row.missing)
 		})
 	}
 }
 
-//nolint:paralleltest // its migrate wait --timeout releaseTestTimeout must read readiness within those 1500 ms to name the missing assets, a wall-clock bound load could break: a wait that reads nothing in time names only the database.
+func TestMigrateWaitReportsMissingPassAfterASlowRead(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	env := migrateEnv(t, db.Pool.Config().ConnString())
+	releaseResult(t, env, 0, "", "migrate")
+	migrateSQL(t, db, `update document_search_backfill set done = false`)
+	slowReleaseWait(t, db, env, 1, "missing pass document-search-fill")
+}
+
+// slowReleaseWait delays the document-search read only on the wait command's connection.
+// Materializing the read keeps PostgreSQL from filtering out undone rows before the delay.
+func slowReleaseWait(t *testing.T, db *store.Store, env map[string]string, code int, want string) {
+	t.Helper()
+	const app = "slow-release-wait"
+	migrateSQL(t, db, fmt.Sprintf(`
+		alter table document_search_backfill rename to document_search_backfill_state;
+		create view document_search_backfill as
+		with delayed as materialized (
+			select state.done from pg_sleep(case when current_setting('application_name') = '%s'
+				then extract(epoch from interval '%s') else 0 end)
+			cross join document_search_backfill_state state
+		)
+		select done from delayed`, app, releaseTestTimeout))
+	defer migrateSQL(t, db, `drop view document_search_backfill;
+		alter table document_search_backfill_state rename to document_search_backfill`)
+	waitEnv := maps.Clone(env)
+	waitEnv["DATABASE_URL"] = releaseDSN(t, env["DATABASE_URL"], "application_name", app)
+	releaseWaitSnapshot(t, waitEnv, code, want, "--timeout", releaseTestTimeout)
+}
+
 func TestMigrateExitsNonZeroWhenThePublishFails(t *testing.T) {
+	t.Parallel()
 	db := storetest.Open(t)
 	env := migrateEnv(t, db.Pool.Config().ConnString())
 	migrateRefuseWrite(t, db, "dashboard_builds", "insert", "")
 	releaseResult(t, env, 1, "dashboard-assets", "migrate")
-	releaseResult(t, env, 1, "assets", "migrate", "wait", "--timeout", releaseTestTimeout)
+	releaseWaitSnapshot(t, env, 1, "assets")
 }
 
 func seedOldReleaseAssets(t *testing.T, db *store.Store) {
@@ -349,15 +387,15 @@ func TestMigratePublishesThisBuildsAssetsAndPrunesBeyondTheNewest(t *testing.T) 
 	}
 }
 
-//nolint:paralleltest // its migrate wait --timeout 2s must exit 0 within those two seconds, a wall-clock bound load could make a correct product miss.
 func TestMigrateExitsNonZeroWhenThePruneFails(t *testing.T) {
+	t.Parallel()
 	db := storetest.Open(t)
 	env := migrateEnv(t, db.Pool.Config().ConnString())
 	seedOldReleaseAssets(t, db)
 	migrateRefuseWrite(t, db, "dashboard_builds", "delete", "")
 	releaseResult(t, env, 1, "prune dashboard builds", "migrate")
 	requireReleasedAssets(t, db, env["DISPATCH_WEB_DIST"])
-	releaseResult(t, env, 0, "", "migrate", "wait", "--timeout", "2s")
+	releaseWaitSnapshot(t, env, 0, "")
 	migrateSQL(t, db, `drop trigger refuse_migrate_write on dashboard_builds`)
 	releaseResult(t, env, 0, "", "migrate")
 	if n := migrateRead[int](t, db, `select count(*) from dashboard_builds`); n != dashboard.KeepNewest {
@@ -600,9 +638,8 @@ const repairPlant = `
 // comments and restores the ask the close withdrew, and records this build's receipt. A second run
 // finds that receipt and repairs again: a process of an older build can close another such issue
 // after the first run, and a roll forward to this build must still repair it.
-//
-//nolint:paralleltest // its migrate wait --timeout releaseTestTimeout must exit 0 within those 1500 ms, a wall-clock bound load could make a correct product miss.
 func TestMigrateRepairsTheParentStatusesOnEveryRun(t *testing.T) {
+	t.Parallel()
 	db := storetest.Open(t)
 	env := migrateEnv(t, db.Pool.Config().ConnString())
 	listRepairProject(t, db, env)
@@ -617,7 +654,9 @@ func TestMigrateRepairsTheParentStatusesOnEveryRun(t *testing.T) {
 	if got := migrateRead[int](t, db, receipt); got != 1 {
 		t.Fatalf("parent status repair receipts = %d after migrate, want 1", got)
 	}
-	releaseResult(t, env, 0, "", "migrate", "wait", "--timeout", releaseTestTimeout)
+	// Wait for the release state, not a single database probe. The test
+	// context still bounds the command if the repair never becomes ready.
+	releaseResult(t, env, 0, "", "migrate", "wait")
 
 	migrateSQL(t, db, `
 		insert into issues (key, project_key, number, title, status, parent_key, created_by, rank)
@@ -730,8 +769,8 @@ func requireReleaseIssues(t *testing.T, db *store.Store, want map[string]string)
 	}
 }
 
-//nolint:paralleltest // its migrate wait --timeout releaseTestTimeout must read readiness within those 1500 ms to name the held assets, a wall-clock bound load could break: a wait that reads nothing in time names only the database.
 func TestMigrateWaitWaitsForTheAssetsAfterTheDDLThenExitsZero(t *testing.T) {
+	t.Parallel()
 	dsn := storetest.Empty(t)
 	db := openReleaseDB(t, dsn)
 	env := migrateEnv(t, dsn)
@@ -739,11 +778,11 @@ func TestMigrateWaitWaitsForTheAssetsAfterTheDDLThenExitsZero(t *testing.T) {
 	migrate := startReleaseCommand(t, env, "migrate")
 	waitForReleaseLock(t, db, "advisory", "%pg_advisory_xact_lock_shared%", 1, migrate)
 	migrateEmbeddedVersions(t, db)
-	// A timeout while the lock is held is a negative control: DDL (and all other passes)
-	// have completed, but a command that only checks DDL would exit zero here.
-	releaseResult(t, env, 1, "assets", "migrate", "wait", "--timeout", releaseTestTimeout)
+	// While the lock is held, DDL and the other passes are complete. A command
+	// that checks only DDL would exit zero here.
+	releaseWaitSnapshot(t, env, 1, "assets")
 	env["DATABASE_URL"] = releaseDSN(t, dsn, "application_name", "release-wait")
-	wait := startReleaseCommand(t, env, "migrate", "wait", "--timeout", "30s")
+	wait := startReleaseCommand(t, env, "migrate", "wait", "--timeout", testwait.PastTheRun.String())
 	testwait.Eventually(t, "migrate wait to read assets before release", func() bool {
 		select {
 		case <-wait.Exited:
@@ -761,8 +800,8 @@ func TestMigrateWaitWaitsForTheAssetsAfterTheDDLThenExitsZero(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // each row's migrate wait --timeout releaseTestTimeout must read readiness within those 1500 ms to name exactly its missing prerequisites, a wall-clock bound load could break: a wait that reads nothing in time names only the database.
-func TestMigrateWaitTimesOutNamingEveryMissingPrerequisite(t *testing.T) {
+func TestMigrateWaitNamesEveryMissingPrerequisite(t *testing.T) {
+	t.Parallel()
 	t.Run("database unreachable", func(t *testing.T) {
 		dsn := "postgres://dispatch@" + testport.Refused(t) + "/dispatch?sslmode=disable"
 		releaseResult(t, migrateEnv(t, dsn), 1, "missing database", "migrate", "wait", "--timeout", "250ms")
@@ -794,7 +833,7 @@ func TestMigrateWaitTimesOutNamingEveryMissingPrerequisite(t *testing.T) {
 					migrateSQL(t, db, row.sql)
 				}
 			}
-			text := releaseResult(t, env, 1, "", "migrate", "wait", "--timeout", releaseTestTimeout)
+			text := releaseWaitSnapshot(t, env, 1, "")
 			for j, row := range rows {
 				if got, want := strings.Contains(text, row.missing), all || i == j; got != want {
 					t.Errorf("output names %q = %t, want %t:\n%s", row.missing, got, want, text)

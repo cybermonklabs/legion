@@ -781,8 +781,8 @@ func TestTwoRenderedInstallsSerialiseOnTheSharedBunCache(t *testing.T) {
 }
 
 // queuedInstalls and installBudget are what the wait must be big enough for, from the feature
-// rather than from the derivation: the last of the six roles of a pod whose deployment defines
-// none of its own queues behind the five installs before it, and a cold install of the plugin pair
+// rather than from the derivation: the last of the six roles of a pod queues behind the five
+// installs before it, and a cold install of the plugin pair
 // measured 505 milliseconds in an issue pod of this cluster, so a second each is a generous
 // budget. They are the lower bound the derivation exists to leave room for, and nothing in
 // installLockWait computes them.
@@ -948,13 +948,8 @@ func runStart(t *testing.T, start, bin, bun, cache string, plugins *runtime.Plug
 	cmd.Dir = start
 	cmd.Stdin = strings.NewReader("frame\n")
 	// This run keeps the test process's own environment, where every other fixture command of this
-	// package takes an environment of its own: the environment is the input of the code under
-	// test, not a leak into it. newSetupRig plants LEGION_ROLE, LEGION_GENERATION,
-	// LEGION_GH_OWNERS_DIR, LEGION_E2E_MARKER, POD_UID and TMPDIR with t.Setenv for the rendered
-	// script to read, and setupRig.roleEnv plants the role's GIT_CONFIG_* block, since what the
-	// script does with that block is the thing this package proves (setupRig.wantEnvironment,
-	// setupRig.environments). An Isolated here would drop all of them and leave the script nothing
-	// to be proved on.
+	// package takes an environment of its own: the environment is the input of the code under test,
+	// not a leak into it.
 	cmd.Env = append(os.Environ(),
 		"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"BUN_INSTALL_CACHE_DIR="+cache,

@@ -396,6 +396,10 @@ func (f *sideHeadArgFixture) run(args ...string) (string, error) {
 		return "", err
 	}
 	i := slices.Index(argv, "-r")
+	if argv[0] == "jj" && len(argv) > 2 && argv[1] == "op" && argv[2] == "log" {
+		// The fixture retains no initial-import provenance for its unknown operation.
+		return "", nil
+	}
 	if argv[0] != "jj" || i < 0 || i+1 == len(argv) {
 		return "", errors.New("fixture expected a jj command with a revision argument")
 	}
