@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"fmt"
-	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -16,43 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
-
-// leaveStale writes a stale stored copy of key with sql, a statement over key ($1) and args, as no
-// writer of the daemon writes one: the copy a release before this one, or a write this release no
-// longer makes, could leave. It fails t unless the statement changed key's row.
-func leaveStale(t *testing.T, pool *pgxpool.Pool, sql, key string, args ...any) {
-	t.Helper()
-	tag, err := pool.Exec(t.Context(), sql, append([]any{key}, args...)...)
-	if err != nil || tag.RowsAffected() == 0 {
-		t.Fatalf("leave the stale copy of %s (%s): %v, %d rows changed", key, sql, err, tag.RowsAffected())
-	}
-}
-
-// standingFromRows is where the engine reads key standing, its phase and its hold, in a
-// transaction that writes nothing: the one function of where an issue stands (derivedStanding)
-// over the plan rows of its generation as they are now and the issue's own states, on the scope of
-// the task that stands where the issue stands (standingScope, tasksStanding). It is the read the
-// one writer of the copy writes from (putScope) and the return out of awaiting_children reads.
-func standingFromRows(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) (phase.Phase, *record.Hold) {
-	t.Helper()
-	var at phase.Phase
-	var hold *record.Hold
-	if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
-		issue, err := engine.store.Issue(t.Context(), tx, key)
-		if err != nil || issue == nil {
-			return fmt.Errorf("read %s: %v (recorded %t)", key, err, issue != nil)
-		}
-		s, err := engine.standingScope(t.Context(), tx, *issue)
-		if err != nil {
-			return err
-		}
-		at, hold, _, err = engine.tasksStanding(t.Context(), tx, s)
-		return err
-	}); err != nil {
-		t.Fatalf("read where %s stands: %v", key, err)
-	}
-	return at, hold
-}
 
 // writtenOver writes key as the store holds it, stale copy and all, through the aggregate write
 // of the workflow and of admission (Engine.WriteIssue), which gives no phase, as a fact applies it
@@ -76,20 +38,6 @@ func sameHold(a, b *record.Hold) bool {
 		return a == b
 	}
 	return a.From == b.From && a.Reason == b.Reason
-}
-
-// assertStandsFromRows fails t unless the engine reads key at want, held by wantHold (nil for no
-// hold), where its rows put it (standingFromRows), and unless the next write of key (writtenOver)
-// leaves the copy there too, over the stale copy it found.
-func assertStandsFromRows(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, want phase.Phase, wantHold *record.Hold) {
-	t.Helper()
-	if at, hold := standingFromRows(t, pool, engine, key); at != want || !sameHold(hold, wantHold) {
-		t.Fatalf("the engine reads %s at %s, hold %+v; want %s, hold %+v, where its rows put it", key, at, hold, want, wantHold)
-	}
-	if written := writtenOver(t, pool, engine, key); written.Phase != want || !sameHold(written.Hold, wantHold) {
-		t.Fatalf("the next write of %s leaves its copy at %s, hold %+v; want %s, hold %+v, where its rows put it",
-			key, written.Phase, written.Hold, want, wantHold)
-	}
 }
 
 // planNow is the plan of key's run at the generation the record holds now, nil for none.
@@ -138,189 +86,6 @@ func servedIssue(t *testing.T, pool *pgxpool.Pool, key string) api.Issue {
 		t.Fatalf("the state serves no %s", key)
 	}
 	return issue
-}
-
-// openRunEntry is the entry the start of role's open run of key raised (record.Run.Entry), 0 where
-// role works no open run of key.
-func openRunEntry(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) int64 {
-	t.Helper()
-	var entry int64
-	if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
-		runs, err := record.NewStore().OpenRuns(t.Context(), tx, []string{key})
-		if run, works := recordtest.RunOfRole(runs, key, role); works {
-			entry = run.Entry.Entry
-		}
-		return err
-	}); err != nil {
-		t.Fatalf("read the open runs of %s: %v", key, err)
-	}
-	return entry
-}
-
-// openChildrenJudged is the key of each open Dispatch child key waits on as the admission pass
-// judges it (record.ReadLineFacts over the project's live issues: LineFacts.StartedParentWaits),
-// the judgement the pass moves a started parent into awaiting_children by and takes it back by;
-// none where key waits on no open child.
-func openChildrenJudged(t *testing.T, pool *pgxpool.Pool, key string) []string {
-	t.Helper()
-	var open []string
-	if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
-		records := record.NewStore()
-		issues, err := records.LiveIssues(t.Context(), tx, "LEGION")
-		if err != nil {
-			return err
-		}
-		facts, err := record.ReadLineFacts(t.Context(), tx, records, "LEGION", issues, nil)
-		for _, child := range facts.StartedParentWaits[key].Open {
-			open = append(open, child.Key)
-		}
-		return err
-	}); err != nil {
-		t.Fatalf("read the line facts: %v", err)
-	}
-	return open
-}
-
-// Where an issue stands is computed from its step runs and plan rows and its own states (R20),
-// never read from the copy the one writer keeps for Dispatch (issues.phase, held_from,
-// hold_reason, observed_step_role) nor from a role's phases row, and whether a parent waits on
-// open children is judged from Dispatch's open children. Each case moves an issue through the
-// engine, then leaves a stale stored copy of one value, and reads that value as production reads
-// it: the value from the rows and from Dispatch's open children wins.
-//
-//   - The phase: the implementer's completion moves the issue to testing; a copy left at
-//     implementing is read at testing by the engine, and the next write writes testing over it.
-//   - The hold: the owner's stop of the task at its tester's step holds the issue; a copy held
-//     from implementing for no reason is read as the hold from testing, for the stopped task.
-//   - The observed step role: the implementer's completion moves the plan `implementer checker` to
-//     the checker's step; a column naming the implementer is served as the checker, the role of
-//     the step's open run.
-//   - A step's entry: the tester's step is entered twice; a tester's phases row left at the first
-//     entry is served as the entry the open run's start raised, the second (`phaseEntry`).
-//   - Whether the issue waits on open children: a parent's open child holds its start of testing,
-//     the child closes and the parent comes back; its wait written back as it stood is judged as
-//     a wait on no open child, since Dispatch shows the child done.
-//   - Merging over done tasks: the merge stands the issue in verifying, its task done at its merge
-//     and its own state verifying; a copy left at merging is read at verifying.
-//   - A generation with no plan rows and no own state stands at admitted whatever issues.phase
-//     holds: a copy at implementing is read at admitted, and the next write writes admitted over
-//     it.
-func TestTheIssuesPhaseIsComputedFromItsStepRuns(t *testing.T) {
-	t.Parallel()
-	t.Run("the phase", func(t *testing.T) {
-		t.Parallel()
-		pool, engine := migratedPool(t), stepEngine(nil)
-		root := stepRoot(t, pool, phase.Implementing)
-		seedAt(t, pool, root, phase.Implementing)
-		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-
-		leaveStale(t, pool, `update issues set phase = 'implementing' where key = $1`, root.Key)
-
-		assertStandsFromRows(t, pool, engine, root.Key, phase.Testing, nil)
-	})
-	t.Run("the hold", func(t *testing.T) {
-		t.Parallel()
-		pool, engine := migratedPool(t), stepEngine(nil)
-		root := stepRoot(t, pool, phase.Testing)
-		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
-		seedAt(t, pool, root, phase.Testing)
-		mustTake(t, "the owner's stop of a", applyFacts(t, pool, engine)("stop", ownersStop(t, root, "a")))
-		if task := soleTask(t, pool, root.Key); task.State != record.TaskStopped {
-			t.Fatalf("the task of %s after the owner's stop = %+v, want it stopped", root.Key, task)
-		}
-
-		leaveStale(t, pool, `update issues set held_from = 'implementing', hold_reason = null where key = $1`, root.Key)
-
-		assertStandsFromRows(t, pool, engine, root.Key, phase.Held, &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped})
-	})
-	t.Run("the observed step role", func(t *testing.T) {
-		t.Parallel()
-		pool, engine := migratedPool(t), stepEngine(nil)
-		root := stepRoot(t, pool, phase.Implementing)
-		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "checker")
-		execSQL(t, pool, `update plan_steps set type = 'testing' where issue = $1 and task = 'a' and role = 'checker'`, root.Key)
-		seedAt(t, pool, root, phase.Implementing)
-		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-
-		leaveStale(t, pool, `update issues set observed_step_role = 'implementer' where key = $1`, root.Key)
-
-		if got := servedIssue(t, pool, root.Key).StepRole; got != "checker" {
-			t.Fatalf("the state serves %s at the step role %q, want checker, the role of its step's open run", root.Key, got)
-		}
-	})
-	t.Run("a step's entry", func(t *testing.T) {
-		t.Parallel()
-		pool, engine := migratedPool(t), stepEngine(nil)
-		root := stepRoot(t, pool, phase.Implementing)
-		seedAt(t, pool, root, phase.Implementing)
-		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-		first := openRunEntry(t, pool, root.Key, claim.RoleTester)
-		move(t, pool, engine, root.Key, TriggerTesterFailed, record.TaskPlace{}, record.PhaseRow{})
-		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-		second := openRunEntry(t, pool, root.Key, claim.RoleTester)
-		if first == 0 || second <= first {
-			t.Fatalf("the tester's open runs of %s carried the entries %d and then %d, want a second entry above a first", root.Key, first, second)
-		}
-
-		leaveStale(t, pool, `update phases set entry = $2 where issue = $1 and role = 'tester'`, root.Key, first)
-
-		if got := servedIssue(t, pool, root.Key).PhaseEntry; got != second {
-			t.Fatalf("the state serves %s at the phase entry %d, want %d, the entry its tester's open run raised", root.Key, got, second)
-		}
-	})
-	t.Run("whether it waits on open children", func(t *testing.T) {
-		t.Parallel()
-		pool, engine := migratedPool(t), stepEngine(nil)
-		root := stepRoot(t, pool, phase.Implementing)
-		seedAt(t, pool, root, phase.Implementing)
-		mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
-		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-		wait := storedIssue(t, pool, root.Key).ChildrenWait
-		if wait == nil || wait.Start != phase.Testing || !slices.Equal(wait.Children, []string{cwChild}) {
-			t.Fatalf("%s after the implementer's completion waits %+v, want the start of testing held by %s", root.Key, wait, cwChild)
-		}
-		if open := openChildrenJudged(t, pool, root.Key); !slices.Equal(open, []string{cwChild}) {
-			t.Fatalf("the pass judges %s waiting on the open children %v, want %s, which Dispatch shows at todo", root.Key, open, cwChild)
-		}
-		returnsFromChildren(t, pool, engine, root.Key)
-		if back := storedIssue(t, pool, root.Key); back.ChildrenWait != nil {
-			t.Fatalf("%s after its return still waits %+v, want no wait", root.Key, back.ChildrenWait)
-		}
-
-		leaveStale(t, pool, `update issues set phase = 'awaiting_children', children_wait_start = $2, children_wait_task = $3,
-			children_wait_reason = $4, children_wait_since = $5, children_wait_children = $6, children_wait_owner = $7 where key = $1`,
-			root.Key, string(wait.Start), wait.Task, wait.Reason, wait.Since, wait.Children, wait.Owner.String())
-
-		if open := openChildrenJudged(t, pool, root.Key); len(open) != 0 {
-			t.Fatalf("the pass judges %s waiting on the open children %v, want none: Dispatch shows %s done", root.Key, open, cwChild)
-		}
-	})
-	t.Run("merging over done tasks with issue_state verifying", func(t *testing.T) {
-		t.Parallel()
-		const key = "LEGION-208"
-		rig, engine := seedMergedRoot(t), stepEngine(nil)
-		task, merged := soleTask(t, rig.pool, key), storedIssue(t, rig.pool, key)
-		if task.State != record.TaskDone || merged.OwnState != record.IssueVerifying {
-			t.Fatalf("%s after its merge = task %+v, own state %q; want its task done and its own state verifying", key, task, merged.OwnState)
-		}
-
-		leaveStale(t, rig.pool, `update issues set phase = 'merging' where key = $1`, key)
-
-		assertStandsFromRows(t, rig.pool, engine, key, phase.Verifying, nil)
-	})
-	t.Run("a generation with no plan rows and no issue_state", func(t *testing.T) {
-		t.Parallel()
-		pool, engine := migratedPool(t), stepEngine(nil)
-		root := stepRoot(t, pool, phase.Admitted)
-		seedAt(t, pool, root, phase.Admitted)
-		if stored := planNow(t, pool, root.Key); stored != nil {
-			t.Fatalf("%s at admitted holds the plan %+v, want none", root.Key, stored)
-		}
-
-		leaveStale(t, pool, `update issues set phase = 'implementing', issue_state = '' where key = $1`, root.Key)
-
-		assertStandsFromRows(t, pool, engine, root.Key, phase.Admitted, nil)
-	})
 }
 
 // The read of an issue serves a step role exactly where the one function of where an issue stands

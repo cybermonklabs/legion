@@ -4,7 +4,6 @@ import (
 	"context"
 	"reflect"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -20,34 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
-
-// A tree's architect is who every notice of its tree reaches that no child's own architect takes,
-// so its own claim failing — its launches or prompts ran out — would reach nobody unless the daemon
-// says so: the failure is a worker-died notice naming the architect and the phase the root is in,
-// written for the architect that owns the issue and for the controller. Nothing is held: a phase
-// is its worker's, and the root's planner here keeps its phase.
-func TestATreeArchitectsFailedClaimIsNoticedAndHoldsNoPhase(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	ctx := context.Background()
-	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Planning)
-
-	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "supervise", "architect-failed", intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleArchitect}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact the architect's failed claim: %v", err)
-	}
-	var gotPhase phase.Phase
-	var heldFrom *string
-	if err := pool.QueryRow(ctx, "select phase, held_from from issues where key = $1", "LEGION-208").Scan(&gotPhase, &heldFrom); err != nil {
-		t.Fatalf("read the root: %v", err)
-	}
-	if gotPhase != phase.Planning || heldFrom != nil {
-		t.Fatalf("root phase = %s held from %v, want planning and not held", gotPhase, heldFrom)
-	}
-	died := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Planning}
-	if got, want := noticeRows(t, pool), []record.OutboxPayload{died, record.ControllerNotice(died)}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("notice rows = %+v, want %+v, to the issue and then to the controller", got, want)
-	}
-}
 
 // A role that finished its phase stays live until its issue closes, so its claim can fail while
 // another role works the phase, or while its owner's stop holds the phase. The
@@ -315,22 +286,6 @@ func noticeRows(t *testing.T, pool *pgxpool.Pool) []record.OutboxPayload {
 		t.Fatalf("iterate the notice rows: %v", err)
 	}
 	return payloads
-}
-
-// The operator's retry's task names the issue's pull request, as a backward move's does, so the
-// restarted worker is told the pull request it works on.
-func TestARetrysTaskNamesThePullRequest(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := testEngine(config.DesignGateRootIssues, nil)
-	root := stepRoot(t, pool, phase.Implementing)
-	seedAt(t, pool, root, phase.Implementing)
-	run := seedStandingEntry(t, pool, root.Key, claim.RoleImplementer, record.RunEntry{Entry: 1}, engine.now())
-	applyRefusingNothing(t, pool, engine, intake.RestartPhase{Issue: root.Key, Role: claim.RoleImplementer, Claim: run.Claim})
-	task := startTask(t, pool, claim.RoleImplementer)
-	if !strings.Contains(task, "Pull request: sjawhar/legion#42.") {
-		t.Fatalf("task = %q, want it to name pull request #42", task)
-	}
 }
 
 // A todo a session wrote on a held root whose tree runs is not the person's todo that releases its

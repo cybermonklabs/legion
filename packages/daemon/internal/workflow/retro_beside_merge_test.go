@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -15,8 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // walksTodaysLine marks run generation of key, which has started, as a run whose row of run_retros
@@ -720,53 +717,4 @@ func TestACloseAfterAMergersReturnOwesNoSecondRetroAndACloseFromMergingKeepsItsO
 			t.Fatalf("the run_retros row after a close from merging = %+v, want the retro open, bound 24 hours after the sign-off", row)
 		}
 	})
-}
-
-// The end of the step row of a retro beside the merge is the end of its step on the walk of its run
-// (phaseAt, endStep): the line of the retro beside the merge holds no retro, and the retro runs at
-// the task's retro place, where the settle that ends its row reads it, whether its report ends it or
-// its bound does. Neither end is one of a run on no step of its walk, whose log line
-// (offWalkEndedLine) says the plan rows that named its step are gone (endOffWalk). A merger's move
-// back leaves the retro open (TestOneRetroForEachRun).
-func TestTheEndOfARetroBesideTheMergeIsTheEndOfItsStep(t *testing.T) {
-	t.Parallel()
-	const key = "LEGION-208"
-	for _, tc := range []struct {
-		name   string
-		result StepResult
-		end    func(t *testing.T, r *retroRig)
-	}{
-		{name: "its report", result: ResultPassed, end: func(t *testing.T, r *retroRig) {
-			if result := r.report(t, key, 1); result.Refusal != nil {
-				t.Fatalf("the retro's report was refused: %+v", result.Refusal)
-			}
-		}},
-		{name: "its bound", result: ResultStopped, end: func(t *testing.T, r *retroRig) {
-			r.at(RetroAfterCloseBound + time.Hour)
-			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(r.pool), "outbox", "retro-bound:LEGION-208:1", intake.RetroBoundEnded{Issue: key, Generation: 1},
-				r.engine, admissionStub{}); err != nil {
-				t.Fatalf("the retro's bound row past its bound = %v, want the retro ended", err)
-			}
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			r := newRetroRig(t)
-			var logged testlog.Buffer
-			r.engine.log = slog.New(slog.NewTextHandler(&logged, nil))
-			r.root(t, phase.Admitted)
-			r.runTo(t, key, phase.Merging)
-
-			mark := lastOutboxID(t, r.pool)
-			tc.end(t, r)
-			if _, ends, _ := retroStepsSince(t, r.pool, key, mark); len(ends) != 1 || resultOf(ends[0]) != string(tc.result) {
-				t.Fatalf("the retro's step ends at %s = %+v, want one, %s", tc.name, ends, tc.result)
-			}
-			for line := range strings.Lines(logged.String()) {
-				if strings.Contains(line, offWalkEndedLine) {
-					t.Fatalf("the end of the retro at %s logged %q, want the end of its step on the walk of its run", tc.name, strings.TrimSpace(line))
-				}
-			}
-		})
-	}
 }

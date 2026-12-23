@@ -561,9 +561,8 @@ var binaryUnits = []string{"KiB", "MiB", "GiB", "TiB", "PiB", "EiB"}
 
 // acceptanceHolds is the texts of each hold acceptanceHeld answers, by its code: the one place a
 // hold's words are written, which its refusals (acceptanceHold.refusal) read. So a hold added to
-// acceptanceHeld is written here for each act, which TestEveryAcceptanceHoldRefusesBothActs holds
-// every entry to, and one the table misses for an act still refuses that act
-// (acceptanceHold.refusal).
+// acceptanceHeld is written here for each act, and one the table misses for an act still refuses
+// that act (acceptanceHold.refusal).
 var acceptanceHolds = map[string]holdTexts{
 	signOffChildInWorkflow: {
 		refusals: map[architectAct]string{

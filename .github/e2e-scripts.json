@@ -522,6 +522,19 @@
       "head_worker_image": true
     },
     {
+      "script": "issue-create-scope.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": ["libpq5", "patch"],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "ISSUE_CREATE_SCOPE_EVIDENCE_DIR",
+      "timeout_minutes": 200,
+      "why_hosted": "The scope proof builds source controls and needs an isolated kind cluster with gVisor and this head's worker image to launch real roles and controllers. The receiver fixture uses local identity providers and PostgreSQL. No production credential is needed.",
+      "jj": false,
+      "dispatch_only": true,
+      "head_worker_image": true
+    },
+    {
       "script": "late-completion.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],

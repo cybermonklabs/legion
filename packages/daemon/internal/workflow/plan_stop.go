@@ -89,6 +89,13 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 			return nil, err
 		}
 	}
+	// The stop ends the attestation wait outside the core's save, which drops what that wait kept
+	// whenever the core moves a step out of it (workflowcore's Save).
+	if waited == record.StepWaitAttestation {
+		if err := e.dropDismissedDecisions(ctx, tx, s); err != nil {
+			return nil, err
+		}
+	}
 	if err := e.store.StopTask(ctx, tx, s.taskID, why); err != nil {
 		return nil, err
 	}

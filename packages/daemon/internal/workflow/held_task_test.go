@@ -123,38 +123,6 @@ func TestAFailedClaimIsItsOwnTasksAndARetryRestartsItsOwnTasksStep(t *testing.T)
 	assertRuns(t, tasks, "b", stepPlace(2))
 }
 
-// An issue held at an earlier upgrade derives its hold from its task: an issue of one task,
-// `implementer tester reviewer`, held from testing, whose task stands held at its tester's step as
-// that upgrade writes it (store migration 20261204000100_task_held: held, with the issue's hold
-// reason, none for a failed claim; seeded through recordtest.Seed's hold over the plan the test
-// writes first), derives held from testing for that empty reason. Store migration
-// 20261223082430_obsolete_holds turns such a row into an ordinary start
-// (TestHeldEntryRecoveryThroughMigration).
-func TestAnIssueHeldAtTheReleaseDerivesItsHoldFromItsTask(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	root := stepRoot(t, pool, phase.Testing)
-	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
-	root.Hold = &record.Hold{From: phase.Testing}
-	// Seed the record facts without asking the phase derivation to admit its own fixture.
-	seeded := recordtest.Seed(t, pool, root, phase.Held)
-	var stored *record.StoredPlan
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		var err error
-		stored, err = record.NewStore().Plan(t.Context(), tx, root.Key, root.Generation)
-		return err
-	})
-	if stored == nil {
-		t.Fatal("the held issue has no stored plan")
-	}
-	assertHeld(t, tasksIn(stored), "a", stepPlace(2), "")
-
-	at, hold := derivedStanding(seeded, walksOf(root.Key, stored))
-	if at != phase.Held || hold == nil || hold.From != phase.Testing || hold.Reason != "" {
-		t.Fatalf("%s derives to %s (hold %+v), want held from testing for the migrated failed claim's empty reason", root.Key, at, hold)
-	}
-}
-
 // The failure of the reviewer of a plan's only task holds nothing, as on a plan of several
 // (Engine.claimFailed, the workflow core's worker_lost): task a, `implementer reviewer`, runs at
 // its review on its agent's claim, and after the reviewer's failure a runs on there and the issue

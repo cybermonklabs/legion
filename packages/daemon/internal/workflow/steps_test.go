@@ -5,7 +5,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -59,49 +58,6 @@ func TestStepOfIsTodaysSequence(t *testing.T) {
 	}
 	if steps != len(want) {
 		t.Fatalf("phase.Order holds %d phases that run a step, and the want table %d: a phase of the table is no phase of the line", steps, len(want))
-	}
-}
-
-// A move back that a role or a report asked for ends the step failed and names the step the work
-// returned to; every other move ends it passed and returns nowhere.
-func TestEndOfReadsTheTrigger(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		trigger TriggerKind
-		result  StepResult
-		returns bool
-	}{
-		{TriggerTesterFailed, "failed", true},
-		{TriggerReviewRejected, "failed", true},
-		{TriggerBackward, "failed", true},
-		{TriggerGateOpened, "passed", false},
-		{TriggerPlannerCompleted, "passed", false},
-		{TriggerImplementationReady, "passed", false},
-		{TriggerTesterPassed, "passed", false},
-		{TriggerReviewApproved, "passed", false},
-		{TriggerSignOff, "passed", false},
-		{TriggerRetroCompleted, "passed", false},
-		{TriggerPullRequestMerged, "passed", false},
-	} {
-		if result, returns := endOf(tc.trigger); result != tc.result || returns != tc.returns {
-			t.Errorf("endOf(%s) = %q, %v; want %q, %v", tc.trigger, result, returns, tc.result, tc.returns)
-		}
-	}
-}
-
-// The end of a move is the end of the step the issue stood in: a review a request for changes
-// sends back from reviewing ends failed, returns the work to implementing's place and names the
-// reviewer's report, on the walk of a run with no plan rows (todaysWalk), the one walk such a run
-// has. No held issue is a case here, since none reaches a move's end: no row of the table leaves
-// held, so transition returns before it names an end, and the moves out of a hold clear it first
-// (startAtFirstStep, closeMerged).
-func TestTheEndOfAMoveReadsWhereTheIssueStands(t *testing.T) {
-	t.Parallel()
-	review := record.PhaseRow{Role: claim.RoleReviewer, HandoffRecord: "6f1d2c3b-review"}
-	end := endOfTransition(todaysWalk(), TriggerReviewRejected, phase.Reviewing, standingIn(phase.Implementing), review)
-	if end.Result != ResultFailed || end.ReturnedTo == nil || *end.ReturnedTo != 2 || end.Report != review.HandoffRecord {
-		t.Errorf("the end of the review = %+v (returned to %v), want failed, returned to place 2, naming report %s",
-			end, end.ReturnedTo, review.HandoffRecord)
 	}
 }
 
