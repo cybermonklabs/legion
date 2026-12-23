@@ -454,10 +454,10 @@ go_test(
         "open-docs-2026-11-30.json",  # keep
         "routes-polls.txt",  # keep
         "routes-spec-loop-2026-11-03.txt",  # keep
-        "//packages/envoy/cmd/dispatch-seed",  # keep
-        "//packages/envoy/cmd/listener",  # keep
         "//packages/envoy:go.mod",  # keep
         "//packages/envoy:go_tree",  # keep
+        "//packages/envoy/cmd/dispatch-seed",  # keep
+        "//packages/envoy/cmd/listener",  # keep
         "//packages/envoy/infra/core:go_files",  # keep
         "//packages/envoy/infra/gcp:go_files",  # keep
     ],
