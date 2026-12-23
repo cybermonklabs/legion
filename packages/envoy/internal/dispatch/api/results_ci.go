@@ -277,9 +277,17 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 				case at.unread[p.name]:
 					atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseRecordUndecided,
 						"The merge window's snapshot does not decide this check run.", words)
+				case gate != nil && run != nil && contracts.NamesCIOK(p.name):
+					// The legacy snapshot has no start time, so its ci-ok run proves nothing.
+					gate.noteAbsent(p.check.BlockID, true)
+					atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateNoResult, ciCaseAbsent,
+						fmt.Sprintf("CI run %s at %s has no known start time and proves no check.", p.name, ciHeadPlace(head)), words)
 				case run == nil:
 					atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateNoResult, ciCaseAbsent,
 						fmt.Sprintf("No CI run named %s is on %s.", p.name, ciHeadPlace(head)), words)
+					if gate != nil {
+						gate.noteAbsent(p.check.BlockID, false)
+					}
 				default:
 					atHead[key], result = ciAnswerOf(*p.check, p.name, head, run, false, words)
 				}
