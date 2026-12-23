@@ -1,7 +1,3 @@
-// handlers_ui_grants.go: GET /v1/grants, POST /v1/grants/{id}/revoke-by-approver — a person's own
-// live-grant list and human revocation route. Part of the routes a listed service calls with its
-// own ServiceAccount token (accountAuth), relaying a person's own page: the token proves which
-// service is calling, and the person is the one the service names.
 package api
 
 import (

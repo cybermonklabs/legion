@@ -10,42 +10,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// stepRunsMigration is the version of the migration that keeps one row of step_starts for each run
-// of a step (20261207052831_step_runs.up.sql).
 const stepRunsMigration = 20261207052831
 
-// releaseBeforeTheStepRuns is a store on a database of its own that the release before the step
-// runs wrote: every embedded migration below stepRunsMigration, each applied with its version row
-// as store.apply applies it, the version column widened at the first timestamped one, as
-// releaseBeforeTheTaskCopies applies them. The caller seeds it in that release's columns and
-// migrates it.
 func releaseBeforeTheStepRuns(t *testing.T) *store.Store {
 	t.Helper()
 	return releaseBefore(t, stepRunsMigration)
 }
 
-// The run of a step names the role's own full claim token where the release before raised it on
-// that token, so the run a reviewer's report is of, read by its claim (RunOfClaim), names the claim
-// it reports under. Two walks of the route test of a late completion
-// (api's TestALateCompletionIsOfTheTaskOfItsClaimsLatestRun), with a reviewer: one issue's plan of
-// one task a, and another's plan of task a and task b, which needs a, so the task that merges is
-// b and not the one whose step the reviewer ran. In each, the release before started a's
-// reviewer's step on the reviewer's own token (its start's write of step_starts.agent) and raised
-// the reviewer's phases row at that step (workflow's enter), then moved a back to its
-// implementer's step, which ended the reviewer's run. After the migration the reviewer's claim
-// reads that run, of task a at step 2, ended, its claim the reviewer's own full token and its role
-// the reviewer, with the entry its start raised; the run is read, not the phases row.
-//
-// The fault it catches is a run whose claim is not the role's full token. Its control replaces
-// the migration's claim fill:
-//
-//	claim = case when s.claim <> '' then s.claim else ...
-//
-// with:
-//
-//	claim = case when s.claim <> '' then substring(s.claim from '[^-]+$') else ...
-//
-// Under that control the run names the claim reviewer.
 func TestTheStepRunRowNamesTheRolesOwnClaim(t *testing.T) {
 	ctx := context.Background()
 	st := releaseBeforeTheStepRuns(t)

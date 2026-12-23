@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,15 +23,6 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// Inputs identify the consumer's original build-directory input, not an inferred role. An earlier
-// build's COMMIT checks that directory against the measured stamp, and that build's own spawn and
-// receipt are its build link. This tree's server and CLI are built inside this test spawn, or,
-// where a Bazel target declares them (twoBuildCurrentSource), are that target's runfiles, so their
-// link is the current-build receipt the same spawn writes as it builds or opens each one
-// (twoBuildCurrentBuild), read against the GITHUB_SHA in that spawn's environment, or against the
-// commit the target declares.
-// Neither link shows which sources the compiler read. Controls describe their different inputs
-// rather than claiming an ordinary build.
 type twoBuildInput struct {
 	Variable        string `json:"build_env_variable,omitempty"`
 	Directory       string `json:"build_directory"`
@@ -68,31 +60,16 @@ func unstampedTwoBuildExecutable(t *testing.T, control string) twoBuildExecutabl
 	}}
 }
 
-// The variables through which a Bazel target declares this tree's current side, so the target's
-// key holds what that side runs and no fact of the checkout or of git: currentCommitVariable the
-// commit its stamped server carries, which defectsCheckoutCommit reads from git elsewhere;
-// currentCLIVariable its dispatch.js bundle, which currentCLI bundles in the checkout elsewhere;
-// currentBrokerVariable its envoy-broker, which forwardRepairBrokerBinary builds elsewhere. cmdtest's
-// ENVOY_TEST_BINARIES declares the envoy-dispatch builds themselves (cmdtest.BuildCommand). The
-// target's runner (packages/envoy/scripts/dispatch-build-test.sh --declare) resolves each file
-// from its runfiles to an absolute path.
 const (
 	currentCommitVariable = "DISPATCH_CURRENT_COMMIT"
 	currentCLIVariable    = "DISPATCH_CURRENT_CLI"
 	currentBrokerVariable = "DISPATCH_CURRENT_BROKER"
 )
 
-// bazelBuilder is the builder a receipt names for a component a Bazel target built and holds in
-// its runfiles: no step of the test spawn built it, and it reads no checkout.
 const bazelBuilder = "bazel"
 
 var currentCommitPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-// twoBuildCurrentSource is where this tree's server comes from: the directory a receipt and a
-// consumption record name, and the commit its stamped build carries. The commit is
-// currentCommitVariable's where the target declares one, else the checkout's. The directory is the
-// runfiles root where cmdtest hands out declared builds (ENVOY_TEST_BINARIES), else the checkout
-// cmdtest builds in.
 func twoBuildCurrentSource(t *testing.T) (directory, commit string) {
 	t.Helper()
 	if declared, set := os.LookupEnv(currentCommitVariable); set {
@@ -109,15 +86,11 @@ func twoBuildCurrentSource(t *testing.T) (directory, commit string) {
 	return testcheckout.Dir(t), commit
 }
 
-// twoBuildServersDeclared reports whether cmdtest hands out the target's declared envoy-dispatch
-// builds rather than building them in the checkout.
 func twoBuildServersDeclared() bool {
 	_, set := os.LookupEnv("ENVOY_TEST_BINARIES")
 	return set
 }
 
-// twoBuildServerBuilder is the builder a receipt names for a server cmdtest gave: native, the
-// cmdtest call that built it in the checkout, or bazelBuilder for a declared build.
 func twoBuildServerBuilder(native string) string {
 	if twoBuildServersDeclared() {
 		return bazelBuilder
@@ -125,8 +98,6 @@ func twoBuildServerBuilder(native string) string {
 	return native
 }
 
-// declaredCurrentFile is the file variable names and whether the target declares it at all. A
-// declared file must be an absolute path to a regular file.
 func declaredCurrentFile(t *testing.T, variable string) (string, bool) {
 	t.Helper()
 	path, set := os.LookupEnv(variable)
@@ -142,10 +113,6 @@ func declaredCurrentFile(t *testing.T, variable string) (string, bool) {
 	return path, true
 }
 
-// A retained descriptor prevents inode reuse from turning replacement at the same path into a
-// cache hit. Size and modification time also invalidate an entry changed in place. Each open
-// descriptor lasts only until the test binary exits, like cmdtest's memoised binary builds.
-// fileSHA256 and standaloneReaderProof are basebuild-only; this tag needs descriptor-bound hashing.
 type twoBuildFile struct {
 	file   *os.File
 	info   os.FileInfo
@@ -218,10 +185,8 @@ type twoBuildLaunch struct {
 	file       *twoBuildFile
 }
 
-var twoBuildLaunches sync.Map // *dispatchProcess -> twoBuildLaunch
+var twoBuildLaunches sync.Map
 
-// start retains the executable identity before exec. Recording waits until the row has actually
-// reached health, so an intentional boot refusal never becomes healthy-server evidence.
 func (binary twoBuildExecutable) start(t *testing.T, databaseURL string, options dispatchOptions) *dispatchProcess {
 	t.Helper()
 	file, err := twoBuildDigests.open(binary.path)
@@ -229,6 +194,12 @@ func (binary twoBuildExecutable) start(t *testing.T, databaseURL string, options
 		t.Fatalf("measure launch executable: %v", err)
 	}
 	options.Binary = binary.path
+	if _, set := options.Env["GOMAXPROCS"]; !set {
+		env := make(map[string]string, len(options.Env)+1)
+		maps.Copy(env, options.Env)
+		env["GOMAXPROCS"] = "2"
+		options.Env = env
+	}
 	process := startDispatchProcessWith(t, databaseURL, options)
 	twoBuildLaunches.Store(process, twoBuildLaunch{executable: binary, file: file})
 	t.Cleanup(func() { twoBuildLaunches.Delete(process) })
@@ -308,7 +279,6 @@ func recordTwoBuildServer(t *testing.T, process *dispatchProcess) {
 		PID: process.Cmd.Process.Pid, Address: process.url(""), HealthCommit: &stamp})
 }
 
-// Subcommands consume the same native binary but make no healthy-server identity claim.
 func runTwoBuildCommand(t *testing.T, binary twoBuildExecutable, command *exec.Cmd) ([]byte, error) {
 	t.Helper()
 	file := openTwoBuildCommand(t, binary, command)
@@ -317,8 +287,6 @@ func runTwoBuildCommand(t *testing.T, binary twoBuildExecutable, command *exec.C
 	return output, runErr
 }
 
-// openTwoBuildCommand measures command's executable at its path before it runs. A command that
-// runs asynchronously, such as a lane's migrate step, keeps the file for recordTwoBuildCommand.
 func openTwoBuildCommand(t *testing.T, binary twoBuildExecutable, command *exec.Cmd) *twoBuildFile { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
 	t.Helper()
 	file, err := twoBuildDigests.open(binary.path)
@@ -329,8 +297,6 @@ func openTwoBuildCommand(t *testing.T, binary twoBuildExecutable, command *exec.
 	return file
 }
 
-// recordTwoBuildCommand checks, once command has ended, that its executable kept its identity at
-// its path, and records the run with its exit code when it started.
 func recordTwoBuildCommand(t *testing.T, binary twoBuildExecutable, file *twoBuildFile, command *exec.Cmd) { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
 	t.Helper()
 	file.requirePath(t, command.Path)
@@ -347,8 +313,6 @@ func recordTwoBuildCommand(t *testing.T, binary twoBuildExecutable, file *twoBui
 		PID: command.Process.Pid, ExitCode: &code})
 }
 
-// The Bazel output is mandatory when its variable is set. Native local runs follow the existing
-// EVIDENCE_DIR / base64-log convention, without creating evidence in the checkout by default.
 func keepTwoBuildConsumption(t *testing.T, record twoBuildConsumption) {
 	t.Helper()
 	if raw, err := hex.DecodeString(record.SHA256); err != nil || len(raw) != sha256.Size {
@@ -384,20 +348,6 @@ func keepTwoBuildConsumption(t *testing.T, record twoBuildConsumption) {
 	})
 }
 
-// twoBuildCurrentBuild is the receipt of one component of this tree's current side, which no
-// earlier build spawn produces: the envoy-dispatch binary (cmdtest.BuildStamped, or cmdtest.Build
-// for the same-source control twoBuildCurrentBeside picks) and the dispatch.js bundle
-// (build-dispatch-cli.sh). The spawn writes it as it builds the component in the checkout, or, under
-// a Bazel target that declares the component (twoBuildCurrentSource), as it first opens the
-// target's runfile, beside the consumption records. A reader joins each ordinary current record to
-// the receipt of the same run_id, component, path and sha256. A receipt of a build in the checkout
-// holds the commit the checkout showed and its tree status, which are what the checkout showed, not
-// a requirement: a changed checkout still builds and runs, its receipt records a non-empty status,
-// and the reader compares commit with the GITHUB_SHA in the spawn's environment, which Bazel's
-// execution log records (env_inherit in BUILD.bazel; no test reads it), and refuses a receipt with
-// a status. A declared receipt (builder bazel, declared true) names the runfile and the commit the
-// target declares (currentCommitVariable): it reads no checkout, so it has no tree status, and the
-// sources it was built from are the target's inputs, which Bazel's key for the target holds.
 type twoBuildCurrentBuild struct {
 	Schema           int    `json:"schema"`
 	Kind             string `json:"kind"`
@@ -415,20 +365,13 @@ type twoBuildCurrentBuild struct {
 	Declared         bool   `json:"declared,omitempty"`
 }
 
-// twoBuildCurrentBuilds holds one receipt per built path, as cmdtest holds one build per command:
-// the first caller writes it, and every later caller of that path takes its result, a failure
-// included.
-var twoBuildCurrentBuilds sync.Map // path -> *twoBuildCurrentBuildReceipt
+var twoBuildCurrentBuilds sync.Map
 
 type twoBuildCurrentBuildReceipt struct {
 	once sync.Once
 	err  error
 }
 
-// keepTwoBuildCurrentBuild records the receipt of the component at path once per test process.
-// Unlike a consumption record, it stays when the row that first asked for the build skips: later
-// rows consume the same memoised build. Nothing inside the Once fails the test, so a row that ends
-// there cannot leave the Once done with no error.
 func keepTwoBuildCurrentBuild(t *testing.T, component, path, builder, directory, commit string) {
 	t.Helper()
 	entry, _ := twoBuildCurrentBuilds.LoadOrStore(path, &twoBuildCurrentBuildReceipt{})
@@ -510,7 +453,6 @@ func twoBuildEvidenceLine(name string, data []byte, written bool) string {
 	return fmt.Sprintf("evidence %s sha256=%x bytes=%d base64=%s", name, digest, len(data), base64.StdEncoding.EncodeToString(data))
 }
 
-// Every two-build evidence producer publishes complete JSON by the same atomic-write convention.
 func writeTwoBuildEvidence(t *testing.T, path string, body []byte) {
 	t.Helper()
 	if err := writeTwoBuildEvidenceFile(path, body); err != nil {

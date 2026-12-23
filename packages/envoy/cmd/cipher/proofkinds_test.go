@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
-// The names this test gives the proof kinds and the checks, which its failures print.
 const (
 	requestObjectKind = "the request object (fileSigner.SignRequestObject)"
 	perRequestKind    = "the per-request proof (fileSigner.Sign)"
@@ -35,24 +34,8 @@ const (
 	connectionKind    = "the NATS connection proof (cipherclient.ConnectionProof)"
 )
 
-// roleEnrollment is the enrollment the role's per-request proofs name, and the one the
-// per-request check's lookup answers the role's key for.
 const roleEnrollment = "enrollment-of-the-role"
 
-// TestARoleKeysProofsAreNotInterchangeable: one role key signs four kinds of proof — the
-// agent-secrets request object, the per-request proof, the DPoP proof and the NATS connection
-// proof — and each of the five checks that judge a proof admits only its own kind: the broker's
-// request-object check (record.VerifyRequestObject), its per-request proof check (proof.Verifier),
-// the token endpoint's DPoP check (the OAuth library's RFC 9449 parser, through the rig's
-// oauth.Provider), a resource server's (ciphertoken.Verify) and the NATS auth service's
-// (ciphertoken.VerifyConnectionProof). The DPoP proof's own checks are both of the DPoP ones.
-//
-// Every proof is signed by envoy's own signers over one role key directory, keygen's key.pem, and
-// each HTTP-shaped proof is signed for the very request the check judges, so a refusal is the
-// kind's and never an unrelated URL's: the per-request proof against the token endpoint is the
-// closest pair, both carrying jti, htm, htu and iat for the same request with only typ between
-// them. A connection is no HTTP request, so the HTTP-shaped proofs put to its check are the ones
-// the role signs to present the same token to a resource server.
 func TestARoleKeysProofsAreNotInterchangeable(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t)
@@ -190,9 +173,6 @@ func TestARoleKeysProofsAreNotInterchangeable(t *testing.T) {
 	}
 }
 
-// proofCheck is one check a proof is put to: what it admits, the kinds of proof that are its
-// own, and the request an HTTP-shaped proof is signed for when it is put to this check — the
-// method, the target and the access token presented beside it, "" for none.
 type proofCheck struct {
 	name                     string
 	owns                     []string
@@ -200,9 +180,6 @@ type proofCheck struct {
 	admits                   func(t *testing.T, signed string) error
 }
 
-// tradeWithProof is one trade at the rig's token endpoint carrying signed as its DPoP proof: a
-// fresh subject token of the rig's fixed-session account, so nothing but the proof can refuse it.
-// It answers nil for a token and the broker's answer for anything else.
 func tradeWithProof(t *testing.T, rig *ciphertest.Rig, signed string) error {
 	t.Helper()
 	form := url.Values{
@@ -232,9 +209,6 @@ func tradeWithProof(t *testing.T, rig *ciphertest.Rig, signed string) error {
 	return nil
 }
 
-// dpopProof is the proof cipherclient's DPoP signer puts on an HTTP request of method to target,
-// presenting accessToken under the DPoP scheme where it is not "", read off the request the
-// transport sent.
 func dpopProof(t *testing.T, key *ecdsa.PrivateKey, method, target, accessToken string) string {
 	t.Helper()
 	request, err := http.NewRequest(method, target, nil)
@@ -253,7 +227,6 @@ func dpopProof(t *testing.T, key *ecdsa.PrivateKey, method, target, accessToken 
 	return sent.request.Header.Get("DPoP")
 }
 
-// proofCapture keeps the request a transport sent through it and answers 204.
 type proofCapture struct{ request *http.Request }
 
 func (c *proofCapture) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -261,13 +234,10 @@ func (c *proofCapture) RoundTrip(r *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: http.StatusNoContent, Header: http.Header{}, Body: http.NoBody, Request: r}, nil
 }
 
-// listenerAccount is the identity a resource server introspects with: the rig's listener token.
 type listenerAccount string
 
 func (a listenerAccount) Read() (string, error) { return string(a), nil }
 
-// spentProofs is a resource server's record of spent proofs in memory, keyed on jti and htu as
-// rfc9449.DPoPReplayStorage requires.
 type spentProofs struct {
 	mu    sync.Mutex
 	spent map[string]time.Time

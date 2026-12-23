@@ -47,7 +47,7 @@ Each capability's executor keeps the contract that CI's legs keep today for the 
 | --- | --- | --- |
 | `postgres=1` | `job-service=postgres` (`job_services`) | A PostgreSQL server at 127.0.0.1:5432, user `postgres`, password `ci`, no TLS, with the settings of `.github/workflows/ci.yaml`'s `services.postgres.command` |
 | `nats=1` | `job-service=nats` | A NATS server with JetStream at 127.0.0.1:4222, its monitor at 127.0.0.1:8222 |
-| `browser=1` | `browser`, `leg-prepare:dispatch-host`, `leg-prepare:docs-chromium` | The browser image of `ci.yaml`'s `test-browser` job, and `/dev/shm` of at least 2 GiB |
+| `browser=1` | `browser`, `leg-prepare:dispatch-host` | The browser image of `ci.yaml`'s `test-browser` job, and `/dev/shm` of at least 2 GiB |
 | `docker=1` | `requires-docker` | The test Docker's contract of `bazel/sh/defs.bzl` and `packages/envoy/internal/dockercanary`: the images that the test declares, a daemon that the test reaches through its declared route alone, and the other routes closed. The canary runs on this pool and passes |
 | `userns=1` | `requires-userns` | Unprivileged user namespaces |
 | `network=1` | `requires-network` without `requires-docker` | Egress to the internet. Such a test stays `external`, so its result is never cached |

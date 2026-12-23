@@ -1,10 +1,5 @@
 //go:build twobuild
 
-// The expiry half of the two-build suite: a personal token
-// the previous build minted before this tree's migration 20261222114300_agent_token_expiry ran, a
-// token the previous build mints while this tree serves beside it, and what each build answers a
-// token past its expiry (twobuild_harness_test.go holds the harness both builds start with).
-
 package main
 
 import (
@@ -17,29 +12,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// agentTokenExpiryVersion is this tree's migration that gives each personal token an expiry.
 const agentTokenExpiryVersion = 20261222114300
 
-// A token the release before minted keeps working through the rollout and ends 90 days after the
-// migration: the row's database is migrated by the previous build alone, as production's is before
-// the release rolls (newTwoBuildsOnThePreviousSchema).
-//
-//   - The migration's row: the previous build mints a token of alice's naming no expiry, then this
-//     tree's migrate step migrates the database while the previous build serves, and this tree
-//     boots beside it. The token's expires_at is 90 days after the migration ran
-//     (its schema_migrations applied_at), by the database's arithmetic. Where the previous build
-//     already carries the migration, as CI's same-build job pairs, the database held the column
-//     before the mint, and the token's expires_at is 90 days after its own created_at instead; the
-//     row logs which branch it took.
-//   - The rollout's row: with both builds serving, the previous build mints a token naming no
-//     expiry, which the column's default gives 90 days after its created_at, and this tree lists it
-//     with that expires_at.
-//   - The negative control: once SQL moves that token's expiry a minute into the past, this tree
-//     answers it 401 TOKEN_EXPIRED, and the previous build, which reads no expires_at, answers it
-//     200: the release before serves a token past the expiry it ignores until the rollout ends. A
-//     previous build that carries the migration answers 401 TOKEN_EXPIRED too.
 func TestATokenTheBaseMintedExpiresNinetyDaysAfterTheHeadsMigration(t *testing.T) {
+	t.Parallel()
 	builds := newTwoBuildsOnThePreviousSchema(t)
+	dispatchSlots.reserve(t, 2)
 	ctx := context.Background()
 	previous := builds.startPrevious(t, nil)
 	var previousKnowsExpiry bool
@@ -61,9 +39,6 @@ func TestATokenTheBaseMintedExpiresNinetyDaysAfterTheHeadsMigration(t *testing.T
 		}
 		return twobuildToken{name: name, id: minted.ID, token: minted.Token}
 	}
-	// stored is a token's created_at and expires_at as its row holds them, and whether the
-	// expiry is 90 days after from (or after created_at when from is nil) by the database's
-	// arithmetic.
 	stored := func(t *testing.T, token twobuildToken, from *time.Time) (createdAt, expiresAt time.Time, ninetyDays bool) {
 		t.Helper()
 		if err := builds.database.Pool.QueryRow(ctx, `
@@ -73,7 +48,6 @@ func TestATokenTheBaseMintedExpiresNinetyDaysAfterTheHeadsMigration(t *testing.T
 		}
 		return createdAt, expiresAt, ninetyDays
 	}
-	// listedExpiry is the expires_at this tree lists for token.
 	listedExpiry := func(t *testing.T, current *dispatchProcess, token twobuildToken) time.Time {
 		t.Helper()
 		var listed []struct {
