@@ -36,6 +36,7 @@ private theorem tickDrainFrame (s : RuleRunner.State) (next : TimedFleet.State) 
     cases kind <;> rfl
   simp [NativeDrain.State.afterFleet, queue, commit]
 
+set_option maxHeartbeats 1000000 in
 /-- Closing the old attempt leaves a tracked daemon that can continue its
 actual configured clock without injecting a new sender or authority input. -/
 theorem settledClockEdge (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat) :
@@ -59,16 +60,21 @@ theorem settledClockEdge (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat) :
       cases kind <;> cases consumed
   have frame : s.native.captureGap s.fleet (.fleet .tick) f = s.native := by
     have configured : s.native.limits = some {} := rfl
-    have enabled : s.native.limits.isSome = true := rfl
     have passed : f.now = n + 1 := rfl
     have noQueue : s.native.pendingRelease = none := rfl
     have drains := tickDrainFrame s f
     have meter := noWorkerMetering merge n
     change NativeTiming.meters s.fleet s.native.spent (n + 1) = s.native.spent at meter
     simp only [RuleRunner.NativeState.captureGap, configured, RuleRunner.NativeState.captureFleet,
-      RuleRunner.NativeState.afterFleet, enabled, ite_true, NativeDuties.State.captureFleet,
+      RuleRunner.NativeState.afterFleet, NativeDuties.State.captureFleet,
       RuleRunner.NativeState.captureReleasePendingTick, RuleRunner.NativeState.captureReleaseDebtTick,
-      NativeChoice.observesFleet, Bool.and_false, Bool.false_eq_true, ite_false, drains, passed, meter, noQueue] <;> rfl
+      NativeChoice.observesFleet, Bool.and_false, Bool.false_eq_true, ite_false, drains, passed, meter, noQueue]
+    all_goals
+      change { s.native with pendingRelease := none } = s.native
+      generalize s.native = checkpoint at noQueue ⊢
+      cases checkpoint
+      cases noQueue
+      rfl
   have mode : s.keepsMode f := by
     intro _ impossible
     cases impossible
