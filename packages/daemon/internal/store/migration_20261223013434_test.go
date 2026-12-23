@@ -103,22 +103,24 @@ func TestTheCutoverOpensPendingProductionChecksForDoneIssues(t *testing.T) {
 		values ('LEGION-3','LEGION','LEGION-3','acme/widgets',43,'merge-43',now(),now() + interval '1 day',
 			'tester',2,true,4,4)`)
 	const checks = `select concat_ws(' ', issue, pr_number, merge_sha, role, looks, look_open, generation,
-		opened_generation, coalesce(look_id, 'no-id'), coalesce(nullif(task, ''), 'no-task'))
+		opened_generation, coalesce(look_id, 'no-id'), coalesce(nullif(task, ''), 'no-task'),
+		extract(epoch from bound_at - opened_at)::bigint)
 		from production_checks where closed_at is null order by issue, opened_at`
-	const existing = "LEGION-3 43 merge-43 tester 2 t 4 4 no-id no-task"
+	const existing = "LEGION-3 43 merge-43 tester 2 t 4 4 no-id no-task 86400"
 	if got, want := rowsAsText(t, store, checks), []string{existing}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("before migration: open production checks = %q, want only %q", got, want)
 	}
 	migrateThrough(t, store, retiredMergeRowsVersion)
-	const opened = "LEGION-2 42 merge-42 tester 1 t 4 4 no-id finish"
+	const opened = "LEGION-2 42 merge-42 tester 1 t 4 4 no-id finish 1209600" // 336 hours
 	if got, want := rowsAsText(t, store, checks), []string{opened, existing}; !reflect.DeepEqual(got, want) {
 		t.Errorf("after migration: open production checks = %q, want %q", got, want)
 	}
 	const deadlines = `select concat_ws(' ', o.issue, o.kind, coalesce(o.payload->>'look', '-'),
-		(o.payload->>'openedAt')::timestamptz = c.opened_at, extract(epoch from o.next_at - c.opened_at)::bigint)
+		(o.payload->>'openedAt')::timestamptz = c.opened_at, extract(epoch from o.next_at - c.opened_at)::bigint,
+		case when o.kind = 'check_bound' then o.next_at = c.bound_at end)
 		from outbox o join production_checks c on c.issue = o.issue order by o.issue, o.kind`
 	if got, want := rowsAsText(t, store, deadlines),
-		[]string{"LEGION-2 check_bound - t 1209600", "LEGION-2 check_look 1 t 7200"}; !reflect.DeepEqual(got, want) {
+		[]string{"LEGION-2 check_bound - t 1209600 t", "LEGION-2 check_look 1 t 7200"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("after migration: scheduled deadlines = %q, want %q", got, want)
 	}
 	const pending = `select issue from pull_requests where stacked_check_after is not null order by issue`
