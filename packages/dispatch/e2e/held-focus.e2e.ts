@@ -761,7 +761,7 @@ test("Mention delivery Retry keeps keyboard focus while retrying", async ({ page
   await page.goto(`/issues/${issue.key}/conversation`);
   const composer = page.getByRole("form", { name: "Comment composer" });
   await pickReference(composer.getByLabel("Comment"), "@", worker.title);
-  await setSessionSendStatus(worker.session_id, 503);
+  await setSessionSendStatus(worker.session_id, 404);
   await button(composer, "Send").press("Enter");
   const deliveries = page.getByRole("list", { name: "Mention deliveries" });
   await expect(deliveries, "Delivery Retry: mention delivery failed").toContainText("failed");
