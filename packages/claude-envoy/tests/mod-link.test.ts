@@ -30,7 +30,9 @@ import {
   MOD_POLL_HOLD_VARIABLE,
   type ModLink,
   ModRequestNotSentError,
+  recordState,
   startModLink,
+  writeClass,
 } from "../src/mod-link"
 import { type ModSession, modSession } from "../src/mod-session"
 import { createUserTurnRouter } from "../src/user-turn-router"
@@ -454,6 +456,77 @@ test("a request the mod could not make rejects with the mod's own words", async 
   const result: ModResult = { id: request?.id ?? "", ok: false, error: "unknown command nope" }
   await call(link.socketPath, "POST", MOD_ROUTE_RESULTS, { results: [result] })
   expect(await answered).toBe("the mod could not command.run: unknown command nope")
+})
+
+/** The error a message the mod answered with a failure rejects with, as the server's caller reads
+ *  it: its message and the write class it carries. */
+async function failedWith(
+  link: ModLink,
+  result: Record<string, unknown>,
+): Promise<{ readonly message: string; readonly wrote: unknown }> {
+  const answered = outcome(
+    link.request("session.message", {
+      content: [{ type: "text", text: "a card" }],
+      message: { kind: "card", text: "a card" },
+      eventId: "evt-failure",
+    }),
+  )
+  const [request] = polled(await call(link.socketPath, "POST", MOD_ROUTE_REQUESTS, {}))
+  await call(link.socketPath, "POST", MOD_ROUTE_RESULTS, {
+    results: [{ id: request?.id ?? "", ok: false, ...result }],
+  })
+  const answer = await answered
+  if (!("error" in answer) || !(answer.error instanceof Error)) {
+    throw new Error(`the request did not reject with an error: ${JSON.stringify(answer)}`)
+  }
+  const { error } = answer
+  return { message: error.message, wrote: "wrote" in error ? error.wrote : undefined }
+}
+
+// The server reads what a failure of the mod's wrote off the class the mod names. A mod built
+// before the class names none, and a plugin updated in place can pair one with this server, so a
+// failure with no class reads as one that may have written.
+test("a failure the mod answered keeps the write class it names, and one that names none may have written", async () => {
+  const dir = await directory()
+  const link = await start(dir, "s-failure-class")
+  expect(await failedWith(link, { error: "the session is gone", wrote: "nothing" })).toEqual({
+    message: "the mod could not session.message: the session is gone",
+    wrote: "nothing",
+  })
+  expect(await failedWith(link, { error: "the submit threw" })).toEqual({
+    message: "the mod could not session.message: the submit threw",
+    wrote: "maybe",
+  })
+})
+
+// The same for the answers that carry a field of their own: a refusal with no class may have
+// written, and a write with no record field is one whose record may not have saved.
+test("an answer an older mod gives reads maybe for a refusal with no class and unsaved for a write with no record", () => {
+  expect(writeClass({ as: "prompt", deny: "the session dropped it" })).toBe("maybe")
+  expect(writeClass({ as: "prompt", deny: "the session dropped it", wrote: "nothing" })).toBe(
+    "nothing",
+  )
+  expect(writeClass({ kind: "refused", reason: "the composer changed" })).toBe("maybe")
+  expect(writeClass({ deny: "Claude Code is not idle at its composer" })).toBe("maybe")
+  expect(recordState({ as: "prompt" })).toBe("unsaved")
+  expect(recordState({ as: "row", uuid: "row-1", record: "saved" })).toBe("saved")
+})
+
+// The mod has nowhere of its own to say why it wrote nothing for a message, so its failure
+// carries its store's refusal of the read, and the server says it on stderr.
+test("a failure that carries the store's refusal of a read is said on stderr with the store's words", async () => {
+  const dir = await directory()
+  const warned: string[] = []
+  const link = await start(dir, "s-store-refusal", (text) => warned.push(text))
+  const cause = "EIO: the plugin's store could not be read"
+  expect(
+    await failedWith(link, {
+      error: `the store refused to read the record, so the message was not written: ${cause}`,
+      wrote: "maybe",
+      storeRefusal: cause,
+    }),
+  ).toMatchObject({ wrote: "maybe" })
+  expect(warned).toEqual([expect.stringContaining(cause)])
 })
 
 test("a request still unanswered when the link closes rejects", async () => {
