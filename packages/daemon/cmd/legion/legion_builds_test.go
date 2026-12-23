@@ -58,7 +58,6 @@ var legionBuildsReachingNoGuardRead = map[string]string{
 		"git-credential` helper to start",
 	"internal/stream/integration_test.go#buildLegion": "it runs `legion worker-shim` alone, over the fake OMP (fakeOMP), " +
 		"which starts no program",
-	"internal/daemon/look_names_its_check_live_test.go#TestLookNamesItsCheckLive": "it runs `legion state --json` alone",
 	"internal/daemon/delivery_rank_live_test.go#TestDeliveryRankLive": "it runs `legion state`, `legion state --json` " +
 		"and `legion rank-readers` alone",
 	"internal/daemon/delivery_rank_base_live_test.go#deliveryRankProof.buildBaseAt": "it builds the legion of an older " +
