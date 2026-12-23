@@ -236,6 +236,8 @@ var settingsExcluded = map[string]string{
 	"ProviderKey.File":                   "the path of a file holding a credential",
 	"Config.OperatorTokenFile":           "the path of a file holding a credential",
 	"Config.StateTokenFile":              "the path of a file holding a credential",
+	"Config.TLSCertFile":                 "the daemon's local TLS certificate file path; API clients need the endpoint's address, not the path",
+	"Config.TLSKeyFile":                  "the path of a file holding a private key",
 	"Config.EnvoyTokenFile":              "the path of a file holding a credential",
 	"Config.NatsNkeySeedFile":            "the path of a file holding a credential",
 	"Config.NatsDaemonNkeySeedFile":      "the path of a file holding a credential",

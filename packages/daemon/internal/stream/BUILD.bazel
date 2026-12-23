@@ -7,14 +7,17 @@ go_library(
         "events.go",
         "listener.go",
         "unpushed.go",
+        "wss.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/stream",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/clock",
         "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/stream/transport",
     ],
 )
 
@@ -28,6 +31,7 @@ go_test(
         "listener_test.go",
         "outcome_test.go",
         "paneuser_test.go",
+        "wss_test.go",
     ],
     data = [
         "//packages/daemon/cmd/legion",  # keep
@@ -41,13 +45,17 @@ go_test(
     tags = ["x86_64"],  # keep
     tools = ["jj"],  # keep
     deps = [
+        "//packages/daemon/internal/api",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fixtureenv",
+        "//packages/daemon/internal/launcher",
         "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/paneuser/paneusertest",
         "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/shim",
         "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/stream/transport",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testtmp",

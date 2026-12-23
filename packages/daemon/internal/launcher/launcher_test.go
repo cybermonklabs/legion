@@ -1495,6 +1495,10 @@ func (d *sessionDialer) Dial(ctx context.Context, _ string) (net.Conn, error) {
 	return dialer.DialContext(ctx, "tcp", d.addr)
 }
 
+func testDialTCP(ctx context.Context, address string) (net.Conn, error) {
+	return (&net.Dialer{}).DialContext(ctx, "tcp", address)
+}
+
 // stallAt makes every dial from now on stall against the silent upstream at addr; "" ends that.
 func (d *sessionDialer) stallAt(addr string) {
 	d.mu.Lock()

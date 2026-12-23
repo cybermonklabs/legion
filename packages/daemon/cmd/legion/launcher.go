@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 )
 
 // newLauncherCommand has no workflow policy.
@@ -27,13 +28,13 @@ func newLauncherCommand(stdout, stderr io.Writer) *cobra.Command {
 // reads the configuration back from the launcher's own command line, where nothing may connect.
 func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Context, launcher.Config) error) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:    "launcher --connect tcp://host:port --sandbox <name> [--pod-uid <uid>] [--stop-grace <duration>] [--workspace <dir>] [--test-postgres [--test-postgres-disk]] [--microvm [--metadata-workload-pool <project>.svc.id.goog --metadata-identity-provider <url>]] [--session-instance <project:region:instance> --session-database <name> --session-user <login> [--session-impersonate-service-account <email> [--session-writer-audience <audience>]]] (--roles-dir <dir> --role <role> [--role <role>…] | --token-file <path> --role <role> --private-dir <dir>)",
+		Use:    "launcher --connect <tcp://host:port|wss://host:port" + transport.Path + "> --sandbox <name> [--pod-uid <uid>] [--stop-grace <duration>] [--workspace <dir>] [--test-postgres [--test-postgres-disk]] [--microvm [--metadata-workload-pool <project>.svc.id.goog --metadata-identity-provider <url>]] [--session-instance <project:region:instance> --session-database <name> --session-user <login> [--session-impersonate-service-account <email> [--session-writer-audience <audience>]]] (--roles-dir <dir> --role <role> [--role <role>…] | --token-file <path> --role <role> --private-dir <dir>)",
 		Short:  "PID 1 of an issue pod's roles container or the controller's pod: starts and stops each role's worker-shim on the daemon's command",
 		Hidden: true,
 	}
 	wordFirst(cmd)
 	flags := cmd.Flags()
-	connect := flags.String("connect", "", "the daemon launcher stream: tcp://host:port")
+	connect := flags.String("connect", "", "daemon worker stream: tcp://host:port or wss://host:port"+transport.Path+" (WSS requires "+transport.CAFileEnv+")")
 	tokenFile := flags.String("token-file", "", "the role-private launcher token file (the controller pod's one role)")
 	sandbox := flags.String("sandbox", "", "the issue Sandbox name")
 	roles := flags.StringArray("role", nil, "a role this launcher serves; repeated with --roles-dir for an issue pod's roles")
@@ -55,7 +56,8 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Contex
 	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
 		cfg := launcher.Config{
 			Connect: *connect, Sandbox: *sandbox, PodUID: *podUID, StopGrace: *stopGrace,
-			Stdout: stdout, Stderr: stderr, MicroVM: *microVM, Workspace: *workspace,
+			StreamCAFile: os.Getenv(transport.CAFileEnv),
+			Stdout:       stdout, Stderr: stderr, MicroVM: *microVM, Workspace: *workspace,
 			// Set in either form, so a disk given without the test database is refused rather
 			// than dropped.
 			TestPostgresDisk: *testPostgresDisk,
