@@ -149,7 +149,7 @@ func TestTheCacheDropsTheLeastRecentlyUsedEntryPastItsBound(t *testing.T) {
 }
 
 // "The process that writes a revocation drops its own kept answer for that credential at once":
-// ForgetLogin drops the login's cookie entry and its record, and no other login's;
+// ForgetLogin drops the login's cookie entry, record, hold and every token of that owner;
 // ForgetToken drops a token's entry by its id, which is all a revoke and a scope change know of
 // it, and no other token's. A read that began before a drop keeps nothing, since the revocation
 // may have committed while it ran; one that began after it keeps its answer.
@@ -158,6 +158,7 @@ func TestForgetDropsTheLoginsAndTheTokensEntries(t *testing.T) {
 	cache := NewCache(fake)
 	revoked, revokedToken := keptToken("dsp_revoked")
 	kept, keptAnswer := keptToken("dsp_kept")
+	owned, ownedAnswer := keptToken("dsp_alice")
 	revokedToken.Owner, keptAnswer.Owner = "bob@d.example", "bob@d.example"
 	read := cache.startRead()
 	cache.KeepSession("alice@d.example", 0, read, IdentityCacheTTL)
@@ -165,6 +166,15 @@ func TestForgetDropsTheLoginsAndTheTokensEntries(t *testing.T) {
 	cache.KeepSession("bob@d.example", 0, read, IdentityCacheTTL)
 	cache.KeepToken(revoked, revokedToken, read, IdentityCacheTTL)
 	cache.KeepToken(kept, keptAnswer, read, IdentityCacheTTL)
+	cache.KeepToken(owned, ownedAnswer, read, IdentityCacheTTL)
+	readHold := func(held bool) (Standing, error) {
+		return cache.JoinHold(t.Context(), "alice@d.example", func(context.Context) (Standing, error) {
+			return Standing{Held: held}, nil
+		})
+	}
+	if hold, err := readHold(true); err != nil || !hold.Held {
+		t.Fatalf("warm the recorded hold: %+v, %v", hold, err)
+	}
 
 	cache.ForgetLogin("alice@d.example")
 	if _, held := cache.Session("alice@d.example"); held {
@@ -172,6 +182,12 @@ func TestForgetDropsTheLoginsAndTheTokensEntries(t *testing.T) {
 	}
 	if cache.Recorded("alice@d.example") {
 		t.Error("ForgetLogin left the login's record")
+	}
+	if hold, err := readHold(false); err != nil || hold.Held {
+		t.Errorf("ForgetLogin left the recorded hold: %+v, %v", hold, err)
+	}
+	if _, held := cache.Token(owned); held {
+		t.Error("ForgetLogin left the owner's token")
 	}
 	if _, held := cache.Session("bob@d.example"); !held {
 		t.Error("ForgetLogin dropped another login's cookie entry")
