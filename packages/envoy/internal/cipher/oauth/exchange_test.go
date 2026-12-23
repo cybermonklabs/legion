@@ -512,7 +512,8 @@ func TestAReadEntrysPodNamingAnotherSessionIsRefused(t *testing.T) {
 // entry's person and project; a pod entry's that names no person names its account as its service
 // under the project scope named; the read entry's holds read and the project scope none and names
 // its service; a Google entry's that names no person names its fleet; a person's sign-in names
-// the person and the machine; a machine login's names its approver; and each fixed-session
+// the person and the machine; a machine login's names its approver; a pane's names its machine
+// entry's person and project, as a pod entry's does; and each fixed-session
 // entry's names the session it fixes. None holds a scope but the read entry's and the Legion
 // daemon's pod's, whose entry fixes legion-daemon:<its project> and whose token holds
 // legion-status alone, and each is bound to its DPoP proof's key.
@@ -536,6 +537,7 @@ func TestATradeAskingNoScopeGetsTheTokenItGetsToday(t *testing.T) {
 		"person-sign-in": {Active: true, Person: person, Machine: signInMachine, ProjectScope: oauthwire.ProjectScopePerson,
 			ClientID: oauthwire.ExchangeClientID},
 		"machine-login": {Active: true, Person: person, ProjectScope: oauthwire.ProjectScopePerson, ClientID: oauthwire.ExchangeClientID},
+		"pane-session":  named,
 	}
 	if len(today) != len(narrowingRows) {
 		t.Fatalf("today's literals name %d kinds and narrowingRows %d: each kind's literal is written here", len(today), len(narrowingRows))
