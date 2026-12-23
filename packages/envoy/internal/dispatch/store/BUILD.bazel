@@ -44,6 +44,7 @@ go_test(
     timeout = "eternal",  # keep
     srcs = glob(["*_test.go"]),  # keep
     data = glob(["testdata/**"]) + [
+        "migrations/20261203183106_issue_role_holders_by_session.up.sql",  # keep
         # version_text_inventory_test.go reads the module's non-test Go source and module path.
         "//packages/envoy:go.mod",  # keep
         "//packages/envoy:go_tree",  # keep
