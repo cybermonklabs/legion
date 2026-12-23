@@ -221,10 +221,7 @@ func (p *HTTPPublisher) Withdraw(ctx context.Context, role string, keys []string
 	if !p.CanWithdraw() {
 		return ErrWithdrawalRequiresBroker
 	}
-	body, err := json.Marshal(struct {
-		Role string   `json:"role"`
-		Keys []string `json:"keys"`
-	}{Role: role, Keys: keys})
+	body, err := json.Marshal(listenerwire.WithdrawalRequest{Role: role, Keys: keys})
 	if err != nil {
 		return fmt.Errorf("encode notice withdrawal for %s: %w", role, err)
 	}

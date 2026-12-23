@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleholder"
 )
 
@@ -2549,7 +2550,7 @@ const (
 // so a sender that only named a daemon's session has no letter read as the daemon's.
 func keptRoleDeadLetter(role string, stored bus.StoredMessage, item contracts.Envelope, dropped time.Time, drop keptRoleDrop) (contracts.Envelope, string) {
 	if drop.reason == deadLetterWithdrawn {
-		key := deadLetterKeyPrefix + string(deadLetterWithdrawn) + "." + withdrawalKey(role, item.OriginKey)
+		key := listenerwire.WithdrawalReportKey(role, item.OriginKey)
 		text := "The project's daemon withdrew this message before Envoy sent it to the next holder of role " + role + "."
 		if drop.forwarded {
 			text += " An earlier forward attempt may have reached a holder."

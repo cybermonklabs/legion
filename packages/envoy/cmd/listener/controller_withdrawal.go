@@ -3,8 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -18,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
@@ -44,11 +43,6 @@ func openMessageWithdrawals(ctx context.Context, client *bus.Client, replicas in
 	return kv.ReadingFromLeader()
 }
 
-func withdrawalKey(role, key string) string {
-	digest := sha256.Sum256([]byte(role + "\x00" + key))
-	return hex.EncodeToString(digest[:])
-}
-
 func withdrawalValue(session, key string) []byte {
 	return []byte(session + "\x00" + key)
 }
@@ -63,10 +57,7 @@ func withdrawMessagesHandler(d *listenerDeps, logger *logging.Logger) http.Handl
 			writeJSONError(w, http.StatusForbidden, "only the project's proved Legion daemon may withdraw messages")
 			return
 		}
-		var request struct {
-			Role string   `json:"role"`
-			Keys []string `json:"keys"`
-		}
+		var request listenerwire.WithdrawalRequest
 		if !decodeAPIBody(w, r, &request) {
 			return
 		}
@@ -93,7 +84,7 @@ func withdrawMessagesHandler(d *listenerDeps, logger *logging.Logger) http.Handl
 		defer cancel()
 		kv := d.delivery.withdrawals
 		for _, key := range request.Keys {
-			address, value := withdrawalKey(request.Role, key), withdrawalValue(caller.Session, key)
+			address, value := listenerwire.WithdrawalMarkKey(request.Role, key), withdrawalValue(caller.Session, key)
 			_, err := kv.CreateWithin(ctx, address, value)
 			if bus.IsCASConflict(err) {
 				var entry nats.KeyValueEntry
@@ -125,7 +116,7 @@ func (cfg *listenerDeliveryHandlerConfig) messageWithdrawn(ctx context.Context, 
 	if withdrawalProjectFor(role, item) == "" || !cfg.withdrawals.Opened() {
 		return false
 	}
-	entry, err := cfg.withdrawals.GetFromLeader(ctx, withdrawalKey(role, item.OriginKey))
+	entry, err := cfg.withdrawals.GetFromLeader(ctx, listenerwire.WithdrawalMarkKey(role, item.OriginKey))
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return false
 	}

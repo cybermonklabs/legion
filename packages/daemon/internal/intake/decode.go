@@ -1,8 +1,6 @@
 package intake
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/cicase"
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -187,11 +186,8 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, li
 		key := envelope.SourceDedupeKey
 		if _, _, valid := record.ParseOutboxKey(key); valid {
 			dedupe := envelope.DedupeKey
-			if suffix, withdrawn := strings.CutPrefix(dedupe, "envoy.dead-letter.withdrawn."); withdrawn {
-				digest := sha256.Sum256([]byte(string(role) + "\x00" + key))
-				var encoded [sha256.Size * 2]byte
-				hex.Encode(encoded[:], digest[:])
-				if suffix == string(encoded[:]) {
+			if strings.HasPrefix(dedupe, listenerwire.WithdrawalReportKeyPrefix) {
+				if dedupe == listenerwire.WithdrawalReportKey(string(role), key) {
 					fact = ControllerNoticeDeadLetter{Key: key}
 				}
 			} else if sequence, deadLetter := strings.CutPrefix(dedupe, "envoy.dead-letter."+string(role)+"."); deadLetter {
