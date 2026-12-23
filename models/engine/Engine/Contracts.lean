@@ -84,6 +84,12 @@ inductive ActionId where
   | ask (request : Nat) | cancel (request : Nat)
   deriving DecidableEq
 
+structure RetentionRecord where
+  architect : SessionId
+  worker : SessionId
+  deadline : Nat
+  reason : String
+
 structure Boundary where
   blockers : Nat → IssueId → Option (Nat × Bool)
   creationOrder : IssueId → Nat
@@ -100,9 +106,15 @@ structure Boundary where
   failureLimit : IssueId → Nat
   replaceLimit : IssueId → Nat
   stopLimit : IssueId → Nat
+  stopFeedBound : IssueId → Nat
+  stopFeedInput : Nat → StopReceipt → Prop
   workerLimit : IssueId → Nat
   workerActivity : Nat → SessionId → Prop
   keepRunning : Nat → SessionId → Prop
+  workerBudget : IssueId → Nat
+  workerSpent : Nat → SessionId → Nat
+  workerExhausted : Nat → SessionId → Prop
+  retained : Nat → Nat → Option RetentionRecord
   choiceAction : Nat → EscalationKey → Prop
   stillWorking : Nat → SessionId → Prop
   awaitingChoice : Nat → EscalationKey → Prop
@@ -157,7 +169,7 @@ def StartDisposition {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
   StartSent r n id ticket.key ∨
   (StartNoLongerOwed r b n id ticket.key ∧
     (timed (r.state (n + 1))).results id = some (.obsolete (timed (r.state n)).now)) ∨
-  ((timed (r.state n)).sent id = none ∧ ticket.dueAt ≤ (timed (r.state n)).now ∧
+  ((fleet (r.state n)).startsOpen ∧ (timed (r.state n)).sent id = none ∧ ticket.dueAt ≤ (timed (r.state n)).now ∧
     b.queueExpired n id ∧ (fleet (r.state (n + 1))).engine.failures id ≠ some .firstTurnTimedOut ∧
     (world (r.state (n + 1))).daemon.attempts id = some ⟨ticket.key, ticket.role, .ended⟩)
 
@@ -176,17 +188,45 @@ def IssueReplaced {rules : Rules} (r : Runner rules) (n : Nat) (key : Escalation
   ∃ x, (world (r.state n)).dispatch.issues key.issue = some x ∧ (x.closed = some key ∨
     (∃ stop, x.stopped = some stop ∧ stop.stopped = key) ∨ key ≠ x.key key.issue)
 
+def PendingStart (s : RuleRunner.State) (id : SessionId) (ticket : StartClock) : Prop :=
+  (timed s).starts id = some ticket ∧ (timed s).sent id = none ∧ (timed s).results id = none ∧
+    (world s).daemon.attempts id = some ⟨ticket.key, ticket.role, .pending⟩
+
+def PausedFrom {rules : Rules} (r : Runner rules) (n : Nat) (kept : RuleRunner.State → Prop) : Prop :=
+  ∃ episode, ∀ k ≥ n, (fleet (r.state k)).release = .active episode ∧
+    (∃ owner, (timed (r.state k)).releaseActor = some owner) ∧ kept (r.state k)
+
+def ReleaseGap {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
+  ∀ n episode, Seen r n (.finishRelease episode) → (fleet (r.state (n + 1))).release = .ready episode →
+    let s := r.state (n + 1)
+    let inGap := fun m => n < m ∧ ∀ k, n < k → k ≤ m → (fleet (r.state k)).release = .ready episode
+    let noLongerOwed := fun m key => IssueReplaced r m key ∨
+      ∃ x y, (world s).dispatch.issues key.issue = some x ∧
+        (world (r.state m)).dispatch.issues key.issue = some y ∧ x.modeEpoch ≠ y.modeEpoch
+    (∀ key, ArchitectOwed s key →
+      ∃ m, inGap m ∧ (noLongerOwed m key ∨ (world (r.state m)).openPersonWait key ∨
+        ∃ before id ticket, n < before ∧ before < m ∧ ticket.key = key ∧ ticket.role = .architect ∧
+          SubmittedStart r b before id ticket ∧ StartSent r m id key)) ∧
+    (∀ key id, WorkerOwed s key id →
+      ∃ m, inGap m ∧ (noLongerOwed m key ∨ b.cancelledStart m id ∨
+        ∃ before ticket, n < before ∧ before < m ∧ ticket.key = key ∧ ticket.role = .worker ∧
+          SubmittedStart r b before id ticket ∧ StartSent r m id key)) ∧
+    (∀ id ticket, PendingStart s id ticket → ¬ StartNoLongerOwed r b (n + 1) id ticket.key →
+      ∃ m, inGap m ∧ (StartSent r m id ticket.key ∨ (StartNoLongerOwed r b m id ticket.key ∧
+        (timed (r.state (m + 1))).results id = some (.obsolete (timed (r.state m)).now))))
+
 def StartProgress {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   (∀ n key, OfferedStart r b n key → ∃ m ≥ n,
     (∃ id ticket, ticket.key = key ∧ ticket.role = .architect ∧ SubmittedStart r b m id ticket) ∨
-    IssueReplaced r m key ∨ (world (r.state m)).openPersonWait key ∨
+    IssueReplaced r m key ∨ (world (r.state m)).openPersonWait key ∨ PausedFrom r m (ArchitectOwed · key) ∨
     (∃ x y, (world (r.state n)).dispatch.issues key.issue = some x ∧
        (world (r.state m)).dispatch.issues key.issue = some y ∧ x.modeEpoch ≠ y.modeEpoch)) ∧
   (∀ n key id, WorkerOwed (r.state n) key id → (fleet (r.state n)).startsOpen →
     ∃ m ≥ n, (∃ ticket, ticket.key = key ∧ ticket.role = .worker ∧ SubmittedStart r b m id ticket) ∨
-      IssueReplaced r m key ∨ b.cancelledStart m id) ∧
+      IssueReplaced r m key ∨ b.cancelledStart m id ∨ PausedFrom r m (WorkerOwed · key id)) ∧
   (∀ n id ticket, SubmittedStart r b n id ticket →
-    (∃ m > n, StartDisposition r b m id ticket) ∧ (∃ m > n, StartSettled r b m id ticket)) ∧
+    ((∃ m > n, StartDisposition r b m id ticket) ∨ ∃ m > n, PausedFrom r m (PendingStart · id ticket)) ∧
+    ((∃ m > n, StartSettled r b m id ticket) ∨ ∃ m > n, PausedFrom r m (PendingStart · id ticket))) ∧
   (∀ n id ticket, StartWritten r n id ticket → SubmittedStart r b n id ticket) ∧
   (∀ n id key, (fleet (r.state n)).engine.failures id = none →
     (∃ cause, (fleet (r.state (n + 1))).engine.failures id = some cause) →
@@ -269,7 +309,7 @@ def WorkSubmission {rules : Rules} (r : Runner rules) : Prop :=
       duty.effect.completed (world (r.state m)) ∨ ¬ duty.effect.ready (world (r.state m))
 
 def r9A {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
-  StartProgress r b ∧ WorkSubmission r ∧ OutboxProgress r ∧ SourceAtomic r b ∧ ReportAtomic r ∧ LiveDelivery r b ∧
+  StartProgress r b ∧ ReleaseGap r b ∧ WorkSubmission r ∧ OutboxProgress r ∧ SourceAtomic r b ∧ ReportAtomic r ∧ LiveDelivery r b ∧
   (RuntimeAvailable r b → FreshDelivery r b)
 
 def Enabled {rules : Rules} (s : RuleRunner.State) (p : Part) (e : TimedFleet.Event) : Prop :=
@@ -282,7 +322,8 @@ def CurrentWait (s : RuleRunner.State) (key : EscalationKey) (askId : Nat) : Pro
     (world s).agents.personWaitIntents key.issue = some askId ∧ (timed s).current key
 
 def LiveRelease {rules : Rules} (r : Runner rules) (n : Nat) (key : EscalationKey) : Prop :=
-  ArchitectOwed (r.state n) key ∧ ∃ m < n, ∃ episode actor,
+  (ArchitectOwed (r.state n) key ∨ (∃ id, WorkerOwed (r.state n) key id) ∨
+    ∃ id ticket, ticket.key = key ∧ PendingStart (r.state n) id ticket) ∧ ∃ m < n, ∃ episode actor,
     Seen r m (.beginRelease episode) ∧
     (fleet (r.state n)).release = .active episode ∧ (timed (r.state n)).releaseActor = some actor ∧
     (∀ k, m < k → k ≤ n → (fleet (r.state k)).release = .active episode)
@@ -356,6 +397,31 @@ def ParentProgress {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
     ∃ m ≥ n, (∃ d, (fleet (r.state (m + 1))).engine.owed k = some d) ∨
       ¬ k.current (world (r.state m))
 
+def RetainedOn {rules : Rules} (r : Runner rules) (b : Boundary) (n id : Nat)
+    (d : OwedRecord) (attempt : SessionId) : Prop :=
+  ∃ record, b.retained n id = some record ∧ record.architect = attempt ∧
+    record.deadline = d.deadline ∧ record.reason ≠ "" ∧
+    (world (r.state n)).currentArchitect d.key attempt ∧
+    (world (r.state n)).daemon.attempts record.worker = some ⟨d.key, .worker, .running⟩ ∧
+    (world (r.state n)).dispatch.obligations id = some d ∧ (world (r.state n)).dispatch.decided id = none ∧
+    (∃ t, (world (r.state n)).daemon.nudged id = some t) ∧
+    (∃ m < n, ∃ seq, b.sourceCommit m = some (.session record.worker seq, d.key, id)) ∧
+    b.workerSpent n record.worker < b.workerBudget d.key.issue ∧
+    (world (r.state (n + 1))).dispatch.obligations id = some d ∧
+    (world (r.state (n + 1))).dispatch.decided id = none ∧
+    (world (r.state (n + 1))).daemon.clocks record.worker = (world (r.state n)).daemon.clocks record.worker
+
+def Nudged {rules : Rules} (r : Runner rules) (n id : Nat) : Prop :=
+  Seen r n (.base (.engine (.engine (.nudgeArchitect id))))
+
+def WorkerRetention {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
+  (∀ n id record, b.retained n id = some record →
+    (∃ d, RetainedOn r b n id d record.architect) ∧
+    (∀ m other, b.retained m id = some other → record.deadline = other.deadline → n = m)) ∧
+  (∀ n m id d e, (world (r.state n)).dispatch.obligations id = some d →
+    (world (r.state m)).dispatch.obligations id = some e → d.deadline = e.deadline →
+    Nudged r n id → Nudged r m id → n = m)
+
 def SilentReplacement {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   ∀ n key id d attempt, (world (r.state n)).dispatch.obligations id = some d → d.key = key →
     (world (r.state n)).dispatch.decided id = none →
@@ -363,6 +429,7 @@ def SilentReplacement {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :
     ∃ m ≥ n, (world (r.state (m + 1))).dispatch.decided id ≠ none ∨ IssueReplaced r m key ∨
       (∃ t, (world (r.state (m + 1))).daemon.nudged id = some t ∧ t ≤ (timed (r.state m)).now ∧
         ∃ k ≥ m, (world (r.state (k + 1))).dispatch.decided id ≠ none ∨ IssueReplaced r k key ∨
+          RetainedOn r b k id d attempt ∨
           (t + b.replaceLimit key.issue ≤ (timed (r.state k)).now ∧
             (world (r.state (k + 1))).daemon.attempts attempt = some ⟨key, .architect, .ended⟩ ∧
             (ArchitectOwed (r.state (k + 1)) key ∨
@@ -373,7 +440,7 @@ def r9B {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
     x.key key.issue = key → x.row.status ≠ .done → (∀ stop, x.stopped = some stop → stop.stopped ≠ key) →
     ExecutableDuty r b n key ∨ LiveRelease r n key ∨
       ∃ ask, CurrentWait (r.state n) key ask ∧ (world (r.state n)).dispatch.personAnswers ask = none) ∧
-  KeepPersonWait r ∧ WakeProgress r ∧ ParentProgress r b ∧ SilentReplacement r b
+  KeepPersonWait r ∧ WakeProgress r ∧ ParentProgress r b ∧ SilentReplacement r b ∧ WorkerRetention r b
 
 def FinalClose {rules : Rules} (r : Runner rules) (n : Nat) (key : EscalationKey) : Prop :=
   ∀ m ≥ n, ∀ id d, (world (r.state m)).dispatch.obligations id ≠ some d →
@@ -437,7 +504,7 @@ def Wins (s : RuleRunner.State) (b : Boundary) (i : IssueId) (route : Admission.
       (route.tie < other.tie ∨ route.tie = other.tie ∧ b.creationOrder i ≤ b.creationOrder j))
   | some _, none => True
   | none, some _ => False
-  | none, none => route.tie < other.tie ∨ route.tie = other.tie ∧ b.creationOrder i ≤ b.creationOrder j
+  | none, none => b.creationOrder i ≤ b.creationOrder j
 
 def NewReservation {rules : Rules} (r : Runner rules) (n : Nat) (res : Admission.Reservation) : Prop :=
   res ∈ (fleet (r.state (n + 1))).occupied ∧ res ∉ (fleet (r.state n)).occupied
@@ -480,11 +547,24 @@ def EpochSafe {rules : Rules} (r : Runner rules) : Prop :=
     (∀ old a, (world (r.state n)).daemon.attempts old = some a → a.key.issue = key.issue →
       a.key.epoch < key.epoch → a.phase = .ended)
 
+def NewStop {rules : Rules} (r : Runner rules) (n : Nat) (stop : StopReceipt) : Prop :=
+  r.owner n = .dispatch ∧ ∃ before after,
+    (world (r.state n)).dispatch.issues stop.stopped.issue = some before ∧
+    (world (r.state (n + 1))).dispatch.issues stop.stopped.issue = some after ∧
+    before.key stop.stopped.issue = stop.stopped ∧ before.stopped ≠ some stop ∧
+    after.stopped = some stop ∧ after.row.basis.epoch = stop.newEpoch
+
+def StopFeedWithinBound {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
+  ∀ n stop, NewStop r n stop →
+    b.stopFeedBound stop.stopped.issue ≤ b.stopLimit stop.stopped.issue ∧
+    ∃ k > n, b.stopFeedInput k stop ∧
+      (timed (r.state k)).now ≤ (timed (r.state (n + 1))).now + b.stopFeedBound stop.stopped.issue
+
 def Retirement {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
-  ∀ n key old a, (world (r.state n)).daemon.attempts old = some a →
-    a.key.issue = key.issue → a.key.epoch < key.epoch → a.phase ≠ .ended →
-    (∃ x, (world (r.state n)).dispatch.issues key.issue = some x ∧ x.key key.issue = key) →
-    ∃ m ≥ n, (timed (r.state m)).now ≤ (timed (r.state n)).now + b.stopLimit key.issue ∧
+  StopFeedWithinBound r b →
+  ∀ n stop old a, NewStop r n stop → (world (r.state (n + 1))).daemon.attempts old = some a →
+    a.key.issue = stop.stopped.issue → a.key.epoch < stop.newEpoch → a.phase ≠ .ended →
+    ∃ m > n, (timed (r.state (m + 1))).now ≤ (timed (r.state (n + 1))).now + b.stopLimit stop.stopped.issue ∧
       (world (r.state (m + 1))).daemon.attempts old = some { a with phase := .ended }
 
 def ReleaseSafe {rules : Rules} (r : Runner rules) : Prop :=
@@ -492,8 +572,9 @@ def ReleaseSafe {rules : Rules} (r : Runner rules) : Prop :=
     (fleet (r.state n)).release = .active episode ∧
     (∃ actor, (timed (r.state n)).releaseActor = some actor) ∧
     (fleet (r.state (n + 1))).release = .ready episode) ∧
-  (∀ n episode, Seen r n (.beginRelease episode) →
-    ¬ (timed (r.state n)).unsentStartOwed)
+  (∀ n episode, (fleet (r.state n)).release = .active episode →
+    (¬ ∃ id, Seen r n (.send id)) ∧
+    (¬ ∃ key id, Seen r n (.start key id) ∨ Seen r n (.worker key id)))
 
 def WorkerRequested {rules : Rules} (r : Runner rules) : Prop :=
   ∀ n key attempt, Seen r n (.worker key attempt) ∨
@@ -566,12 +647,22 @@ def DeadlineStable {rules : Rules} (r : Runner rules) : Prop :=
     (world (r.state (n + 1))).dispatch.obligations id = some e → e = d
 
 def WorkerDeadline {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
-  ∀ n id key since, (world (r.state n)).daemon.attempts id = some ⟨key, .worker, .running⟩ →
+  (∀ n id key since, (world (r.state n)).daemon.attempts id = some ⟨key, .worker, .running⟩ →
     (world (r.state n)).daemon.clocks id = some since →
     since + b.workerLimit key.issue ≤ (timed (r.state n)).now →
-    ∃ m ≥ n, b.workerActivity m id ∨ IssueReplaced r m key ∨
+    ∃ m ≥ n, (b.workerActivity m id ∧ ¬ b.stillWorking m id ∧ ¬ b.keepRunning m id) ∨
+      IssueReplaced r m key ∨ b.workerExhausted m id ∨
       ∃ obligation, b.sourceCommit m = some (.session id since, key, obligation) ∧
-        DutyOpen (r.state (m + 1)) key (.work obligation)
+        DutyOpen (r.state (m + 1)) key (.work obligation)) ∧
+  (∀ n id key, (world (r.state n)).daemon.attempts id = some ⟨key, .worker, .running⟩ →
+    b.workerBudget key.issue ≤ b.workerSpent n id →
+    ∃ m ≥ n, IssueReplaced r m key ∨
+      (b.workerExhausted m id ∧
+       (world (r.state (m + 1))).daemon.attempts id = some ⟨key, .worker, .ended⟩)) ∧
+  (∀ n id key, (world (r.state n)).daemon.attempts id = some ⟨key, .worker, .running⟩ →
+    b.workerSpent n id ≤ b.workerSpent (n + 1) id ∧
+    ((b.stillWorking n id ∨ b.keepRunning n id) → ¬ b.workerActivity n id ∧
+      (world (r.state (n + 1))).daemon.clocks id = (world (r.state n)).daemon.clocks id))
 
 def OncePerAction {rules : Rules} (_r : Runner rules) (b : Boundary) : Prop :=
   ∀ n m i a, b.actionReceipt n i a → b.actionReceipt m i a → n = m
@@ -661,9 +752,10 @@ def RootAlwaysFails (r : Runner Original) (b : Boundary) : Prop :=
 def SameInputs (a b : Boundary) (stem : Nat) : Prop :=
   a.creationOrder = b.creationOrder ∧ a.implementer = b.implementer ∧
   a.admissionLimit = b.admissionLimit ∧ a.failureLimit = b.failureLimit ∧
-  a.replaceLimit = b.replaceLimit ∧ a.stopLimit = b.stopLimit ∧ a.workerLimit = b.workerLimit ∧
+  a.replaceLimit = b.replaceLimit ∧ a.stopLimit = b.stopLimit ∧ a.stopFeedBound = b.stopFeedBound ∧
+  a.workerLimit = b.workerLimit ∧ a.workerBudget = b.workerBudget ∧
   ∀ n ≤ stem, a.blockers n = b.blockers n ∧ a.runtimeReady n = b.runtimeReady n ∧
-    a.passes n = b.passes n ∧ a.trainOutcome n = b.trainOutcome n
+    a.stopFeedInput n = b.stopFeedInput n ∧ a.passes n = b.passes n ∧ a.trainOutcome n = b.trainOutcome n
 
 private def ExactlyOne : List Prop → Prop
   | [] => False
@@ -699,7 +791,7 @@ def AtGrantCrash {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat) : P
       OfferedStart r b n res.key ∧ ∃ grant, (fleet (r.state n)).grantReplies res.id = some (.committed grant)
 
 def NoOwedStart {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat) : Prop :=
-  ∃ key, OfferedStart r b n key ∧ ∀ m ≥ n, ¬ IssueReplaced r m key ∧
+  ∃ key, OfferedStart r b n key ∧ ∀ m ≥ n, (fleet (r.state m)).startsOpen ∧ ¬ IssueReplaced r m key ∧
     (¬ ∃ ask, CurrentWait (r.state m) key ask) ∧
     (∀ x y, (world (r.state n)).dispatch.issues key.issue = some x →
       (world (r.state m)).dispatch.issues key.issue = some y → x.modeEpoch = y.modeEpoch) ∧
@@ -770,7 +862,8 @@ def identity {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
 def r12_07_earlyNewAct : Prop :=
   Control { gap := .countsActBeforeRetirement } identity false AnyCase fun r _ _ => ¬ EpochSafe r
 def r12_07_stopResume : Prop :=
-  Control { gap := .losesGapSnapshot } identity true AnyCase fun r b _ => ¬ Retirement r b
+  Control { gap := .losesGapSnapshot } identity true
+    (fun r b _ => StopFeedWithinBound r b) fun r b _ => ¬ Retirement r b
 
 def AtUndelivered {rules : Rules} (r : Runner rules) (n : Nat) (result : DeliveryResult) : Prop :=
   ∃ id key actor mode attempt x v set pr,
@@ -827,16 +920,17 @@ def r12_12_olderSubject : Prop :=
       x.closeBasis.results required ≠ some .holds
 
 def ReleaseProgress {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
-  r9B r b ∧ ReleaseSafe r ∧ StartProgress r b
+  r9B r b ∧ ReleaseSafe r ∧ ReleaseGap r b ∧ StartProgress r b
 def r12_13_staleCompletion : Prop :=
   Control { fleet := .staleReleaseCompletion } ReleaseProgress false AnyCase fun r _ _ => ¬ ReleaseSafe r
 def r12_13_undrainedPause (mutant : Rules) : Prop :=
-  Control mutant ReleaseProgress true AnyCase fun r _ n =>
-    ∃ ep, Seen r n (.beginRelease ep) ∧ (timed (r.state n)).unsentStartOwed
+  Control mutant ReleaseProgress true
+    (fun r _ n => ∃ ep id ticket, Seen r n (.finishRelease ep) ∧ PendingStart (r.state (n + 1)) id ticket)
+    (fun r b _ => ¬ ReleaseGap r b)
 def r12_13_repeatedRelease (mutant : Rules) : Prop :=
   Control mutant ReleaseProgress true
     (fun r _ n => ∀ k ≥ n, ∃ m ≥ k, ∃ ep, Seen r m (.finishRelease ep))
-    (fun r b _ => ¬ StartProgress r b)
+    (fun r b _ => ¬ ReleaseGap r b)
 
 def r12_14_unsolicitedWorker : Prop :=
   Control { fleet := .startsUnrequestedWorker } (fun r b => r9B r b ∧ WorkerRequested r) false AnyCase
@@ -973,8 +1067,9 @@ def r12_21_stillWorking (mutant : Rules) : Prop :=
     (fun r b _ => ¬ WorkerDeadline r b)
 def r12_21_keepRunning (mutant : Rules) : Prop :=
   Control mutant Deadlines true
-    (fun _ b n => ∃ id, ∀ m ≥ n, ∃ k ≥ m, b.keepRunning k id)
-    (fun r b _ => ¬ SilentReplacement r b ∨ ¬ WorkerDeadline r b)
+    (fun r b n => ∃ id key, (world (r.state n)).daemon.attempts id = some ⟨key, .worker, .running⟩ ∧
+      b.keepRunning n id)
+    (fun r b _ => ¬ WorkerRetention r b ∨ ¬ WorkerDeadline r b)
 
 def WorkRecord {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   r9A r b ∧ r9C r ∧ OncePerAction r b ∧ ReportCurrent r
