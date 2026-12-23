@@ -43,7 +43,6 @@ type specs struct {
 	secrets                 map[string]string
 	prompts                 *prompts.Composer
 	gitBase                 string
-	rolePromptFiles         map[claim.Role]config.RolePromptFile
 	models                  []string
 	planRole                planRoleReader
 	variants                func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error)
@@ -583,8 +582,6 @@ func (s specs) rolePromptPaths(c supervise.Claim, resolved claimRole, mode promp
 			compose := s.prompts.Compose
 			if mode == prompts.Replace {
 				compose = s.prompts.WorkingWithLegion
-			} else if _, configured := s.rolePromptFiles[c.Role]; configured {
-				return s.prompts.ComposeStepWithPrompt(c.Role, config.RolePromptCopy(s.stateDir, c.Role)).RolePromptPaths, nil
 			}
 			parts, err := compose(c.Role, claim.IsTreeRoot(c.Issue, c.Tree))
 			return parts.RolePromptPaths, err

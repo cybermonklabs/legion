@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-func TestTheBackwardRouteTakesADeploymentRoleAndReturnTo(t *testing.T) {
+func TestTheBackwardRouteTakesAPlanRoleAndReturnTo(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
 	one, two, zero := 1, 2, 0

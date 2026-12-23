@@ -32,7 +32,7 @@ func TestACredentialRefusedAfterTheStartupBoundStillNamesTheUser(t *testing.T) {
 	}
 	seed, public := testnats.User(t)
 	_, fallback := testnats.User(t)
-	_, uri := testnats.StartConfig(t, nkeyAuthorization(fallback), []string{"-js"}, true)
+	_, uri := testnats.StartConfig(t, nkeyAuthorization(t, fallback), []string{"-js"}, true)
 	cmd := exec.Command(os.Args[0], "-test.run=^TestACredentialRefusedAfterTheStartupBoundStillNamesTheUser$", "-test.timeout=1m")
 	cmd.Env = append(os.Environ(), childURL+"="+uri, childSeed+"="+seed)
 	process := cmdtest.Start(t, "listener after the credential wait", cmd)
