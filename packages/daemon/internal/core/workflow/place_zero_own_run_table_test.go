@@ -54,8 +54,7 @@ func placeZeroReport(claim string, entry int64) Report {
 //
 // The fault it catches is the place-0 report read on the role's newest run of the issue
 // (roleEntryRun): t's completion takes m's merge row and names m's step, so m stalls at its merge
-// with no pull request and, holding one, its merge reads as completed. The copy's
-// Faults/PlaceZeroOwnRun.lean plants it.
+// with no pull request and, holding one, its merge reads as completed.
 func TestAPlaceZeroReportReadsItsOwnRun(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
