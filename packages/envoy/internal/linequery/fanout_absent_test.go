@@ -3,6 +3,8 @@ package linequery_test
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -34,6 +36,30 @@ func recordAt(e linequery.Entry, when time.Time) linequery.Entry {
 	return entry(payload, nil)
 }
 
+// registryKeeps is how long the session bucket keeps an entry after its last registration,
+// session.BucketMaxAge, which this package does not import.
+const registryKeeps = 2 * time.Hour
+
+// registryReads is the registry read each minute from from to to: each session's entry with its
+// latest update at or before the read, while the bucket keeps it.
+func registryReads(from, to time.Time, updates map[string][]time.Time) []linequery.RegistryEntry {
+	var rows []linequery.RegistryEntry
+	for read := from; read.Before(to); read = read.Add(time.Minute) {
+		for _, session := range slices.Sorted(maps.Keys(updates)) {
+			var latest time.Time
+			for _, at := range updates[session] {
+				if !at.After(read) && at.After(latest) {
+					latest = at
+				}
+			}
+			if !latest.IsZero() && read.Before(latest.Add(registryKeeps)) {
+				rows = append(rows, linequery.RegistryEntry{ReadTime: read, SessionID: session, UpdatedAt: latest})
+			}
+		}
+	}
+	return rows
+}
+
 func fanOutAbsentPopulation(t *testing.T) {
 	start := at("00:00:00")
 	live := lifetime{"listener", "live", "live-records", start.Add(-73 * time.Hour)}
@@ -45,7 +71,10 @@ func fanOutAbsentPopulation(t *testing.T) {
 	record := func(l lifetime, seq int, offset time.Duration, kind string, keys ...any) linequery.Entry {
 		return recordAt(l.record(seq, "00:00:00", kind, keys...), start.Add(offset))
 	}
-	in := linequery.Input{
+	registryAt := func(session string, before time.Duration) linequery.RegistryEntry {
+		return linequery.RegistryEntry{ReadTime: start, SessionID: session, UpdatedAt: start.Add(-before)}
+	}
+	measured := linequery.Input{
 		WindowStart: start,
 		WindowEnd:   start.Add(24 * time.Hour),
 		Entries: []linequery.Entry{
@@ -66,146 +95,116 @@ func fanOutAbsentPopulation(t *testing.T) {
 			record(gap, 5, 5*time.Minute, "process"),
 			record(gap, 6, 24*time.Hour+time.Minute, "stopping", "shutdown_completed", true, "serves_relay_sockets", false),
 		},
-		Reads: map[string][]any{"registry": nil},
+		// The registry holds each session's registrations: the accepted ones above, and in the gap
+		// lifetime's unproven span the later ones of registry-fresh and registry-stale and the one
+		// of registry-only, which no kept record shows.
+		Registry: registryReads(start.Add(-72*time.Hour), start.Add(24*time.Hour), map[string][]time.Time{
+			"outside-72-hours":  {start.Add(-72*time.Hour - time.Second)},
+			"seen-48-hours-ago": {start.Add(-48 * time.Hour)},
+			"registration-301":  {start.Add(-301 * time.Second)},
+			"registration-300":  {start.Add(-300 * time.Second)},
+			"registration-299":  {start.Add(-299 * time.Second)},
+			"registry-fresh":    {start.Add(-20 * time.Minute), start.Add(-2 * time.Minute)},
+			"registry-stale":    {start.Add(-20 * time.Minute), start.Add(-10 * time.Minute)},
+			"registry-only":     {start.Add(-10 * time.Minute)},
+		}),
 	}
-	for minute := start.Add(-72 * time.Hour); minute.Before(in.WindowEnd); minute = minute.Add(time.Minute) {
-		if minute.Before(start.Add(-10 * time.Minute)) {
-			continue
-		}
-		for _, row := range []struct {
-			session string
-			before  time.Duration
-		}{
-			{"registry-fresh", 2 * time.Minute},
-			{"registry-stale", 10 * time.Minute},
-			{"registry-only", 10 * time.Minute},
-		} {
-			if start.Add(-row.before).After(minute) {
-				continue
-			}
-			in.Reads["registry"] = append(in.Reads["registry"], map[string]any{
-				"read_time": minute, "session_id": row.session, "updated_at": start.Add(-row.before),
-			})
-		}
-	}
-	runCases(t, "absent_population.sql", []queryCase{{
-		name: "each minute counts seen sessions without a live registration or running socket",
-		in:   in,
-		want: absentRows(start, absentRun{1, 6}, absentRun{3, 8}, absentRun{1436, 9}),
-		controls: []control{
-			{"take presence from relay sockets alone", []edit{{"WHERE written_at <= minute", "WHERE false AND written_at <= minute"}}},
-			{"count any earlier registration as present", []edit{{"AND written_at >= minute - INTERVAL 300 SECOND", ""}}},
-			{"take the live window as under 300 seconds", []edit{{"written_at >= minute - INTERVAL 300 SECOND", "written_at > minute - INTERVAL 300 SECOND"}}},
-			{"ignore whether the socket's process records still run", []edit{{
-				"AND p.written_at >= m.minute",
-				"",
-			}}},
-			{"look back 24 hours instead of 72", []edit{{"r.written_at >= m.minute - INTERVAL 72 HOUR", "r.written_at >= m.minute - INTERVAL 24 HOUR"}}},
-			{"ignore the 72-hour seen bound", []edit{{"r.written_at >= m.minute - INTERVAL 72 HOUR", "true"}}},
-			{"read no registry read", []edit{{"WHERE EXISTS (\n        SELECT 1 FROM spans s", "WHERE false AND EXISTS (\n        SELECT 1 FROM spans s"}}},
-			{"use registry updated_at for presence alone", []edit{{
-				"FROM registrations\n    UNION\n    SELECT written_at, session_id\n    FROM records",
-				"FROM accepted\n    UNION\n    SELECT written_at, session_id\n    FROM records",
-			}}},
+	minute := linequery.Input{
+		WindowStart: start,
+		WindowEnd:   start.Add(time.Minute),
+		Entries: []linequery.Entry{
+			reg(gap, 1, 20*time.Minute, "registry-fresh"),
+			reg(gap, 2, 20*time.Minute, "registry-stale"),
+			record(gap, 3, -10*time.Minute, "process"),
+			record(gap, 5, 5*time.Minute, "process"),
 		},
-	}})
-
-	registryMinute := in
-	registryMinute.WindowEnd = start.Add(time.Minute)
-	registryMinute.Entries = []linequery.Entry{
-		reg(gap, 1, 20*time.Minute, "registry-fresh"),
-		reg(gap, 2, 20*time.Minute, "registry-stale"),
-		record(gap, 3, -10*time.Minute, "process"),
-		record(gap, 5, 5*time.Minute, "process"),
 	}
-	registryMinute.Reads = map[string][]any{"registry": {
-		map[string]any{"read_time": start, "session_id": "registry-fresh", "updated_at": start.Add(-2 * time.Minute)},
-		map[string]any{"read_time": start, "session_id": "registry-stale", "updated_at": start.Add(-10 * time.Minute)},
-	}}
-	runCases(t, "absent_population.sql", []queryCase{{
-		name: "registry refresh in an unproven span restores presence but stale entries remain absent",
-		in:   registryMinute,
-		want: absentRows(start, absentRun{1, 1}),
-		controls: []control{{"read no registry read", []edit{{
-			"WHERE EXISTS (\n        SELECT 1 FROM spans s",
-			"WHERE false AND EXISTS (\n        SELECT 1 FROM spans s",
-		}}}},
-	}})
-	registryMinute.Reads = map[string][]any{"registry": {
-		map[string]any{"read_time": start, "session_id": "registry-only", "updated_at": start.Add(-10 * time.Minute)},
-	}}
-	runCases(t, "absent_population.sql", []queryCase{{
-		name: "a stale session seen only by the registry is absent",
-		in:   registryMinute,
-		want: absentRows(start, absentRun{1, 3}),
-		controls: []control{{"use registry updated_at for presence alone", []edit{{
-			"FROM registrations\n    UNION\n    SELECT written_at, session_id\n    FROM records",
-			"FROM accepted\n    UNION\n    SELECT written_at, session_id\n    FROM records",
-		}}}},
-	}})
+	refreshed, registryOnly := minute, minute
+	refreshed.Registry = []linequery.RegistryEntry{registryAt("registry-fresh", 2*time.Minute), registryAt("registry-stale", 10*time.Minute)}
+	registryOnly.Registry = []linequery.RegistryEntry{registryAt("registry-only", 10*time.Minute)}
+	// probe is a window of 7 minutes over records and registry entries.
+	probe := func(records []linequery.Entry, registry ...linequery.RegistryEntry) linequery.Input {
+		return linequery.Input{WindowStart: start, WindowEnd: start.Add(7 * time.Minute), Entries: records, Registry: registry}
+	}
+	gapNext := lifetime{"listener", "gap", "gap-next-records", start.Add(-5 * time.Minute)}
+	proved := lifetime{"listener", "proved", "proved-records", start.Add(-time.Hour)}
 
-	t.Run("unproven starts and tails use the same registry evidence", func(t *testing.T) {
-		cases := []struct {
-			name    string
-			records []linequery.Entry
-			updated time.Time
-			want    []string
-		}{
-			{
-				name: "unproven start", records: []linequery.Entry{record(gap, 2, 5*time.Minute, "process")},
-				updated: start.Add(-10 * time.Minute), want: absentRows(start, absentRun{7, 1}),
+	readNoRegistry := control{"read no registry read", []edit{{"WHERE EXISTS (\n        SELECT 1 FROM spans s", "WHERE false AND EXISTS (\n        SELECT 1 FROM spans s"}}}
+	registryPresenceAlone := control{"use registry updated_at for presence alone", []edit{{
+		"FROM registrations\n    UNION\n    SELECT written_at, session_id\n    FROM records",
+		"FROM accepted\n    UNION\n    SELECT written_at, session_id\n    FROM records",
+	}}}
+	runCases(t, "absent_population.sql", []queryCase{
+		{
+			name: "each minute counts seen sessions without a live registration or running socket",
+			in:   measured,
+			want: absentRows(start, absentRun{1, 6}, absentRun{3, 8}, absentRun{1436, 9}),
+			controls: []control{
+				{"take presence from relay sockets alone", []edit{{"WHERE written_at <= minute", "WHERE false AND written_at <= minute"}}},
+				{"count any earlier registration as present", []edit{{"AND written_at >= minute - INTERVAL 300 SECOND", ""}}},
+				{"take the live window as under 300 seconds", []edit{{"written_at >= minute - INTERVAL 300 SECOND", "written_at > minute - INTERVAL 300 SECOND"}}},
+				{"ignore whether the socket's process records still run", []edit{{"AND p.written_at >= m.minute", ""}}},
+				{"look back 24 hours instead of 72", []edit{{"r.written_at >= m.minute - INTERVAL 72 HOUR", "r.written_at >= m.minute - INTERVAL 24 HOUR"}}},
+				{"ignore the 72-hour seen bound", []edit{{"r.written_at >= m.minute - INTERVAL 72 HOUR", "true"}}},
+				readNoRegistry,
+				registryPresenceAlone,
 			},
-			{
-				name: "killed process tail", records: []linequery.Entry{record(gap, 1, -20*time.Minute, "process")},
-				updated: start.Add(-10 * time.Minute), want: absentRows(start, absentRun{7, 1}),
-			},
-			{
-				name: "incomplete stopping tail",
-				records: []linequery.Entry{
-					record(gap, 1, -20*time.Minute, "process"),
-					record(gap, 2, -30*time.Second, "stopping", "shutdown_completed", false, "serves_relay_sockets", false),
-				},
-				updated: start.Add(-10 * time.Second), want: absentRows(start, absentRun{5, 0}, absentRun{2, 1}),
-			},
-		}
-		for _, c := range cases {
-			probe := linequery.Input{
-				WindowStart: start, WindowEnd: start.Add(7 * time.Minute), Entries: c.records,
-				Reads: map[string][]any{"registry": {
-					map[string]any{"read_time": start, "session_id": "registry-only", "updated_at": c.updated},
-				}},
-			}
-			runCases(t, "absent_population.sql", []queryCase{{
-				name: c.name, in: probe, want: c.want,
-				controls: []control{{"read no registry read", []edit{{
-					"WHERE EXISTS (\n        SELECT 1 FROM spans s",
-					"WHERE false AND EXISTS (\n        SELECT 1 FROM spans s",
-				}}}},
-			}})
-		}
-	})
-
-	t.Run("registry only substitutes inside unproven spans", func(t *testing.T) {
-		l := lifetime{"listener", "proved", "proved-records", start.Add(-time.Hour)}
-		proved := linequery.Input{
-			WindowStart: start,
-			WindowEnd:   start.Add(time.Minute),
-			Entries: []linequery.Entry{
-				reg(l, 1, 20*time.Minute, "stale"),
-				record(l, 2, time.Minute, "stopping", "shutdown_completed", true, "serves_relay_sockets", false),
-			},
-			Reads: map[string][]any{"registry": {
-				map[string]any{"read_time": start, "session_id": "stale", "updated_at": start.Add(-2 * time.Minute)},
-			}},
-		}
-		runCases(t, "absent_population.sql", []queryCase{{
+		},
+		{
+			name:     "registry refresh in an unproven span restores presence but stale entries remain absent",
+			in:       refreshed,
+			want:     absentRows(start, absentRun{1, 1}),
+			controls: []control{readNoRegistry},
+		},
+		{
+			name:     "a stale session seen only by the registry is absent",
+			in:       registryOnly,
+			want:     absentRows(start, absentRun{1, 3}),
+			controls: []control{registryPresenceAlone},
+		},
+		{
+			name:     "an unproven start takes the registry's entries",
+			in:       probe([]linequery.Entry{record(gap, 2, 5*time.Minute, "process")}, registryAt("registry-only", 10*time.Minute)),
+			want:     absentRows(start, absentRun{7, 1}),
+			controls: []control{readNoRegistry},
+		},
+		{
+			// The killed lifetime's tail ends where its replica's next lifetime starts, 5 minutes
+			// before the window, so the entry updated 3 minutes before it is not in the tail.
+			name: "a killed process's tail takes the registry's entries up to its replica's next lifetime",
+			in: probe([]linequery.Entry{
+				record(gap, 1, -20*time.Minute, "process"),
+				record(gapNext, 1, -5*time.Minute, "process"),
+				record(gapNext, 2, 8*time.Minute, "process"),
+			}, registryAt("registry-only", 10*time.Minute), registryAt("after-the-next-start", 3*time.Minute)),
+			want:     absentRows(start, absentRun{7, 1}),
+			controls: []control{readNoRegistry, tailAtWindowEnd},
+		},
+		{
+			name: "a tail after an incomplete stopping record takes the registry's entries for 60 seconds",
+			in: probe([]linequery.Entry{
+				record(gap, 1, -20*time.Minute, "process"),
+				record(gap, 2, -30*time.Second, "stopping", "shutdown_completed", false, "serves_relay_sockets", false),
+			}, registryAt("registry-only", 10*time.Second)),
+			want:     absentRows(start, absentRun{5, 0}, absentRun{2, 1}),
+			controls: []control{readNoRegistry, tailAtStop},
+		},
+		{
 			name: "a proved span ignores registry entries",
-			in:   proved,
+			in: linequery.Input{
+				WindowStart: start,
+				WindowEnd:   start.Add(time.Minute),
+				Entries: []linequery.Entry{
+					reg(proved, 1, 20*time.Minute, "stale"),
+					record(proved, 2, time.Minute, "stopping", "shutdown_completed", true, "serves_relay_sockets", false),
+				},
+				Registry: []linequery.RegistryEntry{registryAt("stale", 2*time.Minute)},
+			},
 			want: absentRows(start, absentRun{1, 1}),
 			controls: []control{{"substitute every registry entry", []edit{{
 				"WHERE EXISTS (\n        SELECT 1 FROM spans s",
 				"WHERE true OR EXISTS (\n        SELECT 1 FROM spans s",
 			}}}},
-		}})
+		},
 	})
 }

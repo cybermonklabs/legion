@@ -128,6 +128,13 @@ func recordGapRow(l lifetime, first, last int, from, to string) string {
 		l.replica, l.id, first, last, day, from, day, to)
 }
 
+// Controls of the tail spans of record_gaps_tails.sql's reading. absent_population.sql holds a copy
+// of that reading, so its cases run them too.
+var (
+	tailAtStop      = control{"end each tail at its stopping record", []edit{{"s.stopped_at + INTERVAL 60 SECOND", "s.stopped_at"}}}
+	tailAtWindowEnd = control{"end a tail at the window's end alone", []edit{{"coalesce(n.next_start, window_end)", "window_end"}}}
+)
+
 func recordGapsTailsCases() []queryCase {
 	listener := func(replica, id, start string) lifetime {
 		return lifetime{"listener", replica, strings.Repeat(id, 16), at(start)}
@@ -208,7 +215,7 @@ func recordGapsTailsCases() []queryCase {
 				{"start no tail at a stopping record whose Shutdown failed", []edit{{
 					"shutdown_completed AND (NOT serves_relay_sockets OR relay_sockets_open = 0)", "(NOT serves_relay_sockets OR relay_sockets_open = 0)",
 				}}},
-				{"end each tail at its stopping record", []edit{{"s.stopped_at + INTERVAL 60 SECOND", "s.stopped_at"}}},
+				tailAtStop,
 			},
 		},
 		{
@@ -220,7 +227,7 @@ func recordGapsTailsCases() []queryCase {
 				l10next.record(2, "11:01:00", "process"),
 			),
 			want:     []string{spanRow("unproven_tail", l10, "10:00:30", "10:20:00")},
-			controls: []control{{"end a tail at the window's end alone", []edit{{"coalesce(n.next_start, window_end)", "window_end"}}}},
+			controls: []control{tailAtWindowEnd},
 		},
 		{
 			name: "a gap whose later kept neighbour carries the earlier time, as a record numbered after another can be written before it, spans the two times in order",

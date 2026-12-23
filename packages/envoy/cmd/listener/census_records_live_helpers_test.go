@@ -677,11 +677,18 @@ type causedRegistration struct {
 	empty   bool
 }
 
+// isAcceptedRecord reports whether keys are an accepted registration record's: committed, with
+// status 200.
+func isAcceptedRecord(keys map[string]any) bool {
+	return keys["msg"] == censusRecordMessage && keys["kind"] == censusRecordRegistration &&
+		keys["committed"] == true && keys["status"] == float64(http.StatusOK)
+}
+
 // requireR10Counts runs the docs' query files that read R10's registration records over in, with
 // its first accepted registration record inside the window fed twice, as a copy can repeat an
 // entry, and fails unless each answers the counts of caused, the accepted registrations, in the
-// order sent, whose records in keeps within its window. A window of 5 minutes at most is one window
-// of live_sessions.sql.
+// order sent, whose records in keeps within its window, and absent_population.sql answers as
+// requireAbsentPopulation says. A window of 5 minutes at most is one window of live_sessions.sql.
 func requireR10Counts(t *testing.T, in linequery.Input, caused []causedRegistration) {
 	t.Helper()
 	if in.WindowEnd.Sub(in.WindowStart) > recordsCopyWindow {
@@ -689,8 +696,7 @@ func requireR10Counts(t *testing.T, in linequery.Input, caused []causedRegistrat
 	}
 	twice := slices.IndexFunc(in.Entries, func(e linequery.Entry) bool {
 		var keys map[string]any
-		if json.Unmarshal([]byte(e.Line), &keys) != nil || keys["msg"] != censusRecordMessage || keys["kind"] != censusRecordRegistration ||
-			keys["committed"] != true || keys["status"] != float64(http.StatusOK) {
+		if json.Unmarshal([]byte(e.Line), &keys) != nil || !isAcceptedRecord(keys) {
 			return false
 		}
 		at := recordTime(t, keys, "time")
@@ -757,20 +763,110 @@ func requireR10Counts(t *testing.T, in linequery.Input, caused []causedRegistrat
 		t.Errorf("empty_instance.sql answers %v, want %v", got, empty)
 	}
 
-	population := linequery.Run(t, "absent_population.sql", in)
-	if len(population) != len(names) {
-		t.Errorf("absent_population.sql answers %v, want one row for each of the sessions %v", population, names)
-		return
+	requireAbsentPopulation(t, in)
+}
+
+// requireAbsentPopulation runs absent_population.sql over in, with the repeated registry read that
+// in's accepted registration records wrote, and fails unless it answers each minute of the window
+// with the sessions the copy shows absent there. In a window of 5 minutes at most, a session with
+// an accepted registration record before a minute registered within the 300 seconds before it, so
+// it is present; a session the copy shows only by its relay sockets is absent at a minute where no
+// socket of it is open in a lifetime whose records reach that minute. Where some minute finds a
+// registered session with no such socket, the copy of the file that takes presence from relay
+// sockets alone answers otherwise.
+func requireAbsentPopulation(t *testing.T, in linequery.Input) {
+	t.Helper()
+	type socket struct {
+		session, lifetime, pair string
+		opened                  time.Time
 	}
-	for i, row := range population {
-		var got struct {
-			Session       string `json:"session_id"`
-			Registrations int    `json:"registrations"`
+	registered := map[string][]time.Time{}
+	firstSeen := map[string]time.Time{}
+	var sockets []socket
+	closed := map[string]time.Time{}
+	runsUntil := map[string]time.Time{}
+	for _, e := range in.Entries {
+		var keys map[string]any
+		if json.Unmarshal([]byte(e.Line), &keys) != nil || keys["msg"] != censusRecordMessage {
+			continue
 		}
-		if err := json.Unmarshal([]byte(row), &got); err != nil || got.Session != names[i] || got.Registrations != len(sessions[names[i]]) {
-			t.Errorf("absent_population.sql's row %d is %s, want session %s with %d registrations", i+1, row, names[i], len(sessions[names[i]]))
+		// DuckDB reads each time to the microsecond.
+		at := recordTime(t, keys, "time").Truncate(time.Microsecond)
+		lifetime, session := fmt.Sprint(keys["lifetime_id"]), fmt.Sprint(keys["session_id"])
+		pair := fmt.Sprintf("%s/%v", lifetime, keys["pairing"])
+		seen := true
+		switch kind := keys["kind"]; {
+		case isAcceptedRecord(keys):
+			registered[session] = append(registered[session], at)
+		case kind == censusRecordSocketOpened:
+			sockets = append(sockets, socket{session, lifetime, pair, at})
+		case kind == censusRecordSocketClosed:
+			if c, ok := closed[pair]; !ok || at.Before(c) {
+				closed[pair] = at
+			}
+		default:
+			seen = false
+			if (kind == censusRecordProcess || kind == censusRecordStopping) && at.After(runsUntil[lifetime]) {
+				runsUntil[lifetime] = at
+			}
+		}
+		if first, ok := firstSeen[session]; seen && (!ok || at.Before(first)) {
+			firstSeen[session] = at
 		}
 	}
+	socketOpen := func(session string, minute time.Time) bool {
+		return slices.ContainsFunc(sockets, func(s socket) bool {
+			c, ok := closed[s.pair]
+			return s.session == session && !s.opened.After(minute) && (!ok || c.After(minute)) && !runsUntil[s.lifetime].Before(minute)
+		})
+	}
+
+	// DuckDB keeps microseconds, and the file's minutes start at the window's start.
+	start, end := in.WindowStart.Truncate(time.Microsecond), in.WindowEnd.Truncate(time.Microsecond)
+	var want []string
+	socketsAlone := false
+	for minute := start; !minute.Add(time.Minute).After(end); minute = minute.Add(time.Minute) {
+		absent := 0
+		for session, first := range firstSeen {
+			if first.After(minute) {
+				continue
+			}
+			var latest time.Time
+			for _, at := range registered[session] {
+				if !at.After(minute) && at.After(latest) {
+					latest = at
+				}
+			}
+			switch {
+			case latest.IsZero():
+				if !socketOpen(session, minute) {
+					absent++
+				}
+			case latest.Before(minute.Add(-contracts.SessionLiveWindow)):
+				t.Fatalf("the copy holds %s's registration at %s, more than %s before the minute %s: a window of 5 minutes at most does not",
+					session, latest.Format(time.RFC3339Nano), contracts.SessionLiveWindow, minute.Format(time.RFC3339Nano))
+			default:
+				in.Registry = append(in.Registry, linequery.RegistryEntry{ReadTime: minute, SessionID: session, UpdatedAt: latest})
+				socketsAlone = socketsAlone || !socketOpen(session, minute)
+			}
+		}
+		want = append(want, fmt.Sprintf(`{"minute":%q,"absent":%d}`, duckMinute(minute), absent))
+	}
+	if got := linequery.Run(t, "absent_population.sql", in); !slices.Equal(got, want) {
+		t.Errorf("absent_population.sql answers %v, want %v", got, want)
+	}
+	if socketsAlone {
+		t.Run("control: take presence from relay sockets alone", func(t *testing.T) {
+			if slices.Equal(controlCopy(t, "absent_population.sql", in, [2]string{"WHERE written_at <= minute", "WHERE false AND written_at <= minute"}), want) {
+				t.Fatal("the copy of absent_population.sql that takes presence from relay sockets alone answers the minutes too, so the run does not show registrations make sessions present")
+			}
+		})
+	}
+}
+
+// duckMinute is minute as DuckDB prints a TIMESTAMPTZ in UTC.
+func duckMinute(minute time.Time) string {
+	return minute.UTC().Format("2006-01-02 15:04:05.999999") + "+00"
 }
 
 // controlCopy is the answer of a copy of the query file name over in with the text of each edit,

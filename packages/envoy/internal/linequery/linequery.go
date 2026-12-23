@@ -1,7 +1,8 @@
 // Package linequery runs a query file of packages/envoy/docs/queries with the pinned DuckDB, as the
 // measurement runs it over its copy of the log store: each kept line or record becomes a Cloud
 // Logging entry in the form of testdata/copied-entry.json, an entry read from the store, and the
-// stream read and the consumer-list reads are written in docs/queries/schemas.md's schema.
+// stream read, the consumer-list reads, the repeated session-registry reads and the native-context
+// head reads are written in docs/queries/schemas.md's schema.
 //
 // DUCKDB names the DuckDB command-line program of .github/ci-tools.yaml's duckdb row: an absolute
 // path, or a path in the test's runfiles as Bazel's $(rlocationpath //bazel/tools:duckdb) gives
@@ -60,6 +61,32 @@ type Consumer struct {
 	AckFloorStreamSeq  uint64            `json:"ack_floor_stream_seq"`
 }
 
+// RegistryEntry is one session's entry in one repeated session-registry read.
+type RegistryEntry struct {
+	ReadTime  time.Time `json:"read_time"`
+	SessionID string    `json:"session_id"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// NativeRead is one candidate request of one native-context head read. A nil MatchedHeads or
+// Response is written as null, a read with no decoded response.
+type NativeRead struct {
+	ReadID         string            `json:"read_id"`
+	Kind           string            `json:"kind"`
+	Day            string            `json:"day"`
+	StartedAt      time.Time         `json:"started_at"`
+	CompletedAt    time.Time         `json:"completed_at"`
+	Mode           string            `json:"mode"`
+	Account        string            `json:"account"`
+	StoreAccount   string            `json:"store_account"`
+	StoreAccounts  []string          `json:"store_accounts"`
+	ReaderAccounts map[string]string `json:"reader_accounts"`
+	BucketStore    string            `json:"bucket_store"`
+	Result         string            `json:"result"`
+	MatchedHeads   *int              `json:"matched_heads"`
+	Response       json.RawMessage   `json:"response"`
+}
+
 // Input is what a query file reads: the window's bounds and the files of the copy and the reads.
 type Input struct {
 	WindowStart, WindowEnd time.Time
@@ -70,7 +97,8 @@ type Input struct {
 	EntriesPerFile int
 	Stream         []StoredMessage
 	Consumers      []Consumer
-	Reads          map[string][]any
+	Registry       []RegistryEntry
+	NativeReads    []NativeRead
 }
 
 // Query is the text of the query file name, as the docs hold it.
@@ -118,6 +146,8 @@ func Rows(t testing.TB, sql string, in Input) ([]string, error) {
 		}
 	}
 	consumerFile := writeRows(t, filepath.Join(dir, "consumers.json"), consumers)
+	registry := writeRows(t, filepath.Join(dir, "registry.json"), in.Registry)
+	nativeReads := writeRows(t, filepath.Join(dir, "native_reads.json"), in.NativeReads)
 	query := filepath.Join(dir, "query.sql")
 	if err := os.WriteFile(query, []byte(sql), 0o600); err != nil {
 		t.Fatalf("linequery: write the query: %v", err)
@@ -128,11 +158,9 @@ func Rows(t testing.TB, sql string, in Input) ([]string, error) {
 		"SET VARIABLE entries = " + sqlList(entries),
 		"SET VARIABLE stream = " + sqlList([]string{stream}),
 		"SET VARIABLE consumers = " + sqlList([]string{consumerFile}),
+		"SET VARIABLE registry = " + sqlList([]string{registry}),
+		"SET VARIABLE native_reads = " + sqlList([]string{nativeReads}),
 	}, "; ") + ";"
-	for name, rows := range in.Reads {
-		file := writeRows(t, filepath.Join(dir, name+".json"), rows)
-		variables += " SET VARIABLE " + name + " = " + sqlList([]string{file}) + ";"
-	}
 	cmd := exec.CommandContext(testwait.Context(t), program, "-no-init", "-no-agent", "-bail", "-jsonlines", "-cmd", variables, "-f", query)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

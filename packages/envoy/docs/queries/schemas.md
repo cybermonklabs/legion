@@ -29,6 +29,7 @@ duckdb -no-init -no-agent -bail -jsonlines \
 
 Each file prints one JSON object per row of its answer, in a fixed order.
 Each file sets DuckDB's time zone to UTC, so a minute, a 5-minute window and a printed time are UTC's.
+Each file reads an RFC 3339 time as a `TIMESTAMPTZ`, to the microsecond, and drops any finer digit.
 
 ## The copy's entries
 
@@ -153,8 +154,8 @@ Read ids are unique across observations.
 | `read_id` | string | The observation's unique id, shared by both candidates in paired mode. |
 | `kind` | string | `ordinary` or `terminal`. |
 | `day` | string | A terminal observation's candidate UTC day, `YYYY-MM-DD`; empty for an ordinary observation. |
-| `started_at` | string, RFC 3339 | The request's UTC start time. |
-| `completed_at` | string, RFC 3339 | The UTC time the response or recorded failure completed; not earlier than `started_at`. |
+| `started_at` | string, RFC 3339 | The request's UTC start time, rounded down to the microsecond. |
+| `completed_at` | string, RFC 3339 | The UTC time the response or recorded failure completed, rounded up to the microsecond; not earlier than `started_at`. |
 | `mode` | string | `static` before the first hold; `single` while one configured connection serves; `paired` after both reader/store pairs are declared. |
 | `account` | string | The connection's actual account: `$G`, `CLIENTS`, `READER_JETSTREAM` or Store's declared reader account. |
 | `store_account` | string | The store account this connection reaches. |
@@ -165,14 +166,17 @@ Read ids are unique across observations.
 | `matched_heads` | number or null | The number of entries in the returned `state.subjects` map, zero for an omitted or empty map or a 10059 response, and null without a decoded response. |
 | `response` | object or null | The original API response object, unmodified; null without a decoded response. |
 
+The recorded times carry microseconds, rounded so that the query never reads a request as shorter than it was, or a late terminal observation as on time.
+
 The query uses the raw response to classify an answer, rather than trusting a recorded zero to mean absence.
-It reads only these response fields:
+It reads only these response fields, each of the JSON type given; a response whose field has another type is malformed and unread, never an answer with no head:
 
 | Response path | JSON type | Meaning |
 | --- | --- | --- |
 | `config.name` | string | Must be `KV_envoy_context_records` for a success. |
 | `cluster.leader` | string | Must be nonempty for a success; a leaderless success is unread. |
-| `state.subjects` | object of numbers, or omitted | The requested subject listing, where each entry is one matching head subject and an omitted or empty map has zero heads. |
+| `state` | object | Must be present for a success. |
+| `state.subjects` | object, or omitted | The requested subject listing, where each key is one matching head subject and an omitted or empty map has zero heads. |
 | `error.err_code` | number | `10059` means stream-not-found, with no `cluster` object and no leader required; other errors are unread. |
 
 For example, an accepted empty success can omit its subjects map:

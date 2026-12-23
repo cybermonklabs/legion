@@ -7,9 +7,10 @@ import (
 	"github.com/sjawhar/envoy/internal/linequery"
 )
 
-// TestTheQueryFiles runs each query file of packages/envoy/docs/queries over hand-made entries and
-// reads, one case for each of its counting and window rules. Each case's controls run a copy of the
-// file with one rule taken out or changed, and each copy must answer other than the case wants.
+// TestTheQueryFiles runs each query file of packages/envoy/docs/queries but native_day_flags.sql,
+// which reads no entries and which TestTheFanOutNumbers runs, over hand-made entries and reads, one
+// case for each of its counting and window rules. Each case's controls run a copy of the file with
+// one rule taken out or changed, and each copy must answer other than the case wants.
 func TestTheQueryFiles(t *testing.T) {
 	for _, file := range []struct {
 		name  string
@@ -895,10 +896,7 @@ func jetstreamAPIErrorsCases() []queryCase {
 func absentPopulationCases() []queryCase {
 	l := listenerA
 	in := func(entries ...linequery.Entry) linequery.Input {
-		return linequery.Input{
-			WindowStart: at("10:00:00"), WindowEnd: at("10:02:00"),
-			Entries: entries, Reads: map[string][]any{"registry": nil},
-		}
+		return linequery.Input{WindowStart: at("10:00:00"), WindowEnd: at("10:02:00"), Entries: entries}
 	}
 	return []queryCase{
 		{
@@ -911,14 +909,6 @@ func absentPopulationCases() []queryCase {
 			),
 			want:     absentRows(at("10:00:00"), absentRun{2, 2}),
 			controls: []control{refusedCounted, topLevel},
-		},
-		{
-			name: "a repeated record does not make a second absent session",
-			in: in(
-				l.registration(1, "09:50:00", 200, "session-a", 1, false),
-				l.registration(1, "09:50:00", 200, "session-a", 1, false),
-			),
-			want: absentRows(at("10:00:00"), absentRun{2, 1}),
 		},
 		{
 			name: "presence uses the record's own timestamp and excludes future registrations",

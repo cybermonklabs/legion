@@ -473,22 +473,29 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 	}
 	stream := readStream(t, r.publisher)
 	var stored []linequery.StoredMessage
+	noticed := map[string][]uint64{}
 	for _, m := range stream {
 		var envelope contracts.Envelope
 		if err := json.Unmarshal(m.Data, &envelope); err != nil {
 			t.Fatalf("decode stored envelope %d: %v", m.Sequence, err)
 		}
 		var notice string
-		if envelope.Source == "envoy" {
-			switch {
-			case strings.HasPrefix(envelope.DedupeKey, "envoy.dead-letter."):
-				notice = "dead_letter"
-			case strings.HasPrefix(envelope.DedupeKey, "envoy.receipt."):
-				notice = "receipt"
-			}
+		switch {
+		case isDeadLetter(envelope):
+			notice = "dead_letter"
+		case envoyReceipt(envelope):
+			notice = "receipt"
+		}
+		if notice != "" {
+			noticed[notice] = append(noticed[notice], m.Sequence)
 		}
 		stored = append(stored, linequery.StoredMessage{Seq: m.Sequence, Time: m.Time.UTC(), Subject: m.Subject,
 			Family: eventline.SubjectFamily(m.Subject), DataBytes: uint64(len(m.Data)), SenderNotice: notice})
+	}
+	// The run's one dead letter is the kept copy's that expired with no holder, and no sender of
+	// the run is a Legion daemon publishing as itself, the one sender a receipt goes to.
+	if want := map[string][]uint64{"dead_letter": {r.ledger.deadLetter}}; !maps.EqualFunc(noticed, want, slices.Equal) {
+		t.Fatalf("the stream's notices to a sender are %v, want %v", noticed, want)
 	}
 	r.readsMu.Lock()
 	consumers := slices.Clone(r.reads)

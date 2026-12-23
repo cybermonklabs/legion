@@ -1,8 +1,13 @@
+-- The native-day flag of each candidate UTC day of the window: one row for each day, with its day
+-- (YYYY-MM-DD) and native, true where the day is flagged and so not measured.
+--
+-- Parameters: window_start and window_end bound candidate UTC days; native_reads is schemas.md's
+-- recorded request/response rows, including the declaration's account mapping, not a live census.
+-- A response is read only in the form schemas.md fixes, so a malformed one is unread, never an
+-- answer with no head.
 -- A gap can hide a context that registered and retired between reads: a head remains at least
 -- 72 hours after retirement, so a gap of that length cannot prove a candidate day non-native.
 -- The terminal read closes the interval after midnight; a last ordinary read cannot replace it.
--- Parameters: window_start and window_end bound candidate UTC days; native_reads is schemas.md's
--- recorded request/response rows, including the declaration's account mapping, not a live census.
 
 SET TimeZone = 'UTC';
 
@@ -34,9 +39,12 @@ raw_reads AS (
 answers AS (
     SELECT *,
         coalesce(result = 'response' AND response->>'$.config.name' = 'KV_envoy_context_records'
-            AND coalesce(response->>'$.cluster.leader', '') <> ''
-            AND (response->'$.error') IS NULL, false) AS success,
-        coalesce(result = 'response' AND try_cast(response->>'$.error.err_code' AS INTEGER) = 10059
+            AND json_type(response, '$.cluster.leader') = 'VARCHAR' AND response->>'$.cluster.leader' <> ''
+            AND (response->'$.error') IS NULL
+            AND json_type(response, '$.state') = 'OBJECT'
+            AND coalesce(json_type(response, '$.state.subjects'), 'OBJECT') = 'OBJECT', false) AS success,
+        coalesce(result = 'response' AND json_type(response, '$.error.err_code') = 'UBIGINT'
+            AND try_cast(response->>'$.error.err_code' AS INTEGER) = 10059
             AND (response->'$.cluster') IS NULL, false) AS missing,
         coalesce(array_length(json_keys(response, '$.state.subjects')), 0) AS heads,
         coalesce(nullif(reader_accounts->>'$.JETSTREAM', '') IS NOT NULL AND nullif(reader_accounts->>'$.Store', '') IS NOT NULL, false)

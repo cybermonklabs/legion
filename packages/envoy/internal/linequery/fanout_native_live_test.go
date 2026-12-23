@@ -1,6 +1,7 @@
 package linequery_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,7 +12,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/docs/queries"
 	"github.com/sjawhar/envoy/internal/linequery"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -26,16 +26,14 @@ type nativeRequest struct {
 type nativeFixture struct {
 	readers map[string]*natsgo.Conn
 	stores  map[string]natsgo.JetStreamContext
+	// unimported is the store whose reader lacks the stream-information import, or none.
+	unimported string
 }
 
 func nativeRequestFile(t *testing.T) nativeRequest {
 	t.Helper()
-	data, err := queries.Files.ReadFile("native_context_head_request.json")
-	if err != nil {
-		t.Fatal(err)
-	}
 	var request nativeRequest
-	if err := json.Unmarshal(data, &request); err != nil {
+	if err := json.Unmarshal([]byte(linequery.Query(t, "native_context_head_request.json")), &request); err != nil {
 		t.Fatal(err)
 	}
 	if request.InboxPrefix != natsgrant.JSReadInbox {
@@ -56,18 +54,25 @@ func nativeGrantUser(name string) string {
 	return fmt.Sprintf(`{user:%q,password:"fixture",permissions:{publish:{allow:[%s]},subscribe:{allow:[%s]}}}`, name, quoted(grant.Publish), quoted(grant.Subscribe))
 }
 
-func nativeConnect(t *testing.T, uri, user string, reader bool, inbox string) *natsgo.Conn {
+func nativeConnect(t *testing.T, uri, user string, options ...natsgo.Option) *natsgo.Conn {
 	t.Helper()
-	opts := []natsgo.Option{natsgo.UserInfo(user, "fixture"), natsgo.NoReconnect()}
-	if reader {
-		opts = append(opts, natsgo.CustomInboxPrefix(inbox))
-	}
-	conn, err := natsgo.Connect(uri, opts...)
+	conn := testnats.Connect(t, uri, append([]natsgo.Option{natsgo.UserInfo(user, "fixture")}, options...)...)
+	t.Cleanup(conn.Close)
+	return conn
+}
+
+func nativeReader(t *testing.T, uri, user string, request nativeRequest) *natsgo.Conn {
+	t.Helper()
+	return nativeConnect(t, uri, user, natsgo.CustomInboxPrefix(request.InboxPrefix))
+}
+
+func nativeAdmin(t *testing.T, uri, user string) natsgo.JetStreamContext {
+	t.Helper()
+	js, err := nativeConnect(t, uri, user).JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(conn.Close)
-	return conn
+	return js
 }
 
 func nativePairFixture(t *testing.T, stores []string, noStoreImport bool, request nativeRequest) nativeFixture {
@@ -104,29 +109,36 @@ func nativePairFixture(t *testing.T, stores []string, noStoreImport bool, reques
 	config.WriteString("}\n")
 	_, uri := testnats.StartConfig(t, config.String(), []string{"-js"}, false)
 	f := nativeFixture{readers: map[string]*natsgo.Conn{}, stores: map[string]natsgo.JetStreamContext{}}
+	if noStoreImport {
+		f.unimported = "Store"
+	}
 	for _, store := range stores {
-		f.readers[store] = nativeConnect(t, uri, "jsread-"+store, true, request.InboxPrefix)
-		admin := nativeConnect(t, uri, "admin-"+store, false, "")
-		js, err := admin.JetStream()
-		if err != nil {
-			t.Fatal(err)
-		}
-		f.stores[store] = js
+		f.readers[store] = nativeReader(t, uri, "jsread-"+store, request)
+		f.stores[store] = nativeAdmin(t, uri, "admin-"+store)
 	}
 	return f
 }
 
-func nativeReadLive(t *testing.T, request nativeRequest, conn *natsgo.Conn, row nativeRead) nativeRead {
+// nativeReadLive sends request on conn and records its outcome in row. A reader that lacks the
+// import is never answered, so its read is bounded by a second; every other read waits as long as
+// the test may.
+func nativeReadLive(t *testing.T, request nativeRequest, conn *natsgo.Conn, unimported bool, row linequery.NativeRead) linequery.NativeRead {
 	t.Helper()
+	ctx := testnats.Context(t)
+	if unimported {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Second)
+		defer cancel()
+	}
 	row.StartedAt = time.Now().UTC()
-	message, err := conn.Request(request.Subject, request.Body, time.Second)
+	message, err := conn.RequestWithContext(ctx, request.Subject, request.Body)
 	row.CompletedAt = time.Now().UTC()
 	if err != nil {
 		row.MatchedHeads, row.Response = nil, nil
 		switch {
 		case errors.Is(err, natsgo.ErrNoResponders):
 			row.Result = "no_responders"
-		case errors.Is(err, natsgo.ErrTimeout):
+		case errors.Is(err, context.DeadlineExceeded):
 			row.Result = "timeout"
 		default:
 			row.Result = "refused"
@@ -164,47 +176,36 @@ func nativeReadLive(t *testing.T, request nativeRequest, conn *natsgo.Conn, row 
 	return row
 }
 
-func nativeReadPair(t *testing.T, request nativeRequest, f nativeFixture) []nativeRead {
+func nativeReadPair(t *testing.T, request nativeRequest, f nativeFixture) []linequery.NativeRead {
 	t.Helper()
-	rows := make([]nativeRead, 0, 2)
+	rows := make([]linequery.NativeRead, 0, 2)
 	for _, store := range []string{"JETSTREAM", "Store"} {
 		account := "READER_JETSTREAM"
 		if store == "Store" {
 			account = "READER_STORE"
 		}
-		row := nativeRead{ReadID: "live pair", Kind: "ordinary", Mode: "paired", Account: account, StoreAccount: store,
+		row := linequery.NativeRead{ReadID: "live pair", Kind: "ordinary", Mode: "paired", Account: account, StoreAccount: store,
 			StoreAccounts: []string{"JETSTREAM", "Store"}, ReaderAccounts: map[string]string{"JETSTREAM": "READER_JETSTREAM", "Store": "READER_STORE"}}
-		rows = append(rows, nativeReadLive(t, request, f.readers[store], row))
+		rows = append(rows, nativeReadLive(t, request, f.readers[store], store == f.unimported, row))
 	}
 	return rows
 }
 
-func nativeCheckLive(t *testing.T, name string, rows []nativeRead, terminalFlag, ordinaryFlag bool, controls []control) {
+// nativeMustRejectReader runs the file unchanged over rows that a changed request or reader
+// recorded, in each feed, and fails unless they answer otherwise than want, the answer of the
+// unchanged read in every feed.
+func nativeMustRejectReader(t *testing.T, name string, rows []linequery.NativeRead, want []string) {
 	t.Helper()
-	for _, terminal := range []bool{true, false} {
-		kind, flagged := "ordinary", ordinaryFlag
-		var mutations []control
-		if terminal {
-			kind, flagged, mutations = "terminal", terminalFlag, controls
-		}
-		want := nativeClear
-		if flagged {
-			want = nativeFlagged
-		}
-		runCases(t, "native_day_flags.sql", []queryCase{{name: name + "/" + kind, in: nativeFeed(rows, terminal), want: want, controls: mutations}})
-	}
-}
-
-func nativeMustRejectReader(t *testing.T, name string, rows []nativeRead, want []string) {
-	t.Helper()
-	for _, terminal := range []bool{true, false} {
-		kind := "ordinary"
-		if terminal {
-			kind = "terminal"
-		}
-		t.Run("control: "+name+"/"+kind, func(t *testing.T) {
-			got := linequery.Run(t, "native_day_flags.sql", nativeFeed(rows, terminal))
-			if slices.Equal(got, want) {
+	for _, feed := range []struct {
+		kind string
+		in   linequery.Input
+	}{
+		{"terminal", nativeAsTerminal(rows)},
+		{"ordinary", nativeBetweenReads(rows)},
+		{"ordinary alone across a gap", nativeAcrossGap(rows)},
+	} {
+		t.Run("control: "+name+"/"+feed.kind, func(t *testing.T) {
+			if got := linequery.Run(t, "native_day_flags.sql", feed.in); slices.Equal(got, want) {
 				t.Fatalf("reader control answers %v, so it did not break the expected result", got)
 			}
 		})
@@ -227,16 +228,19 @@ func fanOutNativeLive(t *testing.T) {
 	request := nativeRequestFile(t)
 	t.Run("paired stores", func(t *testing.T) {
 		f := nativePairFixture(t, []string{"JETSTREAM", "Store"}, false, request)
-		nativeCheckLive(t, "neither store provisioned", nativeReadPair(t, request, f), false, false, nil)
-		noPlacement := nativeReadPair(t, request, f)[:1]
-		noPlacement[0].Mode = "single"
-		noPlacement[0].ReaderAccounts = map[string]string{}
-		nativeCheckLive(t, "two stores no placement single absence", noPlacement, true, false, []control{nativeAnyStore404})
+		nativeCheck(t, "neither store provisioned", nativeReadPair(t, request, f), false, false, nil)
+		single := func(bucketStore string) []linequery.NativeRead {
+			rows := nativeReadPair(t, request, f)[:1]
+			rows[0].Mode, rows[0].ReaderAccounts, rows[0].BucketStore = "single", map[string]string{}, bucketStore
+			return rows
+		}
+		nativeCheck(t, "two stores no placement single absence", single(""), true, false, []control{nativeAnyStore404})
+		nativeCheck(t, "two stores bucket declared in the reached store single absence", single("JETSTREAM"), false, false, []control{nativeSoleStore404})
 		for _, store := range []string{"JETSTREAM", "Store"} {
 			t.Run(store, func(t *testing.T) {
 				kv := nativeBucket(t, f.stores[store])
 				syncOnly := nativeReadPair(t, request, f)
-				nativeCheckLive(t, "h.sync only", syncOnly, false, false, []control{native404Leader})
+				nativeCheck(t, "h.sync only", syncOnly, false, false, []control{native404Leader})
 				broad := request
 				broad.Body = json.RawMessage(`{"subjects_filter":"$KV.envoy_context_records.h.>"}`)
 				nativeMustRejectReader(t, "filter h greater-than includes sync", nativeReadPair(t, broad, f), nativeClear)
@@ -244,7 +248,7 @@ func fanOutNativeLive(t *testing.T) {
 					t.Fatal(err)
 				}
 				head := nativeReadPair(t, request, f)
-				nativeCheckLive(t, "context head", head, true, true, nil)
+				nativeCheck(t, "context head", head, true, true, nil)
 				timed := nativeCleanRows()[:2]
 				for _, r := range syncOnly {
 					r.ReadID, r.StartedAt, r.CompletedAt = "final ordinary live", nativeTime("2026-12-04T23:59:00Z"), nativeTime("2026-12-04T23:59:01Z")
@@ -253,7 +257,7 @@ func fanOutNativeLive(t *testing.T) {
 				timed = append(timed, nativeTerminal(head)...)
 				runCases(t, "native_day_flags.sql", []queryCase{{name: "head created after final ordinary live", in: nativeOneDay(timed), want: nativeFlagged,
 					controls: []control{{"replace terminal head with last ordinary", []edit{{"bool_or(accepted AND heads > 0) AS has_head", "bool_or(accepted AND heads > 0 AND kind = 'ordinary') AS has_head"}}}}}})
-				wrong := append([]nativeRead(nil), head...)
+				wrong := append([]linequery.NativeRead(nil), head...)
 				for i := range wrong {
 					wrong[i].Mode = "single"
 					wrong[i].ReaderAccounts = map[string]string{}
@@ -264,7 +268,7 @@ func fanOutNativeLive(t *testing.T) {
 				} else {
 					wrong = wrong[:1]
 				}
-				nativeCheckLive(t, "single connection wrong store head elsewhere", wrong, true, false, []control{nativeAnyStore404})
+				nativeCheck(t, "single connection wrong store head elsewhere", wrong, true, false, []control{nativeAnyStore404})
 				wrong[0].StoreAccounts, wrong[0].BucketStore = []string{wrong[0].StoreAccount}, ""
 				nativeMustRejectReader(t, "wrong store alone treats not-found as no head", wrong, nativeFlagged)
 				if err := kv.Delete("h.session.context"); err != nil {
@@ -278,7 +282,7 @@ func fanOutNativeLive(t *testing.T) {
 					t.Fatalf("retained head is not its KV deletion marker: %+v", marker)
 				}
 				deleted := nativeReadPair(t, request, f)
-				nativeCheckLive(t, "deleted head marker", deleted, true, true, nil)
+				nativeCheck(t, "deleted head marker", deleted, true, true, nil)
 				keys, err := kv.Keys()
 				if err != nil {
 					t.Fatal(err)
@@ -286,7 +290,7 @@ func fanOutNativeLive(t *testing.T) {
 				if slices.Contains(keys, "h.session.context") {
 					t.Fatalf("KV key list retained the deleted head: %v", keys)
 				}
-				listed := append([]nativeRead(nil), deleted...)
+				listed := append([]linequery.NativeRead(nil), deleted...)
 				for i := range listed {
 					if listed[i].StoreAccount == store {
 						subjects := make(map[string]uint64)
@@ -318,15 +322,15 @@ func fanOutNativeLive(t *testing.T) {
 		for _, store := range []string{"JETSTREAM", "Store"} {
 			nativeBucket(t, f.stores[store])
 		}
-		nativeCheckLive(t, "two successes h.sync only", nativeReadPair(t, request, f), true, false, []control{nativeEitherSuccess})
+		nativeCheck(t, "two successes h.sync only", nativeReadPair(t, request, f), true, false, []control{nativeEitherSuccess})
 	})
 	t.Run("JETSTREAM-only reader topology", func(t *testing.T) {
 		f := nativePairFixture(t, []string{"JETSTREAM"}, false, request)
-		row := nativeReadLive(t, request, f.readers["JETSTREAM"], nativeRead{
+		row := nativeReadLive(t, request, f.readers["JETSTREAM"], false, linequery.NativeRead{
 			ReadID: "only reader", Kind: "ordinary", Mode: "single", Account: "READER_JETSTREAM", StoreAccount: "JETSTREAM",
 			StoreAccounts: []string{"JETSTREAM"}, ReaderAccounts: map[string]string{"JETSTREAM": "READER_JETSTREAM"},
 		})
-		nativeCheckLive(t, "JETSTREAM-only reader absent", []nativeRead{row}, false, false, []control{nativeFirstReaderPair})
+		nativeCheck(t, "JETSTREAM-only reader absent", []linequery.NativeRead{row}, false, false, []control{nativeFirstReaderPair})
 	})
 	t.Run("reader without service import", func(t *testing.T) {
 		f := nativePairFixture(t, []string{"JETSTREAM", "Store"}, true, request)
@@ -334,45 +338,37 @@ func fanOutNativeLive(t *testing.T) {
 		if rows[1].Result != "no_responders" && rows[1].Result != "timeout" {
 			t.Fatalf("reader without import result %q, want no responders or timeout", rows[1].Result)
 		}
-		nativeCheckLive(t, "no import and other stream absent", rows, true, false, []control{nativeUnreadAsEmpty})
+		nativeCheck(t, "no import and other stream absent", rows, true, false, []control{nativeUnreadAsEmpty})
 	})
 	t.Run("single account static", func(t *testing.T) {
 		config := fmt.Sprintf("server_name: native-static-fixture\njetstream {}\nauthorization {users:[{user:\"admin\",password:\"fixture\"},%s]}\n", nativeGrantUser("legion-jsread"))
 		_, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
-		reader := nativeConnect(t, uri, "legion-jsread", true, request.InboxPrefix)
-		admin := nativeConnect(t, uri, "admin", false, "")
-		js, err := admin.JetStream()
-		if err != nil {
-			t.Fatal(err)
+		reader := nativeReader(t, uri, "legion-jsread", request)
+		js := nativeAdmin(t, uri, "admin")
+		read := func() []linequery.NativeRead {
+			return []linequery.NativeRead{nativeReadLive(t, request, reader, false, linequery.NativeRead{ReadID: "static", Kind: "ordinary", Mode: "static", Account: "$G", StoreAccount: "$G", StoreAccounts: []string{"$G"}, ReaderAccounts: map[string]string{}})}
 		}
-		read := func() []nativeRead {
-			return []nativeRead{nativeReadLive(t, request, reader, nativeRead{ReadID: "static", Kind: "ordinary", Mode: "static", Account: "$G", StoreAccount: "$G", StoreAccounts: []string{"$G"}, ReaderAccounts: map[string]string{}})}
-		}
-		nativeCheckLive(t, "static absent", read(), false, false, []control{nativeStaticPair, native404Leader})
+		nativeCheck(t, "static absent", read(), false, false, []control{nativeStaticPair, native404Leader})
 		kv := nativeBucket(t, js)
-		nativeCheckLive(t, "static h.sync", read(), false, false, nil)
+		nativeCheck(t, "static h.sync", read(), false, false, nil)
 		if _, err := kv.Put("h.session.context", []byte("head")); err != nil {
 			t.Fatal(err)
 		}
-		nativeCheckLive(t, "static head", read(), true, true, nil)
+		nativeCheck(t, "static head", read(), true, true, nil)
 	})
 	t.Run("CLIENTS imports JETSTREAM", func(t *testing.T) {
 		config := fmt.Sprintf("server_name: native-middle-fixture\njetstream {}\naccounts {JETSTREAM:{jetstream:enabled,users:[{user:\"admin\",password:\"fixture\"}],exports:[{service:\"$JS.API.>\",accounts:[CLIENTS]}]},CLIENTS:{jetstream:disabled,users:[%s],imports:[{service:{account:JETSTREAM,subject:\"$JS.API.>\"}}]}}\n", nativeGrantUser("jsread"))
 		_, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
-		reader := nativeConnect(t, uri, "jsread", true, request.InboxPrefix)
-		admin := nativeConnect(t, uri, "admin", false, "")
-		js, err := admin.JetStream()
-		if err != nil {
-			t.Fatal(err)
+		reader := nativeReader(t, uri, "jsread", request)
+		js := nativeAdmin(t, uri, "admin")
+		read := func() []linequery.NativeRead {
+			return []linequery.NativeRead{nativeReadLive(t, request, reader, false, linequery.NativeRead{ReadID: "middle", Kind: "ordinary", Mode: "single", Account: "CLIENTS", StoreAccount: "JETSTREAM", StoreAccounts: []string{"JETSTREAM"}, ReaderAccounts: map[string]string{}, BucketStore: "JETSTREAM"})}
 		}
-		read := func() []nativeRead {
-			return []nativeRead{nativeReadLive(t, request, reader, nativeRead{ReadID: "middle", Kind: "ordinary", Mode: "single", Account: "CLIENTS", StoreAccount: "JETSTREAM", StoreAccounts: []string{"JETSTREAM"}, ReaderAccounts: map[string]string{}, BucketStore: "JETSTREAM"})}
-		}
-		nativeCheckLive(t, "correct store absent", read(), false, false, []control{nativeNonStatic404})
+		nativeCheck(t, "correct store absent", read(), false, false, []control{nativeNonStatic404})
 		noPlacement := read()
 		noPlacement[0].BucketStore = ""
-		nativeCheckLive(t, "sole store no placement", noPlacement, false, false, []control{nativeRequirePlacement})
+		nativeCheck(t, "sole store no placement", noPlacement, false, false, []control{nativeRequirePlacement})
 		nativeBucket(t, js)
-		nativeCheckLive(t, "correct store h.sync", read(), false, false, nil)
+		nativeCheck(t, "correct store h.sync", read(), false, false, nil)
 	})
 }

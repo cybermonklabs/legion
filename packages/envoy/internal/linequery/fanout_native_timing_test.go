@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/linequery"
 )
 
 func fanOutNativeBoundaries(t *testing.T) {
-	clean := make([]nativeRead, 0, 18)
+	clean := make([]linequery.NativeRead, 0, 18)
 	for i := range 11 {
 		at := nativeTime("2026-12-01T00:00:00Z").Add(time.Duration(i) * 24 * time.Hour)
 		clean = append(clean, nativeRow(fmt.Sprintf("ordinary %d", i), at.Format(time.RFC3339Nano), nativeAnswer("fixture", false)))
@@ -19,17 +21,21 @@ func fanOutNativeBoundaries(t *testing.T) {
 		row.CompletedAt = at.Add(time.Second)
 		clean = append(clean, row)
 	}
+	exactLookback := control{"exclude exact lookback boundary", []edit{{"started_at >= day_start - INTERVAL '72 hours'", "started_at > day_start - INTERVAL '72 hours'"}}}
+	// The look-back's reads still bound the gaps, so the copy changes only whether a head in them
+	// flags the day.
+	headLookback := control{"ignore native lookback", []edit{{"bool_or(accepted AND heads > 0) AS has_head", "bool_or(accepted AND heads > 0 AND started_at >= day_start) AS has_head"}}}
+	exactEnd := control{"include candidate exact end", []edit{{"started_at < day_start + INTERVAL '24 hours'", "started_at <= day_start + INTERVAL '24 hours'"}}}
+	// A head sits at each instant that is a day's lower bound, 72 hours before its start, a day's
+	// upper bound, its end, or both, and one microsecond either side of it.
 	cases := []struct {
 		name, at string
 		flagged  []string
 		controls []control
 	}{
-		{"lower boundary minus microsecond", "2026-11-30T23:59:59.999999Z", nil, nil},
-		{"lower boundary exactly", "2026-12-01T00:00:00Z", []string{"2026-12-04"}, []control{{"exclude exact lookback boundary", []edit{{"started_at >= day_start - INTERVAL '72 hours'", "started_at > day_start - INTERVAL '72 hours'"}}}}},
-		{"lower boundary plus microsecond", "2026-12-01T00:00:00.000001Z", []string{"2026-12-04"}, []control{{"ignore native lookback", []edit{{"started_at >= day_start - INTERVAL '72 hours'", "started_at >= day_start"}}}}},
-		{"upper boundary minus microsecond", "2026-12-04T23:59:59.999999Z", []string{"2026-12-04", "2026-12-05", "2026-12-06", "2026-12-07"}, nil},
-		{"upper boundary exactly", "2026-12-05T00:00:00Z", []string{"2026-12-05", "2026-12-06", "2026-12-07", "2026-12-08"}, []control{{"include candidate exact end", []edit{{"started_at < day_start + INTERVAL '24 hours'", "started_at <= day_start + INTERVAL '24 hours'"}}}}},
-		{"upper boundary plus microsecond", "2026-12-05T00:00:00.000001Z", []string{"2026-12-05", "2026-12-06", "2026-12-07", "2026-12-08"}, nil},
+		{"December 4 lower minus microsecond", "2026-11-30T23:59:59.999999Z", nil, nil},
+		{"December 4 lower exactly", "2026-12-01T00:00:00Z", []string{"2026-12-04"}, []control{exactLookback}},
+		{"December 4 lower plus microsecond", "2026-12-01T00:00:00.000001Z", []string{"2026-12-04"}, []control{headLookback}},
 		{"December 5 lower minus microsecond", "2026-12-01T23:59:59.999999Z", []string{"2026-12-04"}, nil},
 		{"December 5 lower exactly", "2026-12-02T00:00:00Z", []string{"2026-12-04", "2026-12-05"}, nil},
 		{"December 5 lower plus microsecond", "2026-12-02T00:00:00.000001Z", []string{"2026-12-04", "2026-12-05"}, nil},
@@ -39,21 +45,15 @@ func fanOutNativeBoundaries(t *testing.T) {
 		{"December 7 lower minus microsecond", "2026-12-03T23:59:59.999999Z", []string{"2026-12-04", "2026-12-05", "2026-12-06"}, nil},
 		{"December 7 lower exactly", "2026-12-04T00:00:00Z", []string{"2026-12-04", "2026-12-05", "2026-12-06", "2026-12-07"}, nil},
 		{"December 7 lower plus microsecond", "2026-12-04T00:00:00.000001Z", []string{"2026-12-04", "2026-12-05", "2026-12-06", "2026-12-07"}, nil},
-		{"December 8 lower minus microsecond", "2026-12-04T23:59:59.999999Z", []string{"2026-12-04", "2026-12-05", "2026-12-06", "2026-12-07"}, nil},
-		{"December 8 lower exactly", "2026-12-05T00:00:00Z", []string{"2026-12-05", "2026-12-06", "2026-12-07", "2026-12-08"}, nil},
-		{"December 8 lower plus microsecond", "2026-12-05T00:00:00.000001Z", []string{"2026-12-05", "2026-12-06", "2026-12-07", "2026-12-08"}, nil},
-		{"December 9 lower minus microsecond", "2026-12-05T23:59:59.999999Z", []string{"2026-12-05", "2026-12-06", "2026-12-07", "2026-12-08"}, nil},
-		{"December 9 lower exactly", "2026-12-06T00:00:00Z", []string{"2026-12-06", "2026-12-07", "2026-12-08", "2026-12-09"}, nil},
-		{"December 9 lower plus microsecond", "2026-12-06T00:00:00.000001Z", []string{"2026-12-06", "2026-12-07", "2026-12-08", "2026-12-09"}, nil},
-		{"December 10 lower minus microsecond", "2026-12-06T23:59:59.999999Z", []string{"2026-12-06", "2026-12-07", "2026-12-08", "2026-12-09"}, nil},
-		{"December 10 lower exactly", "2026-12-07T00:00:00Z", []string{"2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10"}, nil},
-		{"December 10 lower plus microsecond", "2026-12-07T00:00:00.000001Z", []string{"2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10"}, nil},
-		{"December 5 upper minus microsecond", "2026-12-05T23:59:59.999999Z", []string{"2026-12-05", "2026-12-06", "2026-12-07", "2026-12-08"}, nil},
-		{"December 5 upper exactly", "2026-12-06T00:00:00Z", []string{"2026-12-06", "2026-12-07", "2026-12-08", "2026-12-09"}, nil},
-		{"December 5 upper plus microsecond", "2026-12-06T00:00:00.000001Z", []string{"2026-12-06", "2026-12-07", "2026-12-08", "2026-12-09"}, nil},
-		{"December 6 upper minus microsecond", "2026-12-06T23:59:59.999999Z", []string{"2026-12-06", "2026-12-07", "2026-12-08", "2026-12-09"}, nil},
-		{"December 6 upper exactly", "2026-12-07T00:00:00Z", []string{"2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10"}, nil},
-		{"December 6 upper plus microsecond", "2026-12-07T00:00:00.000001Z", []string{"2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10"}, nil},
+		{"December 4 upper and December 8 lower minus microsecond", "2026-12-04T23:59:59.999999Z", []string{"2026-12-04", "2026-12-05", "2026-12-06", "2026-12-07"}, nil},
+		{"December 4 upper and December 8 lower exactly", "2026-12-05T00:00:00Z", []string{"2026-12-05", "2026-12-06", "2026-12-07", "2026-12-08"}, []control{exactEnd}},
+		{"December 4 upper and December 8 lower plus microsecond", "2026-12-05T00:00:00.000001Z", []string{"2026-12-05", "2026-12-06", "2026-12-07", "2026-12-08"}, nil},
+		{"December 5 upper and December 9 lower minus microsecond", "2026-12-05T23:59:59.999999Z", []string{"2026-12-05", "2026-12-06", "2026-12-07", "2026-12-08"}, nil},
+		{"December 5 upper and December 9 lower exactly", "2026-12-06T00:00:00Z", []string{"2026-12-06", "2026-12-07", "2026-12-08", "2026-12-09"}, nil},
+		{"December 5 upper and December 9 lower plus microsecond", "2026-12-06T00:00:00.000001Z", []string{"2026-12-06", "2026-12-07", "2026-12-08", "2026-12-09"}, nil},
+		{"December 6 upper and December 10 lower minus microsecond", "2026-12-06T23:59:59.999999Z", []string{"2026-12-06", "2026-12-07", "2026-12-08", "2026-12-09"}, nil},
+		{"December 6 upper and December 10 lower exactly", "2026-12-07T00:00:00Z", []string{"2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10"}, nil},
+		{"December 6 upper and December 10 lower plus microsecond", "2026-12-07T00:00:00.000001Z", []string{"2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10"}, nil},
 		{"December 7 upper minus microsecond", "2026-12-07T23:59:59.999999Z", []string{"2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10"}, nil},
 		{"December 7 upper exactly", "2026-12-08T00:00:00Z", []string{"2026-12-08", "2026-12-09", "2026-12-10"}, nil},
 		{"December 7 upper plus microsecond", "2026-12-08T00:00:00.000001Z", []string{"2026-12-08", "2026-12-09", "2026-12-10"}, nil},
@@ -68,7 +68,7 @@ func fanOutNativeBoundaries(t *testing.T) {
 		{"December 10 upper plus microsecond", "2026-12-11T00:00:00.000001Z", nil, nil},
 	}
 	for _, c := range cases {
-		rows := append([]nativeRead(nil), clean...)
+		rows := append([]linequery.NativeRead(nil), clean...)
 		rows = append(rows, nativeRow("boundary head", c.at, nativeAnswer("fixture", true)))
 		want := []string{
 			`{"day":"2026-12-04","native":false}`,
@@ -92,23 +92,27 @@ func fanOutNativeBoundaries(t *testing.T) {
 
 func fanOutNativeTiming(t *testing.T) {
 	clean := nativeCleanRows()
-	terminal := nativeTerminal([]nativeRead{nativeRow("", "2026-12-05T00:00:00Z", nativeAnswer("fixture", false))})[0]
+	terminal := nativeTerminal([]linequery.NativeRead{nativeRow("", "2026-12-05T00:00:00Z", nativeAnswer("fixture", false))})[0]
 	terminal.CompletedAt = terminal.StartedAt
-	row := func(id, at string) nativeRead { return nativeRow(id, at, nativeAnswer("fixture", false)) }
-	withTerminal := func(rows ...nativeRead) []nativeRead { return append(rows, terminal) }
+	row := func(id, at string) linequery.NativeRead { return nativeRow(id, at, nativeAnswer("fixture", false)) }
+	withTerminal := func(rows ...linequery.NativeRead) []linequery.NativeRead { return append(rows, terminal) }
+	withClean := func(rows ...linequery.NativeRead) []linequery.NativeRead {
+		return append(append([]linequery.NativeRead(nil), clean...), rows...)
+	}
 	late := terminal
 	late.CompletedAt = nativeTime("2026-12-05T00:01:00.000001Z")
 	onTime := terminal
 	onTime.CompletedAt = nativeTime("2026-12-05T00:01:00Z")
 	early := terminal
 	early.StartedAt = nativeTime("2026-12-04T23:59:59.999999Z")
+	early.CompletedAt = nativeTime("2026-12-05T00:00:01Z")
 	unread := row("unread", "2026-12-03T12:00:00Z")
 	unread.Result, unread.Response, unread.MatchedHeads = "timeout", nil, nil
 	headTerminal := terminal
 	headTerminal.Response = nativeAnswer("fixture", true)
 	n := 1
 	headTerminal.MatchedHeads = &n
-	rowsHidden := []nativeRead{row("before hidden head", "2026-12-01T00:00:00Z")}
+	rowsHidden := []linequery.NativeRead{row("before hidden head", "2026-12-01T00:00:00Z")}
 	for i := 1; i <= 72; i++ {
 		r := unread
 		r.Result, r.Response = "response", nativeAnswer("", true)
@@ -127,17 +131,19 @@ func fanOutNativeTiming(t *testing.T) {
 	earlierSlow.CompletedAt = nativeTime("2026-12-01T01:00:00Z")
 	cases := []struct {
 		name     string
-		rows     []nativeRead
+		rows     []linequery.NativeRead
 		flagged  bool
 		controls []control
 	}{
-		{"no ordinary rows", []nativeRead{terminal}, true, []control{{"accept an empty ordinary interval", []edit{{"coalesce(g.has_gap, false)", "coalesce(g.has_gap, false) AND EXISTS (SELECT 1 FROM selected r WHERE r.day_start = d.day_start AND kind = 'ordinary')"}}}}},
+		{"no ordinary rows", []linequery.NativeRead{terminal}, true, []control{{"accept an empty ordinary interval", []edit{{"coalesce(g.has_gap, false)", "coalesce(g.has_gap, false) AND EXISTS (SELECT 1 FROM selected r WHERE r.day_start = d.day_start AND kind = 'ordinary')"}}}}},
 		{"no terminal observation", clean, true, []control{{"allow no terminal observation", []edit{{"coalesce(s.terminal_reads, 0) <> 1", "false"}}}}},
-		{"only final ordinary read before midnight", []nativeRead{row("last only", "2026-12-04T23:59:59.999999Z")}, true, nil},
-		{"head created after final ordinary read", append(append([]nativeRead(nil), clean...), headTerminal), true, []control{{"use last ordinary instead of terminal head", []edit{{"bool_or(accepted AND heads > 0) AS has_head", "bool_or(accepted AND heads > 0 AND kind = 'ordinary') AS has_head"}}}}},
-		{"terminal exactly midnight through sixty seconds", append(append([]nativeRead(nil), clean...), onTime), false, nil},
-		{"terminal completes microsecond late", append(append([]nativeRead(nil), clean...), late), true, []control{{"ignore terminal completion", []edit{{"completed_at <= day_start + INTERVAL '24 hours 60 seconds'", "true"}}}}},
-		{"terminal starts microsecond before midnight", append(append([]nativeRead(nil), clean...), early), true, []control{{"allow terminal before midnight", []edit{{"started_at >= day_start + INTERVAL '24 hours'", "true"}}}}},
+		// The reads before the last one leave no gap, so only the missing terminal read flags the day.
+		{"only final ordinary read before midnight", []linequery.NativeRead{row("lookback", "2026-12-01T00:00:00Z"), row("middle", "2026-12-03T00:00:00Z"), row("last only", "2026-12-04T23:59:59.999999Z")}, true,
+			[]control{{"take a last ordinary read before midnight for the terminal observation", []edit{{"count(*) FILTER (WHERE kind = 'terminal' AND accepted) AS terminal_reads", "count(*) FILTER (WHERE (kind = 'terminal' OR started_at >= day_start + INTERVAL '23 hours 59 minutes') AND accepted) AS terminal_reads"}}}}},
+		{"head created after final ordinary read", withClean(headTerminal), true, []control{{"use last ordinary instead of terminal head", []edit{{"bool_or(accepted AND heads > 0) AS has_head", "bool_or(accepted AND heads > 0 AND kind = 'ordinary') AS has_head"}}}}},
+		{"terminal exactly midnight through sixty seconds", withClean(onTime), false, nil},
+		{"terminal completes microsecond late", withClean(late), true, []control{{"ignore terminal completion", []edit{{"completed_at <= day_start + INTERVAL '24 hours 60 seconds'", "true"}}}}},
+		{"terminal starts microsecond before midnight", withClean(early), true, []control{{"allow terminal before midnight", []edit{{"started_at >= day_start + INTERVAL '24 hours'", "true"}}}}},
 		{"accepted reads exactly seventy two hours apart", withTerminal(row("first", "2026-12-01T00:00:00Z"), row("second", "2026-12-04T00:00:00Z")), true, []control{{"skip gap test", []edit{{"coalesce(g.has_gap, false)", "false"}}}}},
 		{"accepted reads seventy two hours minus microsecond apart", withTerminal(row("first", "2026-12-01T00:00:00Z"), row("second", "2026-12-03T23:59:59.999999Z")), false, nil},
 		{"first accepted read exactly candidate start", withTerminal(row("first at D", "2026-12-04T00:00:00Z")), true, []control{{"measure first gap from first read", []edit{{"day_start - INTERVAL '72 hours') AS earlier_start", "started_at) AS earlier_start"}}}}},

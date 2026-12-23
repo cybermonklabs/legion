@@ -1579,8 +1579,8 @@ The measurement runs both files unchanged and exports the `day` and boolean `nat
 
 `internal/linequery` runs a query file as the measurement does: it writes a test's kept lines as Cloud Logging entries in the form of an entry read from the store (`internal/linequery/testdata/copied-entry.json`, every value a placeholder), writes the reads in `schemas.md`'s schema, and runs the file with DuckDB.
 The tests pin the DuckDB command-line release, 2.0.1, by version and sha256 for each CI platform in `.github/ci-tools.yaml`, as a declared Bazel input (`//bazel/tools:duckdb`, which `DUCKDB` names), since Bazel's sandbox denies the network; a test without it fails and never skips, and the measurement fetches the same version with the same checksum.
-`TestTheQueryFiles` (`internal/linequery`) holds each file's counting and window rules over hand-made entries and reads, and each program's live test runs the files that read its lines over the lines it kept.
-`TestTheFanOutNumbers` runs the histogram, sender notices and absent-population queries against a measured day and its history, with copies that change each counting rule.
+`TestTheQueryFiles` (`internal/linequery`) holds the counting and window rules of each file but `native_day_flags.sql` over hand-made entries and reads, and each program's live test runs the files that read its lines over the lines it kept.
+`TestTheFanOutNumbers` runs the histogram, sender notices and absent-population queries against a measured day and its history, with copies that change each counting rule, and is the one test of `native_day_flags.sql`, over recorded answer classes and live head reads.
 
 `census -jsapi` (`internal/measurebounds/census`) checks that each site that handles a JetStream API answer writes its line.
 It type-checks the non-test files of every package the listener, Dispatch, the intake receiver and the daemon build, and takes as a site each call, outside a request helper's or a wrapper's own body, of a JetStream method of nats.go that sends a `$JS.API.` request (publishes, pulls and a subscription's `Unsubscribe` left out, but a key-value watcher's `Stop` in, since it deletes the consumer nats.go made for the watch), of a bus request helper or wrapper method, of one of the module's own interface methods whose implementation makes such a request, or of a request handed a `$JS.API.` subject.
@@ -1719,8 +1719,10 @@ The whole count, exact or an upper bound, has these limits, which the report sta
   A role claim or a refused edge heartbeat can also move that timestamp, so those can imply presence in such a span.
   The session bucket keeps an entry for 2 hours (`session.BucketMaxAge`), so registry reads start at least 72 hours before the planned day and continue through the measured day.
   The R10 copy spans from 72 hours and 5 minutes before the day to 5 minutes after it.
-  The planned UTC day starts at least 72 hours after the repeated registry and native-context reads start.
-  The measurement keeps each candidate day's terminal native-context observation after midnight and selects the first day not flagged by `native_day_flags.sql`.
+  The planned day is the first complete UTC day that starts at least 72 hours after both the new build serves in production and the window's reads start, so that A has R10's records and the repeated registry reads over the 72 hours before each of its minutes.
+  Every number takes one day of seven, the planned day and the six days after it: the first that passes the stored-messages condition, the stream's `limits` retention in every read of its information and no missing sequence but at its front ("Where each number comes from", above), and is not flagged.
+  A day is flagged by the ClickHouse count's two flags ("The ClickHouse count", above) and by `native_day_flags.sql`, for which the measurement keeps each candidate day's terminal native-context observation after midnight.
+  Where none of the seven days passes, the report says the numbers were not measured, with each day's flags.
 
 ## Profile server
 

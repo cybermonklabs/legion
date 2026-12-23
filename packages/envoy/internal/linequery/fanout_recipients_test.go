@@ -57,7 +57,9 @@ func fanOutRecipients(t *testing.T) {
 
 	notDeadLetter := "coalesce(s.sender_notice, '') <> 'dead_letter'"
 	keepDeadLetter := control{"keep the dead letter", []edit{{notDeadLetter, "true"}}}
-	dropEnvoyAgent := control{"drop source-envoy messages on the agent family", []edit{{notDeadLetter, notDeadLetter + " AND s.family <> 'agent'"}}}
+	// The stream read keeps no source, so the copy names by sequence the fixture's messages from
+	// source envoy on the agent family: the dead letter, the direct agent message and the wake.
+	dropEnvoyAgent := control{"drop source-envoy messages on the agent family", []edit{{notDeadLetter, notDeadLetter + " AND NOT (s.family = 'agent' AND s.seq IN (6, 8, 9))"}}}
 	dropReceipt := control{"drop the receipt", []edit{{notDeadLetter, "coalesce(s.sender_notice, '') NOT IN ('dead_letter', 'receipt')"}}}
 
 	t.Run("recipients.sql", func(t *testing.T) {
