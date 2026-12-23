@@ -38,7 +38,7 @@ func GitHubCredential(source Source, served func(ghrepo.Repository) bool, rename
 	mint := mintAs(source, served, renames, installed, left, log)
 	names := leaseRoleNames(source)
 	return func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-		app, leaseRole, readOnly, err := apps.lease(ctx, issue, role, nil, names)
+		app, leaseRole, readOnly, err := apps.lease(ctx, issue, role, false, names)
 		if err != nil {
 			return ghconfig.Bundle{}, err
 		}
@@ -140,16 +140,15 @@ type bundleKey struct {
 
 // Bundle builds or reuses the credential for a role and its issue's repository.
 func (b *Bundles) Bundle(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-	return b.bundle(ctx, issue, role, repo, nil)
+	return b.bundle(ctx, issue, role, repo, false)
 }
 
-// BundleForDefinition uses the runtime handle's role definition without reading a legacy plan.
-func (b *Bundles) BundleForDefinition(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository, definition Planned) (ghconfig.Bundle, error) {
-	return b.bundle(ctx, issue, role, repo, &definition)
+func (b *Bundles) BundleForEngine(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+	return b.bundle(ctx, issue, role, repo, true)
 }
 
-func (b *Bundles) bundle(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository, definition *Planned) (ghconfig.Bundle, error) {
-	app, leaseRole, readOnly, err := b.apps.lease(ctx, issue, role, definition, b.names)
+func (b *Bundles) bundle(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository, engineWork bool) (ghconfig.Bundle, error) {
+	app, leaseRole, readOnly, err := b.apps.lease(ctx, issue, role, engineWork, b.names)
 	if err != nil {
 		return ghconfig.Bundle{}, err
 	}

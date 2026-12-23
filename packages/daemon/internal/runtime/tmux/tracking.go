@@ -3,7 +3,6 @@ package tmux
 import (
 	"sort"
 
-	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -14,17 +13,17 @@ import (
 // default owner that bundle was written with, and the role the process was launched as.
 // A launch record this runtime already made of the same incarnation stands.
 func (r *Runtime) track(loc runtime.Locator, issue string, ghRepo ghrepo.Repository, ghDefault string, role claim.Role) {
-	r.trackWithDefinition(loc, issue, ghRepo, ghDefault, role, nil)
+	r.trackWithWorkMode(loc, issue, ghRepo, ghDefault, role, false)
 }
 
-func (r *Runtime) trackWithDefinition(loc runtime.Locator, issue string, ghRepo ghrepo.Repository, ghDefault string, role claim.Role, definition *appauth.Planned) {
+func (r *Runtime) trackWithWorkMode(loc runtime.Locator, issue string, ghRepo ghrepo.Repository, ghDefault string, role claim.Role, engineWork bool) {
 	r.trackedMu.Lock()
 	defer r.trackedMu.Unlock()
 	if existing, ok := r.tracked[loc.Incarnation]; ok && existing.issue != "" {
 		issue, ghRepo, ghDefault, role = existing.issue, existing.ghRepo, existing.ghDefault, existing.role
-		definition = existing.definition
+		engineWork = existing.engineWork
 	}
-	r.tracked[loc.Incarnation] = &trackedProcess{locator: loc, issue: issue, ghRepo: ghRepo, ghDefault: ghDefault, role: role, definition: definition}
+	r.tracked[loc.Incarnation] = &trackedProcess{locator: loc, issue: issue, ghRepo: ghRepo, ghDefault: ghDefault, role: role, engineWork: engineWork}
 }
 
 // untrack stops watching loc's process, which is stopped or gone, and ends the registration at the

@@ -139,10 +139,7 @@ type SessionStart struct {
 	AgentKey                                     string
 }
 
-var (
-	ErrRoleUnavailable = errors.New("role_unavailable")
-	ErrStaleHandle     = errors.New("stale_handle")
-)
+var ErrStaleHandle = errors.New("stale_handle")
 
 // ValidateSpawnSpec is the refusal every runtime makes before anything touches its disk, its
 // server, or its cluster: a spec it could not honour exactly. runtimeOwned is the runtime's own

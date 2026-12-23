@@ -122,8 +122,8 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 			if issue == "" {
 				issue, _ = token.IssueKey()
 			}
-			if entry.definition != nil {
-				bundle, err = bundles.BundleForDefinition(ctx, issue, role, repo, *entry.definition)
+			if entry.engineWork {
+				bundle, err = bundles.BundleForEngine(ctx, issue, role, repo)
 			} else {
 				bundle, err = bundles.Bundle(ctx, issue, role, repo)
 			}

@@ -41,7 +41,6 @@ go_library(
         "//packages/daemon/internal/omplaunch",
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/paneuser",
-        "//packages/daemon/internal/plan",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/prompts",
         "//packages/daemon/internal/runtime",

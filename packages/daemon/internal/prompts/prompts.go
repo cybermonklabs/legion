@@ -33,7 +33,7 @@ const partsDir = "roles"
 // The parts more than one composition joins.
 const (
 	// commonPart is every role's.
-	commonPart = "core/common.md"
+	commonPart   = "core/common.md"
 	podPart      = "pod.md"
 	podA2Part    = "pod-a2.md"
 	workerA2Part = "worker-a2.md"
