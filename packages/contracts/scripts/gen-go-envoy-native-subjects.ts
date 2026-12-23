@@ -39,6 +39,7 @@ import {
   ENVOY_SESSION_LIVE_PREFIX,
   ENVOY_SESSION_MAILBOX_PREFIX,
   ENVOY_TRANSFERS_BUCKET,
+  GITHUB_MERGE_STATE_PREFIX,
   JETSTREAM_DIRECT_GET_PREFIX,
   KV_STREAM_PREFIX,
 } from "../src/envoy-native-subjects";
@@ -102,6 +103,12 @@ const (
 	kvStreamPrefix = ${JSON.stringify(KV_STREAM_PREFIX)}
 	jetStreamDirectGetPrefix = ${JSON.stringify(JETSTREAM_DIRECT_GET_PREFIX)}
 )
+
+// GithubMergeStatePrefix begins every merge-state copy, the copy of a pull request's merge state
+// that names one session: GitHub's prefix, owner and name tokens that are each _, so no follow of a
+// repository's events holds it, and its kind, then <sid>.<owner>.<repo>.<n>. Generated from
+// GITHUB_MERGE_STATE_PREFIX.
+const GithubMergeStatePrefix = ${JSON.stringify(GITHUB_MERGE_STATE_PREFIX)}
 
 // NativeSessionIDMaxBytes is the most bytes a session id of the native path holds: the largest
 // session id for which every session subject and every reply subject of a session's request fits

@@ -130,12 +130,18 @@ func init() {
 			}
 			return NoProject, ""
 		}},
-		// A repository's events: the name holds no project, so the reader gets the repository alone.
+		// A repository's events: the name holds no project, so the reader gets the repository alone:
+		// its owner and name tokens, or for a merge-state copy, whose owner and name tokens are _,
+		// the ones after its session (native.ParseMergeStateSubject). A name with fewer tokens, or
+		// with _ for both and no merge-state copy, names none, never _/_.
 		{family: "notifications.github.>", read: func(rest []string) (string, string) {
-			if len(rest) >= 2 {
-				return "", rest[0] + "/" + rest[1]
+			if owner, repo, _, _, ok := native.ParseMergeStateSubject(GithubTopicPrefix + strings.Join(rest, ".")); ok {
+				return "", owner + "/" + repo
 			}
-			return "", ""
+			if len(rest) < 2 || (rest[0] == "_" && rest[1] == "_") {
+				return "", ""
+			}
+			return "", rest[0] + "/" + rest[1]
 		}},
 		{family: "notifications.slack.>", read: noProject},
 		{family: "notifications.ghostwispr.>", read: noProject},

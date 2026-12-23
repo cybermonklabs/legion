@@ -9,16 +9,22 @@ import {
   ENVOY_COPY_FENCE_PREFIX,
   ENVOY_DEAD_LETTER_PREFIX,
   ENVOY_MAILBOX_FENCE_PREFIX,
+  ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
   ENVOY_RETIRE_PREFIX,
   ENVOY_ROLE_MAILBOX_PREFIX,
+  ENVOY_SESSION_ID_PATTERN,
   ENVOY_SESSION_MAILBOX_PREFIX,
   ENVOY_TRANSFERS_BUCKET,
+  GITHUB_MERGE_STATE_PREFIX,
   legionTokenProject,
+  PULL_REQUEST_NUMBER_PATTERN,
+  SUBJECT_TOKEN_PATTERN,
 } from "./envoy-native-subjects";
 import { DISPATCH_KEY_PATTERN } from "./legion-roles";
 import {
   AGENT_TOPIC_PREFIX,
   DISPATCH_ISSUE_TOPIC_PREFIX,
+  GITHUB_TOPIC_PREFIX,
   NO_PROJECT,
   ROLE_TOPIC_PREFIX,
 } from "./subject";
@@ -70,6 +76,34 @@ export function roleProject(role: string): string {
 
 function roleLaneProject(rest: readonly string[]): string {
   return rest.length >= 2 ? projectOfToken(rest[0]) : roleProject(rest[0] ?? "");
+}
+
+/** The repository of the merge-state copy `subject` names, `owner/name` as it writes both, or
+ * undefined for any other subject. It refuses what `parseMergeStateSubject` refuses, through the
+ * constants that parser reads, since the barrel carries no function of native delivery. */
+function mergeStateRepository(subject: string): string | undefined {
+  if (!subject.startsWith(GITHUB_MERGE_STATE_PREFIX)) return undefined;
+  const [sid = "", owner = "", repo = "", pullRequest = "", ...extra] = subject
+    .slice(GITHUB_MERGE_STATE_PREFIX.length)
+    .split(".");
+  return extra.length === 0 &&
+    sid.length <= ENVOY_NATIVE_SESSION_ID_MAX_BYTES &&
+    ENVOY_SESSION_ID_PATTERN.test(sid) &&
+    SUBJECT_TOKEN_PATTERN.test(owner) &&
+    SUBJECT_TOKEN_PATTERN.test(repo) &&
+    PULL_REQUEST_NUMBER_PATTERN.test(pullRequest)
+    ? `${owner}/${repo}`
+    : undefined;
+}
+
+/** A GitHub name's repository, `owner/name` as the name writes both: its owner and name tokens, or
+ * for a merge-state copy, whose owner and name tokens are `_`, the ones after its session. A name
+ * with fewer tokens, or with `_` for both and no merge-state copy, names none, never `_/_`. */
+function githubRepository(rest: readonly string[]): string {
+  const copy = mergeStateRepository(`${GITHUB_TOPIC_PREFIX}${rest.join(".")}`);
+  if (copy !== undefined) return copy;
+  if (rest.length < 2 || (rest[0] === "_" && rest[1] === "_")) return "";
+  return `${rest[0]}/${rest[1]}`;
 }
 
 export interface SubjectProject {
@@ -126,10 +160,7 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
   },
   {
     family: "notifications.github.>",
-    read: (rest) => ({
-      project: "",
-      repo: rest.length >= 2 ? `${rest[0]}/${rest[1]}` : "",
-    }),
+    read: (rest) => ({ project: "", repo: githubRepository(rest) }),
   },
   { family: "notifications.slack.>", read: none },
   { family: "notifications.ghostwispr.>", read: none },

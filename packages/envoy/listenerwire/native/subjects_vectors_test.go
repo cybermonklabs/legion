@@ -111,6 +111,18 @@ func threeTexts(build func(first, second, third string) (string, error)) func([]
 	}
 }
 
+// fourTexts calls build with a vector's four string arguments: a pull request's owner, name and
+// number and the session its merge-state copy names.
+func fourTexts(build func(first, second, third, fourth string) (string, error)) func([]any) (string, error) {
+	return func(args []any) (string, error) {
+		first, err := text(args, 0)
+		if err != nil {
+			return "", err
+		}
+		return threeTexts(func(second, third, fourth string) (string, error) { return build(first, second, third, fourth) })(args[1:])
+	}
+}
+
 var subjectBuilders = map[string]func(args []any) (string, error){
 	"sessionMailboxSubject":      twoTexts(native.SessionMailboxSubject),
 	"roleMailboxSubject":         twoTexts(native.RoleMailboxSubject),
@@ -130,6 +142,7 @@ var subjectBuilders = map[string]func(args []any) (string, error){
 		return native.MailboxFenceSubject(p), err
 	},
 	"transferKeySubject":             oneText(native.TransferKeySubject),
+	"mergeStateSubject":              fourTexts(native.MergeStateSubject),
 	"presenceKeySubject":             twoTexts(native.PresenceKeySubject),
 	"legacyPositionKeySubject":       oneText(native.LegacyPositionKeySubject),
 	"nativePositionKeySubject":       twoTexts(native.NativePositionKeySubject),
@@ -153,6 +166,7 @@ var sessionIDBuilders = []string{
 	"contextSubject",
 	"deadLetterSubject",
 	"legacyPositionKeySubject",
+	"mergeStateSubject",
 	"nativePositionDirectGetSubject",
 	"nativePositionKeySubject",
 	"predecessorProgressKeySubject",

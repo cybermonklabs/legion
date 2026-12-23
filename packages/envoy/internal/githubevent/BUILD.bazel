@@ -9,7 +9,10 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/internal/githubevent",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/contracts"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerwire/native",
+    ],
 )
 
 go_test(

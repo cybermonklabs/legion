@@ -43,6 +43,12 @@ const (
 	jetStreamDirectGetPrefix = "$JS.API.DIRECT.GET."
 )
 
+// GithubMergeStatePrefix begins every merge-state copy, the copy of a pull request's merge state
+// that names one session: GitHub's prefix, owner and name tokens that are each _, so no follow of a
+// repository's events holds it, and its kind, then <sid>.<owner>.<repo>.<n>. Generated from
+// GITHUB_MERGE_STATE_PREFIX.
+const GithubMergeStatePrefix = "notifications.github._._.merge_state."
+
 // NativeSessionIDMaxBytes is the most bytes a session id of the native path holds: the largest
 // session id for which every session subject and every reply subject of a session's request fits
 // SubjectMaxBytes, and every protocol line a session's client sends, measured whole (its verb,

@@ -869,6 +869,17 @@
       "origin_subject": "notifications.agent.INFRA.ses_b",
       "origin_visibility": "unknown",
       "permitted": true
+    },
+    {
+      "name": "person: a merge-state copy of no project, whose owner and name tokens are _",
+      "scope": "person",
+      "read_only": false,
+      "approve_only": false,
+      "projects": ["INFRA"],
+      "origin_project": "",
+      "origin_subject": "notifications.github._._.merge_state.ses_a.acme.widgets.7",
+      "origin_visibility": "unknown",
+      "permitted": false
     }
   ]
 }

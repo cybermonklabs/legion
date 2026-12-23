@@ -50,6 +50,7 @@ go_test(
         "fanout_marker_vectors_test.go",
         "frames_vectors_test.go",
         "mailbox_predecessor_vectors_test.go",
+        "merge_state_subject_test.go",
         "position_vectors_test.go",
         "presence_vectors_test.go",
         "receipts_vectors_test.go",

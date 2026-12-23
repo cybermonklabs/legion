@@ -68,3 +68,30 @@ func TestAnAnswerNamesOnlyTheEventsOfTheRepositoryItNames(t *testing.T) {
 		})
 	}
 }
+
+// A merge-state copy, notifications.github._._.merge_state.<sid>.<owner>.<repo>.<n>, names the
+// repository of its owner and name tokens after the session, never _/_, whatever its session is
+// named; a subject whose owner and name tokens are _ and that is no merge-state copy names none.
+// The event's own repository is its payload's repo, as any GitHub event's is (Repository).
+func TestAMergeStateCopyNamesTheRepositoryOfItsOwnerAndNameTokens(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		subject, owner, name string
+		ok                   bool
+	}{
+		{"notifications.github._._.merge_state.ses_a.acme.site_io.7", "acme", "site_io", true},
+		{"notifications.github._._.merge_state.pr.acme.widgets.7", "acme", "widgets", true},
+		{"notifications.github._._.merge_state.ci.acme.widgets.7", "acme", "widgets", true},
+		{"notifications.github._._.merge_state.ses_a.acme", "", "", false},
+		{"notifications.github._._.push", "", "", false},
+		{"notifications.github.acme.widgets.pull_request.4.opened", "acme", "widgets", true},
+	} {
+		if owner, name, ok := SubjectRepository(tc.subject); owner != tc.owner || name != tc.name || ok != tc.ok {
+			t.Errorf("SubjectRepository(%q) = %q, %q, %t; want %q, %q, %t", tc.subject, owner, name, ok, tc.owner, tc.name, tc.ok)
+		}
+	}
+	_, data := githubEvent(t, "acme/site.io")
+	if owner, name, named, err := Repository("notifications.github._._.merge_state.ses_a.acme.site_io.7", data); err != nil || !named || owner != "acme" || name != "site.io" {
+		t.Errorf("Repository of acme/site.io's merge-state copy = %q, %q, %t, %v; want acme, site.io", owner, name, named, err)
+	}
+}
