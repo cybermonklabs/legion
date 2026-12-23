@@ -3036,6 +3036,41 @@ func (s *Service) prevalidateTableEditAnchor(ctx context.Context, artifactID str
 	return snapshot, true, s.rejectUnindexedTableMarks(ctx, artifactID, snapshot.axis, snapshot.index, marks)
 }
 
+func (s *Service) validateTableEditAnchors(ctx context.Context, artifactID string, tree *batchTree, op model.EditOp) error {
+	var (
+		axis  string
+		index int
+		marks []pmdoc.MarkRef
+		err   error
+	)
+	switch op.Op {
+	case "delete_row":
+		if op.Block == "" {
+			return nil
+		}
+		index, err = tableIndex(tree.node, op.Block, "row", op.Index)
+		if err == nil {
+			marks, err = tableRowMarks(tree, op.Block, index)
+		}
+		axis = "row"
+	case "delete_column":
+		if op.Block == "" {
+			return nil
+		}
+		index, err = tableIndex(tree.node, op.Block, "column", op.Index)
+		if err == nil {
+			marks, err = tableColumnMarks(tree, op.Block, index)
+		}
+		axis = "column"
+	default:
+		return nil
+	}
+	if err != nil {
+		return invalidTableIndexOp(err)
+	}
+	return s.rejectLiveTableAnchors(ctx, artifactID, axis, index, marks)
+}
+
 // tableAnchorRecordsQuery lists the mark ids that the asks and comments anchored on the document
 // bound to $1 record, among the marks bound to $2. Each arm finds its table's rows through that
 // table's anchor index (anchorTarget.anchoredOn), so neither arm scans a table that holds every

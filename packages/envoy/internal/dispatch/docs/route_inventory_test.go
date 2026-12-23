@@ -108,10 +108,10 @@ type inventoryListing struct {
 // that artifact.ID in resolveAnchor and comment.Anchor.ArtifactID in writeComment name the
 // same document. Expressions therefore also distinguish a handler's separate documents.
 var twoOperationRoutes = []inventoryListing{
-	// A rewrite reaches the ask writer through its decision-block and ordinary-ask
-	// branches (api/ask_rewrite.go, applyAskRewrite). The source census lists both.
+	// A rewrite run writes the ask through its decision-block and ordinary-ask branches
+	// (api/ask_rewrite.go, writeRunRewrite). The source census lists both.
 	{
-		handler: "server.applyAskRewrite",
+		handler: "server.writeRunRewrite",
 		operations: []string{
 			"SetAskBlockText on blockArtifact",
 			"SetAskBlockText on blockArtifact",
@@ -151,17 +151,6 @@ var twoOperationRoutes = []inventoryListing{
 		},
 		guarded: []bool{true},
 	},
-	// POST /api/v1/artifacts/{id}/restores and /api/v2/artifacts/{id}/restores: the restore writes
-	// the ask states of the document it restores through its closed-issue and open-issue branches
-	// (api/issue_ask_lifecycle.go, restoreDocumentAsks). The source census lists both.
-	{
-		handler: "server.restoreArtifact",
-		operations: []string{
-			"WriteDocumentAskStates on artifact.ID",
-			"WriteDocumentAskStates on artifact.ID",
-		},
-		guarded: []bool{true},
-	},
 	// POST /api/v1/comments and /api/v2/comments: the anchor's quote is marked in the document
 	// (resolveAnchor), followed by the comment's margin record and, when reopening a thread,
 	// its root's record (writeComment).
@@ -174,16 +163,17 @@ var twoOperationRoutes = []inventoryListing{
 		},
 		guarded: []bool{false, false},
 	},
-	// The issue write, which writes the ask states of the issue's documents in three places of
-	// one ledger (writeIssue).
+	// One attempt of the issue write, which writes the ask states of the issue's documents in four
+	// places of one ledger (api/issue_patch.go, writeIssueAttempt).
 	{
-		handler: "server.writeIssue",
+		handler: "server.writeIssueAttempt",
 		operations: []string{
 			"WriteIssueAskStates on the documents of issue issueKey",
 			"WriteIssueAskStates on the documents of issue issueKey",
 			"WriteIssueAskStates on the documents of issue issueKey",
+			"WriteIssueAskStates on the documents of issue issueKey",
 		},
-		guarded: []bool{true, true},
+		guarded: []bool{true, true, true},
 	},
 }
 

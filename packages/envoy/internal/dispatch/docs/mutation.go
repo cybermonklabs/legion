@@ -447,10 +447,12 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	// block an owed measure read.
 	write.batchLayout = nil
 	defer func() { write.batchLayout, write.totals = nil, nil }()
+	// A failed read of the totals is answered after the batch, so the batch's own refusal or failed
+	// read comes first, as it did before versions stored totals; the batch then runs as one whose
+	// version stored none, and nothing of it commits either way.
+	var totalsErr error
 	if batch != nil {
-		if err := loadHeldTotals(ctx, artifactID, write); err != nil {
-			return err
-		}
+		totalsErr = loadHeldTotals(ctx, artifactID, write)
 	}
 	// The two trees the operation reads, both inside its one speculation and both owned: before,
 	// the tree it started from, and tree, the tree its change left - the one the change answered
@@ -502,6 +504,9 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 		tree = left
 		return nil
 	})
+	if mutateErr == nil && totalsErr != nil {
+		return totalsErr
+	}
 	if batch != nil && mutateErr != nil && write.tree == nil && write.pointRendering == nil {
 		// A failed sparse batch may not have returned its input tree. With no
 		// trusted rendering, classify the restored input rather than a nil tree.
@@ -797,6 +802,9 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 			}
 			if hasTableAnchorMutation(retry.ops) {
 				_, checkErr := runBatch(newBatchTree(retry.batch.beforeTree), retry.ops, func(current *batchTree, operation model.EditOp) error {
+					if precondition == nil {
+						return s.validateTableEditAnchors(ctx, artifactID, current, operation)
+					}
 					_, _, checkErr := s.prevalidateTableEditAnchor(ctx, artifactID, current, operation)
 					return checkErr
 				}, retry.batch.before, nil)

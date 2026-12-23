@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // holdsMarkedCheck reads whether the rendering holds a marked check from its layout's records
@@ -35,18 +36,27 @@ func holdsRenderedDecision(rendered renderedTree) bool {
 }
 
 // approvedCarryVersion reads a version's immutable render records, not a retained whole tree.
-// Both latest-version and approval comparisons populate the same two-slot room cache.
+// Both latest-version and approval comparisons populate the same two-slot room cache. A version
+// declaring a schema version this build does not read is refused before any cache entry or parse
+// answers for it (pmdoc.AdmitDeclared), as every read of a stored version's text refuses it
+// (versions.Stored.Tree).
 func approvedCarryVersion(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifactID string, number int) (carryInput, bool, error) {
 	if number < 1 {
 		return carryInput{}, false, nil
 	}
 	var hasMarkdown bool
-	var stamp *int
-	if err := tx.QueryRow(ctx, `select markdown is not null, renderer_version from artifact_versions where artifact_id = $1 and number = $2`, artifactID, number).Scan(&hasMarkdown, &stamp); err != nil {
+	var stamp, declared *int
+	if err := tx.QueryRow(ctx, `select v.markdown is not null, v.renderer_version, `+versions.SchemaVersionOf("v")+`
+		from artifact_versions v where v.artifact_id = $1 and v.number = $2`, artifactID, number).Scan(&hasMarkdown, &stamp, &declared); err != nil {
 		return carryInput{}, false, fmt.Errorf("read document version %d: %w", number, err)
 	}
 	if !hasMarkdown {
 		return carryInput{}, false, nil
+	}
+	if declared != nil {
+		if err := pmdoc.AdmitDeclared(*declared); err != nil {
+			return carryInput{}, false, skipUnreadableVersion(logger, artifactID, number, err)
+		}
 	}
 	version := rereadVersion{artifactID: artifactID, number: number, cause: wholeCauseApprovedVersion, approved: true}
 	if entry := rereadEntryOf(ctx, tx, version); entry != nil && entry.rendersAsStored {
