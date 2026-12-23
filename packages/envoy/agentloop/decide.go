@@ -16,13 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// decidePath is the path a decision is posted to, under the endpoint's base URL.
 const decidePath = "/v1/systemone"
 
-// answerLimit is the most of a decision's answer that is read. An answer is a handful of small
-// objects, so a body this long is an endpoint misbehaving rather than an answer, and the caller
-// is told the answer is malformed — or, where the status failed, what that status was — rather
-// than made to hold whatever the endpoint sends.
 const answerLimit = 8 << 20
 
 // Question is one question put to System One. Type is the question's shape and decides what
@@ -31,39 +26,19 @@ const answerLimit = 8 << 20
 // a noul question, and nothing for a box question. A question is asked under a name the caller
 // chooses, and the answer comes back under that same name.
 type Question struct {
-	// Type is the question's shape: noul for a yes/no question or a statement, choice for a
-	// selection among named choices, score for a rating against an ordered rubric, box for a
-	// location in an image.
-	Type string `json:"type"`
-	// Instructions is what the model is asked of the state, and may be left empty for a
-	// question its criteria state in full.
-	Instructions string `json:"instructions,omitempty"`
-	// Criteria is the question's criteria in the shape its Type takes, as JSON. It is
-	// required for a choice and a score question and empty for a box question.
-	Criteria json.RawMessage `json:"criteria,omitempty"`
+	Type         string          `json:"type"`
+	Instructions string          `json:"instructions,omitempty"`
+	Criteria     json.RawMessage `json:"criteria,omitempty"`
 }
 
 // DecideRequest is one call to System One: the model it is put to, the content the questions are
 // about, the questions themselves and the time the call has.
 type DecideRequest struct {
-	// Model is the model the questions are put to, at an endpoint of kind SystemOne, with
-	// what it charges.
-	Model Model
-	// State is the content every question of the request is about, as JSON: a string, an
-	// object or an array. A nil State is sent as JSON null, which the API refuses; any other
-	// State rides to the API exactly as it is written here.
-	State json.RawMessage
-	// Questions are the questions, each under the name its answer comes back under. A
-	// request asks at least one.
+	Model     Model
+	State     json.RawMessage
 	Questions map[string]Question
-	// Bounds is the limit of the call, of which only Time is read: a decision makes one
-	// request, with no loop to count and no stream to cut. Reaching it ends the call with
-	// FaultTime rather than an error.
-	Bounds Bounds
+	Bounds    Bounds
 
-	// clock is the clock the call's time bound and its retry's wait run on, as Request.Clock is
-	// a run's, and base the transport its request goes out through: clock.Real() and
-	// http.DefaultTransport where nil, as every caller outside this package leaves them.
 	clock Clock
 	base  http.RoundTripper
 }
@@ -76,63 +51,37 @@ type DecideRequest struct {
 // JSON the API sent, so a score that falls between levels and a box's four edges are carried
 // whole, to be read by a caller that knows the question it asked.
 type Decision struct {
-	// Type is the answer's shape: noul, choice, score or box.
-	Type string `json:"type"`
-	// Choice is the name of the choice a choice answer selected.
-	Choice string `json:"choice,omitempty"`
-	// Score is a score answer's expected score, the probability-weighted average of the
-	// rubric's levels, as the number the API sent.
-	Score json.RawMessage `json:"score,omitempty"`
-	// Noul is a noul answer's probability that the answer is yes, or the statement true,
-	// from 0 to 1.
-	Noul float64 `json:"noul,omitempty"`
-	// Box is a box answer's edges, an object of top, bottom, left and right, each a fraction
-	// of the image's height or width.
-	Box json.RawMessage `json:"box,omitempty"`
-	// Legend is a score answer's rubric: the question's criteria keyed by the score level
-	// each one stands for.
-	Legend json.RawMessage `json:"legend,omitempty"`
-	// Confidence is how sure the model is of a choice, a score or a box, from 0 to 1. It is
-	// zero where the model reported none.
-	Confidence float64 `json:"confidence,omitempty"`
-	// Probabilities is how likely each alternative was: keyed by choice name for a choice
-	// answer and by score level for a score answer.
+	Type          string             `json:"type"`
+	Choice        string             `json:"choice,omitempty"`
+	Score         json.RawMessage    `json:"score,omitempty"`
+	Noul          float64            `json:"noul,omitempty"`
+	Box           json.RawMessage    `json:"box,omitempty"`
+	Legend        json.RawMessage    `json:"legend,omitempty"`
+	Confidence    float64            `json:"confidence,omitempty"`
 	Probabilities map[string]float64 `json:"probabilities,omitempty"`
 }
 
 // DecideResult is the outcome of one DecideRequest, and every outcome is one: a call that ended
 // on a fault reports that fault rather than an error.
 type DecideResult struct {
-	// Answers are the answers, keyed by the names the questions were asked under, and are
-	// empty on a call that ended on a fault.
 	Answers map[string]Decision
-	// Usage is what the call consumed and what it cost at Model.Price.
-	Usage Usage
-	// Fault is why the call ended short of an answer, and is empty on a call that answered.
-	// Detail says what happened, for a log rather than for a wire.
-	Fault  Fault
-	Detail string
+	Usage   Usage
+	Fault   Fault
+	Detail  string
 }
 
-// systemOneRequest is the body of a decision: the model, the state the questions are about and
-// the questions themselves. This first cut sends no assets, so it sends neither of the API's
-// danger-zone headers either, and a box question has no image to find anything in.
 type systemOneRequest struct {
 	Model     string              `json:"model"`
 	State     json.RawMessage     `json:"state"`
 	Questions map[string]Question `json:"questions"`
 }
 
-// systemOneResponse is the body of an answered decision. Usage is a pointer so that a body
-// without the usage the API always sends is read as the wrong shape rather than as a free call.
 type systemOneResponse struct {
 	Model   string              `json:"model"`
 	Answers map[string]Decision `json:"answers"`
 	Usage   *systemOneUsage     `json:"usage"`
 }
 
-// systemOneUsage is what the API reports one decision consumed. It counts neither cached nor
-// reasoning tokens, so neither is priced.
 type systemOneUsage struct {
 	InputTokens  int `json:"input_tokens"`
 	OutputTokens int `json:"output_tokens"`
@@ -152,11 +101,6 @@ func Decide(ctx context.Context, req DecideRequest) (DecideResult, error) {
 	if err != nil {
 		return DecideResult{}, fmt.Errorf("agentloop: the request's state and questions: %w", err)
 	}
-	// A decision carries no schema, so inFinalOrder never warns for it, and it is given no
-	// logger; rateLimited logs a 429 on the default logger, as it does for a run. Its time bound
-	// and its retry's wait run on one clock, and the retry reads the call's end on it, as a run's
-	// does (Run), since a context a clock other than the wall clock made need not report its
-	// deadline.
 	c := cmp.Or[Clock](req.clock, clock.Real())
 	transport := newModelTransport(req.Model.Endpoint, nil, nil, c, c.Now().Add(req.Bounds.Time))
 	if req.base != nil {
@@ -175,7 +119,6 @@ func Decide(ctx context.Context, req DecideRequest) (DecideResult, error) {
 	resp, err := transport.client().Do(post)
 	var raw []byte
 	if err == nil {
-		// One byte past the cap, so a body that reaches it is told from one that fits.
 		raw, err = io.ReadAll(io.LimitReader(resp.Body, answerLimit+1))
 		_ = resp.Body.Close()
 		if err != nil {
@@ -211,9 +154,6 @@ func Decide(ctx context.Context, req DecideRequest) (DecideResult, error) {
 	return result, nil
 }
 
-// validate is whether the request is one that can be made at all: it has its time bound, an
-// endpoint of the one kind that answers it and reads a token, a model, and questions that are
-// each of some type.
 func (req DecideRequest) validate() error {
 	switch {
 	case req.Bounds.Time <= 0:
@@ -227,7 +167,6 @@ func (req DecideRequest) validate() error {
 	if len(req.Questions) == 0 {
 		return errors.New("agentloop: the request asks no question")
 	}
-	// Sorted, so a request with more than one such question names the same one every time.
 	for _, name := range slices.Sorted(maps.Keys(req.Questions)) {
 		if req.Questions[name].Type == "" {
 			return fmt.Errorf("agentloop: question %s has no type", name)
@@ -236,9 +175,6 @@ func (req DecideRequest) validate() error {
 	return nil
 }
 
-// priced is one decision's usage and its cost at price, USD per million tokens. The API reports
-// no cache and no reasoning counts, so neither is counted, and its usage is part of every answer,
-// so the usage is always metered.
 func (u systemOneUsage) priced(price Price) Usage {
 	counts := Usage{
 		Input:   u.InputTokens,

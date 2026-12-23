@@ -21,48 +21,26 @@ import (
 // server passes to StartIntakes.
 const SettingsChannel = "dispatch_delivery_settings"
 
-// settingsRetryInterval is how soon a SettingsCache reads delivery_settings again after a read
-// that failed, from that read's end, on the cache's clock (SettingsCache.clock). Only a failure
-// arms it: a cache whose last read succeeded reads again on its wake alone.
 const settingsRetryInterval = 30 * time.Second
 
-// SettingsCache holds the delivery settings both intakes route by, read from delivery_settings at
-// start and again each time its wake is signalled, rather than on a timer or per message. In the
-// server the wake is the shared listener's (pglisten.Hub) on SettingsChannel, which the hub also
-// signals after every LISTEN it makes: a change made while the listener had no connection is read
-// once it has one again. A cache with no wake reads the row once.
-//
-// While the listener is down, a change waits for its reconnect; the release before this one, which
-// still polls every 30 s, may run beside it during a roll and read the change sooner.
+// SettingsCache holds one copy per process of the delivery_settings both GitHub intakes route
+// by. It reads at startup and on SettingsChannel, not per message or on a polling timer.
+// Valid settings changes take effect without either intake restarting. A failed read is
+// retried after settingsRetryInterval unless a wake comes first. A disconnected listener
+// catches up on reconnect; an older build that polls can still serve alongside it during a roll.
 type SettingsCache struct {
-	pool *store.Pool
-	wake <-chan struct{}
-	// log is where the cache writes a read that failed and a malformed deploy repository: the
-	// intakes' logger (intakeTuning.log), given at construction.
-	log *slog.Logger
-	// waiting is the intakes' settingsWaiting hook (intakeTuning.settingsWaiting), given at
-	// construction with the logger, which Pass runs after each reload; nil for a cache built
-	// with no tuning.
+	pool    *store.Pool
+	wake    <-chan struct{}
+	log     *slog.Logger
 	waiting *atomic.Pointer[func(retrying bool)]
-	// clock is the time Run's retry of a read that failed runs on (settingsRetryInterval): the
-	// intakes' clock (intakeTuning.clock), given at construction with the logger, which is
-	// clock.Real in production and may be a test's clocktest.Fake; clock.Real for a cache built with
-	// no tuning.
-	clock intakeClock
+	clock   intakeClock
 
 	current atomic.Pointer[DeliverySettings]
 
-	// read is closed by the first read that answered (reload), and readOnce closes it once.
 	read     chan struct{}
 	readOnce sync.Once
 }
 
-// newSettingsCache builds a cache over pool's delivery_settings that reads again on each signal on
-// wake, logs to tuning's logger, arms its retry on tuning's clock and runs tuning's settingsWaiting
-// hook after each read (startIntakes passes the intakes' tuning, intakeTuning.log,
-// intakeTuning.clock and intakeTuning.settingsWaiting); a nil tuning logs to the default logger as
-// it is now, retries on the real clock and runs no hook. It holds nothing until Run (or reload) has
-// read the row.
 func newSettingsCache(pool *store.Pool, wake <-chan struct{}, tuning *intakeTuning) *SettingsCache {
 	cache := &SettingsCache{pool: pool, wake: wake, log: slog.Default(), clock: clock.Real(), read: make(chan struct{})}
 	if tuning != nil {
@@ -94,12 +72,6 @@ func (c *SettingsCache) Run(ctx context.Context) {
 	duty.RunWoken(ctx, c.loop())
 }
 
-// loop is the woken loop Run runs, with no lease and no least gap between reads: its boot pass
-// reads at once, a wake that comes while a read runs earns a read after it, and so does one
-// already waiting at the start, after the boot read. A read that answered asks for nothing more,
-// so the loop then holds no timer and waits for its wake alone; one that failed asks to read again
-// settingsRetryInterval after it ended, on c.clock, and a wake during that wait reads at once.
-// After each reload, Pass runs c.waiting when set, told whether the read requested a retry.
 func (c *SettingsCache) loop() duty.WokenLoop {
 	return duty.WokenLoop{Wake: c.wake, Clock: c.clock, Pass: func(ctx context.Context) time.Time {
 		var retryAt time.Time
@@ -115,9 +87,6 @@ func (c *SettingsCache) loop() duty.WokenLoop {
 	}}
 }
 
-// reload reads delivery_settings and stores what it read when its deploy repository is well
-// formed. It reports false only for a read that failed, which Run makes again: no row, or a
-// malformed repository, is an answer, and the write that fixes it notifies.
 func (c *SettingsCache) reload(ctx context.Context) bool {
 	settings, err := GetSettings(ctx, c.pool)
 	switch {

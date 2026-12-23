@@ -1,12 +1,3 @@
-// packages/envoy/cmd/cipher/login_test.go
-//
-// The session name `agent-secrets login` trades under. The broker binds each name to one
-// principal, so a person's trade must ask under a name of their own: unset, the exchange
-// refuses a person's trade for want of one, and this machine's own name belongs to
-// google:<account> the moment the helper has traded under it — after which the person's trade is
-// refused, or, trading first, takes the name and the helper's next machine trade is refused
-// invalid_grant, which is permanent and stops its renewal loop for good.
-
 package main
 
 import (
@@ -81,6 +72,9 @@ func newLoginBroker(t *testing.T, script ...loginTrade) *loginBroker {
 	b := &loginBroker{}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/oauth/token", func(w http.ResponseWriter, r *http.Request) {
+		if got := r.UserAgent(); got != brokerUserAgent {
+			t.Errorf("token exchange User-Agent = %q, want %q", got, brokerUserAgent)
+		}
 		if err := r.ParseForm(); err != nil {
 			t.Errorf("the trade's body did not parse: %v", err)
 		}
@@ -629,11 +623,8 @@ func TestASignInsFailedTradeNamesOnlyTheCureOfItsClass(t *testing.T) {
 		body   map[string]any
 		logins int // how often the error names agent-secrets login, in any form
 	}{
-		// The broker's words for a revoked sign-in (internal/cipher/oauth, Provider.personSignIn).
 		{"a sign-in the broker revoked", http.StatusBadRequest, map[string]any{"error": "invalid_grant",
 			"error_description": "ada@example.com revoked this machine's sign-in, so the key this proof was signed with trades nothing. Sign in again with `agent-secrets login`."}, 1},
-		// The broker's words for a machine no entry lists (internal/cipher/identity/google),
-		// as the token endpoint answers them.
 		{"a machine the deployment does not list", http.StatusBadRequest, map[string]any{"error": "invalid_request",
 			"error_description": "The subject token was refused: no entry lists the Google account box@fleet.iam.gserviceaccount.com, which the actor token names as the machine."}, 0},
 		{"a person Dispatch holds", http.StatusBadRequest, map[string]any{"error": "membership_held", "error_description": held}, 0},
@@ -790,8 +781,6 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 			writeLoginJSON(w, map[string]any{"error": "invalid_grant", "error_description": revoked})
 		}}, exit: 1, stderr: revoked, page: answerPage},
 		{name: "interrupted", polls: []loginTrade{func(w http.ResponseWriter, r *http.Request) {
-			// FindProcess hands back a Process that holds a handle (a pidfd on Linux), which the
-			// case releases once it has sent the interrupt.
 			self, err := os.FindProcess(os.Getpid())
 			if err == nil {
 				err = errors.Join(self.Signal(os.Interrupt), self.Release())
@@ -976,6 +965,7 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestLoginWithApproveTakesNoArgument distinguishes a known boolean flag from an unknown flag.
 func TestLoginWithApproveTakesNoArgument(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())

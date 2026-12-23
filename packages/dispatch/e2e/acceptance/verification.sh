@@ -144,8 +144,7 @@ cleanup() {
     [[ "${closed[$index]}" == 1 ]] || close_written "$issue"
   done
   if [[ "$set_default" == 1 ]]; then
-    send PUT "/api/v1/projects/$project/default-repository" \
-      "$(jq -cn --arg s "$session" '{actor: {kind: "session", id: $s}, repo: null}')"
+    person_send PUT "/api/v1/projects/$project/default-repository" '{"repo": null}'
     [[ "$status" == 2?? ]] ||
       printf 'verification.sh: could not clear the default repository of %s: HTTP %s: %s\n' \
         "$project" "$status" "$(body)" >&2
@@ -651,9 +650,9 @@ hold_roles result "$root" "tester=$session"
 record result "record a pass for c1" "$root" --check c1 --verdict pass \
   --commit "$commit_one" --surface cli --run "bash e2e/acceptance/verification.sh" \
   --observed "every check passed" --negative-control "Deleted the check and the flag came back."
-grep -qF "Pull request body line:" "$work/out" ||
-  fail result "the record prints the pull-request body line" "$(<"$work/out")"
-pass result "the record prints the pull-request body line"
+grep -qF "Result line:" "$work/out" ||
+  fail result "the record prints the result line" "$(<"$work/out")"
+pass result "the record prints the result line"
 
 run result "read the results of $root" results --issue "$root"
 grep -qE "^  - pass by tester at ${commit_one}\. " "$work/out" ||
@@ -830,15 +829,12 @@ fi
 
 if [[ -z "$fake_github_port" ]]; then
   skip reading "a result at the pull request's head: FAKE_GITHUB_PORT is unset; only a server reading the harness's fake GitHub can be told a pull request's head"
+elif [[ -z "$default_repo" && -z "$dev_login" ]]; then
+  skip reading "a result at the pull request's head: PROJECT has no default repository, and setting one is a write of a setting, which needs the settings scope: DEV_SIGNIN_LOGIN is unset, so no person who holds it is signed in"
 else
   if [[ -z "$default_repo" ]]; then
-    # PROJECT has no default repository, so this section sets the one the setup gave the fake —
-    # that repository, the head, the look-alike and pull request 7 — as PROJECT's default, and
-    # every issue this run wrote resolves to it from here on. Where PROJECT has one, it is already
-    # this section's, so nothing is set here.
-    send PUT "/api/v1/projects/$project/default-repository" \
-      "$(jq -cn --arg s "$session" --arg r "$driven_repo" \
-        '{actor: {kind: "session", id: $s}, repo: $r}')"
+    person_send PUT "/api/v1/projects/$project/default-repository" \
+      "$(jq -cn --arg r "$driven_repo" '{repo: $r}')"
     want_status 200 reading "set $driven_repo as $project's default repository"
     set_default=1
     pass reading "set $driven_repo as $project's default repository"

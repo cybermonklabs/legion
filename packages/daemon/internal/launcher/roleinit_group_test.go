@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -44,17 +43,18 @@ func init() {
 
 // roleGroupPlan is what the stage builds and runs: a role layout under Dir, which it covers with a
 // memory filesystem of its own, and one generation whose stand-in shim runs Case. Deadline is when
-// a wait of the stage's gives up: the case's beforeDeadline, read once in the case (roleGroupReport
+// a wait of the stage's gives up: the case's waitBound, read once in the case (roleGroupReport
 // reads it for the rows it runs), which ends before the stage's own -test.timeout (reentry), so a
 // wait spent to it still leaves the stage its time to print what it read. The stand-in shim is
 // re-entered under a -test.timeout that ends reentryMargin before the stage's own, and its waits
-// give up at its own beforeDeadline, before Deadline, so what a stand-in that gave up says comes
-// while the stage still waits for it. Stop says the stage stops the generation as the launcher
-// does (signalChild: SIGTERM to role-init alone), once the stand-in says it is ready, and kills
-// role-init as endGeneration does at the end of the stop grace only at Deadline: how long the
-// grace is is no part of the stop row's claim, which is that role-init ends with no kill at all.
-// Hang says the stage prints `group hanging=yes` once the stand-in says it is ready, and then
-// waits for role-init, which never ends on its own.
+// give up at its own waitBound, before Deadline where the test binary's deadline, not
+// testwait.DefaultSpan, sets Deadline, so what a stand-in that gave up says comes while the stage
+// still waits for it. Stop says the stage stops the generation as the launcher does (signalChild:
+// SIGTERM to role-init alone), once the stand-in says it is ready, and kills role-init as
+// endGeneration does at the end of the stop grace only at Deadline: how long the grace is is no
+// part of the stop row's claim, which is that role-init ends with no kill at all. Hang says the
+// stage prints `group hanging=yes` once the stand-in says it is ready, and then waits for
+// role-init, which never ends on its own.
 type roleGroupPlan struct {
 	Dir      string
 	Case     string
@@ -106,7 +106,7 @@ func TestAStageWhoseHangGuardFiresLeavesNoRoleInitBehind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan := roleGroupPlan{Dir: stageMountPoint(t), Case: "hang", Hang: true, Deadline: time.Now().Add(beforeDeadline(t))}
+	plan := roleGroupPlan{Dir: stageMountPoint(t), Case: "hang", Hang: true, Deadline: time.Now().Add(waitBound(t))}
 	encoded, err := json.Marshal(plan)
 	if err != nil {
 		t.Fatal(err)
@@ -179,10 +179,10 @@ func TestAStageWhoseHangGuardFiresLeavesNoRoleInitBehind(t *testing.T) {
 	_ = stage.Wait()
 	if state := awaitReaped(roleInit, plan.Deadline, procGroupStat); state != "reaped" {
 		_ = syscall.Kill(roleInit, syscall.SIGKILL)
-		// The row's own wait has given up at the case's beforeDeadline, so this one waits to
-		// cleanupBeforeDeadline, 10 s before the binary's deadline, which never fails t as
-		// beforeDeadline does past its margin: the row's own line stands.
-		gone := awaitReaped(roleInit, time.Now().Add(cleanupBeforeDeadline(t)), procGroupStat)
+		// The row's own wait has given up at the case's waitBound, so this one waits under
+		// cleanupBound, which never fails t as waitBound does past its margin: the row's own line
+		// stands.
+		gone := awaitReaped(roleInit, time.Now().Add(cleanupBound(t)), procGroupStat)
 		t.Fatalf("role-init (pid %d) is %q at the case's deadline, %s, after the hang guard killed its stage, want gone with the stage's PID namespace; killed it by that pid: %s",
 			roleInit, state, plan.Deadline.UTC().Format(time.RFC3339Nano), gone)
 	}
@@ -349,7 +349,7 @@ func TestARolesGroupSignalEndsTheShimAndRoleInitReportsAndDrains(t *testing.T) {
 // that, so a stage or a role-init that never ends fails here with its own alarm and goroutine
 // dump. The stage is the init of its PID namespace, so its end ends role-init and every process
 // the role started with it: a role that hangs leaves nothing running behind the failed test. It
-// reads the case's beforeDeadline once, here on the case's goroutine, and hands it to the stage as
+// reads the case's waitBound once, here on the case's goroutine, and hands it to the stage as
 // the plan's Deadline (roleGroupPlan).
 func roleGroupReport(t *testing.T, plan roleGroupPlan) (map[string]string, string) {
 	t.Helper()
@@ -357,7 +357,7 @@ func roleGroupReport(t *testing.T, plan roleGroupPlan) (map[string]string, strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan.Deadline = time.Now().Add(beforeDeadline(t))
+	plan.Deadline = time.Now().Add(waitBound(t))
 	encoded, err := json.Marshal(plan)
 	if err != nil {
 		t.Fatal(err)
@@ -389,8 +389,9 @@ func roleGroupReport(t *testing.T, plan roleGroupPlan) (map[string]string, strin
 // under the plan's directory, runs one generation over it whose shim is the stand-in, stops it
 // where the plan says so, and reports the shim's status and the files the stand-in leaves in the
 // role's own /tmp once the role's namespace is gone.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestRoleGroupStageHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	encoded := os.Getenv(roleGroupStageEnv)
 	if encoded == "" {
 		return
@@ -420,9 +421,10 @@ func runRoleGroupStage(t *testing.T, plan roleGroupPlan) error {
 	roleInitLaunch = roleInitHelperLaunch(t, stageSelf)
 	const role = "group"
 	// The stand-in is re-entered as role-init is (roleInitHelperLaunch), under a -test.timeout that
-	// ends reentryMargin before the stage's own (reentry): its waits give up at its own
-	// beforeDeadline, before the plan's Deadline, and the hang stand-in, which waits for nothing,
-	// ends at that timeout at the latest, after every wait of the case has given up.
+	// ends reentryMargin before the stage's own (reentry): its waits give up at its own waitBound,
+	// before the plan's Deadline where the test binary's deadline, not testwait.DefaultSpan, sets
+	// that Deadline, and the hang stand-in, which waits for nothing, ends at that timeout at the
+	// latest, after every wait of the case has given up.
 	cfg := RoleInitConfig{
 		RolesDir: filepath.Join(plan.Dir, "roles"), Role: role, Generation: 1,
 		Home: filepath.Join(plan.Dir, "home"), HomeMounts: filepath.Join(plan.Dir, "home-mounts"),
@@ -445,14 +447,9 @@ func runRoleGroupStage(t *testing.T, plan roleGroupPlan) error {
 	if err := process.start(); err != nil {
 		return err
 	}
-	ended := make(chan struct{})
-	var raw []byte
-	go func() {
-		raw, _ = io.ReadAll(process.status)
-		close(ended)
-	}()
+	staged := running(t, role, process)
 	if plan.Stop {
-		if !awaitPath(filepath.Join(tmp, "ready"), ended, plan.Deadline) {
+		if !awaitPath(filepath.Join(tmp, "ready"), staged.ended, plan.Deadline) {
 			return errors.New("the stand-in shim never said it was ready to be stopped")
 		}
 		// The launcher's stop of a generation in an issue pod: SIGTERM to role-init alone, then
@@ -463,30 +460,21 @@ func runRoleGroupStage(t *testing.T, plan roleGroupPlan) error {
 		}
 		killed := "no"
 		select {
-		case <-ended:
+		case <-staged.ended:
 		case <-time.After(time.Until(plan.Deadline)):
 			killed = "yes"
 			_ = process.cmd.Process.Kill()
-			<-ended
+			<-staged.ended
 		}
 		fmt.Printf("group killed=%s\n", killed)
 	}
 	if plan.Hang {
-		if !awaitPath(filepath.Join(tmp, "ready"), ended, plan.Deadline) {
+		if !awaitPath(filepath.Join(tmp, "ready"), staged.ended, plan.Deadline) {
 			return errors.New("the stand-in shim never said it was ready to hang")
 		}
 		fmt.Println("group hanging=yes")
 	}
-	<-ended
-	_ = process.status.Close()
-	if err := process.cmd.Wait(); err != nil {
-		fmt.Printf("group role-init=%v\n", err)
-	}
-	if status := parseStatus(raw); status == nil {
-		fmt.Println("group status=none")
-	} else {
-		fmt.Printf("group status=%d\n", status.ExitStatus())
-	}
+	staged.finish()
 	fmt.Printf("group saved=%s\n", presence(filepath.Join(tmp, "saved")))
 	fmt.Printf("group descendant=%s\n", presence(filepath.Join(tmp, "descendant")))
 	return nil
@@ -510,20 +498,21 @@ func awaitPath(path string, ended <-chan struct{}, deadline time.Time) bool {
 
 // TestRoleGroupShimHelper is the stand-in shim role-init starts, and its own children, by
 // roleGroupShimEnv. Each stand-in that waits for a fact of the role gives up at its own
-// beforeDeadline, read once as it starts, under the -test.timeout the stage gives it
+// waitBound, read once as it starts, under the -test.timeout the stage gives it
 // (runRoleGroupStage).
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestRoleGroupShimHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	var code int
 	switch mode := os.Getenv(roleGroupShimEnv); mode {
 	case "":
 		return
 	case "orphan":
-		code = groupShimOrphan(time.Now().Add(beforeDeadline(t)))
+		code = groupShimOrphan(time.Now().Add(waitBound(t)))
 	case "hup":
-		code = groupShimHup(time.Now().Add(beforeDeadline(t)))
+		code = groupShimHup(time.Now().Add(waitBound(t)))
 	case "stop":
-		code = groupShimStop(time.Now().Add(beforeDeadline(t)))
+		code = groupShimStop(time.Now().Add(waitBound(t)))
 	case "hang":
 		code = groupShimHang()
 	case "session":
@@ -533,7 +522,7 @@ func TestRoleGroupShimHelper(t *testing.T) {
 	default:
 		if number, ok := strings.CutPrefix(mode, "signal:"); ok {
 			if sig, err := strconv.Atoi(number); err == nil {
-				code = groupShimSignal(syscall.Signal(sig), time.Now().Add(beforeDeadline(t)))
+				code = groupShimSignal(syscall.Signal(sig), time.Now().Add(waitBound(t)))
 				break
 			}
 		}
@@ -853,7 +842,7 @@ func TestAProcessReapedBetweenTheOpenAndTheReadOfItsStatIsGone(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			read := func(int) (int, int, string, error) { return 0, 0, "", tc.err }
-			deadline := time.Now().Add(beforeDeadline(t))
+			deadline := time.Now().Add(waitBound(t))
 			if got := awaitReaped(pid, deadline, read); got != tc.reaped {
 				t.Errorf("awaitReaped of a process whose stat read answers %q = %q, want %q", tc.err, got, tc.reaped)
 			}

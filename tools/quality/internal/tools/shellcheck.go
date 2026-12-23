@@ -17,29 +17,19 @@ import (
 
 // ShellCheckImage is the copy of the actionlint image that .github/ci-images.yaml pins, which
 // holds ShellCheck 0.11.0 for linux/amd64 and linux/arm64. The report runs it when docker is on
-// PATH, so CI runs the one ShellCheck that the error gate, //.github/scripts:shellcheck_changed,
-// runs.
+// PATH, so CI runs the release that the error gate, //.github/scripts:shellcheck_tree, runs from
+// the shellcheck row of .github/ci-tools.yaml.
 const ShellCheckImage = "ghcr.io/cybermonklabs/legion/ci@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667"
 
-// shellcheckVersion is the version ShellCheckImage holds, which `shellcheck --version` must print.
 const shellcheckVersion = "0.11.0"
 
-// The limits of ShellCheck's container. ShellCheck runs on one core. One process holds the
-// memory of every file it read, so the container runs one process for each file, as the error
-// gate (.github/scripts/shellcheck-changed.sh) does; the largest shell files here still take
-// gigabytes each, so the cap holds the largest file and stops one that would take the runner's
-// memory, as a FAILED row that says why.
 const (
 	shellcheckCPUs   = "1"
 	shellcheckMemory = "8g"
 )
 
-// shellcheckLoop is the program sh runs, in ShellCheck's container or on this machine, with the
-// severity and then the files as its arguments: one ShellCheck process for each file, each
-// followed by a line {"status":N} that holds that process's exit status.
 const shellcheckLoop = `s=$1; shift; for f; do shellcheck --norc --severity="$s" --format=json1 -- "$f"; printf '\n{"status":%d}\n' "$?"; done`
 
-// shellcheckTool is ShellCheck over the changed shell files of each side, at every severity.
 type shellcheckTool struct{}
 
 // NewShellCheck returns the ShellCheck adapter.
@@ -95,8 +85,6 @@ func ShellCheck(ctx context.Context, root string, files []string, severity strin
 	return shellcheckRun(ctx, root, docker, files, severity)
 }
 
-// shellcheckVersionAt is the version `shellcheck --version` prints, run in root by adapterCommand
-// with shellcheckCommand's arguments.
 func shellcheckVersionAt(ctx context.Context, root string, docker bool) (string, error) {
 	out, err := adapterCommand(ctx, root, docker, "shellcheck", shellcheckCommand(root, docker, "shellcheck", []string{"--version"})...)
 	if err != nil {
@@ -108,8 +96,6 @@ func shellcheckVersionAt(ctx context.Context, root string, docker bool) (string,
 	return shellcheckVersionOf(out.Stdout)
 }
 
-// shellcheckRun runs shellcheckLoop over files at severity in root, as adapterCommand runs sh
-// there with shellcheckCommand's arguments, and reads its output with shellcheckEachParse.
 func shellcheckRun(ctx context.Context, root string, docker bool, files []string, severity string) ([]diag.Finding, error) {
 	out, err := adapterCommand(ctx, root, docker, "sh", shellcheckCommand(root, docker, "sh", append([]string{"-c", shellcheckLoop, "sh", severity}, files...))...)
 	if err != nil {
@@ -118,11 +104,6 @@ func shellcheckRun(ctx context.Context, root string, docker bool, files []string
 	return shellcheckEachParse(out, files)
 }
 
-// shellcheckEachParse reads what shellcheckLoop printed for files: for each file in order, its
-// json1 output (none when ShellCheck could not start on it) and then {"status":N}. Each file's
-// output and status are read as shellcheckParse reads one process's. A file it refuses (named),
-// a loop that exited other than 0, and an answer for another count of files are each a
-// *run.Unreadable.
 func shellcheckEachParse(out output, files []string) ([]diag.Finding, error) {
 	if out.Exit != 0 {
 		return nil, &run.Unreadable{Reason: fmt.Sprintf("shellcheck's loop exited %d: %s", out.Exit, lastLines(out.Stderr, 20))}
@@ -166,9 +147,6 @@ func shellcheckEachParse(out output, files []string) ([]diag.Finding, error) {
 	return findings, nil
 }
 
-// shellcheckCommand is the arguments adapterCommand runs program with in the tree root: with
-// docker, the options, image and arguments of dockerRun's container of ShellCheckImage, program
-// its entrypoint and root mounted as its working directory; else args for program on PATH.
 func shellcheckCommand(root string, docker bool, program string, args []string) []string {
 	if !docker {
 		return args
@@ -179,9 +157,6 @@ func shellcheckCommand(root string, docker bool, program string, args []string) 
 	}, args...)
 }
 
-// shellcheckParse turns ShellCheck's json1 output into findings. An exit other than 0 (no
-// finding) or 1 (findings) and an output that does not parse are each a run that could not read
-// its input.
 func shellcheckParse(out output) ([]diag.Finding, error) {
 	switch out.Exit {
 	case 0, 1:
@@ -217,7 +192,6 @@ func shellcheckParse(out output) ([]diag.Finding, error) {
 	return findings, nil
 }
 
-// shellcheckVersionOf reads the version of `shellcheck --version`'s "version:" line.
 func shellcheckVersionOf(stdout []byte) (string, error) {
 	for _, line := range strings.Split(string(stdout), "\n") {
 		if version, ok := strings.CutPrefix(line, "version:"); ok {

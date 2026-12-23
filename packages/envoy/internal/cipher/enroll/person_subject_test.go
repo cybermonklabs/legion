@@ -45,7 +45,7 @@ func tradeSignIn(ctx context.Context, svc *Service, person string, account store
 		return thumbprint, err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := RecordPersonSignIn(ctx, tx, store.SignInTrade{
+	if _, err := svc.RecordPersonSignIn(ctx, tx, store.SignInTrade{
 		Person: person, Thumbprint: thumbprint, MachineAccount: raceMachine, Account: account, EndUnrecorded: true,
 	}, google.PersonSubject(person, raceMachine, thumbprint)); err != nil {
 		return thumbprint, err
@@ -70,6 +70,7 @@ func tradeSignIn(ctx context.Context, svc *Service, person string, account store
 //
 // Control: make store.LockPerson take no lock, and rounds fail with a live sign-in of the
 // replaced account.
+// If this test fails because it is brittle, delete it.
 func TestARevokeAndATradeOfTheReplacedAccountNeverLeaveItALiveSignIn(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
@@ -131,6 +132,7 @@ func TestARevokeAndATradeOfTheReplacedAccountNeverLeaveItALiveSignIn(t *testing.
 //
 // Control: make store.LockPerson take no lock, and rounds fail with a live session of the
 // replaced account.
+// If this test fails because it is brittle, delete it.
 func TestARevokeAndAPageSignInOfTheReplacedAccountNeverLeaveItALiveSession(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
@@ -196,8 +198,6 @@ func TestALateRevokeBelowTheAppliedGenerationChangesNothing(t *testing.T) {
 	const person = "late@example.com"
 	a := store.IssuerSubject{Issuer: raceIssuer, Subject: "109" + person}
 	b := store.IssuerSubject{Issuer: raceIssuer, Subject: "209" + person}
-	// revoke revokes replaced in favour of holder at person, carrying generation, failing the test
-	// on an error.
 	revoke := func(person string, replaced, holder store.IssuerSubject, generation int64) SubjectRevoked {
 		t.Helper()
 		revoked, err := svc.RevokePersonSubject(ctx, person, raceIssuer, replaced.Subject, holder.Subject, generation)

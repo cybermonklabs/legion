@@ -98,8 +98,6 @@ func (f approvalFixture) baseEnv(databaseURL, publicURL string) []string {
 		"BROKER_K8S_OIDC_ISSUER=" + f.issuer.URL(),
 		"BROKER_K8S_OIDC_AUDIENCE=" + approvalPodAudience,
 		"BROKER_SERVICE_LOGINS=" + approvalLauncherService + "=" + approvalLauncherAccount,
-		// The account this fixture's pods run as, bound to the service its launcher logs in as:
-		// what lets that login enrol them (enroll.Service.podUnderTokenLogin).
 		"BROKER_SERVICES=" + approvalLauncherService + "=" + approvalPodAccount,
 		"BROKER_API_ACCOUNTS=dispatch=" + approvalDispatchAccount,
 	}
@@ -190,18 +188,16 @@ func decodeError(t *testing.T, answer []byte) errorBody {
 	return body
 }
 
-// forgedPageToken is the token a page would carry for printed, minted from a session's own cookie
-// as plan D6 defines it (HMAC-SHA256 under the raw session secret over "approve-page", the expiry
-// and the sorted record ids): what a person holding their own session cookie can compute for any
-// record, whether or not any page of theirs printed it.
-func forgedPageToken(t *testing.T, cookie string, expires int64, printed ...string) string {
+// forgedPageToken signs v2 record=digest lines under the person's own cookie.
+// A valid MAC still gives a person no right to decide somebody else's record.
+func forgedPageToken(t *testing.T, cookie string, expires int64, scopes ...string) string {
 	t.Helper()
 	secret, err := base64.RawURLEncoding.DecodeString(cookie)
 	if err != nil {
 		t.Fatalf("the session cookie is not base64url: %v", err)
 	}
 	mac := hmac.New(sha256.New, secret)
-	mac.Write([]byte("approve-page\n" + strconv.FormatInt(expires, 10) + "\n" + strings.Join(slices.Sorted(slices.Values(printed)), "\n")))
+	mac.Write([]byte("approve-page/v2\n" + strconv.FormatInt(expires, 10) + "\n" + strings.Join(scopes, "\n")))
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
@@ -437,10 +433,9 @@ func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 		expires := time.Now().Add(time.Hour).Unix()
 		forged := url.Values{
 			"decision": {"approve"}, "record": {recordB}, "printed": {recordB},
-			"token": {forgedPageToken(t, b.Cookie(t, sessionCookieName), expires, recordB)}, "expires": {strconv.FormatInt(expires, 10)},
+			"token": {forgedPageToken(t, b.Cookie(t, sessionCookieName), expires, recordB+"="+strings.Repeat("0", 64))}, "expires": {strconv.FormatInt(expires, 10)},
+			"scope_digest": {recordB + "=" + strings.Repeat("0", 64)},
 		}
-		// The token is good for carol's session, so the form passes the page's own checks and the
-		// refusal is the decision's: ada's record is not carol's to decide.
 		res := b.FromPage(t, "/approve", forged)
 		t.Logf("carol's POST with a page token minted from her own cookie for %s = %d to %q", recordB, res.Status, res.Header.Get("Location"))
 		if want := "/approve/" + recordB + "?decided=" + recordB; res.Status != http.StatusSeeOther || res.Header.Get("Location") != want {
@@ -508,8 +503,6 @@ func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 		}
 		requireSignInRedirect(t, f.issuer, b.Get(t, "/approve/"+recordB), "the page after the foreign callback")
 
-		// The same code grafted onto a sign-in this browser did start, with that sign-in's own
-		// state: the code was not issued for its PKCE challenge or its nonce, so the exchange fails.
 		started := b.StartSignIn(t, "/approve/"+recordB)
 		res = b.Get(t, "/signin/callback?"+url.Values{"code": {foreignCode("foreign-state")}, "state": {started.Query().Get("state")}}.Encode())
 		if res.Status != http.StatusForbidden || res.Cookie(sessionCookieName) != nil {
@@ -521,19 +514,12 @@ func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 	})
 
 	t.Run("A2: a session past its expiry decides nothing and signs in again", func(t *testing.T) {
-		// The whole row runs on one process on the same database and public URL, started with
-		// sessions of an hour: below the setting's default and maximum of a day (config.go), so a
-		// broker that ignores BROKER_SIGNIN_SESSION_SECONDS gives itself away in the cookie's
-		// Max-Age, and long enough that no stall outlives the session and no sweep of either
-		// broker, which deletes only rows past their expiry, takes its row while the row reads it.
 		const lifetime = 3600 * time.Second
 		sessionBroker := f.start(t, databaseURL, public.URL, append(f.signInEnv(),
 			"BROKER_SIGNIN_SESSION_SECONDS="+strconv.Itoa(int(lifetime/time.Second)))...)
 		public.route(t, sessionBroker)
 		defer public.route(t, broker)
 
-		// The callback stamps the session's expiry as its own clock plus the lifetime
-		// (approval/signin.go), between the test's two readings around it.
 		b := newBrowser(t)
 		path := "/approve/" + recordB
 		start := b.StartSignIn(t, path)
@@ -552,9 +538,6 @@ func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 			t.Fatalf("callback session cookie Max-Age = %d, want %d", cookie.MaxAge, want)
 		}
 
-		// The row is stored under the SHA-256 of the raw secret, which the cookie carries
-		// base64url-encoded without padding (approval/signin.go), and a cookie that names no
-		// stored row fails at once.
 		secret, err := base64.RawURLEncoding.DecodeString(cookie.Value)
 		if err != nil || len(secret) == 0 {
 			t.Fatal("the session cookie holds no valid base64url secret")
@@ -567,8 +550,6 @@ func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 		if err := db.QueryRow(ctx, sessionExpiry, hash[:]).Scan(&expires); err != nil {
 			t.Fatalf("the callback cookie names no readable stored session: %v", err)
 		}
-		// The stored expiry lies between the two readings plus the lifetime at any load. pgx
-		// sends the time truncated to the microsecond, so the lower bound is truncated too.
 		earliest := before.Truncate(time.Microsecond).Add(lifetime)
 		latest := after.Add(lifetime)
 		if expires.Before(earliest) || expires.After(latest) {
@@ -580,9 +561,6 @@ func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 			t.Fatalf("ada's page for %s offers no decision", recordB)
 		}
 
-		// A page read leaves the session's expiry where the sign-in put it, since a session's
-		// expiry is absolute and never extended (store.BrowserSignIn's Expires), so a broker whose
-		// expiry slides on use fails here.
 		var afterPage time.Time
 		if err := db.QueryRow(ctx, sessionExpiry, hash[:]).Scan(&afterPage); err != nil {
 			t.Fatalf("read the stored session after opening the page: %v", err)
@@ -591,14 +569,6 @@ func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 			t.Fatalf("stored session expiry moved after opening the page: was %s, now %s", expires, afterPage)
 		}
 
-		// The session ends in the database at the test's clock, which the broker shares and judges
-		// a session's expiry by, so its next request meets an ended session at any load. The broker
-		// reads the expiry twice: each request's session through approval.Page.Authenticate
-		// (store.BrowserSession), and a decision's session again inside the decision's transaction
-		// (store.HoldBrowserSessionTx). So a broker whose first read keeps a grace window after an
-		// end, longer than the replays below take to arrive, still answers the POST "Not signed in",
-		// through the second read, and answers the GET as signed in, which requireSignInRedirect
-		// fails.
 		tag, err := db.Exec(ctx, `update browser_sessions set expires_at = $2 where secret_hash = $1`, hash[:], time.Now())
 		if err != nil || tag.RowsAffected() != 1 {
 			t.Fatalf("expire the browser session = %v, %v; want its one row updated", tag, err)
@@ -637,8 +607,6 @@ func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 	t.Run("A10: a broker without all four sign-in settings does not start", func(t *testing.T) {
 		env := f.baseEnv(databaseURL, "http://127.0.0.1:0")
 		signIn := f.signInEnv()
-		// productionEnv gives every broker these tests start the four settings, so a row that
-		// leaves one out clears it rather than simply not setting it.
 		unset := func(names []string) []string {
 			cleared := make([]string, 0, len(names))
 			for _, name := range names {
@@ -669,8 +637,6 @@ func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 	})
 
 	t.Run("A11: a sign-in begun on one process finishes on another and decides on a third", func(t *testing.T) {
-		// Three processes on a database of their own behind one public URL, as replicas sit
-		// behind a load balancer, and the row routes each step to the process it names.
 		shared := storetest.URL(t)
 		replicas := newFront(t)
 		first := f.start(t, shared, replicas.URL, f.signInEnv()...)
@@ -706,7 +672,6 @@ func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 				t.Fatalf("a broker exited with %v, want 0:\n%s", err, process.Log())
 			}
 		}
-		// After AwaitExit, the stderr copier has delivered all of process #1's output.
 		if lines := recordsWith(first.Log(), "approval sign-in", signedIn); len(lines) != 0 {
 			t.Fatalf("process #1 logged the sign-in %v; want #2 alone", lines)
 		}

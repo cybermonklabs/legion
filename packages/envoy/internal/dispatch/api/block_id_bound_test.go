@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -17,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// randomBlockID is a block id of length incompressible random hex characters, so no Postgres
-// index can hold one past its key limit by compressing it.
 func randomBlockID(t *testing.T, length int) string {
 	t.Helper()
 	raw := make([]byte, (length+1)/2)
@@ -28,14 +28,10 @@ func randomBlockID(t *testing.T, length int) string {
 	return hex.EncodeToString(raw)[:length]
 }
 
-// boundCallout is a callout under id, as markdown writes one.
 func boundCallout(id string) string {
 	return ":::callout{#" + id + " kind=\"note\" title=\"\"}\nA note.\n:::\n"
 }
 
-// requireStoredWithoutLongIDNode fails unless the document holds long as a block's id, and its
-// block index stands at its latest version with a node for the block of each text in want and
-// none for long or any other id past text.MaxBlockIDBytes.
 func requireStoredWithoutLongIDNode(t *testing.T, handler http.Handler, database *store.Store, artifactID, long string, want ...string) {
 	t.Helper()
 	if markdown := documentMarkdown(t, handler, artifactID); !strings.Contains(markdown, "{#"+long+" ") {
@@ -67,7 +63,6 @@ func TestAWriteNamingABlockIDPastTheBoundIsWritten(t *testing.T) {
 	for _, test := range []struct {
 		name  string
 		nodes []string
-		// write writes the long id and returns the document it wrote it in.
 		write func(t *testing.T, handler http.Handler, issueKey, artifactID string) string
 	}{
 		{name: "a seeded spec", nodes: []string{"A note."},
@@ -222,8 +217,9 @@ func TestARebuildFromMarkdownHoldingABlockIDPastTheBoundIsWritten(t *testing.T) 
 // accepted as main's is: the document then holds the id, the block carrying it is no graph node
 // and the others are, and no write fails, with a 500 or on an index key past its limit
 // (SQLSTATE 54000).
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestASuggestionWritingABlockIDPastTheBoundIsAccepted(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	logs := &storetest.LockedLog{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 	_, handler, database := browserDocumentService(t)
@@ -244,8 +240,10 @@ func TestASuggestionWritingABlockIDPastTheBoundIsAccepted(t *testing.T) {
 	}
 
 	requireStoredWithoutLongIDNode(t, handler, database, issue.PrimaryArtifactID, long, "A note.", "Other paragraph.")
-	if line := logs.Lines("SQLSTATE 54000"); line != "" {
-		t.Fatalf("a write failed on an index key past its limit: %.400s", line)
+	for line := range strings.Lines(logs.String()) {
+		if store.TextNamesSQLState(line, pgerrcode.ProgramLimitExceeded) {
+			t.Fatalf("a write failed on an index key past its limit: %.400s", line)
+		}
 	}
 }
 
@@ -386,7 +384,6 @@ func TestALongNamedDocumentIsReadByItsOwnReference(t *testing.T) {
 	t.Parallel()
 	_, handler, _ := browserDocumentService(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Reads long targets", "Context paragraph.\n")
-	// The slug of `<hex>.md` is `<hex>-md`, so the reference key `<key>/<hex>-md` is 2600 bytes.
 	name := randomBlockID(t, 2600-len(issue.Key+"/-md")) + ".md"
 	uploaded := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
 		"name": name, "content": boundCallout("x"),
@@ -449,15 +446,14 @@ func TestALongNamedDocumentIsReadByItsOwnReference(t *testing.T) {
 // which a browser's edit writes, and which no Postgres B-tree key holds - are written as any
 // anchor is, each anchored to that block, and the document's blocks count both against it. No
 // write fails on an index key past its limit (SQLSTATE 54000).
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAnAnchorInsideABlockWhoseIDIsPastTheBoundIsWritten(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	logs := &storetest.LockedLog{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 	documentService, handler, _ := browserDocumentService(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Anchored in a long-id block", "Context paragraph.\n")
 	long := randomBlockID(t, 3200)
-	// A quote across the callout's two paragraphs lies in no block below the callout, so its
-	// anchor's block is the callout and its long id.
 	writeBrowserDocument(t, documentService, issue.PrimaryArtifactID,
 		":::callout{#"+long+" kind=\"note\" title=\"\"}\nOne line.\n\nTwo line.\n:::\n\nContext paragraph.\n")
 
@@ -490,7 +486,9 @@ func TestAnAnchorInsideABlockWhoseIDIsPastTheBoundIsWritten(t *testing.T) {
 	if !counted {
 		t.Fatalf("blocks = %.400v, want the long-id callout counting one comment and one ask", blocks)
 	}
-	if line := logs.Lines("SQLSTATE 54000"); line != "" {
-		t.Fatalf("a write failed on an index key past its limit: %.400s", line)
+	for line := range strings.Lines(logs.String()) {
+		if store.TextNamesSQLState(line, pgerrcode.ProgramLimitExceeded) {
+			t.Fatalf("a write failed on an index key past its limit: %.400s", line)
+		}
 	}
 }

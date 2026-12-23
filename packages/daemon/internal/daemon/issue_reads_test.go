@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // A webhook GitHub never delivers leaves the record at a head GitHub has moved past, and every
@@ -132,7 +133,7 @@ func TestAHandoffCompletionReadsThatIssuesPullRequestAlone(t *testing.T) {
 	}()
 	defer func() {
 		cancel()
-		<-stopped
+		testwait.Receive(t, "the handed-off reader to stop", stopped)
 	}()
 
 	w.handoffCompleted("CAPTURE-1", "")
@@ -367,18 +368,14 @@ func TestTheStartReadLogsEachFactOfARecordThatNoEventBrought(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name         string
-		review       bool
 		approved86   bool
 		unreadable86 bool
-		baseMoved86  bool
 		pr86         startAnswer
 		limit86      bool
 		pr87         startAnswer
 		fail87       bool
 		unknown87    bool
 		baseMoved87  bool
-		reviewsFail  bool
-		appliedFails bool
 		cutAt86      bool
 		want         map[string][2]string
 		summary      map[string]float64
@@ -397,8 +394,6 @@ func TestTheStartReadLogsEachFactOfARecordThatNoEventBrought(t *testing.T) {
 			want: map[string][2]string{"mergeable": {"MERGEABLE", "UNKNOWN"}}, summary: map[string]float64{"read": 2, "failed": 0, "owed": 0, "recovered": 1}},
 		{name: "a lost synchronize that GitHub still computes", pr86: at(func(a *startAnswer) { a.head, a.mergeable, a.mergeState = "pushed", "null", "unknown" }),
 			want: map[string][2]string{"head": {"code", "pushed"}}, summary: map[string]float64{"read": 2, "failed": 0, "owed": 0, "recovered": 1}},
-		{name: "a lost review", review: true, pr86: at(func(a *startAnswer) { a.head = captureHead }),
-			want: map[string][2]string{"review": {"", "5463503611"}}, summary: map[string]float64{"read": 2, "failed": 0, "owed": 0, "recovered": 1}},
 		{name: "nothing GitHub answers differs", pr86: currentAnswer,
 			summary: map[string]float64{"listed": 2, "read": 2, "failed": 0, "owed": 0, "recovered": 0}},
 		{name: "a merge state checks moved", pr86: at(func(a *startAnswer) { a.mergeState = "unstable" }),
@@ -411,17 +406,10 @@ func TestTheStartReadLogsEachFactOfARecordThatNoEventBrought(t *testing.T) {
 		{name: "a mergeable a push after the listing explains is counted owed", baseMoved87: true, pr86: currentAnswer,
 			pr87:    startAnswer{state: "open", head: "code", base: "main", mergeable: "false", mergeState: "dirty"},
 			summary: map[string]float64{"read": 2, "failed": 0, "owed": 1, "recovered": 0}},
-		{name: "a review of a record whose base moves after the listing is logged without its mergeable", review: true, baseMoved86: true,
-			pr86: at(func(a *startAnswer) { a.head, a.mergeable, a.mergeState = captureHead, "null", "unknown" }),
-			want: map[string][2]string{"review": {"", "5463503611"}}, summary: map[string]float64{"read": 2, "failed": 0, "owed": 0, "recovered": 1}},
 		{name: "a record whose debt cannot be worked out is counted and not compared", unreadable86: true, pr86: at(func(a *startAnswer) { a.head = "pushed" }),
 			summary: map[string]float64{"read": 2, "failed": 0, "owed": 1, "recovered": 0}},
 		{name: "a read that fails", pr86: currentAnswer, fail87: true,
 			summary: map[string]float64{"read": 1, "failed": 1, "owed": 0, "recovered": 0}},
-		{name: "a reviews read that fails is counted failed", pr86: currentAnswer, reviewsFail: true,
-			summary: map[string]float64{"read": 2, "failed": 1, "owed": 0, "recovered": 0}},
-		{name: "a review whose applied mark cannot be read is counted failed", review: true, appliedFails: true, pr86: at(func(a *startAnswer) { a.head = captureHead }),
-			summary: map[string]float64{"read": 2, "failed": 1, "owed": 0, "recovered": 0}},
 		{name: "a start cut short counts only the reads it finished", cutAt86: true, pr86: currentAnswer,
 			summary: map[string]float64{"listed": 2, "read": 0, "failed": 0, "owed": 0, "recovered": 0}},
 		{name: "a rate limit", limit86: true,
@@ -431,10 +419,6 @@ func TestTheStartReadLogsEachFactOfARecordThatNoEventBrought(t *testing.T) {
 			t.Parallel()
 			pool := isolatedOutboxPool(t)
 			switch {
-			case tc.review:
-				seedCapture(t, pool, phase.Reviewing, "needs_review", completedReviewer("review-1"))
-				captureHeadAt(t, pool, captureHead)
-				seedReviewerSession(t, pool, "CAPTURE", "CAPTURE-1", "ses-reviewer")
 			case tc.approved86:
 				seedCapture(t, pool, phase.Reviewing, "needs_review", record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleReviewer, Claim: "review-claim",
 					Decision: &record.ReviewDecision{State: "approved", Head: "code"}})
@@ -456,13 +440,17 @@ func TestTheStartReadLogsEachFactOfARecordThatNoEventBrought(t *testing.T) {
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			t.Cleanup(cancel)
-			reviews := "[]"
-			if tc.review {
-				reviews = "[" + legionReview(5463503611, "APPROVED", captureHead, "2026-10-08T22:15:40Z", captureHead) + "]"
-			}
 			api := githubtest.Serve(t, githubtest.Spec{Token: "outbox-token", Handle: func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/repos/acme/widgets/pulls/86":
+					if tc.cutAt86 {
+						cancel()
+						select {
+						case <-r.Context().Done():
+						case <-time.After(10 * time.Second):
+						}
+						return
+					}
 					if tc.limit86 {
 						w.Header().Set("X-Ratelimit-Remaining", "0")
 						http.Error(w, `{"message":"API rate limit exceeded for installation ID 1."}`, http.StatusForbidden)
@@ -480,27 +468,6 @@ func TestTheStartReadLogsEachFactOfARecordThatNoEventBrought(t *testing.T) {
 						return
 					}
 					w.Write([]byte(pr87.json(87, "CAPTURE-2", updated)))
-				case "/repos/acme/widgets/pulls/86/reviews":
-					if tc.reviewsFail {
-						http.NotFound(w, r)
-						return
-					}
-					if tc.cutAt86 {
-						cancel()
-						select {
-						case <-r.Context().Done():
-						case <-time.After(10 * time.Second):
-						}
-						return
-					}
-					if tc.appliedFails {
-						if _, err := pool.Exec(context.Background(), "alter table processed_events rename to processed_events_gone"); err != nil {
-							t.Errorf("take the applied marks away: %v", err)
-						}
-					}
-					w.Write([]byte(reviews))
-				case "/repos/acme/widgets/pulls/87/reviews":
-					w.Write([]byte("[]"))
 				default:
 					http.NotFound(w, r)
 				}
@@ -508,19 +475,10 @@ func TestTheStartReadLogsEachFactOfARecordThatNoEventBrought(t *testing.T) {
 			logs := &syncBuffer{}
 			log := slog.New(slog.NewJSONHandler(logs, nil))
 			w := readRuntime(pool, api.URL, log)
-			if tc.review {
-				w = reviewReadRuntime(pool, api.URL)
-				w.log = log
-			}
 			if tc.unreadable86 {
 				armed := &armedFailure{}
 				armed.on.Store(true)
 				w.engineOver(issueUnreadable{Store: record.NewStore(), key: "CAPTURE-1", armed: armed})
-			}
-			if tc.baseMoved86 {
-				armed := &armedFailure{}
-				armed.on.Store(true)
-				w.records = baseMovesBeforeItsRead{Store: w.records, pool: pool, number: 86, armed: armed}
 			}
 
 			w.readIssuesAtStart(ctx)
@@ -581,24 +539,4 @@ func (s issueUnreadable) Issue(ctx context.Context, tx pgx.Tx, issue string) (*r
 		return nil, err
 	}
 	return s.Store.Issue(ctx, tx, issue)
-}
-
-// baseMovesBeforeItsRead is a runtime's records whose first read of pull request number's row, once
-// armed, first records a push onto its base (base_moved), as the stream's replay of that push does
-// between the start's listing and its read of the pull request; every other read is the records'
-// own.
-type baseMovesBeforeItsRead struct {
-	record.Store
-	pool   *store.Pool
-	number int
-	armed  *armedFailure
-}
-
-func (s baseMovesBeforeItsRead) PullRequestRowByNumber(ctx context.Context, tx pgx.Tx, repo string, number int) (*record.PullRequest, error) {
-	if number == s.number && s.armed.fire() {
-		if _, err := s.pool.Exec(context.Background(), "update pull_requests set base_moved = 'moved' where number = $1", number); err != nil {
-			return nil, err
-		}
-	}
-	return s.Store.PullRequestRowByNumber(ctx, tx, repo, number)
 }

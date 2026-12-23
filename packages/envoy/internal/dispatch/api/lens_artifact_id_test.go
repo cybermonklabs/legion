@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestALensMovedOntoADocumentRecordsThatDocumentsRow: every write that puts a lens on a document
@@ -85,11 +86,6 @@ func TestALensMovedOntoADocumentRecordsThatDocumentsRow(t *testing.T) {
 		}
 	}
 
-	// requireAfterRemoval fails, naming the lens, unless each of lenses on parent reads want after
-	// the removal of the document at removed: a lens that reads live answers GET /api/v1/lenses?on=
-	// its address 200 with its on naming parent, and one that reads gone answers alice's GET
-	// /api/v1/lenses?on= and GET /api/v1/references?to= of its address what the same read of a lens
-	// nobody wrote answers (requireReadsAsALensNobodyWrote).
 	requireAfterRemoval := func(removed, parent, want string, lenses ...lensInvoked) {
 		t.Helper()
 		for _, lens := range lenses {
@@ -119,13 +115,6 @@ func TestALensMovedOntoADocumentRecordsThatDocumentsRow(t *testing.T) {
 	requireAfterRemoval(cAddress, f.Address, graphstore.StateLive, lx)
 }
 
-// movePartOf moves the node the store keys as kind and id off the one parent its current part_of
-// names and under the node keyed toKind and toID, through the store's write of a part_of tuple in
-// a transaction of its own: one write that retracts its current part_of tuple and asserts one to
-// its new parent, by alice now. Through graphstore.Write at the sentinel; or, where caused says so,
-// through the store's other write path: graphstore.PlanUncaused with the two as its stated tuples
-// and graphstore.QueueNodes, then graphstore.Caused under an event the test appends to issue
-// (appendIssueEventDirectly).
 func movePartOf(t *testing.T, database *store.Store, issue, kind, id, toKind, toID string, caused bool) {
 	t.Helper()
 	ctx := context.Background()
@@ -243,12 +232,7 @@ func TestALensWriteThatWaitsBehindARemovalIsRefused(t *testing.T) {
 	if err := owner.Tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the removal of %s: %v", d.RefKey, err)
 	}
-	var response *httptest.ResponseRecorder
-	select {
-	case response = <-answered:
-	case <-time.After(30 * time.Second):
-		t.Fatalf("the lens write on %s did not answer within 30s of the removal", dAddress)
-	}
+	response := testwait.Receive(t, "the lens write on "+dAddress+" to answer after the removal", answered)
 	want := nodeGone(graphstore.KindArtifact, d.RefKey).(*apiError)
 	refusal := decodeBody[refusalAnswer](t, response)
 	if response.Code != want.code.V1Status() || refusal.Code != want.code.V1Name() || refusal.Error != want.message {
@@ -259,9 +243,6 @@ func TestALensWriteThatWaitsBehindARemovalIsRefused(t *testing.T) {
 	}
 }
 
-// recordedArtifactID is the row lens records (graphstore.AttributeArtifactID) as the store states
-// it now, its newest artifact_id tuple, in rowWords' words; a lens's row that carries another value
-// than that tuple fails the test, since the row is the projection of the tuples.
 func recordedArtifactID(t *testing.T, database *store.Store, lens lensInvoked) string {
 	t.Helper()
 	ctx := context.Background()
@@ -287,7 +268,6 @@ func recordedArtifactID(t *testing.T, database *store.Store, lens lensInvoked) s
 	return rowWords(stated)
 }
 
-// rowWords is the row id as a failure names it, and "none" for no row.
 func rowWords(id string) string {
 	if id == "" {
 		return "none"

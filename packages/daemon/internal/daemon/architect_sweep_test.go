@@ -20,8 +20,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The runtime's entry sweep reaches a root's own architect: on its own period it applies an
@@ -79,14 +81,14 @@ func TestTheArchitectSweepTickSendsARootArchitectTheWorkOfItsEntry(t *testing.T)
 	if starts := sweptStarts(t, pool, root.Key); len(starts) != 0 {
 		t.Fatalf("the start rows of %s before the sweep = %+v, want none: the row's own premise", root.Key, starts)
 	}
-
-	engine := workflow.New(records, workflow.Config{Project: sweepProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, log)
-	admission := admit.New(records, engine, 1, sweepProject, log)
+	ticks := make(chan time.Time)
 	w := &workflowRuntime{
-		pool: pool, records: tickRecords(), admission: admission, handlers: []intake.Handler{engine, admission},
-		dispatchProject: sweepProject, bootID: "test-boot", log: log, entrySweep: 10 * time.Millisecond,
+		pool: pool, records: tickRecords(), dispatchProject: sweepProject, bootID: "test-boot", log: log, entrySweepTicks: ticks,
 	}
+	engine := workflow.New(records, workflow.Config{Project: sweepProject, Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps()}, log, w.workflowCore)
+	admission := admit.New(records, engine, 1, sweepProject, log)
+	w.engine, w.admission, w.handlers = engine, admission, []intake.Handler{engine, admission}
 	swept := func() (n int) {
 		t.Helper()
 		if err := pool.QueryRow(ctx, `select count(*) from processed_events
@@ -102,6 +104,18 @@ func TestTheArchitectSweepTickSendsARootArchitectTheWorkOfItsEntry(t *testing.T)
 	sweeping, stop := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() { w.tickEntrySweep(pg.Worker(sweeping, pg.ClassSupervise)); close(done) }()
+	period, at := entrySweepPeriod(0), time.Now()
+	tick := func() {
+		t.Helper()
+		at = at.Add(period)
+		taken := make(chan struct{})
+		go func(at time.Time) {
+			ticks <- at
+			close(taken)
+		}(at)
+		testwait.Receive(t, "the entry sweep to take its tick", taken)
+	}
+	tick()
 	testwait.Eventually(t, "the sweep to send the architect its entry's work", func() bool { return len(sweptStarts(t, pool, root.Key)) == 1 })
 	first := sweptStarts(t, pool, root.Key)[0]
 	// With the start queued the gate answers that nothing is owed, which is what holds every
@@ -111,9 +125,11 @@ func TestTheArchitectSweepTickSendsARootArchitectTheWorkOfItsEntry(t *testing.T)
 			root.Key, owed, err)
 	}
 	// Twenty more periods of the sweep.
-	time.Sleep(20 * w.entrySweep)
+	for range 20 + 1 {
+		tick()
+	}
 	stop()
-	<-done
+	testwait.Receive(t, "the entry sweep to stop", done)
 	if n := swept(); n != 1 {
 		t.Fatalf("the runtime applied %d sweeps over twenty periods, want the one that sent the start: a sweep is applied only while something is owed", n)
 	}
@@ -157,7 +173,7 @@ func TestTheArchitectSweepWakesTheControllerForAStallInAQuietProject(t *testing.
 	root := seedQuietArchitectStall(t, pool)
 
 	engine := workflow.New(records, workflow.Config{Project: quietStallProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, log)
+		Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(records, engine, 1, quietStallProject, log)
 	w := &workflowRuntime{
 		pool: pool, records: tickRecords(), admission: admission, handlers: []intake.Handler{engine, admission},
@@ -264,9 +280,9 @@ func TestTheArchitectSweepsStallArmsAreServedOnTheStateWhetherOrNotTheController
 	records := record.NewStore()
 	root := seedQuietArchitectStall(t, pool)
 	engine := workflow.New(records, workflow.Config{Project: quietStallProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, log)
+		Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(records, engine, 1, quietStallProject, log)
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -355,7 +371,7 @@ func TestEntrySweepExpiresTechnicalReviewWithoutOtherWork(t *testing.T) {
 		t.Fatalf("seed the overdue technical review: %v", err)
 	}
 	engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, log)
+		Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(records, engine, 1, project, log)
 	w := &workflowRuntime{pool: pool, records: records, admission: admission,
 		handlers: []intake.Handler{engine, admission}, dispatchProject: project, bootID: "test-boot", log: log}

@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// joinWaits writes that the step of task of the plan of key at generation, running at its place,
-// waits for the end of its join since the engine's clock, as the start of a task writes it
-// (record.Store.WaitForJoin), and answers the attempt of that join.
 func joinWaits(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, task string) int {
 	t.Helper()
 	var attempt int
@@ -29,16 +26,11 @@ func joinWaits(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 	return attempt
 }
 
-// joinedFact is the end of the join of task d of key at generation onto d's branch from its need
-// c, in which GitHub refused c as a conflict and refused the merge of d's join branch into d's
-// branch.
 func joinedFact(key string, generation uint64) intake.TaskJoined {
 	return intake.TaskJoined{Issue: key, Generation: generation, Task: "d", Branch: "legion/" + key + ".d", Needs: []string{"c"},
 		Conflicts: []string{"c"}, Unmerged: true, Attempt: 1}
 }
 
-// countedStarts is the count of starts of the step of task of key at place, and its run, as the
-// store holds them, which fails the test where the step counts none.
 func countedStarts(t *testing.T, pool *pgxpool.Pool, key, task string, place record.TaskPlace) string {
 	t.Helper()
 	starts, err := startRows(t.Context(), pool)
@@ -52,7 +44,6 @@ func countedStarts(t *testing.T, pool *pgxpool.Pool, key, task string, place rec
 	return count
 }
 
-// joinFactSpent fails the test unless result is a fact the engine spent with no refusal.
 func joinFactSpent(t *testing.T, what string, result intake.Result) {
 	t.Helper()
 	if result.Refusal != nil || result.Unspent {
@@ -135,7 +126,8 @@ func TestTheEndOfAJoinStartsTheStepThatWaits(t *testing.T) {
 // Where the agent of the step whose join ends runs a step of another task, the step waits for its
 // agent instead: task m runs its step of agent k, and d's step, of agent k too, waits for its join.
 // The end of d's join writes its conflicts and moves its wait to its agent: no start of d's step is
-// counted or queued.
+// counted or queued. Task z, needing d and m and not started, is the plan's one task that no task
+// needs, as intake requires (record.HoldPlanSinks).
 func TestTheEndOfAJoinWhoseAgentIsBusyWaitsForTheAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -145,7 +137,8 @@ func TestTheEndOfAJoinWhoseAgentIsBusyWaitsForTheAgent(t *testing.T) {
 	seedKeyed(t, pool, root.Key, root.Generation,
 		keyedTask{id: "c", steps: []string{"reviewer"}, state: record.TaskDone, place: stepPlace(1)},
 		keyedTask{id: "d", steps: []string{"tester:k"}, needs: []string{"c"}, state: record.TaskRunning, place: stepPlace(1)},
-		keyedTask{id: "m", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)})
+		keyedTask{id: "m", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
+		keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"d", "m"}, state: record.TaskWaiting})
 	seedTaskBranch(t, pool, root.Key, "d", "legion/"+root.Key+".d")
 	joinWaits(t, pool, root.Key, root.Generation, "d")
 
@@ -162,11 +155,6 @@ func TestTheEndOfAJoinWhoseAgentIsBusyWaitsForTheAgent(t *testing.T) {
 	assertNothingStarted(t, pool, root.Key, "d", stepPlace(1))
 }
 
-// ownerAndAddedTask seeds the root whose task a, `implementer:a reviewer`, the owner of its wait
-// on its open child, holds its start of reviewing at its step 2, the wait a released parent of one
-// task held (cwOwnedWait), with z, which needs a, waiting; and gives version 2 of its plan, which
-// adds f, `implementer:f`, needing nothing, z needing a and f, through apply, which ends no join by
-// itself. f's first step comes due at once.
 func ownerAndAddedTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, apply func(string, intake.Fact) intake.Result) (record.Issue, record.ChildrenWait) {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Reviewing)
@@ -240,8 +228,8 @@ func TestTheEndOfAJoinForATaskHeldByChildrenStartsNothingUntilReturn(t *testing.
 // carried to the new generation holds no held start and every task of it joins as it would with no
 // child open: version 2 adds f beside the owner a, whose join is queued at generation 1 and has
 // not ended, and the re-admission of the issue clears the wait and carries its run to generation 2
-// (record.Store.CarryPlan). The settle of that fact runs joinAgain, which queues f's join at
-// generation 2:
+// (record.Store.CarryPlan). The settle of that fact has the workflow core join its carried waits
+// (joinCarried), which queues f's join at generation 2:
 //
 //   - an unrelated task at a new generation joins and starts while the child is open: the end of
 //     that join starts f's implementer once, the child still open, and a at generation 2 stands at

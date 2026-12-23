@@ -1,23 +1,23 @@
 //go:build e2e
 
 // The live proof's driver of a plan task's size, its estimate as a whole number of minutes, at the
-// size pull request's head: Dispatch reads it from block schema version 16 and creates it only from
-// 19, the plan document writes it as a base-10 integer (size="90"), and each API read of a typed
-// block's attributes gives it as a JSON number. Until 19, a size that a version-16 build of the
-// release before stored as its total minutes followed by one `m` (size="90m") reads as that count,
-// and a write sets, changes and keeps a size in that build's grammar (45m, 2h, 1h30m) and as the
-// plain count (90), which that build refuses, writing each back in that form, as the settlement
-// writes a browser's Yjs update, which the room takes unchecked. Legion takes a later version of a
-// plan that changes only a running task's size without restarting that task.
-// scripts/e2e/plan-task-size.sh builds this driver with `-tags e2e` and owns the nats-server it
-// runs against; it starts no database, and the PostgreSQL is the server LEGION_TEST_PG_DSN names.
+// size pull request's head: Dispatch reads it from block schema version 16 and creates it from 19.
+// The plan document writes it as a base-10 integer (size="90"), and each API
+// read of a typed block's attributes gives it as a JSON number. A build before 19 reads a size that
+// a version-16 build of the release before stored as its total minutes followed by one `m`
+// (size="90m") as that count, and a write sets, changes and keeps a size in that build's grammar
+// (45m, 2h, 1h30m) and as the plain count (90), which that build refuses, writing each back in that
+// form, as the settlement writes a browser's Yjs update, which the room takes unchecked. Legion
+// takes a later version of a plan that changes only a running task's size without restarting that
+// task. scripts/e2e/plan-task-size.sh builds this driver with `-tags e2e` and owns the nats-server
+// it runs against; it starts no database, and the PostgreSQL is the server LEGION_TEST_PG_DSN names.
 //
 // Dispatch is three real executables the caller builds, run in turn over one disposable database:
 // the version-16 build of the release before (6cece6d2631c, sizeV16Env), which stores plans holding
-// a size in its unit form; the ordinary build of this source, at its own manifest version, whose
-// migrations run forward over what that build stored; and the candidate writer, the same source
-// with only its embedded manifest's version raised to size's creatable_since, before which this
-// driver raises the disposable store's block types to that version. Once the ordinary build boots,
+// a size in its unit form; the ordinary build, this source with its manifest restricted to schema
+// 18, whose migrations run forward over what the older build stored; and the candidate writer,
+// this source with its manifest restricted to schema 19. Both install only what they can read
+// from the same migrated store. Once the ordinary build boots,
 // every read and write goes through this source's builds. The daemon's plan read of a version
 // (dispatch.HTTPClient.PlanDocument, versionBlockAnswer) reads each stored size too. The daemon is
 // the whole daemon, booted at the candidate writer over the owner-steps rig (ownerStepsRig), whose
@@ -114,8 +114,9 @@ var sizeChanges = []string{"45", "", "120", "1", "10000"}
 // sizeRule's. The parse of a replacement or a creation reads the written text, and refuses every
 // size here in sizeRule's words.
 var sizeRefused = []struct{ size, editRule string }{
-	{"1h30m", sizeHeldRule}, {"90m", sizeHeldRule}, {"0", sizeRule}, {"-1", sizeHeldRule},
-	{"+5", sizeHeldRule}, {"10001", sizeRule}, {"1.5", sizeHeldRule}, {"30s", sizeHeldRule},
+	{"1h30m", sizeHeldRule}, {"90m", sizeHeldRule}, {"2d", sizeHeldRule}, {"0", sizeRule},
+	{"-1", sizeHeldRule}, {"-5", sizeHeldRule}, {"+5", sizeHeldRule}, {"10001", sizeRule},
+	{"1.5", sizeHeldRule}, {"30s", sizeHeldRule},
 }
 
 // TestPlanTaskSizeLive proves c-size-document's and c-size-plan's parts that a program drives at
@@ -133,9 +134,9 @@ var sizeRefused = []struct{ size, editRule string }{
 // dispatch command, where the caller names one, lists every block of the document that holds size
 // 90; the writer refuses every value outside the integer form with no stored change, and the
 // ordinary build then reads every version the writer stored, writing each size in the stored form
-// and giving the same number. Over the candidate writer, a plan whose second version changes only a
-// running task's size is taken, and the task, its step, its phase entry and its worker stay as they
-// were.
+// and giving the same number. Over the candidate writer, a plan whose second version changes
+// only a running task's size is taken, and the task, its step, its phase entry and its worker stay
+// as they were.
 func TestPlanTaskSizeLive(t *testing.T) {
 	t.Parallel()
 	proof := newLiveProof(t, "scripts/e2e/plan-task-size.sh")
@@ -183,9 +184,8 @@ func TestPlanTaskSizeLive(t *testing.T) {
 		ordinaryKeepsAnchoredSize(doc, conn, key, anchored)
 
 		if !d.stop() {
-			t.Fatal("stop the ordinary build before raising its disposable store")
+			t.Fatal("stop the ordinary build before starting the candidate")
 		}
-		raiseSizeStore(t, conn, size.CreatableSince)
 		d.binary = writer
 		d.start()
 		requireSizeSchema(doc, size.CreatableSince)
@@ -193,7 +193,7 @@ func TestPlanTaskSizeLive(t *testing.T) {
 		plan, sizes := candidateWritesSize(doc, conn, key, cli)
 
 		// The ordinary build reads every version the candidate stored, at its own version over the
-		// raised store. It cannot create size, so it writes each size it reads in the form a
+		// migrated store. It cannot create size, so it writes each size it reads in the form a
 		// version-16 build stored (sizeUnitForm), which every build reads, and every read gives the
 		// same JSON number.
 		if !d.stop() {

@@ -1,6 +1,6 @@
 import { expect, jest, spyOn, test } from "bun:test";
-
 import { realClock } from "../__tests__/fake-clock";
+import { spyOnTimingMarks } from "../__tests__/first-screen-timing";
 import type * as BrowserTimings from "./browser-timings";
 import * as rum from "./rum";
 
@@ -10,22 +10,15 @@ type Paint = {
   readonly renderTime: number;
 };
 
-// The first screen is timed to the moment the page first draws its main content. The live view
-// can paint its thread, remove those elements and draw them again before Chromium delivers the
-// first paint's Element Timing entry. Chromium then delivers that entry with `element` null,
-// because its element is no longer connected. The mark keeps the first paint of an element that
-// the front view's main content held. A paint of an element that was never in the front view does
-// not count, whether or not it is still connected.
 test.each([
   ["the front thread is drawn again", "front", 20],
   ["a background view's thread was painted first", "background", 40],
 ] as const)(
   "a live first screen where %s reports the first front paint",
   async (_, first, expected) => {
-    // A static import would share the page-lifetime observer across cases.
     const timings: typeof BrowserTimings = await import(`./browser-timings.ts?remounted-${first}`);
     const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
-    const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
+    const mark = spyOnTimingMarks();
     const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
     const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
     const originalURL = location.href;
@@ -62,7 +55,6 @@ test.each([
         return [];
       }
     }
-    // Chromium's entry gives its element only while that element is connected.
     const paint = (element: Element, renderTime: number): Paint => ({
       get element() {
         return element.isConnected ? element : null;
@@ -96,19 +88,16 @@ test.each([
         value: ElementObserver,
       });
       history.replaceState(null, "", path);
-      // The observer is under test, not the page-lifetime navigation listeners.
       const listeners = spyOn(window, "addEventListener").mockImplementation(() => {});
       try {
         timings.observeBrowserTimings();
       } finally {
         listeners.mockRestore();
       }
-      // The first thread: in the front view, or in a view that never becomes the front one.
       const firstHost = view(first === "front");
       const firstTurn = turn(firstHost);
       timings.startBrowserVisit(path, "/agents/:sessionId/live", "live", undefined);
       runFrame(16);
-      // The thread is drawn again: its first elements leave the page before Chromium reports them.
       firstTurn.remove();
       if (first === "background") firstHost.remove();
       const front = first === "front" ? firstHost : view(true);

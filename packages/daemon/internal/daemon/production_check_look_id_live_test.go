@@ -47,8 +47,8 @@
 //     part 6 in both of its orders: the store left as a daemon of the release before this change
 //     leaves it after the way back, written with the daemon stopped, and the daemon booted on it.
 //     What the way back does is the guide's section "Rolling back the release whose look report
-//     gives its look id" (docs/kubernetes.md), and which open looks the boot gives a new look id
-//     and a new task is workflow.Engine.RepairOpenChecks's, with its lookTaskGivesAnotherID. Each
+//     gives its look id" (docs/rollbacks/20261127171352_production_check_look_id.md), and which open looks the boot gives a new look id
+//     and a new task is workflow.Engine.RepairOpenChecks's, with its lookTaskRepairReason. Each
 //     part seeds one look: an open look with no look id (part 1), the last look (part 2), a look
 //     whose tester the operator holds (part 3), a look whose check holds the id made for the
 //     previous look (part 4), a look that ended at the operator's hold (part 5), a look beside a
@@ -171,7 +171,7 @@ const (
 
 // lookIDWait bounds every wait of a step for the daemon to do what it is driven to: a step that
 // never sees it fails there, and the next step still runs, rather than every later step of the run
-// waiting out the test binary's deadline (testwait.Eventually).
+// waiting out the test binary's deadline.
 const lookIDWait = 2 * time.Minute
 
 // lookIDOutboxSweep is how often the fixtures' daemons sweep their outbox lanes
@@ -211,9 +211,9 @@ type lookIDLive struct {
 // TestProductionCheckLookIDLive drives the proof's steps, each on a daemon of its own, in the
 // order of the Verification document. `id hidden` stays last, since it searches every look id the
 // steps before it saw.
+//
+//nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names, which writes the file LEGION_E2E_DAEMON_LOG names, and whose steps watch spans for what must not happen.
 func TestProductionCheckLookIDLive(t *testing.T) {
-	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names, which writes the
-	// file LEGION_E2E_DAEMON_LOG names, and whose steps watch spans for what must not happen.
 	if os.Getenv(liveNATSURLEnv) == "" {
 		t.Skipf("%s is unset, so there is no broker to drive the daemon's intake through; %s starts a nats-server and sets it", liveNATSURLEnv, lookIDScript)
 	}
@@ -432,6 +432,9 @@ func (r *lookIDLive) fixtureOf(where string, rootChecked bool, tune func(*overri
 		}
 	}
 	f.cfg.Projects = map[string]config.Project{f.cfg.Project: {ProductionCheck: claim.RoleTester}}
+	// The agent runs in this process. Exercise the real send timer and observe
+	// three full retry windows without paying the remote worker's network budget.
+	f.cfg.WorkerRPCTimeout = time.Second
 	f.cfg.ProductionCheckBound = 336 * time.Hour
 	// A root's close lingers its tree for the shipped 72 hours, inside which a person's todo
 	// re-admits the root (the package's test configuration lingers none).
@@ -480,7 +483,6 @@ func (f *lookIDFixture) serve(key string, number int, head string) {
 		"number": number, "state": "open", "mergeable": true,
 		"base": map[string]string{"ref": lookIDBranch}, "head": map[string]string{"ref": claim.IssueBranch(key), "sha": head},
 	}
-	f.github.also[path+"/reviews"] = []any{}
 }
 
 // leaveStreamEmpty leaves the run's ENVOY_NOTIFICATIONS stream as the next fixture's proof
@@ -930,26 +932,22 @@ func (f *lookIDFixture) grant(session *liveSession) string {
 // boot relaunched, comes up ready and takes the implementing task the daemon sends it at that
 // ready (liveClaimant.takeTask), as an agent answers each prompt it reads, and in that task's turn
 // completes implementing at lookIDHead, naming a handoff record of its own, which hands the
-// testing phase to the tester; the turn then ends. A send of that task left unanswered would stay
-// in flight while the tester comes up, which holds the tester's testing task (supervise's
-// issueInTurn), and that send's end at its deadline is no turn's end (IssueTurnEnded), while the
-// fake runtime makes no sweep that would send the held task then. The tester registers, takes the
-// testing task and works it. It answers the tester, in the turn of that task.
+// testing phase to the tester; the turn then ends. The tester registers, takes the testing task
+// and works it. It answers the tester, in the turn of that task.
 func (f *lookIDFixture) toTesting() *lookIDAgent {
 	t := f.t
 	t.Helper()
 	imp := f.claimant(claim.RoleImplementer, "ses_implementer")
-	// The tester's pin of a race an earlier form of this fixture lost in 3 of 10 runs: once
-	// the implementer is ready, the daemon sends it its implementing task, and this pause lets that
-	// send start before the turn below, as it can in any run. The fixture must still bring the
-	// tester its testing task. The daemon holds the tester's phase task while the implementer's send
-	// is in flight (supervise's issueInTurn), and the fake runtime runs no sweep to send it later.
+	// The pause pins one order of a race: once the implementer is ready, the daemon sends it its
+	// implementing task, and this pause lets that send start before the turn below, as it can in
+	// any run, so every run walks to testing from that order. No other claim's send or turn holds
+	// the tester's testing task.
 	time.Sleep(time.Second)
 	implementing := imp.takeTask("Phase: implementing")
 	f.r.seen.task(f.where, implementing.Message, f.r.base)
 	status, body := f.d.request(http.MethodPost, "/legion/v1/handoff/complete", api.HandoffCompleteRequest{
 		GrantID: f.grant(imp.liveSession), Summary: "implemented it", Commit: lookIDHead,
-		HandoffID: imp.handoff("implement"), HandoffVersion: 1,
+		Report: imp.report("implement"),
 	}, false)
 	if status != http.StatusOK {
 		t.Fatalf("the implementer's completion = %d %s, want 200", status, body)
@@ -2822,7 +2820,7 @@ func (r *lookIDLive) newRunToTesting(f *lookIDFixture, tester *lookIDAgent, impl
 	f.nextPullRequest(f.key, f.number+1, lookIDHead2)
 	status, body := f.d.request(http.MethodPost, "/legion/v1/handoff/complete", api.HandoffCompleteRequest{
 		GrantID: f.grant(imp.liveSession), Summary: "implemented the next run", Commit: lookIDHead2,
-		HandoffID: imp.handoff("implement"), HandoffVersion: 1,
+		Report: imp.liveSession.report("implement"),
 	}, false)
 	if status != http.StatusOK {
 		f.t.Fatalf("the new run's implementer completion = %d %s, want 200", status, body)
@@ -2943,8 +2941,8 @@ func (f *lookIDFixture) loggedIndex(from int, want func(loggedRecord) bool) int 
 // orders, the older start row after the boot's row, as the check names it, and before it.
 //
 // What the way back does is the guide's section "Rolling back the release whose look report gives
-// its look id" (docs/kubernetes.md), and which open looks the boot gives a new look id and a new
-// task is workflow.Engine.RepairOpenChecks's, with its lookTaskGivesAnotherID. After the way back,
+// its look id" (docs/rollbacks/20261127171352_production_check_look_id.md), and which open looks the boot gives a new look id and a new
+// task is workflow.Engine.RepairOpenChecks's, with its lookTaskRepairReason. After the way back,
 // the seed of parts 1, 2, 3, 5, 6 and 8 leaves the check with no look id (seedOlder says where
 // such a check comes from), so where those parts leave a look open the boot finds it with no look
 // id of its own. Part 7's seed leaves the check with the look id of the check a later merge
@@ -3116,7 +3114,7 @@ func (f *lookIDFixture) seedOlder(seed lookIDSeed) {
 // wayBack runs the way back of this release for the fixture's project with no daemon running, its
 // key in place of <PROJECT>, as an operator runs it: the block that ends the header of this
 // change's migration (migrations.WayBack), whose guide section, "Rolling back the release whose
-// look report gives its look id" (docs/kubernetes.md), says what it does. The base commit has no
+// look report gives its look id" (docs/rollbacks/20261127171352_production_check_look_id.md), says what it does. The base commit has no
 // such migration.
 func (f *lookIDFixture) wayBack() {
 	f.t.Helper()
@@ -3547,7 +3545,7 @@ func (r *lookIDLive) upgradeRolledBackLook() {
 // then, and the tester does not answer it; with the daemon stopped the way back runs and keeps
 // look 1's id (seedOlder, wayBackKept), and the seed keeps that id (keepsID) and writes the
 // claim's delivery as the release before writes it, with no look id. The boot gives look 1 a new
-// look id and a new start (lookTaskGivesAnotherID, whose reason its log line gives), and the
+// look id and a new start (lookTaskRepairReason, whose reason its log line gives), and the
 // look's task with the new id reaches the tester relaunched on this change's contract; from its
 // turn a pass with the kept id is answered 409 CHECK_LOOK_NOT_OPEN and records nothing, and a
 // pending with the new id is answered 200 and recorded against look 1.

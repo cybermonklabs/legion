@@ -2,73 +2,119 @@ package programfile_test
 
 import (
 	"errors"
-	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/programfile"
-	"github.com/sjawhar/envoy/testexec"
 )
 
-// A program Write writes runs at once however many goroutines of the process fork beside it: this
-// test writes programs one at a time and runs each as soon as it is written, beside
-// testexec.RunsBeside's forks. A write by os.WriteFile there met ETXTBSY in 99 runs of 2,000 on a
-// dev box with eight CPUs, so the 400 runs here would meet it about 20 times without Write. Once
-// internal/daemon's tests ran beside each other, a gate test whose fake command os.WriteFile wrote
-// failed so under load (TestTheSessionStorageProbeClassifiesWhatOhMyPiSaid/refuses, one run in
-// 660).
-//
-// Not parallel: its forks are the condition it measures.
+//nolint:paralleltest // The test observes the process-wide fork lock.
 func TestAProgramWrittenWhileTheProcessForksRuns(t *testing.T) {
-	dir := t.TempDir()
-	testexec.RunsBeside(t, 400, func(i int) error {
-		path := filepath.Join(dir, fmt.Sprintf("program-%d", i))
-		if err := programfile.Write(path, os.O_EXCL, 0o755, strings.NewReader("#!/bin/sh\nexit 0\n")); err != nil {
-			return fmt.Errorf("write the program: %w", err)
-		}
-		if err := exec.Command(path).Run(); err != nil {
-			return fmt.Errorf("run the program: %w", err)
-		}
-		return nil
+	t.Run("guarded writer", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "program")
+		writeBesideFork(t, path, "#!/bin/sh\nprintf 'ran\\n'\n", true, func(content io.Reader) error {
+			return programfile.Write(path, os.O_EXCL, 0o755, content)
+		})
+	})
+	t.Run("unlocked writer control", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "program")
+		writeBesideFork(t, path, "#!/bin/sh\nprintf 'ran\\n'\n", false, func(content io.Reader) error {
+			file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o755)
+			if err != nil {
+				return err
+			}
+			_, err = io.Copy(file, content)
+			return errors.Join(err, file.Close())
+		})
 	})
 }
 
-// A program Append adds to runs at once in the same way: each run writes a program's first line
-// with Write, which holds the lock, adds its other five one Append each and runs it, so the only
-// spans a fork beside it could meet the program open for writing in are Append's. One Append a
-// run met 1 to 3 refusals in 400 runs, and none in one of five, with Append's lock taken out; five
-// give a fork five spans a run.
-//
-// Not parallel: its forks are the condition it measures.
+//nolint:paralleltest // The test observes the process-wide fork lock.
 func TestAProgramAppendedToWhileTheProcessForksRuns(t *testing.T) {
-	dir := t.TempDir()
-	testexec.RunsBeside(t, 400, func(i int) error {
-		path := filepath.Join(dir, fmt.Sprintf("program-%d", i))
-		if err := programfile.Write(path, os.O_EXCL, 0o755, strings.NewReader("#!/bin/sh\n")); err != nil {
-			return fmt.Errorf("write the program: %w", err)
-		}
-		for _, line := range []string{":\n", ":\n", ":\n", ":\n", "exit 0\n"} {
-			if err := programfile.Append(path, strings.NewReader(line)); err != nil {
-				return fmt.Errorf("append to the program: %w", err)
-			}
-		}
-		if err := exec.Command(path).Run(); err != nil {
-			return fmt.Errorf("run the program: %w", err)
-		}
-		return nil
+	path := filepath.Join(t.TempDir(), "program")
+	if err := programfile.Write(path, os.O_EXCL, 0o755, strings.NewReader("#!/bin/sh\n")); err != nil {
+		t.Fatal(err)
+	}
+	writeBesideFork(t, path, "printf 'ran\\n'\n", true, func(content io.Reader) error {
+		return programfile.Append(path, content)
 	})
+}
+
+type pausedReader struct {
+	io.Reader
+	beforeRead func()
+}
+
+func (r pausedReader) Read(p []byte) (int, error) {
+	r.beforeRead()
+	return r.Reader.Read(p)
+}
+
+func writeBesideFork(t *testing.T, path, script string, guarded bool, write func(io.Reader) error) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	opened := make(chan struct{})
+	resume := make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	defer release()
+	written := make(chan error, 1)
+	go func() {
+		written <- write(pausedReader{strings.NewReader(script), sync.OnceFunc(func() {
+			close(opened)
+			<-resume
+		})})
+	}()
+	testwait.Receive(t, "the writer to open the program", opened)
+
+	lockFree := make(chan bool, 1)
+	type result struct {
+		output []byte
+		err    error
+	}
+	ran := make(chan result, 1)
+	go func() {
+		free := syscall.ForkLock.TryLock()
+		if free {
+			syscall.ForkLock.Unlock()
+		}
+		lockFree <- free
+		cmd := exec.CommandContext(ctx, path)
+		if !guarded {
+			cmd = exec.CommandContext(ctx, "/bin/sh", "-c", "printf 'ran\\n'")
+		}
+		out, err := cmd.CombinedOutput()
+		ran <- result{out, err}
+	}()
+	free := testwait.Receive(t, "the exclusive fork-lock attempt", lockFree)
+	if free == guarded {
+		t.Errorf("a fork could take the lock while the file was open: %v; want %v", free, !guarded)
+	}
+	if guarded {
+		release()
+	}
+	run := testwait.Receive(t, "the child to run", ran)
+	if run.err != nil || string(run.output) != "ran\n" {
+		t.Errorf("the child printed %q, %v; want ran", run.output, run.err)
+	}
+	release()
+	if err := testwait.Receive(t, "the writer to close the program", written); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // Write gives the file the mode it names whatever the umask, writes what the reader holds, and
 // opens with the caller's flag: os.O_EXCL refuses a file already there and leaves it as it was,
 // and os.O_TRUNC writes over one.
 //
-// Not parallel: it sets the process's umask.
+//nolint:paralleltest // it sets the process's umask.
 func TestWriteGivesTheModeItNamesAndOpensWithTheFlag(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "program")
@@ -88,8 +134,6 @@ func TestWriteGivesTheModeItNamesAndOpensWithTheFlag(t *testing.T) {
 	if out, err := exec.Command(path).Output(); err != nil || string(out) != "first\n" {
 		t.Errorf("the program printed %q, %v, want first", out, err)
 	}
-	// Under umask 0377, which takes every bit but the owner's read, the mode is still the one named,
-	// as main's private-copy row asked of writeCopyFile, whose writes are now programfile.Write's.
 	masked := filepath.Join(dir, "masked")
 	umask = syscall.Umask(0o377)
 	err = programfile.Write(masked, os.O_EXCL, 0o500, strings.NewReader("#!/bin/sh\n"))

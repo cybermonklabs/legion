@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -75,16 +76,19 @@ const (
 	// it, alone or beside ScopePerson, and only when its person ticked it for that Dispatch sign-in
 	// (ConsentableScopes); the exchange grants it to no other token.
 	ScopeP0 = "p0"
+	// ScopeSettings permits changing Dispatch settings. It is read on a consented token before the
+	// sign-in flow can grant it, so it stays out of ConsentableScopes.
+	ScopeSettings = "settings"
 	// ScopeIssueCreate lets a credential create issues within its existing project access, without
 	// granting person or bypassing the P0 rules. Where DISPATCH_ISSUE_CREATE_SCOPE is on, Dispatch
 	// lets a credential that holds it or ScopePerson create an issue, and holds one that holds it
 	// without ScopePerson and names one project to creating in that project; its grant does not
 	// depend on that setting. A ProjectScopeConsented token holds it when its person approved it
-	// for that Dispatch sign-in (ConsentableScopes). The exchange grants it to one other token, a
-	// project controller's own: the token of an account entry BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS
-	// marks, which names one project and a person and fixes no session, for a trade that does not
-	// ask for ScopeRead. That entry decides it, never the request: the exchange client is not
-	// registered for it, so the library refuses a request that names it invalid_scope.
+	// for that Dispatch sign-in (ConsentableScopes). The exchange grants it to one other token: the
+	// named pod of the configured account (BROKER_EXCHANGE_ISSUE_CREATE_PODS), such as a project's
+	// controller. The pod must prove the key on its live registration and not ask for ScopeRead.
+	// The exchange client is not registered for this scope, so the OAuth library refuses a
+	// request that names it.
 	ScopeIssueCreate = "issue-create"
 	// ScopeLegionStatus is the OAuth scope the exchange grants a Legion daemon's own token: the
 	// token of an account entry that names a project and fixes the session legion-daemon:<that
@@ -98,13 +102,19 @@ const (
 	// issues under and calls the Envoy listener as: legion-daemon:<PROJECT>. The broker marks an
 	// entry that fixes it for its own project as a Legion daemon's own
 	// (exchange.Claims.LegionStatus), and gives a session so named only as the fixed session of an
-	// entry (exchange.DaemonNamed). Dispatch reads it through ciphertoken.LegionDaemonSessionPrefix
-	// and the listener takes a ProjectScopeNamed token of legion-daemon:<P> with the one project P
-	// and ScopeLegionStatus for the Legion daemon of P (cmd/listener's daemonCaller): one spelling
-	// for every end of this module. The daemon's DaemonSession
-	// (packages/daemon/internal/dispatch/client.go), another Go module, writes the name and changes
-	// together with this one.
+	// entry (exchange.DaemonNamed). Dispatch's API reads it through ciphertoken.LegionDaemonSessionPrefix.
+	// The listener takes a ProjectScopeNamed token of legion-daemon:<P> with the one project P
+	// and ScopeLegionStatus for the Legion daemon of P (cmd/listener's daemonCaller).
+	// Dispatch packages that cannot import Cipher read the copy in internal/contracts.
+	// TestTheLegionDaemonSessionPrefixIsCiphers holds both values equal.
+	// The daemon's DaemonSession (packages/daemon/internal/dispatch/client.go), in a separate Go
+	// module, must use the same prefix.
 	LegionDaemonSessionPrefix = "legion-daemon:"
+	// PersonPodSessionPrefix opens every session name the broker gives a person's pod of a role
+	// namespace, pod/<UID> (podperson.SessionName), which only that pod's own enrolment is given:
+	// no request, registration or enrolment may state a name that opens it
+	// (exchange.PersonPodNamed), or a caller who learned a pod's UID could bind its name first.
+	PersonPodSessionPrefix = "pod/"
 	// ExtraCredentialID is the token answer's field naming the launcher credential the login holds;
 	// the login's session carries it under the same key.
 	ExtraCredentialID = "credential_id"
@@ -272,8 +282,8 @@ type AirlockRelease struct {
 	// and each of BROKER_PROXY_RELEASE_ROOTS_FILE. The proxy signs a certificate for each host it
 	// carries a request to.
 	CACertificate string `json:"ca_certificate"`
-	// The password every proxy connection authenticates with: one of this grant's own
-	// placeholders, the first (name, slot) pair in sorted order.
+	// Use this password to authenticate to the proxy, independently of the
+	// placeholders the command presents to the service.
 	ProxyPassword string `json:"proxy_password"`
 	// Each name the airlock holds back, by the name the command knows it as.
 	Names map[string]AirlockName `json:"names"`
@@ -412,17 +422,12 @@ func DeviceScope(raw string) (string, bool) {
 	return words[0], true
 }
 
-// BaseProjectScope is the word whose rules a project-scope word's projects are read under:
-// ProjectScopeNamed for ProjectScopeReadNamed, ProjectScopePerson for ProjectScopeReadPerson and
-// for ProjectScopeConsented, ProjectScopeNone for ProjectScopeReadNone, and any other word as it
-// is. A narrowed token's projects mean what its base word's do, so every reader that checks a
-// token's projects reads this word, and a narrowed trade is checked and answered as the same
-// trade without ScopeRead. A word is narrowed exactly when this answers another word: to
-// reading for the three read words, and to the scopes its person approved for
-// ProjectScopeConsented, which still writes.
+// BaseProjectScope keeps project visibility independent of a token's operation limits:
+// delegated and read-named use named visibility, consented and read-person use person visibility,
+// and read-none uses none. Callers must retain the original token shape to restrict its writes.
 func BaseProjectScope(word string) string {
 	switch word {
-	case ProjectScopeReadNamed:
+	case ProjectScopeReadNamed, ProjectScopeDelegated:
 		return ProjectScopeNamed
 	case ProjectScopeReadPerson, ProjectScopeConsented:
 		return ProjectScopePerson
@@ -531,10 +536,10 @@ type Run struct {
 // ParseCIRun reads run whole, or refuses it naming the claim of the run's GitHub token whose
 // field is not in its form, as "<claim> claim is not <form>": the repository, the ref, the event
 // and the runner environment set; the job_workflow_ref one JobWorkflowPath reads under the
-// repository; the commit and the commit of the job's workflow file each 40 lowercase hex digits;
-// and the run, the attempt and the check run each a positive decimal number that a signed 64-bit
-// integer holds, written as GitHub writes them: no sign and no leading zero, so one number has one
-// spelling.
+// repository; the commit and the commit of the job's workflow file each a whole commit id
+// (commitid.Valid); and the run, the attempt and the check run each a positive decimal number
+// that a signed 64-bit integer holds, written as GitHub writes them: no sign and no leading zero,
+// so one number has one spelling.
 func ParseCIRun(run CIRun) (Run, error) {
 	for _, field := range []struct{ claim, value string }{
 		{"repository", run.Repository}, {"ref", run.Ref}, {"event_name", run.EventName},
@@ -549,8 +554,8 @@ func ParseCIRun(run CIRun) (Run, error) {
 		return Run{}, fmt.Errorf("job_workflow_ref claim %s is not %s/<path>@refs/heads/<branch>: its repository, the path of the workflow file the job is written in and the branch it is taken at", run.WorkflowRef, run.Repository)
 	}
 	for _, field := range []struct{ claim, value string }{{"sha", run.SHA}, {"job_workflow_sha", run.JobWorkflowSHA}} {
-		if !isCommit(field.value) {
-			return Run{}, fmt.Errorf("%s claim is not 40 lowercase hex digits", field.claim)
+		if !commitid.Valid(field.value) {
+			return Run{}, fmt.Errorf("%s claim is not %s", field.claim, commitid.Words)
 		}
 	}
 	read := Run{
@@ -571,19 +576,6 @@ func ParseCIRun(run CIRun) (Run, error) {
 		*field.into = number
 	}
 	return read, nil
-}
-
-// isCommit reports whether text is a commit as a run names it: 40 lowercase hex digits.
-func isCommit(text string) bool {
-	if len(text) != 40 {
-		return false
-	}
-	for i := range len(text) {
-		if c := text[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
 }
 
 // positiveDecimal is text read as a positive decimal number with no sign and no leading zero,
@@ -745,10 +737,18 @@ type Introspection struct {
 	// Active is whether the token is live: one of the broker's access tokens, not revoked, not
 	// expired. Everything else is set only when it is.
 	Active bool `json:"active"`
+	// Subject is RFC 7662's sub, set only for a delegated token: the registered session the token
+	// writes as. An older broker's answer omits it, and a verifier then refuses the delegation.
+	Subject string `json:"sub,omitempty"`
+	// Act is RFC 8693's actor of a delegated token: the Legion daemon session acting for Subject.
+	// It is absent from every other answer, an older broker's included.
+	Act *Actor `json:"act,omitempty"`
 	// Session is the session the token's writes are recorded as.
 	Session string `json:"session,omitempty"`
 	// Person is the person the session acts for.
 	Person string `json:"person,omitempty"`
+	// PersonPod marks a token exchanged from a person's pod.
+	PersonPod bool `json:"person_pod,omitempty"`
 	// Service is the service a token that names no person was minted for: the fleet its machine
 	// belongs to, as BROKER_VM_SERVICES names it, the service a read entry names
 	// (BROKER_EXCHANGE_READ_ACCOUNTS), the account of a BROKER_EXCHANGE_ACCOUNTS entry naming no
@@ -786,11 +786,13 @@ type Introspection struct {
 	// again, or until a refresh confirms them with Google: Google refused their Dispatch sign-in,
 	// or no refresh has confirmed them for 24 hours. The broker's introspection writes it, from
 	// its hold gate (internal/cipher/hold), for an active token naming a person, as `person` or,
-	// for a machine login's own token, as its operator. The Envoy listener reads it
+	// for a machine login's own token, as its operator, and for a machine's token traded under a
+	// person's session name with the key of that person's enrollment, which names no person, for
+	// that person. The Envoy listener reads it
 	// (ciphertoken.Caller.Held) after its own checks and refuses the token 401 MEMBERSHIP_HELD;
 	// Dispatch will refuse it the same way once it reads it, and does not yet.
 	// A held token is still active: a hold revokes nothing, and the token works again once the
-	// hold ends. It is false for a token naming no person.
+	// hold ends. It is false for every other token naming no person.
 	Held bool `json:"held,omitempty"`
 	// NotHeldUntil is when the broker's answer that the person this token names is not held stops
 	// being good, in seconds since the epoch, rounded down: the deadline an IAP deployment's
@@ -812,13 +814,9 @@ type Introspection struct {
 	// 0, and absent, for a token naming no person and for one minted before the broker recorded
 	// it.
 	CredentialCreatedAt int64 `json:"credential_created_at,omitempty"`
-	// ProjectScope is what Projects means: ProjectScopeNamed, ProjectScopePerson,
-	// ProjectScopeNone, ProjectScopeResults or ProjectScopePublic, or one of named, person or
-	// none narrowed to reading (ProjectScopeReadNamed, ProjectScopeReadPerson,
-	// ProjectScopeReadNone), whose Projects mean what its base word's do. A job's token carries
-	// ProjectScopeNamed or ProjectScopePublic beside its Service and no Person; a results token
-	// carries ProjectScopeResults. A machine login's own token, which no exchange decided for,
-	// carries neither this nor Projects.
+	// ProjectScope is what Projects means: a ProjectScope word, read under BaseProjectScope for
+	// visibility while its original word retains the token's operation limits. A machine login's
+	// own token, which no exchange decided for, carries neither this nor Projects.
 	ProjectScope string `json:"project_scope,omitempty"`
 	// Projects is the token's list of projects: for a ProjectScopeNamed token, the entry's one
 	// project, or none for an account entry that names a person and no project or for one that
@@ -828,17 +826,16 @@ type Introspection struct {
 	// projects its trade asked for, each one its person could see then, and none for a token that
 	// names a service; for a ProjectScopePublic token, the 0 to MaxProjects private projects its
 	// job entry lists, the whole list whatever the trade named; for a ProjectScopeResults token,
-	// the one project whose results it may write; for a ProjectScopeNone token, none. Sorted,
-	// each once; absent for none.
+	// the one project whose results it may write; for a ProjectScopeDelegated token, the acting
+	// daemon's one project; for a ProjectScopeNone token, none. Sorted, each once; absent for none.
 	Projects []string `json:"projects,omitempty"`
 	// Scope is the OAuth scope the token was granted, space-separated as RFC 7662 spells it. An
 	// exchanged token holds ScopeRead when a read entry minted it or its trade asked for it, and
 	// then ScopePerson beside it ("read person") for a ProjectScopeReadPerson token that names
 	// its person; ScopeResults when a result entry minted it; ScopeLegionStatus when a Legion
 	// daemon's own entry minted it and its trade did not ask for ScopeRead; ScopeIssueCreate when
-	// an account entry BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS marks minted it, a project
-	// controller's own, and its trade did not ask for ScopeRead. A
-	// ProjectScopeConsented token holds the ConsentableScopes its person approved, sorted, none or
+	// the configured pod proved the key on its live registration and did not ask for ScopeRead.
+	// A ProjectScopeConsented token holds the ConsentableScopes its person approved, sorted, none or
 	// more. The token the broker mints for a person's approve grant holds ScopeApprove alone.
 	// A confirmed box sign-in's ordinary exchange holds "person approve".
 	// Every other exchanged token holds no scope, and a machine login's own token holds Scope.

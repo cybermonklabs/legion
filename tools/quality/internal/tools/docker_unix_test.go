@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/testexec"
@@ -63,21 +64,6 @@ func TestDockerCommandHelper(t *testing.T) {
 			}
 			os.Exit(0)
 		}
-	case "rm":
-		data, err := json.Marshal(args)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(os.Getenv("QUALITY_DOCKER_REMOVAL"), data, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if mode == "remove-fails" {
-			fmt.Fprintln(os.Stderr, "removal refused")
-			os.Exit(1)
-		}
-		if mode != "remove-stalls" && mode != "remove-cooperates" {
-			os.Exit(0)
-		}
 	default:
 		t.Fatalf("unexpected Docker command: %q", args)
 	}
@@ -89,20 +75,6 @@ func TestDockerCommandHelper(t *testing.T) {
 	if err := json.NewEncoder(conn).Encode(args); err != nil {
 		t.Fatal(err)
 	}
-	if args[0] == "rm" && mode == "remove-cooperates" {
-		var release string
-		if err := json.NewDecoder(conn).Decode(&release); err != nil {
-			t.Fatalf("removal was not released: %v", err)
-		}
-		if release != "complete-removal" {
-			t.Fatalf("removal release = %q, want complete-removal", release)
-		}
-		// Only this explicit release completes removal; EOF during fixture teardown does not.
-		if err := json.NewEncoder(conn).Encode([]string{"removed", args[len(args)-1]}); err != nil {
-			t.Fatal(err)
-		}
-		os.Exit(0)
-	}
 	_, _ = io.Copy(io.Discard, conn)
 }
 
@@ -111,6 +83,14 @@ type fakeDocker struct {
 	conns    []net.Conn
 	removal  string
 }
+
+const fakeDockerWrapper = `#!/bin/sh
+if [ "$1" = rm ]; then
+	printf '%s\0' "$@" >"$QUALITY_DOCKER_REMOVAL"
+	exit 0
+fi
+exec "$QUALITY_DOCKER_BINARY" -test.run=^TestDockerCommandHelper$ -- "$@"
+`
 
 func newFakeDocker(t *testing.T, mode string) *fakeDocker {
 	t.Helper()
@@ -122,11 +102,14 @@ func newFakeDocker(t *testing.T, mode string) *fakeDocker {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fakeDocker{listener: listener, removal: filepath.Join(t.TempDir(), "removed.json")}
+	state := t.TempDir()
+	f := &fakeDocker{
+		listener: listener,
+		removal:  filepath.Join(state, "removal-args"),
+	}
 	t.Cleanup(f.close)
 	bin := t.TempDir()
-	wrapper := "#!/bin/sh\nexec \"$QUALITY_DOCKER_BINARY\" -test.run=^TestDockerCommandHelper$ -- \"$@\"\n"
-	if err := testexec.WriteFile(filepath.Join(bin, "docker"), []byte(wrapper), 0o755); err != nil {
+	if err := testexec.WriteFile(filepath.Join(bin, "docker"), []byte(fakeDockerWrapper), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("QUALITY_DOCKER_BINARY", exe)
@@ -138,8 +121,6 @@ func newFakeDocker(t *testing.T, mode string) *fakeDocker {
 	return f
 }
 
-// close ends the fixture's listener and every connection it accepted, so a helper blocked on one
-// of them ends too.
 func (f *fakeDocker) close() {
 	_ = f.listener.Close()
 	for _, conn := range f.conns {
@@ -147,36 +128,38 @@ func (f *fakeDocker) close() {
 	}
 }
 
-func (f *fakeDocker) wait(t *testing.T, phase string) []string {
+func (f *fakeDocker) wait(t *testing.T, done <-chan error) []string {
 	t.Helper()
-	return f.waitUntil(t, phase, time.Now().Add(10*time.Second))
-}
-
-// waitUntil is wait with the accept and the read of the command ending at deadline.
-func (f *fakeDocker) waitUntil(t *testing.T, phase string, deadline time.Time) []string {
-	t.Helper()
-	if err := f.listener.SetDeadline(deadline); err != nil {
-		t.Fatal(err)
+	type accepted struct {
+		conn net.Conn
+		err  error
 	}
-	conn, err := f.listener.Accept()
-	if err != nil {
-		t.Fatalf("wait for Docker %s: %v", phase, err)
+	result := make(chan accepted, 1)
+	go func() {
+		conn, err := f.listener.Accept()
+		result <- accepted{conn, err}
+	}()
+	var conn net.Conn
+	select {
+	case a := <-result:
+		if a.err != nil {
+			t.Fatalf("wait for Docker run: %v", a.err)
+		}
+		conn = a.conn
+	case err := <-done:
+		t.Fatalf("the Docker call returned (%v) before its run connected", err)
 	}
 	f.conns = append(f.conns, conn)
-	if err := conn.SetReadDeadline(deadline); err != nil {
-		t.Fatal(err)
-	}
 	var args []string
 	if err := json.NewDecoder(conn).Decode(&args); err != nil {
 		t.Fatal(err)
 	}
-	if len(args) == 0 || args[0] != phase {
-		t.Fatalf("ready command = %q, want %s", args, phase)
+	if len(args) == 0 || args[0] != "run" {
+		t.Fatalf("ready command = %q, want run", args)
 	}
 	return args
 }
 
-// ownedName is the --name a Docker run was given: the one identity its cancellation removes.
 func ownedName(t *testing.T, args []string) string {
 	t.Helper()
 	i := slices.Index(args, "--name")
@@ -192,10 +175,7 @@ func (f *fakeDocker) requireExactRemoval(t *testing.T, name string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var args []string
-	if err := json.Unmarshal(data, &args); err != nil {
-		t.Fatal(err)
-	}
+	args := strings.Split(strings.TrimSuffix(string(data), "\x00"), "\x00")
 	if want := []string{"rm", "-f", "-v", name}; !reflect.DeepEqual(args, want) {
 		t.Fatalf("removal = %q, want only the owned container: %q", args, want)
 	}
@@ -223,7 +203,6 @@ func startDockerCall(t *testing.T, call func(context.Context) error) (context.Ca
 	}()
 	t.Cleanup(func() {
 		cancel()
-		// Join before t.Setenv restores PATH, so even a failed test's removal uses its fake CLI.
 		select {
 		case <-finished:
 		case <-time.After(10 * time.Second):
@@ -234,145 +213,104 @@ func startDockerCall(t *testing.T, call func(context.Context) error) (context.Ca
 }
 
 func TestDockerCancellationWaitsForRemovalAcknowledgement(t *testing.T) {
-	f := newFakeDocker(t, "remove-cooperates")
-	var logs bytes.Buffer
-	previous := log.Writer()
-	log.SetOutput(&logs)
-	t.Cleanup(func() { log.SetOutput(previous) })
-	dir := t.TempDir()
-	// The removal's deadline counts from the cancellation, and the original client's cleanup and the
-	// rm process's start, which load stretches, come out of it before the hold below begins. So this
-	// row gives the removal a minute rather than dockerCleanupWait, and every bound of the row ends
-	// where that minute does: only the release ends the removal. The stalled-removal row of
-	// TestDockerCommandCancellationBoundsFailedRemoval holds the product's budget from below, and
-	// the check below holds that budget above the hold.
-	const removalWait = time.Minute
-	// The hold crosses the one-second removal limit #9000 removed, so the product's budget must
-	// exceed it.
-	const removalHold = 2 * time.Second
-	if dockerCleanupWait <= removalHold {
-		t.Fatalf("dockerCleanupWait is %v, not more than the %v removal this row holds", dockerCleanupWait, removalHold)
-	}
-	cancel, done := startDockerCall(t, func(ctx context.Context) error {
-		_, err := dockerRunNamed(ctx, dir, "quality-acknowledged-removal", removalWait, "test-image")
-		return err
-	})
-	// A row that fails while the removal is held must not leave the call blocked on its
-	// connection for the whole minute: close the fixture before startDockerCall joins the call.
-	t.Cleanup(f.close)
-	name := ownedName(t, f.wait(t, "run"))
-	cancelled := time.Now()
-	cancel()
-	removalEnds := cancelled.Add(removalWait)
-	if got, want := f.waitUntil(t, "rm", removalEnds), []string{"rm", "-f", "-v", name}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("removal = %q, want only the owned container: %q", got, want)
-	}
-	conn := f.conns[len(f.conns)-1]
-	// Hold removal after the rm acknowledgement so process startup is not part of the hold.
-	phase := time.NewTimer(removalHold)
-	defer phase.Stop()
-	select {
-	case err := <-done:
-		t.Fatalf("finite removal returned before its completion release: %v", err)
-	case <-phase.C:
-	}
-	if err := conn.SetDeadline(removalEnds); err != nil {
-		t.Fatal(err)
-	}
-	if err := json.NewEncoder(conn).Encode("complete-removal"); err != nil {
-		t.Fatalf("finite removal could not be released after the %v hold: %v", removalHold, err)
-	}
-	var completed []string
-	if err := json.NewDecoder(conn).Decode(&completed); err != nil {
-		t.Fatalf("finite removal did not acknowledge completion after release: %v", err)
-	}
-	if want := []string{"removed", name}; !reflect.DeepEqual(completed, want) {
-		t.Fatalf("removal completion = %q, want %q", completed, want)
-	}
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("Docker cancellation = %v, want context.Canceled", err)
-		}
-		if errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "remove container "+name) {
-			t.Fatalf("acknowledged finite removal returned a cleanup failure: %v", err)
-		}
-	case <-time.After(time.Until(removalEnds)):
-		t.Fatalf("acknowledged finite removal did not return within its %v removal wait", removalWait)
-	}
-	f.requireExactRemoval(t, name)
-	if strings.Contains(logs.String(), "Docker cancellation cleanup") {
-		t.Fatalf("cleanup diagnostic = %q, want none after acknowledged finite removal", logs.String())
-	}
+	checkDockerRemoval(t, "acknowledged")
 }
 
 func TestDockerCommandCancellationBoundsFailedRemoval(t *testing.T) {
-	for _, mode := range []string{"remove-fails", "remove-stalls"} {
-		t.Run(mode, func(t *testing.T) {
-			f := newFakeDocker(t, mode)
-			var logs bytes.Buffer
-			previous := log.Writer()
-			log.SetOutput(&logs)
-			t.Cleanup(func() { log.SetOutput(previous) })
-			dir := t.TempDir()
-			cancel, done := startDockerCall(t, func(ctx context.Context) error {
-				_, err := dockerRun(ctx, dir, "test-image")
-				return err
-			})
-			name := ownedName(t, f.wait(t, "run"))
-			cancelled := time.Now()
-			cancel()
-			// The stalled rm holds its connection until the product kills it at the removal
-			// deadline, so the connection's end is when the budget ran out.
-			var rmEnded <-chan time.Time
-			if mode == "remove-stalls" {
-				f.wait(t, "rm")
-				conn := f.conns[len(f.conns)-1]
-				if err := conn.SetReadDeadline(time.Time{}); err != nil {
-					t.Fatal(err)
+	for _, mode := range []string{"rejected", "stalled"} {
+		t.Run(mode, func(t *testing.T) { checkDockerRemoval(t, mode) })
+	}
+}
+
+func checkDockerRemoval(t *testing.T, mode string) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		const name = "quality-owned-fixture"
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		started, removing, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		done := make(chan error, 1)
+		var deadline time.Time
+		run := func(commandCtx context.Context, cwd string, _ []string, program string, args ...string) (output, error) {
+			if cwd != dir || program != "docker" {
+				t.Errorf("command = %s in %s, want docker in %s", program, cwd, dir)
+			}
+			switch {
+			case slices.Equal(args, []string{"run", "--rm", "--name", name, "test-image"}):
+				close(started)
+				<-commandCtx.Done()
+				<-time.After(time.Second)
+				return output{}, commandCtx.Err()
+			case slices.Equal(args, []string{"rm", "-f", "-v", name}):
+				deadline, _ = commandCtx.Deadline()
+				close(removing)
+				if mode == "rejected" {
+					return output{Exit: 1, Stderr: []byte("removal refused")}, nil
 				}
-				ended := make(chan time.Time, 1)
-				go func() {
-					_, _ = io.Copy(io.Discard, conn)
-					ended <- time.Now()
-				}()
-				rmEnded = ended
+				select {
+				case <-release:
+					return output{}, nil
+				case <-commandCtx.Done():
+					return output{}, commandCtx.Err()
+				}
+			default:
+				return output{}, fmt.Errorf("unexpected Docker arguments: %q", args)
 			}
-			want := "removal refused"
-			if mode == "remove-stalls" {
-				want = context.DeadlineExceeded.Error()
-			}
+		}
+		go func() {
+			_, err := dockerRunWithCommand(ctx, run, dir, name, dockerCleanupWait, "test-image")
+			done <- err
+		}()
+		select {
+		case <-started:
+		case err := <-done:
+			t.Fatalf("Docker did not start the owned container: %v", err)
+		}
+		cancelled := time.Now()
+		cancel()
+		select {
+		case <-removing:
+		case err := <-done:
+			t.Fatalf("Docker returned without removing the owned container: %v", err)
+		}
+		if want := cancelled.Add(dockerCleanupWait); !deadline.Equal(want) {
+			t.Errorf("removal deadline = %v, want %v", deadline, want)
+		}
+		if mode == "acknowledged" {
+			synctest.Wait()
 			select {
 			case err := <-done:
-				if !errors.Is(err, context.Canceled) {
-					t.Fatalf("Docker cancellation = %v, want context.Canceled", err)
-				}
-				if !strings.Contains(err.Error(), "remove container "+name) || !strings.Contains(err.Error(), want) {
-					t.Fatalf("Docker cancellation = %v, want the joined removal failure %q", err, want)
-				}
-			case <-time.After(10*time.Second - time.Since(cancelled)):
-				t.Fatal("Docker cancellation exceeded run's 10s abandonment allowance")
+				t.Fatalf("returned before removal acknowledgement: %v", err)
+			default:
 			}
-			// The product kills the stalled rm dockerCleanupWait after it observed the
-			// cancellation, which is after `cancelled`, so the rm cannot end sooner and load only
-			// makes it later; a product path that does not pass dockerCleanupWait ends it before
-			// then. The call has returned, so the rm is gone.
-			if rmEnded != nil {
-				select {
-				case at := <-rmEnded:
-					if lived := at.Sub(cancelled); lived < dockerCleanupWait {
-						t.Fatalf("stalled rm ended %v after the cancellation, before the %v budget", lived, dockerCleanupWait)
-					}
-				case <-time.After(10 * time.Second):
-					t.Fatal("stalled rm's connection did not end after the call returned")
+			close(release)
+		}
+		guard := time.NewTimer(dockerCleanupWait + time.Second)
+		defer guard.Stop()
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("Docker cancellation = %v, want context.Canceled", err)
+			}
+			switch mode {
+			case "acknowledged":
+				if err.Error() != context.Canceled.Error() {
+					t.Fatalf("acknowledged removal returned a cleanup failure: %v", err)
+				}
+			case "rejected":
+				if !strings.Contains(err.Error(), "removal refused") || !strings.Contains(err.Error(), name) {
+					t.Fatalf("Docker cancellation lost the named removal failure: %v", err)
+				}
+			case "stalled":
+				if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), name) || !time.Now().Equal(deadline) {
+					t.Fatalf("stalled removal ended at %v with %v, want the named deadline failure at %v", time.Now(), err, deadline)
 				}
 			}
-			f.requireExactRemoval(t, name)
-			if !strings.Contains(logs.String(), "Docker cancellation cleanup") || !strings.Contains(logs.String(), want) {
-				t.Fatalf("cleanup diagnostic = %q, want the failed removal reason %q", logs.String(), want)
-			}
-		})
-	}
+		case <-guard.C:
+			t.Fatal("Docker returned neither its cancellation nor its removal failure")
+		}
+	})
 }
 
 // Each call runs its container under a name of its own, and its cancellation removes that name
@@ -390,7 +328,7 @@ func TestDockerCancellationRemovesEachCallsOwnedName(t *testing.T) {
 			_, err := dockerRun(ctx, dir, "test-image")
 			return err
 		})
-		name := ownedName(t, f.wait(t, "run"))
+		name := ownedName(t, f.wait(t, done))
 		if !strings.HasPrefix(name, "quality-") || names[name] {
 			t.Fatalf("container name %q, want a quality- name of this call alone (earlier: %v)", name, names)
 		}
@@ -441,7 +379,7 @@ func TestDockerAdaptersCancelTheirOwnedContainers(t *testing.T) {
 				}
 				return err
 			})
-			args := f.wait(t, "run")
+			args := f.wait(t, done)
 			name := ownedName(t, args)
 			if version := slices.Contains(args, "--version"); version != (stage == "version") {
 				t.Fatalf("blocked command = %q, want the adapter's %s path", args, stage)

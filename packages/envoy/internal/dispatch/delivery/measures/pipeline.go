@@ -13,23 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
-// The Pipeline page's numbers (LEGION-567 slice 3): how long PR checks, the deploy workflow's
-// staging end-to-end gate and its staging and production deploys take, and how often each ends in
-// success, per UTC day over the last seven days, beside the merge-to-production and
-// open-to-merge lead times per merge day. Ported from the prototype's
-// collector/src/collector/pipeline.py (the run and job timings) and web/src/lib/pipeline.ts (the
-// lead times), formula by formula. Every timing buckets by the UTC day its run started (a job by
-// its run's start). Only results that ended in success or failure are timed; a cancelled one is
-// counted beside them, and anything else (skipped, still running) is not counted at all.
-//
-// Each card is a day builder and a fold (parts.go): PRChecks, DeployJobs and LeadTimes put their
-// rows on the shown UTC days, build each day's parts (PRChecksDay, DeployJobsDay and the lead-time
-// builders of measures.go), and fold each day's parts alone and the shown days' together
-// (FoldTiming, FoldSlowestJobs, FoldLeadTime), the folds a later slice of
-// cybermonklabs/legion#3976 reads the stored parts of the CI and delivery evals with. The
-// failing-jobs table is no day part: FailingJobs reads the run jobs of the FailingWindow before
-// the end its caller names.
-
 // ShownDayCount is how many UTC days the Pipeline page shows, ending today (pipeline.py:19).
 const ShownDayCount = 7
 
@@ -78,23 +61,22 @@ func OutcomeOf[C ~string](conclusion *C) (Outcome, bool) {
 	}
 }
 
-// timed is an outcome the Pipeline times: success or failure.
 func (o Outcome) timed() bool { return o == OutcomeSuccess || o == OutcomeFailure }
 
 // Cell is one day's, or the shown days', results of one stage.
 type Cell struct {
-	N             int      `json:"n"`              // timed results (success or failure)
-	MedianMinutes *float64 `json:"median_minutes"` // one decimal, as the prototype rounds
+	N             int      `json:"n"`
+	MedianMinutes *float64 `json:"median_minutes"`
 	P90Minutes    *float64 `json:"p90_minutes"`
 	Success       int      `json:"success"`
 	Failure       int      `json:"failure"`
 	Cancelled     int      `json:"cancelled"`
-	SuccessRate   *float64 `json:"success_rate"` // success/(success+failure), four decimals, nil when both are 0
+	SuccessRate   *float64 `json:"success_rate"`
 }
 
 // Day is one shown UTC day's Cell; Partial is today's.
 type Day struct {
-	Day     string `json:"day"` // YYYY-MM-DD, UTC
+	Day     string `json:"day"`
 	Partial bool   `json:"partial"`
 	Cell
 }
@@ -105,7 +87,6 @@ type Timing struct {
 	Total Cell  `json:"total"`
 }
 
-// sample is one result of one stage: its outcome, and its minutes when timed (nil otherwise).
 type sample struct {
 	outcome Outcome
 	minutes *float64
@@ -171,10 +152,6 @@ func WindowStart(now time.Time) time.Time {
 	return Midnight(now).AddDate(0, 0, -(ShownDayCount - 1))
 }
 
-// roundTo is Python's round(x, places), which the prototype's collector applies: it rounds the
-// decimal value x holds, half to even, as strconv's 'f' formatting does. A float multiply would
-// not (189 s is 3.15 minutes, 3.149999… as a float, which Python rounds to 3.1 and
-// math.RoundToEven(x*10)/10 to 3.2).
 func roundTo(x float64, places int) float64 {
 	rounded, err := strconv.ParseFloat(strconv.FormatFloat(x, 'f', places, 64), 64)
 	if err != nil {
@@ -183,8 +160,6 @@ func roundTo(x float64, places int) float64 {
 	return rounded
 }
 
-// timingPart is a timing series' part of one day, from its results that day: the minutes of the
-// timed ones (success or failure, with a known duration), and how many ended in each outcome.
 func timingPart(day time.Time, series string, samples []sample) DayPart {
 	var minutes []float64
 	counts := map[string]float64{CountSuccess: 0, CountFailure: 0, CountCancelled: 0}
@@ -204,8 +179,6 @@ func timingPart(day time.Time, series string, samples []sample) DayPart {
 	return SamplesPart(day, series, minutes, counts)
 }
 
-// cellOf is series' parts folded into one Cell (pipeline.py:80-92): the median and p90 of the
-// merge of their minutes to one decimal, each outcome summed, and the success rate to four.
 func cellOf(parts []DayPart, series string) Cell {
 	sorted := MergedSamples(parts, series)
 	counts := FoldSeries(parts, series).Counts
@@ -232,8 +205,6 @@ func FoldTiming(parts []DayPart) Cell {
 	return cellOf(parts, SeriesMinutes)
 }
 
-// timingByDay is parts on each shown day folded alone by fold, and the shown days' parts folded
-// together (pipeline.py:95-106), by foldShownDays.
 func timingByDay(parts []DayPart, days []string, fold func([]DayPart) Cell) Timing {
 	perDay, total := foldShownDays(parts, days, fold, func(day string, partial bool, cell Cell) Day {
 		return Day{Day: day, Partial: partial, Cell: cell}
@@ -241,9 +212,6 @@ func timingByDay(parts []DayPart, days []string, fold func([]DayPart) Cell) Timi
 	return Timing{Days: perDay, Total: total}
 }
 
-// foldShownDays is parts on each shown day folded alone by fold, each as dayOf states it, and the
-// shown days' parts folded together: a part of a day not shown is dropped, and the last day is
-// partial.
 func foldShownDays[C, D any](parts []DayPart, days []string, fold func([]DayPart) C, dayOf func(day string, partial bool, cell C) D) ([]D, C) {
 	byDay := partsByDay(parts)
 	perDay := make([]D, len(days))
@@ -255,8 +223,6 @@ func foldShownDays[C, D any](parts []DayPart, days []string, fold func([]DayPart
 	return perDay, fold(shown)
 }
 
-// onShownDays is each shown day's UTC midnight and the rows whose time is on it, oldest first; a
-// row on no shown day is in none, since the Pipeline counts only the days it shows.
 func onShownDays[T any](rows []T, timeOf func(T) time.Time, days []string) ([]time.Time, [][]T) {
 	midnights := make([]time.Time, len(days))
 	index := make(map[string]int, len(days))
@@ -276,12 +242,10 @@ func onShownDays[T any](rows []T, timeOf func(T) time.Time, days []string) ([]ti
 	return midnights, byDay
 }
 
-// utcDay is t's UTC day, YYYY-MM-DD.
 func utcDay(t time.Time) string {
 	return t.UTC().Format(time.DateOnly)
 }
 
-// elapsedMinutes is end - start in minutes, or nil when either is unknown.
 func elapsedMinutes(start, end *time.Time) *float64 {
 	if start == nil || end == nil {
 		return nil
@@ -333,8 +297,6 @@ func PRChecksDay(day time.Time, runs []delivery.DeliveryRun, jobsByRun map[int64
 	return parts
 }
 
-// jobTimings is each PR-checks job's timing by name over the shown days: each job series of
-// pr-ci's parts, folded per day and over the shown days.
 func jobTimings(parts []DayPart, days []string) map[string]Timing {
 	bySeries := map[string][]DayPart{}
 	for _, part := range parts {
@@ -357,14 +319,11 @@ func jobTimings(parts []DayPart, days []string) map[string]Timing {
 func FoldSlowestJobs(parts []DayPart, days []string, minResults int) []JobTiming {
 	slowest := []JobTiming{}
 	for name, timing := range jobTimings(parts, days) {
-		// N counts the timed results, so a job with none, which a minResults of 0 would keep, has
-		// no median to rank by.
 		if timing.Total.N >= max(minResults, 1) {
 			slowest = append(slowest, JobTiming{Name: name, Timing: timing})
 		}
 	}
 	slices.SortFunc(slowest, func(a, b JobTiming) int {
-		// A ranked job has a timed result, so its median is set.
 		if c := cmp.Compare(*b.Total.MedianMinutes, *a.Total.MedianMinutes); c != 0 {
 			return c
 		}
@@ -373,7 +332,6 @@ func FoldSlowestJobs(parts []DayPart, days []string, minResults int) []JobTiming
 	return slowest
 }
 
-// prChecksParts is pr-ci's parts of each shown day, built from the runs started on it.
 func prChecksParts(runs []delivery.DeliveryRun, jobsByRun map[int64][]delivery.DeliveryRunJob, days []string) []DayPart {
 	midnights, byDay := onShownDays(runs, func(run delivery.DeliveryRun) time.Time { return run.StartedAt }, days)
 	var parts []DayPart
@@ -412,8 +370,6 @@ func FailingJobs(runs []delivery.DeliveryRun, jobsByRun map[int64][]delivery.Del
 			recent = append(recent, run)
 		}
 	}
-	// In completion order, runs completing together by run id, so each job's last failure is its
-	// latest whatever order runs holds them in.
 	slices.SortFunc(recent, func(a, b delivery.DeliveryRun) int {
 		return cmp.Or(a.CompletedAt.Compare(*b.CompletedAt), cmp.Compare(a.RunID, b.RunID))
 	})
@@ -573,8 +529,6 @@ func DeployJobs(runs []delivery.DeliveryRun, jobsByRun map[int64][]delivery.Deli
 	return timings
 }
 
-// leadTimeByDay is parts on each shown day folded alone by FoldLeadTime, and the shown days' parts
-// folded together, by foldShownDays.
 func leadTimeByDay(parts []DayPart, days []string) LeadTimeTiming {
 	perDay, total := foldShownDays(parts, days, FoldLeadTime, func(day string, partial bool, cell LeadTimeCell) LeadTimeDay {
 		return LeadTimeDay{Day: day, Partial: partial, LeadTimeCell: cell}

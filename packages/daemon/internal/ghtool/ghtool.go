@@ -81,18 +81,12 @@ type Recorder interface {
 // Host is what every answer's calls run with. GH is the real gh boot found on the daemon's own
 // host; Git the host's git, whose directory joins gh's on the call's PATH ("" for none); Legion
 // this binary, absolute, which the wrapper GH_PATH names runs as `legion gh`. StateDir is the
-// daemon's state directory, under whose answers/ each answer's directory lives. Credential is the
-// function a pane's bundle comes from, appauth.GitHubCredential over the daemon's App tokens,
-// every owner the role's App is installed on, the repositories the daemon records for the claim
-// (appauth.ClaimRepositories, whose owners' directories the bundle holds beside the issue
-// repository's owner's) and the roles the deployment and the issue's plan
-// define (appauth.RoleApps): it mints the bundle, for the agent's issue, as the App the agent's
-// role acts as there (appauth.RoleApps.Of), implement for an implementer or a merger, review for
-// every other role of Legion's, a role of the deployment's as its github_app names and a role of
-// the issue's plan as the App of its type, and refuses a role that acts as no App before anything
-// is minted. The App each call's record and log line name is the one the bundle's default
-// directory was minted as (ghconfig.Rendered.App, Answer.app), so the App a call names is the App
-// whose token it runs with. Calls records each call, Log takes its line, Now is the clock.
+// daemon's state directory, under whose answers/ each answer's directory lives. Credential builds
+// a bundle for every owner where the role's App is installed. Legion's built-in roles have fixed
+// Apps; a role defined by the issue's plan uses the App of its type (appauth.RoleApps.Of).
+// An undefined role is refused before minting. The call records the App that minted the bundle's
+// default directory (ghconfig.Rendered.App, Answer.app) because that directory supplies its token.
+// Calls records each call, Log takes its line, Now is the clock.
 //
 // The last four are the leak guard's, which every call passes before gh is handed anything
 // (Answer.leakGuard). LeakCheck is the shared public leak check the guard runs, required and

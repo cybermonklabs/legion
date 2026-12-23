@@ -36,7 +36,8 @@ type SlotRule struct {
 	BindsPastReview bool
 	// LinkWaitGivesBack says whether a started issue that waits on an unfinished Dispatch
 	// blocked_by link gives its slot back for the wait (blockers.waitsOf). A started parent that
-	// waits on its open Dispatch children gives its slot back for the wait under every rule.
+	// waits on its open Dispatch children, and a started issue whose worker's declared wait stands,
+	// give their slots back for the wait under every rule.
 	LinkWaitGivesBack bool
 	// Order is the order of the waiting line (Waiting) within each priority's band.
 	Order LineOrder
@@ -102,7 +103,7 @@ func (r SlotRule) OrMain() SlotRule {
 // MainRule's list, the daemon's own, starts with admitted, where a root's architect writes its
 // design and a started child waits to be entered again; awaiting_person; the phases a step's
 // worker runs besides the owner's acceptance — planning, implementing, testing, reviewing, and
-// step, where a role of the deployment or of the issue's plan works; and held, which is reached
+// step, where a role of the issue's plan works; and held, which is reached
 // here only where the record names no earlier phase for the hold (StandsAt): a hold an earlier
 // release left with no phase, whose origin the step-run upgrade keeps unknown
 // (PlanTask.HoldOriginUnknown), never read as admitted. It also lists accepting, retro and merging,

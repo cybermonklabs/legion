@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
-// resultsToken is the answer a results token the broker minted for a result entry's grant gets
-// (BROKER_EXCHANGE_RESULT_WORKFLOWS): the one scope results, the project scope results, the
-// entry's person and project, the session of its workflow, and the run it was granted for. They
-// are the claims the broker's own test holds a result grant to (internal/cipher/oauth,
-// TestAResultGrantHoldsItsRun).
 func resultsToken(jkt string, life time.Duration) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
 		Active:       true,
@@ -34,12 +29,8 @@ func resultsToken(jkt string, life time.Duration) ciphertoken.Introspection {
 	}
 }
 
-// resultsSession is the session a result entry's token writes under, its workflow's own.
 const resultsSession = "ci-results:example-org/example-repo/.github/workflows/ci-results.yaml"
 
-// resultsRun is the run resultsToken carries, a fresh copy each call so a test may spoil one
-// field of it: a run of a branch whose job is written in the result entry's workflow at the
-// default branch, at a commit of that file other than the one the run tested.
 func resultsRun() *ciphertoken.CIRun {
 	return &ciphertoken.CIRun{
 		Repository: "example-org/example-repo", WorkflowRef: "example-org/example-repo/.github/workflows/ci-results.yaml@refs/heads/main",
@@ -48,29 +39,20 @@ func resultsRun() *ciphertoken.CIRun {
 	}
 }
 
-// decides is what Verify and Live answer for token on rig, failing the test when either answers
-// otherwise than the other.
 func decides(t *testing.T, rig *rig, caller *signer, token string) (ciphertoken.Caller, error) {
 	t.Helper()
 	decided, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
-	live, liveErr := rig.verifier.Live(t.Context(), caller.at(resourcePath, token))
+	live, _, liveErr := rig.verifier.LiveUntil(t.Context(), caller.at(resourcePath, token))
 	if !errors.Is(liveErr, err) && !errors.Is(err, liveErr) || !sameCaller(live, decided) {
-		t.Fatalf("Live = %+v, %v beside Verify's %+v, %v; an open connection is held to the rule the request was", live, liveErr, decided, err)
+		t.Fatalf("LiveUntil = %+v, %v beside Verify's %+v, %v; an open connection is held to the rule the request was", live, liveErr, decided, err)
 	}
 	return decided, err
 }
 
-// sameCaller reports whether got is want, the run and the projects each carries compared by what
-// they hold: a Caller holds the run by pointer and the projects as a slice.
 func sameCaller(got, want ciphertoken.Caller) bool {
 	return reflect.DeepEqual(got, want)
 }
 
-// TestAResultsTokenIsRefusedWhereNotServed: a results token is no session's credential to a
-// verifier whose service did not ask for it, whether or not that verifier serves a read-only
-// token, as a build before the switch refused it: it reads the project scope results as a word it
-// does not know. The Envoy listener's verifier serves neither token, and Dispatch's serves both
-// (cmd/dispatch, brokerTokenVerifier) on the routes its read and results lists name.
 func TestAResultsTokenIsRefusedWhereNotServed(t *testing.T) {
 	caller := newSigner(t)
 	if decided, err := ciphertoken.SessionCaller(resultsToken(caller.jkt, time.Hour)); !errors.Is(err, ciphertoken.ErrNotASession) || !reflect.DeepEqual(decided, ciphertoken.Caller{}) {
@@ -86,11 +68,6 @@ func TestAResultsTokenIsRefusedWhereNotServed(t *testing.T) {
 	}
 }
 
-// TestAResultsTokenIsServedAsResultsOnly: a verifier whose service asked for results tokens
-// (Options.ServesResults) answers one as a Caller marked results-only, naming the session, the
-// person, the one project whose results it writes, the project scope results and the run it was
-// minted for, read whole: its workflow's path and its three numbers read out, and never marked
-// read-only.
 func TestAResultsTokenIsServedAsResultsOnly(t *testing.T) {
 	rig := newRig(t, func(options *ciphertoken.Options) { options.ServesResults = true })
 	caller := newSigner(t)
@@ -109,13 +86,6 @@ func TestAResultsTokenIsServedAsResultsOnly(t *testing.T) {
 	}
 }
 
-// TestAResultsScopeBesideANamedProjectScopeIsRefused: the scope results goes beside the project
-// scope results alone, and the project scope results beside the scope results alone, so every
-// other mix is no session's credential to every verifier, the switch or not: results beside
-// named, person or none, and the project scope results with no scope, with read, or with a second
-// word beside results. A token meant to write only its results would otherwise write its project
-// wherever a named token may. The negative control is a named token carrying a scope that is
-// neither read nor results, which every verifier accepts unmarked, as it always has.
 func TestAResultsScopeBesideANamedProjectScopeIsRefused(t *testing.T) {
 	caller := newSigner(t)
 	namedResults := liveToken(caller.jkt, time.Hour)
@@ -172,16 +142,6 @@ func TestAResultsScopeBesideANamedProjectScopeIsRefused(t *testing.T) {
 	}
 }
 
-// TestAResultsTokenWithoutCIIsRefused: a results token carries the run it was minted for, every
-// field of it, in the forms the broker mints, since what it may write is held to that run's
-// commit and job; one that carries none, a run missing a field, a run whose workflow_ref is not
-// its repository, a path and a branch (oauthwire.JobWorkflowPath), or a run whose commit or
-// workflow commit is not 40 lowercase hex or whose run, attempt or check run is not a positive
-// decimal, is no session's credential even to a verifier that serves results tokens. So is one
-// naming no project, two projects, no person, or a service, none of which a result entry mints,
-// and a run beside any token but a results token: a read-only token, a job's public and named
-// tokens, and an approve-only token.
-// The negative control is the whole results token on the same verifier, which it accepts.
 func TestAResultsTokenWithoutCIIsRefused(t *testing.T) {
 	rig := newRig(t, func(options *ciphertoken.Options) { options.ServesResults, options.ServesReadOnly = true, true })
 	caller := newSigner(t)

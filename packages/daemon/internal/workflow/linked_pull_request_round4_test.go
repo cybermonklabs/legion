@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The task's own pull request, which its issue also links in Dispatch, merged onto the branch of
@@ -34,10 +35,10 @@ func TestTheOwnPullRequestLinkedAndMergedOntoAnotherIssuesBranchIsAStackedMerge(
 	const repo, base = "acme/widgets", "legion/ACME-0"
 	pool := migratedPool(t)
 	engine := New(record.NewStore(), Config{Project: "ACME", Steps: config.DesignGateRootIssues.Steps(),
-		ProductionCheckRole: claim.RoleTester, ProductionCheckBound: checkBound}, nil)
+		ProductionCheckRole: claim.RoleTester, ProductionCheckBound: checkBound}, nil, testCore)
 	apply := func(source, id string, fact intake.Fact) {
 		t.Helper()
-		if result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), source, id, fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
+		if result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), source, id, fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
 			t.Fatalf("ApplyFact %s = %+v, %v", id, result.Refusal, err)
 		}
 	}
@@ -119,7 +120,7 @@ func TestTheCheckOfALinkedMergeStartsItsFirstLookWhenTheIssueEndsWithoutItsOwnMe
 	}
 	var runs []string
 	for _, start := range lookStarts(t, pool, child.Key) {
-		if record.WhyLookDoesNotHold(&done, check, supervise.CheckLook{Look: start.CheckLook, OpenedAt: start.CheckOpenedAt}, start.LookID) == "" {
+		if record.LookHolds(&done, check, start.Role, supervise.CheckLook{Look: start.CheckLook, OpenedAt: start.CheckOpenedAt}, start.LookID) {
 			runs = append(runs, fmt.Sprintf("look %d", start.CheckLook))
 		}
 	}

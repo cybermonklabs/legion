@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // owedAskHead is the head of the pull request these tests hold an ask of.
@@ -81,7 +82,7 @@ func wokenByTheAsk(t *testing.T) (*outbox, *store.Pool, *holderPublisher, *super
 	asked := &record.MergeForward{Head: owedAskHead, Base: "main", Role: claim.RoleImplementer, Phase: phase.Testing,
 		Why: record.ConflictCheckNotGreen, AskedAt: time.Now()}
 	runner, sup, pool, _ := mergeForwardRunner(t, publisher, asked)
-	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger())
+	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	sup.OnDurableState((&workflowRuntime{pool: pool, records: runner.records, handlers: []intake.Handler{engine}, log: quietLogger()}).terminal)
 	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 	publisher.setAbsent(notify.RoleTopicPrefix + string(token))
@@ -92,7 +93,7 @@ func wokenByTheAsk(t *testing.T) (*outbox, *store.Pool, *holderPublisher, *super
 	publisher.holdBy(func() string { return machine.View().Claim.Session })
 	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", owedAsk, time.Now().Add(-time.Minute)))
 	drainAt(t, runner, 0, "the ask's first attempt")
-	machine.Wait()
+	testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
 	if held := machine.Claim(); held.Released() || held.Generation < 2 {
 		t.Fatalf("after the ask's first attempt the implementer is %s at launch %d, want it woken into a new launch", held.State, held.Generation)
 	}
@@ -103,7 +104,7 @@ func wokenByTheAsk(t *testing.T) (*outbox, *store.Pool, *holderPublisher, *super
 // and its ready too where ready is set.
 func comesUp(t *testing.T, machine *supervise.Machine, ready bool) {
 	t.Helper()
-	if err := launchComesUp(machine, ready); err != nil {
+	if err := launchComesUp(t, machine, ready); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -111,7 +112,7 @@ func comesUp(t *testing.T, machine *supervise.Machine, ready bool) {
 // launchComesUp is comesUp's body, which answers what failed rather than failing the test, for an
 // act that runs where the test may not stop: inside an executor's run, or on a goroutine of its
 // own.
-func launchComesUp(machine *supervise.Machine, ready bool) error {
+func launchComesUp(t *testing.T, machine *supervise.Machine, ready bool) error {
 	c := machine.Claim()
 	events := []supervise.Event{
 		supervise.StreamHello{Claim: c.Token, Generation: c.Generation},
@@ -125,24 +126,43 @@ func launchComesUp(machine *supervise.Machine, ready bool) error {
 			return fmt.Errorf("bring up the %s's launch %d: handle %T: %w", c.Role, c.Generation, ev, err)
 		}
 	}
-	machine.Wait()
-	return nil
+	return decisionsEnded(t, machine)
+}
+
+// decisionsEnded waits for machine's decisions in flight to end as testwait.Returns waits for its
+// call, under testwait.Context, and answers an error rather than failing the test where they have
+// not ended by that context's end, for an act that runs where the test may not stop.
+func decisionsEnded(t *testing.T, machine *supervise.Machine) error {
+	bound := testwait.Context(t)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		machine.Wait()
+	}()
+	select {
+	case <-ended:
+		return nil
+	case <-bound.Done():
+		return fmt.Errorf("gave up waiting for the machine's decisions in flight to end: %w", bound.Err())
+	}
 }
 
 // relaunched is the operator's retry of machine's claim, which failed or retired, and its new
 // launch brought up through its ready (launchComesUp), so the ready is applied as the daemon
 // applies it.
-func relaunched(machine *supervise.Machine) error {
+func relaunched(t *testing.T, machine *supervise.Machine) error {
 	ended := machine.Claim()
 	if err := machine.Handle(context.Background(), supervise.RequestAskedRetry{Claim: ended.Token, By: supervise.SuspendedByOperator}); err != nil {
 		return fmt.Errorf("the operator's retry of the %s: %w", ended.Role, err)
 	}
-	machine.Wait()
+	if err := decisionsEnded(t, machine); err != nil {
+		return err
+	}
 	if got := machine.Claim(); got.State != supervise.StateLaunching || got.Generation <= ended.Generation {
 		return fmt.Errorf("after the retry the %s is %s at launch %d, want it launching past launch %d", ended.Role, got.State,
 			got.Generation, ended.Generation)
 	}
-	return launchComesUp(machine, true)
+	return launchComesUp(t, machine, true)
 }
 
 // askToldOnce fails the test unless ask's role was told ask once in all, the outbox holds no
@@ -200,7 +220,7 @@ func TestTheReadyOfTheLaunchAnAskWasDeliveredToSendsNothing(t *testing.T) {
 		Session: machine.Claim().Session}); err != nil {
 		t.Fatalf("the implementer's ready: %v", err)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
 	drainAt(t, runner, 20*time.Minute, "a later attempt")
 	askToldOnce(t, pool, publisher, owedAsk, launch)
 }
@@ -233,7 +253,7 @@ func TestAnAskDeliveredWhileTheListenerNamesNoHolderIsToldItsLaunchOnce(t *testi
 					Session: machine.Claim().Session}); err != nil {
 					t.Fatalf("the implementer's ready: %v", err)
 				}
-				machine.Wait()
+				testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
 			}
 			drainAt(t, runner, 20*time.Minute, "a later attempt")
 			drainAt(t, runner, 30*time.Minute, "the attempt after it")
@@ -258,7 +278,7 @@ func TestAnAskToARoleWithNoClaimYetWaitsForItsLaunch(t *testing.T) {
 	runner, sup, pool, _ := mergeForwardRunner(t, publisher, &asked)
 	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 	publisher.holdBy(func() string { return runner.supervisedClaim(token).Session })
-	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger())
+	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	sup.OnDurableState((&workflowRuntime{pool: pool, records: runner.records, handlers: []intake.Handler{engine}, log: quietLogger()}).terminal)
 	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", owedAsk, time.Now().Add(-time.Minute)))
 	drainAt(t, runner, 0, "the ask's attempt while the implementer has no claim")
@@ -326,10 +346,10 @@ func failedWithTheAsk(t *testing.T, at phase.Phase, asked record.MergeForward, a
 	t.Helper()
 	publisher := &holderPublisher{}
 	runner, sup, pool, _ := mergeForwardRunnerAt(t, publisher, at, workflow.PhaseStatus(at), record.PullRequestOpen, &asked)
-	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger())
+	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	sup.OnDurableState((&workflowRuntime{pool: pool, records: runner.records, handlers: []intake.Handler{engine}, log: quietLogger()}).terminal)
 	token := mustClaimToken(t, "LEGION-208", ask.Role)
-	machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
+	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
 		Issue: "LEGION-208", Role: ask.Role, Generation: 1, ServingGeneration: 1, State: supervise.StateFailed,
 		Failure: "launch failures ran out", Session: "ses-" + string(ask.Role), SessionFile: t.TempDir() + "/session.jsonl"}, "")
 	if err != nil {
@@ -359,7 +379,7 @@ func TestAnAskRowSentPastTheLaunchLastToldTellsOnlyALaterLaunch(t *testing.T) {
 			asked, rowAsk := implementersAsk(), owedAsk
 			asked.SentLaunch, rowAsk.SentLaunch = tc.sent, tc.sent+1
 			runner, pool, publisher, machine := failedWithTheAsk(t, phase.Testing, asked, rowAsk)
-			if err := relaunched(machine); err != nil {
+			if err := relaunched(t, machine); err != nil {
 				t.Fatal(err)
 			}
 			live := machine.Claim()
@@ -408,7 +428,7 @@ func relaunchBeforeTheEnd(t *testing.T, runner *outbox, pool *store.Pool, machin
 				return
 			}
 		}
-		if err := relaunched(machine); err != nil {
+		if err := relaunched(t, machine); err != nil {
 			t.Error(err)
 			return
 		}
@@ -449,7 +469,7 @@ func retriedIntoAFreshSession(t *testing.T, runner *outbox, machine *supervise.M
 	if err := machine.Handle(context.Background(), supervise.RequestAskedRetry{Claim: failed.Token, By: supervise.SuspendedByOperator}); err != nil {
 		t.Fatalf("the operator's retry of the %s: %v", failed.Role, err)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	if launching := machine.Claim(); launching.State != supervise.StateLaunching || launching.Generation != 2 || launching.Session != "" {
 		t.Fatalf("after the retry the %s is %s at launch %d recording session %q, want launch 2 launching a fresh session",
 			failed.Role, launching.State, launching.Generation, launching.Session)
@@ -471,7 +491,7 @@ func freshSessionTold(t *testing.T, runner *outbox, publisher *holderPublisher, 
 			t.Fatalf("bring up the %s's launch 2: handle %T: %v", machine.Claim().Role, ev, err)
 		}
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	drainAt(t, runner, 10*time.Minute, "an attempt while the old session still holds the role")
 	publisher.holdBy(func() string { return fresh })
 	drainAt(t, runner, 20*time.Minute, "an attempt once the fresh session holds the role")
@@ -526,7 +546,7 @@ func TestARemovalReachesTheFreshSessionOfTheMergersLaunchWhileTheOldSessionHolds
 	publisher := &holderPublisher{}
 	runner, sup, pool, _ := mergeForwardRunnerAt(t, publisher, phase.Merging, workflow.PhaseStatus(phase.Merging), record.PullRequestOpen, nil)
 	token := mustClaimToken(t, "LEGION-208", claim.RoleMerger)
-	machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
+	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
 		Issue: "LEGION-208", Role: claim.RoleMerger, Generation: 1, ServingGeneration: 1, State: supervise.StateFailed,
 		Failure: "deaths with work outstanding ran out", Session: "ses-merger", SessionFile: t.TempDir() + "/session.jsonl"}, "")
 	if err != nil {
@@ -614,9 +634,14 @@ func (s *endHeld) FinishOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseTo
 	return s.Store.FinishOutbox(ctx, tx, id, leaseToken)
 }
 
-// factLockWaitedOn is whether a backend of pool's database waits for an advisory lock now: the
-// fact lock is the one such lock the rig's facts and its outbox take.
+// factLockWaitedOn is whether a write of pool's waits behind another now: for the pool's fact gate
+// (store.Pool.FactGateWaiting), which a write of the same pool waits for before it asks for a
+// connection, or, on a connection of the database, for an advisory lock, the project barrier
+// being the one such lock the rig's facts and its outbox take.
 func factLockWaitedOn(pool *store.Pool) bool {
+	if pool.FactGateWaiting() > 0 {
+		return true
+	}
 	var waiting int
 	err := pool.QueryRow(context.Background(), `select count(*) from pg_locks
 		where locktype = 'advisory' and not granted
@@ -638,7 +663,7 @@ func TestAReadyThatComesWhileAnAsksRowEndsAtAFailedClaimSendsTheAsk(t *testing.T
 	readied := make(chan error, 1)
 	bound := testwait.Bounded(t, 30*time.Second, time.Second)
 	held.before = func() {
-		go func() { readied <- relaunched(machine) }()
+		go func() { readied <- relaunched(t, machine) }()
 		if !testwait.Holds(bound, 10*time.Millisecond, func() bool { return len(readied) > 0 || factLockWaitedOn(pool) }) {
 			t.Errorf("within %s of the relaunch its ready was neither applied nor waiting on the fact lock", bound)
 		}
@@ -679,20 +704,21 @@ func (p *publishedThen) Publish(ctx context.Context, topic, message string, payl
 // endedAndRetried is an operator's stop of machine's live claim, which retires it, and the
 // operator's retry, which relaunches it; with ready, the new launch is brought up through its
 // ready too.
-func endedAndRetried(machine *supervise.Machine, ready bool) error {
+func endedAndRetried(t *testing.T, machine *supervise.Machine, ready bool) error {
 	told := machine.Claim()
 	if err := machine.Handle(context.Background(), supervise.RequestStop{Claim: told.Token, By: supervise.SuspendedByOperator}); err != nil {
 		return fmt.Errorf("the operator's stop of the %s's launch %d: %w", told.Role, told.Generation, err)
 	}
-	machine.Wait()
+	if err := decisionsEnded(t, machine); err != nil {
+		return err
+	}
 	if !ready {
 		if err := machine.Handle(context.Background(), supervise.RequestAskedRetry{Claim: told.Token, By: supervise.SuspendedByOperator}); err != nil {
 			return fmt.Errorf("the operator's retry of the %s: %w", told.Role, err)
 		}
-		machine.Wait()
-		return nil
+		return decisionsEnded(t, machine)
 	}
-	return relaunched(machine)
+	return relaunched(t, machine)
 }
 
 // toldAtTwoLaunches fails the test unless the implementer was told the ask twice in all, once at
@@ -726,7 +752,7 @@ func TestAnAskDeliveredAsItsLaunchEndsIsSentToTheNextLaunch(t *testing.T) {
 	first := machine.Claim().Generation
 	publisher.setAbsent()
 	var ended error
-	runner.notices = &publishedThen{holderPublisher: publisher, then: func() { ended = endedAndRetried(machine, false) }}
+	runner.notices = &publishedThen{holderPublisher: publisher, then: func() { ended = endedAndRetried(t, machine, false) }}
 	drainAt(t, runner, 10*time.Minute, "the attempt that delivers the ask to launch 2")
 	if ended != nil {
 		t.Fatal(ended)
@@ -750,7 +776,7 @@ func TestAnAskDeliveredWhileItsRoleIsRelaunchedIsSentToTheNewLaunch(t *testing.T
 	publisher.setAbsent()
 	var ended error
 	runner.notices = &publishedThen{holderPublisher: publisher, then: func() {
-		if ended = endedAndRetried(machine, true); ended != nil {
+		if ended = endedAndRetried(t, machine, true); ended != nil {
 			return
 		}
 		if rows := outboxRowsOfKind(t, pool, "LEGION-208", record.OutboxKindMergeForward); rows != 1 {
@@ -816,7 +842,7 @@ func (r *freshSessionRig) relaunchSendsTheOwedAskOnce(ended string) {
 		recorder.Code != http.StatusAccepted {
 		r.t.Fatalf("the operator's retry of the implementer = %d, want 200 or 202; body %s", recorder.Code, recorder.Body)
 	}
-	r.machine.Wait()
+	testwait.Returns(r.t, "the implementer's machine's decisions in flight to end", r.machine.Wait)
 	if got := r.machine.Claim(); got.State != supervise.StateLaunching || got.Generation <= retired.Generation {
 		r.t.Fatalf("after the retry the implementer is %s at launch %d, want it launching past launch %d", got.State, got.Generation, retired.Generation)
 	}
@@ -886,7 +912,7 @@ func (r *freshSessionRig) testerHeld(when string) {
 	r.t.Helper()
 	var left string
 	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
-		_, _, left, err = workflow.MergeForwardAt(ctx, r.records, tx, r.runner.deployment, r.issue.Key, record.MergeForwardMessage{PullRequest: 86, Role: claim.RoleTester, Step: record.MergeForwardHold, Head: owedAskHead})
+		_, _, left, err = workflow.MergeForwardAt(ctx, r.records, tx, r.issue.Key, record.MergeForwardMessage{PullRequest: 86, Role: claim.RoleTester, Step: record.MergeForwardHold, Head: owedAskHead})
 		return err
 	}); err != nil {
 		r.t.Fatalf("read the rule of the tester's hold: %v", err)

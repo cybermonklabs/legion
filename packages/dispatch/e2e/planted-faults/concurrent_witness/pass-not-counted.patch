@@ -1,0 +1,17 @@
+A pass of the schema-admission re-check runs and closes what the fleet no longer admits, but is
+not counted. TestAdmissionRecheckCountsOnlyTheSocketsThatPassClosed fails because it records zero
+passes instead of one. TestTheScheduledSchemaRecheckClosesANoLongerWritableSocket still passes:
+the socket closes even though the counter is wrong. Every concurrent-witness row that reaches
+the re-check fails its wait for one at three live windows (e2e/witness/recheck.ts). The same five
+rows pass as under recheck-never-runs.patch.
+
+--- a/packages/envoy/internal/dispatch/docs/schema_admission.go
++++ b/packages/envoy/internal/dispatch/docs/schema_admission.go
+@@ -210,7 +210,6 @@
+ 			"fleet_min_schema_version", fleet.minVersion, "fleet_max_schema_creatable", fleet.maxCreatable)
+ 	}
+ 	s.schemaRechecks.closed.Add(int64(len(revoked)))
+-	s.schemaRechecks.passes.Add(1)
+ 	return nil
+ }
+ 

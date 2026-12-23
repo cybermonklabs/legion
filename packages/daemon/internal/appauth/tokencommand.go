@@ -8,26 +8,10 @@ package appauth
 //
 //	{"installations":{"<account login>":{"installation_id":<int>,"token":"ghs_…","expires_at":"<RFC3339>"}}}
 //
-// one entry per installation of the App the release covers. The command's environment names what
-// the daemon wants: TokenCommandOwner, the account whose installation token it needs ("" for every
-// installation the command may release), TokenCommandReadOnly, "1" for a read-only token
-// (ReadToken) and "" otherwise, TokenCommandRepository, the repositories of that account the token
-// is to reach, and TokenCommandRole, the role whose lease it is ("" for a call that is no role's);
-// no other variable of their namespace reaches the command, whatever the daemon inherited
-// (tokenCommandNamespace). An operator's command maps each repository onto a --target that narrows
-// the profile to it, the owner onto the one --target of the account where the request names no
-// repository, and the read-only flag onto the read profile (docs/deployment.md):
-//
-//	P=<PROFILE>; [ -z "$LEGION_GITHUB_READ_ONLY" ] || P=<READ PROFILE>; set --; for r in $LEGION_GITHUB_REPOSITORY; do set -- "$@" --target "$r"; done; [ $# -gt 0 ] || [ -z "$LEGION_GITHUB_OWNER" ] || set -- --target "$LEGION_GITHUB_OWNER"; agent-secrets "$P" "$@" -- printenv "$P"
-//
-// The release reaches the repositories the targets name, as a key-mode exchange does
-// (accessTokensBody), and the secrets broker refuses a repository outside those the requesting
-// project's issues resolve to. A token holds what its profile names, cut by the broker to what the
-// installation holds, and the deployment's profiles file decides that: the profiles
-// docs/deployment.md gives name this package's own sets, writePermissions and readPermissions, so
-// a lease holds the same in either mode. What a release holds is the command's own business: the
-// daemon reads what an installation is granted only where it mints with a key of its own
-// (exchangeGranted), and asks a command for no permission at all.
+// one entry per installation of the App the release covers. The command's environment names the
+// owner, whether the daemon needs read-only permissions, and the role whose lease it is.
+// It names no repository, so the release reaches the owner's whole installation.
+// A token holds what its profile names, cut by the broker to what the installation grants.
 //
 // No token reaches a log or an error: the command's stdout is never quoted, and its stderr, which
 // `agent-secrets` uses for the names and the request it waits on, goes to the daemon's stderr and
@@ -65,23 +49,16 @@ const (
 	// TokenCommandReadOnly is "1" in a token_command's environment when the daemon wants a
 	// read-only token (ReadToken), and empty otherwise.
 	TokenCommandReadOnly = "LEGION_GITHUB_READ_ONLY"
-	// TokenCommandRepository names, in a token_command's environment, the repositories the
-	// token is to reach, each as owner/name of the account TokenCommandOwner names, sorted, each
-	// once and separated by single spaces; empty for a run that names no owner.
-	TokenCommandRepository = "LEGION_GITHUB_REPOSITORY"
 	// TokenCommandRole names, in a token_command's environment, the role whose lease the daemon
-	// wants (LeaseRoleFor): a role of Legion's by its name, and a role the deployment or an
-	// issue's plan defines as implementer or architect by its type. It is empty for a call that is
+	// wants (LeaseRoleFor): a role of Legion's by its name, and a role an issue's plan defines as
+	// implementer or architect by its type. It is empty for a call that is
 	// no role's: a read lease (ReadToken), the release of every installation (InstalledOwners,
 	// AppLogin) and a write lease the daemon asks for itself (Token without leaseRoleOf).
 	TokenCommandRole = "LEGION_GITHUB_ROLE"
 )
 
-// tokenCommandNamespace is the namespace of the variables the daemon sets in a token_command's
-// environment, TokenCommandOwner, TokenCommandReadOnly, TokenCommandRepository and
-// TokenCommandRole. A variable of it the daemon inherited never reaches the command:
-// execTokenCommand drops every one before it sets its own, so the command reads no value the
-// daemon did not mean, nor any name of it the daemon does not set.
+// tokenCommandNamespace is the namespace the daemon reserves for its token command.
+// execTokenCommand drops every inherited variable in that namespace before setting its own.
 const tokenCommandNamespace = "LEGION_GITHUB_"
 
 // leaseRoleKey is the context key of the role whose lease a Token call is for (withLeaseRole).
@@ -144,15 +121,13 @@ var tokenCommandLimit = 35 * time.Minute
 // when its wait ended: no answer about the App, so a later run may pass.
 const exitPending = 75
 
-// brokerRequestPending is the code the secrets broker refuses a request with while another request
-// of the session for the same name waits (packages/envoy/internal/cipher/api,
-// handlers_requests.go), which `agent-secrets` prints on stderr and exits exitRefused with. A
-// profile's grant is reused, and its waiting request joined, only for the same target, so while a
-// human-tier profile's request for one owner waits on a person, the request for another owner is
-// refused this way. Like exit 75 it is no answer about the App: a later run may pass. Only a run
-// that exited exitRefused is read so; the text in a run that exited otherwise is not
-// `agent-secrets`' refusal.
+// The broker refuses an overlapping pending request of the same session if it cannot join.
+// An exit of exitRefused with this code or the enrollment cap below gives no answer about
+// the App. A later run can succeed.
 const brokerRequestPending = "(REQUEST_PENDING)"
+
+// The shared enrollment can be full even though this session has no pending request of its own.
+const brokerPendingRequestLimit = "(PENDING_REQUEST_LIMIT)"
 
 // exitRefused is `agent-secrets`' exit status for a refusal its message names.
 const exitRefused = 1
@@ -162,10 +137,9 @@ const exitRefused = 1
 // caller's next attempt joins it.
 var ErrCommandPending = errors.New("token_command is still running")
 
-// ErrApprovalPending is a token_command that ended on the secrets broker's request waiting on a
-// person: `agent-secrets` exited 75 (exitPending), or the broker refused it REQUEST_PENDING
-// (brokerRequestPending). Its TransientError carries the command's own failure, which reads as
-// this error too (approvalPending).
+// ErrApprovalPending means a token_command is waiting for a broker approval or that the
+// enrollment has no room for another pending request. Its TransientError carries the command's
+// own failure, which reads as this error too (approvalPending).
 var ErrApprovalPending = errors.New("the secrets broker's request waits on a person's approval")
 
 // approvalPending is a token_command's failure that ErrApprovalPending names, with the failure's
@@ -310,13 +284,8 @@ func (m *Manager) recordOwners(role AppRole, installations map[string]releasedIn
 	m.holdInstallations(role, owners)
 }
 
-// execTokenCommand runs app's token_command once, under ctx, for the request's owner,
-// repositories and read. A run ctx ended, one that exited 75 (`agent-secrets`' request still
-// waiting for approval), and one the broker refused REQUEST_PENDING (another target's request of
-// the same profile still waiting, brokerRequestPending) are transient, the last two read as
-// ErrApprovalPending too; one that exited otherwise, printed too much, or printed no release is the
-// configuration's answer. Its stderr reaches the daemon's and the error with every GitHub token
-// redacted.
+// execTokenCommand runs app's token_command for the request's owner, permissions and role.
+// A pending broker request is transient. Its stderr reaches the daemon with GitHub tokens redacted.
 func (m *Manager) execTokenCommand(ctx context.Context, app config.GitHubApp, request mintRequest) (map[string]releasedInstallation, error) {
 	field := m.tokenCommandField(request.role)
 	runCtx, cancel := context.WithCancel(ctx)
@@ -327,17 +296,12 @@ func (m *Manager) execTokenCommand(ctx context.Context, app config.GitHubApp, re
 	if request.read {
 		readOnlyValue = "1"
 	}
-	repositories := make([]string, 0, len(request.repositories))
-	for _, name := range request.repositories {
-		repositories = append(repositories, request.owner+"/"+name)
-	}
 	// Every variable of the daemon's namespace it inherited is dropped (tokenCommandNamespace),
-	// and its own four are set, empty where the daemon asks nothing by them, so a value the
-	// daemon inherited never reads as one it meant.
+	// and its own three are set, empty where the daemon asks nothing by them.
 	command.Env = append(slices.DeleteFunc(runtime.WithoutNATSSeeds(os.Environ()), func(entry string) bool {
 		return strings.HasPrefix(entry, tokenCommandNamespace)
 	}), TokenCommandOwner+"="+request.owner, TokenCommandReadOnly+"="+readOnlyValue,
-		TokenCommandRepository+"="+strings.Join(repositories, " "), TokenCommandRole+"="+request.leaseRole)
+		TokenCommandRole+"="+request.leaseRole)
 	stdout := &boundedBuffer{limit: releaseLimit, overflow: cancel}
 	var stderr bytes.Buffer
 	relay := &redactingLines{out: m.stderr, keep: &stderr, limit: releaseLimit, overflow: cancel}
@@ -360,15 +324,18 @@ func (m *Manager) execTokenCommand(ctx context.Context, app config.GitHubApp, re
 			return nil, fmt.Errorf("%s could not run: %w", field, err)
 		}
 		failed := fmt.Errorf("%s failed (%s)", field, end)
-		if message := strings.TrimSpace(stderr.String()); message != "" {
+		message := strings.TrimSpace(stderr.String())
+		if message != "" {
 			failed = fmt.Errorf("%s failed (%s): %s", field, end, message)
 		}
-		if end.ExitedWith(exitPending) || (end.ExitedWith(exitRefused) && strings.Contains(stderr.String(), brokerRequestPending)) {
+		if end.ExitedWith(exitPending) || (end.ExitedWith(exitRefused) &&
+			(strings.Contains(message, brokerRequestPending) || strings.Contains(message, brokerPendingRequestLimit))) {
 			return nil, &TransientError{Err: approvalPending{err: failed}}
 		}
 		return nil, failed
 	}
-	installations, err := parseRelease(stdout.buf.Bytes(), field, m.now())
+	read := m.now()
+	installations, err := parseRelease(stdout.buf.Bytes(), field, read)
 	if err != nil {
 		return nil, err
 	}
@@ -376,6 +343,15 @@ func (m *Manager) execTokenCommand(ctx context.Context, app config.GitHubApp, re
 	// of, whichever of them a caller goes on to use (Options.Counter).
 	for _, released := range installations {
 		m.register(released.token, released.id)
+	}
+	// And every installation it names is one the daemon's github_rate messages read as this
+	// App's (Options.Released).
+	if m.released != nil && len(installations) > 0 {
+		releases := make([]Release, 0, len(installations))
+		for _, released := range installations {
+			releases = append(releases, Release{AppID: strings.TrimSpace(app.AppID), Installation: released.id, Account: released.owner, At: read})
+		}
+		m.released(ctx, releases)
 	}
 	return installations, nil
 }
@@ -520,11 +496,7 @@ const brokerNoInstallation = "has no installation on"
 // never a token.
 const brokerNarrowingRefused = "the narrowing cannot be served"
 
-// brokerTargetRefused is the code the secrets broker refuses a target with that the profile cannot
-// serve (packages/envoy/internal/cipher/api, handlers_requests.go, TARGET_REFUSED): for a profile
-// of `"repositories": "project"`, a repository outside the ones the requesting project's issues
-// resolve to. `agent-secrets` prints it on stderr and exits exitRefused with it. It is an answer
-// about that one scope, the narrowing refused by another road.
+// brokerTargetRefused is the broker's refusal of a target outside a profile's scope.
 const brokerTargetRefused = "(TARGET_REFUSED)"
 
 // mintFromCommand is mint in token mode: the command's release for the request's owner, of the
@@ -580,9 +552,8 @@ func (m *Manager) mintFromCommand(ctx context.Context, app config.GitHubApp, req
 	return Lease{Token: installation.token, ExpiresAt: installation.expiresAt, Minted: m.now(), Identity: identity, Installation: installation.id}, nil
 }
 
-// anyInstallation is one installation of the release of every installation app's token_command
-// gives, the first by account login: AppLogin needs a token of any installation, and no
-// owner's.
+// anyInstallation takes a token to identify the App at boot only when no App operations
+// endpoint is configured. No particular owner is needed for that check.
 //
 // It is the one release the daemon asks for that names no owner, and it is the write profile's:
 // the run is told no owner and no read-only flag. The release is what lists the installations
@@ -650,16 +621,17 @@ func (m *Manager) forgetLoginRelease(role AppRole) {
 	m.mu.Unlock()
 }
 
-// tokenIdentityCaller is the caller kind of tokenIdentity's reads (githubrate.WithCaller), which
-// the daemon's rate reading counts token mode's checks of a released token by.
-const tokenIdentityCaller = "token_identity"
+// TokenIdentityCaller is the caller kind of tokenIdentity's reads (githubrate.WithCaller), which
+// the daemon's rate reading and its github_rate messages count token mode's checks of a released
+// token by.
+const TokenIdentityCaller = "token_identity"
 
 // tokenIdentity is the bot identity of the App whose installation token token is, with no JWT:
 // verifyTokenApp checks the token is appID's App's and names its bot login, run for every token,
 // and GET /users/<login> gives the bot user's id for its noreply email, read once per App. Its
-// three reads, the GraphQL viewer among them, are counted as tokenIdentityCaller's.
+// three reads, the GraphQL viewer among them, are counted as TokenIdentityCaller's.
 func (m *Manager) tokenIdentity(ctx context.Context, role AppRole, appID, token string) (GitIdentity, error) {
-	ctx = githubrate.WithCaller(ctx, tokenIdentityCaller)
+	ctx = githubrate.WithCaller(ctx, TokenIdentityCaller)
 	login, err := m.verifyTokenApp(ctx, role, appID, token)
 	if err != nil {
 		return GitIdentity{}, err
@@ -778,15 +750,8 @@ func (m *Manager) installedFromCommand(ctx context.Context, role AppRole, repo g
 	}
 }
 
-// listInstallation reads whether repo is among the repositories of its owner's installation,
-// under a read lease naming repo alone; refused reports a 401, a token GitHub no longer honours.
-//
-// The listing is the answer: the installation's own list of the repositories the lease reaches,
-// read page by page under the owner's read release. An owner the App has no installation on mints
-// nothing and is not installed (ErrNotInstalled); every other failure is a failure, a refused
-// narrowing among them, which since the lease names repo may be GitHub refusing a repository the
-// installation does not hold as well as a permission it is not granted, and the two are not told
-// apart here.
+// listInstallation reads whether repo is among the repositories of its owner's installation.
+// It uses the owner's installation-wide read lease; refused reports a 401.
 //
 // The read is that answer's one source, so it drops whatever the Manager remembers of that
 // scope's refusal first (forgetNarrowingRefusal) and mints: a repository's preparation makes the
@@ -796,9 +761,8 @@ func (m *Manager) installedFromCommand(ctx context.Context, role AppRole, repo g
 // meets is remembered as any mint's is: it is GitHub's answer of this moment, which the next
 // preparation's check drops again as this one did.
 func (m *Manager) listInstallation(ctx context.Context, role AppRole, repo ghrepo.Repository) (installed, refused bool, err error) {
-	named := []string{repo.Name()}
-	m.forgetNarrowingRefusal(role, repo.Owner(), named)
-	lease, err := m.ReadToken(ctx, role, repo.Owner(), named)
+	m.forgetNarrowingRefusal(role, repo.Owner())
+	lease, err := m.ReadToken(ctx, role, repo.Owner())
 	if errors.Is(err, ErrNotInstalled) {
 		return false, false, nil
 	}

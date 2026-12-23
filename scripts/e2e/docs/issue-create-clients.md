@@ -1,5 +1,8 @@
 # issue-create-clients.sh
 
+`bazel test //packages/envoy/cmd/dispatch:issue_create_clients_test` runs the live client checks with Chromium, the built dashboard, the released CLI (21.115.0), the current CLI, both Dispatch binaries and the broker.
+The shell command below also builds and runs the source mutations.
+
 This proof runs the real Dispatch server, the real secrets broker, the built dashboard in Chromium, the repository's `dispatch` command and the verified previous released CLI.
 Only the external identity providers are local fixtures.
 No trusted identity header, dev sign-in cookie, stub broker, direct consent POST, synthetic DOM event, direct Settings PATCH or hand-written token row replaces a real client action.
@@ -78,8 +81,9 @@ That real DPoP-bound broker credential creates once through `/api/v1/issues` and
 The person removes the grant through each token-edit API, verifies stored scopes are empty and requires both issue APIs to return 403 `ISSUE_CREATE_SCOPE_REQUIRED` with unchanged state.
 The person restores `issue-create` through each token-edit API, verifies stored scopes and requires both issue APIs to create once.
 
-6. In the real Settings editor on `/settings`, the person starts with an `issue-create`-only token, keeps `Create issues` selected, ticks `Act as you` (`person`) and then unticks `Act as you`.
-The driver captures both real PATCH responses, verifies stored scopes after each autosave (`["person", "issue-create"]` then `["issue-create"]`) and creates through both issue APIs afterward.
+6. In the real Settings editor on `/settings`, the person opens Edit for an `issue-create`-only token, keeps `Create issues` selected, ticks `Act as you` (`person`) and presses Save.
+The person reopens the dialog to observe the saved scopes, unticks `Act as you`, presses Save and reopens the dialog again.
+The driver captures both real PATCH responses, verifies stored scopes after each Save (`["person", "issue-create"]` then `["issue-create"]`) and creates through both issue APIs afterward.
 
 7. Through both token APIs, requesting `["read", "issue-create"]` must return 400 `TOKEN_SCOPES_INPUT` and leave both `agent_tokens` and `agent_read_tokens` collections and counts unchanged.
 
@@ -98,7 +102,7 @@ A pull request that changes a patch, this driver or the code a patch applies to 
 | Patch | Mutation | Required failed live assertions |
 | --- | --- | --- |
 | `signin-scopes` | Removes `issue-create` from advertised `DISPATCH_SIGN_IN_SCOPES` while staying type-correct | `cli-consent-grants-exactly-issue-create` |
-| `old-constraint` | Retains the pre-widening `agent_tokens.scopes` check constraint on the real migration path | `api-v1-mint-issue-create-only`, `api-v2-mint-issue-create-only` |
+| `old-constraint` | Removes `issue-create` from the `agent_tokens.scopes` check constraint (`agent_tokens_scopes_check`) in migration `20261222194902`, the newest migration that sets it. A later migration that sets that constraint again puts `issue-create` back on the real migration path, so the patch must move to that migration | `api-v1-mint-issue-create-only`, `api-v2-mint-issue-create-only` |
 | `edit-drops` | Drops `issue-create` in `updateAgentTokenScopesFrom` (shared by v1 and v2 token PATCH) | `api-v1-restore-stored`, `api-v2-restore-stored`, `api-v1-restored-v1-creates-once`, `api-v1-restored-v2-creates-once`, `api-v2-restored-v1-creates-once`, `api-v2-restored-v2-creates-once` |
 | `read-beside` | Omits `issue-create` from `tokenScopes` read-beside-write refusal | `api-v1-read-plus-issue-create-refuses`, `api-v2-read-plus-issue-create-refuses` |
 | `p0` | Lets `issue-create` pass `makesP0WithoutScope` | `issue-create-only-v1-p0-refuses`, `issue-create-only-v2-p0-refuses` |
@@ -112,7 +116,7 @@ A pull request that changes a patch, this driver or the code a patch applies to 
 Private scratch stays outside the evidence directory at mode 0700 with secret files at mode 0600 and is removed on exit.
 Chromium's short temporary directory also stays outside evidence and is removed by the same exit cleanup on success, failure or interruption.
 No browser trace, HAR, video, storage dump or raw subprocess diagnostic is exported.
-Screenshots capture only the consent section or the token row's scope cell and mask `#machine-code`, `code`/`pre` elements and any `dsp_` prefix cell.
+Screenshots capture only the consent section or the Edit dialog's Scopes group and mask `#machine-code`, `code`/`pre` elements and any `dsp_` prefix cell.
 Both the TypeScript driver and the Go proxy capture every known and newly minted token, prefix, cookie, OAuth code/state and key into private `secrets.json`, including unexpected mints under a mutant control.
 Failure diagnostics are screened in full against known credentials and token/key shapes before any text is removed or truncated; a match withholds the whole message.
 Otherwise, diagnostics omit Chromium's `<launching>` command lines and URL queries before the existing 800-character display bound.

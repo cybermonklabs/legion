@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // livenessProject is the project the liveness rig's daemon runs.
@@ -87,7 +88,7 @@ func newLivenessRig(t *testing.T, capacity int, latency, longest time.Duration, 
 	records := record.NewStore()
 	logger := quietLogger()
 	clock := clocktest.New(livenessStart)
-	engine := workflow.New(records, workflow.Config{Project: livenessProject, Repositories: testRepositories}, logger)
+	engine := workflow.New(records, workflow.Config{Project: livenessProject, Repositories: testRepositories}, logger, workflowtest.Core)
 	a := admit.New(records, engine, capacity, livenessProject, logger)
 	a.UseClock(clock.Now)
 	r := &livenessRig{t: t, clock: clock, cap: capacity, bound: 2*longest + 10*time.Second,
@@ -114,7 +115,7 @@ func newLivenessRig(t *testing.T, capacity int, latency, longest time.Duration, 
 	loops.Go(func() { r.w.wakeForOwedPasses(ctx) })
 	t.Cleanup(func() {
 		cancel()
-		loops.Wait()
+		testwait.Returns(t, "the rank reader's and the owed pass's loops to return after their cancel", loops.Wait)
 	})
 	return r
 }

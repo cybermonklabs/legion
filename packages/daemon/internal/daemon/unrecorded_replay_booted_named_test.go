@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -14,14 +15,108 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+const replayIdentityLockSQL = "select legion_take_pull_request_keys($1::int[])"
+
+func (w *replayIdentityWait) waiting(t *testing.T, pool *store.Pool) (bool, error) {
+	pid := w.pid.Load()
+	if pid == 0 {
+		return false, nil
+	}
+	var queued bool
+	err := pool.QueryRow(t.Context(), `select exists (select 1 from pg_stat_activity
+		where pid = $1 and query = $2 and `+lockwaittest.WaitingOn("advisory")+`)`, pid, replayIdentityLockSQL).Scan(&queued)
+	return queued, err
+}
+
+// replayIdentityWait is armed just before the one request under test continues.
+// When githubEventID is set, the trace also confirms who inserted its processed mark.
+type replayIdentityWait struct {
+	number        int
+	githubEventID string
+	insertingPID  atomic.Uint32
+	markPID       atomic.Uint32
+	pid           atomic.Uint32
+}
+
+type replayIdentityTrace struct {
+	active atomic.Pointer[replayIdentityWait]
+}
+
+func (r *replayIdentityTrace) arm(wait *replayIdentityWait) { r.active.Store(wait) }
+
+func (r *replayIdentityTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
+	w := r.active.Load()
+	if w == nil {
+		return ctx
+	}
+	if q.SQL == replayIdentityLockSQL && len(q.Args) == 1 {
+		if keys, ok := q.Args[0].([]int); ok && len(keys) == 1 && keys[0] == w.number {
+			w.pid.CompareAndSwap(0, conn.PgConn().PID())
+		}
+	}
+	if w.githubEventID != "" && strings.HasPrefix(q.SQL, "insert into processed_events ") &&
+		len(q.Args) == 2 && q.Args[0] == "github" && q.Args[1] == w.githubEventID {
+		w.insertingPID.Store(conn.PgConn().PID())
+	}
+	return ctx
+}
+
+func (r *replayIdentityTrace) TraceQueryEnd(_ context.Context, conn *pgx.Conn, q pgx.TraceQueryEndData) {
+	if w := r.active.Load(); w != nil {
+		pid := w.insertingPID.Load()
+		if pid != 0 && pid == conn.PgConn().PID() && w.insertingPID.CompareAndSwap(pid, 0) &&
+			q.Err == nil && q.CommandTag.RowsAffected() == 1 {
+			w.markPID.Store(pid)
+		}
+	}
+}
+
+func (w *replayIdentityWait) observed(t *testing.T, pool *store.Pool) bool {
+	t.Helper()
+	queued, err := w.waiting(t, pool)
+	if err != nil {
+		t.Fatalf("read the wait on #%d's identity lock: %v", w.number, err)
+	}
+	return queued
+}
+
+func (w *replayIdentityWait) awaitWait(t *testing.T, pool *store.Pool) error {
+	var err error
+	if !testwait.Holds(recorderHoldBound, 10*time.Millisecond, func() bool {
+		var queued bool
+		queued, err = w.waiting(t, pool)
+		return queued || err != nil
+	}) {
+		pid := w.pid.Load()
+		if pid == 0 {
+			return fmt.Errorf("the lock trace did not match %q with []int{%d}", replayIdentityLockSQL, w.number)
+		}
+		return fmt.Errorf("the live synchronize did not wait on #%d's identity lock (backend PID %d)", w.number, pid)
+	}
+	return err
+}
+
+func (w *replayIdentityWait) requireMarkBackend(t *testing.T) {
+	t.Helper()
+	pid := w.markPID.Load()
+	if pid == 0 {
+		t.Fatalf("the trace did not see a backend insert the processed_events mark for %q", w.githubEventID)
+	}
+	if waiter := w.pid.Load(); pid != waiter {
+		t.Fatalf("%q's mark was inserted by backend %d, not identity-lock waiter %d", w.githubEventID, pid, waiter)
+	}
+}
 
 // replayNamedSubtests are the eight subtests of TestAnUnrecordedPullRequestsFactsApplyInStreamOrder
 // beside its matrix (Verification v42), each a subtest of that test by its own name, run in one
@@ -42,25 +137,23 @@ func replayNamedSubtests(t *testing.T) {
 		"no-sequence":       b.row(replayRowSpec{name: "no-sequence", at: phase.Reviewing, reviewer: true}),
 		"epoch":             b.row(replayRowSpec{name: "epoch", at: phase.Reviewing, reviewer: true}),
 	}
-	b.boot(nil)
+	var lockTrace replayIdentityTrace
+	b.boot(func(o *overrides) { o.storeTracer = &lockTrace })
 
 	// order: three kept facts of one pull request, a synchronize, a check settlement of its new
 	// head and a person's review of it, stored after the link read's point while the read is held,
 	// and a newer live synchronize stored after them, held at the start of its apply. The apply hook
 	// releases it once the recorder's handlers have recorded the pull request, inside the recorder's
-	// transaction, before it applies its kept facts and commits, and waits until the live
-	// synchronize waits on the pull request's identity lock (the row's facts take no fact lock, so
-	// pg_locks shows that wait). The kept facts apply before the live synchronize, and the final
-	// record holds its head.
+	// transaction, before it applies its kept facts and commits. The row's facts take no project
+	// barrier and no fact gate (testpg.TransactUnserialized), so the test can see the live
+	// synchronize's backend queue on the pull request's identity lock. The kept facts apply first,
+	// and the final record holds the live synchronize's head.
+	// Further GitHub reads of this pull request by number are held until after the
+	// assertions, so a background merge-state write cannot interfere with this order.
 	//
-	// Before the recorder's transaction opens, the test takes the fact lock (intake.SerializeFacts'
-	// key) on a connection of its own, waiting while the daemon's other facts hold it (the
-	// admission's passes, its reads of merge states, its outbox rows), and holds it until the live
-	// synchronize has committed. No fact of the row takes that lock, so it holds nothing of the row
-	// back. A replay of the kept facts in a transaction of its own after the recorder commits takes
-	// it, and so waits while the live synchronize, which already holds the identity lock, commits
-	// ahead of it. The test waits for the lock before the recorder holds anything: from inside the
-	// recorder's transaction, that wait could meet a fact that waits on a row the recorder wrote.
+	// A replay of the kept facts in a transaction of its own after the recorder commits takes the
+	// identity lock behind the live synchronize, which waits on it from before the commit, and so
+	// applies after it.
 	//
 	// Control: apply the kept facts in a transaction of their own after the recorder commits, or the
 	// kept review after the live synchronize, and the live synchronize applies first.
@@ -76,50 +169,50 @@ func replayNamedSubtests(t *testing.T) {
 		if got, want := r.kept(), []string{"synchronize", "checks", "review"}; !slices.Equal(got, want) {
 			t.Fatalf("kept facts of #%d = %v, want %v", r.number, got, want)
 		}
-		liveID := r.eventID("live")
+		orderLock := &replayIdentityWait{number: r.number, githubEventID: r.eventID("live")}
+		liveID := orderLock.githubEventID
 		live := r.hold("before", replayIsEvent(liveID))
 		r.publishKind("live", "")
 		live.awaitReached(t, "the live synchronize")
-		var released, waited atomic.Bool
+		// Hold follow-up GitHub reads of this pull request by number through the assertions.
+		// With the fact lock bypassed, a merge-state read could write a stale copy of the row.
+		resumePullReads := r.pull.holdPullReads()
+		defer resumePullReads()
+		var released atomic.Bool
+		lockWait := make(chan error, 1)
 		r.whenApplied(func(name string) {
 			if name != "link read" || !released.CompareAndSwap(false, true) {
 				return
 			}
+			lockTrace.arm(orderLock)
 			live.free()
-			waited.Store(testwait.Holds(bootedReplayWait, 10*time.Millisecond, func() bool { return identityLockWaiters(t, r.b.pool) > 0 }))
+			lockWait <- orderLock.awaitWait(t, r.b.pool)
 		})
-		unlocked := r.holdFactLock(t, liveID)
 		read.free()
+		// The recorder cannot commit until the probe reports, so read its result before either mark.
+		if err := testwait.ReceiveWithin(t, bootedReplayWait, "the identity-lock wait result",
+			"the recorder did not report whether the live synchronize waited", lockWait); err != nil {
+			t.Fatal(err)
+		}
 		end()
 		r.awaitMark("github", liveID)
-		select {
-		case err := <-unlocked:
-			if err != nil {
-				t.Fatal(err)
-			}
-		case <-time.After(bootedReplayWait):
-			t.Fatal("the test's hold of the fact lock never ended")
-		}
-		r.settle()
-		// The same synchronize can be named twice in a row: the apply hook runs before the commit,
-		// so an attempt that does not commit is named too, and the daemon's own read of the pull
-		// request after the live synchronize can apply the same head again (followHead). The order is
-		// the run with such repeats taken out.
+		orderLock.requireMarkBackend(t)
+		// The apply hook runs before commit, so a rolled-back attempt and its retry can
+		// report the same synchronize.
 		want := []string{"link read", "synchronize to " + r.moved[:7], "settlement of " + r.moved[:7], "review", "synchronize to " + r.live[:7]}
 		if got := slices.Compact(r.applies()); !slices.Equal(got, want) {
 			t.Fatalf("the facts applied in order %q, want %q: the kept facts apply before any later fact", got, want)
 		}
-		if !waited.Load() {
-			t.Fatal("the live synchronize, released while the recorder held the pull request's identity lock, did not wait on it")
-		}
 		if got := r.record(); got.Head != "live" || len(got.Kept) != 0 {
 			t.Fatalf("#%d = %+v, want it at the live synchronize's head and nothing kept", r.number, got)
 		}
+		resumePullReads()
+		r.settle()
 	})
 
-	// review-read-fails: the review App's review, whose body the listener truncated, is kept; the
-	// stand-in for GitHub fails the read of its body (reviewBody) when the link read would record
-	// the pull request, and a synchronize stored after the read's point comes in. The recorder
+	// review-read-fails: a person's review is kept; the stand-in for GitHub fails the read of its
+	// author's permission (resolveKeptReview) when the link read would record the pull request, and
+	// a synchronize stored after the read's point comes in. The recorder
 	// commits nothing while the read fails: the pull request's row stays absent, the review stays
 	// kept, and the synchronize is kept behind it, not applied. Once the stand-in answers the read,
 	// the outbox runs the read again, at a point the synchronize is stored before, and GitHub shows
@@ -132,20 +225,20 @@ func replayNamedSubtests(t *testing.T) {
 	t.Run("review-read-fails", func(t *testing.T) {
 		r := rows["review-read-fails"]
 		r.runs(t)
-		r.awaitMark("github", r.publishKind("review-truncated", ""))
+		r.awaitMark("github", r.publishKind("review", ""))
 		if got := r.kept(); !slices.Equal(got, []string{"review"}) {
 			t.Fatalf("kept facts of #%d = %v, want the review", r.number, got)
 		}
-		r.pull.failBodies(http.StatusInternalServerError)
+		r.pull.failPermission(http.StatusInternalServerError)
 		end := r.triggerRead("link read")
-		testwait.WithinPolling(t, bootedReplayWait, 10*time.Millisecond, "the recorder's read of the kept review's body", func() bool {
-			body, _ := r.pull.reads()
-			return body > 0
+		testwait.WithinPolling(t, bootedReplayWait, 10*time.Millisecond, "the recorder's read of the kept review's author's permission", func() bool {
+			_, permission := r.pull.reads()
+			return permission > 0
 		})
 		r.awaitMark("github", r.publishKind("synchronize", ""))
-		testwait.WithinPolling(t, bootedReplayWait, 10*time.Millisecond, "a second failed read of the kept review's body, or a recording", func() bool {
-			body, _ := r.pull.reads()
-			return body > 1 || r.recorded()
+		testwait.WithinPolling(t, bootedReplayWait, 10*time.Millisecond, "a second failed read of the kept review's author's permission, or a recording", func() bool {
+			_, permission := r.pull.reads()
+			return permission > 1 || r.recorded()
 		})
 		if r.recorded() {
 			t.Fatalf("#%d is recorded while its kept review's read fails, want no row", r.number)
@@ -157,7 +250,7 @@ func replayNamedSubtests(t *testing.T) {
 			t.Fatalf("facts applied while the kept review's read fails = %q, want none", got)
 		}
 		r.pull.arm()
-		r.pull.failBodies(0)
+		r.pull.failPermission(0)
 		end()
 		r.settle()
 		if got := r.record(); len(got.Kept) != 0 || got.Head != "moved" {
@@ -170,33 +263,33 @@ func replayNamedSubtests(t *testing.T) {
 		}
 	})
 
-	// review-gone: the review App's review, whose body the listener truncated, is kept, and the
-	// recorder is the opened fact from the stream. While the stand-in for GitHub answers the kept
-	// review's body read with a 500, the opened records nothing at each delivery: the pull request's
-	// row stays absent and the review stays kept. Once the stand-in answers the read 404, the review
-	// is gone: the opened's next delivery gives it up into the intake's give-up records, whole (the
-	// subject and the payload the stream stored) and replayable (its fact's mark forgotten, as on
-	// main a review given up was never marked), with the give-up line naming its event id and the
-	// answer, and records the pull request. The replay of that give-up reads GitHub again: a second
-	// 404 fails the replay and records nothing new, and once GitHub answers the read, a replay
-	// applies the review.
+	// review-gone: a person's review is kept, and the recorder is the opened fact from the stream.
+	// While the stand-in for GitHub answers the read of the kept review's author's permission with a
+	// 500, the opened records nothing at each delivery: the pull request's row stays absent and the
+	// review stays kept. Once the stand-in answers that read 410, the review is gone
+	// (resolveKeptReview; a 404 there is no write access, which decides nothing and applies): the
+	// opened's next delivery gives it up into the intake's give-up records, whole (the subject and
+	// the payload the stream stored) and replayable (its fact's mark forgotten, as on main a review
+	// given up was never marked), with the give-up line naming its event id and the answer, and
+	// records the pull request. The replay of that give-up reads GitHub again: a second 410 fails the
+	// replay and records nothing new, and once GitHub answers the read, a replay applies the review.
 	//
-	// Control: treat a 404 as any other failed read, and no recording commits: the opened is naked
+	// Control: treat a 410 as any other failed read, and no recording commits: the opened is naked
 	// until it is given up and the pull request stays unrecorded. Keep the review's mark at the
 	// give-up, and the last replay answers the review already applied and applies nothing.
 	t.Run("review-gone", func(t *testing.T) {
 		r := rows["review-gone"]
 		r.runs(t)
-		review := r.publishKind("review-truncated", "")
+		review := r.publishKind("review", "")
 		r.awaitMark("github", review)
 		if got := r.kept(); !slices.Equal(got, []string{"review"}) {
 			t.Fatalf("kept facts of #%d = %v, want the review", r.number, got)
 		}
-		r.pull.failBodies(http.StatusInternalServerError)
+		r.pull.failPermission(http.StatusInternalServerError)
 		opened := r.publishKind("opened", "")
-		testwait.WithinPolling(t, bootedReplayWait, 10*time.Millisecond, "two failed reads of the kept review's body, or a recording", func() bool {
-			body, _ := r.pull.reads()
-			return body > 1 || r.recorded()
+		testwait.WithinPolling(t, bootedReplayWait, 10*time.Millisecond, "two failed reads of the kept review's author's permission, or a recording", func() bool {
+			_, permission := r.pull.reads()
+			return permission > 1 || r.recorded()
 		})
 		if r.recorded() {
 			t.Fatalf("#%d is recorded while its kept review's read answers 500, want no row", r.number)
@@ -205,15 +298,15 @@ func replayNamedSubtests(t *testing.T) {
 			t.Fatalf("kept facts of #%d while the review's read answers 500 = %v, want the review", r.number, got)
 		}
 
-		r.pull.failBodies(http.StatusNotFound)
+		r.pull.failPermission(http.StatusGone)
 		r.awaitRecorded("#" + r.key + " recorded by its opened once GitHub reports the kept review gone")
 		r.awaitMark("github", opened)
 		if got := r.kept(); len(got) != 0 {
 			t.Fatalf("kept facts of #%d after its recording = %v, want none: the gone review is given up", r.number, got)
 		}
 		given := r.giveUpOf(review)
-		if given.reason != string(record.GiveUpGone) || !given.open || !strings.Contains(given.lastError, "404") {
-			t.Fatalf("the give-up of %s = %+v, want it open, given up as gone with GitHub's 404 as its error", review, given)
+		if given.reason != string(record.GiveUpGone) || !given.open || !strings.Contains(given.lastError, "410") {
+			t.Fatalf("the give-up of %s = %+v, want it open, given up as gone with GitHub's 410 as its error", review, given)
 		}
 		stored := r.storedMessage(review)
 		if given.subject != stored.Subject || string(given.payload) != string(stored.Data) || given.seq != stored.Sequence {
@@ -223,26 +316,26 @@ func replayNamedSubtests(t *testing.T) {
 		if r.b.marked(t, "github", review) {
 			t.Fatalf("the mark of %s stands after its give-up, want it forgotten so its replay applies it", review)
 		}
-		if lines := r.b.giveUpLines(review); len(lines) != 1 || lines[0]["reason"] != string(record.GiveUpGone) || lines[0]["answer"] != float64(http.StatusNotFound) {
-			t.Fatalf("the give-up lines of %s = %v, want one naming it gone with GitHub's answer 404", review, lines)
+		if lines := r.b.giveUpLines(review); len(lines) != 1 || lines[0]["reason"] != string(record.GiveUpGone) || lines[0]["answer"] != float64(http.StatusGone) {
+			t.Fatalf("the give-up lines of %s = %v, want one naming it gone with GitHub's answer 410", review, lines)
 		}
 		if slices.Contains(r.applies(), "review") {
 			t.Fatalf("the facts applied %q, want no review: GitHub reports it gone", r.applies())
 		}
 
-		before, _ := r.pull.reads()
-		if replayed := r.b.replayGiveUp(t, given.id); replayed.Outcome != intake.ReplayFailed || !strings.Contains(replayed.Error, "404") {
-			t.Fatalf("the replay of the gone review's give-up = %+v, want it failed on GitHub's 404", replayed)
+		_, before := r.pull.reads()
+		if replayed := r.b.replayGiveUp(t, given.id); replayed.Outcome != intake.ReplayFailed || !strings.Contains(replayed.Error, "410") {
+			t.Fatalf("the replay of the gone review's give-up = %+v, want it failed on GitHub's 410", replayed)
 		}
-		if after, _ := r.pull.reads(); after != before+1 {
-			t.Fatalf("the replay read the review's body %d times, want once: it reads GitHub again", after-before)
+		if _, after := r.pull.reads(); after != before+1 {
+			t.Fatalf("the replay read the review's author's permission %d times, want once: it reads GitHub again", after-before)
 		}
 		if again := r.giveUpOf(review); !again.open || r.b.marked(t, "github", review) || len(r.kept()) != 0 || slices.Contains(r.applies(), "review") {
 			t.Fatalf("after the failed replay: the give-up %+v, the review marked %v, kept %v, applied %q; want it open, unmarked, nothing kept and no review applied",
 				again, r.b.marked(t, "github", review), r.kept(), r.applies())
 		}
 
-		r.pull.failBodies(0)
+		r.pull.failPermission(0)
 		if replayed := r.b.replayGiveUp(t, given.id); replayed.Outcome != intake.ReplayApplied {
 			t.Fatalf("the replay of the gone review's give-up once GitHub answers = %+v, want it applied", replayed)
 		}
@@ -412,57 +505,6 @@ func replayNamedSubtests(t *testing.T) {
 		}
 	})
 	t.Logf("the named boot: boot %s, boots again %s: %s", b.bootTook.Round(time.Millisecond), b.secondBoot.Round(time.Millisecond), replayRowTimes(b.rows))
-}
-
-// holdFactLock takes the fact lock (intake.SerializeFacts' key) on a connection of the test's own,
-// waiting at most bootedReplayWait while the daemon's other facts hold it, and frees it on a
-// goroutine of its own once the row's fact eventID is marked, bootedReplayWait passed or t ended.
-// The answer is told the error that ended the hold, nil for none. Call it before the transaction
-// the hold must cover opens, so its wait meets no fact that waits on that transaction.
-func (r *replayRow) holdFactLock(t *testing.T, eventID string) <-chan error {
-	t.Helper()
-	ctx := context.Background()
-	// The pool's own connection settings, copied, so the side connection reaches the database the
-	// way the pool does (a connection from its connection string alone was refused).
-	conn, err := pgx.ConnectConfig(ctx, r.b.pool.Config().ConnConfig.Copy())
-	if err != nil {
-		t.Fatalf("connect to hold the fact lock: %v", err)
-	}
-	take, cancel := context.WithTimeout(ctx, bootedReplayWait)
-	_, err = conn.Exec(take, `select pg_advisory_lock(hashtext('legion.apply_fact'))`)
-	cancel()
-	if err != nil {
-		_ = conn.Close(ctx)
-		t.Fatalf("take the fact lock within %s: %v", bootedReplayWait, err)
-	}
-	ended := make(chan struct{})
-	t.Cleanup(func() { close(ended) })
-	done := make(chan error, 1)
-	go func() {
-		deadline, tick := time.After(bootedReplayWait), time.NewTicker(10*time.Millisecond)
-		defer tick.Stop()
-		var err error
-	wait:
-		for {
-			var marked bool
-			if err = conn.QueryRow(ctx, `select exists (select 1 from processed_events where source = 'github' and event_id = $1)`, eventID).Scan(&marked); err != nil || marked {
-				break
-			}
-			select {
-			case <-tick.C:
-			case <-deadline:
-				break wait
-			case <-ended:
-				break wait
-			}
-		}
-		if _, unlockErr := conn.Exec(ctx, `select pg_advisory_unlock(hashtext('legion.apply_fact'))`); err == nil {
-			err = unlockErr
-		}
-		_ = conn.Close(ctx)
-		done <- err
-	}()
-	return done
 }
 
 // replayGivenUp is the give-up record of one of a row's messages as the test reads it: its id, its

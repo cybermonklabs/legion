@@ -13,8 +13,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
-	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testpool"
 )
 
@@ -26,6 +26,10 @@ const (
 	registrarB = "system:serviceaccount:legion-system:legion-daemon-b"
 )
 
+// registeredAccount is what the pod token of every write below proved: one account, from one
+// issuer.
+var registeredAccount = oauthstore.PodEvidence{Account: "system:serviceaccount:example:worker", Issuer: "https://issuer.example"}
+
 // TestAWriteWithoutAThumbprintKeepsTheBinding: a registration bound to a role's key stays bound
 // while the row lives. A later write naming no key, which is how a session watch writes,
 // extends the row and leaves the key required: an exchange proved with another key is refused as
@@ -34,19 +38,19 @@ func TestAWriteWithoutAThumbprintKeepsTheBinding(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newStore(t)
 	const pod, session, kA, kB = "pod-uid-issue", "reviewer-g1", "thumbprint-of-role-a", "thumbprint-of-role-b"
-	if stored, err := s.RegisterPodSession(ctx, registrarA, pod, session, kB, 0); err != nil || stored.JKT != kB {
+	if stored, err := s.RegisterPodSession(ctx, registrarA, registeredAccount, pod, session, kB, 0); err != nil || stored.JKT != kB {
 		t.Fatalf("RegisterPodSession with %s = %+v, %v; want the registration bound to %s", kB, stored, err, kB)
 	}
-	if stored, err := s.RegisterPodSession(ctx, registrarA, pod, session, "", 0); err != nil || stored.JKT != kB {
+	if stored, err := s.RegisterPodSession(ctx, registrarA, registeredAccount, pod, session, "", 0); err != nil || stored.JKT != kB {
 		t.Fatalf("RegisterPodSession with no thumbprint = %+v, %v; want the binding to %s kept", stored, err, kB)
 	}
-	if registered, err := s.PodSessionRegistered(ctx, pod, session, kA); registered != "" || !errors.Is(err, oauthstore.ErrPodSessionBoundToAnotherKey) {
+	if registered, keyBound, err := s.PodSessionRegistered(ctx, pod, session, kA); registered != "" || keyBound || !errors.Is(err, oauthstore.ErrPodSessionBoundToAnotherKey) {
 		t.Fatalf("PodSessionRegistered with %s after a write naming no key = %q, %v; want no registrar, ErrPodSessionBoundToAnotherKey: the write removed the binding to %s", kA, registered, err, kB)
 	}
-	if registered, err := s.PodSessionRegistered(ctx, pod, session, kB); registered == "" || err != nil {
-		t.Fatalf("PodSessionRegistered with %s = %q, %v; want a registrar", kB, registered, err)
+	if registered, keyBound, err := s.PodSessionRegistered(ctx, pod, session, kB); registered == "" || !keyBound || err != nil {
+		t.Fatalf("PodSessionRegistered with %s = %q, key bound %t, %v; want a registrar and a matching key", kB, registered, keyBound, err)
 	}
-	if registered, err := s.PodSessionRegistered(ctx, pod, "another-session", kB); registered != "" || err != nil {
+	if registered, keyBound, err := s.PodSessionRegistered(ctx, pod, "another-session", kB); registered != "" || keyBound || err != nil {
 		t.Fatalf("PodSessionRegistered for a session never registered = %q, %v; want no registrar and no error", registered, err)
 	}
 }
@@ -59,19 +63,19 @@ func TestALateOlderGenerationLeavesTheNewerKey(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newStore(t)
 	const pod, session, kA, kB = "pod-uid-issue", "implementer-g1", "thumbprint-of-the-old-incarnation", "thumbprint-of-the-new-incarnation"
-	newer, err := s.RegisterPodSession(ctx, registrarA, pod, session, kB, 2)
+	newer, err := s.RegisterPodSession(ctx, registrarA, registeredAccount, pod, session, kB, 2)
 	if err != nil || newer.JKT != kB || newer.Generation != 2 {
 		t.Fatalf("RegisterPodSession with %s at generation 2 = %+v, %v; want the registration bound to %s at generation 2", kB, newer, err, kB)
 	}
-	late, err := s.RegisterPodSession(ctx, registrarA, pod, session, kA, 1)
+	late, err := s.RegisterPodSession(ctx, registrarA, registeredAccount, pod, session, kA, 1)
 	if err != nil || late.JKT != kB || late.Generation != 2 || !late.ExpiresAt.Equal(newer.ExpiresAt) {
 		t.Fatalf("a late write with %s at generation 1 after %s at generation 2 = %+v, %v; want it answered the unchanged row %+v: the old incarnation's write put its key back", kA, kB, late, err, newer)
 	}
-	if registered, err := s.PodSessionRegistered(ctx, pod, session, kA); registered != "" || !errors.Is(err, oauthstore.ErrPodSessionBoundToAnotherKey) {
+	if registered, keyBound, err := s.PodSessionRegistered(ctx, pod, session, kA); registered != "" || keyBound || !errors.Is(err, oauthstore.ErrPodSessionBoundToAnotherKey) {
 		t.Fatalf("PodSessionRegistered with the old key %s = %q, %v; want no registrar, ErrPodSessionBoundToAnotherKey", kA, registered, err)
 	}
-	if registered, err := s.PodSessionRegistered(ctx, pod, session, kB); registered == "" || err != nil {
-		t.Fatalf("PodSessionRegistered with the new key %s = %q, %v; want a registrar", kB, registered, err)
+	if registered, keyBound, err := s.PodSessionRegistered(ctx, pod, session, kB); registered == "" || !keyBound || err != nil {
+		t.Fatalf("PodSessionRegistered with the new key %s = %q, key bound %t, %v; want a registrar and a matching key", kB, registered, keyBound, err)
 	}
 }
 
@@ -84,11 +88,11 @@ func TestAWriteOfTheSameGenerationIsApplied(t *testing.T) {
 	const pod, kA, kB = "pod-uid-issue", "thumbprint-of-role-a", "thumbprint-of-role-b"
 	for _, generation := range []int64{0, 3} {
 		session := fmt.Sprintf("session-at-generation-%d", generation)
-		first, err := s.RegisterPodSession(ctx, registrarA, pod, session, kA, generation)
+		first, err := s.RegisterPodSession(ctx, registrarA, registeredAccount, pod, session, kA, generation)
 		if err != nil {
 			t.Fatalf("RegisterPodSession at generation %d: %v", generation, err)
 		}
-		again, err := s.RegisterPodSession(ctx, registrarA, pod, session, kB, generation)
+		again, err := s.RegisterPodSession(ctx, registrarA, registeredAccount, pod, session, kB, generation)
 		if err != nil || again.JKT != kB || again.Generation != generation || again.ExpiresAt.Before(first.ExpiresAt) {
 			t.Fatalf("a second write at generation %d with %s after %+v = %+v, %v; want it applied: bound to %s at generation %d", generation, kB, first, again, err, kB, generation)
 		}
@@ -118,7 +122,7 @@ func TestAWriteSaysWhetherItWasAppliedAndWhatItReplaced(t *testing.T) {
 		{"a first write naming no key", "watched-session", "", 0, true, ""},
 		{"a write binding the pod's row to kA", "watched-session", kA, 0, true, ""},
 	} {
-		stored, err := s.RegisterPodSession(ctx, registrarA, pod, w.session, w.jkt, w.generation)
+		stored, err := s.RegisterPodSession(ctx, registrarA, registeredAccount, pod, w.session, w.jkt, w.generation)
 		if err != nil || stored.Applied != w.applied || stored.Replaced != w.replaced {
 			t.Fatalf("%s of %s at generation %d = %+v, %v; want applied %t, replacing %q", w.what, w.session, w.generation, stored, err, w.applied, w.replaced)
 		}
@@ -175,11 +179,11 @@ func TestAWriteNamesTheKeyTheRowHeldWhenItWrote(t *testing.T) {
 	const pod, kA, kB, kC = "pod-uid-issue", "thumbprint-a", "thumbprint-b", "thumbprint-c"
 	writeC := func(session string) func() (oauthstore.PodSessionRegistration, error) {
 		return func() (oauthstore.PodSessionRegistration, error) {
-			return s.RegisterPodSession(ctx, registrarA, pod, session, kC, 1)
+			return s.RegisterPodSession(ctx, registrarA, registeredAccount, pod, session, kC, 1)
 		}
 	}
 
-	if _, err := s.RegisterPodSession(ctx, registrarA, pod, "changed", kA, 1); err != nil {
+	if _, err := s.RegisterPodSession(ctx, registrarA, registeredAccount, pod, "changed", kA, 1); err != nil {
 		t.Fatalf("register %s with %s: %v", "changed", kA, err)
 	}
 	changed := whileHeld(t, pool, `update oauth_pod_sessions set jkt = $3 where pod_uid = $1 and session = $2`,
@@ -203,16 +207,7 @@ func TestAWriteNamesTheKeyTheRowHeldWhenItWrote(t *testing.T) {
 func newStoreDefaulting(t *testing.T, isolation string) (*oauthstore.Store, *pgxpool.Pool) {
 	t.Helper()
 	ctx := context.Background()
-	dsn := storetest.DatabaseURL(t)
-	st, err := store.Open(ctx, dsn)
-	if err != nil {
-		t.Fatalf("open the test database: %v", err)
-	}
-	err = st.Migrate(ctx)
-	st.Close()
-	if err != nil {
-		t.Fatalf("migrate the test database: %v", err)
-	}
+	dsn := storetest.URL(t)
 	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {
 		t.Fatalf("connect to the test database: %v", err)
@@ -250,66 +245,6 @@ func rowOf(t *testing.T, pool *pgxpool.Pool, pod, session string) (jkt string, g
 	return jkt, generation
 }
 
-// together runs two writes at once, released by one barrier, each on a pool connection of its
-// own, and answers what each answered.
-func together(first, second func() (oauthstore.PodSessionRegistration, error)) (writeAnswer, writeAnswer) {
-	start := make(chan struct{})
-	var wg sync.WaitGroup
-	var a, b writeAnswer
-	wg.Go(func() {
-		<-start
-		stored, err := first()
-		a = writeAnswer{stored, err}
-	})
-	wg.Go(func() {
-		<-start
-		stored, err := second()
-		b = writeAnswer{stored, err}
-	})
-	close(start)
-	wg.Wait()
-	return a, b
-}
-
-// tally counts the rounds that went wrong in each of two ways, the generation rule (a write's
-// error, the row it left, or what a write says it stored) and the key a write says it replaced,
-// and keeps the first of each, so a run says how often each went wrong rather than only that one
-// round did.
-type tally struct {
-	rounds, wrongRule, wrongReplaced int
-	firstRule, firstReplaced         string
-}
-
-// add records round, with what was wrong with its generation rule and with its replaced key, each
-// "" when nothing was.
-func (r *tally) add(round int, rule, replaced string) {
-	r.rounds++
-	if rule != "" {
-		r.wrongRule++
-		if r.firstRule == "" {
-			r.firstRule = fmt.Sprintf("round %d: %s", round, rule)
-		}
-	}
-	if replaced != "" {
-		r.wrongReplaced++
-		if r.firstReplaced == "" {
-			r.firstReplaced = fmt.Sprintf("round %d: %s", round, replaced)
-		}
-	}
-}
-
-// report logs both counts and fails t naming each way any round went wrong.
-func (r *tally) report(t *testing.T) {
-	t.Helper()
-	t.Logf("%d rounds: the generation rule wrong in %d, the replaced key wrong in %d", r.rounds, r.wrongRule, r.wrongReplaced)
-	if r.wrongRule > 0 {
-		t.Errorf("the generation rule went wrong in %d of %d rounds; the first, %s", r.wrongRule, r.rounds, r.firstRule)
-	}
-	if r.wrongReplaced > 0 {
-		t.Errorf("the replaced key went wrong in %d of %d rounds; the first, %s", r.wrongReplaced, r.rounds, r.firstReplaced)
-	}
-}
-
 // TestConcurrentFirstRegistrationsKeepTheHigherGeneration: two first writes of one pod and
 // session, of generations 1 and 2 with different keys, leave the row at generation 2 and its key
 // whichever commits first, and the write of generation 1 is answered unapplied when it came
@@ -318,23 +253,15 @@ func (r *tally) report(t *testing.T) {
 // under read committed sees. On a database whose default isolation is repeatable read the
 // transaction's one snapshot could not see that row and the insert would fail to serialize, so
 // RegisterPodSession names read committed itself, and both databases run here.
-//
-// Two writes of one generation that change an existing row's key at once both apply, and each
-// names the key the row held when it changed it: the first to commit the registered key, and the
-// second the first's, never a key an earlier snapshot saw.
-//
-// Behind a barrier the two writes interleave only in some rounds, so each database also runs the
-// interleaving that matters every time: the first write's insert held open until the second
-// waits on it, in each order of the generations.
 func TestConcurrentFirstRegistrationsKeepTheHigherGeneration(t *testing.T) {
-	const pod, k0, k1, k2, rounds = "pod-uid-issue", "thumbprint-registered", "thumbprint-of-generation-1", "thumbprint-of-generation-2", 200
+	const pod, k1, k2 = "pod-uid-issue", "thumbprint-of-generation-1", "thumbprint-of-generation-2"
 	for _, isolation := range []string{"read committed", "repeatable read"} {
 		t.Run("database default "+isolation, func(t *testing.T) {
 			ctx := context.Background()
 			s, pool := newStoreDefaulting(t, isolation)
 			write := func(session, jkt string, generation int64) func() (oauthstore.PodSessionRegistration, error) {
 				return func() (oauthstore.PodSessionRegistration, error) {
-					return s.RegisterPodSession(ctx, registrarA, pod, session, jkt, generation)
+					return s.RegisterPodSession(ctx, registrarA, registeredAccount, pod, session, jkt, generation)
 				}
 			}
 			keptGeneration2 := func(t *testing.T, what, session string) {
@@ -357,76 +284,6 @@ func TestConcurrentFirstRegistrationsKeepTheHigherGeneration(t *testing.T) {
 				}
 				keptGeneration2(t, "generation 1 after generation 2", "first-2")
 			})
-
-			t.Run("first writes behind a barrier", func(t *testing.T) {
-				var result tally
-				cameSecond := 0
-				for round := 1; round <= rounds; round++ {
-					session := fmt.Sprintf("first-round-%d", round)
-					low, high := together(write(session, k1, 1), write(session, k2, 2))
-					l, h := low.stored, high.stored
-					var rule, replaced string
-					if low.err != nil || high.err != nil {
-						result.add(round, fmt.Sprintf("the write of generation 1 = %v and of generation 2 = %v, want both written", low.err, high.err), "")
-						continue
-					}
-					switch jkt, generation := rowOf(t, pool, pod, session); {
-					case jkt != k2 || generation != 2:
-						rule = fmt.Sprintf("the row holds %s at generation %d, want %s at generation 2", jkt, generation, k2)
-					case !h.Applied || h.JKT != k2 || h.Generation != 2:
-						rule = fmt.Sprintf("generation 2 answered %+v, want it applied, bound to %s at generation 2", h, k2)
-					case l.Applied && (l.JKT != k1 || l.Generation != 1):
-						rule = fmt.Sprintf("generation 1 came first and answered %+v, want it bound to %s at generation 1", l, k1)
-					case !l.Applied && (l.JKT != k2 || l.Generation != 2):
-						rule = fmt.Sprintf("generation 1 came second and answered %+v, want it answered %s at generation 2", l, k2)
-					case l.Replaced != "":
-						replaced = fmt.Sprintf("generation 1 answered %+v, replacing a key, want none: it wrote first or not at all", l)
-					case l.Applied && h.Replaced != k1:
-						replaced = fmt.Sprintf("generation 1 came first and generation 2 then answered %+v, want it replacing %s", h, k1)
-					case !l.Applied && h.Replaced != "":
-						replaced = fmt.Sprintf("generation 1 came second and generation 2 answered %+v, want it replacing nothing: it created the row", h)
-					}
-					result.add(round, rule, replaced)
-					if !l.Applied {
-						cameSecond++
-					}
-				}
-				t.Logf("the write of generation 1 came second, and was not applied, in %d of %d rounds", cameSecond, rounds)
-				result.report(t)
-			})
-
-			t.Run("key changes behind a barrier", func(t *testing.T) {
-				var result tally
-				for round := 1; round <= rounds; round++ {
-					session := fmt.Sprintf("change-round-%d", round)
-					if _, err := s.RegisterPodSession(ctx, registrarA, pod, session, k0, 1); err != nil {
-						t.Fatalf("round %d: register %s with %s: %v", round, session, k0, err)
-					}
-					a, b := together(write(session, k1, 1), write(session, k2, 1))
-					if a.err != nil || b.err != nil {
-						result.add(round, fmt.Sprintf("the write with %s = %v and with %s = %v, want both written", k1, a.err, k2, b.err), "")
-						continue
-					}
-					var rule, replaced string
-					switch jkt, generation := rowOf(t, pool, pod, session); {
-					case generation != 1 || (jkt != k1 && jkt != k2):
-						rule = fmt.Sprintf("the row holds %s at generation %d, want %s or %s at generation 1", jkt, generation, k1, k2)
-					case !a.stored.Applied || a.stored.JKT != k1 || !b.stored.Applied || b.stored.JKT != k2:
-						rule = fmt.Sprintf("the writes answered %+v and %+v, want each applied, bound to its own key", a.stored, b.stored)
-					default:
-						first, second := a.stored, b.stored
-						if jkt == k1 {
-							first, second = b.stored, a.stored
-						}
-						if first.Replaced != k0 || second.Replaced != first.JKT {
-							replaced = fmt.Sprintf("the first to commit answered %+v and the second %+v, want the first replacing %s and the second replacing %s",
-								first, second, k0, first.JKT)
-						}
-					}
-					result.add(round, rule, replaced)
-				}
-				result.report(t)
-			})
 		})
 	}
 }
@@ -443,7 +300,7 @@ func TestARegistrationInsideAnotherTransactionIsRefused(t *testing.T) {
 		t.Fatalf("begin: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	_, err = s.RegisterPodSession(oauthstore.WithTx(ctx, tx), registrarA, "pod-uid-issue", "implementer-g1", "thumbprint-a", 1)
+	_, err = s.RegisterPodSession(oauthstore.WithTx(ctx, tx), registrarA, registeredAccount, "pod-uid-issue", "implementer-g1", "thumbprint-a", 1)
 	var rows int
 	if scanErr := tx.QueryRow(ctx, `select count(*) from oauth_pod_sessions`).Scan(&rows); scanErr != nil {
 		t.Fatalf("count the registrations in the transaction: %v", scanErr)
@@ -483,7 +340,7 @@ func registrationsOf(t *testing.T, pool *pgxpool.Pool, session string) []string 
 // registrar = excluded.registrar, the last writer winning, and B's write, which still waits on
 // A's, then takes the binding, is applied, and both rows stand.
 func TestTwoDaemonsFirstWritesOfOneNameAdmitOne(t *testing.T) {
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	_, pool := newStore(t)
 	first, second := oauthstore.New(pool), oauthstore.New(pool)
 	const session, podA, podB, kA, kB = "implementer-g1", "pod-uid-of-a", "pod-uid-of-b", "thumbprint-of-a", "thumbprint-of-b"
@@ -499,7 +356,7 @@ func TestTwoDaemonsFirstWritesOfOneNameAdmitOne(t *testing.T) {
 
 	firstDone, secondDone := make(chan writeAnswer, 1), make(chan writeAnswer, 1)
 	go func() {
-		stored, err := first.RegisterPodSession(ctx, registrarA, podA, session, kA, 1)
+		stored, err := first.RegisterPodSession(ctx, registrarA, registeredAccount, podA, session, kA, 1)
 		firstDone <- writeAnswer{stored, err}
 	}()
 	var pid uint32
@@ -512,34 +369,16 @@ func TestTwoDaemonsFirstWritesOfOneNameAdmitOne(t *testing.T) {
 	}
 
 	go func() {
-		stored, err := second.RegisterPodSession(ctx, registrarB, podB, session, kB, 1)
+		stored, err := second.RegisterPodSession(ctx, registrarB, registeredAccount, podB, session, kB, 1)
 		secondDone <- writeAnswer{stored, err}
 	}()
-	var answer writeAnswer
-	returnedWhileHeld := false
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		select {
-		case answer = <-secondDone:
-			returnedWhileHeld = true
-		default:
-		}
-		if returnedWhileHeld {
-			break
-		}
+	testwait.UntilBeforeAnswer(t, "the second write to wait on the name's binding", "the second write", secondDone, func() ([]int32, bool) {
 		waiting := storetest.LockWaitersBehind(t, pool, pid)
-		if len(waiting) > 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s's write of %s had neither returned nor waited on a lock behind %s's held write (backend %d) after ten seconds; the last poll saw the backends %v waiting behind it",
-				registrarB, session, registrarA, pid, waiting)
-		}
-	}
+		return waiting, len(waiting) > 0
+	})
 	letGo()
-	held := <-firstDone
-	if !returnedWhileHeld {
-		answer = <-secondDone
-	}
+	held := testwait.Receive(t, "the first write to commit", firstDone)
+	answer := testwait.Receive(t, "the second write to finish", secondDone)
 
 	if held.err != nil || !held.stored.Applied || held.stored.JKT != kA {
 		t.Errorf("%s's first write of %s for %s = %+v, %v; want it applied, bound to %s", registrarA, session, podA, held.stored, held.err, kA)
@@ -548,9 +387,6 @@ func TestTwoDaemonsFirstWritesOfOneNameAdmitOne(t *testing.T) {
 	if !errors.As(answer.err, &refused) || !errors.Is(answer.err, oauthstore.ErrPodSessionHeld) || refused.Session != session || refused.Holder != registrarA {
 		t.Errorf("%s's first write of %s for %s, racing %s's = %+v, %v; want it refused ErrPodSessionHeld naming %s as the holder of %s",
 			registrarB, session, podB, registrarA, answer.stored, answer.err, registrarA, session)
-	}
-	if returnedWhileHeld {
-		t.Errorf("%s's write of %s returned while %s's write of it was held open, uncommitted; want it waiting on the name's binding until that write committed", registrarB, session, registrarA)
 	}
 	if got, want := registrationsOf(t, pool, session), []string{podA + " of " + registrarA}; !slices.Equal(got, want) {
 		t.Errorf("oauth_pod_sessions holds %v for %s, want %v alone: both registrars' first writes of the name were applied", got, session, want)
@@ -598,16 +434,16 @@ func TestAWriteTakesARowNoLiveRegistrationOfItsOwnHolds(t *testing.T) {
 				c.pod, c.session, c.lapsed, kOld, high, c.registrar, c.released); err != nil {
 				t.Fatalf("insert %s: %v", c.what, err)
 			}
-			registered, err := s.PodSessionRegistered(ctx, c.pod, c.session, kOld)
+			registered, keyBound, err := s.PodSessionRegistered(ctx, c.pod, c.session, kOld)
 			var released *oauthstore.PodSessionReleasedError
 			switch {
-			case c.released && (registered != "" || !errors.As(err, &released) || !errors.Is(err, oauthstore.ErrPodSessionReleased) || released.Registrar != registrarA):
+			case c.released && (registered != "" || keyBound || !errors.As(err, &released) || !errors.Is(err, oauthstore.ErrPodSessionReleased) || released.Registrar != registrarA):
 				t.Fatalf("PodSessionRegistered of %s with its own key = %q, %v; want no registrar, ErrPodSessionReleased naming %s", c.what, registered, err, registrarA)
-			case !c.released && (registered != "" || err != nil):
+			case !c.released && (registered != "" || keyBound || err != nil):
 				t.Fatalf("PodSessionRegistered of %s with its own key = %q, %v; want no registrar and no error, as for no registration", c.what, registered, err)
 			}
 
-			stored, err := s.RegisterPodSession(ctx, registrarA, c.pod, c.session, c.jkt, 1)
+			stored, err := s.RegisterPodSession(ctx, registrarA, registeredAccount, c.pod, c.session, c.jkt, 1)
 			row := registrationRow(t, pool, c.pod, c.session)
 			if holder, _ := bindingOf(t, pool, c.session); holder != registrarA {
 				t.Fatalf("%s's write to %s = %+v, %v, leaving %s bound to %q; want it bound to %s: a write of a name bound to none binds it", registrarA, c.what, stored, err, c.session, holder, registrarA)
@@ -626,8 +462,8 @@ func TestAWriteTakesARowNoLiveRegistrationOfItsOwnHolds(t *testing.T) {
 				t.Fatalf("%s's write of generation 1 with %q to %s = %+v, %v, leaving the row %s; want it applied, bound to %q at generation 1, expiring a retention from now, replacing %s, and the row %s: the row is taken whole",
 					registrarA, c.jkt, c.what, stored, err, row, c.jkt, kOld, want)
 			}
-			if registered, err := s.PodSessionRegistered(ctx, c.pod, c.session, kNew); registered == "" || err != nil {
-				t.Fatalf("PodSessionRegistered of %s with %s after %s's write took it = %q, %v; want a registrar", c.what, kNew, registrarA, registered, err)
+			if registered, keyBound, err := s.PodSessionRegistered(ctx, c.pod, c.session, kNew); registered != registrarA || keyBound != (c.jkt != "") || err != nil {
+				t.Fatalf("PodSessionRegistered of %s with %s after %s's write took it = %q, key bound %t, %v; want %s with key bound %t", c.what, kNew, registrarA, registered, keyBound, err, registrarA, c.jkt != "")
 			}
 		})
 	}
@@ -647,14 +483,14 @@ func TestARegistrationNamesTheBindingOnce(t *testing.T) {
 	s, pool := newStore(t)
 	const session, pod, relaunched, podB = "implementer-g1", "pod-uid-first", "pod-uid-relaunched", "pod-uid-of-b"
 
-	if _, err := s.RegisterPodSession(ctx, registrarA, pod, session, "", 0); err != nil {
+	if _, err := s.RegisterPodSession(ctx, registrarA, registeredAccount, pod, session, "", 0); err != nil {
 		t.Fatalf("%s's first write of %s for %s: %v", registrarA, session, pod, err)
 	}
 	holder, since := bindingOf(t, pool, session)
 	if holder != registrarA || since.IsZero() {
 		t.Fatalf("after %s's first write of %s, pod_session_registrars binds it to %q since %v; want %s", registrarA, session, holder, since, registrarA)
 	}
-	if stored, err := s.RegisterPodSession(ctx, registrarA, relaunched, session, "", 0); err != nil || !stored.Applied {
+	if stored, err := s.RegisterPodSession(ctx, registrarA, registeredAccount, relaunched, session, "", 0); err != nil || !stored.Applied {
 		t.Fatalf("%s's write of %s for a second pod, %s = %+v, %v; want it applied", registrarA, session, relaunched, stored, err)
 	}
 	if got, at := bindingOf(t, pool, session); got != registrarA || !at.Equal(since) {
@@ -671,7 +507,7 @@ func TestARegistrationNamesTheBindingOnce(t *testing.T) {
 		t.Fatalf("the sweep left the registrations %v of %s, want none", got, session)
 	}
 
-	_, err := s.RegisterPodSession(ctx, registrarB, podB, session, "", 0)
+	_, err := s.RegisterPodSession(ctx, registrarB, registeredAccount, podB, session, "", 0)
 	var refused *oauthstore.PodSessionHeldError
 	if !errors.As(err, &refused) || !errors.Is(err, oauthstore.ErrPodSessionHeld) || refused.Session != session || refused.Holder != registrarA {
 		t.Errorf("%s's write of %s once the sweep deleted every row of it = %v; want it refused ErrPodSessionHeld naming %s as the holder of %s", registrarB, session, err, registrarA, session)

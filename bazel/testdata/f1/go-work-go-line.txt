@@ -1,8 +1,10 @@
 # changed: go.work
 # The change: its go line from 1.27.3 to 1.27.4, on bd098a32920e767fc507e39391c7cbbc46e91301; bazel-diff v81.1.0's answer (get-impacted-targets), kept by bazel/affected.sh bd098a32920e767fc507e39391c7cbbc46e91301 <that commit> (BAZEL_AFFECTED_DIR), in the pod on 2026-12-03.
 # Each expect line is a label of bazel query --output=label 'kind("^go_test rule$", //...) + tests(rdeps(//..., //:go.work))' at bd098a32920e767fc507e39391c7cbbc46e91301, which the answer must name.
+# Edit no line below by hand, not even for a rename or a deleted test: this is bazel-diff's answer as it printed it at bd098a32920e767fc507e39391c7cbbc46e91301. Change it only by capturing again with bazel/affected.sh.
 # expect: //.github/scripts:check_go_work_sum
 # expect: //.github/scripts:check_private_names_port_test
+# expect: //.github/scripts:ci_citations_test
 # expect: //.github/scripts:ci_router_carry_test
 # expect: //.github/scripts:ci_router_outputs_test
 # expect: //.github/scripts:go_test_step_expansion_test
@@ -35,7 +37,6 @@
 # expect: //packages/daemon/internal/envlisting:envlisting_test
 # expect: //packages/daemon/internal/execfile:execfile_test
 # expect: //packages/daemon/internal/experiment:experiment_test
-# expect: //packages/daemon/internal/fixtureenv:fixtureenv_test
 # expect: //packages/daemon/internal/fixturegit:fixturegit_test
 # expect: //packages/daemon/internal/fleetalert:fleetalert_test
 # expect: //packages/daemon/internal/ghbranch:ghbranch_test
@@ -43,7 +44,6 @@
 # expect: //packages/daemon/internal/ghrepo:ghrepo_test
 # expect: //packages/daemon/internal/ghroute:ghroute_test
 # expect: //packages/daemon/internal/githubrest:githubrest_test
-# expect: //packages/daemon/internal/githubtest:githubtest_test
 # expect: //packages/daemon/internal/intake:intake_test
 # expect: //packages/daemon/internal/launcher:launcher_norace_test
 # expect: //packages/daemon/internal/launcher:launcher_test
@@ -70,11 +70,9 @@
 # expect: //packages/daemon/internal/record:record_test
 # expect: //packages/daemon/internal/redact:redact_test
 # expect: //packages/daemon/internal/registry:registry_test
-# expect: //packages/daemon/internal/repocache/fakegcs:fakegcs_test
 # expect: //packages/daemon/internal/repocache:repocache_test
 # expect: //packages/daemon/internal/reviewround:reviewround_test
 # expect: //packages/daemon/internal/rolefile:rolefile_test
-# expect: //packages/daemon/internal/runtime/fake:fake_test
 # expect: //packages/daemon/internal/runtime/sandbox:sandbox_test
 # expect: //packages/daemon/internal/runtime/shellprefix:shellprefix_test
 # expect: //packages/daemon/internal/runtime/tmux:tmux_test
@@ -91,21 +89,12 @@
 # expect: //packages/daemon/internal/supervise:supervise_table_pins_test
 # expect: //packages/daemon/internal/supervise:supervise_test
 # expect: //packages/daemon/internal/termsafe:termsafe_test
-# expect: //packages/daemon/internal/testbin:testbin_test
 # expect: //packages/daemon/internal/testdoc:testdoc_test
-# expect: //packages/daemon/internal/testenvoy:testenvoy_test
-# expect: //packages/daemon/internal/testfifo:testfifo_test
 # expect: //packages/daemon/internal/testgolden:testgolden_test
 # expect: //packages/daemon/internal/testkernel:testkernel_test
-# expect: //packages/daemon/internal/testnats:testnats_test
-# expect: //packages/daemon/internal/testpg/testdb:testdb_test
-# expect: //packages/daemon/internal/testpg:testpg_test
 # expect: //packages/daemon/internal/testport:testport_test
 # expect: //packages/daemon/internal/testtmp:testtmp_test
 # expect: //packages/daemon/internal/testtypes:testtypes_test
-# expect: //packages/daemon/internal/testwait:testwait_test
-# expect: //packages/daemon/internal/textcheck:textcheck_go_list_test
-# expect: //packages/daemon/internal/textcheck:textcheck_test
 # expect: //packages/daemon/internal/timewords:timewords_test
 # expect: //packages/daemon/internal/volumestat:volumestat_test
 # expect: //packages/daemon/internal/wait:wait_test
@@ -165,8 +154,6 @@
 # expect: //packages/envoy/infra/host/heldportwrapper:heldportwrapper_test
 # expect: //packages/envoy/infra/host:host_test
 # expect: //packages/envoy/infra/internal/providers:providers_test
-# expect: //packages/envoy/infra/internal/pulumitest:pulumitest_test
-# expect: //packages/envoy/infra/internal/textcheck:textcheck_test
 # expect: //packages/envoy/infra/provider:provider_test
 # expect: //packages/envoy/infra/render:render_test
 # expect: //packages/envoy/infra/routes:routes_test
@@ -210,7 +197,6 @@
 # expect: //packages/envoy/internal/cipher/projectrepos:projectrepos_test
 # expect: //packages/envoy/internal/cipher/proof:proof_test
 # expect: //packages/envoy/internal/cipher/proxy:proxy_test
-# expect: //packages/envoy/internal/cipher/proxyrules/proxyrulestest:proxyrulestest_test
 # expect: //packages/envoy/internal/cipher/proxyrules:proxyrules_airlock_test
 # expect: //packages/envoy/internal/cipher/proxyrules:proxyrules_fuzz_test
 # expect: //packages/envoy/internal/cipher/proxyrules:proxyrules_test
@@ -235,7 +221,6 @@
 # expect: //packages/envoy/internal/ciphertoken:ciphertoken_test
 # expect: //packages/envoy/internal/cistore:cistore_alone_test
 # expect: //packages/envoy/internal/cistore:cistore_test
-# expect: //packages/envoy/internal/clock/clocktest:clocktest_test
 # expect: //packages/envoy/internal/clock:clock_test
 # expect: //packages/envoy/internal/cmdtest:cmdtest_test
 # expect: //packages/envoy/internal/config:config_test
@@ -248,7 +233,6 @@
 # expect: //packages/envoy/internal/dispatch/agentstream:agentstream_test
 # expect: //packages/envoy/internal/dispatch/api/apicode:apicode_test
 # expect: //packages/envoy/internal/dispatch/api:api_alone_test
-# expect: //packages/envoy/internal/dispatch/api:api_claim_model_test
 # expect: //packages/envoy/internal/dispatch/api:api_group1_test
 # expect: //packages/envoy/internal/dispatch/api:api_group2_test
 # expect: //packages/envoy/internal/dispatch/api:api_norace_test
@@ -345,12 +329,10 @@
 # expect: //packages/envoy/internal/dispatch/textversions:textversions_test
 # expect: //packages/envoy/internal/dispatch/workflowstore:workflowstore_test
 # expect: //packages/envoy/internal/envconf:envconf_test
-# expect: //packages/envoy/internal/explaintest:explaintest_test
 # expect: //packages/envoy/internal/fileowner:fileowner_test
 # expect: //packages/envoy/internal/fold:fold_test
 # expect: //packages/envoy/internal/ghrename:ghrename_test
 # expect: //packages/envoy/internal/googleidentity:googleidentity_test
-# expect: //packages/envoy/internal/goroutinetest:goroutinetest_test
 # expect: //packages/envoy/internal/holdrecord:holdrecord_test
 # expect: //packages/envoy/internal/integration:integration_test
 # expect: //packages/envoy/internal/kvchunk:kvchunk_test
@@ -366,9 +348,7 @@
 # expect: //packages/envoy/internal/oauthrefusal:oauthrefusal_test
 # expect: //packages/envoy/internal/oidc/oidctest:oidctest_test
 # expect: //packages/envoy/internal/oidc:oidc_test
-# expect: //packages/envoy/internal/pglisten:pglisten_alone_test
 # expect: //packages/envoy/internal/pglisten:pglisten_test
-# expect: //packages/envoy/internal/pgmigrate/pgmigratetest:pgmigratetest_test
 # expect: //packages/envoy/internal/pgmigrate:pgmigrate_test
 # expect: //packages/envoy/internal/principal:principal_test
 # expect: //packages/envoy/internal/procgroup:procgroup_test
@@ -381,9 +361,7 @@
 # expect: //packages/envoy/internal/session:session_test
 # expect: //packages/envoy/internal/shellword:shellword_test
 # expect: //packages/envoy/internal/smoke:smoke_test
-# expect: //packages/envoy/internal/stacktest:stacktest_test
 # expect: //packages/envoy/internal/store:store_test
-# expect: //packages/envoy/internal/testcleanup:testcleanup_test
 # expect: //packages/envoy/internal/testnats/cmd/natsd:natsd_test
 # expect: //packages/envoy/internal/testnats/hooktest/skiponly:skiponly_test
 # expect: //packages/envoy/internal/testnats/hooktest:hooktest_test
@@ -471,6 +449,7 @@
 //.github/ci/jobs:lint_release_paths_steps
 //.github/scripts:check_go_work_sum
 //.github/scripts:check_private_names_port_test
+//.github/scripts:ci_citations_test
 //.github/scripts:ci_router_carry_test
 //.github/scripts:ci_router_outputs_test
 //.github/scripts:go_test_step_expansion_test
@@ -538,7 +517,6 @@
 //packages/daemon/internal/experiment:experiment
 //packages/daemon/internal/experiment:experiment_test
 //packages/daemon/internal/fixtureenv:fixtureenv
-//packages/daemon/internal/fixtureenv:fixtureenv_test
 //packages/daemon/internal/fixturegit:fixturegit
 //packages/daemon/internal/fixturegit:fixturegit_test
 //packages/daemon/internal/fleetalert:fleetalert
@@ -555,7 +533,6 @@
 //packages/daemon/internal/githubrest:githubrest
 //packages/daemon/internal/githubrest:githubrest_test
 //packages/daemon/internal/githubtest:githubtest
-//packages/daemon/internal/githubtest:githubtest_test
 //packages/daemon/internal/intake:intake
 //packages/daemon/internal/intake:intake_test
 //packages/daemon/internal/launcher:launcher
@@ -613,7 +590,6 @@
 //packages/daemon/internal/repocache/fakegcs/cmd/fakegcs:fakegcs
 //packages/daemon/internal/repocache/fakegcs/cmd/fakegcs:fakegcs_lib
 //packages/daemon/internal/repocache/fakegcs:fakegcs
-//packages/daemon/internal/repocache/fakegcs:fakegcs_test
 //packages/daemon/internal/repocache:repocache
 //packages/daemon/internal/repocache:repocache_test
 //packages/daemon/internal/reviewround:reviewround
@@ -621,7 +597,6 @@
 //packages/daemon/internal/rolefile:rolefile
 //packages/daemon/internal/rolefile:rolefile_test
 //packages/daemon/internal/runtime/fake:fake
-//packages/daemon/internal/runtime/fake:fake_test
 //packages/daemon/internal/runtime/sandbox/rolegitconfig:rolegitconfig
 //packages/daemon/internal/runtime/sandbox/rolegitconfig:rolegitconfig_lib
 //packages/daemon/internal/runtime/sandbox:sandbox
@@ -659,27 +634,21 @@
 //packages/daemon/internal/termsafe:termsafe
 //packages/daemon/internal/termsafe:termsafe_test
 //packages/daemon/internal/testbin:testbin
-//packages/daemon/internal/testbin:testbin_test
 //packages/daemon/internal/testbinary:testbinary
 //packages/daemon/internal/testbuild:testbuild
 //packages/daemon/internal/testdoc:testdoc
 //packages/daemon/internal/testdoc:testdoc_test
 //packages/daemon/internal/testenvoy:testenvoy
-//packages/daemon/internal/testenvoy:testenvoy_test
 //packages/daemon/internal/testfifo:testfifo
-//packages/daemon/internal/testfifo:testfifo_test
 //packages/daemon/internal/testgolden:testgolden
 //packages/daemon/internal/testgolden:testgolden_test
 //packages/daemon/internal/testkernel:testkernel
 //packages/daemon/internal/testkernel:testkernel_test
 //packages/daemon/internal/testlog:testlog
 //packages/daemon/internal/testnats:testnats
-//packages/daemon/internal/testnats:testnats_test
 //packages/daemon/internal/testnkeys:testnkeys
 //packages/daemon/internal/testpg/testdb:testdb
-//packages/daemon/internal/testpg/testdb:testdb_test
 //packages/daemon/internal/testpg:testpg
-//packages/daemon/internal/testpg:testpg_test
 //packages/daemon/internal/testport:testport
 //packages/daemon/internal/testport:testport_test
 //packages/daemon/internal/testtmp:testtmp
@@ -687,10 +656,7 @@
 //packages/daemon/internal/testtypes:testtypes
 //packages/daemon/internal/testtypes:testtypes_test
 //packages/daemon/internal/testwait:testwait
-//packages/daemon/internal/testwait:testwait_test
 //packages/daemon/internal/textcheck:textcheck
-//packages/daemon/internal/textcheck:textcheck_go_list_test
-//packages/daemon/internal/textcheck:textcheck_test
 //packages/daemon/internal/timewords:timewords
 //packages/daemon/internal/timewords:timewords_test
 //packages/daemon/internal/tlsalert:tlsalert
@@ -853,9 +819,6 @@
 //packages/envoy/infra/internal/providers:providers
 //packages/envoy/infra/internal/providers:providers_test
 //packages/envoy/infra/internal/pulumitest:pulumitest
-//packages/envoy/infra/internal/pulumitest:pulumitest_test
-//packages/envoy/infra/internal/textcheck:textcheck
-//packages/envoy/infra/internal/textcheck:textcheck_test
 //packages/envoy/infra/nats:nats
 //packages/envoy/infra/provider:provider
 //packages/envoy/infra/provider:provider_test
@@ -953,7 +916,6 @@
 //packages/envoy/internal/cipher/proxy:proxy
 //packages/envoy/internal/cipher/proxy:proxy_test
 //packages/envoy/internal/cipher/proxyrules/proxyrulestest:proxyrulestest
-//packages/envoy/internal/cipher/proxyrules/proxyrulestest:proxyrulestest_test
 //packages/envoy/internal/cipher/proxyrules:proxyrules
 //packages/envoy/internal/cipher/proxyrules:proxyrules_airlock_test
 //packages/envoy/internal/cipher/proxyrules:proxyrules_fuzz_test
@@ -1003,7 +965,6 @@
 //packages/envoy/internal/cistore:cistore_alone_test
 //packages/envoy/internal/cistore:cistore_test
 //packages/envoy/internal/clock/clocktest:clocktest
-//packages/envoy/internal/clock/clocktest:clocktest_test
 //packages/envoy/internal/clock:clock
 //packages/envoy/internal/clock:clock_test
 //packages/envoy/internal/cmdtest:cmdtest
@@ -1031,7 +992,6 @@
 //packages/envoy/internal/dispatch/api/apitest:apitest
 //packages/envoy/internal/dispatch/api:api
 //packages/envoy/internal/dispatch/api:api_alone_test
-//packages/envoy/internal/dispatch/api:api_claim_model_test
 //packages/envoy/internal/dispatch/api:api_group1_test
 //packages/envoy/internal/dispatch/api:api_group2_test
 //packages/envoy/internal/dispatch/api:api_norace_test
@@ -1230,7 +1190,6 @@
 //packages/envoy/internal/envconf:envconf
 //packages/envoy/internal/envconf:envconf_test
 //packages/envoy/internal/explaintest:explaintest
-//packages/envoy/internal/explaintest:explaintest_test
 //packages/envoy/internal/fileowner:fileowner
 //packages/envoy/internal/fileowner:fileowner_test
 //packages/envoy/internal/fixtureenv:fixtureenv
@@ -1243,7 +1202,6 @@
 //packages/envoy/internal/googleidentity:googleidentity
 //packages/envoy/internal/googleidentity:googleidentity_test
 //packages/envoy/internal/goroutinetest:goroutinetest
-//packages/envoy/internal/goroutinetest:goroutinetest_test
 //packages/envoy/internal/holdrecord/holdrecordtest:holdrecordtest
 //packages/envoy/internal/holdrecord:holdrecord
 //packages/envoy/internal/holdrecord:holdrecord_test
@@ -1278,12 +1236,10 @@
 //packages/envoy/internal/oidc:oidc_test
 //packages/envoy/internal/ordertest:ordertest
 //packages/envoy/internal/pglisten:pglisten
-//packages/envoy/internal/pglisten:pglisten_alone_test
 //packages/envoy/internal/pglisten:pglisten_test
 //packages/envoy/internal/pgmigrate/cmd/edited-migrations:edited-migrations
 //packages/envoy/internal/pgmigrate/cmd/edited-migrations:edited-migrations_lib
 //packages/envoy/internal/pgmigrate/pgmigratetest:pgmigratetest
-//packages/envoy/internal/pgmigrate/pgmigratetest:pgmigratetest_test
 //packages/envoy/internal/pgmigrate:pgmigrate
 //packages/envoy/internal/pgmigrate:pgmigrate_test
 //packages/envoy/internal/principal:principal
@@ -1312,12 +1268,10 @@
 //packages/envoy/internal/smoke/systemroots:systemroots_lib
 //packages/envoy/internal/smoke:smoke_test
 //packages/envoy/internal/stacktest:stacktest
-//packages/envoy/internal/stacktest:stacktest_test
 //packages/envoy/internal/store:store
 //packages/envoy/internal/store:store_test
 //packages/envoy/internal/testbaseline:testbaseline
 //packages/envoy/internal/testcleanup:testcleanup
-//packages/envoy/internal/testcleanup:testcleanup_test
 //packages/envoy/internal/testnats/cmd/calloutd:calloutd
 //packages/envoy/internal/testnats/cmd/calloutd:calloutd_lib
 //packages/envoy/internal/testnats/cmd/natsd:natsd

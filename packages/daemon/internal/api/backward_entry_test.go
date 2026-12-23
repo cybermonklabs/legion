@@ -25,6 +25,7 @@ import (
 // of, the default plan's one task, which the seed writes for a run whose owner gave none
 // (recordtest.SeedAt; the route's taskOfAgent).
 func TestAPhaseWorkersMoveBackNamesTheEntryItsClaimServes(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	for _, tc := range []struct {
 		name  string
@@ -65,6 +66,7 @@ func TestAPhaseWorkersMoveBackNamesTheEntryItsClaimServes(t *testing.T) {
 // harness's recorder runs after the workflow whatever it answered (intake.ApplyHandlers), so it
 // holds the refused move too.
 func TestAKeyedClaimsBackwardMoveUsesItsStepsRoleAndServedEntry(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-212"
 	for _, tc := range []struct {
 		name  string
@@ -82,12 +84,14 @@ func TestAKeyedClaimsBackwardMoveUsesItsStepsRoleAndServedEntry(t *testing.T) {
 			tasks := []record.PlanTask{
 				{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", State: record.TaskWaiting},
 				{Issue: key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Task b.", State: record.TaskWaiting},
+				{Issue: key, Generation: 1, Task: "z", PlanVersion: 1, BlockText: "Task z.", Needs: []string{"a", "b", plan.DefaultTask}, State: record.TaskWaiting},
 			}
 			steps := []record.PlanStep{
 				{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"},
 				{Issue: key, Generation: 1, Task: "a", Position: 2, Role: "tester", Type: "testing", AgentKey: "k", Agent: "tester"},
 				{Issue: key, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
 				{Issue: key, Generation: 1, Task: "b", Position: 2, Role: "reviewer", Type: "review", AgentKey: "k", Agent: "tester"},
+				{Issue: key, Generation: 1, Task: "z", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-3"},
 			}
 			if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 				if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {

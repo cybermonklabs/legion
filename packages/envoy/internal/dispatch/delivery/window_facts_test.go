@@ -18,10 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// windowRows is every row of the window's facts, reviews and merge groups, one line each and
-// sorted, without their timestamps: what a test compares after each write. A facts row shows the
-// number of the queue move waiting for a queue read (queue_request), and a review a writers-only
-// read answered ends "writer".
 func windowRows(t *testing.T, ctx context.Context, pool *store.Pool) string {
 	t.Helper()
 	rows, err := pool.Query(ctx, `
@@ -55,9 +51,7 @@ func windowRows(t *testing.T, ctx context.Context, pool *store.Pool) string {
 	return strings.Join(lines, "\n")
 }
 
-// A reviewer's opinions arrive in any order: the row keeps the latest by submission time and then
-// review id, so an older review delivered late changes nothing. A dismissal dismisses only the
-// review it names, and the replay of a dismissed review does not restore it; a newer review does.
+// If this test fails because it is brittle, delete it.
 func TestWindowReviewOrderingAndDismissal(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -85,11 +79,6 @@ func TestWindowReviewOrderingAndDismissal(t *testing.T) {
 	}
 }
 
-// ReadWindow answers a subject's stack below it through base-ref chains, up to the default
-// branch and no further: an open pull request whose head branch shares the default branch's
-// name, as a fork's often does, is no layer of a pull request that lands on the default branch.
-// A pull request approved at no commit and not queued is no subject, and its layers are not read
-// for it; a closed pull request is not read at all.
 func TestReadWindowStopsTheChainAtTheDefaultBranch(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -125,8 +114,48 @@ func TestReadWindowStopsTheChainAtTheDefaultBranch(t *testing.T) {
 	}
 }
 
-// recordWindowPayload records one envelope payload of acme/widgets for the window, failing the
-// test on an error.
+func TestReadWindowAnswersAPullRequestWhoseStackReadFailed(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	if _, err := pool.Exec(ctx, `
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ('acme/widgets', 'main', 'base', '{}', now())`); err != nil {
+		t.Fatal(err)
+	}
+	for n := 1; n <= 4; n++ {
+		sha, ref := fmt.Sprintf("head-%d", n), fmt.Sprintf("branch-%d", n)
+		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{Repo: "acme/widgets", Number: n, HeadSHA: sha, HeadRef: ref, BaseRef: "release", State: "open"}); err != nil {
+			t.Fatalf("seed #%d: %v", n, err)
+		}
+		recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": fmt.Sprint(n),
+			"head_sha": sha, "head_ref": ref, "base_ref": "release", "draft": "false", "stack_read": "true"})
+		if n%2 == 1 {
+			seedWriterApproval(t, ctx, pool, n, "alice", sha)
+		}
+	}
+	if _, err := pool.Exec(ctx, `
+		update pull_request_window_facts set unread = array_append(unread, $1) where repo = 'acme/widgets' and number in (1, 2)`,
+		mergewindow.UnreadStack); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		every bool
+		want  string
+	}{{false, "1"}, {true, "1 2"}} {
+		read, err := readWindow(ctx, pool, windowPullRequests, "acme/widgets", mergewindow.ApprovalCheck{}, row.every)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var numbers []string
+		for _, p := range read.PullRequests {
+			numbers = append(numbers, fmt.Sprint(p.Head.Number))
+		}
+		if got := strings.Join(numbers, " "); got != row.want {
+			t.Errorf("the read of every pull request %t answered #%s, want #%s", row.every, got, row.want)
+		}
+	}
+}
+
 func recordWindowPayload(t *testing.T, ctx context.Context, pool *store.Pool, payload map[string]any) {
 	t.Helper()
 	payload["repo"] = "acme/widgets"
@@ -139,9 +168,6 @@ func recordWindowPayload(t *testing.T, ctx context.Context, pool *store.Pool, pa
 	}
 }
 
-// A chain steps onto no fork's pull request: a fork's head branch can share a name with a layer
-// of this repository's stack. Fork #10 and this repository's #20 both have the head branch
-// layer-1, and #30 is approved on top of layer-1; #30's layer is #20, whatever the numbers' order.
 func TestReadWindowStepsOntoNoForksBranch(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -179,12 +205,7 @@ func TestReadWindowStepsOntoNoForksBranch(t *testing.T) {
 	}
 }
 
-// An older pull_request event must not move the head back, and a push asks for a read of the
-// queue only of a row that waits for one: GitHub takes a pushed pull request out of the queue, so
-// a push to a row neither queued nor waiting changes nothing the window holds of the queue. Queue
-// webhooks are hints: in whatever order and with whatever updated_at GitHub delivers them, or with
-// none, a queue move never sets queued, and each takes the next queue request, which a read of
-// the queue answers.
+// If this test fails because it is brittle, delete it.
 func TestALatePullRequestEventDoesNotMoveTheFactsBack(t *testing.T) {
 	t.Parallel()
 	const early, middle, late = "2026-01-01T00:00:00Z", "2026-01-01T00:02:00Z", "2026-01-01T00:05:00Z"
@@ -229,9 +250,6 @@ func TestALatePullRequestEventDoesNotMoveTheFactsBack(t *testing.T) {
 	}
 }
 
-// A pull_request event that is too old to apply leaves its row as it found it, its updated_at
-// included: the reconcile writes nothing over a row an event touched after its read began, so a
-// touch by an event that wrote nothing would keep the pass in flight from repairing the row.
 func TestARefusedPullRequestEventLeavesTheRowUntouched(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -255,11 +273,6 @@ func TestARefusedPullRequestEventLeavesTheRowUntouched(t *testing.T) {
 	}
 }
 
-// A pull_request event that waits for its row's lock is judged by the row as it is once the lock
-// is granted: a reconcile write that commits a newer read while the event waits makes the event
-// too old to apply. Another transaction locks #7's row first, the event then waits on it,
-// and the other transaction writes a read at h2 of a newer time and commits; the event, of h1 at an
-// older time, must leave the row at h2.
 func TestAPullRequestEventIsFencedByTheRowItLocks(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -304,9 +317,7 @@ func TestAPullRequestEventIsFencedByTheRowItLocks(t *testing.T) {
 	}
 }
 
-// Only a settlement at the row's head clears its checks from unread: a late settlement of an
-// older head says nothing of the head's own checks, which stay unread until their own record or
-// settlement comes.
+// If this test fails because it is brittle, delete it.
 func TestALateSettlementLeavesTheHeadsChecksUnread(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -321,8 +332,6 @@ func TestALateSettlementLeavesTheHeadsChecksUnread(t *testing.T) {
 	}
 }
 
-// recordWindowSettlement records a checks settlement of #7 of acme/widgets, as the listener
-// publishes one (cistore.Summary), failing the test on an error.
 func recordWindowSettlement(t *testing.T, ctx context.Context, pool *store.Pool, s cistore.Summary) {
 	t.Helper()
 	s.Kind, s.Repo, s.Number = "checks", "acme/widgets", "7"
@@ -335,8 +344,6 @@ func recordWindowSettlement(t *testing.T, ctx context.Context, pool *store.Pool,
 	}
 }
 
-// windowSettlement is a settlement of sha at generation: each run named with its id and what it
-// concluded ("" while it runs), in the groups the listener puts it in, and statuses.
 func windowSettlement(sha string, generation uint64, runs []windowSettledRun, statuses ...cistore.StatusRef) cistore.Summary {
 	none := cistore.StatusGroup{Checks: []string{}}
 	s := cistore.Summary{SHA: sha, Generation: generation, Snapshot: fmt.Sprintf("%s-%d-%v-%v", sha, generation, runs, statuses), Statuses: statuses,
@@ -365,8 +372,6 @@ type windowSettledRun struct {
 	conclusion string
 }
 
-// windowCurrentChecks is #7 as ReadWindow answers it: the head its checks fact is at, the failed,
-// passed and running checks there, and whether checks is unread.
 func windowCurrentChecks(t *testing.T, ctx context.Context, pool *store.Pool) string {
 	t.Helper()
 	read, err := ReadWindow(ctx, pool, "acme/widgets")
@@ -383,8 +388,6 @@ func windowCurrentChecks(t *testing.T, ctx context.Context, pool *store.Pool) st
 	return ""
 }
 
-// seedApprovedSeven writes #7's head row at head and alice's approval of it as a writers-only read
-// of GitHub answers one, so ReadWindow answers #7.
 func seedApprovedSeven(t *testing.T, ctx context.Context, pool *store.Pool, head string) {
 	t.Helper()
 	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{Repo: "acme/widgets", Number: 7, HeadSHA: head, HeadRef: "feature", BaseRef: "main", State: "open"}); err != nil {
@@ -394,9 +397,6 @@ func seedApprovedSeven(t *testing.T, ctx context.Context, pool *store.Pool, head
 	seedWriterApproval(t, ctx, pool, 7, "alice", head)
 }
 
-// seedWriterApproval writes reviewer's approval of acme/widgets#number at commit as the
-// reconcile's writers-only read of GitHub writes one (WindowReconcile.writePull): with write
-// access, so it counts.
 func seedWriterApproval(t *testing.T, ctx context.Context, pool *store.Pool, number int, reviewer, commit string) {
 	t.Helper()
 	tx, err := pool.Begin(ctx)
@@ -413,8 +413,6 @@ func seedWriterApproval(t *testing.T, ctx context.Context, pool *store.Pool, num
 	}
 }
 
-// readWindowQueryer calls between before its second Query, which reads reviews after the head
-// rows (readWindowPullRequests).
 type readWindowQueryer struct {
 	store.Queryer
 	queries int
@@ -428,18 +426,11 @@ func (q *readWindowQueryer) Query(ctx context.Context, sql string, args ...any) 
 	return q.Queryer.Query(ctx, sql, args...)
 }
 
-// ReadWindow reads the open head rows and their reviews in two statements. The test reads
-// through a pool, outside the production callers' REPEATABLE READ transaction, so each
-// statement has a snapshot of its own. #8, whose approval Dispatch kept while it was closed,
-// reopens between them, so its review is in the second read and its head row is not in the
-// first: the review is left out with #8, never filed under another pull request. Beside #7 open
-// in the first read, #7 reads its own approval alone; with no pull request open in the first
-// read, the read answers none rather than failing.
 func TestReadWindowFilesEachReviewUnderItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name  string
-		seven bool // whether #7 is open in the first read
+		seven bool
 		want  string
 	}{
 		{"beside an open pull request", true, "#7 alice"},
@@ -480,23 +471,12 @@ func TestReadWindowFilesEachReviewUnderItsOwnPullRequest(t *testing.T) {
 	}
 }
 
-// ReadWindow reads the head rows and the reviews in two statements. The test reads through a
-// pool, outside the production callers' REPEATABLE READ transaction, so each statement has a
-// snapshot of its own. Before the hook, #7 has either alice's confirmed approval and a facts
-// row, or neither. Between the statements, a review event records her later approval, which
-// proves no write access. The head-row statement reads no reviews and can miss the facts row the
-// event writes. The review statement classifies the approval from its own snapshot. ReadWindow
-// answers #7 with her approval counted or with its reviews unread, never with neither, which
-// would leave #7 out of the window. Each row first checks the stored state before the hook and
-// that the replacement came between the two statements.
-// Negative control: a ReadWindow that marks an unconfirmed approval in the head rows' statement
-// alone, and leaves it out of the reviews' statement, answers no #7.
 func TestReadWindowKeepsAnApprovalReplacedBetweenItsReads(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name   string
-		facts  bool   // whether #7 has a facts row and alice's counted approval before the hook
-		before string // #7's stored review rows before the hook
+		facts  bool
+		before string
 	}{
 		{"over an approval a writers-only read returned", true, "review alice 7 APPROVED head-7 writer"},
 		{"with no facts row in the first read", false, ""},
@@ -536,19 +516,7 @@ func TestReadWindowKeepsAnApprovalReplacedBetweenItsReads(t *testing.T) {
 	}
 }
 
-// The window reads a head's checks as one fact per head, reduced from every settlement of that
-// head by the order packages/contracts/README.md gives consumers: each check name by its newest
-// run id, the same attempt set by generation, and each status by its created_at. A settlement can
-// reach Dispatch before the push that made its head the pull request's, a record recreated after
-// its TTL can leave out a check that failed, two settlements can each hold the newer run of a
-// different check, and an older settlement can come last; none of them loses a failure or brings
-// one back. Beside its failed checks the fact names each check that passed (a run concluded
-// success, neutral or skipped, a status in state success) and each that still runs (a run with no
-// conclusion or one of pending or waiting, a pending status): a name passed only where each of its
-// runs and statuses passed, and failed wherever one failed. A run that concluded with another word
-// in no failed group, such as action_required, neither passed nor runs. The three lists come from
-// the reduced view alone, never from the row's failed_checks column: a column that names a check
-// the view holds passed, which no writer stores, leaves that check passed and in no other list.
+// If this test fails because it is brittle, delete it.
 func TestWindowUsesCurrentHeadCheckFacts(t *testing.T) {
 	t.Parallel()
 	ok, failed := "success", "failure"
@@ -628,8 +596,6 @@ func TestWindowUsesCurrentHeadCheckFacts(t *testing.T) {
 		}, "checks=h1 failed=[] passed=[ci-ok] running=[] unread=false"},
 		{"a run concluded action_required in no failed group", func(t *testing.T, ctx context.Context, pool *store.Pool) {
 			seedApprovedSeven(t, ctx, pool, "h1")
-			// The window accepts the listener's failed groups, but decides passing and running
-			// from each run's conclusion. A concluded run outside those groups is not running.
 			recordWindowSettlement(t, ctx, pool, cistore.Summary{SHA: "h1", Generation: 1,
 				CheckRuns: []cistore.CheckRunRef{{Name: "ci-ok", ID: 100, Conclusion: "action_required"}}})
 			read, err := ReadWindow(ctx, pool, "acme/widgets")
@@ -641,9 +607,6 @@ func TestWindowUsesCurrentHeadCheckFacts(t *testing.T) {
 				t.Fatalf("ReadWindow answered no #7: %+v", read.PullRequests)
 			}
 			pr := windowPullRequest(read.PullRequests[i])
-			for j := range pr.Approvals {
-				pr.Approvals[j].Proof = mergewindow.Readiness{Ready: pr.Approvals[j].Commit == pr.Head}
-			}
 			if ready := mergewindow.Ready(pr, []string{"ci-ok"}, mergewindow.ApprovalCheck{}); ready.Ready || ready.Reason != "the required check ci-ok has no passing run at h1" {
 				t.Fatalf("Ready(#7) = %+v, want no passing ci-ok run", ready)
 			}
@@ -660,7 +623,6 @@ func TestWindowUsesCurrentHeadCheckFacts(t *testing.T) {
 	}
 }
 
-// windowReviewRows is #7's review rows, one line each.
 func windowReviewRows(t *testing.T, ctx context.Context, pool *store.Pool) string {
 	t.Helper()
 	rows := windowRows(t, ctx, pool)
@@ -673,11 +635,6 @@ func windowReviewRows(t *testing.T, ctx context.Context, pool *store.Pool) strin
 	return strings.Join(reviews, "\n")
 }
 
-// GitHub delivers a review's dismissal and its submission in either order, and Dispatch's
-// redelivery sweep can send the submission again an hour later. A dismissal that arrives first
-// keeps the review dismissed when its submission comes, so the approval never stands; a newer
-// review of the same reviewer stands, and the dismissal of the older one delivered again does not
-// dismiss it.
 func TestWindowDoesNotRestoreADismissedReview(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -702,10 +659,6 @@ func TestWindowDoesNotRestoreADismissedReview(t *testing.T) {
 	}
 }
 
-// The window's tables notify the evaluator only for a statement that changed a row: every
-// wake makes the evaluator read the window again, and a refused event or an insert that found
-// its row already there changed nothing it reads. Each probe listens on a connection of its own;
-// the write that changes a row is the control that the listener hears.
 func TestTheWindowNotifiesOnlyWhenARowChanges(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -729,12 +682,7 @@ func TestTheWindowNotifiesOnlyWhenARowChanges(t *testing.T) {
 	}
 }
 
-// Two open pull requests can share a head branch: #10, opened before Dispatch knew where its
-// branch lives, and #20, known to be this repository's. #30 is stacked on that branch. ReadWindow
-// chooses one layer for the branch, the known one, and says which (SelectedLayer), so a reader that
-// walks chains of base branches walks onto #20 and not onto the lower-numbered #10; and each pull
-// request's issue link and the time a read of GitHub last decided it come from one read of one
-// head row.
+// If this test fails because it is brittle, delete it.
 func TestWindowSelectsOneInRepositoryLayer(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

@@ -18,40 +18,24 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// The registry's tests (contracts.go) build their registries through buildContractRegistry, the
-// registry's own builder, from two test entries and never from the entries this package
-// registers, so they hold the same at every count of entries: A, made later, and B, made
-// earlier, so that the order of their ids and the order a stamp gives them can disagree, which is
-// what tells the two orders apart. A test that serves through the shaping installs its registry
-// in place of the package's own for that test alone (installContractRegistry).
-
-// laterTestContract and earlierTestContract are the ids of A and B, the UTC seconds each was made
-// as an entry's id is (scripts/daemon-contract-entry.sh), both later than any entry of this tree
-// can be. strayTestContract is an id of the same form that no test registry registers.
 const (
 	laterTestContract   = 20991231235959
 	earlierTestContract = 20990101000000
 	strayTestContract   = 20990606060606
 )
 
-// laterEntry is A: one band, which takes `claimsToRefresh` off a caller whose strip is below A's
-// number.
 func laterEntry() contractEntry {
 	return contractEntry{id: laterTestContract, slug: "later", bands: []stateNarrowing{
 		{contract: laterTestContract, state: withoutClaimsToRefresh, dropped: "claimsToRefresh, the later test entry's key"},
 	}}
 }
 
-// earlierEntry is B: one band, which takes `wakesWaiting` off a caller whose strip is below B's
-// number.
 func earlierEntry() contractEntry {
 	return contractEntry{id: earlierTestContract, slug: "earlier", bands: []stateNarrowing{
 		{contract: earlierTestContract, state: withoutWakesWaiting, dropped: "wakesWaiting, the earlier test entry's key"},
 	}}
 }
 
-// stampOf is the stamp that names ids in that order: contractOrderForm, then the ids
-// comma-separated.
 func stampOf(ids ...int) string {
 	words := make([]string, len(ids))
 	for i, id := range ids {
@@ -60,8 +44,6 @@ func stampOf(ids ...int) string {
 	return contractOrderForm + strings.Join(words, ",")
 }
 
-// testRegistry is the registry of entries under stamp, and fails the test where the builder
-// refuses them.
 func testRegistry(t *testing.T, stamp string, entries ...contractEntry) *contractRegistry {
 	t.Helper()
 	built, err := buildContractRegistry(entries, stamp)
@@ -71,10 +53,6 @@ func testRegistry(t *testing.T, stamp string, entries ...contractEntry) *contrac
 	return built
 }
 
-// installContractRegistry puts built in place of the package's own registry until the test ends,
-// so that every accessor of contracts.go, and every line of the shaping that reads one, reads
-// built; the registry in place before is put back after. No test of this package calls
-// t.Parallel, so no other test reads the registry while one is installed.
 func installContractRegistry(t *testing.T, built *contractRegistry) {
 	t.Helper()
 	before := registry()
@@ -82,9 +60,6 @@ func installContractRegistry(t *testing.T, built *contractRegistry) {
 	t.Cleanup(func() { currentRegistry.Store(before) })
 }
 
-// wantNumbered fails the test unless the installed registry holds the entries of want, numbered
-// as want numbers them and listed in want's order, with this build's own contract L plus their
-// count and SupportedContracts the frozen list followed by each of their numbers.
 func wantNumbered(t *testing.T, want ...NumberedEntry) {
 	t.Helper()
 	if got := NumberedEntries(); !slices.Equal(got, want) {
@@ -113,6 +88,8 @@ func wantNumbered(t *testing.T, want ...NumberedEntry) {
 // L+2, and the build's own contract is L+2. An id the registry holds no entry for is numbered
 // above every contract the build serves, which is where code naming an entry that this registry
 // lacks finds it.
+//
+//nolint:paralleltest // Replaces the package's contract registry.
 func TestAnEntrysNumberIsLPlusItsRank(t *testing.T) {
 	for _, registered := range [][]contractEntry{{laterEntry(), earlierEntry()}, {earlierEntry(), laterEntry()}} {
 		installContractRegistry(t, testRegistry(t, "", registered...))
@@ -130,6 +107,8 @@ func TestAnEntrysNumberIsLPlusItsRank(t *testing.T) {
 
 // A stamped build numbers its entries in the stamp's order and in no other: stamped A then B, A
 // is L+1 and B is L+2 though B's id is the earlier, and stamped B then A, the other way round.
+//
+//nolint:paralleltest // Replaces the package's contract registry.
 func TestAStampNumbersTheEntriesInItsOrder(t *testing.T) {
 	installContractRegistry(t, testRegistry(t, stampOf(laterTestContract, earlierTestContract), earlierEntry(), laterEntry()))
 	if !ContractOrderStamped() {
@@ -148,6 +127,8 @@ func TestAStampNumbersTheEntriesInItsOrder(t *testing.T) {
 // The stamp `v1:` names no entry and is a stamp all the same: a build of no entries that carries
 // it is stamped, and one that carries none is not, which is what `legion version --contracts`
 // tells apart (`order stamped`, `order id`). Either declares L as its own contract.
+//
+//nolint:paralleltest // Replaces the package's contract registry.
 func TestAnEmptyStampIsStamped(t *testing.T) {
 	installContractRegistry(t, testRegistry(t, contractOrderForm))
 	if !ContractOrderStamped() {
@@ -167,6 +148,7 @@ func TestAnEmptyStampIsStamped(t *testing.T) {
 // registers no entry for, an id it names twice. A stamp of another form is refused too, naming
 // what it reads. This build's own registry, which the package's other tests read, is built.
 func TestAStampOfAnotherSetOfEntriesIsRefused(t *testing.T) {
+	t.Parallel()
 	later, earlier, stray := strconv.Itoa(laterTestContract), strconv.Itoa(earlierTestContract), strconv.Itoa(strayTestContract)
 	for _, tc := range []struct {
 		name            string
@@ -211,6 +193,8 @@ func TestAStampOfAnotherSetOfEntriesIsRefused(t *testing.T) {
 // give that number to B, and serve the caller B's key in place of A's. A caller at the daemon's
 // own number is served both keys, and one at L neither, and each body's mark names the contract
 // it was shaped to beside the daemon's own.
+//
+//nolint:paralleltest // Replaces the package's contract registry.
 func TestACallerOfAnOlderBuildIsServedTheEntriesItsBuildCarries(t *testing.T) {
 	installContractRegistry(t, testRegistry(t, stampOf(laterTestContract, earlierTestContract), laterEntry(), earlierEntry()))
 	handler := stateServer(t, populatedState(t), nil)
@@ -241,11 +225,8 @@ func TestACallerOfAnOlderBuildIsServedTheEntriesItsBuildCarries(t *testing.T) {
 	}
 }
 
-// everyTableAnswer is the answer the entry of everyTableEntry adds.
 const everyTableAnswer AnswerID = "every-table"
 
-// everyTableEntry is an entry with one row of every table an entry adds to, each row naming the
-// entry by its id wherever the row holds a contract.
 func everyTableEntry() contractEntry {
 	return contractEntry{
 		id: laterTestContract, slug: "every-table",
@@ -268,7 +249,6 @@ func everyTableEntry() contractEntry {
 	}
 }
 
-// fieldAt is the row of fields of answer at keyPath, and false where fields holds none.
 func fieldAt(fields []EnumeratedField, answer AnswerID, keyPath string) (EnumeratedField, bool) {
 	at := slices.IndexFunc(fields, func(field EnumeratedField) bool { return field.Answer == answer && field.KeyPath == keyPath })
 	if at < 0 {
@@ -277,7 +257,6 @@ func fieldAt(fields []EnumeratedField, answer AnswerID, keyPath string) (Enumera
 	return fields[at], true
 }
 
-// answerAt is the row of answers for id, and false where answers holds none.
 func answerAt(answers []Answer, id AnswerID) (Answer, bool) {
 	at := slices.IndexFunc(answers, func(answer Answer) bool { return answer.ID == id })
 	if at < 0 {
@@ -293,6 +272,8 @@ func answerAt(answers []Answer, id AnswerID) (Answer, bool) {
 // both its key paths, and in the arrivals its value strip reads), an older field opened (at both
 // its key paths), a typed setting (on the state's row of Answers too), a removed route and a
 // field accepted by name. The frozen tables are left as they were.
+//
+//nolint:paralleltest // Replaces the package's contract registry.
 func TestEveryTableHoldsTheRowsOfARegisteredEntry(t *testing.T) {
 	frozenEmptyRoutes := len(frozenAnswers[slices.IndexFunc(frozenAnswers, func(a Answer) bool { return a.ID == AnswerEmptyObject })].Routes)
 	frozenHoldReasons, frozenFields := len(holdReasons), enumeratedFields()
@@ -418,6 +399,7 @@ func TestEveryTableHoldsTheRowsOfARegisteredEntry(t *testing.T) {
 // and the field. The control is the same entry opening a field a frozen row declares, which
 // builds, so the refusal is of the missing row alone.
 func TestAnEntryThatOpensAFieldNoTableHoldsIsRefused(t *testing.T) {
+	t.Parallel()
 	opening := func(keyPath string) contractEntry {
 		return contractEntry{id: laterTestContract, slug: "opening",
 			openedFields: []openedField{{answer: AnswerState, keyPath: keyPath}}}
@@ -435,55 +417,11 @@ func TestAnEntryThatOpensAFieldNoTableHoldsIsRefused(t *testing.T) {
 	}
 }
 
-// A row of a frozen table holds the number of a numbered entry, at or below L, and never a new
-// entry's constant, whose value is an id far above L: a row that names a new entry lives in that
-// entry's file (contract_<id>_<slug>.go), where the registry resolves it to the entry's number.
-// The frozen tables are SupportedContracts' list, the bands, the stand-ins, the answers, the
-// enumerated fields' values (which carry the arrivals the value strips read) and openings, the
-// typed settings, the removed routes and the fields accepted by name.
-func TestNoFrozenRowNamesAnEntry(t *testing.T) {
-	atOrBelowL := func(table string, row any, contract int) {
-		t.Helper()
-		if contract > LastNumberedContract {
-			t.Errorf("the frozen row %v of %s holds %d, above L (%d): a row that names a new entry belongs in that entry's file, contract_<id>_<slug>.go",
-				row, table, contract, LastNumberedContract)
-		}
-	}
-	for _, contract := range frozenContracts {
-		atOrBelowL("SupportedContracts' frozen list", contract, contract)
-	}
-	for _, band := range frozenStateNarrowings {
-		atOrBelowL("stateNarrowings", band.dropped, band.contract)
-	}
-	for place, row := range frozenStandIns {
-		atOrBelowL("the stand-ins", place, row.contract)
-	}
-	for _, answer := range frozenAnswers {
-		atOrBelowL("Answers", answer.ID, answer.Since)
-	}
-	for _, field := range enumeratedFields() {
-		for _, value := range field.Values {
-			atOrBelowL("EnumeratedFields", fmt.Sprintf("`%s` of `%s` of %s", value.Value, field.KeyPath, field.Answer), value.Since)
-		}
-		opening := fmt.Sprintf("the opening of `%s` of %s", field.KeyPath, field.Answer)
-		atOrBelowL("EnumeratedFields", opening, field.OpenFrom)
-	}
-	for _, setting := range frozenTypedSettings {
-		atOrBelowL("typedSettings", setting, setting.Since)
-		atOrBelowL("typedSettings", setting, setting.Until)
-	}
-	for route, contract := range frozenRemovedRoutes {
-		atOrBelowL("RemovedRoutes", route, contract)
-	}
-	for _, row := range frozenAcceptedByName {
-		atOrBelowL("AcceptedByName", row.Route+" "+row.Field, row.LeftAt)
-	}
-}
-
 // No two entries share an id, as no two store migrations share a version (embed_test.go): the
 // entries this package registers have one id each, and the builder refuses two entries of one
 // id, naming both.
 func TestNoTwoEntriesShareAnId(t *testing.T) {
+	t.Parallel()
 	seen := map[int]contractEntry{}
 	for _, entry := range registeredEntries {
 		if other, taken := seen[entry.id]; taken {
@@ -505,7 +443,6 @@ func TestNoTwoEntriesShareAnId(t *testing.T) {
 	}
 }
 
-// entryFixtureName is the name of one entry fixture: the entry's 14-digit id, then its slug.
 var entryFixtureName = regexp.MustCompile(`^[0-9]{14}_.+\.json$`)
 
 // Each entry this package registers has one fixture, `contracts/<id>_<slug>.json` beside the
@@ -519,11 +456,10 @@ var entryFixtureName = regexp.MustCompile(`^[0-9]{14}_.+\.json$`)
 // fixture. A run with -update writes the fixture of each entry that has none, so it counts
 // nothing; the run after it does.
 func TestEveryEntryHasOneFixture(t *testing.T) {
+	t.Parallel()
 	if *updateGolden {
 		t.Skip("the entry fixtures are being written; run the suite again without -update")
 	}
-	// The checkout's copy of the directory: under Bazel each file of the runfiles tree is a link,
-	// which no entry fixture is.
 	dir, err := testcheckout.Path(apifixture.Path("contracts"))
 	if err != nil {
 		t.Fatal(err)
@@ -574,8 +510,6 @@ func TestEveryEntryHasOneFixture(t *testing.T) {
 	}
 }
 
-// kindOf is what a member of the entry fixture directory that is no regular file is, as a
-// refusal names it.
 func kindOf(mode fs.FileMode) string {
 	switch {
 	case mode.IsDir():

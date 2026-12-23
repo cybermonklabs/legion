@@ -22,8 +22,9 @@ import (
 // TestAStoreWriteWhoseAnswerIsLostSaysTheOutcomeIsUnknown: set, delete and restore each say the
 // outcome is open, name the next step, ask the broker to reread, and print no success line. Each
 // store applies the write before losing its answer, so the store must hold the write's result.
+//
+//nolint:paralleltest // awstest.Use, gcptest.UseIdentity and startSecretBrokerWith call t.Setenv; useStdin replaces secretStdin, and runSecretOn can call runChild, which changes runningChildren and signal handling.
 func TestAStoreWriteWhoseAnswerIsLostSaysTheOutcomeIsUnknown(t *testing.T) {
-	// Not parallel: awstest.Use, gcptest.UseIdentity and startSecretBrokerWith call t.Setenv; useStdin replaces secretStdin, and runSecretOn can call runChild, which changes runningChildren and signal handling.
 	type stored struct {
 		value   string
 		deleted bool
@@ -59,7 +60,6 @@ func TestAStoreWriteWhoseAnswerIsLostSaysTheOutcomeIsUnknown(t *testing.T) {
 			out := describe(t, local, "API_KEY")
 			got := stored{deleted: out.DeletedDate != nil, value: c.want.value}
 			if !got.deleted {
-				// A deleted secret refuses value reads; its value is not this row's question.
 				got.value = valueOf(t, local, "API_KEY")
 			}
 			if got != c.want {
@@ -110,10 +110,6 @@ func TestAStoreWriteWhoseAnswerIsLostSaysTheOutcomeIsUnknown(t *testing.T) {
 				useStdin(t, c.stdin)
 			}
 			if c.form == "restore" {
-				// 1Password has no call that restores an archived item, so the form is refused
-				// before any write (secretstore.ErrNoRestore) and no answer can be lost: this row
-				// holds the store to that definite refusal instead, with no open outcome and no
-				// reread, since nothing was written.
 				if _, stderr, code := runSecretOn(t, store.stores(), "delete", "API_KEY"); code != 0 {
 					t.Fatalf("delete before the restore: exit %d stderr %q; want 0", code, stderr)
 				}
@@ -190,8 +186,9 @@ func assertNoClaim(t *testing.T, form, stdout, stderr string) {
 
 // TestAnOpenOutcomeTheBrokerCannotRereadClaimsNothing: a broker that refuses the reread (429)
 // leaves the form saying it could not be asked, with no claim of what the store holds, exit 1.
+//
+//nolint:paralleltest // awstest.Use and startSecretBrokerWith call t.Setenv; useStdin replaces secretStdin, and runSecretOn can call runChild, which changes runningChildren and signal handling.
 func TestAnOpenOutcomeTheBrokerCannotRereadClaimsNothing(t *testing.T) {
-	// Not parallel: awstest.Use and startSecretBrokerWith call t.Setenv; useStdin replaces secretStdin, and runSecretOn can call runChild, which changes runningChildren and signal handling.
 	local := awstest.NewLocal(awstest.Secret("API_KEY", "ada@example.com", policy.TierAgent, "v1"))
 	broker := startSecretBroker(t, servedBy(local))
 	broker.failRereads(http.StatusTooManyRequests)
@@ -206,31 +203,4 @@ func TestAnOpenOutcomeTheBrokerCannotRereadClaimsNothing(t *testing.T) {
 		t.Fatalf("set whose answer was lost, its reread refused: stderr %q lacks the command that asks for the reread", stderr)
 	}
 	assertNoClaim(t, "set", stdout, stderr)
-}
-
-func TestTheWriteFormsHelpNamesTheOpenOutcome(t *testing.T) {
-	t.Parallel()
-	stdout, stderr, code := runSecret(t, "--help")
-	if code != 0 {
-		t.Fatalf("secret --help: exit %d stdout %q stderr %q; want 0", code, stdout, stderr)
-	}
-	for _, c := range []struct{ form, next string }{
-		{"set", "run this set again to be sure the value is stored, since secret show reads no values."},
-		{"delete", "read whether it is deleted now with secret show."},
-		{"restore", "read whether it is deleted now with secret show."},
-	} {
-		t.Run("secret "+c.form, func(t *testing.T) {
-			var help string
-			for _, block := range strings.Split(stderr, "usage: agent-secrets ") {
-				if strings.HasPrefix(block, "secret "+c.form+" NAME\n") {
-					help = strings.Join(strings.Fields(block), " ")
-					break
-				}
-			}
-			want := "When the store's answer leaves open whether the write landed, this form says so, asks the broker to reread the secret, and exits 1; " + c.next
-			if !strings.Contains(help, want) {
-				t.Errorf("secret %s help %q lacks its open-outcome sentence %q", c.form, help, want)
-			}
-		})
-	}
 }

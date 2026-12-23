@@ -14,6 +14,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/record",
+        "//packages/envoy/commitid",
     ],
 )
 
@@ -58,20 +59,5 @@ go_test(
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/record",
         "//packages/envoy/testcheckout",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-filegroup(
-    name = "files_any_go_but_all_any_test_go",
-    srcs = glob(
-        ["*.go"],
-        exclude = [
-            "**/*_test.go",
-        ],
-    ),
-    visibility = [
-        "//packages/daemon/internal/textcheck:__pkg__",
     ],
 )

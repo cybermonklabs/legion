@@ -36,8 +36,7 @@ const (
 	// intake's and its job intake's), the only keys of Dispatch's store.
 	DispatchDeliveryDurable = "delivery-events"
 	DispatchJobDurable      = "delivery-jobs"
-	// daemonDurablePrefix begins every durable of a Legion daemon: legion-go-<project>-<kind>.
-	daemonDurablePrefix = "legion-go-"
+	daemonDurablePrefix     = "legion-go-"
 	// ListenerDurablePrefix begins the name of every listener's own durable,
 	// listener-<machine id> (bus.ListenerDurable): the only durables the session store keeps, under
 	// DurableKey.
@@ -74,11 +73,6 @@ func DurableNaming() Naming {
 	}, CheckKey: checkListenerDurableKey}
 }
 
-// checkListenerDurableKey refuses, as ErrInvalidKey naming it, a key DurableKey did not make
-// (CheckDurableKey) and one DurableKey made of a durable that is no listener's own
-// (ListenerDurablePrefix and a machine id): the session store keeps the listeners' durables alone,
-// so the key of a daemon's or Dispatch's durable there would name that family's durable as the
-// key's own fixed name, which the fence and the owner check then serve.
 func checkListenerDurableKey(key string) error {
 	if err := CheckDurableKey(key); err != nil {
 		return err
@@ -93,7 +87,7 @@ func checkListenerDurableKey(key string) error {
 // daemons': its fresh names are <logical>~<random>, its fixed name the logical name, each of its
 // consumers carries the logical name under LogicalMetadataKey, and its keys are the ones CheckKey
 // passes. FamilyNaming narrows the keys to the family's own: Dispatch's two durables, or a
-// daemon's legion-go-<project>-<kind>.
+// daemon's legion-go-<project>-<kind> and its hand-off consumer's legion-go-<token>-answers.
 func LogicalNaming() Naming {
 	logical := func(logical string) string { return logical }
 	return Naming{Prefix: logical, Fixed: logical, Metadata: func(logical string) map[string]string {
@@ -101,12 +95,8 @@ func LogicalNaming() Naming {
 	}, CheckKey: CheckKey}
 }
 
-// daemonKinds are the kinds of durable a Legion daemon opens for its project,
-// legion-go-<project>-<kind>: its intake's dispatch, github, wake and ready consumers.
 var daemonKinds = []string{"dispatch", "github", "wake", "ready"}
 
-// checkDispatchKey refuses, as ErrInvalidKey naming it, a key of Dispatch's store that is neither of
-// Dispatch's durables.
 func checkDispatchKey(logical string) error {
 	if logical != DispatchDeliveryDurable && logical != DispatchJobDurable {
 		return fmt.Errorf("%w: %q is no key of the store of %s, whose keys are %s and %s", ErrInvalidKey, logical, DispatchFamily, DispatchDeliveryDurable, DispatchJobDurable)
@@ -114,29 +104,36 @@ func checkDispatchKey(logical string) error {
 	return nil
 }
 
-// daemonKey is the key rule of the store of project's daemon: legion-go-<project>-<kind> for a kind
-// of daemonKinds, which CheckKey passes; any other key, another project's durable among them, is
-// ErrInvalidKey naming it.
 func daemonKey(project string) func(logical string) error {
+	token := strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, strings.ToLower(project))
 	return func(logical string) error {
 		for _, kind := range daemonKinds {
 			if logical == daemonDurablePrefix+project+"-"+kind {
 				return CheckKey(logical)
 			}
 		}
-		return fmt.Errorf("%w: %q is no key of the store of %s%s, whose keys are %s%s-<kind> for the kinds %s",
-			ErrInvalidKey, logical, daemonFamilyPrefix, project, daemonDurablePrefix, project, strings.Join(daemonKinds, ", "))
+		if token != "" && logical == daemonDurablePrefix+token+"-answers" {
+			return CheckKey(logical)
+		}
+		return fmt.Errorf("%w: %q is no key of the store of %s%s, whose keys are %s%s-<kind> for the kinds %s, or %s%s-answers",
+			ErrInvalidKey, logical, daemonFamilyPrefix, project, daemonDurablePrefix, project, strings.Join(daemonKinds, ", "), daemonDurablePrefix, token)
 	}
 }
 
 // FamilyNaming is the naming of logical's consumers in the store of family: in the session family's
 // store, DurableNaming for a key with DurableKey's prefix, over a listener's durable alone, and
 // SessionNaming for any other; in Dispatch's, LogicalNaming over Dispatch's two durables alone; in a
-// daemon's (DaemonFamily), LogicalNaming over legion-go-<project>-<kind> of its own project alone. A
-// family no store keeps is ErrInvalidFamily, and a key the family's CheckKey refuses ErrInvalidKey,
-// each naming it: a key of another family's (the listener's durable, another project's daemon, the
-// DurableKey of a daemon's or Dispatch's durable) or no key at all is no key of family's store,
-// however its record reads.
+// daemon's (DaemonFamily), LogicalNaming over legion-go-<project>-<kind> of its own project and
+// its hand-off consumer's legion-go-<token>-answers alone, token the project's lowercase letters and
+// digits (daemonKey). A family no store keeps is ErrInvalidFamily, and a key the family's CheckKey
+// refuses ErrInvalidKey, each naming it: a key of another family's (the listener's durable, another
+// project's daemon, the DurableKey of a daemon's or Dispatch's durable) or no key at all is no key
+// of family's store, however its record reads.
 func FamilyNaming(family, logical string) (Naming, error) {
 	if err := CheckStoreFamily(family); err != nil {
 		return Naming{}, err
@@ -198,8 +195,6 @@ func OwnsFamily(family, logical string, info *jetstream.ConsumerInfo) error {
 	return naming.names().Owns(logical, info)
 }
 
-// names is the Names a reader with no creator's Config judges a family's keys, records and
-// consumers by: the family's naming, metadata and key rule, and nothing else.
 func (naming Naming) names() *Names {
 	return &Names{cfg: Config{Prefix: naming.Prefix, Fixed: naming.Fixed, Metadata: naming.Metadata, CheckKey: naming.CheckKey}}
 }
@@ -210,7 +205,6 @@ func (n *Names) Naming() Naming {
 	return Naming{Prefix: n.cfg.Prefix, Fixed: n.cfg.Fixed, Metadata: n.cfg.Metadata, CheckKey: n.cfg.CheckKey}
 }
 
-// durableOfKey is the durable whose key DurableKey made key, and false for a key it did not.
 func durableOfKey(key string) (string, bool) {
 	escaped, ok := strings.CutPrefix(key, durableKeyPrefix)
 	if !ok || escaped == "" {

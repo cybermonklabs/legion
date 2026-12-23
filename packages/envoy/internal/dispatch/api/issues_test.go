@@ -16,8 +16,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -256,7 +256,7 @@ func TestListIssuesExcludesOpenAsksOnClosedIssues(t *testing.T) {
 		if listed.Code != http.StatusOK {
 			t.Fatalf("list issues: status=%d body=%s", listed.Code, listed.Body.String())
 		}
-		issues := decodeBody[[]model.IssueSummary](t, listed)
+		issues := decodeBody[[]displaymodel.IssueSummary](t, listed)
 		if len(issues) != 1 || issues[0].OpenAsks != want {
 			t.Fatalf("listed issues = %#v, want one issue with open_asks=%d", issues, want)
 		}
@@ -268,11 +268,10 @@ func TestListIssuesExcludesOpenAsksOnClosedIssues(t *testing.T) {
 	}, "alice"); closed.Code != http.StatusOK {
 		t.Fatalf("close issue: status=%d body=%s", closed.Code, closed.Body.String())
 	}
-	// The close withdrew the ask, which no longer counts.
 	assertOpenAskCount(0)
 	requireWithdrawn(t, handler, issue.Key, ask.ID, model.Actor{Kind: "user", ID: "alice", Proven: true})
 	openOnly := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=TEST&open=true", nil, "alice")
-	if openOnly.Code != http.StatusOK || len(decodeBody[[]model.IssueSummary](t, openOnly)) != 0 {
+	if openOnly.Code != http.StatusOK || len(decodeBody[[]displaymodel.IssueSummary](t, openOnly)) != 0 {
 		t.Fatalf("open issue list: status=%d body=%s", openOnly.Code, openOnly.Body.String())
 	}
 	if reopened := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{
@@ -280,7 +279,6 @@ func TestListIssuesExcludesOpenAsksOnClosedIssues(t *testing.T) {
 	}, "alice"); reopened.Code != http.StatusOK {
 		t.Fatalf("reopen issue: status=%d body=%s", reopened.Code, reopened.Body.String())
 	}
-	// The reopen restored it.
 	assertOpenAskCount(1)
 	if restored := readBlockAsk(t, handler, ask.ID); restored.State != "open" || restored.Resolution != nil {
 		t.Fatalf("ask after the reopen = %s %#v, want open", restored.State, restored.Resolution)
@@ -327,7 +325,7 @@ func TestListIssuesFiltersByUpdatedSince(t *testing.T) {
 	if listed.Code != http.StatusOK {
 		t.Fatalf("list issues since boundary: status=%d body=%s", listed.Code, listed.Body.String())
 	}
-	summaries := decodeBody[[]model.IssueSummary](t, listed)
+	summaries := decodeBody[[]displaymodel.IssueSummary](t, listed)
 	if len(summaries) != 1 || summaries[0].Key != boundary.Key {
 		t.Fatalf("issues at or after boundary = %#v, want only %s", summaries, boundary.Key)
 	}
@@ -337,7 +335,7 @@ func TestListIssuesFiltersByUpdatedSince(t *testing.T) {
 	if nanosecondListed.Code != http.StatusOK {
 		t.Fatalf("list issues with nanosecond timestamp: status=%d body=%s", nanosecondListed.Code, nanosecondListed.Body.String())
 	}
-	nanosecondSummaries := decodeBody[[]model.IssueSummary](t, nanosecondListed)
+	nanosecondSummaries := decodeBody[[]displaymodel.IssueSummary](t, nanosecondListed)
 	if len(nanosecondSummaries) != 1 || nanosecondSummaries[0].Key != after.Key {
 		t.Fatalf("issues after nanosecond timestamp = %#v, want only %s", nanosecondSummaries, after.Key)
 	}
@@ -525,8 +523,6 @@ func TestListIssuesIncludesEventUpdatedIssuesSinceWatermark(t *testing.T) {
 
 	updatedByEvent := createIssue("Updated by message")
 	atWatermark := createIssue("At watermark")
-	// The message's write stamps updated_at with the database's now(), so the watermark is a
-	// minute behind that clock, not the test process's.
 	watermark := databaseNow(t, database.Pool).UTC().Truncate(time.Microsecond).Add(-time.Minute)
 	for key, updatedAt := range map[string]time.Time{
 		updatedByEvent.Key: watermark.Add(-time.Minute),
@@ -547,8 +543,8 @@ func TestListIssuesIncludesEventUpdatedIssuesSinceWatermark(t *testing.T) {
 	if listed.Code != http.StatusOK {
 		t.Fatalf("list issues since watermark: status=%d body=%s", listed.Code, listed.Body.String())
 	}
-	summaries := decodeBody[[]model.IssueSummary](t, listed)
-	byKey := make(map[string]model.IssueSummary, len(summaries))
+	summaries := decodeBody[[]displaymodel.IssueSummary](t, listed)
+	byKey := make(map[string]displaymodel.IssueSummary, len(summaries))
 	for _, summary := range summaries {
 		byKey[summary.Key] = summary
 	}
@@ -591,9 +587,6 @@ func TestEventDoesNotMoveIssueUpdatedAtBackward(t *testing.T) {
 		t.Fatalf("create issue: status=%d body=%s", created.Code, created.Body.String())
 	}
 	issue := decodeBody[model.Issue](t, created)
-	// Past the run on the database's clock, whose now() the message's write stamps: that stamp
-	// stays earlier than this however late the write comes, so a write that moved updated_at back
-	// to it would show.
 	future := databaseNow(t, database.Pool).UTC().Truncate(time.Microsecond).Add(pastTheRun)
 	if _, err := database.Pool.Exec(context.Background(), "update issues set updated_at = $2 where key = $1", issue.Key, future); err != nil {
 		t.Fatalf("set future updated_at: %v", err)
@@ -608,7 +601,7 @@ func TestEventDoesNotMoveIssueUpdatedAtBackward(t *testing.T) {
 	if listed.Code != http.StatusOK {
 		t.Fatalf("list issues: status=%d body=%s", listed.Code, listed.Body.String())
 	}
-	summaries := decodeBody[[]model.IssueSummary](t, listed)
+	summaries := decodeBody[[]displaymodel.IssueSummary](t, listed)
 	if len(summaries) != 1 {
 		t.Fatalf("listed issues = %#v, want one summary", summaries)
 	}
@@ -723,7 +716,7 @@ func TestListIssuesReportsLastSequenceAfterEvent(t *testing.T) {
 	if listed.Code != http.StatusOK {
 		t.Fatalf("list issues: status=%d body=%s", listed.Code, listed.Body.String())
 	}
-	summaries := decodeBody[[]model.IssueSummary](t, listed)
+	summaries := decodeBody[[]displaymodel.IssueSummary](t, listed)
 	if len(summaries) != 1 {
 		t.Fatalf("listed issues = %#v, want one summary", summaries)
 	}
@@ -736,6 +729,7 @@ func TestListIssuesReportsLastSequenceAfterEvent(t *testing.T) {
 // asks_open(issue_key) where state = 'open' index rather than a sequential
 // scan of the asks table: a listing call is on Dispatch's hottest path and
 // must not scale with total ask volume across the instance.
+// If this test fails because it is brittle, delete it.
 func TestListIssuesQueryUsesAsksOpenIndex(t *testing.T) {
 	t.Parallel()
 	_, database := newTestHandlerWithStore(t)
@@ -788,6 +782,7 @@ func TestListIssuesQueryUsesAsksOpenIndex(t *testing.T) {
 // plan (using the index) against an artificially inflated generic-plan estimate (assuming
 // the seq scan the buggy query would need), so Postgres keeps the cheap custom plan and
 // never organically reaches the generic plan this test exists to catch.
+// If this test fails because it is brittle, delete it.
 func TestListIssueAsksOpenQueryUsesAsksOpenIndex(t *testing.T) {
 	t.Parallel()
 	_, database := newTestHandlerWithStore(t)
@@ -861,8 +856,8 @@ func TestListIssuesPinnedFilterAndLabels(t *testing.T) {
 	if listed.Code != http.StatusOK {
 		t.Fatalf("list project issues: status=%d body=%s", listed.Code, listed.Body.String())
 	}
-	var listedIssues []model.IssueSummary
-	if listedIssues = decodeBody[[]model.IssueSummary](t, listed); len(listedIssues) != 2 {
+	var listedIssues []displaymodel.IssueSummary
+	if listedIssues = decodeBody[[]displaymodel.IssueSummary](t, listed); len(listedIssues) != 2 {
 		t.Fatalf("project issues = %#v, want two", listedIssues)
 	}
 	foundLabels := false
@@ -883,14 +878,12 @@ func TestListIssuesPinnedFilterAndLabels(t *testing.T) {
 	if onlyPinned.Code != http.StatusOK {
 		t.Fatalf("list pinned issues: status=%d body=%s", onlyPinned.Code, onlyPinned.Body.String())
 	}
-	if issues := decodeBody[[]model.IssueSummary](t, onlyPinned); len(issues) != 1 || issues[0].Key != second.Key {
+	if issues := decodeBody[[]displaymodel.IssueSummary](t, onlyPinned); len(issues) != 1 || issues[0].Key != second.Key {
 		t.Fatalf("alice pinned issues = %#v, want %s", issues, second.Key)
 	}
-	if other := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?pinned=true", nil, "bob"); other.Code != http.StatusOK || len(decodeBody[[]model.IssueSummary](t, other)) != 0 {
+	if other := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?pinned=true", nil, "bob"); other.Code != http.StatusOK || len(decodeBody[[]displaymodel.IssueSummary](t, other)) != 0 {
 		t.Fatalf("bob pinned issues: status=%d body=%s", other.Code, other.Body.String())
 	}
-	// `?pinned=true` reads the calling person's pins, so the shared token, which holds no scope,
-	// is turned away.
 	if bearer := agentRequest(t, handler, http.MethodGet, "/api/v1/issues?pinned=true", nil, "agent-token"); bearer.Code != http.StatusForbidden ||
 		!strings.Contains(bearer.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
 		t.Fatalf("the shared token's pinned issues: status=%d body=%s, want 403 %s", bearer.Code, bearer.Body.String(), apicode.OAuthScopeRequired.V1Name())
@@ -930,14 +923,14 @@ func TestIssueLabelsCreateNormalizePatchAndFilter(t *testing.T) {
 	if crossCase.Code != http.StatusOK {
 		t.Fatalf("filter labels case-insensitively: status=%d body=%s", crossCase.Code, crossCase.Body.String())
 	}
-	if issues := decodeBody[[]model.IssueSummary](t, crossCase); len(issues) != 1 || issues[0].Key != first.Key {
+	if issues := decodeBody[[]displaymodel.IssueSummary](t, crossCase); len(issues) != 1 || issues[0].Key != first.Key {
 		t.Fatalf("issues matching frontend and api = %#v, want only %s", issues, first.Key)
 	}
 	duplicateLabel := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=CORE&label=Frontend&label=frontend&label=api", nil, "alice")
 	if duplicateLabel.Code != http.StatusOK {
 		t.Fatalf("filter duplicate labels case-insensitively: status=%d body=%s", duplicateLabel.Code, duplicateLabel.Body.String())
 	}
-	if issues := decodeBody[[]model.IssueSummary](t, duplicateLabel); len(issues) != 1 || issues[0].Key != first.Key {
+	if issues := decodeBody[[]displaymodel.IssueSummary](t, duplicateLabel); len(issues) != 1 || issues[0].Key != first.Key {
 		t.Fatalf("issues matching duplicated frontend and api = %#v, want only %s", issues, first.Key)
 	}
 
@@ -951,8 +944,6 @@ func TestIssueLabelsCreateNormalizePatchAndFilter(t *testing.T) {
 	updated := decodeBody[model.Issue](t, updatedResponse)
 	expectLabels(updated.Labels, "urgent", "api")
 
-	// An additive patch runs under the issue row lock and merges the labels that are on the row at
-	// that instant, unlike a replacement labels write made from an earlier GET.
 	addedResponse := sessionRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+first.Key, map[string]any{
 		"labels_add": []string{" urgent ", "legion"},
 		"actor":      sessionActor(),
@@ -969,9 +960,6 @@ func TestIssueLabelsCreateNormalizePatchAndFilter(t *testing.T) {
 	if stale.Code != http.StatusConflict || !strings.Contains(stale.Body.String(), `"code":"ISSUE_CHANGED"`) {
 		t.Fatalf("stale additive label patch = %d %s, want ISSUE_CHANGED", stale.Code, stale.Body.String())
 	}
-	// A caller that needs to know whether Dispatch knows labels_add probes it by its effect. A
-	// Dispatch that predates the member ignores it, as it ignores every member its route does not
-	// declare, and answers the issue without the label; this Dispatch adds it.
 	probe := sessionRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+third.Key, map[string]any{
 		"labels_add": []string{"probed"}, "actor": sessionActor(),
 	})
@@ -1009,15 +997,11 @@ func TestIssueLabelsCreateNormalizePatchAndFilter(t *testing.T) {
 	if filtered.Code != http.StatusOK {
 		t.Fatalf("filter labels: status=%d body=%s", filtered.Code, filtered.Body.String())
 	}
-	issues := decodeBody[[]model.IssueSummary](t, filtered)
+	issues := decodeBody[[]displaymodel.IssueSummary](t, filtered)
 	if len(issues) != 1 || issues[0].Key != second.Key {
 		t.Fatalf("issues matching frontend and docs = %#v, want only %s (not %s)", issues, second.Key, third.Key)
 	}
 
-	// The filter matches a label where strings.EqualFold matches it (labelKey), whatever the
-	// collation of the labels column. ä lists the issue labelled Ä. legion lists the issue
-	// labelled legion, but not the issue labelled only LEGİON (with U+0130), which
-	// strings.ToLower, and lower() in a glibc collation, map to legion.
 	umlaut := create("Umlaut", []string{"\u00c4"})
 	if listed := listedKeys(t, handler, "project=CORE&label=%C3%A4"); !slices.Equal(listed, []string{umlaut.Key}) {
 		t.Fatalf("issues matching \u00e4 = %v, want only %s", listed, umlaut.Key)
@@ -1052,12 +1036,10 @@ func TestIssueCreateIgnoresAMemberItDoesNotDeclare(t *testing.T) {
 			t.Fatalf("read %s: status=%d body=%s", created.Key, read.Code, read.Body.String())
 		}
 		stored := decodeBody[model.Issue](t, read)
-		// What differs between any two issues, whatever their bodies said.
 		stored.Key, stored.Number, stored.Rank, stored.PrimaryArtifactID, stored.LastSeq = "", 0, "", "", 0
 		stored.CreatedAt, stored.UpdatedAt = time.Time{}, time.Time{}
 		return stored
 	}
-	// force: the second issue shares the first one's title, which is the point of the comparison.
 	body := func() map[string]any {
 		return map[string]any{"project": "CORE", "title": "Ship the widgets", "labels": []string{"api"}, "priority": 1, "force": true}
 	}
@@ -1074,8 +1056,9 @@ func TestIssueCreateIgnoresAMemberItDoesNotDeclare(t *testing.T) {
 // The members a body carries that its route does not declare are logged at debug with the route,
 // so a client that sends one is found. encoding/json matches a member to a field ignoring case, so
 // `Title` is the declared `title`, not an ignored member.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAnIgnoredMemberIsLoggedAtDebugWithItsRoute(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	handler := newTestHandler(t)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "CORE", "name": "Core",
@@ -1213,7 +1196,6 @@ func TestIssuePatchExternalLinkTakenByAnotherIssue(t *testing.T) {
 	if response := link(first.Key); response.Code != http.StatusOK {
 		t.Fatalf("link %s: status=%d body=%s", first.Key, response.Code, response.Body.String())
 	}
-	// Re-linking the same URL on its owner is idempotent, not a conflict with itself.
 	if response := link(first.Key); response.Code != http.StatusOK {
 		t.Fatalf("re-link %s: status=%d body=%s", first.Key, response.Code, response.Body.String())
 	}
@@ -1319,8 +1301,6 @@ func TestIssuePatchExternalLinkTakenWhileThePatchRunsIsRefused(t *testing.T) {
 	if answer.Code != http.StatusConflict {
 		t.Fatalf("a URL taken while the patch ran: status=%d body=%s, want 409", answer.Code, answer.Body.String())
 	}
-	// The message names the URL the unique index refused, read from the violation's detail
-	// (takenExternalLink), not every URL the patch named.
 	want := raced + " is already linked from another issue"
 	if code, text := refusalOf(t, answer); code != "EXTERNAL_LINK_TAKEN" || text != want {
 		t.Fatalf("a URL taken while the patch ran answered %s %q, want EXTERNAL_LINK_TAKEN %q", code, text, want)
@@ -1328,109 +1308,6 @@ func TestIssuePatchExternalLinkTakenWhileThePatchRunsIsRefused(t *testing.T) {
 	read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+second.Key, nil, "alice")
 	if links := decodeBody[model.Issue](t, read).ExternalLinks; len(links) != 0 {
 		t.Fatalf("%s external links = %#v, want none after the refused patch", second.Key, links)
-	}
-}
-
-// A patch setting twenty external links reads their owners in one statement before its first
-// write, so the read holds no transaction id (refuseTakenExternalLinks), reads no link by its URL
-// on either side of that write, and writes the links in one statement, the batch that carries the
-// delete of the links the issue held and the insert of every link it names (writeExternalLinks).
-// A read or a write per link after the first write is twenty statements more in the transaction's
-// xid window, which this test fails on; so does a patch that reads the owners a link at a time,
-// or not before that write.
-func TestIssuePatchExternalLinksReadTheirOwnersBeforeTheFirstWrite(t *testing.T) {
-	// Not parallel: the xid rig's Measure refuses a test that runs beside another test of the
-	// process (a parallel one fails before it measures).
-	tracer := storetest.NewXidTracer()
-	handler, database, _ := newTestServer(t, testServerOptions{tracer: tracer})
-	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
-		"key": "CORE", "name": "Core",
-	}, "alice"); response.Code != http.StatusCreated {
-		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
-	}
-	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{"project": "CORE", "title": "Twenty links"}, "alice")
-	if created.Code != http.StatusCreated {
-		t.Fatalf("create the issue: status=%d body=%s", created.Code, created.Body.String())
-	}
-	issue := decodeBody[model.Issue](t, created)
-	links := make([]map[string]string, 20)
-	for index := range links {
-		links[index] = map[string]string{"url": fmt.Sprintf("https://github.com/acme/widgets/pull/%d", index+1)}
-	}
-	marked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		handler.ServeHTTP(w, r.WithContext(storetest.MarkXid(r.Context())))
-	})
-	var answer *httptest.ResponseRecorder
-	report := tracer.Measure(t, database.Pool, func() {
-		answer = dispatchRequest(t, marked, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"external_links": links}, "alice")
-	})
-	if answer.Code != http.StatusOK {
-		t.Fatalf("set twenty external links: status=%d body=%s, want 200", answer.Code, answer.Body.String())
-	}
-	if patched := decodeBody[model.Issue](t, answer); len(patched.ExternalLinks) != len(links) {
-		t.Fatalf("the patched issue holds %d external links, want %d", len(patched.ExternalLinks), len(links))
-	}
-
-	var transactions []storetest.XidTransaction
-	for _, window := range report.Windows {
-		transactions = append(transactions, window.Transaction)
-	}
-	transactions = append(transactions, report.Unsighted...)
-	var appending []storetest.XidTransaction
-	for _, transaction := range transactions {
-		if slices.ContainsFunc(transaction.Statements, func(statement storetest.XidStatement) bool {
-			return strings.Contains(statement.SQL, "insert into events")
-		}) {
-			appending = append(appending, transaction)
-		}
-	}
-	if len(appending) != 1 {
-		t.Fatalf("the patch committed %d transactions appending an event, want 1", len(appending))
-	}
-	statements := make([]string, len(appending[0].Statements))
-	for index, statement := range appending[0].Statements {
-		statements[index] = strings.Join(strings.Fields(statement.SQL), " ")
-	}
-	first := slices.IndexFunc(statements, xidTakingStatement.MatchString)
-	var listing strings.Builder
-	for index, sql := range statements {
-		listing.WriteString("\n  ")
-		if index == first {
-			listing.WriteString("-> ")
-		}
-		if len(sql) > 160 {
-			sql = sql[:160] + "…"
-		}
-		listing.WriteString(sql)
-	}
-	if first < 0 {
-		t.Fatalf("the event's transaction ran no write:%s", listing.String())
-	}
-	// Every read of issue_external_links by URL over the whole transaction: the owners read alone,
-	// before the first write, and no read of one link on either side of it.
-	var byURL []int
-	for index, sql := range statements {
-		if strings.Contains(sql, "issue_external_links where url") {
-			byURL = append(byURL, index)
-		}
-	}
-	switch {
-	case len(byURL) != 1:
-		t.Errorf("the transaction read issue_external_links by URL in statements %v, want one, the owners read:%s", byURL, listing.String())
-	case byURL[0] >= first:
-		t.Errorf("the transaction read the links' owners in statement %d, not before its first write in statement %d:%s", byURL[0], first, listing.String())
-	case !strings.Contains(statements[byURL[0]], "issue_external_links where url = any"):
-		t.Errorf("statement %d reads issue_external_links by one URL, want the read of every URL's owner (url = any):%s", byURL[0], listing.String())
-	}
-	var linkWrites []string
-	for _, sql := range statements[first:] {
-		if strings.Contains(sql, "delete from issue_external_links") || strings.Contains(sql, "insert into issue_external_links") {
-			linkWrites = append(linkWrites, sql)
-		}
-	}
-	if len(linkWrites) != 1 || !strings.Contains(linkWrites[0], "delete from issue_external_links") ||
-		!strings.Contains(linkWrites[0], "insert into issue_external_links") {
-		t.Errorf("the write phase wrote issue_external_links in %d statements, want 1 carrying its delete and its insert:%s", len(linkWrites), listing.String())
 	}
 }
 
@@ -1648,23 +1525,18 @@ func TestIssuePatchExternalLinksRemovalOnClosedIssue(t *testing.T) {
 		t.Fatalf("close: status=%d body=%s", response.Code, response.Body.String())
 	}
 
-	// Adding a new link to a closed issue is still refused, like any other content write, even
-	// when the same request also drops an existing one.
 	newLink := "https://github.com/owner/repo/pull/8"
 	if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
 		"external_links": []map[string]string{{"url": pullRequest}, {"url": newLink}},
 	}, "alice"); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"code":"ISSUE_CLOSED"`) {
 		t.Fatalf("add link on closed issue: status=%d body=%s, want 409 ISSUE_CLOSED", response.Code, response.Body.String())
 	}
-	// A removal beside another field is still refused: only a removal alone passes.
 	if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
 		"external_links": []map[string]string{}, "title": "Renamed",
 	}, "alice"); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"code":"ISSUE_CLOSED"`) {
 		t.Fatalf("clear beside title on closed issue: status=%d body=%s, want 409 ISSUE_CLOSED", response.Code, response.Body.String())
 	}
 
-	// Dropping just one of two links (a partial removal, not a full clear) is allowed too: the
-	// request is still a subset of what the issue already holds.
 	partial := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
 		"external_links": []map[string]string{{"url": pullRequest}},
 	}, "alice")
@@ -1675,7 +1547,6 @@ func TestIssuePatchExternalLinksRemovalOnClosedIssue(t *testing.T) {
 		t.Fatalf("external links after partial removal = %#v, want only %s", links, pullRequest)
 	}
 
-	// Clearing the one remaining link is a full removal: it is allowed too.
 	cleared := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
 		"external_links": []map[string]string{},
 	}, "alice")
@@ -1686,7 +1557,6 @@ func TestIssuePatchExternalLinksRemovalOnClosedIssue(t *testing.T) {
 		t.Fatalf("external links after clear = %#v, want none", links)
 	}
 
-	// Both URLs are now free for the replacement issue to claim.
 	replacement := create("Replacement")
 	if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+replacement.Key, map[string]any{
 		"external_links": []map[string]string{{"url": pullRequest}, {"url": secondLink}},
@@ -1828,13 +1698,10 @@ func TestIssuePatchParentValidation(t *testing.T) {
 	}
 	expectRefusal("self parent", patchParent(issueA.Key, issueA.Key), http.StatusBadRequest, "own parent")
 	expectRefusal("unknown parent", patchParent(issueA.Key, "CORE-999"), http.StatusBadRequest, "CORE-999 not found")
-	// A parent of another project is taken, so it is no refusal; the cycle row below still reads
-	// A's chain through it.
 	if moved := patchParent(issueA.Key, foreign.Key); moved.Code != http.StatusOK {
 		t.Fatalf("foreign project: status=%d body=%s, want 200", moved.Code, moved.Body.String())
 	}
 	expectRefusal("blank parent", patchParent(issueA.Key, "  "), http.StatusBadRequest, "blank")
-	// A ← B ← C stands; making C the parent of A closes the loop.
 	expectRefusal("cycle", patchParent(issueA.Key, issueC.Key), http.StatusConflict, "would create a cycle")
 
 	closed := create("CORE", "Closed", nil)

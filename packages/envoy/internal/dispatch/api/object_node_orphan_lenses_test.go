@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// lensedDocument is a document of a settleRig's issue that alice made by typing a title, at
-// address, with her trade-off analysis LO on it holding one finding FO and the second agent's lens
-// LP on FO, reserved for itself. LO records the document's row (graphstore.AttributeArtifactID).
-// It holds no lens on a block of the document: a removable document holds no block.
 type lensedDocument struct {
 	settle   settleRig
 	document model.Artifact
@@ -43,20 +39,14 @@ func newLensedDocument(t *testing.T, name string) lensedDocument {
 	return made
 }
 
-// stood is the address of LO, FO and LP, each the removed document's.
 func (d lensedDocument) stood() []string {
 	return []string{d.lo.Address, d.fo.Address, d.lp.Address}
 }
 
-// readers is alice reading LO and the second agent reading LP, the four reads of
-// requireReadsAsALensNobodyWrote.
 func (d lensedDocument) readers() []lensReader {
 	return []lensReader{{"alice", d.settle.asAlice, d.lo}, {"the second agent", d.settle.asSecond, d.lp}}
 }
 
-// requireStaleBeforeTheSweep holds the four reads of readers to 404 NOT_FOUND before any sweep
-// has run, while LO, FO and LP still read live in the store: the row LO recorded no longer stands
-// at the document's address, so LO is stale, and FO and LP with it (spec requirement r-proposed).
 func (d lensedDocument) requireStaleBeforeTheSweep(t *testing.T) {
 	t.Helper()
 	requireReadsAsALensNobodyWrote(t, func(read, status, login string) string {
@@ -65,10 +55,6 @@ func (d lensedDocument) requireStaleBeforeTheSweep(t *testing.T) {
 	}, d.readers()...)
 }
 
-// removeAsABuildStatingTheNodeGone removes the untouched document as a build whose removal states
-// the document's node gone and takes nothing beneath it gone removes it, in one transaction: the
-// removal of the release before this one (deleteAsTheReleaseBefore), and the document's node
-// stated gone under the artifact.removed event it appends.
 func removeAsABuildStatingTheNodeGone(t *testing.T, database *store.Store, artifact model.Artifact) {
 	t.Helper()
 	ctx := context.Background()
@@ -89,9 +75,6 @@ func removeAsABuildStatingTheNodeGone(t *testing.T, database *store.Store, artif
 	}
 }
 
-// appendIssueEventDirectly appends an event of type naming artifact to issue's events as a build of
-// another release appends one, written straight to the table: at the sequence after the issue's
-// last_seq, which it moves, as every append of the issue's events does. It answers the event's id.
 func appendIssueEventDirectly(ctx context.Context, tx pgx.Tx, issue, eventType string, artifact model.Artifact) (int64, error) {
 	payload, err := json.Marshal(map[string]any{"artifact": artifact})
 	if err != nil {
@@ -107,13 +90,6 @@ func appendIssueEventDirectly(ctx context.Context, tx pgx.Tx, issue, eventType s
 	return id, err
 }
 
-// sweepAsTheTick runs the orphan sweep as the block-index tick runs it while it owes the object
-// pass (docs' writeObjectNodesAnotherBuildWrote): it reads the document nodes the census reads as
-// orphaned (graphcensus.OrphanedDocumentNodes), states the node at each address that read answers
-// gone (graphcensus.StateOrphanedGone), and then states every stale lens gone
-// (stateStaleLensesGoneAsTheTick). It answers the addresses that read answered, so its caller holds
-// what the read found: no address, where the caller has stated the document's node gone already,
-// since the read answers no gone node.
 func sweepAsTheTick(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	ctx := context.Background()
@@ -130,9 +106,6 @@ func sweepAsTheTick(t *testing.T, database *store.Store) []string {
 	return owed
 }
 
-// stateStaleLensesGoneAsTheTick runs graphcensus.StateStaleLensesGone as the block-index tick runs
-// it: over every stale lens of the store, in a transaction of its own, by the tick
-// (graphcensus.SweepActor) at the database's clock.
 func stateStaleLensesGoneAsTheTick(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := graphcensus.StateStaleLensesGone(context.Background(), database); err != nil {
@@ -140,8 +113,6 @@ func stateStaleLensesGoneAsTheTick(t *testing.T, database *store.Store) {
 	}
 }
 
-// requireRemovedBehindNoRow holds the test's premise before the sweep: the document's node reads
-// state behind no row, and LO, FO and LP still read live.
 func (d lensedDocument) requireRemovedBehindNoRow(t *testing.T, state string) {
 	t.Helper()
 	stands, err := graphcensus.ObjectRowStands(context.Background(), d.settle.database.Pool, graphstore.KindArtifact, d.document.RefKey)

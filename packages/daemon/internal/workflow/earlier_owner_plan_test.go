@@ -22,10 +22,10 @@ import (
 // left in issue_plans, plan_tasks and plan_steps, so its walk never reads it, also where it stood at
 // the issue's own generation: the first step stores the project's default steps in their place. The
 // owner is any architect of the issue's tree now (record.ArchitectOfTree): a sub-architect's plan
-// for an issue of its tree is the owner's, and so is the tree root architect's plan for its child (the
-// control); each is carried to the issue's generation and its first step starts, and nobody is
-// told or logged. The twin: an issue given no plan starts planning on the default steps, with no
-// notice and no log line.
+// for an issue of its tree is the owner's: it is carried to the issue's generation and its first
+// step starts, and nobody is told or logged. TestAnOwnersPlanStartsItsFirstStep holds the tree
+// root architect's plan for its child. The twin: an issue given no plan starts planning on the
+// default steps, with no notice and no log line.
 func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
 	t.Parallel()
 	const notTaken = "workflow: a plan of an earlier owner is not taken"
@@ -36,8 +36,6 @@ func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
 		fact.GivenBy = by
 		mustTake(t, fmt.Sprintf("version %d of %s at generation %d by %s", version, key, generation, by), applyFacts(t, pool, engine)(planID(key, generation, version), fact))
 	}
-	// passedOver fails unless the first step logged the one line of a version passed over and told
-	// the one plan-not-taken notice whose reason is reason.
 	passedOver := func(t *testing.T, pool *pgxpool.Pool, logged string, line, reason string) {
 		t.Helper()
 		if strings.Count(logged, notTaken) != 1 || !strings.Contains(logged, line) {
@@ -48,8 +46,6 @@ func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
 			t.Fatalf("the plan-not-taken notices = %+v, want %+v", got, want)
 		}
 	}
-	// kept fails unless the first step told and logged nothing of a plan not taken, and key holds
-	// rows after it.
 	kept := func(t *testing.T, pool *pgxpool.Pool, logged, key string, rows [3]int) {
 		t.Helper()
 		if strings.Contains(logged, notTaken) {
@@ -140,20 +136,6 @@ func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
 
 		assertWalksAt(t, pool, engine, "LEGION-210", phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
 		kept(t, pool, logged.String(), "LEGION-210", [3]int{2, 2, 4})
-	})
-
-	t.Run("control: the tree root architect's plan for its child is the owner's: carried, and nobody told", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine, logged := loggedEngine()
-		recordedAt(t, pool, "LEGION-208", "LEGION-208")
-		give(t, pool, engine, "LEGION-209", 0, 1, earlier, "implementer", "reviewer")
-		recordedAt(t, pool, "LEGION-209", "LEGION-208")
-		logged.Reset()
-
-		firstStep(t, pool, engine, "LEGION-209")
-
-		assertWalksAt(t, pool, engine, "LEGION-209", phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
-		kept(t, pool, logged.String(), "LEGION-209", [3]int{2, 2, 4})
 	})
 
 	t.Run("the twin: an issue given no plan starts planning on the default steps, with no notice and no log line", func(t *testing.T) {

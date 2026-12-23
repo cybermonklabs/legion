@@ -43,13 +43,6 @@ export function readLiveViews(page: Page): Promise<LiveViewsReading> {
   });
 }
 
-/** How many agent subscriptions the page's one live socket holds now: one per mounted live
- *  view, and none for a view that sleeps - which is also what lets the relay's watch for that
- *  session lapse, since nothing re-arms it. */
-export async function openAgentSubscriptions(page: Page): Promise<number> {
-  return (await readLiveViews(page)).agentSubscriptions;
-}
-
 /** The live views the shell has mounted: one element per conversation drawn, whether it is the
  *  one in front or the one lingering behind it (`MountedLiveViews.tsx`). The lingering view is
  *  invisible and `aria-hidden`, so this is a CSS locator rather than a role query: what it
@@ -68,23 +61,6 @@ export const FRONT_LIVE_VIEW = '[data-testid="agent-live-view"][data-front="true
  *  this, or through `FRONT_LIVE_VIEW` where the read is a `page.evaluate` of its own. */
 export function frontLiveView(page: Page): Locator {
   return page.locator(FRONT_LIVE_VIEW);
-}
-
-/**
- * The page's JavaScript heap, in bytes, where the browser gives it. Only Chromium reports
- * `performance.memory`, so a check reads `null` as "this browser does not say" rather than as
- * zero, and only a Chromium launched with `--enable-precise-memory-info` reports a number that
- * moves: without the switch it quantises `usedJSHeapSize` so heavily that reads either side of
- * a hundred megabytes of transcript come back identical (measured: a constant 131,000,000, where
- * the same page with the switch read 13.5 MB before any view and 213.6 MB with eight open). A
- * row whose claim is the heap asks for it itself:
- * `test.use({ launchOptions: { args: ["--enable-precise-memory-info"] } })`.
- */
-export function heapBytes(page: Page): Promise<number | null> {
-  return page.evaluate(() => {
-    const reported = (performance as Performance & { memory?: { usedJSHeapSize: number } }).memory;
-    return reported?.usedJSHeapSize ?? null;
-  });
 }
 
 /** What a live view's coming back cost, in the page's own milliseconds, and where that time

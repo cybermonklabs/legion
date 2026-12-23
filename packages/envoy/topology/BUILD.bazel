@@ -1,8 +1,13 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:exclude testdata
+
 go_library(
     name = "topology",
-    srcs = ["topology.go"],
+    srcs = [
+        "intake.go",
+        "topology.go",
+    ],
     importpath = "github.com/sjawhar/envoy/topology",
     visibility = ["//visibility:public"],
     deps = [
@@ -14,12 +19,13 @@ go_library(
 
 go_test(
     name = "topology_test",
+    size = "small",
     srcs = ["topology_test.go"],
-    data = glob(["testdata/**"]),
     deps = [
         ":topology",
+        "//packages/envoy/cievidence",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/legiontasks",
+        "//packages/envoy/internal/testnats",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

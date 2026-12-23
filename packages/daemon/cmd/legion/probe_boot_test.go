@@ -30,8 +30,9 @@ func TestProbeBootRefusesAnArgument(t *testing.T) {
 // probe-boot over a cluster without Agent Sandbox refuses as boot does, naming the CRD, after
 // reading the configuration without running either App's private_key_command; it only reads the
 // cluster, and prints no OK line.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (legionState).
 func TestProbeBootRefusesAClusterWithoutAgentSandboxAndRunsNoKeyCommand(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legionState).
 	legionState(t)
 	var mu sync.Mutex
 	var requested []string
@@ -85,22 +86,19 @@ func TestProbeBootRefusesAClusterWithoutAgentSandboxAndRunsNoKeyCommand(t *testi
 	}
 }
 
-// probe-boot reads a role's prompt file as boot reads a hook's (internal/daemon's readBoot, through
-// the one reader of a prompt file): a missing or an empty one is refused in a hook's words, naming
-// the key and the path beside the file, before anything of the cluster is read, and no OK line
-// is printed.
-func TestProbeBootRefusesARolesPromptFileAsAHooksIsRefused(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legionState).
+// probe-boot reads a hook's prompt file as boot reads it (internal/daemon's readBoot, through the
+// one reader of a prompt file): a missing or an empty one is refused, naming the key and the path
+// beside the file, before anything of the cluster is read, and no OK line is printed.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+func TestProbeBootRefusesAHooksMissingOrEmptyPromptFile(t *testing.T) {
 	legionState(t)
-	const checker = "roles: {checker: {type: testing, prompt_file: checker.md}}\n"
 	for _, tc := range []struct {
 		name, extra, file, key string
 		empty                  bool
 	}{
 		{"a hook's missing file", hookNaming("stuck.md"), "stuck.md", "hook stuck prompt_file", false},
 		{"a hook's empty file", hookNaming("stuck.md"), "stuck.md", "hook stuck prompt_file", true},
-		{"a role's missing file", checker, "checker.md", "roles.checker.prompt_file", false},
-		{"a role's empty file", checker, "checker.md", "roles.checker.prompt_file", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			config := kubernetesCheckConfig(t, tc.extra)
@@ -126,8 +124,9 @@ func TestProbeBootRefusesARolesPromptFileAsAHooksIsRefused(t *testing.T) {
 // stderr through the URL rule (redact.URLCredentials): the refusal names the CRD and the server's
 // address, and no part of the URL's userinfo. The address is one the test holds bound and never
 // listening (testport.Refused), so no other program on the machine can take it and answer the read.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (legionState).
 func TestProbeBootWritesARefusalWithNoUserNameOfTheURLItFailedToRead(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legionState).
 	legionState(t)
 	address := testport.Refused(t)
 	config := kubernetesCheckConfig(t, "")

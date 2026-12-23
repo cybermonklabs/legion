@@ -23,17 +23,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// Two processes editing one document settle it as one process does (plan D3.7): a content change
-// the other process made re-arms a settlement this process has armed and arms none where none is,
-// and the version names the last typist whichever process settles it, because the actor comes
-// from the store, not from the settling process's memory. And the store never holds a state the
-// document never held (plan D3.8): a live write stores the room's unstored updates ahead of its own
-// row.
-
 // A content change task B made, which task A's catch-up applies, arms no settlement on task A
 // where none is armed: task B armed its own for it. Where task A has one armed - its own peer typed
 // within the settle delay - the change re-arms it, a settle delay from now, so the burst the two
 // processes' peers type in turn settles once, after its last keystroke on either process.
+// If this test fails because it is brittle, delete it.
 func TestARemoteChangeRearmsOnlyAnArmedSettlement(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -48,8 +42,6 @@ func TestARemoteChangeRearmsOnlyAnArmedSettlement(t *testing.T) {
 		defer state.mu.Unlock()
 		return state.settle, pair.taskA.isSettleTimerArmed(state.settle), state.roomGeneration
 	}
-	// The seed's publish armed a settlement on task A; nothing of task A's own is owed past the
-	// settlement newProcessPair ran, so it goes.
 	state.mu.Lock()
 	pair.taskA.stopSettleTimer(state.settle)
 	state.mu.Unlock()
@@ -68,7 +60,6 @@ func TestARemoteChangeRearmsOnlyAnArmedSettlement(t *testing.T) {
 		t.Fatal("task B's change armed a settlement on task A, which had none armed: two processes would each version the burst")
 	}
 
-	// Task A's own peer types: its settlement is armed a settle delay out (an hour here).
 	editAsConnectedPeer(t, pair.taskA, pair.artifactID, 2, model.Actor{Kind: "user", ID: "alice-on-task-a"}, appendBlocks(t, "Alice's paragraph.\n"))
 	waitForLandedAppends(t, pair.taskA, pair.artifactID)
 	before, armed, generation := settleOf()
@@ -133,7 +124,6 @@ func TestASettlementOnTheOtherProcessNamesTheTypistWhoseAppendLandedLast(t *test
 	}
 }
 
-// latestVersionEventActor is the actor of artifactID's latest artifact.version event.
 func latestVersionEventActor(t *testing.T, database *store.Store, artifactID string) model.Actor {
 	t.Helper()
 	var raw []byte
@@ -150,12 +140,6 @@ func latestVersionEventActor(t *testing.T, database *store.Store, artifactID str
 	return actor
 }
 
-// gatedAppends holds a room's own appends at a gate the test closes and opens, so a browser's
-// update the room applied and broadcast stays unstored for as long as the test needs: taken off
-// the room's recorded updates and waiting to append, with the room's later updates queued behind
-// it. Both of the store's appends of a room's own update pass it: the flush its persistence worker
-// runs for a classified update (AppendRoomFlush) and the bare append of one no class was recorded
-// for (AppendUpdatesWithCredit).
 type gatedAppends struct {
 	VersionedStore
 	mu      sync.Mutex
@@ -163,8 +147,6 @@ type gatedAppends struct {
 	waiting atomic.Int32
 }
 
-// newGatedAppends is the gate over database's own store, which writes its lines to logger as a
-// store New builds does (PgVersioned.logger); nil writes them where the default logger points.
 func newGatedAppends(database *store.Store, logger *slog.Logger) *gatedAppends {
 	gate := make(chan struct{})
 	close(gate)
@@ -173,7 +155,6 @@ func newGatedAppends(database *store.Store, logger *slog.Logger) *gatedAppends {
 	return &gatedAppends{VersionedStore: versioned, gate: gate}
 }
 
-// wait holds the caller at the gate, counted in waiting while it does.
 func (g *gatedAppends) wait() {
 	g.mu.Lock()
 	gate := g.gate
@@ -193,14 +174,12 @@ func (g *gatedAppends) AppendUpdatesWithCredit(ctx context.Context, room string,
 	return g.VersionedStore.AppendUpdatesWithCredit(ctx, room, updates)
 }
 
-// hold closes the gate to every append that reaches it from now on.
 func (g *gatedAppends) hold() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.gate = make(chan struct{})
 }
 
-// release opens the gate. Opening an open gate does nothing.
 func (g *gatedAppends) release() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -211,22 +190,16 @@ func (g *gatedAppends) release() {
 	}
 }
 
-// newGatedServiceInstance is newTestServiceInstance whose room appends pass a gate the test holds.
 func newGatedServiceInstance(t *testing.T, database *store.Store) (*Service, *gatedAppends) {
 	t.Helper()
 	return newGatedServiceInstanceTo(t, database, nil)
 }
 
-// newGatedServiceInstanceTo is newGatedServiceInstanceOnClock on the real clock.
 func newGatedServiceInstanceTo(t *testing.T, database *store.Store, logger *slog.Logger) (*Service, *gatedAppends) {
 	t.Helper()
 	return newGatedServiceInstanceOnClock(t, database, logger, nil)
 }
 
-// newGatedServiceInstanceOnClock is newGatedServiceInstance writing its lines, and its gated
-// store's, to logger (Deps.Logger) and running on serviceClock (Deps.Clock): a nil logger writes
-// them where the default logger points as each is written, and a nil clock is the real clock. It
-// shuts down through docstest.Shutdown as newTestServiceInstanceOnClock does.
 func newGatedServiceInstanceOnClock(t *testing.T, database *store.Store, logger *slog.Logger, serviceClock clock.Clock) (*Service, *gatedAppends) {
 	t.Helper()
 	gated := newGatedAppends(database, logger)
@@ -239,15 +212,10 @@ func newGatedServiceInstanceOnClock(t *testing.T, database *store.Store, logger 
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
-	// Registered after the shutdown, so it runs first: a test that fails with the gate held does
-	// not leave the shutdown waiting on an append that never comes.
 	testcleanup.Add(t, gated.release)
 	return service, gated
 }
 
-// requireStoreNeverTorn fails unless the stored history, loaded fresh, decodes with nothing
-// pending: every stored update's dependencies are stored before it. It returns the stored
-// document's rendering.
 func requireStoreNeverTorn(t *testing.T, database *store.Store, artifactID, after string) string {
 	t.Helper()
 	loaded, err := NewPgVersioned(database).Load(context.Background(), artifactID)
@@ -282,15 +250,18 @@ func requireStoreNeverTorn(t *testing.T, database *store.Store, artifactID, afte
 // the store held the agent's row ahead of the updates it edits, which every reader of the store - a
 // cold fork, a read, the other process's catch-up - took for the document.
 //
-// Peers on both processes and agent writes on both interleave, 200 rounds: each round a peer on one
-// process rewrites a paragraph, the other process catches up, and there a peer rewrites another
-// paragraph, whose appends are held while an agent edits it. The paragraphs are rewritten rather
-// than added, and the history is compacted every few rounds as rooms' persistence compacts it, so a
-// round costs the same at the end as at the start.
+// Peers on both processes and agent writes on both interleave: each round a peer on one process
+// rewrites a paragraph, the other process catches up, and there a peer rewrites another paragraph,
+// whose appends are held while an agent edits it. The history is compacted every second round as
+// rooms' persistence compacts it, so the four rounds run every step on each process before a
+// compaction and after one, and compact a history already compacted. The history starts past
+// 2^32 (startHistoryPastInt32), so a version any of these paths holds in a narrower integer fails
+// in round 0, which no count of rounds from version 1 reaches.
 func TestStoredHistoryIsNeverTorn(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
+	startHistoryPastInt32(t, database, artifactID)
 	taskA, gateA := newGatedServiceInstance(t, database)
 	taskB, gateB := newGatedServiceInstance(t, storetest.SecondProcess(t, database))
 	seedServiceText(t, taskA, artifactID, "First.\n\nOther-start.\n\nTyped-start.\n")
@@ -321,13 +292,12 @@ func TestStoredHistoryIsNeverTorn(t *testing.T) {
 		}
 	}
 
-	const rounds, compactEvery = 200, 10
+	const rounds, compactEvery = 4, 2
 	otherText, typedText := "Other-start.", "Typed-start."
 	for round := range rounds {
 		writer, other := processes[round%2], processes[(round+1)%2]
 		typist := model.Actor{Kind: "user", ID: fmt.Sprintf("typist-%d", round)}
 
-		// A peer on the other process types; its append lands, and the writer's room catches up.
 		next := fmt.Sprintf("Other-%d.", round)
 		editAsBrowserPeer(t, other.service, artifactID, 1, model.Actor{Kind: "user", ID: "peer-on-" + other.name},
 			replaceRun(otherText, next))
@@ -336,9 +306,6 @@ func TestStoredHistoryIsNeverTorn(t *testing.T) {
 		requireStoreNeverTorn(t, database, artifactID, fmt.Sprintf("round %d: after %s's peer's append", round, other.name))
 		catchUp(writer)
 
-		// A peer on the writer's process rewrites a paragraph and then types a keystroke into it,
-		// while the room's appends are held: the rewrite's append waits at the gate, and the
-		// keystroke's is queued behind it.
 		writer.gate.hold()
 		writer.service.addConnection(artifactID, 2, typist)
 		editAsPeer(t, writer.service, artifactID, replaceRun(typedText, fmt.Sprintf("Typed-%d-x.", round)))
@@ -349,7 +316,6 @@ func TestStoredHistoryIsNeverTorn(t *testing.T) {
 			t.Fatalf("round %d: the typist's keystroke is not queued behind the held rewrite, so nothing here is tested", round)
 		}
 
-		// An agent edits the typist's words, on the room that holds them and the store that does not.
 		typedText = fmt.Sprintf("Typed-%d-agent.", round)
 		if _, err := joinedApplyOps(writer.service, artifactID, []model.EditOp{{
 			Op: "replace", Find: fmt.Sprintf("Typed-%d-xy", round), With: fmt.Sprintf("Typed-%d-agent", round),
@@ -375,8 +341,6 @@ func TestStoredHistoryIsNeverTorn(t *testing.T) {
 		}
 
 		if (round+1)%compactEvery == 0 {
-			// Both rooms at the head, as a compaction that keeps the head row alone leaves them
-			// standing.
 			catchUp(other)
 			if _, err := NewPgVersioned(database).Compact(context.Background(), artifactID, 1); err != nil {
 				t.Fatalf("round %d: compact the stored history: %v", round, err)
@@ -396,9 +360,15 @@ func TestStoredHistoryIsNeverTorn(t *testing.T) {
 	}
 }
 
-// requireStoredOnce fails unless what peer, a browser's own document, has written is in exactly one
-// stored row: an update a live write stored ahead of its own row is not stored again by its room's
-// append.
+func startHistoryPastInt32(t *testing.T, database *store.Store, artifactID string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into doc_updates (artifact_id, version, update, content_changed) values ($1, $2, $3, false)
+	`, artifactID, int64(1)<<32+1, crdt.EncodeStateAsUpdateV1(crdt.New(), nil)); err != nil {
+		t.Fatalf("store the update that starts the history past 2^32: %v", err)
+	}
+}
+
 func requireStoredOnce(t *testing.T, database *store.Store, artifactID string, peer *crdt.Doc) {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `

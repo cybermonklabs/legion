@@ -1,10 +1,3 @@
-// The role claim copy's repair: what each whole read of the role bucket the role claim watcher
-// makes repaired in the copy every claim view answers from (roleClaimRepair, which the copy's
-// hooks in roleCache feed), and the report and bound /healthz and the grant guard read it by
-// (RoleClaimRepair, RoleClaimRepairReport.Err, RoleClaimRepairBound). It is a concern of its own,
-// split from roles.go the way role_renewal.go is: nothing here reads or writes the bucket, takes
-// a role or gives one away, and the copy itself stays roleCache's.
-
 package store
 
 import (
@@ -16,13 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
-// roleClaimRepairInterval is how long after each whole read of the role claims that completed the
-// role claim watcher reads the bucket whole again (kvwatch.WithScheduledRead), which repairs a copy
-// that drifted from its bucket in either direction: a claim the copy lost, and one it kept that the
-// bucket no longer holds. A minute leaves room inside RoleClaimRepairBound for one whole read, the
-// scan's idle timeout (kvwatch.ScanIdleTimeout, 10 s) and the 5 s a re-read whose setup failed
-// waits before it is tried again, so a scheduled read that runs late still completes inside the
-// bound, and /healthz and the grant guard do not flap at each read.
 const roleClaimRepairInterval = time.Minute
 
 // RoleClaimRepairBound is the longest the role claim copy may go without a whole read of the bucket
@@ -35,54 +21,29 @@ const roleClaimRepairInterval = time.Minute
 // caller needs another value.
 const RoleClaimRepairBound = contracts.SessionLiveWindow - 2*contracts.SessionHeartbeat
 
-// roleClaimRepairLoggedRoles is how many roles the line a repairing read logs names, put back and
-// taken out together: enough to name what one lost write or one missed delete left behind, and
-// few enough that a read repairing a whole bucket's drift logs one line of bounded size.
 const roleClaimRepairLoggedRoles = 10
 
-// roleClaimRepair is what the role claim watcher's whole reads of the bucket repaired in the copy
-// (roleCache), guarded by holdersMu. The counts of the read under way and those of the last read
-// that completed are kept apart, so a read that begins and never completes - a scan that timed
-// out, a read a rewatch replaced - leaves the last completed read's report as it was.
 type roleClaimRepair struct {
-	// repairing says the read under way repairs the copy and counts what it repairs (begin); it
-	// is false between a completed read and the next begin, so a record the watcher delivers
-	// while following counts nothing.
-	repairing bool
-	// sweeping is on only while sweep runs the copy's sweep at the read's completion
-	// (roleCache.CompleteRead), the one time an entry the copy removes is counted taken out by
-	// swept. The copy hands swept every entry a delivered record or an Evict removes too:
-	// delivered counts the first, and the second is this registry's own delete, which repairs
-	// nothing.
-	sweeping bool
-	// read is what the read under way has repaired so far.
-	read roleClaimRepairCounts
-	// completed is how many reads have completed, completedEpoch the epoch of the last of them
-	// (kvwatch.Read.Epoch), completedAt when it completed on the registry's clock, and last what
-	// it repaired.
+	repairing      bool
+	scanned        bool
+	sweeping       bool
+	read           roleClaimRepairCounts
 	completed      int
 	completedEpoch uint64
 	completedAt    time.Time
 	last           roleClaimRepairCounts
 }
 
-// begin starts the counts of read (roleCache.BeginRead). The read repairs the copy, and counts
-// what it repairs, when a read of its epoch completed before it and it is not the first read of a
-// recreated bucket: the copy it reads into was then filled by a complete read of that same bucket,
-// so what it changes there is drift. The first read of an epoch, the start's or a recreated
-// bucket's, fills the copy rather than repairing it and counts nothing, so a start does not report
-// every claim of the bucket put back. The counts of the read under way start at zero here, apart
-// from the last completed read's, which only complete moves.
 func (repair *roleClaimRepair) begin(read kvwatch.Read) {
 	repair.repairing = repair.completed > 0 && repair.completedEpoch == read.Epoch && !read.Recreated
+	repair.scanned = false
 	repair.read = roleClaimRepairCounts{}
 }
 
-// delivered counts what one record a repairing read delivered (roleCache.Apply, which calls it
-// only while the read under way repairs) did to role's entry: held and before are the entry before
-// the record, holds and after the entry after it. A holder stored where the copy held none or held
-// another is put back, and an entry the record removed - a delete marker, or a claim this build
-// cannot read - is taken out.
+func (repair *roleClaimRepair) endScan() { repair.scanned = true }
+
+func (repair *roleClaimRepair) counting() bool { return repair.repairing && !repair.scanned }
+
 func (repair *roleClaimRepair) delivered(role, before string, held bool, after string, holds bool) {
 	switch {
 	case holds && (!held || after != before):
@@ -92,27 +53,18 @@ func (repair *roleClaimRepair) delivered(role, before string, held bool, after s
 	}
 }
 
-// swept is handed every entry the role claim copy removes (its Rows.Removed, newRoleHolderCopy): it
-// counts role's entry as taken out when the sweep at a repairing read's completion removed it
-// (sweeping), since that read found no evidence the bucket still holds the claim.
 func (repair *roleClaimRepair) swept(role, _ string) {
 	if repair.sweeping && repair.repairing {
 		repair.read.noteTookOut(role)
 	}
 }
 
-// sweep runs holders' sweep at a read's completion (kvwatch.Copy.CompleteRead) with sweeping on,
-// so swept counts what that sweep removes and nothing the copy removes at any other time.
 func (repair *roleClaimRepair) sweep(holders *kvwatch.Copy[string]) {
 	repair.sweeping = true
 	holders.CompleteRead()
 	repair.sweeping = false
 }
 
-// complete records read, whose sweep is done, as the last read that completed, at the moment at
-// on the registry's clock, with what it repaired, which RoleClaimRepair reports and
-// RoleClaimRepairReport.Err ages. It returns what the read repaired, for the line its completion
-// logs.
 func (repair *roleClaimRepair) complete(read kvwatch.Read, at time.Time) roleClaimRepairCounts {
 	repair.repairing = false
 	repair.completed++
@@ -122,15 +74,11 @@ func (repair *roleClaimRepair) complete(read kvwatch.Read, at time.Time) roleCla
 	return repair.read
 }
 
-// roleClaimRepairCounts is what one read repaired: how many claims it put back and took out, and
-// the first roleClaimRepairLoggedRoles of their roles, for the line its completion logs.
 type roleClaimRepairCounts struct {
 	putBack, tookOut           int
 	putBackRoles, tookOutRoles []string
 }
 
-// notePutBack counts role's claim as one the read stored where the copy held none or held another
-// holder.
 func (c *roleClaimRepairCounts) notePutBack(role string) {
 	c.putBack++
 	if len(c.putBackRoles)+len(c.tookOutRoles) < roleClaimRepairLoggedRoles {
@@ -138,7 +86,6 @@ func (c *roleClaimRepairCounts) notePutBack(role string) {
 	}
 }
 
-// noteTookOut counts role's claim as one the read removed while the copy held it.
 func (c *roleClaimRepairCounts) noteTookOut(role string) {
 	c.tookOut++
 	if len(c.putBackRoles)+len(c.tookOutRoles) < roleClaimRepairLoggedRoles {
@@ -149,24 +96,11 @@ func (c *roleClaimRepairCounts) noteTookOut(role string) {
 // RoleClaimRepairReport is what the role claim watcher's last whole read of the bucket that
 // completed found in the copy every claim view answers from (RoleClaimRepair).
 type RoleClaimRepairReport struct {
-	// CompletedAt is when that read completed, on the registry's clock (WithClock), and zero when
-	// no read has completed.
 	CompletedAt time.Time
-	// PutBack is how many claims that read stored where the copy held none or held another holder,
-	// and TookOut how many it removed while the copy held them: by a delete marker it delivered, by
-	// a claim it delivered that this build cannot read, which gives its role to nobody, or by the
-	// sweep at its completion. Both are zero for the first read of an epoch, the start's or a
-	// recreated bucket's, which fills the copy rather than repairing it. A claim another listener
-	// wrote while the read ran can count as put back: the count does not tell that from drift.
-	PutBack int
-	TookOut int
-	// Completed is how many whole reads of the bucket have completed since Open.
-	Completed int
-	// Age is how long before the report that read completed, on the registry's clock, and zero
-	// when no read has completed. It is the age Err judges against RoleClaimRepairBound, so a
-	// reader that reports it beside that error (/healthz) reports the very reading the error was
-	// judged on.
-	Age time.Duration
+	PutBack     int
+	TookOut     int
+	Completed   int
+	Age         time.Duration
 }
 
 // RoleClaimRepair reports the role claim watcher's last whole read of the bucket that completed:

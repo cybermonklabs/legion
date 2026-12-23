@@ -15,8 +15,9 @@ import (
 )
 
 // TestAnUnkeptFirstMessageDoesNotStartARole tests the listener's real pre-storage report.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestAnUnkeptFirstMessageDoesNotStartARole(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 	r := startFirstMessageRig(t, "scripts/e2e/first-message-unkept.sh", "Unkept first-message proof", nil)
 	issue := firstMessageIssue(t, r, "Unkept message proof", false)
 	implementer, tester := r.token(issue, claim.RoleImplementer), r.token(issue, claim.RoleTester)

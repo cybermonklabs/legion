@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // A root's close episode is fenced on the root's own generation, which its next change raises,
@@ -31,13 +32,13 @@ func TestARootsCloseIsFencedOnItsOwnGeneration(t *testing.T) {
 	seedIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "ACME",
 		Title: "Root", Phase: phase.Admitted, Generation: 4, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
 	engine := New(record.NewStore(), Config{
-		Project: "ACME", Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3, Linger: time.Hour, ProductionCheckRole: claim.RoleTester,
+		Project: "ACME", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester,
 		ReviewAppLogin: testReviewApp, Repositories: testRepositories,
 		Clock: func() time.Time { return time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC) },
-	}, nil)
+	}, nil, testCore)
 	apply := func(source, id string, fact intake.Fact) {
 		t.Helper()
-		result, err := intake.ApplyFact(ctx, countedFixturePool(pool), source, id, fact, engine, admissionStub{})
+		result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), source, id, fact, engine, admissionStub{})
 		if err != nil || result.Refusal != nil {
 			t.Fatalf("apply %s: %+v, %v", id, result.Refusal, err)
 		}
@@ -71,8 +72,6 @@ func TestARootsCloseIsFencedOnItsOwnGeneration(t *testing.T) {
 		t.Fatalf("after the close, %s stands at generation %d, tree generation %d, lingering %t; want 4, 4, lingering", root, generation, treeGeneration, lingers)
 	}
 
-	// The next change, as its write records it: the root's own generation rises, and the linger
-	// is disarmed.
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		stored, err := record.NewStore().Issue(ctx, tx, root)
 		if err != nil {
@@ -101,7 +100,6 @@ func TestARootsCloseIsFencedOnItsOwnGeneration(t *testing.T) {
 		t.Fatalf("the linger rows of %s name the generations %v, %v; want [4 5]", root, lingerRows, err)
 	}
 	apply("timer", "linger-4-again", intake.LingerExpired{Issue: root, Generation: 4})
-	// The outbox runs a LingerClose row as this fact, under this event ID (internal/daemon's linger).
 	apply("outbox", fmt.Sprintf("linger:%s:%d", root, 4), intake.LingerExpired{Issue: root, Generation: 4})
 	closesNothing("after the expiry of the linger of generation 4 in the linger of generation 5")
 	if generation, _, lingers := generations(); generation != 5 || !lingers {

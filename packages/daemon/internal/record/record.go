@@ -222,7 +222,7 @@ type Issue struct {
 	ChildrenWait *ChildrenWait
 	// ChildrenWaitedAt is when the parent last moved into awaiting_children, nil for a parent that
 	// never did. It outlives the phase, which the late-completion guard needs: it refuses a
-	// completion of a phase whose entry was raised before this moment (workflow's leftItsPhase).
+	// completion of a phase whose entry was raised before this moment (the workflow core's leftItsPhase).
 	ChildrenWaitedAt *time.Time
 	// MembersOwed says that a re-admission, or the next change a request started, started this
 	// root's generation and its tree has not yet run in it, so the members left mid-phase, and the
@@ -323,15 +323,6 @@ type Issue struct {
 	// record, and the backfill of the migration that added its columns (20261206031656). PutStanding's
 	// update of a recorded issue leaves it, so a copy read before a write of it never writes it back.
 	NextChangeStart Merge
-	// BranchStartedGeneration is the newest generation of the issue whose start of the working
-	// copy at the issue's branch has run (StartAt, runtime's StartAtBranch), 0 for none. Every
-	// start of a phase worker on a next change whose start merge names a merge (NextChangeStart)
-	// names that branch until it stands at the issue's generation (workflow's started). Only
-	// Store.MarkBranchStarted writes it, and only raises it,
-	// and PutStanding keeps the stored value, as it does for claim_left: the start runs on the
-	// claim's own lane, and every write site that records the issue holds a copy read before its
-	// own fact, which would otherwise write the mark away or write an older one back.
-	BranchStartedGeneration uint64
 	// NextChanges counts the next changes the issue has started, over its whole life.
 	NextChanges int
 	// MergerCompletionOwed says that the merger's completion of the generation that merged has not
@@ -603,6 +594,31 @@ type RepositoryCorrection struct {
 	At     time.Time
 }
 
+// HoldsPullRequest says whether pr, a pull request row of issue, is its issue's by its own
+// repository, so that a GitHub fact of it applies to it (workflow's ownPullRequest): the issue
+// links it, in any repository (PullRequest.Linked, dispatch://INFRA-5910 D2), or it is in the
+// issue's own repository (Issue.GitHubRepo), same saying whether two names are one repository
+// under the deployment's configured renames. issue may be nil for a row the issue links, and is
+// nil where the record holds no such issue. A row of another repository that the issue does not
+// link is none of the issue's (LeftBehind).
+func HoldsPullRequest(issue *Issue, pr *PullRequest, same func(a, b string) bool) bool {
+	return pr.Linked || issue != nil && same(issue.GitHubRepo, pr.Repo)
+}
+
+// LeftBehind says whether pr, a pull request row of issue, is one issue left behind on another
+// repository: the issue's record carries its repository (Issue.GitHubRepo) and does not hold pr
+// (HoldsPullRequest). A correction that moved the issue leaves such rows (RepoCorrection), and so
+// does a record that came to carry its repository after the row was written; a record that carries
+// none yet left nothing behind, as the boot has still to name its repository. No GitHub fact of
+// such a row applies to its issue but its close or merge, written on the row alone (workflow's
+// writeLeftRow), and a reopen that undoes such a close (workflow's reopenLeftRow). No reader of the
+// issue's work takes it as the issue's: the start's reads, the engine's and the workflow core's
+// reading of a run that names it, and the API's completion, owed read and review of the task whose
+// run names it. A nil issue left nothing behind.
+func LeftBehind(issue *Issue, pr *PullRequest, same func(a, b string) bool) bool {
+	return issue != nil && issue.GitHubRepo != "" && !HoldsPullRequest(issue, pr, same)
+}
+
 // RepositoryChange is a repository Dispatch has named for an issue that the daemon has not
 // applied to the record (Pending), and why it has not (Reason). The two are one value because a
 // change waits with its reason or not at all.
@@ -611,14 +627,18 @@ type RepositoryChange struct {
 	Reason  string
 }
 
-// Lingers says whether the root lingers after its close: its linger deadline is set, and
-// re-admission clears it.
+// Lingers says whether the root lingers after its close: its linger deadline is set, and a
+// re-admission or a request on the root clears it (admit's readmit and continueChange). A request
+// on a closed root whose merge the record does not know waits for its merge read first, and clears
+// the linger only when the read's answer starts the root's next change (admit's applyMergeRead).
 func (i Issue) Lingers() bool { return i.LingerUntil != nil }
 
 // Lingering says whether the root's linger is still running at now: its deadline is set and now
 // is before it. It is not Lingers, which answers whether a deadline was ever armed and stays
-// true for ever after: nothing clears LingerUntil but a re-admission (admit's readmit), so a
-// tree whose linger expired long ago, and a root a person parked, each still answer Lingers.
+// true for ever after: nothing clears LingerUntil but a re-admission or a request on the root
+// (admit's readmit and continueChange, the latter after the request's merge read where it waits
+// for one), so a tree whose linger expired long ago, and a root a person parked, each still answer
+// Lingers.
 // Where a rule asks whether the tree is being torn down now, rather than whether it ever left
 // the workflow, it asks this: the held list's tree_closed word (HeldReasonOf), which reads a
 // parked root's member as tree_parked once that root's linger has run out, and the route that
@@ -718,7 +738,7 @@ func (i Issue) CarriesRun() bool {
 // TaskHolds says whether a task queued for token, a claim of role, for phase queuedFor on run
 // generation, is still the work of issue, read from the issue alone. An issue the record does not
 // hold holds it. Otherwise the issue stands in queuedFor (at phase.Step with a running step of role
-// there, since every role the deployment defines runs as that one phase) on the task's run
+// there, since every role the issue's plan defines runs as that one phase) on the task's run
 // (generation 0 for a task of no run); and, for the roles a join takes (the tester and the
 // reviewer, plan.Supported), that claim's step still runs at that phase: the running step whose
 // claim (RunningStep.RunsAsAgent) is the agent token names, or role's own agent where it names
@@ -761,7 +781,7 @@ func ParentOf(key string) *string {
 
 // stepPhases is every phase in which an issue whose task's place derives it (PlacedAt) stands at a
 // step of its task (standsAtStep): a step phase of today's line, its retro or its merge
-// (phase.Order), and a step of a role the deployment defines (phase.Step). An issue at admitted
+// (phase.Order), and a step of a role the issue's plan defines (phase.Step). An issue at admitted
 // has not started its task, one at awaiting_person or awaiting_children waits with no step of its
 // own under way, one at verifying waits for its close after its merge, a phase no place of a line
 // runs as, and one at done has left its task.

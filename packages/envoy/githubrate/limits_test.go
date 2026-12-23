@@ -1,6 +1,7 @@
 package githubrate
 
 import (
+	"math"
 	"net/http"
 	"testing"
 	"time"
@@ -8,10 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// The counter notes each of GitHub's secondary limits for its installation, for as long as the
-// answer asks and at most an hour: the two-hour Retry-After reads as an hour, as GitHub counts
-// its limits within the hour. A primary limit and a plain refusal are noted for no wait.
-func TestTheCounterNotesEachSecondaryLimitAsGitHubAsks(t *testing.T) {
+func TestTheCounterNotesEachSecondaryLimitAsTheClassifierWaitsIt(t *testing.T) {
 	for _, row := range []struct {
 		name string
 		wait time.Duration
@@ -19,7 +17,7 @@ func TestTheCounterNotesEachSecondaryLimitAsGitHubAsks(t *testing.T) {
 		{"primary-403", 0},
 		{"primary-429", 0},
 		{"secondary-60", time.Minute},
-		{"secondary-7200", time.Hour},
+		{"secondary-7200", 2 * time.Hour},
 		{"secondary-http-date", 2 * time.Minute},
 		{"abuse-403", time.Minute},
 		{"plain-403", 0},
@@ -33,7 +31,7 @@ func TestTheCounterNotesEachSecondaryLimitAsGitHubAsks(t *testing.T) {
 			base := refusingServer(t, status, header, string(body))
 			counter := NewCounterWithClock(func() time.Time { return now })
 			counter.Register("ghs_first", "7")
-			client := &http.Client{Transport: counter.Transport(nil)}
+			client := &http.Client{Transport: counter.Transport(base, nil)}
 			call(t, client, base+"/repos/acme/widgets", "Bearer ghs_first", "api")
 			var want time.Time
 			if row.wait != 0 {
@@ -43,5 +41,65 @@ func TestTheCounterNotesEachSecondaryLimitAsGitHubAsks(t *testing.T) {
 				t.Fatalf("secondary limit ends %s, want %s", got, want)
 			}
 		})
+	}
+}
+
+func TestARetryAfterPastWhatADurationHoldsIsTheLargestWait(t *testing.T) {
+	now := time.Date(2026, time.December, 3, 8, 20, 42, 0, time.UTC)
+	for _, seconds := range []string{"9999999999", "9999999999999999999999999"} {
+		t.Run(seconds, func(t *testing.T) {
+			base := refusingServer(t, http.StatusTooManyRequests, http.Header{"Retry-After": {seconds}}, `{}`)
+			counter := NewCounterWithClock(func() time.Time { return now })
+			counter.Register("ghs_first", "7")
+			client := &http.Client{Transport: counter.Transport(base, nil)}
+			call(t, client, base+"/repos/acme/widgets", "Bearer ghs_first", "api")
+			if got := counter.SecondaryUntil("7").Sub(now); got != time.Duration(math.MaxInt64) || !counter.SecondaryUntil("7").After(now) {
+				t.Fatalf("secondary limit asks for %s seconds: recorded %s, want the largest positive duration", seconds, got)
+			}
+		})
+	}
+}
+
+func TestSecondaryWordingDeterminesKindAndHeadersDetermineWait(t *testing.T) {
+	now := time.Unix(1800, 0)
+	for _, row := range []struct {
+		name, body, retryAfter string
+		want                   time.Duration
+	}{
+		{"secondary wording with only a reset", `{"message":"You have exceeded a secondary rate limit."}`, "", 75 * time.Second},
+		{"hyphenated secondary wording with Retry-After", `{"message":"You have exceeded a secondary rate-limit."}`, "180", 3 * time.Minute},
+		{"abuse detection wording with only a reset", `{"message":"You have triggered an abuse detection mechanism."}`, "", 75 * time.Second},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			header := http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {"1875"}}
+			if row.retryAfter != "" {
+				header.Set("Retry-After", row.retryAfter)
+			}
+			kind, wait := ClassifyLimit(http.StatusForbidden, header, []byte(row.body), now)
+			if kind != SecondaryLimit || wait != row.want {
+				t.Errorf("got kind %v, wait %s; want a secondary limit waiting %s", kind, wait, row.want)
+			}
+		})
+	}
+}
+
+// TestARateLimitWordingWithRequestsLeftIsASecondaryLimitOfAMinute: a 403 whose body names a rate
+// limit is a limit even while requests remain and no Retry-After is sent, and GitHub then asks for a
+// minute's wait.
+func TestARateLimitWordingWithRequestsLeftIsASecondaryLimitOfAMinute(t *testing.T) {
+	header := http.Header{"X-Ratelimit-Remaining": {"4999"}, "X-Ratelimit-Reset": {"9999"}}
+	body := []byte(`{"message":"API rate limit exceeded for installation ID 1."}`)
+	if kind, wait := ClassifyLimit(http.StatusForbidden, header, body, time.Unix(1800, 0)); kind != SecondaryLimit || wait != time.Minute {
+		t.Fatalf("got kind %v, wait %s; want a secondary limit waiting 1m0s", kind, wait)
+	}
+}
+
+// TestARefusalWithAnEmptyRetryAfterIsNoLimit: a Retry-After header marks a limit only when it
+// holds a value. A 403 refusal that carries the header empty, and no other sign of a limit, is a
+// plain refusal, so no scope is held for a minute on it.
+func TestARefusalWithAnEmptyRetryAfterIsNoLimit(t *testing.T) {
+	header := http.Header{"Retry-After": {""}}
+	if kind, wait := ClassifyLimit(http.StatusForbidden, header, []byte(`{"message":"Resource not accessible by integration"}`), time.Unix(1800, 0)); kind != NoLimit || wait != 0 {
+		t.Fatalf("a 403 with an empty Retry-After: got kind %v, wait %s; want no limit", kind, wait)
 	}
 }

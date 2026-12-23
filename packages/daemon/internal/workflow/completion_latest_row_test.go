@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// twoRoleKeyIssue is roundKey with a plan of three tasks in which key k names agent tester on
-// a's tester step and b's reviewer step. The stored runs this fixture writes share tester's claim.
-// a stands at its reviewer step, of agent reviewer, b is done after its review, each on its own
-// branch, and c needs both and waits. k's agent runs no step now.
 func twoRoleKeyIssue(t *testing.T) (record.Issue, *record.StoredPlan) {
 	t.Helper()
 	a, b := roundSteps("a", 1), roundSteps("b", 2)
@@ -74,7 +70,7 @@ func TestALateCompletionOfAKeyOfTwoRolesIsJudgedOnTheStepItRanLast(t *testing.T)
 				{Issue: roundKey, Role: claim.RoleTester, StepTask: "a", StepPlace: 2, Entry: 4, EntryRaisedAt: tc.testedAt, Claim: tester},
 				{Issue: roundKey, Role: claim.RoleReviewer, StepTask: "b", StepPlace: 3, Entry: 1, EntryRaisedAt: tc.reviewed, Claim: tester},
 			}
-			e := New(taskRecordsAt(t, issue, stored, rows), Config{}, slog.New(slog.DiscardHandler))
+			e := New(taskRecordsAt(t, issue, stored, rows), Config{}, slog.New(slog.DiscardHandler), testCore)
 			s, ok, err := e.completionScope(context.Background(), nil, issue, intake.HandoffComplete{Issue: roundKey, Role: claim.RoleReviewer,
 				Claim: tester})
 			if err != nil {

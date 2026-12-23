@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // podUpdateLogLine is the line the route writes for a request it answered with a round.
@@ -417,10 +418,7 @@ func TestPodUpdateTheControllerAsksForOpensTheRoundOverThePodItsOnlyClaimsLaunch
 	if len(lines) != 1 || lines[0]["issue"] != podUpdateIssue || lines[0]["round"] != podUpdateRound {
 		t.Fatalf("lines %q = %v, want one naming %s and round %s", podUpdatePostedLine, lines, podUpdateIssue, podUpdateRound)
 	}
-	if roles, _ := lines[0]["roles"].([]any); len(roles) != 1 || roles[0] != string(claim.RoleImplementer) {
-		t.Errorf("the line %q names the roles %v, want the %s alone, the one claim the round is posted to",
-			podUpdatePostedLine, lines[0]["roles"], claim.RoleImplementer)
-	}
+	wantField(t, lines[0], "roles", claim.RoleImplementer)
 }
 
 // A round this daemon ended is no round for the controller's request to answer or to open over
@@ -769,7 +767,7 @@ func TestPodUpdateTheControllerAsksForWaitsForASweepsWalkWhileItsRequestLivesAnd
 	for _, role := range roles {
 		handled := make(chan struct{})
 		rig.sup.drained(rig.tokens[role], handled)
-		<-handled
+		testwait.Receive(t, "the "+string(role)+"'s machine to handle the events posted before", handled)
 		if c := rig.claimOf(role); c.UpdateRound != "" {
 			t.Errorf("the %s records round %q after the refused requests, want none", role, c.UpdateRound)
 		}

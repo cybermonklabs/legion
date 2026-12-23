@@ -61,10 +61,9 @@ type ExchangeSession struct {
 	// token, a person's own Google identity token, or a machine access token.
 	SubjectToken map[string]any `json:"subject_token,omitempty"`
 
-	// ActorToken is the verified claims of the actor token of a delegation: the Google identity
-	// token of the machine a person signed in on, which the exchange client is registered for
-	// and no other kind of token is. It is empty for every other trade, none of which has an
-	// actor, and it is stored because an introspection of the token answers from the row.
+	// ActorToken is the verified claims of the actor token: a machine's Google identity token
+	// beside a person's sign-in, or the daemon's own access token beside a registered session.
+	// It is stored because an introspection of the issued token answers from the row.
 	ActorToken map[string]any `json:"actor_token,omitempty"`
 
 	// Principal is who the session name the exchange decided on belongs to
@@ -82,11 +81,44 @@ type ExchangeSession struct {
 	// token and is not stored.
 	Instance string `json:"-"`
 
+	// IssueCreateEligible marks the pod whose signed name gives it a claim to issue-create.
+	// The provider grants the scope only if the trade proves the live registration's key.
+	// It is not stored.
+	IssueCreateEligible bool `json:"-"`
+
 	// Registrar is the registrar whose registration of the pod the exchange proved
 	// (oauth.Provider.registeredPodSession), empty for a trade no registration gates. The name's
 	// claim reads it to match a declared handover. Like Instance it is no claim of the token and
 	// is not stored.
 	Registrar string `json:"-"`
+
+	// ActorPrincipal is the principal of the machine a person's sign-in acted through, which the
+	// provider writes only where that machine's own trade under the session's name would be
+	// granted now (oauth.Provider.actingMachine), and is empty for every other trade. The name's
+	// claim is then admitted under a live name that principal holds, which it keeps
+	// (Store.BindExchangeSession). Like Registrar it is no claim of the token and is not stored.
+	ActorPrincipal string `json:"-"`
+
+	// AdmittedUntil is the latest anything minted under the session's name where ActorPrincipal
+	// admits the claim may end (oauth.Provider.actingMachine): the access token, an approve grant
+	// and the tokens minted for that grant. The machine's authorization is read at the trade alone,
+	// so this is the earlier of a few minutes after that read and the deadline Dispatch serves the
+	// machine's entry person until. It is an absolute time, which no later start of the exchange
+	// moves, and SetExpiresAt holds an access token to it beside AccessDeadline. It does not bound
+	// the person's own launcher credential, which is theirs whatever name they trade under and
+	// enrols nothing under the machine's name (BindSession takes no actor). The zero time is none.
+	// Like ActorPrincipal it is no claim of the token and is not stored.
+	AdmittedUntil time.Time `json:"-"`
+
+	// DelegatingSession is set only by the checked registered-session trade. The library builds
+	// act from the account principal, but this profile attributes the act to the daemon session.
+	DelegatingSession string `json:"-"`
+
+	// VerifiedIssuer is the issuer URL of the permanent registration the registered-session trade
+	// checked (PodEvidence). Issuance compares it with the registration it locks, so a
+	// registration whose provenance changed meanwhile issues nothing. Like Principal it is no
+	// claim of the token and is not stored.
+	VerifiedIssuer string `json:"-"`
 
 	// Fleet is the service the machine's Google account is listed for
 	// (exchange.Claims.Fleet), empty for every other kind of caller. The provider records it on
@@ -95,12 +127,12 @@ type ExchangeSession struct {
 	// is not stored.
 	Fleet string `json:"-"`
 
-	// AccessLifetime is the longest the access token this exchange issues may live
-	// (exchange.Claims.Lifetime): a restricted member's machine login's is held to
-	// exchange.RestrictedLifetime, and zero leaves every other token the provider's own lifetime.
-	// The library sets the issued token's expiry through SetExpiresAt below, before it stores the
-	// token or answers expires_in, so the row, the introspection's exp and the answer all carry
-	// the shorter expiry. Like Principal it is no claim of the token and is not stored.
+	// AccessLifetime bounds an exchanged token: a restricted member's machine login is held to
+	// exchange.RestrictedLifetime and a registered-session delegation to its own cap, and zero
+	// leaves every other token the provider's own lifetime. The library sets the issued token's
+	// expiry through SetExpiresAt below, before it stores the token or answers expires_in, so the
+	// row, the introspection's exp and the answer all carry the shorter expiry. Like Principal it
+	// is no claim of the token and is not stored.
 	AccessLifetime time.Duration `json:"-"`
 
 	// AccessDeadline is the latest the access token may expire: AccessLifetime counted from the
@@ -141,12 +173,13 @@ func (s *ExchangeSession) StartAccessLifetime(checked time.Time) {
 }
 
 // SetExpiresAt sets the expiry of the token of kind key, as the embedded session does, except that
-// an access token's is held to AccessDeadline when the expiry asked for is later: the library asks
-// for its own lifetime, and a shorter one the exchange decided wins. It never lengthens an expiry,
-// so a token's lifetime is the lesser of the two. An exchange that decided a lifetime and never
-// started it (StartAccessLifetime) has no moment to count it from, so its token expires at once:
-// a trade that skipped the start mints a token that lives no time, which every caller and row
-// reading its expires_in sees, rather than one living the lifetime from its mint, past the bound.
+// an access token's is held to AccessDeadline and to AdmittedUntil when the expiry asked for is
+// later: the library asks for its own lifetime, and a shorter one the exchange decided wins. It
+// never lengthens an expiry, so a token's lifetime is the least of them. An exchange that decided
+// a lifetime and never started it (StartAccessLifetime) has no moment to count it from, so its
+// token expires at once: a trade that skipped the start mints a token that lives no time, which
+// every caller and row reading its expires_in sees, rather than one living the lifetime from its
+// mint, past the bound.
 func (s *ExchangeSession) SetExpiresAt(key oauth2.TokenType, exp time.Time) {
 	if s.DefaultSession == nil {
 		s.DefaultSession = &oauth2.DefaultSession{}
@@ -159,6 +192,9 @@ func (s *ExchangeSession) SetExpiresAt(key oauth2.TokenType, exp time.Time) {
 		if exp.After(latest) {
 			exp = latest
 		}
+	}
+	if key == oauth2.AccessToken && !s.AdmittedUntil.IsZero() && exp.After(s.AdmittedUntil) {
+		exp = s.AdmittedUntil
 	}
 	s.DefaultSession.SetExpiresAt(key, exp)
 }
@@ -184,6 +220,9 @@ func (s *ExchangeSession) SetClaimActor(act map[string]any) {
 	if s.Extra == nil {
 		s.Extra = map[string]any{}
 	}
+	if s.DelegatingSession != "" {
+		act = map[string]any{"sub": s.DelegatingSession}
+	}
 	s.Extra[claimActor] = act
 }
 
@@ -207,16 +246,21 @@ func (s *ExchangeSession) Clone() oauth2.Session {
 		return nil
 	}
 	cloned := &ExchangeSession{
-		SubjectToken:     maps.Clone(s.SubjectToken),
-		ActorToken:       maps.Clone(s.ActorToken),
-		Principal:        s.Principal,
-		Instance:         s.Instance,
-		Registrar:        s.Registrar,
-		Fleet:            s.Fleet,
-		AccessLifetime:   s.AccessLifetime,
-		AccessDeadline:   s.AccessDeadline,
-		SubjectSignature: s.SubjectSignature,
-		SubjectExpiresAt: s.SubjectExpiresAt,
+		SubjectToken:        maps.Clone(s.SubjectToken),
+		ActorToken:          maps.Clone(s.ActorToken),
+		Principal:           s.Principal,
+		Instance:            s.Instance,
+		IssueCreateEligible: s.IssueCreateEligible,
+		Registrar:           s.Registrar,
+		ActorPrincipal:      s.ActorPrincipal,
+		AdmittedUntil:       s.AdmittedUntil,
+		Fleet:               s.Fleet,
+		DelegatingSession:   s.DelegatingSession,
+		VerifiedIssuer:      s.VerifiedIssuer,
+		AccessLifetime:      s.AccessLifetime,
+		AccessDeadline:      s.AccessDeadline,
+		SubjectSignature:    s.SubjectSignature,
+		SubjectExpiresAt:    s.SubjectExpiresAt,
 	}
 	if s.DefaultSession != nil {
 		cloned.DefaultSession, _ = s.DefaultSession.Clone().(*oauth2.DefaultSession)
@@ -322,6 +366,17 @@ type PodSessionRegistration struct {
 	Replaced string
 }
 
+// PodEvidence is what a registration's verified pod token proved, kept with the session name's
+// permanent binding (pod_session_registrars) for a registered-session delegation: the pod's
+// account, and the URL of the issuer whose token proved it, as BROKER_K8S_OIDC_ISSUER spells it
+// and as a launcher credential or an enrollment records its issuer. A reader takes the URL back to
+// the issuer's current name (oidc.IssuerName), so renaming an issuer keeps what it proved, and an
+// issuer the broker no longer trusts names nothing. An empty Issuer is a token whose issuer the
+// broker could not name, which RegisterPodSession records as no evidence at all.
+type PodEvidence struct {
+	Account, Issuer string
+}
+
 // RegisterPodSession records that the registrar registrar lets the pod podUID exchange under the
 // session name session, until PodSessionRetention from now, and answers the registration as it
 // now stands, with whether this write set it and the key it replaced. A pod uid already
@@ -396,7 +451,12 @@ type PodSessionRegistration struct {
 // (SQLSTATE 40001) once the write it waited on commits, as the one statement's update of a row
 // committed after its snapshot does. So a ctx already carrying a transaction, whose level and
 // lifetime the write would not choose, is refused; no caller passes one.
-func (s *Store) RegisterPodSession(ctx context.Context, registrar, podUID, session, jkt string, generation int64) (PodSessionRegistration, error) {
+// verified is the verified pod's account and issuer, recorded with the permanent name binding,
+// in one statement, only when the transient write applies: both columns are written, or, for a
+// verified with no Issuer, both are cleared, so no earlier pod's evidence outlives a write of a
+// pod whose issuer the broker could not name. Old broker writers omit those columns and neither
+// require nor erase them.
+func (s *Store) RegisterPodSession(ctx context.Context, registrar string, verified PodEvidence, podUID, session, jkt string, generation int64) (PodSessionRegistration, error) {
 	if registrar == "" {
 		return PodSessionRegistration{}, errors.New("register the pod's session name: the write names no registrar, and a registration naming none admits nothing")
 	}
@@ -413,6 +473,14 @@ func (s *Store) RegisterPodSession(ctx context.Context, registrar, podUID, sessi
 	var stored PodSessionRegistration
 	if err == nil {
 		stored, err = s.writePodSession(txCtx, registrar, podUID, session, jkt, generation)
+	}
+	if err == nil && stored.Applied {
+		var account, issuer *string
+		if verified.Issuer != "" {
+			account, issuer = &verified.Account, &verified.Issuer
+		}
+		_, err = s.db(txCtx).Exec(txCtx, `update pod_session_registrars set verified_account = $3, verified_issuer = $4
+			where session_name = $1 and registrar = $2`, session, registrar, account, issuer)
 	}
 	if err == nil {
 		err = tx.Commit(ctx)
@@ -473,7 +541,6 @@ func (s *Store) writePodSession(ctx context.Context, registrar, podUID, session,
 		case !errors.Is(err, pgx.ErrNoRows):
 			return PodSessionRegistration{}, err
 		}
-		// Another write inserted the row after the read above began.
 		if locked, found, err = s.lockPodSession(ctx, podUID, session); err != nil {
 			return PodSessionRegistration{}, err
 		}
@@ -484,16 +551,12 @@ func (s *Store) writePodSession(ctx context.Context, registrar, podUID, session,
 	var row pgx.Row
 	switch {
 	case locked.released || locked.registrar != registrar:
-		// A release ended the row's registration, or it is another registrar's or no registrar's
-		// (RegisterPodSession says where a row of none comes from): nothing of it carries over, so
-		// the write sets it as a first write would.
 		row = s.db(ctx).QueryRow(ctx, `update oauth_pod_sessions
 			set registrar = $3, expires_at = $4, jkt = nullif($5, ''), generation = $6, released_at = null
 			where pod_uid = $1 and session = $2
 			returning expires_at, coalesce(jkt, ''), generation`,
 			podUID, session, registrar, expires, jkt, generation)
 	case generation < locked.Generation:
-		// The row's generation is higher, so the write changes nothing: answer the row as it is.
 		return locked.PodSessionRegistration, nil
 	default:
 		row = s.db(ctx).QueryRow(ctx, `update oauth_pod_sessions
@@ -543,11 +606,11 @@ func (s *Store) lockPodSession(ctx context.Context, podUID, session string) (loc
 // that registrar released the live row; a *PodSessionNotThisRegistrarsError when the live row's
 // registrar is not the one the name is bound to, or the name is bound to none; a
 // *PodSessionBoundError naming the row's key when it names another; and the registrar for a row
-// that names no key or this one. An error always answers "". It reads through s.db(ctx), so the
-// exchange's own transaction asks it, and it asks the cluster nothing: a pod that no longer runs
-// goes on being registered until its row runs out, exactly as its own token goes on verifying
-// until its expiry.
-func (s *Store) PodSessionRegistered(ctx context.Context, podUID, session, jkt string) (string, error) {
+// that names no key or this one. The second result reports whether the row names the proved key.
+// An error answers no registrar or key match. It reads through s.db(ctx) in the exchange's own
+// transaction. It asks the cluster nothing: a pod that no longer runs stays registered until its
+// row expires, and its token can still verify until the token expires.
+func (s *Store) PodSessionRegistered(ctx context.Context, podUID, session, jkt string) (string, bool, error) {
 	var bound, registrar, holder string
 	var released bool
 	err := s.db(ctx).QueryRow(ctx, `select coalesce(p.jkt, ''), coalesce(p.registrar, ''), p.released_at is not null, coalesce(b.registrar, '')
@@ -555,19 +618,19 @@ func (s *Store) PodSessionRegistered(ctx context.Context, podUID, session, jkt s
 		where p.pod_uid = $1 and p.session = $2 and p.expires_at > now()`, podUID, session).Scan(&bound, &registrar, &released, &holder)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		return "", nil
+		return "", false, nil
 	case err != nil:
-		return "", fmt.Errorf("read the pod's session registration: %w", err)
+		return "", false, fmt.Errorf("read the pod's session registration: %w", err)
 	case registrar == "":
-		return "", nil
+		return "", false, nil
 	case released:
-		return "", &PodSessionReleasedError{Registrar: registrar}
+		return "", false, &PodSessionReleasedError{Registrar: registrar}
 	case registrar != holder:
-		return "", &PodSessionNotThisRegistrarsError{Session: session, Registrar: registrar, Holder: holder}
+		return "", false, &PodSessionNotThisRegistrarsError{Session: session, Registrar: registrar, Holder: holder}
 	case bound != "" && bound != jkt:
-		return "", &PodSessionBoundError{Bound: bound}
+		return "", false, &PodSessionBoundError{Bound: bound}
 	}
-	return registrar, nil
+	return registrar, bound != "", nil
 }
 
 // CredentialAccount is what a token minted from a credential records about it: the Google account
@@ -657,8 +720,6 @@ func (s *Store) ReleasePodSessions(ctx context.Context, registrar string, sessio
 	}
 	names := make([]string, 0, len(sessions))
 	for _, session := range sessions {
-		// More than a shortcut: it keeps a NUL byte, which Postgres refuses in text, out of the
-		// query below, where it would fail the release.
 		if exchange.ValidSession(session) {
 			names = append(names, session)
 		}

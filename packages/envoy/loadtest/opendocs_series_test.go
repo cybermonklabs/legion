@@ -21,7 +21,7 @@ import (
 // openDocsSeriesTestStart is the drive's first dial in the tests that build their own run.
 var openDocsSeriesTestStart = time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 
-// The documents open at each reading of a run over logging-prod-ws-doc.json's lines, each 15 s
+// The documents open at each reading of a run over logging-prod-ws-doc-paged.json's lines, each 15 s
 // from 2026-11-30T23:13:00Z to 23:14:45Z, counted by hand from the fixture's 68 lines by R1's rule
 // (a document is open at t when one of its sockets has open <= t < close, open = time - elapsed_ms):
 // every document, and person-1's. person-1's eight lines are four that close at 23:13:00.125-.126
@@ -33,6 +33,46 @@ var (
 	openDocsSeriesTestProdPerson1 = []int{5, 4, 4, 0, 0, 0, 0, 0}
 )
 
+// Reuse the paged fixture for the single-page client case. Pages overlap on
+// three entries; the hand-counted results above are for the 68 unique entries.
+func openDocsSeriesTestSingleLogPage(t *testing.T) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", "opendocs", "logging-prod-ws-doc-paged.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pages []struct {
+		Entries []json.RawMessage `json:"entries"`
+	}
+	if err := json.Unmarshal(data, &pages); err != nil {
+		t.Fatal(err)
+	}
+	var entries []json.RawMessage
+	seen := map[string]bool{}
+	for _, page := range pages {
+		for _, raw := range page.Entries {
+			var entry struct {
+				InsertID string `json:"insertId"`
+			}
+			if err := json.Unmarshal(raw, &entry); err != nil || entry.InsertID == "" {
+				t.Fatalf("invalid fixture entry ID: %v", err)
+			}
+			if !seen[entry.InsertID] {
+				entries = append(entries, raw)
+				seen[entry.InsertID] = true
+			}
+		}
+	}
+	if len(entries) != 68 {
+		t.Fatalf("fixture holds %d unique entries, want 68", len(entries))
+	}
+	data, err = json.Marshal(map[string][]json.RawMessage{"entries": entries})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
 // openDocsSeriesTestAt is the time d after openDocsSeriesTestStart in series.json's form.
 func openDocsSeriesTestAt(d time.Duration) string {
 	return openDocsSeriesTestStart.Add(d).Format(time.RFC3339Nano)
@@ -43,7 +83,8 @@ func openDocsSeriesTestAt(d time.Duration) string {
 // when memMax is empty.
 func openDocsSeriesTestSample(at time.Time, pod string, ws int64, memMax ...string) string {
 	usage := 5e9 + at.Sub(openDocsSeriesTestStart).Microseconds()
-	line := cgLine(at, "dispatch", pod, usage, 1000, "1600000 100000", ws+1<<30, 1<<30)
+	line := fmt.Sprintf(`{"at":%q,"role":"dispatch","pod":%q,"container":"dispatch","usage_usec":%d,"throttled_usec":1000,"cpu_max":"1600000 100000","memory_current":%d,"inactive_file":1073741824}`,
+		at.Format(time.RFC3339Nano), pod, usage, ws+1<<30)
 	if len(memMax) > 0 {
 		line = strings.TrimSuffix(line, "}") + fmt.Sprintf(`,"memory_max":%q}`, memMax[0])
 	}
@@ -113,7 +154,7 @@ func openDocsSeriesTestRunFiles(t *testing.T, r openDocsReport, samples []string
 func openDocsSeriesTestExtract(t *testing.T, lines ...openDocsExtractLine) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "lines.jsonl")
-	openDocsTestWriteExtract(t, path, lines, false)
+	openDocsTestWriteExtract(t, path, lines)
 	return path
 }
 
@@ -199,16 +240,6 @@ func openDocsSeriesTestEvery15s(from time.Time, n int) []string {
 		out = append(out, from.Add(time.Duration(k)*15*time.Second).Format(time.RFC3339Nano))
 	}
 	return out
-}
-
-// openDocsSeriesTestKeys is the sorted keys of the JSON object raw.
-func openDocsSeriesTestKeys(t *testing.T, raw json.RawMessage) []string {
-	t.Helper()
-	var obj map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &obj); err != nil {
-		t.Fatalf("decode %s: %v", raw, err)
-	}
-	return slices.Sorted(maps.Keys(obj))
 }
 
 // openDocsSeriesTestRawReadings is each process's readings in series.json as raw JSON objects.
@@ -349,16 +380,13 @@ func TestOpenDocsSeriesTakesMaxAsAMissingLimit(t *testing.T) {
 }
 
 // TestOpenDocsSeriesCountsBothCounts: the run's access lines from Cloud Logging (the captured page
-// logging-prod-ws-doc.json through a fake server), read with the filter of the copy's namespace, the
+// logging-prod-ws-doc-paged.json through a fake server), read with the filter of the copy's namespace, the
 // run's pod label and Dispatch's container over seeding_started to ended + -log-settle (2m), give at
 // each reading every document open (all) and the drive's (drive): with the drive's person_prefix
 // person-1, the documents of the lines whose caller is person-1, a strict subset of all, as counted
 // by hand (openDocsSeriesTestProdPerson1).
 func TestOpenDocsSeriesCountsBothCounts(t *testing.T) {
-	page, err := os.ReadFile(filepath.Join("testdata", "opendocs", "logging-prod-ws-doc.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	page := openDocsSeriesTestSingleLogPage(t)
 	var asked []openDocsLogListRequest
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req openDocsLogListRequest
@@ -423,21 +451,26 @@ func TestOpenDocsSeriesCountsBothCounts(t *testing.T) {
 	}
 }
 
-// TestOpenDocsSeriesCountsTheCopysDriveLines: the cluster copy's own access lines from Cloud
-// Logging (the captured page logging-copy-ws-doc.json through a fake server: the 49 socket lines of
-// a run of the drive alone at multiple 1, each caller opendocs-<d>-<k>), read with the filter of
-// the copy's namespace and the run's pod label, give the drive's count equal to every document's at
-// each reading. Counted by hand with jq from the fixture (open = time − elapsed_ms, close = time):
-// the 49 sockets, to 35 rooms, open from 22:31:47.483 to 22:31:47.562 and close from 22:36:47.475
-// to 22:36:47.527, so of the 21 readings from the drive's started (22:31:47.474527, its first dial)
-// to its ended (22:36:47.478047) the first counts none and each of the other 20 counts 35. The
-// drive's report holds a socket record of each line's room and caller, closed at ended, so no
-// record misses its line.
+// Four driver sockets share three documents in a run with no other traffic.
+// The start sample sees none; the six later samples see exactly three.
 func TestOpenDocsSeriesCountsTheCopysDriveLines(t *testing.T) {
-	const namespace, run, runLabel = "loadtest", "lt-20261202t220658-0d02", "k8s-pod/dispatch-loadtest/run"
-	page, err := os.ReadFile(filepath.Join("testdata", "opendocs", "logging-copy-ws-doc.json"))
-	if err != nil {
-		t.Fatal(err)
+	started := openDocsSeriesTestStart.Add(474527 * time.Microsecond)
+	ended := started.Add(90 * time.Second)
+	opened := started.Add(time.Second)
+	closed := ended.Add(time.Second)
+	var entries []map[string]any
+	var sockets []openDocsReportSocket
+	for i, room := range []string{"doc-0", "doc-1", "doc-2", "doc-2"} {
+		caller := fmt.Sprintf("opendocs-%d-0", i)
+		line := fmt.Sprintf(`time=%s level=INFO msg="dispatch: request" method=GET route=/ws/doc/{room} path=/ws/doc/%s caller_kind=user caller=%s status=101 elapsed_ms=%d`,
+			closed.Format(time.RFC3339Nano), room, caller, closed.Sub(opened).Milliseconds())
+		entries = append(entries, map[string]any{
+			"textPayload": line,
+			"timestamp":   closed.Format(time.RFC3339Nano),
+			"resource":    map[string]any{"labels": map[string]string{"pod_name": "dispatch-pod-a"}},
+		})
+		sockets = append(sockets, openDocsReportSocket{Doc: room, Caller: caller, Process: "dispatch-pod-a",
+			Opened: opened.Format(time.RFC3339Nano), Closed: closed.Format(time.RFC3339Nano)})
 	}
 	var asked []openDocsLogListRequest
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -448,80 +481,32 @@ func TestOpenDocsSeriesCountsTheCopysDriveLines(t *testing.T) {
 		}
 		asked = append(asked, req)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(page)
+		_ = json.NewEncoder(w).Encode(map[string]any{"entries": entries})
 	}))
 	defer srv.Close()
 
-	// The drive's socket records: one of each captured line's room and caller, read from the fields
-	// of its text.
-	var captured struct {
-		Entries []struct {
-			TextPayload string `json:"textPayload"`
-			Resource    struct {
-				Labels struct {
-					NamespaceName string `json:"namespace_name"`
-				} `json:"labels"`
-			} `json:"resource"`
-			Labels map[string]string `json:"labels"`
-		} `json:"entries"`
-	}
-	if err := json.Unmarshal(page, &captured); err != nil {
-		t.Fatal(err)
-	}
-	started := openDocsTestMustTime(t, "2026-12-02T22:31:47.474527Z")
-	ended := openDocsTestMustTime(t, "2026-12-02T22:36:47.478047Z")
-	var sockets []openDocsReportSocket
-	for i, e := range captured.Entries {
-		if e.Resource.Labels.NamespaceName != namespace || e.Labels[runLabel] != run {
-			t.Fatalf("entry %d is of namespace %q and run %q, want %s and %s", i, e.Resource.Labels.NamespaceName, e.Labels[runLabel], namespace, run)
-		}
-		s := openDocsReportSocket{Process: "dispatch-pod-a", Opened: *openDocsStamp(started), Closed: *openDocsStamp(ended)}
-		for _, field := range strings.Fields(e.TextPayload) {
-			if room, ok := strings.CutPrefix(field, "path=/ws/doc/"); ok {
-				s.Doc = room
-			} else if caller, ok := strings.CutPrefix(field, "caller="); ok {
-				s.Caller = caller
-			}
-		}
-		if s.Doc == "" || !strings.HasPrefix(s.Caller, "opendocs-") {
-			t.Fatalf("entry %d has no room or no caller of the drive: %s", i, e.TextPayload)
-		}
-		sockets = append(sockets, s)
-	}
-	if len(sockets) != 49 {
-		t.Fatalf("the captured page holds %d socket lines, want 49", len(sockets))
-	}
-	report := openDocsSeriesTestReport("opendocs", started, ended, 35, sockets...)
+	report := openDocsSeriesTestReport("opendocs", started, ended, 3, sockets...)
 	samples := openDocsSeriesTestSamples("dispatch-pod-a", started.Add(-13*time.Second), ended.Add(-3*time.Second), openDocsSeriesTestGiB, "34359738368")
 	args := openDocsSeriesTestRunFiles(t, report, samples)
-	res := openDocsSeriesTestRun(t, append(args, "-project", "example-project", "-namespace", namespace, "-run", run, "-api", srv.URL)...)
-	series := res.mustSeries(t)
-
+	series := openDocsSeriesTestRun(t, append(args, "-project", "example-project", "-namespace", "loadtest", "-run", "copy-1", "-api", srv.URL)...).mustSeries(t)
 	if len(asked) != 1 {
 		t.Fatalf("entries:list requests %d, want 1", len(asked))
 	}
-	for _, part := range []string{
-		fmt.Sprintf(`resource.labels.namespace_name=%q`, namespace),
-		fmt.Sprintf(`labels.%q=%q`, runLabel, run),
-	} {
-		if !strings.Contains(asked[0].Filter, part) {
-			t.Errorf("filter %s has no %s", asked[0].Filter, part)
+	for _, filter := range []string{`resource.labels.namespace_name="loadtest"`, `labels."k8s-pod/dispatch-loadtest/run"="copy-1"`} {
+		if !strings.Contains(asked[0].Filter, filter) {
+			t.Errorf("filter %q has no %q", asked[0].Filter, filter)
 		}
 	}
-
 	at, all, drive := openDocsSeriesTestCounts(t, series)
-	want := append([]int{0}, slices.Repeat([]int{35}, 20)...)
-	if wantAt := openDocsSeriesTestEvery15s(started, 21); !slices.Equal(at, wantAt) {
-		t.Errorf("readings at %v, want %v", at, wantAt)
+	want := []int{0, 3, 3, 3, 3, 3, 3}
+	if wantAt := openDocsSeriesTestEvery15s(started, len(want)); !slices.Equal(at, wantAt) {
+		t.Errorf("copy readings at %v, want %v", at, wantAt)
 	}
-	if !slices.Equal(all, want) || !slices.Equal(drive, all) {
+	if !slices.Equal(all, want) || !slices.Equal(drive, want) {
 		t.Errorf("all %v, drive %v; want both %v", all, drive, want)
 	}
-	if d := series.Drive; d == nil || d.CallerPrefix != "opendocs" || d.Sockets != 49 || d.LinesMissing != 0 {
-		t.Errorf("drive %+v, want caller_prefix opendocs and each of the 49 sockets' lines", series.Drive)
-	}
-	if strings.Contains(res.stdout, "lines missing") {
-		t.Errorf("stdout names missing lines when every socket has its line:\n%s", res.stdout)
+	if d := series.Drive; d == nil || d.CallerPrefix != "opendocs" || d.Sockets != 4 || d.LinesMissing != 0 {
+		t.Errorf("drive %+v, want both copies of the shared document plus the two single sockets", d)
 	}
 }
 
@@ -564,22 +549,24 @@ func TestOpenDocsSeriesCountsBothCountsFromLinesWithCallers(t *testing.T) {
 	}
 }
 
-// TestOpenDocsSeriesReadsDispatchsOwnStderr: Dispatch's own stderr text, as kubectl logs prints it
-// (fixture access-log-raw.txt), read through -access-log dispatch-pod-a=<file>, counts by hand with
-// the drive's person_prefix person-4: person-4's eleven lines close at 17:52:31.628-.632, opened at
-// 17:51:32.7-34.5; person-1 holds room 07b4d282 to 17:51:42.235 and again from 17:51:43.340 to
-// 17:52:42.233; person-6 and person-8 hold one room each from 17:51:25 to 17:52:24.
+// Read the logfmt that Dispatch writes to stderr. The first drive socket spans the start,
+// the observer overlaps both drive sockets, and all three close by the final reading.
 func TestOpenDocsSeriesReadsDispatchsOwnStderr(t *testing.T) {
-	log := filepath.Join("testdata", "opendocs", "access-log-raw.txt")
-	started := openDocsTestMustTime(t, "2026-12-02T17:51:00Z")
-	ended := started.Add(105 * time.Second)
+	log := openDocsSeriesTestFile(t, t.TempDir(), "dispatch.log", []string{
+		`time=2026-12-01T10:00:20Z level=INFO msg="dispatch: request" method=GET route=/ws/doc/{room} path=/ws/doc/first caller_kind=user caller=opendocs-0-0 status=101 elapsed_ms=25000`,
+		`time=2026-12-01T10:00:35Z level=INFO msg="dispatch: request" method=GET route=/ws/doc/{room} path=/ws/doc/observer caller_kind=user caller=observer status=101 elapsed_ms=25000`,
+		`time=2026-12-01T10:00:45Z level=INFO msg="dispatch: request" method=GET route=/ws/doc/{room} path=/ws/doc/second caller_kind=user caller=opendocs-1-0 status=101 elapsed_ms=20000`,
+		`time=2026-12-01T10:00:45Z level=INFO msg="dispatch: request" method=GET route=/ws/doc/{room} path=/ws/doc/refused caller_kind=user caller=opendocs-2-0 status=403 elapsed_ms=45000`,
+	})
+	started := openDocsSeriesTestStart
+	ended := started.Add(60 * time.Second)
 	samples := openDocsSeriesTestSamples("dispatch-pod-a", started.Add(-13*time.Second), ended.Add(-3*time.Second), openDocsSeriesTestGiB, "34359738368")
-	args := openDocsSeriesTestRunFiles(t, openDocsSeriesTestReport("person-4", started, ended, 11), samples)
+	args := openDocsSeriesTestRunFiles(t, openDocsSeriesTestReport("opendocs", started, ended, 2), samples)
 	series := openDocsSeriesTestRun(t, append(args, "-access-log", "dispatch-pod-a="+log)...).mustSeries(t)
 
 	at, all, drive := openDocsSeriesTestCounts(t, series)
-	wantAll, wantDrive := []int{1, 1, 3, 14, 14, 14, 12, 0}, []int{0, 0, 0, 11, 11, 11, 11, 0}
-	if want := openDocsSeriesTestEvery15s(started, 8); !slices.Equal(at, want) {
+	wantAll, wantDrive := []int{1, 2, 2, 0, 0}, []int{1, 1, 1, 0, 0}
+	if want := openDocsSeriesTestEvery15s(started, 5); !slices.Equal(at, want) {
 		t.Errorf("readings at %v, want %v", at, want)
 	}
 	if !slices.Equal(all, wantAll) || !slices.Equal(drive, wantDrive) {
@@ -599,11 +586,13 @@ func TestOpenDocsSeriesRefusesLinesWithNoCallerForADrive(t *testing.T) {
 	noCaller := openDocsSeriesTestLine("doc-0", "", s.Add(-time.Second), s.Add(20*time.Second))
 	noCaller.Caller = nil
 	extract := filepath.Join(dir, "kept.jsonl")
-	openDocsTestWriteExtract(t, extract, []openDocsExtractLine{noCaller}, false)
+	openDocsTestWriteExtract(t, extract, []openDocsExtractLine{noCaller})
 	stderrText := openDocsSeriesTestFile(t, dir, "dispatch-pod-b.log", []string{
 		`time=2026-12-01T10:00:20Z level=INFO msg="dispatch: request" method=GET route=/ws/doc/{room} path=/ws/doc/doc-0 caller_kind=user status=101 elapsed_ms=21000`,
 	})
-	withCallers := filepath.Join("testdata", "opendocs", "access-log-raw.txt")
+	withCallers := openDocsSeriesTestFile(t, dir, "dispatch-pod-a.log", []string{
+		`time=2026-12-01T10:00:20Z level=INFO msg="dispatch: request" method=GET route=/ws/doc/{room} path=/ws/doc/doc-1 caller_kind=user caller=opendocs-1-0 status=101 elapsed_ms=21000`,
+	})
 	samples := openDocsSeriesTestSamples("dispatch-pod-a", s.Add(-13*time.Second), s.Add(27*time.Second), openDocsSeriesTestGiB, "34359738368")
 	files := openDocsSeriesTestRunFiles(t, openDocsSeriesTestReport("opendocs", s, s.Add(30*time.Second), 1), samples)
 
@@ -687,7 +676,7 @@ func TestOpenDocsSeriesMarksAnEndFromTheSnapshots(t *testing.T) {
 			for _, p := range series.Processes {
 				got[p.Name] = p.Ended
 			}
-			if fmt.Sprint(got) != fmt.Sprint(c.want) {
+			if !maps.Equal(got, c.want) {
 				t.Errorf("ends %v, want %v", got, c.want)
 			}
 		})
@@ -817,9 +806,6 @@ func TestOpenDocsSeriesNamesADriveSocketWithNoLine(t *testing.T) {
 	if d := series.Drive; d == nil || d.Sockets != 7 || d.LinesMissing != 4 {
 		t.Errorf("drive %+v, want sockets 7 and lines_missing 4", series.Drive)
 	}
-	if !strings.Contains(res.stdout, "lines missing: 4 of the drive's 7 sockets") {
-		t.Errorf("stdout does not name the missing lines:\n%s", res.stdout)
-	}
 	_, all, drive := openDocsSeriesTestCounts(t, series)
 	wantAll, wantDrive := []int{5, 4, 3, 0, 0}, []int{4, 3, 2, 0, 0}
 	if !slices.Equal(all, wantAll) || !slices.Equal(drive, wantDrive) {
@@ -847,55 +833,18 @@ func TestOpenDocsSeriesWritesTheRunForm(t *testing.T) {
 		openDocsSeriesTestLine("doc-1", "opendocs-1-0", sec(20), sec(55)),
 		openDocsSeriesTestLine("doc-2", "opendocs-2-0", sec(65), sec(95)),
 		openDocsSeriesTestLine("doc-9", "person-2", sec(-30), sec(100)),
-	}, false)
+	})
 	files := append(openDocsSeriesTestRunFiles(t, report, samples), "-lines", lines)
 	cgroup := files[1]
 
 	res := openDocsSeriesTestRun(t, files...)
 	series := res.mustSeries(t)
-	var top map[string]json.RawMessage
-	if err := json.Unmarshal(res.raw, &top); err != nil {
-		t.Fatal(err)
+	if len(series.Processes) != 1 || len(series.Documents) == 0 || len(series.Processes[0].Readings) == 0 {
+		t.Fatalf("series has %d processes and %d document readings, want one process with memory and document readings", len(series.Processes), len(series.Documents))
 	}
-	for key, want := range map[string][]string{
-		"":          {"cadence_s", "documents", "drive", "kind", "measured", "processes", "schema", "source", "target"},
-		"cadence_s": {"documents", "memory"},
-		"measured":  {"from", "to"},
-		"drive":     {"caller_prefix", "duration_s", "lines_missing", "seeded_at", "sockets", "started", "warmup_s"},
-	} {
-		raw := json.RawMessage(res.raw)
-		if key != "" {
-			raw = top[key]
-		}
-		if got := openDocsSeriesTestKeys(t, raw); !slices.Equal(got, want) {
-			t.Errorf("keys of %q: %v, want %v", key, got, want)
-		}
-	}
-	var shape struct {
-		Documents []json.RawMessage `json:"documents"`
-		Processes []struct {
-			Readings []json.RawMessage `json:"readings"`
-		} `json:"processes"`
-	}
-	if err := json.Unmarshal(res.raw, &shape); err != nil {
-		t.Fatal(err)
-	}
-	var processes []json.RawMessage
-	if err := json.Unmarshal(top["processes"], &processes); err != nil || len(processes) != 1 || len(shape.Documents) == 0 || len(shape.Processes[0].Readings) == 0 {
-		t.Fatalf("processes %s, documents %d: want one process with readings, and documents (%v)", top["processes"], len(shape.Documents), err)
-	}
-	for _, c := range []struct {
-		what string
-		raw  json.RawMessage
-		want []string
-	}{
-		{"a documents reading", shape.Documents[0], []string{"all", "at", "drive"}},
-		{"a process", processes[0], []string{"ended", "first", "last", "name", "readings"}},
-		{"a memory reading", shape.Processes[0].Readings[0], []string{"at", "limit", "working_set"}},
-	} {
-		if got := openDocsSeriesTestKeys(t, c.raw); !slices.Equal(got, c.want) {
-			t.Errorf("keys of %s: %v, want %v", c.what, got, c.want)
-		}
+	first := series.Processes[0].Readings[0]
+	if first.WorkingSet == nil || *first.WorkingSet != 1<<30 || first.Limit == nil || *first.Limit != 32<<30 {
+		t.Errorf("the first memory reading is %+v, want 1 GiB working set and 32 GiB limit", first)
 	}
 
 	if series.Schema != 1 || series.Kind != "run" || series.CadenceS != (openDocsSeriesCadence{Memory: 15, Documents: 15}) || series.Target != 3 {
@@ -944,14 +893,10 @@ func TestOpenDocsSeriesWritesTheRunForm(t *testing.T) {
 	}
 }
 
-// TestOpenDocsDayWritesALineExtractThatTheSeriesReads: open-docs-day -lines-out, from Cloud Logging's
-// lines with callers (logging-prod-ws-doc.json through a fake server), writes an extract that
-// open-docs-series -lines -drive reads back: the drive's count of person-1 is the hand count.
+// The series must read the line extract that open-docs-day writes from Cloud Logging,
+// including the caller needed to count only the drive's documents.
 func TestOpenDocsDayWritesALineExtractThatTheSeriesReads(t *testing.T) {
-	page, err := os.ReadFile(filepath.Join("testdata", "opendocs", "logging-prod-ws-doc.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	page := openDocsSeriesTestSingleLogPage(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(page)

@@ -105,8 +105,9 @@ const (
 // `outbox row failed` line of it; and that the small role message reaches the merger's session.
 // Its control is a copy of the head in which permanentRefusal does not call messageRefused, which
 // fails at 413-once, row-left and refusal-line (the file header says how).
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestTheListenersRefusalEndsEveryKindThatPublishesToARoleLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 	p := &refusalProof{}
 	r := startRig(t, rigOptions{script: "scripts/e2e/message-refused-rig.sh", model: rigModelStandin, supervising: p.supervising})
 	p.rig = r
@@ -325,6 +326,7 @@ func (p *refusalProof) setUp() {
 		rows = append(rows, row)
 	}
 	ids := make([]int64, len(rows))
+	created := make([]time.Time, len(rows))
 	if err := store.Transact(ctx, p.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for at, row := range rows {
 			id, err := p.records.EnqueueID(ctx, tx, row)
@@ -332,6 +334,9 @@ func (p *refusalProof) setUp() {
 				return err
 			}
 			ids[at] = id
+			if err := tx.QueryRow(ctx, `select created_at from outbox where id = $1`, id).Scan(&created[at]); err != nil {
+				return err
+			}
 		}
 		return nil
 	}); err != nil {
@@ -339,9 +344,9 @@ func (p *refusalProof) setUp() {
 	}
 	p.rows = p.rows[:0]
 	for at, row := range rows {
-		key := record.OutboxKey(ids[at])
+		key := record.OutboxPublishKey(ids[at], created[at])
 		if ask, ok := large[at].payload.(record.UpdateAsk); ok {
-			key = record.UpdateAskKey(ask.Claim, ids[at])
+			key = record.UpdateAskKey(ask.Claim, ids[at], created[at])
 		}
 		p.rows = append(p.rows, refusedRow{id: ids[at], kind: row.Kind, topic: large[at].topic, key: key})
 		p.note("row %d (%s), its padded field %d bytes, publishes to %s", ids[at], row.Kind, large[at].padded, large[at].topic)
@@ -488,10 +493,13 @@ func (p *refusalProof) smallDelivered() {
 		p.fails("enqueue", "a role message of %s: %v", p.key, err)
 	}
 	var id int64
+	var createdAt time.Time
 	if err := store.Transact(context.Background(), p.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		id, err = p.records.EnqueueID(ctx, tx, row)
-		return err
+		if id, err = p.records.EnqueueID(ctx, tx, row); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `select created_at from outbox where id = $1`, id).Scan(&createdAt)
 	}); err != nil {
 		p.fails("enqueue", "put the role message of %s on the outbox: %v", p.key, err)
 	}
@@ -511,7 +519,7 @@ func (p *refusalProof) smallDelivered() {
 		p.fails("session", "%s names session %s now, not %s, the session whose transcript the step read", p.merger, now, held.Session)
 	}
 	p.note("the transcript of %s's session %s holds the message once:\n%s", p.merger, held.Session, indentOutput(cards[0]))
-	for _, seen := range p.publishes.of(record.OutboxKey(id)) {
+	for _, seen := range p.publishes.of(record.OutboxPublishKey(id, createdAt)) {
 		p.note("its publish to %s was answered %d at %s", seen.topic, seen.status, clockAt(seen.at))
 	}
 }

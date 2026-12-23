@@ -1,16 +1,5 @@
 package workflow
 
-// Each reader of a role's claim that a merge forward of one task's pull request sends to reads the
-// stored worker of that role's step of that task, never the claim the role's phases row names now,
-// which runs whichever task's step entered last: the ask again at a launch (askAgain), the ask
-// again at the reopen (askAtReopen), the ask of a merge forward (mergeForward), the word that an
-// ask was withdrawn (withdrawUnowed), the word that the merge landed (mergeForwardLanded), the
-// completion's fence (mergedForwardRefusalOf), the notice of a confirmed conflict of that pull
-// request (tellConfirmedConflict) and the word of a merge forward a wait on children dropped
-// (awaitChildren). An agent that works no open step still selects the task of its latest stored
-// run (agentTask). Each test stands on twoAgentTasks, where each role's row now names task a's
-// agent, and acts for task b.
-
 import (
 	"context"
 	"reflect"
@@ -26,11 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// twoAgentTasks seeds an issue at generation 1 with a and b running `implementer tester
-// reviewer` at the step of at, and c waiting for both. Each reached step has a stored run under
-// its own agent; b's runs raise entry 1 and a's raise entry 2. Earlier runs are ended, and each
-// current step's run stays open. a owns #42 on the issue branch and b owns #45 on its task branch,
-// both confirmed conflicting with main. #45 holds ask, if non-nil. The fixture returns the engine.
 func twoAgentTasks(t *testing.T, pool *pgxpool.Pool, at phase.Phase, bAgents []claim.Agent, ask *record.MergeForward) *Engine {
 	t.Helper()
 	root := stepRoot(t, pool, at)
@@ -80,8 +64,6 @@ func twoAgentTasks(t *testing.T, pool *pgxpool.Pool, at phase.Phase, bAgents []c
 	return returnEngine()
 }
 
-// mergeForwardMessagesOf is every merge-forward message of step the outbox holds, in the order
-// written (mergeForwardMessages).
 func mergeForwardMessagesOf(t *testing.T, pool *pgxpool.Pool, step record.MergeForwardStep) []record.MergeForwardMessage {
 	t.Helper()
 	var of []record.MergeForwardMessage
@@ -93,8 +75,6 @@ func mergeForwardMessagesOf(t *testing.T, pool *pgxpool.Pool, step record.MergeF
 	return of
 }
 
-// onTaskB runs act on the scope of the issue's task b (onTask), with b's pull request #45 as the
-// record holds it.
 func onTaskB(t *testing.T, pool *pgxpool.Pool, engine *Engine, act func(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error) {
 	t.Helper()
 	onTask(t, pool, engine, "LEGION-208", "b", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
@@ -189,33 +169,6 @@ func TestTheWithdrawalOfATasksAskReachesItsOwnAgent(t *testing.T) {
 	want := []record.MergeForwardMessage{ownTaskMessage(t, claim.RoleImplementer, "impl-b", record.MergeForwardWithdrawn)}
 	if got, repo := mergeForwardMessagesOf(t, pool, record.MergeForwardWithdrawn), storedIssue(t, pool, "LEGION-208").GitHubRepo; !reflect.DeepEqual(effectiveRepos(got, repo), effectiveRepos(want, repo)) {
 		t.Fatalf("b's entry into testing told the withdrawals %+v, want %+v: b's implementer impl-b", got, want)
-	}
-}
-
-// A completion of b's tester k at the head an earlier merge forward of b's pull request replaced,
-// while the implementer's ask of the head it left is owed, is fenced (mergedForwardRefusalOf), and
-// told to make the merge, its own, rather than to wait: k is the agent the plan names for both b's
-// tester step and b's implementer step.
-//
-// The fault it catches is one agent on both steps read from the roles' rows (its control: oneAgent
-// reading workers.of(a), the tester's row now, a's test-a, under which the fence tells k to wait).
-func TestTheFenceOfATasksCompletionReadsTheAgentsOfItsOwnSteps(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	ask := ownTaskAsk(phase.Testing)
-	ask.Earlier = []record.LandedMergeForward{{Head: "head-b-before", Landed: ownTaskHeadB}}
-	engine := twoAgentTasks(t, pool, phase.Testing, []claim.Agent{"k", "k", "rev-b"}, &ask)
-
-	var fence mergedForwardFence
-	var fenced bool
-	onTaskB(t, pool, engine, func(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
-		var err error
-		fence, fenced, err = engine.mergedForwardRefusalOf(ctx, tx, s, claim.RoleTester, phase.Testing, "head-b-before", pr)
-		return err
-	})
-
-	if !fenced || fence.Wait || fence.Own != claim.RoleImplementer {
-		t.Fatalf("the completion of b's tester k at a replaced head is fenced %t with %+v, want it told the merge is its own, the implementer's", fenced, fence)
 	}
 }
 

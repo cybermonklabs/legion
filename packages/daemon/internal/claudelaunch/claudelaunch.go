@@ -111,9 +111,8 @@ type Args struct {
 //
 // The prompt rides a file, under either runtime, for the reason an Oh My Pi launch's does
 // (runtime.SystemPromptFile). Claude Code sends the whole file as its appended system prompt and
-// refuses to start on one that is missing ("Append
-// system prompt file not found"), measured on 2.1.310, the worker image's pin
-// (docker/claude-code), and on 2.1.311, `.claude-code-pin`'s.
+// refuses to start on one that is missing ("Append system prompt file not found"), measured on
+// 2.1.310 and on 2.1.311, the version both pins name (`.claude-code-pin`, docker/claude-code).
 func Argv(paths Paths, args Args) []string {
 	command, _ := argv(paths, args, false)
 	return command
@@ -152,11 +151,6 @@ func argv(paths Paths, args Args, legacy bool) ([]string, string) {
 	var legionDir string
 	if legacy {
 		legionDir = filepath.Join(paths.PluginDir, "legion")
-		argv = append(argv, "--plugin-dir", legionDir)
-	} else if claim.IsDeploymentRole(args.Role) {
-		// Deployment roles have no generated row. The implementer's Legion plugin preserves the
-		// phase hooks and task agents without loading another role's community skills.
-		legionDir = rolePluginDir(paths.PluginDir, claim.RoleImplementer, "legion")
 		argv = append(argv, "--plugin-dir", legionDir)
 	} else {
 		for _, plugin := range rolePlugins {
@@ -253,12 +247,10 @@ func Transcript(file string) (session string, ok bool) {
 	return match[1], true
 }
 
-// ResumeSession is the session id a recorded transcript continues, refusing a recorded session
-// that is not a transcript (Transcript) of the claim's own Claude Code directory: an Oh My Pi
-// session, recorded before the role's backend changed, which `--resume` could not continue.
+// ResumeSession validates that the transcript belongs to this Claude Code configuration directory.
 func ResumeSession(configDir, file string) (string, error) {
 	if filepath.Dir(filepath.Dir(file)) != filepath.Join(configDir, "projects") {
-		return "", fmt.Errorf("the recorded session %s is not a Claude Code transcript under %s: the role's backend changed since it was recorded", file, configDir)
+		return "", fmt.Errorf("the recorded session %s is not a Claude Code transcript under %s", file, configDir)
 	}
 	session, ok := Transcript(file)
 	if !ok {

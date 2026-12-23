@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // A claim the daemon suspended by rule that stands behind the entry its run names is started by
@@ -23,12 +24,8 @@ func TestTheBootsResumeOfAWorkerBehindItsEntrySendsThatEntrysWork(t *testing.T) 
 	issue := record.Issue{Key: entryIssue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: entryIssue,
 		Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true}
 	for _, tc := range []struct {
-		name string
-		// given is the entry the suspended claim was last queued a task of
-		// (record.RoleClaim.GivenEntry).
+		name  string
 		given int64
-		// want is the task the boot's start must carry, "" for the phase's resume task
-		// (phaseResumeTask); each start carries the run's entry as its fence.
 		want  string
 		entry int64
 	}{
@@ -58,7 +55,7 @@ func TestTheBootsResumeOfAWorkerBehindItsEntrySendsThatEntrysWork(t *testing.T) 
 			seedGivenEntry(t, pool, token, tc.given)
 
 			engine := testEngine(config.DesignGateRootIssues, nil)
-			if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
+			if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
 				t.Fatalf("apply the boot: %v", err)
 			}
 

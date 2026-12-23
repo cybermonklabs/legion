@@ -11,11 +11,11 @@
 // It is the second side of R6's check (k6), which compares every measure and every one of its
 // series, as GET /api/v1/projects/{key}/evals answers them, against a reading of the
 // requirement. A check whose two sides are one function can never fail, so this package imports
-// neither legion/metrics, legionfacts nor evals (imports_test.go reads its imports): it reads
-// `issues`, `events`, `handoffs` and `legion_observations` itself, with statements of its own, and
-// works each value out from the words. Where this reading and the eval routes disagree, one of
-// them is wrong and the check has found it. legionfacts/independent is the same kind of reading of
-// INFRA-2915's per-issue facts, and the rules this one shares with it are read from the same words.
+// neither legion/metrics, legionfacts nor evals: it reads `issues`, `events`, `handoffs` and
+// `legion_observations` with its own statements and works each value out from the words.
+// A mismatch between this reading and an eval route means that one of them is wrong.
+// legionfacts/independent reads per-issue facts. The rules the two readings share are
+// read from the same words.
 //
 // It takes the project and the window as arguments and states both beside every value it reports
 // (Reading), because a check whose two sides read different windows proves nothing. cmd prints the

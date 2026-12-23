@@ -16,13 +16,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// clearedIssue is the issue these cases record and clear the generation of, in implementing.
 func clearedIssue(key string) record.Issue {
 	return record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key,
 		Project: "LEGION", Title: "Clear", Phase: phase.Implementing, Generation: 3, Status: "in_progress", Rank: "U"}
 }
 
-// clearIssueGeneration clears issue's generation in a transaction of its own (Engine.ClearGeneration).
 func clearIssueGeneration(t *testing.T, pool *pgxpool.Pool, issue record.Issue) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -30,7 +28,6 @@ func clearIssueGeneration(t *testing.T, pool *pgxpool.Pool, issue record.Issue) 
 	})
 }
 
-// issuePhases is every phases row issue holds.
 func issuePhases(t *testing.T, pool *pgxpool.Pool, issue string) []record.PhaseRow {
 	t.Helper()
 	var rows []record.PhaseRow
@@ -64,9 +61,6 @@ func TestClearGenerationResetsAnOpenPullRequestsCheckSettlement(t *testing.T) {
 			AskedAt: time.Date(2026, 9, 25, 20, 58, 0, 0, time.UTC), Landed: "red-tests"},
 		ForwardRead: &record.ForwardRead{ForwardMergeRead: record.ForwardMergeRead{ID: "obs-old-run", Generation: issue.Generation,
 			Repo: "acme/widgets", Number: 1359, BaseBranch: "main", Head: "red-tests"}},
-		// The review decision of the old run goes with the run, and the link the issue holds to
-		// another pull request stays with its told mark and its mark of the old run's clear's read
-		// cleared (dispatch://INFRA-5910 decision 23, D3).
 		ReviewDecision: &record.ReviewDecision{State: "approved", Head: "red-tests"},
 	}
 	seedPR(t, pool, pr)
@@ -116,21 +110,20 @@ func TestClearGenerationResetsAnOpenPullRequestsCheckSettlement(t *testing.T) {
 	}
 }
 
-// A new generation's phase row keeps its pass and loses its rounds. The rounds are the last
-// generation's reviews, which review_round_cap bounds within one run; the pass is what tells one
+// A new generation's phase row keeps its pass. The pass is what tells one
 // pass through a phase from the last in the handoff completion key, so the new run's completion at
 // a commit the old run already reported has to take a key of its own.
-func TestClearGenerationKeepsThePassAndResetsTheRounds(t *testing.T) {
+func TestClearGenerationKeepsThePassAndResetsTheHandoff(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	issue := clearedIssue("LEGION-286")
 	seedAt(t, pool, issue, issue.Phase)
 	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "legion-286-implementer",
-		HandoffCommit: "handoff-4", Pass: 4, Rounds: 2, Verdict: "pass"})
+		HandoffCommit: "handoff-4", Pass: 4, Verdict: "pass"})
 	clearIssueGeneration(t, pool, issue)
 	phases := issuePhases(t, pool, issue.Key)
-	if len(phases) != 1 || phases[0].Pass != 4 || phases[0].Rounds != 0 || phases[0].HandoffCommit != "" {
-		t.Fatalf("phases after ClearGeneration = %#v, want one row with pass 4, no rounds and no handoff", phases)
+	if len(phases) != 1 || phases[0].Pass != 4 || phases[0].HandoffCommit != "" {
+		t.Fatalf("phases after ClearGeneration = %#v, want one row with pass 4 and no handoff", phases)
 	}
 }
 
@@ -144,21 +137,21 @@ func TestClearGenerationClearsTheHandoffRecordAndKeepsTheLastNamed(t *testing.T)
 	pool := migratedPool(t)
 	issue := clearedIssue("LEGION-286")
 	seedAt(t, pool, issue, issue.Phase)
-	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: "tester", HandoffRecord: "test-record", HandoffVersion: 2, LastHandoff: "test-record", Verdict: "pass"})
-	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "implementer", HandoffCommit: "head", HandoffRecord: "implement-record", HandoffVersion: 1, LastHandoff: "implement-record", Rounds: 1,
-		BackwardMoves: map[string]int{"testing-implementing": 1}, CapTold: 3})
+	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: "tester", HandoffRecord: "test-record", HandoffVersion: 2,
+		HandoffReport: `{"verdict":"pass"}`, HandoffSession: "ses-tester", Verdict: "pass"})
+	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "implementer", HandoffCommit: "head", HandoffRecord: "implement-record", HandoffVersion: 1,
+		HandoffReport: `{"head":"head"}`, HandoffSession: "ses-implementer", BackwardMoves: map[string]int{"testing-implementing": 1}})
 	clearIssueGeneration(t, pool, issue)
 	rows := issuePhases(t, pool, issue.Key)
-	want := map[claim.Role]string{claim.RoleImplementer: "implement-record", claim.RoleTester: "test-record"}
-	if len(rows) != len(want) {
+	if len(rows) != 2 {
 		t.Fatalf("phases after ClearGeneration = %#v, want both rows kept", rows)
 	}
 	for _, row := range rows {
-		if row.Completed() || row.HandoffVersion != 0 || row.LastHandoff != want[row.Role] {
-			t.Fatalf("the %s row after ClearGeneration = %#v, want no commit, record or version, and %q kept as the record it last named", row.Role, row, want[row.Role])
+		if row.Completed() || row.HandoffVersion != 0 || row.HandoffReport != "" || row.HandoffSession != "" {
+			t.Fatalf("the %s row after ClearGeneration = %#v, want no commit, record, version, report or session", row.Role, row)
 		}
-		if len(row.BackwardMoves) != 0 || row.CapTold != 0 {
-			t.Fatalf("the %s row after ClearGeneration counts %#v moves back and told cap %d, want no count and no cap told", row.Role, row.BackwardMoves, row.CapTold)
+		if len(row.BackwardMoves) != 0 {
+			t.Fatalf("the %s row after ClearGeneration counts %#v moves back, want none", row.Role, row.BackwardMoves)
 		}
 	}
 }
@@ -268,8 +261,6 @@ func TestAClearForgetsTheKeptDecisionsAStartForgets(t *testing.T) {
 		Actor: "user:bob", At: approvedAt.Add(time.Hour), Seq: 12}
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	records := record.NewStore()
-	// keptAfter runs path over a fresh record of the tree, its two gates approved and its two
-	// decisions kept, and answers the references the tree keeps after it.
 	keptAfter := func(t *testing.T, path func(ctx context.Context, tx pgx.Tx, tree string) error) []string {
 		t.Helper()
 		pool := migratedPool(t)

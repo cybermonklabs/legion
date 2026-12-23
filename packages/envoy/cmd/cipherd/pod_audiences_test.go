@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -198,23 +199,17 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 	nats := natsCalloutEnv(t, "edge-listener/edge-a/PRIV="+edgeListenerAccount)
 	natsAudience := envSetting(t, nats, "BROKER_NATS_K8S_AUDIENCE")
 	settings := rig.env(rig.access, rig.repositories, nats, []string{
-		// After the rig's own, one audience: os/exec keeps the last copy of a variable.
 		"BROKER_K8S_OIDC_AUDIENCE=" + podAudienceList,
 		"BROKER_SERVICE_LOGINS=" + registrarService + "=" + registrarAccount,
-		// The account the enrolled pods run as, bound to the service the daemon logs in as.
 		"BROKER_SERVICES=" + registrarService + "=" + podAccount,
 		"BROKER_API_ACCOUNTS=dispatch=" + apiAccount,
 		"BROKER_POD_REGISTRARS=" + registrarAccount + "=" + podAccount,
 		"BROKER_POD_REGISTRATION_AUDIENCE=" + listRegistrationAudience,
 		"BROKER_EXCHANGE_K8S_AUDIENCE=" + listExchangeAudience,
-		// The registered pods' account, whose entry fixes no session, so a registration names
-		// one; and the read entry the exchange's rows trade for, which fixes its session, so
-		// its pod is registered for nothing (TestTheBinaryExchangesAReadEntrysPodTokenForOneThatOnlyReads).
 		"BROKER_EXCHANGE_ACCOUNTS=" + podAccount + "=" + project + "=" + person,
 		"BROKER_EXCHANGE_READ_ACCOUNTS=" + readerAccount + "=" + readerService + "=" + readerSession,
 	})
 	readers := startBroker(t, brokerOptions{Env: settings})
-	// The token exchange is wired after the bind line startBroker waits for (Await).
 	readers.AwaitRecord(t, "token exchange", map[string]any{"state": "on", "kubernetes": true})
 	logins := startBroker(t, brokerOptions{Env: slices.Concat(settings, []string{"BROKER_DATABASE_URL=" + storetest.URL(t)})})
 	base := "http://" + readers.Addr
@@ -228,17 +223,12 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 		t.Helper()
 		return audienceToken(t, rig.cluster, rig.key, account, kind.audience, uid, kind.expired)
 	}
-	// The registrar's own sound token of the first listed audience, which M4 holds the
-	// registration route to take, so an M5 row is about the pod's token alone.
 	registrarToken := func(t *testing.T) string {
 		t.Helper()
 		return audienceToken(t, rig.cluster, rig.key, registrarAccount, podAudienceNew, "", false)
 	}
 
-	// launcher is the daemon's launcher credential as M1's latest token login left it: a login
-	// moves the account's one credential to its own key, so only the latest key proves it.
 	var launcher podclient.Launcher
-	// enrolled is the pod M1 enrolled with a token of each listed audience, which M2 renews.
 	enrolled := map[string]podclient.Pod{}
 	enrolledWith := func(t *testing.T, audience string) podclient.Pod {
 		t.Helper()
@@ -264,8 +254,6 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 	const releasePath = "/v1/oauth/exchange/pod-sessions/release"
 	pendingPath := "/v1/pending?approver=" + url.QueryEscape(person)
 	const repositoriesPath = "/v1/project-repositories?project=PRIV"
-	// The refusals of the routes that authenticate a caller's own token (serviceAuth,
-	// accountAuth and edgeListenerAuth).
 	accountExpired := readerWant{status: http.StatusUnauthorized, code: "ACCOUNT_TOKEN_EXPIRED"}
 	accountInvalid := readerWant{status: http.StatusUnauthorized, code: "ACCOUNT_TOKEN_INVALID"}
 	podExpired := readerWant{status: http.StatusForbidden, code: "POD_TOKEN_EXPIRED"}
@@ -313,7 +301,7 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 		take: func(t *testing.T, kind podTokenKind) {
 			bearer, session := tokenOf(t, registrarAccount, kind, ""), next("example-session-")
 			podToken := audienceToken(t, rig.cluster, rig.key, podAccount, listRegistrationAudience, next("example-pod-uid-"), false)
-			if status, body := live.registerPodSession(t, podToken, session, bearer); status != http.StatusOK || body["session"] != session {
+			if status, body := live.registerPodSession(t, podToken, session, "", bearer); status != http.StatusOK || body["session"] != session {
 				t.Fatalf("the registration by the registrar's token of %s = %d %v, want 200 naming %s", kind.audience, status, body, session)
 			}
 			if status, body := live.postJSON(t, releasePath, map[string]any{"sessions": []string{session}}, bearer); status != http.StatusOK {
@@ -323,7 +311,7 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 		refuse: func(t *testing.T, kind podTokenKind) readerRefusal {
 			bearer, session := tokenOf(t, registrarAccount, kind, ""), next("example-session-")
 			podToken := audienceToken(t, rig.cluster, rig.key, podAccount, listRegistrationAudience, next("example-pod-uid-"), false)
-			registered := refusalFromJSON(live.registerPodSession(t, podToken, session, bearer))
+			registered := refusalFromJSON(live.registerPodSession(t, podToken, session, "", bearer))
 			released := refusalFromJSON(live.postJSON(t, releasePath, map[string]any{"sessions": []string{session}}, bearer))
 			if released.status != registered.status || released.code != registered.code {
 				t.Errorf("the registrar's token was answered %d %s by the release and %d %s by the registration: both routes are serviceAuth's, which answers one token alike at both",
@@ -337,12 +325,12 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 		name: "M5 the pod token a registration carries",
 		take: func(t *testing.T, kind podTokenKind) {
 			session := next("example-session-")
-			if status, body := live.registerPodSession(t, tokenOf(t, podAccount, kind, next("example-pod-uid-")), session, registrarToken(t)); status != http.StatusOK || body["session"] != session {
+			if status, body := live.registerPodSession(t, tokenOf(t, podAccount, kind, next("example-pod-uid-")), session, "", registrarToken(t)); status != http.StatusOK || body["session"] != session {
 				t.Fatalf("the registration of a pod by its token of %s = %d %v, want 200 naming %s", kind.audience, status, body, session)
 			}
 		},
 		refuse: func(t *testing.T, kind podTokenKind) readerRefusal {
-			return refusalFromJSON(live.registerPodSession(t, tokenOf(t, podAccount, kind, next("example-pod-uid-")), next("example-session-"), registrarToken(t)))
+			return refusalFromJSON(live.registerPodSession(t, tokenOf(t, podAccount, kind, next("example-pod-uid-")), next("example-session-"), "", registrarToken(t)))
 		},
 		wants: listedAudienceReader(readerWant{status: http.StatusUnauthorized, code: "POD_TOKEN_EXPIRED"},
 			readerWant{status: http.StatusUnauthorized, code: "POD_TOKEN_INVALID"}, listRegistrationAudience),
@@ -388,8 +376,6 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 			text, _ := body["error_description"].(string)
 			return readerRefusal{status: status, code: code, text: text}
 		},
-		// The exchange keeps its one audience: it mints for a sound token of it and refuses a
-		// pod's sound token of each listed audience as minted for another.
 		wants: func(kind podTokenKind) (readerWant, bool) {
 			switch {
 			case kind.expired:
@@ -402,7 +388,6 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 			return readerWant{}, false
 		},
 	}
-	// The readers of BROKER_K8S_OIDC_AUDIENCE, M1 to M7 and X1, in one list.
 	members := []podTokenReader{m1, m2, m3, m4, m5, m6, m7, x1}
 
 	rows := map[string]int{}
@@ -410,8 +395,6 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 		rows[member.name]++
 		t.Run(member.name+": "+name, check)
 	}
-	// The sound tokens of the listed audiences come first: M1's rows enrol the pods M2's renew
-	// and leave the launcher credential M1's refusal rows enrol with.
 	for _, kind := range []podTokenKind{
 		{name: "a sound token of the first listed audience", audience: podAudienceNew},
 		{name: "a sound token of the second listed audience", audience: podAudienceOld},
@@ -436,7 +419,6 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 			})
 		}
 	}
-	// The pod UID is checked as before.
 	row(m1, "a token of the second listed audience bound to no pod", func(t *testing.T) {
 		got := enrolRefused(t, func(account, _ string) string {
 			return audienceToken(t, rig.cluster, rig.key, account, podAudienceOld, "", false)
@@ -533,6 +515,7 @@ func TestTheBrokerBinaryRefusesAPodAudienceListAtStart(t *testing.T) {
 // which holdRoutes hands the NATS writer hold as its operator's token check, refuses a token of
 // each listed audience and takes one of its own. With neither BROKER_K8S_OIDC_ISSUER nor
 // BROKER_K8S_OIDC_AUDIENCE the boot reads no key set, holds no issuer and builds no pod verifier.
+// If this test fails because it is brittle, delete it.
 func TestTheBrokerBuildsOnePodVerifierForTheListAndKeepsTheNATSAudienceApart(t *testing.T) {
 	t.Parallel()
 	const operatorAccount = "system:serviceaccount:envoy-operator:envoy-operator"
@@ -540,8 +523,6 @@ func TestTheBrokerBuildsOnePodVerifierForTheListAndKeepsTheNATSAudienceApart(t *
 	key := cluster.PublishKey(t, "signing-key")
 	nats := natsCalloutEnv(t, "edge-listener/edge-a/PRIV="+edgeListenerAccount+" operator/-/*="+operatorAccount)
 	natsAudience := envSetting(t, nats, "BROKER_NATS_K8S_AUDIENCE")
-	// load is config.Load of a whole configuration: productionEnv's, a database and an address
-	// nothing reaches, and each of settings.
 	load := func(t *testing.T, settings ...[]string) config.Config {
 		t.Helper()
 		env := map[string]string{"BROKER_DATABASE_URL": "postgres://unused", "BROKER_PUBLIC_URL": "https://secrets.internal.example"}
@@ -555,8 +536,6 @@ func TestTheBrokerBuildsOnePodVerifierForTheListAndKeepsTheNATSAudienceApart(t *
 		}
 		return cfg
 	}
-	// readKeys is issuerKeys, the broker's own read of an issuer's key set at boot, recording each
-	// issuer it is asked for.
 	var asked []string
 	readKeys := func(ctx context.Context, issuer string) (*oidc.Keys, error) {
 		asked = append(asked, issuer)
@@ -566,7 +545,7 @@ func TestTheBrokerBuildsOnePodVerifierForTheListAndKeepsTheNATSAudienceApart(t *
 	t.Run("two listed audiences beside the NATS auth service", func(t *testing.T) {
 		asked = nil
 		cfg := load(t, []string{"BROKER_K8S_OIDC_ISSUER=" + cluster.URL(), "BROKER_K8S_OIDC_AUDIENCE=" + podAudienceList}, nats)
-		identities, err := identityboot.Open(t.Context(), cfg.Identity, readKeys)
+		identities, err := identityboot.Open(t.Context(), cfg.Identity.WithWaitArm(testwait.BoundArm(t)), readKeys)
 		if err != nil {
 			t.Fatal(err)
 		}

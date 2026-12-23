@@ -61,6 +61,7 @@ import { measureLayout } from "./layout-measure";
 import {
   attachRecord,
   awaitEditor,
+  awaitSeededAsks,
   type BaseSource,
   type BlockReading,
   baseName,
@@ -432,7 +433,11 @@ async function readCorpus(
         viewport,
       }));
       readings.push(...windows.map(({ reading }) => reading));
-      const seeded = await seedView("version", entry.markdown, entry.name).then(
+      // The nested ask is opened by document settlement, not the write that seeds the version.
+      // Seed its header data before either page loads so only their layout is under comparison.
+      const seeded = await seedView("version", entry.markdown, entry.name, {
+        waitForOpenAsk: entry.name === "task-before-ask-reconciliation-control",
+      }).then(
         (version) => ({ version }),
         (error: unknown) => ({ error })
       );
@@ -447,15 +452,17 @@ async function readCorpus(
       }
       const { version } = seeded;
       const { base: basePage, head } = pages;
-      const outcome = await deadlineStep(steps, entry.name, DOCUMENT_MS, () =>
-        compareDocument(
+      const outcome = await deadlineStep(steps, entry.name, DOCUMENT_MS, async () => {
+        const stored = await version.stored();
+        await awaitSeededAsks(version, stored, DRAW_MS);
+        return compareDocument(
           head.page,
           basePage?.page,
-          version,
+          { ...version, stored: async () => stored },
           windows,
           entry.name === "empty" && entry.markdown.length === 0
-        )
-      );
+        );
+      });
       if (!outcome.ok) {
         for (const { reading } of windows) reading.problems.push(outcome.error);
         // A document that missed its deadline may still be running on these pages, so the next

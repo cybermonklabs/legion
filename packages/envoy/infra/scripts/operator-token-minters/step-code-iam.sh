@@ -1,12 +1,6 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2034,SC2153,SC2154 # globals set and read across the sourced files, in operator-token-minters.sh's order
-# operator-token-minters/step-code-iam.sh: the step "code: IAM", and the project number it and the
-# signing key's check read. Sourced by operator-token-minters.sh, whose header says what each step
-# checks.
-# --- code: IAM ---
 
-# covers CHECK KIND ID PROJECT: whether a binding the code declares on KIND ID (with the project its
-# resource names, for a secret) reaches the check's resource.
 covers() {
   local check="$1" kind="$2" id="$3" in_project="$4"
   case "$kind" in organization | folder) return 0 ;; esac
@@ -26,7 +20,6 @@ covers() {
     *) return 1 ;;
   esac
 }
-# The project number, which Secret Manager's resource names use.
 PROJECT_NUMBER="" PROJECT_NUMBER_ERROR=""
 if [ -z "$PROJECT" ]; then
   PROJECT_NUMBER_ERROR="no --project"
@@ -38,7 +31,6 @@ else
   PROJECT_NUMBER="$(jq -r '.projectNumber // ""' "$WORK/project.json" 2>/dev/null || true)"
   [ -n "$PROJECT_NUMBER" ] || PROJECT_NUMBER_ERROR="gcloud projects describe $PROJECT answered no projectNumber"
 fi
-# The signing key's resource, by the project number Secret Manager names it by.
 CHECK_RESOURCE[signing]="//secretmanager.googleapis.com/projects/${PROJECT_NUMBER:-$PROJECT}/secrets/$SIGNING_SECRET"
 
 step="code: IAM"
@@ -47,8 +39,6 @@ if [ "${#IAM_PREVIEWS[@]}" -eq 0 ]; then
 else
   mark
   : >"$WORK/preview.rec"
-  # Each preview is named by its flag and place (--iam-preview entry 2), never its file, and jq
-  # reads it from its stdin, so an error it prints names no file either.
   n=0
   for file in "${IAM_PREVIEWS[@]}"; do
     n=$((n + 1))
@@ -60,7 +50,6 @@ else
       unknown "$step" "--iam-preview entry $n is not the JSON pulumi preview --json prints: $(first_line "$WORK/preview.err")"
     fi
   done
-  # The previews' own custom roles, so a role the code declares is read as the code declares it.
   while IFS="$US" read -r -u 3 what name permissions _; do
     [ "$what" = role ] || continue
     role_file "$name"
@@ -74,7 +63,6 @@ else
       unknown) unknown "$step" "$a: the preview does not know its $b (it is computed when the program applies), so what it grants is unknown" ;;
       unread) unknown "$step" "$a: the check does not read $b, which can grant on the resources these checks are about" ;;
       binding)
-        # a: kind, b: id, c: the secret's project, d: role, e: member, f: urn
         for check in "${CHECKS[@]}"; do
           [ -z "${CHECK_MISSING[$check]:-}" ] || continue
           covers "$check" "$a" "$b" "$c" || continue

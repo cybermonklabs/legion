@@ -1,10 +1,5 @@
 package workflow
 
-// A process an issue pod's memory guard ended is told to the role whose process it was, on that
-// role's own topic, and to nobody else (dispatch://INFRA-3557). One the controller pod's guard
-// ended, or its microVM's own kernel stopped, is told to the project's controller alone, in a
-// controller notice of its own for each kill (dispatch://INFRA-3531, dispatch://INFRA-4567).
-
 import (
 	"bytes"
 	"fmt"
@@ -21,16 +16,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// memoryGuardKillReport is a kill whose sizes print as 812.40 MiB, 3.13 GiB and 4.00 GiB.
 func memoryGuardKillReport() shimwire.LauncherMemoryKill {
 	return shimwire.LauncherMemoryKill{Guard: "guard-7f3a", Sequence: 3, PID: 4242, Executable: "python3",
 		SizeBytes: 851862979, ReadingBytes: 3360811909, CounterBytes: 3500000000, LimitBytes: 4 << 30,
 		At: time.Date(2026, 11, 14, 6, 0, 0, 0, time.UTC)}
 }
 
-// outboxRowsOf is how many outbox rows of any kind issue holds.
 func outboxRowsOf(t *testing.T, pool *pgxpool.Pool, issue string) int {
 	t.Helper()
 	var rows int
@@ -68,7 +62,7 @@ func TestMemoryGuardAKillIsToldToTheReportingRoleAlone(t *testing.T) {
 	token := claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleTester))
 	report := memoryGuardKillReport()
 
-	if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "launcher", "memory-guard-kill:guard-7f3a:3", intake.MemoryGuardKill{
+	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "launcher", "memory-guard-kill:guard-7f3a:3", intake.MemoryGuardKill{
 		Issue: "LEGION-209", Token: token, PodUID: "pod-209", Report: report,
 	}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("apply the kill: %v", err)
@@ -94,7 +88,7 @@ func TestAKernelKillTellsItsRoleTheKernelStoppedItsProcess(t *testing.T) {
 	report.Cause = shimwire.MemoryKillCauseKernel
 	report.Executable = "x`y"
 
-	if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "launcher", "memory-guard-kill:guard-7f3a:3", intake.MemoryGuardKill{
+	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "launcher", "memory-guard-kill:guard-7f3a:3", intake.MemoryGuardKill{
 		Issue: "LEGION-209", Token: token, PodUID: "pod-209", Report: report,
 	}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("apply the kill: %v", err)
@@ -121,7 +115,7 @@ func TestAKernelKillOfARolesOwnProcessTellsItsRoleItsSessionWasStopped(t *testin
 	report.Cause = shimwire.MemoryKillCauseKernelProtected
 	report.Executable = "omp"
 
-	if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "launcher", "memory-guard-kill:guard-7f3a:3", intake.MemoryGuardKill{
+	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "launcher", "memory-guard-kill:guard-7f3a:3", intake.MemoryGuardKill{
 		Issue: "LEGION-209", Token: token, PodUID: "pod-209", Report: report,
 	}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("apply the kill: %v", err)
@@ -164,7 +158,7 @@ func TestAGuardAgentKillTellsItsRoleTheGuardStoppedItsAgent(t *testing.T) {
 	} {
 		id := fmt.Sprintf("memory-guard-kill:%s:%d", tc.report.Guard, tc.report.Sequence)
 		for range 2 {
-			if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "launcher", id, intake.MemoryGuardKill{
+			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "launcher", id, intake.MemoryGuardKill{
 				Issue: "LEGION-209", Token: token, PodUID: "pod-209", Report: tc.report,
 			}, engine, admissionStub{}); err != nil {
 				t.Fatalf("%s: apply the kill: %v", tc.name, err)
@@ -201,7 +195,7 @@ func TestMemoryGuardAKillOfAnIssueTheDaemonDoesNotRecordIsLoggedAndDropped(t *te
 	var logs bytes.Buffer
 	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil)))
 
-	if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "launcher", "memory-guard-kill:guard-7f3a:3", intake.MemoryGuardKill{
+	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "launcher", "memory-guard-kill:guard-7f3a:3", intake.MemoryGuardKill{
 		Issue: "LEGION-404", Token: claim.Token(treeRoleToken(t, "LEGION-404", claim.RoleTester)), PodUID: "pod-404", Report: memoryGuardKillReport(),
 	}, engine, admissionStub{}); err != nil {
 		t.Fatalf("apply the kill: %v", err)
@@ -215,12 +209,10 @@ func TestMemoryGuardAKillOfAnIssueTheDaemonDoesNotRecordIsLoggedAndDropped(t *te
 	}
 }
 
-// applyControllerKill applies one kill of the controller pod's process, credited to token, under
-// the id the daemon applies such a report under.
 func applyControllerKill(t *testing.T, pool *pgxpool.Pool, engine *Engine, token claim.Token, report shimwire.LauncherMemoryKill) {
 	t.Helper()
 	id := fmt.Sprintf("memory-guard-kill:%s:%d", report.Guard, report.Sequence)
-	if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "launcher", id, intake.ControllerMemoryGuardKill{
+	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "launcher", id, intake.ControllerMemoryGuardKill{
 		Token: token, PodUID: "pod-controller", Report: report,
 	}, engine, admissionStub{}); err != nil {
 		t.Fatalf("apply the controller's kill %s: %v", id, err)

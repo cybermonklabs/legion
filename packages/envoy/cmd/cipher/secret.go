@@ -52,7 +52,6 @@ type secretForm struct {
 var secretForms []secretForm
 
 func init() {
-	// Register after variable initialization: the handlers use commands for help.
 	secretForms = []secretForm{
 		{command{"secret list", "agent-secrets secret list [--json]",
 			"List every agent secret, under the environment's cloud credential: its name, owner, tier, type,\nproject, project channels, max grant, default grant, whether it has a value, and its deletion\nonce it is deleted, with the earliest purge beside it on Secrets Manager; --json also prints\neach one's store, secret name, github-owners, requesters, scopes, admin mark, proxy kind, proxy\nnarrowing, whether it carries the project tags' rollback guard and the kinds' rollback guard,\nand its created and last-changed times where the store gives them. Name the store the rows are\nin."}, cmdSecretList},
@@ -118,10 +117,6 @@ func runSecretForms(opts secretstore.WriterOptions, args []string, stdout, stder
 		}
 		return 0
 	}
-	// --profile was a flag of the AWS backend (cybermonklabs/legion#1833) until #4130; the
-	// tool now reads the store credential from the environment, as the cloud's own tools do, so a
-	// form given --profile is a usage error naming, for each store the registry holds, the
-	// variables to use instead, and those that outrank them (profileRefusal).
 	for _, a := range args[1:] {
 		flagName, _, _ := strings.Cut(a, "=")
 		if strings.HasPrefix(flagName, "-") && strings.TrimLeft(flagName, "-") == policy.LegacyTypeTag {
@@ -144,7 +139,6 @@ func runSecretForms(opts secretstore.WriterOptions, args []string, stdout, stder
 			return form.run(opts, args[1:], stdout, stderr)
 		}
 	}
-	// The argument is not printed, as cmdGroup's is not.
 	fmt.Fprintf(stderr, "agent-secrets secret: unknown form (not printed); the forms are %s\n", secretFormNames())
 	return exitUsageError
 }
@@ -435,7 +429,6 @@ func readSecretValue(name, pipeTo string, deadline time.Time, stderr io.Writer) 
 	if err := disableCoreDumps(); err != nil {
 		return "", err
 	}
-	// value is what the arm read, and empty the refusal of a value that is empty once read.
 	var value, empty string
 	if fd, ok := stdinTerminal(secretStdin); ok {
 		prompted := false
@@ -446,9 +439,6 @@ func readSecretValue(name, pipeTo string, deadline time.Time, stderr io.Writer) 
 			}
 			fmt.Fprintf(stderr, "Value for %s: ", name)
 		}, func(reason error) {
-			// Only a create's read has a deadline, and only where it made the secret first (GCP):
-			// the prompt reads on until this entry ends, and the create deletes that empty secret
-			// only then, or at once on a signal that ends the process (pendingCreate.interrupted).
 			var timedOut valueDeadlineNotice
 			if errors.As(reason, &timedOut) {
 				fmt.Fprintf(stderr, "\nThe value deadline passed with an entry under way: no value came within %s of the create, so none is stored. The empty secret %s stays in the store until %s. Then run %s again and type the whole value.\n", valueWindowText(), name, timedOut.ends(), pipeTo)
@@ -457,7 +447,6 @@ func readSecretValue(name, pipeTo string, deadline time.Time, stderr io.Writer) 
 			fmt.Fprintf(stderr, "\nNothing was stored. Press Enter to finish discarding this entry, then run %s again and type the whole value.\n", pipeTo)
 		})
 		if prompted {
-			// Echo is off, so the line ending the person typed never reached the screen.
 			fmt.Fprintln(stderr)
 		}
 		if errors.Is(err, errMoreThanOneLine) {
@@ -490,9 +479,6 @@ func readSecretValue(name, pipeTo string, deadline time.Time, stderr io.Writer) 
 		}
 		value, empty = string(data), "the value is read from standard input, which was empty"
 	}
-	// The prompt reads on through a paste, and through what follows the line, however long that
-	// takes, so a value can come whole only after the deadline: it did not come in time, and a
-	// create stores no value once the broker has stopped holding its secret as waiting for one.
 	if !deadline.IsZero() && !promptClock.Now().Before(deadline) {
 		return "", valueTimedOut(pipeTo)
 	}
@@ -674,7 +660,8 @@ func (s *secretSession) askReread(ctx context.Context, name string) (r Reread, u
 // proof could not be signed (signError), the broker did not accept it (401, a lapsed enrollment
 // the sign-in could not register again among them), or the broker could not check it (503
 // DATABASE_UNAVAILABLE, which it answers before it reads anything). A reread that ran and failed
-// (500, 503 REQUEST_ENDED), a name no secret can carry (400), a spent reread limit (429) and a
+// (500, 503 REQUEST_ENDED), one a broker process behind the committed policy revision could not
+// use (503 POLICY_STALE), a name no secret can carry (400), a spent reread limit (429) and a
 // broker that could not be reached are not: an unsigned call would meet each of them too.
 func proofFailed(err error) bool {
 	var unsigned *signError
@@ -1034,8 +1021,6 @@ func typeTagHolds(s *secretSession, stderr io.Writer, form, name, secretType str
 			form, s.storeName(), name, secretType, s.refusedAs(err))
 		return false
 	}
-	// The type the store holds is the type tag, else the old kind tag a secret from before it may
-	// still carry, as the broker reads it (policy.TypeFromTags).
 	found := policy.TypeFromTags(held.Tags)
 	if found == secretType {
 		return true
@@ -1255,10 +1240,6 @@ func writeIndentedJSON(w io.Writer, v any) error {
 	return enc.Encode(v)
 }
 
-// ---------------------------------------------------------------------------
-// list
-// ---------------------------------------------------------------------------
-
 func cmdSecretList(opts secretstore.WriterOptions, args []string, stdout, stderr io.Writer) int {
 	const form = "secret list"
 	flagArgs, positional := splitArgs(args, secretFlagValues)
@@ -1277,7 +1258,6 @@ func cmdSecretList(opts secretstore.WriterOptions, args []string, stdout, stderr
 	defer s.Close()
 	listings, err := s.backend.List(s.ctx, s.settings.SecretsPrefix, secretstore.ReadOptions{IncludeDeleted: true})
 	if err != nil {
-		// A read of one listed secret names that secret; any other failure is the list's own.
 		var one secretstore.SecretFailure
 		if errors.As(err, &one) {
 			return secretFailIn(stderr, form, s, fmt.Errorf("read %s: %w", one.ID, one.Err))
@@ -1288,8 +1268,6 @@ func cmdSecretList(opts secretstore.WriterOptions, args []string, stdout, stderr
 	for _, l := range listings {
 		views = append(views, viewOf(l, s.settings.SecretsPrefix))
 	}
-	// sort.Slice's less answers a bool: an int-returning comparator would be read by broker-refgen
-	// as an exit code, which every int-returning function in this package is.
 	sort.Slice(views, func(i, j int) bool { return views[i].Name < views[j].Name })
 	for i := range views {
 		views[i].Store = s.storeName()
@@ -1312,27 +1290,17 @@ func cmdSecretList(opts secretstore.WriterOptions, args []string, stdout, stderr
 	if err := tw.Flush(); err != nil {
 		return secretFailIn(stderr, form, s, err)
 	}
-	// The source line and the legend go to stderr, so the table on stdout stays one row per
-	// secret for a script. The source names the one store every row was read from, since a
-	// machine can hold another secrets CLI listing other secrets under the same names.
 	fmt.Fprintf(stderr, "Every row is a secret in %s.\n", s.storeName())
 	for _, v := range views {
 		if len(v.Duplicates) > 0 {
 			fmt.Fprintf(stderr, "%s: name-duplicated (%s); the broker serves none of these items.\n", v.Name, strings.Join(v.Duplicates, ", "))
 		}
 	}
-	// The legend names the store's own recovery window, so it is printed only for a row that has
-	// one (EarliestPurge, which a store sets beside the words for its window: AWS alone today, since
-	// GCP's expire_time is the exact purge moment, with no separate recovery window to explain).
 	if i := slices.IndexFunc(views, func(v secretView) bool { return v.EarliestPurge != nil }); i >= 0 {
 		fmt.Fprintf(stderr, "EARLIEST_PURGE is the deletion plus %s: restore works at least until then; the window the delete chose may be longer.\n", views[i].PurgeWindow)
 	}
 	return 0
 }
-
-// ---------------------------------------------------------------------------
-// show
-// ---------------------------------------------------------------------------
 
 func cmdSecretShow(opts secretstore.WriterOptions, args []string, stdout, stderr io.Writer) int {
 	const form = "secret show"
@@ -1399,18 +1367,12 @@ func cmdSecretShow(opts secretstore.WriterOptions, args []string, stdout, stderr
 	return 0
 }
 
-// ---------------------------------------------------------------------------
-// create
-// ---------------------------------------------------------------------------
-
 func cmdSecretCreate(opts secretstore.WriterOptions, args []string, stdout, stderr io.Writer) int {
 	const form = "secret create"
 	flagArgs, positional := splitArgs(args, secretFlagValues)
 	flags := secretFlags(form, stderr)
 	owner := flags.String("owner", "", "me (the email of the person your AWS or Google sign-in names), shared, a person's email, or group: and a Google group's lowercase email")
 	tier := flags.String("tier", "", "agent (its owner's agents use it without asking) or human (a person approves each use)")
-	// f is every tag flag's value, each registered straight into its field, so the tags the create
-	// writes and the command line it prints read the flags themselves (tagFlagTable).
 	var f tagFlags
 	flags.StringVar(&f.Type, "type", "", strings.Join(policy.Types, ", ")+" or none (the default)")
 	flags.StringVar(&f.GitHubOwners, "github-owners", "", `the GitHub accounts a github-app or github-app-kms secret mints for, or a github-installations secret hands stored tokens over for, separated by spaces ("<login> <login>")`)
@@ -1494,24 +1456,14 @@ func cmdSecretCreate(opts secretstore.WriterOptions, args []string, stdout, stde
 		return secretFailIn(stderr, form, s, err)
 	}
 	tags[policy.TagOwner], tags[policy.TagTier] = ownerValue, *tier
-	// A project tag and a proxy tag each bring their rollback guard into the requesters tag,
-	// after the list named, as a type brings its own guard (optionalTags).
 	guardRequesters(tags)
-	// The cross-tag rules weigh the owner tag, which me resolves to only once the sign-in is
-	// read, so they are checked here rather than beside the flags — still before the value is
-	// read and before anything is written. The owner and tier go into the map above, so the
-	// tags the check weighs are the tags this create sends and the broker then reads.
 	if err := checkTagsFor(tags); err != nil {
 		return secretFailIn(stderr, form, s, err)
 	}
-	// The store's own limit on a tag value, which on AWS is shorter and narrower than the tag
-	// rules' (checkTagValues), checked over every tag the create sends.
 	if err := checkTagValues(s.backend, tags); err != nil {
 		return secretFailIn(stderr, form, s, err)
 	}
 	command := createCommand(name, *owner, *tier, f)
-	// Install cleanup before the first store call: a signal can arrive after the store has
-	// created the empty secret but before its answer reaches the form.
 	pending := &pendingCreate{s: s, form: form, name: name, secretType: policy.TypeFromTags(tags), owner: ownerValue, tier: *tier, stdout: stdout, stderr: stderr, created: s.backend.PrepareCreate(s.id(slug), tags)}
 	return runCreate(pending, func(deadline time.Time) (string, error) {
 		value, err := readSecretValue(name, shellword.Command(s.backend.RerunPrefix(), command...), deadline, stderr)
@@ -1521,10 +1473,6 @@ func cmdSecretCreate(opts secretstore.WriterOptions, args []string, stdout, stde
 		return value, err
 	})
 }
-
-// ---------------------------------------------------------------------------
-// set
-// ---------------------------------------------------------------------------
 
 func cmdSecretSet(opts secretstore.WriterOptions, args []string, stdout, stderr io.Writer) int {
 	const form = "secret set"
@@ -1542,12 +1490,6 @@ func cmdSecretSet(opts secretstore.WriterOptions, args []string, stdout, stderr 
 		return secretFail(stderr, form, err)
 	}
 	defer s.Close()
-	// The value is checked under the type the secret carries, as the broker's minter for that
-	// type will read it; a type tag naming no type the broker mints is refused before the value
-	// is read, since the broker serves no value under it, and so is a type secret's value where
-	// the broker does not say it reads the type tag (requireTypeTag). Whoever stores a value may
-	// therefore read that secret's tags, and a store that refuses the read says which permission
-	// it needs (tagReadRefusal).
 	held, err := s.backend.CurrentTags(s.ctx, s.id(slug))
 	if err != nil {
 		return secretFailIn(stderr, form, s, s.tagReadRefusal(name, err))
@@ -1568,10 +1510,6 @@ func cmdSecretSet(opts secretstore.WriterOptions, args []string, stdout, stderr 
 	}
 	if err := s.backend.Set(s.ctx, s.id(slug), value); err != nil {
 		if secretstore.Landed(err) {
-			// The new value was written, and the store then found another write between this
-			// write's read and the write, which it may have undone (secretstore.TagsLanded;
-			// 1Password through op): the broker is asked to reread the value that stands, and the
-			// form exits 1.
 			fmt.Fprintf(stderr, "agent-secrets %s: the new value of %s stands in %s, but %v\n", form, name, s.storeName(), s.refusedAs(err))
 			rereadValue(s, stdout, stderr, form, name, secretType)
 			return 1
@@ -1582,10 +1520,6 @@ func cmdSecretSet(opts secretstore.WriterOptions, args []string, stdout, stderr 
 	noteEdgeSpaces(stderr, form, name, value)
 	return rereadValue(s, stdout, stderr, form, name, secretType)
 }
-
-// ---------------------------------------------------------------------------
-// delete, restore
-// ---------------------------------------------------------------------------
 
 // cmdSecretDelete schedules a secret's deletion with its store's recovery window (30 days on AWS,
 // as RecoveryWindowInDays, and on GCP, as expire_time), never forcing it, so restore can bring the

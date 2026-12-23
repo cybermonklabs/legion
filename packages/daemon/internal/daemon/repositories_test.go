@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/githubrate"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -41,13 +42,14 @@ import (
 // and failing an error for the reads it names. delay is how long each read takes, as a GitHub
 // that answers slowly; reads wait it out side by side. It answers a name for itself, as GitHub
 // answers a name it redirects nowhere, so InstalledUnder answers as InstalledOn does and is asked
-// as it is.
+// as it is. kinds is the caller kind of each read's context (githubrate.CallerOf), in order.
 type installations struct {
 	mu      sync.Mutex
 	missing map[string]bool
 	fail    error
 	failing map[string]error
 	asked   []string
+	kinds   []string
 	delay   time.Duration
 }
 
@@ -63,6 +65,7 @@ func (i *installations) InstalledOn(ctx context.Context, role appauth.AppRole, r
 	defer i.mu.Unlock()
 	key := string(role) + " " + repo.String()
 	i.asked = append(i.asked, key)
+	i.kinds = append(i.kinds, githubrate.CallerOf(ctx))
 	if i.fail != nil {
 		return false, i.fail
 	}
@@ -476,7 +479,7 @@ func newWebhookDispatch(t *testing.T, route bool, installed map[string]bool) *we
 
 // serve is the rig option that has the runtime read Dispatch from d, through the real client.
 func (d *webhookDispatch) serve(w *workflowRuntime) {
-	w.dispatch = dispatch.New(d.url, dispatch.BearerTransport("dispatch-test-token", nil))
+	w.dispatch = dispatch.New(d.url, api.DaemonAPIVersion(), dispatch.BearerTransport("dispatch-test-token", nil))
 }
 
 // install has the check answer that Dispatch's GitHub App is installed on repo.
@@ -1174,8 +1177,8 @@ func TestAReleaseWaitIsHeldOnlyWhileItsRepositoryIsUnread(t *testing.T) {
 // had taken its set, or committed, and no pass ever read it or told its architect.
 //
 // The call is held at recoveringMu by holding it here, as the pass's own lock is held while it
-// takes its set. The pause only lets the call reach that lock: with the entries read under it,
-// there is nothing the call does before it, so the answer does not depend on the pause.
+// takes its set, and the test goes on once a dump of the call's goroutine shows it waiting there:
+// with the entries read under it, there is nothing the call does before it.
 func TestAReleaseWaitInFlightAcrossAnAnswerIsRefusedRatherThanStranded(t *testing.T) {
 	t.Parallel()
 	const repo, tree, filed, inFlight = "zeta/tools", "LEGION-1", "LEGION-2", "LEGION-3"
@@ -1187,8 +1190,16 @@ func TestAReleaseWaitInFlightAcrossAnAnswerIsRefusedRatherThanStranded(t *testin
 
 	w.recoveringMu.Lock()
 	answered := make(chan bool, 1)
-	go func() { answered <- w.awaitRecovery(repo, tree, inFlight, tree) }()
-	time.Sleep(100 * time.Millisecond)
+	calling := make(chan string, 1)
+	go func() {
+		calling <- goroutineHeader()
+		answered <- w.awaitRecovery(repo, tree, inFlight, tree)
+	}()
+	header := testwait.Receive(t, "the in-flight release wait's goroutine to start", calling)
+	testwait.Eventually(t, "the in-flight release wait waiting for recoveringMu", func() bool {
+		status, frames, found := goroutineDump(header)
+		return found && strings.HasPrefix(status, "sync.Mutex.Lock") && strings.Contains(frames, awaitRecoveryFrame)
+	})
 	// While the call waits: a preparation records zeta/tools on GitHub's answer and moves it to
 	// the repositories to recover (readAnswered, which takes this lock, so it is written here),
 	// and the recovery's pass takes its set and its waits under the same lock
@@ -1198,7 +1209,7 @@ func TestAReleaseWaitInFlightAcrossAnAnswerIsRefusedRatherThanStranded(t *testin
 	w.recovering = map[string]bool{repo: true}
 	taken := maps.Clone(w.releaseWaits[repo])
 	w.recoveringMu.Unlock()
-	held := <-answered
+	held := testwait.Receive(t, "the in-flight release wait's answer", answered)
 
 	if _, told := taken[filed]; !told {
 		t.Fatalf("the pass took the waits %v, want %s, filed before the answer, among them to tell", taken, filed)
@@ -1211,6 +1222,8 @@ func TestAReleaseWaitInFlightAcrossAnAnswerIsRefusedRatherThanStranded(t *testin
 			inFlight, held, stranded, taken)
 	}
 }
+
+var awaitRecoveryFrame = frameOf((*workflowRuntime).awaitRecovery)
 
 // An issue the workflow does not record, such as an operator's claim, works the repository Dispatch
 // resolves it to (resolved_repo: its own, its nearest ancestor's, or the project's default), read

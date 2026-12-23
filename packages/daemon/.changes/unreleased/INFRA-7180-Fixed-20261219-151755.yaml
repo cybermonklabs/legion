@@ -1,0 +1,22 @@
+kind: Fixed
+body: |-
+  An architect's `register_plan` takes a plan for an issue the daemon records in another tree when
+  Dispatch's parent chain of the issue reaches the architect's tree and that tree's
+  `release_children` would adopt the issue into a run that starts at a first step (contract entry
+  20261219151642, plan-before-adoption). Such an issue is a member of a parked tree that a person
+  moved under the architect's tree, a member of a closed tree that never started a phase, or a
+  queued root that never ran. Before, the route refused the plan `403 ISSUE_OUTSIDE_TREE` until the
+  release, and the release could start the issue's first step at once on a plan of the tree it
+  left. The plan now waits at generation 0, and the first step of the run the release starts takes
+  it. The route decides as the release does: a member whose merge history shows its merge, whose
+  release starts a next change, a closed one, whose release waits for its merge read, and a member
+  of a live tree are still refused `403 ISSUE_OUTSIDE_TREE`, and a member Dispatch shows done is
+  refused `409 ISSUE_ALREADY_RELEASED`. The same holds for a child of the architect's own tree
+  parked at done, as an adoption leaves each record it moves beneath a released member and a
+  person's backlog leaves a child: where its next todo, from `release_children` or `rerun_child`,
+  runs it again at a first step, its plan waits at generation 0 and that step runs it, where
+  `register_plan` answered `409 PLAN_REFUSED` ("started its work before Legion took plans") or
+  `409 TASK_DONE`.
+time: 2026-12-19T15:17:55Z
+custom:
+  Issue: INFRA-7180

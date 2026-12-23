@@ -12,13 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// retireDuring retires artifactID through docs.RetireDocument in a transaction that holds the
-// document owner's lock the retirement takes (lockArtifactOwner) until write, started on a
-// goroutine of its own, waits on that lock, and then commits it: write's reads before the lock
-// find the document standing, and every read after it finds it retired. It answers write's
-// response.
 func retireDuring(t *testing.T, database *store.Store, artifactID string, write func() *httptest.ResponseRecorder) *httptest.ResponseRecorder {
 	t.Helper()
 	ctx := context.Background()
@@ -38,11 +34,7 @@ func retireDuring(t *testing.T, database *store.Store, artifactID string, write 
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the retirement: %v", err)
 	}
-	select {
-	case <-request.done:
-	case <-time.After(30 * time.Second):
-		t.Fatalf("the write never answered once the retirement committed")
-	}
+	testwait.Receive(t, "the write to answer once the retirement committed", request.done)
 	return request.response
 }
 

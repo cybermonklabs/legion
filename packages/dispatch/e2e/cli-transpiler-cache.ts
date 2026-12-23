@@ -16,15 +16,14 @@
  *  hands Playwright the function below that removes the directory and the variable when the run
  *  ends. Where the variable is unset - a run of the stubbed layer alone, or a caller outside the
  *  runner - the command gets no cache path, and Bun keeps the cache under the row's HOME, its
- *  default. `e2e/__tests__/cli-transpiler-cache.test.ts` starts a command twice through one such
- *  directory. */
+ *  default. */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 /** The variable the run's cache directory is published in. `cliTranspilerCacheEnv` hands its value
  *  to the command as Bun's own variable, and nothing else of the run reads it. */
-export const cliTranspilerCacheVariable = "DISPATCH_E2E_CLI_TRANSPILER_CACHE";
+const cliTranspilerCacheVariable = "DISPATCH_E2E_CLI_TRANSPILER_CACHE";
 
 /** Makes a fresh directory for this run's cache and publishes it in this process's environment,
  *  and answers the function that takes the variable out again and removes the directory. */

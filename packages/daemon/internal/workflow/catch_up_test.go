@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // An admitted root's architect is launched with the start admission queues, which carries its
@@ -42,10 +43,6 @@ func TestARootArchitectIsToldItsTreeAtEachLaunchsReady(t *testing.T) {
 			pool := migratedPool(t)
 			seedAdmittedTree(t, pool, 1)
 			engine := testEngine(tc.policy, nil)
-			// The reason is worded for a relaunch mid-tree as much as for the first launch: an
-			// architect told to start over would edit its spec, and a new version closes its gate.
-			// Nothing has registered the tree's gate, so the one step it must hold open is
-			// unregistered; a deployment on `off` gates that step for no person.
 			gates := "spec(gated=true,unregistered=true)"
 			if tc.policy == config.DesignGateOff {
 				gates = "spec(gated=false,unregistered=true)"
@@ -60,7 +57,6 @@ func TestARootArchitectIsToldItsTreeAtEachLaunchsReady(t *testing.T) {
 				t.Fatalf("after the root architect's first ready, catch-ups %v; want %v", got, want)
 			}
 
-			// The first launch dies before its catch-up is delivered; the relaunch's replaces it.
 			first := catchUpRows(t, pool)
 			claimReady(t, pool, engine, "LEGION-1", claim.RoleArchitect, 2)
 			if got, want := catchUps(t, pool), []string{told(1, 2)}; fmt.Sprint(got) != fmt.Sprint(want) || fmt.Sprint(catchUpRows(t, pool)) == fmt.Sprint(first) {
@@ -72,7 +68,6 @@ func TestARootArchitectIsToldItsTreeAtEachLaunchsReady(t *testing.T) {
 				t.Fatalf("after the boot's replay of that ready, catch-ups %v; want still the one", got)
 			}
 
-			// That catch-up is delivered, and the tree is re-admitted.
 			if _, err := pool.Exec(t.Context(), "delete from outbox"); err != nil {
 				t.Fatalf("deliver the queued notices: %v", err)
 			}
@@ -110,8 +105,6 @@ func TestACatchUpMarksAHandedOverRootInEveryPhase(t *testing.T) {
 				if _, err := pool.Exec(t.Context(), "delete from outbox"); err != nil {
 					t.Fatal(err)
 				}
-				// The root closed and reopened: its re-admission's clear of the whole tree raises the
-				// tree's run with its generation (record.Postgres.ClearTreeGeneration).
 				root.Generation = 3
 				seedAt(t, pool, root, at)
 				if _, err := pool.Exec(t.Context(), `update issues set tree_generation = generation where key = $1`, root.Key); err != nil {
@@ -158,8 +151,6 @@ func TestARelaunchedArchitectsCatchUpNamesTheDecisionsKeptForIt(t *testing.T) {
 	if got := lastCatchUp(t, pool); got.Decided != want || len(catchUps(t, pool)) != 1 {
 		t.Fatalf("after a relaunch dropped that catch-up undelivered, catch-ups %v naming %q; want one naming %q", catchUps(t, pool), got.Decided, want)
 	}
-	// The delivery of a catch-up forgets exactly what it named and its row claims, and nothing else
-	// does.
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		var row int64
 		if err := tx.QueryRow(ctx, "select id from outbox where kind = 'notice' and payload->>'kind' = 'catch-up' order by id desc limit 1").Scan(&row); err != nil {
@@ -347,8 +338,6 @@ func TestACatchUpStatesARegisteredVerificationDocumentAsAGatedStep(t *testing.T)
 // the child and the issues under it, with no gate.
 func TestOnlyALiveTreesArchitectsAreToldTheirIssues(t *testing.T) {
 	t.Parallel()
-	// A lingering root set back to todo still lingers until admission takes it again: only its
-	// linger, not its status, says the tree has left the workflow.
 	lingering := func(root *record.Issue) {
 		until := time.Date(2026, 9, 24, 0, 0, 0, 0, time.UTC)
 		root.Phase, root.Status, root.LingerUntil = phase.Done, "todo", &until
@@ -379,8 +368,6 @@ func TestOnlyALiveTreesArchitectsAreToldTheirIssues(t *testing.T) {
 	}
 }
 
-// seedAdmittedTree records a root as admission leaves it, in_progress at generation, with one
-// child, and returns the root.
 func seedAdmittedTree(t *testing.T, pool *pgxpool.Pool, generation uint64) record.Issue {
 	t.Helper()
 	root := record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION", Title: "Root", Phase: phase.Admitted,
@@ -392,23 +379,18 @@ func seedAdmittedTree(t *testing.T, pool *pgxpool.Pool, generation uint64) recor
 	return root
 }
 
-// claimReady applies the supervision observation the workflow runtime sends when a claim is ready
-// (workflowRuntime.applyTerminal), under the event id it uses: one per launch of the claim.
 func claimReady(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue string, role claim.Role, launch int) {
 	t.Helper()
 	token, err := claim.NewToken("legion", issue, role)
 	if err != nil {
 		t.Fatalf("claim token: %v", err)
 	}
-	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "supervise", fmt.Sprintf("supervise:%s:%d:ready", token, launch),
+	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", fmt.Sprintf("supervise:%s:%d:ready", token, launch),
 		intake.ClaimReady{Issue: issue, Role: role, Launch: uint64(launch)}, engine, admissionStub{}); err != nil {
 		t.Fatalf("apply the ready of %s: %v", token, err)
 	}
 }
 
-// catchUps is every catch-up notice the outbox holds, in order: the generation it names, the
-// launch it was written for, the design-gate steps it states, the tree's issue keys it lists, and
-// its reason.
 func catchUps(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()
 	got := []string{}
@@ -430,7 +412,6 @@ func catchUps(t *testing.T, pool *pgxpool.Pool) []string {
 	return got
 }
 
-// catchUpRows is the outbox row id of every catch-up notice the outbox holds, in order.
 func catchUpRows(t *testing.T, pool *pgxpool.Pool) []int64 {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), "select id from outbox where kind = 'notice' and payload->>'kind' = 'catch-up' order by id")
@@ -482,19 +463,18 @@ func TestAPacedReadysCatchUpIsWrittenHeldForTheWakePacing(t *testing.T) {
 					}
 				}
 			}
-			engine := New(record.NewStore(), cfg, nil)
+			engine := New(record.NewStore(), cfg, nil, testCore)
 			token, err := claim.NewToken("legion", "LEGION-1", claim.RoleArchitect)
 			if err != nil {
 				t.Fatalf("claim token: %v", err)
 			}
-			if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "outbox", fmt.Sprintf("start-running:%s:1", token),
+			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "outbox", fmt.Sprintf("start-running:%s:1", token),
 				intake.ClaimReady{Issue: "LEGION-1", Role: claim.RoleArchitect, Launch: 1, Paced: tc.paced}, engine, admissionStub{}); err != nil {
 				t.Fatalf("apply the ready: %v", err)
 			}
 
 			var due time.Time
 			var id int64
-			// A catch-up no pacing holds carries no paced_at at all (omitzero).
 			var marked *time.Time
 			if err := pool.QueryRow(t.Context(), `select id, next_at, (payload->>'paced_at')::timestamptz from outbox
 				where kind = 'notice' and payload->>'kind' = 'catch-up'`).Scan(&id, &due, &marked); err != nil {
@@ -588,7 +568,7 @@ func TestAReadyTesterHoldingAnEndedLooksTaskIsSentItsPhaseTask(t *testing.T) {
 	}
 
 	engine := testEngine(config.DesignGateRootIssues, nil)
-	if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:tester:2:ready",
+	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:tester:2:ready",
 		intake.ClaimReady{Issue: issue.Key, Role: claim.RoleTester, Launch: 2}, engine, admissionStub{}); err != nil {
 		t.Fatalf("apply the ready: %v", err)
 	}

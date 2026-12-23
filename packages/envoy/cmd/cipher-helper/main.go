@@ -1,7 +1,5 @@
 //go:build linux
 
-// packages/envoy/cmd/cipher-helper/main.go
-
 // Command agent-secrets-helper is the machine side of agent secrets: a per-user
 // daemon (the systemd user unit `agent-secrets-helper install` writes) that keeps this machine's login
 // (AGENT_SECRETS_MACHINE_FILE) and refreshes it at least daily, pins each registered agent session on this
@@ -40,47 +38,18 @@ import (
 )
 
 type config struct {
-	// URL is AGENT_SECRETS_URL without its trailing slashes, as a cipheraddr.Address: the
-	// helper's log lines and errors name it only as a message may print it.
-	URL          cipheraddr.Address
-	Socket       string
-	OperatorFile string
-	MachineFile  string
-	StatePath    string
-	// KeyDir is where this user's session identity lives (AGENT_SECRETS_KEY_DIR): the key and
-	// enrollment of a session on this box, which end with the box.
-	KeyDir string
-	// SignIns is where `agent-secrets login` keeps this user's sign-ins
-	// (cipherclient.SignIns: AGENT_SECRETS_SIGNIN_DIR, else the XDG state directory, which a
-	// reboot keeps and a key directory does not). The helper reads that one store and no other
-	// user's: it runs as its own user, and the records are that user's own, 0600 in a 0700
-	// directory.
-	SignIns cipherclient.SignInStore
-	// Identity is this machine's own identity at the broker's token exchange
-	// (AGENT_SECRETS_MACHINE_IDENTITY and the variables it needs), or nil where this machine
-	// proves none and is logged in by a person as before. With one, the helper's launcher
-	// credential is the one that exchange mints, and nobody approves this machine at all.
-	Identity cipherclient.Source
-	// SignIn is the device-flow client a person signed in with (AGENT_SECRETS_SIGNIN_*), which
-	// mints their next identity token from the refresh token their record holds, or nil where
-	// the deployment names none. Without it, and without Identity, no sign-in on this box can
-	// be traded and every session enrols under this machine's own credential.
-	SignIn *cipherclient.DeviceFlow
-	// Person is AGENT_SECRETS_PERSON in the helper's own environment, which picks one of
-	// several sign-ins of this user; empty where it says nothing.
-	Person string
-	// Session is the session name this machine's own trades write under: the helper acts as no
-	// session of its own, so it is AGENT_SECRETS_SESSION's, empty where the deployment's entry
-	// fixes one (cipherclient.TradeSession).
-	Session string
-	// IdentityKeyFile is where a machine that proves an identity of its own keeps the key its
-	// launcher credential is bound to (helper.LoadOrMakeIdentityKey), beside the machine login
-	// a machine that proves none keeps: ~/.config/agent-secrets/identity-key.pem.
+	URL             cipheraddr.Address
+	Socket          string
+	OperatorFile    string
+	MachineFile     string
+	StatePath       string
+	KeyDir          string
+	SignIns         cipherclient.SignInStore
+	Identity        cipherclient.Source
+	SignIn          *cipherclient.DeviceFlow
+	Person          string
+	Session         string
 	IdentityKeyFile string
-	// LegacyStatePath is the runtime-directory path the records used to live at — beside THIS
-	// helper's socket, so a helper installed with a socket of its own migrates its own file —
-	// moved to StatePath at the first start that finds one (helper.MigrateStateFile). Empty
-	// once the caller named a state file of its own.
 	LegacyStatePath string
 }
 
@@ -106,8 +75,6 @@ func loadConfig(getenv func(string) string) (config, error) {
 		return config{}, err
 	}
 	cfg.SignIn = signIn
-	// AGENT_SECRETS_URL is checked by serve, not here: `sessions` needs only the socket, and
-	// the installer's restart guard runs it without the unit's environment.
 	if cfg.Socket == "" {
 		cfg.Socket = helper.DefaultSocket(getenv)
 	}
@@ -117,23 +84,10 @@ func loadConfig(getenv func(string) string) (config, error) {
 	if cfg.MachineFile == "" {
 		cfg.MachineFile = filepath.Join(home, ".config", "agent-secrets", "machine.json")
 	}
-	// Beside the machine login, under the one directory a person's own machine credentials
-	// already live in, and never in the key directory, which a reboot empties and which a box
-	// is given a copy of.
 	cfg.IdentityKeyFile = filepath.Join(home, ".config", "agent-secrets", "identity-key.pem")
 	if cfg.KeyDir == "" {
-		// The default `agent-secrets` itself reads (its keyDir()): the directory the helper's
-		// own socket lives in, so both find one place with neither variable set.
 		cfg.KeyDir = filepath.Dir(helper.DefaultSocket(getenv))
 	}
-	// The records hold a named session's signing key, so they must survive a reboot and they
-	// must be this helper's alone (dispatch://INFRA-1167). Both follow from the files this
-	// helper is configured with rather than from the defaults: durable beside its own machine
-	// login, which no second helper may hold at once (claimMachineFile), rather than in the
-	// runtime directory the socket is in, which is tmpfs; and migrated from beside its own
-	// socket, which is where a helper installed with a socket of its own left them.
-	// AGENT_SECRETS_STATE_FILE names the file outright, for a test, a dev stack or a second
-	// helper, and then nothing is migrated into it.
 	cfg.StatePath = getenv("AGENT_SECRETS_STATE_FILE")
 	if cfg.StatePath == "" {
 		cfg.StatePath = helper.StatePath(cfg.MachineFile)
@@ -237,19 +191,6 @@ func main() {
 	}
 }
 
-// serve runs the daemon: it always listens and serves, whether or not a machine credential has
-// ever been installed. It refuses to start while another helper holds or answers on its socket
-// (claimSocket) or holds its machine file (claimMachineFile). It then resumes the machine login
-// kept at MachineFile, if there is one, refreshing it before it installs it and then at least
-// daily (Broker.Start); a machine file that is there but does not parse stops it, naming the
-// file by its setting, never its path. There is no startup gate on OperatorFile: a login is a
-// separate ceremony (`agent-secrets machine login`) run against the already-listening socket,
-// and a missing or empty OperatorFile only surfaces later, informatively, the first time Login
-// actually needs it for its login_hint. SIGINT or SIGTERM stops it, from systemd or from
-// anything else that signals it, and it exits 0, as a requested stop does, after a WARN line
-// naming the signal, how many sessions it had registered and whether it held a launcher
-// credential: the journal says why it stopped even when the unit's own log says only that it
-// ended.
 func serve(cfg config) error {
 	if strings.TrimSpace(cfg.URL.Raw()) == "" {
 		return errors.New("AGENT_SECRETS_URL is required (the secrets broker, e.g. https://secrets.internal.example)")
@@ -263,15 +204,10 @@ func serve(cfg config) error {
 	if err != nil {
 		return err
 	}
-	// The registry logs through the helper's own logger too: a key it could not record is the
-	// one thing Save cannot report by returning (helper.Registry.Log).
 	registry := helper.NewRegistry(cfg.StatePath)
 	registry.Log = log
 	srv := &helper.Server{
 		Registry: registry,
-		// The two waits the broker's lease bound counts this renewer by, read from the one
-		// package that holds them (internal/cipher/leasetime): the whole-call timeout a
-		// renewal an outage black-holes costs, and the floor under the renew cadence.
 		Broker: &helper.Broker{URL: cfg.URL, OperatorFile: cfg.OperatorFile, MachineFile: cfg.MachineFile,
 			Identity: identity, SignIns: signInAuthority(cfg, log), SignInBoxesFile: helper.SignInBoxesPath(cfg.StatePath),
 			FirstOnMachine: identityKeyMade,
@@ -283,9 +219,6 @@ func serve(cfg config) error {
 	}
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
-	// The socket and then the machine file are claimed, and held until the process exits, before
-	// the kept login is resumed, so a second helper, on this socket or any other, never spends the
-	// refresh token the running one holds.
 	if err := os.MkdirAll(filepath.Dir(cfg.Socket), 0o700); err != nil {
 		return err
 	}
@@ -323,26 +256,13 @@ func serve(cfg config) error {
 	}()
 	migrateRecords(cfg, log)
 	srv.Recover(ctx)
-	// Sessions parked when their process went away are revoked once DormantGrace passes without
-	// them coming back. A minute's tick: the grace is minutes, and nothing waits on it.
 	go srv.SweepLoop(ctx, time.Minute)
-	// The version says which release a restart came up on. The credential's state is logged where
-	// it changes (the Broker's resume, machine-login, refresh, expiry-warning and drop lines). The
-	// broker's URL is an Address, which logs without a credential it may carry.
 	log.Info("agent-secrets-helper listening", "socket", cfg.Socket, "broker", cfg.URL, "version", buildversion.String())
 	return srv.Serve(ctx, ln)
 }
 
-// legacyRecordsNamed is how a message names the records file at its old path, beside the
-// helper's socket: by where it was, never by its path, since it holds named sessions' signing
-// keys as the durable one does (helper.RecordsNamed).
 const legacyRecordsNamed = "the session records beside the socket AGENT_SECRETS_HELPER_SOCK names, where they used to live"
 
-// migrateRecords moves the session records from their old runtime-directory path to their
-// durable one (helper.MigrateStateFile), before Recover reads them: a helper upgraded in place
-// finds its records at the old path and keeps the sessions they name. A failure costs those
-// sessions their continuity, never this start, so it is logged and nothing else, naming both
-// files by their settings and the failure by its operation and reason (redact.File).
 func migrateRecords(cfg config, log *slog.Logger) {
 	if err := helper.MigrateStateFile(cfg.LegacyStatePath, cfg.StatePath); err != nil {
 		log.Warn("could not move the session records to their durable path; the sessions they name enrol afresh",
@@ -350,18 +270,6 @@ func migrateRecords(cfg config, log *slog.Logger) {
 	}
 }
 
-// identityClient is the token client for the identity this machine proves, or nil where it
-// proves none. The key is this machine's own and only its public half ever reaches the broker:
-// it is the key every launcher proof the helper signs is signed with, and it is the key the
-// broker names this machine's one launcher credential by (the google identity provider's MachineSubject).
-//
-// It is read back from IdentityKeyFile, and made and kept there at this machine's first trade
-// (helper.LoadOrMakeIdentityKey), so a restart trades the same subject and moves the one
-// credential this machine already holds rather than leaving it and its sessions behind. A
-// reboot empties neither that file nor this machine's credential; what a reboot does end is
-// every session, which is enrolled afresh by the processes that come back. made reports that
-// the key was made at this start: no helper ran here before with it, and since a sign-in needs
-// this machine's identity, none enrolled anything under a sign-in (helper.Broker.FirstOnMachine).
 func identityClient(cfg config, log *slog.Logger) (client *cipherclient.Client, made bool, err error) {
 	if cfg.Identity == nil {
 		return nil, false, nil
@@ -382,17 +290,6 @@ func identityClient(cfg config, log *slog.Logger) (client *cipherclient.Client, 
 	return client, made, err
 }
 
-// signInAuthority is the people signed in on this box as this helper's own user, which the
-// helper asks before every enrolment, or nil where no sign-in here could be traded: a machine
-// that proves no identity of its own has no actor token to present beside a person's, and a
-// deployment that names no sign-in client has nothing to mint a person's next identity token
-// with. Those are the two halves `agent-secrets login` itself requires, so where either is
-// missing there is no sign-in on this box to read and every session enrols under this machine's
-// own credential.
-//
-// The store is this user's own key directory and never another's: a second user on this machine
-// runs a helper of their own, as their own user, reading their own 0700 directory, and nothing
-// here takes a directory or a person from a session.
 func signInAuthority(cfg config, log *slog.Logger) helper.SignIns {
 	if cfg.Identity == nil || cfg.SignIn == nil {
 		return nil
@@ -404,15 +301,6 @@ func signInAuthority(cfg config, log *slog.Logger) helper.SignIns {
 	}
 }
 
-// claimSocket takes the helper's claim on sock: an exclusive flock on sock+".lock" (0600, beside
-// it), which the returned file holds until it is closed or the process exits. Another helper
-// holding it refuses the start, naming the socket. With the claim held, a path at sock that is
-// not a unix socket is refused, naming it and left as it is; a socket a helper still answers on
-// (one started before helpers took the claim) is refused the same way, since unlinking it would
-// leave that helper's sessions on a helper nobody reaches; and a socket that refuses connections
-// (a helper that died) is stale and removed. Any other dial failure (a timeout, a full accept
-// queue) refuses too: only a definite refusal proves nothing listens. serve exits 2 on any of
-// these refusals, before it resumes or refreshes the kept machine login.
 func claimSocket(sock string) (*os.File, error) {
 	lock, err := os.OpenFile(sock+".lock", os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
@@ -432,12 +320,6 @@ func claimSocket(sock string) (*os.File, error) {
 	return lock, nil
 }
 
-// claimMachineFile takes the helper's claim on the machine login at path: an exclusive flock on
-// path+".lock" (0600, beside it, its directory created 0700 if absent), which the returned file
-// holds until it is closed or the process exits. Another helper holding it, whatever its socket,
-// refuses the start, naming the machine file by its setting (helper.MachineFileNamed): the lock's
-// path is the machine file's own with ".lock" after it, so no error here holds either path. serve
-// exits 2 on that refusal, before it resumes or refreshes the kept machine login.
 func claimMachineFile(path string) (*os.File, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("make the directory of %s: %w", helper.MachineFileNamed, redact.File(err))
@@ -456,8 +338,6 @@ func claimMachineFile(path string) (*os.File, error) {
 	return lock, nil
 }
 
-// clearStaleSocket removes sock when it is a unix socket nothing listens on, and refuses anything
-// else there, naming it; nothing there is fine.
 func clearStaleSocket(sock string) error {
 	info, err := os.Lstat(sock)
 	switch {

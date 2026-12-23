@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -11,17 +10,17 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// componentTreeFiles is the fixture model: legion contains daemon (which contains workspace)
-// and envoy (which contains listener and server); github is external.
 func componentTreeFiles() map[string]string {
 	return map[string]string{
 		"legion.md":    "---\ntitle: Legion\n---\nThe swarm.\n",
@@ -34,8 +33,6 @@ func componentTreeFiles() map[string]string {
 	}
 }
 
-// newComponentTreeServer imports the fixture model into project CORE from its one source,
-// legion/arch, and returns the handler.
 func newComponentTreeServer(t *testing.T) (http.Handler, *fakeGitHubApp) {
 	t.Helper()
 	fake := &fakeGitHubApp{
@@ -132,14 +129,12 @@ func TestArchitectureTreeCountsAttachedWork(t *testing.T) {
 	if closed := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+done.Key, map[string]any{"status": "done"}, "alice"); closed.Code != http.StatusOK {
 		t.Fatalf("close issue: status=%d body=%s", closed.Code, closed.Body.String())
 	}
-	// Classified after closing, without reopening.
 	if attached := patchComponents(t, handler, done.Key, map[string]any{"mode": "explicit", "ids": []string{"workspace", "daemon", "daemon"}}); attached.Code != http.StatusOK {
 		t.Fatalf("attach closed issue: status=%d body=%s", attached.Code, attached.Body.String())
 	} else if got := decodeBody[model.Issue](t, attached); got.Status != "done" || !reflect.DeepEqual(got.Components.IDs, []string{"daemon", "workspace"}) || got.Components.InheritedFrom != nil {
 		t.Fatalf("closed issue after attach = %+v", got.Components)
 	}
 
-	// The effective attachment on read: the nearest ancestor's row of either mode.
 	inherited := decodeBody[model.Issue](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+child.Key, nil, "alice"))
 	if inherited.Components.Mode != "explicit" || !reflect.DeepEqual(inherited.Components.IDs, []string{"legion"}) || inherited.Components.InheritedFrom == nil || *inherited.Components.InheritedFrom != root.Key {
 		t.Fatalf("child components = %+v, want legion inherited from %s", inherited.Components, root.Key)
@@ -151,7 +146,7 @@ func TestArchitectureTreeCountsAttachedWork(t *testing.T) {
 	if unattached.Components.Mode != "inherit" || len(unattached.Components.IDs) != 0 || unattached.Components.InheritedFrom != nil {
 		t.Fatalf("unattached components = %+v, want inherit with nothing", unattached.Components)
 	}
-	listed := decodeBody[[]model.IssueSummary](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=CORE", nil, "alice"))
+	listed := decodeBody[[]displaymodel.IssueSummary](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=CORE", nil, "alice"))
 	summaries := map[string]model.IssueComponents{}
 	for _, summary := range listed {
 		summaries[summary.Key] = summary.Components
@@ -173,8 +168,8 @@ func TestArchitectureTreeCountsAttachedWork(t *testing.T) {
 		}
 	}
 	wantCounts := map[string][4]int{
-		"legion":    {1, 4, 0, 2}, // root direct, child inherited, grandchild + done contained
-		"daemon":    {1, 2, 1, 2}, // grandchild direct, done direct (direct beats contained via workspace)
+		"legion":    {1, 4, 0, 2},
+		"daemon":    {1, 2, 1, 2},
 		"workspace": {1, 1, 1, 1},
 		"envoy":     {0, 0, 0, 0},
 		"listener":  {0, 0, 0, 0},
@@ -229,7 +224,6 @@ func TestArchitectureTreeCountsAttachedWork(t *testing.T) {
 		t.Fatalf("not_architectural = %+v", tree.NotArchitectural)
 	}
 
-	// The explicit attachment is an affects edge whose other end is the component node.
 	edges := graphEdges(t, handler, url.Values{"from": {"dispatch://" + grandchild.Key}, "kind": {"affects"}})
 	if len(edges.Edges) != 1 || edges.Edges[0].Kind != "affects" || edges.Edges[0].Node.Kind != "component" || edges.Edges[0].Node.ID != "CORE/daemon" ||
 		edges.Edges[0].Node.Ref != "dispatch://CORE/component/daemon" || edges.Edges[0].Excerpt == nil || edges.Edges[0].Excerpt.Text != "Daemon" {
@@ -240,8 +234,6 @@ func TestArchitectureTreeCountsAttachedWork(t *testing.T) {
 		t.Fatalf("legion backlinks = %+v", backlinks)
 	}
 
-	// Retire workspace by re-import: the closed issue keeps the link as unknown, appears in
-	// retired_links, and its live component still counts it.
 	fake.repos["legion/arch"].commit = shaTwo
 	delete(fake.repos["legion/arch"].files, "workspace.md")
 	syncComponentTree(t, handler, "legion/arch")
@@ -262,12 +254,10 @@ func TestArchitectureTreeCountsAttachedWork(t *testing.T) {
 	if len(tree.Components) != 6 {
 		t.Fatalf("tree lists %d components after retire, want 6", len(tree.Components))
 	}
-	// An edge at a retired component has no other end and is omitted.
 	if edges := graphEdges(t, handler, url.Values{"from": {"dispatch://" + done.Key}, "kind": {"affects"}}); len(edges.Edges) != 1 || edges.Edges[0].Node.ID != "CORE/daemon" {
 		t.Fatalf("affects edges after retire = %+v", edges.Edges)
 	}
 
-	// Back to inheriting: null deletes the row and the closed issue takes it.
 	if reset := patchComponents(t, handler, done.Key, nil); reset.Code != http.StatusOK {
 		t.Fatalf("reset components: status=%d body=%s", reset.Code, reset.Body.String())
 	} else if got := decodeBody[model.Issue](t, reset).Components; got.Mode != "explicit" || !reflect.DeepEqual(got.IDs, []string{"legion"}) || got.InheritedFrom == nil || *got.InheritedFrom != root.Key {
@@ -388,11 +378,9 @@ func TestIssueComponentsInputValidation(t *testing.T) {
 		"bad slug":           {map[string]any{"mode": "explicit", "ids": []string{"Daemon"}}, "not a component id"},
 		"none without why":   {map[string]any{"mode": "none", "reason": "  "}, "components.reason"},
 		"none, no reason":    {map[string]any{"mode": "none"}, "components.reason"},
-		// Go's strings.TrimSpace reads U+0085 as space, which JavaScript's trim does not: the
-		// issue tools hold the reason to Go's rule (goBlankPattern), and this row holds the route.
-		"none, NEL reason": {map[string]any{"mode": "none", "reason": "\u0085"}, "components.reason"},
-		"unknown mode":     {map[string]any{"mode": "maybe"}, "mode must be inherit, explicit, or none"},
-		"not an object":    {"legion", "components must be null or an object"},
+		"none, NEL reason":   {map[string]any{"mode": "none", "reason": "\u0085"}, "components.reason"},
+		"unknown mode":       {map[string]any{"mode": "maybe"}, "mode must be inherit, explicit, or none"},
+		"not an object":      {"legion", "components must be null or an object"},
 	} {
 		response := patchComponents(t, handler, issue.Key, tc.components)
 		body := response.Body.String()
@@ -403,7 +391,6 @@ func TestIssueComponentsInputValidation(t *testing.T) {
 			t.Fatalf("%s: body %s does not name %q", name, body, tc.message)
 		}
 	}
-	// A component from another project's model is unknown here even when its id is taken.
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": "OPS", "title": "Other project", "components": map[string]any{"mode": "explicit", "ids": []string{"daemon"}},
 	}, "alice"); response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "OPS has no component daemon") {
@@ -424,8 +411,6 @@ func TestIssueComponentsInputValidation(t *testing.T) {
 	if accepted := patchComponents(t, handler, issue.Key, map[string]any{"mode": "none", "reason": "process"}); accepted.Code != http.StatusOK {
 		t.Fatalf("none on a closed issue: status=%d body=%s", accepted.Code, accepted.Body.String())
 	}
-	// U+FEFF is content to Go's strings.TrimSpace, though JavaScript's trim drops it, so the route
-	// takes it as a reason, as the issue tools do.
 	if accepted := patchComponents(t, handler, issue.Key, map[string]any{"mode": "none", "reason": "\uFEFF"}); accepted.Code != http.StatusOK {
 		t.Fatalf("none with a U+FEFF reason: status=%d body=%s", accepted.Code, accepted.Body.String())
 	}
@@ -438,6 +423,7 @@ func TestIssueComponentsInputValidation(t *testing.T) {
 // through writeIssueComponents, the other through the earlier writer's statements. One
 // transaction's now() stamps both, so the two issues' rows, created_at and updated_at among them,
 // and their members must read the same, byte for byte, after every edit.
+// If this test fails because it is brittle, delete it.
 func TestAComponentsEditLeavesTheRowsADeleteAndInsertLeft(t *testing.T) {
 	t.Parallel()
 	fake := &fakeGitHubApp{
@@ -452,7 +438,6 @@ func TestAComponentsEditLeavesTheRowsADeleteAndInsertLeft(t *testing.T) {
 	replaced := createComponentIssue(t, handler, "Written by a delete and an insert", nil, nil).Key
 
 	ctx := context.Background()
-	// deleteAndInsert is the writer this one replaced, statement for statement.
 	deleteAndInsert := func(tx pgx.Tx, input componentsInput) error {
 		if _, err := tx.Exec(ctx, `delete from issue_components where issue_key = $1`, replaced); err != nil {
 			return err
@@ -474,7 +459,6 @@ func TestAComponentsEditLeavesTheRowsADeleteAndInsertLeft(t *testing.T) {
 		}
 		return nil
 	}
-	// rows is the issue's attachment row and its members, as text.
 	rows := func(key string) string {
 		var row, members string
 		if err := database.Pool.QueryRow(ctx, `
@@ -532,6 +516,7 @@ func TestAComponentsEditLeavesTheRowsADeleteAndInsertLeft(t *testing.T) {
 // Postgres lets a session set track_functions only where its login is a superuser or holds that
 // right, so the test skips without it, except on GitHub Actions, where it fails
 // (testdb.SkipOutsideCI).
+// If this test fails because it is brittle, delete it.
 func TestAComponentsEditThatKeepsItsRowRecomputesNoSubtree(t *testing.T) {
 	t.Parallel()
 	fake := &fakeGitHubApp{
@@ -552,8 +537,7 @@ func TestAComponentsEditThatKeepsItsRowRecomputesNoSubtree(t *testing.T) {
 	}
 	testcleanup.Add(t, func() { conn.Close(context.Background()) })
 	if _, err := conn.Exec(ctx, `set track_functions = 'pl'`); err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "42501" {
+		if store.ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 			testdb.SkipOutsideCI(t, "the test database's login, %s, may not set track_functions: %v", conn.Config().User, err)
 		}
 		t.Fatalf("count the calls of plpgsql functions: %v", err)
@@ -561,8 +545,6 @@ func TestAComponentsEditThatKeepsItsRowRecomputesNoSubtree(t *testing.T) {
 	for _, edit := range []struct {
 		name  string
 		input componentsInput
-		// calls is how many times the edit runs issue_resolved_recompute, and owner the owner of
-		// the issue below the edited one after it.
 		calls int64
 		owner string
 	}{

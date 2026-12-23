@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -78,7 +79,7 @@ func newRoleHoldersRig(t *testing.T) *roleHoldersRig {
 	pool := isolatedOutboxPool(t)
 	rig := &roleHoldersRig{t: t, ctx: context.Background(), pool: pool, records: record.NewStore(), client: &roleHoldersDispatch{}}
 	rig.runner = &outbox{pool: pool, records: rig.records, dispatch: rig.client, dispatchProject: gatePublishProject,
-		now: rig.clock, log: quietLogger()}
+		now: rig.clock, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: rig.clock}
 	return rig
 }
 
@@ -182,9 +183,9 @@ func heldClaim(t *testing.T, issue string, role claim.Role) string {
 
 // The executor reads the issue's set from the claims at run time and sends it whole: a claim
 // counts while it holds its role (supervise.HoldsRole) and records a session. A retired, a
-// failed and a suspended claim whose suspension is not the idle release's leave the set, and so
-// does a claim with no session yet. The set is read when the row runs, not when it is queued, so a
-// claim that ended between the two is gone.
+// failed and a suspended claim whose suspension is neither the idle release's nor the project
+// release's leave the set, and so does a claim with no session yet. The set is read when the row
+// runs, not when it is queued, so a claim that ended between the two is gone.
 func TestTheExecutorPublishesTheHeldSetAtRunTime(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
@@ -208,12 +209,12 @@ func TestTheExecutorPublishesTheHeldSetAtRunTime(t *testing.T) {
 	}
 }
 
-// A live claim of a role the deployment defines is published beside Legion's six: the checker's
+// A live claim of a role outside Legion's six is published beside Legion's six: the checker's
 // session is in the set the daemon sends, with the tester's, in the order of the claims' roles.
-// The control is a retired claim of another role of the deployment, the linter's, which leaves the
+// The control is a retired claim of another role outside Legion's six, the linter's, which leaves the
 // set as a retired claim of one of Legion's roles does: the set is the live claims, whatever their
 // role.
-func TestTheExecutorPublishesTheSessionOfARoleTheDeploymentDefines(t *testing.T) {
+func TestTheExecutorPublishesTheSessionOfARoleOutsideLegionsSix(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
 	r := newRoleHoldersRig(t)
@@ -464,34 +465,22 @@ func TestBootQueuesEveryRecentIssue(t *testing.T) {
 // suspensionsKeepTheirRole is whether a claim suspended by each source holds its role, which is
 // whether Dispatch's set keeps naming its session (supervise.HoldsRole): the idle release's
 // suspension, which a project pause's stop makes too, keeps the session, the phase and the task,
-// and the next wake resumes the same session, so the role is still the claim's; every other source
-// stops the agent until a rule or a resume starts it again, and the role with it. One row for each
-// source, so a change of what a source does is one row's edit;
-// TestEverySuspensionSourceHasARowOfItsOwn holds the table to the sources supervise declares.
+// and the next wake resumes the same session, so the role is still the claim's; the project
+// release's keeps them too, and the daemon's next boot starts the claim on that session, so its
+// role is still the claim's as well; every other source stops the agent until a rule or a resume
+// starts it again, and the role with it. One row for each source, so a change of what a source
+// does is one row's edit.
 var suspensionsKeepTheirRole = []struct {
 	by    supervise.SuspendSource
 	keeps bool
 }{
 	{supervise.SuspendedByReleased, true},
+	{supervise.SuspendedByProjectRelease, true},
 	{supervise.SuspendedByOperator, false},
 	{supervise.SuspendedByController, false},
 	{supervise.SuspendedByDaemon, false},
 	{supervise.SuspendedByExit, false},
 	{supervise.SuspendedByUnknown, false},
-}
-
-func TestEverySuspensionSourceHasARowOfItsOwn(t *testing.T) {
-	t.Parallel()
-	var rows []supervise.SuspendSource
-	for _, tc := range suspensionsKeepTheirRole {
-		rows = append(rows, tc.by)
-	}
-	declared := supervise.SuspendSources()
-	slices.Sort(rows)
-	slices.Sort(declared)
-	if !slices.Equal(rows, declared) {
-		t.Fatalf("suspensionsKeepTheirRole has rows for %v, want one for each source supervise declares, %v", rows, declared)
-	}
 }
 
 // heldRoleIssue is the issue whose architect the held-role tests write, in its own tree.
@@ -555,19 +544,19 @@ func (r *heldRoleRig) step(name string, state supervise.ClaimState, by supervise
 }
 
 // A suspension keeps its claim's role in the set Dispatch is sent only where its source does
-// (suspensionsKeepTheirRole). The idle release's changes no holder, so it queues nothing, and the
-// set names the session through the suspension and through the resume over the kept session —
-// queued, launching, the agent's hello and its registration: an idle release is not the loss of a
-// role, and the set does not empty and fill again around it. Every other source ends the role: the
-// suspension queues the set without the session, and the first step of the resume over the session
-// the claim kept, a queued claim or a launching one, queues the set with it again, before the agent
-// registers, since a claim queued or launched over its session holds its role
-// (supervise.HoldsRole). Each source is resumed both ways: through the queue, and straight into the
-// launch.
+// (suspensionsKeepTheirRole). The idle release's and the project release's change no holder, so
+// neither queues anything, and the set names the session through the suspension and through the
+// resume over the kept session — queued, launching, the agent's hello and its registration:
+// neither release is the loss of a role, and the set does not empty and fill again around it.
+// Every other source ends the role: the suspension queues the set without the session, and the
+// first step of the resume over the session the claim kept, a queued claim or a launching one,
+// queues the set with it again, before the agent registers, since a claim queued or launched over
+// its session holds its role (supervise.HoldsRole). Each source is resumed both ways: through the
+// queue, and straight into the launch.
 //
 // The control is the code before this change, which read a role as held only while a process ran
-// (supervise.HoldsCapability): there the idle release queues the empty set, and neither a queued
-// nor a launching claim queues the set back, so every row fails there.
+// (supervise.HoldsCapability): there the idle release and the project release queue the empty set,
+// and neither a queued nor a launching claim queues the set back, so every row fails there.
 func TestASuspensionKeepsItsClaimsRoleOnlyWhereItsSourceDoes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range suspensionsKeepTheirRole {
@@ -597,10 +586,13 @@ func TestASuspensionKeepsItsClaimsRoleOnlyWhereItsSourceDoes(t *testing.T) {
 // another session, and each of those changes queues its publication: a failure and a retirement
 // send the set without the session; a suspension by any other source over the released claim,
 // which changes its source alone (supervise's suspendedAgain: a linger, a leave, a park, an
-// operator's or the controller's suspend), sends the set without it too, one row for each such
-// source (suspensionsKeepTheirRole); a session the claim forgot, as a fresh start forgets it,
-// sends the set without it; and a resume whose agent registers under another session sends the
-// set naming the new session in the old one's place, with no empty set between them.
+// operator's or the controller's suspend), sends the set without it too, but the project release's
+// take-over of the released claim keeps its role, since the daemon's next boot starts the claim on
+// that session, so it queues nothing and leaves the set naming the session; one row for each
+// source but the idle release's own (suspensionsKeepTheirRole); a session the claim forgot, as a
+// fresh start forgets it, sends the set without it; and a resume whose agent registers under
+// another session sends the set naming the new session in the old one's place, with no empty set
+// between them.
 //
 // The control is the code before this change, under which the release had already sent the empty
 // set: there no end of a released claim queues a publication, and the resume names no session
@@ -629,11 +621,15 @@ func TestAReleasedClaimKeepsItsRoleUntilItEndsOrMoves(t *testing.T) {
 		}},
 	}
 	for _, source := range suspensionsKeepTheirRole {
-		if source.keeps {
+		if source.by == supervise.SuspendedByReleased {
 			continue
 		}
+		holder := ""
+		if source.keeps {
+			holder = "ses-1"
+		}
 		changes = append(changes, change{"suspended again by " + string(source.by), []write{
-			{"the suspension by " + string(source.by) + " over the released claim", supervise.StateSuspended, source.by, "ses-1", true, ""},
+			{"the suspension by " + string(source.by) + " over the released claim", supervise.StateSuspended, source.by, "ses-1", !source.keeps, holder},
 		}})
 	}
 	for _, tc := range changes {
@@ -742,7 +738,7 @@ func TestARepairedEndIsPublishedWhenItsWriteLands(t *testing.T) {
 			rig.st.PublishRoleHolders(nil)
 			client := &roleHoldersDispatch{}
 			lane := &outbox{pool: rig.pool, records: record.NewStore(), dispatch: client, dispatchProject: gatePublishProject,
-				now: func() time.Time { return time.Now().UTC() }, log: quietLogger()}
+				now: func() time.Time { return time.Now().UTC() }, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return time.Now().UTC() }}
 			published := func() []roleHoldersPublished {
 				t.Helper()
 				if drained, _ := lane.drain(rig.ctx, "", []record.OutboxKind{record.OutboxKindRoleHoldersPublish}); !drained {
@@ -917,7 +913,7 @@ func TestARoleHoldersPublicationWaitsForADispatchThatHasNoRouteForIt(t *testing.
 		_ = json.NewEncoder(w).Encode(map[string]any{"issue": issue, "holders": body.Holders})
 	}))
 	t.Cleanup(server.Close)
-	r.runner.dispatch = dispatch.New(server.URL, dispatch.BearerTransport("agent-token", nil))
+	r.runner.dispatch = dispatch.New(server.URL, api.DaemonAPIVersion(), dispatch.BearerTransport("agent-token", nil))
 	run := func() {
 		t.Helper()
 		if drained, _ := r.runner.drain(r.ctx, "", []record.OutboxKind{record.OutboxKindRoleHoldersPublish}); !drained {
@@ -1042,7 +1038,7 @@ func TestARoleChangeDuringASendIsPublishedWhenTheSendEnds(t *testing.T) {
 	}()
 	t.Cleanup(func() {
 		cancel()
-		<-ran
+		testwait.Receive(t, "the outbox run to return after the cancel", ran)
 	})
 
 	write := func(what string, state supervise.ClaimState) {

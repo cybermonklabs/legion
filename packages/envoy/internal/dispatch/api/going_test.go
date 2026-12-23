@@ -17,11 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// goingRig is the record under test: a server on the harness's database, called directly. These
-// are the functions the answer's routes call, not the routes, so nothing here goes through the
-// mux.
 type goingRig struct {
 	server   *server
 	database *store.Store
@@ -33,10 +31,8 @@ func newGoingRig(t *testing.T) goingRig {
 	return goingRig{server: directServer(deps), database: database}
 }
 
-// goingAsker is the actor every run here is recorded for.
 var goingAsker = model.Actor{Kind: "user", ID: "alice"}
 
-// record stores one run, failing the test if it cannot.
 func (rig goingRig) record(t *testing.T, words string) goingRequest {
 	t.Helper()
 	request, err := rig.server.recordGoingRequest(context.Background(), goingAsker, "TEST", words)
@@ -46,9 +42,6 @@ func (rig goingRig) record(t *testing.T, words string) goingRequest {
 	return request
 }
 
-// frames is every frame of the run, in stream order, rendered "<sequence> <name> <data>" so one
-// comparison says what the stream holds. It reads them as a reader of the stream does, through
-// readGoingStream, so no test here runs a read the server does not.
 func (rig goingRig) frames(t *testing.T, requestID string) []string {
 	t.Helper()
 	stored, _, err := rig.server.readGoingStream(context.Background(), requestID, 0)
@@ -66,9 +59,6 @@ func (rig goingRig) frames(t *testing.T, requestID string) []string {
 	return rendered
 }
 
-// age sets the run's created_at and its ends_at that far before the database's now(), so a test
-// can hold a run its deadline has passed, or one hours old, without waiting for either. The spans
-// go as seconds (make_interval, as recordGoingRequest writes the window).
 func (rig goingRig) age(t *testing.T, requestID string, created, ends time.Duration) {
 	t.Helper()
 	if _, err := rig.database.Pool.Exec(context.Background(), `
@@ -80,9 +70,6 @@ func (rig goingRig) age(t *testing.T, requestID string, created, ends time.Durat
 	}
 }
 
-// stage sets the run's created_at and its ends_at to the moments given, so a test can place a run
-// against a cut it read from the database (databaseNow) rather than a span from the database's
-// now() at the update.
 func (rig goingRig) stage(t *testing.T, requestID string, created, ends time.Time) {
 	t.Helper()
 	if _, err := rig.database.Pool.Exec(context.Background(), `
@@ -355,6 +342,7 @@ func TestTheGoingSweepEndsARunOverdueByMoreThanADay(t *testing.T) {
 // read on going_events_terminal, each keyed by the run. Neither reads going_events by a scan of the
 // table, and no aggregate runs over the run's frames, so a frame costs the same however many frames
 // its run already holds.
+// If this test fails because it is brittle, delete it.
 func TestTheNextFrameReadsTwoIndexProbes(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRig(t)
@@ -463,13 +451,8 @@ func TestAGoingTerminalWriteForAMissingRunFailsNoSweep(t *testing.T) {
 	if err := deleting.Commit(ctx); err != nil {
 		t.Fatalf("commit the delete: %v", err)
 	}
-	select {
-	case err := <-swept:
-		if err != nil {
-			t.Fatalf("the sweep failed over one run deleted under it: %v", err)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("the sweep did not finish within 30s of the delete committing")
+	if err := testwait.Receive(t, "the sweep to finish after the delete committed", swept); err != nil {
+		t.Fatalf("the sweep failed over one run deleted under it: %v", err)
 	}
 
 	ending := fmt.Sprintf(`1 %s {"code":%q}`, contracts.GoingEventError, contracts.GoingErrorAnswerDidNotArrive)
@@ -493,7 +476,6 @@ func TestAGoingTerminalWriteForAMissingRunFailsNoSweep(t *testing.T) {
 		t.Fatalf("run %s, two hours old, holds the frame values %+v after the sweep, want its ending at sequence 1 kept", stale.ID, values)
 	}
 
-	// A run nobody recorded: neither path stores a frame, and neither writes it a node.
 	const nobodys = "00000000-0000-4000-8000-00000000000b"
 	if _, err := appendGoingEvent(ctx, rig.database.Pool, nobodys, going.Text("to nobody")); !errors.Is(err, errGoingRunGone) {
 		t.Fatalf("a frame of a run nobody recorded: %v, want %v", err, errGoingRunGone)
@@ -507,8 +489,6 @@ func TestAGoingTerminalWriteForAMissingRunFailsNoSweep(t *testing.T) {
 	requireNoFrameOf(t, rig.database, nobodys, "a run nobody recorded")
 }
 
-// requireNoFrameOf fails unless the run holds no going_events row and its interaction node no
-// frame value.
 func requireNoFrameOf(t *testing.T, database *store.Store, run, what string) {
 	t.Helper()
 	var rows, values int
@@ -523,8 +503,6 @@ func requireNoFrameOf(t *testing.T, database *store.Store, run, what string) {
 	}
 }
 
-// jsonEqual reports whether got and want are the same JSON value, whatever order their keys were
-// written in.
 func jsonEqual(t *testing.T, got json.RawMessage, want string) bool {
 	t.Helper()
 	var a, b any

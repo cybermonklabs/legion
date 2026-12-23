@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -12,19 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The edits route answers what the batch wrote (INFRA-1520 R6): `Applied 1 ops (version 2)` reads
-// the same whether the edit wrote a list or a paragraph of dashes, so the answer carries the
-// markdown of every block the write left that the document did not hold before, and names each
-// block it removed or emptied.
-
-// editReadBack is the part of the edits route's answer these cases read.
 type editReadBack struct {
 	Applied int    `json:"applied"`
 	Changed bool   `json:"changed"`
 	Written string `json:"written"`
 }
 
-// applyEdit sends ops to the document's edits route and answers what it wrote.
 func applyEdit(t *testing.T, handler http.Handler, artifactID string, body map[string]any) editReadBack {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", body, "alice")
@@ -34,7 +28,6 @@ func applyEdit(t *testing.T, handler http.Handler, artifactID string, body map[s
 	return decodeBody[editReadBack](t, response)
 }
 
-// listedBlocks are the document's blocks as GET /blocks lists them, in document order.
 func listedBlocks(t *testing.T, handler http.Handler, artifactID string) []model.ArtifactBlock {
 	t.Helper()
 	return decodeBody[[]model.ArtifactBlock](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/blocks", nil, "alice"))
@@ -82,12 +75,102 @@ func TestDocumentEditReadBackNamesAMovedBlock(t *testing.T) {
 		t.Fatalf("move to the start: changed = false, want a changed document")
 	}
 
-	// The document now reads Bravo, Alpha, Charlie; Charlie moved up past Alpha is one move.
 	afterBravo := applyEdit(t, handler, issue.PrimaryArtifactID, map[string]any{
 		"ops": []map[string]any{{"op": "move", "block": charlie, "after": "block:" + bravo}},
 	})
 	if want := charlie + " paragraph: moved after " + bravo; afterBravo.Written != want {
 		t.Fatalf("move after a block: written = %q, want %q", afterBravo.Written, want)
+	}
+}
+
+// A move into a typed block, and one out of it, names the block the operation moved: where the
+// read-back listed only the document's own blocks, a paragraph moved into a requirement read as
+// removed, and one moved out of it as a new paragraph (INFRA-4345 R13). An insert the requirement
+// cannot hold where its anchor lands is refused 400 INSERT_DOES_NOT_FIT, and the document keeps
+// its version. In a plan, the paragraph after a plan task, moved before the block: anchor of the
+// task's second paragraph, lands in the task under its id, and the read-back names it moved into
+// the task, never removed or emptied, and shows the task holding it (INFRA-4345
+// c-anchor-in-typed-block, from INFRA-6318's repro on production, where it landed before the whole
+// task).
+func TestDocumentEditReadBackNamesABlockMovedIntoOrOutOfATypedBlock(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createInteractionIssue(t, handler, "TEST", "Typed move", "Outside paragraph O.\n\n:::requirement{#r-a}\nInner paragraph A.\n\nInner paragraph B.\n:::\n")
+	var paragraphs []string
+	for _, block := range listedBlocks(t, handler, issue.PrimaryArtifactID) {
+		if block.Type == "paragraph" {
+			paragraphs = append(paragraphs, block.ID)
+		}
+	}
+	if len(paragraphs) != 3 {
+		t.Fatalf("paragraphs = %q, want O, A and B", paragraphs)
+	}
+	outside, inner, last := paragraphs[0], paragraphs[1], paragraphs[2]
+
+	into := applyEdit(t, handler, issue.PrimaryArtifactID, map[string]any{
+		"ops": []map[string]any{{"op": "move", "block": outside, "before": "block:" + last}},
+	})
+	if want := outside + " paragraph: moved into requirement r-a"; !into.Changed || !strings.Contains(into.Written, want) || strings.Contains(into.Written, "removed") {
+		t.Fatalf("move into the requirement: changed = %v, written = %q, want it to hold %q and nothing removed", into.Changed, into.Written, want)
+	}
+
+	out := applyEdit(t, handler, issue.PrimaryArtifactID, map[string]any{
+		"ops": []map[string]any{{"op": "move", "block": inner, "before": "block:r-a"}},
+	})
+	if want := inner + " paragraph: moved to the start of the document"; !out.Changed || !strings.Contains(out.Written, want) {
+		t.Fatalf("move out of the requirement: changed = %v, written = %q, want it to hold %q", out.Changed, out.Written, want)
+	}
+
+	refused := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+		"ops": []map[string]any{{"op": "insert", "before": "block:" + last, "markdown": "## A heading"}},
+	}, "alice")
+	if code, text := refusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "INSERT_DOES_NOT_FIT" || !strings.Contains(text, "paragraph+") {
+		t.Fatalf("insert of a heading in the requirement: status %d, code %q, %q; want 400 INSERT_DOES_NOT_FIT naming the rule", refused.Code, code, text)
+	}
+
+	plan := createIssueDocument(t, handler, issue.Key, "plan.md",
+		"# Plan\n\n:::plan_task{#t1 steps=\"implementer reviewer\"}\nTask paragraph P1.\n\nTask paragraph P2.\n:::\n\nOutside paragraph P.\n")
+	moved := paragraphIDOf(t, handler, plan.ID, "Outside paragraph P.")
+	intoTask := applyEdit(t, handler, plan.ID, map[string]any{
+		"ops": []map[string]any{{"op": "move", "block": moved, "before": "block:" + paragraphIDOf(t, handler, plan.ID, "Task paragraph P2.")}},
+	})
+	if got := paragraphIDOf(t, handler, plan.ID, "Outside paragraph P."); got != moved {
+		t.Fatalf("the moved paragraph's id after the move into the plan task = %q, want %q kept", got, moved)
+	}
+	const holding = ":::plan_task{#t1 steps=\"implementer reviewer\"}\nTask paragraph P1.\n\nOutside paragraph P.\n\nTask paragraph P2.\n:::"
+	if markdown := documentMarkdown(t, handler, plan.ID); markdown != "# Plan\n\n"+holding+"\n" {
+		t.Fatalf("plan after the move into the plan task = %q, want %q", markdown, "# Plan\n\n"+holding+"\n")
+	}
+	entries := strings.Split(intoTask.Written, "\n\n")
+	if want := moved + " paragraph: moved into plan_task t1"; !intoTask.Changed || !slices.Contains(entries, want) ||
+		slices.Contains(entries, moved+" paragraph: removed") || slices.Contains(entries, moved+" paragraph: emptied") {
+		t.Fatalf("move into the plan task: changed = %v, written = %q, want the line %q and none naming %s removed or emptied", intoTask.Changed, intoTask.Written, want, moved)
+	}
+	if !strings.Contains(intoTask.Written, holding) {
+		t.Fatalf("move into the plan task: written = %q, want the task holding the moved paragraph: %q", intoTask.Written, holding)
+	}
+
+	changedOut := createIssueDocument(t, handler, issue.Key, "changed-out.md",
+		"Outside paragraph O.\n\n:::requirement{#r-a}\nInner paragraph A.\n\nInner paragraph B.\n:::\n")
+	movedOut := paragraphIDOf(t, handler, changedOut.ID, "Inner paragraph B.")
+	outChanged := applyEdit(t, handler, changedOut.ID, map[string]any{
+		"ops": []map[string]any{
+			{"op": "move", "block": movedOut, "before": "block:r-a"},
+			{"op": "replace", "find": "Inner paragraph B.", "with": "Changed paragraph B."},
+		},
+	})
+	if !strings.Contains(outChanged.Written, "Changed paragraph B.") || strings.Contains(outChanged.Written, movedOut+" paragraph: moved") {
+		t.Fatalf("move out of the requirement and change: written = %q, want the new text and no line naming %s moved", outChanged.Written, movedOut)
+	}
+
+	between := createIssueDocument(t, handler, issue.Key, "between.md",
+		":::requirement{#r-a}\nInner paragraph A.\n\nInner paragraph B.\n:::\n\n:::requirement{#r-b}\nInner paragraph C.\n:::\n")
+	crossing := paragraphIDOf(t, handler, between.ID, "Inner paragraph B.")
+	across := applyEdit(t, handler, between.ID, map[string]any{
+		"ops": []map[string]any{{"op": "move", "block": crossing, "before": "block:" + paragraphIDOf(t, handler, between.ID, "Inner paragraph C.")}},
+	})
+	if want := crossing + " paragraph: moved into requirement r-b"; !slices.Contains(strings.Split(across.Written, "\n\n"), want) {
+		t.Fatalf("move from one requirement into another: written = %q, want the line %q", across.Written, want)
 	}
 }
 
@@ -105,9 +188,6 @@ func TestDocumentEditReadBackOfABatchThatChangedNothingIsEmpty(t *testing.T) {
 	}
 }
 
-// longReadBackOps are four replaces whose text is longer than the read-back's bound together, and
-// the markdown each one leaves. The third holds multi-byte runes, so the cut that lands in it
-// must fall on a rune boundary.
 func longReadBackOps() (ops []map[string]any, written []string) {
 	for _, replacement := range []struct{ find, with string }{
 		{find: "Alpha.", with: strings.TrimSpace(strings.Repeat("alpha ", 134))},
@@ -121,8 +201,6 @@ func longReadBackOps() (ops []map[string]any, written []string) {
 	return ops, written
 }
 
-// checkBoundedReadBack reads a read-back that ran past its bound: the blocks it printed whole, the
-// block it cut, and the line that names what it left out.
 func checkBoundedReadBack(t *testing.T, got string, blocks []string) {
 	t.Helper()
 	if held := utf8.RuneCountInString(got); held > 2000 {
@@ -142,11 +220,6 @@ func checkBoundedReadBack(t *testing.T, got string, blocks []string) {
 	if cut == blocks[2] || !strings.HasPrefix(blocks[2], cut) {
 		t.Fatalf("written cut %q, want a piece of the third block %q", cut, blocks[2])
 	}
-	// The bound less the blank line and the closing line at its largest counts (`the read-back
-	// shows at most 2000 characters; 3208 characters of 4 blocks are not shown here, and the
-	// document holds them`, 120 characters) leaves 1,878 characters; the two whole blocks and their
-	// blank lines take 1,608 of them and the blank line before the cut 2, so the third block is cut
-	// after 268, as a run of the head prints it.
 	if printed := utf8.RuneCountInString(cut); printed != 268 {
 		t.Fatalf("written cut the third block after %d characters, want 268: the cut falls where the bound leaves no more room", printed)
 	}
@@ -260,8 +333,6 @@ func TestDocumentEditReadBackLeavesOutTheNamedLineItsBoundFallsIn(t *testing.T) 
 		t.Fatalf("blocks = %#v, want the three paragraphs", blocks)
 	}
 	charlie := strings.TrimSpace(strings.Repeat("charlie ", 40))
-	// The room is the 2,000-character bound less a blank line and the closing line at the counts
-	// the read-back starts from: two blocks, whose characters run to four digits, and one line.
 	line := utf8.RuneCountInString(docs.ReadBackCutLine(1000, 2, 1))
 	grown := strings.Repeat("a", 2000-2-line-2-5)
 	if characters := utf8.RuneCountInString(grown) + utf8.RuneCountInString(charlie); characters < 1000 || characters > 9999 {
@@ -326,10 +397,8 @@ func TestDocumentEditReadBackUnderABlockPreconditionIsTheSame(t *testing.T) {
 func TestDocumentEditReadBackBoundIsCharactersNotBytes(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name   string
-		blocks []string
-		// printed is how many characters of its last block a cut read-back prints; 0 is a row
-		// whose blocks read back whole.
+		name    string
+		blocks  []string
 		printed int
 	}{
 		{name: "control: 1000 Latin letters read back whole", blocks: []string{strings.Repeat("a", 1000)}},
@@ -370,9 +439,6 @@ func TestDocumentEditReadBackBoundIsCharactersNotBytes(t *testing.T) {
 				}
 				return
 			}
-			// A cut read-back prints each block before the last whole, then the piece of the last
-			// block the bound left room for, then the line naming the characters and the one
-			// block it did not print.
 			entries := strings.Split(written, "\n\n")
 			last := len(row.blocks) - 1
 			if len(entries) != len(row.blocks)+1 {

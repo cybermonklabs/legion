@@ -8,12 +8,11 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// faultSentinels name common server faults by fixed messages, most particular first.
 var faultSentinels = [...]error{
 	ErrRoomBehindHead,
 	errRoomReloading,
@@ -45,8 +44,6 @@ func LoggedFault(err error) slog.Value {
 	var sentinels strings.Builder
 	for _, sentinel := range faultSentinels {
 		words := sentinel.Error()
-		// A particular room fault includes the service sentinel's words; joined size errors
-		// can have identical messages, so logging every match would repeat the same class.
 		if !errors.Is(err, sentinel) || strings.Contains(sentinels.String(), words) {
 			continue
 		}
@@ -58,8 +55,7 @@ func LoggedFault(err error) slog.Value {
 	if sentinels.Len() > 0 {
 		attrs = append(attrs, slog.String("sentinel", sentinels.String()))
 	}
-	var database *pgconn.PgError
-	if errors.As(err, &database) {
+	if database := store.ReadSQLState(err).PgError(); database != nil {
 		attrs = append(attrs, slog.String("sqlstate", database.Code))
 		if database.ConstraintName != "" {
 			attrs = append(attrs, slog.String("constraint", database.ConstraintName))
@@ -69,8 +65,6 @@ func LoggedFault(err error) slog.Value {
 	return slog.GroupValue(attrs...)
 }
 
-// errorTypes lists Go types depth first through an error tree, with wrappers before their causes.
-// reflect's type names contain nothing from an error's value.
 func errorTypes(err error) []string {
 	var types []string
 	var walk func(error)

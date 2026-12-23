@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// listingModels is returnEngine under a deployment that lists models, and defines no prober: the
-// settings the daemon runs with, which a restart can change.
 func listingModels(models ...string) *Engine {
 	engine := returnEngine()
 	engine.cfg.Deployment.Models = models
@@ -25,8 +23,6 @@ func listingModels(models ...string) *Engine {
 	return engine
 }
 
-// planProbedOnModel is the owner's plan of root, taken by engine: task a of steps, whose role
-// prober the plan defines on model.
 func planProbedOnModel(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue, model string, steps ...string) {
 	t.Helper()
 	given := ownersPlan(t, root.Key, root.Generation, 1, givenTask(t, "Build the widget, and probe it.", steps...))
@@ -34,9 +30,6 @@ func planProbedOnModel(t *testing.T, pool *pgxpool.Pool, engine *Engine, root re
 	mustTake(t, "the plan that defines prober on "+model, applyFacts(t, pool, engine)(planID(root.Key, root.Generation, 1), given))
 }
 
-// proberAtStep2 is an issue whose plan, taken while the deployment listed m-a and m-b, defines
-// prober on model, at step 2 of `implementer prober`, the implementer's step passed and the
-// prober's running.
 func proberAtStep2(t *testing.T, pool *pgxpool.Pool, model string) record.Issue {
 	t.Helper()
 	before := listingModels("m-a", "m-b")
@@ -45,7 +38,7 @@ func proberAtStep2(t *testing.T, pool *pgxpool.Pool, model string) record.Issue 
 	move(t, pool, before, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	pass := intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: claim.RoleImplementer,
 		Claim: claim.Token(treeRoleToken(t, root.Key, claim.RoleImplementer)), Summary: "built", Commit: stepCommitW, HandoffRecord: "impl-1", HandoffVersion: 1}
-	if result := applyFacts(t, pool, before)("impl-1", pass); result.Refusal != nil {
+	if result := complete(t, pool, before, "impl-1", pass); result.Refusal != nil {
 		t.Fatalf("the implementer's pass was refused: %+v", result.Refusal)
 	}
 	if task := taskOf(t, pool, before, root.Key); task.State != record.TaskRunning || task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) {
@@ -54,8 +47,6 @@ func proberAtStep2(t *testing.T, pool *pgxpool.Pool, model string) record.Issue 
 	return root
 }
 
-// modelsFile is a legion.yaml whose `models` is models as written: `[m-a m-b]` misses a comma and
-// is one entry, which holds white space, where `[m-a, m-b]` was meant.
 func modelsFile(models string) string {
 	return `project: DEMO
 state_dir: /var/lib/legion
@@ -107,7 +98,6 @@ func TestATypoInModelsRefusesTheLoadAndStopsNoTask(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load of models: [m-a, m-b] = %v, want it taken", err)
 	}
-	// The daemon boots on the settings it loaded.
 	booted := returnEngine()
 	booted.cfg.Deployment = cfg.Deployment()
 	applyRefusingNothing(t, pool, booted, intake.DaemonBooted{Boot: 1})
@@ -117,11 +107,8 @@ func TestATypoInModelsRefusesTheLoadAndStopsNoTask(t *testing.T) {
 }
 
 // A daemon that restarts with settings whose `models` no longer lists the model of a role the
-// plan in force defines, while a step of that role is still to run, stops that task at its boot as
-// it stops one whose role the deployment no longer defines: the prober running at step 2 on m-b
-// is stopped (step_stop), the task stops with the reason that names the step, the role and the
-// model, and the owner is told once, in a task-stopped notice that names the prober. A restart
-// whose settings still list m-b stops nothing.
+// plan in force defines stops that task at boot. A restart whose settings still list the model
+// must leave the task running.
 func TestABootStopsATaskWhosePlanRolesModelTheDeploymentNoLongerLists(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -153,15 +140,14 @@ func TestABootStopsATaskWhosePlanRolesModelTheDeploymentNoLongerLists(t *testing
 }
 
 // The move into a step of a role the plan in force defines on a model the deployment no longer
-// lists starts no role and stops the task, as a move into the step of a role the deployment lost
-// does (lostAt): the root stands in admitted before its first step, so opening its gate into
-// `prober implementer` starts no prober on m-b. The task stops naming step 1, the role and the
-// model, and the owner is told once.
+// lists starts no role and stops the task (lostAt): the root stands in admitted before its first
+// step, so opening its gate into `prober implementer tester` starts no prober on m-b. The task
+// stops naming step 1, the role and the model, and the owner is told once.
 func TestTheMoveIntoAStepWhosePlanRolesModelIsUnlistedStopsTheTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Admitted)
-	planProbedOnModel(t, pool, listingModels("m-a", "m-b"), root, "m-b", "prober", "implementer")
+	planProbedOnModel(t, pool, listingModels("m-a", "m-b"), root, "m-b", "prober", "implementer", "tester")
 	after := listingModels("m-a")
 
 	move(t, pool, after, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})

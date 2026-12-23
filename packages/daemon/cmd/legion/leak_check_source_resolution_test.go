@@ -19,29 +19,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// sourceCommits are the commits of one row's repository: three commits on main, and a commit
-// with the third's tree whose parent is the first, which a row can make the third's replacement.
 type sourceCommits struct{ first, second, third, replacement string }
 
-// sourceOutcome is the one outcome a row of TestPrePushResolvesTheSourceAfterEveryCheck expects
-// of the reread of its source after every check: its kind and, for a source that moves, now, the
-// object the source names after the row's change.
 type sourceOutcome struct {
 	kind sourceOutcomeKind
 	now  string
 }
 
-// sourceOutcomeKind is what the reread makes of a row's source.
 type sourceOutcomeKind int
 
 const (
-	// sourceClears is a source that names what it named when checked: it goes out as checked.
 	sourceClears sourceOutcomeKind = iota
-	// sourceMoves is a source that names now, another object than the one checked: the push is
-	// refused naming both.
 	sourceMoves
-	// sourceAmbiguous is a source that two refs of the class that decides match, which git's push
-	// refuses as well: the push is refused as a setup failure that says so.
 	sourceAmbiguous
 )
 
@@ -63,16 +52,10 @@ func TestPrePushResolvesTheSourceAfterEveryCheck(t *testing.T) {
 	t.Parallel()
 	head := func(sourceCommits) string { return "HEAD" }
 	for _, tc := range []struct {
-		name string
-		// source is the push's source.
-		source func(c sourceCommits) string
-		// before changes the repository before the push, and during while the push is held;
-		// during answers the outcome the row expects of the reread, and a row with no during
-		// expects the source to clear.
-		before func(git fixturegit.Runner, repo string, c sourceCommits)
-		during func(git fixturegit.Runner, repo string, c sourceCommits) sourceOutcome
-		// trusted lists the destination, so the push step holds the push after a check that
-		// passes at once.
+		name    string
+		source  func(c sourceCommits) string
+		before  func(git fixturegit.Runner, repo string, c sourceCommits)
+		during  func(git fixturegit.Runner, repo string, c sourceCommits) sourceOutcome
 		trusted bool
 	}{
 		{name: "an unchanged source", source: head},
@@ -111,8 +94,6 @@ func TestPrePushResolvesTheSourceAfterEveryCheck(t *testing.T) {
 			},
 		},
 		{
-			// git's push lists no ref one level under refs/, so it reads a full object name as the
-			// object with refs/<name> there, and only warns that the name is ambiguous.
 			name:   "a full object name beside a refs/<name> ref, which git's push does not match",
 			source: func(c sourceCommits) string { return c.second },
 			before: func(git fixturegit.Runner, repo string, c sourceCommits) {
@@ -141,7 +122,6 @@ func TestPrePushResolvesTheSourceAfterEveryCheck(t *testing.T) {
 			},
 		},
 		{
-			// git's push sends the one strong match, the branch, and passes the weak one over.
 			name: "HEAD gains a branch named HEAD at the checked commit and refs/remotes/HEAD/HEAD at another", source: head,
 			during: func(git fixturegit.Runner, repo string, c sourceCommits) sourceOutcome {
 				git.Run(repo, "git", "update-ref", "refs/heads/HEAD", c.third)
@@ -194,7 +174,6 @@ func TestPrePushResolvesTheSourceAfterEveryCheck(t *testing.T) {
 				tc.before(git, repo, c)
 			}
 			source := tc.source(c)
-			// A full object name beside refs/<name> would draw git's ambiguity warning into the answer.
 			checked := git.Run(repo, "git", "-c", "core.warnAmbiguousRefs=false", "rev-parse", "--verify", source)
 			backend := filepath.Join(git.Run(repo, "git", "--exec-path"), "git-http-backend")
 			server := httptest.NewServer(&cgi.Handler{Path: backend, Root: "/", Env: []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1"}})
@@ -204,8 +183,6 @@ func TestPrePushResolvesTheSourceAfterEveryCheck(t *testing.T) {
 			marker, release := filepath.Join(root, "holding"), filepath.Join(root, "release")
 			holds := "cat > " + shellprefix.Literal(marker+".tmp") + "\nmv " + shellprefix.Literal(marker+".tmp") + " " + shellprefix.Literal(marker) + "\nwhile [ ! -f " + shellprefix.Literal(release) + " ]; do sleep 0.05; done\n"
 			check := leakguardtest.Write(t, t.TempDir(), holds)
-			// The hook's `legion` is this test binary (TestMain), bounded by its deadline
-			// (legionCopyEnviron).
 			env := slices.Concat(git.Env, []string{"GIT_ALLOW_PROTOCOL=http:file", testMainEnv + "=1"}, legionCopyEnviron())
 			if tc.trusted {
 				check = leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes)
@@ -235,9 +212,6 @@ func TestPrePushResolvesTheSourceAfterEveryCheck(t *testing.T) {
 				pushed = cmd.Wait()
 				close(ended)
 			}()
-			// A row that ends while its push is held, as one that fails does, releases the push and
-			// waits for it to end, so no hook, check or push step of the row runs on after it, and
-			// the server closes after the push.
 			t.Cleanup(func() {
 				_ = os.WriteFile(release, nil, 0o600)
 				testwait.Receive(t, "the push to end", ended)

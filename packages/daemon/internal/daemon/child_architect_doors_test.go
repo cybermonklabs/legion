@@ -21,7 +21,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -64,7 +66,7 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -95,12 +97,20 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 			t.Fatalf("seed the claim %s: %v", c.Token, err)
 		}
 	}
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger())
+	// The rig's runtime builds the workflow core as the daemon does (workflowCore), and its outbox
+	// tells the core each owed start it delivers or is done with (owedDelivered), as the daemon's
+	// outbox does (workflowRuntime.newOutbox): every start of a step is the core's to owe, so a rig
+	// whose outbox told the core nothing would leave each owe standing for good, and the core would
+	// answer a later start of that task at that place "already owed".
+	answers := &workflowRuntime{pool: pool, records: records, dispatchProject: "LEGION", log: quietLogger()}
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger(), answers.workflowCore)
 	admission := admit.New(records, engine, 3, "LEGION", quietLogger())
 	handlers := []intake.Handler{blockers.NewMirror(records, "LEGION"), engine, admission}
-	answers := &workflowRuntime{pool: pool, records: records, handlers: handlers, log: quietLogger()}
+	answers.engine, answers.handlers = engine, handlers
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.Store = st
+	// The supervisor reads the claims store as the daemon's does, so a retired claim it evicts is
+	// built again from its row when a start names it (Supervisor.MachineOf).
+	sup.store, sup.deps.Store = st, st
 	sup.deps.StepStands = answers.stepStands
 	sup.deps.RootHears = answers.rootHears
 	sup.deps.RootTask = answers.rootTask
@@ -112,12 +122,13 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 		runner: &outbox{
 			log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: st, tokens: outboxTokens{},
 			project: "legion", stateDir: t.TempDir(), githubAPI: newBranchGitHub(t, nil, branchExists).url,
-			dispatch: client, notices: published, handlers: handlers, now: time.Now,
+			dispatch: client, notices: published, handlers: handlers, now: time.Now, owedDelivered: answers.owedTaskDelivered,
 			acts: outboxActs{
 				provision: func(_ context.Context, req workspace.Request) (workspace.Workspace, error) {
 					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + req.Issue}, nil
 				},
 			},
+			corePoint: refuseCorePoint, coreNow: time.Now,
 		},
 	}
 }
@@ -143,6 +154,13 @@ func (r *childArchitectRig) apply(id string, fact intake.Fact) {
 	applyFact(r.t, r.pool, "test", id, fact, r.handlers...)
 }
 
+// complete is a phase worker's completion as the completion route applies it (applyCompletion):
+// through the runner first, then the mirror, the engine and admission, keyed by its id.
+func (r *childArchitectRig) complete(id string, fact intake.HandoffComplete) {
+	r.t.Helper()
+	applyCompletion(r.t, r.pool, id, fact, r.handlers...)
+}
+
 // written is a route of the daemon's own write of the child's status in Dispatch — an architect's
 // release_children or rerun_child — as Dispatch answered it (issue), and the fact the route then
 // applies (api's recordOwnStatusWrite): Dispatch's view of the issue, which applies to an issue the
@@ -156,11 +174,17 @@ func (r *childArchitectRig) written(id string, issue dispatch.Issue) {
 	r.apply(id, fact)
 }
 
-// drain runs the outbox as the lanes would until no row is due: each pass runs every row due when
-// it starts (outbox.RunOnce), so a start held behind its issue's branch row runs on the pass after
-// that row's. A row that waits or fails is retried on its backoff, which is due after the drain.
+// drain runs the outbox until no row it may run is due: each pass runs the rows due when it starts,
+// as outbox.RunOnce does, so a start held behind its issue's branch row runs on the pass after that
+// row's. Unlike a lane, it runs a row with an attempt behind it only if that row was due when the
+// drain began, so the drain's outcome does not depend on how long a loaded test binary takes over
+// its passes: a retry or a wait that comes due during the drain waits for a later drain, and so
+// does a backed-off row that a write during the drain makes due (ExpediteOutbox, an upsert's
+// least(next_at)). A row the store frees after an enqueue queued it again while it ran keeps no
+// attempt and runs at once.
 func (r *childArchitectRig) drain() {
 	r.t.Helper()
+	began := time.Now().UTC()
 	for range 8 {
 		settleOwedPasses(r.t, r.pool, r.handlers...)
 		testrank.Drain(r.t, r.pool, r.handlers...)
@@ -168,14 +192,23 @@ func (r *childArchitectRig) drain() {
 		if err != nil {
 			r.t.Fatalf("list the due outbox rows: %v", err)
 		}
+		due = slices.DeleteFunc(due, func(row record.OutboxRow) bool {
+			if row.Attempts > 0 && row.NextAt.After(began) {
+				return true
+			}
+			// The rows RunOnce leaves.
+			return (row.Kind == record.OutboxKindProjectControllerPublish && r.runner.putProjectController == nil) ||
+				!r.runner.runsLane(record.LaneOf(row.Kind))
+		})
 		if len(due) == 0 {
 			break
 		}
-		if err := r.runner.RunOnce(r.ctx); err != nil {
-			r.t.Fatalf("run the outbox: %v", err)
+		for _, row := range due {
+			// A row whose claim fails is logged by runRow and left for the next pass, as RunOnce leaves it.
+			_ = r.runner.runRow(r.ctx, row)
 		}
 		for _, m := range r.sup.supervised() {
-			m.Wait()
+			testwait.Returns(r.t, "the decisions in flight of "+string(m.Published().Token)+"'s machine to end", m.Wait)
 		}
 	}
 }
@@ -367,7 +400,7 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 			rig := newChildArchitectRig(t)
 			rig.put(rig.member(parent, doorRoot, phase.Implementing, "in_progress", "T"))
 			holdSlot(t, rig.pool, parent)
-			held, _, err := rig.sup.Create(rig.ctx, supervise.Claim{Token: mustClaimToken(t, parent, claim.RoleArchitect), Project: "legion",
+			held, _, err := createPinnedForTest(t, rig.sup, rig.ctx, supervise.Claim{Token: mustClaimToken(t, parent, claim.RoleArchitect), Project: "legion",
 				Tree: doorRoot, Issue: parent, Role: claim.RoleArchitect, Generation: 1, ServingGeneration: 1,
 				State: tc.state, SuspendedBy: tc.by, Session: "ses-parent-architect", SessionFile: doorSessionFile("ses-parent-architect")}, "")
 			if err != nil {

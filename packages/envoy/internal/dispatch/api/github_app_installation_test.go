@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// appInstallationServer is Dispatch holding an App key, its GitHub answering the installation
-// lookup with github.
 func appInstallationServer(t *testing.T, github http.HandlerFunc) http.Handler {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -136,9 +134,6 @@ func TestAppInstallationGitHubFailureWithAPageIsCutToTheBound(t *testing.T) {
 // its body, read from the whole body (gitHubErrorText), so a message of a few kilobytes reaches
 // gitHubReason whole, past githubapp.ShownBody's bound: gitHubReason's cut is the bound that acts
 // on it, and the 502 names the start of the message and says it was cut, never the message whole.
-// The lookup words every other refusal by its status and its body (githubapp's installation
-// lookup, StatusText), which ShownBody bounds, so a rate limit is the refusal whose message
-// reaches the cut.
 func TestAppInstallationGitHubFailureWithALongMessageIsCutToTheBound(t *testing.T) {
 	t.Parallel()
 	message := "API rate limit exceeded for installation ID 77. " + strings.Repeat("y", 4*gitHubReasonBytes)

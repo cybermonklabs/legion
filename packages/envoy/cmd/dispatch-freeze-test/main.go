@@ -30,6 +30,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -149,7 +150,6 @@ func run(ctx context.Context, args []string) (code int) {
 		return 1
 	}
 	say("record=server %s", compact)
-	// A refused seed measurement keeps its exit 2 when this store fails too.
 	stored := checkpoint(ctx, o, filepath.Join(o.output, "server.json"))
 	if stored != nil {
 		fmt.Fprintln(os.Stderr, stored)
@@ -193,7 +193,6 @@ func run(ctx context.Context, args []string) (code int) {
 			return 1
 		}
 		say("%s", compact)
-		// A failed store fails a passing case; a failed case stays the reason for exit 1.
 		if err = checkpoint(ctx, o, verdict); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			failed = true
@@ -216,9 +215,6 @@ func fallbackHosts(config *pgx.ConnConfig) []string {
 	return hosts
 }
 
-// writeJSON writes value as indented JSON with a final newline to path, mode 0600 in a 0700
-// directory. It returns the compact encoding that it indented for the file, so a caller prints
-// the same record without encoding it again.
 func writeJSON(path string, value any) ([]byte, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
@@ -238,20 +234,14 @@ func writeJSON(path string, value any) ([]byte, error) {
 	return compact, nil
 }
 
-// stdoutErr is the first failed write of a progress line; a run that lost one does not pass.
 var stdoutErr error
 
-// say prints one progress line to standard output, which the shell helper copies to the builds
-// Job log and to the stage's log file. A line names stages, records and their values, never a
-// connection string, an environment or a command line.
 func say(format string, args ...any) {
 	if _, err := fmt.Printf(format+"\n", args...); err != nil && stdoutErr == nil {
 		stdoutErr = err
 	}
 }
 
-// stage prints a labelled begin line and returns the function that prints its end line, with the
-// elapsed seconds and whether the stage failed. An error's text goes to verdict.json, not here.
 func stage(label string) func(error) {
 	started := time.Now()
 	say("stage=%s begin at=%s", label, started.UTC().Format(time.RFC3339))
@@ -264,10 +254,6 @@ func stage(label string) func(error) {
 	}
 }
 
-// checkpoint stores a closed evidence file through the builds runner's optional RT_STORE, as
-// cf-<mode>/<the output directory's name>/<its path there>; rt-store prints the stored name and
-// the file's SHA-256. The tool gets only PATH and TMPDIR, never DATABASE_URL. Without RT_STORE
-// nothing is stored. Every call uses the proof context, including final evidence after failure.
 func checkpoint(ctx context.Context, o options, path string) error {
 	tool := os.Getenv("RT_STORE")
 	if tool == "" {
@@ -280,8 +266,6 @@ func checkpoint(ctx context.Context, o options, path string) error {
 	name := "cf-" + o.mode + "/" + filepath.Base(o.output) + "/" + filepath.ToSlash(rel)
 	say("checkpoint=%s begin", name)
 	put := exec.CommandContext(ctx, tool, "put", path, name)
-	// Follow clitest.inOwnGroup: the Bash helper starts curl, so cancellation must kill
-	// its owned process group rather than leave an upload running after the helper exits.
 	put.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	put.Cancel = func() error {
 		if err := syscall.Kill(-put.Process.Pid, syscall.SIGKILL); !errors.Is(err, syscall.ESRCH) {
@@ -297,8 +281,6 @@ func checkpoint(ctx context.Context, o options, path string) error {
 	return nil
 }
 
-// primary returns err, or later when err is nil. A later error behind an earlier one is printed,
-// so a failed close or store is reported without replacing the proof's own failure.
 func primary(err, later error) error {
 	if err == nil {
 		return later
@@ -309,9 +291,6 @@ func primary(err, later error) error {
 	return err
 }
 
-// seedCapture drains both child streams even if one destination fails, so a capture failure
-// cannot replace the seed's own exit status. os/exec uses one copy goroutine for this shared
-// stdout/stderr writer.
 type seedCapture struct {
 	log               *os.File
 	logErr, streamErr error
@@ -351,9 +330,6 @@ func drive(ctx context.Context, admin *pgx.Conn, serverURL url.URL, o options, w
 		if open != nil {
 			return open
 		}
-		// No source overlay or profile scaling: this is exactly the checkout's --scale 1 corpus.
-		// One writer takes both of its streams to seed.log and to this command's standard output,
-		// which the shell helper copies to the builds Job log.
 		endSeed := stage(which + "/dispatch-seed")
 		seed := exec.CommandContext(ctx, o.seedBinary, "--database-url", dsn, "--scale", "1")
 		seed.Env = []string{"PATH=" + os.Getenv("PATH"), "TMPDIR=" + os.Getenv("TMPDIR")}
@@ -367,14 +343,10 @@ func drive(ctx context.Context, admin *pgx.Conn, serverURL url.URL, o options, w
 		seedErr = primary(seedErr, output.streamErr)
 		seedErr = primary(seedErr, log.Close())
 		endSeed(seedErr)
-		// The closed log holds the seed's row-count report.
 		if err = primary(seedErr, checkpoint(ctx, o, seedLog)); err != nil {
 			return err
 		}
 	}
-	// Only completion probes are rewritten. Print every supplied record, checkpoint each
-	// one-shot record immediately, and checkpoint the last probe sample when its existing
-	// wait, next record or case return closes that fill stage. No storage call runs per tick.
 	pending := ""
 	closeRecord := func() error {
 		if pending == "" {
@@ -422,10 +394,6 @@ func drive(ctx context.Context, admin *pgx.Conn, serverURL url.URL, o options, w
 	return primary(err, closeRecord())
 }
 
-// prepare creates and migrates the case's database and records its name, never its connection
-// string. For scenarios it builds the search indexes before any controlled fixture or snapshot.
-// For the seed it leaves index bootstrap to the seeder and disables ordinary autovacuum on the
-// HNSW heaps. The store comes back with a later step's error too, so the caller closes its pool.
 func prepare(ctx context.Context, admin *pgx.Conn, serverURL url.URL, o options, which, dir string) (*store.Store, string, string, error) {
 	name, err := testdb.NewDatabaseName("freeze_proof_" + which)
 	if err != nil {
@@ -458,16 +426,18 @@ func prepare(ctx context.Context, admin *pgx.Conn, serverURL url.URL, o options,
 			return db, name, dsn, err
 		}
 	} else if _, err = freezetest.HoldOrdinaryAutovacuum(ctx, db); err != nil {
-		// Seed holds it again before its baseline, for the heaps the seeder's partitions add.
 		return db, name, dsn, err
 	}
 	return db, name, dsn, nil
 }
 
 func start(ctx context.Context, binary, root, dsn, dir, which, label string, extra map[string]string) (_ freezetest.Process, err error) {
-	// Each server's readiness, and later its stop, prints labelled begin and end lines.
 	endReadiness := stage(which + "/" + label + "/readiness")
 	defer func() { endReadiness(err) }()
+	python, err := hosttool.Path("python3")
+	if err != nil {
+		return freezetest.Process{}, err
+	}
 	home := filepath.Join(dir, label+"-home")
 	if err = os.MkdirAll(home, 0700); err != nil {
 		return freezetest.Process{}, err
@@ -478,7 +448,7 @@ func start(ctx context.Context, binary, root, dsn, dir, which, label string, ext
 		return freezetest.Process{}, err
 	}
 	portFile := filepath.Join(dir, label+".port")
-	cmd := exec.CommandContext(ctx, "python3", filepath.Join(root, "scripts/e2e/lib/held-port.py"), "exec", "--port-file", portFile, "--fd-env", "DISPATCH_LISTEN_FD", "--env", "DISPATCH_PORT={port}", "--", binary)
+	cmd := exec.CommandContext(ctx, python, filepath.Join(root, "scripts/e2e/lib/held-port.py"), "exec", "--port-file", portFile, "--fd-env", "DISPATCH_LISTEN_FD", "--env", "DISPATCH_PORT={port}", "--", binary)
 	env := map[string]string{"PATH": os.Getenv("PATH"), "TMPDIR": os.Getenv("TMPDIR"), "HOME": home, "XDG_CONFIG_HOME": home, "XDG_DATA_HOME": home,
 		"DATABASE_URL": dsn, "DISPATCH_AGENT_TOKEN": "freeze-proof-local-agent", "DISPATCH_IDENTITY": "header:X-Dispatch-User", "DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
 		"DISPATCH_LISTEN_HOST": "127.0.0.1", "DISPATCH_WEB_DIST": home, "DISPATCH_TEST_HOOKS": "1", "DISPATCH_NATS_DISABLED": "1"}

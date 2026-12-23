@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A Keep of a heading of an issue's decisions document takes the
@@ -69,12 +70,7 @@ func TestAHeadingKeepThatWaitsBehindTheStepsRetirementIsNotFound(t *testing.T) {
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("commit the retirement: %v", err)
 	}
-	var response *httptest.ResponseRecorder
-	select {
-	case response = <-kept:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the Keep answered nothing 30s after the retirement committed")
-	}
+	response := testwait.Receive(t, "the Keep to answer after the retirement committed", kept)
 	if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), "TARGET_NOT_FOUND") {
 		t.Fatalf("the Keep that waited behind the retirement answers status=%d body=%s, want 404 TARGET_NOT_FOUND", response.Code, response.Body.String())
 	}
@@ -104,8 +100,6 @@ func TestAHeadingKeepOfARetiredDecisionsDocumentOwedAgainIsNotFound(t *testing.T
 		t.Fatalf("the standing heading %q (%s) reads no section (%t, %v)", heading, headingID, found, err)
 	}
 	retireTestDocument(t, database, decisions)
-	// As a version written during rollback, this is newer than the retirement but the
-	// earlier release leaves its retirement row alone.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into artifact_versions (artifact_id, number, markdown, authors, doc_update_version, created_at)
 		select v.artifact_id, v.number + 1, v.markdown, v.authors, v.doc_update_version, r.last_retired_at + interval '1 microsecond'
@@ -134,10 +128,6 @@ func TestAHeadingKeepOfARetiredDecisionsDocumentOwedAgainIsNotFound(t *testing.T
 	}
 }
 
-// holdVersionEvents makes every artifact.version event the decisions step appends wait on the
-// advisory key 1150005, which the test's own transaction takes: the step's write of an issue
-// holds the issue's owner lock from its start to its commit, so it stops there holding the lock,
-// and no other writer's version waits.
 const holdVersionEvents = `
 	create function hold_version_event() returns trigger language plpgsql as $$
 	begin
@@ -220,21 +210,11 @@ func TestAHeadingKeepThatWaitsBehindTheStepsConversionOfItsSectionIsNotFound(t *
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("let the step's pass go on: %v", err)
 	}
-	var result pass
-	select {
-	case result = <-passed:
-	case <-time.After(60 * time.Second):
-		t.Fatal("the step's pass answered nothing 60s after it was let go")
-	}
+	result := testwait.Receive(t, "the step's pass to answer after it was let go", passed)
 	if result.err != nil || len(result.failed) > 0 || len(result.done) != 1 || result.done[0].Decisions != 1 || result.done[0].Left != 0 || !result.done[0].Retired {
 		t.Fatalf("the pass did %+v, %+v, %v, want the heading's section a decision, the ask's section converted and the document retired", result.done, result.failed, result.err)
 	}
-	var response *httptest.ResponseRecorder
-	select {
-	case response = <-kept:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the Keep answered nothing 30s after the pass committed")
-	}
+	response := testwait.Receive(t, "the Keep to answer after the pass committed", kept)
 	if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), "TARGET_NOT_FOUND") {
 		t.Fatalf("the Keep that waited behind the conversion of its section answers status=%d body=%s, want 404 TARGET_NOT_FOUND", response.Code, response.Body.String())
 	}

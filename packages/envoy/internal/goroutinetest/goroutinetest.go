@@ -27,12 +27,9 @@ func Traces() []string {
 func ID() uint64 {
 	buf := make([]byte, 64)
 	header := string(buf[:runtime.Stack(buf, false)])
-	// The trace opens with "goroutine <id> ".
 	return parseID(strings.Fields(header)[1], header)
 }
 
-// parseID reads token, the id field of trace's header line, and panics naming trace when it is no
-// goroutine id.
 func parseID(token, trace string) uint64 {
 	id, err := strconv.ParseUint(token, 10, 64)
 	if err != nil {
@@ -43,8 +40,19 @@ func parseID(token, trace string) uint64 {
 
 // Live reports whether the goroutine with the id ID returned has yet to return.
 func Live(id uint64) bool {
+	_, live := Trace(id)
+	return live
+}
+
+// Trace returns the trace of the goroutine with the id ID returned, and whether it has yet to
+// return; once it has returned, the trace is a line that says so, for a wait's failure to print.
+func Trace(id uint64) (string, bool) {
 	header := fmt.Sprintf("goroutine %d ", id)
-	return slices.ContainsFunc(Traces(), func(trace string) bool { return strings.HasPrefix(trace, header) })
+	traces := Traces()
+	if index := slices.IndexFunc(traces, func(trace string) bool { return strings.HasPrefix(trace, header) }); index >= 0 {
+		return traces[index], true
+	}
+	return header + "has returned", false
 }
 
 // Running returns the id of every goroutine whose trace holds frame, a function's call as it opens a

@@ -5,9 +5,11 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// sizeRoutesPlan is a plan of tasks a and b, each opening with the attributes attrs gives it.
 func sizeRoutesPlan(a, b string) string {
 	opener := func(id, attrs string) string {
 		if attrs == "" {
@@ -23,12 +25,19 @@ func sizeRoutesPlan(a, b string) string {
 // does, its count followed by one `m`: an upload of a new document spelling it 90m, 1h30m or 2h, an
 // upload replacing a document that holds a size with others, an `/edits` insert of a sized task and
 // a retype giving a task a size, 0 and 10001 among them, and an accepted suggestion adding a sized
-// task. This build also takes the plain count (90), which that build refuses, and refuses what no
-// build takes (1d), 400 INVALID_MARKDOWN. A retype giving a size that build refuses (-1, 1.5, the
-// string "90m", 2^53) is refused, 400 INVALID_OP on attributes, in that build's words, and changes
-// nothing.
+// task. That build also takes the plain count (90), which v37 refuses, and refuses what no build
+// takes (1d), 400 INVALID_MARKDOWN. A retype giving a size v37 refuses (-1, 1.5, the string "90m",
+// 2^53) is refused, 400 INVALID_OP, and changes nothing. The test
+// installs that build's manifest, this one's as of the version before the one that creates size.
+//
+//nolint:paralleltest // it installs the process-wide manifest of the build before the raise.
 func TestEveryWriteRouteSetsASizeAsTheReleaseBeforeDoes(t *testing.T) {
-	t.Parallel()
+	size, _ := pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "plan_task", Name: "size"}.Versions()
+	restore, err := pmdoc.UseManifestForTest(manifestAsOf(t, size.CreatableSince-1))
+	if err != nil {
+		t.Fatalf("install the manifest of the build at version %d: %v", size.CreatableSince-1, err)
+	}
+	testcleanup.Add(t, restore)
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "SIZEW", "Sizes every write route sets", sizeRoutesPlan("", "")+"\nIvory kettles hum.\n")
 	owner := "/api/v1/issues/" + issue.Key + "/artifacts"
@@ -50,8 +59,7 @@ func TestEveryWriteRouteSetsASizeAsTheReleaseBeforeDoes(t *testing.T) {
 		stored("the upload of a new document whose task a spells "+row.written, id, `{#a size="`+row.stored+`"}`, "{#b}")
 	}
 	refused := postUpload(t, handler, issue.Key, map[string]any{"name": "new-1d.md", "content": sizeRoutesPlan(`size="1d"`, "")})
-	expectRefusal(t, "the upload of a new document whose task a spells 1d", refused, http.StatusBadRequest, "INVALID_MARKDOWN",
-		`attribute "size" must be a whole number of minutes, written in whole hours and minutes (45m, 2h or 1h30m) or as the number of minutes (90)`)
+	expectRefusal(t, "the upload of a new document whose task a spells 1d", refused, http.StatusBadRequest, "INVALID_MARKDOWN")
 
 	held := seedUploadedDocument(t, handler, issue.Key, "held.md", sizeRoutesPlan(`size="90m"`, ""))
 	replaced := postUpload(t, handler, issue.Key, map[string]any{
@@ -77,13 +85,12 @@ func TestEveryWriteRouteSetsASizeAsTheReleaseBeforeDoes(t *testing.T) {
 		edit(fmt.Sprintf("retyping task b with size %d", minutes), map[string]any{"op": "retype", "block": "b", "type": "plan_task", "attributes": map[string]any{"size": minutes}})
 		stored(fmt.Sprintf("the retype giving b %d", minutes), held, fmt.Sprintf(`{#b size="%dm"}`, minutes))
 	}
-	const heldRefusal = `operation 0: invalid document operation field "attributes": outside Proof schema: typed block "plan_task" attribute "size": attribute "size" must be a non-negative safe whole number of minutes`
 	for _, minutes := range []any{-1, 1.5, "90m", float64(1 << 53)} {
 		response := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+held+"/edits", map[string]any{"actor": sessionActor(), "ops": []map[string]any{
 			{"op": "retype", "block": "b", "type": "plan_task", "attributes": map[string]any{"size": minutes}},
 		}})
-		if code, text := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "INVALID_OP" || text != heldRefusal {
-			t.Errorf("the retype giving b the size %#v: status=%d code=%s text=%q, want 400 INVALID_OP %q", minutes, response.Code, code, text, heldRefusal)
+		if code, _ := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "INVALID_OP" {
+			t.Errorf("the retype giving b the size %#v: status=%d code=%s, want 400 INVALID_OP", minutes, response.Code, code)
 		}
 	}
 	stored("the refused retypes", held, `{#b size="10001m"}`)

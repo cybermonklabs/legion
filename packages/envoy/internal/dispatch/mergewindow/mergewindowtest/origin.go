@@ -1,9 +1,8 @@
 // Package mergewindowtest holds the merge window's real-git fixtures.
 //
-// A package whose tests make origins (NewOrigin, NewHarness) runs them through Main (or Run),
-// under which the first test that makes one builds testdata/origin.sh's origin for the test
-// binary, and each test copies it rather than running the script again; NewOrigin and Clone fail a
-// test of a binary whose TestMain runs neither:
+// A package whose tests make origins (NewOrigin, NewHarness) runs them through Main (or Run).
+// The first test to need a Git object format builds a template that other tests of
+// that format copy. The fixture helpers fail if TestMain runs neither:
 //
 //	func TestMain(m *testing.M) { os.Exit(mergewindowtest.Main(m)) }
 package mergewindowtest
@@ -36,21 +35,22 @@ import (
 // guards held, since subtests can share an Origin.
 type Origin struct {
 	root, home string
+	template   *originTemplate
 	shas       map[string]string
 	mu         sync.Mutex
 	held       map[string]bool
 }
 
 // NewOrigin gives the test an origin of its own: the fixture shared with the script-verdict
-// generator, testdata/origin.sh's commit graph. It copies the server tree of the test binary's
-// origin (requireTemplate) byte for byte into a directory of the test's and shares its named
-// commits; buildTemplate packed the server's repository, so the copy is a few files.
-// testdata/origin.sh clears every GIT_ variable it inherits and gives each git it runs no global or
-// system configuration, so the caller's git settings reach none of it.
-func NewOrigin(t testing.TB) *Origin {
+// generator, testdata/origin.sh's commit graph in SHA-1 format.
+func NewOrigin(t testing.TB) *Origin { return NewOriginFormat(t, "sha1") }
+
+// NewOriginFormat copies the template server for format ("sha1" or "sha256")
+// into a directory owned by the test. Each copy can change refs independently.
+func NewOriginFormat(t testing.TB, format string) *Origin {
 	t.Helper()
-	built := requireTemplate(t)
-	o := &Origin{root: t.TempDir(), home: t.TempDir(), shas: built.shas}
+	built := requireTemplate(t, format)
+	o := &Origin{root: t.TempDir(), home: t.TempDir(), template: built, shas: built.shas}
 	// The template's server holds no symbolic link: Serve makes each one, in the test's copy.
 	if err := os.CopyFS(filepath.Join(o.root, "server"), os.DirFS(filepath.Join(built.dir, "server"))); err != nil {
 		t.Fatalf("copy the template origin: %v", err)
@@ -73,14 +73,13 @@ func originScript() (string, error) {
 	return filepath.Join(filepath.Dir(testcheckout.Runfile(source)), "..", "testdata", "origin.sh"), nil
 }
 
-// buildOrigin runs testdata/origin.sh into dir, an empty directory it also runs in, and answers
-// the 33 commits the script names, by name. Its error carries the script's output.
-func buildOrigin(dir string) (map[string]string, error) {
+// buildOriginFormat runs origin.sh into dir and returns the 33 named commits.
+func buildOriginFormat(dir, format string) (map[string]string, error) {
 	script, err := originScript()
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.Command("bash", script, dir)
+	cmd := exec.Command("bash", script, dir, format)
 	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -89,7 +88,7 @@ func buildOrigin(dir string) (map[string]string, error) {
 	shas := make(map[string]string)
 	for _, line := range strings.Split(string(out), "\n") {
 		fields := strings.Fields(line)
-		if len(fields) == 2 && len(fields[1]) == 40 {
+		if len(fields) == 2 && (len(fields[1]) == 40 || len(fields[1]) == 64) {
 			shas[fields[0]] = fields[1]
 		}
 	}
@@ -119,7 +118,7 @@ func (o *Origin) Serve(t testing.TB, repo string) {
 	if !ok || owner != "o" {
 		t.Fatalf("Serve(%q): want a repository of owner o", repo)
 	}
-	if err := os.Symlink(o.repository(), filepath.Join(o.root, "server", "o", name+".git")); err != nil {
+	if err := os.Symlink(o.Repository(), filepath.Join(o.root, "server", "o", name+".git")); err != nil {
 		t.Fatalf("Serve(%q): %v", repo, err)
 	}
 }
@@ -131,7 +130,7 @@ func (o *Origin) Serve(t testing.TB, repo string) {
 // brings what the test put there.
 func (o *Origin) Clone(t testing.TB) string {
 	t.Helper()
-	built := requireTemplate(t)
+	built := o.template
 	work := filepath.Join(t.TempDir(), "work")
 	if err := os.CopyFS(work, os.DirFS(filepath.Join(built.dir, "work"))); err != nil {
 		t.Fatalf("copy the template clone: %v", err)
@@ -164,15 +163,17 @@ func (o *Origin) fetchRefs(ctx context.Context, work string) error {
 }
 
 // Environment is the whole environment of the fixture's git commands: a HOME of the test's own,
-// no system or global configuration, no prompt, and the fixture's file origin allowed.
-// No variable of the test process reaches them. The git that runs is the one on the test process's
-// PATH, and it finds its own helpers through its exec path.
+// no system or global configuration, no template directory, no prompt, and the fixture's file
+// origin allowed. No variable of the test process reaches them. The git that runs is the one on
+// the test process's PATH, and it finds its own helpers through its exec path. An empty
+// GIT_TEMPLATE_DIR copies no template into a repository the fixture makes: git's own template
+// directory is a host path that no test target declares.
 //
 // Automatic maintenance is off for these commands because detached Git maintenance can keep
 // mutating fixture repositories after a command returns and invalidate repository snapshot
 // assertions. testdata/origin.sh sets the same keys on the bare origin for receive-pack.
 func (o *Origin) Environment() []string {
-	return []string{"HOME=" + o.home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0",
+	return []string{"HOME=" + o.home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TEMPLATE_DIR=", "GIT_TERMINAL_PROMPT=0",
 		"GIT_CONFIG_COUNT=3", "GIT_CONFIG_KEY_0=protocol.file.allow", "GIT_CONFIG_VALUE_0=always",
 		"GIT_CONFIG_KEY_1=gc.auto", "GIT_CONFIG_VALUE_1=0",
 		"GIT_CONFIG_KEY_2=maintenance.auto", "GIT_CONFIG_VALUE_2=false"}
@@ -236,7 +237,7 @@ func (o *Origin) Commit(t testing.TB, work, parent, message string, files map[st
 		o.Push(t, work, sha)
 		return sha
 	}
-	if got := o.fastImport(t, o.repository(), "refs/fixture/"+sha, identity, commit)[0]; got != sha {
+	if got := o.fastImport(t, o.Repository(), "refs/fixture/"+sha, identity, commit)[0]; got != sha {
 		t.Fatalf("git fast-import wrote commit %s into the origin, where it wrote %s in %s", got, sha, work)
 	}
 	o.hold(sha)
@@ -353,7 +354,7 @@ const pendingRef = "refs/pending"
 func (o *Origin) commitOnOrigin(t testing.TB, parent, message string, files map[string]string) string {
 	t.Helper()
 	stream := importStream(t, pendingRef, fixtureIdentity(), []ImportedCommit{{Parent: parent, Message: message, Files: files}})
-	cmd := o.command(t.Context(), o.repository(), nil, "fast-import", "--quiet")
+	cmd := o.command(t.Context(), o.Repository(), nil, "fast-import", "--quiet")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	stdin, err := cmd.StdinPipe()
@@ -421,7 +422,7 @@ func (o *Origin) hold(shas ...string) {
 // MoveAway moves the origin's repository aside, so every fetch from it fails until MoveBack.
 func (o *Origin) MoveAway(t testing.TB) {
 	t.Helper()
-	if err := os.Rename(o.repository(), o.repository()+".away"); err != nil {
+	if err := os.Rename(o.Repository(), o.Repository()+".away"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -429,10 +430,11 @@ func (o *Origin) MoveAway(t testing.TB) {
 // MoveBack puts back the repository MoveAway moved aside.
 func (o *Origin) MoveBack(t testing.TB) {
 	t.Helper()
-	if err := os.Rename(o.repository()+".away", o.repository()); err != nil {
+	if err := os.Rename(o.Repository()+".away", o.Repository()); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// repository is repo o/r's directory under URL.
-func (o *Origin) repository() string { return filepath.Join(o.root, "server", "o", "r.git") }
+// Repository is repo o/r's bare repository under URL, the directory a test that adds a hook or
+// reads its configuration names.
+func (o *Origin) Repository() string { return filepath.Join(o.root, "server", "o", "r.git") }

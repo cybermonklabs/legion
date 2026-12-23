@@ -1,15 +1,19 @@
 package mergebotgithub_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
@@ -21,7 +25,7 @@ func landClient(t *testing.T, handle http.HandlerFunc) *githubapp.Client {
 	return landClientForApp(t, "merge-bot-tests", handle)
 }
 
-func landClientForApp(t *testing.T, slug string, handle http.HandlerFunc) *githubapp.Client {
+func landClientForApp(t *testing.T, slug string, handle http.HandlerFunc, options ...githubapp.Option) *githubapp.Client {
 	t.Helper()
 	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -39,32 +43,20 @@ func landClientForApp(t *testing.T, slug string, handle http.HandlerFunc) *githu
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				t.Error(err)
 			}
-			token := "read-token"
+			// The bot's writes carry the broker's grants, so no repository-scoped token is minted.
 			if len(body.RepositoryIDs) > 0 {
-				if !reflect.DeepEqual(body.RepositoryIDs, []int64{11}) || len(body.Permissions) != 1 {
-					t.Errorf("repository-scoped grant = %+v", body)
-					w.WriteHeader(http.StatusBadRequest)
-					return
-				}
-				switch {
-				case body.Permissions["contents"] == "write":
-					token = "contents-write-token"
-				case body.Permissions["checks"] == "write":
-					token = "checks-write-token"
-				default:
-					t.Errorf("unexpected scoped permission grant: %+v", body.Permissions)
-					w.WriteHeader(http.StatusBadRequest)
-					return
-				}
+				t.Errorf("a repository-scoped token was minted: %+v", body)
+				w.WriteHeader(http.StatusBadRequest)
+				return
 			}
 			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(map[string]any{"token": token, "expires_at": time.Now().Add(time.Hour), "permissions": body.Permissions, "repositories": []map[string]any{{"id": 11, "full_name": "acme/widgets"}}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"token": "read-token", "expires_at": time.Now().Add(time.Hour), "permissions": body.Permissions, "repositories": []map[string]any{{"id": 11, "full_name": "acme/widgets"}}})
 		default:
 			handle(w, r)
 		}
 	}})
 	_, pem := githubtest.Key(t)
-	c, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.land", PEM: pem}, base)
+	c, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.land", PEM: pem}, base, options...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,10 +83,10 @@ func TestEventRunsListsTheEventsRunsAtTheExactCommit(t *testing.T) {
 	}
 }
 
-// The staging commits are pushed with the token of the client WithStagingPusher names, so the push
-// runs are that App's: where it is not the reads' own client, a run of the pushing App is kept,
-// and a run of the reads' own App or of any other account is not.
-func TestEventRunsKeepsThePushingAppsRunsWhereItIsNotTheReadsApp(t *testing.T) {
+// The bot's commits are pushed with a token of the App WithWriterApp names, so the push runs are
+// that App's: where it is not the reads' own App, a run of the writer App is kept, and a run of
+// the reads' own App or of any other account is not.
+func TestEventRunsKeepsTheWriterAppsRunsWhereItIsNotTheReadsApp(t *testing.T) {
 	main := landClientForApp(t, "legion-envoy", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/repos/acme/widgets/actions/workflows/ci.yaml/runs" {
 			t.Errorf("read %s", r.URL)
@@ -104,12 +96,9 @@ func TestEventRunsKeepsThePushingAppsRunsWhereItIsNotTheReadsApp(t *testing.T) {
 			`{"id":702,"head_sha":%[1]q,"head_branch":"automation/merge-bot/x/1","event":"push","status":"completed","conclusion":"success","run_attempt":1,"actor":{"login":"legion-implementer[bot]"}},`+
 			`{"id":703,"head_sha":%[1]q,"head_branch":"automation/merge-bot/x/1","event":"push","status":"completed","conclusion":"success","run_attempt":1,"actor":{"login":"octocat"}}]}`, head)
 	})
-	pusher := landClientForApp(t, "legion-implementer", func(w http.ResponseWriter, r *http.Request) {
-		t.Errorf("the pushing App's client read %s; it answers only who it is", r.URL)
-	})
-	runs, err := mergebotgithub.New(main).WithStagingPusher(pusher).EventRuns(t.Context(), repo, head, mergebot.StagingRunEvent)
+	runs, err := mergebotgithub.New(main).WithWriterApp(5341240, "legion-implementer").EventRuns(t.Context(), repo, head, mergebot.StagingRunEvent)
 	if err != nil || len(runs) != 1 || runs[0].ID != 702 {
-		t.Fatalf("runs=%+v err=%v; want run 702 alone, the pushing App's", runs, err)
+		t.Fatalf("runs=%+v err=%v; want run 702 alone, the writer App's", runs, err)
 	}
 }
 
@@ -131,29 +120,31 @@ func TestEventRunsKeepsTheOriginalAttemptAfterARerun(t *testing.T) {
 	}
 }
 
-func TestLandReadsTheCommitsTreeAndParents(t *testing.T) {
+// The bot reads a commit's root tree, its parents and when it was committed: the committer date
+// of the squash commit its own merge call made is when that layer landed.
+func TestLandReadsTheCommitsTreeParentsAndCommitterDate(t *testing.T) {
 	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/repos/acme/widgets/git/commits/"+head {
 			t.Errorf("unexpected %s", r.URL)
 			w.WriteHeader(404)
 			return
 		}
-		_, _ = fmt.Fprintf(w, `{"sha":%q,"tree":{"sha":%q},"parents":[{"sha":%q}]}`, head, other, other)
+		_, _ = fmt.Fprintf(w, `{"sha":%q,"tree":{"sha":%q},"parents":[{"sha":%q}],"committer":{"name":"GitHub","email":"noreply@github.com","date":"2026-12-07T10:00:05+01:00"}}`, head, other, other)
 	})
 	commit, err := mergebotgithub.New(client).Commit(t.Context(), repo, head)
-	if err != nil || commit.Tree != other || !reflect.DeepEqual(commit.Parents, []string{other}) {
+	if err != nil || commit.Tree != other || !reflect.DeepEqual(commit.Parents, []string{other}) || !commit.CommittedAt.Equal(time.Date(2026, 12, 7, 9, 0, 5, 0, time.UTC)) {
 		t.Fatalf("commit=%+v err=%v", commit, err)
 	}
 }
 
-// The bot's merges squash and pin the tested head, under a Contents: write token, and the stack
-// merge sends no merge_action: GitHub refuses a GitHub App the merge_queue action. A 4xx answer
+// The bot's merges squash and pin the tested head, under the land profile's placeholder, and the
+// stack merge sends no merge_action: GitHub refuses a GitHub App the merge_queue action. A 4xx answer
 // merged nothing; a 5xx leaves the merge's outcome unknown.
 func TestLandWritesSquashMergesPinnedToTheTestedHead(t *testing.T) {
 	var bodies []map[string]any
 	status := http.StatusOK
 	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
-		if got := r.Header.Get("Authorization"); r.Method == http.MethodPut && got != "Bearer contents-write-token" && got != "token contents-write-token" {
+		if got := r.Header.Get("Authorization"); got != "Bearer "+placeholder(brokertokens.GITHUB_MERGE_BOT_LAND) {
 			t.Errorf("%s %s under %q", r.Method, r.URL, got)
 		}
 		var body map[string]any
@@ -179,11 +170,11 @@ func TestLandWritesSquashMergesPinnedToTheTestedHead(t *testing.T) {
 			w.WriteHeader(404)
 		}
 	})
-	writes := mergebotgithub.NewLandWrites(client, nil)
-	if commit, err := writes.SquashMerge(t.Context(), repo, 7, head); err != nil || commit != other {
+	writes := mergebotgithub.NewLandWrites(client, nil, &brokerGrants{})
+	if commit, err := writes.SquashMerge(t.Context(), repo, 7, head, false); err != nil || commit != other {
 		t.Fatalf("squash merge = %q, %v", commit, err)
 	}
-	request, err := writes.MergeStack(t.Context(), repo, 8, head)
+	request, err := writes.MergeStack(t.Context(), repo, 8, head, false)
 	if err != nil || request != "request-1" {
 		t.Fatalf("stack merge = %q, %v", request, err)
 	}
@@ -197,11 +188,103 @@ func TestLandWritesSquashMergesPinnedToTheTestedHead(t *testing.T) {
 	}
 	status = http.StatusMethodNotAllowed
 	var refusal *mergebot.MergeRefusal
-	if _, err := writes.SquashMerge(t.Context(), repo, 7, head); !errors.As(err, &refusal) {
+	if _, err := writes.SquashMerge(t.Context(), repo, 7, head, false); !errors.As(err, &refusal) {
 		t.Fatalf("a 405 = %v, want a refusal", err)
 	}
 	status = http.StatusBadGateway
-	if _, err := writes.SquashMerge(t.Context(), repo, 7, head); err == nil || errors.As(err, &refusal) {
+	if _, err := writes.SquashMerge(t.Context(), repo, 7, head, false); err == nil || errors.As(err, &refusal) {
 		t.Fatalf("a 502 = %v, want an error of unknown outcome", err)
+	}
+}
+
+// The airlock proxy answers 407 GRANT_NOT_LIVE inside a tunnel it already opened when the grant has
+// ended since; GitHub saw nothing, so a merge so answered is never a refusal of GitHub's: a squash
+// merge's outcome is unknown and the next step merges with a new grant, and a stack's call is one
+// never sent (TestLandWritesTakeAStackCallThatNeverReachedGitHubAsNotSent). A 405 from GitHub stays
+// a refusal.
+func TestLandWritesTakeAnEndedGrantsProxyAnswerAsUnknown(t *testing.T) {
+	status := http.StatusProxyAuthRequired
+	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		if status == http.StatusProxyAuthRequired {
+			_, _ = fmt.Fprint(w, `{"code":"GRANT_NOT_LIVE","message":"the grant this tunnel was opened with has ended"}`)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"message":"Required status check \"merge-bot\" is expected."}`)
+	})
+	writes := mergebotgithub.NewLandWrites(client, nil, &brokerGrants{})
+	merges := map[string]func() error{
+		"squash merge": func() error { _, err := writes.SquashMerge(t.Context(), repo, 7, head, false); return err },
+		"stack merge":  func() error { _, err := writes.MergeStack(t.Context(), repo, 8, head, false); return err },
+	}
+	for name, merge := range merges {
+		var refusal *mergebot.MergeRefusal
+		status = http.StatusProxyAuthRequired
+		if err := merge(); err == nil || errors.As(err, &refusal) {
+			t.Fatalf("%s answered 407 GRANT_NOT_LIVE = %v; want an error of unknown outcome", name, err)
+		}
+		status = http.StatusMethodNotAllowed
+		if err := merge(); !errors.As(err, &refusal) {
+			t.Fatalf("%s answered 405 = %v; want a refusal", name, err)
+		}
+	}
+}
+
+// refusedGrants is a broker that grants nothing.
+type refusedGrants struct{}
+
+func (refusedGrants) Grant(context.Context, string) (brokertokens.Grant, error) {
+	return brokertokens.Grant{}, errors.New("broker: GITHUB_MERGE_BOT_LAND is not granted")
+}
+
+// dialRefused refuses the connection of each merge-async call before the request is sent, as a
+// refused dial to GitHub or to the airlock proxy does, and sends every other request on.
+type dialRefused struct{ next http.RoundTripper }
+
+func (d dialRefused) RoundTrip(r *http.Request) (*http.Response, error) {
+	if strings.HasSuffix(r.URL.Path, "/merge-async") {
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connect: connection refused")}
+	}
+	return d.next.RoundTrip(r)
+}
+
+// A refused grant, a proxy's 407, and a refused connection before the request was sent prove
+// that no request reached GitHub. A GitHub 405 is a refusal and a 502 leaves the outcome unknown.
+func TestLandWritesTakeAStackCallThatNeverReachedGitHubAsNotSent(t *testing.T) {
+	status := http.StatusProxyAuthRequired
+	handle := func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		if status == http.StatusProxyAuthRequired {
+			_, _ = fmt.Fprint(w, `{"code":"GRANT_NOT_LIVE","message":"the grant this tunnel was opened with has ended"}`)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"message":"Required status check \"merge-bot\" is expected."}`)
+	}
+	stack := func(writes mergebotgithub.LandWrites) error {
+		_, err := writes.MergeStack(t.Context(), repo, 8, head, false)
+		return err
+	}
+	var notSent *mergebot.MergeNotSent
+	var refusal *mergebot.MergeRefusal
+	writes := mergebotgithub.NewLandWrites(landClient(t, handle), nil, &brokerGrants{})
+	if err := stack(writes); !errors.As(err, &notSent) {
+		t.Fatalf("a 407 = %v; want a call never sent", err)
+	}
+	if err := stack(mergebotgithub.NewLandWrites(landClient(t, handle), nil, refusedGrants{})); !errors.As(err, &notSent) {
+		t.Fatalf("a refused grant = %v; want a call never sent", err)
+	}
+	refused := landClientForApp(t, "merge-bot-tests", func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("%s %s reached GitHub through a refused connection", r.Method, r.URL)
+	}, githubapp.WithHTTPClient(&http.Client{Transport: dialRefused{next: http.DefaultTransport}}))
+	if err := stack(mergebotgithub.NewLandWrites(refused, nil, &brokerGrants{})); !errors.As(err, &notSent) {
+		t.Fatalf("a refused connection = %v; want a call never sent", err)
+	}
+	status = http.StatusMethodNotAllowed
+	if err := stack(writes); !errors.As(err, &refusal) || errors.As(err, &notSent) {
+		t.Fatalf("a 405 = %v; want a refusal", err)
+	}
+	status = http.StatusBadGateway
+	if err := stack(writes); err == nil || errors.As(err, &refusal) || errors.As(err, &notSent) {
+		t.Fatalf("a 502 = %v; want an error of unknown outcome", err)
 	}
 }

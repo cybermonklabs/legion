@@ -31,8 +31,8 @@ import (
 type Change struct {
 	Seq     int64
 	At      time.Time
-	Kind    string // one of the ChangeKind constants
-	RunKind string // "deploy" | "pr_checks" for a run or a job; "" for the rest
+	Kind    string
+	RunKind string
 	Repo    string
 	Ref     string
 	TOld    *time.Time
@@ -73,62 +73,12 @@ const ChangeRetention = 24 * time.Hour
 // settings row.
 const ChangesChannel = "delivery_changes"
 
-// lockChangesStatement takes, for the rest of its transaction, the change log's lock: the
-// transaction advisory lock (6900, 0) every insert into delivery_changes takes before it draws a
-// seq, and holds to its commit (migration 0100). A seq is therefore drawn only once every row below it has committed or
-// rolled back, so a reader's cursor never skips a change row: a reader that has read through seq
-// never meets a row below it later.
-//
-// Each table whose rows a path that takes the lock locks has one position for the lock against
-// those row locks, and every writer of the table takes it there: first, before any row lock of
-// the table, or last, in the change triggers of the statement that ends its transaction, after
-// the rows that statement writes. A writer that took it first beside one that takes it last on
-// the same rows would wait for the row the other holds while the other waited for the lock, a
-// deadlock. The writers that take it, by position:
-//
-//   - Last, in one statement: every one-statement write of a delivery row (a pull request, a run,
-//     the settings), and a run's jobs write (UpsertRunJobs), which locks the run for no key
-//     update, then its jobs in name order, then the change log.
-//   - Last, in the statement that ends its transaction: the issue.deployed write
-//     (recordDeployedEvent), which appends the event and then marks its pull request's row, in
-//     the update that locks the row; a complete head write (UpsertPullRequestHead), whose last
-//     batch, the statements before its commit, ends with the write of its issue to the pull
-//     request's row (followHeadIssue); and the walk of the stored pull requests
-//     (AttributePullRequests), which locks the rows it writes for no key update, appends its events
-//     and moves its head rows, and then writes every row of its batch in its last statement.
-//   - First, with this statement queued ahead of its writes (queueLockChanges): every write of
-//     the session groups (writeSessionGroup, after the reads that decide it).
-//   - First, in SQL: the drain (DrainPending), whose function delivery_changes_drain takes it
-//     before it locks the pending rows it moves.
-//
-// Last is not after every row lock in a statement that changes several rows of a table with a
-// foreign key: Postgres fires the after-row triggers at the statement's end row by row, each row's
-// foreign key check before its change trigger, so the checks of rows 2..n take FOR KEY SHARE on
-// the rows they reference after row 1's trigger took the lock (AttributePullRequests' issues, and
-// the fixtures' inserts of many pull requests or jobs). No cycle follows: FOR KEY SHARE waits only
-// for FOR UPDATE, a delete or a change of the row's key. Intake takes no such lock on an issue,
-// project or run.
-//
-// A path that takes it last holds it for its last statement and its commit; one that takes it
-// first, for the rest of its transaction, so those transactions are short and do their reads
-// before it.
-//
-// No Legion facts or filings write takes it: their changes wait in the outbox
-// (delivery_changes_pending, migration 20261117100001), and the drain moves them into the log in
-// a short transaction of its own after they commit.
 const lockChangesStatement = `select pg_advisory_xact_lock(6900, 0)`
 
-// queueLockChanges queues the change log's lock (lockChangesStatement) into batch, so the
-// statements queued after it run under it in the batch's one round trip.
 func queueLockChanges(batch *pgx.Batch) {
 	store.QueueExec(batch, "take the delivery change log's lock", lockChangesStatement)
 }
 
-// drainBatch is the most pending rows one transaction of the drain moves. On the pod it was
-// measured on, a batch of 1,000 answered in 13 to 30 ms while the pod was quiet and in up to 94 ms,
-// a sampled hold up to 126 ms, while the api package's tests ran beside it, and 10,000 rows in one
-// statement held the change log's lock 118 to 328 ms; a quarter of that batch stays well under
-// R19's 100 ms under load too, and no burst, however large, holds the lock longer than one batch.
 const drainBatch = 250
 
 // DrainPending moves every committed pending change row (delivery_changes_pending, the outbox the
@@ -157,6 +107,8 @@ const drainBatch = 250
 //     when its last one leaves, and drains nothing while no page subscribes;
 //   - the next Legion facts pass's, every pending row, after its commit (legionfacts' writePass);
 //   - with no process alive, the next process's boot drain, before it serves (cmd/dispatch's main).
+//
+// The boot takes no duty lease for this drain.
 func DrainPending(ctx context.Context, pool *store.Pool) (int64, error) {
 	var total int64
 	for {
@@ -179,8 +131,6 @@ func DrainPendingBatch(ctx context.Context, pool *store.Pool) (int64, bool, erro
 	return moved, err == nil && moved == drainBatch, err
 }
 
-// drainOneBatch is the statement that moves up to drainBatch pending rows into delivery_changes,
-// and answers how many it moved (DrainPendingBatch).
 func drainOneBatch(ctx context.Context, pool *store.Pool) (int64, error) {
 	var moved int64
 	if err := pool.QueryRow(ctx, `select delivery_changes_drain($1)`, drainBatch).Scan(&moved); err != nil {

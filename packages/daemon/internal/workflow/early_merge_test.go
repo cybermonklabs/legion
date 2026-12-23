@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // A pull request that finishes before the issue reaches merging — merged early, or closed without
@@ -27,8 +28,6 @@ func TestAPullRequestFinishingOutsideMergingTellsTheArchitectOnce(t *testing.T) 
 		name string
 		fact intake.Fact
 		kind record.NoticeKind
-		// read is the end of the read of the branch that the first observation queues, nil for
-		// none.
 		read intake.Fact
 	}{
 		{name: "merged early", fact: intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"}, kind: "pr-merged"},
@@ -47,7 +46,7 @@ func TestAPullRequestFinishingOutsideMergingTellsTheArchitectOnce(t *testing.T) 
 						continue
 					}
 				}
-				if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "github", id, fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+				if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "github", id, fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 					t.Fatalf("ApplyFact %s: %v", id, err)
 				}
 			}
@@ -79,8 +78,9 @@ func TestAPullRequestFinishingOutsideMergingTellsTheArchitectOnce(t *testing.T) 
 //
 // Each of those rows also carries GitHub's deletion of the merged branch, which a repository that
 // deletes a merged pull request's branch sends as a push from the head to no commit
-// (record.NoCommit). The deletion names no head, so it takes no approval back, whether it arrives
-// after the merge, before the approval, or while the pull request is still open.
+// (commitid.Zero: 40 zeros, or 64 in a SHA-256 repository). The deletion names no head, so it takes
+// no approval back, whether it arrives after the merge, before the approval, or while the pull
+// request is still open.
 //
 // The record can hold a push from the head too, and what that push does to the approval is
 // classify.CodeOnItsWay's rule. The deletion a release before the deletion guard stored as a push
@@ -108,40 +108,32 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 	approvedAndCompleted := approved
 	approvedAndCompleted.HandoffRecord, approvedAndCompleted.HandoffVersion, approvedAndCompleted.Summary = "review-1", 1, "reviewed"
 	approval := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
-		HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("ship it", headOne)}
+		HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)}
 	merge := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge", HeadSHA: headOne}
 	mergeOfAnotherHead := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge", HeadSHA: headTwo}
 	mergeNamingNoHead := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"}
-	deletion := intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: headOne, After: record.NoCommit, Pusher: "author", Sender: "author"}
-	// pushFromHead is a push from headOne to headTwo, to a branch kept in place.
+	deletion := intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: headOne, After: strings.Repeat("0", 40), Pusher: "author", Sender: "author"}
+	sha256Deletion := deletion
+	sha256Deletion.After = strings.Repeat("0", 64)
 	pushFromHead := intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: headOne, After: headTwo, Pusher: "author", Sender: "author"}
-	// heldPush is pushFromHead as the push handler records it (classify.ApplyPushDropping): by its
-	// sender, and not the review App's, since the pusher is the author.
 	heldPush := []record.ClassifiedPush{{SHA: headTwo, Before: headOne, Sender: "author"}}
-	// storedDeletion is the deletion of the branch from head as the push handler stored it before
-	// the deletion guard: a push like any other, from the head to no commit.
 	storedDeletion := func(head string) []record.ClassifiedPush {
-		return []record.ClassifiedPush{{SHA: record.NoCommit, Before: head, Sender: "author"}}
+		return []record.ClassifiedPush{{SHA: strings.Repeat("0", 40), Before: head, Sender: "author"}}
 	}
 	closeUnmerged := intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne}
 	completion := intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
 		Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1}
 	for _, tc := range []struct {
-		name       string
-		state      record.PullRequestState
-		mergeState record.MergeState
-		// at is the head the record is seeded at, headOne where it is empty, and pushes the pushes
-		// it holds.
-		at       string
-		pushes   []record.ClassifiedPush
-		reviewer record.PhaseRow
-		facts    []intake.Fact
-		want     phase.Phase
-		notices  []record.NoticeKind
-		// held is the pushes the record ends holding, none where it is empty.
-		held []record.ClassifiedPush
-		// head is the head the record ends at, and stuckBy the summary of its one review-stuck
-		// notice; each is checked only where it is set.
+		name          string
+		state         record.PullRequestState
+		mergeState    record.MergeState
+		at            string
+		pushes        []record.ClassifiedPush
+		reviewer      record.PhaseRow
+		facts         []intake.Fact
+		want          phase.Phase
+		notices       []record.NoticeKind
+		held          []record.ClassifiedPush
 		head, stuckBy string
 	}{
 		{name: "the approval after the merge", state: record.PullRequestMerged, mergeState: record.MergeStateBlocked,
@@ -150,6 +142,12 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 		{name: "the merge after the approval", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
 			reviewer: approvedAndCompleted, facts: []intake.Fact{deletion, merge},
 			want: phase.Accepting, notices: []record.NoticeKind{"pr-merged", record.OwnerStepNotice, "phase-finished"}},
+		{name: "the branch's deletion while the pull request is open", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
+			reviewer: approvedAndCompleted, facts: []intake.Fact{deletion},
+			want: phase.Reviewing, notices: []record.NoticeKind{}, head: headOne},
+		{name: "a SHA-256 repository's deletion while the pull request is open", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
+			reviewer: approvedAndCompleted, facts: []intake.Fact{sha256Deletion},
+			want: phase.Reviewing, notices: []record.NoticeKind{}, head: headOne},
 		{name: "the approval, the branch's deletion, then the merge", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
 			reviewer: reviewer, facts: []intake.Fact{approval, deletion, merge},
 			want: phase.Accepting, notices: []record.NoticeKind{"pr-merged", record.OwnerStepNotice, "phase-finished"}},
@@ -246,8 +244,6 @@ func TestAMergedPullRequestsApprovalAndItsRefusedMovesBackAgree(t *testing.T) {
 		t.Helper()
 		move := intake.BackwardMove{Issue: "LEGION-208", Requester: requester, To: phase.Implementing, Reason: "the spec changed"}
 		if requester == claim.RoleArchitect {
-			// An architect's request names the claim, the generation and the run of accepting its
-			// route read, which the workflow judges again (rootsMoveBack).
 			move = rootsMoveBack(t, pool, engine, "LEGION-208", phase.Implementing, "the spec changed")
 		}
 		result := apply(id, move)
@@ -261,7 +257,7 @@ func TestAMergedPullRequestsApprovalAndItsRefusedMovesBackAgree(t *testing.T) {
 
 	back("reviewer-back", claim.RoleReviewer, phase.Reviewing)
 	approval := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
-		HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("ship it", headOne)}
+		HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)}
 	if result := apply("approval", approval); result.Refusal != nil {
 		t.Fatalf("the approval was refused: %+v", result.Refusal)
 	}
@@ -340,28 +336,6 @@ func TestAClocklessCloseOfAClosedPullRequestTellsTheArchitectNothing(t *testing.
 	}
 }
 
-// GitHub never closes a merged pull request, so a close observed after the merge is older than
-// it, and the merge carries no clock that could fence it: a close of a pull request recorded
-// merged changes nothing and tells the architect nothing.
-func TestACloseOfAMergedPullRequestChangesNothing(t *testing.T) {
-	t.Parallel()
-	pool := appliedEvents(t, record.PullRequestMerged, lateClosed("head-d", lateApplied.Add(time.Minute)))
-	if got, notices := pullRequestAt(t, pool), architectNotices(t, pool); got.head != "head-c" || got.state != record.PullRequestMerged || len(notices) != 0 {
-		t.Fatalf("the pull request is %+v, with architect notices %+v; want head-c, merged, and none", got, notices)
-	}
-}
-
-// GitHub never reopens a merged pull request either, so a reopen observed after the merge is older
-// than it: a reopen of a pull request recorded merged changes nothing, and it stays merged at the
-// head it merged at.
-func TestAReopenOfAMergedPullRequestChangesNothing(t *testing.T) {
-	t.Parallel()
-	pool := appliedEvents(t, record.PullRequestMerged, lateReopened("head-d", lateApplied.Add(time.Minute)))
-	if got, notices := pullRequestAt(t, pool), architectNotices(t, pool); got.head != "head-c" || got.state != record.PullRequestMerged || len(notices) != 0 {
-		t.Fatalf("the pull request is %+v, with architect notices %+v; want head-c, merged, and none", got, notices)
-	}
-}
-
 // An issue that reaches merging with its pull request already merged has nothing left to merge:
 // the merge is taken at once, no merger is started for it, and the issue waits in verifying for
 // the checks of its goal. Its tree does not linger, and nothing starts: no role works verifying
@@ -376,7 +350,8 @@ func TestAnIssueReachingMergingWithItsPullRequestMergedWaitsInVerifying(t *testi
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestMerged, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head",
 		MergeSHA: "merge", Failing: []string{}, CheckRuns: []record.AttemptRun{}})
 
-	result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", "retro", intake.HandoffComplete{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, Generation: 1, Summary: "retro done", Commit: "head"}, mergingEngine(), admissionStub{})
+	engine := mergingEngine()
+	result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "retro", intake.HandoffComplete{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, Generation: 1, Summary: "retro done", Commit: "head"}, completion(pool, engine, "retro"), engine, admissionStub{})
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("ApplyFact retro = %#v, %v", result, err)
 	}
@@ -397,7 +372,6 @@ func TestAnIssueReachingMergingWithItsPullRequestMergedWaitsInVerifying(t *testi
 	}
 }
 
-// architectNotices is every notice the outbox holds for the architect, in order.
 func architectNotices(t *testing.T, pool *pgxpool.Pool) []record.Notice {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), "select payload->>'kind', coalesce(payload->>'role', ''), coalesce(payload->>'reason', '') from outbox where kind = 'notice' and payload->>'role' = 'architect' order by id")

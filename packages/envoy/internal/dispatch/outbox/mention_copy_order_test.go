@@ -250,7 +250,7 @@ func heldGauges(t *testing.T, registry *metrics.Registry) string {
 // it waiting. When the event is published the row's copy goes and the gauges read none: the
 // control, as is the scrape before any pass.
 //
-// Not parallel: it swaps the default logger (logtest.SetDefault).
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAHeldFallbackCopyIsCountedAndReportedOnce(t *testing.T) {
 	ctx := poolguard.WithTransactionTracking(context.Background())
 	logs := &storetest.LockedLog{}
@@ -374,10 +374,10 @@ func TestAHeldFallbackCopyIsCountedAndReportedOnce(t *testing.T) {
 // The test sees what the test store's own connections send, and a connection the outbox opened
 // from a copy of their configuration; a read on a connection the code opens itself from a
 // connection string is outside it. The pass reads the rule through copyrule.Holder on the store's
-// pool (copyHolder passes deps.Store.Pool), which is the recorded pool here;
-// TestOnlyHolderReadsTheCopyRule keeps the rule's SQL and names in Holder and each road calling it,
-// and does not check which pool a call is given. A pass whose only reads of the rule moved to
-// another connection fails the floor of one read when it holds rows.
+// pool (copyHolder passes deps.Store.Pool), which is the recorded pool here; the code-rule
+// analyzer copyrule (internal/lint/copyrule) keeps the rule's SQL and names in Holder and each
+// road calling it, and does not check which pool a call is given. A pass whose only reads of the
+// rule moved to another connection fails the floor of one read when it holds rows.
 func TestHeldFallbackCopiesReadTheRuleAtMostOncePerPendingDelay(t *testing.T) {
 	t.Parallel()
 	const rows = 50

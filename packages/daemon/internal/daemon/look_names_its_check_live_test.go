@@ -15,32 +15,33 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testgo"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestLookNamesItsCheckLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	proof := newLiveProof(t, "scripts/e2e/look-names-its-check.sh")
-	proof.cfg.ReviewRoundCap = 3
 	l := newOwnerStepsClientLive(t, proof, 1, config.Project{ProductionCheck: claim.RoleTester})
 	root := l.root
 	binary := filepath.Join(t.TempDir(), "legion")
 	build := exec.Command("go", "build", "-o", binary, "./cmd/legion")
 	build.Dir = filepath.Join(root, "packages/daemon")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build legion: %v\n%s", err, out)
+	if _, err := testgo.Output(build); err != nil {
+		t.Fatalf("build legion: %v", err)
 	}
 	home := t.TempDir()
 	// `legion state` presents the daemon's operator bearer (--operator-token-file), which every
 	// state read needs.
 	state := func() api.Issue {
 		t.Helper()
-		command := exec.Command(binary, "state", "--json", "--operator-token-file", l.d.cfg.OperatorTokenFile)
+		command := exec.CommandContext(testwait.Context(t), binary, "state", "--json", "--operator-token-file", l.d.cfg.OperatorTokenFile)
 		command.Dir = home
 		command.Env = append(os.Environ(), "HOME="+home, "LEGION_DAEMON_URL="+l.d.base)
 		out, err := command.CombinedOutput()
@@ -62,7 +63,7 @@ func TestLookNamesItsCheckLive(t *testing.T) {
 	l.implement()
 	tester := l.worker(claim.RoleTester)
 	tester.take()
-	passed := l.client(root, tester, "handoff_complete", map[string]any{"summary": "every criterion holds", "verdict": "pass"}, l.report(tester))
+	passed := l.client(root, tester, "handoff_complete", map[string]any{"summary": "every criterion holds", "verdict": "pass", "report": l.report(tester)}, nil)
 	if !passed.OK {
 		t.Fatalf("the tester's phase completion %s, want it taken", passed)
 	}
@@ -80,8 +81,7 @@ func TestLookNamesItsCheckLive(t *testing.T) {
 	})
 	l.check("control-client-look-unnamed", func() {
 		// Without check_opened_at the plugin prepares the tester's phase completion.
-		report := l.report(tester)
-		outcome := l.client(root, tester, "handoff_complete", map[string]any{"summary": "looked", "verdict": "pass"}, report)
+		outcome := l.client(root, tester, "handoff_complete", map[string]any{"summary": "looked", "verdict": "pass", "report": l.report(tester)}, nil)
 		if err := refused(outcome, http.StatusConflict, "CHECK_LOOK_NOT_SERVED"); err != nil {
 			t.Fatal(err)
 		}

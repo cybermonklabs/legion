@@ -1,8 +1,9 @@
 // Package plant writes the files of a planted pull request: one finding for each tool of the
 // quality report, one ShellCheck error, one path with no class and one SQL file sqruff cannot
-// parse. One scratch pull request then shows every row of the report and each stop of the lint
-// job. The files live under testdata, at the paths they are planted at, so this repository's own
-// census classes them as test data and no gate or tool reads them where they are kept.
+// parse. One scratch draft pull request then shows every row of the report; a draft's run starts
+// no test job, so neither stop runs for it, where a ready pull request's test legs run both. The
+// files live under testdata, at the paths they are planted at, so this repository's own census
+// classes them as test data and no gate or tool reads them where they are kept.
 package plant
 
 import (
@@ -21,8 +22,6 @@ import (
 //go:embed testdata
 var planted embed.FS
 
-// storedSuffix ends the stored name of a planted shell file: the repository adds no shell file
-// (no .sh name, no execute bit), so Files strips it and Write makes the file executable.
 const storedSuffix = ".planted"
 
 // Files returns each planted file's repository path and its bytes.

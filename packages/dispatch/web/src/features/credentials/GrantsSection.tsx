@@ -8,19 +8,6 @@ import { Timestamp } from "../refs/Timestamp";
 import { credentialGrantsQuery } from "./logic/grants";
 import { type RevocableColumn, RevocableList } from "./RevocableList";
 
-/**
- * How a grant came to be, for its Live grants row: the policy's, or who decided it. The broker
- * writes which of the two on every grant (`granted`, "automatic" or "approval"), so that field
- * is what this reads, and a grant the policy gave was nobody's decision.
- *
- * Who decided it is `decided_by` and not `approver`. The two are the same person for a grant a
- * person approved, and they differ for one the broker's model judge approved: the judge decides
- * in the record's approver's stead, so the grant records that approver — the secret's owner, or
- * `anyone` for a shared secret — while `decided_by` names the judge, `judge:<model id>`. Reading
- * `approver` here named a person who never saw the request. A broker older than `decided_by`
- * sends none, and such a broker runs no judge, so its grants read as they did: by their
- * approver.
- */
 function grantedBy(grant: ApproverGrantResp): string {
   if (grant.granted === "automatic") {
     return "Automatically";
@@ -28,29 +15,6 @@ function grantedBy(grant: ApproverGrantResp): string {
   return `Approved by ${grant.decided_by ?? grant.approver}`;
 }
 
-/**
- * Why nobody may revoke this grant, or null where somebody may. This is the broker's `mayRevoke`
- * condition, which is why it reads the two fields that decide it rather than `granted`: the
- * broker allows the grant's approver or the person its session acts for, and refuses a grant that
- * names neither — one the policy gave without asking, on a session that acts for nobody — to every
- * signed-in person, `NOT_APPROVER`. Such a grant ends when the machine login that enrolled that
- * session is revoked, which ends every session under it, or when it expires: anyone signed in may
- * revoke a service's login, and only the person `BROKER_POD_OPERATORS` now maps a pod's account
- * to may revoke that pod's login.
- *
- * `enrollment.operator` is the person the session acts for as the broker decides it
- * (`operatorOf`), not the enrollment's record. A person's pod that the broker's
- * `BROKER_POD_OPERATORS` stops mapping to its person acts for nobody, so its grants arrive with an
- * empty operator. An older broker can still list a grant that names neither an approver nor an
- * operator, so the section renders such a row read-only, as one that ends with its machine
- * login, which is how it ends.
- *
- * The wire says "nobody" two ways and both arrive here: an absent approver is `null`
- * (`approverGrantResp.Approver` is a `*string`), and an enrollment with no operator is `""`
- * (`recordEnrollmentResp.Operator` is a Go `string`, so it is never null), which Dispatch relays
- * unchanged. `mayRevoke` reads both as nobody, since a login that canonicalizes to the empty
- * string matches no person, so this reads both as nobody too.
- */
 function unrevocable(grant: ApproverGrantResp): string | null {
   const approver = (grant.approver ?? "").trim();
   const operator = (grant.enrollment.operator ?? "").trim();
@@ -81,10 +45,6 @@ const columns: readonly RevocableColumn<ApproverGrantResp>[] = [
   },
 ];
 
-/**
- * The viewer's live credential grants. A pod enrollment's slot shows under its enrollment, so
- * the grants of two roles in one pod read apart. Rendered on the Settings page.
- */
 export function GrantsSection(): ReactNode {
   const queryClient = useQueryClient();
   const grants = useQuery({ ...credentialGrantsQuery(), select: (data) => data.grants ?? [] });
@@ -105,7 +65,6 @@ export function GrantsSection(): ReactNode {
       revoke={(grant, bounds) => api.revokeCredentialGrant(grant.grant_id, bounds)}
       rowKey={(grant) => grant.grant_id}
       rowName={({ enrollment, names }) => {
-        // As the row's Enrollment and Names read.
         const to = [enrollment.kind, enrollment.runtime_id, enrollment.operator || "—"].join(" · ");
         return `the grant of ${(names ?? []).join(", ")} to ${to}`;
       }}

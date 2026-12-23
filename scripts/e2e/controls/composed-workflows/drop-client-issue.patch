@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/dispatch/client.go
 +++ b/packages/daemon/internal/dispatch/client.go
-@@ -1203,6 +1203,9 @@
+@@ -1287,6 +1287,9 @@
  		attributes := make(map[string]string, len(block.Attributes))
  		for _, attribute := range block.Attributes {
 +			if attribute.Name == "issue" {
@@ -8,5 +8,5 @@
 +			}
  			attributes[attribute.Name] = string(attribute.Value)
  		}
- 		document.Blocks = append(document.Blocks, DocumentBlock{ID: block.ID, Type: block.Type, Attributes: attributes, Text: rest[:closing]})
+ 		blocks = append(blocks, DocumentBlock{ID: block.ID, BlockID: block.BlockID, Type: block.Type, Attributes: attributes, Text: rest[:closing]})
  	}

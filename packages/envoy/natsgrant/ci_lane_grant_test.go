@@ -93,16 +93,12 @@ func TestOnlyTheWebhookListenersAndDispatchsUsersPublishOnTheCILaneAndAHostSubsc
 		}
 	}
 	held := testwait.Until(t, "the CI events stream to hold the webhook listeners' and Dispatch's messages", func() ([]string, bool) {
-		info, err := js.StreamInfo(topology.CIEventsStream)
+		stored, err := testnats.StoredMessages(js, topology.CIEventsStream)
 		if err != nil {
 			return nil, false
 		}
 		var held []string
-		for seq := info.State.FirstSeq; seq <= info.State.LastSeq && info.State.Msgs > 0; seq++ {
-			msg, err := js.GetMsg(topology.CIEventsStream, seq)
-			if err != nil {
-				return nil, false
-			}
+		for _, msg := range stored {
 			held = append(held, string(msg.Data))
 		}
 		for _, body := range want {
@@ -130,8 +126,6 @@ func TestOnlyTheWebhookListenersAndDispatchsUsersPublishOnTheCILaneAndAHostSubsc
 		}
 	}
 
-	// The server queues each delivery to the host in the order the publishes reached it, so a CI
-	// message handed to the host would arrive before this notification.
 	agent := "notifications.agent.ses_ci_lane"
 	if err := conns["webhook listener"].Publish(agent, []byte(`{"from":"webhook listener"}`)); err != nil {
 		t.Fatalf("webhook listener: publish %s: %v", agent, err)
@@ -140,8 +134,6 @@ func TestOnlyTheWebhookListenersAndDispatchsUsersPublishOnTheCILaneAndAHostSubsc
 	if err != nil || taken.Subject != agent {
 		t.Fatalf("the host's notifications.> subscription took %v (%v) first, want %s and no CI message before it", taken, err, agent)
 	}
-	// Last: without the deny no refusal comes and this wait runs to the test's bound, so the
-	// checks above fail first.
 	if _, err := host.SubscribeSync(contracts.CITopicPrefix + ">"); err != nil {
 		t.Fatalf("host: subscribe %s>: %v", contracts.CITopicPrefix, err)
 	}
@@ -157,8 +149,6 @@ func TestOnlyTheWebhookListenersAndDispatchsUsersPublishOnTheCILaneAndAHostSubsc
 	}
 }
 
-// ciEventsConfig is the CI events stream as its row of topology.Declared() declares it, on one
-// replica and with a byte limit of 1 MiB, which a single test server takes.
 func ciEventsConfig(t *testing.T) natsgo.StreamConfig {
 	t.Helper()
 	for _, store := range topology.Declared() {
@@ -246,15 +236,11 @@ func TestTheWebhookListenersUsersCreateTheCIEventsStreamAndAreRefusedItsUpdate(t
 	}
 }
 
-// ciEventsAnswer is the part of a JetStream API answer ciEventsAPI reads.
 type ciEventsAnswer struct {
 	Type  string           `json:"type"`
 	Error *natsgo.APIError `json:"error"`
 }
 
-// ciEventsAPI sends request on the JetStream API subject as role's connection conn and returns
-// the server's answer. A permissions violation naming subject on refusals fails the test at once,
-// rather than at the end of a wait for an answer that never comes.
 func ciEventsAPI(t *testing.T, role string, conn *natsgo.Conn, refusals <-chan error, subject string, request []byte) ciEventsAnswer {
 	t.Helper()
 	answers := make(chan *natsgo.Msg, 1)

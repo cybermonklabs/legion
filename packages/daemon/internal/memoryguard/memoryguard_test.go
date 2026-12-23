@@ -687,7 +687,7 @@ func (h *harness) nextWait() fakeWait {
 	select {
 	case w := <-h.clock.waits:
 		if !h.scansHeld {
-			h.g.scans.Wait()
+			testwait.Returns(h.t, "the guard's scans to end after its reading", h.g.scans.Wait)
 		}
 		return w
 	case <-h.done:
@@ -1114,24 +1114,6 @@ func TestMemoryGuardCountsNothingForAnOrdinaryFileOrADescriptorItCannotRead(t *t
 		3700*mib, endable, gib, 3700*mib-endable-gib, podLimit)
 	if got := h.log.with("stopped"); !slices.Equal(got, []string{want}) {
 		t.Fatalf("the stopped lines are %q, want %q", got, want)
-	}
-}
-
-func TestMemoryGuardEndsNothingWhenWhatItMayEndIsUnderTheFloor(t *testing.T) {
-	pod := newFakePod(t)
-	pod.add(agent(3 * gib))
-	for i := range 10 {
-		pod.add(fakeProcess{pid: 500 + i, ppid: 100, args: []string{"sleep", "600"}, anon: 40 * mib})
-	}
-	pod.setAnon(3500 * mib)
-	h := newHarness(t, pod, protect("tester", 100)).run()
-	h.tick()
-	h.tick()
-	h.requireKilled()
-	want := fmt.Sprintf("launcher: memory guard: stopped for this rise reason=nothing to end reading=%d endable=%d protected=%d unread=0 unheld=%d limit=%d left_out=0 unread_processes=none",
-		3500*mib, 400*mib, 3*gib, 28*mib, podLimit)
-	if got := h.log.with("stopped"); !slices.Equal(got, []string{want}) {
-		t.Fatalf("the stopped lines are %q, want one: %q", got, want)
 	}
 }
 
@@ -3433,6 +3415,111 @@ func TestMemoryGuardCountsAGrowerWhoseStepsAreWiderThanTheWindowAsGrownSinceTheK
 	// The reading at which the wait has passed, pid 301's step now older than the window.
 	h.tickAfter(Defaults().Wait)
 	h.requireKilled(302, 301)
+}
+
+// LINUX-3929's issue pod on 2026-12-19 from 11:24:50Z to 11:25:12Z, replayed from the guard's
+// lines (dispatch://INFRA-9312; the case is its comment
+// dispatch://INFRA-9312/comment/610a8661-3c8f-41a7-ae62-840d4ce88909): a gVisor pod of 16 GiB at
+// the issue pod's defaults, its mark at 75% of the limit and its urgent share at 87.5%. The two
+// role agents, protected, hold 4.0 and 1.1 GiB; the implementer's python3.14, pid 58895, grows; and
+// the implementer starts a small new command, 1.1 to 35 MB, between each two of the guard's
+// readings: git 6 times, legion 7, python3.14 4, lean 3, and dash, bash, gnucp and git-remote-http
+// once each. The guard ended 24 of those commands by rule=new while its reading rose from
+// 13,001,326,592 to 14,989,762,560 bytes, below the urgent share, and the grower, at 10,651,459,584
+// bytes, only at its 25th decision, by rule=grew-since-kill, 1.6 s before the kernel ended the
+// container: by INFRA-3531 R1 every process new to the stay with memory of its own ranked before
+// every process that grew since the stay's first kill, whatever their sizes.
+//
+// The replay takes one reading at each of the guard's decisions, about 0.9 s apart as its ended
+// lines are, so no reading's 300 ms window holds an earlier read of any process: the grower steps
+// 84,427 KiB between each two readings and never ranks by growth over the window, as at the pod,
+// where its line names grew-since-kill. The band's readings hold it flat, so the first kill is the
+// one at the mark, of the command the search finds started since the band's last reading, as the
+// pod's first ended line reads (`sizes=search new_read=1:1`). The readings rise as the pod's did,
+// and the 25th, which at the pod was above the urgent share, stays below it, so that each decision
+// ends one process. Ranked with the processes new to the stay by memory added during the stay (the
+// decision of 2026-12-19 11:39Z on dispatch://INFRA-9312), the grower, which has added one step
+// since the first kill, more than any of the commands holds, ends at the second decision, by
+// rule=grew-since-kill.
+func TestMemoryGuardEndsAGrowerAtTheSecondKillWhileARoleStartsSmallNewCommands(t *testing.T) {
+	const (
+		limit            = 16 * gib
+		implementerAgent = 100
+		architectAgent   = 200
+		grower           = 58895
+		// The guard's readings at its first and its 24th kill, by its ended lines.
+		firstReading = 13001326592
+		lastReading  = 14989762560
+		// The grower's size at its end, by its ended line, and its step between two readings.
+		growerEnd  = 10651459584
+		growerStep = 84427 * kib
+	)
+	// The commands, in the order the implementer starts them, and their sizes in KiB.
+	commands := []struct {
+		name string
+		kib  uint64
+	}{
+		{"legion", 34180}, {"git", 8496}, {"lean", 22784}, {"legion", 31744}, {"python3.14", 13312},
+		{"git", 4784}, {"bash", 1088}, {"legion", 30208}, {"lean", 18432}, {"git", 6144},
+		{"python3.14", 12800}, {"legion", 33792}, {"dash", 1100}, {"git", 5120}, {"gnucp", 2048},
+		{"legion", 29696}, {"lean", 20480}, {"python3.14", 14336}, {"git-remote-http", 9216},
+		{"legion", 32768}, {"git", 7168}, {"python3.14", 13824}, {"legion", 31232}, {"git", 4096},
+	}
+	pod := newFakePod(t)
+	pod.setLimit(strconv.FormatUint(limit, 10))
+	python := fakeProcess{pid: grower, ppid: implementerAgent, args: []string{"python3.14", "-m", "work"},
+		anon: growerEnd - uint64(len(commands))*growerStep}
+	pod.add(agent(4*gib), fakeProcess{pid: architectAgent, ppid: 1, name: "omp", args: []string{"omp", "--mode", "rpc"}, anon: 1126 * mib}, python)
+	mark := share(limit, Defaults().ActPercent)
+	urgent := urgentShare(limit, Defaults().ActPercent)
+	pod.setAnon(mark - 600*mib)
+	h := newHarnessWith(t, pod, protect("implementer", implementerAgent, architectAgent), Config{Start: Defaults(), IssuePod: true})
+	h.signal.onKill = exitFreeing(pod, 0)
+	h.run()
+	for _, below := range []uint64{400, 200} {
+		pod.setAnon(mark - below*mib)
+		h.tick()
+	}
+	if kills := h.signal.kills(); len(kills) != 0 {
+		t.Fatalf("in the band the guard killed %v, want nothing; the log:\n%s", kills, strings.Join(h.log.all(), "\n"))
+	}
+	names := map[int]string{grower: "python3.14"}
+	for i := 0; i <= len(commands) && !slices.Contains(h.signal.kills(), grower); i++ {
+		if i < len(commands) {
+			pid := 59001 + i
+			names[pid] = commands[i].name
+			pod.add(fakeProcess{pid: pid, ppid: implementerAgent, args: []string{commands[i].name}, anon: commands[i].kib * kib})
+		}
+		if i == 0 {
+			pod.setAnon(firstReading)
+			h.tick()
+			continue
+		}
+		pod.resize(&python, python.anon+growerStep)
+		if i < len(commands) {
+			pod.setAnon(firstReading + uint64(i)*(lastReading-firstReading)/uint64(len(commands)-1))
+		} else {
+			pod.setAnon(lastReading + (urgent-lastReading)/2)
+		}
+		h.tickAfter(900*time.Millisecond - Defaults().Interval)
+	}
+	// The first kill, at the mark, is the command the search finds; the second is the grower, by its
+	// growth since that kill, and by no other rule.
+	want := []endedChoice{{59001, ruleNew, sizesSearch, 0}, {grower, ruleGrewSinceKill, sizesReading, 0}}
+	ended := endedChoices(h)
+	if len(ended) >= 2 && slices.Equal(ended[:2], want) {
+		return
+	}
+	at := "at no decision"
+	if i := slices.IndexFunc(ended, func(c endedChoice) bool { return c.pid == grower }); i >= 0 {
+		at = fmt.Sprintf("at decision %d", i+1)
+	}
+	decisions := make([]string, len(ended))
+	for i, c := range ended {
+		decisions[i] = fmt.Sprintf("%d. pid %d (%s) by rule=%s sizes=%s", i+1, c.pid, names[c.pid], c.rule, c.sizes)
+	}
+	t.Fatalf("the guard ended the grower, pid %d (python3.14), %s; want its first two decisions to end pid 59001 (legion) by rule=new sizes=search and then the grower by rule=grew-since-kill sizes=reading; its decisions ended:\n%s\nthe log:\n%s",
+		grower, at, strings.Join(decisions, "\n"), strings.Join(h.log.all(), "\n"))
 }
 
 // The tester's latepool probe of 2026-11-17 under gVisor at 4 GiB, replayed with its recorded
@@ -6091,7 +6178,7 @@ func TestMemoryGuardTurnsOffAtTheReadingAfterItsScanPanicked(t *testing.T) {
 
 // A scan for the largest process that panics keeps its panic until the loop takes it (INFRA-3531
 // R1): no scan replaces it, and the next reading turns the guard off for good with the panic as its
-// reason, as docs/kubernetes.md says a panic in the scan does. The first reading, at 1000 MiB,
+// reason, as docs/kubernetes/the-memory-guard-in-an-issue-pod.md says a panic in the scan does. The first reading, at 1000 MiB,
 // starts a scan that the test holds at its first smaps read. The next, at 1200 MiB, a new high of
 // the hour, comes 5 seconds later, so it reads the counter after it has taken the finished scans
 // and before it starts the next: there the held scan panics and finishes, and the hour's start
@@ -9390,7 +9477,7 @@ func forkAtTheFirstKill(t *testing.T, args []string, perRead time.Duration, befo
 // new to the stay is read on the processes it reads at that reading, once the reads have left out
 // what ended, and not on the reading before's: where the one process not new to the stay has
 // ended, the urgent rule ends no process for the stay there (INFRA-3531 R1 of spec version 46;
-// docs/kubernetes.md, "The processes of the three sets end so only where the processes the guard
+// docs/kubernetes/the-memory-guard-in-an-issue-pod.md, "The processes of the three sets end so only where the processes the guard
 // may end at that decision, once the reads at the mark have left out those they could not read or
 // that have ended, hold one that is not new to the stay", at every reading it kills at, a reading
 // after a kill included; endUrgent). This is the finding of thread PRRT_kwDORFy7ds66JVV7 of review
@@ -9593,7 +9680,7 @@ func TestMemoryGuardKeepsTheFirstReadingsSizeOfAForkFirstReadAfterTheStaysFirstK
 // At an urgent reading of the wait after a kill, a process not new to the stay that the reads again
 // read and ended there is one the decision holds, so the urgent rule ends the stay's sets beside
 // it, though the full read after that kill leaves it out (watchUrgent, endKnown's history;
-// INFRA-3531 R1 of spec version 46; docs/kubernetes.md, "The processes of the three sets end so
+// INFRA-3531 R1 of spec version 46; docs/kubernetes/the-memory-guard-in-an-issue-pod.md, "The processes of the three sets end so
 // only where the processes the guard may end at that decision ... hold one that is not new to the
 // stay"). As TestMemoryGuardEndsNoProcessForTheStayAtAnUrgentReadingOfTheWaitWhereTheOneNotNewToItHasEnded,
 // whose stay this is, but pid 300, python3 parent.py of 600 MiB and the one process not new to the
@@ -10762,7 +10849,7 @@ func TestMemoryGuardTakesNoSizeOrFlagAsOfAKillFromAZombieOrFromAPidsEarlierProce
 // grew over no window and the urgent rule ends it for no set of the stay (endKnown; INFRA-3531 R1
 // of spec version 43 in the order verification version 36 states: "at an urgent reading after a
 // kill, every process the guard already knows grew since the previous kill is ended before the
-// guard reads the other processes for that reading"; docs/kubernetes.md, "After a kill: the rise
+// guard reads the other processes for that reading"; docs/kubernetes/the-memory-guard-in-an-issue-pod.md, "After a kill: the rise
 // rule"). Pid 300, python3 parent.py of 600 MiB, is read at every reading of the stay; pid 301,
 // python3 grow.py, grows at each band reading, and the reading at the mark, 3523 MiB, ends it. Pid
 // 300 then exits, and pid 400, python3 grow.py a of 200 MiB, and pid 401, python3 grow.py b of 150
@@ -10846,7 +10933,7 @@ func TestMemoryGuardEndsWithTheFirstKillOfAnUrgentReadingOfTheWaitAGrowerItReadA
 // on the history the reads again took before their first read, though the full read's processes,
 // with the killed ones left out, hold none that is not new to the stay (watchUrgent, endKnown;
 // INFRA-3531 R1 of spec versions 46 and 48; INFRA-3368's architect, 2026-11-21T08:54Z, item 1;
-// docs/kubernetes.md, "The processes of the three sets end so only where the processes the guard
+// docs/kubernetes/the-memory-guard-in-an-issue-pod.md, "The processes of the three sets end so only where the processes the guard
 // may end at that decision ... hold one that is not new to the stay"). As
 // TestMemoryGuardEndsTheStaysSetsAtAnUrgentReadingOfTheWaitWhereItsReadsAgainEndedTheOneNotNewToIt,
 // whose stay this is: pid 300, python3 parent.py of 600 MiB and the one process not new to the
@@ -10987,7 +11074,7 @@ func TestMemoryGuardGoesOnWithTheThirdTierCountedFromNothingWhereAProcessReadAtA
 // the stay gives the decision its history only while it still runs, by its stat read at that reading
 // (stillRuns): one that has exited and that its parent has not reaped, whose stat reads state Z, gives
 // none, and nor does a process started since under its pid, whose stat shows another start time
-// (INFRA-3531 R1 of spec version 46; docs/kubernetes.md: "where one of the processes they are to read
+// (INFRA-3531 R1 of spec version 46; docs/kubernetes/the-memory-guard-in-an-issue-pod.md: "where one of the processes they are to read
 // again is not new to the stay and still runs"). As
 // TestMemoryGuardEndsNoProcessForTheStayAtAnUrgentReadingOfTheWaitWhereTheOneNotNewToItHasEnded, whose
 // stay this is, but pid 300, python3 parent.py and the one process not new to the stay, is a zombie

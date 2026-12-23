@@ -4,12 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,9 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// trailerLegion is a `legion` for a test's commands: a two-line script that runs this test binary
-// as legion (testMainEnv) under copyGORACE. So the environment of a command that runs it can hold
-// no LEGION_* variable, nor GORACE.
 func trailerLegion(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "legion")
@@ -38,7 +33,6 @@ func trailerLegion(t *testing.T) string {
 	return path
 }
 
-// writeTrailerScript writes an executable /bin/sh script with body at path.
 func writeTrailerScript(t *testing.T, path, body string) {
 	t.Helper()
 	if err := execfile.Write(path, []byte("#!/bin/sh\n"+body), 0o700); err != nil {
@@ -46,12 +40,6 @@ func writeTrailerScript(t *testing.T, path, body string) {
 	}
 }
 
-// trailerEnv is the whole environment of a command these tests run, alone or through the wrapper:
-// only what the case sets, so no DISPATCH_*, ENVOY_SESSION_ID, CLAUDE_CODE_* or LEGION_* variable
-// reaches it but the case's own. HOME is a directory of the test's own and GIT_CONFIG_SYSTEM is
-// /dev/null, so no configuration of the host's applies, and the identity is the test's. It sets
-// neither GIT_CONFIG_NOSYSTEM nor GIT_CONFIG_GLOBAL=/dev/null: those ask git for an isolated
-// configuration, under which legion git adds no trailer (gitIsolated).
 func trailerEnv(t *testing.T, path string, set ...string) []string {
 	t.Helper()
 	return append([]string{
@@ -65,25 +53,15 @@ func trailerEnv(t *testing.T, path string, set ...string) []string {
 	}, set...)
 }
 
-// trailerPath is the PATH of a command that runs git by its full path: the tests' git's directory
-// and the system's, for the editor and git's own helpers.
 func trailerPath(git string) string {
 	return filepath.Dir(git) + ":/usr/bin:/bin"
 }
 
-// trailerRun runs name with args in dir, with env and stdin, and answers its exit status and what
-// it printed (trailerRunInput).
 func trailerRun(t *testing.T, dir string, env []string, stdin, name string, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
 	return trailerRunInput(t, dir, env, strings.NewReader(stdin), name, args...)
 }
 
-// trailerRunInput runs name with args in dir, with env, and with stdin as its standard input: a
-// pipe for any reader but an *os.File, which the command gets as its descriptor 0. It answers the
-// exit status and what the command printed. A command that cannot start, or that still runs when
-// its limit (trailerRunLimit) passes, fails the test. The command runs in a process group of its
-// own, and the limit kills the whole group, so a chain of gits that run one another without end
-// stops there too and holds no output pipe open.
 func trailerRunInput(t *testing.T, dir string, env []string, stdin io.Reader, name string, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
 	limit := trailerRunLimit(t)
@@ -98,7 +76,7 @@ func trailerRunInput(t *testing.T, dir string, env []string, stdin io.Reader, na
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	err := cmd.Run()
 	if ctx.Err() != nil {
-		t.Fatalf("%s %q still ran when its limit of %s, %s before the test binary's deadline, passed: %s", name, args, limit.Round(time.Millisecond), testBoundMargin, errb.String())
+		t.Fatalf("%s %q still ran when its limit of %s passed: %s", name, args, limit.Round(time.Millisecond), errb.String())
 	}
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
@@ -110,26 +88,35 @@ func trailerRunInput(t *testing.T, dir string, env []string, stdin io.Reader, na
 	return 0, out.String(), errb.String()
 }
 
-// trailerRunLimit is how long trailerRunInput lets a command run before it kills its group: what
-// is left of the test binary's deadline less testBoundMargin, and no limit under -timeout 0. A git
-// that a loaded machine makes slow passes; one that never ends fails its row by name, and the
-// margin holds the kill, WaitDelay and the row's cleanups, before go test's alarm panics the
-// binary. A fixed minute failed a run that a loaded machine made slower than that.
 func trailerRunLimit(t *testing.T) time.Duration {
-	return testwait.Bounded(t, 1<<60, testBoundMargin)
+	return testwait.Remaining(t)
 }
 
-// fifoWriter is the shell that writes text into the FIFO at path, in the background: the writer
-// holds none of the command's output, and gives up after trailerRunLimit as t has it now, so a
-// run where nothing opens the FIFO leaves no writer behind past the test binary's deadline. A
-// shorter limit fails a slow run that does open it: the writer gives up first, and git then waits
-// on the open until the run's own limit. A run's limit is reckoned when it starts, after this, so
-// the writer outlasts it.
+const fifoWriterScript = `cat "/proc/$$/cmdline" > "$0.$$"; : > "$3"; printf "$2" > "$1"; : < "$3"`
+
+func fifoWriterMarker(record string) string { return record + ":fifo-writer" }
+
+func holdsArgument(cmdline []byte, arg string) bool {
+	return slices.Contains(strings.Split(string(cmdline), "\x00"), arg)
+}
+
 func fifoWriter(t *testing.T, path, text string) string {
-	return fmt.Sprintf(`(timeout %d sh -c 'printf "%s" > "%s"' >/dev/null 2>&1 &)`, int(trailerRunLimit(t).Seconds()), text, path)
+	t.Helper()
+	record := filepath.Join(t.TempDir(), "fifo-writer-pids")
+	marker := fifoWriterMarker(record)
+	t.Cleanup(func() { checkFIFOWriters(t, record, marker) })
+	fifo, hold := `"`+path+`"`, `"`+path+`.hold"`
+	writer := "sh -c " + shellprefix.Literal(fifoWriterScript) + " " + shellprefix.Literal(marker) + " " + fifo + " " + shellprefix.Literal(text) + " " + hold
+	return strings.Join([]string{
+		"mkfifo " + hold,
+		"{ " + writer + " >/dev/null 2>&1 & }",
+		"fifo_writer=$!",
+		`trap 'status=$?; kill "$fifo_writer" 2>/dev/null; wait "$fifo_writer" 2>/dev/null; exit "$status"' EXIT`,
+		`printf '%s\n' "$fifo_writer" >> ` + shellprefix.Literal(record),
+		": < " + hold,
+	}, " && ")
 }
 
-// trailerRepo is a new repository under the test's temporary directory, made by git alone.
 func trailerRepo(t *testing.T, git string) string {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "repo")
@@ -139,8 +126,6 @@ func trailerRepo(t *testing.T, git string) string {
 	return dir
 }
 
-// trailerMessage is the whole message of dir's HEAD, with the line feed it ends with, read with
-// git alone.
 func trailerMessage(t *testing.T, git, dir string) string {
 	t.Helper()
 	code, stdout, stderr := trailerRun(t, dir, trailerEnv(t, trailerPath(git)), "", git, "log", "-1", "--format=%B")
@@ -150,8 +135,6 @@ func trailerMessage(t *testing.T, git, dir string) string {
 	return strings.TrimSuffix(stdout, "\n")
 }
 
-// trailerCalls is each run a logging script recorded in log: the arguments of each, as the
-// script `printf '%s\037' "$@"` and a line feed write them.
 func trailerCalls(t *testing.T, log string) [][]string {
 	t.Helper()
 	data, err := os.ReadFile(log)
@@ -165,13 +148,10 @@ func trailerCalls(t *testing.T, log string) [][]string {
 	return calls
 }
 
-// trailerLogging is a script body that records its arguments in log (trailerCalls).
 func trailerLogging(log string) string {
 	return "printf '%s\\037' \"$@\" >> " + shellprefix.Literal(log) + "\nprintf '\\n' >> " + shellprefix.Literal(log) + "\n"
 }
 
-// trailerWrapperDir is a directory holding a tmux pane's git: a script that runs legion as
-// `legion git --after <its own directory>`.
 func trailerWrapperDir(t *testing.T, legion string) string {
 	t.Helper()
 	bin := t.TempDir()
@@ -233,8 +213,6 @@ func TestGitWrapperAfterRunsTheNextGitOnPathAScriptIncluded(t *testing.T) {
 	}
 }
 
-// realGit is real_git of sjawhar/dotfiles shims/git at fba0c8de6735, copied whole: the git after
-// the shim's own PATH entry, leaving out every copy of the shim itself (`-ef "$0"`).
 const realGit = `real_git() {
     local IFS=':'
     local dir candidate header seen_self=0 first_above=""
@@ -343,7 +321,7 @@ func TestGitWrapperAfterEndsAHostWrapperLoop(t *testing.T) {
 		})
 	}
 
-	compiled := goGitProgram(t, hostGitSource)
+	compiled := fixtureExecutable(t, "LEGION_TEST_FIXTURE_GIT_HOST")
 	firstNotSelf := func(log string) string {
 		return "#!" + bash + "\nprintf 'run\\n' >> " + shellprefix.Literal(log) + "\n" +
 			"IFS=:\nfor dir in $PATH; do\n" +
@@ -352,11 +330,8 @@ func TestGitWrapperAfterEndsAHostWrapperLoop(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name string
-		// path is the case's PATH, given the pane's git's directory.
 		path func(t *testing.T, bin string) (path, log string)
-		// runs is how often the host's wrapper that log records runs, -1 for any number.
 		runs int
-		// loop is whether the command ends with the pane's git's loop message, and else it commits.
 		loop bool
 	}{
 		{"a compiled host's git that runs the first git that is not itself", func(t *testing.T, bin string) (string, string) {
@@ -389,7 +364,6 @@ func TestGitWrapperAfterEndsAHostWrapperLoop(t *testing.T) {
 			}
 			return bin + ":" + one + ":" + two, log
 		}, 2, true},
-		// The compiled wrapper is also the helper here, so the commit's reads run it too.
 		{"a compiled host's git and no real git", func(t *testing.T, bin string) (string, string) {
 			host := t.TempDir()
 			copyExecutable(t, compiled, filepath.Join(host, "git"))
@@ -402,8 +376,6 @@ func TestGitWrapperAfterEndsAHostWrapperLoop(t *testing.T) {
 			repo := trailerRepo(t, git)
 			env := trailerEnv(t, path+":/usr/bin:/bin", "DISPATCH_HOST=omp", "DISPATCH_SESSION_ID=loop-session", "LEGION_ROLE=implementer")
 			if tc.loop {
-				// /usr/bin and /bin come after the hosts here only for the shell's own tools: the
-				// case's gits are the hosts', so PATH ends at the last host for git.
 				env = trailerEnv(t, path, "DISPATCH_HOST=omp", "DISPATCH_SESSION_ID=loop-session", "LEGION_ROLE=implementer")
 			}
 			code, _, stderr := trailerRun(t, repo, env, "", sh, "-c", "git commit --allow-empty -m loop")
@@ -435,75 +407,22 @@ func TestGitWrapperAfterEndsAHostWrapperLoop(t *testing.T) {
 	}
 }
 
-// goGitProgram is a compiled program named git, built from source, one main package, with the Go
-// toolchain that runs the tests.
-func goGitProgram(t *testing.T, source string) string {
+func installClosingGit(t *testing.T, dir, git string) {
 	t.Helper()
-	goTool, err := exec.LookPath("go")
+	path := filepath.Join(dir, "git")
+	copyExecutable(t, fixtureExecutable(t, "LEGION_TEST_FIXTURE_GIT_CLOSER"), path)
+	target, err := filepath.Abs(git)
 	if err != nil {
-		goTool = filepath.Join(runtime.GOROOT(), "bin", "go")
-	}
-	src := t.TempDir()
-	if err := os.WriteFile(filepath.Join(src, "go.mod"), []byte("module standin\n\ngo 1.21\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(src, "main.go"), []byte(source), 0o600); err != nil {
+	if err := os.WriteFile(path+".target", []byte(target), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out := filepath.Join(t.TempDir(), "git")
-	build := exec.Command(goTool, "build", "-o", out, ".")
-	build.Dir = src
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build a compiled git: %v: %s", err, output)
-	}
-	return out
 }
 
-// hostGitSource is a compiled host's git wrapper: it writes a line to `runs` beside itself on each
-// run, and runs the first git on PATH that is not itself (os.SameFile), as a compiled multiplexer
-// of a host does.
-const hostGitSource = `package main
-
-import (
-	"os"
-	"path/filepath"
-	"syscall"
-)
-
-func main() {
-	self, err := os.Executable()
-	if err != nil {
-		os.Exit(126)
-	}
-	if f, err := os.OpenFile(filepath.Join(filepath.Dir(self), "runs"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
-		f.WriteString("run\n")
-		f.Close()
-	}
-	selfInfo, err := os.Stat(self)
-	if err != nil {
-		os.Exit(126)
-	}
-	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
-		git := filepath.Join(dir, "git")
-		info, err := os.Stat(git)
-		if dir == "" || err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 || os.SameFile(info, selfInfo) {
-			continue
-		}
-		syscall.Exec(git, append([]string{git}, os.Args[1:]...), os.Environ())
-		os.Exit(126)
-	}
-	os.Exit(127)
-}
-`
-
-// copyExecutable copies the program at from to an executable file at to.
 func copyExecutable(t *testing.T, from, to string) {
 	t.Helper()
-	data, err := os.ReadFile(from)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := execfile.Write(to, data, 0o700); err != nil {
+	if err := copyFixtureExecutable(from, to); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -536,8 +455,6 @@ func TestGitWrapperAfterClearsAMarkerItDoesNotNeed(t *testing.T) {
 			if code != 0 {
 				t.Fatalf("git showenv = %d: %s", code, stderr)
 			}
-			// Each variable is read whole, by name (envlisting): a text search for
-			// DISPATCH_SESSION_ID=marker-session also matches X_DISPATCH_SESSION_ID or a longer value.
 			vars := envlisting.Vars(stdout)
 			if want := "0:" + git; vars["DISPATCH_SESSION_ID"] != "marker-session" || vars[wrappedGitAt] != want {
 				t.Fatalf("the alias's environment = %q, want DISPATCH_SESSION_ID=marker-session and %s=%s", stdout, wrappedGitAt, want)
@@ -554,7 +471,8 @@ func TestGitWrapperAfterExecsTheNextGit(t *testing.T) {
 	legion := trailerLegion(t)
 	bin, host := t.TempDir(), t.TempDir()
 	writeTrailerScript(t, filepath.Join(host, "git"), "echo $$\nreadlink /proc/$PPID/exe\n")
-	cmd := exec.Command(legion, "git", "--after", bin, "--", "status")
+	cmd := exec.CommandContext(testwait.Context(t), legion, "git", "--after", bin, "--", "status")
+	cmd.WaitDelay = commandWaitDelay
 	cmd.Env = trailerEnv(t, bin+":"+host+":/usr/bin:/bin")
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
@@ -704,10 +622,10 @@ func TestGitWrapperRefusesAnyOtherForm(t *testing.T) {
 
 // A host's git wrapper that closes every descriptor above 2 before it runs the next git, as
 // Python's subprocess, Node's spawn and sudo do, still gets each message or template that the
-// pane's git kept for git: the pane's git hands it to git on descriptor 0, which every host keeps
-// open. The rows run through a host's script and through a compiled host's git (closingGitSource)
-// that close descriptors, and one row runs through a host's script that keeps them. In each row
-// but one, the commit is git alone's, and the pane's git adds both lines where git alone commits:
+// pane's git kept for Git: it hands the message over on descriptor 0, which every host keeps
+// open. The rows run through a script and a compiled Git fixture that close descriptors, and
+// one script that keeps them. In each row but one, the commit is Git alone's, and the pane's
+// Git adds both lines where Git alone commits:
 //
 //   - -F - through the host's script, -F /dev/stdin from a regular file and from a pipe, and -F
 //     <a FIFO>: both commit `msg`.
@@ -730,8 +648,6 @@ func TestGitWrapperAfterHandsStandardInputThroughAHostThatClosesDescriptors(t *t
 		t.Fatal(err)
 	}
 	closer, keeper, compiledCloser := t.TempDir(), t.TempDir(), t.TempDir()
-	// The loop has no `2>/dev/null`. For that redirection bash keeps stderr on a descriptor above 2,
-	// the loop closes that descriptor, and bash cannot put stderr back: git would print to /dev/null.
 	closing := "#!" + bash + "\n" +
 		"for fd in /proc/self/fd/*; do n=${fd##*/}; if [ \"$n\" -gt 2 ] && [ \"$n\" != 255 ]; then eval \"exec $n>&-\"; fi; done\n" +
 		"exec " + shellprefix.Literal(git) + " \"$@\"\n"
@@ -739,23 +655,17 @@ func TestGitWrapperAfterHandsStandardInputThroughAHostThatClosesDescriptors(t *t
 		t.Fatal(err)
 	}
 	writeTrailerScript(t, filepath.Join(keeper, "git"), "exec "+shellprefix.Literal(git)+" \"$@\"\n")
-	copyExecutable(t, goGitProgram(t, strings.Replace(closingGitSource, "REAL_GIT", strconv.Quote(git), 1)), filepath.Join(compiledCloser, "git"))
+	installClosingGit(t, compiledCloser, git)
 	lines := "\nOmp-Session: closer-session\nLegion-Role: implementer\n"
-	// fifo is a command that makes the FIFO name in TMPDIR and writes text into it (fifoWriter).
 	fifo := func(name, text string) string {
 		return `mkfifo "$TMPDIR/` + name + `" && ` + fifoWriter(t, `$TMPDIR/`+name, text) + ` && `
 	}
 	type row struct {
 		name, host, command, stdin string
-		// commits is whether git alone commits, and added what the pane's git adds then. refusal is
-		// a line that git alone prints when it makes no commit. The pane's git makes the same
-		// commit or refusal, except where wrapped is set.
-		commits bool
-		added   string
-		refusal string
-		// wrapped is HEAD's message after the pane's git, where the pane's git commits and git
-		// alone does not. It is "" where both behave alike.
-		wrapped string
+		commits                    bool
+		added                      string
+		refusal                    string
+		wrapped                    string
 	}
 	rows := []row{
 		{"-F - through a host that closes descriptors", closer, "git commit -q --allow-empty -F -", "msg", true, lines, "", ""},
@@ -785,8 +695,6 @@ func TestGitWrapperAfterHandsStandardInputThroughAHostThatClosesDescriptors(t *t
 	}
 	for _, tc := range rows {
 		t.Run(tc.name, func(t *testing.T) {
-			// outcome runs the command and answers its exit status, its stderr and HEAD's message
-			// after it, "" when there is no HEAD.
 			outcome := func(path string) (code int, stderr, message string) {
 				repo := trailerRepo(t, git)
 				env := trailerEnv(t, path, "DISPATCH_HOST=omp", "DISPATCH_SESSION_ID=closer-session", "LEGION_ROLE=implementer")
@@ -826,76 +734,6 @@ func TestGitWrapperAfterHandsStandardInputThroughAHostThatClosesDescriptors(t *t
 	}
 }
 
-// A -F path that is a FIFO names no descriptor: git alone opens the path itself, so through a host's
-// git that closes every descriptor above 2 git alone still reads the message and commits it. The
-// pane's git must make the same commit through such a host, whether the host is a script or a
-// compiled program: with both lines added, or with none, but never a refusal where git alone
-// commits (R2). A copy that the pane's git hands git as /dev/fd/<n>, n above 2, is a descriptor such
-// a host closes, and git then refuses with `could not read log file`.
-func TestGitWrapperAfterGivesAFifoMessageThroughAHostThatClosesDescriptors(t *testing.T) {
-	t.Parallel()
-	git := fixturegit.CompiledGit(t)
-	legion := trailerLegion(t)
-	bash, err := exec.LookPath("bash")
-	if err != nil {
-		t.Fatal(err)
-	}
-	closer, compiledCloser := t.TempDir(), t.TempDir()
-	closing := "#!" + bash + "\n" +
-		"for fd in /proc/self/fd/*; do n=${fd##*/}; if [ \"$n\" -gt 2 ] && [ \"$n\" != 255 ]; then eval \"exec $n>&-\"; fi; done\n" +
-		"exec " + shellprefix.Literal(git) + " \"$@\"\n"
-	if err := execfile.Write(filepath.Join(closer, "git"), []byte(closing), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	copyExecutable(t, goGitProgram(t, strings.Replace(closingGitSource, "REAL_GIT", strconv.Quote(git), 1)), filepath.Join(compiledCloser, "git"))
-	// The FIFO's writer is fifoWriter's.
-	command := `mkfifo "$TMPDIR/message" && ` + fifoWriter(t, `$TMPDIR/message`, "msg") + ` && ` +
-		`git commit -q --allow-empty -F "$TMPDIR/message"`
-	for _, host := range []struct{ name, dir string }{{"a host's script", closer}, {"a compiled host's git", compiledCloser}} {
-		t.Run("-F <a FIFO> through "+host.name+" that closes descriptors", func(t *testing.T) {
-			outcome := func(path string) (code int, stderr, message string) {
-				repo := trailerRepo(t, git)
-				env := trailerEnv(t, path, "DISPATCH_HOST=omp", "DISPATCH_SESSION_ID=fifo-session", "LEGION_ROLE=implementer")
-				code, _, stderr = trailerRun(t, repo, env, "", bash, "-c", command)
-				if head, _, _ := trailerRun(t, repo, trailerEnv(t, trailerPath(git)), "", git, "rev-parse", "-q", "--verify", "HEAD"); head == 0 {
-					message = trailerMessage(t, git, repo)
-				}
-				return code, stderr, message
-			}
-			aloneCode, aloneErr, alone := outcome(host.dir + ":" + trailerPath(git))
-			if aloneCode != 0 || alone != "msg\n" {
-				t.Fatalf("git alone exited %d (%q) and committed %q, want 0 and %q", aloneCode, aloneErr, alone, "msg\n")
-			}
-			wrappedCode, wrappedErr, wrapped := outcome(trailerWrapperDir(t, legion) + ":" + host.dir + ":" + trailerPath(git))
-			lines := "msg\n\nOmp-Session: fifo-session\nLegion-Role: implementer\n"
-			if wrappedCode != 0 || (wrapped != "msg\n" && wrapped != lines) {
-				t.Fatalf("through the pane's git: exit %d (%q), HEAD %q; git alone commits %q, so want exit 0 and %q or %q", wrappedCode, wrappedErr, wrapped, alone, "msg\n", lines)
-			}
-		})
-	}
-}
-
-// closingGitSource is a compiled host's git wrapper that closes every descriptor from 3 to 255, as
-// Python's subprocess, Node's spawn and sudo do, and then runs the git that REAL_GIT names: the
-// test puts a quoted path there.
-const closingGitSource = `package main
-
-import (
-	"os"
-	"syscall"
-)
-
-const git = REAL_GIT
-
-func main() {
-	for fd := 3; fd < 256; fd++ {
-		syscall.Close(fd)
-	}
-	syscall.Exec(git, append([]string{git}, os.Args[1:]...), os.Environ())
-	os.Exit(126)
-}
-`
-
 // A host's git that is a script with no `#!` line, which the kernel refuses to run, runs as a
 // shell and execvp run it, with /bin/sh. It counts as a script, not the real git: the helper is the
 // real git after it, and a commit through it carries both lines.
@@ -928,8 +766,8 @@ func TestGitWrapperAfterRunsAHostScriptWithNoInterpreterLine(t *testing.T) {
 // answers a signal that came before it put back the signal's own action (endedBySignal), and the
 // row would pass without reading what the signal does to the read: a fixed second and a half
 // before the signal let a loaded machine send it there. A legion git that ends before it reads, or
-// that still runs after the signal, fails the row by name, with the test binary's deadline as the
-// only bound on either wait.
+// that still runs after the signal, fails the row by name when its wait, testwait.Eventually or
+// testwait.Receive, gives up.
 func TestGitWrapperEndsOnSIGTERMWhileItReads(t *testing.T) {
 	t.Parallel()
 	git := fixturegit.CompiledGit(t)
@@ -939,7 +777,6 @@ func TestGitWrapperEndsOnSIGTERMWhileItReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Closed after the kill below, so a legion git still reading never reads the message's end.
 	t.Cleanup(func() {
 		writer.Close()
 		reader.Close()
@@ -977,7 +814,7 @@ func TestGitWrapperEndsOnSIGTERMWhileItReads(t *testing.T) {
 			return false
 		}
 	}
-	testwait.WithinPolling(t, testwait.Bounded(t, 1<<60, testBoundMargin), testwait.Poll, "legion git to read the message's first bytes from its standard input", func() bool {
+	testwait.Eventually(t, "legion git to read the message's first bytes from its standard input", func() bool {
 		return ended() || pipeEmpty(t, reader)
 	})
 	if ended() {
@@ -1000,9 +837,6 @@ func TestGitWrapperEndsOnSIGTERMWhileItReads(t *testing.T) {
 	}
 }
 
-// pipeEmpty reports whether the pipe that reader is the read end of holds no byte that nobody has
-// read: poll(2) answers the end readable while the pipe holds one, or once no writer is left, and
-// the caller holds a writer open.
 func pipeEmpty(t *testing.T, reader *os.File) bool {
 	t.Helper()
 	conn, err := reader.SyscallConn()

@@ -10,21 +10,22 @@ import (
 	"sync/atomic"
 	"time"
 
-	"golang.org/x/sync/errgroup"
-
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"golang.org/x/sync/errgroup"
 )
 
 // servingLatch is the one-way latch GET /readyz answers from (api.Options.Ready): false while the
@@ -57,7 +58,7 @@ func (l *servingLatch) serving() bool { return l.served.Load() }
 // anything waits — the workflow's outbox and the controller keeper would otherwise wait on a
 // machine whose relaunch holds it, and the stop on them — and then drains the API until drainBy,
 // letting the decisions its routes asked for finish, and ends them when the drain does (endDrain).
-func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt time.Time, bootID int64, listener net.Listener, s *supervision, p plan, workflow *workflowRuntime) error {
+func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt time.Time, bootID int64, listener net.Listener, s *supervision, p plan, workflow *workflowRuntime, quota *gitHubQuotaListener) error {
 	// A daemon with no workflow reads the records through the project's scope as one with it does
 	// (projectRecords), with no lane to wake.
 	records := record.Store(projectRecords{Store: record.NewStore(), project: cfg.Project})
@@ -67,6 +68,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var grants *credential.Grants
 	var claimReady func(supervise.Claim)
 	var handoffCompleted func(issue, task string)
+	var confirmReportedMerge func(context.Context, record.PullRequest, string, string) (bool, error)
 	var roleHoldersChanged func(context.Context, supervise.Claim) error
 	var prepare func(context.Context, intake.DispatchIssue) (intake.DispatchIssue, error)
 	var unread func(string) bool
@@ -92,15 +94,23 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	// of an issue's status to coordinate with, and the server takes a set of its own.
 	var acceptance api.AcceptanceJudge
 	var issueLocks *issuelock.Locks
+	// The workflow core's runner decides a phase worker's completion; a daemon without a workflow
+	// applies it through the handlers alone.
+	var completions workflowcore.CompletionRunner
 	// The working copy a completion's remedy names is the one the engine's task text names
 	// (workflow.Engine.WorkingCopyArg); a daemon without a workflow names the issue's for every
 	// branch.
 	var workingCopyArg func(record.Issue, string) string
+	// register_plan reads the roles an issue's repository defines through the workflow's reader of
+	// role files, for each name the plan in force holds no role of a role file for (register_plan
+	// pins those); a daemon with no workflow records no issue's repository and reads none.
+	var repositoryRoles func(ctx context.Context, issue string, names []string) ([]stepplan.PlanRole, map[string]stepplan.Refusal, error)
 	if workflow != nil {
 		catchUps = workflow.catchUps
 		records, handlers, client, tokens, grants = workflow.records, workflow.handlers, workflow.dispatch, workflow.apps, workflow.grants
 		claimReady, prepare, unread, await = workflow.claimReady, workflow.prepareObserved, workflow.repositoryUnread, workflow.awaitRecovery
 		handoffCompleted = workflow.handoffCompleted
+		confirmReportedMerge = workflow.confirmReportedMerge
 		roleHoldersChanged = workflow.roleHoldersChanged
 		githubAPI = workflow.githubAPI
 		consumerLag = workflow.consumers.Lag
@@ -118,14 +128,16 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		}
 		giveUps = replays
 		stateRun = workflow.stateRun
-		acceptance, issueLocks = workflow.engine, workflow.issueLocks
+		acceptance, issueLocks, completions = workflow.engine, workflow.issueLocks, workflow.runner
 		workingCopyArg = workflow.engine.WorkingCopyArg
+		repositoryRoles = workflow.repositoryRoleDefinitions()
 	}
 	// Under `controller: daemon` the keeper launches and keeps the project's controller, and takes
 	// its ready. The liveness sweep runs beside it under either mode, never behind it.
 	var keeper *controllerKeeper
 	if cfg.ControllerLaunch == config.ControllerLaunchDaemon {
 		keeper = newControllerKeeper(s.supervisor.ctx, s.supervisor, p.project, p.controllerRetry, cfg.ControllerTurnBound, s.log)
+		keeper.release = p.release
 		keeper.recordLaunchesIn(s.runtime, st)
 	}
 	// The runtime's read of which pod an issue's Sandbox holds now, which the confirmation of an
@@ -159,14 +171,13 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Controller:           st,
 		Steps:                cfg.Gates.Steps(),
 		Deployment:           cfg.Deployment(),
+		RepositoryRoles:      repositoryRoles,
 		ControllerRepository: p.controllerRepository,
 		ControllerSkills:     p.controllerSkills,
 		ControllerLaunched:   keeper != nil,
 		PluginRelaunchable:   p.pluginRelaunchable,
-		NoPluginInstall: func(ctx context.Context, c supervise.Claim) (bool, error) {
-			return noPluginInstall(ctx, cfg, s.backends, c)
-		},
-		Backend:              s.backends,
+		NoPluginInstall:      noPluginInstall(cfg),
+		Backend:              cfg.BackendFor,
 		Stopping:             s.stopping,
 		Drained:              s.draining,
 		Decisions:            s.decided,
@@ -180,7 +191,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Record:               records,
 		Dispatch:             client,
 		Tokens:               tokens,
-		ProjectRepositories:  p.repositories.liveRepositories,
 		RepositoryVisibility: visibility.read,
 		Served:               p.repositories.servesRepository,
 		RepositoryRenames:    cfg.RepositoryRenames,
@@ -192,18 +202,22 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Experiments:          cfg.ExperimentsDeclared(),
 		ClaimReady:           claimReadyHook(keeper, claimReady),
 		HandoffCompleted:     handoffCompleted,
+		ConfirmReportedMerge: confirmReportedMerge,
 		WorkingCopyArg:       workingCopyArg,
 		PromptAgents:         promptAgents(p.roleReferences),
 		CapabilityReported:   s.capabilityReported,
 		RoleHoldersChanged:   roleHoldersChanged,
 		ReleaseRecords:       st,
 		ClaimActivity:        st,
+		ProjectReleaseHolds:  p.release.held,
+		ProjectRelease:       newProjectReleaser(s, st, workflow),
 		// Three test seams alone (overrides.gateRegistrationRead, overrides.statusWriteRead,
 		// overrides.afterSignOffStatusWrite); nil in production.
 		GateRegistrationRead:    p.gateRegistrationRead,
 		StatusWriteRead:         p.statusWriteRead,
 		AfterSignOffStatusWrite: p.afterSignOffStatusWrite,
 		Acceptance:              acceptance,
+		Completions:             completions,
 		IssueLocks:              issueLocks,
 		Pause:                   pauses,
 		P0BoundConfigured:       cfg.AdmissionP0Bound,
@@ -220,6 +234,27 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		}
 		return nil
 	})
+	if quota != nil {
+		address := quota.listener.Addr().String()
+		s.log.Info("github quota metrics listening", "address", address)
+		group.Go(func() error {
+			if err := quota.server.Serve(quota.listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				return fmt.Errorf("serve GitHub quota metrics on %s: %w", address, err)
+			}
+			return nil
+		})
+		group.Go(func() error {
+			<-s.stopping.Done()
+			drain, cancel := context.WithDeadline(context.WithoutCancel(ctx), s.drainBy)
+			defer cancel()
+			err := quota.server.Shutdown(drain)
+			if errors.Is(err, context.DeadlineExceeded) {
+				_ = quota.server.Close()
+				return nil
+			}
+			return err
+		})
+	}
 	// The daemon serves from the moment that goroutine has begun, which is what the latch
 	// records. While the boot runs the API is not served at all, so /readyz gives no answer;
 	// between that goroutine's start and the latch it answers 503, from here 200, and only the
@@ -286,7 +321,13 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		}
 		return err
 	})
+	stopRates := func() {}
 	if workflow != nil {
+		// The daemon's github_rate pass starts beside the workflow's loops and outlives serving:
+		// it stops below, once the group has waited for the API's drain and those loops, so its
+		// final messages count the calls they make while they end, and its stop ends by the stop
+		// budget's end (stopBy).
+		stopRates = workflow.startRateEvents(pg.Worker(serving, pg.ClassSupervise), func() time.Time { return s.stopBy })
 		// The workflow's loops, the boot fact, the orphan keeper and the controller watch each run
 		// for the life of the process beside the others, so each takes a hold mark of its own
 		// (pg.Worker): a mark they shared would have one loop's open transaction
@@ -310,7 +351,9 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		watchController(pg.Worker(serving, pg.ClassSupervise), st, cfg, p, s.log)
 		return nil
 	})
-	return group.Wait()
+	err := group.Wait()
+	stopRates()
+	return err
 }
 
 // callerPodOf is rt's pod at an address when rt is the Sandbox runtime, the one runtime that runs

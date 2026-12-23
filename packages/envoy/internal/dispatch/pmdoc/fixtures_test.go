@@ -36,7 +36,12 @@ type spliceFixtureFile struct {
 
 func loadFixtures(t *testing.T) []fixture {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("testdata", "fixtures.json"))
+	return loadFixtureFile(t, "fixtures.json")
+}
+
+func loadFixtureFile(t *testing.T, name string) []fixture {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", name))
 	if err != nil {
 		t.Fatalf("read fixtures: %v (run `bun run gen` in pmdoc/gen)", err)
 	}
@@ -44,6 +49,9 @@ func loadFixtures(t *testing.T) []fixture {
 	var fixtures []fixture
 	if err := json.Unmarshal(raw, &fixtures); err != nil {
 		t.Fatalf("decode fixtures: %v", err)
+	}
+	if len(fixtures) == 0 {
+		t.Fatalf("%s holds no fixtures", name)
 	}
 	for i := range fixtures {
 		b, err := base64.StdEncoding.DecodeString(fixtures[i].YjsUpdateV1B64)
@@ -120,8 +128,9 @@ func TestFixturesAreWithinSchema(t *testing.T) {
 		"definition-callout-holding-an-unclosed-fence",
 		"definition-items-spaced-around-callouts-holding-an-unclosed-fence", "delimiter-rows-on-partly-lazy-lines",
 		"directive-like-text", "editor-frames-ask", "editor-frames-callout", "editor-frames-check",
-		"editor-frames-decision", "editor-frames-plain", "editor-frames-plan_task", "editor-frames-reading",
-		"editor-frames-requirement", "email-autolinks-in-a-spec", "emphasis-beside-a-tilde", "emphasis-beside-another-marker",
+		"editor-frames-decision", "editor-frames-plain", "editor-frames-plan_role", "editor-frames-plan_task",
+		"editor-frames-reading", "editor-frames-requirement", "email-autolinks-in-a-spec", "emphasis-beside-a-tilde",
+		"emphasis-beside-another-marker",
 		"emphasis-rule-of-three", "emphasis", "empty-containers", "empty-footnote-definitions-in-quoted-items",
 		"empty-items-before-a-block-outside-their-item", "empty-items-holding-the-next-line",
 		"empty-items-in-a-quote-after-indented-code", "empty", "escaped-block-markers", "escapes", "explicit-url-space",

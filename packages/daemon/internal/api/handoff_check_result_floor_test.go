@@ -15,17 +15,14 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// floorMerge is the merge commit of the checks these tests seed (seedCheck's).
 const floorMerge = "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0"
 
-// seedReassessment records key on its open next change 2, which carries production failure 1 at
-// floorMerge, the merge it retained (pull request 42), and the tester's assessment of that failure
-// at look 2, open, its last look where last: the check record.ProductionCheck.Reassesses binds.
 func seedReassessment(t *testing.T, h *harness, key string, last bool) {
 	t.Helper()
 	wait, err := json.Marshal(record.StoredWait{NextChange: &record.WaitChange{Generation: 2, Since: checkOpenedAt.Add(-time.Hour),
@@ -45,7 +42,6 @@ func seedReassessment(t *testing.T, h *harness, key string, last bool) {
 	}
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
-		// PutIssue preserves merge snapshots; only their own writer records one.
 		if _, err := records.PutMergeSnapshot(ctx, tx, key, record.Merge{
 			Repo: "acme/widgets", Number: 42, SHA: floorMerge, Head: "head-42", Base: "main", MergedAt: checkOpenedAt.Add(-2 * time.Hour),
 		}); err != nil {
@@ -71,6 +67,7 @@ func seedReassessment(t *testing.T, h *harness, key string, last bool) {
 // without changing the open check. A pass still closes it as recorded, an earlier pending ends
 // only the look and names its next wake, and an ordinary check's last pending closes it as not_run.
 func TestADispatchOutageRefusesOnlyCheckReportsThatNeedItsCursor(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name         string
 		reassessment bool
@@ -100,7 +97,6 @@ func TestADispatchOutageRefusesOnlyCheckReportsThatNeedItsCursor(t *testing.T) {
 			tester := newCheckLookClaim(t, h, "LEGION-208", claim.RoleTester, 2)
 			h.handoffs.readFails = map[string]error{"LEGION-208": errors.New("Dispatch is unavailable")}
 
-			// The workflow uses its real clock: keep the bound ahead unless this is the last look.
 			check := recordedCheck(t, h, "LEGION-208")
 			now := time.Now().UTC().Truncate(time.Microsecond)
 			check.BoundAt = now.Add(2 * time.Hour)
@@ -149,6 +145,7 @@ func TestADispatchOutageRefusesOnlyCheckReportsThatNeedItsCursor(t *testing.T) {
 // position 0, which would carry the unknown floor of an older fact. The same report sent again
 // once Dispatch answers is recorded with the position it then reads.
 func TestAClosingCheckReportWithNoDispatchPositionRecordsNothing(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		fault func(*statusRecorder)
@@ -166,7 +163,7 @@ func TestAClosingCheckReportWithNoDispatchPositionRecordsNothing(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			facts := &factRecorder{}
-			h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard, facts)
+			h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard, func(o *Options) { o.Handlers = append([]intake.Handler{facts}, o.Handlers...) })
 			seedReassessment(t, h, "LEGION-208", true)
 			tester := newCheckLookClaim(t, h, "LEGION-208", claim.RoleTester, 2)
 			before := recordedCheck(t, h, "LEGION-208")
@@ -202,6 +199,7 @@ func TestAClosingCheckReportWithNoDispatchPositionRecordsNothing(t *testing.T) {
 // refuses the resumed report of the earlier look (CHECK_LOOK_NOT_OPEN), and the check keeps its
 // new look, open, with no floor and no outcome.
 func TestACheckReportWhoseLookMovedDuringItsReadIsRefusedWhenItApplies(t *testing.T) {
+	t.Parallel()
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
 	seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)

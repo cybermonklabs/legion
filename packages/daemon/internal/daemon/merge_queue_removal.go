@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -215,7 +214,7 @@ type heldMessage struct {
 // the claim and a listener that takes it names no launch told.
 //
 // The row finishes undelivered, logging m.claimEnded, once the role's claim has failed or
-// retired. A review role the deployment or the issue's plan defines whose issue pod's role-init
+// retired. A review role the issue's plan defines whose issue pod's role-init
 // prepares no recorded review commits for it receives nothing there (supervise.Deps.DeliveryWaits).
 // One that is not released waits for the pod's replacement. A released one goes through the
 // design gate and wake before the row waits for that replacement.
@@ -225,7 +224,7 @@ type heldMessage struct {
 // such a role is neither woken nor told, and the row waits, since a role the gate holds may not
 // know the gate closed, and woken by this message it would work against the gate. A role whose
 // session holds it is told at once, gate or none, and m.delivered is logged. A review role — the
-// reviewer, or a role of type review the deployment or the issue's plan defines, as the caller read
+// reviewer, or a role of type review the issue's plan defines, as the caller read
 // it for the attempt (m.reviews) — is told nothing by a process launched for a head other than the
 // one its record holds now: the row waits while its machine starts it again, on its session, for
 // the record's head (reviewerAtRecordedHead, supervise's ReviewHeadHolds). The three
@@ -253,7 +252,10 @@ type heldMessage struct {
 // A failed end leaves the row to retry, including the publish if the row was delivered.
 // A row tells no launch below the one it was sent at. It ends undelivered instead (endUndelivered).
 func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMessage) error {
-	held := r.supervisedClaim(m.token)
+	held, err := r.heldClaim(ctx, nil, m.token)
+	if err != nil {
+		return err
+	}
 	if supervise.FailedOrRetired(held.State) {
 		if err := r.endUndelivered(ctx, row, m.end); err != nil {
 			return err
@@ -269,6 +271,11 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 			return reviewWait
 		}
 	}
+	// A role the project release stopped is not woken by this row (wakeForDelivery): the boot's
+	// start brings it back, which the outbox holds behind the design gate itself for a merger
+	// (mergerWaitsForTheDesignGate), and once that start's session holds the role it is told as
+	// every role whose session holds it is, gate or none. So the gate is read here for a released
+	// role alone.
 	if held.Released() {
 		if m.role == claim.RoleMerger {
 			if err := r.mergerWaitsForTheDesignGate(ctx, m.issue, m.role); err != nil {
@@ -282,25 +289,23 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 	}
 	// This runs before the publish, which would otherwise answer ErrNoHolder for the released
 	// role on every attempt and wait for a session nothing brings back. A launch the wake pacing
-	// holds is waited for until it runs, the claim read again at its turn or parkedWakeBound on,
-	// whichever comes first (parkedWait).
+	// holds is waited for inside wakeForDelivery until it runs, the claim read again at its turn
+	// or parkedWakeBound on, whichever comes first (parkedWait).
 	// A released review role still needs this wake: its launch can record the pod that must be
 	// replaced. The pod wait blocks publication even if the wake has nothing to do.
-	if waits, turn, err := r.wakeForDelivery(ctx, m.token, m.what, row.HeldByPause); err != nil {
+	if err := r.wakeForDelivery(ctx, m.token, m.what, row.HeldByPause); err != nil {
 		if reviewWait != nil && errors.Is(err, runtime.ErrAwaitingPodRound) {
 			return reviewWait
 		}
 		return err
-	} else if !turn.IsZero() {
-		return r.parkedWait(turn, fmt.Sprintf("%s waits for its %s's launch, which the wake pacing holds until %s",
-			m.what, m.role, turn.UTC().Format(time.RFC3339)))
-	} else if waits {
-		return wait.Errorf("%s waits for its %s's released pod to come back", m.what, m.role)
 	}
 	if reviewWait != nil {
 		return reviewWait
 	}
-	launch := r.supervisedClaim(m.token)
+	launch, err := r.heldClaim(ctx, nil, m.token)
+	if err != nil {
+		return err
+	}
 	if launch.Generation == 0 {
 		return wait.Errorf("%s waits for its %s's claim's first launch to register its session: no launch of that claim holds the role yet",
 			m.what, m.role)
@@ -321,7 +326,7 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 			return err
 		}
 	}
-	holder, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(m.token), m.message, m.message, record.OutboxKey(row.ID))
+	holder, published := r.publishTo(ctx, row, notify.RoleTopicPrefix+string(m.token), m.message, m.message, record.OutboxPublishKey(row.ID, row.CreatedAt), m.role)
 	switch {
 	case published == nil && holder != "" && launch.Session != "" && !launch.HoldsSession(holder):
 		return wait.Errorf("%s was stored for session %s, which is not %s, the session of its %s's launch %d: it waits for that session to hold the role",

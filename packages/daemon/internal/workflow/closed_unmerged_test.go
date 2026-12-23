@@ -66,7 +66,6 @@ func readOf(repo string, number int) record.PullRequestBranchRead {
 	return record.PullRequestBranchRead{Generation: 1, Repo: repo, Number: number, Branches: []string{"legion/LEGION-208"}}
 }
 
-// noneOpenAfter is the branch read that finds no pull request open after repo#number closed.
 func noneOpenAfter(key, repo string, number int) intake.PullRequestBranchReadDone {
 	return intake.PullRequestBranchReadDone{Issue: key, Generation: 1, Repo: repo, Number: number}
 }
@@ -103,12 +102,12 @@ func TestAPullRequestClosedUnmergedWhileAnotherIsOpenKeepsTheOtherInTheSet(t *te
 
 	mustSpend(t, "reviewer approves #42", apply("approve-42", intake.PullRequestReview{
 		Repo: "sjawhar/legion", Number: 42, ID: 1, State: "approved", CommitID: headOne, HeadSHA: headOne,
-		Author: testReviewApp, Body: reviewBody("ship it", headOne), SubmittedAt: linkedAt.Add(4 * time.Minute)}))
+		Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne), SubmittedAt: linkedAt.Add(4 * time.Minute)}))
 	stillOpen(t, pool, root.Key, phase.Accepting, "reviewer approval of #42")
 	mustSpend(t, "sign-off", apply("sign-off", intake.SignOff{Issue: root.Key, Generation: 1,
 		By: claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect)), Entry: record.StepEntry{Place: placeOf("step", 5), Starts: 1}}))
 	stillOpen(t, pool, root.Key, phase.Retro, "sign-off")
-	mustSpend(t, "retro completes", apply("retro-done", intake.HandoffComplete{Generation: 1, Issue: root.Key,
+	mustSpend(t, "retro completes", complete(t, pool, engine, "retro-done", intake.HandoffComplete{Generation: 1, Issue: root.Key,
 		Role: claim.RoleImplementer, Claim: claim.Token(treeRoleToken(t, root.Key, claim.RoleImplementer)), Summary: "retro done", Commit: headOne}))
 	stillOpen(t, pool, root.Key, phase.Merging, "retro")
 	mustSpend(t, "the merge of #42", apply("merged-42", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42", HeadSHA: headOne}))
@@ -186,7 +185,6 @@ func TestTheLastOpenPullRequestClosedUnmergedAfterAnotherMergedJudgesTheCloseAga
 				t.Fatalf("the close of %s sent %s %+v, want none: it closed the issue", linkedPR, kind, told)
 			}
 		}
-		// On main nothing closes unlinked PR C (#43), so it stays open.
 		if pr := storedPullRequest(t, pool, drafted.Repo, drafted.Number); pr == nil || pr.State != record.PullRequestOpen {
 			t.Fatalf("after the close of %s, #43 is %+v, want it still open on main", root.Key, pr)
 		}
@@ -344,14 +342,7 @@ func TestABranchReadSettlesItsCompleteObservation(t *testing.T) {
 		name                    string
 		lowerDraft, higherDraft bool
 		wantPhase               phase.Phase
-		// wantStuck is the review-stuck notices the branch read sends. The baseline of the held
-		// round is the round as the read found it, whichever link's row the read writes first, so
-		// the two orders of one reopened draft and one reopened ready link send the same notices.
-		// None is sent because that baseline puts back the closed rows of A and B the reopen held
-		// (holdPrior), reviewRound counts the closed unapproved A as a stuck member, and the round
-		// after the read is stuck on the same head (round.stuckAs). This changes only which notice
-		// is deduped: the round waits on the reopened ready link either way.
-		wantStuck int
+		wantStuck               int
 	}{
 		{name: "lower_numbered_draft_first", lowerDraft: true, wantPhase: phase.Reviewing},
 		{name: "lower_numbered_ready_first", higherDraft: true, wantPhase: phase.Reviewing},
@@ -443,7 +434,6 @@ func TestABranchReadSettlesItsCompleteObservation(t *testing.T) {
 				return intake.PullRequestOpened{Repo: link.Repo, Number: link.Number, Branch: branch, Base: base,
 					HeadSHA: sharedHead, Draft: new(draft), UpdatedAt: linkedAt.Add(5 * time.Minute)}
 			}
-			// The producer sorts by number, so vary the draft flag rather than the observation order.
 			toldStuck := len(noticesOf(t, pool, root.Key, "review-stuck"))
 			readBranches(t, pool, apply, root.Key, opened(a, "release-a", row.lowerDraft), opened(b, "release-b", row.higherDraft))
 			for _, want := range []struct {

@@ -31,7 +31,7 @@ func TestAPlanRoleChangedFromReviewToTestingReceivesNoReviewedCommit(t *testing.
 			key, generation := root.Key, root.Generation
 			give := func(version int, typ plan.Type) {
 				given := ownersPlan(t, key, generation, version,
-					givenTask(t, "Build the widget, then check it.", "implementer", "critic"))
+					givenTask(t, "Build the widget, then check it.", "implementer", "critic", "tester"))
 				given.Plan.Roles = []plan.PlanRole{{Name: "critic", Type: typ, Prompt: "Check the change."}}
 				mustTake(t, "plan", apply(planID(key, generation, version), given))
 			}

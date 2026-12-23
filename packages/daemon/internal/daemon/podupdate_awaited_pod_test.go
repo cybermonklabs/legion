@@ -569,7 +569,7 @@ func TestPodUpdateReadsTheWorkspaceForAWaitingClaimBesideAProcess(t *testing.T) 
 	rig, line := replacedThroughAProcessBesideAWaitingClaim(t,
 		runtime.WorkspaceWork{Head: passedOverHead, Commits: []string{passedOverCommit}, Count: 1}, roundBreakingDrift, claim.RoleImplementer)
 	wantReadThroughTheTester(t, rig, line, "found work")
-	notice := wantToldTaken(t, rig, "implementer (launching)")
+	notice := wantToldTaken(t, rig, holdName(t, claim.RoleImplementer)+" (launching)")
 	for _, want := range []string{passedOverCommit, "Work that is not on a branch at origin is lost."} {
 		if !strings.Contains(notice, want) {
 			t.Errorf("the notice does not say %q:\n%s", want, notice)
@@ -609,7 +609,8 @@ func TestPodUpdateNamesEachClaimItDidNotWaitForInTheGroupsOrder(t *testing.T) {
 		runtime.WorkspaceWork{Head: passedOverHead, Commits: []string{passedOverCommit}, Count: 1}, roundBreakingDrift,
 		claim.RolePlanner, failed(claim.RoleImplementer), failed(claim.RoleReviewer))
 	wantReadThroughTheTester(t, rig, line, "found work")
-	wantToldTaken(t, rig, "implementer (failed)", "planner (launching)", "reviewer (failed)")
+	wantToldTaken(t, rig, holdName(t, claim.RoleImplementer)+" (failed)",
+		holdName(t, claim.RolePlanner)+" (launching)", holdName(t, claim.RoleReviewer)+" (failed)")
 }
 
 // The implementer answered the round in the pod, and then its process died there and the runtime
@@ -776,7 +777,7 @@ func TestPodUpdateReadsThroughTheLauncherForAClaimWhoseLaunchWaitsOnThePod(t *te
 	wantField(t, line, "notWaitedFor", claim.RolePlanner)
 	wantField(t, line, "waitingOnThePodNotWaitedFor", claim.RoleImplementer)
 
-	wantToldTaken(t, rig, "implementer (launching)", "planner (suspended)")
+	wantToldTaken(t, rig, holdName(t, claim.RoleImplementer)+" (launching)", holdName(t, claim.RolePlanner)+" (suspended)")
 }
 
 // toldTakenRoles is the sentence of the issue's architect's workspace-taken notice that names the
@@ -787,9 +788,9 @@ const toldTakenRoles = "These roles had not answered the round, and no process o
 
 // wantToldTaken holds the rig to the one workspace-taken notice that a replacement over a read
 // that found work or failed queues for the issue's architect (roundReplaced, finishReplacement),
-// naming named, each a role with its state, in that order, under toldTakenRoles, or naming no role
-// where named is empty; and to no message on the issue, since the architect is the one told what a
-// replacement took. It answers the notice.
+// with named in that order under toldTakenRoles. Each entry is a claim label with its state.
+// The issue itself gets no message; the architect is told what the replacement took.
+// It answers the notice.
 func wantToldTaken(t *testing.T, rig *podUpdateRig, named ...string) string {
 	t.Helper()
 	if messages := rig.messages(); len(messages) != 0 {
@@ -830,7 +831,7 @@ func TestTheWorkspaceTakenNoticeNamesItsRolesUnderOneSentence(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			notice := workspaceTakenMessage(podUpdateIssue, podUpdateRound, podUpdatePod, roundBreakingDrift, []supervise.Claim{planner},
 				recordedRead{work: tc.work, err: tc.failed}, false, repositoryMove{})
-			if want := toldTakenRoles + "planner (suspended)."; !strings.Contains(notice, want) {
+			if want := toldTakenRoles + "planner " + string(planner.Token) + " (suspended)."; !strings.Contains(notice, want) {
 				t.Errorf("the notice reads:\n%s\nwant it to say %q", notice, want)
 			}
 		})
@@ -1302,7 +1303,7 @@ func TestPodUpdateNamesNothingForAnotherClaimWithNoSessionWhoseRetryFollowsTheRe
 // answered, so the message names it (workOnRoundPod). No agent of the implementer
 // registered there: it was refused for the round's pod while it had no session, so the message
 // names it nothing, although by the end it records a process in the pod that replaced the round's
-// (docs/kubernetes.md: every end of a round names a role that had not answered only where that
+// (docs/kubernetes/the-disk-dies-with-its-pod.md: every end of a round names a role that had not answered only where that
 // role's unpushed work may be on the round's pod's disk).
 func TestPodUpdateNamesNoClaimRefusedForThePodWithNoSessionWhenThePodDies(t *testing.T) {
 	t.Parallel()
@@ -1380,7 +1381,7 @@ func TestPodUpdateNamesNoClaimRefusedForThePodWithNoSessionWhenThePodDies(t *tes
 	}
 	messages := rig.messages()
 	if len(messages) != 1 || !strings.Contains(messages[0], "The pod that ran this issue's roles is gone") ||
-		!strings.Contains(messages[0], "tester (") {
+		!strings.Contains(messages[0], holdName(t, claim.RoleTester)+" (") {
 		t.Fatalf("the issue was written %q, want one message that its pod went, naming the tester, whose worker ran in the round's pod", messages)
 	}
 	if strings.Contains(messages[0], string(claim.RoleImplementer)) {

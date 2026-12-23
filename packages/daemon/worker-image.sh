@@ -26,7 +26,7 @@
 # Usage: packages/daemon/worker-image.sh <command> [<argument>...]
 # It runs from the root of its checkout, wherever it is started.
 # Exit: the command's status; 1 when a variable cannot be set; 2 a usage error.
-# packages/daemon/worker-image.test.sh tests it.
+# LEGION_WORKER_TAR_CACHE, when set, names main's restored BuildKit cache for the tar compile.
 set -euo pipefail
 
 name=worker-image.sh
@@ -54,4 +54,8 @@ echo "$name: LEGION_REVISION=$LEGION_REVISION"
 echo "$name: LEGION_CONTRACT_ORDER=$LEGION_CONTRACT_ORDER"
 echo "$name: PI_LEGION_VERSION=$PI_LEGION_VERSION"
 echo "$name: PI_ENVOY_VERSION=$PI_ENVOY_VERSION"
+if [[ $1 == docker && ${2-} == buildx && ${3-} == build &&
+  -n ${LEGION_WORKER_TAR_CACHE:-} && -f $LEGION_WORKER_TAR_CACHE/index.json ]]; then
+  set -- "$1" "$2" "$3" --cache-from "type=local,src=$LEGION_WORKER_TAR_CACHE" "${@:4}"
+fi
 exec "$@"

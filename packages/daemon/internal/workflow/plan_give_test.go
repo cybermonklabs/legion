@@ -12,12 +12,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
-// settledRows is every table's rows (testdb.TableRows) after the boot's pass that comes before any
-// fact the daemon applies (bootBefore, which applyFacts runs too), so the rows a delivery writes,
-// deletes or changes in place are its own.
 func settledRows(t *testing.T, pool *pgxpool.Pool, engine *Engine) map[string]string {
 	t.Helper()
 	bootBefore(t, pool, engine)
@@ -54,7 +52,6 @@ func TestAGiveOfTheVersionInForceAppliesNothingWhateverItsID(t *testing.T) {
 			t.Errorf("the give %s is not marked, want it marked for a release before", id)
 		}
 	}
-	// The give under the id never marked marks it, and nothing else changes.
 	if changed := testdb.ChangedTables(before, testdb.TableRows(t, pool)); !reflect.DeepEqual(changed, []string{"processed_events"}) {
 		t.Errorf("the gives again changed the rows of %q, want processed_events alone: the one mark", changed)
 	}
@@ -179,7 +176,7 @@ func TestARedeliveredPlanGiveWritesNothingASecondTime(t *testing.T) {
 				root := stepRoot(t, pool, phase.Admitted)
 				id, given := planID(root.Key, root.Generation, 1), ownersPlan(t, root.Key, root.Generation, 1, widget(t))
 				before := settledRows(t, pool, engine)
-				if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", id, given, engine, laterHandlerFails{}); err == nil {
+				if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", id, given, engine, laterHandlerFails{}); err == nil {
 					t.Fatal("premise: the apply with a failing handler succeeded, want it failed")
 				}
 				if changed := testdb.ChangedTables(before, testdb.TableRows(t, pool)); len(changed) != 0 {
@@ -223,8 +220,6 @@ func TestARedeliveredPlanGiveWritesNothingASecondTime(t *testing.T) {
 	}
 }
 
-// lingeringPlan is the refusal of version 1 of the plan of LEGION-209 while its tree LEGION-208
-// lingers.
 func lingeringPlan() *intake.Refusal {
 	return &intake.Refusal{Status: 409, Code: "TREE_LINGERING",
 		Message: "the tree LEGION-208 is lingering after it left the workflow, so version 1 of the owner's plan of LEGION-209 changed nothing"}

@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// defaultBlock is the block default of a version: its text, and its steps as words (none for a
-// block that names no steps).
 func defaultBlock(t *testing.T, text string, words ...string) plan.Task {
 	t.Helper()
 	block := givenTask(t, text, words...)
@@ -22,8 +20,6 @@ func defaultBlock(t *testing.T, text string, words ...string) plan.Task {
 	return block
 }
 
-// drawnAndPlanning is LEGION-208 drawn into the arm b of planning, whose issues run the project's
-// default steps, with its first step started: the task default runs at step 1, the planner.
 func drawnAndPlanning(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -66,7 +62,7 @@ func TestTheGroupDefaultTakesAChangeOfTheTextOfItsRunningTaskAlone(t *testing.T)
 		if v := after.plan.Version; v.Source != record.PlanSourceDefault || v.Version != 1 || v.ArtifactID != planArtifact {
 			t.Fatalf("the version in force after version 1 = %+v, want version 1 of %s with the source default", v, planArtifact)
 		}
-		if node := planNode(*after.issue, []Walk{walkOf(t, pool, engine, key)}); node.Source != record.PlanSourceDefault || node.PlanDocument != nil {
+		if node := planNode(*after.issue, []Walk{walkOf(t, pool, engine, key)}, nil); node.Source != record.PlanSourceDefault || node.PlanDocument != nil {
 			t.Fatalf("the plan node after version 1 = %+v, want the source default with no document: the issue runs the project's default steps", node)
 		}
 		want := walkStanding{phase.Planning, atPlanner, record.TaskRunning, []string{"0 default", "1 default"}, todaysStoredSteps}
@@ -83,11 +79,9 @@ func TestTheGroupDefaultTakesAChangeOfTheTextOfItsRunningTaskAlone(t *testing.T)
 	})
 
 	for _, tc := range []struct {
-		name string
-		// first is a version taken before the one refused, nil for none.
+		name  string
 		first []plan.Task
 		given []plan.Task
-		// other gives the version refused as version 3 of another document than the one in force.
 		other bool
 	}{
 		{name: "the text of default and a new task", given: []plan.Task{defaultBlock(t, now), {ID: "b", Text: "Write the manual."}}},

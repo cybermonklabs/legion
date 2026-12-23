@@ -65,8 +65,6 @@ func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testin
 				seedTaskBranch(t, pool, key, "b", claim.TaskBranch(key, "b"))
 				mirrorChild(t, pool, cwChild, key, "todo", 1)
 				wait := cwOwnedWait(t, pool, key, "a", phase.Reviewing, phase.Implementing, "in_progress")
-				// Apply the held-start entry's effects to the migrated owned wait. The old
-				// implementer's ended run still identifies the recipient of the dropped ask.
 				onTask(t, pool, engine, key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 					return engine.awaitChildren(ctx, tx, s, phase.Held, childrenHold{Start: phase.Reviewing,
 						Task: wait.Task, Cause: "the owner restarted the task", Open: []record.OpenChild{{Key: cwChild, Status: "todo"}}})
@@ -223,16 +221,8 @@ func TestARetainedMergeForwardAskKeepsTheHoldAndCompletionFenceInAgreement(t *te
 				if err != nil {
 					return err
 				}
-				fence, fenced, err := engine.mergedForwardRefusalOf(ctx, tx, s, claim.RoleReviewer, phase.Reviewing, "head-before", pr)
-				if err != nil {
-					return err
-				}
-				wantOwn := claim.Role("")
-				if tc.own {
-					wantOwn = claim.RoleImplementer
-				}
-				if hold.own != tc.own || hold.holds() == tc.own || !fenced || fence.Wait != hold.holds() || fence.Own != wantOwn {
-					t.Fatalf("hold %+v and completion fence %+v (fenced %t), want own %t, wait %t, asked role %q", hold, fence, fenced, tc.own, !tc.own, wantOwn)
+				if hold.own != tc.own || hold.holds() == tc.own {
+					t.Fatalf("hold %+v, want own %t, holding %t", hold, tc.own, !tc.own)
 				}
 				return engine.holdStartedWorker(ctx, tx, s, pr, runs)
 			})
@@ -254,8 +244,6 @@ func TestARetainedMergeForwardAskKeepsTheHoldAndCompletionFenceInAgreement(t *te
 func TestARetainedMergeForwardAskRequiresARecordedTaskWorker(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
-	// A phase row without a claim supplies no run: every stored run's claim is nonempty.
-	// Keep those rows as decoys, and read the candidate workers only from the stored runs.
 	for _, tc := range []struct {
 		name string
 		rows []record.PhaseRow

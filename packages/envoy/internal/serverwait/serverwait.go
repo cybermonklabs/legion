@@ -1,22 +1,22 @@
 // Package serverwait reads the wait a server names before the next request, in Retry-After or in
-// GitHub's X-RateLimit-Reset, by the one rule every reader of such a wait in this module keeps: a
-// wait past MaxWait, one hour, reads as MaxWait, never as zero or a negative wait; a negative wait
-// reads as no wait; and any other wait reads as itself. Converted as it came, a count of seconds
-// past what a time.Duration holds wraps time.Duration(seconds)*time.Second to an arbitrary value,
-// often negative, and an epoch near math.MaxInt64 overflows time.Unix into the distant past and
-// reads as no wait, so a reader could ask again at once.
+// GitHub's X-RateLimit-Reset. A wait past MaxWait, one hour, reads as MaxWait, never as zero or
+// a negative wait; a negative wait reads as no wait; and any other wait reads as itself.
+// A count of seconds past what a time.Duration holds wraps time.Duration(seconds)*time.Second
+// to an arbitrary value, often negative. An epoch near math.MaxInt64 overflows time.Unix into
+// the distant past and reads as no wait, so a reader could ask again at once.
 //
-// Its readers are Dispatch's GitHub client (internal/dispatch/githubapp, rateLimitWait), the
-// broker's mint (internal/cipher/secrets, serverWait), the model loop's one retry (agentloop,
-// retryable), the broker helper's refresh and its machine login's device code poll
-// (internal/cipher/helper, retryAfter, which names its readers there), the NATS writer hold's
+// Its readers are the broker's mint (internal/cipher/secrets, serverWait), the model loop's one
+// retry (agentloop, retryable), the broker helper's refresh and its machine login's device code
+// poll (internal/cipher/helper, retryAfter, which names its readers there), the NATS writer hold's
 // client (internal/holdrecord, RouteError.RetryAfter), the broker's token exchange client
 // (internal/cipherclient, UnavailableError.RetryAfter), which the legion binary links too,
-// agent-secrets' own calls to the broker (cmd/cipher, apiError.RetryAfter), the broker-token
-// check's introspection (internal/ciphertoken, RetryAfter) and the edge listener's read of its
-// projects' repositories (cmd/listener, edgeRepositories.read). Each keeps its own fallback for an answer
-// that names no wait. It imports the standard library alone, so no binary that links it links a
-// module more.
+// agent-secrets' own calls to the broker (cmd/cipher, apiError.RetryAfter), Dispatch's broker
+// account session (internal/cipherclient, SessionRefusal), its airlock transport
+// (internal/dispatch/brokertokens, TunnelRefused and the proxy's own 503), the broker-token check's
+// introspection (internal/ciphertoken, RetryAfter), and the edge listener's read of its projects'
+// repositories (cmd/listener, edgeRepositories.read). Each keeps its own fallback for an answer
+// that names no wait. It imports the standard library alone, so no binary that links it
+// links a module more.
 //
 // A reader whose failures are otherwise plain errors carries the wait out in a Waited, which
 // WaitIn reads back from anywhere in an error's chain: the broker-token check's introspection and
@@ -32,17 +32,11 @@ import (
 	"time"
 )
 
-// MaxWait is the longest wait Read answers: one hour, GitHub's own longest. GitHub counts its
-// primary rate limits per hour, so its X-RateLimit-Reset is at most an hour ahead, and its
-// best-practices page asks a client for Retry-After's seconds, or a minute when there are none.
-// A longer bound buys nothing and costs much: Dispatch records the wait in github_rate_limits
-// under the App's scope, so every App-JWT call of every Dispatch process waits it out, and only
-// deleting the row ends it sooner. A wait cut to the bound costs at most one more request, which
-// a limit still in force answers with a fresh wait.
+// MaxWait is the longest wait Read answers: one hour. A wait cut to the bound costs at most one
+// more request, which a limit still in force answers with a fresh wait. Dispatch's GitHub client
+// keeps no such bound: it waits as long as GitHub names (githubrate.LimitWait).
 const MaxWait = time.Hour
 
-// maxWaitSeconds is MaxWait in whole seconds, what a count of seconds is held to before it is
-// multiplied out.
 const maxWaitSeconds = int64(MaxWait / time.Second)
 
 // Read is the wait header names, read against now: Retry-After's, in seconds or as an HTTP date
@@ -65,15 +59,9 @@ func Read(header http.Header, now time.Time) (wait time.Duration, named bool) {
 	if err != nil && !errors.Is(err, strconv.ErrRange) {
 		return 0, false
 	}
-	// time.Unix wraps an epoch this close to math.MaxInt64 into the distant past, so a reset
-	// further out than MaxWait is held first to one second past it, which the rule then reads as
-	// MaxWait whatever fraction of a second now carries.
 	return bounded(time.Unix(min(reset, now.Unix()+maxWaitSeconds+1), 0).Sub(now)), true
 }
 
-// bounded is the rule on a wait already read as a Duration: a negative wait is none, and one past
-// MaxWait is MaxWait. time.Time.Sub answers the largest or the smallest Duration for a gap past
-// what one holds, so a date or a reset never wraps before it reaches here.
 func bounded(wait time.Duration) time.Duration {
 	return min(max(wait, 0), MaxWait)
 }

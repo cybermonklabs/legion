@@ -28,14 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// awaitRelayStart returns once a subscription has started relay's first generation and that start
-// has read the log (eventStreamRelay.startsRead: firstRelayCursor's floor mark, newest id and
-// gaps). An event committed after awaitRelayStart therefore commits after that read, and so stands
-// above the cursor the start answers, which is what the tests of that cursor turn on; a sleep
-// guessed at the read's length let an event commit first on a machine slower than the guess. Every
-// caller holds the horizon back with an event write of this database still open, so the start is
-// waiting on Horizon.Await by then and cannot finish until the caller lets it; the count reads the
-// same if the start has finished since.
 func awaitRelayStart(t *testing.T, relay *eventStreamRelay) {
 	t.Helper()
 	testwait.Until(t, "the relay's first start to read the log", func() (int, bool) {
@@ -44,19 +36,12 @@ func awaitRelayStart(t *testing.T, relay *eventStreamRelay) {
 	})
 }
 
-// relayReads holds back the reads of a relay's generations and counts the ones under way, through
-// the relay's own hook (eventStreamRelay.aroundRead): a test orders a reset of the event log
-// against what the relay is doing, rather than against a sleep guessed at how long it takes.
 type relayReads struct {
-	mu sync.Mutex
-	// held is open while reads are held back, and nil while they are let through.
+	mu       sync.Mutex
 	held     chan struct{}
 	underWay int
 }
 
-// holdRelayReads installs relay's read hook, which must happen before any subscription starts a
-// generation, and lets every read through until hold. The test's end lets them through again, so
-// no read the server's shutdown waits for stays held.
 func holdRelayReads(t *testing.T, relay *eventStreamRelay) *relayReads {
 	t.Helper()
 	reads := &relayReads{}
@@ -79,8 +64,6 @@ func holdRelayReads(t *testing.T, relay *eventStreamRelay) *relayReads {
 	return reads
 }
 
-// hold holds back every read that begins from now on, and returns once every read already under
-// way has ended: from then until release, the relay reads nothing.
 func (reads *relayReads) hold(t *testing.T) {
 	t.Helper()
 	reads.mu.Lock()
@@ -93,7 +76,6 @@ func (reads *relayReads) hold(t *testing.T) {
 	})
 }
 
-// release lets the reads held back, and every read after them, through.
 func (reads *relayReads) release() {
 	reads.mu.Lock()
 	defer reads.mu.Unlock()
@@ -103,24 +85,13 @@ func (reads *relayReads) release() {
 	}
 }
 
-// beatPings moves pings, the fake the rig's sockets ping on (liveSocketPingClock), one heartbeat
-// on once sockets of them have armed that heartbeat, so the heartbeat a test then waits for
-// (awaitHeartbeat) is one the test moved the clock to. A socket's writer arms its first heartbeat
-// one heartbeat past the moment pings stood at as it opened, and each next one once it has written
-// the one before (clock.Ticker), so every socket a test opens while pings stands on a heartbeat
-// arms the next one with the rest. The heartbeat is production's, the server's StreamHeartbeat:
-// the sockets' read deadlines run on a held fake (liveSocketClock: clocktest.Held()), so no pong a
-// loaded machine holds back ends a socket, and no test shortens the heartbeat to see one.
-func beatPings(t *testing.T, rig *liveSocketRig, pings *clocktest.Fake, sockets int, what string) {
+func beatPings(t *testing.T, pings *clocktest.Fake, sockets int, what string) {
 	t.Helper()
-	next := pings.Now().Add(rig.served.deps.StreamHeartbeat)
+	next := pings.Now().Add(defaultStreamHeartbeat)
 	pings.AwaitArmedCountAt(t, what, next, sockets)
 	pings.Set(next)
 }
 
-// awaitHeartbeat waits for client's next frame, which must be a heartbeat: the socket is open and
-// alive, and nothing of the subscription has arrived, since one still waiting for its relay
-// subscription is owed nothing yet, its events_start included.
 func awaitHeartbeat(t *testing.T, client *socketClient, while string) {
 	t.Helper()
 	data := client.take(t, "a heartbeat "+while)
@@ -129,17 +100,11 @@ func awaitHeartbeat(t *testing.T, client *socketClient, while string) {
 	}
 }
 
-// relayRead is one read reported by eventStreamRelay.afterRead: the safe horizon the read read
-// through and the gap it left open above that horizon.
 type relayRead struct {
 	safe int64
 	gap  events.Gap
 }
 
-// reportRelayReads reports every read relay's generations make, once the read has published and
-// its re-read is scheduled (eventStreamRelay.afterRead). A test calls it before the relay's first
-// subscription starts it. A report the buffer has no room for is dropped, so the relay never
-// waits on a test that stopped reading.
 func reportRelayReads(relay *eventStreamRelay) <-chan relayRead {
 	reads := make(chan relayRead, 1024)
 	relay.afterRead = func(safe int64, gap events.Gap) {
@@ -151,19 +116,12 @@ func reportRelayReads(relay *eventStreamRelay) <-chan relayRead {
 	return reads
 }
 
-// drainRelayReads drops the reads reported so far, so a wait after it reads only later ones.
 func drainRelayReads[T any](reads <-chan T) {
 	for len(reads) > 0 {
 		<-reads
 	}
 }
 
-// awaitRelayReadBelow waits for a read of relay's that left a gap of at least least open above the
-// horizon it read through, with that horizon below low: events.GapUnproven takes the read a commit
-// above an id still open wakes, and events.GapHeld only a read that found the write of that id
-// still open as it observed again. The relay publishes a read's events before it reports the read,
-// so the relay must then stand below low: a relay that published past an id still open would never
-// publish that id.
 func awaitRelayReadBelow(t *testing.T, relay *eventStreamRelay, reads <-chan relayRead, low int64, least events.Gap) {
 	t.Helper()
 	taken := 0
@@ -188,9 +146,6 @@ func awaitRelayReadBelow(t *testing.T, relay *eventStreamRelay, reads <-chan rel
 	}
 }
 
-// expectNoEventAbove fails the test when sub has been sent an event above floor that the test has
-// not read, or its socket has ended; sub's events at or below floor, and the socket's heartbeats,
-// are let through. A test calls it once awaitRelayReadBelow has shown the relay ran its read.
 func expectNoEventAbove(t *testing.T, client *socketClient, sub string, floor int64, while string) {
 	t.Helper()
 	for {
@@ -214,13 +169,6 @@ func expectNoEventAbove(t *testing.T, client *socketClient, sub string, floor in
 	}
 }
 
-// expectEventsInOrder reads sub's events until every id in want has arrived, in want's order, and
-// fails on an id at or below one already sent (a repeat, or ids out of order), on an id above the
-// next wanted one before it (the wanted one skipped), and on a subscription that ends first or
-// whose next event does not come before the horizon wait ends (eventFeedFrame, which waits in the
-// test's own process: the drain before the run's deadline, or a hold of this database past
-// horizontest.OwnHoldBound). Ids want does not name are let through: a document settling beside
-// the test's own writes appends events of its own.
 func expectEventsInOrder(t *testing.T, client *socketClient, sub string, want ...int64) {
 	t.Helper()
 	var last int64
@@ -250,8 +198,6 @@ func TestAColdSubscriptionIsSentAnIdStillOpenWhenItSubscribed(t *testing.T) {
 	reads := reportRelayReads(rig.served.eventRelay)
 	first := createPlainIssue(t, rig.handler, "TEST")
 	second := createPlainIssue(t, rig.handler, "OTHER")
-	// This subscription starts the relay before A opens: a relay starting while A is open waits for
-	// A to end before it answers its first subscriber.
 	subscribeEvents(t, rig.dial(t, withBearer("agent-token")), "starter", nil)
 
 	drainRelayReads(reads)
@@ -286,14 +232,12 @@ func TestAnEventsSubscriptionStaysAliveWhileTheHorizonIsHeld(t *testing.T) {
 	release := holdEventWrite(t, rig.database)
 	first := rig.dial(t, withBearer("agent-token"))
 	sendEventsSubscribe(t, first, "events", &since)
-	beatPings(t, rig, pings, 1, "the first socket's heartbeat")
+	beatPings(t, pings, 1, "the first socket's heartbeat")
 	awaitHeartbeat(t, first, "while the horizon is held")
 	second := rig.dial(t, withBearer("agent-token"))
 	sendEventsSubscribe(t, second, "events", &since)
-	beatPings(t, rig, pings, 2, "the next heartbeat of both sockets")
+	beatPings(t, pings, 2, "the next heartbeat of both sockets")
 	awaitHeartbeat(t, second, "while the first subscription waits on the held horizon")
-	// A heartbeat is the socket's writer's. The marker's refusal is the read loop's, which a start
-	// that held the read loop on the horizon would leave unanswered until the hold ends.
 	sendMarker(t, first)
 	sendMarker(t, second)
 
@@ -374,26 +318,13 @@ func replacedLogConnection(t *testing.T, since *int64, climbPast bool) {
 	reads := holdRelayReads(t, rig.served.eventRelay)
 	issue := createPlainIssue(t, rig.handler, "TEST")
 
-	// The first subscription starts the relay; once it has been sent an event, the relay's cursor
-	// stands on the old log's newest id and its start-up read is behind it.
 	first := rig.dial(t, withBearer("agent-token"))
 	subscribeEvents(t, first, "events", nil)
 	renameIssue(t, rig.handler, issue, "Renamed before the reset")
 	old := eventHead(t, rig.database)
 	expectEventsInOrder(t, first, "events", old)
-	// The relay's reset check is the first thing each of its reads does, a read of the log that
-	// waits on nothing, so any read landing after the truncate below resets the relay at once: one
-	// for a notification it has not answered yet (its LISTEN's, or the rename's when that came
-	// during a read), or the one the refill's own commit wakes. Either would reset it before the
-	// subscription this test is about finds it on the replaced log, and the test would prove
-	// nothing. So every read is held back from here, once those under way have ended, until that
-	// subscription has taken its relay subscription and been sent its heartbeat, the relay still
-	// on the replaced log.
 	reads.hold(t)
 
-	// The reset, and the new log's first event, whose notification wakes a read that reads.hold
-	// keeps back. A write open across the truncate would block it, so the write that holds the
-	// horizon opens in the new log.
 	if _, err := rig.database.Pool.Exec(t.Context(), `truncate events restart identity cascade`); err != nil {
 		t.Fatalf("reset the event log: %v", err)
 	}
@@ -406,9 +337,6 @@ func replacedLogConnection(t *testing.T, since *int64, climbPast bool) {
 	if !climbPast && afterReset >= old {
 		t.Fatalf("the new log's head %d is not below the old log's %d: the relay's cursor would not stand above it, so this test proves nothing", afterReset, old)
 	}
-	// Once the reads go on and the relay resets, the next generation's first cursor waits on this
-	// held horizon, the subscription's socket heartbeating meanwhile. No verdict below turns on how
-	// long the hold lasts: a start the hold no longer stops answers the same cursor.
 	release := holdEventWrite(t, rig.database)
 	second := rig.dial(t, withBearer("agent-token"))
 	sendEventsSubscribe(t, second, "events", since)
@@ -416,7 +344,7 @@ func replacedLogConnection(t *testing.T, since *int64, climbPast bool) {
 		subscribers := relaySubscribers(rig.served.eventRelay)
 		return subscribers, subscribers == 2
 	})
-	beatPings(t, rig, pings, 2, "the heartbeat of the first socket and of the subscription's")
+	beatPings(t, pings, 2, "the heartbeat of the first socket and of the subscription's")
 	awaitHeartbeat(t, second, "while the relay still stood on the replaced log")
 	reads.release()
 	release()
@@ -439,12 +367,8 @@ func replacedLogConnection(t *testing.T, since *int64, climbPast bool) {
 // under the horizon proven after the wait would cover it instead.
 func TestAColdSubscriptionThatStartsTheRelayIsSentAnEventCommittedWhileItStarts(t *testing.T) {
 	t.Parallel()
-	// The server's clock is a fake the test never moves, so the since read below waits out a
-	// held-back horizon rather than answering short at referencesSinceWait (wholeSinceRead).
 	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held(), clock: clocktest.Held()}, nil)
 	issue := createPlainIssue(t, rig.handler, "TEST")
-	// A since read answers a mention only once the horizon is proven past its event, so the
-	// mention's answer is the proof this test starts from.
 	other := createPlainIssue(t, rig.handler, "OTHER")
 	if response := sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+other+"/messages", map[string]any{
 		"body": "See dispatch://" + issue, "actor": sessionActor(),
@@ -458,8 +382,6 @@ func TestAColdSubscriptionThatStartsTheRelayIsSentAnEventCommittedWhileItStarts(
 		func(read model.GraphReferences) bool { return len(read.Edges) == 1 })
 
 	release := holdEventWrite(t, rig.database)
-	// An event committed before the subscribe but above the open write's id, which the hold keeps
-	// from being proven: a first cursor awaited after it must wait for the hold to end.
 	renameIssue(t, rig.handler, issue, "Renamed before the subscribe")
 
 	client := rig.dial(t, withBearer("agent-token"))
@@ -506,7 +428,6 @@ func TestTheFirstColdSubscriptionOfAFreshProcessIsSentAnEventCommittedWhileTheRe
 func TestTheFirstColdSubscriptionIsSentAnEventCommittedWhileAWriteFromBeforeBootHoldsTheStart(t *testing.T) {
 	t.Parallel()
 	var release func()
-	// persistence runs on the test's database before register takes the boot mark.
 	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held(), persistence: func(database *store.Store) docs.VersionedStore {
 		release = holdEventWrite(t, database)
 		return nil
@@ -524,31 +445,6 @@ func TestTheFirstColdSubscriptionIsSentAnEventCommittedWhileAWriteFromBeforeBoot
 	expectEventsInOrder(t, client, "events", committed)
 }
 
-// countEventsRead starts a count of the rows of events read, by a sequential scan of the table or
-// through its primary key: the cost of a read of the event log, whichever plan Postgres chose for
-// it. It answers the function that reads how many were read since the count began. Every
-// statement it sends after its connect, at its start and in the function it returns alike, runs on
-// testwait.Context(t), so one that stops answering fails the test by name at the drain before the
-// binary's deadline rather than holding it to the package's timeout. Its connect runs on that
-// context too, so a stalled connect ends at the drain as well; the store's configuration it copies
-// also carries a connect timeout, measured from when the store's URL was made
-// (testdb.WithConnectDeadline), and a stalled connect ends at whichever of the two comes first.
-//
-// A backend keeps its statistics until it has been idle for up to ten seconds or exits, so each
-// reading ends every other connection to this database, and waits through testwait.Until for each
-// one to exit pg_stat_activity: each flushes its statistics as it exits. The count runs on a
-// connection of its own, so no connection of the server's pool, which may have done the read the
-// count is for, is the one it spares. A pool hands out a connection used in the last second without
-// a ping (pgxpool's default ShouldPing), and so would hand the server a connection whose backend
-// the count ended; the server runs on a countedStore, whose pools ping every connection they hand
-// out and dial again for each one the count ended.
-//
-// It ends no transaction. An issue create leaves one running past its answer: the refresh of its
-// project's search term statistics (ensureSearchTermStats; awaitNoTransactionIDHolder says how
-// its end shows). So the count first waits until project's refresh has committed, and then spares
-// only the transactions that hold a transaction id as it begins (the test's own open writer), each
-// while it holds that same id. A backend in a transaction begun since, which may have done the read
-// the count is for, is waited for until that transaction ends, and then ended too.
 func countEventsRead(t *testing.T, database *store.Store, project string) func() int64 {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -569,12 +465,6 @@ func countEventsRead(t *testing.T, database *store.Store, project string) func()
 	return func() int64 { return eventsTuplesRead(t, ctx, conn, spared) - before }
 }
 
-// countedStore is a store on a database of the test's own, every pool of which pings each
-// connection before it hands it out (pgxpool.Config.ShouldPing; the separate pools copy the shared
-// pool's configuration, and so does a second process's, storetest.SecondProcess). A count of the
-// reads of events (countEventsRead) ends every other backend of the database, so the server reads
-// through this store: a connection the count ended is found dead at its next acquire and dialled
-// again, never handed to the code under test.
 func countedStore(t *testing.T) *store.Store {
 	t.Helper()
 	return storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
@@ -582,8 +472,6 @@ func countedStore(t *testing.T) *store.Store {
 	})
 }
 
-// heldTransactionIDs is each client backend of conn's database, other than conn's own, that holds
-// a transaction id, as the pair of its pid and that id (pg_stat_activity.backend_xid).
 func heldTransactionIDs(t *testing.T, ctx context.Context, conn *pgx.Conn) map[string]bool {
 	t.Helper()
 	rows, err := conn.Query(ctx, `
@@ -605,9 +493,6 @@ func heldTransactionIDs(t *testing.T, ctx context.Context, conn *pgx.Conn) map[s
 	return holders
 }
 
-// eventsTuplesRead is how many rows of events every statement of conn's database has read, once
-// every backend but conn's own and the transactions spared (countEventsRead) has exited and
-// flushed its statistics.
 func eventsTuplesRead(t *testing.T, ctx context.Context, conn *pgx.Conn, spared map[string]bool) int64 {
 	t.Helper()
 	testwait.Until(t, "every backend of the database but the spared transactions to end and flush its statistics (the transactions that hold a transaction id)", func() ([]string, bool) {
@@ -645,8 +530,6 @@ func eventsTuplesRead(t *testing.T, ctx context.Context, conn *pgx.Conn, spared 
 				return remaining, len(remaining) == 0
 			})
 		}
-		// A transaction that took an id while the others were ended was not ended with them, and may
-		// hold a read; the next try waits for it.
 		others := unspared(heldTransactionIDs(t, ctx, conn), spared)
 		return others, len(others) == 0
 	})
@@ -660,7 +543,6 @@ func eventsTuplesRead(t *testing.T, ctx context.Context, conn *pgx.Conn, spared 
 	return read
 }
 
-// unspared is each of holders that spared does not hold, sorted.
 func unspared(holders, spared map[string]bool) []string {
 	var others []string
 	for holder := range holders {
@@ -696,15 +578,8 @@ func TestTheRelaysFirstStartDoesNotReadTheWholeEventLog(t *testing.T) {
 	if _, err := rig.database.Pool.Exec(t.Context(), `analyze events`); err != nil {
 		t.Fatalf("analyze events: %v", err)
 	}
-	// The server's one read at boot is its boot mark's, which closes bootMark once it has run; the
-	// relay reads nothing before its first subscription starts it.
 	testwait.Receive(t, "the server's boot mark", rig.served.bootMark)
 	readSince := countEventsRead(t, rig.database, "TEST")
-	// subscribeEvents returns with the start's events_start, which the start sends once its reads
-	// of the log have returned; the event committed after it reaches the subscription through the
-	// relay's first read from the start's cursor, next in order; and the count's read ends every
-	// other connection, once each transaction begun since the count began has ended, so that each
-	// flushes the statistics its reads left (countEventsRead).
 	client := rig.dial(t, withBearer("agent-token"))
 	subscribeEvents(t, client, "events", nil)
 	renameIssue(t, rig.handler, issue, "Renamed after the start")
@@ -728,9 +603,6 @@ func TestTheRelaysFirstStartDoesNotReadTheWholeEventLog(t *testing.T) {
 func TestTheRelaysFirstStartDoesNotReadTheWholeEventLogWhileAWriterFromBeforeBootIsOpen(t *testing.T) {
 	t.Parallel()
 	const logSize = 200_000
-	// persistence runs on the test's database before register takes the boot mark: the writer's
-	// transaction id is older than the mark, as a write open across a restart's boot is. It stays
-	// open until the test ends.
 	rig := newLiveSocketRig(t, testServerOptions{store: countedStore(t), liveSocketClock: clocktest.Held(), persistence: func(database *store.Store) docs.VersionedStore {
 		holdTransactionIDWithoutAnEvent(t, database)
 		return nil
@@ -750,9 +622,6 @@ func TestTheRelaysFirstStartDoesNotReadTheWholeEventLogWhileAWriterFromBeforeBoo
 	readSince := countEventsRead(t, rig.database, "TEST")
 	client := rig.dial(t, withBearer("agent-token"))
 	subscribeEvents(t, client, "events", nil)
-	// The start's reads of the log have returned once its events_start has come, and the relay's
-	// first read from the start's cursor once the event committed after it has reached the
-	// subscription, next in order.
 	renameIssue(t, rig.handler, issue, "Renamed after the start")
 	if id, live := nextEventID(t, client, "events"), eventHead(t, rig.database); id != live {
 		t.Fatalf("the first cold subscription's first event after its start is %d, want %d, the one committed after it started", id, live)
@@ -775,8 +644,6 @@ func TestTheFirstColdSubscriptionIsSentAnEventThatDrewItsIdBeforeIt(t *testing.T
 	low, _, commitLow := appendOutOfOrder(t, rig.database, rig.served.deps.Events, issue, other)
 	client := rig.dial(t, withBearer("agent-token"))
 	sendEventsSubscribe(t, client, "events", nil)
-	// The start's gap read finds low missing and then waits on it: low's own transaction is an
-	// event write of this database still open, so no horizon is proven while it is open.
 	awaitRelayStart(t, rig.served.eventRelay)
 	commitLow()
 
@@ -802,7 +669,6 @@ func TestTheFirstColdSubscriptionSkipsAnIdThatRolledBack(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held()}, nil)
 	issue := createPlainIssue(t, rig.handler, "TEST")
-	// An id drawn and never written, as a rolled-back write leaves one, then an event above it.
 	if _, err := rig.database.Pool.Exec(t.Context(), `select nextval('events_id_seq')`); err != nil {
 		t.Fatalf("draw an event id: %v", err)
 	}
@@ -842,7 +708,7 @@ func TestShutdownEndsAnEventsSubscriptionWaitingOnTheHorizon(t *testing.T) {
 	holdEventWrite(t, rig.database)
 	client := rig.dial(t, withBearer("agent-token"))
 	sendEventsSubscribe(t, client, "events", &since)
-	beatPings(t, rig, pings, 1, "the socket's heartbeat")
+	beatPings(t, pings, 1, "the socket's heartbeat")
 	awaitHeartbeat(t, client, "while the horizon is held")
 
 	rig.stop()
@@ -851,10 +717,6 @@ func TestShutdownEndsAnEventsSubscriptionWaitingOnTheHorizon(t *testing.T) {
 	}
 }
 
-// holdEventInsert opens a transaction that takes its transaction id and inserts one event, as
-// events.Broker.Append does, and holds it open: an event insert in flight, holding the lowest id
-// not yet final. release commits it; it is rolled back when the test ends otherwise. It answers
-// the event's id.
 func holdEventInsert(t *testing.T, database *store.Store) (id int64, release func()) {
 	t.Helper()
 	tx, err := database.Pool.Begin(t.Context())
@@ -907,14 +769,10 @@ func TestTheRelaysFirstStartReadsAboveThePersistedHorizonWhileAnEventInsertFromB
 	if _, err := database.Pool.Exec(t.Context(), `analyze events`); err != nil {
 		t.Fatalf("analyze events: %v", err)
 	}
-	// The process before proves and persists a horizon past the fill, as its relay or hub does. An
-	// event write of this database holds the proof back, so no clock bounds the wait for it
-	// (horizontest.AwaitPersisted).
 	before := events.NewHorizon(database.Pool)
 	before.PersistProven()
 	horizontest.AwaitPersisted(t, before, eventHead(t, database), database)
 
-	// An event insert that opened before the next process boots, and outlives its first start.
 	open, release := holdEventInsert(t, database)
 	readSince := countEventsRead(t, database, "TEST")
 	handler, relay := secondProcess(t, database)

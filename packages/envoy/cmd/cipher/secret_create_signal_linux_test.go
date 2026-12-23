@@ -52,8 +52,9 @@ import (
 // the value, CALL <method> at each store call (on AWS, CreateSecret alone), CREATED once a held GCP
 // CreateSecret has made the secret, SIGNALLED <signal> each time it receives a signal it does not
 // ignore, REREAD <name> at each broker reread, and RETURNED <exit code> when the create returns.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (a signal to this process (unix.Kill) at secret_create_signal_linux_test.go:77); it sets a package variable the package's other tests read (secretStdin set at secret_create_signal_linux_test.go:141).
 func TestCreateSignalHelper(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (a signal to this process (unix.Kill) at secret_create_signal_linux_test.go:77); it sets a package variable the package's other tests read (secretStdin set at secret_create_signal_linux_test.go:141).
 	if os.Getenv("AGENT_SECRETS_CREATE_HELPER") == "" {
 		t.Skip("subprocess helper")
 	}
@@ -332,6 +333,7 @@ func (p *createProcess) endsAtOnceBy(sig syscall.Signal) string {
 	return p.endedBy(sig)
 }
 
+// If this test fails because it is brittle, delete it.
 // A signal after the store has created the container but before its answer arrives must wait
 // for that answer and delete the container, just as a signal while reading the value does. The
 // store holds its answer until the process has received the signal.
@@ -361,6 +363,7 @@ func TestCreateSecondSignalBeforeTheCreateAnswerNamesWhatMayStay(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A signal while the create settles a CreateSecret whose answer was lost waits for that settling,
 // which deletes the empty secret it made and rereads once. The read back is held until the process
 // has received the signal.
@@ -375,6 +378,7 @@ func TestCreateSignalDuringInitialRecoveryDeletesTheEmptySecret(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestCreateSignalWhileReadingDeletesTheEmptySecret: a hang-up, an interrupt, a quit or a
 // termination while the create reads a value piped in ends the process by that signal, the value
 // never stored: on GCP, whose create made the empty secret first, after deleting it and asking
@@ -506,6 +510,7 @@ func TestCreateFirstSignalDuringAnAWSCreateSaysWhatTheStoreMayHold(t *testing.T)
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestCreateSignalWaitsOnAnAddUntilItsTimeRunsOut: a signal that comes while the add of the value is
 // in flight waits for that add, which carries the deadline on each store call, and the add then ends
 // as one that ran out of time (DEADLINE_EXCEEDED), which may have stored the value or may still: the
@@ -536,8 +541,6 @@ func TestCreateSignalWaitsOnAnAddUntilItsTimeRunsOut(t *testing.T) {
 	if strings.Contains(out, "CALL DeleteSecret") {
 		t.Fatalf("output %q; want no delete after an add whose answer was lost", out)
 	}
-	// The add arrived with the deadline on each store call, an hour, less the time it took to reach
-	// the store.
 	_, after, found := strings.Cut(out, "DEADLINE AddSecretVersion ")
 	left, err := time.ParseDuration(strings.TrimSpace(strings.SplitN(after, "\n", 2)[0]))
 	if !found || err != nil || left <= 59*time.Minute || left > time.Hour {
@@ -581,7 +584,6 @@ func TestCreateSecondSignalEndsAtOnceNamingWhatMayStay(t *testing.T) {
 				_ = p.stdin.Close()
 				p.waitFor(row.hung)
 				p.signal(row.first)
-				// The second goes only once the process has the first, so the two cannot merge.
 				p.waitFor("SIGNALLED " + signalNoun(row.first))
 			} else {
 				p.signal(row.first)
@@ -614,8 +616,6 @@ func TestCreateSignalInheritedIgnoredStaysIgnored(t *testing.T) {
 			env, file := createStoreEnv(t, store)
 			p := startCreate(t, exec.Command("bash", "-c", `trap '' HUP INT; exec "$0" -test.run='^TestCreateSignalHelper$'`, os.Args[0]), env...)
 			p.waitFor("READING")
-			// The create's watch on the signals is in place by the read: a signal it watched would
-			// have a handler of its own and be ignored no longer.
 			pid := p.cmd.Process.Pid
 			for _, sig := range []syscall.Signal{syscall.SIGHUP, syscall.SIGINT} {
 				if !ignores(t, pid, sig) || catches(t, pid, sig) {

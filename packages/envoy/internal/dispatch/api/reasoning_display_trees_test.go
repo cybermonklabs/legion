@@ -22,6 +22,7 @@ import (
 // behind its commit, whether or not its caller asked for the trees. The tree is the one
 // pmdoc.ReadForDisplay makes of exactly that text, and the emitted document declares each where
 // the lens read carries it.
+// If this test fails because it is brittle, delete it.
 func TestARisksTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -46,7 +47,6 @@ func TestARisksTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	for _, text := range slices.Concat(asked, unasked) {
 		requireStoredTree(t, rig.database, "a risk's "+text.field, text.markdown)
 	}
-	// A lens the pre-mortem triggered puts the pre-mortem in a chain of the spec's read.
 	rig.invoke(rig.spec, "botec", "alice", map[string]any{"triggered_by": premortem.Address})
 
 	risks := [][]writtenText{asked, unasked}
@@ -78,6 +78,7 @@ func TestARisksTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 // beside theirs too. Each write stores the tree of each text it wrote behind its commit, whether
 // or not its caller asked for the trees. The tree is the one pmdoc.ReadForDisplay makes of exactly
 // that text, and the emitted document declares each where the lens read carries it.
+// If this test fails because it is brittle, delete it.
 func TestALensesTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -120,7 +121,6 @@ func TestALensesTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	}
 }
 
-// findingTexts is each of texts as the one text of a finding, under its field.
 func findingTexts(texts ...string) [][]writtenText {
 	findings := make([][]writtenText, len(texts))
 	for index, text := range texts {
@@ -136,6 +136,7 @@ func findingTexts(texts ...string) [][]writtenText {
 // asked for the trees, and a dry run, which writes nothing, stores none. The lens read of the lens
 // a conversion wrote then answers the same trees. Each is the tree pmdoc.ReadForDisplay makes of
 // exactly that text.
+// If this test fails because it is brittle, delete it.
 func TestAConversionsLensAndRisksCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
 	rig := newPremortemRig(t)
@@ -149,7 +150,6 @@ func TestAConversionsLensAndRisksCarryTheirTreesOnlyUnderTheHeader(t *testing.T)
 		risks[index] = []writtenText{{"heading", risk.heading}, {"early_warning", risk.earlyWarning}, {"prevention", risk.prevention}}
 	}
 	written := slices.Concat(verdict, slices.Concat(risks...))
-	// A second copy of the document, which a caller that asks for no trees converts.
 	unasked := uploadDocument(t, rig.handler, "/api/v1/issues/"+rig.issue, "graph-premortem-unasked.md", rig.capture.Document.Markdown)
 	convert := func(slug string, dryRun, trees bool) *httptest.ResponseRecorder {
 		t.Helper()
@@ -194,6 +194,7 @@ func TestAConversionsLensAndRisksCarryTheirTreesOnlyUnderTheHeader(t *testing.T)
 // the trees. The tree is the one pmdoc.ReadForDisplay makes of exactly that text, and the emitted
 // document declares each on the constraint the list answers, which is the shape the write answers
 // too (constraintRead).
+// If this test fails because it is brittle, delete it.
 func TestAConstraintsTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -228,10 +229,8 @@ func TestAConstraintsTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	}
 }
 
-// writtenText is one text field of a node and the markdown a test wrote into it.
 type writtenText struct{ field, markdown string }
 
-// fieldsOf is the field of each of texts.
 func fieldsOf(texts []writtenText) []string {
 	fields := make([]string, len(texts))
 	for index, text := range texts {
@@ -240,7 +239,6 @@ func fieldsOf(texts []writtenText) []string {
 	return fields
 }
 
-// bodyOf is a write's body: each member of fixed, and each of texts under its field.
 func bodyOf(fixed map[string]any, texts []writtenText) map[string]any {
 	body := make(map[string]any, len(fixed)+len(texts))
 	maps.Copy(body, fixed)
@@ -250,8 +248,6 @@ func bodyOf(fixed map[string]any, texts []writtenText) map[string]any {
 	return body
 }
 
-// postTrees sends body to target as alice, with `Dispatch-Trees: 1` where trees is true, and
-// answers the response, failing on any status but want.
 func postTrees(t *testing.T, handler http.Handler, target string, body map[string]any, trees bool, want int) *httptest.ResponseRecorder {
 	t.Helper()
 	request := newDispatchRequest(t, http.MethodPost, target, body, "alice")
@@ -266,8 +262,6 @@ func postTrees(t *testing.T, handler http.Handler, target string, body map[strin
 	return response
 }
 
-// requireListTrees is requireTextTrees for each item of the list the answer holds under at, the
-// item at index i holding the texts items[i], and no item past them.
 func requireListTrees(t *testing.T, what string, answer *httptest.ResponseRecorder, at string, items [][]writtenText) {
 	t.Helper()
 	for index, texts := range items {
@@ -278,9 +272,6 @@ func requireListTrees(t *testing.T, what string, answer *httptest.ResponseRecord
 	}
 }
 
-// requireTextTrees fails unless the answer holds, under the path at, each of texts as it was
-// written with the tree pmdoc.ReadForDisplay makes of exactly that text beside it, at
-// `<field>_tree`, and null at each field of empty with no tree beside it.
 func requireTextTrees(t *testing.T, what string, answer *httptest.ResponseRecorder, at string, texts []writtenText, empty []string) {
 	t.Helper()
 	for _, text := range texts {
@@ -302,8 +293,6 @@ func requireTextTrees(t *testing.T, what string, answer *httptest.ResponseRecord
 	}
 }
 
-// requireNoTrees fails unless the answer holds no key, at any depth, whose name ends in `_tree`:
-// an answer to a caller that sent no `Dispatch-Trees: 1` carries no tree at all.
 func requireNoTrees(t *testing.T, what string, answer *httptest.ResponseRecorder) {
 	t.Helper()
 	var value any
@@ -316,8 +305,6 @@ func requireNoTrees(t *testing.T, what string, answer *httptest.ResponseRecorder
 	}
 }
 
-// treeKeys is the path of every key of value, at any depth, whose name ends in `_tree`, dotted
-// as valueAt reads one.
 func treeKeys(value any, path string) []string {
 	var found []string
 	switch held := value.(type) {

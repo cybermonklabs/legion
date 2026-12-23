@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -55,8 +56,6 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 	kept := decodeBody[model.Ask](t, asOfSessionWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks",
 		map[string]any{"question": "Does this ask stay as it was?", "options": options})).ID
 	settle()
-	// The present read gives the kept ask's revision and part ids, so their absence at the cut
-	// proves something.
 	requireAskPartsNow(t, handler, kept)
 	cut := databaseCut(t, database)
 	awaitDatabasePast(t, database, cut.Time())
@@ -98,7 +97,7 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 
 	read := decodeBody[map[string]any](t, response)
 	gate := decodeBody[struct {
-		ApprovalGate []model.ApprovalGateLine `json:"approval_gate"`
+		ApprovalGate []displaymodel.ApprovalGateLine `json:"approval_gate"`
 	}](t, response).ApprovalGate
 	if len(gate) != 1 || gate[0].Step != model.GatedStepSpec || gate[0].ArtifactID == nil || *gate[0].ArtifactID != issue.PrimaryArtifactID ||
 		gate[0].Approval == nil || gate[0].Approval.State != "draft" || gate[0].Approval.LatestVersion != 1 {
@@ -171,8 +170,9 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 
 // TestAMisnamedPastTimeAnswerRefusesWithoutPanickingInServerMode drives serveAtCut with its real
 // reporter in server mode. A misnamed member must refuse the whole handler answer, not panic.
+//
+//nolint:paralleltest // it saves, sets and restores misnamedAbsentPanics, which the whole test binary shares.
 func TestAMisnamedPastTimeAnswerRefusesWithoutPanickingInServerMode(t *testing.T) {
-	// Not parallel: it saves, sets and restores misnamedAbsentPanics, which the whole test binary shares.
 	saved := misnamedAbsentPanics
 	misnamedAbsentPanics = false
 	defer func() { misnamedAbsentPanics = saved }()
@@ -231,9 +231,6 @@ func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 	)
 	cut := asof.CutAt(time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC))
 	presentBody := `{"route_status":"` + present + `","title":"Name the cut","design_gates":[]}`
-	// serve runs handler behind the writer of a past-time answer of route at cut, as serveAtCut
-	// does, with each misnamed member recorded in place of the panic. aborted is what the end of
-	// the response panics with, and nil when it does not panic.
 	serve := func(handler http.HandlerFunc) (response *httptest.ResponseRecorder, problems []string, aborted any) {
 		response = httptest.NewRecorder()
 		answer := &pastAnswer{ResponseWriter: response, route: route, cut: cut, misnamed: func(_, problem string) {
@@ -268,7 +265,6 @@ func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 			handler: func(w http.ResponseWriter, r *http.Request) {
 				leaveOut(r.Context(), "/route_status")
 				writeHeaders(w)
-				// The object never closes, so it is no JSON value.
 				_, _ = w.Write([]byte(strings.TrimSuffix(presentBody, "}")))
 			},
 			problem: "asof: ",
@@ -326,6 +322,7 @@ func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 // The store binds each statement under a cut and refuses a write (asof.Bind), so a store of the
 // trees under the cut fails each time and logs a warning; the read stores nothing and logs
 // nothing. A tree is keyed by its text alone, so the present read stores it.
+// If this test fails because it is brittle, delete it.
 func TestAPastTimeReadStoresNoDisplayTrees(t *testing.T) {
 	t.Parallel()
 	logs, logger := serverLog()
@@ -335,12 +332,10 @@ func TestAPastTimeReadStoresNoDisplayTrees(t *testing.T) {
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "A comment whose **tree** no read stored."}, "alice")
 	settleServed(t, served)
 	cut := databaseCut(t, database)
-	// The comment's write stored its tree; the read at the cut finds none stored.
 	if _, err := database.Pool.Exec(t.Context(), `delete from text_trees`); err != nil {
 		t.Fatalf("forget the stored trees: %v", err)
 	}
 
-	// The read at the cut's lines are read from here on, as the writes before it stored trees.
 	mark := logs.Len()
 	target := "/api/v1/issues/" + issue.Key + "/comments"
 	answer := treesRequest(t, handler, withAsOf(t, target, cut), true)
@@ -353,7 +348,6 @@ func TestAPastTimeReadStoresNoDisplayTrees(t *testing.T) {
 	}
 }
 
-// progressTasks is an issue read's progress.tasks as done/total, or null.
 func progressTasks(read map[string]any) string {
 	progress, _ := read["progress"].(map[string]any)
 	tasks, _ := progress["tasks"].(map[string]any)

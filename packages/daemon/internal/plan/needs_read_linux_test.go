@@ -81,6 +81,75 @@ func TestEachNeedOfAPlanIsReadInLinearTime(t *testing.T) {
 	}
 }
 
+// unreadBound is the most CPU time of its own thread that Refusals may spend on the plan of
+// TestAPlanOfManyUnreadRolesIsJudgedInLinearTime.
+const unreadBound = time.Second
+
+// register_plan judges a plan before it reads any role file, each step role no role of the plan
+// defines a role not read yet (Deployment.Unread), and one task's steps can name about 200,000
+// distinct roles within Dispatch's document limit. So the judgment takes time linear in those
+// names: the undefined-role check and the reasons that name a role read one set of them, and the
+// check of a second agent's name (numberedRoleRefusals) indexes the role names once
+// (claim.NumberedAgentRoles). Each plan below, one task of unread roles, is judged within
+// unreadBound of the thread's own CPU time, with refusals of MostReasons second agents' names and
+// one reason that counts the rest, or none:
+//   - 100,000 roles, half of them the name a second agent of the other half takes (`r<n>-2`). The
+//     faults are a scan of Deployment.Unread for each step, and a scan of every role name for each
+//     numbered name: about 5×10⁹ comparisons each. This plan took 14.5 s with both, and 133 ms
+//     without.
+//   - 31,000 names of 32 bytes, one prefix and a zero-padded number (`r-000…002`), which no
+//     NumberedAgentName writes, so none is a second agent's name. The fault is an index that keeps
+//     such a name, which no role answers, so every role that starts with its prefix walks them all:
+//     about 9.6×10⁸ NumberedAgentName calls. This plan took 87.6 s with it, and 38 ms without.
+//
+// The bound catches each fault at these sizes; it proves no bound of time in general.
+func TestAPlanOfManyUnreadRolesIsJudgedInLinearTime(t *testing.T) {
+	const half = 50_000
+	secondAgents := numbered("r", half)
+	for i := range half {
+		secondAgents = append(secondAgents, secondAgents[i]+"-2")
+	}
+	padded := make([]string, 31_000)
+	for i := range padded {
+		padded[i] = fmt.Sprintf("r-%030d", i+2)
+	}
+	for _, tc := range []struct {
+		name     string
+		names    []string
+		numbered int
+	}{
+		{name: "100,000 roles, half of them second agents' names", names: secondAgents, numbered: half},
+		{name: "31,000 zero-padded names of 32 bytes", names: padded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			steps := make([]Step, 0, 1+len(tc.names))
+			steps = append(steps, Step{Role: "implementer"})
+			for _, name := range tc.names {
+				steps = append(steps, Step{Role: name})
+			}
+			p := Plan{Tasks: []Task{{ID: "a", Steps: steps}}}
+			d := Deployment{Roles: BuiltinRoles(), Unread: tc.names}
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			before := threadCPU(t)
+			refusals := Validate(p, d)
+			spent := threadCPU(t) - before
+			want := 0
+			if tc.numbered > 0 {
+				want = MostReasons + 1
+			}
+			count := fmt.Sprintf("Legion leaves out %d more of", tc.numbered-MostReasons)
+			if len(refusals) != want || (want > 0 && !strings.HasPrefix(refusals[len(refusals)-1].Reason, count)) {
+				t.Fatalf("Validate of %s = %d refusals, last %+v; want %d, the last counting %d more", tc.name, len(refusals), refusals[max(len(refusals)-1, 0):], want, tc.numbered-MostReasons)
+			}
+			if spent > unreadBound {
+				t.Fatalf("Validate of %s spent %v of its thread's CPU, want at most %v", tc.name, spent, unreadBound)
+			}
+			t.Logf("Validate of %s spent %v of its thread's CPU", tc.name, spent)
+		})
+	}
+}
+
 // parentsBound is the most CPU time of its own thread that FromBlocks may spend reading each plan
 // of TestEachParentOfAPlanIsReadInLinearTime.
 const parentsBound = time.Second
@@ -235,4 +304,53 @@ func firstOther(found, want [][]string) string {
 		}
 	}
 	return "every cycle as wanted"
+}
+
+// attestationBound is the most CPU time of its own thread that Unattested may spend on each plan
+// of TestTheCheckOfAttestationTakesTimeLinearInThePlan.
+const attestationBound = time.Second
+
+// register_plan reads a plan of 40,000 tasks (api's TestRegisterPlanAnswersAPlanOfManyCausesWithinABound).
+// A search from each attesting task with no step of the type implementation, which followed its
+// needs to the implementation tasks they reach, follows each need below that task once for each
+// such task above it, quadratic on a chain of them. So the check of attestation searches from all
+// of them at once (unattestedTasks), reading each task and each need at most once. Each plan below
+// is checked within attestationBound of the thread's own CPU time, and every task of it is
+// attested: a chain of 40,000 tasks whose one step is the reviewer, each needing the next, the last
+// needing one implementation task, which the whole chain attests; and a ring of 40,000 such tasks.
+// The fault is a search from each attesting task; the control is unattestedTasks with that search
+// planted, under which the chain follows about 800 million needs.
+func TestTheCheckOfAttestationTakesTimeLinearInThePlan(t *testing.T) {
+	const size = 40_000
+	reviewer := []Step{{Role: "reviewer"}}
+	chain := make([]Task, size+1)
+	ring := make([]Task, size)
+	for i := range size {
+		chain[i] = Task{ID: fmt.Sprintf("t%05d", i), Steps: reviewer, Needs: []string{fmt.Sprintf("t%05d", i+1)}}
+		ring[i] = Task{ID: fmt.Sprintf("t%05d", i), Steps: reviewer, Needs: []string{fmt.Sprintf("t%05d", (i+1)%size)}}
+	}
+	chain[size] = Task{ID: fmt.Sprintf("t%05d", size), Steps: []Step{{Role: "implementer"}}}
+	d := Deployment{Roles: BuiltinRoles()}
+	for _, tc := range []struct {
+		name  string
+		tasks []Task
+	}{
+		{"a chain of 40,000 reviewing tasks and the implementation task they need", chain},
+		{"a ring of 40,000 reviewing tasks", ring},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			before := threadCPU(t)
+			got := Unattested(Plan{Tasks: tc.tasks}, d)
+			spent := threadCPU(t) - before
+			if len(got) != 0 {
+				t.Fatalf("Unattested(%s) = %.400v, want none: the chain attests each task", tc.name, got)
+			}
+			if spent > attestationBound {
+				t.Fatalf("Unattested(%s) spent %v of its thread's CPU, want at most %v", tc.name, spent, attestationBound)
+			}
+			t.Logf("Unattested(%s) spent %v of its thread's CPU", tc.name, spent)
+		})
+	}
 }

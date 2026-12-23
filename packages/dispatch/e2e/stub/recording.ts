@@ -19,9 +19,7 @@
  *    guards that divide this work between them.
  *
  *  Every erasure is a field whose drift nothing will see, so the list is short and each entry
- *  carries its reason. `e2e/__tests__/stub-recording.test.ts` holds both to their claims: a
- *  recording that differs only in what is erased is no drift, and a route that answers another
- *  status is.
+ *  carries its reason.
  */
 
 import { REFERENCE_TARGETS_MAX } from "@legion/contracts/dispatch-api-constants";
@@ -244,7 +242,7 @@ export function normalise(har: Har, from: string): Har {
 
 /** Refuses a normalised recording that still carries a credential, naming the entry and the
  *  header. Nothing downstream cleans one up, so this is where a leak is stopped. */
-export function refuseACredential(har: Har): void {
+function refuseACredential(har: Har): void {
   for (const entry of har.log.entries) {
     for (const held of [entry.request, entry.response]) {
       // A HAR carries its cookies twice: as headers, and as this parallel array. Erasing one
@@ -280,7 +278,7 @@ const uuidPattern = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 
 /** What the dashboard asked of the server in one recording, and how the server answered: each
  *  route it asked, with the statuses that route answered with, sorted. */
-export function statusesByRoute(har: Har): Map<string, string> {
+function statusesByRoute(har: Har): Map<string, string> {
   const statuses = new Map<string, Set<number>>();
   for (const entry of har.log.entries) {
     // A request the page cancelled, which a HAR records with a status of -1 or 0: the server
@@ -319,9 +317,10 @@ export function statusesByRoute(har: Har): Map<string, string> {
  *
  *  Four guards divide the work, and this is the third of them. The generated contract holds the
  *  client and the server to one shape at compile time (dispatch://INFRA-1406). The contract
- *  test holds every committed recording's **body** to that shape on every pull request
- *  (`e2e/__tests__/stub-recordings.test.ts`), which is where a renamed, removed or retyped
- *  field fails, on the commit that causes it. This watches the **status of each route**, which
+ *  test holds every committed recording's **body** to that shape in every merge group
+ *  (`e2e/stub/recordings-contract.test.ts`), which is where a renamed, removed or retyped
+ *  field fails, before the commit that causes it merges. This watches the **status of each
+ *  route**, which
  *  no schema sees and which does not vary with the data: a row whose recording holds a 200
  *  where the server now answers 404 or 403 is stale, and a stubbed row would keep passing on
  *  the old answer until someone looked. And the rows that stayed on the real stack hold the

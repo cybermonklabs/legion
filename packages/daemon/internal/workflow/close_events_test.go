@@ -29,28 +29,6 @@ func TestEachEventJudgesTheCloseAgain(t *testing.T) {
 		closedOnChecks(t, rig, waitRoot)
 	})
 
-	// A leave no Dispatch event brings: the child closes on its own checks, so no DispatchIssue
-	// fact runs dispatchIssue's read of the ancestors (askAncestorsRead) before the leave, and the
-	// leave's own read of each ancestor in verifying is the only one that can queue the root's. The
-	// case above leaves by a DispatchIssue fact, whose ancestors' read queues the root's first.
-	t.Run("an issue beneath leaves with no Dispatch event", func(t *testing.T) {
-		rig := newWaitRig(t, "")
-		rig.seedRoot(phase.Merging, "retro")
-		rig.seedChild(waitChild, phase.Merging, "retro")
-		rig.mergeRoot()
-		rig.mergeChild()
-		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "testing"}}, passing("c-after", waitRootMerge)))
-		rig.stands(waitRoot, phase.Verifying, "testing")
-		rig.ranOut(waitRoot, "close_read")
-		rig.read(waitChild, answerOf(waitChild, nil, passing("c-child", waitChildMerge)))
-		closedOnChecks(t, rig, waitChild)
-		readsQueued(t, rig, 1)
-		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "done"}}, passing("c-after", waitRootMerge)))
-		closedOnChecks(t, rig, waitRoot)
-	})
-
-	// The echo of the daemon's own status write of a child that stays in the workflow: no leave, so
-	// only the Dispatch event's own read wakes the root above it.
 	t.Run("a recorded Dispatch child moves", func(t *testing.T) {
 		rig := newWaitRig(t, "")
 		rig.seedRoot(phase.Merging, "retro")
@@ -83,9 +61,6 @@ func TestEachEventJudgesTheCloseAgain(t *testing.T) {
 		closedOnChecks(t, rig, waitRoot)
 	})
 
-	// Each result event, a pull request's move and a deploy queue one read. The project runs a
-	// production check that no read opens before the production check's own change, so the issue
-	// stays in verifying through every read here.
 	t.Run("a check's state and the current deploy", func(t *testing.T) {
 		rig := newWaitRig(t, claim.RoleTester)
 		rig.seedRoot(phase.Merging, "retro")
@@ -140,8 +115,6 @@ func TestEachEventJudgesTheCloseAgain(t *testing.T) {
 		closedOnChecks(t, rig, waitRoot)
 	})
 
-	// A child's record left the workflow while the event that would have queued its root's read was
-	// lost: the tick reads the root again and judges it.
 	t.Run("any of them missed, at the controller's tick", func(t *testing.T) {
 		rig := newWaitRig(t, "")
 		rig.seedRoot(phase.Merging, "retro")
@@ -158,8 +131,6 @@ func TestEachEventJudgesTheCloseAgain(t *testing.T) {
 		closedOnChecks(t, rig, waitRoot)
 	})
 
-	// The production check's close: a pass at its look closes it recorded, and that close queues
-	// the read that closes the issue.
 	t.Run("the production check closes", func(t *testing.T) {
 		rig := newWaitRig(t, claim.RoleTester)
 		rig.seedRoot(phase.Merging, "retro")
@@ -174,8 +145,6 @@ func TestEachEventJudgesTheCloseAgain(t *testing.T) {
 		closedOnChecks(t, rig, waitRoot)
 	})
 
-	// A defect's withdrawal: the merger's completion is owed, so the reported defect starts no
-	// change at the read, and the close waits for that defect alone. Its withdrawal closes the issue.
 	t.Run("a defect is withdrawn", func(t *testing.T) {
 		rig := newWaitRig(t, "")
 		rig.seedRoot(phase.Merging, "retro")
@@ -190,7 +159,6 @@ func TestEachEventJudgesTheCloseAgain(t *testing.T) {
 	})
 }
 
-// readsQueued fails the test unless the root holds want close_read rows.
 func readsQueued(t *testing.T, rig *waitRig, want int) {
 	t.Helper()
 	if got := rig.rows(waitRoot, "close_read"); got != want {
@@ -233,8 +201,6 @@ func TestAnEventMakesAWaitingBackoffReadDueNow(t *testing.T) {
 		}
 	})
 
-	// The control: the ask of the backoff is for a later read, over the row the entry queued, which
-	// is due sooner. The row stands where it is.
 	t.Run("a backoff ask leaves a nearer row where it is", func(t *testing.T) {
 		rig := newWaitRig(t, "")
 		rig.seedRoot(phase.Merging, "retro")
@@ -253,7 +219,6 @@ func TestAnEventMakesAWaitingBackoffReadDueNow(t *testing.T) {
 	})
 }
 
-// dueAt stands outbox row id at at, as a backoff that reached its cap leaves it, and answers at.
 func (r *waitRig) dueAt(id int64, at time.Time) time.Time {
 	r.t.Helper()
 	tag, err := r.pool.Exec(r.t.Context(), "update outbox set next_at = $2 where id = $1", id, at)

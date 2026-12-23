@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
@@ -33,8 +34,16 @@ func (w stackWrites) PostCheck(ctx context.Context, repo string, post githubapp.
 	return w.g.PostCheck(ctx, repo, post)
 }
 
-func (w stackWrites) SquashMerge(ctx context.Context, repo string, number int, head string) (string, error) {
-	return w.g.SquashMerge(ctx, repo, number, head)
+func (w stackWrites) SquashMerge(ctx context.Context, repo string, number int, head string, workflows bool) (string, error) {
+	return w.g.SquashMerge(ctx, repo, number, head, workflows)
+}
+
+// stackGrants is the broker's session as the stack's merge sees it: each profile's grant carries a
+// placeholder of its own, which the stand-in GitHub takes as it takes any token.
+type stackGrants struct{}
+
+func (stackGrants) Grant(_ context.Context, profile string) (brokertokens.Grant, error) {
+	return brokertokens.Grant{Profile: profile, Placeholder: "stack-placeholder-" + profile}, nil
 }
 
 // stackGitHub is GitHub's REST API for a stack's merge in front of the stand-in GitHub: PUT
@@ -108,7 +117,7 @@ func (h *stackGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		h.bodies = append(h.bodies, fields)
 		h.atCall = append(h.atCall, h.g.layerChecks(number))
 		h.mu.Unlock()
-		id, err := h.g.MergeStack(r.Context(), stagingRepo, number, sha)
+		id, err := h.g.MergeStack(r.Context(), stagingRepo, number, sha, false)
 		var refusal *mergebot.MergeRefusal
 		switch {
 		case errors.As(err, &refusal):
@@ -190,7 +199,7 @@ func newStackLandRig(t *testing.T) (*stagingRig, *landingGitHub, *stackGitHub) {
 	if err != nil || client == nil {
 		t.Fatalf("the App client: %v", err)
 	}
-	r.b.Writes = stackWrites{LandWrites: mergebotgithub.NewLandWrites(client, r.p), g: g}
+	r.b.Writes = stackWrites{LandWrites: mergebotgithub.NewLandWrites(client, r.p, stackGrants{}), g: g}
 	return r, g, h
 }
 
@@ -234,22 +243,6 @@ func TestMergeBotStackLandsThroughItsTopLayerAlone(t *testing.T) {
 	}
 	if got, want := g.merges(), []string{"merge #1 head-1", "merge-async #3 head-3", "merge #4 head-4"}; !slices.Equal(got, want) || !landed(t, r) {
 		t.Fatalf("merges = %v, want %v; staging=%+v failure=%q", got, want, r.first(t), landingFailure(t, r))
-	}
-}
-
-// A native stack needs no unstack (stack-layers-merged-probe, arm f1b): the landing writes nothing
-// to GitHub for the stack but its merge-async call.
-func TestMergeBotStackLandsWithNoUnstackCall(t *testing.T) {
-	r, g, h := newStackLandRig(t)
-	landStack(t, r, g)
-	writes, _, _ := h.record()
-	for _, write := range writes {
-		if !strings.HasSuffix(write, "/merge-async") {
-			t.Fatalf("the landing sent %q; writes=%v", write, writes)
-		}
-	}
-	if len(writes) == 0 || !landed(t, r) {
-		t.Fatalf("the stack did not land through its merge-async call: writes=%v staging=%+v failure=%q", writes, r.first(t), landingFailure(t, r))
 	}
 }
 

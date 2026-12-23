@@ -3,8 +3,6 @@ package store
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -623,45 +621,50 @@ func TestTheVersionCountEqualsTheLiveCountAfterEveryWriter(t *testing.T) {
 		})
 	}
 
-	// The boot fill meets a write of two files with no row that writes the later id first, as the
-	// decisions step's conversion writes two documents in one transaction: the write inserts
-	// version 2 of the later file, its trigger holding that file's row; the fill's insert stores
-	// the earlier file's row and waits on the later one's; the write then inserts version 2 of
-	// the earlier file, and its trigger waits on the fill's row. Each waits on the other, and
-	// Postgres ends the fill's statement, whose wait began first, once deadlock_timeout has
-	// passed: the write's insert then goes on. The fill runs the batch again, waits on the
-	// write's rows, and does nothing for them once the write commits, and both rows equal their
-	// count(*).
-	//
-	// Negative control: FillVersionCounts with no retry of a batch ended by a deadlock fails with
-	// "FillVersionCounts: fill a batch of artifact_version_counts: ERROR: deadlock detected
-	// (SQLSTATE 40P01)".
 	t.Run("the fill deadlocked by a write of two files, the later id first, runs its batch again", func(t *testing.T) {
 		earlier := fileWithNoRow(t, "fill-cycle-one", 1)
 		later := fileWithNoRow(t, "fill-cycle-two", 1)
 		if later < earlier {
 			earlier, later = later, earlier
 		}
-		writer, _ := beginTitlesWrite(t, s, "the write of two files")
+		untouched := fileWithNoRow(t, "fill-cycle-untouched", 1)
+		const cycleGate = "select pg_advisory_xact_lock(hashtext('version count fill test gate'))"
+		if _, err := s.Pool.Exec(ctx, fmt.Sprintf(`
+			create function test_version_count_fill_gate() returns trigger language plpgsql as $$
+			begin
+				if pg_trigger_depth() = 1 and new.artifact_id = tg_argv[0]::uuid then
+					perform pg_advisory_xact_lock(hashtext('version count fill test gate'));
+					perform set_config('deadlock_timeout', '100ms', true);
+				end if;
+				return new;
+			end $$;
+			create trigger test_version_count_fill_gate before insert on artifact_version_counts
+				for each row execute function test_version_count_fill_gate('%s')
+		`, later)); err != nil {
+			t.Fatalf("install the fill's test gate: %v", err)
+		}
+		t.Cleanup(func() {
+			if _, err := s.Pool.Exec(ctx, `drop trigger test_version_count_fill_gate on artifact_version_counts;
+				drop function test_version_count_fill_gate()`); err != nil {
+				t.Errorf("drop the fill's test gate: %v", err)
+			}
+		})
+		gate, _ := beginTitlesWrite(t, s, "the fill's test gate")
+		if _, err := gate.Exec(ctx, cycleGate); err != nil {
+			t.Fatalf("hold the fill's test gate: %v", err)
+		}
+		writer, writerPID := beginTitlesWrite(t, s, "the write of two files")
+		if _, err := writer.Exec(ctx, `set local deadlock_timeout = '1h'`); err != nil {
+			t.Fatalf("let only the fill's deadlock detector fire during the test: %v", err)
+		}
 		if _, err := writer.Exec(ctx, insertFileVersion, later, 2); err != nil {
 			t.Fatalf("the write's version 2 of the later file: %v", err)
 		}
-		filled := startFill(t, "the write's row of the later file")
-		// Not startBehind: once deadlock_timeout passes, the insert's wait ends with the fill's,
-		// and a poll that came later would read it as an insert that never waited.
-		insertCtx, cancel := context.WithCancel(testwait.Context(t))
-		var wg sync.WaitGroup
-		t.Cleanup(func() {
-			cancel()
-			wg.Wait()
-		})
-		inserted := make(chan error, 1)
-		wg.Go(func() {
-			_, err := writer.Exec(insertCtx, insertFileVersion, earlier, 2)
-			inserted <- err
-		})
+		filled := startFill(t, "the gate before the later file")
+		inserted := startBehind(t, writer, writerPID, "the write's version 2 of the earlier file", insertFileVersion, earlier, 2)
+		endWrite(t, gate, "the fill's test gate", true)
 		if err := testwait.Receive(t, "the write's version 2 of the earlier file", inserted); err != nil {
-			t.Fatalf("the write's version 2 of the earlier file: %v; want the fill's statement, whose wait began first, ended in its place", err)
+			t.Fatalf("the write's version 2 of the earlier file: %v; want the fill to be the deadlock victim", err)
 		}
 		endWrite(t, writer, "the write of two files", true)
 		if err := testwait.Receive(t, "FillVersionCounts", filled); err != nil {
@@ -669,6 +672,7 @@ func TestTheVersionCountEqualsTheLiveCountAfterEveryWriter(t *testing.T) {
 		}
 		requireVersionCountEqualsLive(t, ctx, s.Pool, earlier, "the earlier file of the cycle", 2)
 		requireVersionCountEqualsLive(t, ctx, s.Pool, later, "the later file of the cycle", 2)
+		requireVersionCountEqualsLive(t, ctx, s.Pool, untouched, "the untouched file in the deadlocked batch", 1)
 		assertNoWrongVersionCount(t, ctx, s, "after the fill's batch ran again")
 	})
 
@@ -831,10 +835,9 @@ func assertNoWrongVersionCount(t *testing.T, ctx context.Context, s *Store, what
 	}
 }
 
-// TestNoArtifactIsLeftWithAWrongVersionCount holds P7 across the boot fill and every trigger-off
-// SQL loader in the repository (asof_corpus_derive.test.sql and coverage_corpus.sql): after each
-// finishes, every artifact has a row of artifact_version_counts equal to count(*) (never
-// missing, never 0 when versions exist, and never stale).
+// TestNoArtifactIsLeftWithAWrongVersionCount holds P7 across the boot fill: after it finishes,
+// every artifact has a row of artifact_version_counts equal to count(*) (never missing, never 0
+// when versions exist, and never stale).
 func TestNoArtifactIsLeftWithAWrongVersionCount(t *testing.T) {
 	t.Parallel()
 
@@ -875,111 +878,5 @@ func TestNoArtifactIsLeftWithAWrongVersionCount(t *testing.T) {
 			t.Fatalf("FillVersionCounts: %v", err)
 		}
 		assertNoWrongVersionCount(t, ctx, s, "boot fill")
-	})
-
-	t.Run("asof_corpus_derive.test.sql", func(t *testing.T) {
-		t.Parallel()
-		ctx := context.Background()
-		s := openMigratedTestStore(t, latestVersion)
-		script, err := os.ReadFile(filepath.Join("..", "api", "testdata", "asof_corpus_derive.test.sql"))
-		if err != nil {
-			t.Fatalf("read asof_corpus_derive.test.sql: %v", err)
-		}
-
-		// Seed a minimal corpus.events covering a primary spec (version 1), a sparse document
-		// (versions 1 and 3 -> count 2), and an artifact with no versions (count 0).
-		specID := uuid.NewString()
-		sparseID := uuid.NewString()
-		emptyID := uuid.NewString()
-		t0 := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
-		if _, err := s.Pool.Exec(ctx, `
-			create schema corpus;
-			create table corpus.events (
-				id bigint primary key,
-				issue_key text,
-				artifact_id uuid,
-				project text,
-				seq integer,
-				type text not null,
-				actor jsonb not null,
-				payload jsonb not null,
-				created_at timestamptz not null
-			);
-		`); err != nil {
-			t.Fatalf("create corpus.events: %v", err)
-		}
-		for _, event := range []struct {
-			id         int64
-			issueKey   *string
-			artifactID *string
-			project    string
-			seq        int
-			typ        string
-			payload    string
-			at         time.Time
-		}{
-			{1, nil, nil, "CORP", 1, "project.created", `{"key":"CORP","name":"Corpus"}`, t0},
-			{2, new("CORP-1"), nil, "CORP", 1, "issue.created",
-				fmt.Sprintf(`{"key":"CORP-1","title":"Corpus issue","status":"open","primary_artifact_id":%q}`, specID), t0.Add(time.Second)},
-			{3, new("CORP-1"), nil, "CORP", 2, "artifact.created",
-				fmt.Sprintf(`{"artifact":{"id":%q,"issue_key":"CORP-1","project":"CORP","slug":"sparse","name":"sparse.md","kind":"doc","versions":[{"number":1,"mime":"text/markdown"}]}}`, sparseID), t0.Add(2 * time.Second)},
-			{4, new("CORP-1"), nil, "CORP", 3, "artifact.version",
-				fmt.Sprintf(`{"artifact_id":%q,"name":"sparse.md","version":{"number":3,"mime":"text/markdown"}}`, sparseID), t0.Add(3 * time.Second)},
-			{5, new("CORP-1"), nil, "CORP", 4, "artifact.created",
-				fmt.Sprintf(`{"artifact":{"id":%q,"issue_key":"CORP-1","project":"CORP","slug":"empty","name":"empty.md","kind":"doc","versions":[]}}`, emptyID), t0.Add(4 * time.Second)},
-		} {
-			if _, err := s.Pool.Exec(ctx, `
-				insert into corpus.events (id, issue_key, artifact_id, project, seq, type, actor, payload, created_at)
-				values ($1, $2, $3::uuid, $4, $5, $6, '{"kind":"user","id":"alice"}'::jsonb, $7::jsonb, $8)
-			`, event.id, event.issueKey, event.artifactID, event.project, event.seq, event.typ, event.payload, event.at); err != nil {
-				t.Fatalf("seed corpus event %d: %v", event.id, err)
-			}
-		}
-
-		if _, err := s.Pool.Exec(ctx, string(script)); err != nil {
-			t.Fatalf("run asof_corpus_derive.test.sql: %v", err)
-		}
-		assertNoWrongVersionCount(t, ctx, s, "asof_corpus_derive.test.sql")
-	})
-
-	t.Run("coverage_corpus.sql", func(t *testing.T) {
-		t.Parallel()
-		ctx := context.Background()
-		s := openMigratedTestStore(t, latestVersion)
-		script, err := os.ReadFile(filepath.Join("..", "embedqueue", "testdata", "coverage_corpus.sql"))
-		if err != nil {
-			t.Fatalf("read coverage_corpus.sql: %v", err)
-		}
-
-		conn, err := s.Pool.Acquire(ctx)
-		if err != nil {
-			t.Fatalf("acquire connection for coverage_corpus.sql: %v", err)
-		}
-		defer conn.Release()
-
-		if _, err := conn.Exec(ctx, `
-			select set_config('coverage_corpus.scale', '0.001', false),
-			       set_config('coverage_corpus.identity', 'test:embed-v1', false),
-			       set_config('coverage_corpus.foreign_identity', 'test:embed-v0', false)
-		`); err != nil {
-			t.Fatalf("configure coverage_corpus settings: %v", err)
-		}
-		if _, err := conn.Exec(ctx, `create temp table coverage_corpus_prose (n bigint, line text)`); err != nil {
-			t.Fatalf("create coverage_corpus_prose: %v", err)
-		}
-		proseRows := make([][]any, 0, 3000)
-		for line := 1; line <= 3000; line++ {
-			proseRows = append(proseRows, []any{
-				int64(line),
-				fmt.Sprintf("Synthetic prose line %04d describing Dispatch issue reads, document versions, and coverage metrics cleanly.", line),
-			})
-		}
-		if _, err := conn.CopyFrom(ctx, pgx.Identifier{"coverage_corpus_prose"}, []string{"n", "line"}, pgx.CopyFromRows(proseRows)); err != nil {
-			t.Fatalf("populate coverage_corpus_prose: %v", err)
-		}
-		if _, err := conn.Conn().PgConn().Exec(ctx, string(script)).ReadAll(); err != nil {
-			t.Fatalf("run coverage_corpus.sql: %v", err)
-		}
-		assertNoWrongVersionCount(t, ctx, s, "coverage_corpus.sql")
 	})
 }

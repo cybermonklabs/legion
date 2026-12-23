@@ -21,14 +21,9 @@ import (
 //go:embed testdata/split.go
 var Splitter string
 
-// programs holds the tests' splitters and joiner by file name: split.go (Map's splitter),
-// pysplit.go (PythonMap's), gosplit.go (GoMap's) and join.go (the joiner of each).
-//
 //go:embed testdata/*.go
 var programs embed.FS
 
-// fileSplit is a file_split map of the shared file to per-entry files under dir, split by
-// splitter. It reads the shared file and writes the shared file and dir.
 func fileSplit(id, shared, dir string, splitter []string) manifest.Manifest {
 	return manifest.Manifest{
 		ID: id, Kind: manifest.FileSplit,
@@ -81,6 +76,15 @@ func Joiner(shared, placeholder string) []string {
 	return []string{"go", "run", "join.go", placeholder, shared}
 }
 
+// Beside is m with its entries beside its shared file: glob, a pattern of the shared file's own
+// directory, is its one destination, and its writes are the shared file and glob. m's splitter
+// writes its entries in that directory.
+func Beside(m manifest.Manifest, glob string) manifest.Manifest {
+	m.Destinations = []string{glob}
+	m.Writes = []string{m.Sources[0], glob}
+	return m
+}
+
 // WithRegistry is tree with m's registry directory added, holding its manifest.json and each of
 // the tests' programs that m's splitter or joiner names. It returns the tree and m with its
 // Registry set to the directory's tree, as manifest.Read sets it.
@@ -110,7 +114,6 @@ func WithRegistry(t testing.TB, r *gitx.Repo, tree string, m manifest.Manifest) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	// <tree>:<dir> names the directory's tree; Repo.Tree would add ^{tree} to the path itself.
 	if m.Registry, err = r.Line(ctx, "rev-parse", "--verify", "--end-of-options", out+":"+dir); err != nil {
 		t.Fatal(err)
 	}

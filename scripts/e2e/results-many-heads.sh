@@ -1,50 +1,7 @@
 #!/usr/bin/env bash
-# The live proof that the default results read, `GET /api/v1/issues/{key}/results` as the packaged
-# `dispatch results` command makes it, compares every open pull-request head of a large issue inside
-# the client's 60 s bound, with no head, check or result left out, a failed GitHub read answered as
-# not known, and each GitHub dependency fetched once in one read (comparisonReader,
-# packages/envoy/internal/dispatch/api/results_comparison.go). scripts/e2e/docs/results-many-heads.md
-# says what each cell proves and how it fails.
-#
-# It builds the real envoy-dispatch twice: from this checkout (the head), and from the baseline
-# commit, which it fetches by name from the checkout's origin into a repository of the run's own and
-# builds from an archive of its packages/envoy. The baseline is
-# f6e969538d9747d457ad3cf40e39593b7e7e07c6, the last main before the results read fetched its
-# historical commits' pull requests eight at a time: it reads them one at a time, so it is the read
-# whose timeout the head repairs and whose undelayed answer is the oracle every head answer is held
-# to. RESULTS_MANY_HEADS_BASELINE names another commit.
-#
-# The clients are the packaged `dispatch` command, each run from its own package's bin/dispatch:
-# this checkout packed as the release packs it (scripts/e2e/lib/pack-plugin.sh pi-envoy), and the
-# released @sjawhar/pi-envoy `latest`, 21.93.0 and 21.56.0 (cell 4) and 21.104.0 (cell 5h), each
-# the npm registry's tarball held to its dist.integrity. The run prints each version it took.
-#
-# Every cell starts cold: a database copied from the seeded one (CREATE DATABASE ... TEMPLATE), and
-# a new NATS of the run's own (internal/testnats/cmd/natsd), the e2e harness's fake Envoy listener
-# (packages/dispatch/e2e/fake-envoy.ts) and fake GitHub (packages/dispatch/e2e/fake-github.ts, which
-# the server reads as DISPATCH_GITHUB_API_BASE and the driver sets each cell's delay, faults and gate
-# on), the server, and the capturing proxy between the client and the server
-# (results-many-heads-proxy.ts), which records each answer's status, its bytes and whether it ended.
-# The driver beside this script (results-many-heads.ts) seeds the case once, on the baseline server,
-# and runs and judges each cell; the cells are its `cells` list.
-#
-#   DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
-#     [RESULTS_MANY_HEADS_BASELINE=<commit>] [RESULTS_MANY_HEADS_EVIDENCE_DIR=<dir>] \
-#     bash scripts/e2e/results-many-heads.sh
-#
-# DATABASE_URL is required and names a loopback PostgreSQL (127.0.0.1, localhost or ::1, as
-# scripts/e2e/lib/loopback-dsn.py reads the DSN with libpq's own parser) whose role may create
-# databases: the run creates two of its own there, the seeded one and each cell's copy, and drops
-# both when it passes. The checkout needs `bun install --frozen-lockfile` run at its root, which the
-# pack and the drivers read. RESULTS_MANY_HEADS_EVIDENCE_DIR (default a fresh directory under
-# TMPDIR, kept and printed) receives the manifest, provenance.json, each cell's directory and the
-# summary; the work directory, under TMPDIR, holds the binaries, the clients and the baseline's
-# source, and is removed when the run passes. The ports are RESULTS_MANY_HEADS_DISPATCH_PORT (19071),
-# RESULTS_MANY_HEADS_PROXY_PORT (19072), RESULTS_MANY_HEADS_ENVOY_PORT (19073) and
-# RESULTS_MANY_HEADS_GITHUB_PORT (19075), each refused when something already answers on it. The run
-# exits non-zero when a head cell fails, an oracle read fails, or a negative control of cell 3 or
-# cell 8 does not fail. No credential is printed: the agent token and the App key are minted for the
-# run and reach only its own processes.
+
+
+
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -61,28 +18,24 @@ fail() {
   echo "FAIL $check: $*" >&2
   exit 1
 }
-# What lib/rig.sh reads of its caller: start_process and await_start log under $evidence/logs,
-# which each stack points at its own cell's directory.
 evidence=''
 timeout_hook=''
 # shellcheck source-path=SCRIPTDIR source=lib/rig.sh
 . "$root/scripts/e2e/lib/rig.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/port-range.sh
+. "$root/scripts/e2e/lib/port-range.sh"
 
 baseline=${RESULTS_MANY_HEADS_BASELINE:-f6e969538d9747d457ad3cf40e39593b7e7e07c6}
 database_url=${DATABASE_URL:-}
 evidence_root=${RESULTS_MANY_HEADS_EVIDENCE_DIR:-}
-dispatch_port=${RESULTS_MANY_HEADS_DISPATCH_PORT:-19071}
-proxy_port=${RESULTS_MANY_HEADS_PROXY_PORT:-19072}
-envoy_port=${RESULTS_MANY_HEADS_ENVOY_PORT:-19073}
-github_port=${RESULTS_MANY_HEADS_GITHUB_PORT:-19075}
+dispatch_port=${RESULTS_MANY_HEADS_DISPATCH_PORT:-}
+proxy_port=${RESULTS_MANY_HEADS_PROXY_PORT:-}
+envoy_port=${RESULTS_MANY_HEADS_ENVOY_PORT:-}
+github_port=${RESULTS_MANY_HEADS_GITHUB_PORT:-}
 registry=https://registry.npmjs.org
 
-# A Legion pane exports the real listener (ENVOY_URL), the real Dispatch (DISPATCH_URL,
-# DISPATCH_TOKEN_FILE) and an nkey for the real NATS; nothing this run starts inherits any of it.
-# PGHOSTADDR, PGSERVICE and PGSERVICEFILE go with them: require_loopback_dsn in
-# scripts/e2e/lib/loopback-dsn.sh says why a caller of the loopback guard clears the three.
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
   case "$name" in
@@ -93,7 +46,6 @@ done
 work=''
 seed_db=''
 cell_db=''
-# Set once the run has created that database, so a failure names only the databases it made.
 seed_created=''
 cell_created=''
 stack_dir=''
@@ -102,9 +54,9 @@ fake_envoy_pid=''
 fake_github_pid=''
 dispatch_pid=''
 dispatch_proxy_pid=''
+dispatch_port_keeper_pid=''
+dispatch_kept=''
 
-# stop_stack stops one cell's processes, the proxy first and NATS last, and drops what a cold
-# start makes again (the NATS store, the empty web build and the server's TMPDIR).
 stop_stack() {
   stop_pid "$dispatch_proxy_pid"
   stop_pid "$dispatch_pid"
@@ -120,16 +72,13 @@ stop_stack() {
 
 admin_sql() { psql "$database_url" -X -q -v ON_ERROR_STOP=1 -c "$1" >/dev/null; }
 
-# cleanup stops what the run started and prints the run's last line through lib/run-verdict.sh. A
-# pass drops the run's two databases and its work directory. A failure keeps the databases the run
-# created, and names them, and keeps provenance.json, manifest.json and github-seed.json in the
-# work directory; the logs are the evidence directory's.
 cleanup() {
   local rc=$1
   local kept=()
   trap - EXIT INT TERM
   set +e
   stop_stack
+  stop_pid "$dispatch_port_keeper_pid"
   if run_passed "$rc"; then
     [ -z "$cell_db" ] || admin_sql "drop database if exists $cell_db with (force)"
     [ -z "$seed_db" ] || admin_sql "drop database if exists $seed_db with (force)"
@@ -163,16 +112,8 @@ case "$database_url" in
 esac
 require_loopback_dsn db_host DATABASE_URL "$database_url" "this run creates and drops databases there" || fail "$db_host"
 [[ "$baseline" =~ ^[0-9a-f]{40}$ ]] || fail "RESULTS_MANY_HEADS_BASELINE=$baseline is not a 40-hex commit"
-for port in "$dispatch_port" "$proxy_port" "$envoy_port" "$github_port"; do
-  if ! [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$port" -gt 65535 ]; then
-    fail "'$port' is not a port"
-  fi
-  port_answers "$port" && fail "something already answers on 127.0.0.1:$port"
-done
-[ "$(printf '%s\n' "$dispatch_port" "$proxy_port" "$envoy_port" "$github_port" | sort -u | wc -l)" -eq 4 ] ||
-  fail "the Dispatch, proxy, fake Envoy and fake GitHub ports are not four different ports"
-# The run's two databases, named for this run alone, on the server DATABASE_URL names; the
-# connection strings are rebuilt by lib/loopback-dsn.py and never printed.
+port_problem=$(given_ports_problem "results many heads" "$dispatch_port" "$proxy_port" "$envoy_port" "$github_port") ||
+  fail "$port_problem; leave a port unset so the run holds one"
 run_tag=$(openssl rand -hex 4)
 seed_db=results_many_heads_${run_tag}_seed
 cell_db=results_many_heads_${run_tag}_cell
@@ -194,12 +135,10 @@ head_commit=$(git -C "$root" rev-parse HEAD)
 changed=$(git -C "$root" status --porcelain | wc -l)
 head_bin=$work/bin/envoy-dispatch-head
 base_bin=$work/bin/envoy-dispatch-base
-go -C "$root/packages/envoy" build -o "$head_bin" ./cmd/dispatch || fail "the head's ./cmd/dispatch did not build"
+go -C "$root/packages/envoy" build -tags testhooks -o "$head_bin" ./cmd/dispatch || fail "the head's ./cmd/dispatch did not build"
 go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
   fail "./internal/testnats/cmd/natsd did not build"
 note "built the head's envoy-dispatch from $head_commit ($changed paths changed in the working copy)"
-# The baseline is fetched by name into a repository of the run's own, so the checkout's own clone
-# takes no object of it, and only its packages/envoy is taken out of it.
 origin=$(git -C "$root" remote get-url origin) || fail "the checkout has no origin to fetch the baseline from"
 git init -q "$work/baseline-git"
 git -C "$work/baseline-git" remote add origin "$origin"
@@ -207,7 +146,7 @@ git -C "$work/baseline-git" fetch -q --depth 1 origin "$baseline" ||
   fail "could not fetch the baseline $baseline from the checkout's origin"
 git -C "$work/baseline-git" archive "$baseline" packages/envoy | tar -x -C "$work/baseline-src" ||
   fail "could not take packages/envoy out of the baseline $baseline"
-go -C "$work/baseline-src/packages/envoy" build -o "$base_bin" ./cmd/dispatch ||
+go -C "$work/baseline-src/packages/envoy" build -tags testhooks -o "$base_bin" ./cmd/dispatch ||
   fail "the baseline's ./cmd/dispatch did not build"
 head_sha256=$(sha256sum "$head_bin" | cut -c1-64)
 base_sha256=$(sha256sum "$base_bin" | cut -c1-64)
@@ -218,7 +157,6 @@ pass
 begin clients
 mapfile -t released < <(bun "$root/scripts/e2e/results-many-heads.ts" released)
 [ "${#released[@]}" -gt 0 ] || fail "the driver listed no released clients"
-# unpack_client LABEL TARBALL unpacks one client package and checks it carries its command.
 unpack_client() {
   mkdir -p "$work/clients/$1"
   tar -xzf "$2" -C "$work/clients/$1" || fail "could not unpack the $1 client"
@@ -259,35 +197,50 @@ cp "$work/provenance.json" "$evidence_root/provenance.json"
 note "the runner has $(nproc) CPUs"
 pass
 
+begin identity
 agent_token=$(openssl rand -hex 24)
 app_pem=$(openssl genrsa 2048 2>/dev/null) || fail "could not generate the throwaway App key"
+if [ -z "$dispatch_port" ]; then
+  mkdir -p "$work/logs"
+  evidence=$work
+  keep_port dispatch_port_keeper dispatch_port
+  dispatch_kept=yes
+fi
 dispatch_url=http://127.0.0.1:$dispatch_port
-proxy_url=http://127.0.0.1:$proxy_port
-github_url=http://127.0.0.1:$github_port
+note "every stack's server serves $dispatch_url"
+pass
 
-# start_stack DIR SERVER DATABASE starts one cold stack whose logs, exchanges and stack.json go
-# under DIR: natsd, the fake Envoy, the fake GitHub (seeded with the case once the seed wrote it),
-# the server SERVER on the database whose connection string DATABASE holds, and the proxy.
 start_stack() {
-  local dir=$1 server=$2 db=$3 port nats_address nats_url
+  local dir=$1 server=$2 db=$3 port nats_address nats_url stack_envoy_port=$envoy_port
+  local stack_github_port=$github_port stack_proxy_port=$proxy_port github_url proxy_url
+  local -a fixed=("$envoy_port" "$github_port" "$proxy_port") settings
+  [ -n "$dispatch_kept" ] || fixed+=("$dispatch_port")
   stack_dir=$dir
   evidence=$dir
   mkdir -p "$dir/logs" "$dir/exchanges" "$dir/web-dist" "$dir/tmp"
-  for port in "$dispatch_port" "$proxy_port" "$envoy_port" "$github_port"; do
+  for port in "${fixed[@]}"; do
+    [ -n "$port" ] || continue
     port_answers "$port" && fail "something already answers on 127.0.0.1:$port"
   done
   start_process nats "$work/bin/natsd" -envoy-stream -p -1 -store_dir "$dir/nats-store"
   await_start nats "$nats_pid" 60 "natsd to provision ENVOY_NOTIFICATIONS" \
     grep -qF 'natsd: provisioned ENVOY_NOTIFICATIONS' "$dir/logs/nats.log"
-  # The port is the kernel's pick (`-p -1`) and the address natsd's own, both read back from the
-  # line the server logs once it listens.
   nats_address=$(report_address "$dir/logs/nats.log" 'Listening for client connections on ') ||
     fail "natsd logged no client address; see $dir/logs/nats.log"
   nats_url=nats://$nats_address
   FAKE_ENVOY_PORT=$envoy_port start_process fake_envoy bun "$root/packages/dispatch/e2e/fake-envoy.ts"
+  if [ -z "$stack_envoy_port" ]; then
+    await_start fake_envoy "$fake_envoy_pid" 60 "the fake Envoy listener to report its port" \
+      reported_port "$dir/logs/fake_envoy.log" 'fake envoy listener on 127\.0\.0\.1:' stack_envoy_port
+  fi
   await_start fake_envoy "$fake_envoy_pid" 60 "the fake Envoy listener to answer /healthz" \
-    curl -fsS --max-time 2 "http://127.0.0.1:$envoy_port/healthz"
+    curl -fsS --max-time 2 "http://127.0.0.1:$stack_envoy_port/healthz"
   FAKE_GITHUB_PORT=$github_port start_process fake_github bun "$root/packages/dispatch/e2e/fake-github.ts"
+  if [ -z "$stack_github_port" ]; then
+    await_start fake_github "$fake_github_pid" 60 "the fake GitHub to report its port" \
+      reported_port "$dir/logs/fake_github.log" 'fake github listener on 127\.0\.0\.1:' stack_github_port
+  fi
+  github_url=http://127.0.0.1:$stack_github_port
   await_start fake_github "$fake_github_pid" 60 "the fake GitHub to answer /healthz" \
     curl -fsS --max-time 2 "$github_url/healthz"
   if [ -f "$work/github-seed.json" ]; then
@@ -295,41 +248,47 @@ start_stack() {
       --data-binary @"$work/github-seed.json" "$github_url/__fixture/repos" >/dev/null ||
       fail "the fake GitHub did not take the case's seed"
   fi
-  # The server gets this environment and nothing else, as verification-results.sh starts it: the
-  # dev sign-in, an insecure cookie, the agent token minted for the run, and a throwaway App key
-  # beside a fake client id, so every GitHub call it makes reaches the fake GitHub. The settings
-  # reach it through the environment (start_with_settings), so the database password, the agent
-  # token and the App key are in no process's arguments, which every user of the machine reads.
-  start_with_settings dispatch \
-    PATH="$PATH" \
-    TMPDIR="$dir/tmp" \
-    HOME=/nonexistent \
-    XDG_CACHE_HOME=/nonexistent \
-    XDG_CONFIG_HOME=/nonexistent \
-    XDG_DATA_HOME=/nonexistent \
-    DATABASE_URL="$db" \
-    DISPATCH_AGENT_TOKEN="$agent_token" \
-    DISPATCH_APP_CLIENT_ID=Iv1.e2efake \
-    DISPATCH_APP_PEM_B64="$app_pem" \
-    DISPATCH_DEV_SIGNIN=1 \
-    DISPATCH_GITHUB_API_BASE="$github_url" \
-    DISPATCH_IDENTITY=cookie \
-    DISPATCH_INSECURE_COOKIE=1 \
-    DISPATCH_LISTEN_HOST=127.0.0.1 \
-    DISPATCH_PORT="$dispatch_port" \
-    DISPATCH_SERVER_URL="$dispatch_url" \
-    DISPATCH_TEST_HOOKS=1 \
-    DISPATCH_WEB_DIST="$dir/web-dist" \
-    ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token" \
-    ENVOY_URL="http://127.0.0.1:$envoy_port" \
-    NATS_URLS="$nats_url" \
-    -- "$server"
+  settings=(
+    PATH="$PATH"
+    TMPDIR="$dir/tmp"
+    HOME=/nonexistent
+    XDG_CACHE_HOME=/nonexistent
+    XDG_CONFIG_HOME=/nonexistent
+    XDG_DATA_HOME=/nonexistent
+    DATABASE_URL="$db"
+    DISPATCH_AGENT_TOKEN="$agent_token"
+    DISPATCH_APP_CLIENT_ID=Iv1.e2efake
+    DISPATCH_APP_PEM_B64="$app_pem"
+    DISPATCH_DEV_SIGNIN=1
+    DISPATCH_GITHUB_API_BASE="$github_url"
+    DISPATCH_IDENTITY=cookie
+    DISPATCH_INSECURE_COOKIE=1
+    DISPATCH_LISTEN_HOST=127.0.0.1
+    DISPATCH_PORT="$dispatch_port"
+    DISPATCH_SERVER_URL="$dispatch_url"
+    DISPATCH_TEST_HOOKS=1
+    DISPATCH_WEB_DIST="$dir/web-dist"
+    ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token"
+    ENVOY_URL="http://127.0.0.1:$stack_envoy_port"
+    NATS_URLS="$nats_url"
+  )
+  if [ -n "$dispatch_kept" ]; then
+    setting_flags "${settings[@]}"
+    start_kept dispatch dispatch_port_keeper DISPATCH_LISTEN_FD "${setting_flags[@]}" -- "$server"
+  else
+    start_with_settings dispatch "${settings[@]}" -- "$server"
+  fi
   await_start dispatch "$dispatch_pid" 120 "envoy-dispatch to answer /healthz" \
     curl -fsS --max-time 2 "$dispatch_url/healthz"
   RESULTS_MANY_HEADS_PROXY_PORT=$proxy_port RESULTS_MANY_HEADS_PROXY_UPSTREAM=$dispatch_url \
     RESULTS_MANY_HEADS_PROXY_DIR=$dir/exchanges \
     start_process dispatch_proxy bun "$root/scripts/e2e/results-many-heads-proxy.ts"
-  await_start dispatch_proxy "$dispatch_proxy_pid" 60 "the capturing proxy to listen" port_answers "$proxy_port"
+  if [ -z "$stack_proxy_port" ]; then
+    await_start dispatch_proxy "$dispatch_proxy_pid" 60 "the capturing proxy to report its port" \
+      reported_port "$dir/logs/dispatch_proxy.log" 'results-many-heads proxy on 127\.0\.0\.1:' stack_proxy_port
+  fi
+  await_start dispatch_proxy "$dispatch_proxy_pid" 60 "the capturing proxy to listen" port_answers "$stack_proxy_port"
+  proxy_url=http://127.0.0.1:$stack_proxy_port
   jq -n --arg dispatch "$dispatch_url" --arg proxy "$proxy_url" --arg github "$github_url" \
     --arg nats "$nats_url" --arg log "$dir/logs/dispatch.log" --arg exchanges "$dir/exchanges" \
     --arg cell "$dir" \
@@ -337,8 +296,6 @@ start_stack() {
       server_log: $log, exchanges_dir: $exchanges, cell_dir: $cell}' >"$dir/stack.json"
 }
 
-# driver ARG... runs results-many-heads.ts with the run's token, work and evidence directories, and
-# the connection string driver_db holds, all through its environment.
 driver_db=''
 driver() {
   RESULTS_MANY_HEADS_AGENT_TOKEN=$agent_token \
@@ -349,8 +306,6 @@ driver() {
 }
 
 begin seed
-# The baseline seeds the case on an empty database it migrates; the head migrates each copy
-# forward as it boots, as a release that rolls over the baseline's database does.
 admin_sql "drop database if exists $seed_db with (force)" || fail "could not drop a database of an earlier run"
 admin_sql "create database $seed_db" || fail "could not create the seed database $seed_db"
 seed_created=1

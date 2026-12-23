@@ -49,21 +49,14 @@ import { deliveryAttempts } from "./attempts";
 import { excludedParts } from "./broadcast-plan";
 import { useMarkShownRepliesRead } from "./unread";
 
-/** How long the server leaves a delivery claim before another sender may take it
- *  (`model.DeliveryClaimFreeSQL`, one minute). Past it, a pending attempt is nobody's. */
 const CLAIM_LEASE_MS = 60_000;
 
-/** How many recipients have answered: a recipient whose thread carries a message the session
- *  itself wrote. The human's own follow-ups in that thread are not answers. */
 export function answeredCount(recipients: readonly BroadcastRecipient[]): number {
   return recipients.filter((recipient) =>
     (recipient.replies ?? []).some((reply) => reply.author.kind === "session")
   ).length;
 }
 
-/** The sessions the send left out, handed over by the composer when it navigated here.
- *  Exclusions are not stored - they are a fact about one send, not about the broadcast - so
- *  this is the only place they can be shown, and only to the human who sent it. */
 export function exclusionsFromState(state: unknown): readonly BroadcastExclusion[] {
   if (typeof state !== "object" || state === null) return [];
   const excluded = Reflect.get(state, "excluded");
@@ -76,15 +69,11 @@ function BroadcastRecipientRow({
   recipient,
 }: {
   delivery: MessageDeliveryMode;
-  /** `undefined` while the agent list's read is not current: every capability is then unknown
-   *  (`capabilitiesForTarget`), never "not supported". */
   liveAgents: readonly Agent[] | undefined;
   recipient: BroadcastRecipient;
 }): ReactNode {
   const text = useAgentText(recipient.session_id);
   const queryClient = useQueryClient();
-  // The recipient is the session the broadcast addressed: `AgentName` draws it wherever the row
-  // names it, and the row's accessible name is the same name as text.
   const recipientAgent: AgentPart = { sessionId: recipient.session_id, storedTitle: undefined };
   const label = text.sessionText(recipient.session_id, undefined);
   const retry = useKeyedWrite({
@@ -93,8 +82,6 @@ function BroadcastRecipientRow({
     method: "POST",
     write: (mode, bounds) => api.createMessageDelivery(recipient.message.id, mode, bounds),
   });
-  // The row shows the recipient's whole thread, so its replies are read. Only these: the
-  // session's replies anywhere else, older or newer, stay unread until a view shows them.
   const replies = recipient.replies ?? [];
   useMarkShownRepliesRead(recipient.session_id, replies);
   const answer = replies.find((reply) => reply.author.kind === "session");
@@ -105,14 +92,8 @@ function BroadcastRecipientRow({
     recipient.message.target
   );
   const latest = attempts.at(-1);
-  // A pending attempt nobody has come back to. The server frees a claim after a minute
-  // (`model.DeliveryClaimFreeSQL`), and it judges the claim; this reads the attempt's own
-  // timestamp, which is never later than the claim, so at worst the retry is offered a moment
-  // early - and a same-mode retry of a send that landed is recognised as a repeat and dropped
-  // (`DELIVERY_DUPLICATE_WINDOW_MS` in `@legion/contracts`), so early is safe.
   const stranded =
     latest?.state === "pending" && Date.now() - Date.parse(latest.createdAt) > CLAIM_LEASE_MS;
-  const capabilities = capabilitiesForTarget(recipient.message.target, liveAgents);
   return (
     <article aria-label={label} className={`rounded-xl border p-3 ${card} ${borderDefault}`}>
       <h3 className={`text-sm font-semibold ${textPrimaryOnCanvas}`}>
@@ -137,23 +118,14 @@ function BroadcastRecipientRow({
         />
       )}
       {answeredBy !== undefined || latest?.state === "sent" ? null : latest?.state === "failed" ? (
-        // A failure is settled news: the same-mode retry, which `DeliveryRetry` offers on the
-        // attempt's own `isSafeRetry`, and, since nothing is outstanding, the mode-change sends too.
         <DeliveryRetry
-          canAside={capabilities?.includes("aside") !== false}
-          canBtw={capabilities?.includes("btw") !== false}
-          canSteer={capabilities?.includes("steer") !== false}
+          capabilities={{ judged: capabilitiesForTarget(recipient.message.target, liveAgents) }}
           latest={latest}
           onRetry={retry.mutate}
           retrying={retry.isPending}
           targetName={recipientAgent}
         />
       ) : latest === undefined || stranded ? (
-        // Outstanding, and nobody is carrying it. Only the attempt's own mode is offered: the
-        // frame may already have reached the agent, and a repeat of the same mode is recognised
-        // by its dedupe key while a different mode is a new key - that would be a second delivery.
-        // While the retry is out, Retry is held (`heldPress`), not disabled: it keeps the focus
-        // and its Tab stop, and a press of it sends nothing.
         <div className="mt-3">
           <button
             className={`min-h-11 rounded-lg border px-3 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText}`}
@@ -189,7 +161,6 @@ function BroadcastRecipientRow({
   );
 }
 
-/** One broadcast: what was sent, and where every recipient's copy of it got to. */
 export function BroadcastPage(): ReactNode {
   const { id = "" } = useParams<{ id: string }>();
   const excluded = exclusionsFromState(useNavigationState());
@@ -208,9 +179,6 @@ export function BroadcastPage(): ReactNode {
 
   const sent = broadcast.data;
   const recipients = sent.recipients ?? [];
-  // The mode the broadcast went in, narrowed for the Retry a row offers when no attempt of its
-  // own recorded one: a word this build knows no mode for retries as Send, which is what an
-  // attempt carrying such a word already retries as (`deliveryAttempts`).
   const broadcastMode = deliveryMode(sent.delivery) ?? "steer";
   return (
     <section aria-label="Broadcast">
@@ -229,8 +197,7 @@ export function BroadcastPage(): ReactNode {
             {answeredCount(recipients)} of {recipients.length} answered
           </span>
         </p>
-        {/* No `source`: why a broadcast's own body is no record is the reading list's
-            `broadcast-sent-body` (`DISPATCH_READING_SURFACES`). */}
+        {}
         <div className={`mt-2 ${textPrimaryOnCanvas}`}>
           <MarkdownBody
             markdown={sent.body}

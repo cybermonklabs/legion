@@ -12,6 +12,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -19,12 +20,8 @@ import (
 	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
 )
 
-// shortHandshake is the TLSHandshakeTimeout of the client transports these tests fail on a peer
-// that never answers (tlstimeouttest.Silent), so net/http's own timeout ends their handshake soon.
 const shortHandshake = 200 * time.Millisecond
 
-// handshakeTimeout is the error a Go client gets from a peer that takes its connection and never
-// answers its ClientHello: net/http's own, wrapped in the *url.Error http.Client returns.
 func handshakeTimeout(t *testing.T) error {
 	t.Helper()
 	client := &http.Client{Transport: &http.Transport{TLSHandshakeTimeout: shortHandshake}}
@@ -97,8 +94,6 @@ func TestHostInLineReadsTheHostOfGhsLineAlone(t *testing.T) {
 	line := func(method, address string) string {
 		return method + ` "` + address + `": net/http: TLS handshake timeout`
 	}
-	// The URL with a user is built at run time, so no line of this file reads as a URL that holds
-	// a credential to the shared leak check that scans every pushed line.
 	withUser := (&url.URL{Scheme: "https", User: url.UserPassword("someone", "invented-password"), Host: "example.com:444", Path: "/v1/secret-path", RawQuery: "token=invented-token", Fragment: "part"}).String()
 	for _, tc := range []struct {
 		name, text, host string
@@ -128,12 +123,10 @@ func TestHostInLineReadsTheHostOfGhsLineAlone(t *testing.T) {
 	}
 }
 
-// roundTripperFunc is a base transport of a test's own.
 type roundTripperFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-// idleCloser is a base transport that counts the CloseIdleConnections it is handed.
 type idleCloser struct {
 	roundTripperFunc
 	closed *int
@@ -141,14 +134,10 @@ type idleCloser struct {
 
 func (c idleCloser) CloseIdleConnections() { *c.closed++ }
 
-// netHTTPsWords is an error whose whole text is net/http's own words for a handshake timeout, as a
-// base transport of a test's own returns one.
 type netHTTPsWords struct{}
 
 func (netHTTPsWords) Error() string { return "net/http: TLS handshake timeout" }
 
-// quickRecorder is a recorder whose record ends at once: its curl a path with no file, so no curl
-// runs, and its stamps in a directory of the test's own.
 func quickRecorder(t *testing.T, stderr io.Writer) *Recorder {
 	t.Helper()
 	dir := t.TempDir()
@@ -202,8 +191,7 @@ func TestTransportReturnsTheBasesAnswerExceptAtTheClientsTimeout(t *testing.T) {
 		err      error
 		records  bool
 		cancel   chan struct{}
-		// handed is the error Transport hands back where it is not the base's own err.
-		handed error
+		handed   error
 	}{
 		{name: "a handshake timeout of the base's own", err: netHTTPsWords{}, records: true},
 		{name: "a success", response: &http.Response{StatusCode: http.StatusOK}},
@@ -218,7 +206,6 @@ func TestTransportReturnsTheBasesAnswerExceptAtTheClientsTimeout(t *testing.T) {
 			base := roundTripperFunc(func(*http.Request) (*http.Response, error) { return tc.response, tc.err })
 			req := request(t, "https://"+testport.Refused(t)+"/")
 			if tc.cancel != nil {
-				// All else stands as at a client's Timeout: the context's deadline has passed.
 				ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 				t.Cleanup(cancel)
 				req = req.WithContext(ctx)
@@ -240,7 +227,6 @@ func TestTransportReturnsTheBasesAnswerExceptAtTheClientsTimeout(t *testing.T) {
 	t.Run("a nil base", func(t *testing.T) {
 		t.Parallel()
 		var stderr logtest.Buffer
-		// http.DefaultTransport dials the refused port and answers its refusal.
 		response, err := Transport(nil, quickRecorder(t, &stderr)).RoundTrip(request(t, "https://"+testport.Refused(t)+"/"))
 		var dial *net.OpError
 		if response != nil || !errors.As(err, &dial) || dial.Op != "dial" {
@@ -265,68 +251,71 @@ func TestTransportReturnsTheBasesAnswerExceptAtTheClientsTimeout(t *testing.T) {
 	})
 }
 
-// A client whose own Timeout ends its call fails over Transport as it fails over the bare base:
-// never with net/http's `request canceled`, which redact's contextEnd does not take as a
-// context's end; with the same Timeout() and the same context.DeadlineExceeded; and with the
-// same text, its URL among it, but in one case. The peer completes TLS and never answers. Over
-// Transport net/http's client ends the call on two signals at the same deadline, its request's
-// context and its request's Cancel, and which the base meets first, and whether the client has
-// marked its Timeout by then, varies from call to call, so each client calls 20 times. The one
-// case is the late timer: where the client's own timer goroutine runs more than cancelGrace after
-// the deadline, as on a starved CPU or under -race, Transport hands back the base's
-// context.DeadlineExceeded as it is, the client then stops its timer and may read the call as
-// unmarked, and the text lacks the client's mark (clientMark); contextEnd still takes that error
-// as a context's end, by the context.DeadlineExceeded down its chain. The test logs how many calls
-// read the bare base's very text, so a run shows how often the grace reached the client's mark.
+// The client sees its own timeout whether the base reports the request context's
+// deadline or the older Request.Cancel signal.
 func TestTransportFailsAtTheClientsTimeoutAsItsBaseDoes(t *testing.T) {
 	t.Parallel()
-	ended := make(chan struct{})
-	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-ended }))
-	t.Cleanup(server.Close)
-	// Cleanups run last first: the handlers return before server.Close waits for them.
-	t.Cleanup(func() { close(ended) })
-	base := server.Client().Transport
-	const timeout = 100 * time.Millisecond
-	bare := &http.Client{Timeout: timeout, Transport: base}
-	wrapped := &http.Client{Timeout: timeout, Transport: Transport(base, nil)}
-	call := func(client *http.Client) error {
-		t.Helper()
-		response, err := client.Get(server.URL + "/x")
-		if err == nil {
-			_ = response.Body.Close()
-			t.Fatal("a peer that never answers answered")
+	for _, legacy := range []bool{false, true} {
+		name := "context deadline"
+		if legacy {
+			name = "legacy cancel signal"
 		}
-		return err
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				base := roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+					if legacy {
+						<-req.Cancel
+						return nil, errors.New("net/http: request canceled")
+					}
+					<-req.Context().Done()
+					return nil, req.Context().Err()
+				})
+				client := &http.Client{Timeout: time.Second, Transport: Transport(base, nil)}
+				response, err := client.Get("https://example.invalid/")
+				if response != nil {
+					_ = response.Body.Close()
+					t.Errorf("the blocked request returned a response: %v", response.Status)
+				}
+				requireClientTimeout(t, err)
+			})
+		})
 	}
-	timedOut := func(err error) bool {
-		var timeoutErr interface{ Timeout() bool }
-		return errors.As(err, &timeoutErr) && timeoutErr.Timeout()
+	t.Run("context deadline before legacy notification", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://example.invalid/", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			clientTimer := make(chan struct{})
+			req.Cancel = clientTimer
+			base := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+				return nil, r.Context().Err()
+			})
+			result := make(chan error, 1)
+			go func() {
+				_, err := Transport(base, nil).RoundTrip(req)
+				result <- err
+			}()
+			synctest.Wait()
+			select {
+			case err := <-result:
+				t.Fatalf("the transport returned %v before the client's timer signaled", err)
+			default:
+			}
+			close(clientTimer)
+			requireClientTimeout(t, <-result)
+		})
+	})
+}
+
+func requireClientTimeout(t *testing.T, err error) {
+	t.Helper()
+	var timeout interface{ Timeout() bool }
+	if !errors.Is(err, context.DeadlineExceeded) || !errors.As(err, &timeout) || !timeout.Timeout() || IsTimeout(err) {
+		t.Errorf("the request ended with %v, want a client deadline timeout, not a handshake timeout", err)
 	}
-	// clientMark is what the client adds to the text of a call it marked timed out.
-	const clientMark = " (Client.Timeout exceeded while awaiting headers)"
-	const calls = 20
-	same := 0
-	for i := range calls {
-		bareErr := call(bare)
-		if !timedOut(bareErr) {
-			t.Fatalf("over the bare base the call failed with %v, not at the client's Timeout", bareErr)
-		}
-		wrappedErr := call(wrapped)
-		switch wrappedText, bareText := wrappedErr.Error(), bareErr.Error(); {
-		case strings.Contains(wrappedText, "request canceled"):
-			t.Errorf("call %d over Transport failed with %q, a request canceled; over the bare base with %q", i, wrappedText, bareText)
-		case wrappedText == bareText:
-			same++
-		case wrappedText != strings.TrimSuffix(bareText, clientMark):
-			t.Errorf("call %d over Transport failed with %q; over the bare base with %q, which it must read, or read less %q (the late timer)", i, wrappedText, bareText, clientMark)
-		}
-		if timedOut(wrappedErr) != timedOut(bareErr) || errors.Is(wrappedErr, context.DeadlineExceeded) != errors.Is(bareErr, context.DeadlineExceeded) {
-			t.Errorf("call %d over Transport failed with %q (Timeout() %v, context.DeadlineExceeded %v); over the bare base with %q (Timeout() %v, context.DeadlineExceeded %v)",
-				i, wrappedErr, timedOut(wrappedErr), errors.Is(wrappedErr, context.DeadlineExceeded),
-				bareErr, timedOut(bareErr), errors.Is(bareErr, context.DeadlineExceeded))
-		}
-	}
-	t.Logf("%d of %d calls over Transport failed with the bare base's very text, which the client marked in time; any other that passed met its timer late", same, calls)
 }
 
 // A call that ends any other way than in a handshake timeout writes no line, keeps no stamp and
