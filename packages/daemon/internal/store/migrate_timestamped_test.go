@@ -263,6 +263,19 @@ func TestBootRetiresOnlyItsProjectsQueuedMergeForwardWork(t *testing.T) {
 		phaseEnded, dropped, forwardRead, ask); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := store.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('LEGION-208','LEGION-208','LEGION','own','testing',1,'testing','A',1),
+		('CIVIC-208','CIVIC-208','CIVIC','other','testing',1,'testing','A',1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Pool().Exec(ctx, `insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at,
+		failing, fix_attempts, blocked_attempts, check_runs, generation, snapshot, head_counted, state, merge_forward, forward_read)
+		values
+		('LEGION-208','acme/widgets',42,'legion/LEGION-208','d00d',now(),'[]',0,0,'[]',1,'','','open',$1::jsonb,$2::jsonb),
+		('CIVIC-208','acme/widgets',43,'legion/CIVIC-208','d00d',now(),'[]',0,0,'[]',1,'','','open',$1::jsonb,$2::jsonb)`,
+		ask, forwardRead); err != nil {
+		t.Fatal(err)
+	}
 	const unchangedFields = `select (to_jsonb(outbox) - 'payload')::text from outbox where id >= 3 order by id`
 	before := rowsAsText(t, store, unchangedFields)
 	if len(before) != 7 {
@@ -272,6 +285,11 @@ func TestBootRetiresOnlyItsProjectsQueuedMergeForwardWork(t *testing.T) {
 		t.Helper()
 		if err := store.RetireMergeForwardAtBoot(ctx, "LEGION"); err != nil {
 			t.Fatal(err)
+		}
+		legacy := rowsAsText(t, store, `select issue || ' ' || (merge_forward is null)::text || ' ' ||
+			coalesce((forward_read = $1::jsonb)::text, 'missing') from pull_requests order by issue`, forwardRead)
+		if want := []string{"CIVIC-208 false true", "LEGION-208 true true"}; !slices.Equal(legacy, want) {
+			t.Errorf("legacy holds and forward reads after boot = %q, want %q", legacy, want)
 		}
 		if got := rowsAsText(t, store, unchangedFields); !slices.Equal(got, before) {
 			t.Errorf("surviving row metadata = %q, want unchanged %q", got, before)

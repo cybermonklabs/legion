@@ -160,13 +160,9 @@ var reviewTurnHeadUnread = storeFailureLines{
 	stopped: "supervise: the daemon's stop cut short the read of whether this claim's role reviews a recorded head, or of the head the reviewer's turn ended at; the next send asks again",
 }
 
-// ReviewHeadHolds is reviewHeadHolds for a message the daemon holds for a review role outside its
-// tasks (internal/daemon's deliverHeld: a merge forward's hold or landed message): such a message
-// reaches the review role's session through Envoy, not through a send of this machine, and is
-// published only while this holds. A review role that is not ready, idle or in a turn holds nothing:
-// a process still launching is waited for, and the launch reads the record's head itself. It takes
-// the lock only when the lock is free, and answers ErrMachineBusy otherwise, as PublishUpdateAsk
-// does, so the outbox never waits on a launch in flight.
+// ReviewHeadHolds gates conflict notices that the outbox sends directly to the reviewer through
+// Envoy. If the process reads another head, start it again before publishing the notice. A busy
+// machine returns ErrMachineBusy so the outbox can retry without blocking the launch.
 func (m *Machine) ReviewHeadHolds(ctx context.Context) (bool, error) {
 	if !m.mu.TryLock() {
 		return false, ErrMachineBusy

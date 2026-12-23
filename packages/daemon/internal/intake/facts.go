@@ -2958,14 +2958,8 @@ func (f ClaimLaunched) namedIssue() (string, bool) { return f.Issue, true }
 // already running, whose launch has no second ready (the outbox's start). Launch is the claim's
 // launch generation the ready belongs to, the running one for the second source.
 type ClaimReady struct {
-	Issue string
-	Role  claim.Role
-	// Claim is the claim that became ready, where it is not Role's own token (NamedClaim), which
-	// each source takes from the claim itself. Two claims of one issue can hold one role (a numbered
-	// agent of it beside its own), so the role does not name the claim: only the ready of the claim
-	// that works the role's step (its run's, record.Run) asks that step's merge forward again,
-	// holds its worker and gives it its phase's task (workflow's claimReady). A fact that names none
-	// stands for Role's own token (record.ClaimOrOwn).
+	Issue  string
+	Role   claim.Role
 	Claim  claim.Token
 	Launch uint64
 	// Paced is the second source alone saying that the catch-up this ready writes stands in place

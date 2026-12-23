@@ -11,13 +11,8 @@ import (
 // facts of the run rather than of the settlement that carried it, and they are kept with the id
 // because the fence is merged per check name over the settlements of the head it stands at
 // (classify's mergeAttemptSets): each name keeps its highest run id, so the head and the
-// conclusion must be the ones of that run and never a mixture of two runs'. What they answer is
-// which names are red (classify.ApplySettlement derives Failing and Cancelled from them), which
-// names are green on the pull request's current head (classify.GreenContexts), and whether GitHub
-// has reported a check run on that head itself (classify.ChecksConcludedOnHead). A skipped run
-// answers the last two exactly as a succeeded one does (RunConclusion says why); for the first, a
-// run GitHub concluded skipped by its word says nothing, and its name comes to what Verdict says
-// (RanNothing).
+// conclusion must be the ones of that run and never a mixture of two runs. ChecksConcludedOnHead
+// counts a skipped run as a conclusion. The failing and cancelled lists still use EffectiveOutcome.
 //
 // Both are optional in the stored JSON, so a row written before dispatch://INFRA-714 added them
 // still parses, and such a row carries neither. It fails closed on both readings: an empty Head
@@ -90,13 +85,9 @@ type RunVerdict struct {
 // the settlement's skipped group names is skipped: GitHub concluded it skipped, so it ran nothing
 // on that head, or neutral, so it ran and proved nothing. The listener puts both in that group, by
 // the one table of conclusion classes, where a listener of an earlier release put a neutral run in
-// passed; GitHubConclusion tells the two apart. Every decision takes a skipped run exactly as a
-// succeeded one: neither makes its name red in the fence, each is a run on the head GitHub
-// reported it on, and each makes its name green there (classify.GreenContexts), since GitHub's
-// branch protection takes a skipped or neutral required check as passing. The texts the roles
-// read name it differently, so no role is told that a check which never ran, or proved nothing,
-// passed; and the failing and cancelled lists they read take a run GitHub concluded skipped (not
-// neutral) as saying nothing of its name, so an older run's failure stands beside it
+// passed; GitHubConclusion tells the two apart. GitHub treats skipped and neutral as passing
+// for branch protection. Legion names them separately. A skipped run does not erase an older
+// failure of the same check from the failing and cancelled lists
 // (classify.EffectiveOutcome, concludedBy). "" is a run recorded before the conclusion was kept
 // beside the id.
 type RunConclusion string

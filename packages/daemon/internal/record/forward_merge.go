@@ -13,7 +13,7 @@ type ForwardRead struct {
 func (pr *PullRequest) ReviewForward() (cleanFrom, pendingFrom string) {
 	read := pr.ForwardRead
 	if read == nil || pr.Base == "" || read.BaseBranch != pr.Base || read.Head != pr.HeadSHA ||
-		read.Repo != pr.Repo || read.Number != pr.Number || read.From == "" {
+		read.Repo != pr.Repo || read.Number != pr.Number || read.Task != pr.Task || read.From == "" {
 		return "", ""
 	}
 	if read.Clean && read.Answer != nil {

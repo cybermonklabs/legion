@@ -260,28 +260,11 @@ type PullRequest struct {
 	// written before migration 20261112070503 or a pair a replay gave back from an anchor that
 	// predates it; beside MergeState's "" the record holds no read of its head at all. Neither says
 	// when GitHub was last asked.
-	StateReadAt time.Time
-	// ConflictingHead is the head the daemon last judged conflicting with its base, written only
-	// when a conflict is confirmed: a second CONFLICTING read of this head and the same base branch,
-	// made at least a minute after the first read (ConflictRead below), in workflow's
-	// mergeability. A read that finds the same head mergeable clears it, and so does the record of
-	// the pull request's merge (workflow's markMerged), since a merged pull request merges nothing
-	// more; a read of MergeabilityUnknown, GitHub's answer for a head sitting in the merge queue,
-	// neither writes nor clears it. "" means no head is held conflicting.
-	//
-	// Mergeability cannot carry this fact, because GitHub can answer UNKNOWN after the daemon
-	// confirms a conflict. A recorded conflict alone does not exempt a move from any counter.
+	StateReadAt     time.Time
 	ConflictingHead string
 	ConflictRead    *ConflictRead
 	ForwardRead     *ForwardRead
-	// tellConfirmedConflict queues the first row and ConflictNoticeEnded records delivery.
-	// putPullRequest clears it when the final head moves. A MERGEABLE read clears it if undelivered.
-	// A merge clears it with the conflict it tells of (workflow's markMerged), since a merged pull
-	// request merges nothing more. Reopening the same head keeps only a delivered assignment.
-	// Who reads it: those two; the row's executor, whose fence delivers a row only to the owner it
-	// names (workflow's ConflictNoticeAt); and the ready of a launch of that owner's claim
-	// (workflow's conflictNoticesAtLaunch).
-	ConflictNotice *ConflictNoticeState
+	ConflictNotice  *ConflictNoticeState
 	// MergeSHA is the merge commit GitHub reported for the pull request, which the production
 	// check's agent looks for in production: empty until the merge, and for a pull request merged
 	// before the column existed. Nothing fills it later — no compare is left to — so the check's

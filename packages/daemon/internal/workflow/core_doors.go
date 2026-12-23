@@ -476,7 +476,7 @@ func (e *Engine) AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issu
 		Readmission: readmissionIn(ctx, issue.Key)}, false)
 }
 
-// RecordPass counts a backward move unless an open child holds the start.
+// RecordPass counts a backward move. An open child can defer notifications, but not the count.
 func (e *Engine) RecordPass(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, from, to phase.Phase, waiting bool) error {
 	s, err := e.scopeOf(ctx, tx, issue, task)
 	if err != nil {

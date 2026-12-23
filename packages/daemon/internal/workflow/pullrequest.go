@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/commitid"
@@ -267,6 +268,15 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 	if s.plan != nil {
 		pr.Task, _ = s.plan.TaskOfBranch(*issue, pr.Repo, pr.Branch)
 	}
+	renewedRead := false
+	if reopened && recorded.State == record.PullRequestClosed {
+		if _, pending := pr.ReviewForward(); pending != "" && pr.ForwardRead.Generation == issue.Generation {
+			read := pr.ForwardRead.ForwardMergeRead
+			read.ID = uuid.NewString()
+			pr.ForwardRead = &record.ForwardRead{ForwardMergeRead: read}
+			renewedRead = true
+		}
+	}
 	if recorded != nil {
 		e.holdPrior(ctx, *recorded)
 	}
@@ -293,7 +303,11 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		}
 	}
 	if reopened {
-		if recorded.HeadSHA != pr.HeadSHA {
+		if renewedRead {
+			if err := e.enqueue(ctx, tx, issue.Key, pr.ForwardRead.ForwardMergeRead); err != nil {
+				return intake.Result{}, err
+			}
+		} else if recorded.HeadSHA != pr.HeadSHA {
 			if err := e.readForwardMerge(ctx, tx, s, &pr); err != nil {
 				return intake.Result{}, err
 			}

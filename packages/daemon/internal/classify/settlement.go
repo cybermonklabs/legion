@@ -301,12 +301,6 @@ func mergedStatuses(pr record.PullRequest, in SettlementCandidate, classified Se
 //
 // A name whose newest run GitHub concluded skipped (AttemptRun.RanNothing) is decided by that run's Verdict:
 // the newest run of the name the settlements reported that was not skipped (mergeAttemptSets).
-// The skipped run ran nothing on the head, so the failure or the cancellation of the run before it
-// stands, and a pass before it stays a pass; a run older than that verdict, reported after it,
-// decides nothing. A skipped run with no verdict - a name only ever reported skipped, or one a
-// settlement named failing with no run of it - keeps outcome's reading. The fence keeps the
-// skipped run all the same, as the name's highest id, and the merge gate reads it green
-// (GreenContexts); only these lists, which the roles read, take the verdict.
 func concludedBy(fence []record.AttemptRun, outcome CiOutcome) CiOutcome {
 	decided := make(map[string]record.RunConclusion, len(fence))
 	for _, run := range fence {

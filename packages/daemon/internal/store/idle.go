@@ -1227,7 +1227,7 @@ type IdleRecords func(ctx context.Context, tx pgx.Tx, issue string, generation u
 // which is what the reminder hold asks of a claim that works the open phase (record.PhaseOwed,
 // workflow.IdleRelease). The daemon calls it where it wires the idle release (internal/daemon's
 // attachIdleRelease). Until it is called the view reads none of it, as on a store a test builds
-// by hand: every claim reads its role as having no phases row, no merge forward and no merged
+// by hand: every claim reads its role as having no phases row and no merged
 // pull request.
 func (s *Store) ReadIdleRecordsWith(read IdleRecords) {
 	s.idleRecords.Store(&read)

@@ -107,7 +107,7 @@ func TestAPersonsApprovalOfAHeadTheReviewerDidNotReadStaysStuck(t *testing.T) {
 	}
 }
 
-func TestAPersonsApprovalAfterTheCompletionEndsTheRoundAndOneOfABehindHeadWaits(t *testing.T) {
+func TestAPersonsApprovalAfterTheCompletionEndsTheRoundAndADraftWaits(t *testing.T) {
 	t.Parallel()
 	submitted := time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC)
 	t.Run("the reviewer completed first", func(t *testing.T) {
@@ -121,7 +121,7 @@ func TestAPersonsApprovalAfterTheCompletionEndsTheRoundAndOneOfABehindHeadWaits(
 			t.Fatalf("after the completion and then a person's approval the issue is in %s, want accepting", got)
 		}
 	})
-	t.Run("GitHub answers behind while the approval waits", func(t *testing.T) {
+	t.Run("GitHub answers draft while the approval waits", func(t *testing.T) {
 		pool := migratedPool(t)
 		seedReviewOf(t, pool, headOne, "green")
 		engine := testEngine(config.DesignGateRootIssues, nil)

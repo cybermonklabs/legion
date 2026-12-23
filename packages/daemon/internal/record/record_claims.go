@@ -196,10 +196,7 @@ type QueuedSupervise struct {
 // (LookHolds: readyWorkerTask). The two served values and the task's retro run are what say a
 // turn is a retro's or a look's rather than its phase's (workflow's phaseTurn).
 type RoleClaim struct {
-	State supervise.ClaimState
-	// Launch is the claim's launch (claims.generation, supervise.Claim.Generation). Its one reader
-	// is the move into merging, which tells the merger's launch the merge forward it owes
-	// (workflow's askMergerAtEntry).
+	State          supervise.ClaimState
 	Launch         uint64
 	Tree           string
 	Session        string

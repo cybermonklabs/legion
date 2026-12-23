@@ -42,11 +42,11 @@ func TestARoundWaitsOnTheMergeStateOnlyWhereAnApprovalStandsOnAHeadGitHubWillNot
 		change(pr)
 		return pr
 	}
-	withRead := func(clean bool, from, base string) *record.PullRequest {
+	withRead := func(clean bool, from, base, task string) *record.PullRequest {
 		return with(record.MergeStateDraft, func(pr *record.PullRequest) {
 			pr.Base = "main"
 			pr.ForwardRead = &record.ForwardRead{
-				ForwardMergeRead: record.ForwardMergeRead{From: from, Head: head, BaseBranch: base, Number: pr.Number},
+				ForwardMergeRead: record.ForwardMergeRead{From: from, Head: head, BaseBranch: base, Number: pr.Number, Task: task},
 				Answer:           &dispatch.ForwardMergeAnswer{Read: true, From: from, To: head, ForwardMergeOnly: clean, Base: "b", ConflictMerges: []string{}},
 				Clean:            clean,
 			}
@@ -65,10 +65,11 @@ func TestARoundWaitsOnTheMergeStateOnlyWhereAnApprovalStandsOnAHeadGitHubWillNot
 		{"a round no review has decided", reviewing, reviewer(nil), pullRequest(record.MergeStateDraft), false},
 		{"a round a request for changes decided", reviewing, reviewer(&record.ReviewDecision{State: "changes_requested", Head: head}), pullRequest(record.MergeStateDraft), false},
 		{"an approval without a forward read", reviewing, approved("h1"), pullRequest(record.MergeStateDraft), false},
-		{"a clean base merge carries an approval into the merge-state wait", reviewing, approved("h1"), withRead(true, "h1", "main"), true},
-		{"a read found author changes", reviewing, approved("h1"), withRead(false, "h1", "main"), false},
-		{"a clean read from a different head", reviewing, approved("h1"), withRead(true, "h0", "main"), false},
-		{"a clean read for a different base", reviewing, approved("h1"), withRead(true, "h1", "other"), false},
+		{"a clean base merge carries an approval into the merge-state wait", reviewing, approved("h1"), withRead(true, "h1", "main", ""), true},
+		{"a read found author changes", reviewing, approved("h1"), withRead(false, "h1", "main", ""), false},
+		{"a clean read from a different head", reviewing, approved("h1"), withRead(true, "h0", "main", ""), false},
+		{"a clean read for a different base", reviewing, approved("h1"), withRead(true, "h1", "other", ""), false},
+		{"a clean read for a different task", reviewing, approved("h1"), withRead(true, "h1", "main", "other"), false},
 		// The push event reached the daemon before the synchronize that moves the head, so the
 		// approval is of code on its way out (CodeOnItsWay).
 		{"an approval of a head a push is on its way from", reviewing, approved(head),

@@ -20,8 +20,8 @@ import (
 
 // Wake kinds, the vocabulary of a recorded resume's kind: the eight ways a released pod comes
 // back. WakeDelivery is a delivery the daemon already had for a role of the
-// pod — a phase start, a task, a backward move, a notice, a phase-ended message, a merge forward's
-// message, a production check's look, a slot resume; WakeChecks is a CI settlement on the head of
+// pod — a phase start, a task, a backward move, a notice, a phase-ended message, a production
+// check's look, or a slot resume. WakeChecks is a CI settlement on the head of
 // the issue's pull request; WakeRoleMessage, WakeAgentMessage and WakeFollowedTopic are what only
 // the Envoy listener sees, a message published to a role topic of the pod, one sent to the agent
 // subject of a released session and one published on a topic a released session follows;

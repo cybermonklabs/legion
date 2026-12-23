@@ -491,6 +491,117 @@ func TestASameHeadReopenKeepsTheForwardReadWithoutAnAsk(t *testing.T) {
 	}
 }
 
+func TestReviewResumesAnUnansweredBaseMergeReadAfterReopen(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name               string
+		consumed, answered bool
+	}{
+		{name: "closed worker is about to finish the old read"},
+		{name: "closed worker already finished the old read", consumed: true},
+		{name: "keep a clean answer already recorded", answered: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := seedConflictIssue(t, phase.Reviewing, "needs_review", settledGreen("lint"))
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Entry: 1,
+				Decision: &record.ReviewDecision{State: "approved", Head: conflictHead}})
+			pushedInMerging(t, pool, time.Minute, conflictHead, forwardHead)
+			before := recordedPR(t, pool, "LEGION-208").ForwardRead
+			if before == nil || !forwardReadOwed(t, pool, before.ForwardMergeRead) {
+				t.Fatalf("the reviewed branch push did not queue a read: %+v", before)
+			}
+			answer := func(read record.ForwardMergeRead, at time.Duration) {
+				t.Helper()
+				applyRefusingNothing(t, pool, readsAfter(at), intake.ForwardMergeComputed{
+					Issue: "LEGION-208", Read: read,
+					Answer: dispatch.ForwardMergeAnswer{Read: true, Base: headEarlier, From: read.From, To: read.Head,
+						ForwardMergeOnly: true, ConflictMerges: []string{}},
+				})
+			}
+			if tc.answered {
+				answer(before.ForwardMergeRead, 90*time.Second)
+				before = recordedPR(t, pool, "LEGION-208").ForwardRead
+			}
+			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), closedAt(forwardHead, firstConflictRead.Add(2*time.Minute)))
+			if forwardReadOwed(t, pool, before.ForwardMergeRead) {
+				t.Fatal("the old read is still owed while the pull request is closed")
+			}
+			consume := func() {
+				t.Helper()
+				tag, err := pool.Exec(t.Context(), `delete from outbox where issue = 'LEGION-208' and kind = 'forward_merge_read'
+					and payload->>'id' = $1`, before.ID)
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("finish the old observation: %v, %v", tag, err)
+				}
+			}
+			if tc.consumed || tc.answered {
+				consume()
+			}
+			mark := lastOutboxID(t, pool)
+			applyRefusingNothing(t, pool, readsAfter(3*time.Minute), reopensAt(forwardHead, 3*time.Minute))
+			if !tc.consumed && !tc.answered {
+				consume()
+			}
+			after := recordedPR(t, pool, "LEGION-208").ForwardRead
+			if tc.answered {
+				if !reflect.DeepEqual(after, before) || !classify.ApprovalStands(recordedPR(t, pool, "LEGION-208"), conflictHead) {
+					t.Fatalf("reopened read = %+v, want the recorded proof %+v and approval to stand", after, before)
+				}
+				for _, payload := range payloadsSince(t, pool, mark) {
+					if _, ok := payload.(record.ForwardMergeRead); ok {
+						t.Fatal("an answered observation was queued again")
+					}
+				}
+				return
+			}
+			if after == nil || after.ID == before.ID || after.From != before.From || after.Head != before.Head || after.Answer != nil {
+				t.Fatalf("reopened read = %+v, want renewed observation of %s..%s after retiring %s", after, before.From, before.Head, before.ID)
+			}
+			if !forwardReadOwed(t, pool, after.ForwardMergeRead) {
+				t.Fatal("the renewed read is not owed")
+			}
+			for _, payload := range payloadsSince(t, pool, mark) {
+				if row, ok := payload.(record.ForwardMergeRead); ok && row == after.ForwardMergeRead {
+					answer(row, 4*time.Minute)
+					if pr := recordedPR(t, pool, "LEGION-208"); !classify.ApprovalStands(pr, conflictHead) {
+						t.Fatalf("the clean read after reopen did not restore the approval: %+v", pr.ForwardRead)
+					}
+					return
+				}
+			}
+			t.Fatal("the renewed read was not queued")
+		})
+	}
+}
+
+func TestAReviewBaseMergeReadCanFinishWhileTheReviewIsHeld(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	pool := seedConflictIssue(t, phase.Reviewing, "needs_review", settledGreen("lint"))
+	seedPhase(t, pool, record.PhaseRow{Issue: issue, Role: claim.RoleReviewer, Claim: reviewClaim, Entry: 1,
+		Decision: &record.ReviewDecision{State: "approved", Head: conflictHead}})
+	pushedInMerging(t, pool, time.Minute, conflictHead, forwardHead)
+	before := recordedPR(t, pool, issue).ForwardRead
+	if before == nil || !forwardReadOwed(t, pool, before.ForwardMergeRead) {
+		t.Fatalf("the reviewed branch push did not queue a read: %+v", before)
+	}
+	heldByFailure(t, pool, readsAfter(2*time.Minute), issue, claim.RoleReviewer, "")
+	assertPhase(t, pool, phase.Held)
+	if !forwardReadOwed(t, pool, before.ForwardMergeRead) {
+		t.Fatal("holding the review discarded the only pending read of the base merge")
+	}
+	applyRefusingNothing(t, pool, readsAfter(3*time.Minute), intake.ForwardMergeComputed{
+		Issue: issue, Read: before.ForwardMergeRead,
+		Answer: dispatch.ForwardMergeAnswer{Read: true, Base: headEarlier, From: conflictHead, To: forwardHead,
+			ForwardMergeOnly: true, ConflictMerges: []string{}},
+	})
+	assertPhase(t, pool, phase.Held)
+	if pr := recordedPR(t, pool, issue); !classify.ApprovalStands(pr, conflictHead) {
+		t.Fatalf("the held review did not record the clean answer: %+v", pr.ForwardRead)
+	}
+}
+
 func pushedInMerging(t *testing.T, pool *pgxpool.Pool, d time.Duration, before, head string) {
 	t.Helper()
 	applyRefusingNothing(t, pool, readsAfter(d), intake.PullRequestSynchronized{

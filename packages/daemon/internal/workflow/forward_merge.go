@@ -145,10 +145,13 @@ func (e *Engine) forwardMergeComputed(ctx context.Context, tx pgx.Tx, fact intak
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil || fact.Read.Carry {
 		return intake.Result{}, err
 	}
-	if scope.reviewRoundOpen() {
-		return intake.Result{}, e.reaskRound(ctx, tx, scope, pr, prior, "the read of the new head")
+	if !scope.reviewRoundOpen() {
+		return intake.Result{}, nil
 	}
-	return intake.Result{}, nil
+	if lingers, err := record.TreeLingers(ctx, e.store, tx, scope.issue.Tree); err != nil || lingers {
+		return intake.Result{}, err
+	}
+	return intake.Result{}, e.reaskRound(ctx, tx, scope, pr, prior, "the read of the new head")
 }
 
 func ForwardMergeReadAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, row record.ForwardMergeRead) (*record.PullRequest, error) {
@@ -175,11 +178,13 @@ func forwardMergeReadAt(ctx context.Context, store record.Store, tx pgx.Tx,
 		return nil, TaskScope{}, nil
 	}
 	s, err := pullRequestScope(ctx, store, tx, *issue, *pr)
-	if err != nil || !row.Carry && !s.reviewRoundOpen() && !record.StandsIn(s.issue, phase.Merging) {
+	if err != nil {
 		return nil, TaskScope{}, err
 	}
-	if lingers, err := record.TreeLingers(ctx, store, tx, issue.Tree); err != nil || lingers {
-		return nil, TaskScope{}, err
+	if row.Carry {
+		if lingers, err := record.TreeLingers(ctx, store, tx, issue.Tree); err != nil || lingers {
+			return nil, TaskScope{}, err
+		}
 	}
 	return pr, s, nil
 }
