@@ -355,11 +355,14 @@ describe.skipIf(!nativeClusterEnabled)("a change of scope's merged view", () => 
     o.host.authorityUnavailable(true);
     const [a40] = await storeTwins(direct(BACKLOG, ALPHA, "A40", 40n), O3);
     const [a41] = await storeTwins(direct(BACKLOG, ALPHA, "A41", 41n), O3);
+    // Up to 16 handle calls are out at once, so A41 may be asked before A40's `wait` comes back.
     await until(
       "O's host asked for A40",
       () =>
         answered(o.host, BACKLOG, a40?.digest ?? "").length > 0 &&
-        answered(o.host, BACKLOG, a41?.digest ?? "").length === 0
+        [a40, a41].every(
+          (copy) => !answered(o.host, BACKLOG, copy?.digest ?? "").includes("applied")
+        )
     );
     catchup.refuse("retire", { refused: "unavailable", retry_after_ms: 1_000 }, 2);
     // N's host shares O's durable record, and its authority answers.
