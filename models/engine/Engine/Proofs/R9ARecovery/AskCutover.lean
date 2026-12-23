@@ -118,4 +118,49 @@ theorem typedAskCancellationIsARecoveryDisposition {rules : Rules} (r : Runner r
 
 #print axioms typedAskCancellationIsARecoveryDisposition
 
+private noncomputable def carried (s : RuleRunner.State) : RuleRunner.State :=
+  let f := NativeDrain.writeObligation s.fleet 8 ⟨key, s.fleet.now, 1⟩
+  { s with fleet := f, native := { s.native with
+      drain := s.native.drain.setRows 0 { (s.native.drain.rows 0).dispose address (.transferred none) with
+        transfers := put (s.native.drain.rows 0).transfers address (some 8) }
+      dutyDrain := Original.afterNativeDutyDrain s 0 f (.transfer 0 address 8)
+      choice := s.native.captureChoice s.fleet f } }
+
+/-- The same configured authored ask can instead be carried. This creates
+the named work obligation but neither publishes nor cancels the ask. -/
+theorem authoredAskCarriesAtSameRunFence (merge : OpaqueMerge.State) :
+    ∃ before signed guarded transferred : RuleRunner.State,
+      RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) before ∧
+      RuleRunner.Step Original before .agent (.fleet askEvent) signed ∧
+      RuleRunner.Step Original signed .dispatch (.drain (.fence 0 .a1)) guarded ∧
+      RuleRunner.Step Original guarded .dispatch (.drain (.transfer 0 address 8)) transferred ∧
+      (world transferred).dispatch.personAsks 5 = none ∧ transferred.fleet.current key ∧
+      (transferred.native.drain.rows 0).dispositions address = some (.transferred none) ∧
+      (transferred.native.drain.rows 0).transfers address = some 8 ∧
+      ∃ owed, (world transferred).dispatch.obligations 8 = some owed ∧ owed.key = key := by
+  let s := R9.dutyDepartureState merge 8
+  let signed := authored s
+  let down := fenced signed
+  let done := carried down
+  have path (n : Nat) (through : n ≤ 8) :
+      RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) (R9.dutyDepartureState merge n) := by
+    induction n with
+    | zero => exact .initial
+    | succ n ih => exact .next (ih (by omega)) (R9.dutyDeparturePrefixEdge merge n (by omega)).1
+  have fence : RuleRunner.Step Original signed .dispatch (.drain (.fence 0 .a1)) down :=
+    .drain signed rfl (.fence _ _ 0 root .a2 .a1 rfl (by intro impossible; cases impossible)
+      rfl rfl rfl (by decide)) (by intro _ impossible; cases impossible)
+      (Or.inr (Or.inr (by intro impossible; cases impossible))) trivial
+  have transfer : RuleRunner.Step Original down .dispatch (.drain (.transfer 0 address 8)) done :=
+    .drain down rfl (.transfer _ _ 0 address stamp 8 { root with modeEpoch := 1 } 1
+      ⟨(by intro impossible; cases impossible), .a2, .a1, rfl⟩
+      ⟨⟨rfl, rfl, rfl, by decide⟩, rfl⟩ rfl (by decide) rfl rfl
+      (by intro _ impossible; cases impossible) (by intro impossible; cases impossible)
+      (by intro _ impossible; cases impossible)) (by intro _ impossible; cases impossible)
+      (Or.inr (Or.inl rfl)) trivial
+  exact ⟨s, signed, down, done, path 8 (by decide), authorAsk merge, fence, transfer,
+    rfl, ⟨_, rfl, rfl, Or.inl rfl⟩, rfl, rfl, ⟨_, rfl, rfl⟩⟩
+
+#print axioms authoredAskCarriesAtSameRunFence
+
 end Engine.V7.Contracts.Proofs.R9ARecovery
