@@ -98,7 +98,9 @@ theorem frozenWakeProposalRemainsExact (r : Runner Original) {limits : Limits}
               obtain ⟨_, _, actual, _⟩ := NativeDutyDrain.State.carriedClock can kind
               have same := eligible j after before record.debt actual
               cases record
-              exact congrArg₂ NativeDutyDrain.Disposition.mk same kind
+              cases same
+              cases kind
+              rfl
             · exact (forbidden kind).elim
           · exact kept (by simpa [NativeDutyDrain.State.record, kind, put, address] using proposed)
 
@@ -142,16 +144,17 @@ theorem frozenWakeFinalRowsAreExact (r : Runner Original) (boot : Boots r) {limi
         cases record : (world (r.state j)).dispatch.decided owed with
         | none => exact (decided record).elim
         | some decision =>
-          exact fun absent => Option.noConfusion (absent.symm.trans
-            (recordedDecisionPersists r j (j + 1) owed (Nat.le_succ _) decision record))
+          intro absent
+          cases absent.symm.trans (recordedDecisionPersists r j (j + 1) owed (Nat.le_succ _) decision record)
     · obtain ⟨same, decided⟩ := finalWakeAnswerWriterRecordsHandling r j epoch owed key debt result belongs
         (R9BSilent.bootedTypedCutIsFrozen r boot j key.issue epoch) snapshot current
         (proposals j after self) lawful noncarry
       cases record : (world (r.state j)).dispatch.decided owed with
       | none => exact (decided record).elim
       | some decision =>
-        exact Or.inr ⟨written.trans (congrArg some same), fun absent => Option.noConfusion
-          (absent.symm.trans (recordedDecisionPersists r j (j + 1) owed (Nat.le_succ _) decision record))⟩
+        refine Or.inr ⟨written.trans (congrArg some same), ?_⟩
+        intro absent
+        cases absent.symm.trans (recordedDecisionPersists r j (j + 1) owed (Nat.le_succ _) decision record)
 
 private theorem nativeConclusionKeepsDecided {s t : NativeDrain.State} {f g : TimedFleet.State}
     {issue epoch : Nat} {target : OpaqueModeDrain.Mode} {p} (abort : Bool)
@@ -234,7 +237,10 @@ theorem coveredWakeAnswerResolvesExactDebt (r : Runner Original) (boot : Boots r
   · refine Or.inl ⟨?_, undecided⟩
     unfold NativeDutyDrain.State.resolve
     simp only [missing, Option.orElse_none, proposed, Option.bind_some]
-    rw [if_pos (show (NativeDutyDrain.world (timed (r.state m))).dispatch.decided owed ≠ none from undecided)]
+    split
+    · rfl
+    · rename_i notHandled
+      exact (notHandled undecided).elim
 
 #print axioms coveredWakeAnswerResolvesExactDebt
 
