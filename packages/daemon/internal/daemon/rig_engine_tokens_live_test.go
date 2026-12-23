@@ -3,7 +3,6 @@
 package daemon
 
 import (
-	"bytes"
 	"encoding/json"
 	"net/http"
 	"slices"
@@ -104,8 +103,10 @@ func testEngineRuntimeToken(t *testing.T) {
 	issue := createScratchDispatchIssue(t, d.base)
 	path := "/api/v2/issues/" + issue + "/work-record"
 	status, answer := dispatchAnswerAs(t, d.base, http.MethodGet, path, nil, asPerson)
-	missingStatus, missingBody := dispatchAnswerAs(t, d.base, http.MethodGet, path+"/no-such-route", nil, asPerson)
-	if status == http.StatusNotFound && status == missingStatus && bytes.Equal(answer, missingBody) {
+	var refusal struct {
+		Code string `json:"code"`
+	}
+	if status == http.StatusNotFound && json.Unmarshal(answer, &refusal) == nil && refusal.Code == "NO_ROUTE" {
 		t.Skip("runtime-token: this Dispatch build has no work-record route or legion-runtime credential yet")
 	}
 	if status != http.StatusOK {
