@@ -5,11 +5,8 @@
 # issues, which this script sends itself through the API, as priority-list-production.sh sends its
 # forms, read back from the deployment's container logs.
 #
-# No browser runs here. The page signs in a person, through their session or a bearer that holds
-# the person scope, and /auth/whoami answers 401 to any other bearer. This script measures the
-# page's request through the API with the agent bearer it is given, without changing sign-in or
-# using a person's session. The browser's first rows, paging, filters and sort over the whole
-# result are checked in the lab by priority-page-lab.sh.
+# No browser runs here. The page accepts a sign-in or a personal bearer with the person scope.
+# This script measures the page's request through the API with the supplied bearer.
 #
 # The request is the one the page at this checkout sends first for its table's rows, its first page
 # (`useListingRead` in PriorityPage.tsx, `advancesIssuePage` in

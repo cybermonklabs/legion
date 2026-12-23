@@ -48,9 +48,6 @@ func TestARoomWhosePeersUpdatesReachItsPersistenceOutOfOrderSettlesBoth(t *testi
 		if err := load(ctx, room, doc); err != nil {
 			return err
 		}
-		// Registered after the room's own update observer and before ygo's persistence observer,
-		// which ygo registers once OnLoadDocument returns, so it holds the first peer's update
-		// counted and not yet handed to the room's worker.
 		doc.OnUpdate(func([]byte, any) {
 			client := crdt.ClientID(first.Load())
 			if client != 0 && doc.StateVector().Clock(client) > 0 && holding.CompareAndSwap(true, false) {
@@ -66,9 +63,6 @@ func TestARoomWhosePeersUpdatesReachItsPersistenceOutOfOrderSettlesBoth(t *testi
 	alpha := connectWriter(t, server.URL, artifactID, "alice")
 	beta := connectWriter(t, server.URL, artifactID, "alice")
 	first.Store(uint64(alpha.Doc.ClientID()))
-	// A peer holds the room's document once it has applied the room's sync step 2, which comes
-	// after the step 1 it answers, so each peer's answer reaches the room ahead of its keystroke
-	// and the second peer types against the room as it stood before the first peer's update.
 	seeded := service.srv.GetDoc(artifactID).StateVector()
 	holdsRoom := func(peer *docstest.Peer) bool {
 		has := peer.Doc.StateVector()
@@ -189,8 +183,6 @@ func parkedOnlyCommitSurvivesReload(t *testing.T, truncated bool) {
 	room.OnUpdate(func([]byte, any) { updates.Add(1) })
 	stored := storedUpdateCount(t, service.store, artifactID)
 	if truncated {
-		// An unjudged apply can fail after parking bytes; prove that the peer hook hands them to
-		// the room's appender on that error (storeParkedEntry), whereas a judged decoder failure rolls back.
 		err := service.onPeerUpdate(websocket.PeerUpdateInfo{Room: artifactID, Doc: room, Origin: "page"}, func() error {
 			return crdt.ApplyUpdateV1(room, parked, "legacy-error")
 		})
@@ -205,9 +197,6 @@ func parkedOnlyCommitSurvivesReload(t *testing.T, truncated bool) {
 			t.Fatalf("send the later update ahead of its predecessor: %v", err)
 		}
 	}
-	// A peer update that only parks has no OnUpdate, so the peer path drains the log itself and
-	// stores the parked bytes (onPeerUpdate). A shutdown in that window must not lose an edit the
-	// room accepted.
 	waitFor(t, 10*time.Second, "the parked peer update to become durable", func() bool {
 		return storedUpdateCount(t, service.store, artifactID) > stored
 	})
@@ -220,8 +209,6 @@ func parkedOnlyCommitSurvivesReload(t *testing.T, truncated bool) {
 	if service.hasPendingUpdates(artifactID) || service.hasDurableAppend(artifactID) {
 		t.Fatal("the parked-only commit left the room counting a store write")
 	}
-	// Parked bytes change nothing a settlement reads, so storing them marks no settlement owed:
-	// the commit that integrates them marks it.
 	if owed := copyOwed(t, service, artifactID); owed != 0 {
 		t.Fatal("storing the parked bytes marked the document owing a settlement")
 	}
@@ -247,8 +234,6 @@ func parkedOnlyCommitSurvivesReload(t *testing.T, truncated bool) {
 	if got := restarted.GetText("t").ToString(); got != "base later" {
 		t.Fatalf("the restart then predecessor holds %q, want the parked successor too", got)
 	}
-	// The stored-order check reads the stored parked edit as one awaiting its predecessor, not as
-	// a row stored out of order: nothing the store holds disagrees with what the room accepted.
 	if report := assertStoredOrder(t, service, artifactID); report.UpdatesAwaitingPredecessor != 1 {
 		t.Fatalf("stored-order report before the predecessor = %+v, want one update awaiting its predecessor", report)
 	}
@@ -264,8 +249,6 @@ func parkedOnlyCommitSurvivesReload(t *testing.T, truncated bool) {
 	waitFor(t, 10*time.Second, "the room to count no persistence update after its parked-only commit", func() bool {
 		return !service.hasPendingUpdates(artifactID) && !service.hasDurableAppend(artifactID)
 	})
-	// The predecessor's commit stores the successor's structs again, in its own update: a load of
-	// the whole history holds each once.
 	history, err := service.persistence.Load(context.Background(), artifactID)
 	if err != nil {
 		t.Fatalf("load the history once the predecessor is stored: %v", err)
@@ -280,8 +263,6 @@ func parkedOnlyCommitSurvivesReload(t *testing.T, truncated bool) {
 	if pending := reloaded.PendingStats(); pending.Items != 0 {
 		t.Fatalf("the stored history still parks %+v once the predecessor is stored", pending)
 	}
-	// The predecessor's commit carries the parked edit again, so the check finds the history
-	// replays: no row out of order and nothing left awaiting.
 	if report := assertStoredOrder(t, service, artifactID); report.UpdatesAwaitingPredecessor != 0 {
 		t.Fatalf("stored-order report once the predecessor is stored = %+v, want nothing awaiting", report)
 	}
@@ -298,8 +279,6 @@ func parkedOnlyCommitSurvivesReload(t *testing.T, truncated bool) {
 	if err := crdt.ApplyUpdateV1(live, state, nil); err != nil {
 		t.Fatalf("open the live room's state: %v", err)
 	}
-	// A landing can split a text struct where an ordinary drain merges it. Compare the
-	// clocks, deletions and both roots this fixture writes, not that encoding choice.
 	if got, want := reloaded.StateVector(), live.StateVector(); !maps.Equal(got, want) {
 		t.Fatalf("the stored history's clocks are %v, want the live room's %v", got, want)
 	}
@@ -390,7 +369,6 @@ func TestAPeerUpdateThatChangesTheRoomAndParksKeepsBothAcrossARestart(t *testing
 	assertStoredOrder(t, service, artifactID)
 }
 
-// typeParagraph is one keystroke's transaction that types text into a new first paragraph.
 func typeParagraph(document *crdt.Doc, text string) func(*crdt.Transaction) {
 	fragment := document.GetXmlFragment(fragmentName)
 	return func(txn *crdt.Transaction) {

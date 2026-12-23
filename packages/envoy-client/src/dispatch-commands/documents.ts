@@ -67,31 +67,13 @@ import {
 } from "./upload-checks";
 import { newestVersion, readUploadedFile } from "./uploaded-file";
 
-/** How many characters of a block's text `dispatch doc-read --blocks` shows: enough to tell blocks
- *  apart without printing the document twice. */
 const BLOCK_OPENING_CHARS = 60;
 
-/** A table row's or cell's id as `dispatch doc-read --blocks` prints it: "no id yet" for one that
- *  Dispatch gave no id, and the words for one the answer left out (`leftOutWords`), as an answer
- *  at a cut does, since no record at the cut gives the ids of a table's rows and cells. */
 function tablePartId(id: string | undefined, asOf: string | undefined): string {
   if (id === undefined) return `id ${leftOutWords(asOf)}`;
   return id === "" ? "no id yet" : `id ${id}`;
 }
 
-/**
- * `dispatch doc-read --blocks`: the live document's blocks in document order, one line each, a
- * block indented under the block whose markdown range holds it. Each line carries the id, type,
- * token and anchor counts `/blocks` reports, then the block's opening words, sliced from the live
- * markdown by the block's byte range (Dispatch reports UTF-8 offsets into `/text`'s markdown). A
- * table lists its rows and cells from its `/blocks` entry, the indexes `delete_row` and
- * `delete_column` take placed by Dispatch from its tree; a Dispatch whose entry carries no rows is
- * said to report none, never answered from the markdown, since a column read from the markdown is
- * not the index `delete_column` takes once a cell spans columns. The markdown, the blocks, the
- * token and the version come from one answer (`liveBlocks`), so no write between two reads can
- * leave the offsets slicing text they were not computed over. At `read`'s cut each member the
- * answer left out prints as left out at that cut.
- */
 async function listDocumentBlocks(
   client: DispatchClient,
   artifact: Artifact,
@@ -113,14 +95,11 @@ async function listDocumentBlocks(
     while (holders.length > 0 && block.from >= (holders.at(-1)?.to ?? 0)) holders.pop();
     const indent = "  ".repeat(holders.length);
     const flat = decoder.decode(bytes.subarray(block.from, block.to)).replace(/\s+/g, " ").trim();
-    // Cut by code point, never inside a surrogate pair, which would print U+FFFD.
     const points = Array.from(flat);
     const opening =
       points.length > BLOCK_OPENING_CHARS
         ? `${points.slice(0, BLOCK_OPENING_CHARS).join("")}…`
         : flat;
-    // At a cut a block's token and anchored counts are left out, and so is the id of an untyped
-    // block of a version no index holds: none prints as a value, nor as "no token".
     const { asOf } = read;
     const id: string | undefined = block.id;
     const shownId = id === undefined ? `(id ${leftOutWords(asOf)})` : id;
@@ -131,10 +110,6 @@ async function listDocumentBlocks(
         ? `anchored comments and asks ${leftOutWords(asOf)}`
         : `${references.comments} comment${references.comments === 1 ? "" : "s"}, ${references.asks} ask${references.asks === 1 ? "" : "s"}`;
     lines.push(`${indent}${shownId} ${block.type} (${token}; ${anchored}): ${opening}`);
-    // Attributes keep schema order. Each non-empty attribute prints on one line; a string list
-    // prints as one-line JSON, and any other string holding a quote, a backslash, "##[", or a
-    // control, format or line-separator character prints as one JSON string, so no value adds a
-    // line to the listing or reads as a quoted one.
     for (const { name, kind, value } of block.attributes ?? []) {
       if (value === "") continue;
       lines.push(`${indent}  ${name}: ${attributeValueText(kind, value)}`);
@@ -166,15 +141,6 @@ async function listDocumentBlocks(
   };
 }
 
-/**
- * A `409 PRECONDITION_FAILED` naming the blocks an edit would remove that its block guard leaves
- * out (`unguarded_blocks`), each at the token it carries now, with a line under Dispatch's own
- * words that names each with that token and says how a guard names a block, and at which token.
- * The token the refusal gives is one to compare with the token the caller's own read listed,
- * never one to send, and Dispatch's refusal says how to answer it (`unguardedReason` in
- * packages/envoy/internal/dispatch/docs/edits.go). Every other error is returned as it is, so a
- * refusal naming no such block, an older server's among them, reads as Dispatch wrote it.
- */
 function withUnguardedBlocks(error: unknown): unknown {
   if (!dispatchAnswered(error, 409) || error.code !== "PRECONDITION_FAILED") return error;
   const unguarded = error.unguardedBlocks ?? [];
@@ -187,16 +153,11 @@ function withUnguardedBlocks(error: unknown): unknown {
   );
 }
 
-/**
- * `blocks`, one or more, as a `Block guard:` line names them: how many, as "a <kind>" or
- * "<n> <kind>s", that the guard did not name them, and each block's id with its token.
- */
 function guardedBlockList(blocks: readonly EditBlockPrecondition[], kind: string): string {
   const count = blocks.length === 1 ? `a ${kind}` : `${blocks.length} ${kind}s`;
   return `${count} the guard did not name: ${blocks.map((block) => `${block.id} (token ${block.token})`).join(", ")}`;
 }
 
-/** `dispatch doc-edit`: apply one batch of block operations to a live document. */
 export async function docEditCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor, input, linkBase, documentOwner, resolveDocument } = context;
   const given = optionalNumber(args, "delete_count");
@@ -221,8 +182,6 @@ export async function docEditCommand(context: CommandContext): Promise<DispatchT
   const versionText =
     edited.version === null ? "no new version" : `version ${edited.version.number}`;
   const retypedText = retyped === 0 ? "" : `; retyped ${retyped} block${retyped === 1 ? "" : "s"}`;
-  // A batch that left the document as it was mints no version: say so, and name the
-  // operations that did nothing, so the next attempt is aimed at the quote, not the version.
   const nothingChanged = edited.changed === false;
   const head = nothingChanged
     ? `Applied ${edited.applied} ops${retypedText}; nothing changed (${versionText})`
@@ -232,12 +191,6 @@ export async function docEditCommand(context: CommandContext): Promise<DispatchT
     unchangedOps.length === 0
       ? ""
       : `; ${unchangedOps.length === 1 ? "operation" : "operations"} ${unchangedOps.join(", ")} changed nothing`;
-  // A change the live document no longer carries: a browser deletion that landed after this
-  // edit's version was rendered and before it reached the room, which is past undoing, so the
-  // version records text the live document does not have (LEGION-269). `null` is a check that
-  // reached no verdict - the room is reloading, or holds a tree past the schema's depth bound,
-  // which a re-read answers DOC_SCHEMA for; an older server omits the field and reads as it
-  // always did.
   const lostOps = edited.lost_ops;
   const lostText =
     lostOps === undefined || (lostOps !== null && lostOps.length === 0)
@@ -246,10 +199,6 @@ export async function docEditCommand(context: CommandContext): Promise<DispatchT
         ? "; could not confirm this edit survived, because the live document is being reloaded or holds a tree too deep to read — re-read it"
         : `; ${versionText} carries text the live document no longer has: a concurrent change removed what ${lostOps.length === 1 ? "operation" : "operations"} ${lostOps.join(", ")} wrote — re-read the document`;
   const applied = `${head}${unchangedText}${lostText}`;
-  // An older server names no block, so the one not-made line it gets takes its search words
-  // from the first ask block this edit's own markdown opens (its question comes first), else
-  // from the document's issue title; a retype on a project document has neither, and the
-  // line asks for the words instead.
   const editAskText =
     ops
       .map(
@@ -264,9 +213,6 @@ export async function docEditCommand(context: CommandContext): Promise<DispatchT
     text: editAskText,
     linkBase,
   });
-  // The issue's declined asks follow the blocks' own checks; renderAdvice's cadence line must
-  // stay the result's last line. A project document stands on no issue, and the server sends
-  // declined asks only for a write that does.
   const declinedLines =
     resolved.issue === undefined
       ? []
@@ -276,23 +222,8 @@ export async function docEditCommand(context: CommandContext): Promise<DispatchT
       isPlan: documentPlaysPlan(resolved.artifact),
     })
   );
-  // What the edit wrote, as the server read it back off the tree it wrote: the markdown of
-  // each block it added, changed or moved, and a line for each one it removed or emptied, so
-  // `Applied 2 ops` no longer reads the same whether the edit wrote a list or a paragraph of
-  // dashes. A batch that changed nothing carries none, and an older server omits the field,
-  // which reads as it always did. It is printed under the decision-block lines, since up to
-  // 2,000 characters of markdown between the first line and them would break the promise the tool
-  // description makes of them: that they come after the result's first line
-  // (packages/contracts/src/dispatch-tools.ts).
   const written = edited.written;
   const writtenLines = written === undefined || written === "" ? [] : [written];
-  // The typed blocks a replace's with of blocks rewrote in place under their own ids that the
-  // edit's block guard did not name, each at the token it carried before the edit rewrote it; a
-  // block the edit would remove that the guard leaves out refuses it instead, named at the token
-  // it carries now (withUnguardedBlocks). The guard may still have covered one, through a block it
-  // names that holds it, so the line says only that the guard did not name it, and gives its
-  // token to compare with the one the caller's own read listed. An edit under no block guard, or
-  // an older server, carries none, and the result then prints no Block guard line.
   const unguarded = edited.unguarded_blocks ?? [];
   const unguardedLines =
     unguarded.length === 0
@@ -330,8 +261,6 @@ export async function docEditCommand(context: CommandContext): Promise<DispatchT
   );
 }
 
-/** `dispatch doc-read`: a document's markdown, its blocks, or an uploaded file's content; at a
- *  cut, each of them as it stood then. */
 export async function docReadCommand(
   context: ReadingContext<CommandContext>
 ): Promise<DispatchToolResult> {
@@ -339,7 +268,6 @@ export async function docReadCommand(
   const { cut } = reading;
   const { agentArtifact } = ownerArguments;
   if (agentArtifact !== undefined) {
-    // A conversation's upload is a file or picture; Dispatch keeps no document there.
     const artifact = await client.getAgentArtifact(agentArtifact.session, agentArtifact.slug, cut);
     if (optionalBoolean(args, "blocks") === true) {
       throw new Error(
@@ -371,8 +299,6 @@ export async function docReadCommand(
       );
     }
     const listed = await listDocumentBlocks(client, resolved.artifact, cut);
-    // The token, the count and the version come from the one answer the blocks came from, so
-    // the trailer names the document this listing was read from and nothing else.
     const trailer = [
       ...documentTrailer(listed.token, listed.deleteCount),
       `Document version: ${listed.version === null ? "none yet" : listed.version}`,
@@ -389,14 +315,6 @@ export async function docReadCommand(
           : { issue: resolved.issue?.key },
     };
   }
-  // A document made from a file (a plan first sent as a .txt, then as Markdown under its name)
-  // keeps the file's versions, and Dispatch serves each of them as its bytes, as it serves a
-  // file's. Only a version stored as bytes carries sha256 in the artifact's list of versions (the
-  // contract model.Version.SHA256 states in packages/envoy), so such a version is read as a file
-  // is; every other version of a document is read as its text. At a cut Dispatch leaves out the
-  // kind of a document whose kind no record then gives (`Dispatch-As-Of-Absent`); where its newest
-  // version at the cut, the one of the highest number, stores bytes, it held them then, and its
-  // text route refuses it, so a read that names no version reads that newest version as a file too.
   const kind: Artifact["kind"] | undefined = resolved.artifact.kind;
   const versions = resolved.artifact.versions ?? [];
   const probed =
@@ -430,8 +348,6 @@ export async function docReadCommand(
     (value) => ({ status: "fulfilled" as const, value }),
     (reason) => ({ status: "rejected" as const, reason })
   );
-  // A document error takes precedence over a thread error. Capture the concurrent thread
-  // failure so it is handled without delaying a document failure.
   const document = await documentPromise;
   const threadsResult = await threadsResultPromise;
   if (threadsResult.status === "rejected") throw threadsResult.reason;
@@ -441,9 +357,6 @@ export async function docReadCommand(
     typeof resolved.issue?.closed_at === "string",
     resolved.retired === true
   );
-  // A live read's markdown holds no ask's state or answer: each answered ask is named beside the
-  // token, and each resolved one, from the text's asks (liveTextAsks). A version read prints the
-  // stored bytes, which are the record a person approved, and names none.
   const settled = version === undefined ? settledAskLines(liveTextAsks(document)) : [];
   const trailer = [
     ...documentTrailer(
@@ -475,7 +388,6 @@ export async function docReadCommand(
   };
 }
 
-/** `dispatch request-approval`'s words around the open ask blocks it refuses over. */
 const APPROVAL_REQUEST_OPEN_BLOCKS = {
   // kept for one release: stored-ask-state
   decidedBy: "live",
@@ -489,7 +401,6 @@ const APPROVAL_REQUEST_OPEN_BLOCKS = {
     ", write their decision into the text with dispatch doc-edit, then request approval again once the human has agreed to every point in the new version. The call opens the request, or hands an open one back to the human.",
 } as const;
 
-/** `dispatch request-approval`: ask the human to approve this version of a document. */
 export async function requestApprovalCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor, input, ownerArguments, documentOwner, resolveDocument } = context;
   const artifactReference =
@@ -503,7 +414,6 @@ export async function requestApprovalCommand(context: CommandContext): Promise<D
     ...APPROVAL_REQUEST_OPEN_BLOCKS,
   });
   const includeVerification = optionalBoolean(args, "include_verification") === true;
-  // A refusal keeps its code: 409 SPEC_FORM names each text that breaks the form, with its rule.
   const result = await client
     .requestApproval(resolved.artifact.id, {
       actor,
@@ -511,11 +421,6 @@ export async function requestApprovalCommand(context: CommandContext): Promise<D
       ...(includeVerification ? { include_verification: true } : {}),
     })
     .catch((error: unknown) => Promise.reject(refusalWithCode(error)));
-  // One line per requirement of the spec with no check, or the one line saying the spec
-  // marks none, as Dispatch names them; never a missing plan task, since the plan comes
-  // after the approval. A gap refuses nothing: the request is recorded, and a spec every
-  // requirement of which has a check carries no line at all. A coverage the server could
-  // not read says so, because silence here reads exactly like a spec with no gaps.
   const gaps = result.coverage ?? [];
   const coverageLines = result.coverage_unread
     ? [
@@ -546,13 +451,9 @@ export async function requestApprovalCommand(context: CommandContext): Promise<D
     );
   }
   const details = await followedAskDetails(client, result.ask, resolved.artifact);
-  // A call that opened, reworded or handed back the request says so; one that found it already
-  // waiting on the human says nothing changed, so a retry never reads as a fresh hand-back.
   const outcome = result.recorded
     ? `Approval requested for ${resolved.artifact.name} (document id ${resolved.artifact.id}) at version ${result.version} (ask ${result.ask.id}).`
     : `The approval request for ${resolved.artifact.name} (document id ${resolved.artifact.id}) at version ${result.version} (ask ${result.ask.id}) already waits on the human, so this call changed nothing: nothing since it last reached the human (a newer version, a human's reply in its thread, or your progress note) left it waiting on you.`;
-  // Every branch here carries a question, a new request and a hand-back alike, so each names the
-  // person it reaches. The settled branch above carries none and names nobody.
   const waitsOn = waitsOnPerson(result.ask);
   return withWriteRecipients(
     {
@@ -566,14 +467,10 @@ export async function requestApprovalCommand(context: CommandContext): Promise<D
   );
 }
 
-/** `dispatch plan-approve`: record the plan review's approval of an issue's plan. */
 export async function planApproveCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor, documentOwner, resolveDocument } = context;
   const planOwner = documentOwner();
   const named = optionalString(args, "artifact");
-  // The server resolves a plan by its role and the dashboard by the issue's
-  // plan_artifact_id, precisely because a hand-renamed document must not displace the Plan
-  // tab; the filename is only what an issue whose detail names no plan falls back on.
   const byRole =
     named === undefined && planOwner.kind === "issue"
       ? ((await client.getIssue(planOwner.issue)).plan_artifact_id ?? "")
@@ -594,8 +491,6 @@ export async function planApproveCommand(context: CommandContext): Promise<Dispa
   );
 }
 
-/** `dispatch artifact-rename`: correct a document's name; its slug, its reference and the part it
- *  plays stay, so every reference to it still reads it. */
 export async function artifactRenameCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor, input, documentOwner, resolveDocument } = context;
   const resolved = await resolveDocument(documentOwner(), stringArg(args, "artifact"));
@@ -613,15 +508,12 @@ export async function artifactRenameCommand(context: CommandContext): Promise<Di
   );
 }
 
-/** What an upload's answer calls the kind Dispatch stored it as, before the stored word itself:
- *  a writer who meant a document reads at once that it became a file. */
 const STORED_KIND_WORDS: Readonly<Record<Artifact["kind"], string>> = {
   doc: "a document",
   file: "a file",
   image: "a picture",
 };
 
-/** `dispatch artifact`: upload a document, a picture or a file to an issue or a project. */
 export async function artifactCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor, input, documentOwner, issue, newClient } = context;
   const given = optionalNumber(args, "delete_count");
@@ -629,14 +521,7 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
   const name = stringArg(args, "name");
   const content = optionalString(args, "content");
   const path = optionalString(args, "path");
-  // The base an upload over a document that already exists replaces: the document token
-  // alone, which is all the server takes from an upload. It rides every shape below, a create
-  // that stores nothing included, because the server is what decides a token that names
-  // nothing it can replace: it refuses a token on a first upload, and a blank write over a
-  // held name whatever well-formed token it names, ahead of every check of the token against
-  // the document; a token that is not well formed it answers as malformed first.
   const precondition = optionalPrecondition<UploadPrecondition>(args);
-  // What every create carries, whatever it stores under the name.
   const options = {
     name,
     ...(summary === undefined ? {} : { summary }),
@@ -644,65 +529,11 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
     actor,
   };
   const artifactOwner = documentOwner();
-  // --force asks for the next version of a document the owner holds under the name, which is
-  // judged against the document it replaces rather than as a new one.
   const force = optionalBoolean(args, "force") === true;
-  // The server's own `blank`: a body carrying no content, or content Go's
-  // `strings.TrimSpace` empties - the `blank :=` line of jsonArtifactUpload in
-  // packages/envoy/internal/dispatch/api/artifacts.go, whose set is goBlankPattern's.
-  // JavaScript's `trim` is another set, so it is not read here: goBlankPattern's own comment
-  // says which two characters the two sets differ on. The held-name check reads this predicate;
-  // what the stored-text check makes of blank text is that check's own (storedTextCheck).
   const blank = content === undefined || goBlankPattern.test(content);
-  // The file a path names, as its upload sends it (uploadedFile), under the type that upload
-  // declares, which is what Dispatch reads for whether it stores the file as a Markdown document.
-  // Such a file's bytes are checked here (documentFileBytes) and refused there, before anything is
-  // asked, past the bytes one document may hold and then for its first U+0000 or byte that is not
-  // UTF-8, in the upload's order and words, so the bytes the file round trip is asked about below
-  // are the bytes sent. A file documentFileRead passes with no bytes (one Dispatch stores as its
-  // bytes, or a FIFO, a device or a socket) is not read here, is asked nothing, and goes up as the
-  // file. The bytes checked and sent are those the CLI read where it read them (`uploadBytes`: the
-  // Markdown file's it checked once the flags were read, `runDispatchCli`), copied once into a
-  // plain buffer of their own, which a Blob takes; the file is read here only where the caller
-  // holds none of its bytes.
   const file = path === undefined ? undefined : uploadedFile(input.cwd, path, name);
   const heldBytes = input.uploadBytes === undefined ? undefined : new Uint8Array(input.uploadBytes);
   const documentBytes = file === undefined ? undefined : await documentFileBytes(file, heldBytes);
-  // The check of the text alone, the one the dry run makes (artifactTextCheck chooses it for both),
-  // so the call and its dry run refuse a text alike. It comes before the read of the held name
-  // below, which the dry run does not make, so a text it refuses is refused for the text under a
-  // held name too, and so is inline text that is not blank whose check got no answer (`failed`,
-  // storedTextCheckFailed), which the dry run passes with a warning. The held name refuses only a
-  // text the check passes.
-  //
-  // Inline text takes storedTextCheck, which decides what each answer means for the call: text past
-  // the bytes one document may hold is refused without asking, as the server refuses such an upload
-  // whatever name it carries (documentTooLarge); a text the store would write under another
-  // spelling, or one Dispatch's round trip refuses as its upload would, is refused; and so is an
-  // upload of text that is not blank whose check did not run, since that check says nothing about
-  // what the store would write. A text whose typed blocks' attributes differ from Dispatch's only
-  // in their order is no other spelling: it goes up as Dispatch writes it (storedUpload). A
-  // Markdown file's bytes take storedFileCheck, which asks the file round trip for its refusal
-  // alone: the store keeps a Markdown file as it spells it, so no spelling is refused, and
-  // Dispatch refuses there, in the upload's own words, what the upload of those bytes is refused
-  // for. Without --force each check asks for the refusals of a new document, which this call
-  // makes; with it, the upload may replace a document, which is judged by looser rules, so it
-  // asks for none of them, and Dispatch answers as the most permissive replacement
-  // takes the text: with the rendering it stores, which the inline check compares as any other, or
-  // with a refusal every replacement makes. So the upload can refuse what the check did not ask
-  // for: under a name the owner does not hold, --force uploads a new document, which makes those
-  // refusals; under a name the owner holds, the replacement holds those rules for the blocks it
-  // adds or changes, and refuses a rendering that grows past the bytes one document holds over the
-  // version it replaces. A text the check leaves unchecked - a Dispatch without the route, or a
-  // file or blank text whose check got no answer - goes up, and the upload makes its own refusal.
-  // A file documentFileRead passes with no bytes (one Dispatch stores as its bytes, or a FIFO, a
-  // device or a socket) is asked nothing.
-  //
-  // Inline text is asked through the call's own client, which asks again after a failed attempt,
-  // since a failed check of text that is not blank refuses the upload. A file goes up whatever its
-  // check failed with, so asking again would only delay the upload: its check goes through a
-  // client of its own that asks once within the dry run's bound, with the dry run's own client
-  // options (askOnceWithinDryRun).
   const check = artifactTextCheck({
     tool: input.tool,
     name,
@@ -822,42 +653,10 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
   );
 }
 
-/** `text` as the end of a sentence: with a full stop added unless it already ends one. */
 function endedSentence(text: string): string {
   return /[.!?]$/.test(text) ? text : `${text}.`;
 }
 
-/**
- * `dispatch artifact --dry-run`'s step after the argument check: the call's own check of the text,
- * so the dry run refuses a text the call would refuse for its spelling or for the text alone, with
- * the call's own refusal and exit code, and stores nothing. The check is chosen as the call chooses
- * it (`artifactTextCheck`). Inline text takes the call's check (`storedTextCheck`), which decides
- * what blank text is asked. A `--path` file Dispatch stores as a Markdown document is checked as
- * the call checks it (`documentFileBytes`), in the bytes the CLI read of it (`uploadBytes`), or
- * read here where the CLI holds none, which makes the call's checks of its size and then of its
- * first U+0000 or byte that is not UTF-8, and then takes the call's file check
- * (`storedFileCheck`), which asks the file round trip for its refusal alone: the round trip
- * refuses, in the upload's own words, what the upload of that file is refused for, and the
- * call throws that refusal before it uploads. A file `documentFileRead` passes with no bytes (one
- * Dispatch stores as its bytes, or a FIFO, a device or a socket) is not read here, and the call
- * uploads the file itself; such a file, and a name alone, is asked nothing, by the call as by the
- * dry run. Both checks ask for a new document's refusals only without
- * `--force`, as the call's do, so every refusal the dry run gets is the call's. With `--force` they
- * ask for none of them, so a dry run passes, with no warning, a text the call's upload can then
- * refuse for one of them: under a name the owner does not hold, because that upload makes a new
- * document; under a name the owner holds, because a replacement holds those rules for the blocks
- * it adds or changes, and refuses a rendering that grows past the bytes one document holds over
- * the version it replaces. It reads nothing else the call reads: not whether the owner holds the
- * name, and none of the server's other refusals. The call makes its check before it reads the
- * held name, so a text the check refuses
- * gets the same refusal from both under a held name too; a text the check passes the call still
- * refuses under a name the owner holds, without `--force`, and the dry run passes it. A check that
- * cannot run passes, with a warning that says why and what the call does, as the check's kind
- * says it: inline text that is `unchecked` the call uploads unchecked; a file the call asks about
- * once more, as this step asks, and uploads unchecked if that gets no answer either; and a
- * `failed` text it refuses until Dispatch answers. A text the CLI refuses once the flags are read
- * (`runDispatchCli`) never reaches this step.
- */
 export async function artifactDryRun(context: DryRunContext): Promise<DryRunVerdict> {
   const { tool, args, cwd, uploadBytes, client, deadline, deadlineMs } = context;
   const content = optionalString(args, "content");
@@ -870,7 +669,6 @@ export async function artifactDryRun(context: DryRunContext): Promise<DryRunVerd
         uploadBytes
       );
     } catch (error) {
-      // The call checks the file the same way before it asks anything, and throws this.
       return {
         kind: "refused",
         refusal: error instanceof Error ? error : new Error(messageFor(error)),
@@ -887,8 +685,6 @@ export async function artifactDryRun(context: DryRunContext): Promise<DryRunVerd
     fileClient: client,
   });
   if (check === undefined) return { kind: "passed" };
-  // What the check is about, which each warning names, and what the call does where the check
-  // gives no answer about it.
   const subject = content === undefined ? "the file" : "the text";
   const uploadsUnchecked =
     content === undefined
@@ -902,12 +698,8 @@ export async function artifactDryRun(context: DryRunContext): Promise<DryRunVerd
   try {
     stored = await check();
   } catch (error) {
-    // A session with no Dispatch, which the call refuses in the same words: the check throws
-    // only what building the client throws.
     return unasked(messageFor(error), "The call is refused for the same reason.");
   }
-  // A text whose typed blocks' attributes differ from Dispatch's only in their order the call
-  // uploads as Dispatch writes it, refusing nothing, so the dry run passes it too.
   if (stored.kind === "kept" || stored.kind === "reordered") return { kind: "passed" };
   if (stored.kind === "refused") return { kind: "refused", refusal: stored.refusal };
   if (stored.kind === "unchecked" && stored.routeAbsent) {
@@ -916,8 +708,6 @@ export async function artifactDryRun(context: DryRunContext): Promise<DryRunVerd
       warning: `dispatch: warning: this Dispatch cannot check ${subject}: ${endedSentence(stored.failure)} ${uploadsUnchecked}`,
     };
   }
-  // The deadline's end reads as what it is: the client's own words for it are a write's, saying
-  // that the write may or may not have taken effect, and the round trip writes nothing.
   return unasked(
     deadline.aborted ? `Dispatch gave no answer within ${deadlineMs / 1000} s` : stored.failure,
     stored.kind === "unchecked"

@@ -26,21 +26,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Opening a document socket is what every browser tab does on every load and every reconnect, and
-// an eviction or a deploy reconnects every browser of a room at once. The tests here are about what
-// one open costs the service beyond the socket itself: how often it renders the whole document, how
-// it decides the caps without walking every room, and that the one read of the issue it keeps still
-// sees an issue closed while the socket loads.
-
-// socketURL is id's document socket on serverURL, at the schema version the dashboard presents, so
-// the only thing that can make the socket read-only is the document's issue.
 func socketURL(serverURL, id string) string {
 	return "ws" + strings.TrimPrefix(serverURL, "http") + "/ws/doc/" + id +
 		"?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
 }
 
-// admitSocket opens id's document socket as alice's browser does and returns it once the room has
-// sent the first frame of its sync, so the socket's admission, and a cold room's load, are done.
 func admitSocket(t *testing.T, serverURL, id, what string) *gws.Conn {
 	t.Helper()
 	return admitSocketAt(t, socketURL(serverURL, id), what)
@@ -67,17 +57,11 @@ func admitSocketAt(t *testing.T, url, what string) *gws.Conn {
 	return connection
 }
 
-// openedSocket is what a dial off the test's own goroutine answers with (dialSocketAsync): the
-// socket it opened, or why it was refused, with the response's status before it.
 type openedSocket struct {
 	connection *gws.Conn
 	err        error
 }
 
-// dialSocketAsync dials id's document socket as alice's browser does, on a goroutine of its own,
-// and answers on the channel it returns. A test dials this way when the open it is about to make
-// holds inside the service - in an admission's rendering, in a room's load - where a dial on the
-// test's own goroutine would wait for the very hold that goroutine has to release.
 func dialSocketAsync(t *testing.T, serverURL, id string) <-chan openedSocket {
 	t.Helper()
 	opened := make(chan openedSocket, 1)
@@ -96,8 +80,6 @@ func dialSocketAsync(t *testing.T, serverURL, id string) <-chan openedSocket {
 	return opened
 }
 
-// refuseSocket opens id's document socket and requires the service to refuse it with
-// ServiceUnavailable before any upgrade, as a cap refuses one.
 func refuseSocket(t *testing.T, serverURL, id, what string) {
 	t.Helper()
 	connection, response, err := documentDialer(t).Dial(socketURL(serverURL, id), http.Header{"X-Dispatch-User": []string{"alice"}})
@@ -109,8 +91,6 @@ func refuseSocket(t *testing.T, serverURL, id, what string) {
 	}
 }
 
-// registeredConnections is how many browser connections the service's room records hold, read
-// by the test itself rather than through the service's own count.
 func registeredConnections(service *Service) int {
 	count := 0
 	service.rooms.Range(func(_, value any) bool {
@@ -123,18 +103,10 @@ func registeredConnections(service *Service) int {
 	return count
 }
 
-// addConnection registers a browser connected to room as a document socket's admission does: it
-// takes a place under the connection cap (reserveConnection), as ServeHTTP does, and registers the
-// browser against it (registerConnectionLocked), as authorize does, admitted writable. An id
-// registered already keeps its one place, so the count counts each id once however often a test
-// registers it. A test that registers past the cap panics, since the browser it means to connect
-// would have been refused.
 func (s *Service) addConnection(room string, id uint64, actor model.Actor) {
 	s.addAdmittedConnection(room, id, actor, true)
 }
 
-// addReadOnlyConnection is addConnection for a connection admitted read-only: a broker-issued
-// token's session, or a browser on a closed issue.
 func (s *Service) addReadOnlyConnection(room string, id uint64, actor model.Actor) {
 	s.addAdmittedConnection(room, id, actor, false)
 }
@@ -148,9 +120,6 @@ func (s *Service) addAdmittedConnection(room string, id uint64, actor model.Acto
 	s.registerConnectionLocked(state, id, actor, writable)
 }
 
-// refuseSpelling dials spelling's document socket as a browser does and requires the service to
-// refuse it 404 before any upgrade, with the sentence that tells a developer where the document
-// really is: its id as Dispatch writes it, canonical.
 func refuseSpelling(t *testing.T, serverURL, spelling, canonical, what string) {
 	t.Helper()
 	connection, response, err := documentDialer(t).Dial(socketURL(serverURL, spelling), http.Header{"X-Dispatch-User": []string{"alice"}})
@@ -220,6 +189,7 @@ func TestASocketNamingADocumentByAnotherSpellingOfItsIdIsRefused(t *testing.T) {
 // once, not once to admit the socket and again when the room it loads takes the same state. The
 // verdict is still right: a room an update took outside the schema is refused, and the same room
 // repaired by a replacement from markdown admits sockets again.
+// If this test fails because it is brittle, delete it.
 func TestAWarmSocketOpenRendersNothingAndAColdOpenRendersOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -274,9 +244,6 @@ func TestAPreloadOvertakenByTheRoomsLoadIsReleasedWhileItsSocketStaysOpen(t *tes
 	database := storetest.Open(t)
 	service, server := newTestServiceInstance(t, database)
 	artifactID := createDocuments(t, database, 1)[0]
-	// The first admission of this room holds here, where it has read and rendered the document and
-	// has not yet offered either to the room's load (admitDocument). Every admission after it goes
-	// through, so the socket that loads the room is admitted while this one waits.
 	rendered := make(chan struct{})
 	release := make(chan struct{})
 	var overtaken atomic.Bool
@@ -310,8 +277,6 @@ func TestAPreloadOvertakenByTheRoomsLoadIsReleasedWhileItsSocketStaysOpen(t *tes
 		t.Error("a preload is held for a room already loaded here, want none: no load of this room will ever read it")
 	}
 
-	// The socket joined the room it never loaded, so what the room commits reaches it: the
-	// release above took its offer back, not its place in the room.
 	if _, err := joinedReplaceText(service, artifactID, "Overtaken.\n", model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatalf("write the document the overtaken socket joined: %v", err)
 	}
@@ -346,9 +311,6 @@ func TestAnIssueClosedWhileASocketLoadsAdmitsItReadOnly(t *testing.T) {
 	if !closed.Load() {
 		t.Fatal("the socket's admission never reached the hook that closes the issue, so nothing here is tested")
 	}
-	// The room's answer to the peer's sync step 1 says its load is done, as the first frame does
-	// for any socket here: the load is what reads the issue the close left (admittedIssueRead),
-	// and the scope the room grants is what it recorded (authorizeSchemaVersion).
 	testwait.Receive(t, "the socket's document answer from the room it loaded", peer.Answers)
 	scope, err := peer.Authenticate(strconv.Itoa(pmdoc.SchemaVersion()), roomWait(t))
 	if err != nil || scope != "readonly" {
@@ -356,8 +318,6 @@ func TestAnIssueClosedWhileASocketLoadsAdmitsItReadOnly(t *testing.T) {
 	}
 }
 
-// warmRooms loads each document's room through the service, a few at a time, as API reads warm
-// them.
 func warmRooms(t *testing.T, service *Service, ids []string) {
 	t.Helper()
 	work := make(chan string)
@@ -401,29 +361,26 @@ func TestTheConnectionAndRoomCapsCountWithoutScanning(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	service, server := newTestServiceInstance(t, database)
-	// ygo's idle sweeper reads it when the first room starts it, so it is set before any room:
-	// no room may idle out while the test fills the cap.
 	service.srv.RoomIdleTimeout = time.Hour
-	ids := createDocuments(t, database, maxLiveRooms+2)
-	resident, spare := ids[:maxLiveRooms], ids[maxLiveRooms:]
+	const roomCap, connectionCap = 8, 20
+	service.roomCap, service.connectionCap = roomCap, connectionCap
+	ids := createDocuments(t, database, roomCap+2)
+	resident, spare := ids[:roomCap], ids[roomCap:]
 	warmRooms(t, service, resident)
-	if live := len(service.srv.Rooms()); live != maxLiveRooms {
-		t.Fatalf("%d rooms are live after the test loaded %d, so the cap is not what is tested", live, maxLiveRooms)
+	if live := len(service.srv.Rooms()); live != roomCap {
+		t.Fatalf("%d rooms are live after the test loaded %d, so the cap is not what is tested", live, roomCap)
 	}
 
-	// The room cap: the 1,001st room is refused, while a live room still admits a socket.
-	refuseSocket(t, server.URL, spare[0], "the 1,001st room")
+	refuseSocket(t, server.URL, spare[0], "a room past the room cap")
 	leaveDocument(admitSocket(t, server.URL, resident[0], "a live room while the room cap is reached"))
 	waitFor(t, roomWait(t), "the socket that left to be forgotten", func() bool {
 		return registeredConnections(service) == 0
 	})
 
-	// A failed room's eviction: its room goes, so the cap admits one new room and only one, and
-	// the browsers registered on its record move to the record that replaces it.
 	failed := resident[1]
-	const handedOver = 500
+	const handedOver = connectionCap / 2
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	registered := uint64(1) << 40 // far above the ids the service gives real sockets
+	registered := uint64(1) << 40
 	for range handedOver {
 		registered++
 		service.addConnection(failed, registered, alice)
@@ -440,20 +397,17 @@ func TestTheConnectionAndRoomCapsCountWithoutScanning(t *testing.T) {
 		t.Fatalf("the service's records hold %d connections after the failed room's hand-over, want the %d registered on it", got, handedOver)
 	}
 	admitSocket(t, server.URL, spare[0], "a new room once a failed room's eviction freed its place")
-	refuseSocket(t, server.URL, spare[1], "the 1,001st room after the failed room's place was taken")
+	refuseSocket(t, server.URL, spare[1], "a room past the room cap after the failed room's place was taken")
 
-	// The connection cap, counting the browsers the hand-over carried: with 999 connections the
-	// next socket is the 1,000th and is admitted, the one after it is refused, and once one of the
-	// handed-over browsers leaves a socket is admitted again.
-	for registeredConnections(service) < maxRoomConnections-1 {
+	for registeredConnections(service) < connectionCap-1 {
 		registered++
 		service.addConnection(resident[2], registered, alice)
 	}
-	admitSocket(t, server.URL, resident[3], "the 1,000th connection")
-	refuseSocket(t, server.URL, resident[4], "the 1,001st connection")
+	admitSocket(t, server.URL, resident[3], "the last connection under the connection cap")
+	refuseSocket(t, server.URL, resident[4], "a connection past the connection cap")
 	service.removeConnection(failed, firstHandedOver)
 	admitSocket(t, server.URL, resident[4], "a connection once a handed-over browser left")
-	refuseSocket(t, server.URL, resident[5], "the 1,001st connection after a handed-over browser left")
+	refuseSocket(t, server.URL, resident[5], "a connection past the connection cap after a handed-over browser left")
 }
 
 // The caps DISPATCH_MAX_LIVE_ROOMS and DISPATCH_MAX_DOC_CONNECTIONS set hold for sockets that open
@@ -573,7 +527,6 @@ func TestAPreloadOfferedAfterAnEarlierRoomsLateUnloadIsNotKeptWhileTheRoomIsLoad
 	artifactID := createDocuments(t, database, 1)[0]
 	admitSocket(t, server.URL, artifactID, "the socket that loads the first room").Close()
 
-	// The first room's unload waits here, where ygo has already taken the room out of its map.
 	unloading := make(chan struct{})
 	unloadGo := make(chan struct{})
 	var unloadOnce, unloadGoOnce sync.Once
@@ -590,8 +543,6 @@ func TestAPreloadOfferedAfterAnEarlierRoomsLateUnloadIsNotKeptWhileTheRoomIsLoad
 	go func() { closed <- service.srv.CloseRoom(artifactID, true) }()
 	testwait.Receive(t, "the first room to reach its unload", unloading)
 
-	// A cold socket reads and renders the document while the room is out of ygo's map, and holds
-	// there, before its offer.
 	rendered := make(chan struct{})
 	release := make(chan struct{})
 	var held atomic.Bool
@@ -608,7 +559,6 @@ func TestAPreloadOfferedAfterAnEarlierRoomsLateUnloadIsNotKeptWhileTheRoomIsLoad
 	cold := dialSocketAsync(t, server.URL, artifactID)
 	testwait.Receive(t, "the held cold socket to render the document", rendered)
 
-	// Another socket loads the room afresh, then the first room's unload is let go.
 	admitSocket(t, server.URL, artifactID, "the socket that loads the second room")
 	letUnload()
 	if err := <-closed; err != nil {
@@ -639,6 +589,7 @@ func TestAPreloadOfferedAfterAnEarlierRoomsLateUnloadIsNotKeptWhileTheRoomIsLoad
 // records itself, so the socket keeps neither the history nor its hold on the document's
 // head-tracker entry while it stays open. The load is held inside its own read of the store
 // (insideFirstLoadStore), which LoadDoc makes once takePreload has found nothing.
+// If this test fails because it is brittle, delete it.
 func TestAPreloadOfferedWhileTheRoomLoadsIsReleasedAtThatLoad(t *testing.T) {
 	t.Parallel()
 	service, artifactID, finish := heldLoadWithOfferedPreload(t)

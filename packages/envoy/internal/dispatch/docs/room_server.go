@@ -13,50 +13,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
 
-// roomServer is the service's ygo server. Its CloseRoom shadows ygo's, so every close of a room
-// the service makes waits for each repair committing into the room (holdOpen) to hand its update
-// to the room's persistence, and holds off new repairs until the room is closed.
-//
-// A settlement writes its repairs while it holds the document's advisory lock, and ygo hands a
-// commit's update to the room's persistence inside the commit. Were the room's persistence worker
-// retired under the commit, the update would go to ygo's stranded persistence on the repair's own
-// goroutine, which waits for the worker to exit and then queues behind every other stranded write
-// into the same document, and neither wait could end: a failed room's worker compacts
-// under the document's lock before it exits, while the settlement holding the lock waits for that
-// exit; a second writer's stranded write, waiting for the repair's suppression slot or for the
-// lock to append, holds the repair's write behind it. With the close waiting for the commit, the
-// worker takes the update while the room is still the server's, and a failed room's eviction
-// compacts under the lock once the settlement that holds it returns. A repair never waits for a
-// close, so no cycle runs through the gate.
-//
-// ygo closes no room a caller is inside - a Server.Apply, a relay Inject, or a browser's join
-// before its peer registers - and answers websocket.ErrRoomInUse instead (sjawhar/ygo
-// v1.55.1-sami.2). So a close from outside the room waits for those callers to
-// leave (closeWhenFree), and the one close the service makes from inside its own Apply on the
-// room (closeInstance) is ygo's CloseRoomWithin.
 type roomServer struct {
 	*websocket.Server
-	// beforeClose runs ahead of every close of a room the service makes, holding the room's close
-	// gate, once the close knows the room is the one it closes (Service.removeLocalAwareness). It
-	// must not block. Nil runs nothing.
-	beforeClose func(room string)
-	// afterClose runs after every close of a room the service makes that closed it, still holding
-	// the room's close gate (the test hooks' close count). It must not block. Nil runs nothing.
-	afterClose func(room string)
-	// awaitingCloseGate observes closeWhenFree finding its room's close gate contended.
-	// Nil outside tests; the callback must not block or change gate ownership.
+	beforeClose       func(room string)
+	afterClose        func(room string)
 	awaitingCloseGate func(room string)
-	// gatesMu guards gates and every gate's holders.
-	gatesMu sync.Mutex
-	// gates holds a room's closeGate only while a close or a repair holds it or waits for it: the
-	// last of them to let go removes it (releaseGate), so no gate outlives the work on its room.
-	gates map[string]*closeGate
+	gatesMu           sync.Mutex
+	gates             map[string]*closeGate
 }
 
-// closeGate is a room's gate between the repairs committing into the room, which hold it shared,
-// and a close of the room, which holds it exclusively. holders counts the closes and repairs that
-// hold it or wait for it; each finds the gate already in gates when there is one, so any two of
-// them that overlap share it.
 type closeGate struct {
 	sync.RWMutex
 	holders int
@@ -73,38 +38,19 @@ func (r *roomServer) CloseRoom(room string, force bool) error {
 	return r.closeRoom(context.Background(), room, force)
 }
 
-// closeRoom checks ctx before attempting a close and while retrying a room still in use. Once
-// ygo's CloseRoom starts, ctx cannot interrupt it: loading, peer teardown and persistence drain
-// can keep it blocked, and the room can close after ctx ends.
 func (r *roomServer) closeRoom(ctx context.Context, room string, force bool) error {
 	return r.closeWhenFree(ctx, room, func() error {
 		return r.closeHeld(room, func() error { return r.Server.CloseRoom(room, force) })
 	})
 }
 
-// roomInUseFirstWait and roomInUseLongestWait bound how long a close waits before it tries again
-// a room a caller is inside (closeWhenFree): the wait doubles from the first to the longest
-// (roomInUseBackoff). A caller inside a room is a write's publish, a read that loads the room, a
-// settlement's repair or a browser's join, each of which leaves within milliseconds, so the first
-// try again costs a millisecond, and a room held longer is tried twenty times a second once its
-// waits reach the longest.
 const (
 	roomInUseFirstWait   = time.Millisecond
 	roomInUseLongestWait = 50 * time.Millisecond
 )
 
-// roomInUseBackoff is closeWhenFree's schedule of waits between its tries of a room still in use,
-// read by the wait it last used (Next): roomInUseFirstWait doubling up to roomInUseLongestWait.
 var roomInUseBackoff = retry.Backoff{Base: roomInUseFirstWait, Cap: roomInUseLongestWait}
 
-// closeWhenFree runs try, a close of room, holding room's gate exclusively, until try answers
-// anything but websocket.ErrRoomInUse or ctx ends between attempts. It checks ctx after taking
-// the gate, but cannot cancel the gate lock or try itself. It lets go of the gate between tries,
-// so the callers it waits for are not held behind it: a close of the service's own made from
-// inside an Apply on the room (closeInstance) waits for that gate, and a repair refuses to start
-// while a close holds it. Its waits between tries run on the wall clock, not the service's
-// (Deps.Clock): a test that holds the service's clock still would otherwise stall a busy room's
-// close.
 func (r *roomServer) closeWhenFree(ctx context.Context, room string, try func() error) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -135,12 +81,6 @@ func (r *roomServer) closeWhenFree(ctx context.Context, room string, try func() 
 	}
 }
 
-// closeHeld runs attempt, one try at closing room by a caller holding room's gate, after
-// beforeClose and, once it has closed the room, before afterClose. An attempt ygo refuses
-// because a caller is inside the room (websocket.ErrRoomInUse) closed nothing, so it runs no
-// afterClose and is tried again (closeWhenFree), beforeClose with it: the one hook there is
-// stands being run again, since it takes the room's awareness states out and finds none the
-// second time (Service.removeLocalAwareness).
 func (r *roomServer) closeHeld(room string, attempt func() error) error {
 	if r.beforeClose != nil {
 		r.beforeClose(room)
@@ -152,14 +92,6 @@ func (r *roomServer) closeHeld(room string, attempt func() error) error {
 	return err
 }
 
-// closeInstance closes room through ygo's CloseRoomWithin only while room holds doc, answering
-// whether it closed it. Its caller runs it inside its own Server.Apply on room (closeRoomInstance),
-// which ygo's CloseRoom would refuse as a caller inside the room, so it is that Apply's close; it
-// is refused, with websocket.ErrRoomInUse, while any other caller is inside the room. It holds the
-// close gate as CloseRoom does, so no other close the service makes, and no repair, comes between
-// its check of the instance and ygo's lookup of the room by name. That Apply keeps ygo's idle sweep,
-// the one retirement that takes no gate, off the room for the same span, so the room the check
-// found is the room ygo closes.
 func (r *roomServer) closeInstance(room string, doc *crdt.Doc) (bool, error) {
 	gate := r.acquireGate(room)
 	defer r.releaseGate(room, gate)
@@ -177,22 +109,6 @@ func (r *roomServer) closeInstance(room string, doc *crdt.Doc) (bool, error) {
 	return true, nil
 }
 
-// retireInstance retires room while it holds doc and unadopted answers true, answering whether it
-// retired it: ygo's CloseRoomWithin without force. Its caller runs it inside its own Server.Apply on
-// room, holding off ygo's idle sweep as closeInstance's caller does, and it holds the close gate as
-// closeInstance does, so no other close the service makes, and no repair, comes between unadopted's
-// look at the room's record and ygo's lookup of the room by name; the writers and settlements that
-// take up a room without entering it are held off by the reservation unadopted takes on the record
-// as it answers true (Service.reserveRetirement). Without force ygo closes nothing
-// while a peer is on the room (websocket.ErrRoomHasPeers) or another caller is inside it
-// (websocket.ErrRoomInUse), and checks both again under its own locks where it takes the room out of
-// its map, as its idle sweep does (sjawhar/ygo v1.55.1-sami.2, provider/websocket/inject.go:609-627
-// and 693-703, idle_sweep.go:187-206); its teardown is the sweep's too, a flush of the room's
-// persistence and then the unload (inject.go:655-664 and 704-740, idle_sweep.go:173-225). Either
-// refusal, and a name that holds another instance by then, retire nothing and are no error: the
-// room is someone's. A retirement is no close of the service's own, as the idle sweep's is not: it
-// runs neither beforeClose, which takes out the awareness of browsers a room with no peer does not
-// have, nor afterClose, the test hooks' count of the rooms the service closed.
 func (r *roomServer) retireInstance(room string, doc *crdt.Doc, unadopted func() bool) (bool, error) {
 	gate := r.acquireGate(room)
 	defer r.releaseGate(room, gate)
@@ -211,23 +127,6 @@ func (r *roomServer) retireInstance(room string, doc *crdt.Doc, unadopted func()
 	return false, err
 }
 
-// closeOwned is CloseRoom for a room its caller owns: holding the gate exclusively, it asks owns
-// whether the room under that name is still the caller's, and only then closes the room and hands
-// the close's error to after, whose error it returns. CloseRoom closes by name, so two closes
-// queued on one gate for one room, the second of which runs once the first has let go, would
-// close whatever replaced the room in between, a browser's reload among them. owns is what tells
-// the second close that what is there now is not its own. Its callers are a failed room's
-// eviction and the closes the append gate's refusals make for one room instance, for an issue's
-// close and for a document's delete (evictFailed, Service.closeRefusedAppendRoom,
-// Service.evictRefusedInstance).
-//
-// The check, the close and after all run holding the gate, so no other close the service makes
-// falls between them, and a close that checks after this one sees what after recorded (the
-// closed room's state handed over, forgetEvicted). owns and after take the room's state lock
-// under the gate, the order CloseRoom's own flush takes them in. A close ygo refuses because a
-// caller is inside the room is tried again once that caller has left (closeWhenFree), owns asked
-// again each time, with no bound: a failed room admits no new caller (awaitRoomRecovery), so the
-// callers inside it leave, and every reader of the room waits for this eviction.
 func (r *roomServer) closeOwned(room string, owns func() bool, after func(error) error) error {
 	return r.closeWhenFree(context.Background(), room, func() error {
 		if !owns() {
@@ -235,9 +134,9 @@ func (r *roomServer) closeOwned(room string, owns func() bool, after func(error)
 		}
 		err := r.closeHeld(room, func() error { return r.Server.CloseRoom(room, true) })
 		if errors.Is(err, websocket.ErrRoomInUse) {
-			return err // tried again once the caller inside has left
+			return err
 		}
-		return after(err) // never handed ErrRoomInUse, so it ends the tries
+		return after(err)
 	})
 }
 

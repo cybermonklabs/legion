@@ -23,10 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// fullCommitID checks the commit recorded in a saved editor-frame trace.
 var fullCommitID = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-// Hocuspocus message types that follow the document name.
 const (
 	hocuspocusSyncType       = 0
 	hocuspocusAuthType       = 2
@@ -34,15 +32,10 @@ const (
 	hocuspocusSyncStatusType = 8
 )
 
-// writableStatusFramePage is the query of a page the room admits writable: one that reads and
-// creates what this process does.
 func writableStatusFramePage() url.Values {
 	return page(pmdoc.SchemaVersion(), pmdoc.SchemaCreatable())
 }
 
-// statusFramePage records a page's WebSocket messages, applies room messages to the page's
-// copy of the document and answers the room's SyncStep1. Tests check the replies by frame type
-// and compare statuses in order. The test goroutine uses this socket.
 type statusFramePage struct {
 	t          *testing.T
 	connection *gws.Conn
@@ -70,8 +63,6 @@ type statusFramePage struct {
 	ended error
 }
 
-// dialStatusFramePage opens a page's socket to artifactID's room presenting query (mustDialPage).
-// It closes when the test ends.
 func dialStatusFramePage(t *testing.T, serverURL, artifactID string, query url.Values) *statusFramePage {
 	t.Helper()
 	return &statusFramePage{
@@ -83,8 +74,6 @@ func dialStatusFramePage(t *testing.T, serverURL, artifactID string, query url.V
 	}
 }
 
-// dialWritableStatusFramePage opens a page's socket as dialStatusFramePage does, presenting this
-// build's schema versions, and makes it writable (answerToken).
 func dialWritableStatusFramePage(t *testing.T, serverURL, artifactID string) *statusFramePage {
 	t.Helper()
 	page := dialStatusFramePage(t, serverURL, artifactID, writableStatusFramePage())
@@ -92,16 +81,12 @@ func dialWritableStatusFramePage(t *testing.T, serverURL, artifactID string) *st
 	return page
 }
 
-// answerToken sends the page's token as the editor's provider does as its socket opens, and reads
-// until the room answers it: a socket joins its room read-only, and that answer is what makes it
-// writable (Service.authorizeSchemaVersion).
 func (s *statusFramePage) answerToken() {
 	s.t.Helper()
 	s.send(hocuspocusTokenMessage(s.artifactID, strconv.Itoa(pmdoc.SchemaVersion())))
 	s.readUntil("the room's answer to the page's token", func() bool { return s.tokenAnswers == 1 })
 }
 
-// send writes message to the room and records it.
 func (s *statusFramePage) send(message []byte) {
 	s.t.Helper()
 	if err := s.connection.WriteMessage(gws.BinaryMessage, message); err != nil {
@@ -110,8 +95,6 @@ func (s *statusFramePage) send(message []byte) {
 	s.lines = append(s.lines, "sent "+hex.EncodeToString(message))
 }
 
-// sendSync sends syncMessage in a Hocuspocus sync message, as a provider does, and counts it when
-// the room answers it with a SyncStatus: a SyncStep2 or an Update.
 func (s *statusFramePage) sendSync(syncMessage []byte) {
 	s.t.Helper()
 	kind, _, err := ygsync.ReadSyncMessage(syncMessage)
@@ -124,9 +107,6 @@ func (s *statusFramePage) sendSync(syncMessage []byte) {
 	}
 }
 
-// handshake is a provider's opening: the page asks for the document with its SyncStep1, answers
-// the room's SyncStep1 with its SyncStep2, and reads until it holds the room's answer, which a
-// SyncStep2 ends, and the SyncStatus of its own SyncStep2.
 func (s *statusFramePage) handshake() {
 	s.t.Helper()
 	s.sendSync(ygsync.EncodeSyncStep1(s.doc))
@@ -135,8 +115,6 @@ func (s *statusFramePage) handshake() {
 	})
 }
 
-// readUntil reads the room's messages until done holds, failing the test, naming what it waited
-// for, when the socket ends first.
 func (s *statusFramePage) readUntil(what string, done func() bool) {
 	s.t.Helper()
 	for !done() {
@@ -147,7 +125,6 @@ func (s *statusFramePage) readUntil(what string, done func() bool) {
 	}
 }
 
-// readToTheEnd reads the room's messages until the socket ends.
 func (s *statusFramePage) readToTheEnd(what string) {
 	s.t.Helper()
 	for s.ended == nil {
@@ -155,9 +132,6 @@ func (s *statusFramePage) readToTheEnd(what string) {
 	}
 }
 
-// readTheAnswers reads the room's messages until the page holds a SyncStatus for each frame it
-// sent that the room answers with one, and then, where the last of them is a 0, on to the
-// socket's end, the close that follows a refused frame's SyncStatus.
 func (s *statusFramePage) readTheAnswers(what string) {
 	s.t.Helper()
 	s.readUntil(what, func() bool { return len(s.statuses) == s.answered })
@@ -166,7 +140,6 @@ func (s *statusFramePage) readTheAnswers(what string) {
 	}
 }
 
-// refusing records the client and first inserted clock that the room must report for update.
 func (s *statusFramePage) refusing(update []byte) {
 	s.t.Helper()
 	ranges, err := insertedRanges(update)
@@ -235,8 +208,6 @@ func (s *statusFramePage) readOneBefore(deadline time.Time) bool {
 		if err != nil {
 			s.t.Fatalf("read the payload of the room's stateless message %x: %v", message, err)
 		}
-		// The stateless line writes the payload as a JSON string, which holds any text on one
-		// line and reads back the same in Go and in the browser's TypeScript, UTF-8 text alone.
 		if !utf8.ValidString(payload) {
 			s.t.Fatalf("the room's stateless message %x holds a payload that is not UTF-8, which a trace's stateless line cannot write", message)
 		}

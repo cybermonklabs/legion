@@ -33,7 +33,6 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
 ## Invariants
 
 - Edit a copied file only in the kinds `docs/copied-files.md` lists, and as little as the change needs; put new behaviour in a module of legion's own that the copy imports.
-  `bun run check:copies` holds each copy to its recorded difference from its source.
 
 - The live editor and the headless engine take their remark plugins from one list (`src/remark-plugins.ts`), so a body reads alike wherever it is parsed.
 

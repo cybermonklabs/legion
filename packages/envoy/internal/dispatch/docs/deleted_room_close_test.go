@@ -22,13 +22,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// deleteCloses are the closes of a room a delete makes, each after the delete's commit: the
-// deleting process's own (CloseDeletedRoom, which an earlier build's marked delete called once it
-// had committed; no route of this build marks a document), the close the delete's announcement
-// makes on every process (documentRemoved, the removal lane's handler) and the lane's pass after a
-// LISTEN (recheckRemovedRooms). Each runs on a context the pool tracks, as each of theirs is (the
-// request's, the lane's), so a second pooled connection one took while its transaction is open
-// would be refused (poolguard.ErrNestedAcquire).
 var deleteCloses = []struct {
 	name  string
 	close func(t *testing.T, service *Service, artifactID string)
@@ -46,11 +39,6 @@ var deleteCloses = []struct {
 	}},
 }
 
-// markDocumentDeleted commits what an earlier build's marked delete of artifactID, a document of
-// issueKey, wrote of it, in the order that delete took its locks: the issue's owner lock, the
-// room's lock (LockDocumentRoom), then the mark and the one it adds to the document's count of
-// deletes. No route of this build writes the mark. It announces nothing and closes nothing, so
-// every close the delete owes is the test's to make, as late as it likes.
 func markDocumentDeleted(t *testing.T, database *store.Store, issueKey, artifactID string) {
 	t.Helper()
 	if err := deleteDocument(context.Background(), database, issueKey, artifactID); err != nil {
@@ -58,8 +46,6 @@ func markDocumentDeleted(t *testing.T, database *store.Store, issueKey, artifact
 	}
 }
 
-// deleteDocument is markDocumentDeleted's writes, answering rather than failing the test, so a
-// hook that runs on a goroutine of the server's can commit a delete too.
 func deleteDocument(ctx context.Context, database *store.Store, issueKey, artifactID string) error {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -85,10 +71,6 @@ func deleteDocument(ctx context.Context, database *store.Store, issueKey, artifa
 	return nil
 }
 
-// restoreDocument commits an earlier build's restore's clear of artifactID's mark, in the order
-// that restore took its locks: the owner lock of issueKey, the document's issue, then the clear and
-// the room's lock. No route of this build clears a mark: restoreArtifact refuses every restore. It
-// answers rather than failing the test, so a test runs it on a goroutine of its own.
 func restoreDocument(ctx context.Context, database *store.Store, issueKey, artifactID string) error {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -101,8 +83,6 @@ func restoreDocument(ctx context.Context, database *store.Store, issueKey, artif
 	return tx.Commit(ctx)
 }
 
-// restoreDocumentIn is restoreDocument's statements in tx, a transaction the caller commits: that
-// restore's own writes followed them in it.
 func restoreDocumentIn(ctx context.Context, tx pgx.Tx, issueKey, artifactID string) error {
 	if err := store.LockOwner(ctx, tx, store.IssueOwner(issueKey)); err != nil {
 		return fmt.Errorf("take %s's owner lock for the restore: %w", issueKey, err)
@@ -116,9 +96,6 @@ func restoreDocumentIn(ctx context.Context, tx pgx.Tx, issueKey, artifactID stri
 	return nil
 }
 
-// documentOfIssue makes a document of issue DOC-number that holds text, seeded through service so
-// a room of it loads inside the Proof schema, and leaves no room of it resident, so the row's own
-// browser loads the first one.
 func documentOfIssue(t *testing.T, database *store.Store, service *Service, number int) string {
 	t.Helper()
 	artifactID := createIssueDocument(t, database, number, "# Notes\n")
@@ -129,10 +106,6 @@ func documentOfIssue(t *testing.T, database *store.Store, service *Service, numb
 	return artifactID
 }
 
-// requireRoomServes asks the room for its document over connection, a sync step 1 as a provider
-// sends it, and fails the test, naming what, unless the room answers with its sync step 2: ygo
-// sends a peer the document only in answer to that peer's own step 1, so the answer is proof that
-// a room still serves the socket now, which a frame already on its way could not be.
 func requireRoomServes(t *testing.T, connection *gws.Conn, artifactID, what string) {
 	t.Helper()
 	sendSyncStep1(t, connection, artifactID)
@@ -151,7 +124,7 @@ func requireRoomServes(t *testing.T, connection *gws.Conn, artifactID, what stri
 		if err != nil {
 			t.Fatalf("%s: read the Hocuspocus message type: %v", what, err)
 		}
-		if kind != 0 { // Hocuspocus sync message.
+		if kind != 0 {
 			continue
 		}
 		if step, err := decoder.ReadVarUint(); err != nil {
@@ -268,10 +241,6 @@ func TestARestoreWaitsForTheCloseOfItsDeletedDocumentsRoom(t *testing.T) {
 	connection := admitSocket(t, server.URL, artifactID, "the browser that holds the room when the delete commits")
 	markDocumentDeleted(t, database, "DOC-1", artifactID)
 
-	// The close is held after it read the mark, at its first try at the room: roomServer.closeHeld
-	// runs beforeClose holding the room's close gate, before ygo's close. The release is a cleanup
-	// as well, registered after the service's shutdown and so run before it, so a row that fails
-	// while the close is held leaves no shutdown waiting on its gate.
 	parked, release := make(chan struct{}), make(chan struct{})
 	let := sync.OnceFunc(func() { close(release) })
 	testcleanup.Add(t, let)
@@ -337,15 +306,8 @@ func TestARestoreWaitsForTheCloseOfItsDeletedDocumentsRoom(t *testing.T) {
 		"the browser that opened the restored document")
 }
 
-// stateRefusal is one of the two refusals of a browser's append the gate makes for the state of
-// its document, with what lifts it again: the delete's (ErrDocumentDeleted), which the restore
-// lifts, and a closed issue's (ErrIssueClosed), which the reopen lifts. Each commits on the
-// database alone and sends no notification, so a test that runs no room sync decides when the
-// service hears of it.
 type stateRefusal struct {
-	name string
-	// refuse commits what makes the gate refuse the room's next browser update, and lift what
-	// makes it admit one again.
+	name         string
 	refuse, lift func(t *testing.T, database *store.Store, artifactID string)
 	closeKind    uint32
 }
@@ -364,8 +326,6 @@ var (
 		},
 		closeKind: appendCloseDelete,
 	}
-	// The issue closes far enough back that the gate judges the keystroke by its age alone:
-	// inside the margin it stores a browser's update whatever its age (observedBeforeClose).
 	closedIssueRefusal = stateRefusal{
 		name: "a closed issue, reopened",
 		refuse: func(t *testing.T, database *store.Store, _ string) {
@@ -378,39 +338,20 @@ var (
 	}
 )
 
-// refusedKeystrokeText is what alice's refused keystroke types over the document's text
-// (parkRefusal).
 const refusedKeystrokeText = "typed while refused"
 
-// parkedRefusal is a room whose browser append the gate refused, with the close that refusal
-// started parked (parkRefusal).
 type parkedRefusal struct {
 	refusal    stateRefusal
 	database   *store.Store
 	service    *Service
 	serverURL  string
 	artifactID string
-	// alice is the browser that typed the keystroke whose append was refused, and refused the
-	// room instance that took it.
-	alice   *docstest.Peer
-	refused *roomInstance
-	// let lets the parked close go.
-	let func()
-	// begun is closed once the close the refusal started has begun: its goroutine is counted
-	// in evictions and has reached beforeRefusedAppendClose. The close of parkRefusal is parked in
-	// that hook, so it has; the close of holdRefusal begins only once let has let the worker's
-	// append return.
-	begun <-chan struct{}
+	alice      *docstest.Peer
+	refused    *roomInstance
+	let        func()
+	begun      <-chan struct{}
 }
 
-// parkRefusal opens a document of issue DOC-1 in alice's browser, commits refusal's refuse and
-// types over the document's text there: the room takes the keystroke, and the gate refuses its
-// append, so the room holds an edit its stored history does not. The close that refusal starts
-// (refuseDeletedDocumentAppend, refuseClosedIssueAppend) is parked before it runs
-// (parkRefusedAppendClose) until the test calls let, which a cleanup calls too, registered after
-// the service's shutdown and so run before it, so a row that fails while the close is parked
-// leaves no shutdown waiting on it. The service runs the test hooks, so a row can hold its room's
-// appends (HoldRoomPersistence).
 func parkRefusal(t *testing.T, refusal stateRefusal) parkedRefusal {
 	t.Helper()
 	database := storetest.Open(t)
@@ -438,17 +379,11 @@ func parkRefusal(t *testing.T, refusal stateRefusal) parkedRefusal {
 		artifactID: artifactID, alice: alice, refused: refused, let: let, begun: parked}
 }
 
-// lift commits what lifts the refusal (the restore, the reopen).
 func (r parkedRefusal) lift(t *testing.T) {
 	t.Helper()
 	r.refusal.lift(t, r.database, r.artifactID)
 }
 
-// waitForClose waits, once let has been called, for the close the refusal started to have run
-// (waitForRefusedAppendClose). It waits for the close to have begun first (begun): the service
-// counts the close in evictions on the goroutine that took the refusal. A wait begun before that
-// admission could find the counter empty and return while the worker's append is still returning
-// from let, with the close unwaited for.
 func (r parkedRefusal) waitForClose(t *testing.T) {
 	t.Helper()
 	testwait.Receive(t, "the close the refusal started to begin", r.begun)
@@ -511,37 +446,19 @@ func TestTheCloseOfARefusedAppendLeavesTheRoomLoadedAfterTheRestoreOpen(t *testi
 	requireRoomAnswers(t, bob, "the close of the refused append left bob on the room he loaded after the restore")
 }
 
-// outlivedRoom is a room that stays open across the delete of its document: a browser of issue
-// DOC-1's document holds it when the delete commits, the delete's closes have not run, and the
-// browser types a keystroke the room's persistence holds before it appends it
-// (HoldRoomPersistence), so the keystroke is in the room's queue when a restore commits. The
-// room's instance was loaded before the delete, so the document's count of deletes is above the
-// one it recorded (roomCursor.deletes), and the gate refuses every run of it whatever the
-// document's mark reads.
 type outlivedRoom struct {
 	database   *store.Store
 	service    *Service
 	serverURL  string
 	artifactID string
-	// alice is the browser that holds the room and typed the keystroke the delete had not seen
-	// stored; instance is the room instance she types into.
-	alice    *docstest.Peer
-	instance *roomInstance
-	// text is the document's stored text when the delete committed.
-	text string
-	// begun is closed once the close the gate's refusal of the instance starts has begun
-	// (beforeRefusedAppendClose).
-	begun <-chan struct{}
+	alice      *docstest.Peer
+	instance   *roomInstance
+	text       string
+	begun      <-chan struct{}
 }
 
-// outlivedRoomHold is how long the room's appends are held: long enough for a restore to commit
-// while alice's keystroke waits, which the rows check once it has.
 const outlivedRoomHold = 3 * time.Second
 
-// openRoomAcrossDelete opens a document of issue DOC-1 in alice's browser, commits the delete
-// with none of its closes (markDocumentDeleted), holds the room's persistence and has alice type
-// over the document's first paragraph, and returns once her keystroke is handed to the room's
-// persistence and held there.
 func openRoomAcrossDelete(t *testing.T) outlivedRoom {
 	t.Helper()
 	database := storetest.Open(t)
@@ -576,9 +493,6 @@ func openRoomAcrossDelete(t *testing.T) outlivedRoom {
 		alice: alice, instance: instance, text: text, begun: begun}
 }
 
-// requireHeldAcrossTheRestore fails unless alice's keystroke is still held in the room's
-// persistence, so a restore the row committed before this call was committed while the keystroke
-// waited for its append.
 func (r outlivedRoom) requireHeldAcrossTheRestore(t *testing.T) {
 	t.Helper()
 	if !r.service.hasDurableAppend(r.artifactID) {
@@ -586,10 +500,6 @@ func (r outlivedRoom) requireHeldAcrossTheRestore(t *testing.T) {
 	}
 }
 
-// requireNothingStored waits for the room's held append to reach the gate and fails unless
-// nothing alice typed is stored, in an update or in the document's text, then waits for the close
-// the refusal starts to have run and fails unless the instance she typed into is closed, her
-// socket is ended, and a browser that opens the document next loads the stored text.
 func (r outlivedRoom) requireNothingStored(t *testing.T) {
 	t.Helper()
 	waitForLandedAppends(t, r.service, r.artifactID)

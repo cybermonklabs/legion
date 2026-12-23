@@ -204,11 +204,27 @@ type routeScopeSet []string
 
 // v2PersonScope and v2SettlesScope are the OAuth scope sets /api/v2 row files share: person for
 // routes acting as the caller's person, and person plus approve for routes that settle what a
-// person settles.
+// person settles. settingsScope is the set of a route that writes Dispatch settings alone, which
+// route files of both versions share.
 var (
 	v2PersonScope  = routeScopeSet{model.ScopePerson}
 	v2SettlesScope = routeScopeSet{model.ScopePerson, model.ScopeApprove}
+	settingsScope  = routeScopeSet{model.ScopeSettings}
 )
+
+type scopeRule uint8
+
+const (
+	noScopeRule scopeRule = iota
+	controllerRule
+)
+
+func (rule scopeRule) String() string {
+	if rule == controllerRule {
+		return "controller"
+	}
+	return ""
+}
 
 // routeDecl is one route as the file that declares it states it. Every route of this package is a
 // file of its own, route_<path>+<method>.go (internal/dispatch/routefile says how a pattern is
@@ -321,7 +337,8 @@ type routeDecl struct {
 	// call the route at all, or a results token may call it (refuseLimitedToken) - and it only
 	// rewrites the path value, so a short id reaches exactly the scopes the whole id reaches, and
 	// a route that needs none with a whole id needs none with a prefix.
-	OAuthScopes routeScopeSet
+	OAuthScopes      routeScopeSet
+	OAuthAlternative scopeRule
 
 	// Read is the read class of a GET route: what it writes when it serves a request, the note
 	// that says so, and how it answers a read at a past time, its as_of kind (AsOf) with what it
@@ -624,7 +641,7 @@ const searchDeclaresTen = "This route declares all ten members and as_of, and an
 // the parties. It is one definition for the reason searchDescription is: the
 // emitter writes a description into the committed OpenAPI document and every generated client,
 // where a sentence left behind on one row would stand as the other route's contract.
-const commentPartiesDescription = "A party address the body writes names that party, as an entry of mentions does. dispatch://agent/<session id> names a session and dispatch://role/<token> names a role, and the comment is delivered to each in the mode delivery names - btw, aside or steer - and in steer when the request names none. The same address inside a fenced code block, an indented code block or a code span names nobody. A person address, dispatch://person/<login>, names a reader of the record, and nothing is delivered to a person. The array and the body make one party set: over 10 delivering parties in it is 400 MENTION_INPUT. A target of a form no delivery route takes is also 400 MENTION_INPUT, whether the array or the body names it. For example, a session ID that contains a dot or a colon cannot be used as a delivery target."
+const commentPartiesDescription = "A comment delivers dispatch://agent/<session id> and dispatch://role/<token> references outside code to the named sessions and roles. Delivery is btw, aside or steer (the default). An inline [@Name](dispatch://person/<login>) link outside code or a person:<login> target adds the thread to the named person's Inbox if they can read its project and did not write the comment. A person citation without @ does not notify anyone. The response's people field lists the people reached. People do not count toward the limit of 10 session and role targets. A malformed target or an explicit person target whose login has never signed in is refused with 400 MENTION_INPUT."
 
 // unsettledText is what the reads of a document's text say of unsettled (versionOfText).
 // A description is no comment, so the sentence is written once.
@@ -756,6 +773,9 @@ func (s *server) routes() []apiRoute {
 			(!route.columns && computations[route.Successor.Method+" "+route.Successor.Pattern])
 		if !route.decoded() {
 			routes[index].Description += asOfDescription(route.Method+" "+route.Pattern, route.Read)
+		}
+		if route.OAuthAlternative == controllerRule {
+			routes[index].Description += controllerRuleText
 		}
 	}
 	// The approve-only token's admission is compiled here, once, and the routes carry the result

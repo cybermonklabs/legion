@@ -50,9 +50,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
 // AppContext holds shared dependencies for the HTTP handlers. All fields are
@@ -154,6 +156,10 @@ type AppContextOptions struct {
 	Store       *store.Store
 	AgentTokens *auth.SharedAgentTokens
 	CIStamps    api.CIStamps
+	// Admins and AccessAccounts are DISPATCH_ADMINS and DISPATCH_ACCESS_ACCOUNTS, as cmd/dispatch
+	// read them. See api.DepsInput.
+	Admins         []string
+	AccessAccounts []api.ServiceSubject
 	// NewIssueLabel and NewIssueSession configure the issue the search bar files from a person's
 	// typed words (cmd/dispatch: DISPATCH_NEW_ISSUE_LABEL, DISPATCH_NEW_ISSUE_SESSION); empty
 	// where the deployment configured neither. See api.DepsInput.
@@ -206,11 +212,17 @@ type AppContextOptions struct {
 	// TestModels are the models a test request may name in its Dispatch-Test-Model header
 	// (cmd/dispatch: DISPATCH_TEST_MODELS, under the test hooks); nil names none. See
 	// api.Deps.TestModels.
-	TestModels               map[string]reviewer.Model
-	Events                   *events.Broker
+	TestModels map[string]reviewer.Model
+	Events     *events.Broker
+	// Notices is the process's one shared LISTEN hub (cmd/dispatch's listenerHub), on which the
+	// API registers the relay's settle notices its waiting requests read; nil hears none. It is
+	// registered on when New builds the server, so its caller runs the hub after New
+	// (pglisten.Hub takes no registration once it runs). See api.Deps.Notices.
+	Notices                  *pglisten.Hub
 	ResolveWriteDestinations api.WriteDestinationResolver
 	App                      *auth.AppConfig
 	GitHubAPIBase            string
+	ResultsGitHubTokenSource githubapp.RepositoryTokenSource
 	OIDC                     api.ServiceTokenVerifier
 	// GitHubRate is the process's one count of its calls to GitHub (cmd/dispatch makes it once,
 	// for the rate reading); see api.DepsInput.
@@ -241,6 +253,9 @@ type AppContextOptions struct {
 	AgentSecretsTokenFile string
 	// IssueCreateScope is DISPATCH_ISSUE_CREATE_SCOPE. See api.Deps.IssueCreateScope.
 	IssueCreateScope bool
+	// OutageIssueProjects is DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS. See
+	// api.Deps.OutageIssueProjects.
+	OutageIssueProjects []string
 	// ProjectRepositoryReaders is DISPATCH_PROJECT_REPOSITORY_READERS. See
 	// api.Deps.ProjectRepositoryReaders.
 	ProjectRepositoryReaders []api.ServiceSubject
@@ -259,6 +274,9 @@ type AppContextOptions struct {
 	// SafeDeleteHooks are the safe delete's test switches main hands the document service too. See
 	// api.Deps.SafeDeleteHooks.
 	SafeDeleteHooks *safedeletehooks.Switches
+	// BeforeDeliveryCommit is for test processes only (cmd/dispatch:
+	// DISPATCH_TEST_DELIVERY_COMMIT); see api.Deps.BeforeDeliveryCommit.
+	BeforeDeliveryCommit func(ctx context.Context, postKind, postID string) error
 	// RouteRosterTTL replaces how long a stored listener answer serves issue reads; zero keeps the
 	// server's five seconds. See api.Deps.RouteRosterTTL.
 	RouteRosterTTL time.Duration
@@ -275,6 +293,7 @@ type AppContextOptions struct {
 	// api.Deps.GoingFrozenSearch.
 	GoingFrozenSearch *api.GoingFrozenSearch
 	GoingRunEvents    *api.GoingRunEventSignal
+	Decider           *api.Decider
 	// HorizonStallAfter and HorizonWarnEvery replace how long a pending event-horizon
 	// observation waits before the process logs its stall warning and how often each of that
 	// Horizon's three warnings repeats - the stall warning, the failed-observation warning and
@@ -285,9 +304,6 @@ type AppContextOptions struct {
 	// ListenerRosterUncached is for end-to-end test processes only (cmd/dispatch:
 	// DISPATCH_TEST_ROSTER_UNCACHED); see api.DepsInput.
 	ListenerRosterUncached bool
-	// OutboxPublishes is that an outbox publishes this deployment's events (cmd/dispatch: every
-	// deployment but DISPATCH_NATS_DISABLED=1's); see api.Deps.OutboxPublishes.
-	OutboxPublishes bool
 	// CIRecords is the check states settler's reader of the listener's CI record bucket
 	// (cmd/dispatch: ciRecordReaders' settler reader), nil where the process has no NATS; see
 	// api.Deps.CIRecords.
@@ -313,6 +329,10 @@ type AppContextOptions struct {
 	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE_PROJECTS as the boot read it
 	// (api.NewParentStatusRule); the zero value holds in no project. See api.Deps.ParentStatusRule.
 	ParentStatusRule api.ParentStatusRule
+	// Telemetry reads the event store's views for the Legion board and each project's Delivery and
+	// Pipeline pages (cmd/dispatch: DISPATCH_CLICKHOUSE_READ_USER beside DISPATCH_CLICKHOUSE_URL);
+	// nil is a deployment whose reads say telemetry is not configured. See api.Deps.Telemetry.
+	Telemetry *telemetry.Reader
 	// TrustedProxyRanges are the proxies whose X-Forwarded-For Dispatch trusts (cmd/dispatch:
 	// DISPATCH_TRUSTED_PROXY_RANGES): the caller address every request is keyed and logged by is
 	// read under them (resolveClientAddress, auth.ResolveForwardedAddress). nil trusts none, and
@@ -385,6 +405,8 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		IdentityCache:            opts.IdentityCache,
 		AgentTokens:              opts.AgentTokens,
 		CIStamps:                 opts.CIStamps,
+		Admins:                   opts.Admins,
+		AccessAccounts:           opts.AccessAccounts,
 		NewIssueLabel:            opts.NewIssueLabel,
 		NewIssueSession:          opts.NewIssueSession,
 		SpecForm:                 opts.SpecForm,
@@ -401,15 +423,18 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Embedder:                 opts.Embedder,
 		Answerer:                 opts.Answerer,
 		AnswerModel:              opts.AnswerModel,
+		Decider:                  opts.Decider,
 		RewriteDefine:            opts.RewriteDefine,
 		TestModels:               opts.TestModels,
 		Events:                   opts.Events,
+		Notices:                  opts.Notices,
 		ResolveWriteDestinations: opts.ResolveWriteDestinations,
 		MergeWindowRepos:         opts.MergeWindowRepos,
 		MergeWindowQueueCaps:     opts.MergeWindowQueueCaps,
 		ConflictWorker:           opts.ConflictWorker,
 		App:                      opts.App,
 		GitHubAPIBase:            opts.GitHubAPIBase,
+		ResultsGitHubTokenSource: opts.ResultsGitHubTokenSource,
 		GitHubTokenKeys:          opts.SigningKey,
 		GitHubOAuth:              githubOAuth,
 		GitHubRate:               opts.GitHubRate,
@@ -420,6 +445,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		AgentSecretsURL:          opts.AgentSecretsURL,
 		AgentSecretsTokenFile:    opts.AgentSecretsTokenFile,
 		IssueCreateScope:         opts.IssueCreateScope,
+		OutageIssueProjects:      opts.OutageIssueProjects,
 		ProjectRepositoryReaders: opts.ProjectRepositoryReaders,
 		ExclusionRosterReaders:   opts.ExclusionRosterReaders,
 		SearchHedgeAfter:         opts.SearchHedgeAfter,
@@ -428,6 +454,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		LargeFileStorage:         opts.LargeFileStorage,
 		TestHooksEnabled:         opts.TestHooksEnabled,
 		SafeDeleteHooks:          opts.SafeDeleteHooks,
+		BeforeDeliveryCommit:     opts.BeforeDeliveryCommit,
 		RouteRosterTTL:           opts.RouteRosterTTL,
 		CredentialCheck:          opts.CredentialCheck,
 		ListenerTakeoverWindow:   opts.ListenerTakeoverWindow,
@@ -437,7 +464,6 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		HorizonStallAfter:        opts.HorizonStallAfter,
 		HorizonWarnEvery:         opts.HorizonWarnEvery,
 		ListenerRosterUncached:   opts.ListenerRosterUncached,
-		OutboxPublishes:          opts.OutboxPublishes,
 		CIRecords:                opts.CIRecords,
 		Metrics:                  opts.Metrics,
 		AnswersLatency:           opts.AnswersLatency,
@@ -446,6 +472,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		QuestionMapETagKeys:      opts.SigningKey.Derive(api.QuestionMapETagKeyInfo),
 		DashboardAssets:          dashboardAssets,
 		ParentStatusRule:         opts.ParentStatusRule,
+		Telemetry:                opts.Telemetry,
 
 		CheckStatesCurrentHeadExpiry: opts.CheckStatesCurrentHeadExpiry,
 	})
@@ -608,7 +635,7 @@ func (r *router) now() time.Time {
 // request left running past its answer has settled, and the delivery hub, every live socket and
 // their subscriptions, and the event stream relay have ended after the process lifetime is
 // cancelled. ArmExit sets the deadline for agent-stream subscription joins and queued-message
-// publishes before draining HTTP. ResumeDeliveries is the delivery sweep's pass
+// publishes before draining HTTP. SettleDeliveries is the delivery sweep's pass
 // the maintenance loop runs (api.RunMaintenanceSweep). The caller's address is resolved outside
 // everything else (resolveClientAddress), so no check reads a request before it.
 func New(ctx *AppContext) (http.Handler, api.Background) {

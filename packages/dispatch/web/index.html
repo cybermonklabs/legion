@@ -15,28 +15,6 @@
     <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
     <title>Dispatch</title>
-    <!--
-      A script, module preload or stylesheet of this build that fails to download (the entry
-      chunk, one it imports, the main stylesheet linked after this script, or a lazy chunk's
-      preload) reloads the page: a rolling deploy can serve this page from one server and its
-      assets from another that never built them, and before the entry runs no app code can
-      recover. A file of another origin (a browser extension's) is never this build's, whatever
-      its path. Once the bundle runs, the failure is its recovery's to answer
-      (`window.__dispatchChunkFailed`, which installChunkFailureRecovery in
-      src/features/shell/DeploymentResilience.tsx sets): that recovery reloads only once the open
-      documents' input is a saved row, as every reload the page starts on its own does, under the same
-      budget, so this script hands the failure over and reloads nothing itself. Before that, the
-      budget is the lazy-chunk recovery's, kept by the same rule on the same sessionStorage key as
-      spendChunkReload in that file: a JSON array of the times of this tab's recovery reloads, and
-      a failure reloads only while fewer than 3 of them fall in the last 5 minutes (a value that
-      does not parse reads as none). It keeps that file's offline rule, and skips a page being
-      left, from beforeunload or pagehide until pageshow. iOS Safari fires no beforeunload, and a
-      navigation to another document that is not a download marks the page as left too. Storage
-      that cannot be read or written reloads nothing, since nothing would bound the reloads.
-      Dispatch's Content-Security-Policy allows this script by its sha256 hash, which the server
-      reads from this page as it serves it (packages/envoy/internal/dispatch/routes/page_headers.go),
-      so a change to the script needs no change to the server.
-    -->
     <script>
       (() => {
               var leaving = false;

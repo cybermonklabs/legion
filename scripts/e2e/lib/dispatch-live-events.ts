@@ -24,10 +24,8 @@ interface ArgumentValues {
 
 interface Options {
   readonly authorization: Record<string, string>;
-  /** Read the feed's start from `GET /auth/whoami`'s `event_head`, as a page does (INFRA-292). */
   readonly fromWhoami: boolean;
   readonly since: string | null;
-  /** How long to wait between whoami's answer and the socket, so a write can commit in between. */
   readonly subscribeAfterMs: number;
   readonly timeoutMs: number;
   readonly until: string | undefined;
@@ -113,8 +111,6 @@ async function optionsFrom(argv: readonly string[]): Promise<Options> {
   if (fromWhoami && values.since !== undefined) {
     throw new UsageError("--from-whoami reads where the feed starts; it takes no --since");
   }
-  // --from-whoami reads whoami as a person's page does, through a cookie or --user: whoami answers
-  // a bearer only when it holds the person scope, and this script sends no bearer there.
   if (fromWhoami && bearerFile !== undefined) {
     throw new UsageError("--from-whoami signs in as a person: give --cookie-file or --user");
   }
@@ -181,10 +177,6 @@ async function secretFrom(file: string, flag: string, what: string): Promise<str
   return secret;
 }
 
-/** The newest event id as of the sign-in check, `GET /auth/whoami`'s `event_head`: where a page's
- *  first events subscription resumes from, so what commits after it reaches the page. An answer
- *  without one is named through `bodyForText`, one line with the credential sent redacted, since
- *  whatever answered can echo it back. */
 async function whoamiHead(options: Options): Promise<string> {
   const response = await fetch(new URL("/auth/whoami", options.url), {
     headers: options.authorization,
@@ -193,9 +185,7 @@ async function whoamiHead(options: Options): Promise<string> {
   let body: unknown = null;
   try {
     body = JSON.parse(text);
-  } catch {
-    // Not JSON: named below with the rest.
-  }
+  } catch {}
   if (
     !response.ok ||
     typeof body !== "object" ||
@@ -266,7 +256,6 @@ function asEnded(value: unknown): Ended | undefined {
   return value as Ended;
 }
 
-/** An `error` frame refusing the feed, or, without `sub`, a frame this script sent. */
 function asRefusal(value: unknown): Refusal | undefined {
   if (
     typeof value !== "object" ||
@@ -345,18 +334,12 @@ async function watch(options: Options): Promise<boolean> {
       }
       const start = asEventsStart(frame);
       if (start !== undefined) {
-        // The feed is carried again: the next loss backs off from the first delay. Dispatch starts
-        // a feed at what it was asked or below it, never above (a `--since` past its head, or a
-        // resume across a reset of its event log), so the start is the cursor: an event after it
-        // is new, not a duplicate of an id the probe asked past.
         attempt = 0;
         cursor = eventID(start.since, "events_start.since");
         return;
       }
       const ended = asEnded(frame);
       if (ended !== undefined) {
-        // Dispatch dropped the feed and left the socket open, where it would stay silent: subscribe
-        // again from the cursor.
         write({ ended: ended.reason, resubscribed: cursor });
         subscribe(next);
         return;
@@ -371,9 +354,6 @@ async function watch(options: Options): Promise<boolean> {
       const event = asEventFrame(frame);
       if (event === undefined) return;
       const id = eventID(event.id, "event.id");
-      // An event only raises the cursor: one at or below it was written already (an older frame,
-      // or a redial's replay), so it is noted rather than written again, and the audits that count
-      // the event lines count it once.
       if (cursor !== null && BigInt(id) <= BigInt(cursor)) {
         write({ duplicate: id });
         return;

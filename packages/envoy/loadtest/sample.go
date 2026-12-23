@@ -24,49 +24,29 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// clkTck is the kernel's USER_HZ, the unit of /proc/<pid>/stat CPU times.
 const clkTck = 100.0
 
 type sample struct {
-	At         time.Time          `json:"at"`
-	CPUTicks   map[string]float64 `json:"cpu_ticks"` // utime+stime ticks; postgres adds its reaped children
-	RSSKiB     map[string]float64 `json:"rss_kib"`
-	SysBusy    float64            `json:"sys_busy_ticks"`
-	SysTotal   float64            `json:"sys_total_ticks"`
-	PGConns    map[string]int     `json:"pg_conns"` // state|wait_event_type -> n (datname=dispatch)
-	PGTotal    int                `json:"pg_total"`
-	Goroutines int                `json:"goroutines"`
-	PoolWait   int                `json:"pool_acquire_goroutines"`
-	// HeapLiveBytes and HeapLiveObjects are the heap read this sample carries, if any: the sums of
-	// /debug/pprof/heap's inuse_space and inuse_objects, the runtime's sampled estimate of the live
-	// heap at its last GC, not runtime.MemStats HeapInuse. Only a run given -heap-samples reads the
-	// heap at all; the read then runs on its own (sampler.readHeaps) and lands in the first sample
-	// that looks for it once it has ended. HeapAt is when it ended (zero when the sample carries
-	// none), and HeapInWindow applies InWindow's rule to HeapAt, so the window holds a read by its
-	// own time, not its sample's.
-	HeapLiveBytes   float64 `json:"heap_live_bytes"`
-	HeapLiveObjects float64 `json:"heap_live_objects"`
-	// MemStatsHeapInuse is an older run's heap read (samples.json `heap_inuse`): runtime.MemStats
-	// HeapInuse from /debug/pprof/heap?debug=1. A run now never writes it; it is read only to
-	// render an older step directory, under its own label.
-	MemStatsHeapInuse float64   `json:"heap_inuse,omitzero"`
-	HeapAt            time.Time `json:"heap_at,omitzero"`
-	HeapInWindow      bool      `json:"heap_in_window,omitempty"`
-	// Metrics is Dispatch's /metrics: every dispatch_* series, by metricKey; absent when the
-	// scrape failed.
-	Metrics  map[string]float64 `json:"metrics,omitempty"`
-	NATS     map[string]float64 `json:"nats"`
-	InWindow bool               `json:"in_window"`
-	// FailedReads names the reads of this sample that failed: readPostgres, readGoroutines,
-	// readHeap, readMetrics, readNATS. Their values above stay 0 (Metrics absent, NATS empty) and
-	// enter no statistic.
-	FailedReads []string `json:"failed_reads,omitempty"`
+	At                time.Time          `json:"at"`
+	CPUTicks          map[string]float64 `json:"cpu_ticks"`
+	RSSKiB            map[string]float64 `json:"rss_kib"`
+	SysBusy           float64            `json:"sys_busy_ticks"`
+	SysTotal          float64            `json:"sys_total_ticks"`
+	PGConns           map[string]int     `json:"pg_conns"`
+	PGTotal           int                `json:"pg_total"`
+	Goroutines        int                `json:"goroutines"`
+	PoolWait          int                `json:"pool_acquire_goroutines"`
+	HeapLiveBytes     float64            `json:"heap_live_bytes"`
+	HeapLiveObjects   float64            `json:"heap_live_objects"`
+	MemStatsHeapInuse float64            `json:"heap_inuse,omitzero"`
+	HeapAt            time.Time          `json:"heap_at,omitzero"`
+	HeapInWindow      bool               `json:"heap_in_window,omitempty"`
+	Metrics           map[string]float64 `json:"metrics,omitempty"`
+	NATS              map[string]float64 `json:"nats"`
+	InWindow          bool               `json:"in_window"`
+	FailedReads       []string           `json:"failed_reads,omitempty"`
 }
 
-// The sampler's reads that can fail, as sample.FailedReads names them: pg_stat_activity (a failed
-// connect included), Dispatch's goroutine and heap profiles, its /metrics, and NATS /varz. A failed
-// metrics scrape is a skipped metrics sample (summarizeMetrics), not one of the failed reads that
-// mark a Resources row: a Dispatch build without the endpoint fails every one.
 const (
 	readPostgres   = "postgres"
 	readGoroutines = "goroutines"
@@ -75,45 +55,25 @@ const (
 	readNATS       = "nats"
 )
 
-// sampleInterval is how far apart the sampler takes its samples (loop), and how long past the
-// window's end a sample still counts as in the window, so the sample after the window's last is
-// one of its samples.
 const sampleInterval = 5 * time.Second
 
-// sampler takes a sample every 5 s: CPU and RSS of each stack process and of loadgen from /proc,
-// Postgres connections, Dispatch's goroutines and pool waiters, its /metrics, NATS /varz and
-// /jsz, and the pull-request counts of the pull spy. It reads no heap profile unless heapSamples
-// is set: the profile is written inside Dispatch, so the harness would charge its own sampling
-// to the process it measures (README.md, "Why the harness reads no heap profile in the window").
-// With it, Dispatch's heap is read on its own every 15 s (readHeaps), so that a slow read of a
-// large heap delays no sample. A failed Postgres, pprof, metrics or NATS /varz read is marked in
-// its sample (sample.FailedReads); a /jsz read that fails leaves its keys out of the sample. At
-// each sample it also checks that every stack process is alive (checkAlive). It reads stack.json
-// again at each sample, so a process stack.sh restarted is followed to its new pid, and each
-// process's CPU ticks run on across its pids (cpuStitch).
 type sampler struct {
-	pids      map[string]int // by name; "postgres" is the postmaster
-	stackPath string         // stack.json, read again at each sample; empty under -allow-foreign
-	pprof     string
-	metrics   string // Dispatch's metrics base URL; empty under -allow-foreign without -metrics
-	natsMon   string
-	pgURL     string
-	stitch    map[string]*cpuStitch // by name
-	kick      chan struct{}         // takes a sample at once (sampleNow)
-	// heapSamples turns on the periodic heap read (readHeaps), which loadgen run's -heap-samples
-	// sets; without it the sampler sends no request to /debug/pprof/heap and every heap figure
-	// of the step is empty.
+	pids        map[string]int
+	stackPath   string
+	pprof       string
+	metrics     string
+	natsMon     string
+	pgURL       string
+	stitch      map[string]*cpuStitch
+	kick        chan struct{}
 	heapSamples bool
-	// pulls counts the pull requests on the stream's consumers; nil when the spy did not start.
-	pulls   *pullSpy
-	mu      sync.Mutex
-	samples []sample
-	exits   map[string]stackExit // by name, the stack processes found gone
-	// restarting names the process stack.sh is restarting: its absence is not an exit.
-	restarting string
+	pulls       *pullSpy
+	mu          sync.Mutex
+	samples     []sample
+	exits       map[string]stackExit
+	restarting  string
 }
 
-// stackExit is a stack process that exited during the step: the first check that found it gone.
 type stackExit struct {
 	Name          string    `json:"name"`
 	PID           int       `json:"pid"`
@@ -129,11 +89,6 @@ func newSampler(ep endpoints) *sampler {
 	return s
 }
 
-// cpuStitch is one stack process's CPU ticks across restarts: the last ticks read of each pid it
-// had before, plus the current pid's. A pid it has left is never taken up again. A pid's ticks
-// never go down: a reading below the last one keeps the last one. Postgres's reading
-// (postgresUsage) drops when backends exit, whose time leaves the live children before it shows
-// in the postmaster's reaped-child time.
 type cpuStitch struct {
 	mu      sync.Mutex
 	retired float64
@@ -143,7 +98,6 @@ type cpuStitch struct {
 	seen    bool
 }
 
-// observe records ticks read from pid and returns the process's ticks across every pid so far.
 func (c *cpuStitch) observe(pid int, ticks float64) float64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -162,7 +116,6 @@ func (c *cpuStitch) observe(pid int, ticks float64) float64 {
 	return c.retired + c.last
 }
 
-// total is the ticks across every pid observed so far; false before the first observation.
 func (c *cpuStitch) total() (float64, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -180,8 +133,6 @@ func (s *sampler) stitchOf(name string) *cpuStitch {
 	return c
 }
 
-// refreshPIDs takes every pid stack.json names now. A pid of 0 (stack.sh stopped the process)
-// keeps the last one, so its absence is seen as an exit.
 func (s *sampler) refreshPIDs() {
 	if s.stackPath == "" {
 		return
@@ -199,22 +150,18 @@ func (s *sampler) refreshPIDs() {
 	}
 }
 
-// currentPIDs is a copy of the pids the sampler follows now.
 func (s *sampler) currentPIDs() map[string]int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return maps.Clone(s.pids)
 }
 
-// setRestarting names the process stack.sh is restarting, "" once it is done.
 func (s *sampler) setRestarting(name string) {
 	s.mu.Lock()
 	s.restarting = name
 	s.mu.Unlock()
 }
 
-// sampleNow makes the loop take its next sample at once, and the samples after it sampleInterval
-// apart from there.
 func (s *sampler) sampleNow() {
 	select {
 	case s.kick <- struct{}{}:
@@ -222,8 +169,6 @@ func (s *sampler) sampleNow() {
 	}
 }
 
-// followExit reads pid's CPU ticks every 20 ms until it has exited, so the ticks of a process that
-// stops between two samples are counted up to its end.
 func (s *sampler) followExit(name string, pid int) {
 	c := s.stitchOf(name)
 	for {
@@ -236,8 +181,6 @@ func (s *sampler) followExit(name string, pid int) {
 	}
 }
 
-// checkAlive records each stack process that is no longer alive, with the time it was first
-// seen gone. Under -allow-foreign there are no pids, so nothing is checked.
 func (s *sampler) checkAlive(now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -251,7 +194,6 @@ func (s *sampler) checkAlive(now time.Time) {
 	}
 }
 
-// stackExits lists the stack processes found gone, in the order they were first seen gone.
 func (s *sampler) stackExits() []stackExit {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -265,7 +207,6 @@ func (s *sampler) stackExits() []stackExit {
 	return out
 }
 
-// procStatFields are the fields of /proc/<pid>/stat after the command name.
 type procStatFields struct {
 	state                        string
 	ppid                         int
@@ -282,7 +223,6 @@ func readProcStat(pid int) (procStatFields, bool) {
 	if end < 0 || end+2 > len(s) {
 		return procStatFields{}, false
 	}
-	// After ")": state(0) ppid(1) ... utime(11) stime(12) cutime(13) cstime(14).
 	f := strings.Fields(s[end+2:])
 	if len(f) < 15 {
 		return procStatFields{}, false
@@ -315,14 +255,11 @@ func procRSS(pid int) float64 {
 	return 0
 }
 
-// procAlive is whether pid is a live process: /proc/<pid> exists and it is not a zombie (Z) or
-// dead (X) task.
 func procAlive(pid int) bool {
 	st, ok := readProcStat(pid)
 	return ok && st.state != "Z" && st.state != "X"
 }
 
-// childrenOf lists the live processes whose parent is pid.
 func childrenOf(pid int) []int {
 	ents, _ := os.ReadDir("/proc")
 	var out []int
@@ -338,10 +275,6 @@ func childrenOf(pid int) []int {
 	return out
 }
 
-// postgresUsage is the stack's Postgres CPU and RSS: the postmaster, its live children (the
-// backends and background workers) and the postmaster's reaped-child time, which holds the CPU
-// of backends that have exited. Only the stack's own postmaster counts, never every process
-// named postgres on the box.
 func postgresUsage(postmaster int) (ticks, rssKiB float64, ok bool) {
 	st, ok := readProcStat(postmaster)
 	if !ok {
@@ -358,8 +291,6 @@ func postgresUsage(postmaster int) (ticks, rssKiB float64, ok bool) {
 	return ticks, rssKiB, true
 }
 
-// sysCPU reads the box's busy (not idle or I/O wait) and total CPU ticks, all CPUs, from the
-// first line of /proc/stat.
 func sysCPU() (busy, total float64) {
 	b, err := os.ReadFile("/proc/stat")
 	if err != nil {
@@ -373,16 +304,13 @@ func sysCPU() (busy, total float64) {
 	for i, v := range f[1:] {
 		n, _ := strconv.ParseFloat(v, 64)
 		total += n
-		if i != 3 && i != 4 { // idle, iowait
+		if i != 3 && i != 4 {
 			busy += n
 		}
 	}
 	return busy, total
 }
 
-// boxBusy is the box's busy fraction over window, from two /proc/stat reads window apart; false
-// when /proc/stat gave no ticks or ctx ended first. Every process on the box counts, also those of
-// other PID namespaces that ps does not show.
 func boxBusy(ctx context.Context, window time.Duration) (float64, bool) {
 	busy0, total0 := sysCPU()
 	if !sleepUntil(ctx, time.Now().Add(window)) {
@@ -395,16 +323,6 @@ func boxBusy(ctx context.Context, window time.Duration) (float64, bool) {
 	return (busy1 - busy0) / (total1 - total0), true
 }
 
-// loop samples every sampleInterval on the wall clock until ctx ends: the first sample at
-// once, and each after it on a clock.Ticker, which arms the next tick only once the sample before
-// it is stored. A failed read is marked in its sample and logged as readErrors does, one count
-// each for the Postgres, the pprof, the metrics and the NATS reads. Without a metrics endpoint
-// every sample's scrape is marked failed, unlogged. A read that failed once ctx had ended is
-// neither marked nor counted, as poll does. Under heapSamples the heap reads run in readHeaps;
-// each sample takes the one that has ended since the last sample, if any, in place of reading the
-// heap itself. A heap read that ends once the last sample is taken is lost. Without heapSamples
-// readHeaps never starts, so the window holds no request to /debug/pprof/heap and no sample
-// carries a heap read.
 func (s *sampler) loop(ctx context.Context, winStart, winEnd time.Time, lg *log.Logger) {
 	var pg *pgx.Conn
 	pgErrs := readErrors{name: "sampler: postgres", lg: lg}
@@ -429,11 +347,11 @@ func (s *sampler) loop(ctx context.Context, winStart, winEnd time.Time, lg *log.
 		pprofErrs.done()
 		metricsErrs.done()
 		natsErrs.done()
-		<-heapsDone // loop returns only once ctx has ended, which ends readHeaps
+		<-heapsDone
 	}()
 	inWindow := func(at time.Time) bool { return !at.Before(winStart) && !at.After(winEnd.Add(sampleInterval)) }
 	ticks := clock.NewTicker(clk, sampleInterval, true)
-	defer func() { ticks.Stop() }() // the ticker current at return: a kick replaces it
+	defer func() { ticks.Stop() }()
 	self := os.Getpid()
 	for {
 		select {
@@ -442,8 +360,6 @@ func (s *sampler) loop(ctx context.Context, winStart, winEnd time.Time, lg *log.
 		case <-ticks.C():
 			ticks.Took()
 		case <-s.kick:
-			// sampleNow: a grid of its own from this moment, whose first tick, at once, is the
-			// next sample, and whose next one is sampleInterval on.
 			ticks.Stop()
 			ticks = clock.NewTicker(clk, sampleInterval, true)
 			continue
@@ -451,7 +367,6 @@ func (s *sampler) loop(ctx context.Context, winStart, winEnd time.Time, lg *log.
 		s.refreshPIDs()
 		sm := sample{At: clk.Now(), CPUTicks: map[string]float64{}, RSSKiB: map[string]float64{}, PGConns: map[string]int{}, NATS: map[string]float64{}}
 		sm.InWindow = inWindow(sm.At)
-		// failed marks and counts a failed read, unless it failed because ctx ended.
 		failed := func(read string, errs *readErrors, err error) {
 			if ctx.Err() != nil {
 				return
@@ -525,9 +440,6 @@ func (s *sampler) loop(ctx context.Context, winStart, winEnd time.Time, lg *log.
 			sm.NATS["session_pull_requests"] = float64(s.pulls.sessions.Load())
 		}
 		s.mu.Lock()
-		// A sample whose reads ran once the step had ended keeps none of them, as poll keeps no
-		// read then: its failed reads would enter the statistics as zeros (a 0 connection count,
-		// 0 goroutines, a NATS rate below zero).
 		if ctx.Err() != nil {
 			s.mu.Unlock()
 			return
@@ -538,24 +450,17 @@ func (s *sampler) loop(ctx context.Context, winStart, winEnd time.Time, lg *log.
 	}
 }
 
-// heapReadEvery is how often readHeaps starts a heap read; heapReadTimeout bounds one read. The
-// runtime walks every heap record to build the profile, so a read takes longer as the heap grows.
 const (
 	heapReadEvery   = 15 * time.Second
 	heapReadTimeout = 2 * time.Minute
 )
 
-// heapRead is one ended read of Dispatch's heap: when it ended, and its values or why it failed.
 type heapRead struct {
 	at             time.Time
 	bytes, objects float64
 	err            error
 }
 
-// readHeaps reads Dispatch's heap at once, then at each heapReadEvery slot after on the wall
-// clock, one read at a time: a slot that falls while a read is in flight, or waits for a sample to
-// take it, is skipped. It hands each ended read to out, stamped with the clock's moment, and
-// returns once ctx has ended.
 func (s *sampler) readHeaps(ctx context.Context, out chan<- heapRead) {
 	clk := clock.Real()
 	for next := clk.Now(); sleepUntilOn(ctx, clk, next); {
@@ -574,8 +479,6 @@ func (s *sampler) readHeaps(ctx context.Context, out chan<- heapRead) {
 	}
 }
 
-// pgActivity counts the connections to database dispatch in pg_stat_activity, by
-// "state|wait_event_type", and in all.
 func pgActivity(ctx context.Context, conn *pgx.Conn) (map[string]int, int, error) {
 	rows, err := conn.Query(ctx, `select coalesce(state,'') || '|' || coalesce(wait_event_type,''), count(*)::int from pg_stat_activity where datname='dispatch' group by 1`)
 	if err != nil {
@@ -606,7 +509,6 @@ func (s *sampler) all() []sample {
 
 var shortClient = &http.Client{Timeout: 10 * time.Second}
 
-// getOK GETs url with client, until ctx ends; an answer other than 200 is an error.
 func getOK(ctx context.Context, client *http.Client, url string) (io.ReadCloser, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -624,9 +526,6 @@ func getOK(ctx context.Context, client *http.Client, url string) (io.ReadCloser,
 	return resp.Body, nil
 }
 
-// goroutineCounts reads Dispatch's goroutine total and how many wait in pgx's pool Acquire
-// (puddle frames) from /debug/pprof/goroutine?debug=1; an error when the read fails or the
-// profile names no total.
 func goroutineCounts(pprof string) (total, poolWait int, err error) {
 	url := pprof + "/debug/pprof/goroutine?debug=1"
 	body, err := getOK(context.Background(), shortClient, url)
@@ -676,12 +575,6 @@ func goroutineCounts(pprof string) (total, poolWait int, err error) {
 	return total, poolWait, nil
 }
 
-// heapLive reads Dispatch's live heap from /debug/pprof/heap, the binary profile, within
-// heapReadTimeout and until ctx ends: the sums of its inuse_space and inuse_objects samples, which
-// the runtime has already scaled from its sampled records to estimates of the whole heap. It never
-// reads ?debug=1: that text formats every heap record, grew past 500 MB, and its reads took 29% of
-// Dispatch's CPU in the r16 replay. An error when the read fails, the profile does not parse, or it
-// has no inuse_space or inuse_objects.
 func heapLive(ctx context.Context, pprof string) (bytes, objects float64, err error) {
 	url := pprof + "/debug/pprof/heap"
 	body, err := getOK(ctx, &http.Client{Timeout: heapReadTimeout}, url)
@@ -709,8 +602,6 @@ func heapLive(ctx context.Context, pprof string) (bytes, objects float64, err er
 	return float64(b), float64(o), nil
 }
 
-// natsVarz reads NATS's CPU, memory, connections, message counts, slow consumers and subscriptions
-// from /varz; an error when the GET fails, answers other than 200 or holds no JSON.
 func natsVarz(mon string) (map[string]float64, error) {
 	url := mon + "/varz"
 	body, err := getOK(context.Background(), shortClient, url)
@@ -733,8 +624,6 @@ func natsVarz(mon string) (map[string]float64, error) {
 	return map[string]float64{"cpu_pct": v.CPU, "mem": v.Mem, "connections": v.Connections, "in_msgs": v.InMsgs, "out_msgs": v.OutMsgs, "slow_consumers": v.SlowCons, "subscriptions": v.Subs}, nil
 }
 
-// natsJsz reads NATS /jsz: the JetStream consumers, streams and messages, and the JetStream API
-// requests and errors; nil when the read fails.
 func natsJsz(mon string) map[string]float64 {
 	resp, err := shortClient.Get(mon + "/jsz")
 	if err != nil {
@@ -757,10 +646,6 @@ func natsJsz(mon string) map[string]float64 {
 	return map[string]float64{"js_streams": v.Streams, "js_consumers": v.Consumers, "js_messages": v.Messages, "js_api_total": v.API.Total, "js_api_errors": v.API.Errors}
 }
 
-// xidRate reads the next transaction id to be assigned at from and at to, over one direct
-// Postgres connection, and returns the transaction ids assigned per second between the two reads.
-// When the connect or either read fails, or ctx ends first, it returns no rate and the error,
-// logged. pg_current_snapshot assigns no transaction id, so the probe does not count itself.
 func xidRate(ctx context.Context, url string, from, to time.Time, lg *log.Logger) (*float64, error) {
 	r, err := readXIDRate(ctx, url, from, to)
 	if err != nil {
@@ -799,8 +684,6 @@ func readXIDRate(ctx context.Context, url string, from, to time.Time) (float64, 
 	}
 	return float64(x1-x0) / t1.Sub(t0).Seconds(), nil
 }
-
-// --- statistics -------------------------------------------------------------------------------
 
 type stat struct {
 	N   int     `json:"n"`
@@ -859,7 +742,6 @@ func (s stat) measuredP95() float64 {
 	return s.P95
 }
 
-// pct is the p-th percentile of sorted xs (the lower nearest rank).
 func pct(sorted []float64, p float64) float64 {
 	if len(sorted) == 0 {
 		return 0
@@ -876,77 +758,39 @@ func mkStat(xs []float64) stat {
 	return stat{N: len(ys), P50: pct(ys, 50), P90: pct(ys, 90), P95: pct(ys, 95), P99: pct(ys, 99), Max: ys[len(ys)-1]}
 }
 
-// resourcesSummary is the window's resource use. Cores are CPU-seconds per second.
 type resourcesSummary struct {
-	WindowS               float64            `json:"window_s"`
-	CPUCoresMean          map[string]float64 `json:"cpu_cores_mean"`
-	CPUCoresPeak5s        map[string]float64 `json:"cpu_cores_peak_5s"`
-	RSSMiBMax             map[string]float64 `json:"rss_mib_max"`
-	SysBusyFrac           float64            `json:"sys_busy_frac"`
-	Goroutines            stat               `json:"goroutines"`
-	PoolAcquireGoroutines stat               `json:"pool_acquire_goroutines"`
-	PGConnsTotal          stat               `json:"pg_conns_total"`
-	PGConnsByState        map[string]stat    `json:"pg_conns_by_state"`
-	// HeapLiveMiB is the in-window heap reads' heap_live_bytes in MiB: the heap profile's in-use
-	// bytes, a sampled estimate of the live heap.
-	HeapLiveMiB stat `json:"heap_live_mib"`
-	// MemStatsHeapInuseMiB is an older run's summary.json `heap_inuse_mib`, runtime.MemStats
-	// HeapInuse, a different metric from HeapLiveMiB. A run now never writes it; its presence marks
-	// an older summary, whose heap the tables and curves show under its own label.
-	MemStatsHeapInuseMiB *stat `json:"heap_inuse_mib,omitempty"`
-	// NATSOutMsgsPerS and NATSInMsgsPerS are NATS's messages out and in per second, from the
-	// first to the last in-window /varz read that worked; null when fewer than two worked.
-	// NATSSlowConsumers is the last such read's count; null when none worked.
-	NATSOutMsgsPerS   *float64 `json:"nats_out_msgs_per_s"`
-	NATSInMsgsPerS    *float64 `json:"nats_in_msgs_per_s"`
-	NATSSlowConsumers *float64 `json:"nats_slow_consumers"`
-	// JSConsumersMax is the most JetStream consumers in a sample (/jsz consumers), JSConsumersLast
-	// the count at the window's last sample; JSAPIPerS the JetStream API requests per second. Null
-	// when no sample read /jsz.
-	JSConsumersMax  *float64 `json:"js_consumers_max"`
-	JSConsumersLast *float64 `json:"js_consumers_last"`
-	JSAPIPerS       *float64 `json:"js_api_per_s"`
-	// PullRequestsPerS is the pull requests per second on the stream's consumers (the pull spy),
-	// SessionPullRequestsPerS those on session consumers (s-<session id>). Null when the spy did
-	// not run.
-	PullRequestsPerS        *float64 `json:"pull_requests_per_s"`
-	SessionPullRequestsPerS *float64 `json:"session_pull_requests_per_s"`
-	// Trends is, per process, its CPU and RSS in the first and the last third of the window and its
-	// RSS slope: what shows an upward trend over the window.
-	Trends map[string]trend `json:"trends"`
-	// DispatchCPUSPerOp is Dispatch's CPU-seconds per committed event or sent request; null
-	// with no operations, no Dispatch pid, or when the commit rows were not read
-	// (events.commits_error), which leaves the committed events unknown.
-	DispatchCPUSPerOp *float64 `json:"dispatch_cpu_s_per_op"`
-	// XIDsPerS is the transaction ids Postgres assigned per second from the window start to its
-	// end (xidRate); null when a read failed, and then XIDReadError is why.
-	XIDsPerS     *float64 `json:"xids_per_s"`
-	XIDReadError string   `json:"xid_read_error,omitempty"`
-	// CPUThrottledPeriods and CPUThrottledMs are how often and how long CFS stopped the processes
-	// of the pod loadgen run runs in over the window for passing that pod's CPU quota: on the
-	// local stack the server's pod too, a pinned server among them; on a cluster copy the runner
-	// pod alone (Dispatch's is cgroup.json's throttled_s). They are the differences of that pod's
-	// cgroup cpu.stat nr_throttled and throttled_usec (cgroup v1: throttled_time) between the
-	// window's start and its end (throttledOver). Null when either read failed, never 0 for a
-	// read not taken.
-	CPUThrottledPeriods *int64   `json:"cpu_throttled_periods"`
-	CPUThrottledMs      *float64 `json:"cpu_throttled_ms"`
-	// PGReadErrors counts the in-window samples whose pg_stat_activity read failed, a failed
-	// connect included; PprofReadErrors the in-window reads of Dispatch's goroutine and heap
-	// profiles that failed (a heap read by when it ended, sample.HeapInWindow); NATSReadErrors the
-	// in-window /varz reads that failed. A failed read enters no statistic above.
-	PGReadErrors    int `json:"pg_read_errors"`
-	PprofReadErrors int `json:"pprof_read_errors"`
-	NATSReadErrors  int `json:"nats_read_errors"`
+	WindowS                 float64            `json:"window_s"`
+	CPUCoresMean            map[string]float64 `json:"cpu_cores_mean"`
+	CPUCoresPeak5s          map[string]float64 `json:"cpu_cores_peak_5s"`
+	RSSMiBMax               map[string]float64 `json:"rss_mib_max"`
+	SysBusyFrac             float64            `json:"sys_busy_frac"`
+	Goroutines              stat               `json:"goroutines"`
+	PoolAcquireGoroutines   stat               `json:"pool_acquire_goroutines"`
+	PGConnsTotal            stat               `json:"pg_conns_total"`
+	PGConnsByState          map[string]stat    `json:"pg_conns_by_state"`
+	HeapLiveMiB             stat               `json:"heap_live_mib"`
+	MemStatsHeapInuseMiB    *stat              `json:"heap_inuse_mib,omitempty"`
+	NATSOutMsgsPerS         *float64           `json:"nats_out_msgs_per_s"`
+	NATSInMsgsPerS          *float64           `json:"nats_in_msgs_per_s"`
+	NATSSlowConsumers       *float64           `json:"nats_slow_consumers"`
+	JSConsumersMax          *float64           `json:"js_consumers_max"`
+	JSConsumersLast         *float64           `json:"js_consumers_last"`
+	JSAPIPerS               *float64           `json:"js_api_per_s"`
+	PullRequestsPerS        *float64           `json:"pull_requests_per_s"`
+	SessionPullRequestsPerS *float64           `json:"session_pull_requests_per_s"`
+	Trends                  map[string]trend   `json:"trends"`
+	DispatchCPUSPerOp       *float64           `json:"dispatch_cpu_s_per_op"`
+	XIDsPerS                *float64           `json:"xids_per_s"`
+	XIDReadError            string             `json:"xid_read_error,omitempty"`
+	CPUThrottledPeriods     *int64             `json:"cpu_throttled_periods"`
+	CPUThrottledMs          *float64           `json:"cpu_throttled_ms"`
+	PGReadErrors            int                `json:"pg_read_errors"`
+	PprofReadErrors         int                `json:"pprof_read_errors"`
+	NATSReadErrors          int                `json:"nats_read_errors"`
 }
 
-// failedReads is the sampler's failed reads in the window that feed a table, Postgres and pprof;
-// no table shows the NATS reads.
 func (r *resourcesSummary) failedReads() int { return r.PGReadErrors + r.PprofReadErrors }
 
-// summarizeResources reduces the in-window samples, and the heap reads that ended in the window
-// whatever sample carries them; ops is committed events plus requests sent in the window, over
-// durationS.
 func summarizeResources(ss []sample, ops int, durationS float64) *resourcesSummary {
 	var win []sample
 	for _, s := range ss {
@@ -1057,9 +901,6 @@ func summarizeResources(ss []sample, ops int, durationS float64) *resourcesSumma
 	return res
 }
 
-// trend is one process's CPU and memory early and late in the window: its cores over the first
-// and the last third of the window's samples, its mean RSS in each, and the least-squares slope of
-// its RSS over the whole window.
 type trend struct {
 	CoresFirstThird    float64 `json:"cores_first_third"`
 	CoresLastThird     float64 `json:"cores_last_third"`
@@ -1069,8 +910,6 @@ type trend struct {
 	SamplesInEachThird int     `json:"samples_in_each_third"`
 }
 
-// trends is the trend of each process every in-window sample measured; empty with fewer than six
-// samples, which give no thirds of two samples each.
 func trends(win []sample) map[string]trend {
 	out := map[string]trend{}
 	k := len(win) / 3
@@ -1101,7 +940,6 @@ func trends(win []sample) map[string]trend {
 		if !ok1 || !ok2 {
 			continue
 		}
-		// The least-squares slope of RSS (MiB) over time (minutes from the first sample).
 		var n, sx, sy, sxx, sxy float64
 		for _, s := range win {
 			if _, ok := s.RSSKiB[name]; !ok {

@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// handedCallerServer serves service's document sockets as the api package mounts them: every
-// request reaches ServeHTTP carrying caller (WithSocketCaller), the caller the api package decided
-// for it, until the test ends.
 func handedCallerServer(t *testing.T, service *Service, caller SocketCaller) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -32,15 +29,10 @@ func handedCallerServer(t *testing.T, service *Service, caller SocketCaller) *ht
 	return server
 }
 
-// tokenSession is the actor the api package hands for a broker-issued token that names a person:
-// the session the token names, with the owner, Proven and Act an API write with the same token
-// records (bearerSessionActor in internal/dispatch/api).
 func tokenSession() model.Actor {
 	return tokenSessionOf("session-0123456789abcdef")
 }
 
-// tokenSessionOf is tokenSession for the session named session: a row opens its sockets as
-// sessions no other row names, so each row's negative control can be limited to its own fixture.
 func tokenSessionOf(session string) model.Actor {
 	return model.Actor{
 		Kind:   "session",
@@ -189,7 +181,6 @@ func TestADocumentSocketsReadOnlyMarkOutlivesItsTokenMessage(t *testing.T) {
 	}
 }
 
-// actorsByKey is actors by their key (actorKey), so two lists compare whatever their order.
 func actorsByKey(actors []model.Actor) map[string]model.Actor {
 	keyed := make(map[string]model.Actor, len(actors))
 	for _, actor := range actors {
@@ -198,19 +189,12 @@ func actorsByKey(actors []model.Actor) map[string]model.Actor {
 	return keyed
 }
 
-// sessionBesidePerson opens two sockets on artifactID's room, whose document reads text: first
-// session's, as the api package hands a broker-issued token's session, which the room answers
-// readonly, then carol's, as the api package hands a person's sign-in, which the room answers
-// read-write. It returns carol's socket, the one that may write.
 func sessionBesidePerson(t *testing.T, service *Service, artifactID string, session model.Actor, text string) *docstest.Peer {
 	t.Helper()
 	connectWithScope(t, handedCallerServer(t, service, SocketCaller{Actor: session}).URL, artifactID, session.ID, "readonly", text)
 	return connectWithScope(t, handedCallerServer(t, service, PersonCaller("carol")).URL, artifactID, "carol", "read-write", text)
 }
 
-// editNoticeNames is the editors and the last editor artifactID's edit notice holds, each as its
-// JSON, the last editor "" for a held notice, which names none. It fails t where the document has
-// no notice.
 func editNoticeNames(t *testing.T, database *store.Store, artifactID string) (editors, last string) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -251,9 +235,6 @@ func TestATokenConnectionIsReadAsTheSessionItIs(t *testing.T) {
 		edit := startEditInFlight(t, service, artifactID, model.EditOp{
 			Op: "replace", Find: "Alpha paragraph.", With: "Alpha paragraph edited.",
 		})
-		// The concurrent change goes into the room as the package's other lost-write rows put it
-		// there (editInFlight.browserWrites): what this case reads is whom the refusal names, and
-		// those are the connections the room registered, the session's socket and carol's.
 		edit.browserWrites(t, withoutTopLevelBlock("Alpha paragraph."))
 		_, err := service.SnapshotVersion(edit.ctx, artifactID, lostEditAgent)
 		var lost *ErrEditLost
@@ -289,8 +270,6 @@ func TestATokenConnectionIsReadAsTheSessionItIs(t *testing.T) {
 	})
 }
 
-// readOnlyBesideAsk is the document a read-only connection's row edits beside: carol replaces the
-// first paragraph and types an ask block, both in one edit.
 const readOnlyBesideAsk = "First, by carol.\n\n:::ask{#carol-ask urgency=\"med\" multiple=\"false\"}\nWhich region goes first?\n:::\n\nSecond.\n"
 
 // A connection admitted read-only cannot send the room an update, so it is never an edit's author:

@@ -7,20 +7,8 @@ import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
-// `dispatch artifact-delete` and `dispatch artifact-restore`, and how every command that names a
-// document meets a deleted one (`resolveArtifact`): a default read of an issue or a project
-// leaves a deleted document out, so a reference that names no live document is looked for in the
-// owner's list asked `include_deleted=true`. The delete and the restore act on the document found
-// there; any other command reads it by its id, which Dispatch refuses 410 ARTIFACT_DELETED, and
-// prints those words. The commands run whole, through runDispatchCli, against a stand-in Dispatch
-// that answers as a deployment does while the marked delete and the restore are withheld: a
-// delete removes an untouched document for good and leaves one a database already holds marked as
-// it is, every restore is refused 409 RESTORE_NOT_AVAILABLE, and each request but whoami is
-// recorded.
-
 const makeDirectory = temporaryDirectories("artifact-delete-command");
 
-/** The Dispatch bearer each command is handed, and the session the commands act as. */
 const TOKEN = fixtureSecret("dsp");
 const SESSION = "ses-1";
 
@@ -30,7 +18,6 @@ interface Document {
   readonly name: string;
   readonly kind: "doc" | "file" | "image";
   readonly primary: boolean;
-  /** The issue that holds the document, or null for a project's own. */
   readonly issue: string | null;
   deleted?: { readonly at: string; readonly by: { readonly kind: string; readonly id: string } };
 }
@@ -38,7 +25,6 @@ interface Document {
 let documents: Document[] = [];
 let requests: string[] = [];
 let stateDir = "";
-/** Whether the stand-in refuses a list asked `include_deleted=true`. */
 let refuseDeletedList = false;
 /** The answer the stand-in gives a delete in place of its own, where set. */
 let deleteAnswer: (() => Response) | undefined;
@@ -67,11 +53,9 @@ beforeEach(() => {
   refuseDeletedList = false;
   deleteAnswer = undefined;
   stateDir = makeDirectory();
-  // Each run is its own process in production: nothing the library remembers carries over.
   resetAdviceMemory();
 });
 
-/** A document as Dispatch answers it: with its mark where it is deleted. */
 function served(document: Document) {
   const { deleted, ...rest } = document;
   return {
@@ -86,7 +70,6 @@ function served(document: Document) {
   };
 }
 
-/** The 410 Dispatch answers a read of a deleted document, in its words. */
 function deletedAnswer(document: Document & { deleted: NonNullable<Document["deleted"]> }) {
   return Response.json(
     {
@@ -99,7 +82,6 @@ function deletedAnswer(document: Document & { deleted: NonNullable<Document["del
   );
 }
 
-/** The documents a list of `owner` gives: the live ones, and the deleted ones too where asked. */
 function listed(owner: (document: Document) => boolean, includeDeleted: boolean) {
   return documents
     .filter((document) => owner(document) && (includeDeleted || document.deleted === undefined))
@@ -109,7 +91,6 @@ function listed(owner: (document: Document) => boolean, includeDeleted: boolean)
 const notFound = () =>
   Response.json({ code: "ARTIFACT_NOT_FOUND", error: "artifact not found" }, { status: 404 });
 
-/** The stand-in Dispatch: issue DSP-1 with its documents, project DSP with runbook.md. */
 const stubDispatch = keyedLayer(async (input: string | URL | Request, init?: RequestInit) => {
   const request = new Request(input, init);
   const url = new URL(request.url);
@@ -141,7 +122,6 @@ const stubDispatch = keyedLayer(async (input: string | URL | Request, init?: Req
   }
   const projectRoute = /^\/api\/v1\/projects\/DSP\/artifacts\/([^/]+)$/.exec(pathname);
   if (request.method === "GET" && projectRoute !== null) {
-    // The route resolves a slug, then a filename, and no id.
     const reference = decodeURIComponent(projectRoute[1] ?? "");
     const document = documents.find(
       (candidate) =>
@@ -173,7 +153,6 @@ const stubDispatch = keyedLayer(async (input: string | URL | Request, init?: Req
           { status: 409 }
         );
       }
-      // A document a database already holds marked stays as it is; any other is removed whole.
       if (document.deleted === undefined) {
         documents = documents.filter((candidate) => candidate.id !== document.id);
       }
@@ -219,7 +198,6 @@ async function run(argv: readonly string[]): Promise<{ code: number; stdout: str
   return { code, stdout };
 }
 
-/** Marks a document deleted, as a delete by another session would have. */
 function deletedBefore(id: string) {
   const document = documents.find((candidate) => candidate.id === id);
   if (document === undefined) throw new Error(`no document ${id}`);
@@ -241,8 +219,6 @@ describe("a command that names a deleted document", () => {
 
     expect(code).not.toBe(0);
     expect(stdout).toContain(DESIGN_GONE);
-    // The issue's read leaves the document out, so the list of its deleted documents finds it,
-    // and the read of it by its id is what Dispatch refuses.
     expect(requests).toEqual([
       "GET /api/v1/issues/DSP-1?referenced_by_count=none",
       `GET /api/v1/issues/DSP-1/artifacts/${reference}`,
@@ -266,8 +242,6 @@ describe("a command that names a deleted document", () => {
     ]);
   });
 
-  // The control: a reference no document answers to, live or deleted, is refused as before, with
-  // the live documents named.
   test("a reference that names no document, live or deleted, keeps the refusal of the live ones", async () => {
     deletedBefore("design-2");
 
@@ -280,9 +254,6 @@ describe("a command that names a deleted document", () => {
     expect(stdout).not.toContain("ARTIFACT_DELETED");
   });
 
-  // The list is a second look for a read, for the 410's words: where it fails, the read gets the
-  // refusal it got before documents were deleted. The delete finds its document there, so the
-  // failure is the delete's.
   test("a list of deleted documents that fails leaves a read the refusal of the live ones", async () => {
     deletedBefore("design-2");
     refuseDeletedList = true;

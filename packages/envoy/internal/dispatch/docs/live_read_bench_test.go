@@ -135,8 +135,6 @@ func BenchmarkKeystrokeBesideReads(b *testing.B) {
 					var reading sync.WaitGroup
 					if reader.read != nil {
 						reading.Go(func() {
-							// Back to back it reads again as soon as a read returns; a closed stop ends
-							// it before its next read.
 							for {
 								select {
 								case <-stop:
@@ -176,9 +174,6 @@ func BenchmarkKeystrokeBesideReads(b *testing.B) {
 	}
 }
 
-// benchmarkRendering is live's rendering state as a room keeps it (keepRendering), with its log
-// base dropped and its note armed. The log is closed when the test or benchmark ends, so live does
-// not go on logging for it.
 func benchmarkRendering(tb testing.TB, service *Service, room string, live *crdt.Doc) *roomRendering {
 	tb.Helper()
 	log := live.OpenUpdateLog()
@@ -189,11 +184,6 @@ func benchmarkRendering(tb testing.TB, service *Service, room string, live *crdt
 	return rendering
 }
 
-// benchmarkLiveDocument is a live document holding about size bytes of a spec's markdown - headings,
-// marked paragraphs, lists, tables and code - after 2,000 keystrokes typed and deleted across it,
-// so its delete set is a document's that people have edited. A 524 KiB document of this markdown
-// passes the element limit of one document's markdown (pmdoc.MaxDocumentElements, 65,536
-// elements) and is refused ("document too large to store"), so the benchmarks ask for 200 KiB.
 func benchmarkLiveDocument(b *testing.B, size int) *crdt.Doc {
 	b.Helper()
 	var markdown strings.Builder

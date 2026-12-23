@@ -1218,13 +1218,7 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 	t.Run("a room's failure fails its instance and its eviction closes the sockets while the instance holds only a repair", func(t *testing.T) {
 		t.Parallel()
 		rig := newStoreHoldRig(t)
-		readers := map[string]*heldFrames{}
-		sockets := map[string]*gws.Conn{}
-		for _, capable := range []bool{false, true} {
-			who := fmt.Sprintf("the reading socket (capability %t)", capable)
-			sockets[who] = rig.readerSocket(t, capable)
-			readers[who] = rig.watch(who, sockets[who], anEdit(heldEdit))
-		}
+		readers := rig.watchedReaders(t, anEdit(heldEdit))
 		editLiveTree(t, rig.service, rig.artifactID, appendUnidentifiedBlocks(t, heldEdit))
 		awaitEveryReader(t, readers, heldEdit)
 		instance := rig.service.liveInstance(rig.artifactID)
@@ -1249,9 +1243,7 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 		}()
 		testwait.Receive(t, "the settlement to reach its commit", reached)
 		stamp := rig.queuedRepair(t)
-		for who, socket := range sockets {
-			rig.sentThrough(t, socket, readers[who], who)
-		}
+		rig.everySentThrough(t, readers)
 
 		evicting := make(chan error, 1)
 		release := make(chan struct{})

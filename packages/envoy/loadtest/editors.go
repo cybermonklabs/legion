@@ -1,11 +1,5 @@
 package main
 
-// The browser-editor workload (README "Editors"): N Yjs peers on the document websocket of the
-// first D seeded specs, each typing into a paragraph at R updates a second, open-loop Poisson. It
-// measures the relay latency (one editor's send to another editor's receipt on the same document)
-// and the durable latency (send to the commit of the marker's row in doc_updates), and counts what
-// the rooms acknowledged, refused and closed.
-
 import (
 	"cmp"
 	"context"
@@ -28,20 +22,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// editorMarkerEvery is how often an editor's update carries a durable-latency marker: its 50th,
-// 100th, ... update.
 const editorMarkerEvery = 50
 
-// editorMarker is the n-th marker: 16 bytes, "lge", n in 12 digits, "x". An update inserts it as
-// one string, so it stands whole in the update's bytes, and in the doc_updates row that holds it.
 func editorMarker(n int64) string { return fmt.Sprintf("lge%012dx", n) }
 
-// proofFragment is the Yjs fragment a Dispatch document lives in (internal/dispatch/docs
-// fragmentName).
 const proofFragment = "prosemirror"
 
-// The Hocuspocus frames an editor sends and reads (reearth/ygo provider/websocket server.go):
-// each is VarString(document name), VarUint(tag), then the tag's payload.
 const (
 	hocuspocusSync       = 0
 	hocuspocusAuth       = 2
@@ -52,24 +38,18 @@ const (
 	hocuspocusAuthAuthenticated    = 2
 )
 
-// editorReconnectDelay is the wait before an editor reconnects after its connection ended or
-// failed.
 const editorReconnectDelay = time.Second
 
 type editorConfig struct {
 	editors int
-	rate    float64 // updates per second per editor
+	rate    float64
 	docs    int
 }
 
-// editorDoc is one document's editors, which relay one another's updates, and the rule they
-// type by.
 type editorDoc struct {
 	key, artifactID string
 	editors         int
-	// anyParagraph is the rule its editors type by (editParagraph): the open-documents drive's,
-	// whose documents are not seeded specs, when true, and the editors workload's when false.
-	anyParagraph bool
+	anyParagraph    bool
 
 	mu      sync.Mutex
 	members []*editorConn
@@ -78,9 +58,6 @@ type editorDoc struct {
 	markers []*markerTrack
 }
 
-// editorStats are the workload's counts across every editor. Sent, acknowledged, refused, the
-// relay latencies and the markers count only updates scheduled in the window; connects, connect
-// failures and closes count the whole step.
 type editorStats struct {
 	mu              sync.Mutex
 	sent            int
@@ -110,7 +87,6 @@ func (s *editorStats) add(f func(*editorStats)) {
 	s.mu.Unlock()
 }
 
-// recordDialFailure counts a failed dial by its connectError reason, or "dial" for any other error.
 func (s *editorStats) recordDialFailure(err error) {
 	reason := "dial"
 	var ce *connectError
@@ -120,8 +96,6 @@ func (s *editorStats) recordDialFailure(err error) {
 	s.add(func(st *editorStats) { st.connectFailures[reason]++ })
 }
 
-// recordSend counts the outcome of an editorConn.send call: errNoParagraph and any other write
-// error as notSent reasons, and a nil error as sent (plus a marker when marked is true).
 func (s *editorStats) recordSend(err error, marked bool) {
 	s.add(func(st *editorStats) {
 		switch {
@@ -138,35 +112,23 @@ func (s *editorStats) recordSend(err error, marked bool) {
 	})
 }
 
-// editorConn is one editor's connection to its document's room: a browser's provider as the
-// dashboard runs it (packages/proof-editor/src/transport.ts, createDocumentConnection), on
-// Hocuspocus framing.
 type editorConn struct {
-	doc    *editorDoc
-	stats  *editorStats
-	ws     *gws.Conn
-	ydoc   *crdt.Doc
-	client crdt.ClientID
-	// process is the 101 answer's X-Dispatch-Process header (internal/dispatch/docs
-	// ProcessHeader): the Dispatch process that holds the connection; "" when it names none.
+	doc     *editorDoc
+	stats   *editorStats
+	ws      *gws.Conn
+	ydoc    *crdt.Doc
+	client  crdt.ClientID
 	process string
-	// ended is closed once the reader has stopped and the connection left its document.
-	ended chan struct{}
+	ended   chan struct{}
 
-	// writes holds one write at a time: gorilla/websocket allows one writer, and the reader
-	// answers the room's sync step 1 while the editor sends.
 	writes sync.Mutex
-	// acks is what each SyncStatus the room owes answers, in send order: the room answers every
-	// sync step 2 and update with exactly one, in order.
-	ackMu sync.Mutex
-	acks  []ackWait
+	ackMu  sync.Mutex
+	acks   []ackWait
 
 	synced   atomic.Bool
 	closing  atomic.Bool
 	readOnly atomic.Bool
 
-	// sent are the editor's updates, in send order, and cursors, per other editor of the
-	// document, how many of that editor's sent updates this one has received; both under doc.mu.
 	sent    []sentUpdate
 	cursors map[*editorConn]int
 	// uncleanEnd is set by the reader before the connection leaves its document when it ended
@@ -180,9 +142,6 @@ type ackWait struct {
 	inWindow bool
 }
 
-// sentUpdate is one update an editor sent: its client clock after the update (an editor holding
-// that clock of the sender's client holds the update), when it was sent, whether its schedule was
-// in the window, and the number of the marker it carries, 0 for none.
 type sentUpdate struct {
 	clock    uint64
 	at       time.Time
@@ -191,8 +150,6 @@ type sentUpdate struct {
 	track    *markerTrack
 }
 
-// connectError is a failed connection, by a reason that groups it: "http <status>" for a refused
-// upgrade, "dial" for any other.
 type connectError struct {
 	reason string
 	err    error
@@ -200,10 +157,6 @@ type connectError struct {
 
 func (e *connectError) Error() string { return e.reason + ": " + e.err.Error() }
 
-// dialEditor connects an editor to d's room at url, the document websocket's full address with
-// its schema_version, as login, and starts its reader. As @hocuspocus/provider does, it sends
-// the token (the dashboard's is its schema version) and then sync step 1; the room's sync step 2
-// makes it synced. The connection keeps the process its upgrade answer names.
 func dialEditor(ctx context.Context, url, login, token string, d *editorDoc, st *editorStats) (*editorConn, error) {
 	dialer := gws.Dialer{HandshakeTimeout: 10 * time.Second}
 	ws, resp, err := dialer.DialContext(ctx, url, http.Header{"X-Dispatch-User": []string{login}})
@@ -232,7 +185,6 @@ func dialEditor(ctx context.Context, url, login, token string, d *editorDoc, st 
 	return c, nil
 }
 
-// write sends one frame; ack, when not nil, is what the room's SyncStatus for it will answer.
 func (c *editorConn) write(tag uint64, payload []byte, ack *ackWait) error {
 	frame := encoding.EncodeBytes(func(e *encoding.Encoder) {
 		e.WriteVarString(c.doc.artifactID)
@@ -250,17 +202,12 @@ func (c *editorConn) write(tag uint64, payload []byte, ack *ackWait) error {
 	return c.ws.WriteMessage(gws.BinaryMessage, frame)
 }
 
-// close ends the connection from the editor's side; its close is not counted.
 func (c *editorConn) close() {
 	c.closing.Store(true)
 	_ = c.ws.Close()
 	<-c.ended
 }
 
-// read handles every frame the room sends until the connection ends, then records how it ended
-// and leaves the document. An end on the room's close frame (any code but 1006, which gorilla
-// gives for no close frame) or on the editor's own close is clean; any other end, or a frame it
-// could not read, is not (uncleanEnd).
 func (c *editorConn) read() {
 	defer close(c.ended)
 	defer c.leave()
@@ -290,7 +237,6 @@ func (c *editorConn) read() {
 	}
 }
 
-// handle applies one frame the room sent, which arrived at at.
 func (c *editorConn) handle(message []byte, at time.Time) error {
 	decoder := encoding.NewDecoder(message)
 	if _, err := decoder.ReadVarString(); err != nil {
@@ -314,7 +260,6 @@ func (c *editorConn) handle(message []byte, at time.Time) error {
 		switch kind {
 		case ygsync.MsgSyncStep1:
 			if reply != nil {
-				// A failed write ends the connection, which the next read reports.
 				_ = c.write(hocuspocusSync, reply, &ackWait{})
 			}
 		case ygsync.MsgSyncStep2:
@@ -363,8 +308,6 @@ func (c *editorConn) handle(message []byte, at time.Time) error {
 	return nil
 }
 
-// join makes the editor one of its document's relaying editors: from now on it receives every
-// update the others send, and they receive its.
 func (c *editorConn) join() {
 	d := c.doc
 	d.mu.Lock()
@@ -397,8 +340,6 @@ func (c *editorConn) leave() {
 	}
 }
 
-// received records, at at, the receipt of every update another editor sent that the editor's
-// copy now holds and had not, and, for one that carries a marker, that marker's delivery delay.
 func (c *editorConn) received(at time.Time) {
 	sv := c.ydoc.StateVector()
 	var latencies []float64
@@ -439,8 +380,6 @@ func (c *editorConn) received(at time.Time) {
 	}
 }
 
-// errNoParagraph is an edit the editor could not make: its copy holds no paragraph the editors
-// workload's rule may type into (editParagraph). The open-documents drive's rule always makes one.
 var errNoParagraph = errors.New("no paragraph to edit")
 
 // send types text into the editor's copy by its document's rule (editParagraph) and sends the room
@@ -466,24 +405,8 @@ func (c *editorConn) send(r *rand.Rand, text string, marker int64, inWindow bool
 	return err
 }
 
-// editOrigin tags an editor's own transaction. It is not zero sized: two pointers to zero-sized
-// values may be equal.
 type editOrigin struct{ _ byte }
 
-// editParagraph types text into doc as a browser's keystroke does: one transaction that inserts
-// text, without marks, into the text of a top-level paragraph that holds one text run, never at
-// the run's start, so the paragraph does not start with what was typed. anyParagraph picks the
-// rule of the caller's documents. The editors workload's (false) takes a run of two characters or
-// more and types inside it, never at its end; it skips the document's first paragraph, which in a
-// seeded spec is the "Revision token rN" line the event generator's edits replace, and makes no
-// edit when no paragraph is eligible. The open-documents drive's (true), whose documents are not
-// seeded specs and may hold no paragraph at all, takes a run of one character or more in any
-// paragraph, the first included, and types at any position after the run's first character, its
-// end included, since its text is a space and a word; when none is eligible, it appends a
-// top-level paragraph that holds text without its leading and trailing spaces, as a keystroke on
-// an empty line of an empty or heading-only document makes one. It reads the tree with the
-// transaction's lock-free accessors only. It returns the update the transaction made, or nil when
-// it made none.
 func editParagraph(doc *crdt.Doc, r *rand.Rand, text string, anyParagraph bool) []byte {
 	fragment := doc.GetXmlFragment(proofFragment)
 	origin := &editOrigin{}
@@ -540,7 +463,6 @@ func editParagraph(doc *crdt.Doc, r *rand.Rand, text string, anyParagraph bool) 
 	return update
 }
 
-// editorWorkload runs the editors of one step.
 type editorWorkload struct {
 	cfg      editorConfig
 	docs     []*editorDoc
@@ -649,11 +571,6 @@ func (w *editorWorkload) startTyping(ctx context.Context, st *step) {
 		w.schedules.Add(1)
 		w.all.Go(func() {
 			defer w.schedules.Done()
-			// The schedule and the words come from one stream, which every scheduled update
-			// draws from whether or not it is sent, so two runs offer the same arrivals; where an
-			// update lands in the document comes from another. An editor types at its own rate
-			// from the step's start to the window's end: a -schedule's factors multiply the
-			// events and the requests, not the editors (README.md, "Load schedule and recovery").
 			positions := rand.New(rand.NewPCG(st.cfg.rngSeed, 1<<32+uint64(i)))
 			updates := 0
 			typing := []rateSegment{{from: st.start, rate: w.cfg.rate}}
@@ -687,19 +604,15 @@ func (w *editorWorkload) startTyping(ctx context.Context, st *step) {
 }
 
 type editorsSummary struct {
-	Editors       int     `json:"editors"`
-	RatePerEditor float64 `json:"rate_per_editor"`
-	Docs          int     `json:"docs"`
-	// SingleEditorDocs are the issue keys of the documents with one editor, which have no relay
-	// latency.
-	SingleEditorDocs []string `json:"single_editor_docs"`
-	TargetPerS       float64  `json:"target_per_s"`
-	Sent             int      `json:"sent"`
-	SentPerS         float64  `json:"sent_per_s"`
-	// Acknowledged and Refused are the sent updates the room answered with SyncStatus 1 and 0.
-	Acknowledged int `json:"acknowledged"`
-	Refused      int `json:"refused"`
-	// NotSent are the updates scheduled in the window that were not sent, by reason.
+	Editors             int            `json:"editors"`
+	RatePerEditor       float64        `json:"rate_per_editor"`
+	Docs                int            `json:"docs"`
+	SingleEditorDocs    []string       `json:"single_editor_docs"`
+	TargetPerS          float64        `json:"target_per_s"`
+	Sent                int            `json:"sent"`
+	SentPerS            float64        `json:"sent_per_s"`
+	Acknowledged        int            `json:"acknowledged"`
+	Refused             int            `json:"refused"`
 	NotSent             map[string]int `json:"not_sent"`
 	Connects            int            `json:"connects"`
 	ConnectFailures     map[string]int `json:"connect_failures"`
@@ -814,7 +727,6 @@ func (t *markerTrack) delivery() markerDeliveryOutcome {
 	return markerNotDelivered
 }
 
-// summary reduces the workload once every goroutine has stopped.
 func (w *editorWorkload) summary(durationS float64) *editorsSummary {
 	s := w.stats
 	s.mu.Lock()
@@ -886,9 +798,6 @@ func (w *editorWorkload) summary(durationS float64) *editorsSummary {
 	return out
 }
 
-// waitSchedules returns once every editor's schedule has ended, at the window's end.
 func (w *editorWorkload) waitSchedules() { w.schedules.Wait() }
 
-// wait returns once every goroutine of the workload has stopped; the step's context must have
-// ended.
 func (w *editorWorkload) wait() { w.all.Wait() }

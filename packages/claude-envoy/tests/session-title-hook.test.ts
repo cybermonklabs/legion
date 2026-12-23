@@ -37,7 +37,6 @@ test("records the name a UserPromptSubmit payload carries, and removes it when i
     const named = await runHook(payload("review the listener"), { CLAUDE_PLUGIN_DATA: scratch })
 
     expect(named.exitCode).toBe(0)
-    // Claude Code would add this hook's stdout to the model's context.
     expect(named.stdout).toBe("")
     expect(await readFile(join(scratch, "titles", "s-1.txt"), "utf8")).toBe("review the listener\n")
 
@@ -60,8 +59,6 @@ test("exits 0 on a malformed payload and with no CLAUDE_PLUGIN_DATA, since exit 
     expect(malformed.stdout).toBe("")
     expect(malformed.stderr).toContain("envoy: could not record the session title")
 
-    // The hook checks the payload's shape itself — it carries no schema library, since Claude
-    // Code blocks the user's prompt while it loads — so each refusal is its own row.
     for (const wrong of [
       '"a string"',
       '{"session_title":"named"}',

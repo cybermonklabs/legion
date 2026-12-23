@@ -14,26 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// documentDeletedCloseCode closes a document websocket of a page with the document-delete
-// capability whose count of deletes is not the document's (DOCUMENT_DELETED_CLOSE_CODE in
-// packages/contracts): at its admission, at its token and where a delete closes its room. The
-// dashboard reads it as "this document was deleted since you opened it": it stops the provider,
-// drops its copy of the document and reads the document again, whose answer carries the count the
-// next connection takes. That connection keeps every edit its browser saved at a lower count and
-// sends none of them. The pinned @hocuspocus/provider 2.15 reconnects on every code but 4401, 4403
-// and 1009, so the page's own stop is what ends the reconnect with the stale count. An earlier
-// page destroys its editor on this code, with the input it has not read, so it is never closed
-// with it (earlierPageClose).
 const documentDeletedCloseCode = contracts.DocumentDeletedCloseCode
 
-// deleteCountParameter is the query parameter of a document socket's URL that carries the count of
-// the document's deletes (artifact_deletions.delete_count) the page read with the document's text
-// (artifactText.DeleteCount in the API). A page of legion-envoy-v37.0.0 or before sends none.
 const deleteCountParameter = "delete_count"
 
-// documentAdmissionRevokedCloseCode closes a document websocket the server will not let join the
-// room that is resident for its document (DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE in
-// packages/contracts): the provider reconnects on it, and the reconnect is admitted again.
 const documentAdmissionRevokedCloseCode = contracts.DocumentAdmissionRevokedCloseCode
 
 // earlierPageRefusal is the plain-text body of the 409 that refuses an earlier page's document
@@ -142,9 +126,6 @@ func (s *Service) admitDeleteFence(w http.ResponseWriter, r *http.Request, query
 		s.refuseDeletedSinceOpened(w, r, room, count, deletes)
 		return 0, true
 	}
-	// The room is asked for through the one door once the row is read (roomOrStale), so what is
-	// judged is the room that is resident now. The door closes a stale instance, and the join,
-	// which no other reader may take as absent, is refused: ygo would join the instance.
 	if _, stale := s.roomOrStale(room, deletes); stale {
 		s.refuseStaleRoom(w, r, room, deletes)
 		return 0, true
@@ -152,20 +133,12 @@ func (s *Service) admitDeleteFence(w http.ResponseWriter, r *http.Request, query
 	return deletes, false
 }
 
-// refuseDeletedSinceOpened completes the upgrade only to close it with documentDeletedCloseCode
-// before anything of the document is sent: a browser reads a close code, never the status of a
-// refused upgrade. The refusal is logged to the service's logger (s.log).
 func (s *Service) refuseDeletedSinceOpened(w http.ResponseWriter, r *http.Request, room string, carried, deletes int64) {
 	s.log().Info("dispatch: refuse a document socket whose page read the document before a delete; the page reads it again",
 		"room", room, "carried_deletes", carried, "deletes", deletes)
 	closeRefusedSocket(w, r, documentDeletedCloseCode, contracts.DocumentDeletedCloseReason, s.srv.CloseFrameTimeout)
 }
 
-// refuseStaleRoom completes the upgrade only to close it with documentAdmissionRevokedCloseCode
-// before anything of the document is sent, and logs the refusal to the service's logger (s.log).
-// The provider reconnects on that code, and the reconnect's admission decides afresh: it finds the
-// stale instance gone and the room loaded from the store, or finds it still closing and is
-// refused again, as the provider's backoff spaces it.
 func (s *Service) refuseStaleRoom(w http.ResponseWriter, r *http.Request, room string, deletes int64) {
 	s.log().Info("dispatch: refuse a document socket whose room is behind the document's deletes or holds an update the store never will; the page connects again to a room loaded from the store",
 		"room", room, "deletes", deletes)

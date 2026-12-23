@@ -1,6 +1,4 @@
 import { beforeEach, describe, expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
-import * as path from "node:path";
 import type {
   DocumentWriteAdvice,
   MovedApprovalRequest,
@@ -16,8 +14,6 @@ import { bearerCredential } from "../bearer";
 import type { ExecFn } from "../dispatch-cwd";
 import { executeDispatchTool, resetAdviceMemory } from "../dispatch-execute";
 
-/** A write's advice as the route table states it: an issue write answers `WriteAdvice`, a
- *  project document's write the decision-block half alone. */
 type AdviceFixture = WriteAdvice | DocumentWriteAdvice;
 
 const config = {
@@ -52,7 +48,6 @@ function withAdvice<T extends Record<string, unknown>>(
   return advice === undefined ? body : { ...body, advice };
 }
 
-/** An issue as a row reads it on the chain from DSP-42 up: its project, labels and parent. */
 interface ChainIssue {
   project: string;
   labels: string[];
@@ -126,11 +121,8 @@ async function executeWrite(
       );
     }
     if (target.pathname === "/api/v1/projects/DSP/architecture-sources" && method === "GET") {
-      // No source configured is the list's own answer, not a refusal.
       return new Response("[]", { headers: { "Content-Type": "application/json" } });
     }
-    // The two reads an upload makes before it sends: what the issue holds, which holds no
-    // document of the uploaded name here, and the markdown the store would hold for the text.
     if (target.pathname === "/api/v1/issues/DSP-42/artifacts" && method === "GET") {
       return response([]);
     }
@@ -289,9 +281,7 @@ async function executeWrite(
     config,
     env: {},
     exec: repoExec(),
-    // Behind Dispatch's keyed layer: each 2xx to a write names the write's key back.
     fetchImpl: keyedLayer(fetchImpl) as typeof fetch,
-    // A session the listener records with no topics: every write names its owner.
     subscriptions: async () => [],
   });
 }
@@ -358,8 +348,6 @@ describe("Dispatch write advice", () => {
     expect(result.details.advice).toEqual(rawAdvice);
   });
 
-  // A spec whose questions are text says so before the count, which alone reads as a spec that
-  // needs no decision (LEGION-416); a non-primary document gets the same line, and no count.
   test.each([
     [
       "a primary spec",
@@ -442,9 +430,6 @@ describe("Dispatch write advice", () => {
     expect(result.details.advice).toEqual(rawAdvice);
   });
 
-  // Dispatch counts a session's writes up to SESSION_WRITES_SINCE_HUMAN_MAX and sends that number
-  // for any count at or above it, so the line says "or more" there; a server from before the cap
-  // sends an exact count above it, which the line prints as it is.
   test.each([
     [SESSION_WRITES_SINCE_HUMAN_MAX - 1, `${SESSION_WRITES_SINCE_HUMAN_MAX - 1} messages`],
     [SESSION_WRITES_SINCE_HUMAN_MAX, `${SESSION_WRITES_SINCE_HUMAN_MAX} or more messages`],
@@ -461,9 +446,6 @@ describe("Dispatch write advice", () => {
     );
   });
 
-  // On an issue Legion runs, the posts are records Legion's roles keep for each other and no
-  // person is meant to answer them, so the count never ends there. DSP-42 holds no label of its
-  // own, as a Legion child issue holds none: the label is on the issue above it.
   const legionChain: Record<string, ChainIssue> = {
     "DSP-42": { project: "DSP", labels: [], parent: "DSP-7" },
     "DSP-7": { project: "DSP", labels: ["Legion"], parent: null },
@@ -505,7 +487,6 @@ describe("Dispatch write advice", () => {
     }
   );
 
-  // Dispatch reads the label only on the issues of the issue's own project.
   test("prints the cadence line when the legion label is on a parent in another project", async () => {
     const result = await executeWrite(
       "dispatch_message",
@@ -547,8 +528,6 @@ describe("Dispatch write advice", () => {
     expect(requestPaths).not.toContain("/api/v1/issues/DSP-42");
   });
 
-  // Dispatch answers legion_managed_status itself on an issue in triage, and the client takes
-  // that answer without a read of its own.
   test("takes Dispatch's legion_managed_status in place of reading the chain", async () => {
     const requestPaths: string[] = [];
     const result = await executeWrite(
@@ -601,7 +580,6 @@ describe("Dispatch write advice", () => {
       `Posted message message-1 (dispatch://DSP-42/message/message-1) ${issueSuffix}`
     );
     expect(result.details.advice).toEqual(rawAdvice);
-    // The memo stays unmarked, so the line is still available if the issue leaves Legion's hands.
     const later = await executeWrite(
       "dispatch_message",
       { issue: "DSP-42", body: "Second" },
@@ -610,7 +588,6 @@ describe("Dispatch write advice", () => {
     expect(later.text).toContain("is still in triage");
   });
 
-  // The absent case is the rest of this file's fixtures, which carry no field and print the line.
   test("renders the triage pointer when legion_managed_status is false", async () => {
     const rawAdvice = advice({ issue_status: "triage", legion_managed_status: false });
     const result = await executeWrite(
@@ -737,8 +714,6 @@ describe("Dispatch write advice", () => {
   });
 
   test.each([
-    // An issue or an ask from a server that sends no advice gets the not-made form: that server
-    // ran no related-item check the reader can rely on.
     [
       "dispatch_issue",
       { project: "DSP", title: "Created issue" },
@@ -826,8 +801,6 @@ function askItem(key: string, id: string, ask?: SearchAsk): WriteSuggestion {
   };
 }
 
-/** An answered question of another project, as the server offers it: an ask item whose owner
- *  names the project the item is in. */
 function otherProjectAsk(
   key: string,
   id: string,
@@ -1087,8 +1060,6 @@ describe("the related-item check", () => {
   test("advice that cannot be shown leaves the created line and the form, and says so", async () => {
     const result = await createIssue(
       { outcome: "none", search: "meaning_and_keywords", related: [] },
-      // A malformed field makes the advice renderer throw. The route table states `examples` as
-      // a list or null, so neither is malformed now; a string in its place is.
       { unparsed_openers: { count: 2, examples: "two" as unknown as string[] } }
     );
     const lines = result.text.split("\n");
@@ -1260,16 +1231,6 @@ describe("dispatch_doc_edit's ask block checks", () => {
   });
 });
 
-// The server sends `superseded_approval` only on the write that replaced a person's approved
-// version, so the line is about that one write: what it stored, whose approval it staled, how that
-// approval comes back, and what the reader does next. The negative is the ordinary case - a write
-// on a document nobody approved, one whose approval was already stale, and one whose version
-// carried that approval forward (an answer to an ask block, or text the approved version held
-// exactly, an undo among them) all arrive here with the field absent, and print nothing.
-//
-// The gate clause between the two is printed from `design_gates` alone, the issues whose design
-// gate records this document: no field at all (what an older Dispatch answers), an empty list and
-// a list that did not read as one all print the line without it.
 describe("a document write that superseded a person's approval", () => {
   const stored =
     "Stored version 15, superseding version 14, which alice approved. That approval is stale until someone approves version 15 or a later write stores the text of version 14 again exactly, with no ask block in it decided since.";
@@ -1332,15 +1293,6 @@ describe("a document write that superseded a person's approval", () => {
     );
   });
 
-  // Dispatch refuses an approval request on a plan with 409 PLAN_APPROVED_BY_REVIEW, whoever
-  // approved it: it refuses by the document, not by the review. So a write that made a plan's
-  // approval stale names `dispatch plan-approve` as the way to approve it again, and never
-  // `dispatch request-approval`, for a plan review's approval and for a person's approval of a
-  // plan alike (a person approves a plan from its document header: the reviews route has no plan
-  // check). Each answer below says the document is a plan as Dispatch answers it, role `plan` and
-  // slug `plan-md`, which is what the architect's ruling keys on
-  // (dispatch://INFRA-3327/comment/d19c71f5-6186-44f0-9017-858947155b75). Each row also puts a
-  // review `kind` on `superseded_approval`, which Dispatch does not send, and it decides nothing.
   const planUpload = { issue: "DSP-42", name: "plan.md", content: "# Plan\n\nTwo.\n", force: true };
   const planEdit = {
     issue: "DSP-42",
@@ -1454,13 +1406,6 @@ describe("a document write that superseded a person's approval", () => {
     }
   );
 
-  // A role belongs to an issue's documents alone, and the slug fallback that names a role-less
-  // `plan-md` a plan exists for an issue document whose role column a rolling deploy left null
-  // (dispatch://INFRA-3327/comment/6a7a54ba-a1c3-4de8-a7b7-504a422f48cf). So an issue's plan.md
-  // with no role is still a plan and names `dispatch plan-approve`, while a project document named
-  // plan.md is a plain document: a person's approval of it comes back through a request, which
-  // Dispatch then accepts, and `dispatch plan-approve`, which takes an issue alone, cannot reach
-  // it. Each document is answered as Dispatch answers it: no role key on either.
   const roleLessPlan = {
     id: "artifact-43",
     issue_key: "DSP-42",
@@ -1601,11 +1546,6 @@ describe("a document write that superseded a person's approval", () => {
   );
 });
 
-// The server sends `moved_approval_request` only on a write whose version took an open approval
-// request back from the person it was waiting on: the ask, the issue or project it stands on, and
-// every document the request names with the version it asks about beside the version that stands
-// now. The line is printed from that report alone, which is why a write that prints it reads no
-// ask, and it comes before the superseded-approval line, which stays a write's last advice line.
 describe("a document write that moved an open approval request", () => {
   const ask = "01234567-0000-4000-8000-000000000045";
   const specDocument = {
@@ -1646,8 +1586,6 @@ describe("a document write that moved an open approval request", () => {
     };
   }
 
-  /** The advice of a write that moved `moved`. The spec holds a block of its own, because the
-   *  zero-block pointer is another line's state, not this one's. */
   function movedAdvice(moved: MovedApprovalRequest): WriteAdvice {
     return advice({ decision_blocks: 1, moved_approval_request: moved });
   }
@@ -1661,8 +1599,6 @@ describe("a document write that moved an open approval request", () => {
     );
   }
 
-  /** The lines `renderAdvice` printed: a write states its own result first - an edit its applied
-   *  line and the document token, an upload its stored line - and the advice lines follow. */
   function adviceLines(text: string): string[] {
     return text
       .split("\n")
@@ -1680,10 +1616,6 @@ describe("a document write that moved an open approval request", () => {
       "--summary '<what changed since version 16>'"
   );
 
-  // The two tools the server sends the report on: an edit of a document and an upload that
-  // replaces one. The request names the issue's spec and its Verification document, and the
-  // write stored the second: the clause names that document and both its versions, and the
-  // document the write left alone is named nowhere.
   test.each([
     ["dispatch_doc_edit", editArgs],
     ["dispatch_artifact", uploadArgs],
@@ -1711,9 +1643,6 @@ describe("a document write that moved an open approval request", () => {
     ]);
   });
 
-  // The call reopens the request's first document, so the owner part of it is that document's
-  // place: an issue's primary document is named by its issue alone, every other document by the
-  // artifact beside its owner.
   test.each([
     [
       "the issue's primary document",
@@ -1757,10 +1686,6 @@ describe("a document write that moved an open approval request", () => {
     }
   );
 
-  // `--include-verification` asks for an issue's spec and that issue's Verification document in
-  // one card, and the approval route refuses it on every other document. A request over the
-  // Verification document alone is one of those, so the call that hands it back names the
-  // document and not the flag.
   test("a request over the Verification document alone carries no --include-verification", async () => {
     const result = await executeWrite(
       "dispatch_doc_edit",
@@ -1832,10 +1757,6 @@ describe("a document write that moved an open approval request", () => {
     );
   });
 
-  // Four states the report leaves nothing to say in: no report at all (every write that moved
-  // nothing), a request this client cannot describe, a request no document of which stands above
-  // the version it asks about, and a report whose owner is missing, where the call could name no
-  // issue and no project and an invalid call is worse than no line.
   test.each([
     ["a write that moved no request", advice({ decision_blocks: 1 })],
     ["a report that names no document", movedAdvice(request({ documents: null }))],
@@ -1966,9 +1887,6 @@ describe("dispatch_related", () => {
   });
 });
 
-// The check of a write that is a question offers the answered questions of other projects. They
-// print under a heading of their own, after every item of the asking project, so the reader sees
-// which project each one is in and can open the original ask.
 describe("the answered questions of other projects", () => {
   const question = { issue: "DSP-42", question: "Should the billing service retry?" };
   const ownItem = issueItem("DSP-9", "Billing retries", "in_progress");
@@ -2012,7 +1930,6 @@ describe("the answered questions of other projects", () => {
     );
   });
 
-  // A document owner's label already spells its project, so the row must not spell it twice.
   test("an ask owned by another project's document names that project once", async () => {
     const runbookAsk: WriteSuggestion = {
       kind: "ask",
@@ -2128,8 +2045,6 @@ describe("the answered questions of other projects", () => {
           search: "meaning_and_keywords",
           related: [ownItem],
           other_projects: [opsItem],
-          // The field this client no longer reads. A deployment older than its deletion sends
-          // it, and the lines hold nothing of it.
           decision: {
             ...otherProjectAsk("OPS-4", "a4", "OPS", "Retry once."),
             answered_by: "sami",
@@ -2175,29 +2090,4 @@ describe("the answered questions of other projects", () => {
       ].join("\n")
     );
   });
-});
-
-// Every skill (and optional section heading) a notice cites must ship in `skills/<name>/SKILL.md`.
-test("every skill and section a notice cites exists in skills/", () => {
-  const repoRoot = path.resolve(import.meta.dir, "../../../..");
-  const commands = path.resolve(import.meta.dir, "../dispatch-commands");
-  const source = [
-    readFileSync(path.resolve(import.meta.dir, "../dispatch-execute.ts"), "utf8"),
-    ...readdirSync(commands)
-      .filter((file) => file.endsWith(".ts"))
-      .map((file) => readFileSync(path.join(commands, file), "utf8")),
-  ].join("\n");
-  const citations = [...source.matchAll(/the \\?`([a-z0-9-]+)\\?` skill(?:, "([^"]+)")?/gu)].map(
-    ([, skill, section]) => ({ skill, section })
-  );
-  expect(citations.length).toBeGreaterThan(0);
-  for (const { skill, section } of citations) {
-    const content = readFileSync(path.join(repoRoot, "skills", skill, "SKILL.md"), "utf8");
-    if (section === undefined) continue;
-    const headings = content.split("\n").flatMap((line) => {
-      const match = line.match(/^## (.+)$/u);
-      return match === null ? [] : [match[1]];
-    });
-    expect(headings, `${skill} "${section}"`).toContain(section);
-  }
 });

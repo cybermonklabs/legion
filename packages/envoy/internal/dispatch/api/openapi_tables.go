@@ -15,11 +15,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
 // schemaNames overrides the schema name a Go type is declared under. It exists so a Go type whose
@@ -148,6 +150,10 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(wire.PendingEntry{}):      "CredentialPendingRow",
 	reflect.TypeOf(wire.RecordSessionResp{}): "CredentialSession",
 
+	reflect.TypeOf(goingplan.Plan{}):   "GoingPlan",
+	reflect.TypeOf(goingplan.Row{}):    "GoingPlanRow",
+	reflect.TypeOf(goingplan.Holder{}): "GoingPlanHolder",
+
 	// The delivery package's views, whose `View` suffix is a Go naming of the read and no part
 	// of what a client imports, and the measures its pages carry, whose one-word names
 	// (Status, Timing, Cell, Day) belong to delivery alone.
@@ -186,6 +192,20 @@ var schemaNames = map[reflect.Type]string{
 	// members) already carry the word and take their Go names.
 	reflect.TypeOf(legion.Settings{}):  "LegionSetting",
 	reflect.TypeOf(legion.RoleClaim{}): "LegionRoleClaim",
+
+	// The telemetry store's rows a project's Delivery and Pipeline reads serve, whose one-word
+	// names belong to the telemetry package: LeadTime is the old delivery measures' already.
+	reflect.TypeOf(telemetry.CIJob{}):    "ProjectCIJob",
+	reflect.TypeOf(telemetry.CIRun{}):    "ProjectCIRun",
+	reflect.TypeOf(telemetry.LeadTime{}): "ProjectLeadTime",
+
+	// The telemetry store's rows the Legion board serves, named for the views they are rows of
+	// (events.issue_segment_figures, events.issue_stage_figures, events.stage_stats,
+	// events.issue_type_summaries).
+	reflect.TypeOf(telemetry.IssueSegment{}): "IssueSegmentFigure",
+	reflect.TypeOf(telemetry.IssueStage{}):   "IssueStageFigure",
+	reflect.TypeOf(telemetry.StageStat{}):    "StageStat",
+	reflect.TypeOf(telemetry.TypeSummary{}):  "IssueTypeSummary",
 }
 
 // rawFieldKeyOf names one field of one Go type: the struct that declares the field, by its

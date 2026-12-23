@@ -10,18 +10,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// laterKeystrokeText is what alice types over the refused keystroke's text, once the refusal has
-// been lifted.
 const laterKeystrokeText = "typed once the refusal was lifted"
 
-// storedRowsOf is how many of artifactID's stored updates insert items of client. The items are
-// read off each update without integrating it (crdt.ContentIDsFromUpdateV1), so an update whose
-// items build on items the store never took counts as well: a state vector read from an update
-// counts a client only from its clock zero (crdt.EncodeStateVectorFromUpdate), which such an
-// update's items do not start at.
 func storedRowsOf(t *testing.T, database *store.Store, artifactID string, client crdt.ClientID) int {
 	t.Helper()
 	holding := 0
@@ -37,11 +31,6 @@ func storedRowsOf(t *testing.T, database *store.Store, artifactID string, client
 	return holding
 }
 
-// requireNothingOfAliceStored fails unless no stored update of the document holds anything alice
-// typed, and then that, once the refused instance's close has run, alice's socket is ended and a
-// browser that opens the document next loads the text the store holds, which holds neither of
-// her keystrokes. That browser is a page of this build, which read the document's text after the
-// refusal was lifted and so carries the document's count of deletes (connectCurrentPage).
 func requireNothingOfAliceStored(t *testing.T, parked parkedRefusal) {
 	t.Helper()
 	artifactID := parked.artifactID
@@ -107,12 +96,10 @@ func TestARestoresWriteStoresNoKeystrokeQueuedBehindADroppedRefusal(t *testing.T
 	t.Parallel()
 	parked := parkRefusal(t, deletedDocumentRefusal)
 	service, artifactID := parked.service, parked.artifactID
-	// Long enough for the restore below to commit while alice's append waits, which the row
-	// checks once it has.
-	const hold = 3 * time.Second
-	if err := service.HoldRoomPersistence(artifactID, hold); err != nil {
+	if err := service.HoldRoomPersistenceUntilFlush(artifactID, time.Hour); err != nil {
 		t.Fatalf("hold the room's appends: %v", err)
 	}
+	testcleanup.Add(t, func() { service.hooks.releaseFlushHold(artifactID) })
 	typeOver(t, parked.alice, refusedKeystrokeText, laterKeystrokeText)
 	testwait.Until(t, "alice's keystroke to be handed to the room's persistence and held there", func() (int, bool) {
 		return 0, !service.hasPendingUpdates(artifactID) && service.hasDurableAppend(artifactID)
@@ -135,6 +122,7 @@ func TestARestoresWriteStoresNoKeystrokeQueuedBehindADroppedRefusal(t *testing.T
 	if !service.hasDurableAppend(artifactID) {
 		t.Fatalf("alice's held append finished before the restore committed, so the restore's write met no queued keystroke and nothing here is tested")
 	}
+	service.hooks.releaseFlushHold(artifactID)
 	waitForLandedAppends(t, service, artifactID)
 	if stored := storedMarkdown(t, parked.database, artifactID); !strings.Contains(stored, "Written by the restore.") {
 		t.Fatalf("the store renders %q, without the restore's own write", stored)
