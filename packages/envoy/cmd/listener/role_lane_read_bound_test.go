@@ -58,7 +58,7 @@ func TestTheRoleLaneBoundsItsClaimReadAndItsHoldersSessionReadEachOnItsOwn(t *te
 	// from the session registry's own held clock, so the holder is live however long the row takes.
 	harness.sessions.StopWatch()
 	storeSessionHeartbeat(t, harness.client, holder, held.Now())
-	if _, err := harness.registry.SetRole(holder, "test-machine", role, false); err != nil {
+	if _, _, err := harness.registry.SetRole(holder, "test-machine", role, false); err != nil {
 		t.Fatalf("claim role %s for %s: %v", role, holder, err)
 	}
 	setRegistryRoleKV(t, harness.registry, slowReadKV{KeyValue: registryRoleKV(t, harness.registry), ctx: t.Context(), clock: clk, delay: claimDelay})
