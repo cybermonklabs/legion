@@ -37,14 +37,14 @@ import { asUser } from "./users";
  * A question's menu holds Rewrite, Ask back where the question offers no options, Hand this
  * question to…, Decline to answer and Define selected words, in that order, in three groups, each
  * with its key, and Define is greyed until words of the question are selected; an approval
- * request's holds Hand this question to… and Define selected words. The card shows no
- * urgency label but on a decision block and on the two views of an issue's page whose ask body
- * keeps main's urgency word (the Dashboard tab's waiting list and the new page's thread record,
- * which draw the same split button), no Asked of label and no separate Decline button, names
- * whose turn it is only when it is not the reader's, and names who last handed the question on
- * and when. The chevron beside the asking agent's name opens the Reaches list, whose Unfollow and
- * Unsubscribe take a session off it. With the card, row or block in hand, `1`-`9`, Enter, `r`,
- * `b`, `n` and `a` act; inside the answer box they type.
+ * request's holds Hand this question to… and Define selected words. The card shows a visible
+ * urgency word on decision blocks, in the issue Dashboard and thread record, and for High asks
+ * in the Margin's Needs you section. Other cards show urgency only at the edge. The card has no
+ * Asked of label or separate Decline button, names whose turn it is only when it is not the
+ * reader's, and names who last handed the question on and when. The chevron beside the asking
+ * agent's name opens the Reaches list, whose Unfollow and Unsubscribe take a session off it.
+ * With the card, row or block in hand, `1`-`9`, Enter, `r`, `b`, `n` and `a` act; inside the
+ * answer box they type.
  *
  * The check that reads the keymap registry is the web app's unit test
  * (`web/src/features/shell/keymap.test.ts`): it reads no page.
@@ -148,12 +148,16 @@ async function menuOn(page: Page, surface: Surface): Promise<void> {
   await expectMenu(page, card, GROUPS, false);
   await clearSelection(page);
 
-  // The urgency is the card's edge alone, but a decision block keeps the header the design
-  // draws, and the issue page's two views keep the word beside the kind.
+  // The Margin fixture opens an ask in Needs you, where High has a visible cue.
   if (surface === "decision block") {
     await expect(hand.frame).toContainText("High");
   } else if (ISSUE_PAGE_SURFACES.includes(surface)) {
     await expect(card.getByText("High", { exact: true })).toHaveCount(1);
+  } else if (surface === "margin") {
+    const high = card.getByText("High", { exact: true });
+    await expect(high).toHaveCount(1);
+    await expect(high).toBeVisible();
+    await expect(card).toHaveAttribute("aria-label", "Urgency: High");
   } else {
     await expect(card.getByText("High", { exact: true })).toHaveCount(0);
     await expect(card).toHaveAttribute("aria-label", "Urgency: High");
