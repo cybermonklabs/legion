@@ -79,4 +79,72 @@ theorem cancelledDecisionHasDurableOutcome {rules : Rules} (r : Runner rules) (o
 
 #print axioms cancelledDecisionHasDurableOutcome
 
+private theorem readTransfer {s next : NativeDrain.State} {f g : TimedFleet.State}
+    {p issue address owed}
+    (step : NativeDrain.Step s f p (.transfer issue address owed) next g) :
+    p = .dispatch ∧ NativeDrain.InDrain s f issue ∧
+    ∃ stamp row due, NativeDrain.Uncommitted s issue address stamp ∧
+      (NativeDrain.world f).dispatch.issues issue = some row ∧ owed ≠ stamp.id ∧
+      (NativeDrain.world f).dispatch.obligations owed = none ∧
+      (s.transferTime f (row.key issue) stamp).permits due ∧
+      let clock := s.transferTime f (row.key issue) stamp
+      next = s.setRows issue { (s.rows issue).dispose address (.transferred clock.clock) with
+        transfers := put (s.rows issue).transfers address (some owed) } ∧
+      g = NativeDrain.writeObligation f owed ⟨row.key issue, clock.since f.now, due⟩ := by
+  cases step
+  exact ⟨rfl, by assumption, _, _, _, by assumption, by assumption, by assumption, by assumption,
+    by assumption, rfl, rfl⟩
+
+/-- An actual transfer writes the promised typed successor and preserves both
+clock fields. Installation is separate: this does not classify a proposal
+as a completed action or guess the later compare-and-set. -/
+theorem transferWritesExactDrainRecord {rules : Rules} (r : Runner rules) (n owed : Nat)
+    (key : EscalationKey) (stamp : OpaqueModeDrain.Effect) (row : Issue)
+    (label : r.event n = .drain (.transfer key.issue (NativeDrain.address stamp) owed))
+    (known : (world (r.state n)).dispatch.issues key.issue = some row)
+    (sameKey : row.key key.issue = key)
+    (sameEpoch : row.modeEpoch = ((r.state n).native.drain.ledger (timed (r.state n)) key.issue).epoch)
+    (source : ((r.state n).native.drain.rows key.issue).effects (NativeDrain.address stamp) = some stamp)
+    (old : stamp.epoch < ((r.state n).native.drain.ledger (timed (r.state n)) key.issue).epoch)
+    (untransferred : ((r.state n).native.drain.rows key.issue).transfers (NativeDrain.address stamp) = none) :
+    NativeRecoveryDrainAt r n key stamp
+      (.transferred (((r.state n).native.drain.transferTime (timed (r.state n)) key stamp).clock)) := by
+  let s := r.state n
+  let t := r.state (n+1)
+  let address := NativeDrain.address stamp
+  let clock := s.native.drain.transferTime s.fleet key stamp
+  have step := r.nativeStepAt n _ label (by intro action impossible; cases impossible)
+  obtain ⟨owner, ⟨_, oldMode, target, phase⟩, effect, issueRow, due, pending, found, distinct, fresh,
+    permitted, native, payload⟩ := readTransfer step.drainEffect
+  have exactEffect : stamp = effect := Option.some.inj (source.symm.trans pending.1.1)
+  have exactRow : row = issueRow := Option.some.inj (known.symm.trans found)
+  subst effect
+  subst issueRow
+  rw [sameKey] at permitted native payload
+  have pointer : (t.native.drain.rows key.issue).transfers address = some owed := by
+    rw [native]
+    simp [address, NativeDrain.State.setRows, put]
+  have afterEpoch : (t.native.drain.ledger t.fleet key.issue).epoch =
+      (s.native.drain.ledger s.fleet key.issue).epoch := by
+    rw [native, payload]
+    rfl
+  have afterPhase : (t.native.drain.ledger t.fleet key.issue).phase =
+      (s.native.drain.ledger s.fleet key.issue).phase := by
+    rw [native, payload]
+    rfl
+  have saved : (t.native.drain.rows key.issue).effects address = some stamp := by
+    rw [native]
+    simpa [address, NativeDrain.State.setRows, NativeDrain.Rows.dispose, put] using source
+  have result : (t.native.drain.rows key.issue).dispositions address = some (.transferred clock.clock) := by
+    rw [native]
+    simp [address, clock, NativeDrain.State.setRows, NativeDrain.Rows.dispose, put]
+  refine ⟨⟨owner, owed, label, pointer⟩, row, oldMode, target, known, sameKey, sameEpoch, phase, old,
+    source, pending.1.2.2.1, afterEpoch, afterPhase, saved, result, pending.2, rfl,
+    owed, ⟨key, clock.since s.fleet.now, due⟩, distinct, untransferred, pointer, fresh, ?_, rfl, rfl, permitted⟩
+  change (NativeDrain.world t.fleet).dispatch.obligations owed = _
+  rw [payload]
+  simp [NativeDrain.writeObligation, NativeDrain.world, clock, put]
+
+#print axioms transferWritesExactDrainRecord
+
 end Engine.V7.Contracts.Proofs.R9ARecovery

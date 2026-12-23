@@ -38,12 +38,14 @@ private theorem fleetAuthor {s t : Fleet.State} {p event} (step : Fleet.Step s p
   cases step <;> try exact old
   case engine => exact engineAuthor (by assumption) old
   case admission =>
-    cases ‹Admission.Step _ _ _ _› <;> first | exact old | exact coreAuthor (by assumption) old | contradiction
+    cases ‹Admission.Step _ _ _ _› <;> try exact old
     case answer =>
       simp only [Fleet.State.applyAdmission, Admission.State.answer]
       split <;> try exact old
       split <;> try exact old
       split <;> exact old
+    case worldEvent => exact coreAuthor (by assumption) old
+    case external => contradiction
   case work =>
     cases ‹WorkStep _ _ _ _› <;> first
     | exact old
