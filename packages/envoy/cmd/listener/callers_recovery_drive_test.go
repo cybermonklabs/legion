@@ -717,7 +717,7 @@ func TestASessionEntryWriteTheDropLostIsAnsweredAndEachCallerThatActsAgainRecove
 		cutMainConnection(t, hold, client)
 		requireEdgeRefusal(t, testwait.Receive(t, "the heartbeat's answer while the hold refuses every reconnect", answers),
 			http.StatusServiceUnavailable, edgeRepositoriesUnknown, "the heartbeat during the repository outage whose renewal the drop lost")
-		if !slices.ContainsFunc(edgeSessionLogLines(rig.harness.logs.String(), "WARN", "edge listener could not renew the session's entry through the repository outage", sessionID), func(line map[string]any) bool {
+		if !slices.ContainsFunc(edgeSessionLogLines(rig.harness.logs.String(), "WARN", "listener could not renew the session's entry through the outage of a read its registration needs", sessionID), func(line map[string]any) bool {
 			text, _ := line["error"].(string)
 			return strings.HasPrefix(text, "write session "+sessionID+" to renew it") && strings.Contains(text, bus.ErrRequestLostWithConnection.Error())
 		}) {
