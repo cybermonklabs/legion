@@ -149,6 +149,7 @@ func TestReadyzNamesTheDatabaseWhileItIsUnreachableAndRecovers(t *testing.T) {
 }
 
 func TestReadyzNamesAMiddleMigrationBelowTheHighest(t *testing.T) {
+	t.Fatal("tester control: planted failure")
 	t.Parallel()
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
