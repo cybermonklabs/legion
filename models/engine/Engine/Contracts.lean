@@ -91,6 +91,14 @@ inductive SenderStep (s : RuleRunner.State) : SenderState → Part → SenderAct
         expired := put before.expired req none,
         retryCount := fun id => if id = req then before.retryCount id + 1 else before.retryCount id }
 
+def ComposedStep (rules : Rules) (before : RuleRunner.State) (sender : SenderState)
+    (owner : Part) (event : RuleRunner.Event) (senderEvent : Option SenderAction)
+    (after : RuleRunner.State) (senderAfter : SenderState) : Prop :=
+  match senderEvent with
+  | none => RuleRunner.Step rules before owner event after ∧ senderAfter = sender
+  | some action => event = .fleet (.base .clock) ∧ after = before ∧
+      SenderStep before sender owner action senderAfter
+
 /-- Run the same composed step before and after the selected fault. -/
 structure Runner (rules : Rules) where
   state : Nat → RuleRunner.State
@@ -99,11 +107,8 @@ structure Runner (rules : Rules) where
   sender : Nat → SenderState
   senderEvent : Nat → Option SenderAction
   originalUntil : Nat := 0
-  valid : ∀ n, match senderEvent n with
-    | none => RuleRunner.Step (if n < originalUntil then Original else rules)
-        (state n) (owner n) (event n) (state (n + 1)) ∧ sender (n + 1) = sender n
-    | some action => event n = .fleet (.base .clock) ∧ state (n + 1) = state n ∧
-        SenderStep (state n) (sender n) (owner n) action (sender (n + 1))
+  valid : ∀ n, ComposedStep (if n < originalUntil then Original else rules) (state n) (sender n)
+    (owner n) (event n) (senderEvent n) (state (n + 1)) (sender (n + 1))
 
 def Runner.policy {rules : Rules} (r : Runner rules) (n : Nat) : Rules :=
   if n < r.originalUntil then Original else rules
@@ -941,12 +946,15 @@ def RouteNotice {rules : Rules} (r : Runner rules) : Prop :=
   ∀ n k recipient target, NoticeAt r n k recipient target →
     recipient = .agent ∧ target = some k.parent.issue ∧ k.current (world (r.state n))
 
+def Runner.stepWithMerge {rules : Rules} (r : Runner rules) (n : Nat) (other : OpaqueMerge.State) : Prop :=
+  ComposedStep (r.policy n) { r.state n with merge := other } (r.sender n)
+    (r.owner n) (r.event n) (r.senderEvent n) { r.state (n + 1) with merge := other } (r.sender (n + 1))
+
 -- Compare the full successors on the same runner, including gap, request and
 -- mode paths. An external Git observation can vary; Dispatch input cannot.
 def NoGitRead {rules : Rules} (r : Runner rules) : Prop :=
   ∀ n, r.owner n = .daemon → (∀ e, r.event n ≠ .merge e) →
-    ∀ other, RuleRunner.Step rules { r.state n with merge := other } .daemon (r.event n)
-      { r.state (n + 1) with merge := other }
+    ∀ other, r.stepWithMerge n other
 
 def ParentStop {rules : Rules} (r : Runner rules) : Prop :=
   ∀ n p a stopped, (world (r.state n)).dispatch.issues p = some a →
@@ -2092,12 +2100,8 @@ def r12_24_readsGit : Prop :=
   ExactControl { readsGitBeforeSend := true } (fun r _ => NoGitRead r) false
     (fun r _ n (w : SessionId × StartClock × OpaqueMerge.State) =>
       PendingStart (r.state n) w.1 w.2.1 ∧ (r.state n).merge.base.revision ≠ w.2.2.base.revision)
-    (fun r _ n w => StartSent r n w.1 w.2.1.key ∧
-      RuleRunner.Step Original { r.state n with merge := w.2.2 } .daemon (r.event n)
-        { r.state (n + 1) with merge := w.2.2 })
-    (fun r _ n w => StartSent r n w.1 w.2.1.key ∧
-      ¬ RuleRunner.Step { readsGitBeforeSend := true } { r.state n with merge := w.2.2 } .daemon (r.event n)
-        { r.state (n + 1) with merge := w.2.2 })
+    (fun r _ n w => StartSent r n w.1 w.2.1.key ∧ r.stepWithMerge n w.2.2)
+    (fun r _ n w => StartSent r n w.1 w.2.1.key ∧ ¬ r.stepWithMerge n w.2.2)
 
 structure CascadeProbe where
   stop : StopReceipt
