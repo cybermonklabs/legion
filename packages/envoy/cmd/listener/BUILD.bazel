@@ -62,6 +62,7 @@ go_library(
         "edge_frames.go",
         "edge_nats.go",
         "edge_repositories.go",
+        "event_log_hooks_control.go",
         "followed_wake.go",
         "gap_notice.go",
         "issuer_health.go",
