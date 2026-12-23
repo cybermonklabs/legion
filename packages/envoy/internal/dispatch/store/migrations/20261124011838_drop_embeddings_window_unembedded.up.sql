@@ -22,15 +22,18 @@
 -- in internal/pgmigrate/doc.go and 20261120222733_drop_block_refs_to.up.sql.
 -- A stopped caller can leave a statement running at PostgreSQL; the drop waits while such a
 -- conflicting holder remains.
--- The bound's cost is the one 20261120222733 names: under Recreate nothing serves while the drop
--- waits, and where two builds serve at once its queued lock holds off the earlier build's reads
+-- The bound's cost is the one 20261120222733 names: under Recreate with DISPATCH_MIGRATE_STEP off
+-- nothing serves while the drop waits, and where earlier pods still serve (beside the new build,
+-- or before the rollout when the migrate Job runs the drop) its queued lock holds off their reads
 -- and writes of embeddings for as long as it waits.
 --
 -- This is one of the four migrations that replace both coverage window indexes: both replacements
 -- are built before the old indexes are dropped in the same release.
--- Building or dropping an index refuses and rewrites no row.
+-- Neither replacement is unique, so building them refuses no row, and neither the builds nor the
+-- drops rewrite one.
 -- replaces: 20261124011838_drop_embeddings_window_unembedded.up.sql sha256:bb91055fd7931c3186cd8b4134f191742844648a36108d962f04d693c8fcc5fd
 -- replaces: 20261124011838_drop_embeddings_window_unembedded.up.sql sha256:29cd725a8e7618352c3ce6ed68be1e123b75d63424865911c7a814ba258280fd
+-- replaces: 20261124011838_drop_embeddings_window_unembedded.up.sql sha256:865a6d3cb03e950f390b8b836f49b1bb0df33e5162bbfb865036cb8bbef42e82
 --
 -- `coverageRead` in `internal/dispatch/embedqueue` defined the coverage read paths.
 set local lock_timeout = '120s';
