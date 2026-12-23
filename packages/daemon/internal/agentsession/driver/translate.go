@@ -46,7 +46,7 @@ func (s *session) translateBase(ev event.Event) (core.Event, error) {
 			return nil, err
 		}
 		if b.Reason == event.ReasonNothingToCompact {
-			// The core skipped it itself (CompactSkipped): it owes nothing.
+			// The driver records this skip live or after replay. It does not stop the turn.
 			return nil, nil
 		}
 		return core.CompactFailed{}, nil

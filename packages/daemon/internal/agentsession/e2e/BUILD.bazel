@@ -545,10 +545,26 @@ go_control_test(
 
 # keep
 go_control_test(
+    name = "control_e2e_recovery_skips_invalidated_compaction",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/recovery-skips-invalidated-compaction.patch",
+)
+
+# keep
+go_control_test(
     name = "control_e2e_pinned_setup_hides_mcp",
     driver = "controls.sh",
     library = "//packages/daemon/internal/agentsession/driver",
     patch = "controls/pinned-setup-hides-mcp.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_unreadable_definition_offers_bundle_mcp",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/unreadable-definition-offers-bundle-mcp.patch",
 )
 
 # keep

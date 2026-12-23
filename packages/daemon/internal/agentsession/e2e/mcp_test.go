@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/mcpclient/testserver"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -645,16 +646,7 @@ func TestDefinitionRecoveryPreservesRequestedCompaction(t *testing.T) {
 		if recorded.Epoch <= original.Epoch || recorded.CheckpointSeq <= original.CheckpointSeq || recorded.DefinitionDigest != wantDigest {
 			t.Fatalf("the repaired definition did not commit before the held compaction: %+v", recorded)
 		}
-		r.kill9(r.driverRole())
-		db, err := pgxConnect(r.ctx, r.dsn)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer db.Close(context.WithoutCancel(r.ctx))
-		var killed bool
-		if err := db.QueryRow(r.ctx, `select pg_terminate_backend($1, 10000)`, pid).Scan(&killed); err != nil || !killed {
-			t.Fatalf("could not abort the held compaction commit: terminated=%v, err=%v", killed, err)
-		}
+		r.abortAuditCommit(pid)
 		if h := r.auditHead(sid); h.CheckpointSeq != recorded.CheckpointSeq {
 			t.Fatalf("the compaction had already committed in the killed lease: %+v", h)
 		}
@@ -665,9 +657,15 @@ func TestDefinitionRecoveryPreservesRequestedCompaction(t *testing.T) {
 			t.Fatalf("the restarted driver did not answer: %+v", end)
 		}
 		testwait.Eventually(t, "the restarted lease to release", func() bool { return r.auditHead(sid).LeaseOwner == "" })
-		compacted := slices.ContainsFunc(ofKind(r.events(sid), event.KindCheckpoint), func(e event.Event) bool {
+		evs := r.events(sid)
+		compacted := slices.ContainsFunc(ofKind(evs, event.KindCheckpoint), func(e event.Event) bool {
 			return e.Seq > recorded.CheckpointSeq && e.Epoch > recorded.Epoch && decode[event.Checkpoint](t, e).Method == event.MethodShake
 		})
+		for _, ev := range ofKind(evs, event.KindCompactionFailed) {
+			if ev.Epoch > recorded.Epoch && decode[event.CompactionFailed](t, ev).Reason == event.ReasonNothingToCompact {
+				t.Errorf("opening checkpoint made recovery skip the requested compaction in %s", t.Name())
+			}
+		}
 		if !recorded.CompactPending || !compacted {
 			t.Fatalf("recovered setup lost a requested compaction in %s: pending=%v, compacted after restart=%v",
 				t.Name(), recorded.CompactPending, compacted)
@@ -821,6 +819,107 @@ Use the configured MCP tool.
 		}
 		if after := r.auditHead(sid); after.Epoch <= before.Epoch || after.CheckpointSeq != before.CheckpointSeq || after.DefinitionDigest != digest {
 			t.Fatalf("recovery changed the pinned definition or opened another window: %+v", after)
+		}
+	})
+}
+
+func TestUnreadableDefinitionDoesNotOfferBundleMCP(t *testing.T) {
+	forEachMode(t, func(t *testing.T, m mode) {
+		r := newRig(t, m)
+		r.noAutoCompaction = true
+		http := httptest.NewServer(testserver.New(nil, testserver.Echo).Handler())
+		t.Cleanup(http.Close)
+		bundle := filepath.Join(r.dir, "bundle")
+		if err := os.MkdirAll(filepath.Join(bundle, ".claude-plugin"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		r.file("bundle/.claude-plugin/plugin.json", fmt.Sprintf(
+			`{"name":"deployment","mcpServers":{"deployment":{"type":"http","url":%q}}}`, http.URL))
+		r.hookConfig(hookGroups{}, fmt.Sprintf("    bundles: [%q]\n", bundle))
+		path := r.file("agents/worker.md", "---\nmodel: mock/mock-model\nbundles: []\ntools: [read]\n---\nUse only the read tool.\n")
+		r.startAll()
+		c := r.dial()
+		sid := r.session(c)
+		if end := c.prompt(sid, "e2e-definition-source", "").wait(t, 15*time.Second); end.Code != "done" {
+			t.Fatalf("the original definition did not answer: %+v", end)
+		}
+		testwait.Eventually(t, "the original lease to release", func() bool { return r.auditHead(sid).LeaseOwner == "" })
+		before := r.auditHead(sid)
+		if before.DefinitionDigest == "" || before.DefinitionOrigin != path || before.Spec.AgentDigest != "" {
+			t.Fatalf("need a recorded deployment definition: %+v", before)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		db, err := pgxConnect(r.ctx, r.dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cleanup := context.WithoutCancel(r.ctx)
+		defer db.Close(cleanup)
+		tx, err := db.Begin(r.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(cleanup)
+		if _, err := tx.Exec(r.ctx, `lock table agent_definitions in access exclusive mode`); err != nil {
+			t.Fatal(err)
+		}
+		if tag, err := tx.Exec(r.ctx, `update agent_definitions set body = $2 where digest = $1`,
+			before.DefinitionDigest, []byte("not a definition")); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("corrupt the stored definition in the test database: %v, %v", tag, err)
+		}
+		// The gateway estimates prompt size by reading the same definition table.
+		// Append the wake directly so only the driver waits on the definition lock.
+		wake := auditEvent(t, event.KindInput, event.Input{
+			DeliveryID: "audit-unreadable-definition", Source: event.SourceACP, Wake: true,
+			Items: []event.Item{event.Text(event.RoleUser, "e2e-definition-source")},
+		})
+		if _, _, err := r.log.AppendInput(r.ctx, sid, event.Person("e2e-owner@example.com"), wake, sessionlog.AppendOpts{}); err != nil {
+			t.Fatal(err)
+		}
+		// The driver has loaded the snapshot but cannot yet read the definition.
+		// Both events must land after that snapshot so workspace_set is fed live.
+		testwait.WithinPolling(t, 10*time.Second, 20*time.Millisecond, "the driver to load the blocked definition", func() bool {
+			var waiting bool
+			if err := tx.QueryRow(r.ctx, `select exists (
+				select 1 from pg_locks where relation = 'agent_definitions'::regclass
+				and not granted and $1 = any(pg_blocking_pids(pid))
+			)`, int32(db.PgConn().PID())).Scan(&waiting); err != nil {
+				t.Fatal(err)
+			}
+			return waiting
+		})
+		actorCall[json.RawMessage](t, c, legionacp.MethodWorkspace, legionacp.WorkspaceParams{
+			SessionID: sid.String(), Reason: legionacp.WorkspaceRelease,
+		})
+		actorCall[json.RawMessage](t, c, legionacp.MethodCompact, legionacp.CompactParams{SessionID: sid.String(), Method: "shake"})
+		if err := tx.Commit(r.ctx); err != nil {
+			t.Fatal(err)
+		}
+		move := r.waitEvent(sid, "the live workspace release", event.KindWorkspaceSet, nil)
+		checkpoint := r.waitEvent(sid, "the compaction with an unreadable definition", event.KindCheckpoint, func(ev event.Event) bool {
+			return ev.Seq > move.Seq && decode[event.Checkpoint](t, ev).Method == event.MethodShake
+		})
+		failed := r.waitEvent(sid, "the unreadable definition fault", event.KindModelReply, func(ev event.Event) bool {
+			return ev.Epoch == checkpoint.Epoch && decode[event.ModelReply](t, ev).Fault != nil
+		})
+		if fault := decode[event.ModelReply](t, failed).Fault; !strings.Contains(fault.Detail, "no front matter") {
+			t.Fatalf("setup did not reject the stored bytes: %+v", fault)
+		}
+		cp := decode[event.Checkpoint](t, checkpoint)
+		if cp.WindowHead == nil || cp.Definition != nil || r.auditHead(sid).DefinitionDigest != before.DefinitionDigest {
+			t.Fatalf("the compaction did not keep the recorded definition: %+v", cp)
+		}
+		var mcpTools []string
+		for _, tool := range cp.WindowHead.Tools {
+			if tool.MCP != nil {
+				mcpTools = append(mcpTools, tool.Name)
+			}
+		}
+		if len(mcpTools) != 0 || len(cp.WindowHead.MCPServers) != 0 {
+			t.Fatalf("unreadable definition offered deployment MCP in %s: tools=%v, servers=%d",
+				t.Name(), mcpTools, len(cp.WindowHead.MCPServers))
 		}
 	})
 }

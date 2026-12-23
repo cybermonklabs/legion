@@ -734,6 +734,78 @@ func TestReplayAnswersSkippedInitialCompaction(t *testing.T) {
 	})
 }
 
+func TestRecoveryRetriesCompactionWithUnansweredInput(t *testing.T) {
+	forEachMode(t, func(t *testing.T, m mode) {
+		r := newRig(t, m)
+		r.noAutoCompaction = true
+		r.startAll()
+		c := r.dial()
+		sid := r.session(c)
+		epoch, err := r.log.Acquire(r.ctx, sid, "audit-before-unanswered-input")
+		if err != nil {
+			t.Fatal(err)
+		}
+		wait, release := r.holdAuditCommit(sid, event.KindCheckpoint, "method", string(event.MethodShake))
+		c.submit(t, sid, "e2e-definition-source", "")
+		actorCall[json.RawMessage](t, c, legionacp.MethodCompact, legionacp.CompactParams{SessionID: sid.String(), Method: "shake"})
+		if err := r.log.Release(r.ctx, sid, epoch); err != nil {
+			t.Fatal(err)
+		}
+		pid := wait()
+		// Replay chose a boundary covering the input before the turn started. The turn
+		// start committed, but the model has not answered when the compaction is killed.
+		evs := r.events(sid)
+		inputs, requests, starts := ofKind(evs, event.KindInput), ofKind(evs, event.KindCompactRequested), ofKind(evs, event.KindTurnStarted)
+		before := r.auditHead(sid)
+		if len(inputs) != 1 || len(requests) != 1 || len(starts) != 1 || len(ofKind(evs, event.KindModelReply)) != 0 ||
+			inputs[0].Seq >= requests[0].Seq || requests[0].Seq >= starts[0].Seq ||
+			!before.CompactPending || before.CheckpointSeq == 0 || before.Epoch != starts[0].Epoch {
+			t.Fatalf("the held compaction must follow the start of an unanswered first turn: head=%+v, events=%+v", before, evs)
+		}
+		r.abortAuditCommit(pid)
+		if after := r.auditHead(sid); !after.CompactPending || after.CheckpointSeq != before.CheckpointSeq {
+			t.Fatalf("the killed lease settled the held compaction: %+v", after)
+		}
+		release()
+		r.start(r.driverRole())
+		if end := r.waitTurnEnd(sid, 1); end.Code != event.CodeDone {
+			t.Fatalf("the restarted driver did not answer the input: %+v", end)
+		}
+		turn := r.waitEvent(sid, "the recovered turn end", event.KindTurnEnded, nil)
+		outcome := testwait.Until(t, "the pending compaction outcome", func() (event.Event, bool) {
+			for _, ev := range r.events(sid) {
+				if ev.Seq > before.CheckpointSeq && (ev.Kind == event.KindCheckpoint || ev.Kind == event.KindCompactionFailed) {
+					return ev, true
+				}
+			}
+			return event.Event{}, false
+		})
+		if outcome.Kind == event.KindCompactionFailed {
+			t.Fatalf("recovery skipped an invalidated compaction in %s: %s", t.Name(), decode[event.CompactionFailed](t, outcome).Reason)
+		}
+		cp := decode[event.Checkpoint](t, outcome)
+		if outcome.Seq <= turn.Seq || outcome.Epoch <= before.Epoch ||
+			cp.Method != event.MethodShake || cp.CoversToSeq < inputs[0].Seq || r.auditHead(sid).CompactPending {
+			t.Fatalf("recovery did not compact the answered input: turn=%+v, checkpoint=%+v, body=%+v", turn, outcome, cp)
+		}
+	})
+}
+
+func (r *rig) abortAuditCommit(pid int32) {
+	t := r.t
+	t.Helper()
+	r.kill9(r.driverRole())
+	db, err := pgxConnect(r.ctx, r.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close(context.WithoutCancel(r.ctx))
+	var killed bool
+	if err := db.QueryRow(r.ctx, `select pg_terminate_backend($1, 10000)`, pid).Scan(&killed); err != nil || !killed {
+		t.Fatalf("could not abort the held compaction commit: terminated=%v, err=%v", killed, err)
+	}
+}
+
 func (r *rig) holdAuditEvent(sid uuid.UUID, kind event.Kind, step string) (wait, release func()) {
 	waitPID, release := r.holdAuditCommit(sid, kind, "step", step)
 	return func() { waitPID() }, release

@@ -32,10 +32,11 @@
 // one is a new session: it then feeds Opened with the session's parent from the head row), feeds
 // every event after the checkpoint's covers_to_seq and discards their effects, since each was
 // carried out by an earlier holder or is still owed. The driver feeds compact_requested as
-// ContextFull{Method} and compaction_failed as CompactFailed unless its reason is nothing_to_compact.
-// It does not feed that skip record or an open-method checkpoint: opening a request window does
-// not complete a compaction. Nor does it replay events with no log record: LeaseLost, LimitReached,
-// and ContextFull from a full window. A limit and a failed compaction
+// ContextFull{Method} and feeds compaction_failed as CompactFailed unless its reason is
+// nothing_to_compact. A skip, including one the driver records after replay, does not change
+// core state. Neither does an open-method checkpoint: opening a request window does not complete a
+// compaction. The driver does not replay events with no log record: LeaseLost, LimitReached, or
+// ContextFull from a full window. A limit and a failed compaction
 // each write cancel_applied with their code, and a cancel_applied or turn_ended of the current turn
 // is followed whatever the turn's phase and whether a cancel stands, so a replay stops and ends
 // such a turn as its holder did. It then reconciles the unfinished calls with
@@ -101,10 +102,13 @@
 // holds an input without the reply that answers it; the inputs that started the turn count only
 // until the turn's first recorded reply, which held them. A call a stop aborted is not open: no
 // reply comes, and the turn's end lists the inputs it took.
-// When no such seq is above the newest checkpoint's, Step emits CompactSkipped{nothing_to_compact},
-// so every request ends in a logged outcome; while a Compact waits for its checkpoint it emits
-// nothing, as that compaction's outcome ends the request. The checkpoint's core_state is the State
-// after the event at CoversTo. CompactFailed says no method produced a checkpoint: Step drops the
+// When no such seq is above the newest checkpoint's, Step emits CompactSkipped{nothing_to_compact}.
+// On acquire, the driver records that skip if replay left the request pending and the core was
+// not compacting before or after Recovered, unless catch-up already queued the skip. If Recovered
+// invalidates a replayed boundary, the request stays pending for another lease to try. While a
+// Compact waits for its checkpoint, a new request emits nothing: that checkpoint settles it too.
+// The checkpoint's core_state is the State after the event at CoversTo.
+// CompactFailed says no method produced a checkpoint: Step drops the
 // owed Compact and stops an open turn with context_overflow (see Stopping a turn); with none open
 // it emits nothing, and the next input tries again.
 //

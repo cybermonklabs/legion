@@ -42,6 +42,7 @@ type session struct {
 	// the tools its window's head offers, and only the driver-placed ones while it has no
 	// workspace.
 	def              agentdef.Definition
+	definitionLoaded bool // The definition was read and parsed, even if later setup failed.
 	routes           []modelcall.Route
 	reqHead          reqctx.Head
 	setupErr         error
@@ -332,6 +333,7 @@ func (s *session) resume() error {
 	if err != nil {
 		return err
 	}
+	wasCompacting := s.state.Compacting
 	s.step(core.Recovered{Live: callIDs(rec.Live), Exited: callIDs(rec.Exited), Missing: callIDs(rec.Missing)})
 	if s.fed < s.hookHistory.writtenThrough {
 		if err := s.catchUp(); err != nil {
@@ -341,13 +343,13 @@ func (s *session) resume() error {
 	if err := s.openWindow(); err != nil {
 		return err
 	}
-	// Replay drops the effects of earlier events. Answer a still-pending request
-	// that Recovered found ineligible, unless catch-up already queued its answer.
-	if s.head.CompactPending && !s.state.Compacting && !slices.ContainsFunc(s.queue, func(e core.Effect) bool {
+	// Replay discards a skip's effect; settle that pending request unless catch-up queued
+	// the answer. A boundary invalidated by Recovered is not a skip and must be retried.
+	if s.head.CompactPending && !wasCompacting && !s.state.Compacting && !slices.ContainsFunc(s.queue, func(e core.Effect) bool {
 		_, skipped := e.(core.CompactSkipped)
 		return skipped
 	}) {
-		if err := s.do(core.CompactSkipped{Reason: "nothing_to_compact"}); err != nil {
+		if err := s.do(core.CompactSkipped{Reason: core.ReasonNothingToCompact}); err != nil {
 			return err
 		}
 	}
@@ -418,7 +420,7 @@ func (s *session) setup() {
 func (s *session) configureDefinition(def agentdef.Definition) {
 	var err error
 	spec := s.head.Spec
-	s.def = def
+	s.def, s.definitionLoaded = def, true
 	s.extensionErr = s.resolveExtensions()
 	s.base = s.d.tools.Allowed(def.Tools, s.bound)
 	s.reqHead = reqctx.Head{Role: def.Prompt, Rules: s.d.cfg.Rules}
@@ -476,8 +478,8 @@ func (s *session) definition() (agentdef.Definition, error) {
 	return def, nil
 }
 
-// activeDefinition restores the stored revision of a window, not whatever is on disk
-// when a new lease starts. Old checkpoints did not necessarily store the body.
+// activeDefinition restores the stored revision named by the session or its window, not the
+// current file. A legacy window without stored bytes can use only a file matching its provenance.
 func (s *session) activeDefinition() (agentdef.Definition, error) {
 	h := s.head
 	if cp := s.window.Checkpoint; h.DefinitionDigest == "" && cp != nil && cp.Definition != nil {
@@ -592,6 +594,7 @@ func (s *session) activateWindow(seq int64) {
 	}
 	if next != s {
 		s.def, s.routes, s.reqHead, s.base = next.def, next.routes, next.reqHead, next.base
+		s.definitionLoaded = next.definitionLoaded
 		s.setupErr = next.setupErr
 		s.extensionErr = s.resolveExtensions()
 	}
@@ -628,7 +631,7 @@ func (s *session) placeable(names []string) []string {
 // replacement candidate when opening a new window.
 func (s *session) newWindowHead() event.WindowHead {
 	result := reqctx.WindowHead(s.reqHead, s.d.tools.Specs(s.placeable(s.base)))
-	if s.extensionErr == nil && (s.setupErr == nil || s.head.DefinitionDigest != "") && s.d.mcp.windowHead != nil {
+	if s.extensionErr == nil && (s.setupErr == nil || (s.definitionLoaded && s.head.DefinitionDigest != "")) && s.d.mcp.windowHead != nil {
 		result = s.d.mcp.windowHead(s, result, s.def.Tools)
 	}
 	return result
