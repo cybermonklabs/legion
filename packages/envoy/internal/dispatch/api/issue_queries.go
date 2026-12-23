@@ -1916,7 +1916,17 @@ func (s *server) readIssueDetails(ctx context.Context, who model.Actor, read *is
 		read.versionCounts = make(map[string]int, len(listed))
 		applyArtifacts = queueLatestArtifactDetails(ctx, batch, listed, read.versionCounts)
 	default:
-		applyArtifacts = queueArtifactDetails(ctx, batch, listed)
+		versions := make(map[string][]model.Version, len(listed))
+		for _, artifact := range listed {
+			batch.Queue(artifactVersionsStatement, artifactIDs([]*model.Artifact{artifact})).Query(func(rows pgx.Rows) error {
+				return scanVersionsByArtifact(rows, versions)
+			})
+		}
+		approvals := queueApprovals(ctx, batch, listed, newestListedVersion)
+		applyArtifacts = func() {
+			applyVersions(listed, versions)
+			approvals()
+		}
 	}
 	applyAsks := queueAskReadDetails(ctx, batch, who, askReadPointers(read.asks))
 	if queueCount != nil {
