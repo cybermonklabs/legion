@@ -18,11 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// walksTodaysLine marks run generation of key, which has started, as a run whose row of run_retros
-// holds retro_beside_merge false (record.RunRetro.RetroBesideMerge), as migration 20261201090000
-// wrote it on every row it found: the pass of its last step moves it into retro, and the retro's
-// completion into merging. A test whose subject is that line, the retro phase and its hold among
-// them, calls it once the run's start wrote its row (markRunStarted, at the move out of admitted).
 func walksTodaysLine(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
 	t.Helper()
 	tag, err := pool.Exec(t.Context(), `update run_retros set retro_beside_merge = false where issue = $1 and generation = $2`, key, int64(generation))
@@ -31,10 +26,6 @@ func walksTodaysLine(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 	}
 }
 
-// readOnlyWalk is the walk of the task of key's run that merges (mergingScope: the one task of
-// each rig's plan here, whose line holds the merge), as the store holds it now, read in a
-// transaction that writes nothing, so a rig's walk to a phase runs no boot pass of its own (walkOf
-// runs one).
 func readOnlyWalk(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) Walk {
 	t.Helper()
 	ctx := context.Background()
@@ -54,15 +45,6 @@ func readOnlyWalk(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) 
 	return s.walk
 }
 
-// assertMergerBesideTheRetro fails unless the rows of key since mark start its merger once and
-// open the retro of run beside it, owed (assertRetroOwed: the implementer's one start of no phase
-// naming the run, the retro's step row started under its claim, the claim spared and the run's
-// record open, bound 24 hours after that start). The retro's task says the issue is not closed and
-// that the retro holds neither the merge nor the close, and the merger's task names the retro beside
-// the merge and no wait for it (waitForTheRetro). It answers the merger's start and the retro's.
-// The two rows come in the order the fact makes them: a merger's start the workflow core owes at
-// the move is written there, before the retro's, and one the engine hands the core (a sign-off's
-// move, startMove) is written at the fact's settle, after it, so no order is read.
 func assertMergerBesideTheRetro(t *testing.T, pool *pgxpool.Pool, key string, run uint64, mark int64) (merger, retro record.SuperviseRequest) {
 	t.Helper()
 	supervises := supervisesSince(t, pool, key, mark)
@@ -90,9 +72,6 @@ func assertMergerBesideTheRetro(t *testing.T, pool *pgxpool.Pool, key string, ru
 	return merger, retro
 }
 
-// waitForTheRetro is the first sentence of task that names the retro and a wait for it, or its
-// completion as something to come first, and "" where none does. A sentence that names a wait for
-// anything else, the checks the merger waits on among them, names no retro.
 func waitForTheRetro(task string) string {
 	for sentence := range strings.SplitSeq(task, ".") {
 		lower := strings.ToLower(sentence)
@@ -266,10 +245,8 @@ func TestTheRetroBesideTheMergeStartsTheLastImplementationAgentOnItsOwnClaim(t *
 func TestRetroBesideTheMerge(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// closes says that the child's close is driven while the retro is open, before its report.
-		closes bool
-		// reported says when the retro's report is taken, in the words of its refusal's message.
+		name     string
+		closes   bool
 		reported string
 	}{
 		{name: "the retro reports while the issue verifies", reported: "while the child verifies"},
@@ -312,7 +289,7 @@ func TestRetroBesideTheMerge(t *testing.T) {
 
 			if tc.closes {
 				closed := lastOutboxID(t, r.pool)
-				r.closeOnChecks(t, "LEGION-209", 3) // fails with the child in verifying, not done, where the close waits for the retro
+				r.closeOnChecks(t, "LEGION-209", 3)
 				if row, _ := runRetroOf(t, r.pool, "LEGION-209", 3); !row.open() || row.ended != nil || row.outcome != "" || row.endedBy != "" {
 					t.Fatalf("the run_retros row after the close = %+v, want the retro still open, with no end and no outcome: the retro holds no close", row)
 				}
@@ -373,7 +350,6 @@ func TestTheAgentOfAnOpenRetroCanReportDefectsBesideTheMerge(t *testing.T) {
 			}
 			switch at {
 			case phase.Held:
-				// Seed a stored failed-claim hold so the retro runs while the issue is held.
 				heldByFailure(t, r.pool, r.engine, key, claim.RoleMerger, "")
 			case phase.Verifying:
 				r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
@@ -459,7 +435,6 @@ func TestOneRetroForEachRun(t *testing.T) {
 	if starts, ends, rated := retroStepsSince(t, r.pool, key, back); len(starts) != 0 || len(ends) != 0 || len(rated) != 0 {
 		t.Fatalf("the retro's step records at the return: starts %+v, ends %+v, ratings %+v; want none: the retro runs on", starts, ends, rated)
 	}
-	// The return queues the implementation step for the implementer.
 	implStarts := phaseStartsOf(supervisesSince(t, r.pool, key, back), phase.Implementing)
 	if len(implStarts) != 1 || implStarts[0].Role != claim.RoleImplementer || implStarts[0].RetroRun != 0 {
 		t.Fatalf("implementing starts at the return = %+v, want one implementing start for the implementer with no retro run", implStarts)
@@ -593,8 +568,6 @@ func TestAHeldParentStartsTheMergerAndTheRetroTogether(t *testing.T) {
 		if held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Merging, Reason: record.HoldForChildren, Since: new(engine.now())}) {
 			t.Fatalf("%s after the approval stands in %s with hold %+v, want held from merging for its children since %s", root.Key, held.Phase, held.Hold, engine.now())
 		}
-		// The hold holds the task with its parent, for its children, at its merge's place (arrive's
-		// holdTask, which every hold of a run with plan rows writes on the task row).
 		if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskHeld || task.HoldReason != record.HoldForChildren ||
 			task.Place != (record.TaskPlace{Kind: record.PlaceMerge}) {
 			t.Fatalf("task a after the approval is %s (%q) at %+v, want held for its children at its merge", task.State, task.HoldReason, task.Place)
@@ -764,8 +737,6 @@ func TestACloseAfterAMergersReturnOwesNoSecondRetroAndACloseFromMergingKeepsItsO
 				t.Fatalf("the merger's move back was refused: %+v", result.Refusal)
 			}
 			issueStandsIn(t, r.pool, tc.key, phase.Implementing)
-			// The merger's return leaves the retro open, so the close keeps it, as a close
-			// from merging does.
 			if row, _ := runRetroOf(t, r.pool, tc.key, tc.run); !row.open() {
 				t.Fatalf("the run_retros row after the return = %+v, want it still open: a merger's move back ends no retro", row)
 			}
@@ -1024,7 +995,6 @@ func TestAMergersAskIsNotAskedAgainWhileItsParentIsHeldForItsChildren(t *testing
 func TestAPullRequestOpenedAfterTheMergeOfAParentHeldForItsChildrenKeepsTheMerge(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
-	// mergedHolds fails unless the record holds key's pull request #42 merged at merge-42.
 	mergedHolds := func(t *testing.T, pool *pgxpool.Pool, when string) {
 		t.Helper()
 		pr := storedPullRequest(t, pool, "sjawhar/legion", 42)
@@ -1035,9 +1005,6 @@ func TestAPullRequestOpenedAfterTheMergeOfAParentHeldForItsChildrenKeepsTheMerge
 			t.Fatalf("the pull request of %s %s is #%d %s at %q, want #42 merged at merge-42", key, when, pr.Number, pr.State, pr.MergeSHA)
 		}
 	}
-	// opensAfterTheMerge holds key, standing in reviewing, from from for heldParentNeverReleased at
-	// its review's pass, merges #42, opens #43 from its branch and releases the hold once Dispatch
-	// shows the child done. It answers the id of the outbox's newest row before the release.
 	opensAfterTheMerge := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, from phase.Phase) int64 {
 		t.Helper()
 		seedMirrorChild(t, pool, heldParentNeverReleased, "backlog", key)
@@ -1079,8 +1046,6 @@ func TestAPullRequestOpenedAfterTheMergeOfAParentHeldForItsChildrenKeepsTheMerge
 		}
 		return mark
 	}
-	// takesTheMerge fails unless key's merge of #42 was taken, standing it in verifying, status
-	// testing, for its close on its checks, and the rows since mark start no merger.
 	takesTheMerge := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, mark int64) {
 		t.Helper()
 		if after := issueOf(t, pool, engine, key); after.Phase != phase.Verifying || after.Status != "testing" {

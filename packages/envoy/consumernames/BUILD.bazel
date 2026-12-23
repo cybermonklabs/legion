@@ -55,8 +55,6 @@ go_test(
     ],
     embed = [":consumernames"],
     shards = 6,
-    # forced-order.sh's runs of this package compile its tests (go_srcs of
-    # //packages/envoy/scripts:forced_order_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/consumernames/consumernamestest",

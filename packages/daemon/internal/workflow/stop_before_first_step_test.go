@@ -65,8 +65,6 @@ func TestAStopBeforeTheFirstStepSettlesThePlanAndStopsItsTask(t *testing.T) {
 		}
 		assertStoppedBeforeItsFirstStep(t, pool, engine, root.Key)
 
-		// A person's todo on the root ends the stop: the task waits at no act again, and the
-		// root stands at admitted, where its gate and the line start its first step.
 		if result := apply("todo", personsTodo(root.Key)); result.Refusal != nil {
 			t.Fatalf("the person's todo = %+v, want it taken", result.Refusal)
 		}
@@ -116,8 +114,6 @@ func TestAStopBeforeTheFirstStepSettlesThePlanAndStopsItsTask(t *testing.T) {
 	})
 }
 
-// assertStoppedBeforeItsFirstStep fails unless key is held from admitted for its stopped task,
-// which stands stopped at no act in plan rows of key's generation.
 func assertStoppedBeforeItsFirstStep(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	issue := issueOf(t, pool, engine, key)

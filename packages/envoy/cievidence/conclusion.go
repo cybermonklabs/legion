@@ -48,9 +48,6 @@ func (c ConclusionClass) String() string {
 	}
 }
 
-// conclusionClasses is the one table of classes. A fail is any conclusion that says the work did
-// not do what it should: action_required is a run that waits for a person, and startup_failure
-// and stale never ran their work. A neutral run, like a skipped one, proves nothing: no result.
 var conclusionClasses = map[Conclusion]ConclusionClass{
 	ConclusionSuccess:        ClassPass,
 	ConclusionFailure:        ClassFail,

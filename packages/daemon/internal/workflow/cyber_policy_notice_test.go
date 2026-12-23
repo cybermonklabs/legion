@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// cyberPolicyFailure is the sentence a daemon before this one wrote for a claim it failed on
-// OpenAI's cyber-policy refusal of a turn that ran no prompt of the daemon's.
 const cyberPolicyFailure = "a provider error that cannot clear ended a turn this claim's agent ran with no prompt of the daemon's: OpenAI's cyber_policy refusal of this session's content"
 
 // The daemon restarts a claim that failed on OpenAI's cyber-policy refusal the same way it

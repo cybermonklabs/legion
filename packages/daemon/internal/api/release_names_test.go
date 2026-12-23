@@ -35,7 +35,6 @@ func TestTheReleaseNamesRouteFreesOnlyWhatTheBrokerCarriesNothingOf(t *testing.T
 	h.readyAt(owner, "ses_first", h.registered(boot, "ses_first"))
 	boot = h.freshSession(owner, "ses_first", 2)
 	h.readyAt(owner, "ses_second", h.registered(boot, "ses_second"))
-	// Another role, so the broker recorder tells the two claims' enrollments apart (enrolledAs).
 	other, otherBoot := h.podRole("LEGION-902", claim.RoleTester, 1)
 	route := "/legion/v1/operator/claims/" + string(owner) + "/release-names"
 
@@ -96,15 +95,11 @@ func TestTheReleaseNamesRouteFreesOnlyWhatTheBrokerCarriesNothingOf(t *testing.T
 	}
 }
 
-// refusedQuestion is the broker's refusal of a question a retry cannot change, as the daemon's
-// broker client answers a 4xx (supervise.PermanentError).
 type refusedQuestion struct{}
 
 func (refusedQuestion) Error() string   { return "broker answered 403 SERVICE_LOGIN_REQUIRED" }
 func (refusedQuestion) Permanent() bool { return true }
 
-// unlistedCarry is the broker client's answer that was too long to read whole, as the machine
-// sees it (supervise.UnlistedCarryError).
 type unlistedCarry struct{}
 
 func (unlistedCarry) Error() string {
@@ -112,9 +107,6 @@ func (unlistedCarry) Error() string {
 }
 func (unlistedCarry) UnlistedCarry() bool { return true }
 
-// releaseOnlyStore is a store that holds no claim by boot token hash and whose one claim write is
-// an operator's release (supervise.Store.ReleaseHolds), which answers err, or takes the write when
-// err is nil.
 type releaseOnlyStore struct {
 	supervise.Store
 	err error

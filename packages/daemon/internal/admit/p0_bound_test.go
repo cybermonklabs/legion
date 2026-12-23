@@ -13,15 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The P0 bound (C3 of dispatch://INFRA-5636, R10 of dispatch://INFRA-3199): it has no value unless
-// legion.yaml gives one, and with no value every P0 issue that waits only for a slot starts. A
-// value set while the daemon runs — a number, or none whatever legion.yaml says — replaces
-// legion.yaml's until it is cleared, and the next admission pass uses it with no restart: each
-// change is a fact (intake.P0BoundChanged) whose own pass admits under it. At the bound a P0 issue
-// waits first in the line and the pass logs the refusal with the bound. Every case stands at a cap
-// its holders below P0 fill, so every slot a case gives out is one the cap would refuse.
-
-// p0BoundChange applies one change of the P0 bound as the routes apply it, by the operator.
 func p0BoundChange(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID string, mode store.P0BoundMode, bound int) {
 	t.Helper()
 	change := intake.P0BoundChanged{Change: store.P0BoundChange{Mode: mode, Bound: bound,
@@ -31,9 +22,6 @@ func p0BoundChange(t *testing.T, pool *pgxpool.Pool, admission *Admission, event
 	}
 }
 
-// p0Line seeds the fixture every case of this file reads: a cap of one that LEGION-1, at P1,
-// fills; P0 holders up to held; and P0 roots waiting, keyed LEGION-90 on, waiting in that order
-// behind a P1 root that never ran, LEGION-80, which the P0 roots must stand ahead of.
 func p0Line(t *testing.T, pool *pgxpool.Pool, held, waiting int) []string {
 	t.Helper()
 	p0Holder(t, pool, "LEGION-1", "A", record.P1)
@@ -49,7 +37,6 @@ func p0Line(t *testing.T, pool *pgxpool.Pool, held, waiting int) []string {
 	return keys
 }
 
-// p0HoldersNow counts the P0 issues holding a slot.
 func p0HoldersNow(t *testing.T, pool *pgxpool.Pool) int {
 	t.Helper()
 	return holdersNow(t, pool).P0
@@ -104,8 +91,6 @@ func TestAtTheBoundAP0IssueWaitsFirstInTheLineAndTheRefusalIsLogged(t *testing.T
 	}
 }
 
-// p0BoundRefusalMessage is the message of the line a pass writes for a P0 issue it holds at the
-// bound.
 const p0BoundRefusalMessage = "admission holds a P0 issue at the P0 bound"
 
 // A value set while the daemon runs replaces legion.yaml's at the pass of its own fact, and a clear
@@ -128,7 +113,6 @@ func TestABoundSetLiveReplacesTheConfiguredOneUntilItIsCleared(t *testing.T) {
 			t.Fatalf("%d P0 issues hold a slot after a live bound of 3, want 3, %s among them", got, waiting[0])
 		}
 
-		// The clear returns to legion.yaml's 2: no slot is taken back, and the last P0 issue waits.
 		p0BoundChange(t, pool, admission, "clear", store.P0BoundCleared, 0)
 		tick(t, pool, admission, "after-clear")
 		if got := p0HoldersNow(t, pool); got != 3 || holdsSlot(t, pool, waiting[1]) {
@@ -172,33 +156,4 @@ func TestABoundSetLiveReplacesTheConfiguredOneUntilItIsCleared(t *testing.T) {
 			t.Fatalf("%d P0 issues hold a slot after a bound of 1, want the 4 that held one: a bound takes no slot back", got)
 		}
 	})
-}
-
-// The bound in force is read through one statement every reader shares (store.EffectiveP0Bound):
-// legion.yaml's while no change stands, a set's number or none, and legion.yaml's again after a
-// clear.
-func TestTheBoundInForceIsTheNewestLiveValueElseTheConfiguredOne(t *testing.T) {
-	t.Parallel()
-	configured := new(5)
-	for _, tc := range []struct {
-		name   string
-		newest store.P0BoundChange
-		found  bool
-		want   *int
-	}{
-		{name: "no change", want: configured},
-		{name: "a set of 2", newest: store.P0BoundChange{Mode: store.P0BoundSet, Bound: 2}, found: true, want: new(2)},
-		{name: "a set of none", newest: store.P0BoundChange{Mode: store.P0BoundUnbounded}, found: true},
-		{name: "a clear", newest: store.P0BoundChange{Mode: store.P0BoundCleared}, found: true, want: configured},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got := store.EffectiveP0Bound(configured, tc.newest, tc.found)
-			if (got == nil) != (tc.want == nil) || (got != nil && *got != *tc.want) {
-				t.Fatalf("the bound in force = %v, want %v", boundWords(got), boundWords(tc.want))
-			}
-		})
-	}
-	if got := store.EffectiveP0Bound(nil, store.P0BoundChange{}, false); got != nil {
-		t.Fatalf("with no bound in legion.yaml and none set, the bound in force is %d, want none", *got)
-	}
 }

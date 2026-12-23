@@ -1,9 +1,5 @@
 package api
 
-// The reads that give one line of a post: a deleted post reaches each of them with its mark and
-// no body, so a reader meets a post its author withdrew and not an empty line, and an edited post
-// reaches each with the time of its edit, so a reader meets a correction as one.
-
 import (
 	"net/http"
 	"testing"
@@ -64,8 +60,6 @@ func TestSessionAnswersCarriesAMessagesEditTimeAndItsDeletedMark(t *testing.T) {
 	}
 }
 
-// myAnswersWithMarkRead is GET /api/v1/me/answers as this file reads it: the reply of each row
-// with the time of its edit and the mark a delete leaves on it.
 type myAnswersWithMarkRead struct {
 	Rows []struct {
 		Kind  string `json:"kind"`
@@ -80,8 +74,6 @@ type myAnswersWithMarkRead struct {
 	Total int `json:"total"`
 }
 
-// editThreadComment edits the comment as login, fails t on anything but 200, and answers the
-// time of the edit, as the edited comment carries it.
 func editThreadComment(t *testing.T, handler http.Handler, id, body, login string) time.Time {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+id, map[string]any{"body": body}, login)

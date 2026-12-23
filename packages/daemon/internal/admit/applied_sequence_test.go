@@ -43,8 +43,7 @@ func TestOnlyAnAppliedIssueFactHoldsBackAnOlderListingOrView(t *testing.T) {
 			Type: "issue.updated", Status: "todo", Title: "read", Rank: "A", HandedOver: handed}},
 	} {
 		for _, path := range []struct {
-			name string
-			// before runs ahead of the fact at 6, and after once it applied.
+			name          string
 			before, after func(t *testing.T, pool *pgxpool.Pool, admission *Admission, mirror *blockers.Mirror)
 		}{
 			{name: "a listing the consumer has caught up with", after: func(t *testing.T, pool *pgxpool.Pool, admission *Admission, _ *blockers.Mirror) {
@@ -129,8 +128,6 @@ func TestReconcileAnswersEachSummaryOlderThanAnAppliedFact(t *testing.T) {
 	}
 }
 
-// applyWith applies fact through the daemon's three handlers in the daemon's order: the copy of
-// Dispatch's issues (mirror), the workflow, then admission.
 func applyWith(t *testing.T, pool *pgxpool.Pool, id string, fact intake.Fact, mirror *blockers.Mirror, admission *Admission) {
 	t.Helper()
 	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", id, fact, mirror, admission.engine, admission); err != nil {

@@ -14,11 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// urlCredentialToken is the credential these tests plant in a URL, of no real token's shape.
 const urlCredentialToken = "plantedUrlCredential7q"
 
-// urlCredentialUserinfo is a userinfo whose password is urlCredentialToken, written apart from any
-// URL.
 const urlCredentialUserinfo = "user:" + urlCredentialToken
 
 // A death's runtime account is a pod's events and the last lines of its log, and a log line can
@@ -35,7 +32,6 @@ func TestADeathCauseHoldsNoURLCredentialOfItsLogLines(t *testing.T) {
 	if !ok {
 		t.Fatalf("no machine for %s", token)
 	}
-	// A turn was running, so the death ends work the claim records (supervise's recordEnd).
 	if err := m.Handle(h.ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
 		t.Fatalf("start the turn: %v", err)
 	}
@@ -106,7 +102,6 @@ func TestAnErrorAnswerHoldsNoURLCredentialOfItsMessage(t *testing.T) {
 			if strings.Contains(recorder.Body.String(), urlCredentialToken) {
 				t.Fatalf("the answer holds the planted token: %s", recorder.Body)
 			}
-			// Both shapes carry the message under "error"; the coded one carries its code beside it.
 			var answer struct {
 				Error string `json:"error"`
 			}

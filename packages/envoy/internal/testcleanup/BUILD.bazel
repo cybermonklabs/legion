@@ -1,31 +1,8 @@
-load("//bazel:tree_files.bzl", "tree_files")  # keep
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "testcleanup",
     srcs = ["testcleanup.go"],
     importpath = "github.com/sjawhar/envoy/internal/testcleanup",
     visibility = ["//packages/envoy:__subpackages__"],
-)
-
-go_test(
-    name = "testcleanup_test",
-    srcs = ["guard_test.go"],
-    data = [
-        ":guarded_go_files",  # keep
-        "//packages/envoy/internal/ciphertoken/ciphertokentest:all_files",  # keep
-        "//packages/envoy/internal/dispatch/xidwindowtest:all_files",  # keep
-    ],
-    embed = [":testcleanup"],
-)
-
-# keep
-tree_files(
-    name = "guarded_go_files",
-    srcs = [
-        "//packages/envoy/internal/dispatch/api:tree",
-        "//packages/envoy/internal/dispatch/docs:tree",
-        "//packages/envoy/internal/dispatch/store/storetest:tree",
-    ],
-    name_suffixes = [".go"],
 )

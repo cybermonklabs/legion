@@ -34,7 +34,6 @@ func TestMergeBotJournalKeepsTheFirstTimeOfARepeatedRefusalAndFailure(t *testing
 	fail()
 	first := journalEntry(t, handler, staging, 5, before, databaseClock(t, db))
 	refused, failed := entryTime(t, first, "refused_at", before, databaseClock(t, db)), entryTime(t, first, "failure_posted_at", before, databaseClock(t, db))
-	// Each write once the database's clock is past both times would stamp a later one.
 	awaitDatabasePast(t, db, failed)
 	refuse()
 	fail()
@@ -76,7 +75,6 @@ func TestMergeBotJournalTakesTheKindOfARefusalAnEarlierReleaseRecorded(t *testin
 	staging := landingStaging(t, db)
 	id := intendMerge(t, bot, staging, 5)
 	const reason = "Pull Request is not mergeable"
-	// The release before wrote a refusal as `set refused_reason=$2` alone.
 	seedExec(t, db, "the earlier release's refusal", `update merge_bot_merges set refused_reason=$2 where id=$1`, id, reason)
 	if err := bot.RefuseMerge(t.Context(), id, mergebot.RefusedByGitHub, reason); err != nil {
 		t.Fatalf("record the earlier release's refusal again: %v", err)

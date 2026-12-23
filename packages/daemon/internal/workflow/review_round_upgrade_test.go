@@ -17,18 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
-// phaseReviewedHeadMigration is the version of the migration that keeps the commit the reviewer's
-// newest recorded review read (20261116234034_phase_reviewed_head.up.sql).
 const phaseReviewedHeadMigration = 20261116234034
 
-// storeBeforeTheReviewedHead is a store on a database of its own carrying every embedded migration
-// but the reviewed commit's and the round counts' drop (20261217084908_no_round_count, which the
-// release before never ran: it writes the round columns), as the release before it leaves the
-// database, and a pool on the same database for the package's helpers. Each migration is applied
-// with its version row as store.apply applies it, the version column widened at the first
-// timestamped one, as internal/daemon's preEntryStore does: the record's own writes name
-// phases.reviewed_head, which this database does not have yet, so the rows the test seeds are
-// written in SQL.
 func storeBeforeTheReviewedHead(t *testing.T) (*store.Store, *pgxpool.Pool) {
 	t.Helper()
 	ctx := context.Background()
@@ -122,11 +112,6 @@ func TestTheReviewedHeadMigrationGivesEachStoredReviewerTaskTheRoundsSentences(t
 		t.Fatalf("the stored task of a reviewer's row that stored none = %q (%v), want none", empty, err)
 	}
 
-	// A live database takes the upgrade to the step runs after this one, and it copies the row's
-	// entry and the task this one stored onto the run of the reviewer's step (store migration
-	// 20261207052831_step_runs), the run every reader of a worker's entry reads. Here it ran before
-	// the rows were written, so that run is seeded as it fills it, open at the reviewer's step of
-	// today's line, and the owed entry is sent from it.
 	seedDefaultPlan(t, pool, "LEGION-208", 1)
 	entry := seedRunAt(t, pool, "LEGION-208", 1, record.StepPlace{Task: defaultTask, Kind: record.PlaceStep, Place: 4}, wakeTokenOf(t, "LEGION-208", claim.RoleReviewer),
 		record.RunEntry{Entry: reviewer.Entry, Task: reviewer.EntryTask}, stepClock, true)
