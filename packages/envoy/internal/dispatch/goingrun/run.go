@@ -115,6 +115,9 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 	if grant.Login != run.Login {
 		return Run{}, errors.New("run and grant name different people")
 	}
+	if _, err := tx.Exec(ctx, personLock, run.Login); err != nil {
+		return Run{}, fmt.Errorf("lock the person's runs: %w", err)
+	}
 	var queued int
 	if err := tx.QueryRow(ctx, `select count(*) from going_runs where author_login = $1 and state = 'queued'`, run.Login).Scan(&queued); err != nil {
 		return Run{}, fmt.Errorf("count the person's queued runs: %w", err)
