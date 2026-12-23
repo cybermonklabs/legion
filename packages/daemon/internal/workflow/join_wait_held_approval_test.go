@@ -128,9 +128,11 @@ func TestADismissedRequestLeavesWithTheAttestationWait(t *testing.T) {
 		for _, dismiss := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s dismissed=%t", exit, dismiss), func(t *testing.T) {
 				t.Parallel()
-				r := rejoinedAtItsReviewer(t, "head-a", "head-c")
+				// The new review has not yet reported ancestry. Put its pull request at A's
+				// exact head so the request can return A without guessing what it contains.
+				r := rejoinedAtItsReviewer(t, "head-a", "head-a")
 				f, key := r.f, r.f.issue.Key
-				rejection := r.review(2, "head-c", "changes_requested", "Again.")
+				rejection := r.review(2, "head-a", "changes_requested", "Again.")
 				mustTake(t, "request 2 returns A", r.apply("review-2", rejection))
 				if got := tasksOf(t, f.pool, f.engine, key)["c"].StepWait; got != record.StepWaitAttestation {
 					t.Fatalf("setup: C waits %q; want attestation", got)
@@ -258,7 +260,7 @@ func TestATesterFirstJoinEndClearsADismissedRequest(t *testing.T) {
 
 // A maintainer approves C while it waits for repaired inputs. GitHub dismisses review 3 before
 // or after the approval submission arrives. Once A passes again, C starts another review.
-// Without dismissal, the approval passes C at head-c only when the new reviewer report arrives.
+// Without dismissal, the approval passes C at head-a only when the new reviewer report arrives.
 // With dismissal, that same report decides nothing in either delivery order.
 func TestJoinWaitMoveADismissedHeldApprovalPassesNothing(t *testing.T) {
 	t.Parallel()
@@ -270,10 +272,11 @@ func TestJoinWaitMoveADismissedHeldApprovalPassesNothing(t *testing.T) {
 	ends := map[string]end{}
 	for _, variant := range []string{"held", "held then dismissed", "dismissed then held"} {
 		t.Run(variant, func(t *testing.T) {
-			r := rejoinedAtItsReviewer(t, "head-a", "head-c")
+			// At this point the new review has no ancestry report. Use A's exact head.
+			r := rejoinedAtItsReviewer(t, "head-a", "head-a")
 			f, apply, key := r.f, r.apply, r.f.issue.Key
-			mustTake(t, "the second request for changes", apply("review-2", r.review(2, "head-c", "changes_requested", "Again.")))
-			approval := r.review(3, "head-c", "approved", "Looks good.")
+			mustTake(t, "the second request for changes", apply("review-2", r.review(2, "head-a", "changes_requested", "Again.")))
+			approval := r.review(3, "head-a", "approved", "Looks good.")
 			dismissal := approval
 			dismissal.State = "dismissed"
 			switch variant {
@@ -291,8 +294,8 @@ func TestJoinWaitMoveADismissedHeldApprovalPassesNothing(t *testing.T) {
 				t.Fatalf("before A's repair, A = %+v, C = %+v; want A back at implementation and C waiting for attestation", tasks["a"], tasks["c"])
 			}
 			if d := reviewerRowOf(t, f.pool, key, "c").Decision; variant == "held" {
-				if d == nil || d.ReviewID != approval.ID || d.State != "approved" || d.Head != "head-c" || !d.Person {
-					t.Fatalf("C's reviewer holds %+v during the wait; want the maintainer's approval of head-c", d)
+				if d == nil || d.ReviewID != approval.ID || d.State != "approved" || d.Head != "head-a" || !d.Person {
+					t.Fatalf("C's reviewer holds %+v during the wait; want the maintainer's approval of head-a", d)
 				}
 			} else if d != nil && d.State == "approved" {
 				t.Fatalf("C's reviewer still holds %+v after the dismissal", d)
@@ -312,23 +315,23 @@ func TestJoinWaitMoveADismissedHeldApprovalPassesNothing(t *testing.T) {
 			joined := joinWaitDecision(reviewerRowOf(t, f.pool, key, "c"))
 			deliverStart(t, f.pool, key, "c", claim.RoleReviewer)
 			done := completedBy(t, key, claim.RoleReviewer, "rev-c", "c", "")
-			done.Commit, done.HandoffRecord = "head-c", "c-review-new-join"
+			done.Commit, done.HandoffRecord = "head-a", "c-review-new-join"
 			done.Entry = taskRoleRun(t, f.pool, f.engine, key, "c", claim.RoleReviewer).Entry.Entry
 			done.AttestationRead = &intake.AttestationRead{Task: "c", Position: 1, Entry: done.Entry, Attempt: restarted.JoinAttempt,
-				Head: "head-c", Inputs: map[string]string{"a": "head-a"}}
+				Head: "head-a", Inputs: map[string]string{"a": "head-a"}}
 			reported := apply("c-review-new-join", done)
 			mustTake(t, "C's review on the new attempt", reported)
 			c := tasksOf(t, f.pool, f.engine, key)["c"]
 			row := reviewerRowOf(t, f.pool, key, "c")
-			if row.HandoffCommit != "head-c" || row.HandoffRecord != "c-review-new-join" || c.JoinedHead != "head-c" {
+			if row.HandoffCommit != "head-a" || row.HandoffRecord != "c-review-new-join" || c.JoinedHead != "head-a" {
 				t.Fatalf("C's new report was not recorded with its proved head: C = %+v, reviewer row = %+v", c, row)
 			}
 			e := end{c.State, c.PassedHead, joinWaitDecision(row)}
 			ends[variant] = e
 			t.Logf("C's reviewer's row after C's join: decision %s; after its report (refusal %+v): C %+v", joined, reported.Refusal, e)
 			if variant == "held" {
-				if e.state != record.TaskPassed || e.passed != "head-c" {
-					t.Errorf("C with no dismissal = %+v; want it passed at head-c on the held approval", e)
+				if e.state != record.TaskPassed || e.passed != "head-a" {
+					t.Errorf("C with no dismissal = %+v; want it passed at head-a on the held approval", e)
 				}
 				return
 			}
