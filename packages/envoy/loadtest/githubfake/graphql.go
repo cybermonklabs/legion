@@ -371,6 +371,7 @@ func (f *Fake) repositoryObject(full string) *graphQLObject {
 		"nameWithOwner": scalar(full),
 		"databaseId":    scalar(repositoryPayload(full)["id"]),
 		"visibility":    scalar("PUBLIC"),
+		"isPrivate":     scalar(false),
 		"defaultBranchRef": object(func() *graphQLObject {
 			return objectOf("Ref", fields{
 				"name":   scalar(defaultBranch),

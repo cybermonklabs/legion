@@ -128,7 +128,7 @@ func TestTheFakeCountsEachCredentialKindOfTheServersCounterApart(t *testing.T) {
 		if call.register != nil {
 			call.register(counter, call.bearer)
 		}
-		client := &http.Client{Transport: counter.Transport(testTransport)}
+		client := &http.Client{Transport: counter.Transport(base, testTransport)}
 		before := countsOf(t, base)
 		first := sendAs(t, client, base+"/repos/acme/widgets", call.bearer)
 		second := sendAs(t, client, base+"/repos/acme/widgets", call.bearer)

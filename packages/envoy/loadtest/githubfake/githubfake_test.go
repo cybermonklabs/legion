@@ -913,7 +913,7 @@ func TestTheFakeAnswersTheHeadersTheServersCounterCounts(t *testing.T) {
 	installation := mint(t, base, "acme/widgets")
 	counter := githubrate.NewCounter()
 	counter.Register(installation, "acme")
-	client := &http.Client{Transport: counter.Transport(testTransport)}
+	client := &http.Client{Transport: counter.Transport(base, testTransport)}
 	ctx := githubrate.WithCaller(t.Context(), "results")
 
 	send := func(method, path, etag string, body any) (*http.Response, []byte) {

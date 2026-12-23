@@ -430,6 +430,9 @@ func (noRecords) CarriesHead(string, string, string, string) (cistore.Carriage, 
 func (noRecords) ReadHead(string, string, string, string) (cistore.HeadRecord, error) {
 	return cistore.HeadRecord{}, nil
 }
+func (noRecords) ReadHeadFromLeader(string, string, string, string) (cistore.HeadRecord, error) {
+	return cistore.HeadRecord{}, nil
+}
 func (noRecords) HasRecord(context.Context, string, string, string, string) (bool, time.Time, error) {
 	return false, time.Time{}, nil
 }
