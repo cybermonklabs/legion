@@ -489,20 +489,12 @@ func TestARoleSendWhileTheDeployedStreamLacksItsHoldersAgentSubjectAnswers504And
 	claimRoleFor(t, rig.deps.registry, rig.deps.sessions, holder, role, nil)
 	original := rig.narrow(t, agent)
 	baseline := rig.lastSeq(t)
-	// endsWithTheRow gives request a context the row's cleanup cancels, so a send that a failed
-	// step leaves forwarding on its goroutine (startLimited) ends with the row.
 	endsWithTheRow := func(request *http.Request) *http.Request {
 		ctx, cancel := context.WithCancel(request.Context())
 		t.Cleanup(cancel)
 		return request.WithContext(ctx)
 	}
 
-	// Step 1: on a fake clock of the row's own (routes) the window ends only where the row moves it.
-	// A forward waits the client's request wait, to the shared give-up (forwardWindow), under a
-	// context the window's end does not cancel (startRoleForward), so the end cuts no forward's
-	// flush short and the answer is the 504 alone, with its one line, which names the sender as the
-	// send cost it one. The send's pause between forwards (publishRetryPause) stays on the real
-	// clock, so the send forwards again while this clock stands.
 	routes := clocktest.New(time.Unix(0, 0))
 	rig.deps.clock = routes
 	var answered atomic.Int64
@@ -527,14 +519,8 @@ func TestARoleSendWhileTheDeployedStreamLacksItsHoldersAgentSubjectAnswers504And
 			return n, n >= want
 		})
 	}
-	// An answered forward also shows that the route has read its arrival on routes, from which it
-	// arms the window, so the moves below end the window where they say.
 	awaitAnswered("the send's first forward to be answered", 1)
 	routes.Advance(publishDeliveryWindow - time.Nanosecond)
-	// A send that gives up before its window ends answers early. Waiting, with the send still
-	// unanswered, for as many answered forwards as the window holds at the send's pause between
-	// them fails a send that stops after any but the last of them, however slowly the machine
-	// makes them.
 	more := int64(publishDeliveryWindow / publishRetryPause)
 	awaitAnswered(fmt.Sprintf("%d more forwards to be answered a nanosecond before the window's end", more), answered.Load()+more)
 	routes.Advance(time.Nanosecond)
@@ -549,13 +535,6 @@ func TestARoleSendWhileTheDeployedStreamLacksItsHoldersAgentSubjectAnswers504And
 	}
 	answer.requireNamed(t, what, sender)
 
-	// Step 2: on the real clock, on which production arms the send's window, the send answers no
-	// sooner than that window (publishDeliveryWindow) after the request, at one of the window's two
-	// ends: the 504, or the 503 maybe_stored where a loaded machine holds the last forward's flush
-	// past the end. Load only makes the answer later, so this step reads no bound a slow machine can
-	// break. It runs the send's own end of its window (forwardWindow reaching nothing left), which
-	// step 1's fake never reaches, and it has a sender of its own, since step 1 spent the first
-	// sender's one message.
 	rig.deps.clock = clock.Real()
 	started := time.Now()
 	ended := rig.start(endsWithTheRow(rig.publishRequestFrom(t, windowSender, contracts.RoleTopicPrefix+role, nil))).answer(t)
