@@ -1750,6 +1750,8 @@ test("the row in hand stands above the Open agents sheet it is dragged in, below
   await page.setViewportSize({ width: 1024, height: 768 });
   await page.goto(liveAddress(first));
   await openAgentFromRail(page, second.id);
+  await expectPane(pane(page, "left"), second);
+  await expect(page.getByRole("dialog", { name: "Navigation" })).toBeHidden();
   const trigger = page.getByRole("button", { name: "Open agents", exact: true });
   const sheet = page.getByRole("dialog", { name: "Open agents", exact: true });
   const inHand = page.getByTestId("open-agent-drag-overlay");
@@ -1759,8 +1761,8 @@ test("the row in hand stands above the Open agents sheet it is dragged in, below
     { width: 390, height: 844 },
   ]) {
     await page.setViewportSize(size);
-    await trigger.click();
-    await expect(sheet).toBeVisible();
+    await trigger.press("Enter");
+    await expect(sheet, `Open agents sheet at ${size.width}px`).toBeVisible();
     await expectOrder(sheet, [first, second]);
     const start = await centerOf(rowHandle(sheet, second));
     await page.mouse.move(start.x, start.y);

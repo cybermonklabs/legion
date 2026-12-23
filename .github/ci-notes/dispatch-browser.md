@@ -1180,11 +1180,10 @@ fails fails the leg, and the trace it carries is of its one attempt, which the c
 
 The complete nesting-layout specs run apart from the spec groups, in a target and a job of their own.
 Deep-document rows live in `packages/dispatch/e2e/deep-layout.e2e.ts`.
-The margin regression lives in `packages/dispatch/e2e/margin-ask-layout.e2e.ts`.
 Shallow comparisons live in `packages/dispatch/e2e/shallow-layout.e2e.ts`.
 They run in the Playwright project `chromium-layout` (`packages/dispatch/e2e/playwright.config.ts#nestingLayoutProject`), which runs no other file.
 `chromium`, `iphone`, `webkit` and `firefox` ignore those files, and the full lane's projects in `.github/scripts/dispatch-browser-shard-suite.sh` do not include the project, so no spec group runs one of their rows.
-`packages/dispatch/e2e/browser-step-specs.bzl` lists the three files in `E2E_OTHER_STEP_SPECS`, so no group target declares them, and in `E2E_LAYOUT_SPECS`, which the layout target declares.
+`packages/dispatch/e2e/browser-step-specs.bzl` lists both files in `E2E_OTHER_STEP_SPECS`, so no group target declares them, and in `E2E_LAYOUT_SPECS`, which the layout targets declare.
 The project stays in Playwright's default selection.
 
 The target is `//packages/dispatch:e2e_layout`, a step target of the `browser` class with the identity `e2e-project:chromium-layout`.

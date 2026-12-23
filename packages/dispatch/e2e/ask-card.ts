@@ -13,7 +13,7 @@ import {
 import { itemOf, waitingOf } from "./dashboard-support";
 import { blockId, indexedBlockAsk, setSheet } from "./editor";
 import type { FakeModelRule } from "./fake-model";
-import { modelRequests, releaseModelCalls } from "./fake-model-helpers";
+import { modelRequests } from "./fake-model-helpers";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { inboxPane, inboxRow } from "./inbox-pane";
 import { withIssuePage } from "./issue-page-option";
@@ -374,21 +374,6 @@ export function rewriteRule(
   return { contains, model: REWRITE_DEFINE_MODEL, reply: { chunkMs, delayMs, held, text } };
 }
 
-export async function releaseHeldRewrite(): Promise<void> {
-  await expect
-    .poll(async () =>
-      (await modelRequests()).some(
-        (call) =>
-          call.model === REWRITE_DEFINE_MODEL &&
-          call.text.includes(REWRITE_PROMPT) &&
-          call.answeredAt === undefined &&
-          call.releasedAt === undefined
-      )
-    )
-    .toBe(true);
-  expect(await releaseModelCalls(), "the stand-in held exactly one Rewrite").toBe(1);
-}
-
 export function defineRule(
   words: string,
   meaning: string,
@@ -486,7 +471,6 @@ export async function pressMenuItem(card: Locator, item: MenuItemId): Promise<vo
 
 export async function sendAskBack(card: Locator): Promise<void> {
   const action = card.locator("[data-ask-action]");
-  // The action's label is drawn with the card, from the ask's options and pick alone, never later.
   if ((await action.textContent())?.trim() === "Ask back") await action.click();
   else await pressMenuItem(card, "ask-back");
 }

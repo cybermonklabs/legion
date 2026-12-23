@@ -146,21 +146,16 @@ export function busRunOf(projects: readonly string[]): boolean {
   return true;
 }
 
-export interface TimingFile {
-  readonly file: string;
-  readonly kind: "wall-clock";
-}
-
-export function timingFileWithoutProject(argv: readonly string[]): TimingFile | undefined {
+export function timingFileWithoutProject(argv: readonly string[]): string | undefined {
   const command = argv.indexOf("test");
   if (command === -1) return undefined;
   const namesProject = projectsOnCommandLine(argv).length > 0;
   const tokens = commandLineTokens(argv, command + 1);
   if (tokens.userInterface) return undefined;
-  const timingFileIn = (words: readonly string[]): TimingFile | undefined => {
+  const timingFileIn = (words: readonly string[]): string | undefined => {
     for (const word of words) {
       if (!namesProject && clockSpecNames.some((name) => word.includes(name))) {
-        return { file: word, kind: "wall-clock" };
+        return word;
       }
     }
     return undefined;

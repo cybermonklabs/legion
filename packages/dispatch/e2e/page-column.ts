@@ -102,7 +102,7 @@ function readColumn(ask: ColumnAsk): ColumnReading {
   };
 }
 
-export const SCROLL_BAR = "scroll bar of the column's own";
+const SCROLL_BAR = "scroll bar of the column's own";
 
 export async function columnProblems(
   page: Page,

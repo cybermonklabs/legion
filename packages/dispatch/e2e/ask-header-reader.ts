@@ -113,7 +113,7 @@ export function firstLine(field: FieldReading): number {
   return Math.min(...field.lines);
 }
 
-export function lastLine(field: FieldReading): number {
+function lastLine(field: FieldReading): number {
   return Math.max(...field.lines);
 }
 
@@ -142,8 +142,6 @@ async function readAll(sweeps: readonly HeaderSweep[]): Promise<Reading[][]> {
       if (widths !== null && "at" in widths) {
         swept = [...widths.at];
       } else if (widths !== null) {
-        // The host's current width bounds this sweep, read before the page call sizes any box;
-        // every requested width is measured separately.
         const own = await hostWidth(header, drawn);
         swept = [];
         for (let width = widths.from; width < Math.max(widths.widest, own); width += widths.step) {

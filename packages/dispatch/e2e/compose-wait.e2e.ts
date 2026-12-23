@@ -146,10 +146,11 @@ test("a comment written across a socket reconnect keeps its anchor", async ({ br
     const page = await alice.newPage();
     const transport = await documentTransport(page);
     const { markId } = await openComposer(page, issue.key, "Reconnected mid-sentence.");
+    await expect(connectedDot(page)).toHaveText("connected");
     await waitForSweepBesideDraft(page, browser, issue.key, markId, async () => {
       transport.hold();
       await transport.sever();
-      await expect(connectedDot(page)).not.toHaveText("connected");
+      await expect(connectedDot(page)).toHaveCount(0);
       await transport.release();
       await expect(connectedDot(page)).toHaveText("connected");
     });

@@ -16,7 +16,6 @@ E2E_OTHER_STEP_SPECS = [
     "e2e/deep-layout.e2e.ts",
     "e2e/github-line-snippets.e2e.ts",
     "e2e/shallow-layout.e2e.ts",
-    "e2e/stub-engines.stub.e2e.ts",
     "e2e/visual.e2e.ts",
 ]
 

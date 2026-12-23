@@ -63,9 +63,8 @@ const stub = stubSelection({
   projects: stubProjectNames,
 });
 
-const timingFile = timingFileWithoutProject(process.argv);
-if (timingFile !== undefined) {
-  const { file } = timingFile;
+const file = timingFileWithoutProject(process.argv);
+if (file !== undefined) {
   throw new Error(
     `bun run e2e -- --project=chromium-alone ${file} --workers=1\n` +
       `\nThat is how ${file} is run, and this command named no project. The wall-clock ` +

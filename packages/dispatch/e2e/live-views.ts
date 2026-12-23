@@ -28,10 +28,6 @@ export function readLiveViews(page: Page): Promise<LiveViewsReading> {
   });
 }
 
-export async function openAgentSubscriptions(page: Page): Promise<number> {
-  return (await readLiveViews(page)).agentSubscriptions;
-}
-
 export function drawnLiveViews(page: Page): Locator {
   return page.locator('[data-testid="agent-live-view"]');
 }
@@ -40,13 +36,6 @@ export const FRONT_LIVE_VIEW = '[data-testid="agent-live-view"][data-front="true
 
 export function frontLiveView(page: Page): Locator {
   return page.locator(FRONT_LIVE_VIEW);
-}
-
-export function heapBytes(page: Page): Promise<number | null> {
-  return page.evaluate(() => {
-    const reported = (performance as Performance & { memory?: { usedJSHeapSize: number } }).memory;
-    return reported?.usedJSHeapSize ?? null;
-  });
 }
 
 export interface ViewRestore {

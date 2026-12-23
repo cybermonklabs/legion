@@ -319,10 +319,6 @@ export function threadCard(page: Page, rootId: string): Locator {
   return page.locator(`[data-turn="comment:${rootId}"]`).locator(`[data-margin-item="${rootId}"]`);
 }
 
-export function conversationThreadScope(page: Page, project: string, turn: Locator): Locator {
-  return project === "iphone" ? page.getByRole("dialog", { name: "Thread" }) : turn;
-}
-
 export type { ParagraphReading };
 
 export async function expectParagraphReadings(
@@ -648,8 +644,6 @@ export async function documentTransport(
       const kept: typeof heldClientFrames = [];
       for (const held of heldClientFrames.splice(0)) {
         const { frame, socket } = held;
-        // `select` is the caller's predicate over a frame this transport already holds: it reads
-        // no page, so its one answer is the whole answer.
         if (select(frame)) (send(socket, frame) ? sent : dropped).push(frame);
         else kept.push(held);
       }

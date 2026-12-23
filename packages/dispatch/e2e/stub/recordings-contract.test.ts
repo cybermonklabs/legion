@@ -726,17 +726,17 @@ describe("every committed recording answers what the generated contract declares
     }
   });
 
-  // A layout row reads what the page draws, and an answer whose body the recording never read
-  // (`bodyUnread`) replays as an empty body the page cannot parse: the shell then draws "Could not
-  // load navigation." in place of its sidebar, and the reading measures that page
-  // (dispatch://INFRA-5200: a re-record left 42 such answers in the layout recordings before
-  // `normalise` preferred an answer with its body). The family is read the one way the stubbed
-  // layer reads it, so a changed path scheme matches no file and fails here rather than passing.
+  // A layout replay must serve the recorded response body, not an empty response in its place.
   test("no layout recording replays an answer whose body it never read", () => {
-    const layout = files.filter(
-      (file) => recordingFamily(file) === familyOf("layout-rule.stub.e2e.ts")
-    );
-    expect(layout.length, "the layout rows' recordings this guard reads").toBeGreaterThan(0);
+    const layout = [
+      "layout.stub.e2e.ts",
+      "issue-header-layout.stub.e2e.ts",
+      "inbox-approval-layout.stub.e2e.ts",
+    ].flatMap((spec) => {
+      const family = files.filter((file) => recordingFamily(file) === familyOf(spec));
+      expect(family.length, `recordings for ${spec}`).toBeGreaterThan(0);
+      return family;
+    });
     const unread = layout.flatMap((file) =>
       (JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har).log.entries
         .filter(bodyUnread)

@@ -16,7 +16,7 @@ export const COST_RIG_IDS = [
   "01a0e812-c057-7000-8000-000000000008",
 ];
 
-export const COST_RIG_TURNS = AGENT_STREAM_LIMITS.historyMessages;
+const COST_RIG_TURNS = AGENT_STREAM_LIMITS.historyMessages;
 
 function costRig(index: number): FakeSession {
   return {
