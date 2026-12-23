@@ -24,13 +24,6 @@ const (
 	roomAppendBatchBytes   = 1 << 20
 )
 
-// BrowserUpdate is one update an append stores (appendWrites): its bytes, whether it changes the
-// document's rendered content, its browser edit's in-flight credit (nil for none), and Observed,
-// when the room's observer took it, which gateAppend judges against the document's issue close in
-// a browser's append (appendBrowser, observedBeforeClose). Observed is zero for an update that
-// carries no observed time, such as the parked bytes AppendParkedUpdate stores; once the issue has
-// closed, gateAppend does not admit such an update to a browser's append. Its fields are exported
-// so a test store in another package can hand a batch on.
 type BrowserUpdate struct {
 	Update         []byte
 	ContentChanged bool
@@ -103,15 +96,6 @@ func checkSocketProjectAccess(ctx context.Context, q store.Queryer, room string,
 	return nil
 }
 
-// AppendRoomFlush runs appendRoomTx for flush: one transaction, under the document's advisory
-// lock, that stores the run of flush's room instance through `through` read off the room's queue
-// (Service.flushRun), or the prefix of it the gate admits (gateAppend). The update bytes are not
-// passed: the queue holds them. It returns the last version the transaction appended, and zero
-// when it appended none or failed, with appendRoomTx's error. StoreUpdateStored calls it, and
-// credit is the calling update's credit: appendRoomTx lands it once holdRoom has succeeded, and
-// StoreUpdateStored lands it as it returns. A refusal of the run for the delete or the closed
-// issue, or a cut of the calling update from it, marks flush's instance under the lock
-// (roomCursor.refusalDropped).
 func (p *PgVersioned) AppendRoomFlush(ctx context.Context, room string, flush *RoomFlush, through uint64, credit *UpdateCredit) (persistence.Version, error) {
 	_, err := p.appendRoomTx(ctx, room, flush, through, credit, nil, true)
 	if err != nil || len(flush.versions) == 0 {
@@ -120,11 +104,6 @@ func (p *PgVersioned) AppendRoomFlush(ctx context.Context, room string, flush *R
 	return flush.versions[len(flush.versions)-1], nil
 }
 
-// AppendUpdatesWithCredit validates each of updates on its own (validateUpdate), stores them, or
-// the prefix the gate admits (gateAppend), in one appendRoomTx transaction gated on the room
-// cursor ctx carries, if any, and returns the version the first was stored at. It returns an
-// error before any transaction when updates is empty or one does not validate.
-// StoreUpdateStored calls it for an update no class holds.
 func (p *PgVersioned) AppendUpdatesWithCredit(ctx context.Context, room string, updates []BrowserUpdate) (persistence.Version, error) {
 	return p.appendUpdates(ctx, room, updates, true)
 }

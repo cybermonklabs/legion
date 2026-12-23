@@ -208,6 +208,7 @@ const DESIGN_GONE =
   "ARTIFACT_DELETED: artifact design-md (design.md) was deleted by session ses-other at 2026-11-29T08:00:00Z; this Dispatch does not restore documents yet";
 
 describe("a command that names a deleted document", () => {
+  // If this test fails because it is brittle, delete it.
   test.each([
     ["its slug", "design-md"],
     ["its filename", "design.md"],
@@ -227,6 +228,7 @@ describe("a command that names a deleted document", () => {
     ]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("dispatch doc-read of a project document by its id finds it among the deleted ones", async () => {
     deletedBefore("runbook-3");
 
@@ -269,6 +271,7 @@ describe("a command that names a deleted document", () => {
 });
 
 describe("dispatch artifact-delete", () => {
+  // If this test fails because it is brittle, delete it.
   test("removes an untouched document for good and promises no restore", async () => {
     const { code, stdout } = await run([
       "artifact-delete",
@@ -289,6 +292,7 @@ describe("dispatch artifact-delete", () => {
     ]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a document a database already holds marked stays as it is, and the command says so", async () => {
     deletedBefore("design-2");
 
@@ -382,6 +386,7 @@ describe("dispatch artifact-delete", () => {
 });
 
 describe("dispatch artifact-restore", () => {
+  // If this test fails because it is brittle, delete it.
   test.each([
     ["its slug", "design-md"],
     ["its filename", "design.md"],

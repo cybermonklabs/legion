@@ -1,18 +1,3 @@
-/**
- * The pending-edit store's sync (`../src/pending-sync.ts`) and the transport's refusal-message
- * parser (`refusalSeed`, `../src/transport.ts`), driven with the frames Dispatch's real server
- * wrote when it refused a page's edit: `edit-refused.trace` and `step2-refused.trace` under
- * `packages/envoy/cmd/dispatch/testdata/status-frames/`.
- *
- * Each trace holds, one item per line: comments starting with `#` (the trace's name first, then
- * its capture commit and ygo version); `sent <hex>` and `read <hex>` lines for every binary
- * websocket message, in lowercase hex; right after the `read` line of each stateless message the
- * room sent, a `stateless <payload>` line whose payload is encoded as a JSON string (`JSON.parse`
- * reads back the message's UTF-8 VarString payload); one `end` line (`end open`, `end closed` when
- * the connection ended with no close frame, or `end closed <code> <reason>` when the room closed
- * with a close frame); and `expect <state>` lines after it.
- */
-
 import { afterEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -59,10 +44,7 @@ const TRACES_DIR = new URL("../../envoy/cmd/dispatch/testdata/status-frames/", i
 const LOWERCASE_HEX = /^[0-9a-f]+$/;
 const CLOSE_FRAME_END = /^closed (\d+) ([!-~]+)$/;
 
-/** The origin of an edit from the trace applied as this page's own local change. */
 const PAGE_EDIT = { pageEdit: true };
-/** Yjs clients that stand in for the other tabs of the scene (B and D), and a temporary id held
- *  only while applying the trace's own updates to the page's document (`applyOwnEdit`). */
 const OTHER_ON_REFUSED = 5001;
 const OTHER_INDEPENDENT = 5002;
 const APPLYING_CLIENT = 0x7fffffff;
@@ -105,7 +87,7 @@ function decodeHex(hex: string, path: string, lineNumber: number): Uint8Array {
 
 function readMessage(raw: Uint8Array, path: string, lineNumber: number): ParsedMessage {
   const decoder = createDecoder(raw);
-  readField(decoder); // the document's artifact id
+  readField(decoder);
   const type = readVarUint(decoder);
   switch (type) {
     case MessageType.Sync: {
@@ -256,8 +238,6 @@ function readTrace(name: string): RefusalTrace {
   return { end, items, name, path };
 }
 
-/** The sent sync frames the room answers with a SyncStatus (SyncStep2 or Update), with each frame's
- *  index in `trace.items`. */
 function sentSyncFrames(
   trace: RefusalTrace,
   syncKind: number
@@ -271,8 +251,6 @@ function sentSyncFrames(
   return frames;
 }
 
-/** The document the room sent the page before `beforeIndex`: every SyncStep2 and Update the room
- *  wrote up to that point, applied in order. */
 function roomDocBefore(trace: RefusalTrace, beforeIndex: number): Y.Doc {
   const room = new Y.Doc();
   let updates = 0;
@@ -296,7 +274,6 @@ function roomDocBefore(trace: RefusalTrace, beforeIndex: number): Y.Doc {
   return room;
 }
 
-/** The one Yjs client that authored the structs in `update`. */
 function soleClientOf(update: Uint8Array, trace: RefusalTrace, what: string): number {
   const clients = [
     ...new Set(
@@ -311,12 +288,6 @@ function soleClientOf(update: Uint8Array, trace: RefusalTrace, what: string): nu
   return clients[0];
 }
 
-/**
- * Splits a `SyncStep2` update that holds one valid edit (A) and then, by the same client at later
- * clocks, a `bullet_list` inserted into a `requirement` (R), into A's update and R's update. The
- * cut is the clock of that `bullet_list` struct read off the update itself, never off the room's
- * refusal message.
- */
 function splitStep2AtBulletList(
   room: Y.Doc,
   combined: Uint8Array,
@@ -356,12 +327,6 @@ function splitStep2AtBulletList(
   return { a, r };
 }
 
-/**
- * Applies `update`, authored by `doc.clientID` in the captured trace, to `doc` as a local edit of
- * this page. Yjs treats every `Y.applyUpdate` transaction as non-local and reassigns `doc.clientID`
- * whenever a non-local transaction adds structs under `doc.clientID`; holding an unused client id
- * only for the apply keeps the page's id intact so later edits (C) continue the trace's clock.
- */
 function applyOwnEdit(doc: Y.Doc, update: Uint8Array): void {
   const own = doc.clientID;
   doc.clientID = own === APPLYING_CLIENT ? APPLYING_CLIENT - 1 : APPLYING_CLIENT;
@@ -372,8 +337,6 @@ function applyOwnEdit(doc: Y.Doc, update: Uint8Array): void {
   }
 }
 
-/** Finds the refused `bullet_list` inside the room's `requirement` so another browser (B) can build
- *  a child on it. */
 function refusedListIn(doc: Y.Doc, trace: RefusalTrace): Y.XmlElement {
   const fragment = doc.getXmlFragment(FRAGMENT_NAME);
   for (const child of fragment.toArray()) {
@@ -399,13 +362,6 @@ interface TraceScene {
   replaced: Parameters<PendingEdits["replace"]>[0][];
 }
 
-/**
- * Sets up the five-row refusal scene of `pending-sync.test.ts` from a captured trace's room state
- * and edits A and R: A (valid edit, page's client), R (the trace's refused list in a requirement,
- * same client at later clocks), C (typed by the page's client after R, continuing R's clock), B
- * (another browser's item inserted into R's `bullet_list`), and D (a third browser's edit on the
- * paragraph the room held before R).
- */
 async function buildScene(
   trace: RefusalTrace,
   room: Y.Doc,
@@ -437,12 +393,10 @@ async function buildScene(
   sync.authenticated(false);
   await sync.synced();
 
-  // Apply the trace's A and R as this page's own local edits, then type C with the same client.
   applyOwnEdit(doc, a);
   applyOwnEdit(doc, r);
   const c = changeOf(doc, (target) => typeInto(target, " c"));
 
-  // B builds directly on R's bullet_list; D edits the room's earlier paragraph independently.
   const b = changeOf(browserDoc(OTHER_ON_REFUSED, doc), (other) => {
     const list = refusedListIn(other, trace);
     const item = new Y.XmlElement("list_item");
@@ -465,9 +419,6 @@ async function buildScene(
   return { artifact, client, doc, keys, replaced, sync, updates: { a, b, c, d, r } };
 }
 
-/** Plays the room's refusal answer from `afterIndex` in `trace` to `sync` (stateless refusal
- *  message parsed with the transport's `refusalSeed`, SyncStatus(0) frame, and the 4413
- *  `DOC_UPDATE_REFUSED` close) and returns `sync.refused()`'s outcome. */
 async function playRefusalFromTrace(
   trace: RefusalTrace,
   afterIndex: number,
@@ -521,8 +472,6 @@ async function playRefusalFromTrace(
   return sync.refused();
 }
 
-/** Asserts what a refusal of the scene's R leaves: R, B and C parked in one transaction that
- *  deletes nothing, A and D sendable beside the recovery row, and 3 counted. */
 async function expectSceneParked(scene: TraceScene, answered: RefusalOutcome): Promise<void> {
   const { artifact, client, keys, replaced } = scene;
   const recovery = newFormKey(artifact, client, 4);
@@ -553,8 +502,6 @@ test("edit-refused.trace, a refused Update in a frame of its own, parks R, B and
   }
 
   const scene = await buildScene(trace, room, client, frameA.update, frameR.update);
-  // A went out on an earlier socket that dropped before its answer; R goes out in a frame of its
-  // own on the refused socket. Both are the trace's exact frame bytes.
   scene.sync.socketOpened();
   scene.sync.frameWritten(frameA.raw);
   scene.sync.socketOpened();
@@ -578,8 +525,6 @@ test("step2-refused.trace, a refused reconnect SyncStep2 that holds A and R, par
   const { a, r } = splitStep2AtBulletList(room, step2.update, client, trace);
 
   const scene = await buildScene(trace, room, client, a, r);
-  // On reconnect the page writes one SyncStep2 frame (covering every recorded row so far); playing
-  // the trace's SyncStep2, stateless refusal, SyncStatus(0) and close drives the same park.
   scene.sync.socketOpened();
   scene.sync.frameWritten(step2.raw);
 

@@ -113,14 +113,6 @@ func requireClosedBeforeAnySync(t *testing.T, connection *gws.Conn, code int) {
 	}
 }
 
-// A page that read the document after its restore, and so carries the row's count, joins no room
-// instance that outlived the delete. Such an instance holds what its browsers typed while the
-// document was deleted, which the store never will: a page that joined it would be handed that text
-// by the room's first frames, and its reconnect, once the instance's close had ended the socket
-// with no code of the page's to read, would send that text to the room loaded from the store,
-// whose gate has no count to refuse it by. The socket is closed before any sync with a code on
-// which the provider reconnects, and the stale instance is closed; the reconnect is admitted to a
-// room loaded from the store, which holds none of it.
 func TestAPageThatReadTheRestoredDocumentJoinsNoRoomThatOutlivedTheDelete(t *testing.T) {
 	t.Parallel()
 	room := openRoomAcrossDelete(t)
@@ -176,13 +168,6 @@ func dialWhileLoading(t *testing.T, service *Service, serverURL, artifactID, cou
 	return answered
 }
 
-// A room whose load read the count of the document's deletes before a delete, and finishes after
-// the restore that followed it, publishes an instance that carries the count from before them,
-// and ygo sends a page that joined it the room's state before it reads the page's token: a page
-// that read the document after the restore would take from it what was typed while the document
-// was deleted, and send that to the next room. The load reads the count again before it holds any
-// state, finds it moved, and fails: no room is published and no socket gets any state of it; the
-// page's provider reconnects, and the load that follows reads the count as it stands.
 func TestARoomWhoseLoadReadTheCountBeforeADeleteIsDroppedAndSendsNoSocketItsState(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

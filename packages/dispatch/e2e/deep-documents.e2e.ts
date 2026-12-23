@@ -3,68 +3,6 @@
  *  editor's writing would be stored as is its round trip, and a cold load opens the document
  *  through its live socket, none of which a recording answers for a new document */
 
-/**
- * The browser row of check c-deep-load: each of the five deep corpus documents (`DOCUMENTS`)
- * through the live editor and through every page that loads a stored tree, in Chromium. Each
- * document is a row of its own, so a hang fails that document's row alone. A row runs five steps:
- *
- * (1) In `SAMPLES` fresh pages, a context each, the seeded short spec opens, its document socket
- *     is cut (`documentTransport`), and the live editor's `setDocumentJSON` takes the corpus
- *     fixture's tree (`pm_json`), timed in the page around that call alone. Each call returns
- *     within `CALL_BOUND_MS`, and the editor's document has the fixture's shape.
- * (2) In the first of those pages, before any edit, `getMarkdown` is timed the same way and
- *     returns within `CALL_BOUND_MS`. Its bytes are kept as `<document>-unedited.md`. Dispatch's
- *     round trip of them (`markdownRoundTrip`), parsed by the headless engine, has the loaded
- *     document's shape: each difference is kept and fails the row. The same comparison then runs
- *     against the read-back's shape with its deepest text block removed
- *     (`withoutDeepestTextBlock`), the check's negative control in every row: it must find
- *     differences, and one of them must name the removed block by its path.
- * (3) The corpus file is stored as an issue's spec, read back and named as a version, and a
- *     priority is written with it as its description. A reader who may not write
- *     (`readerWithoutWrite`) opens the version's page and the priority's page. Each page must
- *     draw, with no page error, no error boundary and no failure line of its own, every block of
- *     its editor's document inside its parent block's element, and the document must have the
- *     fixture's shape. Both editors must take no edit.
- * (4) The issue's spec page opens `SAMPLES` times as a person opens it, each a cold load: a new
- *     context with the HTTP cache off. The first screen is the page's time from the start of its
- *     navigation to the moment its document carries the drawn mark, recorded in the page
- *     (`recordFirstScreen`).
- * (5) In the last of those pages, connected, the caret goes to the end of the deepest text block
- *     and `TYPED` is pressed `SAMPLES` times. Each press is timed in the page, from its keydown to
- *     a task queued in the first animation frame after its character lands in the editor, which
- *     runs once that frame is drawn (`recordTyping`). Once the document holds every typed
- *     character, step (2)'s writing and read-back run against the edited document and keep its
- *     bytes as `<document>-edited.md`.
- *
- * Deadlines. Every call into a page, page load, request to Dispatch, run of the headless engine
- * and context close has a deadline this runner enforces (`within`, and for the engine, which runs
- * synchronously, its subprocess timeout). No timer in the page bounds anything, since a page
- * whose main thread does not return would hold that timer too. A step past its deadline fails
- * softly, naming the document, the step and the bound. Its context is closed within `CLOSE_MS`,
- * and a close that throws or passes that deadline is logged and fails the row softly too. The row
- * then goes on to its next sample or step. Steps (1), (3) and (4) open a fresh context for each
- * page. Step (2) runs in step (1)'s first page and step (5) in step (4)'s last cold load: when
- * that page failed, the step fails without running and opens no context. A tree crosses between
- * the runner and the page as JSON text, both ways, through `evaluateAsJsonText`
- * (`e2e/json-text.ts`), because Playwright's serialized form of a tree nests about five JSON
- * levels a node, and past Chromium's DevTools-protocol nesting limit the call gets no answer while
- * the page idles.
- *
- * Samples. `DISPATCH_E2E_DEEP_SAMPLES` is the count of fresh pages in step (1), of cold loads in
- * step (4) and of presses in step (5). It is a whole number from 1, written in decimal digits,
- * and 1 where it is unset or empty, the browser lane's cost; any other text is refused as this
- * module loads. The `CALL_BOUND_MS` bound of each `setDocumentJSON` and `getMarkdown` call is
- * asserted at every count. The 90th percentiles of the first screen (`FIRST_SCREEN_P90_MS`) and
- * of a press to its display (`KEY_TO_DISPLAY_P90_MS`) are recorded always and asserted from
- * `MEASURED_SAMPLES` samples on. Every sample and percentile is attached as
- * `<document>-samples.json`, and each percentile is an annotation.
- *
- * The rows read the wall clock, so this is a wall-clock file (`clockSpecNames` in
- * `e2e/configurations.ts`): it runs in `chromium-alone` alone, one worker wide. The measured run:
- *
- *   DISPATCH_E2E_DEEP_SAMPLES=20 bun run e2e -- --project=chromium-alone \
- *     e2e/deep-documents.e2e.ts --workers=1
- */
 import { writeFileSync } from "node:fs";
 
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
@@ -95,8 +33,6 @@ import {
 } from "./test";
 import { signIn } from "./users";
 
-/** The five deep corpus documents, by their corpus file's name
- *  (`packages/envoy/internal/dispatch/pmdoc/testdata/corpus/<name>.md`). */
 const DOCUMENTS = [
   "list-items-chained-50-deep",
   "list-nested-33-deep",
@@ -105,9 +41,6 @@ const DOCUMENTS = [
   "typed-blocks-nested-32-deep",
 ] as const;
 
-/** How many samples each step takes: `DISPATCH_E2E_DEEP_SAMPLES`, a whole number above 0 written
- *  in decimal digits alone, or 1 where it is unset or empty. Any other text is refused as this
- *  module loads, rather than read as `NaN` or as a fraction. */
 function deepSampleCount(): number {
   const requested = process.env.DISPATCH_E2E_DEEP_SAMPLES;
   if (requested === undefined || requested === "") return 1;
@@ -120,118 +53,68 @@ function deepSampleCount(): number {
 }
 
 const SAMPLES = deepSampleCount();
-/** The sample count from which the two 90th percentiles are asserted: the check's measured run. */
 const MEASURED_SAMPLES = 20;
 const MEASURED = SAMPLES >= MEASURED_SAMPLES;
 
-/** The bound on each `setDocumentJSON` call and each `getMarkdown` call, asserted at every count. */
 const CALL_BOUND_MS = 1_000;
-/** The bound on the 90th percentile of the first screen over the cold loads. */
 const FIRST_SCREEN_P90_MS = 2_500;
-/** The bound on the 90th percentile of a press to its display over the presses. */
 const KEY_TO_DISPLAY_P90_MS = 200;
 
-/** The deadline of each call into a page: an editor call, a read of what the page recorded, a
- *  press, and the wait for what a press draws. Ten times the bound a call is held to. */
 const CALL_MS = 10_000;
-/** The deadline of each page load to its drawn editor, and of each context's opening. */
 const LOAD_MS = 30_000;
-/** The deadline of each context close. A close that passes it, or that throws, fails the row
- *  softly and the row goes on. */
 const CLOSE_MS = 30_000;
-/** The deadline of each request to the harness's Dispatch. */
 const SERVER_MS = 30_000;
-/** The deadline of each run of the headless engine under bun (`engine-reading.ts`), which starts
- *  a process and builds the engine before it reads a document. */
 const ENGINE_MS = 60_000;
 
-/** Every deadline a row can spend, step by step as the steps below spend them, and a minute for
- *  the attachments and the bookkeeping between them, so the row's own timeout is never what
- *  ends a step. */
 const ROW_BUDGET_MS =
-  // The seed: the project and the short spec.
   2 * SERVER_MS +
-  // (1): each page opened offline, its `setDocumentJSON`, its close; one engine run.
   SAMPLES * (LOAD_MS + CALL_MS + CLOSE_MS) +
   ENGINE_MS +
-  // (2): `getMarkdown`, the close, the round trip and one engine run, which parses the round trip
-  // and shapes both documents.
   CALL_MS +
   CLOSE_MS +
   SERVER_MS +
   ENGINE_MS +
-  // (3): the issue's write; its spec's read beside the corpus file's round trip; the version,
-  // the spec's address and the priority together; then two pages: the context, the load, the
-  // handle, the reading of the blocks, the render-error and read-only checks and the close each;
-  // and one engine run, which shapes both drawn documents.
   3 * SERVER_MS +
   2 * (2 * LOAD_MS + 3 * CALL_MS + CLOSE_MS) +
   ENGINE_MS +
-  // (4): each cold load's context, the load, the reading and the close.
   SAMPLES * (2 * LOAD_MS + CALL_MS + CLOSE_MS) +
-  // (5): the connection, five calls before the first press, a press and its display each, the
-  // record, the typed text, `getMarkdown`, the close, the round trip and one engine run.
   LOAD_MS +
   (5 + 2 * SAMPLES + 3) * CALL_MS +
   CLOSE_MS +
   SERVER_MS +
   ENGINE_MS +
-  // Contexts a step left open, closed at the end.
   2 * CLOSE_MS +
   60_000;
 
-/** The project every row's issues are in. */
 const PROJECT = "DEEP";
-/** The short spec step (1) opens each page on, before its tree goes in. */
 const SEED_TEXT = "Seed paragraph.";
-/** The title of the issue that holds `SEED_TEXT`. It shares no term with any document's name, so
- *  Dispatch's duplicate check does not refuse step (3)'s issue, whose title is the document's
- *  name alone, as `409 POSSIBLE_DUPLICATE`. */
 const SEED_TITLE = "Seed paragraph";
-/** The character step (5) types. The page counts the editor's copies of it before the first
- *  press, so a document that holds it already reads the same. */
 const TYPED = "q";
 
-/** What the version view draws in place of a version it cannot draw (`VersionView.tsx`). */
 const VERSION_REFUSALS = [
   "This version could not be rendered",
   "Could not load this document version.",
 ] as const;
-/** What the description draws in place of a description it cannot draw
- *  (`PriorityDescription.tsx`). */
 const DESCRIPTION_REFUSALS = ["This description could not be drawn"] as const;
-/** The lines a page draws beside a drawn editor where it fell back: the live document behind the
- *  version view that could not load (`ProofDocument.tsx`), and a description the server's parser
- *  does not take whole, drawn from its reading (`PriorityDescription.tsx`). */
 const FALLBACK_LINES = [
   "This document could not load",
   "Dispatch cannot read this description as markdown",
 ] as const;
 
-/** A sample's milliseconds, or null where the sample passed its deadline or never ran. */
 type Ms = number | null;
 
-/** What a page records of the first screen (`recordFirstScreen`), in the page's time. */
 type FirstScreen = { drawnAt?: number };
 
-/** What a page records of the presses (`recordTyping`), each list by press, in the page's time:
- *  each keydown, and a task queued in the first animation frame after each character's landing
- *  in the editor, which runs once that frame is drawn. */
 type TypingRecord = { readonly pressed: number[]; readonly shown: number[] };
 
-/** The deepest text block of a document, the first in document order where two are as deep:
- *  its depth, the position at the end of its content and its text. */
 type Deepest = { readonly depth: number; readonly end: number; readonly text: string };
 
-/** Where each block of an editor's document is drawn (`drawnBlocks`). */
 type Drawing = {
   readonly blocks: number;
   readonly misplaced: string[];
   readonly tree: DocumentJSON;
 };
 
-/** The pages of step (3) that draw a stored tree: the numbered version's, and the priority's,
- *  whose description it is. */
 type StoredPage = "version" | "description";
 
 declare global {
@@ -241,18 +124,13 @@ declare global {
   }
 }
 
-/** A context of a row's own and its one page. */
 interface Session {
   readonly context: BrowserContext;
   readonly page: Page;
-  /** Each error the page threw and did not catch, as `pageerror` reports it. */
   readonly pageErrors: string[];
-  /** How many of the page's sign-in reads `readerWithoutWrite` answered; 0 in every other
-   *  session. */
   readonly answeredAsReader: () => number;
 }
 
-/** Every sample, percentile and difference a row records, attached as `<document>-samples.json`. */
 interface Evidence {
   readonly document: string;
   readonly samples: number;
@@ -264,8 +142,6 @@ interface Evidence {
     getMarkdownMs: Ms;
     roundTrip: string | null;
     differences: string[] | null;
-    /** The negative control: the path of the text block removed from the read-back's shape, and
-     *  the differences the comparison found without it. */
     negativeControl: { removed: string; differences: string[] } | null;
   };
   readonly stored: {
@@ -289,10 +165,6 @@ interface Evidence {
 
 const PAST = Symbol("past its deadline");
 
-/** `work`'s answer, or `PAST` once `ms` pass first. The timer is this runner's, so a page whose
- *  main thread does not return cannot hold it. Work that loses goes on, and its later rejection,
- *  as a call into a page rejects once that page's context closes, is no unhandled one:
- *  `Promise.race` took a handler on `work` when the race began. */
 async function within<T>(ms: number, work: Promise<T>): Promise<T | typeof PAST> {
   const deadline = Promise.withResolvers<typeof PAST>();
   const timer = setTimeout(() => deadline.resolve(PAST), ms);
@@ -303,27 +175,20 @@ async function within<T>(ms: number, work: Promise<T>): Promise<T | typeof PAST>
   }
 }
 
-/** `ms` as the seconds a failure names. */
 function seconds(ms: number): string {
   return `${ms / 1000} s`;
 }
 
-/** A sample's milliseconds as an annotation names them. */
 function shownMs(ms: Ms): string {
   return ms === null ? "past its deadline" : `${ms.toFixed(1)} ms`;
 }
 
-/** The 90th percentile of `samples` by nearest rank. A sample that never came (null) counts as
- *  slower than every other, so the percentile is null where one of the slowest tenth is missing. */
 function percentile90(samples: readonly Ms[]): Ms {
   const sorted = samples.map((ms) => ms ?? Number.POSITIVE_INFINITY).sort((a, b) => a - b);
   const value = sorted[Math.ceil(sorted.length * 0.9) - 1];
   return value === undefined || !Number.isFinite(value) ? null : value;
 }
 
-/** Each place where the shape `got` differs from the shape `want`, named by its path from the
- *  document (`doc/1:callout/0:paragraph`): a node of another kind, an attribute, a text or the
- *  marks that differ, and a node one holds that the other lacks. */
 function shapeDifferences(want: DocumentShape, got: DocumentShape, at = "doc"): string[] {
   if (want.type !== got.type) return [`${at}: a ${got.type} where a ${want.type} was`];
   const differences: string[] = [];
@@ -359,12 +224,6 @@ function shapeDifferences(want: DocumentShape, got: DocumentShape, at = "doc"): 
   return differences;
 }
 
-/** `shape` with its deepest text block removed from its parent's `content`: the deepest node
- *  whose content holds a `text` node, the first in document order where two are as deep. Answers
- *  that shape, the removed node's path as `shapeDifferences` names a node (`removed`), and that
- *  path less its type (`at`), with which each line `shapeDifferences` writes of that place
- *  begins: `${at}: nothing where a ${type} was`, or `${removed}: …` and `${removed}/…` where a
- *  later sibling moved into it. Undefined where no node holds a `text` node. */
 function withoutDeepestTextBlock(
   shape: DocumentShape
 ): { at: string; removed: string; shape: DocumentShape } | undefined {
@@ -396,18 +255,10 @@ function withoutDeepestTextBlock(
   return { at: deepest.at, removed: deepest.removed, shape: without(shape, deepest.indices) };
 }
 
-/** Installs, before the page's own scripts, the map in which `createEditor` records each
- *  editor's handle (`__dispatchEditorHandles`, web/src/features/doc/editor.ts). It is serialised
- *  into the page, so it reads nothing from this module. */
 function recordEditorHandles(): void {
   window.__dispatchEditorHandles = new WeakMap();
 }
 
-/** Records, in the page, the page's time at which its document first carries the drawn mark
- *  (`DOCUMENT_DRAWN_ATTRIBUTE` in web/src/features/doc/ProofDocument.tsx, which the article gets
- *  once the editor's build has ended): the first screen, measured from the start of the
- *  navigation, which is the page clock's origin. It runs before the page's own scripts and is
- *  serialised into the page, so it reads nothing from this module. */
 function recordFirstScreen(): void {
   const record: FirstScreen = {};
   window.__deepFirstScreen = record;
@@ -426,14 +277,7 @@ function recordFirstScreen(): void {
 }
 
 /**
- * Makes `context` a reader who may not write. Its pages read Dispatch as the person signed in,
- * and the sign-in read every surface decides by (`GET /auth/whoami`, read through `useIsHuman` in
- * web/src/hooks/useIsHuman.ts) answers as the server answers it, with one change: its `kind` is
- * `agent`, not a person's `user`. So `canWrite` is false on the priority's page, whose
- * description is then drawn read-only from the tree the server read it into, and every read and
- * tree the pages draw is still the server's own.
  *
- * The server serves no browser reader who is not a person, which is why the kind is changed in
  * the page. `/auth/whoami` answers a person alone (`authWhoami` under
  * packages/envoy/internal/dispatch/routes): the one the session cookie names, or the owner of a
  * bearer that holds the `person` scope. A page under any other bearer is answered 401 and draws the
@@ -441,8 +285,6 @@ function recordFirstScreen(): void {
  * `dispatch proxy`, which sends GETs under `/api/` and of `/metrics` and no page
  * (packages/envoy-client/src/dispatch-proxy.ts).
  *
- * Answers how many sign-in reads it has answered so, which each page that uses it holds above 0:
- * a page this never reached was read by a person who may write.
  */
 async function readerWithoutWrite(context: BrowserContext): Promise<() => number> {
   let answered = 0;
@@ -458,8 +300,6 @@ async function readerWithoutWrite(context: BrowserContext): Promise<() => number
   return () => answered;
 }
 
-/** Waits until the map holds the handle of the editor `editor` draws, which `createEditor`
- *  records once the editor's build has ended. */
 async function expectHandle(editor: Locator, timeout?: number): Promise<void> {
   await expect
     .poll(
@@ -469,9 +309,6 @@ async function expectHandle(editor: Locator, timeout?: number): Promise<void> {
     .toBe(true);
 }
 
-/** The live editor `editor` draws, given `tree` through `setDocumentJSON`: the call's time,
- *  measured in the page around that call alone, and the document the editor then holds. Both
- *  trees cross as JSON text (`evaluateAsJsonText`). */
 function loadTree(
   editor: Locator,
   tree: DocumentJSON
@@ -493,9 +330,6 @@ function loadTree(
   );
 }
 
-/** The writing of the live editor `editor` draws: `getMarkdown`'s time, measured in the page
- *  around that call alone, its markdown, and the document it wrote, which crosses as JSON text
- *  (`evaluateAsJsonText`). */
 function writeDocument(
   editor: Locator
 ): Promise<{ markdown: string; ms: number; tree: DocumentJSON }> {
@@ -511,11 +345,6 @@ function writeDocument(
   });
 }
 
-/** Each block of the document the editor `editor` draws, checked where it is drawn: its element
- *  (`view.nodeDOM`) is in the editor, and the nearest element around it that is a block's own
- *  is its parent block's element, the editor's root for a top-level block. Answers how many
- *  blocks were read, each one drawn elsewhere, by its path from the document, and the document,
- *  which crosses as JSON text (`evaluateAsJsonText`). */
 function drawnBlocks(editor: Locator): Promise<Drawing> {
   return evaluateAsJsonText(editor, (dom) => {
     const handle = window.__dispatchEditorHandles?.get(dom);
@@ -557,11 +386,6 @@ function drawnBlocks(editor: Locator): Promise<Drawing> {
   });
 }
 
-/** The deepest text block of the document the editor `editor` draws (`Deepest`). With
- *  `placeCaret`, the caret goes to the end of that block's content as a click there puts it: a
- *  DOM range at that place and the `selectionchange` ProseMirror's DOMObserver reads, as
- *  `setEditorRange` in `e2e/editor.ts` does for a quote. A quote names no one block of these
- *  documents, whose text repeats at every depth, so the block is found by its depth. */
 function deepestBlock(editor: Locator, placeCaret: boolean): Promise<Deepest> {
   return editor.evaluate((dom, place) => {
     const handle = window.__dispatchEditorHandles?.get(dom);
@@ -593,13 +417,6 @@ function deepestBlock(editor: Locator, placeCaret: boolean): Promise<Deepest> {
   }, placeCaret);
 }
 
-/** Records, in the page, each press of `typed` into the editor `editor` draws (`TypingRecord`):
- *  the keydown's time (`event.timeStamp`, caught in the capture phase before the editor sees the
- *  key), and the time of a task queued in the first animation frame after a MutationObserver on
- *  the editor sees the character land in its text. The task runs once that frame is drawn, not
- *  before its style, layout and paint. Both are the page's clock. How many copies of the character
- *  the editor held before the first press, and how many presses have landed, the page function
- *  keeps to itself. */
 function recordTyping(editor: Locator, typed: string): Promise<void> {
   return editor.evaluate((dom, character) => {
     const count = () => (dom.textContent ?? "").split(character).length - 1;
@@ -629,21 +446,15 @@ function recordTyping(editor: Locator, typed: string): Promise<void> {
   }, typed);
 }
 
-/** One document's row: its steps, the contexts they hold open, and what they record. Each step
- *  runs as units (`attempt`) that fail softly, so a hang fails that unit and the row goes on. */
 class DeepRow {
   private readonly name: string;
   private readonly browser: Browser;
   private readonly testInfo: TestInfo;
   private readonly fixture: PmdocFixture;
-  /** Every context a step opened and has not closed. */
   private readonly open = new Set<BrowserContext>();
   private seedKey: string | undefined;
-  /** Step (1)'s first page, kept open for step (2), and the document its editor then held. */
   private firstPage: { session: Session; tree: DocumentJSON } | undefined;
-  /** Step (3)'s issue and the addresses of the stored version's and the priority's pages. */
   private stored: { key: string; priorityPath: string; versionPath: string } | undefined;
-  /** Step (4)'s last cold load, kept open for step (5). */
   private typingPage: Session | undefined;
   private readonly evidence: Evidence;
 
@@ -688,14 +499,11 @@ class DeepRow {
     };
   }
 
-  /** Fails the row softly at `label`, naming the document, and lets it go on. */
   private fail(label: string, why: string): void {
     this.evidence.failures.push(`${label}: ${why}`);
     expect.soft(why, `${this.name}, ${label}`).toBeUndefined();
   }
 
-  /** Runs `body` as one unit of a step. A throw, a deadline passed among them, fails the row
-   *  softly at `label` and closes each context the unit opened, so the row goes on. */
   private async attempt(label: string, body: () => Promise<void>): Promise<void> {
     const before = new Set(this.open);
     try {
@@ -708,7 +516,6 @@ class DeepRow {
     }
   }
 
-  /** `work`'s answer, or a throw that names `what` and its deadline once `ms` pass first. */
   private async bounded<T>(ms: number, what: string, work: Promise<T>): Promise<T> {
     const answer = await within(ms, work);
     if (answer === PAST)
@@ -716,13 +523,10 @@ class DeepRow {
     return answer;
   }
 
-  /** A request to the harness's Dispatch, under `SERVER_MS`. */
   private server<T>(what: string, work: Promise<T>): Promise<T> {
     return this.bounded(SERVER_MS, what, work);
   }
 
-  /** A run of the headless engine, which this runner kills once `ENGINE_MS` pass: `run` hands it
-   *  on as its subprocess's timeout, since nothing in the run ends it. */
   private engine<T>(what: string, run: (timeout: number) => T): T {
     try {
       return run(ENGINE_MS);
@@ -734,10 +538,6 @@ class DeepRow {
     }
   }
 
-  /** A new context signed in as `login` whose pages record each editor's handle: with `cold`, a
-   *  cold load's, which records its first screen and has the HTTP cache off; with `reader`, a
-   *  reader's who may not write (`readerWithoutWrite`). The context is among the open ones before
-   *  it signs in, so the unit that opened it closes it when the sign-in passes its deadline. */
   private async openSession(
     login: "alice" | "bob",
     { cold = false, reader = false }: { cold?: boolean; reader?: boolean } = {}
@@ -754,17 +554,12 @@ class DeepRow {
       pageErrors.push(`${error.name}: ${error.message}`);
     });
     if (cold) {
-      // A new context's cache is empty until its first page fills it; Chromium's own switch
-      // keeps it off for the whole load, as `inbox-cold-loads.e2e.ts` makes a cold load.
       const cdp = await context.newCDPSession(page);
       await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
     }
     return { answeredAsReader, context, page, pageErrors };
   }
 
-  /** Closes `context` within `CLOSE_MS`. A close that throws before then, or that passes that
-   *  deadline, is logged and fails the row softly at `what`, and one that passes it is kept in the
-   *  evidence's `unclosed`. */
   private async closeContext(context: BrowserContext, what: string): Promise<void> {
     if (!this.open.delete(context)) return;
     const closing = (async () => {
@@ -790,7 +585,6 @@ class DeepRow {
     return this.closeContext(session.context, what);
   }
 
-  /** Writes `value` under the row's output directory and attaches that file by its path. */
   private async keep(name: string, value: unknown): Promise<void> {
     const markdown = typeof value === "string";
     const path = this.testInfo.outputPath(name);
@@ -801,9 +595,6 @@ class DeepRow {
     });
   }
 
-  /** Dispatch's round trip of `markdown`, parsed by the headless engine, against `tree`: the
-   *  round trip's bytes, the shapes of `tree` (`written`) and of the parse (`read`), and each
-   *  difference of the two. */
   private async readBack(
     markdown: string,
     tree: DocumentJSON
@@ -824,7 +615,6 @@ class DeepRow {
     return { differences: shapeDifferences(written, read), read, roundTrip, written };
   }
 
-  /** The seed: the project, and the short spec step (1) opens each page on. */
   async seed(): Promise<void> {
     await this.attempt("the seed", async () => {
       await this.server("creating the project", createProject({ key: PROJECT, name: "Deep" }));
@@ -836,8 +626,6 @@ class DeepRow {
     });
   }
 
-  /** The seeded spec open in a new session, its editor's handle recorded, and its document
-   *  socket cut, with every reconnect held, so nothing the editor holds reaches the server. */
   private async offlineSpec(seedKey: string): Promise<Session> {
     const session = await this.openSession("alice");
     const { page } = session;
@@ -850,7 +638,6 @@ class DeepRow {
     return session;
   }
 
-  /** Step (1). */
   async load(): Promise<void> {
     const loaded: { sample: number; tree: DocumentJSON }[] = [];
     for (let sample = 1; sample <= SAMPLES; sample += 1) {
@@ -896,7 +683,6 @@ class DeepRow {
     });
   }
 
-  /** Step (2). */
   async write(): Promise<void> {
     const first = this.firstPage;
     this.firstPage = undefined;
@@ -929,8 +715,6 @@ class DeepRow {
           `${this.name}, step (2): the round trip of the unedited writing reads as the loaded document`
         )
         .toEqual([]);
-      // The negative control: the same comparison, against the read-back's shape with its
-      // deepest text block removed, finds that block missing and names it by its path.
       const control = withoutDeepestTextBlock(read);
       if (control === undefined) {
         throw new Error("the round trip's parse holds no text block for the negative control");
@@ -953,7 +737,6 @@ class DeepRow {
     });
   }
 
-  /** Step (3). */
   async store(): Promise<void> {
     await this.attempt("step (3), storing the document", async () => {
       const issue = await this.server(
@@ -1024,8 +807,6 @@ class DeepRow {
     });
   }
 
-  /** One of step (3)'s pages, opened at `path` by a reader who may not write and checked: where
-   *  each block of its editor's document is drawn (`drawnBlocks`), with that document. */
   private async storedPage(label: string, kind: StoredPage, path: string): Promise<Drawing> {
     const session = await this.bounded(
       LOAD_MS,
@@ -1038,7 +819,6 @@ class DeepRow {
         ? page.getByTestId("version-view").getByRole("textbox", { name: "Document editor" })
         : page.getByRole("textbox", { exact: true, name: "Description" });
     const refusals = kind === "version" ? VERSION_REFUSALS : DESCRIPTION_REFUSALS;
-    // The refusals come first: a page that drew its editor and then gave up on it shows both.
     const failures: (readonly [string, Locator])[] = [
       ["the error boundary", page.getByTestId("error-boundary")],
       ...refusals.map((line) => [line, page.getByText(line)] as const),
@@ -1098,7 +878,6 @@ class DeepRow {
     }
   }
 
-  /** Step (4). */
   async coldLoads(): Promise<void> {
     const stored = this.stored;
     for (let sample = 1; sample <= SAMPLES; sample += 1) {
@@ -1146,7 +925,6 @@ class DeepRow {
     }
   }
 
-  /** Step (5). */
   async typing(): Promise<void> {
     const session = this.typingPage;
     this.typingPage = undefined;
@@ -1206,7 +984,6 @@ class DeepRow {
           )
         );
         for (let press = 0; press < SAMPLES; press += 1) {
-          // A frame the page never drew is a hole in `shown`, which JSON reads back as null.
           const pressed = record?.pressed[press];
           const shown = record?.shown[press];
           this.evidence.typing.keyToDisplayMs[press] =
@@ -1249,8 +1026,6 @@ class DeepRow {
     }
   }
 
-  /** Closes what the steps left open, then attaches every sample and percentile and annotates
-   *  the percentiles. */
   async finish(): Promise<void> {
     for (const context of [...this.open]) await this.closeContext(context, "a step left open");
     const recorded = MEASURED ? "asserted" : `recorded, asserted from ${MEASURED_SAMPLES} samples`;
@@ -1274,7 +1049,6 @@ class DeepRow {
 
 for (const name of DOCUMENTS) {
   // SLOW(>=2s): DISPATCH_E2E_DEEP_SAMPLES fresh pages, cold loads and presses over a deep
-  // document, its store, a version and a priority read back, and an engine run in four steps.
   test(`${name}: the live editor loads and writes it, its stored pages draw it, and a cold load draws it and takes typing`, async ({
     browser,
   }, testInfo) => {

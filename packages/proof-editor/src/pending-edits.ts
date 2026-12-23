@@ -1,35 +1,15 @@
 /**
- * The edits a browser made to a live document that the server has not yet said it applied, kept
- * in IndexedDB so a reload does not lose them. One database for every document, one object store
- * of rows keyed `[artifactId, clientId, seq]` (version 1, the shape it was created with): each tab
- * writes under its own document's client id, so no tab overwrites another's rows, and `seq` counts
  * that client's edits in the order it made them. A store writes its rows one after another, each
  * under a number above the last it wrote (`inOrder`), so a write that goes above a key another
  * tab took moves every row after it up rather than standing above one of them. `pending-sync.ts`
  * decides what is recorded and when a row is cleared.
  *
- * Two forms of row share the store. legion-envoy-v36.7.0's pages key a row by the document's id
- * and reach the store only through that id (their `documentRange`), and they delete every row of
- * a document when its by-id text read answers 404 `ARTIFACT_NOT_FOUND`. This build keys its own
- * rows by the id behind `NEW_FORM` (`newFormKey`), which no key of that build's ranges holds, so
- * no path of that build prunes, drops or deletes a row this build wrote or moved. It reads both
- * forms. A row of the old form moves to the new form as it is marked as one that parks (`park`)
- * and before a restore applies it (`adopt`).
  *
- * A row names the count of the document's deletes its tab's connection carried when it wrote the
- * row (`deletes`), absent on a row of the old form, which reads as count 0. A row stamped below the
- * document's count was written before its last delete; it is kept, never sent. A row of this
- * build also names the login that typed it and the document it was typed in, as the page named
- * them. A row with a login is restored, counted and shown for that login alone; a row with none,
- * as v36.7.0's tabs write, for whoever is signed in. No path of this module deletes a row it
  * cannot send: the person's Discard (`discardPendingEdits`), the person's Apply
  * (`applyKeptRows`), which deletes a row in the transaction that stores its new copy, and a row
  * the server acknowledged (`clear` and `clearThrough` for the tab's own rows, `drop` for a row a
  * restore sent) are the only deletes.
  *
- * A row is ordinary, one edit as the browser made it, unless its `kind` names it a recovery row:
- * the document a page held when the server refused one of its updates, without the refused
- * content and what depends on it. The rows that hold that content park in the transaction that
  * stores the recovery row (`pending-sync.ts`, `refused`). The rows' shape and the rules both
  * stores read them by are `./pending-rows.ts`'s; the rows this tab keeps in memory are
  * `./pending-memory.ts`'s, which this store reads beside its own, and which the person's Discard
@@ -73,9 +53,6 @@ import {
 const DATABASE = "dispatch-pending-edits";
 const STORE = "edits";
 
-/** The ranges of one document's rows, this build's form first, then v36.7.0's. An array key sorts
- * before any longer array that extends it, and an array sorts after every number, so
- * `[storedId, []]` follows every `[storedId, n, m]`. */
 function documentRanges(artifactId: string): IDBKeyRange[] {
   return [NEW_FORM + artifactId, artifactId].map((storedId) =>
     IDBKeyRange.bound([storedId], [storedId, []])
@@ -99,8 +76,6 @@ export function setPageHiding(hiding: boolean): void {
   pageHiding = hiding;
 }
 
-/** Reads each row `keys` names in `store`'s transaction, and hands each one still stored, with its
- *  key and its place in `keys`, to `each`. */
 function eachStoredRow(
   store: IDBObjectStore,
   keys: readonly PendingKey[],
@@ -117,17 +92,12 @@ function eachStoredRow(
   });
 }
 
-/** Moves `row`, stored under `key` in the old form, to the new form, and answers its new key. */
 function moveToNewForm(store: IDBObjectStore, key: PendingKey, row: PendingRow): PendingKey {
   store.delete(key);
-  // `add`, never `put`: a key of the new form already taken aborts the move and leaves the row
-  // where it was, rather than overwrite another row.
   store.add({ ...row, artifactId: NEW_FORM + row.artifactId });
   return newFormKey(row.artifactId, row.clientId, row.seq);
 }
 
-/** Asks `store` to mark each row `keys` names that is still stored as one that parks, moving each
- *  such row of the old form to the new form. */
 function parkRows(store: IDBObjectStore, keys: readonly PendingKey[]): void {
   eachStoredRow(store, keys, (row, key) => {
     if (row.artifactId.startsWith(NEW_FORM)) {
@@ -138,7 +108,6 @@ function parkRows(store: IDBObjectStore, keys: readonly PendingKey[]): void {
   });
 }
 
-/** Every row of one document, both forms, in one read-only transaction, in key order. */
 async function readDocumentRows(database: IDBDatabase, artifactId: string): Promise<PendingRow[]> {
   const store = database.transaction(STORE, "readonly").objectStore(STORE);
   const forms = await Promise.all(
@@ -149,8 +118,6 @@ async function readDocumentRows(database: IDBDatabase, artifactId: string): Prom
 
 const REFUSED = "Edits typed in a document will not survive a reload: IndexedDB refused";
 
-/** The database, or `undefined` when this browser has no IndexedDB or refuses to open it (a
- * private window, a storage policy, a quota error). */
 function openDatabase(): Promise<IDBDatabase | undefined> {
   const factory: IDBFactory | undefined = globalThis.indexedDB;
   if (factory === undefined) {
@@ -175,7 +142,6 @@ function openDatabase(): Promise<IDBDatabase | undefined> {
   return promise;
 }
 
-/** Runs `use` over the database, closing it after, or answers `none` where there is none. */
 async function withDatabase<T>(none: T, use: (database: IDBDatabase) => Promise<T>): Promise<T> {
   const database = await openDatabase();
   if (database === undefined) {
@@ -188,13 +154,6 @@ async function withDatabase<T>(none: T, use: (database: IDBDatabase) => Promise<
   }
 }
 
-/**
- * Opens the store of one document's rows for the tab whose Yjs client is `clientId`. Each row it
- * records names `deleteCount`, the count of the document's deletes the tab's connection carries
- * (`ConnectionCallbacks.deleteCount`), and names none when that is undefined, and what `writer`
- * names: the signed-in login and the document. It reads the rows of that login and of none, and
- * holds every row it restores to that count (`restoreRows`).
- */
 export async function openPendingEdits(
   artifactId: string,
   clientId: number,
@@ -234,10 +193,6 @@ export async function openPendingEdits(
     return rows.find((row) => sameBytes(row.update, update))?.seq;
   };
 
-  // A request that throws as it is made (a value IndexedDB cannot clone, say) aborts the whole
-  // transaction, so the requests made before it are not committed without it. The transaction is
-  // still created at the call, and a database that refuses it there (a connection the browser
-  // closed) answers a rejected write, so `record` still answers the seq it took.
   const write = async (change: (store: IDBObjectStore) => void): Promise<void> => {
     const transaction = database.transaction(STORE, "readwrite");
     const done = committed(transaction);
@@ -281,7 +236,6 @@ export async function openPendingEdits(
   const readable = async (): Promise<PendingRow[]> =>
     (await readDocumentRows(database, artifactId)).filter((row) => visibleTo(row, writer.login));
 
-  // The tally's count, kept in memory from one read of the document's rows, this tab's kept rows
   // in memory among them (`PendingCount`), and changed by this store's own records as each
   // commits, and by its clears as each is asked for, the order IndexedDB runs their transactions
   // in. A row is counted only once its write commits: until then, and after a refusal, no store
@@ -292,14 +246,8 @@ export async function openPendingEdits(
   // tabs announce nothing.
   let count: PendingCount | undefined;
   let reading: Promise<PendingCount> | undefined;
-  // A change met while a read is in flight: the read's answer is stale, and it reads again.
   let readStale = false;
-  // This store's own changes asked for after an in-flight read's transaction was created, which
-  // that read does not see: each is made on the read's answer.
   let sinceRead: ((counted: PendingCount) => void)[] | undefined;
-  // The lowest sequence number of this client a row of the count may still hold. A read can bring
-  // back rows below it - those of a clearThrough whose delete failed - so forgetting the count
-  // starts it again from this client's first row.
   let lowestOwn = 1;
   const changedElsewhere = new Set<() => void>();
   const forget = (): void => {
@@ -311,8 +259,6 @@ export async function openPendingEdits(
     if (count !== undefined) apply(count);
     else sinceRead?.push(apply);
   };
-  // This store as another writer's follower: it forgets the count as the change is asked for,
-  // and tells its page once that writer's burst has settled (`announce`).
   const follower: Follower = {
     forget,
     notify: () => {
@@ -320,7 +266,6 @@ export async function openPendingEdits(
     },
   };
   const stopListening = listen(artifactId, follower);
-  // Tells the document's other stores of this write, and reads the document again where the
   // write fails, since the count may hold a change the store never made. A record's write changes
   // the count only once it commits, so its refusal leaves the count as it was (`record`).
   const written = <T>(done: Promise<T>, { forgetsOnRefusal = true } = {}): Promise<T> => {
@@ -339,11 +284,7 @@ export async function openPendingEdits(
       for (;;) {
         readStale = false;
         sinceRead = [];
-        // Its transaction is created here, before the first await: every change asked for after
-        // this line is one the read does not see, and goes to `sinceRead`.
         const rows = readable();
-        // This tab's rows in memory that the reader keeps and cannot send: a store of IndexedDB
-        // restores no row from memory, so it counts none there as one to send.
         const keptInMemory = memoryDocumentRows(artifactId).filter((row) =>
           keptUnsent(row, deleteCount)
         );
@@ -355,9 +296,6 @@ export async function openPendingEdits(
             kept: keptUnsent(row, deleteCount),
           });
         }
-        // A row of v36.7.0's form, which a tab of that build or of v37.0.0 writes and deletes
-        // telling no tab: while the document holds one, no count of it holds for longer than the
-        // read it came from.
         const heldOldForm = stored.some((row) => !row.artifactId.startsWith(NEW_FORM));
         for (const apply of sinceRead) apply(fresh);
         sinceRead = undefined;
@@ -512,8 +450,6 @@ export async function openPendingEdits(
   };
 }
 
-/** Every document whose rows show to `login`, each once with those rows, in either form, those
- *  this tab keeps in memory among them, each edit once. */
 export async function listKeptDocuments(
   login: string | undefined
 ): Promise<{ artifactId: string; rows: KeptRow[] }[]> {
@@ -538,8 +474,6 @@ export async function listKeptDocuments(
   return [...byDocument].map(([artifactId, kept]) => ({ artifactId, rows: kept }));
 }
 
-/** The rows of document `artifactId` that show to `login`, in either form and whatever their
- *  state, in key order, those this tab keeps in memory among them, each edit once. */
 export async function readKeptRows(
   artifactId: string,
   login: string | undefined
@@ -550,7 +484,7 @@ export async function readKeptRows(
   return withMemoryRows(stored, memoryDocumentRows(artifactId), login).map(keptRow);
 }
 
-/** Deletes the row of each edit `keys` names in IndexedDB, and the row this tab keeps in memory of
+/**
  *  it, in either form, with the copy a going page kept of it in `localStorage`: the person's
  *  Discard. A park moves a row of the old form to the new form, maybe after the key was read, so
  *  an old-form key that holds no row deletes the new-form row of its edit. A copy a refusal kept

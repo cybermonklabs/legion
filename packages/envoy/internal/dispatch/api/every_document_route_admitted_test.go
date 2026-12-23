@@ -11,9 +11,11 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	gws "github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -24,6 +26,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
+
+var documentProbes atomic.Int64
+
+func (place documentPlace) targetOf(route apiRoute) string {
+	switch {
+	case targetWildcard(route) == "id":
+		return place.document
+	case strings.Contains(route.Pattern, "/issues/{key}"):
+		return place.issue
+	default:
+		return place.project
+	}
+}
 
 // TestEveryDocumentRouteIsAdmitted: every route of the table whose path names a document, test
 // hooks out, and the document socket admit a sign-in cookie and a personal token as the API admits
@@ -379,16 +394,18 @@ func (rig *admittedDocumentRig) documentWrites(t *testing.T) string {
 		t.Fatal("no table names a document by artifact_id, so the writes check reads nothing")
 	}
 	var parts []string
+	args := []any{rig.private.document, rig.private.project}
 	for _, table := range tables {
-		parts = append(parts, fmt.Sprintf(`%s || ' ' || (select md5(coalesce(string_agg(x::text, '|' order by x::text), '')) from public.%s x where artifact_id::text = $1::text)`,
-			quoteLiteral(table), table))
+		parts = append(parts, fmt.Sprintf(`$%d::text || ' ' || (select md5(coalesce(string_agg(x::text, '|' order by x::text), '')) from %s x where artifact_id::text = $1::text)`,
+			len(args)+1, pgx.Identifier{"public", table}.Sanitize()))
+		args = append(args, table)
 	}
 	parts = append(parts,
 		`'artifacts ' || (select md5(coalesce(string_agg(a::text, '|' order by a.id), '')) from public.artifacts a where a.project_key = $2)`,
 		`'events ' || (select count(*) || ' ' || coalesce(max(id), 0) from public.events e
 			where e.artifact_id::text = $1::text or e.project_key = $2::text or e.issue_key in (select key from public.issues where project_key = $2::text))`)
 	var written string
-	if err := rig.database.Pool.QueryRow(ctx, `select `+strings.Join(parts, ` || '; ' || `), rig.private.document, rig.private.project).Scan(&written); err != nil {
+	if err := rig.database.Pool.QueryRow(ctx, `select `+strings.Join(parts, ` || '; ' || `), args...).Scan(&written); err != nil {
 		t.Fatalf("read what the private project's document holds: %v", err)
 	}
 	return written

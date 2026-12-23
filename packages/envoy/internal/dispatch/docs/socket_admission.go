@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 )
@@ -108,22 +109,6 @@ func (s *Service) refuseSwitchedAdmission(w http.ResponseWriter, r *http.Request
 	closeRefusedSocket(w, r, documentSchemaCloseCode, contracts.DocumentSchemaCloseReason, s.srv.CloseFrameTimeout)
 }
 
-// CloseDocumentSockets closes every document socket this process holds, with the close code the
-// browser reads as "the schema moved" (documentSchemaCloseCode), and answers how many it closed.
-// The server runs it after an install that moved the schema it serves: a socket was admitted on
-// the schema version its browser presented, against the schema this process served as it
-// connected, and the fleet's re-check (RunSchemaAdmission) closes only a writable socket the live
-// processes no longer admit, a live window later, so a socket kept open across a switch would be
-// writing against types this process no longer holds. The browser reads the close, reads the
-// document's text again and connects again presenting the schema it was built with, and that
-// connection's admission (schemaFleet.admits) decides against the schema this process now serves.
-//
-// It counts the switch (schemaSwitches) before it closes anything, so a socket whose admission
-// ran before the switch and which is held only after this has passed it sees the count move and
-// is closed by its own ServeHTTP instead (refuseSwitchedAdmission). It runs on the installer's
-// own goroutine and closes each socket by cancelling the socket's context, the one a re-check
-// cancels too, which is the one way a close reaches a peer with a code of its own; the socket's
-// own goroutine tears it down and forgets it.
 func (s *Service) CloseDocumentSockets() int {
 	s.schemaSwitches.Add(1)
 	reason := fmt.Sprintf("the installed block schema is version %d", pmdoc.SchemaVersion())
@@ -145,7 +130,6 @@ func socketRoom(r *http.Request) string {
 	return path.Base(r.URL.Path)
 }
 
-// ServeHTTP serves the Hocuspocus-framed document websocket endpoint. Its caller is the one the
 // request's context names, else the person its sign-in cookie names (resolveSocketCaller). A
 // caller that does not resolve is refused 401, except a person whose lapsed confirmation the
 // sign-in issuer could not renew (identity.ErrSignInUnavailable), who is still signed in and is
@@ -155,7 +139,6 @@ func socketRoom(r *http.Request) string {
 // room's schema verdict is the one its commit note recorded (residentVerdict), so admitting a
 // socket to a warm room walks no rooms and renders nothing, and a cold one renders its document
 // once (admitDocument).
-//
 // An earlier page's socket (webcaps.DocumentSocketIsEarlierPage) is refused 409 before its upgrade
 // for a document deleted at least once, marked or restored, before the document's issue is read
 // (refuseEarlierPage), so it is answered 409 and not the 404 a marked document answers. A socket is
@@ -166,40 +149,6 @@ func socketRoom(r *http.Request) string {
 // behind the document's count, or that holds an update the store never will, is closed, and the
 // socket with it, so that it connects again to a room loaded from the store. The socket's token
 // step reads the count again (authorizeSchemaVersion).
-//
-// Before it loads anything the socket takes its places under the caps, a connection's
-// (reserveConnection) and its room's (reserveRoom), and a socket that cannot take either is
-// refused 503 before the upgrade. Each place is taken in the same step that checks the cap, so
-// sockets that open at once never pass it, and each is a count, so the check walks no rooms. The
-// socket holds both until it ends. The connection's place is the connection's count once
-// authorize registers it, and removeConnection, which forgets the connection as the socket closes,
-// ends it; a socket that ends unregistered - its admission or its authorization refused, its room's
-// load failed or panicked - gives it back. The room's place the socket gives back however it ends,
-// and a room ygo loaded keeps a place of its own until it unloads (releaseUnloadedRoom).
-//
-// A schema switch closes every socket this process holds (CloseDocumentSockets), and one that
-// comes after a socket's admission read its document and before the socket is held is caught as
-// the socket is held: the admission reads the count of switches first and again once the socket
-// is held, and a count that moved closes it the same way (refuseSwitchedAdmission).
-//
-// A retired document takes no socket (refuseRetired), which the admission reads twice: first,
-// before it reserves anything, so a browser that keeps coming back to a retired document costs a
-// read and no load of the document; and again once the room is reserved and the socket held, the
-// last step before ygo loads or joins the room, so a retirement that commits while the socket
-// reserves its room and loads the document refuses it too.
-//
-// The room's name has to be the document's id as Dispatch writes it, lower case and hyphenated,
-// and a name uuid.Parse takes in any other spelling - upper case, braced, a dash-free run of hex,
-// urn:uuid:<id> - is refused below rather than rewritten. That is what makes one document one
-// room, and therefore one lock: a durable write takes its lock on the room's own name
-// (lockDocumentRoom) while the stream it appends to is keyed by the document's uuid
-// (doc_updates.artifact_id), so two rooms of one id would be two editor states writing one
-// stream, neither browser seeing the other's typing and the stored markdown ending as text that
-// matched neither. Rewriting the name instead would admit a browser that cannot use what it was
-// given: its client routes every frame by the name it asked for, so a connection answered under
-// another name syncs nothing while holding a room's place. The rule holds for this endpoint
-// alone - another transport, or another handler that reaches a room name by a path of its own,
-// opens a room under whatever name it passes, and no code here can stop that.
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	caller, checkWrite, signIn := s.resolveSocketCaller(r)
 	if s.hostname != "" {
@@ -210,6 +159,9 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if signIn != nil {
 		refuseSignIn(w, signIn)
 		return
+	}
+	if _, carried := model.SocketReader(r.Context()); !carried {
+		r = r.WithContext(model.WithSocketReader(r.Context(), caller.Actor))
 	}
 	id, err := uuid.Parse(room)
 	if err != nil {
@@ -360,15 +312,8 @@ func refuseSignIn(w http.ResponseWriter, err error) {
 	http.Error(w, "unauthorized", http.StatusUnauthorized)
 }
 
-// ProcessHeader names, on every answer to a document socket's request and on its upgrade above
-// all, the host name of the process serving it - the pod's name in production - so a check that
-// opens sockets through a load balancer can record which process each one reached (plan D10).
 const ProcessHeader = "X-Dispatch-Process"
 
-// ProcessName is the host name ServeHTTP writes in ProcessHeader on its answers, "" when it writes
-// none: the host would not say, or its name holds bytes a header cannot carry (New). The api
-// package writes the same name on the answers it gives a document socket's request before the
-// request reaches ServeHTTP, so one rule decides a name that cannot be used.
 func (s *Service) ProcessName() string {
 	return s.hostname
 }
@@ -390,7 +335,6 @@ func (w *processHeaderWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return &processHeaderConn{Conn: conn, line: w.line}, buffered, nil
 }
 
-// Unwrap gives http.ResponseController the writer underneath.
 func (w *processHeaderWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 type processHeaderConn struct {

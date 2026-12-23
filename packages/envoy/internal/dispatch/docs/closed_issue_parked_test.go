@@ -19,25 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A browser's update can park bytes, structs that wait for an edit the room has not received, and
 // the room stores them on their own once the update is applied (onPeerUpdate, storeParkedEntry,
-// AppendParkedUpdate). They carry no observed time, so once the document's issue is closed the
-// append gate refuses them (ErrIssueClosed), however soon after the edit the close came
-// (observedBeforeClose). Here alice's update types a paragraph and carries another client's edit
-// that waits for its predecessor, so the room takes the paragraph and parks the rest. The issue
-// then closes in the database before the room stores the parked bytes, with nothing notified, as
-// a listener's redial leaves it (this test runs no room sync), and the gate refuses them. That
-// refusal must close the room for its issue, as a browser update's refusal does
-// (refuseClosedIssueAppend): alice's browser reconnects read-only, and the close waits for the
-// room's persistence, which stores the paragraph, an edit the room took while the issue was open.
-// A refusal that fails the room instead drops that paragraph unstored (dropUpdate) and reloads
-// the room as though the store had broken.
-//
-// The issue closes in the room's update observer for alice's update (afterCreditUpdate), which
-// runs once the drain has queued the parked bytes and before the peer's read loop stores them.
-// The room's persistence worker is held meanwhile on alice's keystroke before that update
-// (heldStore), so the paragraph's own append begins only once the room has failed or begun its
-// close for the issue and the test lets that keystroke go.
 func TestParkedBytesTheClosedIssuesGateRefusesCloseTheirRoomForItsIssue(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -141,17 +123,8 @@ func (s *failingParkedStore) AppendGuardedUpdate(ctx context.Context, room strin
 	return version, nil, err
 }
 
-// The gate's refusal of a commit's parked bytes (ErrIssueClosed) closes their room for its issue,
 // as the test above holds; every other error of that append still fails the room (storeParkedEntry,
-// appendFailed). Here the store fails the append of the parked bytes with an error of its own on
-// an open issue (failingParkedStore). Alice's update types a paragraph and carries another
-// client's edit that waits for its predecessor, so the room takes the paragraph and parks the
-// rest, as above, and the peer's read loop then stores the parked bytes on their own. The room
-// must fail on that error (beforeFailedEviction, for the store's error) and its eviction must end
-// alice's socket; refuseClosedIssueAppend must not run for it, so the room begins no close for
-// its issue (beforeRefusedAppendClose) and the instance that parked the bytes keeps its mark
 // untaken (refusedAppendClose). A storeParkedEntry that answered every error as the closed issue's
-// refusal would close a room whose store had broken as though its issue had closed.
 func TestParkedBytesAStoreErrorOtherThanTheCloseFailsTheRoom(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

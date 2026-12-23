@@ -1,4 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+
+workspace_sources(name = "tree")
 
 go_library(
     name = "docs",
@@ -561,7 +564,7 @@ go_test(
     race = "on",  # keep
     race_memory_limit_kb = 8388608,  # keep
     services = ["postgres"],  # keep
-    shards = 48,  # keep
+    shards = 64,  # keep
     tags = [
         "resources:memory:3900",
     ],  # keep

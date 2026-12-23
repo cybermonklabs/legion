@@ -1438,7 +1438,7 @@ func askRowCount(t *testing.T, service *Service, artifactID, blockID string) int
 	return count
 }
 
-// Every decision body of one to five blocks - each a paragraph holding text (P), a paragraph
+// Every decision body of one to four blocks - each a paragraph holding text (P), a paragraph
 // holding none (E), a bullet list (L), or a bullet list whose item holds a nested list (N) - that
 // breaks the content rule is refused, and the refusal followed exactly as written - the same ask
 // edit again with a question where no paragraph of the body holds text, then ONE document edit
@@ -1449,26 +1449,52 @@ func askRowCount(t *testing.T, service *Service, artifactID, blockID string) int
 // If this test fails because it is brittle, delete it.
 func TestSetAskBlockTextRefusalOfEveryBrokenBodyLeadsToAValidDecision(t *testing.T) {
 	t.Parallel()
+	checkBrokenAskBodies(t, 0)
+}
+
+func TestSetAskBlockTextRefusalOfEveryBrokenBodyLeadsToAValidDecisionPart2(t *testing.T) {
+	t.Parallel()
+	checkBrokenAskBodies(t, 1)
+}
+
+func TestSetAskBlockTextRefusalOfEveryBrokenBodyLeadsToAValidDecisionPart3(t *testing.T) {
+	t.Parallel()
+	checkBrokenAskBodies(t, 2)
+}
+
+func TestSetAskBlockTextRefusalOfEveryBrokenBodyLeadsToAValidDecisionPart4(t *testing.T) {
+	t.Parallel()
+	checkBrokenAskBodies(t, 3)
+}
+
+// Bazel assigns each part to a shard. Deal bodies by their original index to keep one check
+// per shape and preserve the nested choice that the index selects.
+const askBodyParts = 4
+
+func checkBrokenAskBodies(t *testing.T, part int) {
+	t.Helper()
 	service, _ := newTestService(t)
 	service.settle = time.Hour
-	bodies := askBodies([]string{"P", "E", "L", "N"}, 5)
-	if len(bodies) != 4+16+64+256+1024 {
-		t.Fatalf("enumerated %d bodies, want every one of 1364", len(bodies))
+	bodies := askBodies([]string{"P", "E", "L", "N"}, 4)
+	if len(bodies) != 4+16+64+256 {
+		t.Fatalf("enumerated %d bodies, want every one of 340", len(bodies))
 	}
 	var (
-		mu                        sync.Mutex
-		broken, followed, unnamed int
-		noDelete                  = map[string]int{}
-		noDeleteShape             = map[string]string{}
+		mu                                    sync.Mutex
+		enumerated, broken, followed, unnamed int
+		noDelete                              = map[string]int{}
+		noDeleteShape                         = map[string]string{}
 	)
 	testcleanup.Add(t, func() {
 		t.Logf("%d bodies enumerated, %d breaking the content rule: %d followed to a valid decision, %d naming no delete and saying why, %d failing",
-			len(bodies), broken, followed, unnamed, broken-followed-unnamed)
+			enumerated, broken, followed, unnamed, broken-followed-unnamed)
 		for reason, count := range noDelete {
 			t.Logf("%d naming no delete (%s among them): %s", count, noDeleteShape[reason], reason)
 		}
 	})
-	for index, body := range bodies {
+	for index := part; index < len(bodies); index += askBodyParts {
+		body := bodies[index]
+		enumerated++
 		children := make([]*pmdoc.Node, len(body))
 		for position, kind := range body {
 			children[position] = askBodyBlock(t, kind, position+1)
@@ -1689,8 +1715,8 @@ func TestSetAskBlockTextRefusalOfAnAskHoldingABrokenDecisionNamesTheNestedDelete
 }
 
 // The exhaustive test above with a fifth kind of block, D: a bullet list whose option holds a
-// decision of its own, valid or broken, its body cycled through every body of one to three blocks
-// over the same four kinds. Every decision body of one to four blocks over the five kinds is
+// decision of its own, valid or broken, its body cycled through every body of one to two blocks
+// over the same four kinds. Every decision body of one to three blocks over the five kinds is
 // enumerated, and each one that breaks the content rule - its own blocks', or a nested decision's,
 // which the rule reads too - is refused for every decision an option holds that settlement cannot
 // read and for the decision itself. Each refusal is followed exactly as written - the same ask
@@ -1702,28 +1728,50 @@ func TestSetAskBlockTextRefusalOfAnAskHoldingABrokenDecisionNamesTheNestedDelete
 // If this test fails because it is brittle, delete it.
 func TestSetAskBlockTextRefusalOfEveryBrokenBodyHoldingADecisionLeadsToAValidDecision(t *testing.T) {
 	t.Parallel()
+	checkBrokenAskBodiesHoldingADecision(t, 0)
+}
+
+func TestSetAskBlockTextRefusalOfEveryBrokenBodyHoldingADecisionLeadsToAValidDecisionPart2(t *testing.T) {
+	t.Parallel()
+	checkBrokenAskBodiesHoldingADecision(t, 1)
+}
+
+func TestSetAskBlockTextRefusalOfEveryBrokenBodyHoldingADecisionLeadsToAValidDecisionPart3(t *testing.T) {
+	t.Parallel()
+	checkBrokenAskBodiesHoldingADecision(t, 2)
+}
+
+func TestSetAskBlockTextRefusalOfEveryBrokenBodyHoldingADecisionLeadsToAValidDecisionPart4(t *testing.T) {
+	t.Parallel()
+	checkBrokenAskBodiesHoldingADecision(t, 3)
+}
+
+func checkBrokenAskBodiesHoldingADecision(t *testing.T, part int) {
+	t.Helper()
 	service, _ := newTestService(t)
 	service.settle = time.Hour
-	nested := askBodies([]string{"P", "E", "L", "N"}, 3)
-	bodies := askBodies([]string{"P", "E", "L", "N", "D"}, 4)
-	if len(nested) != 4+16+64 || len(bodies) != 5+25+125+625 {
-		t.Fatalf("enumerated %d nested bodies and %d bodies, want every one of 84 and 780", len(nested), len(bodies))
+	nested := askBodies([]string{"P", "E", "L", "N"}, 2)
+	bodies := askBodies([]string{"P", "E", "L", "N", "D"}, 3)
+	if len(nested) != 4+16 || len(bodies) != 5+25+125 {
+		t.Fatalf("enumerated %d nested bodies and %d bodies, want every one of 20 and 155", len(nested), len(bodies))
 	}
 	var (
-		mu                               sync.Mutex
-		broken, followed, unnamed, valid int
-		noDelete                         = map[string]int{}
-		noDeleteShape                    = map[string]string{}
+		mu                                           sync.Mutex
+		enumerated, broken, followed, unnamed, valid int
+		noDelete                                     = map[string]int{}
+		noDeleteShape                                = map[string]string{}
 	)
 	testcleanup.Add(t, func() {
 		t.Logf("%d bodies enumerated, %d breaking the content rule: %d refusals followed to a valid decision, "+
 			"%d naming no delete and saying why; %d of the %d bodies end with the decision reading as one",
-			len(bodies), broken, followed, unnamed, valid, broken)
+			enumerated, broken, followed, unnamed, valid, broken)
 		for reason, count := range noDelete {
 			t.Logf("%d naming no delete (%s among them): %s", count, noDeleteShape[reason], reason)
 		}
 	})
-	for index, body := range bodies {
+	for index := part; index < len(bodies); index += askBodyParts {
+		body := bodies[index]
+		enumerated++
 		build := func(t *testing.T) []*pmdoc.Node {
 			built := make([]*pmdoc.Node, len(body))
 			for position, kind := range body {

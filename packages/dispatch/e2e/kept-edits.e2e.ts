@@ -73,14 +73,11 @@ import { type BrowserContext, expect, type Page, test } from "./test";
 import { asUser } from "./users";
 import { holdDocumentLock, type StoreGate } from "./witness/store-gate";
 
-/** What each document holds before anything is typed into it. */
 const SHOWS = "Written before the edits.";
 
 /** The one Dispatch process of this one-stack run, which every safe-delete hook goes to. */
 const stack: DocumentApi = { process: "a" };
 
-/** How long the stored text is watched once a page holds kept rows: longer than a settlement's
- *  delay and a room's write, so a row the page sent has landed by its end. */
 const WATCH_MS = 3000;
 
 /** An issue's document holding `SHOWS`, made through the API, with its issue's key and the
@@ -101,7 +98,6 @@ async function savedEditDocument(name: string): Promise<SavedEditDocument & Issu
   };
 }
 
-/** Of `rows`, the ones the store no longer holds and the ones it holds not marked parked. */
 async function unparked(
   page: Page,
   id: string,
@@ -116,18 +112,14 @@ async function unparked(
   };
 }
 
-/** Reads the stored text of `id` for WATCH_MS, and fails the moment it is not `text`. */
 async function storedTextStays(id: string, text: string, why: string): Promise<void> {
   for (const deadline = Date.now() + WATCH_MS; Date.now() < deadline; ) {
     expect((await getArtifactText(id)).markdown, why).toBe(text);
-    // A change of the stored text shows nowhere on the page, so it is read again and again for
-    // WATCH_MS; a quarter second between reads keeps the server's load light.
     await sleep(250);
   }
 }
 
 // SLOW(>=2s): two tabs type into a document offline, its history is rebuilt, and a third tab's
-// restore parks their rows, which the panel then lists from the page, the Inbox and a fresh tab.
 test("safe delete: rows: edits saved against a history the document was rebuilt from are kept unsent and listed, Copy text copies one, and its Discard removes only its own", async ({
   browser,
 }) => {
@@ -139,8 +131,6 @@ test("safe delete: rows: edits saved against a history the document was rebuilt 
     permissions: ["clipboard-read", "clipboard-write"],
   });
   try {
-    // Both tabs open, and go offline, before either types: a tab's writable admission restores
-    // and sends the rows of every tab before it, which would store the first tab's typing.
     const firstTab = await openedOffline(alice, document);
     const secondTab = await openedOffline(alice, document);
     const first = { page: firstTab.page, rows: await firstTab.type(firstText) };
@@ -148,9 +138,6 @@ test("safe delete: rows: edits saved against a history the document was rebuilt 
     await first.page.close();
     await second.page.close();
 
-    // The history the rows were typed against is replaced, as the rebuild of a history that cannot
-    // load replaces it: the room is closed, its stored updates are made unreadable, and the
-    // person's rebuild writes one seed update of the latest version under a new client.
     await quiesceDocuments();
     await sql(
       `delete from doc_settlements_pending where artifact_id = '${document.id}'`,
@@ -191,13 +178,11 @@ test("safe delete: rows: edits saved against a history the document was rebuilt 
     await keptEditEntry(panel, firstText).getByRole("button", { name: "Copy text" }).click();
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(firstText);
 
-    // After a reload, through the Inbox.
     await page.reload();
     panel = await openKeptEditsFromInbox(page, document.id);
     await expect(keptEditEntry(panel, firstText)).toBeVisible();
     await expect(keptEditEntry(panel, secondText)).toBeVisible();
 
-    // In a fresh tab.
     const fresh = await alice.newPage();
     const freshPanel = await openKeptEditsFromInbox(fresh, document.id);
     await expect(keptEditEntry(freshPanel, firstText)).toBeVisible();
@@ -223,7 +208,6 @@ test("safe delete: rows: edits saved against a history the document was rebuilt 
 });
 
 // SLOW(>=2s): a tab types into a document offline, the database records a delete and a restore of
-// it since, and a second tab, admitted writable, keeps the rows and lists them.
 test("safe delete: rows: edits saved before a delete the document has had since are kept unsent and listed", async ({
   browser,
 }) => {
@@ -234,14 +218,10 @@ test("safe delete: rows: edits saved before a delete the document has had since 
   try {
     const before = await typedOffline(alice, document, typed);
     await before.page.close();
-    // The document's row of deletes as a delete and a restore leave it, which no route of a
-    // Dispatch that removes documents whole writes, and a database a build that marked deletes
-    // served can hold.
     await sql(
       `insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)
        values ('${document.id}', null, null, 1)`
     );
-    // Every room closes, so the next socket of the document loads it afresh, at the count above.
     await quiesceDocuments();
     const stored = (await getArtifactText(document.id)).markdown;
 
@@ -266,7 +246,6 @@ test("safe delete: rows: edits saved before a delete the document has had since 
 });
 
 // SLOW(>=2s): a tab types into a document offline, the database marks it deleted, and the
-// document's address shows the deleted page with the rows.
 test("a document a database holds marked deleted shows no Restore, says this Dispatch does not restore documents, and lists the edits saved for it", async ({
   browser,
 }) => {
@@ -277,12 +256,10 @@ test("a document a database holds marked deleted shows no Restore, says this Dis
   try {
     const before = await typedOffline(alice, document, typed);
     await before.page.close();
-    // The mark a build that marked deletes wrote, which no route of this Dispatch writes.
     await sql(
       `insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)
        values ('${document.id}', now(), '{"kind": "user", "id": "bob"}'::jsonb, 1)`
     );
-    // Every room closes, so the next read of the document meets the mark above.
     await quiesceDocuments();
 
     const page = await alice.newPage();
@@ -305,7 +282,6 @@ test("a document a database holds marked deleted shows no Restore, says this Dis
 });
 
 // SLOW(>=2s): two tabs type into a document offline, one tab's rows are written again as an older
-// build writes them, and the document's panel is read with its read refused, failed and removed.
 test("a row that names the signed-in login shows to that login when the read of its document is refused, fails or answers 404, where a row that names no login waits for a read that succeeds", async ({
   browser,
 }) => {
@@ -320,8 +296,6 @@ test("a row that names the signed-in login shows to that login when the read of 
     const ownRows = await ownTab.type(own);
     const olderRows = await olderTab.type(older);
     await ownTab.page.close();
-    // The older tab's rows as a build before the kept rows writes them: under the document's id,
-    // with no login.
     const noLogin = olderBuildCopies(document.id, olderRows, 4_000_000_003);
     await seedRows(olderTab.page, noLogin);
     await deleteRows(olderTab.page, olderRows);
@@ -334,7 +308,6 @@ test("a row that names the signed-in login shows to that login when the read of 
       name: "Saved edits of a document this page could not read",
     });
 
-    // The read refused: Dispatch scopes no person's read today, so the refusal is answered here.
     await page.route(textRead, (route) =>
       route.fulfill({
         body: JSON.stringify({
@@ -351,7 +324,6 @@ test("a row that names the signed-in login shows to that login when the read of 
     await expect(keptEditEntry(panel, older)).toHaveCount(0);
     await page.unroute(textRead);
 
-    // The read failed: it never answers.
     await page.route(textRead, (route) => route.abort("failed"));
     await page.reload();
     await expect(unread).toBeVisible();
@@ -359,8 +331,6 @@ test("a row that names the signed-in login shows to that login when the read of 
     await expect(keptEditEntry(panel, older)).toHaveCount(0);
     await page.unroute(textRead);
 
-    // The read answers 404: the document is gone, and its rows show as they are, the one that
-    // names no login among them, since no access can be checked for a document that is gone.
     await removeDocumentRow(document.id);
     await page.reload();
     await expect(panel.getByRole("heading", { name: "This document was removed" })).toBeVisible();
@@ -370,8 +340,6 @@ test("a row that names the signed-in login shows to that login when the read of 
       await missingRows(page, document.id, [...ownRows, ...noLogin]),
       "the rows of both tabs, after the three reads"
     ).toEqual([]);
-    // The page recorded the signed-in login on each row it saved: what the first two reads
-    // showed the row by.
     expect(
       ownRows.map((row) => row.login),
       "the login each row the page saved names"
@@ -382,8 +350,6 @@ test("a row that names the signed-in login shows to that login when the read of 
 });
 
 // SLOW(>=2s): two tabs type into a document offline, one tab's rows are written again as a row
-// that parked and names no login, and the document's panel is read with its read answered,
-// refused, failed and marked deleted.
 test("a row that names no login shows on a live document only once the reader's read of it succeeds or answers 410, and stays hidden and stored while that read is refused or fails", async ({
   browser,
 }) => {
@@ -393,14 +359,11 @@ test("a row that names no login shows on a live document only once the reader's 
   const own = "Typed by bob.";
   const bob = await asUser(browser, "bob");
   try {
-    // Both tabs open before either types, so neither restores the other's rows.
     const olderTab = await openedOffline(bob, document);
     const ownTab = await openedOffline(bob, document);
     const olderRows = await olderTab.type(older);
     const ownRows = await ownTab.type(own);
     await ownTab.page.close();
-    // The older tab's rows as a row of a build before the kept rows becomes once a page of this
-    // tree parks it: moved to this tree's key, marked parked, and naming no login.
     const noLogin = olderRows.map(({ at, seq, update }) => ({
       artifactId: keptKey(document.id),
       at,
@@ -432,14 +395,10 @@ test("a row that names no login shows on a live document only once the reader's 
       Object.assign(window, { __dispatchHoldSocketSends: true });
     });
 
-    // The read succeeds: the document exists and bob may read it, so the row shows.
     await page.goto(`/unsent-edits/${document.id}`);
     await expect(noLonger).toBeVisible();
     await expect(keptEditEntry(panel, older)).toBeVisible();
 
-    // The read refused: Dispatch scopes no person's read today, so the refusal is answered here.
-    // Bob's own row shows, which is how the panel is known to have read the rows; the row that
-    // names no login does not.
     await page.route(textRead, (route) =>
       route.fulfill({
         body: JSON.stringify({
@@ -456,7 +415,6 @@ test("a row that names no login shows on a live document only once the reader's 
     await expect(keptEditEntry(panel, older)).toHaveCount(0);
     await page.unroute(textRead);
 
-    // The read failed: it never answers.
     await page.route(textRead, (route) => route.abort("failed"));
     await page.reload();
     await expect(unread).toBeVisible();
@@ -464,8 +422,6 @@ test("a row that names no login shows on a live document only once the reader's 
     await expect(keptEditEntry(panel, older)).toHaveCount(0);
     await page.unroute(textRead);
 
-    // The read answers 410: a mark a build that marked deletes wrote, which no route of this
-    // Dispatch writes. Every room closes, so the next read meets it.
     await sql(
       `insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)
        values ('${document.id}', now(), '{"kind": "user", "id": "alice"}'::jsonb, 1)`
@@ -487,12 +443,7 @@ test("a row that names no login shows on a live document only once the reader's 
   }
 });
 
-// A removal frees the document's name, and a new document of that name is a document of its own:
-// the rows the browser kept of the one that is gone belong to it, by its artifact id, and the new
-// document shows none of them. The new document's page types nothing: it keeps no row of its own,
-// offers no line to kept edits, and leaves the removed document's rows stored and in its panel.
 // SLOW(>=2s): a tab typing offline, a document made at the freed name, its page admitted and
-// watched for the store's window, and the Inbox's list read.
 test("the edits kept of a removed document show on it alone, and not on a new document of the same name", async ({
   browser,
 }) => {
@@ -505,8 +456,6 @@ test("the edits kept of a removed document show on it alone, and not on a new do
     await page.close();
     await removeDocumentRow(document.id);
 
-    // A document of the freed name, made as the first was: its own id, at the same address, and
-    // no row of its own.
     const issue = document.path.split("/")[2] ?? "";
     const { artifact } = await createIssueArtifact(issue, {
       content: `# Same name notes\n\n${SHOWS}\n`,
@@ -517,9 +466,6 @@ test("the edits kept of a removed document show on it alone, and not on a new do
       document.path.split("/").at(-1)
     );
 
-    // The new document's page is admitted and restores what it holds for that document, and the
-    // store is watched through it: the removed document's rows stay, and none of them reaches this
-    // page. The line to kept edits shows only where the page keeps rows of its own document.
     const fresh = await alice.newPage();
     await fresh.goto(`/issues/${issue}/artifacts/${artifact.slug}`);
     await expect(documentEditor(fresh)).toContainText(SHOWS);
@@ -534,7 +480,6 @@ test("the edits kept of a removed document show on it alone, and not on a new do
     await expect(fresh.getByTestId("kept-edits-link")).toHaveCount(0);
     expect(await storedRows(fresh, artifact.id), "the new document's own rows").toEqual([]);
 
-    // The removed document's own panel shows them.
     const panel = await openKeptEditsFromInbox(fresh, document.id);
     await expect(keptEditEntry(panel, kept)).toBeVisible();
   } finally {
@@ -542,12 +487,7 @@ test("the edits kept of a removed document show on it alone, and not on a new do
   }
 });
 
-// R-2 of the spec's residuals, counted rather than asserted: a writable restore drops a saved row
-// whose text the document already holds, as every build has since the saved edits were added. The
-// pass reports how many such rows this tree's page dropped and fails on none of it; a count of 0
-// is no reading at all, and the pass says so rather than passing.
 // SLOW(>=2s): a tab typing offline, a page restoring and sending its rows, and a page restoring
-// copies of them under another client, counted once all have gone or the count's wait has run.
 test("residual R-2: a writable restore drops a saved row whose text the document already holds", async ({
   browser,
 }) => {
@@ -557,7 +497,6 @@ test("residual R-2: a writable restore drops a saved row whose text the document
   const alice = await asUser(browser, "alice");
   let dropped = 0;
   try {
-    // The text reaches the document: a tab types it offline, and a page restores and sends it.
     const { page, rows } = await typedOffline(alice, document, typed);
     await page.close();
     const sending = await alice.newPage();
@@ -565,9 +504,6 @@ test("residual R-2: a writable restore drops a saved row whose text the document
     await expect(connectedDot(sending)).toHaveText("connected");
     await expect.poll(async () => (await getArtifactText(document.id)).markdown).toContain(typed);
 
-    // Copies of those rows under another client, in this tree's key: the document holds their
-    // text already, so a writable restore applies them, they change nothing, and they are
-    // dropped (`pending-sync.ts`).
     const copies = rows.map(({ at, seq, update }) => ({
       artifactId: keptKey(document.id),
       at,
@@ -581,8 +517,6 @@ test("residual R-2: a writable restore drops a saved row whose text the document
     const restoring = await alice.newPage();
     await restoring.goto(document.path);
     await expect(connectedDot(restoring)).toHaveText("connected");
-    // A dropped row has nothing on the page to say it has gone: the count waits, bounded, for all
-    // of them, and reports how many went (`missingCount`).
     dropped = await missingCount(restoring, document.id, copies);
     test.info().annotations.push({
       description: `${dropped} of ${copies.length} rows whose text the document already held were dropped`,
@@ -592,8 +526,6 @@ test("residual R-2: a writable restore drops a saved row whose text the document
   } finally {
     await alice.close();
   }
-  // Counted, never failed on: the pass reports what this build does. A count of 0 means the
-  // pass read nothing - the restore never ran - so it is no result rather than a pass.
   test.skip(dropped === 0, "no row was dropped: this pass read nothing of R-2");
 });
 
@@ -622,7 +554,6 @@ async function neverStored(id: string, text: string, why: string): Promise<void>
     expect(await storedTree(id), `${why}: doc_updates`).not.toContain(text);
     expect(await newestVersionMarkdown(id), `${why}: the newest version`).not.toContain(text);
     // Nothing on the page says a row reached the store, so it is read again and again for
-    // WATCH_MS; a quarter second between reads keeps the server's load light.
     await sleep(250);
   }
 }

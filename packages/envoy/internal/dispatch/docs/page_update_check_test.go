@@ -451,8 +451,6 @@ func pageHolds(t *testing.T, doc *crdt.Doc, update []byte) bool {
 	return sameStoredState(before, after)
 }
 
-// An update inserts none of the content it leaves deleted, even with gc off. Each live pair must
-// still be refused, so a deleted item is never confused with a live one the schema does not admit.
 func TestAPageUpdateJudgesOnlyLiveInsertions(t *testing.T) {
 	t.Parallel()
 	if err := pmdoc.CheckAttribute("ask", "urgency", "urgent"); !errors.Is(err, pmdoc.ErrAttributeValue) {
@@ -671,13 +669,6 @@ func deletedEmbedUpdate(t *testing.T, state []byte) ([]byte, []crdt.ID) {
 	return update, deleted
 }
 
-// The check reads no deletion state for a raw content child, a content wrapper set as an
-// attribute, or an uncollected item that holds no type under a text, since a text is not a
-// *crdt.YXmlElement (arrivesDeleted). It still judges those items and refuses invalid ones: no Yjs
-// XML type writes the first two, and the editor writes no embed or invalid mark. Each row pins the
-// refusal of one item of these three kinds, inserted and deleted in one update; the third kind by
-// an invalid mark's format item and by an embed. An ApplyView method that reported an inserted
-// item's deletion would let each row apply.
 // If this test fails because it is brittle, delete it.
 func TestAPageUpdateStillJudgesDeletedItemsWithoutDeletionState(t *testing.T) {
 	t.Parallel()
@@ -733,8 +724,6 @@ func TestAPageUpdateStillJudgesDeletedItemsWithoutDeletionState(t *testing.T) {
 	}
 }
 
-// A link on code text would be refused while live. Once another client deletes that marked run,
-// a collecting client's reconnect carries only deleted content under the text and inserts no mark.
 func TestAPageUpdateCarryingCollectedMarkedTextApplies(t *testing.T) {
 	t.Parallel()
 	s, room, page, _, logs := pageCheckRoom(t, "```\ncode\n```\n")
@@ -1056,11 +1045,6 @@ func pageFrameStatus(t *testing.T, doc *crdt.Doc, frame pageFrame) (uint64, bool
 	return 0, false
 }
 
-// A page's update is judged under the room's apply lock, so two pages' updates are judged in the
-// order the room applies them. Page b's list (pageCheckPair) is refused where it is judged before
-// page a's deletion, and applies unjudged after it, so each subtest forces one order through the
-// check's seam. A page's own update reaches it from the room only where the apply drained
-// something, so page a applies its deletion to its own document, as a browser holds its own edit.
 func TestConcurrentPageUpdatesAreEachJudgedUnderTheLock(t *testing.T) {
 	t.Parallel()
 	t.Run("judged while the deletion waits", func(t *testing.T) {
@@ -1520,10 +1504,6 @@ func requireSizeCreated(t *testing.T) {
 	}
 }
 
-// The page update check and its index of held counts, on a document with no room: each row of
-// sizeHoldRows is applied to a copy of a sizeHoldSeed document whose check holds its counts
-// (heldSizesOf), and whose commit note keeps them as the room's does (heldSizes.noteCommit). A
-// refused update names size and leaves the document as it was.
 // If this test fails because it is brittle, delete it.
 func TestTheSizeBoundJudgesAnUpdateAgainstTheCountsTheDocumentHeld(t *testing.T) {
 	t.Parallel()
@@ -1569,11 +1549,6 @@ func TestTheSizeBoundJudgesAnUpdateAgainstTheCountsTheDocumentHeld(t *testing.T)
 	}
 }
 
-// A scratch read of guarded history (restoreGuardedScratch) keeps its counts as a room does. A
-// guarded part that sets task zero's held 0 back waits for the durable row that changed it to 45,
-// since it comes after that row in its client's order; once the row lands and unblocks it, the part
-// is judged against the counts the row left, so its 0 is refused. Its deletion of the 45, which the
-// check does not judge, still applies, so zero holds no size; it never holds 0.
 func TestAGuardedLandingIsJudgedAgainstTheCountsTheDurableRowsBeforeItLeft(t *testing.T) {
 	t.Parallel()
 	requireSizeCreated(t)
@@ -1604,12 +1579,6 @@ func TestAGuardedLandingIsJudgedAgainstTheCountsTheDurableRowsBeforeItLeft(t *te
 	}
 }
 
-// A fold restores one guarded part after another onto one scratch document, and the counts the
-// first restore held stay the index of every later one: a count a durable row revoked stays
-// revoked when a later row sets it again, since the index gains no entry after the first call. Here
-// task zero holds 0 at the first restore, a durable row changes it to 45 and a later one back to 0,
-// and the guarded part of the second restore that writes 0 again is refused. An index rebuilt for
-// each call would hold zero's 0 again and admit it.
 func TestAScratchKeepsOneIndexOfHeldCountsAcrossRestores(t *testing.T) {
 	t.Parallel()
 	requireSizeCreated(t)
@@ -1649,15 +1618,6 @@ func TestAScratchKeepsOneIndexOfHeldCountsAcrossRestores(t *testing.T) {
 	}
 }
 
-// This build creates plan_task's size, so a page's update sets or changes a size only to a whole
-// number of minutes from 1 to 10,000, as every write does (pmdoc.SetOutsideBound): it refuses 0,
-// 10001 and the string 90m on a task, and 0 and 10001 on a new task, and takes 10000. A count
-// outside that bound a task held when the room loaded is kept where an update writes it again on
-// that task: the same count set again, the task deleted and written again in one update as a move
-// writes it, and an edit of the task's text, which writes no size. Another count outside the bound
-// on that task is refused, and so is the count the task held once an update has changed it to 45
-// (sizeHoldRows). Each refusal closes the page, leaves the room as it was, and logs the refused
-// attribute.
 // If this test fails because it is brittle, delete it.
 func TestAPageUpdateSetsASizeInsideTheBoundAndKeepsOneATaskHeld(t *testing.T) {
 	t.Parallel()

@@ -1,12 +1,5 @@
-/** The witness's store gate: the document's advisory lock, held on a database session of its own,
- *  so every write that appends to the document's history waits while each process's room still
- *  applies what reaches it.
+/**
  *
- *  It takes the key `lockDocumentRoom` takes (`docs/persistence.go`), `hashtext(<artifact id>)`
- *  inside a transaction, which every browser append, settlement and API write of the document
- *  takes too; a room applies a frame before its append, so the rooms run ahead of storage while
- *  the gate is held. `TestALiveWriteAndAKeystrokeQueueOnTheRoomsLockAndNeitherIsLost`
- *  (`docs/append_round_trips_test.go`) waits on the same lock.
  *
  *  No socket receives what a room ran ahead with: Dispatch sends a document's edits to its
  *  sockets only once Postgres stores them (INFRA-9179's R4, `docs/send_hold.go`). So no raw
@@ -15,12 +8,7 @@
  *  closing its sockets with 4412, once a store waits past its 10 s limit (`failDelivery`), so a
  *  row holds the gate across a room's edit for less than that.
  *
- *  The session is a psql of its own (`spawnPsql`, `e2e/psql.ts`), started with `ON_ERROR_STOP`,
- *  so an SQL error ends it rather than reading as an acquisition: the gate counts the lock taken
- *  only once psql echoes an acknowledgement no other output can hold, which it reaches only after
- *  the lock statement returned. The release is a COMMIT, never a timer. Every wait is bounded by
- *  the row's deadline, and a gate that fails, or a row that ends with the gate held, rolls back
- *  and ends that exact child. */
+ */
 
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -81,23 +69,18 @@ export async function receivedWhileHeld<T>(
   return received();
 }
 
-/** What the gate did, with when, for the record's order. */
 export interface GateEvent {
   readonly at: number;
   readonly what: "started" | "acquired" | "committed" | "rolled back" | "ended" | "failed";
   readonly detail?: string;
 }
 
-/** The document's advisory lock, held. */
 export interface StoreGate {
   readonly events: readonly GateEvent[];
-  /** Commits the lock holder's transaction, which lets every waiting append go on. */
   commit(): Promise<void>;
-  /** Rolls back and ends the session, whatever state it is in; a no-op once it has ended. */
   close(): Promise<void>;
 }
 
-/** One psql's output, read line by line until a line equals what a wait asks for. */
 class Lines {
   private text = "";
   private readonly waits: { readonly line: string; readonly found: () => void }[] = [];
@@ -112,14 +95,11 @@ class Lines {
     });
   }
 
-  /** Fails every wait, now and later, with `error`: the child ended or failed. */
   end(error: Error): void {
     this.ended ??= error;
     for (const fail of this.failures.splice(0)) fail(this.ended);
   }
 
-  /** Resolves once a whole line of the output equals `line`; rejects past `deadline` (epoch ms)
-   *  or once the child has ended. */
   until(line: string, deadline: number, what: string): Promise<void> {
     const { promise, reject, resolve } = Promise.withResolvers<void>();
     if (this.ended !== undefined) {
@@ -156,9 +136,6 @@ class Lines {
   }
 }
 
-/** Takes the advisory lock of `artifactId`'s room on a session of its own and answers the gate
- *  once the lock is held. Rejects, having rolled back and ended the session, when psql cannot
- *  start, refuses a statement, ends, or has not acknowledged the lock by `deadline` (epoch ms). */
 export async function holdDocumentLock(artifactId: string, deadline: number): Promise<StoreGate> {
   const key = artifactLiteral(artifactId);
   const events: GateEvent[] = [];

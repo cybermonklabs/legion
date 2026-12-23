@@ -10,8 +10,8 @@ history before that and stops where the fragments begin.
 
 ## Session answers
 
-`@legion/envoy-client/session-answers` owns the 72-hour window, serialized comparison words and
-capped rendering used by automatic-context hosts.
+`@legion/envoy-client/session-answers` owns the 72-hour window and the capped rendering used by Claude Code's answers hook.
+Oh My Pi reads answers on demand with `dispatch answers`.
 `renderSessionAnswers(items, options)` returns `{ text, shown }`: the list text, or undefined
 when nothing renders, and the kind/id identities of the items actually printed.
 `sessionAnswersWithinWindow` filters source items, `sessionAnswersWindow` supplies their comparison
@@ -56,6 +56,12 @@ Bun reads the guard from the command line alone.
 `bunfig.toml` has no `[test] timeout` key, a preload that calls `jest.setTimeout` governs the first test file of a run only, and `BUN_TEST_TIMEOUT` is not read, each of the three measured on Bun 1.4.4.
 So a bare `bun test <file>` here has the command-line guard of Bun's 5,000 ms default. Bun kills each row at that guard, except in the files that call `setDefaultTimeout(HANG_GUARD_MS)`, whose rows it kills at 120,000 ms. A row's shared waits end at the row's start plus the command-line guard less the shared wait's margin, in those files too (`bunfig.toml` preloads the row-deadline marks).
 For the whole local suite, run `bun run test`.
+
+In Bazel, `//packages/envoy-client:bun_test_dispatch_io` covers the raw Dispatch
+API over HTTP and the command's subprocess cases. `:bun_test_dispatch_subcommands`
+runs focused command cases such as artifact uploads and historical reads.
+`:bun_test_device_login` runs the device sign-in and cross-process credential
+refresh tests.
 
 A row that reads one of the client's own timers without reading a clock takes one of three ways:
 Bun's fake clock (`jest.useFakeTimers()`, which holds `AbortSignal.timeout` as well), which the row
@@ -438,6 +444,9 @@ through a script each, `LEGION_E2E_ENVOY_STACK=1 bun run test:stall:nats`
 `:bun_test_newer_subject_delivery` without setting that variable. Each target sets it
 and starts the toolchain it declares. `:bun_test_nats_auth` also starts a declared
 NATS binary for the session authentication and reply grant tests.
+
+Run `bazel test //packages/envoy-client:bun_test_delivery` for the delivery and
+card-rendering tests, including the deeply nested payload cases.
 
 `LEGION_ENVOY_STACK_BIN`, when nonempty, names an absolute directory of the Go commands the stacks
 start, each built from this checkout as a regular file named as `go build` names it, but
@@ -1545,7 +1554,8 @@ name is the caller's own session, else `AGENT_SECRETS_SESSION`. Where `AGENT_SEC
 names a directory and the identity is `kubernetes` or `metadata`, the DPoP key is the
 agent-secrets key in it, the `key.pem` there. A `key.pem` that cannot be read or holds no P-256
 key fails the call naming the variable. A directory with no `key.pem` proves a key this process
-makes, but in a pod, where the call fails the same way.
+makes, but in a pod, where the call fails the same way, and in an agent box whose launcher's
+enrollment did not finish (below).
 
 - In a pod, where `AGENT_SECRETS_MACHINE_IDENTITY` is `kubernetes`, it is the role's own key, which
   `agent-secrets keygen` wrote and the broker holds the pod session's trade to.
@@ -1560,6 +1570,13 @@ makes, but in a pod, where the call fails the same way.
   `enrollment` is not there yet, the client waits for both, for `AGENT_SECRETS_ENROLL_WAIT` at most
   (a Go duration, 20 s by default, as the Go `agent-secrets` waits), and fails the call if they do
   not come, so the next call asks again rather than trade before the enrollment holds the name.
+  Once no fresh marker is there, a directory that holds `key.pem` beside a non-empty `enrollment`
+  is enrolled. One that shows a launcher's enrollment that did not finish fails the call and
+  trades nothing, before any sign-in on the machine is read. Such a directory holds a stale
+  marker, the launcher's `enrollment.error`, `key.pem` or `enrollment` without the other, or an
+  empty `enrollment`, or the client saw a fresh marker there while it waited. An entry of one of
+  those names counts whatever it is, a link to nothing among them. Only a directory with no entry
+  of a launcher's name proves a key of the process's own.
 
 Everywhere else, `pool` and `github-actions` included, the DPoP key is one this process makes. A
 host session names no key directory. Where a person ran `agent-secrets login`
@@ -1976,12 +1993,15 @@ text the call refuses until Dispatch answers.
 The JSON stays alone on stdout. A `dispatch result` record's dry run asks Dispatch through
 the call itself (`dryRunAsksDispatch`): it needs Dispatch on, as the record does, reads what the
 record reads (this session's title among it), and after the arguments prints the pull-request body
-line Dispatch answers on `POST …/results/dry-run`, recording nothing. A retraction's dry run sends
-nothing. `dispatch proxy --dry-run` checks the proxy's arguments and its environment as a run does
-before its first trade, so it needs Dispatch on. It prints the Dispatch server, the session and the
-socket that the proxy would use, and starts nothing. Every other dry run reads no Dispatch, so it
-runs with Dispatch off too. A call that a dry
-run passed can still stop on what Dispatch answers or on this session's state.
+line Dispatch answers on `POST …/results/dry-run`, recording nothing.
+The dry run and the write return `UNKNOWN_CHECK` unless the version in a canonical `--check` reference (such as `dispatch://EXAMPLE-1/artifact/verification-md#b-k1@v2`) holds the check's current words.
+If the words match but the block index cannot record those words after one retry, Dispatch returns `BLOCK_INDEX_OWED` and records nothing.
+Without a version, `--check` names the live check.
+A retraction's dry run sends nothing.
+`dispatch proxy --dry-run` checks the proxy's arguments and its environment as a run does before its first trade, so it needs Dispatch on.
+It prints the Dispatch server, the session and the socket that the proxy would use, and starts nothing.
+Every other dry run reads no Dispatch, so it runs with Dispatch off too.
+A call that a dry run passed can still stop on what Dispatch answers or on this session's state.
 
 `dispatch login --device [--person <address>] [--scope <list>] [--reason <text>]` logs the machine
 in at the secrets broker (`dispatch-commands/login.ts`; its help is
@@ -2396,7 +2416,7 @@ A read that sends no `as_of` reads the present, but Dispatch answers a token tha
 that cut whatever the read sends. `DispatchClient` tells such a read the cut its answer names and
 each member it left out, as it tells a read at a cut, and refuses nothing, since an answer of the
 present names no cut (`AnswerCut`, an `AsOfRead` with no `asOf`). The reads outside the seven
-commands learn the cut this way: the answers list on every model request (`readSessionAnswers`,
+commands learn the cut this way: the answers list in Claude Code's hook (`readSessionAnswers`,
 which keeps the cut with the list in memory and in `answers.json` as `as_of`, and counts the
 list's 72 hours back from the cut, not from the host's clock: a read whose list kept a cut, or
 whose read before was answered with the list left out at a cut, sends no `since`, and Dispatch

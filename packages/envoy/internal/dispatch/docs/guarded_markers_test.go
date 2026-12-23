@@ -230,8 +230,6 @@ func TestALoadDivertsAGuardedPartAndLandsItOnlyThroughTheJudgedLanding(t *testin
 	}
 }
 
-// A page's collected deleted paragraph parks with its missing parent, then inserts nothing when
-// the predecessor lets it land. A stored-history load must make the same decision as the live room.
 // The guarded frame is answered 0 while it waits unjudged; the predecessor's frame is answered 1,
 // and the landing has the room ask the page for its state again, which is answered 1.
 func TestAGuardedLandingCarryingACollectedDeletedBlockApplies(t *testing.T) {
@@ -306,8 +304,6 @@ func TestAGuardedLandingCarryingACollectedDeletedBlockApplies(t *testing.T) {
 	}
 }
 
-// The landing changes content in its own stored row. Replaying its earlier parked copy must
-// not move that change to the predecessor's row and turn the landing into a duplicate.
 func TestALoadWhoseHistoryHoldsThePredecessorLandsTheGroupAndStoresIt(t *testing.T) {
 	t.Parallel()
 	db, p, room, _ := storeGuardedHistory(t, false, true)
@@ -412,19 +408,6 @@ func TestACatchUpDivertsAGuardedPartThatAnotherProcessStored(t *testing.T) {
 	}
 }
 
-// readCatchUp reads the rows' guarded markers only when its first statement, catchUpStatement,
-// reports a guarded range of the room, or when an earlier read found one, and the two statements
-// read the same bounds and rows, the guarded one with each row's markers. For each history, from
-// cursor 0, from each stored version, from each guarded range's version and from one past the
-// head: readCatchUp returns what guardedCatchUpStatement alone returns, first through the probe
-// and then through the record of rooms found holding a range; catchUpStatement reads the same
-// bounds and rows; the fifth column of catchUpStatement and the sixth of guardedCatchUpStatement
-// each say whether this room holds a guarded range; and the rows' markers name each of the room's
-// own ranges that names a stored row past the cursor, once, and no other range (no history here
-// holds a range under a prune's checkpoint). Each history's database also holds a neighbour
-// document with a pending guarded range at a version the room's history has too, so a statement
-// that read another document's ranges would report a range of a room that holds none, or put the
-// neighbour's markers on the room's row of that version.
 // If this test fails because it is brittle, delete it.
 func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 	t.Parallel()
@@ -1016,8 +999,6 @@ func TestAReaderCutsOnlyTheRowsItsMarkersName(t *testing.T) {
 	}
 }
 
-// A history replacement clears the markers of the rows it removes. The artifact removal's
-// clear is the API route's row (TestRemovingADocumentClearsGuardedMarkersAndRefusedClients).
 func TestARebuildADeletionAndARemovalClearTheMarkers(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"rebuild", "delete", "prune"} {
@@ -1074,8 +1055,6 @@ func TestAReadWithNoMarkersCutsNothing(t *testing.T) {
 	requireGuardedRead(t, loaded.Update, true)
 }
 
-// An append ordered after a committed refusal stores neither the refused item nor that
-// client's later structs, while keeping another client's valid structs from the same update.
 func TestAGuardedAppendOrderedAfterARefusalStoresNoRefusedSuffix(t *testing.T) {
 	t.Parallel()
 	db, p, room, f := storeGuardedHistory(t, true, false)
@@ -1113,10 +1092,6 @@ func TestAGuardedAppendOrderedAfterARefusalStoresNoRefusedSuffix(t *testing.T) {
 	requireGuardedClient(t, legacy, f.client, f.clock, false)
 }
 
-// A trusted struct Q that another process stored builds on the guarded U, so it parks in the
-// ordinary queue. The landing of U supplies Q's predecessor and drains Q in its own commit, as
-// any ordinary drain runs inside the commit that supplies its predecessor. The drained Q is never
-// judged, and the landing's one stored row restates it, as any commit that drains parked structs does.
 func TestALandingThatSuppliesATrustedParkedStructsPredecessorStoresBoth(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

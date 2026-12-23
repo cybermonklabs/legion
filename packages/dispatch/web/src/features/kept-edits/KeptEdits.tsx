@@ -40,14 +40,10 @@ import {
   recordedDocument,
 } from "./kept-rows";
 
-/** The signed-in login, whose rows alone, with the rows of no login, this view shows; read only
- *  where `reads`, so a host that holds the login asks for no sign-in read. */
 function useSignedInLogin(reads = true): string | undefined {
   return useQuery({ ...whoAmIQuery(), enabled: reads }).data?.login;
 }
 
-/** One document of the list: its id, the rows of it that show to the signed-in login, what its
- *  read answered, and its name, from its rows or from Dispatch where it still exists. */
 interface KeptDocument {
   readonly artifactId: string;
   readonly rows: readonly KeptRow[];
@@ -55,9 +51,6 @@ interface KeptDocument {
   readonly name: string | undefined;
 }
 
-/** The name Dispatch gives a document that still exists, for rows that name none, or null where
- *  Dispatch will not name it: a query function that answers undefined fails its query
- *  (TanStack Query 5). */
 async function nameFromDispatch(artifactId: string): Promise<string | null> {
   try {
     return (await api.getArtifact(artifactId)).name;
@@ -66,12 +59,6 @@ async function nameFromDispatch(artifactId: string): Promise<string | null> {
   }
 }
 
-/**
- * The documents whose kept rows the page cannot send, for the signed-in login: each document id
- * the store holds rows of, read by id, and listed where it is gone or deleted, or holds rows
- * stamped below its count of deletes or rows that park. Rows that wait only because their
- * document is read-only are left out: the document's read-only notice alone reaches them.
- */
 function useKeptDocuments(): { documents: readonly KeptDocument[]; loaded: boolean } {
   const login = useSignedInLogin();
   const query = useQuery({
@@ -101,8 +88,6 @@ function useKeptDocuments(): { documents: readonly KeptDocument[]; loaded: boole
   return { documents: query.data ?? [], loaded: query.isSuccess };
 }
 
-/** The Inbox's line to the list of documents whose kept rows the page cannot send, shown while
- *  that list is not empty: on the Inbox, and beside a document address's not-found text. */
 export function KeptEditsLine(): ReactNode {
   const { documents } = useKeptDocuments();
   if (documents.length === 0) {
@@ -119,7 +104,6 @@ export function KeptEditsLine(): ReactNode {
   );
 }
 
-/** When an entry's edits were saved: one time, or the range from its first to its last. */
 function savedRange(entry: KeptEntry): string {
   const from = exactTimeLabel(new Date(entry.from));
   return entry.to === entry.from ? from : `${from}–${exactTimeLabel(new Date(entry.to))}`;
@@ -224,7 +208,6 @@ function KeptEditEntry({
                 );
                 return;
               }
-              // Every query of this view sits under `kept-edits`, so each reads again.
               await queryClient.invalidateQueries({ queryKey: ["kept-edits"] });
             })()
           }
@@ -385,12 +368,6 @@ function useCurrentDocument({
 }
 
 /**
- * The rows of document `artifactId` this page keeps and cannot send, for the signed-in login,
- * under a heading for each state they wait in (`keptGroups`), each client's run of rows one
- * entry. `answer` is what the host's own read of the document answered, where it has one; the
- * panel reads the document by id itself otherwise. `login` is the signed-in login where the host
- * holds it, as the document's editor does; the panel reads the sign-in otherwise.
- * `waitingReadOnly` adds the rows that wait only because the document is read-only. Nothing
  * where it shows no row. Where the document is live and holds rows stamped below its count or
  * rows that park, the panel holds the document as it is now (`useCurrentDocument`), and offers
  * Apply to this document for each such entry whose rows apply to it without parking.
@@ -425,24 +402,18 @@ export function KeptEditsPanel({
   const read = useQuery({
     enabled: answer === undefined && shows,
     queryFn: () => readDocumentAnswer(artifactId),
-    // By the login too: the answer is that person's own read, and another login's read of the
-    // same document can answer otherwise (a project they may not read).
     queryKey: ["kept-edits", "answer", artifactId, login],
     staleTime: 0,
   });
   const documentAnswer = answer ?? read.data;
   const recorded = rows.data === undefined ? undefined : recordedDocument(rows.data);
-  // Rows of v36.7.0's form name no document: one that still exists is named as Dispatch names it.
   const dispatchName = useQuery({
     enabled: recorded === undefined && documentAnswer?.kind === "live",
     queryFn: () => nameFromDispatch(artifactId),
     queryKey: ["kept-edits", "name", artifactId],
   });
-  // The text of an entry is read from its rows' Yjs updates, which a render must not redo: the
   // groups and their entries are made again only when the rows, the answer, the transport or the
   // current document change, the last also as other people's edits reach it (`watchDocument`).
-  // The answer is compared by what it says, not by its object: a host draws the panel with a new
-  // `{ kind: "removed" }` on every render of its own.
   const answerKind = documentAnswer?.kind;
   const answerDeleteCount =
     documentAnswer?.kind === "live" ? documentAnswer.deleteCount : undefined;
@@ -527,8 +498,6 @@ export function KeptEditsPanel({
   );
 }
 
-/** The link a document's page shows by its connection while the page keeps rows of it that it
- *  cannot send, to the document's panel under the Inbox. */
 export function KeptEditsLink({ artifactId }: { readonly artifactId: string }): ReactNode {
   return (
     <Link
@@ -542,7 +511,6 @@ export function KeptEditsLink({ artifactId }: { readonly artifactId: string }): 
 }
 
 /**
- * What a document address's not-found branch adds: where this tab had a document open at the
  * address (`documentShownAt`), the input of that document no store holds (`UnsavedInput`) and the
  * panel of the rows it keeps of that document, which the panel reads by id; and the Inbox's line,
  * while any document's kept rows wait (`KeptEditsLine`).
@@ -568,7 +536,6 @@ export function KeptEditsNotFound({
   );
 }
 
-/** The list of documents whose kept rows the page cannot send, each a link to its panel. */
 function KeptDocumentsList(): ReactNode {
   const { documents, loaded } = useKeptDocuments();
   if (!loaded) {
@@ -593,7 +560,6 @@ function KeptDocumentsList(): ReactNode {
   );
 }
 
-/** The page under the Inbox at `KEPT_EDITS_PATH`: the list, or one document's panel. */
 export function KeptEditsView({
   artifactId,
   waitingReadOnly,

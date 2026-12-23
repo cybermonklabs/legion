@@ -14,7 +14,6 @@ import { createApiClient, type DispatchApiClient, type FetchImplementation } fro
 
 const TOKEN = "sha256:the-version-this-upload-replaces";
 
-/** A client whose every request is answered as a stored upload, and the request it was sent. */
 function recordingClient(): {
   api: DispatchApiClient;
   sent: () => { path: string; body: unknown };
@@ -98,7 +97,6 @@ test("a file upload carries the count as the form's delete_count field, the numb
   expect((sent().body as FormData).get("delete_count")).toBe("3");
 });
 
-// An upload naming no token sends no precondition field: the server answers an empty field as none,
 // and reads any other value as a token, refusing one that is not (`multipartJSONField` in the
 // server's `api/artifacts.go`). One naming no count sends no count: its read answered none.
 test("an upload that names no token and no count sends neither, in either shape", async () => {

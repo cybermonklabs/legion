@@ -17,8 +17,6 @@ import { paragraphText, serverWith, typeInto } from "./pending-fixture";
 
 const ARTIFACT = "kept-text-document";
 
-/** The rows one browser keeps for `changes`, made in turn on a copy of `server`, one row each,
- *  numbered from `firstSeq` and stamped one second apart from `firstAt`. */
 function rowsOf(
   server: Y.Doc,
   clientId: number,
@@ -160,10 +158,6 @@ test("runs the entry cannot place against each other follow the order of the row
   ]);
 });
 
-// A tab of F0's release restores another tab's row through the live document, and its listener
-// saves the result again as a new row under the restoring tab's client; a refusal's recovery row
-// holds the whole document. Either row carries other clients' items, which the entry places and
-// shows all the same.
 test("a row that carries another client's items shows their text", () => {
   const server = serverWith("shared", 100);
   const [typed] = rowsOf(server, 7, [(browser) => typeInto(browser, " typed elsewhere")]);
@@ -191,8 +185,6 @@ test("a row that carries another client's items shows their text", () => {
 
 test("text typed concurrently by two of the entry's items at one place keeps Yjs's order", () => {
   const server = serverWith("ab", 100);
-  // Two rows of one client typed at the same place, the second before the first: Yjs places the
-  // later insert before the earlier one when both sit between the same origins.
   const rows = rowsOf(server, 7, [
     (browser) => paragraphText(browser).insert(1, "X"),
     (browser) => paragraphText(browser).insert(1, "Y"),
@@ -207,10 +199,6 @@ test("text typed concurrently by two of the entry's items at one place keeps Yjs
   expect(keptEntries(rows).map((entry) => entry.summary.insertedText)).toEqual(["YX"]);
 });
 
-// A browser can keep one client's typing as many rows as it typed characters, and an entry joins
-// them all. Its time range is read without spreading every row's time into one call's arguments,
-// which a runtime refuses past its argument limit: Bun 1.4 throws RangeError between 600,000 and
-// 800,000 of them. The rows hold empty updates, so the entry's text is none.
 test("an entry of a million rows reads its time range without overflowing the call stack", () => {
   const empty = Y.encodeStateAsUpdate(new Y.Doc());
   const count = 1_000_000;
@@ -393,8 +381,6 @@ test("an entry that only writes a margin record applies, and is not one the docu
   ]);
 });
 
-// One entry can hold a long run: a person typing offline for an hour, or a paste. Its text is
-// read by placing each character against the others, which must cost the run's length and not its
 // square. The row holds no clock of its own: the run is long enough that a reading of the square's
 // cost runs past the deadline the suite gives every row (`bun test --timeout 47000`). Measured
 // here, the quadratic reading took 9.2 s at 60,000 characters, so about 100 s at 200,000, and the

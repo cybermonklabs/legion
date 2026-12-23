@@ -50,6 +50,7 @@ test("records the name a UserPromptSubmit payload carries, and removes it when i
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("exits 0 on a malformed payload and with no CLAUDE_PLUGIN_DATA, since exit 2 blocks the prompt", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-title-hook-bad-"))
   try {

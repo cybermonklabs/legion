@@ -22,7 +22,6 @@ var _ = declareRoute(routeDecl{
 	WritesContent: true,
 	Shape: routeShape{
 		Status: http.StatusOK, Response: editArtifactResponse{}, Request: editArtifactInput{},
-		// A project document has no issue state to report (artifacts.go, the withRawAdvice arm).
 		Advice: documentWriteAdvice{},
 		Refusals: []routeAnswer{
 			{Status: http.StatusConflict, Body: editPreconditionError{}},

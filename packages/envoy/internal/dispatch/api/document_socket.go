@@ -1,7 +1,5 @@
 package api
 
-// document_socket.go is how the api package admits GET /ws/doc/{room}, the document socket, before
-// the document service serves it: which credential opens a socket, how every other credential is
 // refused, and who the connection is. The document service takes the caller and save-time check
 // the API decided (docs.WithDecidedSocketCaller) and reads no credential of its own, since proof
 // of a broker-issued token is spent once it has been read. The service can make a sign-in or an
@@ -22,49 +20,10 @@ import (
 
 const documentSocketPattern = "/ws/doc/{room}"
 
-// docSocketCredentialRefusal is the message of apicode.DocSocketCredentialRefused. It names no
-// credential, so no answer repeats what the caller sent.
 const docSocketCredentialRefusal = "the document socket takes a sign-in, a personal token with person, or a broker-issued DPoP token: nothing ran"
 
-// documentSocketHandler is the chain register mounts GET /ws/doc/{room} behind, around socket,
-// the document service: one place for the order, as liveSocketHandler is for the live socket's.
-// From the outside in:
-//
-//   - the access-log line, which names the caller the layers inside it decided;
-//   - the process name (nameDocumentSocketProcess), set before any layer inside it answers, so
-//     every answer the api package writes for the socket names the process that wrote it;
-//   - the pace of the checks' project reads (paceRoomReads), outside the checks so the request
-//     they copy carries it;
-//   - a broker-issued token's record of the verifier's kept answer (trackBrokerSocketKept),
-//     outside the checks for the same reason;
-//   - the upgrade's time on authentication (timeAuth), which the layers inside add to;
-//   - the broker token's decision (decideBrokerToken), made once for the request, since its
-//     proof is single use, and the kept answer it left (seedBrokerSocketKept);
-//   - the store's transaction tracking (trackTransactions);
-//   - the credential rule (refuseDocumentSocketCredential), which reads no room;
 //   - the admitted caller (decideDocumentSocketCaller), which resolves the selected credential
 //     before validating the room parameters;
-//   - the parameter check (refuseUnstorableParameters), so no room Postgres refuses as text
-//     reaches a read;
-//   - the end of the upgrade's authentication (observeUpgradeAuth), which observes its time once
-//     the caller is decided, since the upgraded request runs for the socket's whole life;
-//   - the checks (whileCallerResolves), which ask each CredentialCheck, a second, whether the
-//     credential that admitted the socket still resolves (documentSocketStillResolves), waking at
-//     a broker token's kept answer's end, and once each roomReadInterval, beside them, whether it
-//     still reads the project of the socket's room (documentSocketStillReadsRoom). They sit inside
-//     the credential rule and the caller's decision, so the request they copy carries the caller
-//     they decided (documentSocketReaderKey), and outside the sight gate, so the request they copy
-//     carries no viewer and each check reads what that caller sees now;
-//   - the sight gate (holdToSight's until-private rule), which reads what the credential that
-//     admitted the socket sees (documentSocketViewer) and refuses a restricted member, since what
-//     the socket relays is held to no viewer yet. It judges the upgrade alone, as the live
-//     socket's gate does, and carries its viewer to the project check behind it;
-//   - the project check (seenDocumentSocket), which hands the socket to the document service
-//     only where the credential reads the room's project.
-//
-// The process name is the document service's own (docs.Service.ProcessName), found by an
-// interface of its own, so a document service that names no process mounts the same chain
-// without the header.
 func (s *server) documentSocketHandler(socket documentSocket) http.Handler {
 	process := ""
 	if named, ok := socket.(interface{ ProcessName() string }); ok {
@@ -79,9 +38,6 @@ func (s *server) documentSocketHandler(socket documentSocket) http.Handler {
 	return accesslog.HandlerOn(documentSocketPattern, nameDocumentSocketProcess(process, serve), s.clock(), s.deps.Logger)
 }
 
-// documentSocketReaderKey carries, on a document socket's request, the caller whose sight decides
-// whether the socket reads its room (seenDocumentSocket): the person a sign-in names, as that
-// person's browser, or a broker-issued token's caller with the token's credential and its list.
 type documentSocketReaderKey struct{}
 
 type documentSocketReader struct {
@@ -119,9 +75,6 @@ func (s *server) documentSocketStillReadsRoom(r *http.Request) error {
 	return nil
 }
 
-// observeUpgradeAuth observes the upgrade's time on authentication (authTime) once its caller is
-// decided, and hands next a request that carries none, so the socket's checks, which copy that
-// request, add nothing to it. A refusal before this is observed by timeAuth as the request ends.
 func observeUpgradeAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		authTimeOf(r.Context()).observe()
@@ -129,13 +82,6 @@ func observeUpgradeAuth(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// nameDocumentSocketProcess sets docs.ProcessHeader to process on the answer's header before next
-// runs, so every answer the api package writes for a document socket's request - a refusal of its
-// credential, of its parameters, or of a read of its room - names the process that wrote it, as
-// the document service's own answers do, and a caller records which process refused it. The
-// upgrade's 101 is written on the hijacked connection, where the document service adds the header
-// itself. An empty process is one the document service names on none of its answers, so nothing
-// is set.
 func nameDocumentSocketProcess(process string, next http.HandlerFunc) http.HandlerFunc {
 	if process == "" {
 		return next
@@ -171,27 +117,6 @@ func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.Hand
 
 // decideDocumentSocketCaller resolves the upgrade as the API does, without falling back to
 // a cookie for any nonblank Authorization header.
-//
-// The caller is the session the token names, recorded as an API write with the same token records
-// it (bearerSessionActor): its owner, Proven, and the act naming the session the broker proved, so
-// the room registers the connection as the session it is (docs.SocketCaller.Actor). For a token
-// that names a person, bearerSessionActor's note stands, and the access-log line reads
-// caller_kind=session caller=<session> credential=broker-token:<person>, as that API write's does.
-// A token that names no person is recorded on a context the line does not read
-// (accesslog.Detached), so the line keeps brokerTokenActor's note, caller_kind=broker-token
-// caller=service:<service>, as an API read with the token logs.
-//
-// The project check reads the room's project under the token's caller as optionalActor decided
-// it, with the token's credential and its list, for every token, one that names no person
-// included, and never under the browser of the token's person: the recorded actor carries no
-// credential, so it cannot stand in for it. The same caller is the one the socket's project read
-// asks again, once each roomReadInterval, whether the socket still reads its room
-// (documentSocketStillReadsRoom).
-//
-// It decides no write. The document service admits a connection writable only for a person's
-// caller (docs.SocketCaller), so a token's connection is read-only for its whole life, its token
-// message included, whatever the token may write through the API: a program writes a document
-// through POST /api/v1/artifacts/{id}/edits, which holds every document rule in one write path.
 func (s *server) decideDocumentSocketCaller(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var socket docs.SocketCaller

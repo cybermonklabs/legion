@@ -1,12 +1,3 @@
-/** The document test hooks of one Dispatch process of two-process mode, called at that process's
- *  own port rather than through the round-robin proxy, which sends every `/_test/` request to both
- *  processes and answers with A's (`e2e/round-robin-proxy.ts`): a row that reads one process's room
- *  or holds one process's appends reaches that process alone.
- *
- *  Under dev sign-in every request must name the dashboard origin as its `Host`
- *  (`routes/devsignin.go`, `requireHost`), and the proxy's origin is the dashboard's, so each
- *  request here carries the proxy's host. Node's `fetch` drops a `Host` header, so the requests go
- *  through `node:http`. */
 import { request as httpRequest } from "node:http";
 
 import { Y } from "@legion/proof-editor/sync-wire";
@@ -15,14 +6,11 @@ import { baseUrl, userHeaders } from "./api";
 import { harnessPorts } from "./harness-ports";
 import type { DispatchProcess } from "./harness-processes";
 
-/** One process's answer: its status and its body as text. */
 export interface ProcessAnswer {
   readonly status: number;
   readonly body: string;
 }
 
-/** Sends one request as alice to Dispatch `target` at its own port, with the dashboard's host and
- *  origin, and answers what it said. */
 export async function processRequest(
   target: DispatchProcess,
   method: "GET" | "POST",
@@ -62,15 +50,11 @@ export async function processRequest(
   return promise;
 }
 
-/** What `GET /api/v1/artifacts/{id}/_test/yjs-state` answers of one process, decoded: its resident
- *  room's state, and the state a fresh load of the stored history decodes to through the real load
- *  path, each as a Yjs update, and each null where there is none. */
 export interface ProcessYjsState {
   readonly live: Uint8Array | null;
   readonly stored: Uint8Array | null;
 }
 
-/** Throws, naming the call, the process and the answer, unless `answer` is `status`. */
 function requireStatus(
   answer: ProcessAnswer,
   status: number,
@@ -84,9 +68,6 @@ function requireStatus(
   }
 }
 
-/** The live and stored states of document `artifactId` on Dispatch `target`
- *  (`docs.Service.YjsState`). It fails on any answer but 200, naming it: a stored history the
- *  load path refuses is such an answer. */
 export async function yjsStateOn(
   target: DispatchProcess,
   artifactId: string
@@ -106,7 +87,7 @@ export async function yjsStateOn(
   return { live: bytes(live), stored: bytes(stored) };
 }
 
-/** Holds every browser append Dispatch `target`'s rooms of `artifactId` make, for `seconds` from
+/**
  *  now (`POST .../_test/hold-persistence`). The process still applies what a page sends, and
  *  relays it to no other socket until the store holds it (docs/send_hold.go). No request shortens
  *  a hold an append is already waiting out. Other writers can store it: settlement's
@@ -114,7 +95,7 @@ export async function yjsStateOn(
  *  row that must keep them unstored also delays the settlement (`startProcess`'s `settleDelayMs`)
  *  and keeps a page connected to the room: when the room's last page leaves, the server runs its
  *  armed settlement at once (`settleLastPeer` in
- *  docs/websocket.go, ygo's `OnLastPeer` in docs/service.go), whatever the hold and delay say. */
+ */
 export async function holdPersistenceOn(
   target: DispatchProcess,
   artifactId: string,
@@ -129,10 +110,6 @@ export async function holdPersistenceOn(
   requireStatus(answer, 204, "POST .../_test/hold-persistence", target);
 }
 
-/** Writes an empty `callout` at the start of `artifactId`'s document through Dispatch `target`'s
- *  room alone (`POST .../_test/outside-schema`, `docs.Service.InjectSchemaInvalidForTest`): a
- *  document already outside the schema, stored once. Through the proxy both processes would each
- *  write one. */
 export async function injectOutsideSchemaOn(
   target: DispatchProcess,
   artifactId: string
@@ -145,9 +122,6 @@ export async function injectOutsideSchemaOn(
   requireStatus(answer, 204, "POST .../_test/outside-schema", target);
 }
 
-/** What a reader of the editor's tree sees of one node: its name, its attributes in key order
- *  (`blockId` among them unless `readTree` is told to leave it out, since it differs between two
- *  documents built by the same steps), and its children, or for a text its delta. */
 export type TreeNode =
   | { readonly text: readonly { insert: unknown; attributes?: Record<string, unknown> }[] }
   | {
@@ -173,8 +147,6 @@ function treeNode(node: Y.XmlElement | Y.XmlText | Y.XmlHook, keepIds: boolean):
   return { attrs: node.toJSON(), children: [], name: node.hookName };
 }
 
-/** The editor's tree (`prosemirror`) of the Yjs update `state`, as a reader sees it, with block
- *  ids kept unless `keepIds` is false. */
 export function readTree(
   state: Uint8Array,
   { keepIds = true }: { keepIds?: boolean } = {}
@@ -189,8 +161,6 @@ export function readTree(
   };
 }
 
-/** The text of every `XmlText` of the tree `state` holds, in document order, joined: what a quick
- *  look for one edit's words reads. */
 export function treeText(state: Uint8Array): string {
   const doc = new Y.Doc();
   Y.applyUpdate(doc, state);
@@ -208,9 +178,6 @@ export function treeText(state: Uint8Array): string {
   return texts.join("\n");
 }
 
-/** The text of each paragraph of the tree `state` holds, in document order, with runs of
- *  whitespace joined, as `editorParagraphs` (`e2e/document-checks.ts`) reads a page's: what the
- *  server holds of the document, to compare with what a page shows. */
 export function paragraphTexts(state: Uint8Array): string[] {
   const doc = new Y.Doc();
   Y.applyUpdate(doc, state);

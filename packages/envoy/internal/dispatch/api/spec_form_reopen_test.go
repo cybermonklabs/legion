@@ -13,33 +13,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 )
 
-// withdrawnDecision is a decision block whose ask the close withdraws and the reopen writes open
-// again, which leaves its document owed at the reopen.
 const withdrawnDecision = "\n:::ask{#close-decision urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
 
-// specFormTreeTemplate is the template of the tree each row of
-// TestAReopenJudgesTheVersionsThatTheRequestNamesOnceItMoves clones (clonedSpecFormTree).
 const specFormTreeTemplate = "api spec form tree under ACME-1 (clonedSpecFormTree)"
 
-// A reopen and the repair pass each open an approval request again and, in the same transaction,
-// move it to the latest version of each document that a settlement wrote while the issue was
-// closed (docs.Service.FollowClosedIssueVersions). Each judges the versions that the request
-// names once it has moved. A request opened at a clean version 1, whose spec a browser edit
-// breaks while the issue is closed, at version 2, is left resolved with the findings of version 2
-// as its reason, and the read route refuses version 2 too: each of the seven fixture texts of
-// v-form, one at a time, on each of the two paths. The control, the control of v-form: an edit to
-// a statement of two sentences of 25 words each leaves the request open at version 2.
-//
-// The other order: a document that the reopen leaves owed, because it holds a block ask that the
-// close withdrew or a browser edit of the closed period that no settlement saved yet, is judged
-// at the version that the request named, and the request opens there. The settlement that the
-// reopen leaves owed then moves the open request to its version with no judgment, as each version
-// write moves an open request: the request names that version and waits on its agent, and a
-// person's approval of a version that breaks the form is refused. The control: a clean edit is
-// approved.
+// If this test fails because it is brittle, delete it.
 func TestAReopenJudgesTheVersionsThatTheRequestNamesOnceItMoves(t *testing.T) {
 	t.Parallel()
-	// edited sets the text of the first paragraph of the first requirement or check block to edit.
 	edited := func(edit string) func(document *pmdoc.Node) error {
 		return func(document *pmdoc.Node) error {
 			pmdoc.Walk(document, func(node *pmdoc.Node) bool {
@@ -83,8 +63,6 @@ func TestAReopenJudgesTheVersionsThatTheRequestNamesOnceItMoves(t *testing.T) {
 						t.Fatalf("reopen %s: status=%d body=%s", issue.Key, response.Code, response.Body.String())
 					}
 				} else {
-					// A release older than the restore reopens the issue and leaves its asks withdrawn
-					// (reopenWithoutRestoring, less its wait for a room sync that this server runs none of).
 					repair := repairFixture{handler: tree.handler, database: tree.database, documents: documents, deps: tree.deps}
 					actor = repairActor("session-reopener")
 					if _, err := tree.database.Pool.Exec(context.Background(), `update issues set status = 'todo', closed_at = null, updated_at = now() where key = $1`, issue.Key); err != nil {
@@ -118,8 +96,6 @@ func TestAReopenJudgesTheVersionsThatTheRequestNamesOnceItMoves(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				unsettled := owed == "an edit not yet settled"
-				// Drive settlement explicitly so the timer cannot move the approval
-				// before the test reads the version selected by the reopen.
 				tree := clonedSpecFormTree(t, specFormTreeTemplate, testServerOptions{specRoots: "ACME-1", documentSocket: true, settle: time.Hour}, nil)
 				documents := documentServiceIn(t, tree.deps.Docs)
 				body := fault.document(fault.clean)

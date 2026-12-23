@@ -23,7 +23,6 @@ import (
 
 const misreadWarning = "dispatch: a document's stored updates do not fold into a state that reads back as them"
 
-// PgVersioned persists a room's Yjs V1 updates in Dispatch's Postgres store.
 type PgVersioned struct {
 	store                *store.Store
 	locksMu              sync.Mutex
@@ -65,7 +64,6 @@ type roomLock struct {
 	users int
 }
 
-// NewPgVersioned creates the versioned store for a Dispatch database.
 func NewPgVersioned(database *store.Store) *PgVersioned {
 	return &PgVersioned{
 		store:           database,
@@ -75,13 +73,6 @@ func NewPgVersioned(database *store.Store) *PgVersioned {
 	}
 }
 
-// Load returns the room's state at its head (stateThrough), constrained by a pending prune
-// checkpoint when one exists, read as every document load reads (loadStored): in one
-// repeatable-read transaction on the rooms pool, folded once that transaction has committed when
-// the rows total at most foldBufferBytes, so a fold holds no connection a room load waits for, and
-// inside it while it streams them when they total more; and noted once it has read more than one
-// row. A room's load decodes the state it returns once more, in the room's load hook
-// (onLoadDocument).
 func (p *PgVersioned) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
 	var update []byte
 	stamp, err := p.loadStored(ctx, room, func(head persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
@@ -147,8 +138,6 @@ func (p *PgVersioned) loadStored(ctx context.Context, room string, use func(head
 	return stored.stamp, nil
 }
 
-// Head is the version Load folds the room up to now, read through the pool that owns loads, as
-// Load reads it: a room load (servicePersistenceAdapter.LoadDoc) asks it.
 func (p *PgVersioned) Head(ctx context.Context, room string) (persistence.Version, error) {
 	rooms, err := p.store.Pool.Rooms()
 	if err != nil {
@@ -157,8 +146,6 @@ func (p *PgVersioned) Head(ctx context.Context, room string) (persistence.Versio
 	return p.head(ctx, rooms, room)
 }
 
-// DocumentStamp is the room's DocumentStamp now, read through the pool that owns loads, as Head
-// reads the head.
 func (p *PgVersioned) DocumentStamp(ctx context.Context, room string) (DocumentStamp, error) {
 	rooms, err := p.store.Pool.Rooms()
 	if err != nil {
@@ -167,16 +154,6 @@ func (p *PgVersioned) DocumentStamp(ctx context.Context, room string) (DocumentS
 	return readDocumentStamp(ctx, rooms, room)
 }
 
-// DocumentStamps is DocumentStamp of each room of rooms, in their order, read through the pool
-// that owns loads by DocumentStamp's own statement (documentStampSQL), every room's in one batch,
-// so a list's read of many documents no room holds (Service.askedTexts) waits for three round
-// trips - the BEGIN, the batch and the rollback - in place of one a document. The batch is sent in
-// a repeatable-read read-only transaction of that pool, so its reads share one snapshot and
-// Postgres refuses any write in it, and a rollback ends it, never a commit: a read-only
-// transaction has nothing to commit. It answers the stamps of the rooms before the first whose
-// read failed, and that failure as DocumentStamp answers it; a BEGIN that fails answers no stamp
-// and its error as the batch's. A batch that fails only at its end, once every room's row was
-// read, is the last room's failure: the read of that room alone ends there.
 func (p *PgVersioned) DocumentStamps(ctx context.Context, rooms []string) ([]DocumentStamp, error) {
 	if len(rooms) == 0 {
 		return nil, nil
@@ -210,18 +187,12 @@ func (p *PgVersioned) DocumentStamps(ctx context.Context, rooms []string) ([]Doc
 	return stamps, nil
 }
 
-// AppendUpdate validates and stores one incremental V1 update as content: a batch of one
-// (AppendUpdatesWithCredit), with no credit, gated on the room cursor ctx is marked with, if any.
 func (p *PgVersioned) AppendUpdate(ctx context.Context, room string, update []byte) (persistence.Version, error) {
 	return p.AppendUpdatesWithCredit(ctx, room, []BrowserUpdate{{Update: update, ContentChanged: true}})
 }
 
-// AppendParkedUpdate stores a room's parked bytes - what a peer's update kept but could not
 // integrate, since it waits for an edit the room has not received (storeParkedEntry) - as one
 // update with no class, no credit and no pending authors, and without marking the document owing a
-// settlement: they change nothing a settlement reads, and the commit that later integrates them
-// marks the document owed itself. It runs the transaction a room's batch of one does
-// (appendUpdates), so it is gated on the room cursor ctx is marked with and announces the change
 // as any append does. It stores nothing, and answers version 0, when that cursor's instance holds
 // an update the store never will (roomCursor.refusalDropped), which the gate reads under the
 // document's lock (gateAppend, appendRoomTx).
@@ -229,19 +200,6 @@ func (p *PgVersioned) AppendParkedUpdate(ctx context.Context, room string, updat
 	return p.appendUpdates(ctx, room, []BrowserUpdate{{Update: update}}, false)
 }
 
-// AppendUpdateTx appends an already validated V1 update inside tx, recording whether it changes
-// the document's content: settlement versions a document only past a content update. The append
-// marks the document owing a settlement, unless ctx marks it as owing none (withUnowedAppend).
-//
-// Every caller hands it an update this process encoded moments before - a new document's whole
-// tree (encodeDocumentTree), the transactions of one write's fork (mergeUpdates), a settlement's
-// own repair - so the one refusal decoding such an update into a document of its own ever made is
-// the item cap, which the update's header declares (refuseUpdateItemCap). Reading that header
-// rather than decoding the update took 88 ms and 36 MB off the request of an 8,000-item
-// document's upload, near a quarter of that request's time and a fifth of its allocation, and
-// that allocation is what the garbage collector then charged the writes after it on a two-core
-// pod (sjawhar/legion#2519). Bytes a caller sends, which no document encoded, are decoded as
-// they were (PgVersioned.AppendUpdatesWithCredit).
 func (p *PgVersioned) AppendUpdateTx(ctx context.Context, tx pgx.Tx, room string, update []byte, contentChanged bool) (persistence.Version, error) {
 	if err := refuseUpdateItemCap(update); err != nil {
 		return 0, err
@@ -270,13 +228,6 @@ func lockDocumentRoom(ctx context.Context, tx pgx.Tx, room string) error {
 	return nil
 }
 
-// LockDocumentRoom takes the room's lock of the document artifactID inside tx, for a transaction
-// of another package that must hold it before it reads live state. It is lockDocumentRoom under
-// a name outside this package, as AnnounceDocumentRemoved is for a removal's notification: a
-// package function taking the caller's transaction, needing no room and no state of this process.
-//
-// A caller outside this package takes the owner's lock before this lock, which is the order the
-// rule above requires.
 func LockDocumentRoom(ctx context.Context, tx pgx.Tx, artifactID string) error {
 	return lockDocumentRoom(ctx, tx, artifactID)
 }
@@ -396,7 +347,6 @@ func settlementPending(ctx context.Context, q store.Queryer, room string) (bool,
 	return pending, nil
 }
 
-// ListVersions returns persisted incremental update metadata newest-first.
 func (p *PgVersioned) ListVersions(ctx context.Context, room string) ([]persistence.VersionMeta, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -427,7 +377,6 @@ func (p *PgVersioned) ListVersions(ctx context.Context, room string) ([]persiste
 	return versions, nil
 }
 
-// GetUpdate returns one stored incremental V1 update.
 func (p *PgVersioned) GetUpdate(ctx context.Context, room string, version persistence.Version) ([]byte, persistence.VersionMeta, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, persistence.VersionMeta{}, false, err
@@ -457,8 +406,6 @@ func (p *PgVersioned) GetUpdate(ctx context.Context, room string, version persis
 	return update, persistence.VersionMeta{Version: version, UpdatedAt: updatedAt}, true, nil
 }
 
-// MaterializeAt rebuilds the V1 state at version (stateThrough), or the latest state before it
-// when a requested version is newer than the room head.
 func (p *PgVersioned) MaterializeAt(ctx context.Context, room string, version persistence.Version) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -504,7 +451,6 @@ func (p *PgVersioned) MaterializeAt(ctx context.Context, room string, version pe
 	return update, nil
 }
 
-// CaptureSnapshot stores a named V1 state blob at the room's current head.
 func (p *PgVersioned) CaptureSnapshot(ctx context.Context, room, name string, state []byte) (persistence.Version, error) {
 	var version persistence.Version
 	err := p.withRoomLock(ctx, room, func(conn *pgxpool.Conn) error {
@@ -539,7 +485,6 @@ func (p *PgVersioned) CaptureSnapshot(ctx context.Context, room, name string, st
 	return version, err
 }
 
-// RestoreSnapshot returns a named V1 state blob when it exists.
 func (p *PgVersioned) RestoreSnapshot(ctx context.Context, room, name string) ([]byte, persistence.Version, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, 0, false, err
@@ -570,11 +515,6 @@ func (p *PgVersioned) RestoreSnapshot(ctx context.Context, room, name string) ([
 	return state, persistence.Version(version), true, nil
 }
 
-// PruneAfter makes target the visible head. Its checkpoint is committed before
-// deleting newer updates so a crash cannot make them visible again. The checkpoint's transaction
-// is the write that changes the document's content - the head reads the checkpoint's ceiling from
-// its commit on (headVersion) - so it is the one that announces the change
-// (announceDocumentChange).
 func (p *PgVersioned) PruneAfter(ctx context.Context, room string, target persistence.Version, rolledBack []byte) error {
 	return p.withRoomLock(ctx, room, func(conn *pgxpool.Conn) error {
 		tx, err := conn.Begin(ctx)
@@ -626,17 +566,6 @@ func (p *PgVersioned) PruneAfter(ctx context.Context, room string, target persis
 	})
 }
 
-// RebuildTx replaces a room's durable history with one fresh update at the next version, inside
-// tx, which holds the room's lock until it ends. Its caller has already decided that the history,
-// as it stood at loaded, may be replaced: a person's rebuild (RebuildDocument) of a history ygo
-// cannot load, or an automatic rebuild (rebuildUpload) whose live state would pass the decode cap,
-// with a seed that holds the write's whole result. This method never makes that destructive decision
-// itself, and refuses with ErrDocumentLive, writing nothing, when the head it reads under the lock
-// is no longer loaded. Another rebuild committed since (on this process or another, which loaded the
-// same history and was let through the owner's lock first), or an append landed: either way the
-// history the caller judged is not the one it would replace. What the rebuild removes is counted
-// under the lock, before its deletes, which go through write with the seed's insert, so a joined
-// transaction runs them in its write phase.
 func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, seed []byte) (RebuildReport, error) {
 	if err := validateUpdate(seed, p.maxPendingItems); err != nil {
 		return RebuildReport{}, wrapUnlessTooLarge(itemCapError(seed, p.maxPendingItems, err), "validate rebuilt document seed")
@@ -708,8 +637,6 @@ func rebuildRemoves(ctx context.Context, tx pgx.Tx, room string, pending *pendin
 	return report, nil
 }
 
-// Delete removes all persisted Yjs data for a document room, and announces the change in the same
-// transaction (announceDocumentChange).
 func (p *PgVersioned) Delete(ctx context.Context, room string) error {
 	return p.withRoomLock(ctx, room, func(conn *pgxpool.Conn) error {
 		tx, err := conn.Begin(ctx)
@@ -932,7 +859,6 @@ var _ persistence.VersionedPersistence = (*PgVersioned)(nil)
 
 const maxUpdateItems = 1 << 20
 
-// MaxUpdateItems returns the item limit for one document update.
 func MaxUpdateItems() int { return maxUpdateItems }
 
 func updateItems(update []byte) (uint64, bool) {

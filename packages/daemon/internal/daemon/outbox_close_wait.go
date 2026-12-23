@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// The lines the close_wait_publish executor logs: a version of close-wait.md the daemon's write
-// replaced, which a person's edit made since the daemon read the document's token, and a write
-// Dispatch refused the same way on every attempt, which finished the row.
 const (
 	closeWaitEditReplaced = "outbox close-wait.md changed since its token was read; the daemon's version replaced it"
 	closeWaitReadAgain    = "outbox close-wait.md was deleted and restored since its token was read; the daemon read it again and wrote its version"
@@ -26,21 +23,8 @@ const (
 	closeWaitUnwritable   = "outbox close-wait.md cannot be written by its slug; the row finishes and the record keeps the wait"
 )
 
-// closeWaitStaleAttempts is how many runs a row of close-wait.md makes against a stale refusal
-// that names no current version before it finishes: such a refusal can be a move the next run's
-// fresh read sees, so it runs again, but not without end.
 const closeWaitStaleAttempts = 5
 
-// closeWaitPublish writes the stored wait of the row's issue onto its Dispatch document
-// close-wait.md (record.CloseWaitPublish). It renders the wait the issue's row holds when the row
-// runs (record.CloseWaitDocument), not the one it held when the row was queued, so one row that
-// stands while the wait changes writes the newest wait. The withdrawals that wait holds
-// (record.StoredWait.Withdrawn) and the end of a change it holds (record.StoredWait.Ended) are
-// said once: the workflow keeps each in the wait until a version holding it is written, and once
-// Dispatch takes this version the row takes the withdrawals and the end it showed out of the wait
-// (record.Store.ClearWaitShown), under the lock the workflow writes the wait under, keeping any
-// the wait gained while the row ran.
-//
 // Each write names the document's whole-document token and count of deletes, read just before
 // (ArtifactToken), so it replaces exactly the version it read and Dispatch judges it at the count
 // that read gave. The first write names none, since no document stands. A token the document moved
@@ -117,7 +101,6 @@ func (r *outbox) closeWaitPublish(ctx context.Context, row record.OutboxRow, pay
 	if len(shown.Withdrawn) == 0 && shown.Ended == nil {
 		return nil
 	}
-	// A failure here fails the run, and the row writes the same version again before it clears.
 	if err := store.TransactScoped(ctx, r.pool, "clear what close-wait.md showed", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.ClearWaitShown(ctx, tx, row.Issue, shown)
 	}); err != nil {
@@ -140,9 +123,6 @@ func (r *outbox) uploadCloseWait(ctx context.Context, row record.OutboxRow, cont
 	return nil
 }
 
-// closeWaitUnfiled is an upload of close-wait.md that Dispatch filed under slug, another than the
-// document's own. Dispatch files that name so on every attempt, and each later token read by
-// close-wait.md's slug finds nothing, so a retry never writes the document (cannotWriteCloseWait).
 type closeWaitUnfiled struct {
 	issue, slug string
 }
@@ -151,11 +131,6 @@ func (e *closeWaitUnfiled) Error() string {
 	return fmt.Sprintf("write %s of %s: Dispatch filed it under %s, not %s", record.CloseWaitDocumentName, e.issue, e.slug, record.CloseWaitDocumentSlug)
 }
 
-// cannotWriteCloseWait says whether err, a failed write of close-wait.md, is one that running the
-// row again cannot fix, so the row finishes rather than hold the issue's status writes behind it
-// without end: an upload filed under another slug (closeWaitUnfiled), at once, and a stale refusal
-// that names no current version once the row has run closeWaitStaleAttempts times, since a fresh
-// read may see the move that refusal saw and a read that never does can only run again forever.
 func cannotWriteCloseWait(row record.OutboxRow, err error) bool {
 	var unfiled *closeWaitUnfiled
 	if errors.As(err, &unfiled) {
@@ -165,10 +140,6 @@ func cannotWriteCloseWait(row record.OutboxRow, err error) bool {
 	return errors.As(err, &stale) && stale.Current == "" && row.Attempts >= closeWaitStaleAttempts
 }
 
-// closeWaitFailed answers a failed read or write of close-wait.md: a refusal Dispatch makes the
-// same way on every attempt finishes the row with one log line, and every other failure is the
-// run's, which the row's backoff retries. A token refused twice is no such refusal: the document
-// moved again between the two writes, and the next run reads it afresh.
 func (r *outbox) closeWaitFailed(row record.OutboxRow, err error) error {
 	var stale *dispatch.StaleDocument
 	if errors.As(err, &stale) {

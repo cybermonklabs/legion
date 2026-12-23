@@ -4,7 +4,6 @@
  * text around its own, so its typing can only be shown as text whose place in the document is
  * unknown.
  *
- * The rows of one client whose sequence numbers follow each other are one entry, with the time
  * range of its rows; a row's client is the one whose id the row is stored under. An entry says what
  * its rows change together, and whether they apply, in turn, to the current document without
  * parking, judged as a writable restore judges a row (`addsParking`). An entry that applies is read
@@ -42,7 +41,6 @@ export interface KeptEntry {
   applies: boolean;
 }
 
-/** The rows of one client whose sequence numbers follow each other, in the order given. */
 function entriesOf(rows: readonly KeptRow[]): KeptRow[][] {
   const entries: KeptRow[][] = [];
   for (const row of [...rows].sort(
@@ -68,8 +66,6 @@ function entriesOf(rows: readonly KeptRow[]): KeptRow[][] {
   return entries;
 }
 
-/** The earliest and the latest time of `rows`, read in one pass: spreading every row's time into
- *  one call's arguments throws past the runtime's argument limit. */
 function timeRange(rows: readonly KeptRow[]): { from: number; to: number } {
   let from = Number.POSITIVE_INFINITY;
   let to = Number.NEGATIVE_INFINITY;

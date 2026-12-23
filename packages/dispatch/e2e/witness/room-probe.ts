@@ -1,30 +1,3 @@
-/** The witness's raw room observer: one document socket on one process, opened in a signed-in
- *  browser context pinned to that process, that mounts no editor and sends no content update. It
- *  authenticates as a page does, sends SyncStep1, and rebuilds the room's document in a `Y.Doc`
- *  of its own from the server's SyncStep2 and every update after it, so a run reads what each
- *  room holds while the frames of its writers are held, released or locked out of storage.
- *
- *  The page it runs in is the process's own `/healthz` answer, a document of the dashboard's
- *  origin that runs no script of its own, so the socket carries the context's sign-in cookie and
- *  origin as a page's does and is pinned the same way (`dispatch-e2e-process`). A page a route
- *  fulfilled came from no server, and its socket to the harness failed before the upgrade reached
- *  any server: the Go server logged no request, the page's socket never opened behind the
- *  round-robin proxy, which answers every upgrade itself, and the page saw a bare 1006. The
- *  page's own `WebSocket` opens the socket, with no `routeWebSocket` between the page and the
- *  server, and this process reads every frame the socket sends and receives off the browser's
- *  network events, so what the record says the observer sent is what crossed the network. The
- *  upgrade's HTTP answer is read over Chromium's DevTools protocol (`handshakes`), and a failure
- *  the browser reports for the socket off its `socketerror` event, since either reaches the page
- *  as a bare 1006 with no reason. The frames are Hocuspocus's, as
- *  `e2e/acceptance/socket-scope.ts` writes the authentication and `e2e/corpus-guard.ts` reads
- *  the sync. Unlike `followServer`, which leaves a frame it cannot read aside, every frame is
- *  decoded strictly (`decodeFrame`): a malformed frame, an update that leaves the document
- *  pending, a refused authentication, or a socket that ended before the room's state arrived
- *  fails the probe, and the run carries that failure as an error, never as an observation. A
- *  close the server sends after the state arrived is the room's own verdict, such as a room
- *  outside the schema, and is kept as one (`closes`), with the state the probe held until then.
- *  Every raw frame is kept. The token it sends is the schema version, as the page's is: public,
- *  never a credential. */
 
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -58,7 +31,6 @@ import { containsUpdate, pendingIn, treeOf } from "./shadow";
 
 declare global {
   interface Window {
-    /** What the room probe's page calls as its socket closes (`openRoomProbe`). */
     witnessRoomProbeClosed?: (closed: {
       readonly code: number;
       readonly reason: string;
@@ -66,15 +38,10 @@ declare global {
   }
 }
 
-/** The document of the dashboard's origin a probe opens its socket from: the server's own health
- *  answer, which every process serves above its dashboard and API routes and which mounts nothing. */
 const PROBE_PAGE = new URL("/healthz", baseUrl).href;
 
-/** packages/envoy, whose manifest names this tree's schema, and the directory of B's build. */
 const envoyDirectory = fileURLToPath(new URL("../../../envoy", import.meta.url));
 
-/** The schema manifest of `process`'s build: B's own beside `DISPATCH_E2E_BINARY_B`, this tree's
- *  otherwise, as `e2e/cross-build.multiprocess.e2e.ts` reads it. */
 export function manifestOf(process: DispatchProcess): BlockSchema {
   const path =
     process === "b" && binaryB !== undefined
@@ -84,7 +51,6 @@ export function manifestOf(process: DispatchProcess): BlockSchema {
   return { ...manifest, types: manifest.types ?? [] };
 }
 
-/** The schema admission query sent by a raw reader of this manifest's document room. */
 export function schemaQuery(manifest: BlockSchema): URLSearchParams {
   return new URLSearchParams({
     schema_creatable: String(schemaCreatable(manifest)),
@@ -92,14 +58,12 @@ export function schemaQuery(manifest: BlockSchema): URLSearchParams {
   });
 }
 
-/** One frame the probe's socket received or sent, raw and decoded. */
 export interface ProbeFrame {
   readonly at: number;
   readonly bytes: string;
   readonly frame: DecodedFrame;
 }
 
-/** The HTTP answer the server gave one upgrade of the probe's socket: 101 where it accepted it. */
 export interface ProbeHandshake {
   readonly at: number;
   readonly status: number;
@@ -118,37 +82,25 @@ export interface ProbeReceipt {
 
 export interface RoomProbe {
   readonly process: DispatchProcess;
-  /** The signed-in context the probe's page runs in, whose cookies a record must never hold. */
   readonly context: BrowserContext;
   readonly frames: readonly ProbeFrame[];
-  /** Every frame the observer sent, as the network carried it. */
   readonly sent: readonly ProbeFrame[];
   readonly closes: readonly WireClose[];
-  /** The server's answer to the socket's upgrade. */
   readonly handshakes: readonly ProbeHandshake[];
   /** Every frame the socket received, timed by Chromium as it took the frame. `frames` is timed by
    *  this process as it handles Playwright's event, which comes later, by tens of milliseconds on
    *  a loaded machine. This record comes off a DevTools session of the probe's own, so it can
    *  trail `frames`. */
   readonly received: readonly ProbeReceipt[];
-  /** The scope the server's authentication granted, once it has answered. */
   scope(): string | undefined;
-  /** Why the probe failed: a malformed frame, an update it could not apply or that left its
-   *  document pending, a refused authentication, or a socket that ended before the room's state
-   *  arrived, with the upgrade's answer. A close after that state arrived is no failure: it is in
-   *  `closes`. */
   failure(): string | undefined;
-  /** Whether the probe has its scope and has applied the server's SyncStep2. */
   synced(): boolean;
-  /** Whether the room's document, as the probe rebuilt it, holds all of `update`. */
   holds(update: Uint8Array): boolean;
   tree(): DocumentJSON;
-  /** The room's document as one Yjs update. */
   state(): Uint8Array;
   close(): Promise<void>;
 }
 
-/** One Hocuspocus frame of `document`: its name, the message type, then what `fields` writes. */
 export function frameOf(
   document: string,
   type: number,
@@ -161,7 +113,7 @@ export function frameOf(
   return Array.from(toUint8Array(encoder));
 }
 
-/** Opens a probe of `artifactId`'s room on `process`, signed in as `login`. It answers once the
+/**
  *  page has opened the socket; `synced()` says when the room's state has arrived. `query` adds
  *  parameters to the socket's own, such as the capability a page names (`web_capabilities`) and
  *  the count of deletes it read (`delete_count`). A context whose probe could not be opened is
@@ -182,7 +134,6 @@ export async function openRoomProbe(
   }
 }
 
-/** The probe `openRoomProbe` answers, opened in `context`, which the probe's `close` closes. */
 async function probeIn(
   context: BrowserContext,
   process: DispatchProcess,
@@ -201,7 +152,6 @@ async function probeIn(
   const name = `probe-${process}`;
   let scope: string | undefined;
   let failure: string | undefined;
-  // Chromium's own account of a socket it failed, which the page's close event never carries.
   let socketError: string | undefined;
   let stepTwo = false;
   const decoded = (message: string | Buffer): ProbeFrame => {
@@ -329,7 +279,6 @@ async function probeIn(
     close: () => context.close(),
     closes,
     context,
-    // Read when asked: the browser's error and the page's close arrive in either order.
     failure: () =>
       failure === undefined || socketError === undefined
         ? failure

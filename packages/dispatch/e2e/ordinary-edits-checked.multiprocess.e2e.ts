@@ -59,16 +59,7 @@ import type { ProxiedSocket } from "./round-robin-proxy";
 import { type Browser, type BrowserContext, expect, type Page, type TestInfo, test } from "./test";
 import { editorCreates, kindIssue, kinds, manifest, PASTED } from "./typed-kinds";
 
-/**
- * The browser rows of ordinary page edits under the page-update check. Every page is alice's, in
- * a context pinned to one Dispatch process (`contextOn`), with its document sockets routed
- * (`documentTransport`) and its mounted editor exposed. A process's room and a fresh load of the
- * stored history are read through `GET .../_test/yjs-state` at that process's own port
- * (`yjsStateOn`), and the API read through `GET /api/v1/artifacts/{id}/text` at each process's
- * port (`processRequest`). Runs in two-process mode alone (`bun run e2e:multiprocess`).
- */
 
-/** One page of a context pinned to one process, on one document. */
 interface OnePage {
   readonly context: BrowserContext;
   readonly page: Page;
@@ -76,9 +67,6 @@ interface OnePage {
   readonly process: DispatchProcess;
 }
 
-/** Opens issue `issueKey`'s spec as alice on Dispatch `target`, routed and exposed, and waits until
- *  its editor shows `text`, it is connected and its editor is mounted. With `clock`, the page's
- *  clock is installed first, so a row moves the editor's undo grouping on. */
 async function openOn(
   browser: Browser,
   target: DispatchProcess,
@@ -96,8 +84,6 @@ async function openOn(
   return { context, page, process: target, transport };
 }
 
-/** What every update `transport` carried after the frame numbered `after` was answered: "applied"
- *  once each was answered 1, and otherwise what is still out or what was answered 0. */
 function answeredSince(transport: DocumentTransport, after: number): string {
   const sent = transport
     .clientFrames()
@@ -108,8 +94,6 @@ function answeredSince(transport: DocumentTransport, after: number): string {
   return `answered ${JSON.stringify(statuses)}`;
 }
 
-/** The status the server answered each of `frames` with, or undefined for one it has not
- *  answered yet: each socket's pairing (`socketAnswers`) read once. */
 function statusesOf(
   transport: DocumentTransport,
   frames: readonly DocumentFrame[]
@@ -123,8 +107,6 @@ function statusesOf(
   return frames.map((frame) => answers.get(frame.index));
 }
 
-/** Asserts the server sent `page` no Stateless message on any socket: its refusal message is
- *  one. */
 function expectNoStateless(page: OnePage, what: string): void {
   expect(
     page.transport.serverFrames().flatMap((frame) => frame.stateless ?? []),
@@ -132,7 +114,6 @@ function expectNoStateless(page: OnePage, what: string): void {
   ).toEqual([]);
 }
 
-/** Asserts no socket of `page` was closed by the server or met a refusal message. */
 function expectNoServerClose(page: OnePage, what: string): void {
   expect(
     page.transport.closes().filter((close) => close.by === "server"),
@@ -141,8 +122,6 @@ function expectNoServerClose(page: OnePage, what: string): void {
   expectNoStateless(page, what);
 }
 
-/** The type of the block whose id is `blockId` in `page`'s mounted editor, if it holds one, and
- *  the type of its parent. */
 function blockIn(page: Page, blockId: string | null) {
   return documentEditor(page).evaluate((dom, blockId) => {
     const handle = window.__dispatchEditorHandles?.get(dom);
@@ -157,7 +136,6 @@ function blockIn(page: Page, blockId: string | null) {
   }, blockId);
 }
 
-/** The element of `tree` whose `blockId` is `blockId`, with the name of its parent. */
 function findBlock(
   tree: readonly TreeNode[],
   blockId: string,
@@ -172,16 +150,11 @@ function findBlock(
   return undefined;
 }
 
-/** The type and parent of block `blockId` in a fresh load of `artifactId`'s stored history on
- *  Dispatch A. */
 async function storedBlock(artifactId: string, blockId: string) {
   const { stored } = await yjsStateOn("a", artifactId);
   return stored === null ? undefined : findBlock(readTree(stored).tree, blockId);
 }
 
-/** The ordinary edits of one kind's document, made alternately by a page on A and a page on B:
- *  each is applied by the server it went to, stored, and shown by the other page. Answers the
- *  names of the sequences it ran. */
 async function editKind(browser: Browser, kind: string): Promise<string[]> {
   const issue = await kindIssue(kind, { project: "ORDINARY", title: `Ordinary edits of ${kind}` });
   const id = issue.primary_artifact_id;
@@ -198,8 +171,6 @@ async function editKind(browser: Browser, kind: string): Promise<string[]> {
       reached: () => Promise<void>,
       stored: () => Promise<void>
     ) => {
-      // The editor's undo history groups steps by the page's clock: each sequence moves it a
-      // second on, so an undo takes back that sequence's edit alone.
       await actor.page.clock.fastForward(1_000);
       const after = lastFrameIndex(actor.transport);
       await act();
@@ -282,8 +253,6 @@ async function editKind(browser: Browser, kind: string): Promise<string[]> {
       markdown("Inserted paragraph.")
     );
 
-    // No menu offers a typed block, so the block is inserted by the mounted editor's own retype
-    // command, which keeps the paragraph's id on the block it becomes.
     if (kind !== "plain" && editorCreates(kind)) {
       const handle = await mountedEditorHandle(a.page);
       let blockId: string | null = null;
@@ -293,7 +262,6 @@ async function editKind(browser: Browser, kind: string): Promise<string[]> {
         b,
         async () => {
           await placeCaret(a.page, "after", "Insertion slot.");
-          // placeCaret waited for the selection to land, so one read of its block id is final.
           blockId = await handle.evaluate((mounted) => mounted.blockIdAtSelection());
           const retyped = await handle.evaluate(
             (mounted, { blockId, kind }) => blockId !== null && mounted.retypeBlock(blockId, kind),
@@ -372,7 +340,6 @@ test.beforeEach(async () => {
 });
 
 // SLOW(>=2s): nine documents, each edited by two pages on two processes through up to eight
-// sequences, each waiting for the server's answer, the other page and the stored text.
 test("each kind the manifest reads takes typing, a paste, inserted and deleted blocks and undo from a page on each process: each edit is stored and reaches the other page, and no page closes", async ({
   browser,
 }, testInfo) => {
@@ -395,7 +362,6 @@ test("each kind the manifest reads takes typing, a paste, inserted and deleted b
   );
 });
 
-/** The first table of the tree `state` holds: its rows' types and each row's cells' text. */
 function tableOf(state: Uint8Array): { rows: string[]; cells: string[][] } | undefined {
   const table = readTree(state).tree.find(
     (node): node is Extract<TreeNode, { name: string }> => "name" in node && node.name === "table"
@@ -411,17 +377,12 @@ function tableOf(state: Uint8Array): { rows: string[]; cells: string[][] } | und
   return { cells: rows.map((row) => row.children.map(text)), rows: rows.map((row) => row.name) };
 }
 
-/** What a row reads of the document on one build, to compare with what the other build gives for
- *  the same steps: each process's room, each process's room after both processes started again
- *  (a fresh load from the store), and each process's API read. */
 interface DeletionsOutcome {
   readonly rooms: Record<DispatchProcess, unknown>;
   readonly loads: Record<DispatchProcess, unknown>;
   readonly reads: Record<DispatchProcess, { status: number; body: unknown }>;
 }
 
-/** A read's answer with what differs between two documents of the same steps taken out: the
- *  stored text of an answer 200, the code of a refusal. */
 function comparableRead(status: number, body: string): { status: number; body: unknown } {
   if (status !== 200) return { body: { code: /"code":"([^"]+)"/u.exec(body)?.[1] }, status };
   const parsed: unknown = JSON.parse(body);
@@ -432,7 +393,6 @@ function comparableRead(status: number, body: string): { status: number; body: u
   return { body: { markdown }, status };
 }
 
-/** A room's answer over a socket, with block ids taken out: its tree, or the close it gave. */
 type ComparableRoom = { readonly tree: TreeNode[] } | { readonly close: RoomAnswer["close"] };
 
 function comparableRoom(answer: RoomAnswer): ComparableRoom {
@@ -441,17 +401,6 @@ function comparableRoom(answer: RoomAnswer): ComparableRoom {
     : { tree: readTree(answer.state, { keepIds: false }).tree };
 }
 
-/**
- * Two concurrent body-row deletions through two pages' real providers: from a table with one
- * header row and two body rows, the page on `placement[0]` deletes the first body row and the page
- * on `placement[1]` the second, each from the same base state, with each page's frames held until
- * both deletions are made. The second deletion goes out once its process's room holds the first, so
- * that process judges it on a room that lost the first body row already. The pages' frames after
- * the deletions, the editors' repairs among them, are held while the merge is read. `observe` reads
- * the rooms, a fresh load and the API read: through the yjs-state hook on this tree's build, which
- * then releases the held frames and reads the repairs in each room, a fresh load and the API read,
- * and only through a socket and the API on a build that predates the hook.
- */
 async function deletions(
   browser: Browser,
   testInfo: TestInfo,
@@ -460,8 +409,6 @@ async function deletions(
     | { readonly via: "hook" }
     | { readonly via: "socket"; readonly restart: () => Promise<void> }
 ): Promise<DeletionsOutcome> {
-  // Forced past the near-copy check: each run's title differs from the other's by its placement
-  // alone, which the server would refuse as a near copy (409 POSSIBLE_DUPLICATE).
   const issue = await createIssue({
     force: true,
     project: "ORDINARY",
@@ -472,7 +419,6 @@ async function deletions(
   const first = await openOn(browser, placement[0], issue.key, "Left");
   const second = await openOn(browser, placement[1], issue.key, "Left");
   try {
-    // The base: the corpus table's one body row, and a second the editor's own table menu adds.
     await placeCaret(first.page, "after", "a");
     await first.page.keyboard.press("ControlOrMeta+/");
     const menu = first.page.getByRole("menu", { exact: true, name: "Edit table" });
@@ -498,7 +444,6 @@ async function deletions(
       .toEqual(["table_header_row", "table_row", "table_row"]);
     if (base === null) throw new Error("no base state");
     const baseState: Uint8Array = base;
-    // Both pages hold that base, and neither sees the other's deletion before it makes its own.
     const baseVector = JSON.stringify(
       [...Y.decodeStateVector(Y.encodeStateVectorFromUpdate(baseState))].sort(
         ([left], [right]) => left - right
@@ -553,7 +498,6 @@ async function deletions(
     const deletionTwo = await heldDeletion(second);
     const one = deletionOne.update ?? new Uint8Array();
     const two = deletionTwo.update ?? new Uint8Array();
-    // Each deletion alone leaves a table the count rule takes; the two merged leave none.
     const alone = (update: Uint8Array) => {
       const doc = new Y.Doc();
       Y.applyUpdate(doc, baseState);
@@ -570,9 +514,6 @@ async function deletions(
       "table_header_row",
       "table_row",
     ]);
-    // The poll before the second deletion tells a room that holds the first from one that holds
-    // the second by these trees, as it must on one process, where both pages share one room: the
-    // first deletion removes the corpus's body row and the second the added one.
     const afterOne = readTree(oneAlone, { keepIds: false }).tree;
     const afterTwo = readTree(twoAlone, { keepIds: false }).tree;
     expect(
@@ -588,9 +529,6 @@ async function deletions(
       "table_header_row",
     ]);
 
-    // Each page sends its deletion and goes on holding what it writes after it. The second page
-    // receives the first deletion before it sends its own, and its editor's repair of the merged
-    // table is written then, after its deletion: a release of all it holds would send that too.
     const sendDeletion = async (page: OnePage, deletion: DocumentFrame) => {
       await page.transport.sendHeldClientFrames((frame) => frame.index <= deletion.index);
       await expect
@@ -614,11 +552,6 @@ async function deletions(
       )
       .toEqual(afterOne);
     await sendDeletion(second, deletionTwo);
-    // Each page's editor builds the merged table, a header row with no body row, as it stands
-    // (`relaxTableContentCheck`), and its table repair (`tableRepairPlugin`, both in
-    // packages/proof-editor's `src/table-repair.ts`) then inserts a body row of empty cells after
-    // the header row, which the page writes in an Update of its own. The hold keeps that update
-    // from the server, so the rooms, the store and the API read hold the bare merge here.
     const outcome: {
       rooms: Record<string, unknown>;
       loads: Record<string, unknown>;
@@ -630,7 +563,6 @@ async function deletions(
       tree: TreeNode[],
       what: "merge" | "repairs"
     ) => {
-      // A process with no page of the document holds no room of it until a read loads one.
       const resident = placement.includes(target);
       await expect
         .poll(
@@ -655,8 +587,6 @@ async function deletions(
         outcome.rooms[target] = resident ? { tree: expected } : "no room";
         outcome.loads[target] = { tree: expected };
       } else {
-        // A build without the yjs-state hook answers over a socket: the merge, or the close it
-        // gives a document outside the schema, whichever it gives, is what the builds compare.
         let answer: ComparableRoom | undefined;
         await expect
           .poll(
@@ -687,8 +617,6 @@ async function deletions(
       expect(refusalCloses(page.transport)).toEqual([]);
     }
     if (observe.via === "socket") {
-      // A fresh load: both processes start again from the store, and each loads the room anew.
-      // The restart closes the pages' sockets, so the pages are read before it.
       await observe.restart();
       for (const target of ["a", "b"] as const) {
         outcome.loads[target] = comparableRoom(
@@ -698,7 +626,6 @@ async function deletions(
           outcome.loads[target],
           `Dispatch ${target.toUpperCase()}'s fresh load gives its pre-restart room's answer`
         ).toEqual(outcome.rooms[target]);
-        // The merge is outside the schema, so no socket serves its tree; the store still holds it.
         const { stored } = await yjsStateOn(target, id);
         expect(
           stored === null ? undefined : readTree(stored, { keepIds: false }).tree,
@@ -716,8 +643,6 @@ async function deletions(
       type: `deletions on ${placement.join(" and ")}`,
     });
     if (observe.via === "hook") {
-      // The held frames go now, each page's repair among them, and the server takes them as it
-      // takes any page update.
       const released: DocumentFrame[] = [];
       for (const [page, deletion, which] of [
         [first, deletionOne, "first"],
@@ -746,9 +671,6 @@ async function deletions(
         expectNoServerClose(page, "the held repairs");
         released.push(...sent);
       }
-      // The repairs reach every room: each process's room and a fresh load hold the merge with
-      // the released frames applied, not the bare merge, and the API read, which answers a
-      // document outside the schema 409 DOC_SCHEMA, answers 200 with its markdown.
       for (const frame of released) {
         if (frame.update !== undefined) Y.applyUpdate(merged, frame.update);
       }
@@ -779,7 +701,6 @@ async function deletions(
 }
 
 // SLOW(>=2s): two documents, each a base built through the editor's table menu and two deletions
-// held and sent through two pages' providers, then read on both processes.
 test("two concurrent body-row deletions, from pages on one process and then on two, are each applied with no refusal and no close, and each room, a fresh load and the API read hold their merge", async ({
   browser,
 }, testInfo) => {
@@ -813,11 +734,6 @@ test("two concurrent body-row deletions remain applied on each room and fresh lo
 });
 
 // SLOW(>=2s): two pages on two processes, the retype and its stored answer.
-// The editor's `retypeBlock("callout")` lifts the callout out of the ask to the document's top
-// level: `ask-content.ts` keeps an ask's strict content rule, so the retype never makes a callout
-// inside an ask. This row holds that the retype the editor makes is sent, applied and stored with
-// no refusal; the ask's own alphabet is proved in
-// `cmd/dispatch/page_update_check_multiprocess_test.go`.
 test("the mounted editor's retype of a paragraph inside an ask into a callout is sent, applied and stored with no refusal, and the other page shows it", async ({
   browser,
 }, testInfo) => {
@@ -833,7 +749,6 @@ test("the mounted editor's retype of a paragraph inside an ask into a callout is
   try {
     const handle = await mountedEditorHandle(a.page);
     await placeCaret(a.page, "after", body);
-    // placeCaret waited for the selection to land, so one read of its block id is final.
     const blockId = await handle.evaluate((mounted) => mounted.blockIdAtSelection());
     expect(blockId, "the caret stands in the ask's paragraph").not.toBeNull();
     if (blockId === null) return;
@@ -845,7 +760,6 @@ test("the mounted editor's retype of a paragraph inside an ask into a callout is
     );
     expect(retyped, "retypeBlock(callout) ran").toBe(true);
     expect(await blockIn(a.page, blockId)).toEqual({ parent: "doc", type: "callout" });
-    // The page's own update goes out before the server is read.
     await expect
       .poll(
         () =>
@@ -889,16 +803,10 @@ test("a stored document outside the schema loads on the other process, and the p
     repairing.transport.holdClientFrames(
       (frame) => frame.index > after && (frame.sync === "update" || frame.sync === "step2")
     );
-    // The malformed block: an empty callout at the document's start, written through A's room
-    // alone and stored there.
     await injectOutsideSchemaOn("a", id);
     const read = await processRequest("a", "GET", `/api/v1/artifacts/${id}/text`);
     expect(read.status, "the API refuses the document as outside the schema").toBe(409);
     expect(read.body).toContain("DOC_SCHEMA");
-    // The other process loads the stored document through the real load path, and it holds the
-    // malformed block once Dispatch A has stored it: the hook's write reaches the store through
-    // the room's own append, which lingers for its batch (docs/websocket.go,
-    // `StoreUpdateContext`), so the hook answers before the store holds it.
     let stored: Uint8Array | null = null;
     await expect
       .poll(
@@ -913,10 +821,6 @@ test("a stored document outside the schema loads on the other process, and the p
         }
       )
       .toEqual(["callout", 0]);
-    // The page's editor cannot build an empty callout, so as the room relays it, y-prosemirror
-    // deletes it from the page's document (`createNodeFromYElement`) and the page never draws it.
-    // With no edit of the page's unanswered, that repair goes out in a frame of deletions, held
-    // here, and it is how the page deletes the invalid block.
     await expect
       .poll(
         () => repairing.transport.heldClientFrames().some((frame) => frame.deletes.length > 0),
@@ -961,8 +865,6 @@ test("a stored document outside the schema loads on the other process, and the p
   }
 });
 
-/** Types `words` after `quote` in `page`'s editor and answers the clocks of the page's client the
- *  typing took. */
 async function typeAfter(page: OnePage, quote: string, words: string) {
   const before = await editorMemory(page.page);
   const from = before.state.get(before.clientID) ?? 0;
@@ -984,20 +886,17 @@ async function typeAfter(page: OnePage, quote: string, words: string) {
   return range;
 }
 
-/** The text of a process's room, or of a fresh load of the store, of `artifactId`. */
 async function textOn(target: DispatchProcess, artifactId: string, which: "live" | "stored") {
   const state = (await yjsStateOn(target, artifactId))[which];
   return state === null ? "" : treeText(state);
 }
 
-/** The upstream the proxy sent the last document socket of `artifactId` to. */
 async function lastSocketUpstream(artifactId: string): Promise<string | undefined> {
   const response = await fetch(new URL("/_proxy/sockets", baseUrl));
   const sockets = (await response.json()) as ProxiedSocket[];
   return sockets.filter(({ path }) => path.startsWith(`/ws/doc/${artifactId}`)).at(-1)?.upstream;
 }
 
-/** Every pending row the page holds now, by key, with the clocks each holds. */
 async function pendingRanges(
   page: OnePage,
   artifactId: string,
@@ -1007,7 +906,6 @@ async function pendingRanges(
   return ranges.map((range) => rows.some((row) => updateHolds(row.update, range)));
 }
 
-/** In every reconnect row: no refusal, no close the server decided, no unsaved-edit notice. */
 async function expectNothingRefused(pages: readonly OnePage[], what: string) {
   for (const page of pages) {
     expect(refusalCloses(page.transport), `${what}: no refusal close`).toEqual([]);
@@ -1017,7 +915,6 @@ async function expectNothingRefused(pages: readonly OnePage[], what: string) {
 }
 
 // SLOW(>=2s): an edit held unstored on A, the page moved to B with its SyncStep2 held, a dependent
-// edit parked there, then the predecessor released.
 test("reconnect to a behind room: the page's dependent edit reaches B before its held SyncStep2, parks with no refusal and no close, and lands once the SyncStep2 brings its predecessor", async ({
   browser,
 }, testInfo) => {
@@ -1029,22 +926,13 @@ test("reconnect to a behind room: the page's dependent edit reaches B before its
   });
   const id = issue.primary_artifact_id;
   const author = await openOn(browser, "a", issue.key, "Edit the plain body.");
-  // A page on B keeps B's room resident, behind what A holds unstored.
   const observer = await openOn(browser, "b", issue.key, "Edit the plain body.");
   try {
-    // P reaches no process before the page moves: its frames on A's socket are held, so B's
-    // room, which the observer keeps resident, lacks an edit the page holds. A persistence hold
-    // on A would not keep B behind: A's settlement, armed a settle delay after a page's edit
-    // (250 ms, run-server.sh), stores the room's updates whatever holds the room's own append
-    // (docs/settlement.go, `commitRepairs`; docs/websocket.go, `StoreUpdateStored`), and B's
-    // room catches up to the store before the page reconnects.
     const before = lastSocket(author.transport);
     author.transport.holdClientFrames(
       (frame) => frame.socket === before && frame.sync === "update"
     );
     const p = await typeAfter(author, "Insertion slot.", " P-edit");
-    // From here what carries P, and the reconnect's SyncStep2, are held until the landing; U
-    // is held only until the page holds all of it, then goes out ahead of them.
     const pOrSyncStep2 = (frame: DocumentFrame) =>
       frame.sync === "step2"
         ? frame.socket > before
@@ -1070,7 +958,6 @@ test("reconnect to a behind room: the page's dependent edit reaches B before its
       .poll(() => pendingRanges(author, id, [p]), { message: "P waits in the browser's store" })
       .toEqual([true]);
 
-    // The page moves to B: its reconnect's SyncStep2, which carries P, is held.
     await pinContext(author.context, "b");
     await author.transport.sever();
     const reconnected = await admittedSocket(author.transport, before);
@@ -1088,9 +975,6 @@ test("reconnect to a behind room: the page's dependent edit reaches B before its
       )
       .toBe(true);
 
-    // U builds on P, and reaches B first. Its frames are held until the page holds the whole of
-    // U, so B meets all of U before P, and a server that refuses U refuses the edit this row
-    // measures, rather than a first keystroke while `typeAfter` still reads the editor.
     author.transport.holdClientFrames(
       (frame) => pOrSyncStep2(frame) || (frame.socket === reconnected && frame.sync === "update")
     );
@@ -1134,7 +1018,6 @@ test("reconnect to a behind room: the page's dependent edit reaches B before its
     await expectNothingRefused([author, observer], "U parked");
     expectNoServerClose(author, "U parked");
 
-    // The SyncStep2 brings P: U lands, stored and shown on both processes.
     const { dropped, sent } = await author.transport.releaseClientFrames();
     expect(
       dropped.every((frame) => frame.socket === before),
@@ -1291,7 +1174,6 @@ test("reconnect after an unstored edit: a second page on A receives nothing of a
       })
       .toEqual([false]);
 
-    // A starts again, and loads both edits from the store.
     await startProcess("a");
     expect(await textOn("a", id, "stored")).toContain("P-edit U-edit");
     const onA = await openOn(browser, "a", issue.key, "Insertion slot. P-edit U-edit");
@@ -1327,10 +1209,6 @@ test("typing while a reconnect's SyncStep2 is held: the dependent edit goes out,
   const id = issue.primary_artifact_id;
   const page = await openOn(browser, "a", issue.key, "Edit the plain body.");
   try {
-    // The reconnect's frames are held from before the sever: P, typed offline, goes out on the
-    // reconnect in Update frames of its own (the provider's queue, or the held socket the page
-    // already opened: `HocuspocusProviderWebsocket.send`) as well as in the SyncStep2, and either
-    // would bring P to A before the SyncStep2 is released.
     const before = lastSocket(page.transport);
     page.transport.holdClientFrames(
       (frame) => frame.socket > before && (frame.sync === "update" || frame.sync === "step2")
@@ -1341,7 +1219,6 @@ test("typing while a reconnect's SyncStep2 is held: the dependent edit goes out,
     await expect
       .poll(() => pendingRanges(page, id, [p]), { message: "P waits in the browser's store" })
       .toEqual([true]);
-    // From here only what carries P, and the SyncStep2, is held: U goes out.
     page.transport.holdClientFrames(
       (frame) => frame.socket > before && (frame.sync === "step2" || carriesClocks(frame, p))
     );
@@ -1423,7 +1300,6 @@ test("reconnect after an unstored paragraph added and then deleted: a second pag
   try {
     // Hold A's browser appends for 120 s without stopping their application.
     await holdPersistenceOn("a", id, 120);
-    // The author adds a paragraph after the insertion slot and removes it: Enter, a letter, then
     // Backspace twice.
     const start = await editorMemory(author.page);
     const from = start.state.get(start.clientID) ?? 0;
@@ -1545,12 +1421,8 @@ test("reconnect after an unstored paragraph added and then deleted: a second pag
   }
 });
 
-/** pmdoc's `maxMarkAttrNesting` (packages/envoy/internal/dispatch/pmdoc/nesting.go): how many
- *  arrays and objects one attribute value of a mark may nest inside one another. */
 const MARK_ATTR_BOUND = 99;
 
-/** How many arrays and objects `value` nests inside one another: a scalar none, `[]` or `{}` one,
- *  as pmdoc counts them. */
 function nesting(value: unknown): number {
   if (typeof value !== "object" || value === null) return 0;
   let deepest = 0;
@@ -1560,8 +1432,6 @@ function nesting(value: unknown): number {
   return deepest + 1;
 }
 
-/** A value nesting `depth` arrays and objects inside one another, arrays and objects in turn,
- *  around one string. */
 function nestedValue(depth: number): unknown {
   let value: unknown = "innermost";
   for (let level = 0; level < depth; level += 1) {
@@ -1570,8 +1440,6 @@ function nestedValue(depth: number): unknown {
   return value;
 }
 
-/** The attributes of each mark the updates `transport`'s page sent write: y-prosemirror writes a
- *  mark of a text as a format whose value is the mark's attributes (Yjs's ContentFormat). */
 function markAttributesSent(transport: DocumentTransport): Record<string, unknown>[] {
   const sent: Record<string, unknown>[] = [];
   for (const frame of transport.clientFrames()) {
@@ -1585,8 +1453,6 @@ function markAttributesSent(transport: DocumentTransport): Record<string, unknow
   return sent;
 }
 
-/** Each run of the first code block's text in the tree `state` holds, with the attributes of the
- *  flag over it, or null. */
 function codeRuns(state: Uint8Array): (readonly [string, unknown])[] | undefined {
   const find = (nodes: readonly TreeNode[]): Extract<TreeNode, { name: string }> | undefined => {
     for (const node of nodes) {
@@ -1607,15 +1473,6 @@ function codeRuns(state: Uint8Array): (readonly [string, unknown])[] | undefined
 }
 
 // SLOW(>=2s): a page taken offline, its setMarkdown and deletion there, and the reconnect that
-// sends and stores both.
-// The editor drops each mark it imports that Go's reader refuses (proof-editor's
-// `withoutRefusedMarks`), a mark one of whose attributes nests past the bound among them, since
-// y-prosemirror writes a mark's attributes to Yjs as they are and the server refuses an update
-// that inserts such a mark. A fenced code block's proof metadata carries its marks' attributes as
-// JSON; through the page's own editor, `setMarkdown` reads it with no DOM round trip, where a
-// paste writes each attribute into the DOM as a string. Both flags' values stand in `id`, an
-// attribute the flag declares, since `MarkType.create` keeps no other: the flag at the bound,
-// sent and stored, shows the 100-deep value would reach Yjs by the same path with no bound.
 test("proof metadata through setMarkdown: a flag whose id nests 100 deep never reaches Yjs, one whose id nests 99 deep is stored, and the page's setMarkdown and deletion, sent on its reconnect, are stored with no refusal and no close", async ({
   browser,
 }, testInfo) => {
@@ -1643,15 +1500,10 @@ test("proof metadata through setMarkdown: a flag whose id nests 100 deep never r
       type: "proofFlagged",
     },
   ];
-  // As proof-sdk's code-block schema writes the metadata (`encodeMarksForMeta`): `proof:` and the
-  // base64 of the JSON array of its marks. This markdown is built here and is not a file of pmdoc's
-  // corpus: the corpus holds documents that both readers keep whole, and this one carries a mark
-  // the editor drops on import by design.
   const meta = `proof:${Buffer.from(JSON.stringify(flags)).toString("base64")}`;
   const markdown = `${fixture("editor-frames-plain").markdown}\n\`\`\`js ${meta}\n${kept} ${dropped} and plain\n\`\`\`\n`;
   const page = await openOn(browser, "a", issue.key, "Edit the plain body.");
   try {
-    // Offline, so the reconnect is what brings the server the code block and its deletion.
     const before = lastSocket(page.transport);
     page.transport.hold();
     await page.transport.sever();
@@ -1660,7 +1512,6 @@ test("proof metadata through setMarkdown: a flag whose id nests 100 deep never r
     await handle.dispose();
     const code = documentEditor(page.page).locator("pre");
     await expect(code).toContainText(`${kept} ${dropped} and plain`);
-    // Part of the text the dropped flag covered goes; the rest of it stays in the code block.
     await selectTextIn(page.page, code, "past ");
     await page.page.keyboard.press("Backspace");
     await expect(code).toContainText(`${kept} the bound and plain`);

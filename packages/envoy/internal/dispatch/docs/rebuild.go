@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// RebuildReport describes the durable history a rebuild replaced. SourceVersion is the artifact
-// version whose markdown the fresh document state holds - the latest saved one, with a closed
-// issue's ask states written into it (RebuildDocument), or the one a rebuild from supplied
-// markdown that changed the document wrote; Head is the new monotonic update version.
 type RebuildReport struct {
 	Head               int64  `json:"head"`
 	RemovedCheckpoints int64  `json:"removed_checkpoints"`
@@ -26,40 +22,6 @@ type RebuildReport struct {
 	ValidationError    string `json:"validation_error"`
 }
 
-// RebuildDocument replaces a history ygo cannot load with one fresh update built from its latest
-// saved markdown, or supplied markdown, inside the transaction the context's ledger joined. It is
-// deliberately never a load fallback: a history that loads can contain unsettled edits newer than
-// its latest version and is refused unchanged.
-//
-// Every refusal comes before the first write: a room resident in this server, or resident or still
-// loading in another envoy-dispatch process (a holds query, holdRoomForRebuild, which says why the
-// two differ), a history that loads, a history another
-// rebuild or an append moved past the one this rebuild loaded (RebuildTx), a closed issue (for
-// supplied markdown, which changes the document), a latest version holding an element this build
-// does not know (ErrDocNewerContent, as every read of it answers), and markdown that is not a
-// Proof document, drops an open ask block, introduces a check block that breaks a rule of a check
-// CI proves or of `ci_repo` (refuseCICheckText, refuseCICheckBlocks), a block pointer at a block
-// the attribute may not name (refuseBlockPointers), or a reading in an ask that holds no answer
-// (refuseReadingsWithoutAnswers), each against the latest version. Supplied markdown is caller
-// text: it is parsed as an upload is, and its rendering is weighed as a new document's is
-// (SeedText). The latest version is the server's own rendering of the document, read back as
-// every stored rendering is (pmdoc.ParseRendering), so a document whose version is past what one
-// write may make - stored before that bound, or grown past it by browser edits - still rebuilds,
-// and so does one holding an element this build reads but may not create yet, which the seed puts
-// back rather than creates (encodeDocumentTreeHolding). Supplied markdown that differs from the
-// latest version is a document change, so the same transaction writes its version, which moves
-// the open approval request to it (writeVersionTx, MoveApprovalAsk); the VersionResult is what
-// the caller's artifact.version event names. A rebuild of a closed issue's document from its
-// latest version writes the close's ask states into the tree it seeds, as the close's final sweep
-// writes them into the issue's other documents (closedIssueAskState), and marks the document
-// owing the settlement those writes leave owed, so no ask block the close withdrew reads open
-// again once the rebuild commits. A failure anywhere rolls the whole rebuild back with the
-// transaction. The room refuses loads until that transaction ends
-// (Ledger.holdRebuild): a load before the commit would read the old history, and a second rebuild
-// would preflight against it. That is also why the close's states go into the seed rather than
-// through a live write after it (WriteIssueAskStates): such a write's fork is refused while the
-// rebuild holds the room, and would read the old history through the pool that owns loads.
-//
 // precondition carries the count of deletes the caller made supplied markdown at
 // (model.EditPrecondition.DeleteCount), and supplied markdown made at another count than the
 // document's is refused (refuseStaleContent). Its content tokens are not read: the rebuild
