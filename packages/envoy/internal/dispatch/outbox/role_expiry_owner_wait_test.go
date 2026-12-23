@@ -147,7 +147,7 @@ func TestThePublisherHoldsRowWaitBoundsEachTryWhileItsStatementIsParsed(t *testi
 	database := storetest.Open(t)
 	single, pid := storetest.SingleConnectionBackend(t, database)
 	samples, err := storetest.HoldTablePastATry(t, database, "duty_holds", pid, func() error {
-		return waitForPublisherHoldRow(context.Background(), Deps{Store: single})
+		return waitForPublisherHoldRow(context.Background(), single.Pool)
 	})
 	if err != nil {
 		t.Fatalf("the wait answered %v once duty_holds was let go, want nil", err)

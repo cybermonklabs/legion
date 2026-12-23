@@ -164,8 +164,14 @@ type RelayFunc func(ctx context.Context, intent DeliveryIntent, turn *SendTurn, 
 // it once the listener has answered its send and before any write that records the answer, and
 // never for a relay that settles with no send - a deleted post, a mention an edit removed, an
 // attempt another sender finished. Nil does nothing, as in production.
+//
+// Hold takes its lock without waiting: a lock the hold's own statements hold, each for that one
+// statement, refuses the relay's transaction, which rolls back. AwaitHold, given that refusal,
+// waits for those statements outside any transaction and answers true, for the relay to run its
+// transaction again; any other error it answers false, waiting for nothing. Nil waits for nothing.
 type Fence struct {
 	Hold       func(ctx context.Context, tx pgx.Tx) error
+	AwaitHold  func(ctx context.Context, err error) (bool, error)
 	OnAnswered func()
 }
 
@@ -175,6 +181,15 @@ func (f Fence) Lock(ctx context.Context, tx pgx.Tx) error {
 		return nil
 	}
 	return f.Hold(ctx, tx)
+}
+
+// Again is whether a relay's transaction that ended with err runs again: where err is Hold's
+// refusal, once f.AwaitHold has waited for what refused it outside any transaction.
+func (f Fence) Again(ctx context.Context, err error) (bool, error) {
+	if err == nil || f.AwaitHold == nil {
+		return false, nil
+	}
+	return f.AwaitHold(ctx, err)
 }
 
 // Answered calls f.OnAnswered, where it is set.

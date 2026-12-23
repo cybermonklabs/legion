@@ -724,12 +724,12 @@
     },
     {
       "id": "publisher-hold-row",
-      "title": "the publisher hold's row, which a statement of duty's holds (outbox.waitForPublisherHoldRow)",
+      "title": "the publisher hold's row, which a statement of duty's holds (outbox.waitForPublisherHoldRow): the holder transactions and the relay's fenced writes (model.Fence.Again) wait for it outside",
       "role": "moved-wait",
       "wait": "publisher-hold-row",
       "kinds": [],
       "statements": ["\\bfrom\\s+duty_holds\\s+where\\s+name\\s*=\\s*\\$1\\s+for\\s+share\\b"],
-      "frames": ["outbox.recordCannotKeep", "outbox.recordKeptExpiry"]
+      "frames": ["api.deferHeldIntent", "api.recordIntentRetry", "api.settleRelayIntent", "api.writeUnheld", "outbox.recordCannotKeep", "outbox.recordKeptExpiry"]
     },
     {
       "id": "meaning-owner-key",

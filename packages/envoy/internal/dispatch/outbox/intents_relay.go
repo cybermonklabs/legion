@@ -150,6 +150,11 @@ func (r *relayingIntents) release(id string) {
 // send is answered. A relay that settles with no send - a deleted post, a mention an edit
 // removed, an attempt another sender finished - fires nothing. A nil holder - a batch a test runs
 // with no outbox - holds nothing.
+//
+// Hold takes the hold's row without waiting, as every holder transaction does: where one of
+// duty's statements holds the row, the relay's transaction rolls back and AwaitHold waits for the
+// row outside it, on the relay's own store and pool (waitForPublisherHoldRow), before the relay
+// runs that transaction again, as inHolderTransaction does.
 func intentFence(deps Deps, holder uuid.UUID, intent model.DeliveryIntent) model.Fence {
 	var fence model.Fence
 	if deps.afterIntentSend != nil {
@@ -165,6 +170,12 @@ func intentFence(deps Deps, holder uuid.UUID, intent model.DeliveryIntent) model
 				return errIntentFenced
 			}
 			return nil
+		}
+		fence.AwaitHold = func(ctx context.Context, err error) (bool, error) {
+			if !errors.Is(err, errPublisherHoldWritten) {
+				return false, nil
+			}
+			return true, waitForPublisherHoldRow(ctx, deps.intentStore().Pool)
 		}
 	}
 	return fence

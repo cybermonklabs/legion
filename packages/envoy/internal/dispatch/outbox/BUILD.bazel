@@ -114,6 +114,7 @@ go_test(
         "held_copies_test.go",
         "held_role_lane_bound_test.go",
         "intents_claims_held_test.go",
+        "intents_fence_held_test.go",
         "issue_subject_test.go",
         "kept_role_mention_order_test.go",
         "late_mention_delivery_test.go",
