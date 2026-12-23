@@ -43,10 +43,9 @@ theorem actualDrainDischargesArchitectOwed (r : Runner Original) (boot : Boots r
   have notTerminal : ¬ CutoverTerminalExit r m key row.modeEpoch res := by
     intro terminal
     obtain ⟨finalRow, finalAt, _, stopped | closed⟩ := terminal.2.1
-    apply noReplacement (m + 1) (by omega) ⟨finalRow, finalAt, ?_⟩
     · obtain ⟨_, stop, belongs, _, saved, _⟩ := stopped
-      exact Or.inr (Or.inl ⟨stop, saved, belongs⟩)
-    · exact Or.inl closed.2.1
+      exact noReplacement (m + 1) (by omega) ⟨finalRow, finalAt, Or.inr (Or.inl ⟨stop, saved, belongs⟩)⟩
+    · exact noReplacement (m + 1) (by omega) ⟨finalRow, finalAt, Or.inl closed.2.1⟩
   obtain ⟨abort, conclusion, installed⟩ := ends.resolve_right notTerminal
   have actual : CutoverConclusion r m key.issue (old + 1) .a2 .a1 abort := by rwa [← newEpoch]
   have sameSlot : CutoverRunAt (r.state (m + 1)) key (if abort then old + 2 else old + 1) res := by
