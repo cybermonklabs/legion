@@ -541,16 +541,18 @@ func (r *replayRun) answeredEarly() (string, bool) {
 // by then disagrees with the model.
 const stepBound = 20 * time.Second
 
+var errStepBound = fmt.Errorf("waited %s", stepBound)
+
 // within waits until cond holds, the step bound passes, or the test context ends.
 func within(ctx context.Context, what string, cond func() bool) error {
-	ctx, cancel := context.WithTimeout(ctx, stepBound)
+	ctx, cancel := context.WithTimeoutCause(ctx, stepBound, errStepBound)
 	defer cancel()
 	poll := time.NewTicker(5 * time.Millisecond)
 	defer poll.Stop()
 	for !cond() {
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("waiting for %s: %w", what, ctx.Err())
+			return fmt.Errorf("waiting for %s: %w", what, context.Cause(ctx))
 		case <-poll.C:
 		}
 	}
@@ -947,10 +949,10 @@ func quintTraces(t *testing.T, opts modelreplay.RunOptions) []modelreplay.Trace 
 	if path == "" {
 		return modelreplay.Quint(t).Run(t, opts)
 	}
-	return readQuintTraces(t, path, opts.Traces)
+	return readQuintTraces(t, path, opts)
 }
 
-func readQuintTraces(t *testing.T, path string, count int) []modelreplay.Trace {
+func readQuintTraces(t *testing.T, path string, opts modelreplay.RunOptions) []modelreplay.Trace {
 	t.Helper()
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(os.Getenv("TEST_SRCDIR"), path)
@@ -961,6 +963,23 @@ func readQuintTraces(t *testing.T, path string, count int) []modelreplay.Trace {
 	}
 	defer f.Close()
 	reader := tar.NewReader(f)
+	want := fmt.Sprintf("--main=%s --n-traces=%d --max-samples=%d --max-steps=%d --seed=%s",
+		opts.Module, opts.Traces, opts.Samples, opts.Steps, opts.Seed)
+	header, err := reader.Next()
+	if err != nil {
+		t.Fatalf("read Quint archive options.txt, want %q: %v", want, err)
+	}
+	if header.Name != "options.txt" {
+		t.Fatalf("Quint archive starts with %q, want options.txt containing %q", header.Name, want)
+	}
+	raw, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatalf("read Quint archive options.txt: %v", err)
+	}
+	if got := strings.TrimSpace(string(raw)); got != want {
+		t.Fatalf("Quint archive options are %q, want %q", got, want)
+	}
+	count := opts.Traces
 	traces := make([]modelreplay.Trace, 0, count)
 	names := make(map[string]bool, count)
 	for {
