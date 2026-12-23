@@ -146,6 +146,28 @@ go_binary(
 
 # keep
 go_binary(
+    name = "listener_pack_linux_amd64",
+    testonly = True,
+    embed = [":listener_lib"],
+    goarch = "amd64",
+    goos = "linux",
+    pure = "off",
+    visibility = ["//packages/envoy:__pkg__"],
+)
+
+# keep
+go_binary(
+    name = "listener_pack_linux_arm64",
+    testonly = True,
+    embed = [":listener_lib"],
+    goarch = "arm64",
+    goos = "linux",
+    pure = "on",
+    visibility = ["//packages/envoy:__pkg__"],
+)
+
+# keep
+go_binary(
     name = "listener_test_plain",
     basename = "listener",
     embed = [":listener_lib"],
