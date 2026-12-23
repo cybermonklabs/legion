@@ -546,8 +546,6 @@ func TestCreateIssueDuplicateOrdersCandidatesByScore(t *testing.T) {
 	}
 }
 
-// barWords are twenty-five words, each one lexeme and no two alike, that
-// TestCreateIssueDuplicateRefusesAShareOnTheBarAtEveryItemCount builds its titles from.
 var barWords = strings.Fields("astrolabe gimbal reseat ledger quokka marimba obsidian zephyr sextant theodolite " +
 	"gyroscope pendulum armillary orrery quadrant alidade chronometer vernier plumb bezel sprocket ratchet " +
 	"flywheel gudgeon trunnion")
@@ -573,9 +571,7 @@ func TestCreateIssueDuplicateRefusesAShareOnTheBarAtEveryItemCount(t *testing.T)
 	}
 	for _, c := range []struct {
 		name, project string
-		// items is the project's item count in its term statistics; 0 is a project whose first
-		// refresh has not committed, which has no totals row and which the picker reads as N 0.
-		items int
+		items         int
 	}{
 		{"no statistics yet", "BARZERO", 0},
 		{"2 items", "BARTWO", 2},
@@ -587,8 +583,6 @@ func TestCreateIssueDuplicateRefusesAShareOnTheBarAtEveryItemCount(t *testing.T)
 			original := requireAnsweredCreate(t, createIssueRequest(t, handler, map[string]any{
 				"project": c.project, "title": strings.Join(barWords[:shared], " "),
 			}))
-			// The original's related-item check started the project's statistics refresh, which
-			// the case waits out and then replaces with statistics that hold none of the words.
 			awaitBackgroundWrites(t, served)
 			ctx := context.Background()
 			if _, err := database.Pool.Exec(ctx, `delete from search_term_stats where project_key = $1`, c.project); err != nil {
