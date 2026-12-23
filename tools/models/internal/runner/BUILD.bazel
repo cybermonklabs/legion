@@ -90,6 +90,21 @@ go_test(
 )
 
 # keep
+filegroup(
+    name = "stall_notice_envoy_code",
+    testonly = True,
+    srcs = [
+        "//packages/envoy/cmd/dispatch:merge_state.go",
+        "//packages/envoy/cmd/dispatch:startup_github_loops.go",
+        "//packages/envoy/cmd/listener:merge_state.go",
+        "//packages/envoy/internal/dispatch/githubapp:client.go",
+        "//packages/envoy/internal/mergestate:go_files",
+        "//packages/envoy/internal/webhook:github.go",
+    ],
+    visibility = ["//tests/models:__pkg__"],
+)
+
+# keep
 go_srcs(
     name = "nested_models_go_srcs",
     deps = ["//tools/models/cmd/models"],

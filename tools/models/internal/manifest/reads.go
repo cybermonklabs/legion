@@ -227,6 +227,10 @@ type ModelInputs struct {
 }
 
 func ValidationInputsByModel(ctx context.Context, root string) ([]ModelInputs, error) {
+	return validationInputsByModel(ctx, root, "")
+}
+
+func validationInputsByModel(ctx context.Context, root, only string) ([]ModelInputs, error) {
 	m, err := read(root)
 	if err != nil {
 		return nil, err
@@ -234,6 +238,9 @@ func ValidationInputsByModel(ctx context.Context, root string) ([]ModelInputs, e
 	var byModel []ModelInputs
 	for _, item := range m.models {
 		model, ok := item.(object)
+		if only != "" && model.text("id") != only {
+			continue
+		}
 		if !ok {
 			return nil, errors.New("expected a model object")
 		}
@@ -253,9 +260,23 @@ func ValidationInputsByModel(ctx context.Context, root string) ([]ModelInputs, e
 }
 
 func ValidationInputs(ctx context.Context, root string) ([]string, error) {
-	byModel, err := ValidationInputsByModel(ctx, root)
+	return validationInputs(ctx, root, "")
+}
+
+func ValidationInputsForModel(ctx context.Context, root, id string) ([]string, error) {
+	if id == "" {
+		return nil, &Error{"manifest: missing model ID"}
+	}
+	return validationInputs(ctx, root, id)
+}
+
+func validationInputs(ctx context.Context, root, only string) ([]string, error) {
+	byModel, err := validationInputsByModel(ctx, root, only)
 	if err != nil {
 		return nil, err
+	}
+	if only != "" && len(byModel) != 1 {
+		return nil, &Error{"manifest: expected one model named " + only}
 	}
 	var inputs []string
 	for _, model := range byModel {

@@ -1,6 +1,9 @@
 package runner
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
@@ -25,4 +28,42 @@ func TestLib(t *testing.T) { if lib.Value()!=1 { t.Fatal("replacement changed") 
 	s.Capture = checker.Capture
 	s.Packages = (&selection.Packages{Root: s.Root, Run: checker.Capture}).List
 	return s, m
+}
+
+func TestDeclaredLegGoTreeCopiesOnlyItsModelInputs(t *testing.T) {
+	s, m, _ := fixture(t)
+	const selected = "selected/fixture.txt"
+	const unrelated = "foreign/fixture.txt"
+	file(t, s.Root, selected, "selected")
+	file(t, s.Root, unrelated, "unrelated")
+	file(t, s.Root, manifest.Path, `{"schema":1,"models":[
+		{"id":"fixture","kind":"quint","dir":"model","code":["selected/fixture.txt"],"faults":[],"inputs":[]},
+		{"id":"other","kind":"quint","dir":"other","code":["foreign/fixture.txt"],"faults":[],"inputs":[]}
+	]}`)
+	for _, tc := range []struct {
+		name string
+		leg  *selection.Leg
+	}{
+		{name: "full catalog"},
+		{name: "declared leg", leg: &selection.Leg{Model: m.ID, ID: m.ID}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s.options.DeclaredInputLeg = tc.leg
+			tree, err := s.tree(t.Context(), m, treeOptions{test: &m.GoTests[0]})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := os.ReadFile(filepath.Join(tree, selected)); err != nil || string(got) != "selected" {
+				t.Fatalf("selected input = %q (%v)", got, err)
+			}
+			got, err := os.ReadFile(filepath.Join(tree, unrelated))
+			if tc.leg == nil {
+				if err != nil || string(got) != "unrelated" {
+					t.Fatalf("full catalog unrelated input = %q (%v)", got, err)
+				}
+			} else if !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("declared leg unrelated input = %q (%v), want it absent", got, err)
+			}
+		})
+	}
 }

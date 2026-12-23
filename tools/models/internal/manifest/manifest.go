@@ -136,7 +136,18 @@ func Load(ctx context.Context, root string) (Manifest, error) {
 	return load(ctx, root, nil)
 }
 
+func LoadModel(ctx context.Context, root, id string) (Manifest, error) {
+	if id == "" {
+		return Manifest{}, &Error{"manifest: missing model ID"}
+	}
+	return loadModels(ctx, root, nil, id)
+}
+
 func load(ctx context.Context, root string, record func(string)) (Manifest, error) {
+	return loadModels(ctx, root, record, "")
+}
+
+func loadModels(ctx context.Context, root string, record func(string), only string) (Manifest, error) {
 	git, err := exec.LookPath("git")
 	if err != nil {
 		return Manifest{}, errors.New("missing prerequisite: git is not on PATH")
@@ -150,9 +161,13 @@ func load(ctx context.Context, root string, record func(string)) (Manifest, erro
 		return Manifest{}, err
 	}
 	ids := make(set)
+	var selected object
 	uses := sync.OnceValues(func() ([]string, error) { return workUses(ctx, resolved) })
 	for i, item := range m.models {
 		model, ok := item.(object)
+		if only != "" && model.text("id") != only {
+			continue
+		}
 		v := modelValidator(i, model)
 		v.root, v.git, v.record, v.workUses = resolved, git, record, uses
 		if !ok {
@@ -164,6 +179,16 @@ func load(ctx context.Context, root string, record func(string)) (Manifest, erro
 		if err := v.model(ctx, model); err != nil {
 			return Manifest{}, err
 		}
+		if only != "" {
+			selected = model
+		}
+	}
+	if only != "" {
+		if !ids[only] {
+			return Manifest{}, &Error{"manifest: unknown model " + only}
+		}
+		m.models = []any{selected}
+		m.document.put("models", m.models)
 	}
 	return m, nil
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -40,6 +41,36 @@ func TestSelectEmitsMatrixInManifestOrder(t *testing.T) {
 		command(t, root, []string{"select", "--depth", depth, "--all"}, 0, out, "")
 	}
 	command(t, root, []string{"select", "--depth", "ci", "--model", "nope"}, 2, "", "select: unknown model nope\n")
+}
+
+func TestRunLegDoesNotNeedOtherModelsFiles(t *testing.T) {
+	t.Setenv("MODELS_JOB_LIMIT", "1")
+	split := strings.Replace(lockCatalog, `"limit":"1m"`, `"limit":"1m","legs":[{"name":"types","stages":["typecheck"]},{"name":"search","stages":["simulate"]}]`, 1)
+	unrelated := strings.ReplaceAll(strings.TrimSuffix(strings.TrimPrefix(lockCatalog, `{"schema":1,"models":[`), `]}`), `"lock"`, `"other"`)
+	unrelated = strings.Replace(unrelated, `"dir":"model"`, `"dir":"other-model"`, 1)
+	root := runRepo(t, strings.TrimSuffix(split, `]}`)+","+unrelated+`]}`)
+	fakeQuint(t, `#!/bin/sh
+[ "$1" = typecheck ] && [ "$3" = --out ] || exit 99
+printf '%s\n' '{"stage":"typechecking","modules":[{}],"types":{}}' > "$4"
+`)
+	var stdout, stderr bytes.Buffer
+	if code := execute(root, []string{"run-leg", "lock/types"}, &stdout, &stderr); code != 0 ||
+		!strings.Contains(stdout.String(), "PASS lock typecheck:") || unstamped(&stderr) != "" {
+		t.Fatalf("run-leg = (%d, %s, %s), want the selected typecheck to pass", code, &stdout, &stderr)
+	}
+	const unrelatedError = "manifest: models[1] (other).dir: directory does not exist: other-model\n"
+	command(t, root, []string{"validate"}, 2, "", unrelatedError)
+	command(t, root, []string{"select", "--depth", "ci", "--model", "lock"}, 2, "", unrelatedError)
+	command(t, root, []string{"run", "lock", "--depth", "ci", "--leg", "types"}, 2, "", unrelatedError)
+	command(t, root, []string{"run-leg", "other"}, 2, "", unrelatedError)
+	command(t, root, []string{"run-leg", "missing"}, 2, "", "manifest: unknown model missing\n")
+	command(t, root, []string{"run-leg", "lock"}, 2, "", "run-leg: no leg lock at ci; available: lock/types, lock/search\n")
+	command(t, root, []string{"run-leg", "lock/missing"}, 2, "", "run-leg: no leg lock/missing at ci; available: lock/types, lock/search\n")
+
+	if err := os.Remove(filepath.Join(root, "model/lock.qnt")); err != nil {
+		t.Fatal(err)
+	}
+	command(t, root, []string{"run-leg", "lock/types"}, 2, "", "manifest: models[0] (lock).quint.main: file does not exist: lock.qnt\n")
 }
 
 func stubGit(t *testing.T, script string) {

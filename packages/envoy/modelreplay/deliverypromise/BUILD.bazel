@@ -21,23 +21,113 @@ go_srcs(
     deps = [":deliverypromise_test"],
 )
 
+_BASE = "delivery-promise"
+
+_REBUILDS_HELD = "rebuild-stores-held-copy"
+
+_FORCED_RESTART = "forced-restart-keeps-pre-stop-position"
+
+_NEWER_CHECKPOINT = "rebuild-from-newer-checkpoint"
+
+_OLD_TERM = "restart-keeps-old-term"
+
+_PRE_RESTART_POSITION = "restart-keeps-pre-restart-position"
+
+_FAULTS_BY_MODEL = {
+    "": [
+        "full-window-loses-work",
+        "ack-before-copy",
+        "quiet-follow-on-later-traffic",
+        "stale-owner-commit",
+        "tail-without-heartbeat",
+        "withheld-without-gap",
+        "inherited-source-seq-skip",
+        "live-before-activation",
+        "watermark-of-registration-alone",
+    ],
+    "-restore-streams-direct-unregistered": [
+        "floor-under-old-stream-id",
+        _NEWER_CHECKPOINT,
+        _REBUILDS_HELD,
+    ],
+    "-restore-streams-direct-registered": [
+        _NEWER_CHECKPOINT,
+        "activation-at-kept-marker",
+        _REBUILDS_HELD,
+    ],
+    "-restore-streams-topic": [
+        _NEWER_CHECKPOINT,
+        _REBUILDS_HELD,
+    ],
+    "-restore-fanout": [
+        "fanout-rebuild-from-newer-position",
+        _REBUILDS_HELD,
+    ],
+    "-notifications-restore-direct": [_REBUILDS_HELD],
+    "-notifications-restore-topic": [
+        "marks-only-applied-contexts",
+        "affected-by-landing-position",
+        "registration-not-landed-again",
+        "affected-by-replacing-registration",
+        _REBUILDS_HELD,
+    ],
+    "-restart-restore-direct-kept": [
+        _OLD_TERM,
+        _REBUILDS_HELD,
+    ],
+    "-restart-restore-direct-older-unregistered": [
+        _FORCED_RESTART,
+        _REBUILDS_HELD,
+    ],
+    "-restart-restore-direct-older-registered-copy-lost": [_REBUILDS_HELD],
+    "-restart-restore-direct-older-registered-copy-kept-k0": [_FORCED_RESTART],
+    "-restart-restore-direct-older-registered-copy-kept-k1": [
+        _FORCED_RESTART,
+        _REBUILDS_HELD,
+    ],
+    "-restart-restore-direct-older-registered-copy-kept-k2-up": [
+        _FORCED_RESTART,
+        _REBUILDS_HELD,
+    ],
+    "-restart-restore-topic-kept": [
+        _OLD_TERM,
+        _REBUILDS_HELD,
+    ],
+    "-restart-restore-topic-older-copy-lost": [_REBUILDS_HELD],
+    "-restart-restore-topic-older-copy-kept-k0": [_FORCED_RESTART],
+    "-restart-restore-topic-older-copy-kept-k1-up": [
+        _FORCED_RESTART,
+        _REBUILDS_HELD,
+    ],
+    "-restart-fanout-restore-direct": [
+        _PRE_RESTART_POSITION,
+        _REBUILDS_HELD,
+    ],
+    "-restart-fanout-restore-topic": [
+        _PRE_RESTART_POSITION,
+        _REBUILDS_HELD,
+    ],
+}
+
 # keep
 [
     with_tools_test(
-        name = "formal_model_" + model.replace("-", "_"),
+        name = "formal_model_" + (_BASE + suffix).replace("-", "_"),
         size = "medium",
         args = [
             "--",
-            "bash",
-            "tests/models/matrix-leg.sh",
-            "run",
             "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
-            model,
+            "run-leg",
+            _BASE + suffix,
+            "--report",
+            "$${TEST_UNDECLARED_OUTPUTS_DIR}/formal-models.jsonl",
+            "--summary",
+            "$${TEST_UNDECLARED_OUTPUTS_DIR}/formal-models-summary.md",
         ],
         data = [
-            "//tests/models:delivery_promise_model_reads",
+            "//tests/models:delivery_promise_leg_inputs",
             "//tools/models/cmd/models",
-        ] + ([":model_go_srcs"] if model == "delivery-promise" else []),
+        ] + ["//tests/models:delivery-promise/faults/" + fault + ".patch" for fault in faults] + ([":model_go_srcs"] if not suffix else []),
         deadline = 300,
         env = {
             "GIT_CONFIG_GLOBAL": "/dev/null",
@@ -50,33 +140,10 @@ go_srcs(
             "exclusive-if-local",
         ],
         test = "//bazel/sh:checkout.sh",
-        tools = [
-            "git",
-            "go",
-            "jq",
+        tools = ["git"] + ([] if suffix else ["go"]) + [
             "model_tools",
             "source_tree",
         ],
     )
-    for model in [
-        "delivery-promise",
-        "delivery-promise-restore-streams-direct-unregistered",
-        "delivery-promise-restore-streams-direct-registered",
-        "delivery-promise-restore-streams-topic",
-        "delivery-promise-restore-fanout",
-        "delivery-promise-notifications-restore-direct",
-        "delivery-promise-notifications-restore-topic",
-        "delivery-promise-restart-restore-direct-kept",
-        "delivery-promise-restart-restore-direct-older-unregistered",
-        "delivery-promise-restart-restore-direct-older-registered-copy-lost",
-        "delivery-promise-restart-restore-direct-older-registered-copy-kept-k0",
-        "delivery-promise-restart-restore-direct-older-registered-copy-kept-k1",
-        "delivery-promise-restart-restore-direct-older-registered-copy-kept-k2-up",
-        "delivery-promise-restart-restore-topic-kept",
-        "delivery-promise-restart-restore-topic-older-copy-lost",
-        "delivery-promise-restart-restore-topic-older-copy-kept-k0",
-        "delivery-promise-restart-restore-topic-older-copy-kept-k1-up",
-        "delivery-promise-restart-fanout-restore-direct",
-        "delivery-promise-restart-fanout-restore-topic",
-    ]
+    for suffix, faults in _FAULTS_BY_MODEL.items()
 ]

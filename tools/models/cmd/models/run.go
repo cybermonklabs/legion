@@ -4,7 +4,10 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -88,6 +91,77 @@ func newRun(dir string, stdout, stderr io.Writer) *cobra.Command {
 	flags.StringVar(&options.Report, "report", "", "write Go test JSON events to this file")
 	flags.StringVar(&options.Summary, "summary", "", "also write the Markdown summary to this file")
 	return cmd
+}
+
+func newRunLeg(dir string, stdout, stderr io.Writer) *cobra.Command {
+	var reportPath, summaryPath string
+	cmd := &cobra.Command{Use: "run-leg <id>", Short: "Run one CI matrix leg from its declared inputs",
+		Args: usageArgs(cobra.ExactArgs(1)),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runLeg(cmd.Context(), dir, args[0], reportPath, summaryPath, stdout, stderr)
+		},
+	}
+	cmd.Flags().StringVar(&reportPath, "report", "", "write Go test JSON events to this file")
+	cmd.Flags().StringVar(&summaryPath, "summary", "", "also write the Markdown summary to this file")
+	return cmd
+}
+
+func runLeg(ctx context.Context, dir, id, reportPath, summaryPath string, stdout, stderr io.Writer) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	const depth = "ci"
+	modelID, _, _ := strings.Cut(id, "/")
+	root, err := repoRoot(dir)
+	if err != nil {
+		return err
+	}
+	catalog, err := manifest.LoadModel(ctx, root, modelID)
+	if err != nil {
+		return err
+	}
+	models := catalog.Models()
+	filters := selection.Options{Depth: depth, Models: []string{modelID}, Jobs: runner.CPUs}
+	if raw := os.Getenv("MODELS_JOB_LIMIT"); raw != "" {
+		limit, err := strconv.Atoi(raw)
+		if err != nil || limit < 1 {
+			return usageError{fmt.Errorf("MODELS_JOB_LIMIT must be a positive integer, got %q", raw)}
+		}
+		filters.Jobs = min(filters.Jobs, limit)
+	}
+	packages := &selection.Packages{Root: root, Run: checker.Capture}
+	legs, err := selection.Matrix(ctx, root, models, filters, packages, stderr)
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(legs, func(leg selection.Leg) bool { return leg.ID == id })
+	if i < 0 {
+		var ids []string
+		for _, leg := range legs {
+			ids = append(ids, leg.ID)
+		}
+		return &selection.Error{Message: fmt.Sprintf("run-leg: no leg %s at %s; available: %s", id, depth, strings.Join(ids, ", "))}
+	}
+	leg := legs[i]
+	filters.Leg = leg.Leg
+	selected, err := selection.Select(ctx, root, models, filters, packages, stderr)
+	if err != nil {
+		return err
+	}
+	if len(selected) != 1 {
+		return &selection.Error{Message: fmt.Sprintf("run-leg: %s has no selected checks at %s", id, depth)}
+	}
+	r := runner.Runner{Root: root, Stdout: stdout, Stderr: stderr, Packages: packages.List}
+	status, err := r.Run(ctx, selected, runner.Options{
+		Depth: depth, Jobs: filters.Jobs, EnforceLimit: true, Report: reportPath, Summary: summaryPath, DeclaredInputLeg: &leg,
+	})
+	if err != nil {
+		return err
+	}
+	if status != 0 {
+		return runExit(status)
+	}
+	return nil
 }
 
 func selectRun(ctx context.Context, dir string, filters selection.Options, packages *selection.Packages, stderr io.Writer) ([]selection.Model, error) {

@@ -50,14 +50,16 @@ with_tools_test(
     name = "formal_model_role-epoch",
     args = [
         "--",
-        "bash",
-        "tests/models/matrix-leg.sh",
-        "run",
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "run-leg",
         "role-epoch",
+        "--report",
+        "$${TEST_UNDECLARED_OUTPUTS_DIR}/formal-models.jsonl",
+        "--summary",
+        "$${TEST_UNDECLARED_OUTPUTS_DIR}/formal-models-summary.md",
     ],
     data = [
-        "//tests/models:role_epoch_model_reads",
+        "//tests/models:role_epoch_leg_inputs",
         "//tools/models/cmd/models",
     ],
     deadline = 1500,
@@ -69,7 +71,6 @@ with_tools_test(
     tools = [
         "git",
         "go",
-        "jq",
         "quint",
         "source_tree",
     ],

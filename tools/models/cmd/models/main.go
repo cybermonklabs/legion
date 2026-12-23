@@ -171,6 +171,6 @@ func newRoot(dir string, stdout, stderr io.Writer) *cobra.Command {
 		_, err := fmt.Fprintln(stdout, runner.CPUs)
 		return err
 	}}
-	root.AddCommand(validate, list, reads, cpus, newRun(dir, stdout, stderr), newSelect(dir, stdout, stderr), newBuildGo(dir, stdout, stderr))
+	root.AddCommand(validate, list, reads, cpus, newRun(dir, stdout, stderr), newRunLeg(dir, stdout, stderr), newSelect(dir, stdout, stderr), newBuildGo(dir, stdout, stderr))
 	return root
 }

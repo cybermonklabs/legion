@@ -131,6 +131,67 @@ exports_files(
     ],
 )
 
+_LEG_PINS = [
+    "manifest.json",
+    "//:bazel_pins",
+    "//:go_work",
+]
+
+# keep
+filegroup(
+    name = "stall_notice_envoy_leg_inputs",
+    testonly = True,
+    srcs = _LEG_PINS + [
+        "stall-notice-envoy/README.md",
+        "stall-notice-envoy/claim_clock_test.qnt",
+        "stall-notice-envoy/closed_interest_test.qnt",
+        "stall-notice-envoy/interest_timing_test.qnt",
+        "stall-notice-envoy/namespace_replay.qnt",
+        "stall-notice-envoy/namespace_test.qnt",
+        "stall-notice-envoy/publication_transition_test.qnt",
+        "stall-notice-envoy/repository_identity_test.qnt",
+        "stall-notice-envoy/review_regressions_test.qnt",
+        "stall-notice-envoy/stall_notice_envoy.qnt",
+        "stall-notice-envoy/stall_notice_envoy_checks.qnt",
+        "stall-notice-envoy/stall_notice_envoy_test.qnt",
+        "//tools/models/internal/runner:stall_notice_envoy_code",
+    ] + glob(["stall-notice-envoy/faults/*.patch"]),
+    visibility = ["//packages/envoy/internal/mergestate:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "delivery_promise_leg_inputs",
+    testonly = True,
+    srcs = _LEG_PINS + [
+        "delivery-promise/README.md",
+        "delivery-promise/delivery_promise.qnt",
+        "//packages/envoy/listenerwire/native:go_files",
+    ],
+    visibility = ["//packages/envoy/modelreplay/deliverypromise:__pkg__"],
+)
+
+# keep
+exports_files(
+    glob(["delivery-promise/faults/*.patch"]),
+    visibility = ["//packages/envoy/modelreplay/deliverypromise:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "role_epoch_leg_inputs",
+    testonly = True,
+    srcs = _LEG_PINS + [
+        "role-epoch/README.md",
+        "role-epoch/faults/destination-keeps-stale-epoch.patch",
+        "role-epoch/faults/destination-skips-check.patch",
+        "role-epoch/faults/restore-without-raise.patch",
+        "role-epoch/role_epoch.qnt",
+        "//packages/envoy/modelreplay/roleepoch:formal_model_go_srcs",
+    ],
+    visibility = ["//packages/envoy/modelreplay/roleepoch:__pkg__"],
+)
+
 all_files()
 
 workspace_sources(name = "tree")
