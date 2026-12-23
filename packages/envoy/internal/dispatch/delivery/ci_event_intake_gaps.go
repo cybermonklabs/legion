@@ -4,12 +4,17 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // ciGapsLost is the ERROR line of a gap the CI intake's watch found (D6, "Gaps and lag"): messages
@@ -134,11 +139,25 @@ func findCIGaps(stored ciPosition, reading ciStreamReading, now time.Time) ciGap
 // errCIDurableGone is a watch's reading of a durable the hub no longer holds.
 var errCIDurableGone = errors.New("the durable is no longer on the hub")
 
-// watchCIPosition locks the stored position, reads the stream and durable, then stores its
-// findings and position together. It returns the gaps to count and log (countCIGaps).
+// watchCIPosition holds the durable's key (cievents.DurableKey) at session level, reads the stream
+// and durable outside any transaction, then locks the stored position and stores its findings and
+// position together in one transaction on the same connection. It returns the gaps to count and log
+// (countCIGaps).
 func watchCIPosition(ctx context.Context, pool *store.Pool, durable string, read func(context.Context) (ciStreamReading, error),
 	now time.Time) (ciGapFinding, []ciGap, error) {
-	tx, err := pool.Begin(ctx)
+	conn, ctx, release, err := holdCIDurable(ctx, pool, durable)
+	if err != nil {
+		return ciGapFinding{}, nil, err
+	}
+	defer release()
+	// The stream is read only once the durable's key is held: a fetch's record (recordCIFetch)
+	// waits for the key, so every fetched sequence stored is one the reading's stream holds, and a
+	// last sequence below it is a stream created again, never a reading older than the fetch.
+	reading, err := read(ctx)
+	if err != nil {
+		return ciGapFinding{}, nil, err
+	}
+	tx, err := conn.Begin(ctx)
 	if err != nil {
 		return ciGapFinding{}, nil, err
 	}
@@ -147,14 +166,6 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, durable string, read
 	if err != nil {
 		return ciGapFinding{}, nil, err
 	}
-	// The stream is read only once the position is locked: a fetch's record (recordCIFetch) waits
-	// for this transaction, so every fetched sequence stored is one the reading's stream holds, and
-	// a last sequence below it is a stream created again, never a reading older than the fetch.
-	reading, err := read(ctx)
-	if err != nil {
-		return ciGapFinding{}, nil, err
-	}
-	// The position lock also prevents a fetch from advancing while this reading is evaluated.
 	finding := findCIGaps(stored, reading, now)
 	inserted, counted, err := storeCIGaps(ctx, tx, finding)
 	if err != nil {
@@ -195,6 +206,38 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, durable string, read
 		return ciGapFinding{}, nil, err
 	}
 	return finding, counted, tx.Commit(ctx)
+}
+
+// holdCIDurable takes a connection of pool and durable's key (cievents.DurableKey) on its session,
+// waiting for it in tries (store.WaitForSessionLock), each its own short implicit transaction, so no
+// transaction spans the wait. It answers the connection, ctx marked as holding it
+// (poolguard.HoldsConnection), and the release that gives the key and the connection back through
+// duty.FreeSessionLock, which closes the connection out of pool where Postgres does not answer that
+// the unlock freed the key.
+func holdCIDurable(ctx context.Context, pool *store.Pool, durable string) (*pgxpool.Conn, context.Context, func(), error) {
+	key := cievents.DurableKey(durable)
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return nil, ctx, nil, err
+	}
+	marked, unmark := poolguard.HoldsConnection(ctx)
+	release := func() {
+		defer unmark()
+		if err := duty.FreeSessionLock(conn, key.Unlock, key.Args...); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
+			slog.Error("dispatch ci intake: give back the durable's key; its connection leaves the pool", "error", err)
+		}
+	}
+	held, err := store.WaitForSessionLock(marked, conn, key.Session, key.Unlock, key.Args...)
+	if err != nil {
+		if held {
+			release()
+		} else {
+			conn.Release()
+			unmark()
+		}
+		return nil, ctx, nil, err
+	}
+	return conn, marked, release, nil
 }
 
 // ciGapRecordedOutside is the reason the intake logs for a gap row another process wrote:
@@ -299,9 +342,15 @@ func readCIPosition(ctx context.Context, q store.Queryer, durable string, forUpd
 // recordCIFetch commits, at the fetch and before the batch applies, the newest sequence fetched and
 // its publish time, and the oldest open message's publish time (D7's cutoff), on durable's position
 // of epoch: the fetched sequence by greatest, so a redelivered older message never moves it back.
-// The batch's commit clears the open time (cievents.RecordApplied).
+// The batch's commit clears the open time (cievents.RecordApplied). Its transaction holds the
+// durable's key from before it begins, so it waits for a watch or a batch outside it.
 func recordCIFetch(ctx context.Context, pool *store.Pool, durable string, epoch int64, newestSeq uint64, newest, oldest time.Time) error {
-	tag, err := pool.Exec(ctx, `update ci_event_positions set
+	tx, err := pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldKeys(cievents.DurableKey(durable)))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	tag, err := tx.Exec(ctx, `update ci_event_positions set
 			fetched_seq = greatest(coalesce(fetched_seq, last_applied_seq), $3),
 			fetched_published_at = greatest(coalesce(fetched_published_at, $4), $4),
 			oldest_open_published_at = $5
@@ -312,5 +361,5 @@ func recordCIFetch(ctx context.Context, pool *store.Pool, durable string, epoch 
 	if tag.RowsAffected() != 1 {
 		return errors.New("dispatch ci intake: fetch position has no row for the stream epoch")
 	}
-	return nil
+	return tx.Commit(ctx)
 }

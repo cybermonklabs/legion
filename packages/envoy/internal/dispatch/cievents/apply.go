@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Raw is one message of dispatch-ci as the stream holds it: its subject, its data (the envelope, as
@@ -441,6 +442,25 @@ func parkOn(ctx context.Context, tx pgx.Tx, msg Message, data []byte, reason str
 func storable(s string) string {
 	return strings.ToValidUTF8(strings.ReplaceAll(s, "\x00", ""), "\uFFFD")
 }
+
+// DurableKey is the lock of durable's position as a writer holds it before its transaction begins
+// (store.Pool.BeginHolding, or at session level across the gap watch's read of the stream): the
+// intake's batch, its fetch record, its gap watch and the replay of parked rows each hold it, so
+// the rows they lock inside (ci_event_positions, ci_event_gaps, the check runs a batch applies) are
+// never held by another of them, and a stale holder's last batch and the next holder's first meet
+// at the key, outside any transaction.
+func DurableKey(durable string) store.AdvisoryKey {
+	return store.AdvisoryKey{
+		What:    "the CI intake durable's position",
+		Session: `select pg_advisory_lock(` + durableKeyOf + `)`,
+		Xact:    `select pg_advisory_xact_lock(` + durableKeyOf + `)`,
+		Unlock:  `select pg_advisory_unlock(` + durableKeyOf + `)`,
+		Args:    []any{durable},
+	}
+}
+
+// durableKeyOf is DurableKey's 64-bit key of the durable $1, in a namespace of its own.
+const durableKeyOf = `hashtextextended('ci-event-durable:' || $1, 0)`
 
 // RecordApplied moves durable's position (ci_event_positions, worker 0) to the newest message of a
 // batch committed in tx, at stream sequence seq published at published, by greatest, so a

@@ -287,7 +287,7 @@ func TestAKindsFirstHandlerReplaysItsParkedMessagesOnceInStreamOrder(t *testing.
 	if due, err := replayer.Due(t.Context(), pool, time.Now()); err != nil || !due {
 		t.Fatalf("Due with five parked rows of a handled kind = %t, %v; want true", due, err)
 	}
-	outcome, err := replayer.Batch(t.Context(), pool, time.Now())
+	outcome, err := replayer.Batch(t.Context(), pool, "dispatch-ci", time.Now())
 	if err != nil || outcome.Rows != 5 || outcome.Applied[fakeKind] != 5 {
 		t.Fatalf("the first replay = %+v, %v; want 5 rows applied", outcome, err)
 	}
@@ -307,7 +307,7 @@ func TestAKindsFirstHandlerReplaysItsParkedMessagesOnceInStreamOrder(t *testing.
 			t.Errorf("row %d is still parked after its replay: %+v", seq, row)
 		}
 	}
-	again, err := replayer.Batch(t.Context(), pool, time.Now())
+	again, err := replayer.Batch(t.Context(), pool, "dispatch-ci", time.Now())
 	if err != nil || again.Rows != 0 || len(calls.all()) != 5 {
 		t.Errorf("the second replay = %+v, %v with %d calls in all; want no row and no new call", again, err, len(calls.all()))
 	}
@@ -326,7 +326,7 @@ func TestTwoHandlersOnOneKindEachApplyOnce(t *testing.T) {
 	again := deliveryRaw(t, fakeKind, applyEpoch, 2, "delivery-live", `{}`)
 	applyCommitted(t, pool, registry, again)
 	applyCommitted(t, pool, NewRegistry(), deliveryRaw(t, fakeKind, applyEpoch, 3, "delivery-parked", `{}`))
-	if _, err := NewReplayer(registry, nil).Batch(t.Context(), pool, time.Now()); err != nil {
+	if _, err := NewReplayer(registry, nil).Batch(t.Context(), pool, "dispatch-ci", time.Now()); err != nil {
 		t.Fatalf("replay: %v", err)
 	}
 	for name, calls := range map[string]*handlerCalls{"first": first, "second": second} {
@@ -402,7 +402,7 @@ func TestAReplayedDeliveryKeepsItsOriginalSequence(t *testing.T) {
 		republished = append(republished, item)
 		return nil
 	})
-	outcome, err := replayer.Batch(t.Context(), pool, time.Now())
+	outcome, err := replayer.Batch(t.Context(), pool, "dispatch-ci", time.Now())
 	if err != nil || outcome.Republished != 1 || len(republished) != 1 {
 		t.Fatalf("the replay of a row whose handler needs a hold = %+v, %v with %d publishes; want one published again",
 			outcome, err, len(republished))
@@ -446,7 +446,7 @@ func TestARowRetriedPast24AttemptsIsParkedPoisonWithItsLastError(t *testing.T) {
 	})), nil)
 	now := time.Now().Truncate(time.Microsecond)
 	for attempt := 1; attempt <= MaxReplayAttempts; attempt++ {
-		outcome, err := replayer.Batch(t.Context(), pool, now)
+		outcome, err := replayer.Batch(t.Context(), pool, "dispatch-ci", now)
 		if err != nil || outcome.Retried != 1 {
 			t.Fatalf("try %d = %+v, %v; want the row left to wait", attempt, outcome, err)
 		}
@@ -462,12 +462,12 @@ func TestARowRetriedPast24AttemptsIsParkedPoisonWithItsLastError(t *testing.T) {
 		if gauge := replayer.Attempts()[fakeKind]; gauge != attempt {
 			t.Fatalf("after try %d the check set the gauge to %d, want %d", attempt, gauge, attempt)
 		}
-		if early, err := replayer.Batch(t.Context(), pool, now.Add(wantWait-time.Second)); err != nil || early.Rows != 0 {
+		if early, err := replayer.Batch(t.Context(), pool, "dispatch-ci", now.Add(wantWait-time.Second)); err != nil || early.Rows != 0 {
 			t.Fatalf("a replay a second before try %d's backoff ends = %+v, %v; want no row taken", attempt, early, err)
 		}
 		now = now.Add(wantWait)
 	}
-	outcome, err := replayer.Batch(t.Context(), pool, now)
+	outcome, err := replayer.Batch(t.Context(), pool, "dispatch-ci", now)
 	if err != nil || outcome.Poisoned != 1 {
 		t.Fatalf("the 25th try = %+v, %v; want the row parked poison", outcome, err)
 	}
