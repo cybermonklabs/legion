@@ -76,10 +76,6 @@
       "category": "outside-process-or-server",
       "reason": "Polls live NATS reply delivery and permission refusals across an external running NATS server process."
     },
-    "packages/pi-envoy/extensions/envoy.test.ts": {
-      "category": "outside-process-or-server",
-      "reason": "Polls live HTTP registration and NATS relay delivery against external NATS, Envoy listener, and stall proxy processes."
-    },
     "packages/pi-legion/extensions/legion-phase-stall-omp.test.ts": {
       "category": "outside-process-or-server",
       "reason": "Delays a loopback HTTP stand-in answer to a real spawned Oh My Pi subprocess checking its own wall-clock bound."

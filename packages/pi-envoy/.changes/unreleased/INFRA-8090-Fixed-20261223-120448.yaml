@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  In the `envoy.test.ts` row whose NATS path freezes, a wait with no bound of its own (the
+  session's consumer registration, the live message, the new epoch, the message after the
+  reconnect) no longer runs until Bun ends the row without naming it. Each wait of the row now
+  ends at its fact, at the exit of natsd or the Envoy listener, which it names, or before the
+  row's guard, naming what it waited for. The file no longer sleeps on the real clock, so it
+  leaves the sleep rule's Bun list.
+time: 2026-12-23T12:04:48Z
+custom:
+  Issue: INFRA-8090

@@ -26241,13 +26241,27 @@ describe.skipIf(!envoyStackEnabled)("against a real natsd and Envoy listener", (
 
   async function waitFor(
     condition: () => boolean | Promise<boolean>,
-    deadline: number,
+    deadline: number | undefined,
     what: string
   ): Promise<void> {
-    while (!(await condition())) {
-      if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
-      await Bun.sleep(100);
-    }
+    const doing = `waiting for ${what}`;
+    await until(what, async () => {
+      let held: boolean;
+      try {
+        held = await condition();
+      } catch (error) {
+        const exited = stack?.exited();
+        if (exited === undefined) throw error;
+        throw new Error(`${doing}: ${exited}`, { cause: error });
+      }
+      if (held) return true;
+      const exited = stack?.exited();
+      if (exited !== undefined) throw new Error(`${doing}: ${exited}`);
+      if (deadline !== undefined && Date.now() > deadline) {
+        throw new Error(`timed out waiting for ${what}`);
+      }
+      return false;
+    });
   }
 
   test("a session whose NATS path freezes subscribes its relay subject again on the new connection within 60 s, registers a new epoch, and shows each message once", async () => {
