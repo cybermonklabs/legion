@@ -1,7 +1,7 @@
 # lib/controller-rig.sh
 
-What the scripts on the rig and the scripts that build a negative control's driver from a scratch copy of the checkout do alike:
-[`lib/architect-checks.sh`](../../lib/architect-checks.sh) around [`lib/live-rig.sh`](./live-rig.md#liblive-rigsh)'s run, and [`role-prompt-rule.sh`](../role-prompt-rule.md#role-prompt-rulesh) and [`lib/role-profile-controls.sh`](../../lib/role-profile-controls.sh) for a control's scratch copy.
+[`role-prompt-rule.sh`](../role-prompt-rule.md#role-prompt-rulesh) and
+[`lib/role-profile-controls.sh`](../../lib/role-profile-controls.sh) use this library to build a negative control's driver from a scratch copy of the checkout.
 Each sources it once `root` names the checkout, and defines `say` before it calls `controller_rig_omp_binary`.
 
 ```sh

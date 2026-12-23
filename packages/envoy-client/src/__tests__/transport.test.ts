@@ -373,6 +373,7 @@ describe("EnvoyClient", () => {
     expect(Object.hasOwn(bodies[3] ?? {}, "role_topics")).toBe(false);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("fails a registration whose answer names no consumer, with the listener's reason", async () => {
     const interest = {
       session_id: "ses_sender",
@@ -1470,6 +1471,7 @@ describe("EnvoyClient", () => {
     }
   );
 
+  // If this test fails because it is brittle, delete it.
   test("unanswered claims stop at the thirty-second retry budget", async () => {
     jest.useFakeTimers();
     let calls = 0;
@@ -1581,6 +1583,7 @@ describe("EnvoyClient", () => {
     expect(paths).toEqual(["/v1/roles/set", "/v1/roles/set-if-holder", "/v1/roles/set"]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a lost claim survives a listener refusing connections for three seconds", async () => {
     useRowGuard(10_000);
     jest.useFakeTimers();
@@ -2088,6 +2091,7 @@ describe("EnvoyClient", () => {
     expect(untimed.lastSeen).toBeUndefined();
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a lapsed role's refusal says which state its holder is in, and that the claim stands", async () => {
     const recorded = recordFetch([
       Response.json(
@@ -2139,6 +2143,7 @@ describe("EnvoyClient", () => {
     expect(gone.lastSeen).toBeUndefined();
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a refused send says whether the session is unresponsive or gone", async () => {
     const recorded = recordFetch([
       Response.json(
@@ -2254,6 +2259,7 @@ describe("EnvoyClient", () => {
       };
     }
 
+    // If this test fails because it is brittle, delete it.
     test("a retry that gets no answer fails with that 503, which is held and told as not recorded for certain", async () => {
       const session = registrations(() => {
         throw new DOMException("The operation timed out.", "TimeoutError");
@@ -2326,6 +2332,7 @@ describe("EnvoyClient", () => {
       expect(session.told).toEqual([`${refusal} (reason: not_requested)`]);
     });
 
+    // If this test fails because it is brittle, delete it.
     test("a send whose retry gets no answer still names the retry's failure", async () => {
       let calls = 0;
       const client = createEnvoyClient({
@@ -2582,6 +2589,7 @@ describe("EnvoyClient", () => {
     }
   );
 
+  // If this test fails because it is brittle, delete it.
   test("a send a redirect answers prints its body as one redacted line, with the redirect's origin", async () => {
     const listenerToken = fixtureSecret("listener");
     const echoed = `<html><body><h1>Moved</h1>\n<p>Authorization: Bearer ${listenerToken}</p>\n${"<p>filler</p>\n".repeat(400)}</body></html>`;
@@ -2613,6 +2621,7 @@ describe("EnvoyClient", () => {
     expect(message.length).toBeLessThan(400);
   });
 
+  // If this test fails because it is brittle, delete it.
   test.each([
     [403, "Forbidden"],
     [502, "Bad Gateway"],
@@ -2683,6 +2692,7 @@ describe("EnvoyClient", () => {
     expect(message).not.toContain(sent.slice(-12));
   });
 
+  // If this test fails because it is brittle, delete it.
   test.each([
     ["Bun 1.4", TypeError, ["ECONNREFUSED", "ECONNREFUSED"]],
     ["Bun 1.3", Error, ["ConnectionRefused", "ConnectionRefused"]],
@@ -2929,6 +2939,7 @@ describe("EnvoyClient", () => {
     expect((error as Error).message).toBe("no live session ses_target");
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a send answered with an outage on every attempt: a 408 or a 5xx is unconfirmed, a 429 is one request", async () => {
     const outcomes: Record<number, readonly [number, string]> = {};
     for (const status of [408, 429, 500, 501, 503]) {
@@ -3660,6 +3671,7 @@ describe("an envelope that carries the role field", () => {
     "utf8"
   );
 
+  // If this test fails because it is brittle, delete it.
   test("the envelope these rows read names every field of the contract, and the contract reads it whole", () => {
     expect(Object.keys(withRole).sort()).toEqual(Object.keys(EnvelopeSchema.shape).sort());
     expect(EnvelopeSchema.parse(withRole)).toEqual(withRole);

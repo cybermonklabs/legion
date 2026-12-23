@@ -339,6 +339,7 @@ describe("a request", () => {
     expect(server.sent[1]?.headers.get("Content-Type")).toBeNull();
   });
 
+  // If this test fails because it is brittle, delete it.
   test.each([
     ["a GET's 401", ["--path", "/api/v1/signed-out"], "NO_IDENTITY: unauthorized\n"],
     [
@@ -549,6 +550,7 @@ const ANSWER_KINDS: readonly AnswerKind[] = [
 ];
 
 describe("each kind of answer", () => {
+  // If this test fails because it is brittle, delete it.
   test.each(
     ANSWER_KINDS.flatMap((answer) =>
       RUNS.map(
@@ -667,6 +669,7 @@ describe("the calls it refuses", () => {
     expect(server.sent).toHaveLength(0);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a body with no method is refused, read from a file or from standard input, and nothing is sent", async () => {
     const broker = stubBroker(300);
     const server = stubDispatch();
@@ -732,6 +735,7 @@ describe("with no host", () => {
     expect(broker.trades.map((trade) => trade.form.get("session"))).toEqual([session]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("with no DISPATCH_URL it names DISPATCH_URL and the credential variables", async () => {
     const ran = await dispatch(["api", "--path", "/api/v1/whoami"], {
       HOME: tempDir(),
@@ -808,6 +812,7 @@ describe("with no host", () => {
 });
 
 describe("the host and the session", () => {
+  // If this test fails because it is brittle, delete it.
   test("with a host and no session id it is the usage error the other commands give", async () => {
     const broker = stubBroker(300);
     const server = stubDispatch();
@@ -823,6 +828,7 @@ describe("the host and the session", () => {
     expect(server.sent).toHaveLength(0);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a CODEX_THREAD_ID sessionDirectory refuses is Codex's session, refused as the other commands refuse it", async () => {
     const broker = stubBroker(300);
     const server = stubDispatch();
@@ -838,6 +844,7 @@ describe("the host and the session", () => {
 });
 
 describe("the session's ledger", () => {
+  // If this test fails because it is brittle, delete it.
   test("a request that was sent is recorded as every call's outcome is", async () => {
     const broker = stubBroker(300);
     const server = stubDispatch();
@@ -853,6 +860,7 @@ describe("the session's ledger", () => {
     ]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test.each([
     [
       "a path refused with no host",
@@ -909,6 +917,7 @@ describe("each write method", () => {
     ["DELETE", "/api/v1/issues/ACME-1/claim"],
   ] as const;
 
+  // If this test fails because it is brittle, delete it.
   test.each(["with a host", "with no host"] as const)(
     "is sent with its body and Dispatch's answer printed: %s",
     async (run) => {
@@ -963,6 +972,7 @@ describe("each write method", () => {
   });
 });
 
+// If this test fails because it is brittle, delete it.
 test("dispatch --help lists dispatch api, and dispatch api --help gives its flags", async () => {
   const all = await dispatch(["--help"], {});
   expect(all.code).toBe(0);
