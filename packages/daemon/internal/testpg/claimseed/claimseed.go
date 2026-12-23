@@ -1,9 +1,9 @@
 // Package claimseed holds the claims of a table of production's shape that the tests of
 // internal/store and internal/daemon seed, as SQL: visible claims of the shape of INFRA's
 // legion_infra.claims (Visible), the rounds of dead rows its claim writes leave (Round), and a
-// bulk of retired claims of another project (Retired), whose count makes the heap as large as a
-// test needs. It imports no package of the module: internal/store's own tests import it, and
-// internal/store cannot be its import.
+// bulk of retired claims, each on a done issue of another project (Retired), whose count makes the
+// heap as large as a test needs. It imports no package of the module: internal/store's own tests
+// import it, and internal/store cannot be its import.
 package claimseed
 
 import (
@@ -101,16 +101,24 @@ select token, project, tree, issue, role, 1, session, '', state, failure, 0, 0, 
 // DeleteDead deletes the dead rows' copies and bulk (Round).
 const DeleteDead = `delete from claims where token like '%~%' or issue = 'INFRA-0'`
 
-// Retired writes count visible claims of the project bulk, each retired, on an issue and a tree of
-// its own (BULK-1 to BULK-<count>), each failure padded as Visible pads them, so a page holds about
-// six claims. A read of the live claims, of one project's claims or of one tree's reads none of
-// them, while a concurrent build of an index of claims scans every page of the heap, so count sets
-// how long each scan of such a build lasts. Some statements of the daemon's boot read the whole
-// table, record.Postgres.RecentClaimIssues among them, which matches issues by a prefix no index
-// serves, so count adds to the boot's reads too.
-func Retired(count int) string {
-	return fmt.Sprintf(`insert into claims (`+ClaimColumns+`)
-select format('legion-bulk-bulk-%%s-planner', n), 'bulk', 'BULK-' || n, 'BULK-' || n, 'planner', 1, 'ses-bulk-' || n, '', 'retired',
+// Retired writes count done issues of project BULK, BULK-1 to BULK-<count>, each its own tree, and
+// on each one visible retired claim: those on BULK-1 to BULK-<own> of project, a project token
+// (claim.ProjectToken), the rest of project bulk. Each failure is padded as Visible pads them, so a
+// page holds about six claims. A read of the live claims, of one tree's claims or of one project's
+// issues reads none of them, while a concurrent build of an index of claims scans every page of
+// the heap, so count sets how long each scan of such a build lasts. Some statements of the daemon's
+// boot read the whole table, record.Postgres.RecentClaimIssues among them, which matches issues by
+// a prefix no index serves, so count adds to the boot's reads too.
+func Retired(count, own int, project string) string {
+	if project == "" || strings.Trim(project, "abcdefghijklmnopqrstuvwxyz0123456789") != "" {
+		panic(fmt.Sprintf("claimseed: %q is not a project token", project))
+	}
+	return fmt.Sprintf(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+select 'BULK-' || n, 'BULK-' || n, 'BULK', 'bulk issue', 'done', 1, 'done', lpad(n::text, 8, '0'), 0
+from generate_series(1, %[1]d) as n;
+insert into claims (`+ClaimColumns+`)
+select format('legion-%%s-bulk-%%s-planner', p, n), p, 'BULK-' || n, 'BULK-' || n, 'planner', 1, 'ses-bulk-' || n, '', 'retired',
 	repeat(md5(n::text), 28), 0, 0, 0, 0, ''
-from generate_series(1, %d) as n`, count)
+from generate_series(1, %[1]d) as n,
+	lateral (select case when n <= %[2]d then '%[3]s' else 'bulk' end as p) as o`, count, own, project)
 }

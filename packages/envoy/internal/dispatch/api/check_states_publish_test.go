@@ -7,6 +7,8 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"log"
 	"maps"
 	"net/http"
 	"os"
@@ -14,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -316,8 +319,35 @@ func TestTheStateEventNamesTheCheckTheHeadItsPullRequestTheStateAndTheReason(t *
 	parseWithContractsSchema(t, events[0].Raw)
 }
 
+// The two checks that invoke Bun share the declared install when they run on the same shard.
+// Shards that run neither check do not unpack it. Outside Bazel, use the checkout's install.
+var publishContractsBun = sync.OnceValue(func() error {
+	install := os.Getenv("LEGION_LAZY_BUN_CHECKOUT_INSTALL")
+	publisher := os.Getenv("LEGION_LAZY_BUN_CHECKOUT_TOOL")
+	// rules_go's launch flag is not reliable inside the test. The declared
+	// files identify the lazy install, and the runfiles metadata also lets
+	// us detect a Bazel target that forgot to declare the tool.
+	if install == "" && publisher == "" &&
+		(os.Getenv("TEST_SRCDIR") == "" || os.Getenv("TEST_WORKSPACE") == "" || os.Getenv("TEST_TARGET") == "") {
+		return nil
+	}
+	root := os.Getenv("LEGION_TEST_CHECKOUT")
+	if install == "" || publisher == "" || root == "" {
+		return fmt.Errorf("the contract parser needs the declared Bun install, publisher, and source tree")
+	}
+	output, err := exec.CommandContext(context.Background(), "bash", publisher, "publish", install, root).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("publish the declared Bun install: %w\n%s", err, output)
+	}
+	log.Printf("state-event Bun checkout: %s", strings.TrimSpace(string(output)))
+	return nil
+})
+
 func parseWithContractsSchema(t *testing.T, payloads ...[]byte) {
 	t.Helper()
+	if err := publishContractsBun(); err != nil {
+		t.Fatal(err)
+	}
 	bun, err := exec.LookPath("bun")
 	if err != nil {
 		t.Fatalf("bun is not on PATH, and the stored payload must be parsed with @legion/contracts' schema: %v", err)

@@ -15,16 +15,40 @@ if [ "$*" = "list -m -f {{.Dir}}" ]; then
   sed -n 's|^use \./\(.*\)$|\1|p' go.work | while IFS= read -r dir; do printf '%s\n' "$PWD/$dir"; done
   exit 0
 fi
-[ "$*" = "mod download" ] || { echo "stand-in go: unexpected arguments: $*" >&2; exit 2; }
-if [ -f go.mod ] && grep -qx 'go 1.99' go.mod; then
-  echo "go: go.mod requires go >= 1.99 (running go 1.24; GOTOOLCHAIN=local)" >&2
-  exit 1
+zip=yes named=no
+case "$*" in
+"mod download")
+  if [ -f go.mod ] && grep -qx 'go 1.99' go.mod; then
+    echo "go: go.mod requires go >= 1.99 (running go 1.24; GOTOOLCHAIN=local)" >&2
+    exit 1
+  fi
+  versions=(example.com/m@v1.0.0)
+  ;;
+"mod download "*)
+  shift 2
+  versions=("$@") named=yes
+  ;;
+"list -m -json "*)
+  shift 3
+  versions=("$@") named=yes zip=no
+  ;;
+*)
+  echo "stand-in go: unexpected arguments: $*" >&2
+  exit 2
+  ;;
+esac
+if [ "$named" = yes ] && ! cmp -s go.sum "${MODULE_PROXY_TEST_SUMS:-/dev/null}"; then
+  echo "stand-in go: named versions fetched where the go.sum is not the case's sums" >&2
+  exit 2
 fi
-at=$GOMODCACHE/cache/download/example.com/m/@v
-mkdir -p "$at"
-printf 'zip\n' > "$at/v1.0.0.zip"
-printf 'module example.com/m\n' > "$at/v1.0.0.mod"
-printf '{"Version":"v1.0.0","Time":"2026-01-01T00:00:00Z"}\n' > "$at/v1.0.0.info"
+for version in "${versions[@]}"; do
+  module=${version%@*} v=${version#*@}
+  at=$GOMODCACHE/cache/download/$module/@v
+  mkdir -p "$at"
+  [ "$zip" = no ] || printf 'zip\n' > "$at/$v.zip"
+  printf 'module %s\n' "$module" > "$at/$v.mod"
+  printf '{"Version":"%s","Time":"2026-01-01T00:00:00Z"}\n' "$v" > "$at/$v.info"
+done
 if [ -n "${MODULE_PROXY_TEST_EDIT:-}" ]; then
   bash -c "$MODULE_PROXY_TEST_EDIT"
 fi
@@ -72,5 +96,41 @@ run "released: a module go.work does not use is not downloaded, so its newer go 
   "" "" mod/servetest
 run "workspace: every module of the tree is downloaded, so go refuses the newer go line" workspace 1 \
   "requires go >= 1.99" "" mod/servetest
+
+# run_sums <name> <sums> <want> <unwanted>: a tree whose one file is sub/go.sum holding <sums>, which
+# the stand-in go requires as the go.sum of the directory it fetches named versions in, downloaded
+# in sums mode: the proxy tree holds each path of <want> and none of <unwanted>.
+run_sums() {
+  local name=$1 sums=$2 want=$3 unwanted=$4 status=0 out case_dir path missing=""
+  case_dir=$(mktemp -d "$work/case.XXXXXX")
+  mkdir -p "$case_dir/tree/sub"
+  printf '%b' "$sums" > "$case_dir/tree/sub/go.sum"
+  out=$(MODULE_PROXY_TEST_SUMS="$case_dir/tree/sub/go.sum" TMPDIR="$case_dir" bash "$script" "$work/sdk/bin/go" \
+    "$pinned" "$case_dir/tree" "$case_dir/out" module_proxy_test sums 2>&1) || status=$?
+  for path in $want; do
+    [ -f "$case_dir/out/$path" ] || missing="$missing $path"
+  done
+  for path in $unwanted; do
+    [ ! -e "$case_dir/out/$path" ] || missing="$missing !$path"
+  done
+  if [ "$status" != 0 ] || [ ! -d "$case_dir/out" ]; then
+    echo "FAIL: $name: exit $status, want 0 and a tree; output: $out"
+    failures=$((failures + 1))
+  elif [ -n "$missing" ]; then
+    echo "FAIL: $name: the tree holds $(cd "$case_dir/out" && find . -type f | LC_ALL=C sort | tr '\n' ' '), against$missing; output: $out"
+    failures=$((failures + 1))
+  else
+    echo "ok: $name (exit $status)"
+  fi
+}
+
+# example.com/t v1.0.0 is named by its go.mod line alone.
+run_sums "sums: each version the sums name is fetched, and only the go.mod of one they name by it alone" \
+  'example.com/m v1.0.0 h1:abc=\nexample.com/m v1.0.0/go.mod h1:def=\nexample.com/t v1.0.0/go.mod h1:ghi=\n' \
+  "example.com/m/@v/v1.0.0.zip example.com/m/@v/v1.0.0.mod example.com/t/@v/v1.0.0.mod" "example.com/t/@v/v1.0.0.zip"
+run_sums "sums: go.mod lines alone fetch no zip, and the tree holds their go.mod files" \
+  'example.com/t v1.0.0/go.mod h1:ghi=\n' "example.com/t/@v/v1.0.0.mod" "example.com/t/@v/v1.0.0.zip"
+run_sums "sums: an empty go.sum writes an empty tree" '' "" "example.com"
+
 [ "$failures" = 0 ] || { echo "module-proxy.test.sh: $failures case(s) failed"; exit 1; }
 echo "module-proxy.test.sh: every case passed"

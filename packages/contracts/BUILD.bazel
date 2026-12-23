@@ -193,7 +193,6 @@ filegroup(
         "fixtures/github-named-only-follow.json",
         "fixtures/relay-too-large-notice.json",
         "fixtures/session-grant.json",
-        "testdata/approval-readers.json",
         ":api_documents",
     ],
     visibility = ["//packages/envoy-client:__pkg__"],
@@ -272,15 +271,6 @@ filegroup(
 )
 
 all_files()
-
-# keep
-exports_files(
-    ["testdata/approval-readers.json"],
-    visibility = [
-        "//packages/envoy-client:__pkg__",
-        "//packages/envoy/internal/dispatch/api:__pkg__",
-    ],
-)
 
 # keep
 exports_files(

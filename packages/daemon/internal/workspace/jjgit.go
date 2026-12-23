@@ -112,6 +112,7 @@ type lockReport struct {
 // lockfile API.
 var gitLockReports = []lockReport{
 	{"The lockfile at '", "' might need manual deletion"},
+	{`The lockfile at "`, `" might need manual deletion`},
 	{"Unable to create '", "': File exists"},
 }
 
