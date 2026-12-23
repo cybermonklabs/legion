@@ -2326,3 +2326,74 @@ func TestAStatedEpochAsksItsHolderTestBeforeItWeighsTheEpoch(t *testing.T) {
 		t.Errorf("E-1 over a claim that names no holder asked its holder test %d times, want none and no supersession", asked.Load())
 	}
 }
+
+// A release asks its caller's rule (RoleReleaseAuthority.Rule) once for each role it states an
+// epoch for, where it weighs that role's claim (RoleReleaseAuthority.statementOf). Where the rule
+// cannot be read, the release neither frees nor marks that claim and fails with an error wrapping
+// the rule's, on each path a release reaches a claim by (claimReleasePaths) and on a hand-back,
+// which would otherwise mark the claim. The same rule over a role stated with no epoch is not
+// asked, and the release frees the claim. Control: a release that weighs a role whose rule cannot
+// be read with no statement frees the stated claim and fails nothing.
+func TestAReleaseWhoseRuleCannotBeReadLeavesAStatedRoleStanding(t *testing.T) {
+	t.Parallel()
+	const role, holder = "release-rule-unread", "ses_release_rule_unread"
+	errRuleUnread := errors.New("the caller's rule could not be read")
+	unread := func(string) (bool, error) { return false, errRuleUnread }
+	// stating is authority stating the epoch of role's claim under the rule that cannot be read,
+	// beside that claim.
+	stating := func(t *testing.T, reg *Registry, authority RoleReleaseAuthority) (RoleReleaseAuthority, RoleClaim) {
+		t.Helper()
+		seeded := storedRoleClaim(t, reg, role)
+		if seeded.HolderEpoch() == 0 {
+			t.Fatalf("UNKNOWN: %s's claim %+v carries no epoch, so no statement weighs it and the row tests nothing", role, seeded)
+		}
+		authority.Stated = NewHolderStatement(HolderEpochs{role: seeded.HolderEpoch()}, nil)
+		authority.Rule = unread
+		return authority, seeded
+	}
+	for _, path := range claimReleasePaths {
+		t.Run(path.name, func(t *testing.T) {
+			t.Parallel()
+			t.Run("a stated role is neither freed nor marked, and the release fails", func(t *testing.T) {
+				t.Parallel()
+				reg, _ := claimForRelease(t, path, role, holder, roleClaimInstance)
+				authority, seeded := stating(t, reg, releasedByItsProcess)
+
+				_, err := reg.Remove(context.Background(), holder, path.topics(role), authority, nil)
+
+				if !errors.Is(err, errRuleUnread) {
+					t.Fatalf("%s stating %s's epoch under a rule that cannot be read answered %v, want an error wrapping %v", path.name, role, err, errRuleUnread)
+				}
+				if stood := storedRoleClaim(t, reg, role); !reflect.DeepEqual(stood, seeded) {
+					t.Fatalf("after %s the claim is %+v, want it as it stood, %+v: a stated role whose rule cannot be read is neither freed nor marked", path.name, stood, seeded)
+				}
+			})
+			t.Run("a role stated with no epoch is freed under the same rule", func(t *testing.T) {
+				t.Parallel()
+				reg, _ := claimForRelease(t, path, role, holder, roleClaimInstance)
+				authority := releasedByItsProcess
+				authority.Rule = unread
+
+				if _, err := reg.Remove(context.Background(), holder, path.topics(role), authority, nil); err != nil {
+					t.Fatalf("%s stating no epoch under a rule that cannot be read answered %v, want the claim freed and no error", path.name, err)
+				}
+				assertClaimFreed(t, reg, role)
+			})
+		})
+	}
+	t.Run("a hand-back of a stated role marks nothing, and fails", func(t *testing.T) {
+		t.Parallel()
+		path := claimReleasePaths[0]
+		reg, _ := claimForRelease(t, path, role, holder, roleClaimInstance)
+		authority, seeded := stating(t, reg, RoleReleaseAuthority{})
+
+		_, err := reg.Remove(context.Background(), holder, path.topics(role), authority, nil)
+
+		if !errors.Is(err, errRuleUnread) {
+			t.Fatalf("the hand-back stating %s's epoch under a rule that cannot be read answered %v, want an error wrapping %v", role, err, errRuleUnread)
+		}
+		if stood := storedRoleClaim(t, reg, role); !reflect.DeepEqual(stood, seeded) {
+			t.Fatalf("after the hand-back the claim is %+v, want it as it stood, %+v, unmarked", stood, seeded)
+		}
+	})
+}

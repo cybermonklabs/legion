@@ -277,7 +277,7 @@ func (r *replayer) renew(session, process, role string) (store.RoleRenewal, erro
 	if err != nil {
 		return store.RoleRenewal{}, err
 	}
-	return r.reg.RenewRoleClaims(ctx, storeSession(session), storeProcesses[process], row, 0, func(name string) bool { return name == storeRole(role) }, store.HolderStatement{})
+	return r.reg.RenewRoleClaims(ctx, storeSession(session), storeProcesses[process], row, 0, func(name string) (bool, error) { return name == storeRole(role), nil }, store.HolderStatement{})
 }
 
 func (r *replayer) lastMessage(role string) (*natsgo.RawStreamMsg, error) {

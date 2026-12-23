@@ -618,6 +618,85 @@ func TestARenewalRefusedAsSupersededAnswersTheStandingClaimsEpoch(t *testing.T) 
 	})
 }
 
+// A renewal asks its caller's rule (RenewRoleClaims' holds) once for each role it weighs, where it
+// weighs that role. A role it states an epoch for whose rule cannot be read is answered in
+// Unjudged and neither renewed nor written, while the same rule over a role stated with no epoch
+// leaves the renewal as it is, and the claim is renewed. Under a statement a renewal earlier in
+// the request judged (HolderStatement.JudgedBy), each refusal that renewal made is answered again
+// whether or not its role is in this renewal's set, which does not name it, once the rule is asked
+// of it: here another session took the role between the two renewals, so the role is in neither
+// source. With no rule, or one that holds the role, the refusal is answered again; one that
+// refuses the role drops it; one that cannot be read answers the role in Unjudged. Control: a
+// renewal that answers a refusal again only for a role of its set drops that refusal.
+func TestARenewalAsksItsRuleOnceForEachRoleItWeighs(t *testing.T) {
+	t.Parallel()
+	const (
+		role   = "renewal-rule"
+		holder = "ses_renewal_rule"
+		winner = "ses_renewal_rule_winner"
+	)
+	errRuleUnread := errors.New("the caller's rule could not be read")
+	unread := RoleRule(func(string) (bool, error) { return false, errRuleUnread })
+	t.Run("a stated role whose rule cannot be read is unjudged and unwritten", func(t *testing.T) {
+		t.Parallel()
+		reg, _ := renewableRoleClaim(t, role, holder, roleClaimInstance)
+		granted := storedRoleClaim(t, reg, role)
+
+		renewal, err := reg.RenewRoleClaims(testwait.Context(t), holder, roleClaimInstance, registeredRow(t, reg, holder), 0, unread, NewHolderStatement(HolderEpochs{role: granted.HolderEpoch()}, nil))
+
+		if err != nil || !slices.Equal(renewal.Unjudged, []string{role}) || len(renewal.Set) != 0 || len(renewal.Renewed) != 0 || len(renewal.Superseded) != 0 {
+			t.Fatalf("the renewal stating %s's epoch under a rule that cannot be read answered %+v with %v, want %s unjudged alone and no error", role, renewal, err, role)
+		}
+		if after := storedRoleClaim(t, reg, role); after.Revision != granted.Revision {
+			t.Fatalf("the unjudged renewal moved the claim from revision %d to %d, want it written by none", granted.Revision, after.Revision)
+		}
+	})
+	t.Run("a role stated with no epoch is renewed under the same rule", func(t *testing.T) {
+		t.Parallel()
+		reg, _ := renewableRoleClaim(t, role, holder, roleClaimInstance)
+
+		renewal, err := reg.RenewRoleClaims(testwait.Context(t), holder, roleClaimInstance, registeredRow(t, reg, holder), 0, unread, HolderStatement{})
+
+		if err != nil || !slices.Equal(renewal.Renewed, []string{role}) || renewal.Unjudged != nil {
+			t.Fatalf("the renewal stating no epoch under a rule that cannot be read answered %+v with %v, want %s renewed and no error", renewal, err, role)
+		}
+	})
+	t.Run("an earlier refusal of a role outside the set is answered again as the rule says", func(t *testing.T) {
+		t.Parallel()
+		reg, _ := renewableRoleClaim(t, role, holder, roleClaimInstance)
+		ctx := testwait.Context(t)
+		granted := storedRoleClaim(t, reg, role)
+		stated := NewHolderStatement(HolderEpochs{role: granted.HolderEpoch() - 1}, nil)
+		first, err := reg.RenewRoleClaims(ctx, holder, roleClaimInstance, registeredRow(t, reg, holder), 0, nil, stated)
+		refused := []SupersededRenewal{{Role: role, HolderEpoch: granted.HolderEpoch()}}
+		if err != nil || !slices.Equal(first.Superseded, refused) {
+			t.Fatalf("UNKNOWN: the first renewal answered %+v with %v, not %+v refused, so the row tests nothing", first, err, refused)
+		}
+		winning := RoleClaimRequest{SessionID: winner, MachineID: "example-host", ClientInstanceID: roleClaimSecondInstance, Role: role}
+		if _, _, err := reg.SetRoleWithPrevious(ctx, winning); err != nil {
+			t.Fatalf("%s takes %s: %v", winner, role, err)
+		}
+		waitForHeld(t, reg, winner, role)
+		judged := stated.JudgedBy(first)
+		for _, row := range []struct {
+			name       string
+			holds      RoleRule
+			superseded []SupersededRenewal
+			unjudged   []string
+		}{
+			{name: "no rule", superseded: refused},
+			{name: "a rule that holds the role", holds: func(string) (bool, error) { return true, nil }, superseded: refused},
+			{name: "a rule that refuses the role", holds: func(string) (bool, error) { return false, nil }},
+			{name: "a rule that cannot be read", holds: unread, unjudged: []string{role}},
+		} {
+			renewal, err := reg.RenewRoleClaims(ctx, holder, roleClaimInstance, Interest{SessionID: holder}, 0, row.holds, judged)
+			if err != nil || len(renewal.Set) != 0 || !slices.Equal(renewal.Superseded, row.superseded) || !slices.Equal(renewal.Unjudged, row.unjudged) {
+				t.Errorf("under %s the renewal after the first answered %+v with %v, want no set, %+v refused, %v unjudged and no error", row.name, renewal, err, row.superseded, row.unjudged)
+			}
+		}
+	})
+}
+
 // The hand-back a client built before a release named its process sends: it names the role's
 // own lane topic and states no process, so it frees no claim (RoleReleaseAuthority.frees) and
 // marks the claim handed back instead. The defect this guards is what followed such a release

@@ -770,7 +770,9 @@ type SubscribeRequest struct {
 	// registration made with a secrets-broker access token that states an epoch for a role of a
 	// project the token does not name is refused 503 with reason private_projects_unknown and
 	// Retry-After: 1, and renews no role claim, since the listener cannot tell whether the
-	// renewal is stale; it renews the session's entry alone.
+	// renewal is stale; it renews the session's entry alone. Where the list becomes unreadable
+	// while the registration runs, a stated role that needs it is not renewed when its claim is
+	// weighed, and the registration is answered the same 503.
 	HolderEpochs map[string]uint64 `json:"holder_epochs,omitempty"`
 }
 
@@ -899,7 +901,10 @@ type UnsubscribeRequest struct {
 	// not show the caller (SubscribeRequest.HolderEpochs). While a listener cannot read which
 	// projects are private, a request made with a secrets-broker access token that states an
 	// epoch for a role of a project the token does not name is refused 503 with reason
-	// private_projects_unknown and Retry-After: 1, and removes and releases nothing.
+	// private_projects_unknown and Retry-After: 1, and removes and releases nothing. Where the
+	// list becomes unreadable while the request runs, a stated role that needs it is neither
+	// released nor marked when its claim is weighed, no topic is removed, and the request is
+	// answered the same 503.
 	HolderEpochs map[string]uint64 `json:"holder_epochs,omitempty"`
 }
 

@@ -23,7 +23,7 @@ import (
 // asks, and that 503 names no session: the read's own error names the session it read, which the
 // read did not confirm and the request did not name (edgeScope.confirmUnanswered). A stated holder
 // epoch's holder test is the exception: it counts such a holder as hidden and answers as with no
-// statement (holderStatement). The session is
+// statement (holderShown). The session is
 // an in-house session of PUB whose record the server re-published listing PRIV, so the cache shows
 // it to a PRIV token while the stream's leader holds no writer's record of it. It holds a PRIV role
 // and is the replacement of a PRIV Legion agent. Each route is asked twice by an outside session of

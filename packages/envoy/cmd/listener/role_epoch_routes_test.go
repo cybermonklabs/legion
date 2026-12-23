@@ -8,7 +8,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -27,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -491,6 +489,10 @@ func TestEveryListedEnvoyRouteRefusesAnOlderEpochAsSuperseded(t *testing.T) {
 		t.Parallel()
 		runPrivateStatedEpochWhileTheListIsUnreadable(t)
 	})
+	t.Run("a broker token off the edge: a stated epoch is weighed on the list the renewal reads, the project public by then", func(t *testing.T) {
+		t.Parallel()
+		runPrivateStatedEpochWhoseProjectTurnsPublic(t)
+	})
 }
 
 func runEpochRouteRows(t *testing.T, effect epochRouteEffect) {
@@ -670,132 +672,6 @@ func runEpochRouteRows(t *testing.T, effect epochRouteEffect) {
 	})
 }
 
-// A heartbeat that changes only its holder_epochs keeps the unchanged path (holder_epochs is a
-// field whose change is no change of the registration, subscribeFieldClasses), whose renewal weighs
-// the epochs it states as the full path's does. Each row keeps the session's registration on a
-// listener with a known-session store, so its heartbeats take that path by registerOnWire's two
-// oracles, and sends a heartbeat stating an older epoch than the session's claim carries: the
-// answer refuses the role superseded, the heartbeat sends one leader read of the claim and no
-// write of it, and the claim stands at its revision. In the first row the claim is the one the
-// session's process took; in the second, a claim that names no process, which the full
-// registration after it adopts, so the adoption's raise lies between the two heartbeats, and the
-// heartbeat states the epoch before it. In each, a heartbeat stating the claim's own epoch renews
-// it and answers no role_refusals.
-//
-// It runs as a subtest of TestEveryListedEnvoyRouteRefusesAnOlderEpochAsSuperseded.
-func runUnchangedHeartbeatStatedEpochRows(t *testing.T) {
-	for _, row := range []struct {
-		name string
-		run  func(*testing.T)
-	}{
-		{"a claim of the session's process", unchangedEpochRowOwnClaim},
-		{"an adoption between the two heartbeats", unchangedEpochRowAdoption},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			row.run(t)
-		})
-	}
-}
-
-// unchangedEpochRowOwnClaim is the row of a claim the session's process took through POST
-// /v1/roles/set.
-func unchangedEpochRowOwnClaim(t *testing.T) {
-	const role = "epoch-unchanged-own"
-	c := newQuietCauseCase(t, causeRigConfig{})
-	registry := c.a.harness.registry
-	s := newCauseSession(t, "epoch_unchanged_own", "notifications.team.epoch")
-	s.body = s.body.with("client_instance_id", holdingProcess)
-	c.register(t, s, "the first registration", wantFullPath)
-	awaitPulled(t, c.a.consumers, []string{s.id})
-	claim, err := json.Marshal(map[string]string{"session_id": s.id, "role": role, "client_instance_id": holdingProcess})
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.a.postOK(t, "/v1/roles/set", string(claim))
-	c.register(t, s, "the registration after the claim of "+role, wantFullPath)
-	c.register(t, s, "the heartbeat that finds the session kept", wantUnchangedPath)
-	before := epochLeaderClaim(t, registry, role)
-	if before.HolderSessionID != s.id || before.ClientInstanceID != holdingProcess || before.HolderEpoch() <= 1 {
-		t.Fatalf("UNKNOWN: the leader holds %+v for %s, not a claim of %s's process %s at an epoch above 1, so the row tests nothing", before, role, s.id, holdingProcess)
-	}
-	requireUnchangedHeartbeatRefused(t, c, s, role, before.HolderEpoch()-1, before)
-	requireUnchangedHeartbeatRenews(t, c, s, role, before)
-}
-
-// unchangedEpochRowAdoption is the row of a claim that names no process (causeClaim), at E0, which
-// the full registration after it adopts for the session's process at a raised epoch.
-func unchangedEpochRowAdoption(t *testing.T) {
-	const role = "epoch-unchanged-adopted"
-	c := newQuietCauseCase(t, causeRigConfig{})
-	registry := c.a.harness.registry
-	s := newCauseSession(t, "epoch_unchanged_adopted", "notifications.team.epoch")
-	s.body = s.body.with("client_instance_id", holdingProcess)
-	c.register(t, s, "the first registration", wantFullPath)
-	awaitPulled(t, c.a.consumers, []string{s.id})
-	causeClaim(t, c.a, s, role)
-	claimed := epochLeaderClaim(t, registry, role)
-	if claimed.HolderSessionID != s.id || claimed.ClientInstanceID != "" || claimed.HolderEpoch() == 0 {
-		t.Fatalf("UNKNOWN: the leader holds %+v for %s, not a claim of %s naming no process at an epoch, so the row tests nothing", claimed, role, s.id)
-	}
-	c.register(t, s, "the registration after the claim of "+role+", which adopts it", wantFullPath)
-	adopted := epochLeaderClaim(t, registry, role)
-	if adopted.HolderSessionID != s.id || adopted.ClientInstanceID != holdingProcess || adopted.HolderEpoch() <= claimed.HolderEpoch() {
-		t.Fatalf("UNKNOWN: after the adoption the leader holds %+v for %s, not a claim of %s's process %s at an epoch above %d, so no adoption lies between the heartbeats",
-			adopted, role, s.id, holdingProcess, claimed.HolderEpoch())
-	}
-	c.register(t, s, "the heartbeat that finds the session kept", wantUnchangedPath)
-	before := epochLeaderClaim(t, registry, role)
-	requireUnchangedHeartbeatRefused(t, c, s, role, claimed.HolderEpoch(), before)
-	requireUnchangedHeartbeatRenews(t, c, s, role, before)
-}
-
-// requireUnchangedHeartbeatRefused sends s's heartbeat stating stated for role, which must take
-// the unchanged path, be refused superseded and write nothing: one leader read of role's claim and
-// no write of it, and the leader still holding before at its revision.
-func requireUnchangedHeartbeatRefused(t *testing.T, c *causeCase, s *causeSession, role string, stated uint64, before store.RoleClaim) {
-	t.Helper()
-	kept := s.body
-	defer func() { s.body = kept }()
-	s.body = kept.with("holder_epochs", map[string]uint64{role: stated})
-	what := fmt.Sprintf("the unchanged heartbeat stating epoch %d for %s, whose claim carries %d", stated, role, before.HolderEpoch())
-	answer, _ := requireHeartbeatRequests(t, c, s, what, statedHeartbeatRequests(s.id, []string{role}, nil))
-	if want := []listenerwire.RoleEffectRefusal{{Role: role, Reason: supersededReason}}; !slices.Equal(heartbeatRefusals(t, what, answer), want) {
-		t.Errorf("%s answered %s, want role_refusals %+v", what, strings.TrimSpace(answer.raw), want)
-	}
-	if after := epochLeaderClaim(t, c.a.harness.registry, role); !reflect.DeepEqual(after, before) {
-		t.Errorf("after %s the leader holds %+v for %s, want %+v at its revision: a refused renewal writes nothing", what, after, role, before)
-	}
-}
-
-// requireUnchangedHeartbeatRenews sends s's heartbeat stating the epoch of before, role's claim,
-// which must take the unchanged path, renew the claim and answer no role_refusals.
-func requireUnchangedHeartbeatRenews(t *testing.T, c *causeCase, s *causeSession, role string, before store.RoleClaim) {
-	t.Helper()
-	kept := s.body
-	defer func() { s.body = kept }()
-	s.body = kept.with("holder_epochs", map[string]uint64{role: before.HolderEpoch()})
-	what := fmt.Sprintf("the unchanged heartbeat stating %s's epoch %d", role, before.HolderEpoch())
-	answer, _ := requireHeartbeatRequests(t, c, s, what, statedHeartbeatRequests(s.id, nil, []string{role}))
-	if refusals := heartbeatRefusals(t, what, answer); refusals != nil || strings.Contains(answer.raw, `"role_refusals"`) {
-		t.Errorf("%s answered %s, want no role_refusals", what, strings.TrimSpace(answer.raw))
-	}
-	if after := epochLeaderClaim(t, c.a.harness.registry, role); after.Revision <= before.Revision || after.HolderSessionID != before.HolderSessionID ||
-		after.ClientInstanceID != before.ClientInstanceID || after.HolderEpoch() != before.HolderEpoch() {
-		t.Errorf("after %s the leader holds %+v for %s, want %+v renewed: a later revision, the same holder, process and epoch", what, after, role, before)
-	}
-}
-
-// heartbeatRefusals is the role_refusals of answer, a registration's 200.
-func heartbeatRefusals(t *testing.T, what string, answer subscribeAnswer) []listenerwire.RoleEffectRefusal {
-	t.Helper()
-	var registered listenerwire.SubscribeResponse
-	if err := json.Unmarshal([]byte(answer.raw), &registered); err != nil {
-		t.Fatalf("decode the answer to %s: %v: %s", what, err, answer.raw)
-	}
-	return registered.RoleRefusals
-}
-
 const (
 	// epochRouteEdgeSession is a session at an edge listener whose broker token lists
 	// epochRouteEdgeProject alone, a project epochRouteRole, a Legion role of project PUB, does
@@ -816,7 +692,8 @@ func edgeHeld(t *testing.T, session string, projects ...string) context.Context 
 
 // At an edge listener holder_epochs is held to the projects of the request's token, as each role
 // a request claims or reads there is (edgeRoleRefusal): a role it names that works for none of
-// them is dropped before the store reads anything, and gets today's checks and today's answer. A
+// them is weighed with no stated epoch where the store weighs its claim (requestRoleRule), and
+// gets today's checks and today's answer. A
 // stated epoch the store read for such a role would be refused superseded over a claim carrying a
 // later epoch, and refuse nothing over a role no record claims, which tells a session of one
 // project whether another project's role is claimed and, stating one value after another, at
@@ -1112,9 +989,9 @@ func runEdgeStatedEpochOverAHiddenHolder(t *testing.T) {
 	}
 }
 
-// Off the edge a broker token's stated holder epoch is kept only for a role the private rule does
-// not refuse it (holderStatement, privateHold.refuses), and is weighed only against a claim whose
-// holder that rule shows it (holderStatement's holder test, holderNamed): the request's own
+// Off the edge a broker token's stated holder epoch is weighed only for a role the private rule
+// does not refuse it (requestRoleRule, privateHold.refuses), and only against a claim whose holder
+// that rule shows it (holderShown, holderNamed): the request's own
 // session, or a session the rule does not hide (privateHold.hidesSession). While PRIV is private a
 // token naming only INFRA may not read PRIV's role
 // (TestAPrivateProjectsRoleIsNeitherClaimedNorReadByATokenThatDoesNotNameIt), and no answer to it
@@ -1260,18 +1137,45 @@ func requirePrivateListOutage(t *testing.T, answer *httptest.ResponseRecorder, w
 
 // While the listener cannot read which projects are private, a broker token's stated holder epoch
 // for a role of a project the token does not name is answered 503 private_projects_unknown with
-// Retry-After: 1 on the registration (E1) and on each kind of unsubscribe (E2 to E4), and the
-// request writes nothing: the listener cannot tell whether the stated effect is stale, so it makes
-// no refusal as superseded and no effect without one. The role is PUB's (epochRouteRole), the
-// token names INFRA alone, and the claim is the token's own session's, which the private rule keeps
-// through the outage (privateHold.holdsRole). Each row requires the claim as it stood, at its
-// revision, and on an unsubscribe its lane topic still on the session's record; in the mixed row,
-// one release that also states an INFRA role at its claim's epoch, that claim and its lane stand
-// too. The registration's claim is one no row of the session names, so the hold's own outage 503
-// for a PUB lane on the row does not answer first. Positive rows: during the outage a role of no
-// project and an INFRA role stated older are refused superseded in a 200, and the PUB role stated
-// as 0 or null is released as by a request stating no epoch; once the list reads again the PUB
-// role stated older is refused superseded.
+// Retry-After: 1 on the registration (E1) and on each kind of unsubscribe (E2 to E4): the listener
+// cannot tell whether the stated effect is stale, so it makes no refusal as superseded and no
+// effect without one. The role is PUB's (epochRouteRole), the token names INFRA alone, and the
+// claim is the token's own session's, which the private rule keeps through the outage
+// (store.Registry.ReleaseRefusedRoleClaims frees no role whose rule it cannot read). Each row
+// requires the claim as it stood, at its revision, and on an unsubscribe its lane topic still on
+// the session's record: what stands through the 503 is the role claims and their lanes, while the
+// registration's 503 renews the session's entry (answerRepositoryOutage). In the mixed row, one
+// release that also states an INFRA role at its claim's epoch, that claim and its lane stand too.
+// The registration's claim is one no row of the session names, so the hold's own outage 503 for a
+// PUB lane on the row does not answer first.
+//
+// The list may also turn unreadable once the registration has judged its statement: in the E1 row
+// whose list turns unreadable before the renewal, PUB is public at the statement, so the rule holds
+// the stated role, and the list goes stale at listenerDeps.afterRegistrationUnlock, which runs just
+// before the renewal. The renewal finds the rule unreadable for the stated role, so it neither
+// renews nor writes that claim, and the registration is answered the same 503. Control: a renewal
+// that renews a stated role while the list is unreadable answers 200 and renews the claim. The E1
+// row on the unchanged path is the same on a session the listener keeps: the INFRA token's session
+// registers in full, is granted the PUB role, and registers again until it is kept, and the
+// heartbeat stating the claim's epoch takes the unchanged path by the registration counters, whose
+// renewal finds the list stale. It is answered the same 503 in place of that path's 200, with the
+// claim at its revision and no line that the registration was accepted. Control: an unchanged path
+// that answers its 200 whatever the renewal could not weigh answers 200.
+//
+// The E1 row of a role of private PRIV is the case that a statement judged at the start gets
+// wrong. The session's process holds privRole's claim at E, on no row of the session, and the
+// registration states E-1. PRIV is private and unnamed when the statement is made, so a statement
+// that judged the role there would drop its epoch. The list turns unreadable in the admission's
+// leader read of the session's known-session record, which comes after the statement and before
+// the release of the roles the token may not hold, so that release reads no list and frees
+// nothing. The renewal, which weighs the role on the list it reads, finds the rule unreadable,
+// writes nothing, and the registration is answered the same 503. Controls: a statement that drops
+// the epoch of a role the rule refuses at the start, and a renewal that renews a stated role
+// whose rule cannot be read, each answer 200.
+//
+// Positive rows: during the outage a role of no project and an INFRA role stated older are refused
+// superseded in a 200, and the PUB role stated as 0 or null is released as by a request stating no
+// epoch; once the list reads again the PUB role stated older is refused superseded.
 //
 // It runs as a subtest of TestEveryListedEnvoyRouteRefusesAnOlderEpochAsSuperseded.
 func runPrivateStatedEpochWhileTheListIsUnreadable(t *testing.T) {
@@ -1290,11 +1194,11 @@ func runPrivateStatedEpochWhileTheListIsUnreadable(t *testing.T) {
 		return claim
 	}
 	// stood fails the row unless the leader holds before for role at its revision and, where
-	// laned, the session's record still carries role's lane topic: the request wrote nothing.
+	// laned, the session's record still carries role's lane topic: the claim and its lane stand.
 	stood := func(t *testing.T, rig *privateRig, role string, before store.RoleClaim, laned bool) {
 		t.Helper()
 		if after := epochLeaderClaim(t, rig.deps.registry, role); !reflect.DeepEqual(after, before) {
-			t.Fatalf("after the request the leader holds %+v for %s, want %+v at its revision: a request answered 503 writes nothing", after, role, before)
+			t.Fatalf("after the request the leader holds %+v for %s, want %+v at its revision: a request answered 503 writes no role claim", after, role, before)
 		}
 		if topics := epochRecordTopics(t, rig.deps.registry, privIntruder); laned && !slices.Contains(topics, epochLane(role)) {
 			t.Fatalf("after the request %s's record holds %v, want %s still there", privIntruder, topics, epochLane(role))
@@ -1371,6 +1275,128 @@ func runPrivateStatedEpochWhileTheListIsUnreadable(t *testing.T) {
 
 		requirePrivateListOutage(t, answer, "the registration stating an older epoch for "+role)
 		stood(t, rig, role, before, false)
+	})
+	t.Run("E1 whose list turns unreadable between the statement and the renewal", func(t *testing.T) {
+		t.Parallel()
+		rig, blind, _ := newPrivateOutageRig(t)
+		token := rig.namedToken(privIntruder, "INFRA")
+		before := seed(t, rig, role)
+		rig.deps.afterRegistrationUnlock = func(string) { blind() }
+		var body map[string]any
+		if err := json.Unmarshal([]byte(consumerRegistration(privIntruder, "epoch-1")), &body); err != nil {
+			t.Fatal(err)
+		}
+		body["client_instance_id"] = holdingProcess
+		body["holder_epochs"] = map[string]uint64{role: before.HolderEpoch()}
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		answer := rig.call(t, http.MethodPost, token, "/v1/interests/subscribe", string(encoded))
+
+		requirePrivateListOutage(t, answer, "the registration stating "+role+"'s epoch, whose list turned unreadable before its renewal")
+		stood(t, rig, role, before, true)
+	})
+	t.Run("E1 on the unchanged path whose list turns unreadable between the statement and the renewal", func(t *testing.T) {
+		t.Parallel()
+		c := newQuietCauseCase(t, causeRigConfig{})
+		var offset atomic.Int64
+		private := listedCopy()
+		private.now = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+		var unlocked causeHook
+		c.a.deps.privateProjects = private
+		c.a.deps.afterRegistrationUnlock = unlocked.call
+		registry := c.a.harness.registry
+		s := newCauseSession(t, "unjudged_unchanged", "notifications.team.unjudged")
+		s.body = s.body.with("client_instance_id", holdingProcess)
+		s.caller = &ciphertoken.Caller{Session: s.id, Person: "unjudged@example.com", ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"INFRA"}}
+		c.register(t, s, "the first registration", wantFullPath)
+		awaitPulled(t, c.a.consumers, []string{s.id})
+		granted := mustGrantEpochRole(t, registry, s.id, holdingProcess, role)
+		c.fullThenUnchanged(t, s, "the grant of "+role)
+		before := epochLeaderClaim(t, registry, role)
+		if before.HolderSessionID != s.id || before.ClientInstanceID != holdingProcess || before.HolderEpoch() != granted.HolderEpoch() || before.HolderEpoch() <= 1 {
+			t.Fatalf("UNKNOWN: the leader holds %+v for %s, not %s's claim at the granted epoch %d, so the row tests nothing", before, role, s.id, granted.HolderEpoch())
+		}
+		unlocked.set(func(string) { offset.Store(int64(privateProjectsStale + time.Minute)) })
+		accepted := strings.Count(c.a.harness.logs.String(), "listener registration accepted")
+		what := "the unchanged heartbeat stating " + role + "'s epoch, whose list turned unreadable before its renewal"
+		var answer *httptest.ResponseRecorder
+
+		registerOnWire(t, c.wire, c.a.sessionConsumerRig, c.a.met, s, what, causeWant{path: causeUnchanged, status: http.StatusServiceUnavailable}, func() *httptest.ResponseRecorder {
+			answer = c.a.send(http.MethodPost, "/v1/interests/subscribe", s.encoded(t, s.body.with("holder_epochs", map[string]uint64{role: before.HolderEpoch()})), s.caller)
+			return answer
+		})
+
+		requirePrivateListOutage(t, answer, what)
+		if after := epochLeaderClaim(t, registry, role); !reflect.DeepEqual(after, before) {
+			t.Errorf("after %s the leader holds %+v for %s, want %+v at its revision: the unjudged renewal writes no claim", what, after, role, before)
+		}
+		if lines := strings.Count(c.a.harness.logs.String(), "listener registration accepted") - accepted; lines != 0 {
+			t.Errorf("%s wrote %d lines that the registration was accepted, want none: the 503 answers in place of the unchanged path's 200", what, lines)
+		}
+	})
+	t.Run("E1 stating an older epoch for a role of private PRIV, whose list turns unreadable in the admission", func(t *testing.T) {
+		t.Parallel()
+		rig, blind, _ := newPrivateOutageRig(t)
+		reads := &knownLeaderReads{}
+		rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now, session.WithKnownSessionBucketWrap(reads.wrap))
+		rig.rebuildRoutes()
+		reads.open(t, rig.url)
+		token := rig.namedToken(privIntruder, "INFRA")
+		// A claim whose lane topic is on no row of the session, so the plan of the registration
+		// reads no list (holdPlan): granted to a stand-in, then written again naming the session.
+		granted := mustGrantEpochRole(t, rig.deps.registry, standIn, holdingProcess, privRole)
+		granted.HolderSessionID = privIntruder
+		record, err := json.Marshal(granted)
+		if err != nil {
+			t.Fatalf("encode %s's claim: %v", privRole, err)
+		}
+		if _, err := registryRoleKV(t, rig.deps.registry).Put(privRole, record); err != nil {
+			t.Fatalf("store %s's claim for %s: %v", privRole, privIntruder, err)
+		}
+		testwait.Eventually(t, "the role claim copy to name "+privIntruder+"'s claim of "+privRole, func() bool {
+			held, err := rig.deps.registry.RolesHeldBy(privIntruder)
+			return err == nil && slices.Contains(held, privRole)
+		})
+		before := epochLeaderClaim(t, rig.deps.registry, privRole)
+		if before.HolderSessionID != privIntruder || before.HolderEpoch() != granted.HolderEpoch() || before.HolderEpoch() <= 1 ||
+			slices.Contains(epochRecordTopics(t, rig.deps.registry, privIntruder), epochLane(privRole)) {
+			t.Fatalf("UNKNOWN: the leader holds %+v for %s and %s's record names %v, not a claim of %s at epoch %d that no row names, so the row tests nothing",
+				before, privRole, privIntruder, epochRecordTopics(t, rig.deps.registry, privIntruder), privIntruder, granted.HolderEpoch())
+		}
+		rig.makePrivate(t, "PRIV")
+		var blinded atomic.Bool
+		reads.arm(privIntruder, func(_ context.Context, n int) error {
+			if n == 1 {
+				blind()
+				blinded.Store(true)
+			}
+			return nil
+		}, nil)
+		var body map[string]any
+		if err := json.Unmarshal([]byte(consumerRegistration(privIntruder, "epoch-1")), &body); err != nil {
+			t.Fatal(err)
+		}
+		body["client_instance_id"] = holdingProcess
+		body["holder_epochs"] = map[string]uint64{privRole: before.HolderEpoch() - 1}
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		what := fmt.Sprintf("the registration stating epoch %d for %s, whose list turned unreadable in its admission", before.HolderEpoch()-1, privRole)
+
+		answer := rig.call(t, http.MethodPost, token, "/v1/interests/subscribe", string(encoded))
+
+		reads.disarm()
+		if !blinded.Load() {
+			t.Fatalf("UNKNOWN: %s made no admission read that turned the list stale, so the row tests nothing", what)
+		}
+		if after := epochLeaderClaim(t, rig.deps.registry, privRole); !reflect.DeepEqual(after, before) {
+			t.Errorf("after %s the leader holds %+v for %s, want %+v at its revision: no stated role is written without its judgement", what, after, privRole, before)
+		}
+		requirePrivateListOutage(t, answer, what)
 	})
 	for _, kind := range []struct {
 		id, instance string
@@ -1471,6 +1497,82 @@ func runPrivateStatedEpochWhileTheListIsUnreadable(t *testing.T) {
 	})
 }
 
+// Off the edge a broker token's stated holder epoch is weighed where the renewal weighs the claim,
+// on the list of private projects the renewal reads, and not on the list the request read when it
+// made its statement. The session's process holds privRole's claim at E, the INFRA token does not
+// name PRIV, and the registration states E-1. At the statement PRIV is private. PRIV turns public
+// in the admission's leader read of the session's known-session record, which comes after the
+// statement and before the release of the roles the token may not hold: a release that read PRIV
+// as private would free the claim, which listenerDeps.afterRegistrationUnlock, running after that
+// release, would come too late to prevent. The renewal reads PRIV public, weighs E-1 against E,
+// refuses the role superseded in the 200, and writes nothing. Control: a statement that drops the
+// role's epoch where PRIV was private at the start renews the claim under no statement.
+//
+// It runs as a subtest of TestEveryListedEnvoyRouteRefusesAnOlderEpochAsSuperseded.
+func runPrivateStatedEpochWhoseProjectTurnsPublic(t *testing.T) {
+	rig := newPrivateRig(t)
+	reads := &knownLeaderReads{}
+	rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now, session.WithKnownSessionBucketWrap(reads.wrap))
+	rig.rebuildRoutes()
+	reads.open(t, rig.url)
+	token := rig.namedToken(privIntruder, "INFRA")
+	if _, err := rig.deps.registry.Upsert(store.Interest{SessionID: privIntruder, MachineID: "test-machine"}, []string{releaseKeptTopic}); err != nil {
+		t.Fatalf("register %s's interests: %v", privIntruder, err)
+	}
+	before := mustGrantEpochRole(t, rig.deps.registry, privIntruder, holdingProcess, privRole)
+	if before.HolderSessionID != privIntruder || before.HolderEpoch() <= 1 {
+		t.Fatalf("UNKNOWN: the grant of %s left %+v, not a claim of %s carrying an epoch above 1, so the row tests nothing", privRole, before, privIntruder)
+	}
+	rig.makePrivate(t, "PRIV")
+	ctx := testwait.Context(t)
+	var turned atomic.Bool
+	reads.arm(privIntruder, func(_ context.Context, n int) error {
+		if n != 1 {
+			return nil
+		}
+		if err := rig.bucket.Delete("PRIV"); err != nil {
+			t.Errorf("make PRIV public in the admission's read: %v", err)
+			return nil
+		}
+		rig.private.refresh(ctx)
+		if projects, readable := rig.private.current(); !readable || slices.Contains(projects, "PRIV") {
+			t.Errorf("after PRIV was made public in the admission's read the copy reads %v (readable %t)", projects, readable)
+			return nil
+		}
+		turned.Store(true)
+		return nil
+	}, nil)
+	var body map[string]any
+	if err := json.Unmarshal([]byte(consumerRegistration(privIntruder, "epoch-1")), &body); err != nil {
+		t.Fatal(err)
+	}
+	body["client_instance_id"] = holdingProcess
+	body["holder_epochs"] = map[string]uint64{privRole: before.HolderEpoch() - 1}
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	what := fmt.Sprintf("the registration stating epoch %d for %s, whose project turned public after the statement", before.HolderEpoch()-1, privRole)
+
+	answer := rig.call(t, http.MethodPost, token, "/v1/interests/subscribe", string(encoded))
+
+	reads.disarm()
+	if !turned.Load() {
+		t.Fatalf("UNKNOWN: %s made no admission read that turned PRIV public, so the row tests nothing", what)
+	}
+	requireStatus(t, answer, http.StatusOK, what)
+	var registered listenerwire.SubscribeResponse
+	if err := json.Unmarshal(answer.Body.Bytes(), &registered); err != nil {
+		t.Fatalf("decode %s's answer %s: %v", what, answer.Body.String(), err)
+	}
+	if want := []listenerwire.RoleEffectRefusal{{Role: privRole, Reason: supersededReason}}; !slices.Equal(registered.RoleRefusals, want) {
+		t.Errorf("%s answered role_refusals %+v, want %+v: the renewal reads PRIV public and weighs the stated epoch against the claim's %d", what, registered.RoleRefusals, want, before.HolderEpoch())
+	}
+	if after := epochLeaderClaim(t, rig.deps.registry, privRole); !reflect.DeepEqual(after, before) {
+		t.Errorf("after %s the leader holds %+v for %s, want %+v at its revision: a renewal refused as superseded writes nothing", what, after, privRole, before)
+	}
+}
+
 // epochRouteNullBody is the body of effect id's request on role, as epochRouteEffects sends it
 // with no ordinary topic, whose holder_epochs names role with JSON null: a client that holds no
 // epoch for the role and writes the key anyway, as a JavaScript client writes an absent
@@ -1545,270 +1647,5 @@ func TestARoleEffectStatingANullOrZeroEpochGetsTodaysChecks(t *testing.T) {
 				effect.committed(t, rig, answer, role, before)
 			})
 		})
-	}
-}
-
-// An unchanged heartbeat whose admission fence fails runs the full path in the same request, and
-// each path renews the session's claims; the request still judges each epoch it states once,
-// against the claim as it found it. The session's claim names no process, at E0, and is on no row
-// of the session, as a claim granted through another listener whose row write was lost leaves it
-// (granted to a stand-in, then written again naming the session), so the heartbeat keeps the
-// unchanged path, whose renewal adopts the claim stating E0 and raises its epoch. The fence's
-// leader read of the session's known-session record then fails. The answer refuses nothing, the
-// claim names the process at an epoch above E0, and no line says a renewal was refused, at Debug
-// or above: neither path refuses the role.
-func TestAnUnchangedHeartbeatWhoseFenceFailsJudgesEachStatedEpochOnce(t *testing.T) {
-	t.Parallel()
-	const role, standIn = "epoch-judged-once", "ses_epoch_judged_once_stand_in"
-	url := testnats.URL(t)
-	reads := &knownLeaderReads{}
-	c := newCauseCaseOn(t, url, causeRigConfig{knownOptions: []session.KnownSessionsOption{session.WithKnownSessionBucketWrap(reads.wrap)}, debugLogs: true})
-	reads.open(t, url)
-	registry := c.a.harness.registry
-	s := newCauseSession(t, "epoch_judged_once", "notifications.team.judged")
-	s.body = s.body.with("client_instance_id", holdingProcess)
-	c.keep(t, s)
-	granted := mustGrantEpochRole(t, registry, standIn, "", role)
-	granted.HolderSessionID = s.id
-	record, err := json.Marshal(granted)
-	if err != nil {
-		t.Fatalf("encode %s's claim: %v", role, err)
-	}
-	if _, err := registryRoleKV(t, registry).Put(role, record); err != nil {
-		t.Fatalf("store %s's claim for %s: %v", role, s.id, err)
-	}
-	testwait.Eventually(t, "the role claim copy to name "+s.id+"'s claim of "+role, func() bool {
-		held, err := registry.RolesHeldBy(s.id)
-		return err == nil && slices.Contains(held, role)
-	})
-	before := epochLeaderClaim(t, registry, role)
-	if before.HolderSessionID != s.id || before.ClientInstanceID != "" || before.HolderEpoch() == 0 ||
-		slices.Contains(epochRecordTopics(t, registry, s.id), epochLane(role)) {
-		t.Fatalf("UNKNOWN: the leader holds %+v for %s and %s's record names %v, not a claim of %s naming no process at an epoch that no row names, so the row tests nothing",
-			before, role, s.id, epochRecordTopics(t, registry, s.id), s.id)
-	}
-	// The heartbeat's first leader read of its known-session record is its admission's, and its
-	// second the fence's, after its entry write and its renewal.
-	var fenced atomic.Bool
-	reads.arm(s.id, func(_ context.Context, n int) error {
-		if n != 2 {
-			return nil
-		}
-		fenced.Store(true)
-		return errors.New("the fence's leader read failed")
-	}, nil)
-	fullBefore, unchangedBefore := c.a.registrations(t)
-	linesBefore := len(supersededRenewalLines(t, c.a, s.id))
-	what := "the heartbeat stating " + role + "'s epoch before its adoption, whose fence fails"
-
-	answer := c.registerBody(t, s, s.body.with("holder_epochs", map[string]uint64{role: before.HolderEpoch()}), what, wantFullPath)
-
-	reads.disarm()
-	fullAfter, unchangedAfter := c.a.registrations(t)
-	if !fenced.Load() || unchangedAfter-unchangedBefore != 1 || fullAfter-fullBefore != 1 {
-		t.Fatalf("UNKNOWN: %s failed its fence %t and moved envoy_listener_registrations_total unchanged by %d and full by %d, not an unchanged path whose fence failed and the full path after it, so the row tests nothing",
-			what, fenced.Load(), unchangedAfter-unchangedBefore, fullAfter-fullBefore)
-	}
-	if refusals := heartbeatRefusals(t, what, answer); slices.ContainsFunc(refusals, func(refusal listenerwire.RoleEffectRefusal) bool { return refusal.Role == role }) {
-		t.Errorf("%s answered role_refusals %+v, want none for %s: the request's own adoption refuses nothing it stated", what, refusals, role)
-	}
-	if after := epochLeaderClaim(t, registry, role); after.HolderSessionID != s.id || after.ClientInstanceID != holdingProcess || after.HolderEpoch() <= before.HolderEpoch() {
-		t.Errorf("after %s the leader holds %+v for %s, want %s's claim naming %s at the epoch its adoption raised above %d", what, after, role, s.id, holdingProcess, before.HolderEpoch())
-	}
-	if lines := supersededRenewalLines(t, c.a, s.id)[linesBefore:]; len(lines) != 0 {
-		t.Errorf("%s wrote the lines %q, want none: one request judges each stated epoch once, and its own adoption refuses nothing", what, lines)
-	}
-}
-
-// failingClaimLeaderReads is the role bucket with each read of role's claim from the bucket
-// stream's leader (NewestFromLeader, bus.LeaderReads) failed with errFailedClaimLeaderRead while
-// failing holds, and answered by leader, the handle it stands in for, otherwise. Every other call
-// is the bucket's own.
-type failingClaimLeaderReads struct {
-	natsgo.KeyValue
-	leader  bus.KeyValue
-	role    string
-	failing *atomic.Bool
-}
-
-var errFailedClaimLeaderRead = errors.New("injected failure of a leader read of the claim")
-
-func (kv failingClaimLeaderReads) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
-	if key == kv.role && kv.failing.Load() {
-		return nil, errFailedClaimLeaderRead
-	}
-	return kv.leader.NewestFromLeader(ctx, key)
-}
-
-// An unchanged heartbeat whose renewal of a role failed judged no epoch for that role, so where
-// its admission fence then fails, the full path that follows in the same request judges the epoch
-// against the claim it reads, as a registration on that path alone would. The session's process
-// holds the role's claim at E, and the heartbeat states E-1. Each leader read of the claim between
-// the heartbeat's admission and its fence fails, so the unchanged path's renewal fails, and the
-// fence's leader read of the session's known-session record fails too. The answer refuses the
-// role superseded, the full path writes nothing for it, so the claim the leader holds keeps its
-// revision, and one line says the renewal was refused, at Info: the full path's own, since the
-// unchanged path refused nothing.
-func TestAnUnchangedHeartbeatWhoseRenewalAndFenceFailLeavesTheEpochToTheFullPath(t *testing.T) {
-	t.Parallel()
-	const role = "epoch-judged-on-the-full-path"
-	url := testnats.URL(t)
-	reads := &knownLeaderReads{}
-	c := newCauseCaseOn(t, url, causeRigConfig{knownOptions: []session.KnownSessionsOption{session.WithKnownSessionBucketWrap(reads.wrap)}, debugLogs: true})
-	reads.open(t, url)
-	registry := c.a.harness.registry
-	s := newCauseSession(t, "epoch_full_path_judges", "notifications.team.full-path-judges")
-	s.body = s.body.with("client_instance_id", holdingProcess)
-	c.register(t, s, "the first registration", wantFullPath)
-	awaitPulled(t, c.a.consumers, []string{s.id})
-	claim, err := json.Marshal(map[string]string{"session_id": s.id, "role": role, "client_instance_id": holdingProcess})
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.a.postOK(t, "/v1/roles/set", string(claim))
-	c.fullThenUnchanged(t, s, "the session's claim of "+role)
-	before := epochLeaderClaim(t, registry, role)
-	if before.HolderSessionID != s.id || before.ClientInstanceID != holdingProcess || before.HolderEpoch() <= 1 {
-		t.Fatalf("UNKNOWN: the leader holds %+v for %s, not a claim of %s's process %s at an epoch above 1, so the row tests nothing", before, role, s.id, holdingProcess)
-	}
-	stated := before.HolderEpoch() - 1
-	var failing, fenced atomic.Bool
-	swapRegistryRoleHandle(t, registry, func(old bus.KeyValue) bus.KeyValue {
-		return bus.NewKeyValue(failingClaimLeaderReads{KeyValue: old.Legacy(), leader: old, role: role, failing: &failing}, old.WatchHandle(), old.Streams())
-	})
-	// The heartbeat's first leader read of its known-session record is its admission's, and its
-	// second the fence's, after its renewal, so each read of the claim between them is the
-	// unchanged path's.
-	reads.arm(s.id, func(_ context.Context, n int) error {
-		switch n {
-		case 1:
-			failing.Store(true)
-		case 2:
-			failing.Store(false)
-			fenced.Store(true)
-			return errors.New("the fence's leader read failed")
-		}
-		return nil
-	}, nil)
-	fullBefore, unchangedBefore := c.a.registrations(t)
-	failedBefore := c.a.logCount(errFailedClaimLeaderRead.Error(), s.id)
-	linesBefore := len(supersededRenewalLines(t, c.a, s.id))
-	what := fmt.Sprintf("the heartbeat stating epoch %d for %s, whose renewal of it and whose fence fail", stated, role)
-
-	answer := c.registerBody(t, s, s.body.with("holder_epochs", map[string]uint64{role: stated}), what, wantFullPath)
-
-	reads.disarm()
-	failing.Store(false)
-	fullAfter, unchangedAfter := c.a.registrations(t)
-	failed := c.a.logCount(errFailedClaimLeaderRead.Error(), s.id) - failedBefore
-	if !fenced.Load() || unchangedAfter-unchangedBefore != 1 || fullAfter-fullBefore != 1 || failed != 1 {
-		t.Fatalf("UNKNOWN: %s failed its fence %t, moved envoy_listener_registrations_total unchanged by %d and full by %d, and wrote %d lines naming the failed read of the claim, not an unchanged path whose renewal of %s failed once and whose fence failed, and the full path after it, so the row tests nothing",
-			what, fenced.Load(), unchangedAfter-unchangedBefore, fullAfter-fullBefore, failed, role)
-	}
-	superseded := []listenerwire.RoleEffectRefusal{{Role: role, Reason: supersededReason}}
-	if refusals := heartbeatRefusals(t, what, answer); !slices.Equal(refusals, superseded) {
-		t.Errorf("%s answered role_refusals %+v, want %+v: the unchanged path judged no epoch for %s, so the full path judges it against the claim at epoch %d", what, refusals, superseded, role, before.HolderEpoch())
-	}
-	if after := epochLeaderClaim(t, registry, role); after.Revision != before.Revision {
-		t.Errorf("after %s the leader holds %+v for %s at revision %d, want the claim it held before at revision %d: the full path renewed a claim whose epoch is later than the one stated", what, after, role, after.Revision, before.Revision)
-	}
-	if lines := supersededRenewalLines(t, c.a, s.id)[linesBefore:]; len(lines) != 1 || lines[0].Level != "INFO" {
-		t.Errorf("%s wrote the lines %q, want one at INFO: the full path's own refusal, which no earlier renewal of the request logged", what, lines)
-	}
-}
-
-// supersededRenewalLogLine is one line the registration route wrote of a renewal refused as
-// superseded (supersededRenewalLine), as a row reads it: raw is the line itself.
-type supersededRenewalLogLine struct {
-	raw         string
-	Level       string  `json:"level"`
-	Stated      *uint64 `json:"stated_holder_epoch"`
-	HolderEpoch *uint64 `json:"holder_epoch"`
-}
-
-func (l supersededRenewalLogLine) String() string { return l.raw }
-
-// supersededRenewalLines is each line rig's log holds of a renewal refused as superseded that
-// names sessionID, in the order the listener wrote them.
-func supersededRenewalLines(t *testing.T, rig *causeRig, sessionID string) []supersededRenewalLogLine {
-	t.Helper()
-	var lines []supersededRenewalLogLine
-	for entry := range strings.Lines(rig.harness.logs.String()) {
-		if !strings.Contains(entry, supersededRenewalLine) || !strings.Contains(entry, sessionID) {
-			continue
-		}
-		line := supersededRenewalLogLine{raw: strings.TrimSpace(entry)}
-		if err := json.Unmarshal([]byte(entry), &line); err != nil {
-			t.Fatalf("decode the listener's line %s: %v", entry, err)
-		}
-		lines = append(lines, line)
-	}
-	return lines
-}
-
-// An unchanged heartbeat refused as superseded whose admission fence then fails stays refused on
-// the full path that follows in the same request, which answers the refusal the unchanged path
-// made: the request judged the epoch once, against the claim as it found it. The session's
-// process holds the role's claim at E, and the heartbeat, whose only change is its holder_epochs,
-// states E-1 for it; the fence's leader read of the session's known-session record fails. The
-// answer refuses the role superseded, the leader holds the claim it held before, and the listener
-// writes one line of the refusal, the unchanged path's at Debug, carrying the stated epoch and the
-// epoch of the claim that refused it.
-func TestAnUnchangedHeartbeatRefusedAsSupersededWhoseFenceFailsStaysRefused(t *testing.T) {
-	t.Parallel()
-	const role = "epoch-refused-once"
-	url := testnats.URL(t)
-	reads := &knownLeaderReads{}
-	c := newCauseCaseOn(t, url, causeRigConfig{knownOptions: []session.KnownSessionsOption{session.WithKnownSessionBucketWrap(reads.wrap)}, debugLogs: true})
-	reads.open(t, url)
-	registry := c.a.harness.registry
-	s := newCauseSession(t, "epoch_refused_once", "notifications.team.refused-once")
-	s.body = s.body.with("client_instance_id", holdingProcess)
-	c.register(t, s, "the first registration", wantFullPath)
-	awaitPulled(t, c.a.consumers, []string{s.id})
-	claim, err := json.Marshal(map[string]string{"session_id": s.id, "role": role, "client_instance_id": holdingProcess})
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.a.postOK(t, "/v1/roles/set", string(claim))
-	c.fullThenUnchanged(t, s, "the session's claim of "+role)
-	before := epochLeaderClaim(t, registry, role)
-	if before.HolderSessionID != s.id || before.ClientInstanceID != holdingProcess || before.HolderEpoch() <= 1 {
-		t.Fatalf("UNKNOWN: the leader holds %+v for %s, not a claim of %s's process %s at an epoch above 1, so the row tests nothing", before, role, s.id, holdingProcess)
-	}
-	stated := before.HolderEpoch() - 1
-	// The heartbeat's first leader read of its known-session record is its admission's, and its
-	// second the fence's, after its entry write and its renewal.
-	var fenced atomic.Bool
-	reads.arm(s.id, func(_ context.Context, n int) error {
-		if n != 2 {
-			return nil
-		}
-		fenced.Store(true)
-		return errors.New("the fence's leader read failed")
-	}, nil)
-	fullBefore, unchangedBefore := c.a.registrations(t)
-	linesBefore := len(supersededRenewalLines(t, c.a, s.id))
-	what := fmt.Sprintf("the heartbeat stating epoch %d for %s, whose fence fails", stated, role)
-
-	answer := c.registerBody(t, s, s.body.with("holder_epochs", map[string]uint64{role: stated}), what, wantFullPath)
-
-	reads.disarm()
-	fullAfter, unchangedAfter := c.a.registrations(t)
-	if !fenced.Load() || unchangedAfter-unchangedBefore != 1 || fullAfter-fullBefore != 1 {
-		t.Fatalf("UNKNOWN: %s failed its fence %t and moved envoy_listener_registrations_total unchanged by %d and full by %d, not an unchanged path whose fence failed and the full path after it, so the row tests nothing",
-			what, fenced.Load(), unchangedAfter-unchangedBefore, fullAfter-fullBefore)
-	}
-	superseded := []listenerwire.RoleEffectRefusal{{Role: role, Reason: supersededReason}}
-	if refusals := heartbeatRefusals(t, what, answer); !slices.Equal(refusals, superseded) {
-		t.Errorf("%s answered role_refusals %+v, want %+v: the unchanged path refused %s, and the full path answers that refusal again", what, refusals, superseded, role)
-	}
-	if after := epochLeaderClaim(t, registry, role); !reflect.DeepEqual(after, before) {
-		t.Errorf("after %s the leader holds %+v for %s, want %+v: a refused renewal writes nothing on either path", what, after, role, before)
-	}
-	if lines := supersededRenewalLines(t, c.a, s.id)[linesBefore:]; len(lines) != 1 || lines[0].Level != "DEBUG" ||
-		lines[0].Stated == nil || *lines[0].Stated != stated || lines[0].HolderEpoch == nil || *lines[0].HolderEpoch != before.HolderEpoch() {
-		t.Errorf("%s wrote the lines %q, want one at DEBUG, the unchanged path's, carrying stated_holder_epoch %d and holder_epoch %d: the full path answers that path's refusal again and does not log it twice",
-			what, lines, stated, before.HolderEpoch())
 	}
 }

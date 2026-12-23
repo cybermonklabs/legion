@@ -152,9 +152,9 @@ func TestAWriteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 		claim(t, holder, roleClaimInstance, role)
 		race := raceRoles(t, cluster, reg)
 
-		renewed, _, err := reg.renewRoleClaim(ctx, role, holder, roleClaimInstance, 0, roleEpochStatement{})
-		if err != nil || renewed {
-			t.Fatalf("renewRoleClaim = %t, %v; want the renewal dropped and no error", renewed, err)
+		landed, _, err := reg.renewRoleClaim(ctx, role, holder, roleClaimInstance, 0, roleEpochStatement{})
+		if err != nil || landed != 0 {
+			t.Fatalf("renewRoleClaim = %d, %v; want the renewal dropped, landing no epoch, and no error", landed, err)
 		}
 		if race.Lost() != 1 {
 			t.Fatalf("%d renewals lost the race, want 1", race.Lost())
@@ -187,7 +187,7 @@ func TestAWriteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 		read := storedRoleClaim(t, reg, role)
 		race := raceRoles(t, cluster, reg)
 
-		stands, err := reg.releaseReadRoleClaim(ctx, holder, role, read, RoleReleaseAuthority{ClientInstanceID: roleClaimInstance})
+		stands, err := reg.releaseReadRoleClaim(ctx, holder, role, read, RoleReleaseAuthority{ClientInstanceID: roleClaimInstance}, roleEpochStatement{})
 		if err != nil || stands {
 			t.Fatalf("releaseReadRoleClaim = %t, %v; want the claim freed and no error", stands, err)
 		}

@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -4745,10 +4744,11 @@ func (d *listenerDeps) registerPass(
 // answer waits for none of it.
 func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger) http.HandlerFunc {
 	// registrationAnswer renews the role claims and assembles the response on both paths, under
-	// the one statement the request's holder_epochs make (holderStatement): a stated epoch is
-	// weighed only where an answer could name the claim's holder, so no refusal tells the session
-	// an epoch it may not see. It answers the renewal too, whose judgement of those epochs the
-	// full path renews under where it follows the unchanged one (store.HolderStatement.JudgedBy).
+	// the one statement the request's holder_epochs make (statedEpochs, holderShown): a stated
+	// epoch is weighed only where an answer could name the claim's holder, so no refusal tells the
+	// session an epoch it may not see. It answers the renewal too, from which the full path weighs
+	// the stated epochs where it follows the unchanged one (store.HolderStatement.JudgedBy), and
+	// whose unjudged roles the route answers with the outage's 503 (store.RoleRenewal.Unjudged).
 	registrationAnswer := func(ctx context.Context, body listenerwire.SubscribeRequest, requested []string, hold *edgeTopicHold, released []string, registered registeredSession, stated store.HolderStatement, statedNames map[string]string) (listenerwire.SubscribeResponse, map[string]struct{}, store.RoleRenewal) {
 		item, plan, delivery := registered.row, registered.plan, registered.delivery
 		// A topic this registration did not store, and one it stored that no stream subject
@@ -4886,11 +4886,12 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// A superseded role is a former holder's effect, not a failure of this registration, so it
 		// is answered in role_refusals and the rest of the registration goes on.
 		//
-		// The renewal is held as a new claim is (edgeTopicHold.holdsRole): at the edge to the
+		// The renewal is held as a new claim is (edgeTopicHold.roleRule): at the edge to the
 		// token's projects, and on any other listener, for a broker token, to the private
-		// projects it names; a claim the hold refuses was released above, and one granted since
-		// is not renewed. A request neither rule holds renews every claim.
-		renewal, err := d.registry.RenewRoleClaims(ctx, body.SessionID, strings.TrimSpace(body.ClientInstanceID), registered.row, registered.registeredAt, hold.holdsRole, stated)
+		// projects it names, asked of each role where the renewal weighs its claim; a claim the
+		// hold refuses was released above, and one granted since is not renewed. A request
+		// neither rule holds renews every claim.
+		renewal, err := d.registry.RenewRoleClaims(ctx, body.SessionID, strings.TrimSpace(body.ClientInstanceID), registered.row, registered.registeredAt, hold.roleRule(), stated)
 		level := registrationLogLevel(registered.unchanged)
 		for _, dropped := range renewal.Dropped {
 			logger.LogEvent(level, "registry dropped a role claim renewal a claim landed under",
@@ -5023,7 +5024,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		}
 		topicRefusal, err := hold.refusal(ctx, body.Topics)
 		if err != nil {
-			hold.answerRepositoryOutage(ctx, w, d.registry, d.sessions, machineID, outageOfTopic, err)
+			hold.answerRepositoryOutage(ctx, w, d.registry, d.sessions, machineID, err)
 			return
 		}
 		if topicRefusal != nil {
@@ -5043,15 +5044,18 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			topicRefusal.write(w)
 			return
 		}
-		// One statement serves both paths, so the request's stated epochs are judged by the same
-		// rules whichever path renews, and once where both do (below). A stated epoch the private
-		// rule cannot judge for want of the list is the outage's 503 before anything of the session
-		// changes, as a topic that needs the list is (answerRepositoryOutage).
-		stated, statedNames, err := holderStatement(r, d, body.SessionID, body.HolderEpochs)
+		// One statement serves both paths: the epochs as the request stated them and the holder
+		// test they are weighed under. Whether the request may hold a stated role is the hold's
+		// rule's (edgeTopicHold.roleRule), asked where each path weighs the role's claim. A stated
+		// role the private rule cannot judge for want of the list at the start is the outage's 503
+		// before anything of the session changes, as a topic that needs the list is
+		// (answerRepositoryOutage).
+		epochs, statedNames, err := statedEpochs(body.HolderEpochs, hold.roleRule())
 		if err != nil {
-			hold.answerRepositoryOutage(ctx, w, d.registry, d.sessions, machineID, outageOfStatedEpoch, err)
+			hold.answerRepositoryOutage(ctx, w, d.registry, d.sessions, machineID, err)
 			return
 		}
+		stated := store.NewHolderStatement(epochs, holderShown(r, d, body.SessionID))
 		// A registration as another principal than the session's known-session record names is
 		// admitted only once that record names no principal, before anything of the session
 		// changes: its entry, its consumer, its relay, a role claim released or renewed. The
@@ -5165,7 +5169,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			// not name while the private projects cannot be read, is the hold's own 503, answered
 			// as the body's is.
 			if holdOutage(err) {
-				hold.answerRepositoryOutage(ctx, w, d.registry, d.sessions, machineID, outageOfTopic, err)
+				hold.answerRepositoryOutage(ctx, w, d.registry, d.sessions, machineID, err)
 				return
 			}
 			d.registry.RecordRenewalFailures(body.SessionID, err)
@@ -5203,6 +5207,12 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				d.afterRegistrationUnlock(body.SessionID)
 			}
 			answer, _, renewal := registrationAnswer(ctx, body, requested, hold, released, registered, stated, statedNames)
+			// A stated role the renewal could not weigh for want of the list is the outage's 503,
+			// as one the statement could not is at the start, in place of either path's 200.
+			if len(renewal.Unjudged) > 0 {
+				hold.answerRepositoryOutage(ctx, w, d.registry, d.sessions, machineID, unjudgedRoles(renewal.Unjudged))
+				return
+			}
 			fenceCtx, cancelFence := clock.WithShownTimeout(d.clk(), r.Context(), knownRecordWriteBound())
 			holds := d.known.LeaderHoldsAdmission(fenceCtx, body.SessionID, admission)
 			cancelFence()
@@ -5217,11 +5227,11 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			}
 			d.consumers.registrations.mark(body.SessionID)
 			// The full path renews the session's claims again, at the registration time its own
-			// entry write stamps, under this path's judgement of the stated epochs: a role this
-			// path refused stays refused, and a role it renewed passes, since its adoption may
-			// have raised the claim's epoch past the one stated. A role it neither renewed nor
-			// refused holds no judgement to keep, and the full path judges it against the claim
-			// it reads.
+			// entry write stamps, from where this path left each stated role: a role this path
+			// refused stays refused, and a role it renewed is weighed against the later of the
+			// stated epoch and the epoch its write left the claim at, so its own adoption refuses
+			// nothing while a claim granted since is refused as superseded
+			// (store.HolderStatement.JudgedBy).
 			stated = stated.JudgedBy(renewal)
 		}
 		// A registration whose admission cleared another principal was counted on the full path
@@ -5249,7 +5259,11 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		if d.afterRegistrationUnlock != nil {
 			d.afterRegistrationUnlock(body.SessionID)
 		}
-		answer, uncaptured, _ := registrationAnswer(ctx, body, requested, hold, released, registered, stated, statedNames)
+		answer, uncaptured, renewal := registrationAnswer(ctx, body, requested, hold, released, registered, stated, statedNames)
+		if len(renewal.Unjudged) > 0 {
+			hold.answerRepositoryOutage(ctx, w, d.registry, d.sessions, machineID, unjudgedRoles(renewal.Unjudged))
+			return
+		}
 		// The answer goes through answerRegistration, which writes the session's known-session
 		// record first, fenced on the admission above, and the registration's "listener subscribe"
 		// line just before its 200; its comment states the rule every answer of this route keeps,
@@ -5266,99 +5280,99 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 	}
 }
 
-// holderStatement is r's holder_epochs (stated) as the store weighs them (store.HolderStatement):
-// each epoch keyed by its role's claim key (store.RoleClaimKeyOf), the key the store reads that
-// role's claim under, beside the name the request gave each key, which its role_refusals name the
-// role by (roleEffectRefusals). The request names a role as POST /v1/roles/set takes it, in either
-// form; a key the request states in both forms is held to the lower of the two epochs, so a
-// request never passes on the form it happened to list last, and at an equal epoch it keeps the
-// lexically smaller name, so the name its role_refusals give does not hang on the map's order. A
-// role stated as 0, or as JSON null, which decodes as 0, states no epoch, since no holder epoch is
-// 0: it is left out before it is keyed, so it takes no part in that tie, and the role gets the
-// effect's own checks alone, as a role not named does.
+// statedEpochs is a request's holder_epochs (stated) as the store weighs them
+// (store.HolderEpochs): each epoch keyed by its role's claim key (store.RoleClaimKeyOf), the key
+// the store reads that role's claim under, beside the name the request gave each key, which its
+// role_refusals name the role by (roleEffectRefusals). The request names a role as POST
+// /v1/roles/set takes it, in either form; a key the request states in both forms is held to the
+// lower of the two epochs, so a request never passes on the form it happened to list last, and at
+// an equal epoch it keeps the lexically smaller name, so the name its role_refusals give does not
+// hang on the map's order. A role stated as 0, or as JSON null, which decodes as 0, states no
+// epoch, since no holder epoch is 0: it is left out before it is keyed, so it takes no part in
+// that tie, and the role gets the effect's own checks alone, as a role not named does.
 //
-// The store reads a stated role's claim from the role bucket stream's leader whoever holds it, and
-// answers superseded over a claim with a later epoch and nothing over a free role, so a stated
-// epoch is weighed only where an answer could name the claim's holder, and no refusal tells a
-// session an epoch it may not see. At an edge listener (heldProjects) a role whose name, in either
-// form, names a claim that works for no project of r's token (roleNameOfProjects,
-// edgeRoleRefusal's rule) is left out the same way, and on any other listener, for a broker token,
-// so is a role of a private project the token does not name (privateHold.refuses). While that
-// listener holds no list of the private projects it may act on, a role of a project the token does
-// not name is errPrivateProjectsUnknown, which the route answers with the outage's 503 for the
-// whole request: the listener cannot tell whether the stated effect is stale, so it neither
-// refuses it as superseded nor makes it as an effect that states no epoch.
-//
-// The statement's holder test shows sessionID's own claims and each holder an answer of the claim
-// route may name it (holderNamed); a decision either rule could not make counts as a holder it
-// hides, failing closed as roleSend.shownHolder does, so the effect over that other session's
-// claim writes nothing and fails nothing, as with no statement. Its read is bounded on its own
-// (roleHolderReadTimeout, as roleSend.shownHolder bounds its read), and one that does not end
-// within that bound is such a decision, so a holder read that stalls costs the request one bound
-// and no more. It answers once for each holder in a request, the first answer standing for the
-// rest: a release and its hand-back mark each weigh the claim, and two bounded reads would outrun
-// the request's budget. For a request neither rule holds the test is nil: every holder is shown.
-func holderStatement(r *http.Request, d *listenerDeps, sessionID string, stated map[string]uint64) (store.HolderStatement, map[string]string, error) {
-	projects, edge := heldProjects(r)
-	hold := d.privateProjects.holdOf(r)
+// Every other stated role is kept as stated, one the request may not hold included: whether it
+// may is rule's to say (requestRoleRule), which the store asks where it weighs the role's claim,
+// from the read the renewal or release then acts on, and which weighs a role it refuses with no
+// stated epoch, so the answer never tells whether such a role is claimed, or at which epoch. rule
+// is asked of each stated role here too, for its error alone: a stated role whose rule cannot be
+// read when the request starts is errPrivateProjectsUnknown, wrapped with the role, which the
+// route answers with the outage's 503 before anything of the session changes, since the listener
+// cannot tell whether the stated effect is stale, so it neither refuses it as superseded nor makes
+// it as an effect that states no epoch.
+func statedEpochs(stated map[string]uint64, rule store.RoleRule) (store.HolderEpochs, map[string]string, error) {
 	var epochs store.HolderEpochs
 	var names map[string]string
 	for name, epoch := range stated {
 		if epoch == 0 {
 			continue
 		}
-		role := strings.TrimSpace(name)
-		if edge {
-			if _, ofProjects := roleNameOfProjects(role, projects); !ofProjects {
-				continue
-			}
-		}
-		claim, _ := contracts.RoleClaimOf(role)
-		refused, err := hold.refuses(claim.Project)
-		if err != nil {
-			return store.HolderStatement{}, nil, err
-		}
-		if refused {
-			continue
-		}
 		if epochs == nil {
 			epochs = make(store.HolderEpochs, len(stated))
 			names = make(map[string]string, len(stated))
 		}
-		key := store.RoleClaimKeyOf(role)
+		key := store.RoleClaimKeyOf(strings.TrimSpace(name))
 		if held, twice := epochs[key]; twice && (held < epoch || (held == epoch && names[key] <= name)) {
 			continue
 		}
 		epochs[key], names[key] = epoch, name
 	}
-	var shown store.HolderShown
-	if edge || hold != nil {
-		var mu sync.Mutex
-		var answered map[string]bool
-		shown = func(ctx context.Context, holder string) bool {
-			if holder == sessionID {
-				return true
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			if named, asked := answered[holder]; asked {
-				return named
-			}
-			readCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, sendRequestBound(roleHolderReadTimeout))
-			defer cancel()
-			named, err := holderNamed(readCtx, r, d, holder)
-			if answered == nil {
-				answered = make(map[string]bool, 1)
-			}
-			answered[holder] = err == nil && named
-			return answered[holder]
+	if rule == nil {
+		return epochs, names, nil
+	}
+	for key := range epochs {
+		if _, err := rule(key); err != nil {
+			return nil, nil, fmt.Errorf("weigh the holder epoch stated for role %s: %w", names[key], err)
 		}
 	}
-	return store.NewHolderStatement(epochs, shown), names, nil
+	return epochs, names, nil
+}
+
+// holderShown is the holder test a request's stated epochs are weighed under (store.HolderShown):
+// sessionID's own claims, and each holder an answer of the claim route may name to r (holderNamed),
+// at an edge listener and, for a broker token, on any other listener; nil, which shows every
+// holder, for a request neither rule holds. A decision either rule could not make counts as a
+// holder it hides, failing closed as roleSend.shownHolder does, so the effect over that other
+// session's claim writes nothing and fails nothing, as with no statement. Its read is bounded on
+// its own (roleHolderReadTimeout, as roleSend.shownHolder bounds its read), and one that does not
+// end within that bound is such a decision, so a holder read that stalls costs the request one
+// bound and no more. It answers once for each holder in a request, the first answer standing for
+// the rest: a release and its hand-back mark each weigh the claim, and two bounded reads would
+// outrun the request's budget. The store asks it on the request's own goroutine, one claim at a
+// time, so its answers need no lock.
+func holderShown(r *http.Request, d *listenerDeps, sessionID string) store.HolderShown {
+	if _, edge := heldProjects(r); !edge && d.privateProjects.holdOf(r) == nil {
+		return nil
+	}
+	var answered map[string]bool
+	return func(ctx context.Context, holder string) bool {
+		if holder == sessionID {
+			return true
+		}
+		if named, asked := answered[holder]; asked {
+			return named
+		}
+		readCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, sendRequestBound(roleHolderReadTimeout))
+		defer cancel()
+		named, err := holderNamed(readCtx, r, d, holder)
+		if answered == nil {
+			answered = make(map[string]bool, 1)
+		}
+		answered[holder] = err == nil && named
+		return answered[holder]
+	}
+}
+
+// unjudgedRoles is the outage a registration is answered with whose renewal could not weigh the
+// roles of unjudged (store.RoleRenewal.Unjudged), each a role it stated an epoch for: only the
+// private rule's read of the list can fail where a renewal asks it (requestRoleRule), so the cause
+// is errPrivateProjectsUnknown, which answerRepositoryOutage logs with those roles.
+func unjudgedRoles(unjudged []string) error {
+	return fmt.Errorf("weigh the holder epochs stated for roles %s: %w", strings.Join(unjudged, ", "), errPrivateProjectsUnknown)
 }
 
 // roleEffectRefusals is the role_refusals of an answer whose effects the store refused on the
-// roles of superseded (claim keys), each named as the request named it (holderStatement), and
+// roles of superseded (claim keys), each named as the request named it (statedEpochs), and
 // none where it refused none, so the answer then leaves the key out.
 func roleEffectRefusals(superseded []string, names map[string]string) []listenerwire.RoleEffectRefusal {
 	if len(superseded) == 0 {
@@ -5612,16 +5626,26 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 		// a session id names no process, and a second process that resumed this one's id hands
 		// back a role it does not hold. This route never forces a release; DELETE
 		// /v1/interests/<session_id> is the one that does. This route holds its topics to no
-		// project, so the statement holds its stated epochs here: a stated epoch is weighed only
-		// where an answer could name the claim's holder (holderStatement), so no refusal tells the
-		// session an epoch it may not see; one the private rule cannot judge for want of the list
-		// is the outage's 503, with nothing removed or released.
-		stated, statedNames, err := holderStatement(r, d, body.SessionID, body.HolderEpochs)
+		// project; its stated epochs are weighed only where an answer could name the claim's
+		// holder (holderShown), so no refusal tells the session an epoch it may not see, and the
+		// request's rule over the roles it may hold (requestRoleRule) is asked of each stated role
+		// where the release weighs its claim. A stated role the private rule cannot judge for want
+		// of the list is the outage's 503: at the start with nothing removed or released
+		// (statedEpochs), and at its claim's release with that claim neither freed nor marked and
+		// no topic removed (store.RoleReleaseAuthority.Rule).
+		projects, edge := heldProjects(r)
+		rule := requestRoleRule(projects, edge, d.privateProjects.holdOf(r))
+		epochs, statedNames, err := statedEpochs(body.HolderEpochs, rule)
 		if err != nil {
 			writePrivateHoldError(w, err)
 			return
 		}
-		removal, err := d.registry.Remove(ctx, body.SessionID, body.Topics, store.RoleReleaseAuthority{ClientInstanceID: body.ClientInstanceID, Stated: stated}, sentSeries(d.checkCounters.RecordWrites, "term", "unsubscribe"))
+		release := store.RoleReleaseAuthority{ClientInstanceID: body.ClientInstanceID, Stated: store.NewHolderStatement(epochs, holderShown(r, d, body.SessionID)), Rule: rule}
+		removal, err := d.registry.Remove(ctx, body.SessionID, body.Topics, release, sentSeries(d.checkCounters.RecordWrites, "term", "unsubscribe"))
+		if errors.Is(err, errPrivateProjectsUnknown) {
+			writePrivateHoldError(w, err)
+			return
+		}
 		if err != nil {
 			writeStoreError(ctx, w, err, listenerwire.FaultStatus)
 			return

@@ -5,13 +5,19 @@ body: |-
   /v1/interests/unsubscribe` answer a request that states an epoch for a role of a project its
   broker token does not name with `503 private_projects_unknown` and `Retry-After: 1`, where they
   used to drop the epoch and renew or release the claim unfenced: the unsubscribe removes and
-  releases nothing, and the registration renews the session's entry alone and no role claim. A stated
-  epoch asks whether the request may see the claim's holder before it is compared with the claim's
+  releases nothing, and the registration renews the session's entry alone and no role claim.
+  Where the list becomes unreadable while the request runs, a stated role that needs it is
+  neither renewed nor released, and the request gets the same 503; whether the private rule
+  hides a stated role is decided from the read the renewal or release acts on. A stated epoch
+  asks whether the request may see the claim's holder before it is compared with the claim's
   epoch, once for each holder in a request and within its own bound, so a lower and a higher
-  stated epoch cost the same read and get the same answer when the session bucket's leader stalls.
-  A registration whose unchanged path renewed and whose admission fence then failed judges each
-  stated epoch once, so its own adoption of a claim is never refused as superseded. The log line
-  of a renewal refused as superseded names the refusing claim's `holder_epoch` again.
+  stated epoch cost the same read and get the same answer when the session bucket's leader
+  stalls. A registration whose unchanged path renewed and whose admission fence then failed
+  weighs a role that path renewed against the later of the stated epoch and the epoch that
+  renewal landed at, so its own adoption of the claim passes and a grant made after it is
+  refused as superseded; a role that path refused is answered again with nothing written, and
+  its refusal is logged once. The log line of a renewal refused as superseded names the refusing
+  claim's `holder_epoch` again.
 
   A delete marker that carries a holder epoch answers a lost NATS connection at the loss instead
   of waiting out its send bound. The listener's envelope reader refuses a `holder_epoch` below 1,
@@ -22,8 +28,10 @@ body: |-
   message's `holder_epoch`. An edge listener's relay socket passes a notice only when it is byte
   for byte the notice its own build makes, so while the relay and the edge socket run builds on
   either side of this change, in either direction or in a rollback, the edge answers each such
-  notice `nak` and the relay sends it again while the session's later messages go on: a delay,
-  not a loss, which ends once both run one build. The notice of a message with no
+  notice `nak` and the relay sends it again: a delay, not a loss, which ends once both run one
+  build. The session's later messages go on beside such notices until the edge holds 16 of the
+  session's frames unanswered, its limit in flight; its next message then waits until one of
+  them clears. The notice of a message with no
   `holder_epoch` is the same in both builds.
 time: 2026-12-23T09:14:02Z
 custom:

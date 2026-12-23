@@ -964,16 +964,33 @@ type HolderEpochs map[string]uint64
 // write nothing and fail nothing. Nil shows every holder.
 type HolderShown func(ctx context.Context, holderSessionID string) bool
 
+// RoleRule is a caller's rule over the roles a request may hold, keyed by the role's claim key
+// (RoleClaimKeyOf), and asked once for each role where that role's claim is weighed, so each answer
+// is read when the effect it decides acts: holds false is a role the request may not hold, and an
+// error is a rule that could not be read then, which decides nothing. A nil rule holds every role.
+type RoleRule func(roleKey string) (holds bool, err error)
+
+// refuses reports whether rule refuses the role keyed roleKey. A rule that could not be read
+// refuses nothing, so an outage of it frees no claim.
+func (rule RoleRule) refuses(roleKey string) bool {
+	if rule == nil {
+		return false
+	}
+	holds, err := rule(roleKey)
+	return err == nil && !holds
+}
+
 // HolderStatement is a request's stated holder epochs together with the holder test they are
-// weighed under, one value so that no route can state the epochs and leave the test behind. The
-// zero value states nothing.
+// weighed under, one value so that no route can state the epochs and leave the test behind. It
+// holds the epochs as the caller stated them and no rule over which roles the request may hold,
+// which is asked where each claim is weighed (RoleRule). The zero value states nothing.
 type HolderStatement struct {
 	epochs HolderEpochs
 	shown  HolderShown
-	// passed holds each role a renewal earlier in the same request renewed (JudgedBy), and
-	// refused, for each role that renewal refused as superseded, the epoch of the claim that
-	// refused it.
-	passed  map[string]struct{}
+	// floors and refused are what a renewal earlier in the same request left (JudgedBy): floors,
+	// for each role it renewed that epochs names, the holder epoch of the claim its write left;
+	// refused, for each role it refused as superseded, the epoch of the claim that refused it.
+	floors  map[string]uint64
 	refused map[string]uint64
 }
 
@@ -983,30 +1000,39 @@ func NewHolderStatement(epochs HolderEpochs, shown HolderShown) HolderStatement 
 	return HolderStatement{epochs: epochs, shown: shown}
 }
 
-// Epoch is the holder epoch s states for the role keyed roleKey, 0 for none.
+// Epoch is the holder epoch s states for the role keyed roleKey, as its caller stated it, 0 for
+// none.
 func (s HolderStatement) Epoch(roleKey string) uint64 {
 	return s.epochs[roleKey]
 }
 
-// JudgedBy is s as the request's next renewal reads it once renewal, a renewal under s
-// (Registry.RenewRoleClaims), has judged the epochs s states. A request judges each stated epoch
-// once, against the claim as it found it, so that its own write never refuses it: an adoption
-// raises the claim's epoch past the one the request stated. Under the statement JudgedBy answers,
-// each role renewal refused is refused again with the epoch renewal answered for it, and its claim
-// is neither read nor written; each role renewal renewed is read from the role bucket stream's
-// leader and no claim refuses it. Every other role s states an epoch for - one whose renewal
-// failed or was dropped, and one outside renewal's set - holds no judgement the request can keep,
-// so the next renewal judges it against the claim it reads, as under s.
+// JudgedBy is s as the request's next renewal weighs it once renewal, a renewal under s
+// (Registry.RenewRoleClaims), has weighed the epochs s states. Each role renewal refused is refused
+// again with the epoch renewal answered for it, and its claim is neither read nor written. Each
+// role renewal renewed that s names an epoch for is weighed against the later of the stated epoch
+// and the epoch of the claim renewal's write left: an adoption raises the claim's epoch past the
+// one stated, so the request's own write refuses nothing it stated, while a claim granted after
+// that write carries a later epoch still and is refused as superseded. Every other role s names -
+// one whose renewal failed or was dropped, and one outside renewal's set - is weighed against the
+// stated epoch, as under s.
 func (s HolderStatement) JudgedBy(renewal RoleRenewal) HolderStatement {
-	passed := make(map[string]struct{}, len(renewal.Renewed))
-	for _, role := range renewal.Renewed {
-		passed[role] = struct{}{}
+	judged := HolderStatement{epochs: s.epochs, shown: s.shown}
+	for role, landed := range renewal.landed {
+		if s.epochs[role] == 0 {
+			continue
+		}
+		if judged.floors == nil {
+			judged.floors = make(map[string]uint64, len(renewal.landed))
+		}
+		judged.floors[role] = landed
 	}
-	refused := make(map[string]uint64, len(renewal.Superseded))
-	for _, superseded := range renewal.Superseded {
-		refused[superseded.Role] = superseded.HolderEpoch
+	if len(renewal.Superseded) > 0 {
+		judged.refused = make(map[string]uint64, len(renewal.Superseded))
+		for _, superseded := range renewal.Superseded {
+			judged.refused[superseded.Role] = superseded.HolderEpoch
+		}
 	}
-	return HolderStatement{epochs: s.epochs, shown: s.shown, passed: passed, refused: refused}
+	return judged
 }
 
 // Refused reports whether the renewal s was judged by (JudgedBy) refused the role keyed roleKey
@@ -1016,40 +1042,37 @@ func (s HolderStatement) Refused(roleKey string) bool {
 	return refused
 }
 
-// of is the statement s makes for the role keyed roleKey: the zero statement where s names none
-// for it or maps it to 0, which states no epoch since a holder epoch is never 0.
+// of is the statement s makes for the role keyed roleKey: the epoch it states, or the epoch a
+// renewal earlier in the request left the claim at where that is later (JudgedBy), and the zero
+// statement where s names none for the role or maps it to 0, which states no epoch since a holder
+// epoch is never 0.
 func (s HolderStatement) of(roleKey string) roleEpochStatement {
-	epoch := s.epochs[roleKey]
-	_, passed := s.passed[roleKey]
-	return roleEpochStatement{epoch: epoch, named: epoch != 0, judged: passed, shown: s.shown}
+	epoch := max(s.epochs[roleKey], s.floors[roleKey])
+	return roleEpochStatement{epoch: epoch, named: epoch != 0, shown: s.shown}
 }
 
-// roleEpochStatement is the holder epoch one effect states for the one role it acts on
-// (HolderStatement.of). named is whether it states one at all: an effect that states none decides
-// on a direct read of the claim and is never refused as superseded. judged is an epoch an earlier
-// renewal of the request weighed and renewed the claim under (HolderStatement.JudgedBy), which
-// still reads the claim from the leader and is refused by none. shown travels with the epoch
-// because a stated epoch is weighed only where an answer could name the claim's holder, so no
-// refusal tells a session an epoch it may not see.
+// roleEpochStatement is the holder epoch one effect weighs the claim of the one role it acts on
+// against (HolderStatement.of). named is whether it states one at all: an effect that states none
+// decides on a direct read of the claim and is never refused as superseded. shown travels with
+// the epoch because a stated epoch is weighed only where an answer could name the claim's holder,
+// so no refusal tells a session an epoch it may not see.
 type roleEpochStatement struct {
-	epoch  uint64
-	named  bool
-	judged bool
-	shown  HolderShown
+	epoch uint64
+	named bool
+	shown HolderShown
 }
 
 // supersededBy reports whether claim carries a later holder epoch than the one this statement
-// states, which makes the effect a former holder's. A stated epoch equal to the claim's or above
-// it, one stated over a claim that carries none (RoleClaim.HolderEpoch 0, granted by the build
-// before the holder epoch), one under which an earlier renewal of the request renewed the claim,
-// and no statement at all are not superseded, and get the effect's own checks. Neither is a claim
-// whose holder the statement's shown does not show: it gets the effect's own checks too, as with
-// no statement, so the answer says nothing of its epoch. shown is asked of every claim that names
-// a holder before the epochs are compared, so a stated epoch below the claim's and one above it
-// cost the same test, and a holder test whose read stalls costs neither of them more than the
-// other.
+// weighs it against, which makes the effect a former holder's. An epoch equal to the claim's or
+// above it, one stated over a claim that carries none (RoleClaim.HolderEpoch 0, granted by the
+// build before the holder epoch), and no statement at all are not superseded, and get the
+// effect's own checks. Neither is a claim whose holder the statement's shown does not show: it
+// gets the effect's own checks too, as with no statement, so the answer says nothing of its epoch.
+// shown is asked of every claim that names a holder before the epochs are compared, so a stated
+// epoch below the claim's and one above it cost the same test, and a holder test whose read
+// stalls costs neither of them more than the other.
 func (s roleEpochStatement) supersededBy(ctx context.Context, claim RoleClaim) bool {
-	if !s.named || s.judged || claim.HolderSessionID == "" {
+	if !s.named || claim.HolderSessionID == "" {
 		return false
 	}
 	if s.shown != nil && !s.shown(ctx, claim.HolderSessionID) {

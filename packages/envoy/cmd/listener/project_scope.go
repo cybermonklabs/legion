@@ -38,7 +38,7 @@ package main
 //     roleHeldElsewhere); a read of a holder's session that does not answer names no holder either
 //     (edgeScope.unresolved). A registration first releases the session's claims of other
 //     projects' roles, refused 503 when a release fails (edgeTopicHold.releaseRefusedRoles), renews
-//     its token's projects' roles alone (edgeTopicHold.holdsRole), and a claimant is handed the
+//     its token's projects' roles alone (edgeTopicHold.roleRule), and a claimant is handed the
 //     kept messages of those alone (edgeScope.roles).
 //   - Sends: the target session's token lists one of the token's projects, else the send is
 //     answered as to a missing session (edgeScope.hidesConfirmed).
@@ -51,7 +51,7 @@ package main
 //     bus-unavailable 503, whose text names no session (edgeScope.confirmUnanswered), except
 //     where a role effect's stated holder_epochs asks it, which counts such a holder, and one not
 //     answered within roleHolderReadTimeout, as hidden and gives the effect its own checks
-//     (holderStatement); the interest list and another session's interests are 403, and the
+//     (holderShown); the interest list and another session's interests are 403, and the
 //     Legion agent registry is not written here.
 //   - The start: refused beside every other credential, beside Dispatch's principal, beside
 //     webhooks, and without the broker-token settings (validateEdgeMode).
@@ -556,19 +556,32 @@ func writeEdgeReleaseRefusal(ctx context.Context, w http.ResponseWriter, err err
 	writeJSONError(w, http.StatusServiceUnavailable, fmt.Sprintf("%s: %s", edgeReleaseFailedPrefix, err))
 }
 
-// holdsRole reports whether the hold's session may hold role, named by its claim's key: at the
-// edge a role of one of the token's projects (roleOfProjects), on any other listener a role of no
-// private project the token does not name (privateHold.holdsRole), and every role for a nil hold,
-// the registration of a request neither rule holds. It is the one rule the release
-// (releaseRefusedRoles) and the renewal (store.Registry.RenewRoleClaims) of a registration read.
-func (h *edgeTopicHold) holdsRole(role string) bool {
-	if h != nil && h.private != nil {
-		return h.private.holdsRole(role)
+// requestRoleRule is the rule over the roles a request may hold (store.RoleRule), which the store
+// asks once for each role where it weighs that role's claim: at an edge listener (edge, projects
+// the token's) a role of one of projects (roleOfProjects), on any other listener a role private,
+// the request's private hold, does not refuse (privateHold.holds), and nil for a request neither
+// rule holds, which holds every role.
+func requestRoleRule(projects []string, edge bool, private *privateHold) store.RoleRule {
+	switch {
+	case edge:
+		return func(role string) (bool, error) { return roleOfProjects(role, projects), nil }
+	case private != nil:
+		return private.holds
 	}
-	return h == nil || roleOfProjects(role, h.projects)
+	return nil
 }
 
-// releaseRefusedRoles releases every claim the hold's session holds of a role holdsRole refuses
+// roleRule is the rule over the roles the hold's session may hold (requestRoleRule), which its
+// registration's statement, its release of refused roles and its renewal each ask: nil for a nil
+// hold, the registration of a request neither rule holds.
+func (h *edgeTopicHold) roleRule() store.RoleRule {
+	if h == nil {
+		return nil
+	}
+	return h.rule
+}
+
+// releaseRefusedRoles releases every claim the hold's session holds of a role roleRule refuses
 // (store.Registry.ReleaseRefusedRoleClaims, which weighs the role lanes of the session's stored row
 // as this listener's copy of it holds them and the roles the role claim copy names, and reads the
 // role bucket while that copy cannot be served), and answers the roles it released. Its error is
@@ -584,7 +597,7 @@ func (h *edgeTopicHold) releaseRefusedRoles(ctx context.Context, registry *store
 			return nil, nil
 		}
 	}
-	release, err := registry.ReleaseRefusedRoleClaims(ctx, h.sessionID, h.holdsRole)
+	release, err := registry.ReleaseRefusedRoleClaims(ctx, h.sessionID, h.rule)
 	released := release.Released
 	h.scanCause = release.ScanCause
 	line := "edge listener released a role claim of a project the session's token does not list"
@@ -632,6 +645,8 @@ type edgeTopicHold struct {
 	logger       *logging.Logger
 	clock        clock.Clock
 	budgetEnds   time.Time
+	// rule is the request's rule over the roles its session may hold (requestRoleRule).
+	rule store.RoleRule
 	// answered is the repositories the registration's fresh read named, once read is set.
 	answered []string
 	read     bool
@@ -652,13 +667,15 @@ type edgeTopicHold struct {
 func newEdgeTopicHold(r *http.Request, repositories *edgeRepositories, private *privateProjects, sessionID string, logger *logging.Logger, clk clock.Clock, budgetEnds time.Time) *edgeTopicHold {
 	projects, held := heldProjects(r)
 	if held {
-		return &edgeTopicHold{sessionID: sessionID, projects: projects, repositories: repositories, logger: logger, clock: clk, budgetEnds: budgetEnds}
+		return &edgeTopicHold{sessionID: sessionID, projects: projects, repositories: repositories, logger: logger, clock: clk, budgetEnds: budgetEnds,
+			rule: requestRoleRule(projects, true, nil)}
 	}
 	hold := private.holdOf(r)
 	if hold == nil {
 		return nil
 	}
-	return &edgeTopicHold{sessionID: sessionID, projects: hold.named, private: hold, logger: logger, clock: clk, budgetEnds: budgetEnds}
+	return &edgeTopicHold{sessionID: sessionID, projects: hold.named, private: hold, logger: logger, clock: clk, budgetEnds: budgetEnds,
+		rule: requestRoleRule(nil, false, hold)}
 }
 
 // edgeTopicRule is the edge's rule for one topic of sessionID's under projects, so far as it
@@ -824,41 +841,27 @@ func (h *edgeTopicHold) holdPlan(ctx context.Context, plan store.InterestPlan) (
 	return plan, refused, nil
 }
 
-// holdOutageCause is what of a registration needed the read whose outage refused it, which the
-// private rule's line names (answerRepositoryOutage).
-type holdOutageCause int
-
-const (
-	// outageOfTopic is a topic the registration names or its stored row holds (refusal,
-	// holdPlan).
-	outageOfTopic holdOutageCause = iota
-	// outageOfStatedEpoch is a holder epoch the registration states for a role of a project its
-	// token does not name (holderStatement).
-	outageOfStatedEpoch
-)
-
 // answerRepositoryOutage answers a registration the hold refused because a read it needs, err,
 // gave no whole answer: the edge's repository read (refusal or holdPlan, errRepositoriesUnknown),
 // or, off the edge, the private projects while the listener has no list it may act on
-// (errPrivateProjectsUnknown), which a topic or a stated holder epoch needed (cause). Such a
-// registration renews no role claim, which is recorded as every registration that renewed nothing
-// is (store.Registry.RecordRenewalFailures), and renews the session's entry alone
-// (renewThroughOutage), so the session outlives the outage. The edge's answer
-// is the 503 repositories_unknown: it names no topic, since the edge cannot say which of the GitHub
-// topics to refuse, and its text is the listener's own, since the broker's answer, which err may
-// quote, goes to the log alone. Where the broker's 503 named a wait (serverwait.WaitIn), the answer
-// carries it as Retry-After, rounded up to whole seconds, so the client registers again no sooner
-// than the broker asked; otherwise it carries none. The private rule's answer is the 503
-// private_projects_unknown, with Retry-After: 1 (privateProjectsUnknownRefusal).
-func (h *edgeTopicHold) answerRepositoryOutage(ctx context.Context, w http.ResponseWriter, registry *store.Registry, sessions *session.SessionRegistry, machineID string, cause holdOutageCause, err error) {
-	switch {
-	case h.private != nil && cause == outageOfStatedEpoch:
-		h.logger.Warn("listener could not read which projects are private, and the registration states a holder epoch for a role that needs it; the registration is refused 503",
+// (errPrivateProjectsUnknown), which err wraps with what needed them - a topic, a role the
+// registration states a holder epoch for (statedEpochs), or such a role its renewal weighed once
+// the list had become unreadable (store.RoleRenewal.Unjudged) - and which the line logs. The
+// registration's role claims are recorded as failed renewals, as every registration that renewed
+// nothing is (store.Registry.RecordRenewalFailures), since a claim that needed the read is not
+// renewed, and the session's entry is renewed (renewThroughOutage), so the session outlives the
+// outage. The edge's answer is the 503 repositories_unknown: it names no topic, since the edge
+// cannot say which of the GitHub topics to refuse, and its text is the listener's own, since the
+// broker's answer, which err may quote, goes to the log alone. Where the broker's 503 named a wait
+// (serverwait.WaitIn), the answer carries it as Retry-After, rounded up to whole seconds, so the
+// client registers again no sooner than the broker asked; otherwise it carries none. The private
+// rule's answer is the 503 private_projects_unknown, with Retry-After: 1
+// (privateProjectsUnknownRefusal).
+func (h *edgeTopicHold) answerRepositoryOutage(ctx context.Context, w http.ResponseWriter, registry *store.Registry, sessions *session.SessionRegistry, machineID string, err error) {
+	if h.private != nil {
+		h.logger.Warn("listener could not read which projects are private, which the registration needs; the registration is refused 503",
 			slog.String("session_id", h.sessionID), slog.Any("projects", h.projects), slog.String("error", err.Error()))
-	case h.private != nil:
-		h.logger.Warn("listener could not read which projects are private, and the registration follows a topic that needs it; the registration is refused 503",
-			slog.String("session_id", h.sessionID), slog.Any("projects", h.projects), slog.String("error", err.Error()))
-	default:
+	} else {
 		h.logger.Warn("edge listener could not read the repositories of the session's projects; the registration is refused 503",
 			slog.String("session_id", h.sessionID), slog.Any("projects", h.projects), slog.String("error", err.Error()))
 	}

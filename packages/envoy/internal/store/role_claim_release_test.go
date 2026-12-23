@@ -459,7 +459,7 @@ func TestARefusedRoleReleaseLeavesAGrantMadeSinceItsReadToTheNextRelease(t *test
 		role   = "legion-infra-infra-9-reviewer"
 		holder = "ses_refused_release_under_a_grant"
 	)
-	refusesEvery := func(string) bool { return false }
+	refusesEvery := func(string) (bool, error) { return false, nil }
 	for _, path := range []claimReleasePath{
 		{name: "the role claim copy names the role", viewed: true},
 		{name: "the scan while the copy cannot be served"},

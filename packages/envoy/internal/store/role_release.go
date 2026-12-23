@@ -48,13 +48,17 @@ type RoleReleaseAuthority struct {
 	// process of that session keeps it.
 	Force bool
 	// Stated is what the release's request states of the roles it acts on (HolderStatement),
-	// which only POST /v1/interests/unsubscribe states. A role it states an epoch for is read
-	// from the role bucket stream's leader for every decision of its release, and its claim is
-	// neither freed nor marked where that claim carries a later epoch and names a holder the
-	// statement's holder test shows: the release is a former holder's, refused as superseded
-	// (errRoleEffectSuperseded), and the role's lane topic stays. Any other role gets the
-	// release's own checks alone.
+	// which only POST /v1/interests/unsubscribe states. A role it states an epoch for, and Rule
+	// holds, is read from the role bucket stream's leader for every decision of its release, and
+	// its claim is neither freed nor marked where that claim carries a later epoch and names a
+	// holder the statement's holder test shows: the release is a former holder's, refused as
+	// superseded (errRoleEffectSuperseded), and the role's lane topic stays. Any other role gets
+	// the release's own checks alone.
 	Stated HolderStatement
+	// Rule is the caller's rule over the roles the request may hold (RoleRule), nil for one that
+	// holds every role, asked once for each role Stated names an epoch for, where the release
+	// weighs that role's claim (statementOf).
+	Rule RoleRule
 	// handsBack is this release's statement that it is its caller's own hand-back of the roles
 	// whose lane topics it names, so a claim it may not free is marked handed back rather than
 	// left as it stands (RoleClaim.HandedBack, Registry.markRoleClaimHandedBack). It is
@@ -93,6 +97,26 @@ func (a RoleReleaseAuthority) frees(claim RoleClaim, sessionID string) bool {
 		return false
 	}
 	return a.Force || claim.HeldByProcess(a.ClientInstanceID)
+}
+
+// statementOf is the statement this release weighs role's claim under, decided once, from one ask
+// of Rule: a role Stated names an epoch for is weighed as stated where Rule holds it, and with no
+// statement where Rule refuses it, as a role the request may not learn the claim of. Where Rule
+// could not be read the release cannot tell which of the two applies, so the role is neither freed
+// nor marked, and the error wraps Rule's. A role Stated names no epoch for asks nothing.
+func (a RoleReleaseAuthority) statementOf(role string) (roleEpochStatement, error) {
+	stated := a.Stated.of(role)
+	if !stated.named || a.Rule == nil {
+		return stated, nil
+	}
+	holds, err := a.Rule(role)
+	switch {
+	case err != nil:
+		return roleEpochStatement{}, fmt.Errorf("weigh the holder epoch stated for role %s: %w", role, err)
+	case !holds:
+		return roleEpochStatement{}, nil
+	}
+	return stated, nil
 }
 
 // releaseRoleClaims releases the claim of each role topic in topics, the topics a caller of
@@ -151,14 +175,20 @@ func (r *Registry) releaseRoleClaims(ctx context.Context, sessionID string, topi
 // (RoleReleaseAuthority.handsBack, releaseReadRoleClaim), which is the one thing it leaves on a
 // claim it may not free.
 //
-// It answers whether the claim stands as sessionID's, which releaseReadRoleClaim decides.
+// It answers whether the claim stands as sessionID's, which releaseReadRoleClaim decides. The
+// statement the release weighs the claim under is decided here, once (statementOf), and a rule
+// that could not decide it fails the release of this role before its claim is read.
 //
 // A claim stored under a key NATS refuses (bus.ErrRefused: too long, or outside its key
 // alphabet) has a holder nothing can tell, so it is left to the role reaper, which deletes it,
 // or skips one no KV call can delete. Nothing can say whose that claim is either, so it stands
 // for no topic, and the one the caller named is removed from the record like any other.
 func (r *Registry) releaseRoleClaim(ctx context.Context, sessionID, role string, release RoleReleaseAuthority) (bool, error) {
-	claim, err := release.Stated.of(role).readClaim(ctx, r, role)
+	stated, err := release.statementOf(role)
+	if err != nil {
+		return false, err
+	}
+	claim, err := stated.readClaim(ctx, r, role)
 	if errors.Is(err, bus.ErrRefused) {
 		r.logger().Warn("role registry left a stored claim it cannot read to the role reaper", slog.Int("key_bytes", len(role)), slog.String("error", err.Error()))
 		return false, nil
@@ -166,7 +196,7 @@ func (r *Registry) releaseRoleClaim(ctx context.Context, sessionID, role string,
 	if err != nil {
 		return false, err
 	}
-	return r.releaseReadRoleClaim(ctx, sessionID, role, claim, release)
+	return r.releaseReadRoleClaim(ctx, sessionID, role, claim, release, stated)
 }
 
 // roleClaimReleaseAttempts is how many conditional writes one release of one claim sends before
@@ -245,12 +275,12 @@ const roleClaimReleaseAttempts = 3
 // that could not free it must not report that it did. A read of the claim that did not answer
 // fails it the same way, since the release cannot tell which record it met.
 //
-// A release that states an epoch for role (RoleReleaseAuthority.Stated) re-reads the claim
-// from the role bucket stream's leader, and over a record that carries a later epoch it neither
-// deletes nor marks: it answers errRoleEffectSuperseded, with the claim standing as this
-// session's, so its lane topic stays (writeRoleClaim, roleClaimWriteSuperseded).
-func (r *Registry) releaseReadRoleClaim(ctx context.Context, sessionID, role string, read RoleClaim, release RoleReleaseAuthority) (bool, error) {
-	stated := release.Stated.of(role)
+// A release whose statement for role (stated, which its caller decided from
+// RoleReleaseAuthority.Stated and .Rule, statementOf) names an epoch re-reads the claim from the
+// role bucket stream's leader, and over a record that carries a later epoch it neither deletes nor
+// marks: it answers errRoleEffectSuperseded, with the claim standing as this session's, so its lane
+// topic stays (writeRoleClaim, roleClaimWriteSuperseded).
+func (r *Registry) releaseReadRoleClaim(ctx context.Context, sessionID, role string, read RoleClaim, release RoleReleaseAuthority, stated roleEpochStatement) (bool, error) {
 	outcome, stood, err := r.writeRoleClaim(ctx, read, roleClaimWrite{
 		role:     role,
 		attempts: roleClaimReleaseAttempts,
@@ -614,15 +644,20 @@ func (r *Registry) releaseAllRoleClaimsByScan(ctx context.Context, sessionID str
 			undecodable.met(role, scanned.Err)
 			continue
 		}
-		// A role the release states an epoch for is decided on the leader's record and not on
-		// the scan's copy, which can still hold a delete marker or a former holder's claim
-		// (releaseRoleClaim reads it so); every other role on the record the scan delivered.
-		var err error
-		if release.Stated.of(role).named {
-			_, err = r.releaseRoleClaim(ctx, sessionID, role, release)
-		} else {
-			_, err = r.releaseReadRoleClaim(ctx, sessionID, role, scanned.Claim, release)
+		// A role weighed under a stated epoch is decided on the leader's record and not on the
+		// scan's copy, which can still hold a delete marker or a former holder's claim; every
+		// other role on the record the scan delivered.
+		stated, err := release.statementOf(role)
+		if err != nil {
+			return nil, err
 		}
+		claim := scanned.Claim
+		if stated.named {
+			if claim, err = r.RoleClaimFromLeader(ctx, role); err != nil {
+				return nil, err
+			}
+		}
+		_, err = r.releaseReadRoleClaim(ctx, sessionID, role, claim, release, stated)
 		if errors.Is(err, errRoleEffectSuperseded) {
 			superseded = append(superseded, role)
 		} else if err != nil {

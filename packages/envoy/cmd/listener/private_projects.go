@@ -543,14 +543,14 @@ func (h *privateHold) shownAgents(agents []legionagents.Agent) ([]legionagents.A
 	return shown, nil
 }
 
-// holdsRole reports whether the hold's session may keep the claim keyed key: a role of no project,
-// of a project the token names or of a public project. A claim is kept while the list cannot be
-// read, so an outage releases no session's role; a new claim of an unnamed project is refused
-// meanwhile (roleRefusal).
-func (h *privateHold) holdsRole(key string) bool {
+// holds is the hold's rule over the claim keyed key (store.RoleRule): a role of no project, of a
+// project the token names or of a public project is held, and one of a private project the token
+// does not name is not. Without a list the listener may act on, a role of a project the token
+// does not name is errPrivateProjectsUnknown, which each caller wraps with what needed the list.
+func (h *privateHold) holds(key string) (bool, error) {
 	project, _ := contracts.ParseRoleClaimKey(key)
 	refused, err := h.refuses(project)
-	return err != nil || !refused
+	return !refused, err
 }
 
 // roleRefusal is the hold's rule for a claim or a read of role, named in either form, or nil: the
@@ -621,7 +621,7 @@ func (h *privateHold) topicRefused(sessionID, topic string) (bool, error) {
 
 // refusedTopics is the topics among topics the hold refuses (topicRefused), each once, in their
 // order, with the reason a refusal naming them carries. A list it may not act on, where a topic
-// needs one, is errPrivateProjectsUnknown, and no topic is judged.
+// needs one, is errPrivateProjectsUnknown wrapped with that topic, and no topic is judged.
 func (h *privateHold) refusedTopics(sessionID string, topics []string) ([]string, string, error) {
 	var refused []string
 	for _, topic := range topics {
@@ -630,7 +630,7 @@ func (h *privateHold) refusedTopics(sessionID string, topics []string) ([]string
 		}
 		out, err := h.topicRefused(sessionID, topic)
 		if err != nil {
-			return nil, "", err
+			return nil, "", fmt.Errorf("judge topic %s: %w", topic, err)
 		}
 		if out {
 			refused = append(refused, topic)
