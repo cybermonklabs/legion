@@ -29,13 +29,16 @@ func TestFlowLegacyMergeIsUnknown(t *testing.T) {
 			mergedRow bool
 			own       bool
 			heldTask  bool
+			ownOpen   bool
 		}{
-			{21, "acme/a", true, true, true, false},
-			{22, "acme/b", false, false, false, false},
-			{23, "acme/linked", true, true, false, false},
-			{24, "acme/row-only", false, true, true, false},
-			{25, "acme/snapshot-only", true, false, false, false},
-			{26, "acme/held-task", false, true, true, true},
+			{21, "acme/a", true, true, true, false, false},
+			{22, "acme/b", false, false, false, false, false},
+			{23, "acme/linked", true, true, false, false, false},
+			{24, "acme/row-only", false, true, true, false, false},
+			{25, "acme/snapshot-only", true, false, false, false, false},
+			{26, "acme/held-task", false, true, true, true, false},
+			{27, "acme/linked-with-own", true, true, false, false, true},
+			{28, "acme/link-not-taken", false, true, false, false, false},
 		} {
 			issue := runningRoot(fmt.Sprintf("FLOW-%d", row.number), phase.Done)
 			issue.Repo, issue.GitHubRepo = row.repo, row.repo
@@ -74,10 +77,17 @@ func TestFlowLegacyMergeIsUnknown(t *testing.T) {
 				State: record.PullRequestMerged, MergedAsOwn: row.own, MergedAt: r.githubAt}); err != nil {
 				return err
 			}
+			if row.ownOpen {
+				if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.Key, Repo: row.repo,
+					Number: 100 + row.number, Branch: claim.IssueBranch(issue.Key), Base: "main", HeadSHA: "own-head",
+					State: record.PullRequestOpen}); err != nil {
+					return err
+				}
+			}
 		}
 		return nil
 	})
-	want := []string{"acme/a", "acme/row-only", "acme/snapshot-only"}
+	want := []string{"acme/a", "acme/linked", "acme/row-only", "acme/snapshot-only"}
 	r.fact("first-boot", intake.DaemonBooted{Boot: 1})
 	r.wantLegacyRepositories(first, want...)
 	r.now = first.Add(10 * time.Hour)

@@ -127,6 +127,51 @@ func TestFlowUndatedObservationSurvivesGenerationClear(t *testing.T) {
 	r.rejectReplayedMerge(time.Time{})
 }
 
+func TestFlowClearedUnmergedPullRequestCanLaterDeliver(t *testing.T) {
+	t.Parallel()
+	r := newFlowDelivery(t, phase.Implementing)
+	r.fact("closed-without-merge", intake.PullRequestClosed{Repo: r.issue.Repo, Number: r.number, HeadSHA: "head", UpdatedAt: r.githubAt})
+	r.fact("done", intake.DispatchIssue{Key: r.issue.Key, ResolvedRepo: r.issue.Repo, Seq: 2, Type: "issue.updated",
+		Status: "done", Title: r.issue.Title, Rank: r.issue.Rank, HandedOver: true})
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		if pr, err := r.records.PullRequestByNumber(ctx, tx, r.issue.Repo, r.number); err != nil || pr == nil || pr.State != record.PullRequestClosed {
+			return fmt.Errorf("before the clear: got %+v (%v), want a closed, unmerged pull request", pr, err)
+		}
+		if err := r.engine.ClearGeneration(ctx, tx, r.issue, r.now); err != nil {
+			return err
+		}
+		var cleared bool
+		err := tx.QueryRow(ctx, `select exists (select 1 from cleared_pull_requests where repo=$1 and number=$2)
+			and not exists (select 1 from pull_requests where repo=$1 and number=$2)`, r.issue.Repo, r.number).Scan(&cleared)
+		if err != nil || !cleared {
+			return fmt.Errorf("generation clear left only a tombstone: got %t (%v), want true", cleared, err)
+		}
+		return nil
+	})
+	r.fact("first-boot", intake.DaemonBooted{Boot: 1})
+	r.now = r.now.Add(time.Minute)
+	var reopened int64
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		issue := r.issue
+		issue.Generation++
+		issue.LingerUntil = nil
+		if _, err := seedIssueAt(ctx, tx, r.records, issue, phase.Implementing); err != nil {
+			return err
+		}
+		if err := r.records.ReplacePullRequestLinks(ctx, tx, issue.Key, []record.PullRequestLink{{Repo: issue.Repo, Number: r.number}}); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `insert into flow_runs (project, issue, began_at, began_by)
+			values ($1, $2, $3, 'admission') returning id`, issue.Project, issue.Key, r.now).Scan(&reopened)
+	})
+	r.now = r.now.Add(time.Minute)
+	r.fact("read-first-merge-with-no-github-time", intake.PullRequestLinkReadDone{Issue: r.issue.Key, Repo: r.issue.Repo, Number: r.number,
+		Branch: claim.IssueBranch(r.issue.Key), HeadRepo: r.issue.Repo, BaseRepo: r.issue.Repo, Base: "main",
+		HeadSHA: "new-head", MergeSHA: "new-merge", State: record.PullRequestMerged})
+	r.wantDelivery(reopened, r.now)
+	r.wantDelivery(r.run, time.Time{})
+}
+
 func (r *flowDeliveryRig) rejectReplayedMerge(first time.Time) {
 	t := r.t
 	t.Helper()
