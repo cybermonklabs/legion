@@ -457,6 +457,21 @@ private theorem tickDrainFrame (drain : NativeDrain.State) (before after : Timed
       obtain ⟨kind, id⟩ := addr
       cases kind <;> exact ⟨rfl, rfl⟩)
 
+private theorem quietTickNative (s : RuleRunner.State) (configured : s.native.limits = some {})
+    (pending : s.native.pendingRelease = none)
+    (idle : ∀ id, (world s).daemon.attempts id = none) :
+    (followingTick s).native = s.native := by
+  let f := (followingTick s).fleet
+  change s.native.captureFleet s.fleet .tick f = s.native
+  have meter : NativeTiming.meters s.fleet s.native.spent f.now = s.native.spent := by
+    funext id
+    have absent : s.fleet.fleet.engine.world.daemon.attempts id = none := idle id
+    simp [NativeTiming.meters, absent]
+  unfold RuleRunner.NativeState.captureFleet RuleRunner.NativeState.afterFleet
+  rw [configured, tickDrainFrame, RuleRunner.NativeState.captureReleasePendingTick,
+    RuleRunner.NativeState.captureReleaseDebtTick, pending]
+  simp [NativeDuties.State.captureFleet, NativeChoice.observesFleet, meter]
+
 private theorem staleClockEdge (v : Variant) (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) (recover : Bool) :
     RuleRunner.Step { mode := v } (opaqueStaleSettled fault merge n recover) .daemon (.fleet .tick)
       (opaqueStaleSettled fault merge (n + 1) recover) := by
@@ -470,14 +485,13 @@ private theorem staleClockEdge (v : Variant) (fault : Bool) (merge : OpaqueMerge
   have buffered : s.native.pendingInput = none := by cases recover <;> cases fault <;> rfl
   have gap : s.gap = none := by cases recover <;> cases fault <;> rfl
   have move := attachedTick (v := v) s hold configured buffered gap
-  let f := (followingTick s).fleet
-  have sameDrain := tickDrainFrame s.native.drain s.fleet f
+  have sameNative := quietTickNative s configured (by cases recover <;> cases fault <;> rfl)
+    (by cases recover <;> cases fault <;> intro _; rfl)
   have same : followingTick s = opaqueStaleSettled fault merge (n + 1) recover := by
-    change { s with fleet := f, native := s.native.captureFleet s.fleet .tick f } =
+    change { s with fleet := (followingTick s).fleet, native := (followingTick s).native } =
       opaqueStaleSettled fault merge (n + 1) recover
-    unfold RuleRunner.NativeState.captureFleet
-    rw [configured, sameDrain]
-    cases recover <;> cases fault <;> rfl
+    rw [sameNative]
+    rfl
   exact same ▸ move
 
 private theorem opaqueStaleInactiveReader (fault : Bool) (merge : OpaqueMerge.State) (n : Nat)
@@ -491,7 +505,7 @@ private theorem opaqueStaleInactiveReader (fault : Bool) (merge : OpaqueMerge.St
 private theorem opaqueStaleUnrecorded (fault : Bool) (merge : OpaqueMerge.State) (n : Nat)
     (req : RuleRunner.RequestRef) (recover : Bool) :
     ¬ RuleRunner.RequestRecorded (opaqueStaleSettled fault merge n recover) req := by
-  cases recover <;> cases fault <;> cases req <;> intro impossible <;> cases impossible
+  cases recover <;> cases fault <;> cases req <;> intro impossible <;> exact impossible rfl
 
 /-- The settled projections really advance the clock on both sides and
 provide neither an Envoy reply nor a delivery to an architect. -/
@@ -513,6 +527,7 @@ theorem opaqueStaleSettledClock (v : Variant) (fault : Bool) (merge : OpaqueMerg
 
 #print axioms opaqueStaleSettledClock
 
+set_option linter.unusedSimpArgs false in
 private theorem settledNativeNotDrained (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) (i : IssueId)
     (recover : Bool) :
     let s := opaqueStaleSettled fault merge n recover
@@ -521,17 +536,17 @@ private theorem settledNativeNotDrained (fault : Bool) (merge : OpaqueMerge.Stat
   dsimp only
   by_cases h : i = 0
   · subst i
-    cases recover <;> cases fault <;> exact ⟨by decide, fun _ _ no => by cases no⟩
+    cases recover <;> cases fault <;> exact ⟨fun h => by cases h, fun _ _ no => by cases no⟩
   · have control : (opaqueStaleSettled fault merge n recover).native.drain.control i = none := by
       cases recover <;> cases fault <;>
-        simp [opaqueStaleSettled, opaqueStaleState, reboot, crash, attach, finish, fenced, queued, cancel,
-          followingTick, RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterAttachedMode,
-          NativeDrain.State.switchAttachedGrants, NativeDrain.State.followAttached, NativeDrain.State.setControl,
-          NativeDrain.State.afterFleet, created, bootState, put, h]
+        simp [opaqueStaleSettled, opaqueStaleState, reboot, crash, attach, finish, fenced,
+          queued, cancel, commit, followingTick, RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterAttachedMode,
+          NativeDrain.State.switchAttachedGrants, NativeDrain.State.handoverGrants, NativeDrain.State.followAttached,
+          NativeDrain.mirrorsControl, NativeDrain.State.setControl, NativeDrain.State.afterFleet, created, bootState, put, h]
     unfold NativeDrain.State.ledger
     rw [control]
     generalize (NativeDrain.world (opaqueStaleSettled fault merge n recover).fleet).dispatch.issues i = lookup
-    cases lookup <;> exact ⟨by decide, fun _ _ no => by cases no⟩
+    cases lookup <;> exact ⟨fun h => by cases h, fun _ _ no => by cases no⟩
 
 private theorem settledNoChoice (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) (key : EscalationKey)
     (since : Nat) (recover : Bool) : ¬ (opaqueStaleSettled fault merge n recover).native.choice.candidate key since := by
@@ -539,8 +554,8 @@ private theorem settledNoChoice (fault : Bool) (merge : OpaqueMerge.State) (n : 
     rintro ⟨_, id, _, live⟩
     have impossible : (none : Option Attempt) = some ⟨key, .architect, .running⟩ := live
     cases impossible
-  have notCaptured : ¬ ((bootState merge).native.choice.capture (bootState merge).fleet (created merge).fleet)
-      .candidate key since := by
+  have notCaptured : ¬ NativeChoice.State.candidate
+      ((bootState merge).native.choice.capture (bootState merge).fleet (created merge).fleet) key since := by
     rintro (⟨impossible, _⟩ | ⟨nowReady, _⟩)
     · exact impossible
     · exact notReady nowReady
@@ -551,7 +566,7 @@ private theorem opaqueSettlementFacts (fault : Bool) (merge : OpaqueMerge.State)
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, fun key since => settledNoChoice fault merge n key since recover,
     fun i => (settledNativeNotDrained fault merge n i recover).1, ?_⟩
   · cases recover <;> cases fault <;> constructor <;> intros <;> first | rfl | contradiction
-  all_goals cases recover <;> cases fault <;> first | rfl | (intro _; rfl) | (intro _ _; rfl) | decide
+  all_goals cases recover <;> cases fault <;> first | rfl | (intro _; rfl) | (intro _ _; rfl) | (intro h; cases h)
 
 private def staleView (fault : Bool) (merge : OpaqueMerge.State) (recover : Bool) (n : Nat) :
     Contracts.FairContinuation.Cut :=
@@ -573,7 +588,7 @@ private theorem settledStaleTail (v : Variant) (fault : Bool) (merge : OpaqueMer
   · intro n ep
     cases recover <;> cases fault <;> intro active <;> cases active
 
-theorem opaqueStaleTailPolicy (v : Variant) (fault : Bool) (merge : OpaqueMerge.State) :
+def opaqueStaleTailPolicy (v : Variant) (fault : Bool) (merge : OpaqueMerge.State) :
     Contracts.FairContinuation.Policy { mode := v } Nat Unit :=
   Contracts.Proofs.R12b2.settledTickPolicy (settledStaleTail v fault merge)
 
@@ -627,7 +642,7 @@ private theorem opaqueFitted {rules : Rules} (r : Runner rules)
     rcases events n with ⟨_, label⟩ | label | ⟨_, label⟩ <;> rw [label] <;> intro h <;> cases h
   refine ⟨?_, fun n id h => (notIngress n (.ready id) h).elim,
     fun n stop h => (notIngress n (.stopFeed stop) h).elim, ?_⟩
-  · refine ⟨⟨?_, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
+  · refine ⟨⟨?_, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
       sampleScriptDelivers (fun _ _ _ _ => rfl), sampleScriptListed, sampleScriptOrdered, configured⟩
     · intro n entry found
       rw [noNative n] at found
@@ -772,7 +787,7 @@ theorem exactOpaqueStaleStart (merge : OpaqueMerge.State)
     simp only [List.mem_cons, List.not_mem_nil, or_false] at member
     rcases member with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> exact fun differs => differs rfl
   · exact ⟨fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl,
-      fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl⟩
+      fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ _ => rfl, fun _ _ _ _ _ => rfl⟩
   · intro n early
     have saved := states n (by omega)
     rcases n with _ | _ | _ | _ | _ | _ | n
@@ -783,11 +798,14 @@ theorem exactOpaqueStaleStart (merge : OpaqueMerge.State)
       rcases n with _ | _ | _ | _ | _ | n <;> first | rfl | omega
     exact ⟨(ownerA n).trans (ownerB n).symm, (eventA n).trans (sameLabel.trans (eventB n).symm),
       (senderA n).trans (senderB n).symm⟩
-  · rw [(states 5 (by decide)).1]
+  · dsimp only
+    rw [(states 5 (by decide)).1]
     exact ⟨rfl, rfl, rfl, Nat.lt_succ_self 0⟩
-  · rw [(states 5 (by decide)).2.1]
+  · dsimp only
+    rw [(states 5 (by decide)).2.1]
     exact ⟨rfl, rfl, rfl, Nat.lt_succ_self 0⟩
-  · rw [eventA]
+  · dsimp only
+    rw [eventA]
     intro h; cases h
   · refine ⟨triggerB, ?_⟩
     rw [(states 5 (by decide)).2.1, (states 6 (by decide)).2.1]
@@ -936,7 +954,7 @@ theorem exactOpaqueCrashDrain (merge : OpaqueMerge.State) : r12_26_crashSkipsDra
   have doneA : a.event 6 = .mode (.finishSwitch 1 .a1) := (before 6 (by decide)).1
   have doneB : b.event 5 = .mode (.finishSwitch 1 .a1) := (before 5 (by decide)).2.1
   have refused : ¬ ModeFence b (project b opaqueInput) :=
-    Engine.V7.Proofs.R12b2.unfinishedOpaqueDrainRefutesModeFence doneB
+    Engine.V7.Proofs.R12b2.unfinishedOpaqueDrainRefutesModeFence (effect := oldStart) doneB
       (by rw [(states 5 (by decide)).2.1]; rfl) (by decide)
       (by rw [(states 6 (by decide)).2.1]; rfl)
   have cert : CertifiedOriginal Temporal ModeFence := by
@@ -952,7 +970,7 @@ theorem exactOpaqueCrashDrain (merge : OpaqueMerge.State) : r12_26_crashSkipsDra
     simp only [List.mem_cons, List.not_mem_nil, or_false] at member
     rcases member with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> exact fun differs => differs rfl
   · exact ⟨fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl,
-      fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl⟩
+      fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ _ => rfl, fun _ _ _ _ _ => rfl⟩
   · intro n early
     have saved := states n (by omega)
     rcases n with _ | _ | _ | _ | _ | _ | n
@@ -962,16 +980,19 @@ theorem exactOpaqueCrashDrain (merge : OpaqueMerge.State) : r12_26_crashSkipsDra
     rcases n with _ | _ | _ | _ | _ | n
     all_goals first | exact ⟨saved.2.2.1.trans saved.2.2.2.1.symm, saved.1.trans saved.2.1.symm,
       saved.2.2.2.2.1.trans saved.2.2.2.2.2.symm⟩ | omega
-  · rw [(states 5 (by decide)).1]
+  · dsimp only
+    rw [(states 5 (by decide)).1]
     exact ⟨rfl, rfl, rfl, by decide, rfl, 3, 4, by decide, by decide, (before 3 (by decide)).1,
       (before 4 (by decide)).1⟩
-  · rw [(states 5 (by decide)).2.1]
+  · dsimp only
+    rw [(states 5 (by decide)).2.1]
     exact ⟨rfl, rfl, rfl, by decide, rfl, 3, 4, by decide, by decide, (before 3 (by decide)).2.1,
       (before 4 (by decide)).2.1⟩
   · refine ⟨6, by decide, 1, doneA, ?_⟩
     rw [(states 6 (by decide)).1]
     intro h; cases h
-  · rw [(states 5 (by decide)).2.1, (states 6 (by decide)).2.1]
+  · dsimp only
+    rw [(states 5 (by decide)).2.1, (states 6 (by decide)).2.1]
     exact ⟨doneB, rfl⟩
 
 #print axioms exactOpaqueCrashDrain
@@ -1177,6 +1198,129 @@ theorem indexedNativeCrashDrain (merge : OpaqueMerge.State) :
     rw [NativeDrain.State.handoverGrantsNoneHeld _ _ _ _ _ (noneHeld rfl)] <;> rfl
 
 #print axioms indexedNativeCrashDrain
+
+private def terminalSettledState (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
+  let s := nativeRefused fault merge
+  { s with fleet := { s.fleet with now := s.fleet.now + n } }
+
+private theorem terminalSettledTick (v : Variant) (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) :
+    RuleRunner.Step { mode := v } (terminalSettledState fault merge n) .daemon (.fleet .tick)
+      (terminalSettledState fault merge (n + 1)) := by
+  let s := terminalSettledState fault merge n
+  have kept : s.keepsMode s.fleet := by
+    intro i linked
+    have atZero : i = 0 := by cases fault <;> exact (Option.some.inj linked).symm
+    subst i
+    cases fault <;> exact ⟨_, rfl, rfl, rfl⟩
+  have configured : s.native.limits = some {} := by cases fault <;> rfl
+  have buffered : s.native.pendingInput = none := by cases fault <;> rfl
+  have gap : s.gap = none := by cases fault <;> rfl
+  have move := attachedTick (v := v) s kept configured buffered gap
+  have sameNative := quietTickNative s configured (by cases fault <;> rfl)
+    (by cases fault <;> intro _; rfl)
+  have same : followingTick s = terminalSettledState fault merge (n + 1) := by
+    change { s with fleet := (followingTick s).fleet, native := (followingTick s).native } =
+      terminalSettledState fault merge (n + 1)
+    rw [sameNative]
+    rfl
+  exact same ▸ move
+
+private theorem terminalSettledControl (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) (i : IssueId) :
+    let s := terminalSettledState fault merge n
+    let l := s.native.drain.ledger s.fleet i
+    l.process ≠ .crashed ∧ ∀ old target, l.phase ≠ .draining old target := by
+  let s := terminalSettledState fault merge n
+  let a := opaqueStaleSettled fault merge n true
+  have control : s.native.drain.control = a.native.drain.control := by cases fault <;> rfl
+  have issues : (NativeDrain.world s.fleet).dispatch.issues = (NativeDrain.world a.fleet).dispatch.issues := by
+    cases fault <;> rfl
+  have same : (s.native.drain.ledger s.fleet i).toControl = (a.native.drain.ledger a.fleet i).toControl := by
+    simp only [NativeDrain.State.ledger, control, issues]
+  have reference := settledNativeNotDrained fault merge n i true
+  have process := congrArg NativeDrain.Control.process same
+  have phase := congrArg NativeDrain.Control.phase same
+  change (s.native.drain.ledger s.fleet i).process ≠ .crashed ∧
+    ∀ old target, (s.native.drain.ledger s.fleet i).phase ≠ .draining old target
+  rw [show (s.native.drain.ledger s.fleet i).process = (a.native.drain.ledger a.fleet i).process from process,
+    show (s.native.drain.ledger s.fleet i).phase = (a.native.drain.ledger a.fleet i).phase from phase]
+  exact reference
+
+private theorem emptyChoiceCapture (choice : NativeChoice.State) (before after : TimedFleet.State)
+    (key : EscalationKey) (since : Nat) (notQueued : ¬ choice.candidate key since)
+    (noAttempt : ∀ id, (NativeChoice.world after).daemon.attempts id = none) :
+    ¬ (choice.capture before after).candidate key since := by
+  rintro (⟨old, _⟩ | ⟨ready, _⟩)
+  · exact notQueued old
+  · obtain ⟨_, id, _, running⟩ := ready
+    rw [noAttempt] at running
+    cases running
+
+private theorem terminalSettledChoice (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) (key : EscalationKey)
+    (since : Nat) : ¬ (terminalSettledState fault merge n).native.choice.candidate key since := by
+  have q0 := emptyChoiceCapture (bootState merge).native.choice (bootState merge).fleet (created merge).fleet
+    key since (fun h => h) (fun _ => rfl)
+  have q1 := emptyChoiceCapture (created merge).native.choice (created merge).fleet (nativeQueued merge).fleet
+    key since q0 (fun _ => rfl)
+  have q2 := emptyChoiceCapture (nativeAfterSwitch fault merge).native.choice (nativeAfterSwitch fault merge).fleet
+    (nativeRefused fault merge).fleet key since (by cases fault <;> exact q1) (by cases fault <;> intro _; rfl)
+  exact q2
+
+private theorem terminalSettledWork (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) :
+    Contracts.Proofs.R12b2.NoQueuedNativeWork (terminalSettledState fault merge n) := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, terminalSettledChoice fault merge n,
+    fun i => (terminalSettledControl fault merge n i).1, ?_⟩
+  · constructor
+    all_goals try (cases fault <;> intros <;> rfl)
+    intro id req stored
+    by_cases this : id = 6
+    · subst id
+      cases fault <;> intro missing <;> cases missing
+    · cases fault <;>
+        change put (fun _ => none) 6 (some nativeRequest) id = some req at stored <;>
+        rw [put, ite_eq_right this] at stored <;> cases stored
+  all_goals cases fault <;> first | rfl | (intro _; rfl) | (intro _ _; rfl) | decide
+
+private def terminalSettledView (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) : Cut :=
+  ⟨terminalSettledState fault merge n, senderReceived⟩
+
+private theorem terminalSettledTail (v : Variant) (fault : Bool) (merge : OpaqueMerge.State) :
+    Contracts.Proofs.R12b2.SettledCuts { mode := v } (terminalSettledView fault merge) := by
+  refine ⟨?_, fun n => Nat.lt_succ_self _, ?_, ?_, ?_, ?_, ?_⟩
+  · intro n
+    refine ⟨terminalSettledTick v fault merge n, rfl, ?_⟩
+    cases v <;> cases fault <;> exact Or.inr (Or.inl trivial)
+  · intro n p selects need
+    exact Contracts.Proofs.R12b2.noNeededNativeStep _ (terminalSettledWork fault merge n) need senderReceived
+  · intro n selects need
+    exact Contracts.Proofs.R12b2.noScopedHandlerOutsideDrain _
+      (fun i => (terminalSettledControl fault merge n i).2)
+      (by intro old target; cases fault <;> intro h <;> cases h) need
+  · intro n part action _
+    apply Contracts.Proofs.R12b2.noSenderAfterSettlingRequests
+    · intro req
+      by_cases hit : req = nativeRef
+      · subst req; rfl
+      · simp [senderReceived, senderArrived, senderOffered, put, hit]
+    · intro req recorded
+      by_cases hit : req = nativeRef
+      · subst req; intro h; cases h
+      · cases req
+        all_goals try (exact False.elim (recorded (by cases fault <;> rfl)))
+        case terminal id =>
+          have away : id ≠ 6 := fun eq => hit (congrArg RuleRunner.RequestRef.terminal eq)
+          have missing : (terminalSettledState fault merge n).fleet.fleet.finalRequests id = none := by
+            cases fault <;> change put (fun _ => none) 6 (some nativeRequest) id = none <;>
+              rw [put, ite_eq_right away]
+          exact (recorded missing).elim
+  · intro n
+    exact Contracts.Proofs.R12b2.noOfferingWithoutArchitect _
+      (by intro key id h; cases fault <;>
+          have impossible : (none : Option Attempt) = some ⟨key, .architect, .running⟩ := h.2 <;>
+          cases impossible) senderReceived
+  · intro n ep
+    cases fault <;> intro active <;> cases active
+
+#print axioms terminalSettledTail
 
 #print axioms bootedOpaqueStaleStart
 #print axioms bootedOpaqueCrashDrain

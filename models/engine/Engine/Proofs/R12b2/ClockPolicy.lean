@@ -68,6 +68,18 @@ theorem noSenderWithoutRequests {rules : Rules} (s : RuleRunner.State)
     expose_names
     cases offered
 
+theorem noSenderAfterSettlingRequests {rules : Rules} (s : RuleRunner.State) (sender : RuleRunner.SenderState)
+    (quiet : ∀ req, sender.offered req = none)
+    (settled : ∀ req, RuleRunner.RequestRecorded s req → sender.reply req ≠ none)
+    {part action} : ¬ SenderOffer rules ⟨s, sender⟩ part action := by
+  rintro ⟨_, move, _⟩
+  cases move <;> expose_names
+  all_goals first
+    | exact settled _ recorded fresh
+    | (rw [quiet] at offered; cases offered)
+
+#print axioms noSenderAfterSettlingRequests
+
 #print axioms noSenderWithoutRequests
 
 /-- A helper for concrete settled tails. These are exclusions over the full
