@@ -561,10 +561,13 @@ A wait's summary can change with the queue's length, places taken first, places 
 The window patches that summary while the head's conclusion and title stay the same.
 A change of the pull requests at a head can change both its places needed and its title.
 A new title with the same conclusion is patched too, on a confirmed run, as above.
-Within a pass, the window posts every repository's new runs before any patch: each installation's new runs as soon as its repositories are judged, in the one order below. It then posts every repository's patches: first those on the whole of each limit (a queue stay's patch, whatever the title of the run it keeps, and a merge group's patch); then the other patches, on the half, the run posted longest ago first across the repositories.
+Within a pass, the window posts every repository's new runs before any patch: each installation's new runs as soon as its repositories are judged, in the one order below.
+It then posts every repository's patches: first those on the whole of each limit (a queue stay's patch, whatever the title of the run it keeps, and a merge group's patch); then the other patches, on the half, the run posted longest ago first across the repositories.
 Each limit below has two shares:
-- **The half.** A patch that keeps its run's conclusion and changes only its title or summary, outside a live merge group, and not a queue stay's, reserves an attempt only while the installation's attempts of the last minute are fewer than 30 and of the last hour fewer than 240, half of each limit, however long it has waited.
-- **The whole.** New runs, conclusion changes, queue stays' patches and merge groups' writes use the whole of each limit, so the other half is theirs alone.
+
+- The half: a patch that keeps its run's conclusion and changes only its title or summary, outside a live merge group, and not a queue stay's, reserves an attempt only while the installation's attempts of the last minute are fewer than 30 and of the last hour fewer than 240, half of each limit, however long it has waited.
+
+- The whole: new runs, conclusion changes, queue stays' patches and merge groups' writes use the whole of each limit, so the other half is theirs alone.
 
 A patch the half refuses waits, as any refused post does, until an attempt frees; a repository's posting ends at that refusal, after every write of its pass on the whole of each limit.
 Under a backlog where new runs hold the half, a title or summary can stay stale until the installation's attempts of the hour fall under 240; then the stalest runs are patched first.
