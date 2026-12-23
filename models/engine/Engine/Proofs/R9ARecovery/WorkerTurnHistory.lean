@@ -23,7 +23,7 @@ private theorem coreKeepsTurns {s t : World} {p e} (move : Move s p e t) : TurnF
   exact insertTurnPreserves (by assumption) used saved
 
 private theorem engineKeepsTurns {s t : V7.State} {p e} (move : V7.Step s p e t) : TurnFrame s.world t.world := by
-  cases move <;> first | exact unchangedTurns | exact coreKeepsTurns (by assumption)
+  cases move <;> first | exact unchangedTurns | exact coreKeepsTurns (by assumption) | skip
   intro id turn used saved
   exact insertTurnPreserves (by assumption) used saved
 

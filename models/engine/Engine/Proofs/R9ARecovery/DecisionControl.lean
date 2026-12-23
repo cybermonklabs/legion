@@ -467,7 +467,7 @@ theorem authoredWorkDecisionCancelsWithoutWorkReply (merge : OpaqueMerge.State) 
   have cancel : RuleRunner.Step Original down .dispatch (.drain (.cancel 0 decisionAddress)) done :=
     .drain down rfl (.cancel _ _ 0 decisionAddress decisionStamp
       ⟨(by intro impossible; cases impossible), .a2, .a1, rfl⟩
-      ⟨⟨rfl, rfl, rfl, by decide⟩, rfl⟩ (by intro impossible; cases impossible)
+      ⟨⟨rfl, rfl, rfl, by decide⟩, rfl⟩ (by intro guarded; rcases guarded with bad | bad <;> cases bad)
       (by intro _ impossible; cases impossible)) (by intro _ impossible; cases impossible)
       (Or.inr (Or.inl rfl)) trivial
   refine ⟨signed, down, done, .next (reachesDebt merge 10 (by decide)) (authors merge 0),

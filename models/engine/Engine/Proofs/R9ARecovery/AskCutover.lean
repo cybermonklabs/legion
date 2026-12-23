@@ -100,7 +100,7 @@ theorem authoredAskCancelsAtSameRunFence (merge : OpaqueMerge.State) :
   have cancel : RuleRunner.Step Original down .dispatch (.drain (.cancel 0 address)) done :=
     .drain down rfl (.cancel _ _ 0 address stamp
       ⟨(by intro impossible; cases impossible), .a2, .a1, rfl⟩
-      ⟨⟨rfl, rfl, rfl, by decide⟩, rfl⟩ (by intro impossible; cases impossible)
+      ⟨⟨rfl, rfl, rfl, by decide⟩, rfl⟩ (by intro guarded; rcases guarded with bad | bad <;> cases bad)
       (by intro _ impossible; cases impossible)) (by intro _ impossible; cases impossible)
       (Or.inr (Or.inl rfl)) trivial
   refine ⟨s, authored, down, done, path 8 (by decide), authorAsk merge, fence, cancel,
@@ -162,7 +162,7 @@ theorem authoredAskCarriesAtSameRunFence (merge : OpaqueMerge.State) :
     .drain down rfl (.transfer _ _ 0 address stamp 8 { root with modeEpoch := 1 } 1
       ⟨(by intro impossible; cases impossible), .a2, .a1, rfl⟩
       ⟨⟨rfl, rfl, rfl, by decide⟩, rfl⟩ rfl (by decide) rfl rfl
-      (by intro _ impossible; cases impossible) (by intro impossible; cases impossible)
+      (by intro guarded; rcases guarded with bad | bad <;> cases bad) (by intro impossible; cases impossible)
       (by intro _ impossible; cases impossible)) (by intro _ impossible; cases impossible)
       (Or.inr (Or.inl rfl)) trivial
   refine ⟨s, signed, down, done, path 8 (by decide), authorAsk merge, fence, transfer,
@@ -191,12 +191,13 @@ private theorem completeOldEdge (s : RuleRunner.State) (addr : NativeDrain.Addr)
     (draining : NativeDrain.InDrain s.native.drain s.fleet 0)
     (openRow : NativeDrain.Open s.native.drain 0 addr effect)
     (receipt : (s.native.drain.rows 0).receipts addr = some 0)
-    (earlier : 0 < (s.native.drain.ledger s.fleet 0).epoch) :
+    (earlier : 0 < (s.native.drain.ledger s.fleet 0).epoch)
+    (settled : s.native.drain.mayCompleteStart s.fleet 0 effect 0) :
     RuleRunner.Step Original s .dispatch (.drain (.complete 0 addr)) (completeOld s addr) := by
   have route : s.keepsMode s.fleet := by intro _ attached; rw [unattached] at attached; cases attached
   simpa only [completeOld, untracked, Option.map_none, RuleRunner.Rules.afterNativeDutyDrain] using
     (RuleRunner.Step.drain (rules := Original) s rfl
-      (.complete _ _ 0 addr effect 0 draining openRow receipt earlier) route (Or.inr (Or.inl rfl)) trivial)
+      (.complete _ _ 0 addr effect 0 draining openRow receipt earlier settled) route (Or.inr (Or.inl rfl)) trivial)
 
 private noncomputable def transferredAsk (merge : OpaqueMerge.State) : RuleRunner.State :=
   carried (fenced (authored (R9.dutyDepartureState merge 8)))
@@ -260,12 +261,15 @@ theorem transferredAskInstallsExactSuccessor (merge : OpaqueMerge.State) :
   have a := completeOldEdge s grantAddr ⟨3, .admissionGrant 0, .a2, 0⟩ rfl rfl
       ⟨(by intro impossible; cases impossible), .a2, .a1, rfl⟩
       ⟨rfl, rfl, rfl, by decide⟩ rfl (show 0 < 1 by decide)
+      (by intro impossible; cases impossible)
   have b := completeOldEdge completeGrant startAddr ⟨3, .start, .a2, 0⟩ rfl rfl
       ⟨(by intro impossible; cases impossible), .a2, .a1, rfl⟩
       ⟨rfl, rfl, rfl, by decide⟩ rfl (show 0 < 1 by decide)
+      (by intro _; exact ⟨rfl, _, _, .running, rfl, rfl, rfl, rfl, by decide, rfl⟩)
   have c := completeOldEdge completeStart executionAddr ⟨3, .executionGrant, .a2, 0⟩ rfl rfl
       ⟨(by intro impossible; cases impossible), .a2, .a1, rfl⟩
       ⟨rfl, rfl, rfl, by decide⟩ rfl (show 0 < 1 by decide)
+      (by intro impossible; cases impossible)
   have ready : (covered.native.drain.ledger covered.fleet 0).covered := by
     intro addr effect found
     rcases oldAddresses merge addr effect found with rfl | rfl | rfl | rfl
