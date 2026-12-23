@@ -663,7 +663,21 @@ def LiveRelease {rules : Rules} (r : Runner rules) (n : Nat) (key : EscalationKe
     (fleet (r.state n)).release = .active episode ∧ (timed (r.state n)).releaseActor = some actor ∧
     (∀ k, m < k → k ≤ n → (fleet (r.state k)).release = .active episode)
 
-def WakeProgress {rules : Rules} (r : Runner rules) : Prop :=
+def WakePendingStart {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
+    (key : EscalationKey) (ask : Nat) : Prop :=
+  ∃ id ticket owed record, PendingStart (r.state n) id ticket ∧ ticket.key = key ∧
+    ticket.role = .architect ∧ (r.state n).native.duties.sources owed = some (.answer ask, key) ∧
+    (world (r.state n)).dispatch.obligations owed = some record ∧ record.key = key ∧
+    ∃ k ≥ n, PendingStart (r.state k) id ticket ∧ StartSettled r b k id ticket ∧
+      (Seen r k (.connected id) ∨ IssueReplaced r (k + 1) key ∨
+        ((world (r.state (k + 1))).dispatch.obligations owed = some record ∧
+          ((world (r.state (k + 1))).dispatch.decided owed ≠ none ∨
+            (DutyOpen (r.state (k + 1)) key (.work owed) ∧
+              (ArchitectOwed (r.state (k + 1)) key ∨
+                ∃ wait, CurrentWait (r.state (k + 1)) key wait ∧
+                  (world (r.state (k + 1))).dispatch.personAnswers wait = none)))))
+
+def WakeProgress {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   ∀ n key ask, CurrentWait (r.state n) key ask →
     (world (r.state n)).dispatch.personAnswers ask = some () →
     ∃ m ≥ n, IssueReplaced r m key ∨
@@ -674,10 +688,11 @@ def WakeProgress {rules : Rules} (r : Runner rules) : Prop :=
         (ArchitectOwed (r.state (m + 1)) key ∨
           (∃ attempt id, (world (r.state (m + 1))).currentArchitect key attempt ∧
             DutyOpen (r.state (m + 1)) key id) ∨
-          ∃ attempt owed since, (world (r.state (m + 1))).currentArchitect key attempt ∧
+          (∃ attempt owed since, (world (r.state (m + 1))).currentArchitect key attempt ∧
             (r.state m).native.duties.sources owed = some (.answer ask, key) ∧
             (world (r.state m)).dispatch.decided owed ≠ none ∧
-            (r.state (m + 1)).native.choice.candidate key since))
+            (r.state (m + 1)).native.choice.candidate key since) ∨
+          WakePendingStart r b (m + 1) key ask))
 
 def KeepPersonWait {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   ∀ n key ask, CurrentWait (r.state n) key ask →
@@ -701,6 +716,24 @@ def PendingGrant {rules : Rules} (r : Runner rules) (n : Nat) (key : EscalationK
     ∃ m ≥ n, Seen r m (.base (.admission (.reply res.id))) ∧
       (fleet (r.state m)).grants res.id = some res ∧ (fleet (r.state m)).grantReplies res.id = none ∧
       (fleet (r.state (m + 1))).grantReplies res.id = some ((fleet (r.state m)).admission.answer res).1
+
+def ChoiceSupersededAt {rules : Rules} (r : Runner rules) (n : Nat)
+    (key : EscalationKey) (since : Nat) : Prop :=
+  ¬ (r.state (n + 1)).native.choice.candidate key since ∧
+  (r.state (n + 1)).native.choice.superseded key since ∧
+  (IssueReplaced r (n + 1) key ∨ (∃ ask, CurrentWait (r.state (n + 1)) key ask) ∨
+    (∃ duty, DutyOpen (r.state (n + 1)) key duty) ∨
+    ∃ id req, (fleet (r.state (n + 1))).finalRequests id = some req ∧ req.key = key ∧
+      (fleet (r.state (n + 1))).finalReplies id = none)
+
+def PendingChoice {rules : Rules} (r : Runner rules) (n : Nat) (key : EscalationKey) : Prop :=
+  ∃ since, (r.state n).native.choice.candidate key since ∧
+    ∃ m ≥ n, (r.state m).native.choice.candidate key since ∧
+      ((∃ owed, r.event m = .openChoice key owed ∧
+        (world (r.state m)).dispatch.obligations owed = none ∧
+        (r.state (m + 1)).native.choice.opened key = some owed ∧
+        (world (r.state (m + 1))).dispatch.obligations owed =
+          some ⟨key, since, since + r.limits.choice key.issue⟩) ∨ ChoiceSupersededAt r m key since)
 
 def ExecutableDuty {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
     (key : EscalationKey) : Prop :=
@@ -738,8 +771,7 @@ def ExecutableDuty {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
   (∃ id, WorkerOwed s key id ∧ ∃ m ≥ n, IssueReplaced r m key ∨
     ∃ ticket, Seen r m (.worker key id) ∧ SubmittedStart r b m id ticket ∧
       ticket.key = key ∧ ticket.role = .worker) ∨
-  (∃ id after, RuleRunner.Step (r.policy n) s .dispatch (.openChoice key id) after ∧
-    RuleRunner.NativeUrgency.permits (r.policy n) s (.openChoice key id))
+  PendingChoice r n key
 
 def ParentDue (s : RuleRunner.State) (b : Boundary) (k : ParentDutyKey) : Prop :=
   k.current (world s) ∧ (fleet s).hasAdmittedSlot k.parent ∧
@@ -799,6 +831,22 @@ def PermittedSilentWait {rules : Rules} (r : Runner rules) (b : Boundary) (n : N
       ∀ m ≥ n, CurrentWait (r.state m) key ask → (world (r.state m)).dispatch.personAnswers ask = none →
         (world (r.state m)).daemon.nudged id = some t
 
+def ArchitectDepartedWithDebt {rules : Rules} (r : Runner rules) (b : Boundary) (n id : Nat)
+    (owed : OwedRecord) (attempt : SessionId) : Prop :=
+  (Seen r n (.base (.engine (.engine (.attemptEnded attempt)))) ∨
+    Seen r n (.base (.engine (.failedAttempt attempt)))) ∧
+  (world (r.state n)).currentArchitect owed.key attempt ∧
+  (world (r.state (n + 1))).daemon.attempts attempt = some ⟨owed.key, .architect, .ended⟩ ∧
+  (world (r.state n)).dispatch.obligations id = some owed ∧
+  (world (r.state (n + 1))).dispatch.obligations id = some owed ∧
+  (world (r.state n)).dispatch.decided id = none ∧ (world (r.state (n + 1))).dispatch.decided id = none ∧
+  (world (r.state (n + 1))).daemon.nudged id = (world (r.state n)).daemon.nudged id ∧
+  (ArchitectOwed (r.state (n + 1)) owed.key ∨ PermittedSilentWait r b (n + 1) owed.key id owed) ∧
+  ∃ m > n, IssueReplaced r m owed.key ∨ (world (r.state m)).dispatch.decided id ≠ none ∨
+    PermittedSilentWait r b m owed.key id owed ∨ LiveRelease r m owed.key ∨
+    ∃ next ticket, next ≠ attempt ∧ ticket.role = .architect ∧ ticket.key = owed.key ∧
+      SubmittedStart r b m next ticket
+
 def SilentReplacement {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   ∀ n key id d attempt, (world (r.state n)).dispatch.obligations id = some d → d.key = key →
     (world (r.state n)).dispatch.decided id = none →
@@ -806,9 +854,11 @@ def SilentReplacement {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :
     AlreadyRetained r b n id d ∨
     ∃ m ≥ n, (world (r.state (m + 1))).dispatch.decided id ≠ none ∨ IssueReplaced r m key ∨
       PermittedSilentWait r b m key id d ∨
+      ArchitectDepartedWithDebt r b m id d attempt ∨
       (∃ t, (world (r.state (m + 1))).daemon.nudged id = some t ∧ t ≤ (timed (r.state m)).now ∧
         ∃ k ≥ m, (world (r.state (k + 1))).dispatch.decided id ≠ none ∨ IssueReplaced r k key ∨
           RetainedOn r b k id d attempt ∨ PermittedSilentWait r b k key id d ∨
+          ArchitectDepartedWithDebt r b k id d attempt ∨
           (t + b.replaceLimit key.issue ≤ (timed (r.state k)).now ∧
             (world (r.state (k + 1))).daemon.attempts attempt = some ⟨key, .architect, .ended⟩ ∧
             (ArchitectOwed (r.state (k + 1)) key ∨
@@ -819,7 +869,7 @@ def r9B {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
     x.key key.issue = key → x.row.status ≠ .done → (∀ stop, x.stopped = some stop → stop.stopped ≠ key) →
     ExecutableDuty r b n key ∨ LiveRelease r n key ∨
       ∃ ask, CurrentWait (r.state n) key ask ∧ (world (r.state n)).dispatch.personAnswers ask = none) ∧
-  KeepPersonWait r b ∧ WakeProgress r ∧ ParentProgress r b ∧ SilentReplacement r b ∧ WorkerRetention r b
+  KeepPersonWait r b ∧ WakeProgress r b ∧ ParentProgress r b ∧ SilentReplacement r b ∧ WorkerRetention r b
 
 def FinalClose {rules : Rules} (r : Runner rules) (n : Nat) (key : EscalationKey) : Prop :=
   ∀ m ≥ n, ∀ id decision, (world (r.state m)).agents.decisions id ≠ some decision →
