@@ -83,9 +83,6 @@ func newIndexBuildRig(t *testing.T) indexBuildRig {
 	url := databaseURLOf(t, database)
 	base := migrateEnv(t, url)
 	base["DISPATCH_TEST_HOOKS"] = "1"
-	if nc := os.Getenv("IBK_NC"); nc != "" {
-		base["IBK_NC"] = nc
-	}
 	return indexBuildRig{database: database, url: url, base: base}
 }
 
