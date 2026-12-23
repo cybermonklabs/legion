@@ -91,8 +91,12 @@ func execWithLauncherScratch() error {
 	if err := os.Unsetenv("LEGION_TEST_LAUNCHER_SHORT_SCRATCH"); err != nil {
 		return err
 	}
-	if err := os.Setenv(launcherScratchRoot, mount); err != nil {
-		return err
+	// Both Go and child tools make their scratch here. The short spelling also keeps
+	// socket fixtures from falling back to the runner's /tmp.
+	for _, name := range []string{launcherScratchRoot, "TMPDIR", "GOTMPDIR"} {
+		if err := os.Setenv(name, mount); err != nil {
+			return err
+		}
 	}
 	return unix.Exec(stageSelf, os.Args, os.Environ())
 }
