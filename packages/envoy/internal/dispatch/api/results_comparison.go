@@ -171,7 +171,7 @@ type comparisonReader struct {
 	merges         map[[3]string]mergeAnswer
 	holdAnswers    map[[3]string]delivery.HoldAnswer
 	readThroughs   map[[3]string]struct{}
-	commits        map[[3]string]delivery.BranchAnswer
+	commits        map[[3]string]comparedBranchCommit
 	// branchFetches holds only unapplied pure fetches, never memoized branch answers. onBranch
 	// consumes one through delivery's full serial read before adding an answer to commits.
 	branchFetches map[[3]string]*delivery.BranchComparison
@@ -376,9 +376,17 @@ type defaultBranchAnswer struct {
 	read   delivery.RepositoryRead
 }
 
+type comparedBranchCommit struct {
+	answer delivery.BranchAnswer
+	stored delivery.StoredBranchObservation
+}
+
+type readOnlyCheckDiscoveryKey struct{}
+
 func newComparisonReader(ctx context.Context, s *server, at string) *comparisonReader {
 	reader := &comparisonReader{
-		server: s, readOnly: readOnlyCredential(ctx) != nil, at: at, repos: map[string]repositoryAnswer{},
+		server: s, readOnly: ctx.Value(readOnlyCheckDiscoveryKey{}) == true || readOnlyCredential(ctx) != nil,
+		at: at, repos: map[string]repositoryAnswer{},
 		defaults:     map[string]defaultBranchAnswer{},
 		bases:        map[comparisonKey]comparison{},
 		issueHeads:   map[string][]delivery.AttributedHead{},
@@ -390,7 +398,7 @@ func newComparisonReader(ctx context.Context, s *server, at string) *comparisonR
 		merges:       map[[3]string]mergeAnswer{},
 		holdAnswers:  map[[3]string]delivery.HoldAnswer{},
 		readThroughs: map[[3]string]struct{}{},
-		commits:      map[[3]string]delivery.BranchAnswer{},
+		commits:      map[[3]string]comparedBranchCommit{},
 		fills:        &mergeTimeFills{},
 		askedPulls:   map[[2]string]bool{},
 		spellings:    map[string]string{},
@@ -1799,17 +1807,17 @@ func (c *comparisonReader) defaultBranchIn(ctx context.Context, repo string) (st
 // keeps none of it, so a writer's read after it still asks and writes the row.
 func (c *comparisonReader) onBranch(ctx context.Context, repo, branch, sha string) delivery.BranchAnswer {
 	memo := [3]string{repo, branch, sha}
-	if answer, memoized := c.commits[memo]; memoized {
-		return answer
+	if compared, memoized := c.commits[memo]; memoized {
+		return compared.answer
 	}
 	var carry *delivery.BranchCarry
 	if c.readOnly {
 		carry = &c.carried
 	}
-	answer := c.server.branches.ApplyCommitOnBranch(
+	answer, stored := c.server.branches.ObserveCommitOnBranch(
 		ctx, c.server.deps.Store.Pool, c.server.deps.resultsGitHub(), c.answers,
 		carry, repo, branch, sha, c.server.resultsNow(), c.branchFetches[memo])
 	delete(c.branchFetches, memo)
-	c.commits[memo] = answer
+	c.commits[memo] = comparedBranchCommit{answer: answer, stored: stored}
 	return answer
 }
