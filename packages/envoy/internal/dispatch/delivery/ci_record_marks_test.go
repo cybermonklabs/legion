@@ -524,6 +524,18 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 		r.openBucket()
 		r.startWatchOnly(r.pool, r.url)
 		r.awaitAttaches(1)
+		// The load's stand-in: another transaction holds #79's head row while the watch applies a barrier's put.
+		hold, err := r.pool.Begin(r.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := hold.Exec(r.ctx, `select 1 from pull_request_heads where number = $1 for update`, sentinelPull); err != nil {
+			t.Fatal(err)
+		}
+		r.barrier()
+		if err := hold.Rollback(r.ctx); err != nil {
+			t.Fatal(err)
+		}
 		r.row("the write that makes the record ready", true, func() {
 			r.record(watchedPull, watchH1, "job-a", 901, "completed", "success")
 		})
