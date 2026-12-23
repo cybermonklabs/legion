@@ -1,13 +1,3 @@
-/** The stubbed layer in WebKit and Firefox: `stub-webkit`, `stub-webkit-iphone` and
- *  `stub-firefox` (e2e/playwright.config.ts) each run the rows their real-stack twin's `grep`
- *  selects, an `@engine-only` row runs in a twin and in no Chromium project, a run of the twins
- *  alone is a stubbed run, and each twin records and replays its own rows.
- *
- *  The listing names two specs: `e2e/stub-engines.stub.e2e.ts`, whose three rows are all
- *  `@engine-only`, and `e2e/nav.stub.e2e.ts`, whose rows carry neither `@webkit` nor `@firefox`
- *  and one of whose phone rows is in the WebKit-iPhone list. `stub` and `stub-phone` run every
- *  row of those but the `@engine-only` ones, so a project that took every stub row, or none,
- *  lists other rows than its own. */
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
@@ -93,8 +83,6 @@ test("each twin lists its own engine's rows, and no Chromium project lists an @e
   }
 }, 35_000);
 
-/** Each `test(...)` or `test.describe(...)` title a stubbed spec gives ` @engine-only`, with its
- *  file: no listing shows such a row when no project selects it, so the source is read. */
 function engineOnlyTitles(): { file: string; title: string }[] {
   const e2e = fileURLToPath(new URL(".", import.meta.url));
   return readdirSync(e2e)
@@ -110,7 +98,6 @@ function engineOnlyTitles(): { file: string; title: string }[] {
 
 test("every @engine-only row of a stubbed spec runs in a twin and in no Chromium project", () => {
   const tagged = engineOnlyTitles();
-  // Three at this head: none would mean the scan read nothing, and the check would pass blind.
   expect(tagged.length).toBeGreaterThan(0);
   const listed = listRows(stubProjectNames, [...new Set(tagged.map((row) => row.file))]);
   for (const { file, title } of tagged) {

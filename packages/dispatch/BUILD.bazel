@@ -737,7 +737,6 @@ test_suite(
     )
 ]
 
-# Each target runs only its selected stub rows with the declared browser, libraries and fonts.
 _STUB_ENGINE_SPECS = {
     "stub-firefox": [_STUB_ENGINE_SPEC],
     "stub-webkit": [_STUB_ENGINE_SPEC],
@@ -802,7 +801,6 @@ filegroup(
         tags = [
             "browser",
             "e2e-project:" + project,
-            # Local fallback may share the static server's default loopback port.
             "exclusive-if-local",
             "x86_64",
         ],

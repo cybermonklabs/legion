@@ -93,12 +93,6 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
           retargeted(readFileSync(har, "utf8"), new URL(baseURL ?? "").origin)
         );
         await answerTheLiveSocket(page);
-        // The last of the chain, so it sees each replayed request the recording holds no entry
-        // for (`notFound: "fallback"` below), and aborts it as the HAR router's `abort` did. In a
-        // WebKit or Firefox twin such a request is one only that engine makes, so the row fails
-        // at teardown naming it rather than at an assertion far from it. The Chromium projects
-        // keep the silence they had, since rows there lean on an aborted read (keyboard-palette's
-        // search, e2e/stub/moved-row-notes.ts).
         const unanswered: string[] = [];
         await page.route(replayedRoutes, (route) => {
           unanswered.push(`${route.request().method()} ${route.request().url()}`);
