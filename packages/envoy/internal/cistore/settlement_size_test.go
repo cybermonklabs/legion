@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -145,4 +146,31 @@ func TestASettlementAtItsBoundIsStored(t *testing.T) {
 		t.Fatalf("after its settlement was stored the record is settled %v, overflowed %v; want settled", got.SettledEmitted, got.Overflowed)
 	}
 	t.Logf("the stored settlement of %d checks is %d bytes", checks, len(stored.Data))
+}
+
+func TestSettlementSizeIncludesExplicitVerificationPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		apps []string
+	}{{"unset", nil}, {"configured", []string{"5341305"}}} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := State{Owner: "example-org", Repo: "example-repo", Number: "42",
+				SHA: "abcdef1234567890abcdef1234567890abcdef12", Checks: map[string]Check{
+					"ci-ok": {Name: "ci-ok", CheckRunID: 1, Status: "completed", Conclusion: "success"},
+					"Dispatch verification": {Name: "Dispatch verification", CheckRunID: 2, AppID: "5341305",
+						Status: "completed", Conclusion: "failure", ObservedAt: "2026-11-22T00:05:00Z"},
+				}}.WithVerificationApps(tc.apps)
+			got, err := settlementSize(st)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := encodedSettlementSize(st, SummaryOf(st, len(tc.apps) != 0), time.Now().UnixMilli())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != want {
+				t.Errorf("settlement bound counts %d bytes, actual envelope has %d", got, want)
+			}
+		})
+	}
 }
