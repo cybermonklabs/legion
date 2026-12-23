@@ -48,7 +48,7 @@ const (
 	// and builds its importers; making the checks once keeps each shard within its time.
 	nativeClockChecks = "cipher"
 	// nativeClockCPUs is the CPUs the nested build hands its actions, and the go commands' GOMAXPROCS.
-	nativeClockCPUs = "2"
+	nativeClockCPUs = "4"
 )
 
 // nativeClockShardOf is the shard that builds importer package pkg: each package is in exactly one,
