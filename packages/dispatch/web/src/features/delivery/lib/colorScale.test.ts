@@ -1,8 +1,7 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 
 import { themeTokenDeclarations } from "@legion/design/checks/built-css-tokens";
+import { readAppStyles } from "../../../theme/read-app-styles";
 import { buildColorScale, COLOR_PALETTE, OTHER_COLOR, PLACEHOLDER_COLOR } from "./colorScale";
 import { NO_SESSION } from "./facets";
 
@@ -49,13 +48,11 @@ test("a chosen value the window does not hold takes no colour from the ones it d
 });
 
 // The list draws each colour as a `var()` of its token and the chart reads the token's value, so
-// each constant names a token `styles.css` declares in its `@theme static` block, which Tailwind
-// keeps whether or not a class names it, holding the series' 6-digit hex.
+// each constant names a token the shared theme declares in its `@theme static` block. Tailwind
+// keeps these declarations whether or not a class names them.
 test("every scale constant names a declared --color-series-* token matching its base hex", () => {
   const declared = new Map(
-    themeTokenDeclarations(
-      readFileSync(join(import.meta.dir, "..", "..", "..", "styles.css"), "utf8")
-    )
+    themeTokenDeclarations(readAppStyles())
       .filter(({ block }) => block === "@theme static")
       .map(({ property, value }) => [property, value] as const)
   );

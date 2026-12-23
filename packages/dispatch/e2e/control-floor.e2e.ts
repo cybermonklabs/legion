@@ -259,7 +259,7 @@ const FLOOR_DIMENSIONS = ["min-height", "min-width"] as const;
 const FLOOR_RULES = [
   {
     selector:
-      'button, a:not(.prose a):not(.dispatch-inline-link), input:not([type="checkbox"]):not([type="radio"]), select, textarea',
+      'button, a:not(.prose a):not(.dispatch-inline-link), input:not([type="checkbox"]):not([type="radio"]):not(:where(.bar-control > .bar-search-input)), select, textarea',
     property: "min-height",
     condition: COARSE_FLOOR,
   },

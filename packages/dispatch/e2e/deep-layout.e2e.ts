@@ -1575,10 +1575,27 @@ async function checkAsk(
         record.steps,
         "the left-only gate",
         DEADLINES.levels,
-        async () => ({
-          gated: await readWithLeftOnlyGate(page, editor),
-          restored: await readLevels(editor),
-        })
+        async () => {
+          // Leave the innermost list holder 12 px beyond twenty zeros: the real frame
+          // fits, but keeping its 17 px right frame cannot. The earlier reads keep
+          // the original holder width.
+          const holder =
+            ask.questionLevel === 34
+              ? await page.addStyleTag({
+                  content:
+                    ".dispatch-doc .editor li:has(.proof-typed-block-ask)" +
+                    ":not(:has(li .proof-typed-block-ask)) { max-inline-size: calc(20ch + 0.75rem); }",
+                })
+              : undefined;
+          try {
+            return {
+              gated: await readWithLeftOnlyGate(page, editor),
+              restored: await readLevels(editor),
+            };
+          } finally {
+            await holder?.evaluate((node) => node.remove());
+          }
+        }
       );
       if (control.ok) {
         const gated = readingOf(control.value.gated);
