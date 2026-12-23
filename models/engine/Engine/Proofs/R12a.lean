@@ -9,3 +9,4 @@ import Engine.Proofs.R12a.TrackedStop
 import Engine.Proofs.R12a.StartFork
 import Engine.Proofs.R12a.PersonWaitTape
 import Engine.Proofs.R12a.ReportFair
+import Engine.Proofs.R12a.Originals
