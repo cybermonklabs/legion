@@ -322,7 +322,8 @@ private theorem directReserveDrain (merge : OpaqueMerge.State) :
           subst effect
           exact ⟨rfl, rfl, active, rfl, ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩⟩
         · have found : (world s).dispatch.issues 0 = some active := rfl
-          simp [found, active, Ne.symm epoch] at captured
+          simp [found] at captured
+          exact (epoch (show 0 = generation from captured.1.2).symm).elim
       · have found : f.fleet.grants 9 = some directSlot := rfl
         simp [found, directSlot, key, Ne.symm root] at captured
     · simp [Ne.symm same] at captured
