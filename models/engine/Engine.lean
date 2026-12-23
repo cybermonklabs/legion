@@ -12,6 +12,13 @@ import Engine.ControlProofs
 import Engine.Contracts
 import Engine.NativeTimingControls
 import Engine.NativeDrainControls
+import Engine.Proofs.R9.R9C
+import Engine.Proofs.R9.StopWitness
+import Engine.Proofs.R9.Work
+import Engine.Proofs.R9.OutboxEnable
+import Engine.Proofs.R9.OutboxFrames
+import Engine.Proofs.R9.DrainOwedCut
+import Engine.Proofs.R9.Release
 import Engine.Proofs.R9A.Reusable
 import Engine.Proofs.Ownership.Mode
 import Engine.Proofs.Ownership.GrantHandover
