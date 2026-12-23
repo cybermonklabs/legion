@@ -1,5 +1,6 @@
 import Engine.Proofs.Outbox.QueueEpoch
 import Engine.Proofs.Outbox.DispositionHistory
+import Engine.Proofs.R9.OutboxFrames
 
 namespace Engine.V7.Contracts.Proofs.Outbox
 
