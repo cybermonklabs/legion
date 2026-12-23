@@ -1646,7 +1646,7 @@ continue_mod() {
 # TW: A is accepted, handed over and written while the case's proxy holds its write receipt; then
 # Claude Code stops, and W is held off at the admission's read of the mod's state for about 30 s,
 # past the third offer and inside Dispatch's minute of a first accept. Once Claude Code continues,
-# W is accepted once and runs once, and A's held receipt is sent on.
+# W is accepted once and runs once, and the receipt fault ends, sending A's held receipt on.
 run_case_TW() {
   local a aid id
   terminal_case TW held
@@ -1668,8 +1668,8 @@ run_case_TW() {
   snapshot W "$id" stopped
   continue_mod
   jq -cn --arg rule "$receipt_rule" '{rule: $rule}' |
-    curl -fsS -X POST -H 'content-type: application/json' --data @- "$proxy_control/forward" >/dev/null ||
-    fail "the case's Dispatch proxy did not send A's held receipt on"
+    curl -fsS -X POST -H 'content-type: application/json' --data @- "$proxy_control/end" >/dev/null ||
+    fail "the case's Dispatch proxy did not end the receipt fault"
   receipt_rule=''
   soft_wait 120 "W's write receipt after Claude Code continued" latest_is "$id" '.write_receipt == "written"' || true
   soft_wait 60 "A's write receipt after its hold ended" latest_is "$aid" '.write_receipt == "written"' || true
