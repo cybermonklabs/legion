@@ -2180,9 +2180,6 @@ func (s *Service) failRoomForAttempt(room string, cause error, attempt *store.At
 	s.failRoomLocked(room, state, cause, attempt)
 }
 
-// failRoomLocked starts eviction of the failed room so its in-memory state is not
-// reused. The next caller after eviction reloads the persisted document into a new
-// room state.
 func (s *Service) failRoomLocked(room string, state *roomState, cause error, attempt *store.Attempt) {
 	if state.failed != nil {
 		s.recordFailedRoomWait(state.recovery, attempt)

@@ -523,8 +523,6 @@ func (s *Service) publishLiveUpdate(room string, update []byte, version persiste
 	return nil
 }
 
-// finishLiveWrite releases the room's writer slot even after the room fails,
-// so a failed write cannot keep later callers waiting on its writer.
 func (s *Service) finishLiveWrite(write *liveWrite) {
 	if write.finished {
 		return

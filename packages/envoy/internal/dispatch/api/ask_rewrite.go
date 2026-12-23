@@ -62,9 +62,6 @@ var (
 	rewriteApprovalRefusal = apicode.Refusal{Condition: apicode.AskKindChange, Code: apicode.AskKindFixed}
 )
 
-// rewriteAsk records no audit row for an attempt ending in its own recorded 40001 or
-// 40P01 conflict, so retries do not duplicate audit entries. If every attempt conflicts,
-// the request answers 503 WRITE_CONFLICT with no audit row.
 func (s *server) rewriteAsk(w http.ResponseWriter, r *http.Request) {
 	person, ok := s.actingPerson(w, r)
 	if !ok || !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {

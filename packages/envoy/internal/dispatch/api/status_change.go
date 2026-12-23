@@ -687,9 +687,6 @@ func claimedSessionName(id string) string {
 	return "`" + quoted + "`"
 }
 
-// writeStatusChangeRefusal includes steps that committed before the refusal,
-// including those restored from a recovery point, because a refused status change
-// may already have changed issues. Both handler and keyed-layer refusals use this form.
 func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request, err error, changed []statusChangeEntry) {
 	if changed == nil {
 		changed = []statusChangeEntry{}

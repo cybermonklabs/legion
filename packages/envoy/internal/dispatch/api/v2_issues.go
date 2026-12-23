@@ -244,8 +244,6 @@ type patchIssueV2Input struct {
 	IncludeParent   *bool                   `json:"include_parent,omitempty"`
 }
 
-// isStatusChange treats an option set to false as absent, so its presence alone
-// never requests the status-change form.
 func (body patchIssueV2Input) isStatusChange() bool {
 	for _, option := range []*bool{body.IncludeChildren, body.UnlinkChildren, body.IncludeParent, body.DryRun} {
 		if option != nil && *option {
@@ -693,11 +691,6 @@ func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDo
 	return rows, nil
 }
 
-// patchIssueV2 serves PATCH /api/v2/issues/{key}, the successor to
-// POST /api/v1/issues/{key}/status-change. A true status option or dry_run uses
-// the POST's planner and statusChangeRecovery type so a repeat preserves committed
-// steps. An ordinary PATCH applies its issue and design-gate write in one
-// transaction per writeIssueAttempt. Board-rank planning may restart that attempt.
 func (s *server) patchIssueV2(handle recoveryHandle[statusChangeRecovery]) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
