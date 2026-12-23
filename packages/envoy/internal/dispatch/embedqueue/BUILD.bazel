@@ -76,10 +76,7 @@ go_test(
         anchored(ALONE + MEASUREMENTS),
     ],  # keep
     data = glob(["testdata/**"]) + [
-        "//:files_docs_all",  # keep
-        "//docs/site:all_files",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
-        "//skills:tree",  # keep
     ],
     embed = [":embedqueue"],
     embedsrcs = [
