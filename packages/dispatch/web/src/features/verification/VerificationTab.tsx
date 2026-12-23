@@ -6,9 +6,9 @@ import {
   subjectStateWords,
 } from "@legion/contracts/check-results-words";
 import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 
-import { issueResultsQuery } from "../../api/queries";
+import { checkHistoryQuery, standingResultsQuery } from "../../api/queries";
 import type { CheckBasis, CheckBlock, CheckResult, ResultCommitStands } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { pillClassName, pillShapeClassName } from "../../components/Pill";
@@ -299,12 +299,11 @@ function Heads({ check }: { check: CheckBlock }): ReactNode {
   );
 }
 
-function Check({ check }: { check: CheckBlock }): ReactNode {
+function Check({ check, issueKey }: { check: CheckBlock; issueKey: string }): ReactNode {
   const stands = check.pass_stands.answer;
   const label = PASS_STANDS_LABELS[stands];
   const tone = PASS_STANDS_TEXT[stands];
   const from = passFromWords(check.pass_stands);
-  const results = check.results ?? [];
   return (
     <li
       className={`space-y-3 rounded-lg p-3 ${card}`}
@@ -361,18 +360,17 @@ function Check({ check }: { check: CheckBlock }): ReactNode {
         </Fact>
       </dl>
       <BlockReferences reference={check.ref} />
-      <CheckResults check={check} results={results} />
+      <CheckResults check={check} issueKey={issueKey} />
     </li>
   );
 }
 
-function CheckResults({
-  check,
-  results,
-}: {
-  check: CheckBlock;
-  results: readonly CheckResult[];
-}): ReactNode {
+function CheckResults({ check, issueKey }: { check: CheckBlock; issueKey: string }): ReactNode {
+  const kept = check.results ?? [];
+  const earlier = Math.max(0, (check.result_count ?? kept.length) - kept.length);
+  const [open, setOpen] = useState(false);
+  const history = useQuery({ ...checkHistoryQuery(issueKey, check.block_id), enabled: open });
+  const results = (open ? history.data?.checks?.[0]?.results : undefined) ?? kept;
   const unproved =
     check.ci === undefined || derivedResult(check.ci, results) !== undefined ? null : (
       <p className={`text-sm ${textMutedOnSurface}`} data-testid="verification-check-ci-unproved">
@@ -400,12 +398,30 @@ function CheckResults({
           <Result checkVersion={check.version} key={result.id} result={result} />
         ))}
       </ul>
+      {earlier > 0 ? (
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => {
+            if (open && history.isError) void history.refetch();
+            else setOpen(!open);
+          }}
+        >
+          {open && history.isPending
+            ? "Loading earlier results…"
+            : open && history.isError
+              ? "Retry earlier results"
+              : open
+                ? "Hide earlier results"
+                : `Show ${earlier} earlier ${earlier === 1 ? "result" : "results"}`}
+        </button>
+      ) : null}
     </>
   );
 }
 
 function Checks({ issueKey, markEmpty }: { issueKey: string; markEmpty: boolean }): ReactNode {
-  const results = useQuery(issueResultsQuery(issueKey));
+  const results = useQuery(standingResultsQuery(issueKey, true));
 
   if (results.isPending) {
     return (
@@ -437,7 +453,7 @@ function Checks({ issueKey, markEmpty }: { issueKey: string; markEmpty: boolean 
   return (
     <ul aria-label="Checks" className="space-y-3" data-testid="verification-checks">
       {(results.data.checks ?? []).map((check) => (
-        <Check check={check} key={check.block_id} />
+        <Check check={check} issueKey={issueKey} key={check.block_id} />
       ))}
     </ul>
   );

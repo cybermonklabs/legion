@@ -160,6 +160,8 @@ type CheckBlock struct {
 	Version  int            `json:"version"`
 	SHA256   string         `json:"sha256"`
 	Results  []CheckResult  `json:"results"`
+	// ResultCount is the size of the complete history, set only on a standing read.
+	ResultCount *int `json:"result_count,omitempty"`
 	// ComparedWith is every commit and branch this check's results are compared with, in the
 	// order they are asked about, and ComparedNothing is why there are none where it is empty.
 	// no_pull_request_on_branches means no open or merged pull request is on a branch the

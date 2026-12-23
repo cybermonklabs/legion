@@ -55,6 +55,9 @@
     "ref": {
       "type": "string"
     },
+    "result_count": {
+      "type": "integer"
+    },
     "results": {
       "items": {
         "$ref": "#/components/schemas/CheckResult"

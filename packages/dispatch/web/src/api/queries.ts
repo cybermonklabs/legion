@@ -87,16 +87,33 @@ export const issueQuery = (key: string | undefined) =>
       olderIssue(next, cached) ? cached : replaceEqualDeep(cached, next),
   });
 
-export const issueCoverageQuery = (key: string) =>
+export const issueCoverageQuery = (key: string, trees = true) =>
   queryOptions({
-    queryKey: ["issue", key, "coverage"],
-    queryFn: () => api.getIssueCoverage(key),
+    queryKey: trees ? ["issue", key, "coverage"] : ["issue", key, "coverage", "plain"],
+    queryFn: () => (trees ? api.getIssueCoverage(key) : api.getIssueCoverage(key, false)),
   });
 
 export const issueResultsQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue", key, "results"],
     queryFn: () => api.getIssueResults(key),
+  });
+
+export const standingResultsQuery = (key: string, trees: boolean) =>
+  queryOptions({
+    queryKey: ["issue", key, "results", "standing", trees],
+    queryFn: () =>
+      api.getIssueResults(
+        key,
+        trees ? { results: "standing" } : { results: "standing", comparisons: "none" },
+        trees
+      ),
+  });
+
+export const checkHistoryQuery = (key: string, check: string) =>
+  queryOptions({
+    queryKey: ["issue", key, "results", "check", check],
+    queryFn: () => api.getIssueResults(key, { check }),
   });
 
 export const issueCollaboratorsQuery = (key: string | undefined) =>

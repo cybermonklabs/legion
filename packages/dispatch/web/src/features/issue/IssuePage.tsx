@@ -216,7 +216,7 @@ function SpecDocument({
 }: Omit<ComponentProps<typeof ArtifactDocument>, "requirementCoverage"> & {
   issueKey: string;
 }): ReactNode {
-  const coverage = useQuery(issueCoverageQuery(issueKey));
+  const coverage = useQuery(issueCoverageQuery(issueKey, false));
   const requirements =
     coverage.isError || coverage.data === undefined
       ? undefined

@@ -6,7 +6,7 @@ import {
   handoffsQuery,
   issueCoverageQuery,
   issueQuery,
-  issueResultsQuery,
+  standingResultsQuery,
   whoAmIQuery,
 } from "../../api/queries";
 import { pageHairBorder, pagePaperBg } from "../../theme/classes";
@@ -49,8 +49,8 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
   const handoffs = useQuery({ ...handoffsQuery(issueKey), ...EVENT_FRESH }).data;
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
   const asks = useQuery({ ...openAsksQuery(issueKey), ...EVENT_FRESH });
-  const results = useQuery({ ...issueResultsQuery(issueKey), ...EVENT_FRESH });
-  const coverage = useQuery({ ...issueCoverageQuery(issueKey), ...EVENT_FRESH });
+  const results = useQuery({ ...standingResultsQuery(issueKey, false), ...EVENT_FRESH });
+  const coverage = useQuery({ ...issueCoverageQuery(issueKey, false), ...EVENT_FRESH });
   const { items, loaded } = useWaitingItems(issueKey);
   const [drawn, setDrawn] = useState(WAITING_STEP);
   const walkRoot = useWaitingWalk({

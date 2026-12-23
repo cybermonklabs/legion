@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { api } from "../../api/client";
@@ -108,12 +109,18 @@ const verification: Artifact = {
   versions: [],
 };
 
-function renderTab(artifact: Artifact | undefined, checks: CheckBlock[]) {
-  const getIssueResults = spyOn(api, "getIssueResults").mockResolvedValue({
-    checks,
-    issue: "CORE-1",
-    verification_artifact_id: artifact?.id ?? "",
-  });
+function renderTab(
+  artifact: Artifact | undefined,
+  checks: CheckBlock[],
+  history: CheckBlock[] = []
+) {
+  const getIssueResults = spyOn(api, "getIssueResults").mockImplementation(
+    async (_issue, query) => ({
+      checks: query?.check === undefined ? checks : history,
+      issue: "CORE-1",
+      verification_artifact_id: artifact?.id ?? "",
+    })
+  );
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter>
@@ -129,6 +136,39 @@ let restore: (() => void) | undefined;
 afterEach(() => {
   restore?.();
   restore = undefined;
+});
+
+test("the check reads its history only when the reader asks", async () => {
+  const newest = result({ observed: "Newest evidence" });
+  const older = result({
+    created_at: "2026-10-19T10:00:00Z",
+    id: "second-result",
+    observed: "Second evidence",
+  });
+  const oldest = result({
+    created_at: "2026-10-18T10:00:00Z",
+    id: "third-result",
+    observed: "Third evidence",
+  });
+  const kept = { ...check("c1", [newest]), result_count: 3 };
+  const { getIssueResults } = renderTab(
+    verification,
+    [kept],
+    [check("c1", [newest, older, oldest])]
+  );
+  await screen.findByText("Newest evidence");
+  expect(screen.queryByText("Second evidence")).toBeNull();
+  expect(getIssueResults).toHaveBeenCalledTimes(1);
+  expect(getIssueResults).toHaveBeenLastCalledWith("CORE-1", { results: "standing" }, true);
+  const disclosure = screen.getByRole("button", { name: "Show 2 earlier results" });
+  await userEvent.setup().click(disclosure);
+  await screen.findByText("Third evidence");
+  const rows = within(screen.getByRole("list", { name: "Results of c1" })).getAllByRole("listitem");
+  expect(
+    rows.map((row) => row.textContent?.match(/(?:Newest|Second|Third) evidence/u)?.[0])
+  ).toEqual(["Newest evidence", "Second evidence", "Third evidence"]);
+  expect(getIssueResults).toHaveBeenCalledTimes(2);
+  expect(getIssueResults).toHaveBeenLastCalledWith("CORE-1", { check: "c1" });
 });
 
 test("each check reads the server's answer over every result of it", async () => {
