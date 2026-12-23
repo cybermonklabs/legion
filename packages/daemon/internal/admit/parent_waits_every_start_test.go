@@ -1418,8 +1418,8 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		entry, givenFor string
 	}{
 		// A task a retry gave the implementer for an entry before the one it stands on is no task
-		// of that entry: the retry wrote it on the run of that earlier entry (record.RunEntry.Given,
-		// record.Store.GiveRunTask), and the raise of the entry after it started a run of its own,
+		// of that entry: a retry of an earlier release wrote it on the run of that earlier entry
+		// (record.RunEntry.Given), and the raise of the entry after it started a run of its own,
 		// which keeps the work it was raised with and no task given for the entry before. The pass
 		// that then finds a child open holds implementing with the work of the entry the implementer
 		// stands on, and the return starts implementing on it.

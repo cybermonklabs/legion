@@ -84,7 +84,7 @@ func EntryRunAt(runs []Run, issue string, generation uint64, role claim.Role, pl
 }
 
 // GivenFor is the task r's role was given for the entry r's start raised, in the issue's generation
-// generation, as it was composed (RunEntry.Given: the raise's work, or a retry's, GiveRunTask), and
+// generation, as it was composed (RunEntry.Given: the raise's work, or the work a retry of an earlier release wrote), and
 // false where r keeps none: where its given task is empty, as a new generation's clear leaves it
 // (Store.ClearGeneration), or r is a run of another generation. Its one reader is the admission
 // pass's stop of a parent whose start is written and not delivered or whose worker is in the middle
