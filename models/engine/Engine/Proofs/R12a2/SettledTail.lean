@@ -47,6 +47,11 @@ structure Settled (s : RuleRunner.State) (mail : SenderState) : Prop where
 
 variable {s : RuleRunner.State} {mail : SenderState}
 
+private theorem impossibleValue {α : Type} {observed : Option α} {x : α}
+    (empty : observed = none) (seen : observed = some x) : False := by
+  rw [empty] at seen
+  cases seen
+
 private theorem noRunning (closed : Settled s mail) (n : Nat) (id : SessionId) (key : EscalationKey) (role : Role) :
     (world (atClock s n)).daemon.attempts id ≠ some ⟨key, role, .running⟩ := by
   intro found
@@ -62,13 +67,10 @@ private theorem noWorkReady (closed : Settled s mail) (n : Nat) (duty : Dispatch
   cases duty with
   | deliver id =>
     rintro ⟨_, _, authored, _⟩
-    rw [closed.noReport id] at authored
-    cases authored
+    exact impossibleValue (closed.noReport id) authored
   | commit i req =>
-    rintro ⟨_, _, _, _, _, found, _⟩
-    obtain ⟨id, _, present, _⟩ := found
-    rw [closed.noWorkChoice id] at present
-    cases present
+    rintro ⟨id, _, _, _, _, _, _, _, present, _⟩
+    exact impossibleValue (closed.noWorkChoice id) present
 
 private theorem noDuty (closed : Settled s mail) (n : Nat) (duty : NativeDuties.Duty) (id : SessionId) (next f z) :
     ¬ NativeDuties.Step s.native.duties (atClock s n).fleet s.native.finalization .daemon (.delivery duty id) next f z := by
@@ -113,24 +115,24 @@ private theorem daemonBase (closed : Settled s mail) {n : Nat} {action : Fleet.A
     cases action <;> try simp at selected
     case enqueue =>
       cases move
-      cases ‹V7.Step _ _ _ _› <;> first
-        | (obtain ⟨key, _, found⟩ : ∃ key time, (fleet s).engine.eligibleSince key = some time := ⟨_, _, by assumption⟩
-           rw [closed.noEligibleAge key] at found; cases found)
-        | (obtain ⟨key, _, found⟩ : ∃ key retry, (fleet s).engine.retries key = some retry := ⟨_, _, by assumption⟩
-           rw [closed.noRetry key] at found; cases found)
+      cases ‹V7.Step _ _ _ _›
+      case overdueChild =>
+        expose_names
+        exact impossibleValue (closed.noEligibleAge _) queued
+      case reportRepeatedFailure =>
+        expose_names
+        exact impossibleValue (closed.noRetry _) recorded
     case engine event =>
       cases event <;> try simp at selected
       case wakePersonWait =>
         obtain ⟨_, _, _, wait, _, _, _, _⟩ := guard
-        rw [closed.noPersonWait] at wait
-        cases wait
+        exact impossibleValue (closed.noPersonWait _) wait
       case nudgeArchitect =>
         cases move
         cases ‹V7.Step _ _ _ _›
         cases ‹Move _ _ _ _›
-        obtain ⟨key, attempt, _, found⟩ : ∃ key attempt, (world (atClock s n)).currentArchitect key attempt :=
-          ⟨_, _, by assumption⟩
-        exact noRunning closed n attempt key .architect found
+        expose_names
+        exact noRunning closed n attemptId owed.key .architect live
 
 private theorem noDaemonTimed (closed : Settled s mail) {n : Nat} {e : TimedFleet.Event} {t : TimedFleet.State}
     (move : TimedFleet.Step (atClock s n).fleet .daemon e t) (selected : daemonTimed e) : False := by
@@ -172,7 +174,7 @@ private theorem dispatchBase (closed : Settled s mail) {n : Nat} {action : Fleet
   case work action =>
     cases action <;> try simp at selected
     cases move
-    cases ‹WorkStep _ _ _ _› <;> expose_names <;> simpa only [closed.noWorkRequests] using sent
+    cases ‹WorkStep _ _ _ _› <;> expose_names <;> exact impossibleValue (closed.noWorkRequests _) sent
   case terminal action =>
     cases action <;> try simp at selected
     cases move
@@ -189,15 +191,27 @@ private theorem dispatchBase (closed : Settled s mail) {n : Nat} {action : Fleet
       cases present
     all_goals
       cases move
-      cases ‹V7.Step _ _ _ _› <;> first
-        | (obtain ⟨key, _, found⟩ : ∃ key d, (fleet s).engine.pending key = some d := ⟨_, _, by assumption⟩
-           rw [closed.noParentPending key] at found; cases found)
-        | (obtain ⟨key, _, found⟩ : ∃ key d, (fleet s).engine.parentChoices key = some d := ⟨_, _, by assumption⟩
-           rw [closed.noParentChoice key] at found; cases found)
-        | (obtain ⟨key, _, found⟩ : ∃ key d, (fleet s).engine.decisions key = some d := ⟨_, _, by assumption⟩
-           rw [closed.noParentDecision key] at found; cases found)
-        | (obtain ⟨key, found⟩ : ∃ key, ((fleet s).engine.owed key).isSome := ⟨_, by assumption⟩
-           rw [closed.noParentOwed key] at found; cases found)
+      cases ‹V7.Step _ _ _ _›
+    case commitDuty =>
+      expose_names
+      exact impossibleValue (closed.noParentPending _) sent
+    case refuseStaleDuty =>
+      expose_names
+      exact impossibleValue (closed.noParentPending _) sent
+    case commitParentChoice =>
+      expose_names
+      exact impossibleValue (closed.noParentChoice _) sent
+    case cancelParentChoice =>
+      expose_names
+      change ((fleet s).engine.owed key).isSome = true at received
+      rw [closed.noParentOwed key] at received
+      cases received
+    case commitParentEffect =>
+      expose_names
+      exact impossibleValue (closed.noParentDecision _) decided
+    case stopForChild =>
+      expose_names
+      exact impossibleValue (closed.noParentChoice _) sent
 
 private theorem daemonFleetSelected {e : TimedFleet.Event} (selected : daemonSelected (.fleet e)) : daemonTimed e := by
   rcases selected with ⟨actual, taken, selected⟩ | ⟨key, id, taken⟩ | ⟨id, duty, taken⟩ | impossible
@@ -315,14 +329,19 @@ private theorem daemonQuiet (closed : Settled s mail) {profile : Profile} {n : N
     cases ‹NativeDrain.Step _ _ .daemon (.cancelStart _ _) _ _›
     exact noPending closed n _ _ (by assumption)
 
+private theorem noDispatchTimed (closed : Settled s mail) {n : Nat} {e : TimedFleet.Event}
+    {t : TimedFleet.State} (move : TimedFleet.Step (atClock s n).fleet .dispatch e t)
+    (selected : dispatchTimed e) : False := by
+  cases move
+  exact dispatchBase closed (by assumption) selected
+
 private theorem dispatchQuiet (closed : Settled s mail) {profile : Profile} {n : Nat} {e t}
     (move : RuleRunner.Step profile.rules (atClock s n) .dispatch e t) : ¬ dispatchSelected e := by
   intro selected
   by_cases raw : ∃ timed, e = .fleet timed
   · obtain ⟨timed, rfl⟩ := raw
     rcases nativeFleetTrace closed move with timedMove | rfl
-    · cases timedMove
-      exact dispatchBase closed (by assumption) (dispatchFleetSelected selected)
+    · exact noDispatchTimed closed timedMove (dispatchFleetSelected selected)
     · exact (dispatchFleetSelected selected).elim (fun broken => broken.elim) (fun broken => broken.elim)
   cases move
   all_goals try (exact raw ⟨_, rfl⟩)
