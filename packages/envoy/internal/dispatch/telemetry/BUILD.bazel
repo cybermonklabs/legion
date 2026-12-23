@@ -83,6 +83,9 @@ CONTAINER_PARTS = {
         "TestAPrivateCheckProjectLeavesNoNextCheckInAPublicVisit",
         "TestTimelineCheckAttempts",
     ],
+    "telemetry_containers_timeline_refresh_memory_test": [
+        "TestTimelineRefreshKeepsFullBatchMemoryBounded",
+    ],
     "telemetry_containers_timeline_volume_test": [
         "TestTheTimelineReadsOneIssueInUnderASecond",
     ],
@@ -285,6 +288,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_timeline_farm_issue_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_timeline_legion_issue_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_timeline_refresh_test": _EXPANDED_CLICKHOUSE,
+    "telemetry_containers_timeline_refresh_memory_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_timeline_reopen_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_timeline_volume_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_visibility_bootstrap_test": _EXPANDED_CLICKHOUSE,
