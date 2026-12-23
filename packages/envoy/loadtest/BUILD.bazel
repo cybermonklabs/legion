@@ -178,7 +178,6 @@ go_test(
     embed = [":loadtest_lib"],
 )
 
-# Metrics, mention distribution, and generated schedules use synthetic samples.
 # gazelle:exclude mentions_test.go
 # gazelle:exclude metrics_test.go
 # gazelle:exclude schedule_test.go
