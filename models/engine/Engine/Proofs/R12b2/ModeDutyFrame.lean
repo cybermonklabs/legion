@@ -62,16 +62,25 @@ theorem emptyDutyConclusion (fleet : TimedFleet.State) (issue epoch installed : 
     { dispositions := a, successors := b }
   exact (congrArg (fun a => set a _) dispositions).trans (congrArg (set (fun _ => none)) successors)
 
+theorem emptyWorkerNudgeInstall (fleet : TimedFleet.State) (issue fence epoch : Nat) :
+    ({} : NativeDutyDrain.State).installWorkerNudges {} fleet issue fence epoch = {} := by
+  have blank : (({} : NativeDutyDrain.State).installWorkerNudges {} fleet issue fence epoch).workerNudges =
+      fun _ => none := by
+    funext key
+    obtain ⟨i, owed⟩ := key
+    unfold NativeDutyDrain.State.installWorkerNudges
+    split <;> rfl
+  exact congrArg (fun rows => ({ workerNudges := rows } : NativeDutyDrain.State)) blank
+
+#print axioms emptyWorkerNudgeInstall
+
 theorem clockNativeFrame (s : RuleRunner.State) (n : Nat) (configured : s.native.limits = some {})
     (pending : s.native.pendingRelease = none)
     (noWorker : ∀ id key, (world s).daemon.attempts id ≠ some ⟨key, .worker, .running⟩) :
     s.native.captureFleet s.fleet .tick { s.fleet with now := n } = s.native := by
   let f := { s.fleet with now := n }
   have drain : s.native.drain.afterFleet s.fleet .tick f = s.native.drain := by
-    change ({ control := s.native.drain.control, rows := _ } : NativeDrain.State) = s.native.drain
-    apply congrArg (fun rows => ({ control := s.native.drain.control, rows } : NativeDrain.State))
-    funext i
-    exact NativeDrain.afterFleet_other (fun ⟨kind, _⟩ => by cases kind <;> exact ⟨rfl, rfl⟩)
+    exact NativeDrain.afterFleetUnchanged (fun _ ⟨kind, _⟩ => by cases kind <;> exact ⟨rfl, rfl⟩)
   have meter : NativeTiming.meters s.fleet s.native.spent f.now = s.native.spent := by
     funext id
     cases h : (world s).daemon.attempts id with
