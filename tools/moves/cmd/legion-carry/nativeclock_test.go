@@ -68,18 +68,13 @@ func nativeClockCPUsOf(shard string) string {
 }
 
 // nativeClockShardOf is the shard that builds importer package pkg: each package is in exactly one,
-// so the shards together build every importer the scenario derives. The dispatch shard holds the
-// dispatch packages whose path below internal/dispatch starts with a letter up to f, among them
-// api and its many test binaries; the rest of them go to other.
+// so the shards together build every importer the scenario derives. The dispatch shard holds
+// dispatch's api package alone, whose many test binaries take most of a shard's time on two CPUs;
+// the other dispatch packages go to other.
 func nativeClockShardOf(pkg string) string {
-	if rest, under := strings.CutPrefix(pkg, "packages/envoy/internal/dispatch/"); under {
-		if rest < "g" {
-			return "dispatch"
-		}
-		return "other"
-	}
 	for _, shard := range []struct{ name, dir string }{
 		{"cipher", "packages/envoy/internal/cipher"},
+		{"dispatch", "packages/envoy/internal/dispatch/api"},
 		{"infra", "packages/envoy/infra"},
 	} {
 		if pkg == shard.dir || strings.HasPrefix(pkg, shard.dir+"/") {

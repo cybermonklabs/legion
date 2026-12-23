@@ -673,7 +673,7 @@ It derives two target sets from the transformed tree with that Bazel's own query
 It builds every `go_library`, `go_test` and `go_binary` rule of them, and requires the build's own events to report each one completed.
 Last, a fresh Gazelle run must give each moved package the names it kept.
 
-The four tests `//tools/moves/cmd/legion-carry:native_clock_<shard>_test` run it, one for each shard of the importers: `cipher` and `infra`, the importers under `packages/envoy/internal/cipher` and `packages/envoy/infra`; `dispatch`, the importers under `packages/envoy/internal/dispatch` whose path below it starts with a letter up to `f`; and `other`, every other importer.
+The four tests `//tools/moves/cmd/legion-carry:native_clock_<shard>_test` run it, one for each shard of the importers: `cipher`, `dispatch` and `infra`, the importers under `packages/envoy/internal/cipher`, `packages/envoy/internal/dispatch/api` and `packages/envoy/infra`; and `other`, every other importer.
 Together they build every target the scenario derives, and each logs the size of both derived sets beside the counts the frozen clock proof recorded on the same tree, 10 and 300, which are no gate.
 `cipher` applies both maps itself and makes every check above, and builds the moved packages and `model` beside its importers.
 The other three build their importers on the carried fixture, `:native_clock_carried`: a build action that runs `TestNativeClockBuild` once to apply the two maps with the same inputs, and keeps the trees of the clock move's map commit and its output, with fixed commit metadata, so the same trees give the same bytes.
