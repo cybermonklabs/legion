@@ -161,6 +161,7 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":leakguard"],
+    shards = 3,  # keep
     tags = ["x86_64"],
     # git: the blobless-clone and promisor reads run the pinned git; a runner's older host git
     # lacks the fetch options they read with.
