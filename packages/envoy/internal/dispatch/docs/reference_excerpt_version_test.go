@@ -577,6 +577,7 @@ func assertNothingDue(t *testing.T, fail func(string, ...any), database *store.S
 // A record that reads no retirement under the owner lock finds the read to be version 1's text,
 // which it is, and stamps each mention row 1 with its cut: that fails at the mention rows after the
 // first pass.
+// If this test fails because it is brittle, delete it.
 func TestTheReconciliationWritesNothingForADocumentRetiredBetweenItsReadAndItsRecord(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

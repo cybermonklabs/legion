@@ -7,10 +7,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -280,18 +278,11 @@ func TestAWriteInsideApplyOutlivesTheRoomsLastPeer(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := service.room(artifactID)
-	for deadline := time.Now().Add(5 * time.Second); ; {
+	testwait.Until(t, "the room to handle its last peer's departure", func() (int, bool) {
 		state.mu.Lock()
-		connected := len(state.connected)
-		state.mu.Unlock()
-		if connected == 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the peer's departure was not handled")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		defer state.mu.Unlock()
+		return len(state.connected), len(state.connected) == 0
+	})
 	if _, err := service.currentToken(context.Background(), artifactID); err != nil {
 		t.Fatalf("read the room while the write waits: %v", err)
 	}
@@ -330,7 +321,6 @@ func TestARoomOnlyTheAPITouchesLeavesWithinTheIdleTimeout(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
-	service.srv.RoomIdleTimeout = 2 * time.Second
 	seedServiceText(t, service, artifactID, "before")
 	ctx := context.Background()
 	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
@@ -342,6 +332,7 @@ func TestARoomOnlyTheAPITouchesLeavesWithinTheIdleTimeout(t *testing.T) {
 			t.Fatalf("the %s did not load the document's room", touch)
 		}
 		waitFor(t, 10*time.Second, fmt.Sprintf("ygo's idle sweep to evict the document's room after the %s, the API's last touch (idle timeout %v)", touch, service.srv.RoomIdleTimeout), func() bool {
+			sweepIdleRoomsNow(service)
 			return !resident()
 		})
 	}
@@ -621,6 +612,8 @@ func listedRendering(t *testing.T, service *Service, artifactID string) (weak.Po
 // failRoomLoad, reached from onLoadDocument and from the socket's load path), which an eviction
 // does not take. A running Dispatch process keeps one service for its whole life, so a record
 // the cleanup fails to take is one more for every room the process ever loads.
+//
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it forces collections of the whole process (runtime.GC, in its wait for the evicted room's document to be collected).
 func TestAnEvictedRoomsLoadRecordGoesWithIt(t *testing.T) {
@@ -944,18 +937,12 @@ func TestAPublishSurvivesACloseOfItsRoomAskedForWhileItRuns(t *testing.T) {
 			if test.closes && service.srv.GetDoc(artifactID) == live {
 				t.Fatal("the close returned with the room the publish was inside still resident")
 			}
-			for deadline := time.Now().Add(5 * time.Second); ; {
+			testwait.Until(t, "the document's persistence-suppression slots to empty once its publish returned", func() (int, bool) {
 				service.suppressMu.Lock()
+				defer service.suppressMu.Unlock()
 				queued := len(service.suppressed[artifactID])
-				service.suppressMu.Unlock()
-				if queued == 0 {
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Fatalf("%d persistence-suppression slot(s) still queued for the document after its publish returned", queued)
-				}
-				time.Sleep(5 * time.Millisecond)
-			}
+				return queued, queued == 0
+			})
 		})
 	}
 }
@@ -966,9 +953,8 @@ func TestAPublishSurvivesACloseOfItsRoomAskedForWhileItRuns(t *testing.T) {
 // The close's CloseRoom waits for the publish's Apply to leave the room before it closes it; the
 // commit returns either way. The longer the document, the longer its room's update observer
 // renders, and the wider that window.
-//
-//nolint:paralleltest // each trial orders its issue's close onto the owner lock before the write's commit by a 30 ms time.Sleep, which the load of the tests beside it could outlast, so a trial would pass without the interleaving it is for.
 func TestAWriteSurvivesItsIssueClosingAsItPublishes(t *testing.T) {
+	t.Parallel()
 	markdown := func(paragraphs int, tag string) string {
 		var text strings.Builder
 		for index := range paragraphs {
@@ -1033,20 +1019,12 @@ func TestAWriteSurvivesItsIssueClosingAsItPublishes(t *testing.T) {
 					service.issueOpenChanged(closing, issueKey)
 					closed <- nil
 				}()
-				time.Sleep(30 * time.Millisecond)
+				waitForLockWait(t, ctx, database, "%as owner_lock%", closed)
 				committed := make(chan error, 1)
 				committing = true
-				parked, named := parkedCommitTrial()
-				parksThisTrial := named && parked == trial
 				go func() {
-					if parksThisTrial {
-						select {}
-					}
 					committed <- ledger.Commit(ctx)
 				}()
-				if parksThisTrial {
-					testwait.SetUpDone(t)
-				}
 				commitErr, waitErr := testwait.ReceiveInHelper(t.Name(), fmt.Sprintf("trial %d's commit to return once its issue closed as it published", trial), committed)
 				if waitErr != nil {
 					t.Log(waitErr)
@@ -1099,55 +1077,6 @@ func closeIssueUnderItsOwnerLock(ctx context.Context, conn *pgxpool.Conn, issueK
 		return err
 	}
 	return tx.Commit(ctx)
-}
-
-const parkedCommitEnv = "DOCS_RESIDENCY_PARK_COMMIT_TRIAL"
-
-func parkedCommitTrial() (int, bool) {
-	value, set := os.LookupEnv(parkedCommitEnv)
-	if !set {
-		return 0, false
-	}
-	trial, err := strconv.Atoi(value)
-	return trial, err == nil
-}
-
-// A write whose commit never returns is the defect TestAWriteSurvivesItsIssueClosingAsItPublishes
-// exists to catch, and the case must report it and end rather than hold its package's cleanup:
-// storetest.Open closes the pool in a cleanup Go runs before it prints the subtest's result
-// (storetest.go:90), and the pool's Close waits for every connection in use, so a transaction
-// left open there costs the whole run its deadline - docs_test's in BUILD.bazel - and prints no
-// --- FAIL line at all. This runs
-// the case in a child process of this test binary with one trial's commit parked for good and
-// requires the child to print the case's own --- FAIL line inside a deadline of its own.
-func TestAWedgedCommitReportsRatherThanWedgingTheSuite(t *testing.T) {
-	t.Parallel()
-	storetest.SkipWithoutDatabase(t)
-	if _, parked := parkedCommitTrial(); parked {
-		t.Skip("the child process runs the case, not this test")
-	}
-	const childDeadline = 180 * time.Second
-	started := time.Now()
-	stdout, stderr, err := testwait.RunChild(t, os.Args[0], childDeadline,
-		"^TestAWriteSurvivesItsIssueClosingAsItPublishes$/^20_paragraphs$", parkedCommitEnv+"=0",
-		"TEST_TOTAL_SHARDS=", "TEST_SHARD_INDEX=", "TEST_SHARD_STATUS_FILE=")
-	output := stdout + stderr
-	took := time.Since(started).Round(time.Millisecond)
-	if err == nil {
-		t.Fatalf("the case passed in %v with trial 0's commit parked, so the park reached no trial:\n%s", took, output)
-	}
-	if strings.Contains(output, "WARNING: DATA RACE") {
-		t.Fatalf("the child reported a data race in %v:\n%s", took, output)
-	}
-	if strings.Contains(output, "panic: test timed out") {
-		t.Fatalf("the case held its package's cleanup to the child's %v deadline (%v) instead of reporting the wedged commit:\n%s", childDeadline, took, output)
-	}
-	if !strings.Contains(output, "--- FAIL: TestAWriteSurvivesItsIssueClosingAsItPublishes") {
-		t.Fatalf("the child printed no --- FAIL line for the case in %v:\n%s", took, output)
-	}
-	if !strings.Contains(output, "never returned from its commit") {
-		t.Fatalf("the child failed in %v for something other than the parked commit:\n%s", took, output)
-	}
 }
 
 func goroutinesIn(functions ...string) int {

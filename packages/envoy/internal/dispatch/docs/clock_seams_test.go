@@ -126,6 +126,7 @@ func TestTheCompactionQueueWaitsOnItsClock(t *testing.T) {
 
 // A room query's wait is roomQueryWait unless a test sets one: wait, a bound of its own, or
 // waitEach, asked again at each ask ahead of wait.
+// If this test fails because it is brittle, delete it.
 func TestARoomQueryWaitAskedAtEachAskOverridesTheFixedOne(t *testing.T) {
 	t.Parallel()
 	queries := &roomQueries{}

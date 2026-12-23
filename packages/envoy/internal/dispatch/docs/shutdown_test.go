@@ -357,7 +357,8 @@ func TestShutdownReturnsNilForARenderStillRunningPastItsDrainBudget(t *testing.T
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	service := newShutdownTestService(t, database, nil)
+	fake := clocktest.New(time.Now())
+	service := newShutdownTestServiceOn(t, database, nil, fake, nil)
 	seedServiceText(t, service, artifactID, "before")
 	settleCurrentGeneration(t, service, artifactID)
 	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
@@ -393,7 +394,8 @@ func TestShutdownReturnsNilForARenderStillRunningPastItsDrainBudget(t *testing.T
 		}
 	}()
 	testwait.Receive(t, "the settlement to reach its reconcile hook", entered)
-	time.Sleep(ShutdownDrainBudget)
+	fake.AwaitArmedAt(t, "Shutdown's drain budget", fake.Now().Add(ShutdownDrainBudget))
+	fake.Advance(ShutdownDrainBudget)
 	letGo()
 
 	got := testwait.Receive(t, "Shutdown to answer once the render finished", shutdown)
@@ -416,6 +418,7 @@ func TestShutdownReturnsNilForARenderStillRunningPastItsDrainBudget(t *testing.T
 // once Shutdown begins closing the room. Shutdown leaves the document to resume from its
 // pending-settlement row, says so at WARN, and counts no settlement failure, which three of would
 // fail the room.
+// If this test fails because it is brittle, delete it.
 func TestShutdownLeavesASettlementThatMustWriteIntoItsRoomToResume(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -469,6 +472,7 @@ func TestShutdownLeavesASettlementThatMustWriteIntoItsRoomToResume(t *testing.T)
 // runs any of them (QueryExecModeCacheStatement, the pool's default), Postgres refuses to prepare
 // the release in the aborted transaction (SQLSTATE 25P02), and the transaction would stay aborted,
 // with the line naming that refusal rather than the held lock.
+// If this test fails because it is brittle, delete it.
 func TestShutdownLeavesASettlementWhoseCursorLockIsHeldToResume(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

@@ -52,12 +52,10 @@ import (
 //     node, the request's row, its ask.answered and the answer's facts under it - and the
 //     artifact.approved and the artifact.version after it.
 //
-// A step that is the path's first write of its table is held at that table's writes
-// (holdDocsTableWrites): a gate before each statement that writes the table, which waits on an
-// advisory key the holder takes. A step whose table the path wrote at an earlier step is held by a
-// gate of its row (gatedDocsWrites): a trigger on that table that makes the one row the step
-// writes wait on an advisory key the holder takes. Either way the path stops at the statement that
-// takes that step, as it runs, and nowhere before it.
+// A step whose table the path wrote at an earlier step is held by a gate (gatedDocsWrites): a
+// trigger on that table that makes the one row the step writes wait on an advisory key the holder
+// takes, so the path stops at the statement that takes that step and nowhere before it.
+// If this test fails because it is brittle, delete it.
 func TestEverySettlementWriterTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

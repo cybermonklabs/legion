@@ -259,8 +259,10 @@ func publishWaitsForALoadingRoom() bool {
 // asks until someone edited the document. The replacement settles once instead.
 func TestAFailedRoomsReplacementSettlesWithoutAnotherEdit(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	fake := clocktest.New(time.Now())
+	service, _ := newTestServiceInstanceOnClock(t, database, nil, fake)
 	seedServiceText(t, service, artifactID,
 		":::ask{#ask-block urgency=\"high\" multiple=\"false\" state=\"open\"}\nWhich transport?\n:::\n")
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
@@ -272,18 +274,15 @@ func TestAFailedRoomsReplacementSettlesWithoutAnotherEdit(t *testing.T) {
 
 	service.failRoom(artifactID, errors.New("injected room failure"))
 	awaitRecovered(t, service, artifactID)
-	service.settle = 10 * time.Millisecond
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load the replacement room: %v", err)
 	}
-
-	deadline := time.Now().Add(recoveryBound)
-	for indexedAsks(t, service, artifactID) == 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("the failed room's replacement never settled: its ask block is unindexed")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	fake.AwaitArmedAt(t, "the replacement room's settlement", fake.Now().Add(service.settle))
+	fake.Advance(service.settle)
+	testwait.Until(t, "the failed room's replacement to settle and index its ask block", func() (int, bool) {
+		asks := indexedAsks(t, service, artifactID)
+		return asks, asks > 0
+	})
 }
 
 // failRoom logs a room's failure once, as it happens, with the room and its cause's class alone: a
@@ -295,6 +294,7 @@ func TestAFailedRoomsReplacementSettlesWithoutAnotherEdit(t *testing.T) {
 // a load the failed room refuses failed nothing itself (onLoadDocument). Each row fails a
 // document's room of its own with a cause that quotes the marker: one the classifier cannot
 // identify, a known server fault, a recovered panic, a database answer and a document refusal.
+// If this test fails because it is brittle, delete it.
 func TestARoomFailureIsLoggedWithItsCauseClassAlone(t *testing.T) {
 	t.Parallel()
 	const marker = "synthetic-document-text synthetic-credential-token-5f2a"
@@ -734,11 +734,7 @@ func TestASettlementHoldingTheRoomLockFailsFastOnItsFailedRoom(t *testing.T) {
 		service.settleRoom(artifactID, 0)
 		close(settled)
 	}()
-	select {
-	case <-settled:
-	case <-time.After(recoveryBound):
-		t.Fatal("a settlement holding the document's lock waited for its failed room's recovery")
-	}
+	testwait.Receive(t, "a settlement holding the document's lock to return without waiting for its failed room's recovery", settled)
 	awaitRecovered(t, service, artifactID)
 
 	service.afterSettleLock = nil

@@ -203,6 +203,7 @@ func TestASecondEditThatAddsTheOtherMarkAfterACarryCarriesAgain(t *testing.T) {
 // the approval was carried to, the one its changes are since (carriedChainReasonEnd). The last
 // version holds both marks and the ask block's state, answerer and time, which a version keeps of
 // an answer (keptAskState).
+// If this test fails because it is brittle, delete it.
 func TestACarriedApprovalCarriedAgainNamesTheVersionItWasCarriedTo(t *testing.T) {
 	t.Parallel()
 	gainMarks := func(t *testing.T, service *Service, artifactID string) {

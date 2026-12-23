@@ -239,6 +239,7 @@ func requireForkReads(t *testing.T, what string, got, want forkReads) {
 // rendering only where the write kept it: a mark the growth weigh refuses drops the fork with its
 // rendering, a mark already written is no change and keeps both, and a document outside the
 // schema answers its own refusal, which a read of it answers too.
+// If this test fails because it is brittle, delete it.
 func TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newForkReadsRoom(t)
@@ -513,6 +514,7 @@ func runForkSteps(t *testing.T, service *Service, artifactID string, checks *ren
 // it, so every rendering after that commit is still reused, whether the room stores the browser's
 // commit before the write's publish or after it. Each version records the state its own
 // transaction wrote.
+// If this test fails because it is brittle, delete it.
 func TestForkReadsEveryReuseOfAWritesRenderingDescribesItsFork(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newForkReadsRoom(t)

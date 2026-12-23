@@ -751,9 +751,11 @@ func TestAnOwedIssueAWriterHoldsIsCountedOnceItsLockFrees(t *testing.T) {
 	if err := store.LockOwner(ctx, writer, store.IssueOwner(held)); err != nil {
 		t.Fatalf("hold %s: %v", held, err)
 	}
-	service, _ := hookedTaskProgressService(t, database, Deps{})
+	fake := clocktest.New(time.Now())
+	service, _ := hookedTaskProgressService(t, database, Deps{Clock: fake, NoCompactionQueue: true})
 
 	loop := runTaskProgressLoop(t, service)
+	stepPassRetries(t, fake)
 	loop.awaitRounds(t, 1, "the boot round to end with the held issue left")
 	if got, want := workerShape(readWorker(t, service)), "boot_done=true pause=running rounds=1 last=1:boot:drift left"; got != want {
 		t.Fatalf("after the boot round the worker reads %s, want %s", got, want)
@@ -765,10 +767,21 @@ func TestAnOwedIssueAWriterHoldsIsCountedOnceItsLockFrees(t *testing.T) {
 	if err := writer.Rollback(ctx); err != nil {
 		t.Fatalf("release %s: %v", held, err)
 	}
+	fake.AwaitArmedAt(t, "the due time the boot round asked for", fake.Now().Add(taskProgressRetryFirst))
+	fake.Advance(taskProgressRetryFirst)
 	awaitCounted(t, database, held, 2, 3, 1)
 	requireTaskOwed(t, database, "once the held issue is counted,")
 	loop.awaitRounds(t, 2, "the loop to end the round its due time ran")
 	loop.stop(t)
+}
+
+func stepPassRetries(t *testing.T, fake *clocktest.Fake) {
+	t.Helper()
+	for retry := 1; retry <= taskProgressPassRetries; retry++ {
+		wait := taskProgressPassBackoff.Ceiling(retry)
+		fake.AwaitArmedAt(t, fmt.Sprintf("the pass's wait before its retry %d", retry), fake.Now().Add(wait))
+		fake.Advance(wait)
+	}
 }
 
 // A batch's count phase holds nothing: while it counts - parked there, as a parse that takes long
@@ -950,7 +963,8 @@ func TestTaskProgressCancellationReleasesItsWait(t *testing.T) {
 	database := storetest.Open(t)
 	keys := seedUncountedIssues(t, database, oneOfTwo, twoOfThree)
 	held := lockstep.HoldOwner(t, database, &lockstep.Hold{Name: keys[0] + "'s owner lock"}, store.IssueOwner(keys[0]))
-	rig := newLifetimeRig(t, database)
+	fake := clocktest.New(time.Now())
+	rig := newLifetimeRigOn(t, database, fake)
 	requireHoldsNothing := func(what string) {
 		t.Helper()
 		var open, locks int
@@ -970,6 +984,7 @@ func TestTaskProgressCancellationReleasesItsWait(t *testing.T) {
 
 	rig.test.firstRetry = time.Hour
 	retrying := runTaskProgressLoop(t, rig.service)
+	stepPassRetries(t, fake)
 	retrying.awaitRounds(t, 1, "the boot round to give up on the held issue")
 	requireHoldsNothing("while the loop waits for its retry")
 	retrying.stop(t)

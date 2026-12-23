@@ -86,6 +86,7 @@ import (
 // TestEveryBackfillBatchTakesTheStoreLockOrder; that package cannot run a tick, so the pass is held
 // here too, at the tick's own call site, after the event read that runs before it
 // (requireTheRollTicksObjectPassLockOrder).
+// If this test fails because it is brittle, delete it.
 func TestEveryDocsStoreWriterTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

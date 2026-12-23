@@ -156,6 +156,7 @@ func onlyMismatch(t *testing.T, report StoredOrderReport, kind StoredOrderMismat
 // base is folded as a state and not checked, rows created before the since time are folded
 // unchecked, and a version inside the window recording an update a compaction folded into the base
 // is counted and compared with nothing.
+// If this test fails because it is brittle, delete it.
 func TestStoredOrderChecker(t *testing.T) {
 	t.Parallel()
 	const seed = "First.\n\nSecond.\n"
@@ -823,6 +824,7 @@ func soakWrite(service *Service, write func(ctx context.Context) error) error {
 // is checked after every round, the peers paused. It counts the rounds in which an agent write
 // appended while its room held a browser update it had not stored, logs them with the mismatching
 // rounds and the per-write latency, and fails on any mismatch.
+// If this test fails because it is brittle, delete it.
 func TestStoredOrderSoak(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

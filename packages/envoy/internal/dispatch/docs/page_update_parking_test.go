@@ -46,6 +46,7 @@ func openGuardedPageRoom(t *testing.T, invalid bool) (*Service, string, *statusF
 // lock, so its transaction can reacquire it and commit while the append remains blocked.
 // Reading refused clients before acquiring the advisory lock would miss that committed
 // refusal and store U after the lock is released.
+// If this test fails because it is brittle, delete it.
 func TestAnInflightGuardedAppendReadsARefusalOnlyAfterTheRoomLock(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -236,6 +237,7 @@ func TestAValidParkedPageUpdateIsKeptUntilItsPredecessorArrives(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAMixedFrameKeepsItsValidPartAndLosesOnlyItsRefusedParkedPart(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"sender-connected", "sender-disconnected-before-P", "restart-between-park-and-P"} {
@@ -424,6 +426,7 @@ func checkLegacyPageRepair(t *testing.T, mode string) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestOrdinaryEditsInEveryTypedBlockKindAreStoredAndRelayed(t *testing.T) {
 	t.Parallel()
 	var manifest pmdoc.BlockSchema
