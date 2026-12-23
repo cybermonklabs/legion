@@ -230,14 +230,18 @@ func itemNotFound(entry idRoute, prefix string) prefixNotFound {
 	return prefixNotFound{code: entry.NotFound, message: entry.NotFoundMessage}
 }
 
+var (
+	documentRefKeyStatement     = `select ref_key from artifacts a where a.id = $1::uuid`
+	documentRefKeySeenStatement = documentRefKeyStatement + ` and ` + access.DocumentClause("a", "$2")
+)
+
 func documentRefKey(ctx context.Context, q queryer, id string, reads model.Viewer) (string, error) {
 	if _, err := uuid.Parse(id); err != nil {
 		return "", nil
 	}
-	const read = `select ref_key from artifacts a where a.id = $1::uuid`
-	statement, args := read, []any{id}
+	statement, args := documentRefKeyStatement, []any{id}
 	if !reads.All {
-		statement = read + ` and ` + access.DocumentClause("a", "$2")
+		statement = documentRefKeySeenStatement
 		args = append(args, access.VisibilityArgument(reads))
 	}
 	var refKey string

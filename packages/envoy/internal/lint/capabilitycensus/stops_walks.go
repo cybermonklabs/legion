@@ -335,10 +335,6 @@ var atCut = map[string]string{
 // builtReads are the statements the walk of the capability route's writes reaches whose SQL is
 // built at run time, each with why every text it builds only reads (Census.BuiltReads).
 var builtReads = map[SiteKey]BuiltRead{
-	{Function: "api.documentRefKey", Form: "QueryRow", Ordinal: 1}: {Code: "",
-		Reason: "it reads the ref_key of one document: a select of artifacts by id, and for a viewer that is not the server's that select narrowed by " +
-			"access.DocumentClause over the row (items.go), which ProjectClause, PartyClause, SessionClause and SessionContentClause write from constants " +
-			"and the viewer parameter's name (access.go)"},
 	{Function: "refs.readItemState", Form: "QueryRow", Ordinal: 1}: {Code: "983d0723d617b1be",
 		Reason: "it reads the item's state row: a select over the item's table and its block state table (itemStateStatement), whose names the fields of " +
 			"itemTables give, which ItemKind.tables sets from constants alone (item_blocks.go)"},
