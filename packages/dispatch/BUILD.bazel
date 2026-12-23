@@ -906,6 +906,11 @@ bun_script_test(
     tools = _HOST_BROWSER_TOOLS,
 )
 
+_MULTIPROCESS_DATA = _BUILT_DATA + [
+    _RUN_IDENTITY_DATA,
+    ":e2e_harness_data",
+]
+
 _MULTIPROCESS_RELEASE = "//packages/envoy/scripts:dispatch_previous_release"
 
 _MULTIPROCESS_DASHBOARD_SPECS = glob(
@@ -956,7 +961,7 @@ _MULTIPROCESS_PHASES = [
         size = size,
         before = _HOST_BROWSER_BEFORE,
         command = [_RUN_IDENTITY] + _BUILT + ["e2e/multiprocess-run.sh"] + args,
-        data = _SEALED_BROWSER_DATA + ["e2e/multiprocess-run.sh"] + inputs,
+        data = _MULTIPROCESS_DATA + ["e2e/multiprocess-run.sh"] + inputs,
         directory = "packages/dispatch",
         env = {
             "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
@@ -1021,7 +1026,7 @@ bun_script_test(
     size = "large",
     before = _HOST_BROWSER_BEFORE,
     command = [_RUN_IDENTITY] + _BUILT + ["e2e/cross-build-run.sh"],
-    data = _SEALED_BROWSER_DATA + [
+    data = _MULTIPROCESS_DATA + [
         "e2e/cross-build.multiprocess.e2e.ts",
         "e2e/cross-build-run.sh",
         "//packages/envoy/scripts:dispatch_newest_release",

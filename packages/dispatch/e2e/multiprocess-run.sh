@@ -23,14 +23,14 @@ case "${1:-}" in
   dashboard)
     [[ $# == 2 && $2 =~ ^--shard=[1-4]/4$ ]] || exit 2
     export DISPATCH_E2E_PG_STALL_DIR="$TEST_TMPDIR/pg-stall"
-    exec e2e/name-files.sh bun run e2e:multiprocess:run -- \
+    exec bun run e2e:multiprocess:run -- \
       --project=chromium --output "$output" "$2"
     ;;
   sign-in)
     [[ $# == 1 ]] || exit 2
     export DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc
     export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\""
-    exec e2e/name-files.sh bunx playwright test --config e2e/playwright.config.ts \
+    exec bunx playwright test --config e2e/playwright.config.ts \
       --project=chromium --output "$output" e2e/signin.multiprocess.e2e.ts
     ;;
   two-builds)
@@ -42,7 +42,7 @@ case "${1:-}" in
     bun e2e/tools/retention-pair.ts --a "${DISPATCH_E2E_WEB_DIST:?}" --b "$previous/web" \
       --out "$TEST_TMPDIR/dispatch-retention" --declared-only
     export DISPATCH_E2E_WEB_DIST_B="$previous/web"
-    exec e2e/name-files.sh bun run e2e:multiprocess:run -- \
+    exec bun run e2e:multiprocess:run -- \
       --project=chromium --output "$output" e2e/two-builds.multiprocess.e2e.ts
     ;;
   *)
