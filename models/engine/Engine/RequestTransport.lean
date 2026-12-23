@@ -64,7 +64,7 @@ def accepted : TimedFleet.State := { submitted with fleet := { submitted.fleet w
   engine := { submitted.fleet.engine with world := committed } } }
 
 theorem reportCommitWithNoArchitect :
-    TimedFleet.Step source .daemon (.base (.work (.enqueue 5))) submitted ∧
+    TimedFleet.Step source .daemon (.base (.work (.enqueue 5 (.deliver 4)))) submitted ∧
     TimedFleet.Step submitted .dispatch (.base (.work (.answer 5))) accepted ∧
     ¬ LiveOrReplacing submitted.fleet.engine.world ⟨0, 0⟩ ∧
     accepted.fleet.engine.world.dispatch.obligations 3 = some ⟨⟨0, 0⟩, 0, 1⟩ := by

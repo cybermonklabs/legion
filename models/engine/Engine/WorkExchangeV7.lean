@@ -6,6 +6,7 @@ open Engine.V6
 
 inductive DispatchDuty where
   | deliver (id : Nat) | commit (issue : IssueId) (key : V3.RequestKey)
+  deriving DecidableEq, Repr
 
 def DispatchDuty.effect : DispatchDuty → EngineDuty
   | .deliver id => .deliverReport id
@@ -21,7 +22,7 @@ structure WorkState where
   replies : Table Nat WorkReply := fun _ => none
 
 inductive WorkAction where
-  | engine (action : Action) | external | enqueue (id : Nat) | answer (id : Nat)
+  | engine (action : Action) | external | enqueue (id : Nat) (duty : DispatchDuty) | answer (id : Nat)
   deriving DecidableEq, Repr
 
 -- Request ID is a durable sender identity. A transport retry cannot overwrite
@@ -33,7 +34,7 @@ inductive WorkStep : WorkState → Part → WorkAction → WorkState → Prop wh
       WorkStep s p .external { s with engine := next }
   | enqueue (s : WorkState) (id : Nat) (duty : DispatchDuty)
       (ready : duty.effect.ready s.engine.world) (unused : s.requests id = none) :
-      WorkStep s .daemon (.enqueue id) { s with requests := put s.requests id (some duty) }
+      WorkStep s .daemon (.enqueue id duty) { s with requests := put s.requests id (some duty) }
   | execute (s : WorkState) (id : Nat) (duty : DispatchDuty) (after : World)
       (sent : s.requests id = some duty) (pending : s.replies id = none)
       (commit : Move s.engine.world .dispatch duty.effect.action after) :
@@ -135,7 +136,7 @@ private def recorded : WorkState := { sentReport with
 private def reportRun : WorkRun where
   state | 0 => source | 1 => sentReport | _ + 2 => recorded
   owner | 0 => .daemon | 1 => .dispatch | _ + 2 => .daemon
-  action | 0 => .enqueue 5 | 1 => .answer 5 | _ + 2 => .engine (.engine .reboot)
+  action | 0 => .enqueue 5 (.deliver 4) | 1 => .answer 5 | _ + 2 => .engine (.engine .reboot)
   valid n := by
     match n with
     | 0 =>
