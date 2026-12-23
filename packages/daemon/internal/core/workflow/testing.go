@@ -368,6 +368,10 @@ func testingEvent(s State, at core.Time, e TestingEvent) (State, []Effect) {
 		t := st.s.Tasks[ti]
 		row, entry, ok := StandingTester(st.s, t)
 		if !ok {
+			if e.Cause == CauseWaitBound && e.Wait.Task == t.ID {
+				st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticePhaseFinished, Task: t.ID, Phase: Testing,
+					Head: e.Wait.Tested, Why: "at the bound of its wait the move still holds the task in testing"}})
+			}
 			continue
 		}
 		if e.Cause == CauseHeadUnread || e.Cause == CauseWaitBound {
