@@ -472,8 +472,8 @@ For the generator examples, run the local setup first to build its binary.
 | cluster/render-nats.sh | `cluster/render-nats.sh --help` |
 | vm/vm.sh | `vm/vm.sh --help` |
 | vm/sample.sh | `vm/sample.sh --help` |
-| [common.sh](common.sh) | Sourced, not executable; its header documents shared setup, locking, CPU checks and step-window helpers. |
-| [replay.sh](replay.sh) | Sourced, not executable; its header documents replay helpers and `./stack.sh --help` lists their entry points. |
+| [common.sh](common.sh) | Sourced, not executable: shared setup, locking, CPU checks and step-window helpers. |
+| [replay.sh](replay.sh) | Sourced, not executable: replay helpers, whose entry points `./stack.sh --help` lists. |
 
 ## Standing inputs
 
