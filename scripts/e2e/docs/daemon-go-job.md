@@ -80,11 +80,14 @@ The Job passes `--config=race` to Bazel for a `--race` Job.
 It sets fixture variables for the steps that use them, unless the caller sets a `LEGION_` fixture variable with `--env`.
 The Job streams fixture progress to the test container's log.
 It saves the same output in `step-<n>.stderr.log` for each step that uses a fixture.
-If preparation reaches its 21-minute limit, the client reports a setup error and the Job does not run the tests.
-If a fixture build fails without hitting the limit, the Job still runs the tests that it can select.
-It reports unavailable fixtures in the client output and the step logs.
-For a tested branch, the Job supplies the merge base with its fetched `origin/main` to the migration fixture, as `.github/scripts/edited-migrations-base.sh` does for a branch dispatch.
-A commit already on main has no change base unless the caller sets `LEGION_BASE_SHA`.
+The 21-minute preparation limit covers reading Bazel rules, writing test selection files, and building fixtures.
+If any of that preparation exceeds the limit, the Job stops with a setup error before running Go tests.
+If the Job finishes preparing test selection but Bazel cannot build a fixture, the Job still runs the selected tests.
+The log names the missing fixture.
+For a tested branch, the Job sets its comparison base to the merge base with the fetched `origin/main`.
+For a tested commit already on main, the Job sets no comparison base.
+Set `LEGION_BASE_SHA` to supply a comparison base instead.
+All Bazel commands in the Job use the same comparison settings.
 The Job does not run a test if all its selected Bazel targets require Docker, an unprivileged user namespace, or a service the Job does not provide.
 It uses the targets' `requires-docker` and `requires-userns` tags and their declared Bazel service labels.
 The Job provides the `postgres` and `postgres_pg_stat` services.
@@ -94,8 +97,10 @@ On the current Bazel targets, all tests in `packages/daemon/internal/answer` and
 This includes pure tests when their only target declares one of those services.
 Older checkouts whose NATS grant target declares `requires-docker` also report those tests as CI only.
 The client prints `CI only, not run here` with the test name and what the Job lacks.
-If the Job cannot read the test selection for any step, it does not run Go tests.
-The client reports a setup error with the path and reason.
+The Job stops with a setup error before running Go tests if it cannot read the Bazel rules or write the test selection files.
+If a step cannot read its selection file later, the Job does not run that step's tests, but it still runs the other steps.
+The client returns exit 3 and prints the failure path, the read error, and any other steps' results.
+The Job uploads the read error as `step-<n>.setup_failed` and does not publish an overall test verdict.
 The Job runs the checkout script and the runner (`lib/daemon-go-job-run.sh`) from the client's tree, not from the commit under test.
 The Job reads its staged inputs from the build bucket.
 A test that reads a file of another commit can still fetch it from GitHub.

@@ -209,44 +209,53 @@ daemon_go_setup_error() {
 daemon_go_fixtures() {
   local directory=$1 config=$2 daemon_helper=${3:-}
   local limit=${DAEMON_GO_FIXTURE_SECONDS:-1260} status=0
+  local ref base comparison_notice=''
   mkdir -p "$directory" || return
+  ref=$(jq -r '.ref // empty' "$config") || return 3
+  # The change-base repository must see the same environment in every Bazel command in this Job.
+  if [ -n "$ref" ] && [ -z "${LEGION_BASE_SHA:-}" ]; then
+    if ! base=$(git merge-base "$ref" refs/remotes/origin/main); then
+      base=''
+      comparison_notice="The Job could not find a change base in the tested checkout's history."
+    fi
+    if [ -n "$base" ] && [ "$base" != "$ref" ]; then
+      unset CI_COMPARISON_KIND
+      export LEGION_BASE_SHA="$base"
+    else
+      unset LEGION_BASE_SHA
+      export CI_COMPARISON_KIND=none
+    fi
+  fi
   timeout --signal=INT --kill-after=10s "$limit" env -u OUTPUT -u INPUT \
     python3 -u "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-fixtures.py" \
     "$directory" "$config" "$daemon_helper" 2>&1 | tee "$directory/stderr" >&2 || status=$?
   if [ "$status" -ne 0 ]; then
-    if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
+    if [ "$status" -eq 124 ]; then
       daemon_go_setup_error "$directory" "The Job did not run Go tests. Fixture preparation exceeded its $limit-second limit in $directory."
+    elif [ "$status" -eq 137 ]; then
+      daemon_go_setup_error "$directory" "The fixture builder was killed (time or memory limit). The Job did not run Go tests."
     else
-      daemon_go_setup_error "$directory" "The Job could not prepare fixtures or CI-only routes in $directory. See $directory/stderr."
+      daemon_go_setup_error "$directory" "The Job could not prepare fixtures or read test selection. See the fixture output above."
     fi
     cat "$directory/notice" >>"$directory/stderr"
     return 3
+  fi
+  if [ -n "$comparison_notice" ]; then
+    printf '%s\n' "$comparison_notice" >>"$directory/notice"
   fi
   cat "$directory/notice" >>"$directory/stderr"
 }
 
 daemon_go_select_tests() {
-  local routes=$1 names=$2 errors=$3
-  if env -u OUTPUT -u INPUT python3 "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-fixtures.py" \
-    --select "$routes" <<<"$names" 2>>"$errors"; then
-    return 0
-  fi
-  daemon_go_setup_error "${routes%/*}" "The Job could not read the test selection at $routes."
-  cat "$errors" >&2
-  return 3
-}
-
-daemon_go_validate_routes() {
-  local directory=$1 config=$2 count n
-  count=$(jq -er '.steps | length' "$config") || return 3
-  for ((n=1; n<=count; n++)); do
-    daemon_go_select_tests "$directory/$n.routes" '[]' "$directory/stderr" >/dev/null || return 3
-  done
+  local routes=$1 names=$2
+  env -u OUTPUT -u INPUT python3 "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-fixtures.py" \
+    --select "$routes" <<<"$names"
 }
 
 daemon_go_main() {
   local config=$1 out=$2 destination=$3 scratch=${4:-/scratch} n=0 step dir packages status name result where row port nats_pid='' server postgresql
   local -a verdict_rows=() step_codes=() race=() database=() go_flags=() go_test=()
+  local -a setup_failed_steps=()
   local fixtures_dir=$scratch/fixtures
   local -a fixture_env=()
   local database_checks=$scratch/database-skip-checks.ndjson
@@ -333,7 +342,6 @@ daemon_go_main() {
   : >"$database_checks"
   : >"$actual_ci_only"
   daemon_go_fixtures "$fixtures_dir" "$config" "$daemon_helper" || return 3
-  daemon_go_validate_routes "$fixtures_dir" "$config" || return 3
   while IFS= read -r step; do
     n=$((n + 1))
     dir=$(jq -r '.dir' <<<"$step")
@@ -384,7 +392,15 @@ daemon_go_main() {
       import_path=$(jq -r '.package' <<<"$inventory")
       names=$(jq -c '.names' <<<"$inventory")
     fi
-    selection=$(daemon_go_select_tests "$fixtures_dir/$n.routes" "$names" "$errors") || return 3
+    local route=$fixtures_dir/$n.routes selection_error=$scratch/selection.stderr
+    if ! selection=$(daemon_go_select_tests "$route" "$names" 2>"$selection_error"); then
+      {
+        printf 'Step %s stopped: the Job could not read the test selection at %s.\n' "$n" "$route"
+        cat "$selection_error"
+      } >"$out/artifacts/step-$n.setup_failed"
+      setup_failed_steps+=("$n")
+      continue
+    fi
     ci_only=$(jq -c '.ci_only' <<<"$selection")
     printf '%s\n' "$ci_only" >>"$actual_ci_only"
     runnable_names=$(jq -c '[.groups[].tests[]] | unique' <<<"$selection")
@@ -445,6 +461,20 @@ daemon_go_main() {
     done < "$out/step-$n.verdict"
   done < <(jq -c '.steps[]' "$config")
   [ -z "$nats_pid" ] || kill "$nats_pid" 2>/dev/null || true
+  if [ "${#setup_failed_steps[@]}" -ne 0 ]; then
+    printf 'The Job has no test verdict. Steps with a setup error: %s.\n' "${setup_failed_steps[*]}" >&2
+    for n in "${setup_failed_steps[@]}"; do
+      cat "$out/artifacts/step-$n.setup_failed" >&2
+    done
+    for row in "${verdict_rows[@]}"; do
+      IFS=$'\t' read -r n name result where <<<"$row"
+      printf 'Step %s: %s %s in %s\n' "$n" "$name" "$result" "$where" >&2
+    done
+    for n in "${setup_failed_steps[@]}"; do
+      gcloud storage cp "$out/artifacts/step-$n.setup_failed" "$destination/step-$n.setup_failed" || return 3
+    done
+    return 3
+  fi
   local status_json fixture_notice=''
   status_json=$(printf '%s\n' "${step_codes[@]}" | jq -s '.')
   [ ! -f "$fixtures_dir/notice" ] || fixture_notice=$(<"$fixtures_dir/notice")

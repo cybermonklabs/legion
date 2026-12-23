@@ -65,7 +65,7 @@ def select(routes, names):
     for package, rules in routes.items():
         runnable, denied = set(), defaultdict(list)
         for rule in rules:
-            selected = candidates if rule["tests"] is None else candidates.intersection(rule["tests"])
+            selected = candidates.intersection(rule["tests"])
             selected = select_go_names(selected, rule["run"], rule["skip"])
             if any(rule["requires"].values()):
                 for test in selected:
