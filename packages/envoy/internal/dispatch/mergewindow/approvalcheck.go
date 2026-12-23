@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/checknames"
 )
 
 // ApprovalCheck is the deployment's approval check: the check run's name and the GitHub App
@@ -43,7 +45,7 @@ const MaxAppID = math.MaxInt32
 // appID, the GitHub App whose run of it counts, as its caller read it: 0 where it is unset, else a
 // whole number from 1 through MaxAppID. It takes repos, the window's repository list. Both unset
 // is no approval check, review mode in every repository (ApprovalCheck{}). Otherwise both are set,
-// name is not CheckRunName, the window's own check run, and repos names a repository; anything
+// name is not merge-window, the window's own check run, and repos names a repository; anything
 // else is refused, saying which.
 func ParseApprovalCheck(name string, appID int64, repos []string) (ApprovalCheck, error) {
 	name = strings.TrimSpace(name)
@@ -54,7 +56,7 @@ func ParseApprovalCheck(name string, appID int64, repos []string) (ApprovalCheck
 		return ApprovalCheck{}, fmt.Errorf("the approval check %q has no App id: set both or neither", name)
 	case name == "":
 		return ApprovalCheck{}, fmt.Errorf("the App id %d has no approval check: set both or neither", appID)
-	case name == CheckRunName:
+	case name == checknames.MergeWindowCheck:
 		return ApprovalCheck{}, fmt.Errorf("the approval check %q is the merge window's own check run", name)
 	case len(repos) == 0:
 		return ApprovalCheck{}, fmt.Errorf("set while the merge window serves no repository")

@@ -2609,18 +2609,6 @@ func TestTheV2TotalsRequirePastEndForEveryCycledValue(t *testing.T) {
 	}
 }
 
-// writeFixtureJSON writes v as JSON to path.
-func writeFixtureJSON(t *testing.T, path string, v any) {
-	t.Helper()
-	b, err := json.Marshal(v)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, b, 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // planFixtureSeed is a small seed: n issues in key order, each with the quotes and the root
 // comment ids every event kind needs, and its own spec document.
 func planFixtureSeed(n int) seedFile {
