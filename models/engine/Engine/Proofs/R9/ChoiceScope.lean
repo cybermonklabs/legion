@@ -121,7 +121,7 @@ private theorem unobservedTimingFrame {s t : TimedFleet.State} {p event}
   all_goals try solve | cases unobserved
   case base =>
     expose_names
-    cases e <;> try solve | cases unobserved
+    cases e <;> try solve | cases unobserved | cases allowed
     case engine e =>
       cases e <;> try solve | cases unobserved
       case engine e =>
@@ -243,8 +243,8 @@ private theorem fleetObservationTracksIdle {s : RuleRunner.NativeState} {f t : T
     (configured : s.limits = some limits) (move : AdmissionControls.DispatchObservation f event t)
     (previous : ChoiceTracksIdle s.choice f) :
     ChoiceTracksIdle (s.captureFleet f event t).choice t := by
-  cases move <;> simpa [RuleRunner.NativeState.captureFleet, configured, NativeChoice.observesFleet]
-    using capturedTracksIdle (t := t) previous
+  cases move <;> simp [RuleRunner.NativeState.captureFleet, configured, NativeChoice.observesFleet] <;>
+    exact capturedTracksIdle previous
 
 private theorem gapTracksIdle {s : RuleRunner.NativeState} {f t : GapControls.State} {p event limits}
     (configured : s.limits = some limits) (move : GapControls.Step .original f p event t)
@@ -253,7 +253,7 @@ private theorem gapTracksIdle {s : RuleRunner.NativeState} {f t : GapControls.St
   unfold RuleRunner.NativeState.captureGap
   rw [configured]
   cases move <;> try exact previous
-  case native f p e t actual online allowed => exact fleetTracksIdle configured actual previous
+  case native => exact fleetTracksIdle configured (by assumption) previous
   case retire =>
     cases ‹TimedFleet.Step _ _ _ _›
     cases ‹Fleet.Step _ _ _ _›
@@ -298,9 +298,14 @@ private theorem attachedReflectTracksIdle (native : NativeChoice.State) (f : Tim
   change (NativeDrain.world f).dispatch.issues issue = some row at found
   have reflected : RuleRunner.reflectMode f issue next =
       editIssue f issue { row with modeEpoch := next.epoch, stepless := RuleRunner.modeIsA2 next } := by
-    unfold RuleRunner.reflectMode editIssue
-    change _ = _
-    rw [show (NativeDrain.world f).dispatch.issues issue = some row from found]
+    let rows := (NativeDrain.world f).dispatch.issues
+    let replace (table : Table IssueId Issue) : TimedFleet.State :=
+      { f with fleet := { f.fleet with engine := { f.fleet.engine with world := { NativeDrain.world f with
+        dispatch := { (NativeDrain.world f).dispatch with issues := table } } } } }
+    change replace (put rows issue ((rows issue).map (fun x =>
+      { x with modeEpoch := next.epoch, stepless := RuleRunner.modeIsA2 next }))) =
+      replace (put rows issue (some { row with modeEpoch := next.epoch, stepless := RuleRunner.modeIsA2 next }))
+    rw [show rows issue = some row from found]
     rfl
   rw [reflected]
   exact metadataTracksIdle native f issue row _ found rfl previous
@@ -399,7 +404,7 @@ private theorem originalChoiceTracksIdle {s t : RuleRunner.State} {p event limit
       · exact prior
   case openChoice =>
     expose_names
-    exact openingTracksIdle key owed since (limits.choice key.issue) fresh.2 undecided prior
+    exact openingTracksIdle key owed since _ fresh.2 undecided prior
 
 private theorem bootedChoiceTracksIdle (r : Runner Original) (boot : Boots r) {limits : Limits}
     (config : (r.state 0).native.limits = some limits) (n : Nat) :
