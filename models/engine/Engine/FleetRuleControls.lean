@@ -19,6 +19,9 @@ inductive Variant where
   | dropsReportObligation | acceptsUnapprovedLateReport
   | restartsDeadlineOnActivity
   | restartsWorkerProgressOnHeartbeat
+  | dropsSilentReplacement
+  | ignoresSpentWorkerBudget
+  | renudgesAfterRetention
   | ignoresReadyPriority | delaysStopIntake
   | dropsDutyReceipt
   | acceptsSelfPass
@@ -42,6 +45,11 @@ inductive CloseEvidenceWith : Variant → CloseBasis → CloseBasis → Prop whe
 def withLateApproval (s : State) (approvals : Table Nat AuthoredReport) : State :=
   { s with fleet := { s.fleet with engine := { s.fleet.engine with world := {
     s.fleet.engine.world with dispatch := { s.fleet.engine.world.dispatch with acceptedLate := approvals } } } } }
+
+def withNudgeCleared (s : State) (id : Nat) : State :=
+  let w := s.fleet.engine.world
+  let d := { w.daemon with nudged := put w.daemon.nudged id none }
+  { s with fleet := { s.fleet with engine := { s.fleet.engine with world := { w with daemon := d } } } }
 
 def restoreObligations (before after : State) : State :=
   { after with fleet := { after.fleet with engine := { after.fleet.engine with world := {
@@ -273,6 +281,13 @@ inductive MoveWith (variant : Variant) : State → Part → Event → State → 
       MoveWith variant s .dispatch (.base (.work (.answer id)))
         (withLateApproval t s.fleet.engine.world.dispatch.acceptedLate)
 
+  | renudgesAfterRetention (s t : State) (id prior : Nat)
+      (mutant : variant = .renudgesAfterRetention)
+      (previous : s.fleet.engine.world.daemon.nudged id = some prior)
+      (later : prior < s.now)
+      (actual : Step (withNudgeCleared s id) .daemon (.base (.engine (.engine (.nudgeArchitect id)))) t)
+      (writesNow : t.fleet.engine.world.daemon.nudged id = some s.now) :
+      MoveWith variant s .daemon (.base (.engine (.engine (.nudgeArchitect id)))) t
   | restartsDeadlineOnActivity (s t : State) (id : Nat) (owed : OwedRecord)
       (mutant : variant = .restartsDeadlineOnActivity)
       (recorded : s.fleet.engine.world.dispatch.obligations id = some owed)

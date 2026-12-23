@@ -1542,7 +1542,7 @@ private def configuredIdle (limits : Limits) (merge : OpaqueMerge.State) : Runne
     have move : RuleRunner.Step Original s .daemon (.fleet .tick) { s with
         fleet := t
         native := s.native.captureFleet s.fleet .tick t } :=
-      .fleet _ (.native (.tick _)) (by simp [s, RuleRunner.State.keepsMode])
+      .fleet _ (.native (.tick _)) (by intro _ impossible; cases impossible)
         rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩
         (NativeDrain.permitsBlank .tick (fun _ x found => ⟨x, found, rfl, rfl⟩))
     have idleMeter : NativeTiming.meters { fleet := { engine := { world := {} } }, now := n }

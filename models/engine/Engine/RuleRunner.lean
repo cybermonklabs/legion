@@ -158,6 +158,20 @@ def NativeState.captureGap (s : NativeState) (before : TimedFleet.State) (event 
     | .fleet event => s.captureFleet before event after
     | _ => s.afterFleet before after
 
+theorem NativeState.terminalAnswerSupersedesChoice (s : NativeState) (before after : TimedFleet.State)
+    (limits : NativeTiming.Limits) (configured : s.limits = some limits)
+    (id : Nat) (key : EscalationKey) (since : Nat) (owed : s.choice.candidate key since)
+    (invalidated : ¬ NativeChoice.idleScope after key) :
+    let ordinary := s.captureFleet before (.base (.terminal (.answer id))) after
+    let replayed := s.captureGap before (.fleet (.base (.terminal (.answer id)))) after
+    (¬ ordinary.choice.candidate key since ∧ ordinary.choice.superseded key since) ∧
+    (¬ replayed.choice.candidate key since ∧ replayed.choice.superseded key since) := by
+  have captured := s.choice.captureInvalidatedCandidate before after key since owed invalidated
+  simpa [NativeState.captureFleet, NativeState.captureGap, configured, NativeChoice.observesFleet] using
+    And.intro captured captured
+
+#print axioms NativeState.terminalAnswerSupersedesChoice
+
 def NativeState.sessionProvenance (s : NativeState) (id : Nat) : Option (SessionId × Nat) :=
   (s.workerSources.sourceFor id).orElse fun _ => s.duties.sourceFor id
 
@@ -261,9 +275,23 @@ def Rules.deferReady (rules : Rules) (s : State) (id : SessionId) (frame : Saved
   rw [missing] at found
   cases found
 
+private def RetainedNudge (s : State) (limits : NativeTiming.Limits) (id : Nat) : Prop :=
+  let w := s.fleet.fleet.engine.world
+  ∃ owed record, w.dispatch.obligations id = some owed ∧ w.dispatch.decided id = none ∧
+    s.native.workers.retained (id, owed.deadline) = some record ∧ record.deadline = owed.deadline ∧
+    w.daemon.nudged id = some owed.deadline ∧
+    w.currentArchitect owed.key record.architect ∧
+    s.fleet.current owed.key ∧
+    w.daemon.attempts record.worker = some ⟨owed.key, .worker, .running⟩ ∧
+    s.native.spent record.worker < limits.workerBudget owed.key.issue
+
 def Rules.permitsNativeFleet (rules : Rules) (s : State) (e : TimedFleet.Event) (t : TimedFleet.State) : Prop :=
   match s.native.limits with
-  | none => True
+  | none => if rules.fleet = .renudgesAfterRetention then
+      match e with
+      | .base (.engine (.engine (.nudgeArchitect id))) => s.fleet.fleet.engine.world.daemon.nudged id = none
+      | _ => True
+    else True
   | some limits =>
     rules.allowsNormal s.native ∧
     match e with
@@ -291,6 +319,10 @@ def Rules.permitsNativeFleet (rules : Rules) (s : State) (e : TimedFleet.Event) 
         s.fleet.fleet.engine.world.dispatch.personAsks id = some ask ∧ ask.key.issue = issue ∧
         t.fleet.engine.world.daemon.personWaits issue = some id ∧
         s.fleet.current ask.key ∧ s.fleet.fleet.hasAdmittedSlot ask.key
+    | .base (.engine (.engine (.nudgeArchitect id))) =>
+      if rules.fleet = .renudgesAfterRetention then
+        s.fleet.fleet.engine.world.daemon.nudged id = none ∨ RetainedNudge s limits id
+      else True
     | .base (.engine (.engine (.answerAsk _))) | .parentDelivered .. => False
     | .base (.admission (.eligibility _)) => False
     | .base (.engine (.engine (.basisRecorded issue))) =>
@@ -299,6 +331,11 @@ def Rules.permitsNativeFleet (rules : Rules) (s : State) (e : TimedFleet.Event) 
         y.closeBasis.results = x.closeBasis.results ∧
           y.closeBasis.deliveryResults = x.closeBasis.deliveryResults
     | _ => True
+
+private theorem unconfiguredNativeFleet {rules : Rules} {s : State} {e : TimedFleet.Event}
+    {t : TimedFleet.State} (limits : s.native.limits = none)
+    (noRenudge : rules.fleet ≠ .renudgesAfterRetention) : rules.permitsNativeFleet s e t := by
+  simp [Rules.permitsNativeFleet, limits, noRenudge]
 
 def Rules.permitsNativeGap (rules : Rules) (s : State) (e : GapControls.Event) (t : TimedFleet.State) : Prop :=
   match s.native.limits with
@@ -607,6 +644,10 @@ def Event.capturedFleet : Event → Option TimedFleet.Event
   | .eligibility verdict => some verdict.event
   | _ => none
 
+def Event.isFleetTick : Event → Bool
+  | .fleet .tick | .gap (.fleet .tick) => true
+  | _ => false
+
 def modeIsA2 (mode : OpaqueModeDrain.State) : Bool :=
   match mode.phase with
   | .active .a2 => true
@@ -655,6 +696,35 @@ def attachMode (fleet : TimedFleet.State) (merge : OpaqueMerge.State) (issue : I
 
 def State.keepsMode (s : State) (next : TimedFleet.State) : Prop :=
   ∀ issue, s.modeIssue = some issue → observeMode next issue s.mode
+
+/-- Before the attached issue is created, a clock sample has no issue-mode
+row to preserve. Every other event still needs ordinary mode agreement. -/
+def State.keepsModeAt (s : State) (event : Event) (next : TimedFleet.State) : Prop :=
+  ∀ issue, s.modeIssue = some issue →
+    if event.isFleetTick then
+      observeMode next issue s.mode ∨
+        s.fleet.fleet.engine.world.dispatch.issues issue = none ∧
+        next.fleet.engine.world.dispatch.issues issue = none
+    else observeMode next issue s.mode
+
+theorem State.keepsModeAtOfKeepsMode {s : State} {next : TimedFleet.State} {event : Event}
+    (kept : s.keepsMode next) : s.keepsModeAt event next := by
+  intro issue attached
+  split
+  · exact Or.inl (kept issue attached)
+  · exact kept issue attached
+
+theorem State.keepsModeAtPreserves {s : State} {next : TimedFleet.State} {event : Event}
+    (step : s.keepsModeAt event next) (before : s.keepsMode s.fleet) : s.keepsMode next := by
+  intro issue attached
+  have checked := step issue attached
+  split at checked
+  · rcases checked with observed | ⟨missing, _⟩
+    · exact observed
+    · obtain ⟨x, found, _, _⟩ := before issue attached
+      rw [missing] at found
+      cases found
+  · exact checked
 
 private theorem keepsReflectedMode (s : State) (i : IssueId) (next : OpaqueModeDrain.State)
     (bound : s.modeIssue = some i) (before : observeMode s.fleet i s.mode) (j : IssueId)
@@ -716,7 +786,7 @@ def Rules.afterWorkerClock (rules : Rules) (next : TimedFleet.State)
 
 inductive Step (rules : Rules) : State → Part → Event → State → Prop where
   | fleet (s : State) {p e t} (move : Audit.MoveWith rules.fleet s.fleet p e t)
-      (keepsMode : s.keepsMode t) (untracked : s.gap = none)
+      (keepsMode : s.keepsModeAt (.fleet e) t) (untracked : s.gap = none)
       (permits : rules.permitsFleetEvent s e)
       (parent : rules.parent.keeps e := by exact Or.inl rfl)
       (native : rules.permitsNativeFleet s e t := by trivial)
@@ -742,7 +812,7 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
       Step rules s p (.fleet e) { s with fleet := t, native := s.native.captureFleet s.fleet e t }
   | gap (s : State) {p e t cursor} (tracked : s.gap = some cursor)
       (move : GapControls.Step rules.gap (cursor.withFleet s.fleet) p e t)
-      (keepsMode : s.keepsMode t.fleet)
+      (keepsMode : s.keepsModeAt (.gap e) t.fleet)
       (parent : match e with | .fleet action => rules.parent.keeps action | _ => True)
       (native : rules.permitsNativeGap s e t.fleet := by trivial)
       (drain : rules.permitsDrainGap s e t.fleet := by trivial) :
@@ -815,7 +885,10 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
       (configured : s.native.limits = some limits)
       (move : NativeWorker.Step limits s.native.spent s.native.sessionProvenance
         s.native.workers s.fleet p event workers next)
-      (keepsMode : s.keepsMode (rules.afterWorkerClock next event)) :
+      (keepsMode : s.keepsMode (rules.afterWorkerClock next event))
+      (enabled : (if rules.fleet = .ignoresSpentWorkerBudget then
+        match event with | .exhaust _ => False | _ => True
+        else True) := by trivial) :
       Step rules s p (.workerClock event) {
         s with fleet := rules.afterWorkerClock next event, native := { s.native with workers } }
   | workerDueSource (s : State) {p event source next}
@@ -833,10 +906,10 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
       (architect : s.fleet.fleet.engine.world.currentArchitect owed.key attempt)
       (nudged : s.fleet.fleet.engine.world.daemon.nudged id = some nudge)
       (noPersonWait : ¬ s.fleet.fleet.engine.world.openPersonWait owed.key)
-      (due : (∃ delivered,
-        s.native.duties.reads (.work id, attempt) = some owed.key ∧
-        s.native.firstDeliveryAt (.work id, attempt) = some delivered ∧
-        max nudge delivered + limits.replace owed.key.issue ≤ s.fleet.now) ∨
+      (due : if rules.fleet = .dropsSilentReplacement then False else
+        (∃ delivered, s.native.duties.reads (.work id, attempt) = some owed.key ∧
+          s.native.firstDeliveryAt (.work id, attempt) = some delivered ∧
+          max nudge delivered + limits.replace owed.key.issue ≤ s.fleet.now) ∨
         (rules.replacesUnread = true ∧ nudge + limits.replace owed.key.issue ≤ s.fleet.now))
       (notRetained : s.native.workers.retained (id, owed.deadline) = none) :
       Step rules s .daemon (.replaceSilent id attempt) { s with
@@ -900,7 +973,7 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
           lastVerdict := put s.native.lastVerdict verdict.issue (some verdict.ordinal) } }
   | openChoice (s : State) (key : EscalationKey) (owed since : Nat) (limits : NativeTiming.Limits)
       (configured : s.native.limits = some limits)
-      (candidate : s.native.choice.candidate key since) (ready : NativeChoice.ready s.fleet key)
+      (candidate : s.native.choice.candidate key since) (idle : NativeChoice.idleScope s.fleet key)
       (fresh : NativeDuties.FreshOwed s.native.duties s.fleet owed)
       (undecided : s.fleet.fleet.engine.world.dispatch.decided owed = none) :
       Step rules s .dispatch (.openChoice key owed) { s with
@@ -1193,11 +1266,13 @@ theorem Step.preservesModeAttachment {rules : Rules} {s t : State} {p : Part} {e
   case retainReady => exact ⟨rfl, id⟩
   case recoverReady => exact ⟨rfl, fun _ => by assumption⟩
   case retireReady => exact ⟨rfl, id⟩
-  · exact ⟨rfl, fun _ => by assumption⟩
+  · expose_names
+    exact ⟨rfl, State.keepsModeAtPreserves keepsMode⟩
   · exact ⟨rfl, id⟩
   · exact ⟨rfl, fun _ issue tracked => keepsReflectedMode s _ _ (by assumption) (by assumption) issue tracked⟩
   · exact ⟨rfl, fun _ => by assumption⟩
-  · exact ⟨rfl, fun _ => by assumption⟩
+  · expose_names
+    exact ⟨rfl, State.keepsModeAtPreserves keepsMode⟩
   · exact ⟨rfl, id⟩
   · exact ⟨rfl, fun _ => by assumption⟩
   · exact ⟨rfl, id⟩
@@ -1264,25 +1339,27 @@ theorem fleetTraceEmbeds {rules : Rules} {a b : TimedFleet.State}
     (trace : Fleet.Path (Audit.MoveWith rules.fleet) a b)
     (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State)
     (clean : rules.readsGitBeforeSend = false := by rfl)
-    (parent : rules.parent = .original := by rfl) :
+    (parent : rules.parent = .original := by rfl)
+    (noRenudge : rules.fleet ≠ .renudgesAfterRetention := by decide) :
     Path rules ⟨a, merge, mode, none, none, none, {}⟩ ⟨b, merge, mode, none, none, none, {}⟩ := by
   induction trace with
   | initial => exact .initial
   | next _ move ih =>
     exact .next ih (.fleet _ move (by intro _ impossible; cases impossible) rfl
-      (originalPermitsFleetEvent clean _ _) (Or.inl parent))
+      (originalPermitsFleetEvent clean _ _) (Or.inl parent) (unconfiguredNativeFleet rfl noRenudge))
 
 theorem admissionTraceEmbeds {rules : Rules} {a b : TimedFleet.State}
     (trace : Fleet.Path (AdmissionControls.MoveWith rules.admission) a b)
     (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State)
     (clean : rules.readsGitBeforeSend = false := by rfl)
-    (parent : rules.parent = .original := by rfl) :
+    (parent : rules.parent = .original := by rfl)
+    (noRenudge : rules.fleet ≠ .renudgesAfterRetention := by decide) :
     Path rules ⟨a, merge, mode, none, none, none, {}⟩ ⟨b, merge, mode, none, none, none, {}⟩ := by
   induction trace with
   | initial => exact .initial
   | next _ move ih =>
     exact .next ih (.admission _ move (by intro _ impossible; cases impossible) rfl
-      (originalPermitsFleetEvent clean _ _) (Or.inl parent))
+      (originalPermitsFleetEvent clean _ _) (Or.inl parent) (unconfiguredNativeFleet rfl noRenudge))
 
 def attachGap (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State) (gap : GapControls.State) : State :=
   ⟨gap.fleet, merge, mode, none, some gap.cursor, none, {}⟩
@@ -1388,12 +1465,13 @@ structure Run (rules : Rules) where
 
 def embedFleetRun {rules : Rules} (run : Audit.Run rules.fleet) (merge : OpaqueMerge.State)
     (mode : OpaqueModeDrain.State) (clean : rules.readsGitBeforeSend = false := by rfl)
-    (parent : rules.parent = .original := by rfl) : Run rules where
+    (parent : rules.parent = .original := by rfl)
+    (noRenudge : rules.fleet ≠ .renudgesAfterRetention := by decide) : Run rules where
   state n := ⟨run.state n, merge, mode, none, none, none, {}⟩
   owner := run.owner
   event n := .fleet (run.event n)
   valid n := .fleet _ (run.valid n) (by intro _ impossible; cases impossible) rfl
-    (originalPermitsFleetEvent clean _ _) (Or.inl parent)
+    (originalPermitsFleetEvent clean _ _) (Or.inl parent) (unconfiguredNativeFleet rfl noRenudge)
 
 def embedGapRun {rules : Rules} (run : GapControls.Run rules.gap) (merge : OpaqueMerge.State)
     (mode : OpaqueModeDrain.State) (parent : rules.parent = .original := by rfl) : Run rules where
@@ -1404,26 +1482,30 @@ def embedGapRun {rules : Rules} (run : GapControls.Run rules.gap) (merge : Opaqu
 
 private theorem parentCapacityStep {rules : Rules} {a b : TimedFleet.State} {p e}
     (move : ParentCapacityControls.MoveWith rules.parent a p e b)
-    (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State) (clean : rules.readsGitBeforeSend = false) :
+    (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State) (clean : rules.readsGitBeforeSend = false)
+    (noRenudge : rules.fleet ≠ .renudgesAfterRetention) :
     Step rules ⟨a, merge, mode, none, none, none, {}⟩ p (.fleet e) ⟨b, merge, mode, none, none, none, {}⟩ :=
   .parent _ move (by intro _ impossible; cases impossible) rfl (originalPermitsFleetEvent clean _ _)
+    (unconfiguredNativeFleet rfl noRenudge)
 
 theorem parentCapacityTraceEmbeds {rules : Rules} {a b : TimedFleet.State}
     (trace : Fleet.Path (ParentCapacityControls.MoveWith rules.parent) a b)
     (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State)
-    (clean : rules.readsGitBeforeSend = false := by rfl) :
+    (clean : rules.readsGitBeforeSend = false := by rfl)
+    (noRenudge : rules.fleet ≠ .renudgesAfterRetention := by decide) :
     Path rules ⟨a, merge, mode, none, none, none, {}⟩ ⟨b, merge, mode, none, none, none, {}⟩ := by
   induction trace with
   | initial => exact .initial
-  | next _ move ih => exact .next ih (parentCapacityStep move merge mode clean)
+  | next _ move ih => exact .next ih (parentCapacityStep move merge mode clean noRenudge)
 
 def embedParentCapacityRun {rules : Rules} (run : ParentCapacityControls.Run rules.parent)
     (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State)
-    (clean : rules.readsGitBeforeSend = false := by rfl) : Run rules where
+    (clean : rules.readsGitBeforeSend = false := by rfl)
+    (noRenudge : rules.fleet ≠ .renudgesAfterRetention := by decide) : Run rules where
   state n := ⟨run.state n, merge, mode, none, none, none, {}⟩
   owner := run.owner
   event n := .fleet (run.event n)
-  valid n := parentCapacityStep (run.valid n) merge mode clean
+  valid n := parentCapacityStep (run.valid n) merge mode clean noRenudge
 
 def MergeControl (mutation : OpaqueMerge.Variant) (fleet : TimedFleet.State)
     (mode : OpaqueModeDrain.State) : Prop :=
