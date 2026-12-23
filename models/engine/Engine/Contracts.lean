@@ -537,8 +537,9 @@ def ReleaseGap {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
         (∃ m ≥ n + 1, clears m key ∧ ∀ k, n < k → k < m → ¬ eligibleAt due k) ∨
         ∃ begin ≥ n + 1, ∃ nextEpisode, eligibleAt due begin ∧
           (∀ k, n < k → k < begin → ¬ eligibleAt due k) ∧
-          ∃ m ≥ begin, (∀ k, begin ≤ k → k ≤ m → (fleet (r.state k)).release = .ready nextEpisode) ∧
-            (clears m key ∨ starts begin m key))) ∧
+          (JointLaunchAvailability r b (.architect key) →
+            ∃ m ≥ begin, (∀ k, begin ≤ k → k ≤ m → (fleet (r.state k)).release = .ready nextEpisode) ∧
+              (clears m key ∨ starts begin m key)))) ∧
     (∀ key id, WorkerOwed s key id → JointLaunchAvailability r b (.worker key id) →
       (∃ m, inGap m ∧ (noLongerOwed m key ∨ b.cancelledStart m id)) ∨
       ∃ before ticket, inGap before ∧ ticket.key = key ∧ ticket.role = .worker ∧
