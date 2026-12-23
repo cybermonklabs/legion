@@ -4340,4 +4340,176 @@ private theorem originalRoundOperator (merge : OpaqueMerge.State) : ReleaseOpera
 #print axioms mutantRepeatedTemporal
 #print axioms originalRoundOperator
 
+private theorem sameRepeatInput {n : Nat} (noReady : n ≠ 14) (noRead : n ≠ 17) :
+    (repeatedInputs false).at n = (repeatedInputs true).at n := by
+  simp [repeatedInputs, repeatTakes, noReady, noRead]
+
+private theorem mutantBeforeReady (merge : OpaqueMerge.State) (n : Nat) (before : n < 14) :
+    ¬ Seen (mutantRepeatedRun merge) n (.send 3) := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n
+  all_goals first | omega | (intro actual; cases actual)
+
+private theorem mutantCannotReadAtChoice (merge : OpaqueMerge.State) (duty : DutyId) (attempt : SessionId) :
+    ¬ DutyIntakeOffered (mutantRepeatedRun merge) 17 duty attempt := by
+  rintro ⟨k, current, _⟩
+  change (world ((repeatedRun merge).state 1)).currentArchitect k attempt at current
+  exact noRepeatedReader merge 1 k attempt current
+
+private theorem repeatedCausalArrivals (merge : OpaqueMerge.State) :
+    CausalArrivals (originalRepeatedRun merge) (mutantRepeatedRun merge)
+      (repeatedInputs true) (repeatedInputs false) := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro n id ready cause
+    by_cases early : n = 14
+    · subst n
+      have exactId : id = 3 := (Input.ready.inj (Option.some.inj ready)).symm
+      subst id
+      obtain ⟨m, before, _, sent⟩ := cause
+      exact (mutantBeforeReady merge m before sent.1).elim
+    by_cases read : n = 17
+    · subst n; cases ready
+    exact sameRepeatInput early read
+  · intro n id ready _
+    by_cases early : n = 14
+    · subst n; cases ready
+    by_cases read : n = 17
+    · subst n; cases ready
+    exact (sameRepeatInput early read).symm
+  · intro n req reply _
+    by_cases early : n = 14
+    · subst n; cases reply
+    by_cases read : n = 17
+    · subst n; cases reply
+    exact sameRepeatInput early read
+  · intro n req reply _
+    by_cases early : n = 14
+    · subst n; cases reply
+    by_cases read : n = 17
+    · subst n; cases reply
+    exact (sameRepeatInput early read).symm
+  · intro n stop feed _
+    by_cases early : n = 14
+    · subst n; cases feed
+    by_cases read : n = 17
+    · subst n; cases feed
+    exact sameRepeatInput early read
+  · intro n stop feed _
+    by_cases early : n = 14
+    · subst n; cases feed
+    by_cases read : n = 17
+    · subst n; cases feed
+    exact (sameRepeatInput early read).symm
+  · intro n duty attempt receipt offer
+    by_cases early : n = 14
+    · subst n; cases receipt
+    by_cases read : n = 17
+    · subst n
+      exact (mutantCannotReadAtChoice merge duty attempt offer).elim
+    exact sameRepeatInput early read
+  · intro n duty attempt receipt _
+    by_cases early : n = 14
+    · subst n; cases receipt
+    by_cases read : n = 17
+    · subst n; cases receipt
+    exact (sameRepeatInput early read).symm
+
+private theorem originalFinishesRepeatedly (merge : OpaqueMerge.State) (k : Nat) :
+    ∃ m ≥ k, ∃ episode, Seen (originalRepeatedRun merge) m (.finishRelease episode) := by
+  let q := k
+  let m := 16 * q + 12
+  refine ⟨29 + m, by dsimp [q, m]; omega, 3 + q, ?_⟩
+  have seen := (originalReleasePrefix merge).joinEventAtTail (originalReleaseTail merge) rfl rfl rfl m
+  change timedEvent ((originalRepeatedRun merge).event (29 + m)) = _
+  rw [seen]
+  have dv : m / 16 = q := by dsimp [m]; omega
+  have md : m % 16 = 12 := by dsimp [m]; omega
+  change timedEvent (originalRoundEvent (m / 16) (m % 16)) = _
+  rw [dv, md] <;> rfl
+
+private theorem mutantFinishesRepeatedly (merge : OpaqueMerge.State) (k : Nat) :
+    ∃ m ≥ k, ∃ episode, Seen (mutantRepeatedRun merge) m (.finishRelease episode) := by
+  let q := k
+  let m := releaseTakenIndex (5 * q + 3)
+  have dv : (5 * q + 3) / 5 = q := by omega
+  have md : (5 * q + 3) % 5 = 3 := by omega
+  have atSample : m = 16 * q + 12 := by
+    change 16 * ((5 * q + 3) / 5) + phaseTaken ((5 * q + 3) % 5) = _
+    rw [dv, md] <;> rfl
+  refine ⟨13 + m, by rw [atSample]; dsimp [q]; omega, 2 + q, ?_⟩
+  have seen := (repeatBootPrefix merge).joinEventAtTail (paddedRepeatedRun merge) rfl rfl rfl m
+  change timedEvent ((mutantRepeatedRun merge).event (13 + m)) = _
+  rw [seen, (mutantSampling merge).event (5 * q + 3)]
+  change timedEvent (roundEvent ((5 * q + 3) / 5) ((5 * q + 3) % 5)) = _
+  rw [dv, md] <;> rfl
+
+#print axioms repeatedCausalArrivals
+#print axioms originalFinishesRepeatedly
+#print axioms mutantFinishesRepeatedly
+
+private theorem originalRoundAttempts (merge : OpaqueMerge.State) (q j : Nat) (bound : j < 16) :
+    let s := originalRounds merge q
+    let g := pulseGap s (3 + q) (4 + q)
+    let rows := (world (originalRoundState merge q j)).daemon.attempts
+    rows = (world s).daemon.attempts ∨ rows = (world g).daemon.attempts ∨
+      rows = put (world g).daemon.attempts (4 + q + 1) (some pending) := by
+  rcases j with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | j
+  all_goals first | exact .inl rfl | exact .inr (.inl rfl) | exact .inr (.inr rfl) | omega
+
+private theorem originalRoundAttemptPhases (merge : OpaqueMerge.State) (n id : Nat) (a : Attempt)
+    (found : (world ((originalReleaseTail merge).state n)).daemon.attempts id = some a) :
+    a.key = key ∧ a.role = .architect ∧ a.phase ≠ .running ∧ (id < 4 + n / 16 → a.phase = .ended) := by
+  let q := n / 16
+  let j := n % 16
+  let s := originalRounds merge q
+  let g := pulseGap s (3 + q) (4 + q)
+  have series := originalRoundSeries merge q
+  change (world (originalRoundState merge q j)).daemon.attempts id = some a at found
+  rcases originalRoundAttempts merge q j (Nat.mod_lt _ (by decide)) with before | expired | new
+  · rw [before] at found
+    obtain ⟨_, root, role, ended⟩ := series.history id a found
+    refine ⟨root, role, ?_, fun earlier => ended (by omega)⟩
+    intro running
+    by_cases latest : id = 4 + q
+    · subst id
+      have known := series.pulse.pending.2.2
+      have same : (⟨key, .architect, .pending⟩ : Attempt) = a := Option.some.inj (known.symm.trans found)
+      subst a
+      cases running
+    · exact (by have ending := ended latest; cases ending.symm.trans running)
+  · rw [expired] at found
+    obtain ⟨_, root, role, ended⟩ := pulseGapHistory series found
+    exact ⟨root, role, fun running => by cases ended.symm.trans running, fun _ => ended⟩
+  · rw [new] at found
+    by_cases mostRecent : id = 4 + q + 1
+    · subst id
+      have same : pending = a := Option.some.inj (by simpa [put] using found)
+      subst a
+      exact ⟨rfl, rfl, (by intro impossible; cases impossible), fun earlier => by omega⟩
+    · have old : (world g).daemon.attempts id = some a := by simpa [put, mostRecent] using found
+      obtain ⟨_, root, role, ended⟩ := pulseGapHistory series old
+      exact ⟨root, role, fun running => by cases ended.symm.trans running, fun _ => ended⟩
+
+private theorem originalStartsRecur (merge : OpaqueMerge.State) :
+    Services (originalReleaseTail merge) .daemon (fun e => ∃ id, timedEvent e = some (.start key id)) := by
+  intro n _
+  let q := n
+  have dv : (16 * q + 13) / 16 = q := by omega
+  have md : (16 * q + 13) % 16 = 13 := by omega
+  refine ⟨16 * q + 13, by dsimp [q]; omega, rfl, 4 + q + 1, ?_⟩
+  change timedEvent (originalRoundEvent ((16 * q + 13) / 16) ((16 * q + 13) % 16)) = _
+  rw [dv, md] <;> rfl
+
+private theorem originalNoLateTicket (merge : OpaqueMerge.State) {n id : Nat} {clock : StartClock}
+    (late : id < 4 + n / 16) : ¬ ((originalReleaseTail merge).state n).fleet.pending id clock := by
+  intro pending
+  have ended := (originalRoundAttemptPhases merge n id _ pending.2.2).2.2.2 late
+  cases ended
+
+private theorem originalNoRoundReader (merge : OpaqueMerge.State) (n : Nat) (k : EscalationKey) (id : SessionId) :
+    ¬ (world ((originalReleaseTail merge).state n)).currentArchitect k id := by
+  rintro ⟨_, found⟩
+  exact (originalRoundAttemptPhases merge n id _ found).2.2.1 rfl
+
+#print axioms originalStartsRecur
+
 end Engine.V7.Contracts.Proofs.R12a2
