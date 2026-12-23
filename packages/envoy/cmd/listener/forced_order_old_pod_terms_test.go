@@ -1,8 +1,5 @@
 //go:build odatrace
 
-// The receive terms of the forced-order rows of a take-over whose old pod lives on
-// (forced_order_old_pod_lives_on_test.go), for relays that keep to the delivery term.
-
 package main
 
 import (
@@ -11,11 +8,6 @@ import (
 	"time"
 )
 
-// oldPodTakesTerm gives rig a term on pod-a's lease (heldLongLease), bounded by that lease's loss
-// deadline, and returns what the take-over does to it: the lease's clock moves past that deadline,
-// as it does for a pod cut off from its lease's updates, while the term's context stays live, so
-// nothing tells rig's relays the term ended (TestARelayLeavesAMessageArrivingAfterItsTermEndedForTheNextHolder
-// ends a term the same way).
 func oldPodTakesTerm(t *testing.T, rig *relayRig) (outlive func()) {
 	t.Helper()
 	clock := newFakeLeaseClock()
@@ -30,13 +22,11 @@ func oldPodTakesTerm(t *testing.T, rig *relayRig) (outlive func()) {
 	}
 }
 
-// nextPodTakesTerm gives the next owner a term that does not end in the row.
 func nextPodTakesTerm(t *testing.T, rig *relayRig) {
 	t.Helper()
 	rig.relays.setOwned(endlessTerm())
 }
 
-// oldPodsTermEnds lets the end of the old pod's term reach its relays (durableReceiver.end).
 func oldPodsTermEnds(t *testing.T, rig *relayRig) {
 	t.Helper()
 	rig.relays.clearOwned(nil)

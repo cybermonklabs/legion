@@ -1,11 +1,5 @@
 //go:build multiprocess
 
-// The rows of the two-pod suite (multiprocess_harness_test.go) about the state the machine's pods
-// share: the delivery ledger, the delivery exceptions one pod's work spares the other, the writes
-// a pod whose cache trails must not lose, a pod-local address another pod accepted, and the role
-// and last-seen answers every pod must give alike. Its first helpers read a pod's log, its cache
-// and the buckets, which these rows do more than the take-over ones.
-
 package main
 
 import (
@@ -26,9 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 )
 
-// swallowNextAck has the pod's relay swallow the next acknowledgement the pod sends the durable
-// (nats.go's "+ACK"), and everything the pod sends after it on that link, so the pod handles a
-// message to its end and the durable never hears it. The returned func waits for that ack.
 func (p *mpPod) swallowNextAck(t *testing.T) (swallowed func()) {
 	t.Helper()
 	p.relay.arm("+ACK", 1)
@@ -42,15 +33,11 @@ func (p *mpPod) swallowNextAck(t *testing.T) (swallowed func()) {
 	}
 }
 
-// setRole claims role for sessionID through the pod, naming no process, and requires a 200.
 func (p *mpPod) setRole(t *testing.T, sessionID, role string) {
 	t.Helper()
 	p.setRoleAs(t, sessionID, role, "")
 }
 
-// setRoleAs claims role for sessionID through the pod as the client instance given, which the
-// claim records as the process that holds the role (store.RoleClaim.ClientInstanceID), and
-// requires a 200. An empty instance is left off the body, as a client that has none sends it.
 func (p *mpPod) setRoleAs(t *testing.T, sessionID, role, clientInstanceID string) {
 	t.Helper()
 	body := fmt.Sprintf(`{"session_id":%q,"role":%q`, sessionID, role)
@@ -63,18 +50,12 @@ func (p *mpPod) setRoleAs(t *testing.T, sessionID, role, clientInstanceID string
 	}
 }
 
-// mpRoleSet is the answer of a role set through a pod (countedRoleSet), with the requests the pod
-// sent to the records the role set reads and writes (roleSetKeys) from the moment the request went
-// out to the moment its answer was read, in the order the pod's relay forwarded them, and toClaim,
-// how many of them came up to and including the claim's write, or 0 where none was that write.
 type mpRoleSet struct {
 	mpAnswer
 	requests []listenerRelayRequest
 	toClaim  int
 }
 
-// Count only the claim's keys. The pod also reads lease.<durable> every half second,
-// and its watchers make requests that name no key.
 func roleSetKeys(sessionID, role string) []string {
 	return []string{
 		"$KV." + bus.SessionBucket + "." + sessionID,
@@ -84,12 +65,6 @@ func roleSetKeys(sessionID, role string) []string {
 	}
 }
 
-// countedRoleSet claims role for sessionID through the pod, naming no process, counts through the
-// pod's relay the requests the pod sends to the role set's records (roleSetKeys) while it answers,
-// and logs them with the answer and the time it took. The claim's write is the request published
-// on the role's own key in the role bucket; the read that confirms the role's topic after the
-// claim's tries comes after it, so toClaim counts the round trips roleSetHandler counts, which
-// must land before those tries end.
 func (p *mpPod) countedRoleSet(t *testing.T, sessionID, role string) mpRoleSet {
 	t.Helper()
 	stop := p.relay.countRequests(roleSetKeys(sessionID, role)...)
@@ -108,8 +83,6 @@ func (p *mpPod) countedRoleSet(t *testing.T, sessionID, role string) mpRoleSet {
 	return set
 }
 
-// requireTrips fails the test unless the role set reached its claim write within trips of the
-// requests counted.
 func (s mpRoleSet) requireTrips(t *testing.T, sessionID string, trips int) {
 	t.Helper()
 	if s.toClaim == 0 {
@@ -120,8 +93,6 @@ func (s mpRoleSet) requireTrips(t *testing.T, sessionID string, trips int) {
 	}
 }
 
-// lapsedRole reads GET /v1/roles/<role> on the pod, which must answer 404 for a holder that is
-// gone, and returns the answer's fields.
 func (p *mpPod) lapsedRole(t *testing.T, role string) map[string]any {
 	t.Helper()
 	answer := p.call(http.MethodGet, "/v1/roles/"+role, "")
@@ -132,8 +103,6 @@ func (p *mpPod) lapsedRole(t *testing.T, role string) map[string]any {
 	return body
 }
 
-// requireSameLapsedAnswer fails the test unless two answers for lapsed holders (lapsedRole), about
-// one holder, say the same of it in each of fields, compared in the order given.
 func requireSameLapsedAnswer(t *testing.T, a, b *mpPod, onA, onB map[string]any, fields ...string) {
 	t.Helper()
 	for _, field := range fields {
@@ -143,8 +112,6 @@ func requireSameLapsedAnswer(t *testing.T, a, b *mpPod, onA, onB map[string]any,
 	}
 }
 
-// cachedSession is the pod's GET /v1/sessions row for sessionID, which the pod answers from its
-// cache, or nil while it lists none.
 func (p *mpPod) cachedSession(sessionID string) map[string]any {
 	answer := p.call(http.MethodGet, "/v1/sessions", "")
 	var rows []map[string]any
@@ -159,8 +126,6 @@ func (p *mpPod) cachedSession(sessionID string) map[string]any {
 	return nil
 }
 
-// cachedTopics is the topics of sessionID's interest as the pod's GET /v1/interests/<session_id>,
-// which it answers from its cache, lists them.
 func (p *mpPod) cachedTopics(sessionID string) []string {
 	answer := p.call(http.MethodGet, "/v1/interests/"+sessionID, "")
 	var interest struct {
@@ -172,7 +137,6 @@ func (p *mpPod) cachedTopics(sessionID string) []string {
 	return interest.Topics
 }
 
-// stored is key's value in bucket, read from the bucket itself.
 func (p *mpPublisher) stored(t *testing.T, bucket, key string) map[string]any {
 	t.Helper()
 	kv, err := p.client.JS().KeyValue(bucket)
@@ -190,15 +154,10 @@ func (p *mpPublisher) stored(t *testing.T, bucket, key string) map[string]any {
 	return value
 }
 
-// mpException is a delivery exception a listener published: its own id, and the event, recipient
-// and reason its payload reports.
 type mpException struct {
 	id, event, recipient, reason string
 }
 
-// watchExceptions subscribes, over core NATS, to the exception lane of topic, where a listener
-// reports a message on topic it could not deliver to one of the sessions that follow it. Every
-// publish there reaches it, a repeat the stream does not store again included.
 func (p *mpPublisher) watchExceptions(t *testing.T, topic string) *natsgo.Subscription {
 	t.Helper()
 	subject := bus.ExceptionTopicPrefix + topic
@@ -213,8 +172,6 @@ func (p *mpPublisher) watchExceptions(t *testing.T, topic string) *natsgo.Subscr
 	return subscription
 }
 
-// mpExceptionOf reads a delivery exception's own id, and the event, recipient and reason its
-// payload reports.
 func mpExceptionOf(t *testing.T, item contracts.Envelope) mpException {
 	t.Helper()
 	var payload struct {
@@ -228,7 +185,6 @@ func mpExceptionOf(t *testing.T, item contracts.Envelope) mpException {
 	return mpException{id: item.EventID, event: payload.EventID, recipient: payload.RecipientSession, reason: payload.Reason}
 }
 
-// mpDecodeException reads a delivery exception off the bus.
 func mpDecodeException(t *testing.T, data []byte) mpException {
 	t.Helper()
 	var item contracts.Envelope
@@ -238,8 +194,6 @@ func mpDecodeException(t *testing.T, data []byte) mpException {
 	return mpExceptionOf(t, item)
 }
 
-// mpNextException is the next delivery exception on subscription that reports a delivery to
-// recipient, passing over those reporting a delivery to any other session.
 func mpNextException(t *testing.T, subscription *natsgo.Subscription, recipient string, within time.Duration) mpException {
 	t.Helper()
 	deadline := time.Now().Add(within)
@@ -282,7 +236,6 @@ func TestTwoPodsRepeatAtMostOnceWhatAKilledPodDelivered(t *testing.T) {
 	swallowed()
 	mpEventually(t, 10*time.Second, a.instance+"'s frame to "+sessionID+" to have landed", func() bool { return serving.framesTo(sessionID) == 1 })
 	killed := a.kill(t)
-	// The standby's restart at the ack floor after the kill recreates this consumer.
 	awaitSessionConsumerStored(t, publisher.client.Conn, sessionID)
 
 	mpEventually(t, mpHardBound, b.instance+" to take the lease over", b.active)
@@ -317,7 +270,6 @@ func TestTwoPodsDeliverWhatAKilledPodOnlyAttempted(t *testing.T) {
 		t.Fatalf("%s never sent %s a frame", a.instance, sessionID)
 	}
 	killed := a.kill(t)
-	// The standby's restart at the ack floor after the kill recreates this consumer.
 	awaitSessionConsumerStored(t, publisher.client.Conn, sessionID)
 
 	const bound = mpHardBound
@@ -355,8 +307,6 @@ func TestTwoPodsDeliverWhatAKilledPodOnlyAttempted(t *testing.T) {
 // lane, so the row reads only the reports to the session on consumer delivery.
 func TestTwoPodsReportARedeliveredTeamExceptionOnceUnderOneID(t *testing.T) {
 	// Not parallel: pod-a must renew the delivery lease inside leaseTTL (5 s) until the kill: a
-	// pod-b that took it first would acknowledge the message on a connection no lane relay drops,
-	// and the redelivery the row waits for would never come.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a := mpStartPod(t, binary, uri, "pod-a")
@@ -384,7 +334,6 @@ func TestTwoPodsReportARedeliveredTeamExceptionOnceUnderOneID(t *testing.T) {
 	exceptions := publisher.watchExceptions(t, topic)
 
 	t.Cleanup(a.relay.dropRequests(mpReceiveConnection(a.instance), "$JS.ACK."))
-	// The payload's delivery mode is one no session can be shown to advertise (payloadDeliveryMode).
 	const event = "evt-mp-refused"
 	item := contracts.Envelope{
 		EventID:        event,
@@ -406,9 +355,7 @@ func TestTwoPodsReportARedeliveredTeamExceptionOnceUnderOneID(t *testing.T) {
 		return serving.framesTo(sessionID) == 1 && publisher.sessionAckPending(sessionID) == 0
 	})
 	killed := a.kill(t)
-	// The standby's restart at the ack floor after the kill recreates this consumer.
 	awaitSessionConsumerStored(t, publisher.client.Conn, sessionID)
-	// Long enough for a message left to the durable's 60 s ack wait to come back.
 	second := mpNextException(t, exceptions, sessionID, 90*time.Second)
 	t.Logf("%s reported %s to %s again %s after %s was killed", b.instance, event, sessionID, time.Since(killed).Round(time.Millisecond), a.instance)
 	mpEventually(t, 10*time.Second, b.instance+" to log its own refusal of "+event+" to "+sessionID, func() bool {
@@ -423,8 +370,6 @@ func TestTwoPodsReportARedeliveredTeamExceptionOnceUnderOneID(t *testing.T) {
 	if first.id != second.id {
 		t.Fatalf("the two reports of %s's %s to %s carry the ids %s and %s, want one", event, reason, sessionID, first.id, second.id)
 	}
-	// Once the successor has acknowledged the message, the stream has answered each publish of
-	// its reports, so a second copy would be stored by now.
 	awaitDurableState(t, publisher.client, publisher.consumer, 0, ack.Sequence)
 	var stored []string
 	for _, held := range storedEnvelopes(t, publisher.client, lane) {
@@ -447,7 +392,6 @@ func TestTwoPodsReportARedeliveredTeamExceptionOnceUnderOneID(t *testing.T) {
 // An additional request would still meet the deadline, so the test counts requests separately.
 func TestTwoPodsSendAndRoleSetThroughThePodWhoseCacheTrails(t *testing.T) {
 	// Not parallel: the role set's round trips over the standby's 150 ms link must land before the
-	// claim's tries end, (7 s + 5 x 0.15 s)/3 = 2.58 s after it begins.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a, b := mpStartPair(t, binary, uri)
@@ -476,8 +420,6 @@ func TestTwoPodsSendAndRoleSetThroughThePodWhoseCacheTrails(t *testing.T) {
 // The test counts requests and checks that the standby still holds the old host at claim time.
 func TestTwoPodsWritesOnThePodWhoseCacheTrailsKeepTheNewerWrite(t *testing.T) {
 	// Not parallel: the role set's round trips over the standby's 250 ms link must land before the
-	// claim's tries end, 2.67 s after it begins, while the standby's cache still trails the write
-	// through the active pod.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a, b := mpStartPair(t, binary, uri)
@@ -512,14 +454,6 @@ func TestTwoPodsWritesOnThePodWhoseCacheTrailsKeepTheNewerWrite(t *testing.T) {
 			return row != nil && row["host"] == "example-host-a"
 		})
 		register("example-host-b")
-		// The standby's cache must still hold example-host-a as the role set begins, the entry the
-		// claim reads its claimant from: with the cache caught up, the role set
-		// would keep the newer host with nothing trailing, and the row would show nothing. The check
-		// reads the cache at the role set's start, not at its write: the write follows the refresh's
-		// leader read, by when the cache can hold example-host-b, and the role set keeps the newer
-		// host there because it writes from the leader's record. The check fails, naming the cause,
-		// only when about 240 ms pass between example-host-b's registration answering and this read,
-		// and it never passes with no trail.
 		if row := b.cachedSession(sessionID); row == nil || row["host"] != "example-host-a" {
 			t.Fatalf("%s's cache holds %v for %s right before the role set, want example-host-a: it no longer trails %s's write of example-host-b", b.instance, row, sessionID, a.instance)
 		}
@@ -549,13 +483,12 @@ func TestTwoPodsWritesOnThePodWhoseCacheTrailsKeepTheNewerWrite(t *testing.T) {
 // the machine's own service start (internal/store's grace_test.go).
 func TestTwoPodsAnswerARoleWhoseHolderLapsedAlike(t *testing.T) {
 	// Not parallel: pod-a must renew the delivery lease inside leaseTTL (5 s) throughout, or
-	// pod-b, started after it, takes the lease and is no standby.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	publisher := mpConnectPublisher(t, uri)
 	a := mpStartPod(t, binary, uri, "pod-a")
 	mpWaitActive(t, a, 30*time.Second)
-	time.Sleep(2 * time.Second) // the machine serves for a while before the claim
+	time.Sleep(2 * time.Second)
 	const holder = "ses_mp_grace_holder"
 	const holdingProcess = "inst-mp-grace-holder"
 	a.subscribe(t, mpOnConsumer(t, fmt.Sprintf(`{"session_id":%q,"topics":[],"self_subscribed":true,"client_instance_id":%q}`, holder, holdingProcess)))
@@ -591,13 +524,10 @@ func TestTwoPodsAnswerARoleWhoseHolderLapsedAlike(t *testing.T) {
 // the pod whose cache held the session would leave the standby none to report.
 func TestTwoPodsReportALapsedHoldersLastSeenAlike(t *testing.T) {
 	// Not parallel: pod-a must renew the delivery lease inside leaseTTL (5 s) throughout, or
-	// pod-b, started after it, takes the lease and is no standby.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	publisher := mpConnectPublisher(t, uri)
 	const ttl = 10 * time.Second
-	// The provisioned bucket keeps a record for hours, and its two-minute duplicate window refuses
-	// a maximum age below it, so it is deleted and created again rather than updated.
 	if err := publisher.client.JS().DeleteKeyValue(bus.SessionBucket); err != nil {
 		t.Fatalf("delete the provisioned session bucket: %v", err)
 	}
@@ -646,7 +576,6 @@ func TestTwoPodsReportALapsedHoldersLastSeenAlike(t *testing.T) {
 // published after the take-over arrives exactly once.
 func TestTwoPodsEveryQueuedMessageReachesTheSessionAtMostTwiceAcrossAReceiveLostTakeOver(t *testing.T) {
 	// Not parallel: the standby must take the lease, and every message published after it reach
-	// its session, within mpHardBound (15 s) of the cut of pod-a's receive connection.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a := mpStartPod(t, binary, uri, "pod-a")
@@ -658,8 +587,6 @@ func TestTwoPodsEveryQueuedMessageReachesTheSessionAtMostTwiceAcrossAReceiveLost
 	a.registerNATS(t, serving, sessionID)
 	publisher := mpConnectPublisher(t, uri)
 
-	// Every acknowledgement the active pod's relays send is dropped, so the messages it delivers
-	// stay above its session consumer's ack floor and the standby's relay is given them again.
 	t.Cleanup(a.relay.dropRequests(mpSessionConsumerConnection, "$JS.ACK."))
 
 	var delivered []mpMessage
@@ -668,7 +595,6 @@ func TestTwoPodsEveryQueuedMessageReachesTheSessionAtMostTwiceAcrossAReceiveLost
 	}
 	serving.awaitAll(t, delivered, 20*time.Second)
 
-	// The standby's restart at the ack floor after the cut below recreates this consumer.
 	awaitSessionConsumerStored(t, publisher.client.Conn, sessionID)
 
 	heal := a.relay.cutConnection(mpReceiveConnection(a.instance))
@@ -680,7 +606,6 @@ func TestTwoPodsEveryQueuedMessageReachesTheSessionAtMostTwiceAcrossAReceiveLost
 		t.Fatalf("%s kept the lease its lost receive connection cannot deliver on:\n%s", a.instance, mpTail(mpLinesWithout(a.Output.String()), 40))
 	}
 
-	// Published once the cut pod relays nothing: only the standby can deliver them.
 	var afterTheTakeOver []mpMessage
 	for range 3 {
 		afterTheTakeOver = append(afterTheTakeOver, publisher.mustPublish(t, sessionID))
@@ -689,7 +614,6 @@ func TestTwoPodsEveryQueuedMessageReachesTheSessionAtMostTwiceAcrossAReceiveLost
 	serving.requireWithin(t, afterTheTakeOver, mpHardBound, cut)
 
 	messages := append(slices.Clone(delivered), afterTheTakeOver...)
-	// Past the durable's ack wait, so a message a pod took and held back would have come again.
 	time.Sleep(mpQuiet)
 	serving.requireOnce(t, afterTheTakeOver)
 	for _, m := range delivered {
@@ -701,9 +625,6 @@ func TestTwoPodsEveryQueuedMessageReachesTheSessionAtMostTwiceAcrossAReceiveLost
 		b.instance, taken.Round(time.Millisecond), a.instance, len(delivered), a.instance, len(afterTheTakeOver))
 }
 
-// sessionState is the state and the last registration a pod answers for sessionID on
-// GET /v1/registry/<session_id>?include=unresponsive: the 200's own two fields while the session
-// is live or unresponsive, and the 404's, which carry the same two, once it is gone.
 func (p *mpPod) sessionState(t *testing.T, sessionID string) (string, int64) {
 	t.Helper()
 	answer := p.call(http.MethodGet, "/v1/registry/"+sessionID+"?include=unresponsive", "")
@@ -737,7 +658,6 @@ func (p *mpPod) sessionState(t *testing.T, sessionID string) (string, int64) {
 // own age moves a state here.
 func TestTwoPodsReportOneSessionStateAndLastSeen(t *testing.T) {
 	// Not parallel: both pods must read the session live inside its 5 s live window
-	// (ENVOY_SESSION_LIVE_WINDOW) from its registration.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	publisher := mpConnectPublisher(t, uri)
@@ -764,8 +684,6 @@ func TestTwoPodsReportOneSessionStateAndLastSeen(t *testing.T) {
 	a.subscribe(t, mpOnConsumer(t, fmt.Sprintf(`{"session_id":%q,"topics":[],"self_subscribed":true}`, holder)))
 	a.setRole(t, holder, role)
 
-	// readState waits for both pods to put the session in want and answers the last_seen they
-	// agree on, failing the row when they date it differently.
 	readState := func(want string) int64 {
 		t.Helper()
 		var agreed int64

@@ -14,26 +14,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// besideRig is two pods of one machine on one server, each with session relays of its own (two
-// relay rigs of the same machine, so both relay the one session the row registers): pod-a
-// delivers without a lease, its relays following the term it receives on, and pod-b, made but not
-// started, holds a lease whose relays wait as main's do (relayRestartWait). The session's stand-in
-// answers no frame, so the frame pod-a's relay sent stays outstanding on the session's consumer,
-// and a restart of that consumer by pod-b's relay sends it again, from pod-b, which the stand-in
-// tells by the frame's reply subject (relayedFrame.listener).
 type besideRig struct {
-	a, b    *receiverRig
-	url     string
-	standIn *sessionStandIn
-	// podA is the reply prefix of pod-a's relay, as the first frame named it, and podB that of
-	// pod-b's relay (sessionRelays.inbox).
+	a, b       *receiverRig
+	url        string
+	standIn    *sessionStandIn
 	podA, podB string
 }
 
 func startBesideRig(t *testing.T, machineID string) *besideRig {
 	t.Helper()
 	relaysA := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
-	// The receipt wait is longer than the row, so no relay pauses, and so forgets its frame.
 	relaysA.relays.receiptWait = 10 * time.Minute
 	a := startJoiningReceiverRig(t, relaysA.url, machineID, func(_ *receiverRig, options *joiningOptions) {
 		options.relays = relaysA.relays
@@ -62,17 +52,11 @@ func startBesideRig(t *testing.T, machineID string) *besideRig {
 	return &besideRig{a: a, b: b, url: relaysA.url, standIn: standIn, podA: first.listener(), podB: relaysB.relays.inbox}
 }
 
-// startWaitingPod starts a second pod of the rig's machine that delivers without a lease, pod-c,
-// with session relays of its own over the session pod-a relays, and returns it and its relays
-// once its receive loop waits out pod-a's push binding (durableReceiver.awaitUnbound). Its lease,
-// made but not started, is the one a row hands its join (joinRigLease).
 func (rig *besideRig) startWaitingPod(t *testing.T, machineID string) (*receiverRig, *relayRig) {
 	t.Helper()
 	relaysC := newRelayRigUnownedOn(t, relayRigClient(t, rig.url), rig.url, relayPauseFirst, relayPauseMax)
 	relaysC.relays.receiptWait = 10 * time.Minute
 	c := newReceiverRig(t, rig.url, machineID, "pod-c", func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), testLeaseTiming())
-	// Made from the rig's options with no lease, so it receives without one until a row hands it
-	// its lease through its join.
 	options := c.receiver.durableReceiverOptions
 	options.relays = relaysC.relays
 	c.receiver = newDurableReceiver(options, nil)
@@ -81,8 +65,6 @@ func (rig *besideRig) startWaitingPod(t *testing.T, machineID string) (*receiver
 	return c, relaysC
 }
 
-// startHolder starts pod-b's lease and receive loop, and returns when pod-b took the lease, once it
-// receives beside pod-a's binding.
 func (rig *besideRig) startHolder(t *testing.T) time.Time {
 	t.Helper()
 	rig.b.lease.Start(context.Background(), nil)
@@ -94,8 +76,6 @@ func (rig *besideRig) startHolder(t *testing.T) time.Time {
 	return logRecordTime(t, rig.b.logRecord(t, "listener lease acquired", time.Second))
 }
 
-// holderFrame waits for the first frame pod-b's relay sends the session and returns when it
-// arrived. A frame from a relay of neither pod-a nor pod-b fails the row.
 func (rig *besideRig) holderFrame(t *testing.T, within time.Duration) time.Time {
 	t.Helper()
 	deadline := time.After(within)
@@ -158,7 +138,6 @@ func TestASettlingHolderBesideAPodWithoutALeaseRestartsItsRelaysOnlyOnceThatPodC
 		joinRigLease(rig.a)
 		testwait.Receive(t, "pod-a's take of the dead holder's record", take.reached)
 		acquired := rig.startHolder(t)
-		// pod-a decides once its take is let go; held until here, its bound ends past pod-b's cap.
 		late := rig.b.lease.besideCap() - rig.a.lease.handOverWait() + 100*time.Millisecond
 		time.Sleep(time.Until(acquired.Add(late)))
 		take.Release()
@@ -214,7 +193,6 @@ func TestASettlingHolderBesideAPodWithoutALeaseRestartsItsRelaysOnlyOnceThatPodC
 		joinRigLease(rig.a)
 		testwait.Receive(t, "pod-a's take of the dead holder's record", take.reached)
 		acquired := rig.startHolder(t)
-		// pod-c's grant comes too, once pod-b holds the lease: its join reads pod-b's record.
 		joinRigLease(c)
 		testwait.Eventually(t, "pod-c's join to stand it by under pod-b's lease", func() bool {
 			return c.receiver.lease.Load() != nil && c.receiver.report().State == receiveStandby
@@ -222,7 +200,6 @@ func TestASettlingHolderBesideAPodWithoutALeaseRestartsItsRelaysOnlyOnceThatPodC
 		if status := c.lease.Status(); status.Holding {
 			t.Fatalf("pod-c's join took the lease (%+v), want it standing by under pod-b's", status)
 		}
-		// pod-a decides once its take is let go; held until here, its bound ends past pod-b's cap.
 		late := rig.b.lease.besideCap() - rig.a.lease.handOverWait() + 100*time.Millisecond
 		time.Sleep(time.Until(acquired.Add(late)))
 		take.Release()

@@ -24,24 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Which pod of a machine relays its sessions' consumers is the receive term's to say and nothing
-// else's: the term elects this pod when it begins (durableReceiver.begin) and stands it down when
-// it ends (durableReceiver.end, sessionRelays.setOwned). The self-health monitor's durable probe
-// and its rebuild, which judge whether the durable is bound to this listener's subscription, say
-// nothing about it, and the two rows below are why.
-//
-// A second writer that went by the binding - the probe clearing the flag on an unbound durable,
-// the rebuild setting it after a resubscribe - reads a state the term does not have: a resubscribe
-// reports success for a pod with no term at all (durableReceiver.resubscribe), so a lease lost
-// between the two would leave a standby relaying every session's consumer beside the real holder,
-// each pull and each ack-floor restart racing the other's; and an unbound probe inside a live term
-// that something else repaired would leave the holder relaying nothing for the rest of it.
-
-// startRelayingReceiverRig is startReceiverRig for a pod whose term elects it the relayer of its
-// machine's session consumers, as main hands its receiver the listener's relays. The set is a bare
-// one, with no session to relay: these rows are about which pod is elected, not about what it
-// then pulls, and sessionRelays.setOwned is the whole of the election. The lease polls slowly as a
-// standby, so a pod that gives its lease up does not take it back while the row reads it.
 func startRelayingReceiverRig(t *testing.T, uri, machineID, instance string, handle durableHandler) (*receiverRig, *sessionRelays) {
 	t.Helper()
 	leaseTiming := testLeaseTiming()
@@ -68,15 +50,11 @@ func TestALeaseLostBetweenAnUnboundProbeAndTheResubscribeLeavesThePodNotRelaying
 		t.Fatal("the pod receiving the durable relays none of its machine's session consumers")
 	}
 
-	// The holder's probe reads the durable unbound: it was recreated server-side, so its deliver
-	// subject is no longer this pod's subscription's.
 	recreateListenerDurable(t, rig.client, rig.consumer)
 	if err := rig.receiver.probe(context.Background()); !errors.Is(err, errDurableUnbound) {
 		t.Fatalf("the probe of a recreated durable = %v, want errDurableUnbound", err)
 	}
 
-	// The term ends before the resubscribe runs, as it does when the lease is released because
-	// the receive connection is down.
 	rig.lease.GiveUp(rig.lease.Status().Term)
 	waitFor(t, "pod-a to give the lease up", func() bool { return !rig.lease.Holding() })
 	rig.awaitState(t, receiveStandby, 10*time.Second)
@@ -84,7 +62,6 @@ func TestALeaseLostBetweenAnUnboundProbeAndTheResubscribeLeavesThePodNotRelaying
 		t.Fatal("the pod goes on relaying after its term ended")
 	}
 
-	// The rebuild runs on, with nothing left to subscribe.
 	if err := rig.receiver.resubscribe(context.Background()); err != nil {
 		t.Fatalf("the rebuild's resubscribe on a pod with no term = %v, want nil", err)
 	}
@@ -117,8 +94,6 @@ func TestAnUnboundProbeInsideALiveTermLeavesTheHolderRelaying(t *testing.T) {
 		t.Fatal("an unbound probe stopped the relays of a pod whose term is running")
 	}
 
-	// The receive loop repairs the binding itself, so the rebuild's own probe finds the durable
-	// bound again and returns without a resubscribe of its own.
 	if err := rig.receiver.resubscribe(context.Background()); err != nil {
 		t.Fatalf("the repair's resubscribe: %v", err)
 	}
@@ -134,18 +109,6 @@ func TestAnUnboundProbeInsideALiveTermLeavesTheHolderRelaying(t *testing.T) {
 	}
 }
 
-// A relay acts on a session's consumer only while this pod's receive term is current and no other
-// pod can hold the lease yet. The rows below hold the windows in which a pod whose term had ended
-// still acted on a consumer: a term that ended before its receiving began (durableReceiver.begin),
-// a lease that ended the term before the receive loop heard it, which each restart checks for and
-// is cut off at (sessionRelays.termContext), and a pull whose request still waited at the consumer
-// after the term ended, which the term's end unsubscribes, or whose message arrived after it
-// (sessionRelays.pullBound). Each lease is on a fake clock, as the lease's own rows are, and is
-// stepped by hand.
-
-// stepLeaseDown has l step down as a holder does whose renewal finds another pod's record: pod-d
-// writes the record over l's, and l's next round reads it (lease.stepDown). It reports false when
-// l holds the lease after that round.
 func stepLeaseDown(t *testing.T, kv bus.KeyValue, l *lease) bool {
 	t.Helper()
 	putLease(t, kv, `{"holder":"pod-d","boot":"00000000000000dd"}`)
@@ -181,8 +144,6 @@ func TestATermEndedBetweenPrepareAndBeginStartsNoRelayRun(t *testing.T) {
 		t.Fatalf("create the durable: %v", err)
 	}
 
-	// The durable is prepared. Then another pod takes the record, the lease steps down at its next
-	// round, and the receive loop's watcher ends the term's context, all before begin.
 	termCtx, endTerm := context.WithCancel(context.Background())
 	if !stepLeaseDown(t, pod.lease.kv, held) {
 		t.Fatal("pod-a's lease did not step down for the record another pod wrote")
@@ -273,7 +234,6 @@ func TestARelayRestartStartedJustBeforeTheLeasesLossDeadlineIsCutOffAtIt(t *test
 	if !status.Holding {
 		t.Fatalf("pod-a did not take the lease: %+v", status)
 	}
-	// The holder's validity runs to its last renewal's start + ttl - margin: left of it remains.
 	const left = 500 * time.Millisecond
 	clock.advance(leaseTTL - leaseMargin - left)
 	if got := held.UntilLoss(status.Term); got != left {
@@ -339,13 +299,10 @@ func TestARelayRestartWhoseTermEndsAfterItsRestartAtFloorStartsNoPull(t *testing
 		reads++
 		switch reads {
 		case 1:
-			// The restart has read the row: a newer one lands under it, so its settle corrects
-			// the filter the RestartAtFloor writes.
 			if _, err := rig.harness.registry.Upsert(store.Interest{SessionID: run.sessionID, MachineID: "test-machine"}, []string{"notifications.dispatch.issue.SETTLEEND.>"}); err != nil {
 				t.Errorf("store a newer interest row for %s: %v", run.sessionID, err)
 			}
 		case 2:
-			// The settle's corrective pass has read that row: the term ends.
 			endTerm()
 		}
 	}
@@ -391,7 +348,6 @@ func TestARelayRestartWhoseTermEndsAfterItsRestartAtFloorStartsNoPull(t *testing
 // budget (relayRestartCallBudget) of wall time to end the restart's call.
 func TestARelayRestartThatPassedItsTermCheckBeforeTheStandbyDecisionSendsNothing(t *testing.T) {
 	// Not parallel: it holds the relay loop (relayLoopGate), and it reads every goroutine's trace
-	// to see the restart wait inside RestartAtFloor.
 	url := testnats.URL(t)
 	link := testnats.StartProxy(t, url)
 	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
@@ -405,11 +361,7 @@ func TestARelayRestartThatPassedItsTermCheckBeforeTheStandbyDecisionSendsNothing
 		return nil
 	})}
 	gate := &relayLoopGate{held: make(chan struct{}, 1)}
-	// Only the session-consumer connection goes through the link: the main connection, which the
-	// restart reads the session's row on, reaches the server directly.
 	rig := relayRigOver(t, newSessionConsumerRigWithConnections(t, client, url, link.URL(), nil, dial, session.WithSessionClock(gate.now)), link.URL(), relayPauseFirst, relayPauseMax, nil)
-	// Registered after the rig, so they run before the rig's cleanup stops the relays, a stop that
-	// waits for the loop.
 	t.Cleanup(link.Restore)
 	t.Cleanup(gate.open)
 	rig.relays.clock = clocktest.New(time.Now())
@@ -421,8 +373,6 @@ func TestARelayRestartThatPassedItsTermCheckBeforeTheStandbyDecisionSendsNothing
 	testwait.Receive(t, "the relay loop to read the session cache's clock in its lookup of a session", gate.held)
 	sessionID := "ses_restart_before_standby_" + id.New()
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
-	// Every consumer API request that names the session's consumer, from any connection, noted as
-	// reaching the server before or after the clear.
 	name, ok := bus.SessionConsumerName(sessionID)
 	if !ok {
 		t.Fatalf("no consumer name for %s", sessionID)
@@ -477,16 +427,12 @@ func TestARelayRestartThatPassedItsTermCheckBeforeTheStandbyDecisionSendsNothing
 		}
 		return "the restart waits for the answer to its consumer call", true
 	})
-	// An act of the relays begun under the term, as the restart's calls are: the context
-	// termContext gives it.
 	act, endAct, current := rig.relays.termContext(context.Background())
 	if !current {
 		t.Fatal("termContext answered no term current before the standby decision")
 	}
 	defer endAct()
 
-	// The standby decision: the term is cleared and its context stays live. The link still holds
-	// the answer to the restart's consumer call.
 	cleared.Store(true)
 	rig.relays.clearOwned(nil)
 	var first restarted
@@ -518,7 +464,6 @@ func TestARelayRestartThatPassedItsTermCheckBeforeTheStandbyDecisionSendsNothing
 	}
 
 	link.Restore()
-	// The restart the relay makes once its retry wait is over.
 	var next restarted
 	testwait.Returns(t, "the restart of session "+sessionID+" after the standby decision to return", func() {
 		_, next.pull, next.outcome = rig.relays.restart(testwait.Context(t), run)
@@ -526,9 +471,6 @@ func TestARelayRestartThatPassedItsTermCheckBeforeTheStandbyDecisionSendsNothing
 	if next.pull != nil {
 		next.pull.Stop()
 	}
-	// The server hands one connection's messages on in the order it took them, so once the marker
-	// sent after the restarts returned has reached the watcher, every consumer call they sent has
-	// too.
 	if err := consumersClient.Connection().Publish(marker, nil); err != nil {
 		t.Fatalf("send the marker: %v", err)
 	}
@@ -550,9 +492,6 @@ func TestARelayRestartThatPassedItsTermCheckBeforeTheStandbyDecisionSendsNothing
 	}
 }
 
-// restartWaitsInsideRestartAtFloor reports whether a goroutine of the process is in a relay
-// restart's RestartAtFloor (sessionRelays.restart), as one waiting for the answer to its consumer
-// call is.
 func restartWaitsInsideRestartAtFloor() bool {
 	return slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool {
 		return strings.Contains(trace, ".(*SessionConsumers).RestartAtFloor(") &&
@@ -560,8 +499,6 @@ func restartWaitsInsideRestartAtFloor() bool {
 	})
 }
 
-// consumerCounts reads sessionID's consumer through rig's own view of the session consumers: the
-// pull requests waiting on it, and the messages it delivered that await an ack.
 func consumerCounts(t *testing.T, rig *relayRig, sessionID string) (waiting, ackPending int) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -573,9 +510,6 @@ func consumerCounts(t *testing.T, rig *relayRig, sessionID string) (waiting, ack
 	return info.NumWaiting, info.NumAckPending
 }
 
-// heldLongLease is pod-a's lease on clock, taken, with a holder's validity of 30 s, as long as a
-// pull request waits at the server, so that a row about a pull's term reads the term alone. It
-// returns the lease, its bucket, and the term it holds.
 func heldLongLease(t *testing.T, clock *fakeLeaseClock) (*lease, bus.KeyValue, uint64) {
 	t.Helper()
 	kv := leaseBucket(t)
@@ -694,10 +628,8 @@ func TestARelayLeavesAMessageArrivingAfterItsTermEndedForTheNextHolder(t *testin
 		t.Fatalf("%d of the consumer's messages await an ack, want the one the old pod's pull was delivered after its term ended and left unanswered", ackPending)
 	}
 
-	// The term's end reaches the old pod's relays, and the next holder's relays take a term.
 	old.relays.clearOwned(nil)
 	next := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
-	// The next holder's restart at the ack floor recreates this consumer.
 	awaitSessionConsumerStored(t, old.harness.client.Conn, sessionID)
 	next.relays.setOwned(endlessTerm())
 	frame := standIn.collect(t, 1, 15*time.Second)[0]
@@ -710,8 +642,6 @@ func TestARelayLeavesAMessageArrivingAfterItsTermEndedForTheNextHolder(t *testin
 	standIn.none(t, time.Second)
 }
 
-// answerCountingAcker counts every answer a relay gives a frame - an ack, a progress or a nak -
-// and passes each on to the consumer.
 type answerCountingAcker struct {
 	bus.SessionAcker
 	answers atomic.Int32
@@ -755,7 +685,6 @@ func checkRoleFrameDuringTermChange(t *testing.T, adopt bool) {
 	termCtx, endTerm := context.WithCancel(context.Background())
 	defer endTerm()
 	installTerm := func(term *relayTerm) {
-		// Drive the fence without starting a concurrent relay for the manually pulled consumer.
 		rig.relays.eventsMu.Lock()
 		rig.relays.term = term
 		rig.relays.fenceLocked(term)

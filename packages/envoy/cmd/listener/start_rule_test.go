@@ -33,7 +33,6 @@ func TestTheStartRuleClassifiesEachFailureInOneOrder(t *testing.T) {
 	buckets := []string{bus.InterestBucket, bus.RoleClaimBucket}
 	refusal := fmt.Errorf("%w: Permissions Violation for Publish to %q", natsgo.ErrPermissionViolation, "$JS.API.STREAM.UPDATE.KV_"+bus.InterestBucket)
 	start := newNATSStart(time.Minute)
-	// store is openStartStore's step whose open left after as the connection's last error.
 	store := func(after error) startStep {
 		return startStoreStep(nil, listenerGrant, "interest registry", buckets, 1, &storeTry{after: after})
 	}
@@ -44,8 +43,6 @@ func TestTheStartRuleClassifiesEachFailureInOneOrder(t *testing.T) {
 	ciLane := ciEventsStreamStep(nil, 3)
 	noPeers := &natsgo.APIError{Code: http.StatusInternalServerError, ErrorCode: 10005, Description: "no suitable peers for placement"}
 	maxStreams := &natsgo.APIError{Code: http.StatusBadRequest, ErrorCode: 10027, Description: "maximum number of streams reached"}
-	// ciAnswer is a read of the CI events stream that the hub answered with an error, as the
-	// topology package returns it (reconcile.CreateOnly).
 	ciAnswer := func(status int, code uint16, description string) error {
 		return fmt.Errorf("read stream %s: %w", ciLaneStreamName, &reconcile.APIError{Code: status, ErrCode: code, Description: description})
 	}

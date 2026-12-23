@@ -33,7 +33,6 @@ import (
 // 503 unhealthy past the bound, so its runtime counts it unready.
 func TestAPodThatCannotPrepareItsDurableAloneTriesAgain(t *testing.T) {
 	// Not parallel: the alarm must follow /healthz's 503 within 1 s, and its test lease lapses if
-	// one renewal is 300 ms late.
 	timing := testReceiveTiming()
 	timing.alarmAfter, timing.alarmEvery = 5*time.Second, time.Millisecond
 	t.Run("sole holder", func(t *testing.T) {
@@ -82,8 +81,6 @@ func TestAPodThatCannotPrepareItsDurableAloneTriesAgain(t *testing.T) {
 		get := healthzFor(t, client, receiver)
 		var code int
 		var body map[string]any
-		// A listener without a lease that does not receive yet is degraded from the start; this
-		// waits for the answer past the alarm bound, which is the unready one.
 		waitFor(t, "/healthz to report the failing durable", func() bool {
 			code, body = get()
 			return code != http.StatusOK
@@ -248,8 +245,6 @@ func TestTheHolderReceivesOnAConnectionTheBusReplaced(t *testing.T) {
 	}
 }
 
-// noLeaseConfig is a NATS server whose one nkey user may publish to anything but the listener
-// state bucket: the grant of a hub that has not yet granted the bucket to its listeners.
 func noLeaseConfig(user string) string {
 	return bucketDeniedConfig(user, bus.ListenerStateBucket)
 }
@@ -325,8 +320,6 @@ func TestALapsedHolderDoesNotAnswerHealthy(t *testing.T) {
 	uri := testnats.URL(t)
 	const machineID = "box-lapsed-health"
 	handle, _ := recordingHandler()
-	// The lease runs through a relay the test freezes; the bus connection answers throughout, so
-	// nothing but the lease ends the term.
 	leaseLink := startListenerRelay(t, uri)
 	active := newReceiverRigVia(t, uri, leaseLink.relayed, machineID, "pod-a", handle, testReceiveTiming(), testLeaseTiming())
 	active.lease.Start(context.Background(), nil)

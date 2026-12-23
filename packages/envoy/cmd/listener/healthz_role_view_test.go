@@ -17,10 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// healthzRoleViewRig is a listener's /healthz over a live bus, a complete role claim view and the
-// pod that receives machineID's durable: the state every test here starts from, with the handler
-// reached as the listener mounts it. It answers the request and the decoded body, and names the
-// durable that pod holds, since the lease's own receive loop binds it.
 func healthzRoleViewRig(t *testing.T, machineID string) (func() (int, map[string]any), *store.Registry, *bus.Client, string) {
 	t.Helper()
 	client := setupTestNATS(t)
@@ -69,9 +65,6 @@ func TestHealthzReportsTheConsumerNamesUnknownWhenTheDurableReadFails(t *testing
 	}
 }
 
-// breakRoleClaimView leaves registry's role claim view where a listener start leaves it before
-// its first complete read of the role bucket: the watcher runs, the buckets answer, and the view
-// refuses every read (refuseRoleClaimView).
 func breakRoleClaimView(t *testing.T, registry *store.Registry) {
 	t.Helper()
 	refuseRoleClaimView(t, registry)
@@ -80,16 +73,6 @@ func breakRoleClaimView(t *testing.T, registry *store.Registry) {
 	}
 }
 
-// A listener whose role claim view completes no scan serves: its buckets answer, its watchers run,
-// and the two routes that report a session's roles - GET /v1/sessions and GET
-// /v1/registry/<session_id> - answer 503 all the same, because that view refuses every read until
-// its watcher has delivered every claim. /healthz says so, as a 200 "degraded" naming the role
-// claim view, where before it answered "healthy": Ping reads the buckets and the watchers'
-// terminal errors, and a scan that has not completed is neither. It is 200, so a readiness check
-// (curl -f or -sf against /healthz) still passes, and the view fills itself through its watcher's
-// own rescan - a 503 here would take a serving listener out of a load balancer for a state that
-// repairs itself. The answer keeps the fields the healthy one carries, so a reader of the session
-// counts or the durable's backlog loses none of them while the view fills.
 func TestHealthzReportsARoleClaimViewThatCompletesNoScanDegraded(t *testing.T) {
 	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	get, registry, _, _ := healthzRoleViewRig(t, "healthz-role-view")
@@ -110,10 +93,6 @@ func TestHealthzReportsARoleClaimViewThatCompletesNoScanDegraded(t *testing.T) {
 	}
 }
 
-// The role claim view repairs itself and a lost durable consumer does not, so a listener whose
-// view is incomplete must still report the durable as unhealthy: a readiness check passes a 200,
-// so reporting that fault as the view's degraded 200 would leave a listener that receives nothing
-// in service. The view is therefore reported last, after every check that answers 503.
 func TestHealthzStillReportsALostDurableWhileTheRoleClaimViewIsIncomplete(t *testing.T) {
 	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	get, registry, client, consumer := healthzRoleViewRig(t, "healthz-role-view-durable")

@@ -41,7 +41,6 @@ import (
 // holder.
 func TestARelayWhoseFramePublishWaitedPastTheLossDeadlineSendsNothingAndTheNextHolderDeliversIt(t *testing.T) {
 	// Not parallel: it reads every goroutine's trace to see the frame's publish wait for its
-	// connection, and a relay of a row beside it could be waiting there too.
 	clock := newFakeLeaseClock()
 	held, _, term := heldLongLease(t, clock)
 	termCtx, endTerm := context.WithCancel(context.Background())
@@ -49,8 +48,6 @@ func TestARelayWhoseFramePublishWaitedPastTheLossDeadlineSendsNothingAndTheNextH
 	frameSentOnlyInItsTerm(t, frameFenceCase{
 		term: &relayTerm{ctx: termCtx, untilLoss: func() time.Duration { return held.UntilLoss(term) }},
 		end: func(t *testing.T, _ *relayRig) {
-			// The lease's loss deadline passes on its clock while the term's context stays live and
-			// the relay loop hears of nothing: from here another pod may hold the lease.
 			clock.advance(30 * time.Second)
 			if left := held.UntilLoss(term); left != 0 {
 				t.Fatalf("pod-a's lease has %s left before its loss deadline, want none", left)
@@ -68,7 +65,6 @@ func TestARelayWhoseFramePublishWaitedPastTheLossDeadlineSendsNothingAndTheNextH
 // pullCtx) and leaves the bound at zero (sessionRelays.currentTerm).
 func TestARelayWhoseFramePublishWaitedPastItsTermsEndSendsNothingAndTheNextHolderDeliversIt(t *testing.T) {
 	// Not parallel: it reads every goroutine's trace to see the frame's publish wait for its
-	// connection, and to hold the relay loop (relayLoopGate).
 	gate := &relayLoopGate{held: make(chan struct{}, 1)}
 	termCtx, endTerm := context.WithCancel(context.Background())
 	t.Cleanup(endTerm)
@@ -86,17 +82,11 @@ func TestARelayWhoseFramePublishWaitedPastItsTermsEndSendsNothingAndTheNextHolde
 	})
 }
 
-// frameFenceCase is one way a relay's term ends while the relay's frame publish waits for its
-// connection (frameSentOnlyInItsTerm).
 type frameFenceCase struct {
 	sessionOptions []session.SessionRegistryOption
-	// gate, when set, is the relay loop's gate that end shuts, which the row opens once the link is
-	// back so that the loop cancels the run.
-	gate *relayLoopGate
-	// term is the term the old pod's relays serve.
-	term *relayTerm
-	// end ends term or passes its loss deadline, leaving the relay run's context live.
-	end func(t *testing.T, old *relayRig)
+	gate           *relayLoopGate
+	term           *relayTerm
+	end            func(t *testing.T, old *relayRig)
 }
 
 func frameSentOnlyInItsTerm(t *testing.T, c frameFenceCase) {
@@ -113,23 +103,14 @@ func frameSentOnlyInItsTerm(t *testing.T, c frameFenceCase) {
 		consumersClient = c
 		return nil
 	})}
-	// Only the session-consumer connection goes through the link: the main connection and the
-	// row's view of the session consumers reach the server directly, so both work while it is cut.
 	old := relayRigOver(t, newSessionConsumerRigWithConnections(t, client, url, link.URL(), nil, dial, c.sessionOptions...), link.URL(), relayPauseFirst, relayPauseMax, nil)
-	// Registered after the rig, so they run before the rig's cleanup stops the relays, a stop that
-	// waits for the loop and for every run.
 	t.Cleanup(link.Restore)
 	if c.gate != nil {
 		t.Cleanup(c.gate.open)
 	}
-	// The receipt wait is longer than the row, so the relay cannot pause, and so forget its frame,
-	// before the term ends. It is set before the relay starts.
 	old.relays.receiptWait = 10 * time.Minute
 
 	sessionID := "ses_frame_fence_" + id.New()
-	// The session answers only the next holder's frames, so a frame the old pod sends past its
-	// term's end or its loss deadline is left unanswered and cannot hide the next holder's delivery
-	// of its message.
 	var nextListener atomic.Pointer[string]
 	standIn := startSessionStandIn(t, url, sessionID, func(frame relayedFrame) []string {
 		if next := nextListener.Load(); next != nil && frame.listener() == *next {
@@ -142,7 +123,6 @@ func frameSentOnlyInItsTerm(t *testing.T, c frameFenceCase) {
 	first, firstSeq := old.storeEvent(t, agent)
 	second, _ := old.storeEvent(t, agent)
 
-	// The first frame's publish is held until the link is cut; it then goes on to the real publish.
 	reached := make(chan struct{}, 1)
 	release := make(chan struct{})
 	var released sync.Once
@@ -160,8 +140,6 @@ func frameSentOnlyInItsTerm(t *testing.T, c frameFenceCase) {
 
 	old.relays.setOwned(c.term)
 	testwait.Receive(t, "the relay of session "+sessionID+" to reach its first frame's publish", reached)
-	// The server delivered both messages to the old pod's pull and both await an ack: the pull
-	// handed the first out, and the second went to the pull's inbox.
 	awaitAckState(t, old.consumers, sessionID, 2, 0)
 
 	conn := consumersClient.Connection()
@@ -191,16 +169,10 @@ func frameSentOnlyInItsTerm(t *testing.T, c frameFenceCase) {
 		}
 		return "no frame publish waits for its connection", true
 	})
-	// Whatever the old pod published is at the server from here, queued for the session ahead of
-	// every frame the next holder sends.
 	if err := consumersClient.Connection().FlushWithContext(testwait.Context(t)); err != nil {
 		t.Fatalf("flush the old pod's session-consumer connection: %v", err)
 	}
 
-	// The term's end reaches the old pod's relay loop, which cancels the run. Another pod may act on
-	// the session's consumer by now, so the run gives back nothing: neither its unanswered frame nor
-	// the message the server delivered to its pull. Whether nats.go had read that second message
-	// into the pull by the cut changes nothing here.
 	old.relays.clearOwned(nil)
 	if c.gate != nil {
 		c.gate.open()
@@ -212,7 +184,6 @@ func frameSentOnlyInItsTerm(t *testing.T, c frameFenceCase) {
 		t.Fatalf("the hand-over line of session %s is %v, want the line of a hand-over whose bound ran out, for term_ended, with nothing returned:\n%s", sessionID, record, logs)
 	}
 
-	// The next holder's restart at the ack floor finds this consumer.
 	awaitSessionConsumerStored(t, old.harness.client.Conn, sessionID)
 	next := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 	nextInbox := strings.TrimSuffix(next.relays.replyPrefix, ".")
@@ -229,10 +200,6 @@ func frameSentOnlyInItsTerm(t *testing.T, c frameFenceCase) {
 	next.noneThroughMarker(t, standIn, sessionID)
 }
 
-// framePublishWaitsForItsConnection reports whether a goroutine of the process is in a relay
-// frame's publish (publishFrame) that waits for its session-consumer connection: bus's
-// SessionConsumers.Publish in the bus client's wait for a usable connection, which a cut link holds
-// it in.
 func framePublishWaitsForItsConnection() bool {
 	return slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool {
 		return strings.Contains(trace, ".(*Client).ensureConnWithContext(") &&

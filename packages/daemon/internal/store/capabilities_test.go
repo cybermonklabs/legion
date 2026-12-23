@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// liveReport is a session's report of every live row, from tmuxClaim(token)'s process, with one
-// row failing: what a ready normalised and the daemon took at minute 2 of a measurement at minute 1.
 func liveReport(token claim.Token) capabilities.Report {
 	rows := make([]capabilities.Row, 0, len(capabilities.Live()))
 	for _, name := range capabilities.Live() {
@@ -38,8 +36,6 @@ func liveReport(token claim.Token) capabilities.Report {
 	}
 }
 
-// sameReport compares two reports field by field, with the times compared as instants: Postgres
-// hands a timestamptz back in the session's zone, not the one it was written in.
 func sameReport(t *testing.T, got, want capabilities.Report) {
 	t.Helper()
 	untimed := func(r capabilities.Report) capabilities.Report {
@@ -91,8 +87,6 @@ func TestACapabilityReportRoundTrips(t *testing.T) {
 	sameReport(t, onlyReport(t, store), want)
 }
 
-// A claim has one report, its latest: the relaunched process's ready replaces what the earlier one
-// measured, so the store never renders a session from a process that no longer runs.
 func TestASecondCapabilityReportReplacesTheClaimsFirst(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -120,8 +114,6 @@ func TestASecondCapabilityReportReplacesTheClaimsFirst(t *testing.T) {
 	sameReport(t, onlyReport(t, store), second)
 }
 
-// Reports read back in claim token order, one per claim, so a daemon loading them at boot reads a
-// stable list whatever order the readies arrived in.
 func TestCapabilityReportsReadInClaimTokenOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -149,8 +141,6 @@ func TestCapabilityReportsReadInClaimTokenOrder(t *testing.T) {
 	}
 }
 
-// A claim's report goes with the claim. The store has no claim delete of its own, so the cascade
-// is driven with the SQL a claim's removal would run.
 func TestADeletedClaimTakesItsCapabilityReportWithIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -176,8 +166,6 @@ func TestADeletedClaimTakesItsCapabilityReportWithIt(t *testing.T) {
 	}
 }
 
-// A report belongs to a claim the store holds: one of a claim it does not is refused by the foreign
-// key, naming the claim, rather than kept as a row nothing renders.
 func TestPutCapabilityReportRefusesAClaimTheStoreDoesNotHold(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -196,8 +184,6 @@ func TestPutCapabilityReportRefusesAClaimTheStoreDoesNotHold(t *testing.T) {
 	}
 }
 
-// generation is a bigint, as claims.generation is: a value past it is refused before Postgres
-// would, naming the claim.
 func TestPutCapabilityReportRefusesAGenerationPastBigint(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)
@@ -215,9 +201,6 @@ func TestPutCapabilityReportRefusesAGenerationPastBigint(t *testing.T) {
 	}
 }
 
-// A stored locator is checked where it is read back, as a claim's is: one naming a process the
-// daemon could not recognise refuses the read by claim. One naming the claim alone — a ready from a
-// claim whose machine held no process — names no process, and reads back as it was kept.
 func TestCapabilityReportsValidatesAStoredLocatorThatNamesAProcess(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -38,7 +38,6 @@ func TestLeaseRewriteKeepsUnknownFields(t *testing.T) {
 	}
 }
 
-// formerBootNames lists the boots of a record's former_boots, oldest first.
 func formerBootNames(record leaseRecord) []string {
 	names := make([]string, 0, len(record.FormerBoots))
 	for _, former := range record.FormerBoots {
@@ -51,8 +50,6 @@ func sameFormerBoot(x, y formerBoot) bool {
 	return x.Boot == y.Boot && x.Stopped.Equal(y.Stopped) && x.Released == y.Released
 }
 
-// formerHolder is FormerHolder's first answer alone, for a test that reads the flag and not the
-// settling time left.
 func formerHolder(l *lease, boot string) bool {
 	gone, _ := l.FormerHolder(boot)
 	return gone
@@ -225,7 +222,6 @@ func TestLeaseFormerHolderCountsFromTheStartOfATermThatEnded(t *testing.T) {
 		name string
 		end  func(t *testing.T, kv bus.KeyValue, b *lease)
 	}{
-		// Another pod's record over pod-b's: pod-b's next renewal finds it and steps down.
 		{"step-down", func(t *testing.T, kv bus.KeyValue, b *lease) {
 			putLease(t, kv, `{"holder":"pod-d","boot":"00000000000000dd"}`)
 			b.step()

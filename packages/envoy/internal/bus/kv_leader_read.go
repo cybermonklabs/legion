@@ -1,8 +1,3 @@
-// revision a write is fenced on, who holds a role, for the session relay's judgement of a role
-// message and the kept lane's handover (store.Registry.RoleClaimFromLeader), and whether a
-// registration write is this session's own newest, to record its server timestamp as the session's
-// last-seen time (session.SessionRegistry.recordSeen); and
-
 package bus
 
 import (

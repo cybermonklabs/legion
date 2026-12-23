@@ -6,7 +6,6 @@ import (
 	"time"
 )
 
-// testClock is a thread-safe injectable clock.
 type testClock struct {
 	mu  sync.Mutex
 	now time.Time
@@ -56,14 +55,10 @@ func TestMemory_AnUnsettledAttemptIsInFlightUntilTheTakeoverAge(t *testing.T) {
 	m := newTestMemory(clock)
 	mustAttempt(t, m, "publish.abc123", "ses-target", Proceed)
 
-	// A repeat of the same pair while the first delivery may still be running.
 	mustAttempt(t, m, "publish.abc123", "ses-target", InFlight)
-	// Another dedupe key to the same session, and the same key to another session, are their own.
 	mustAttempt(t, m, "publish.different", "ses-target", Proceed)
 	mustAttempt(t, m, "publish.abc123", "ses-other", Proceed)
 
-	// The hold is exclusive of its age (attemptHolds): held an instant before the takeover age,
-	// taken over at it.
 	clock.Advance(testTakeoverAfter - 1)
 	mustAttempt(t, m, "publish.abc123", "ses-target", InFlight)
 	clock.Advance(1)
@@ -73,7 +68,6 @@ func TestMemory_AnUnsettledAttemptIsInFlightUntilTheTakeoverAge(t *testing.T) {
 func TestMemory_AKeptAttemptIsInFlightUntilAttemptedAge(t *testing.T) {
 	clock := newTestClock()
 	m := newTestMemory(clock)
-	// A delivery whose outcome never came back: the delivery keeps its attempt.
 	m.Keep(mustAttempt(t, m, "publish.abc123", "ses-target", Proceed))
 
 	clock.Advance(testTakeoverAfter + time.Second)
@@ -94,8 +88,6 @@ func TestMemory_ARecordedPairIsDeliveredUntilDeliveredAge(t *testing.T) {
 	mustAttempt(t, m, "key-1", "ses-B", Proceed)
 	mustAttempt(t, m, "key-2", "ses-A", Proceed)
 
-	// The bound is exclusive in both ledgers (deliveredStops): a record exactly DeliveredAge old
-	// stops nothing.
 	clock.Advance(DeliveredAge - 1)
 	mustAttempt(t, m, "key-1", "ses-A", Delivered)
 	clock.Advance(1)
@@ -124,13 +116,9 @@ func TestMemory_AClearFromAnAttemptAnotherTookOverLeavesTheNewRecord(t *testing.
 	m := newTestMemory(clock)
 	first := mustAttempt(t, m, "publish.abc", "ses-A", Proceed)
 
-	// Past the takeover age the first attempt no longer holds, so a second attempt takes the pair
-	// over and holds its own record.
 	clock.Advance(testTakeoverAfter + time.Second)
 	mustAttempt(t, m, "publish.abc", "ses-A", Proceed)
 
-	// A late Clear from the first attempt must leave the second attempt's in-flight record, which
-	// holds another attempt number: without the fence it would drop the newer attempt's record.
 	if err := m.Clear(first); err != nil {
 		t.Fatalf("Clear: %v", err)
 	}

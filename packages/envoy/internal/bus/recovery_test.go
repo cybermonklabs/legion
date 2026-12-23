@@ -741,8 +741,6 @@ func (r *sentRecorder) lastReplyTo(t *testing.T, subject string) string {
 	return fields[0]
 }
 
-// waitOutHeldDurable leaves client's JetStream registration registered but unbound: a durable
-// bound from another connection on uri, and client's own bind of it refused.
 func waitOutHeldDurable(t *testing.T, client *bus.Client, uri string) {
 	t.Helper()
 	const consumer = "held-elsewhere"

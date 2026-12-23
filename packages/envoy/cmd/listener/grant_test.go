@@ -91,10 +91,6 @@ func TestAListenerUnderItsMachinesGrantHoldsTheLeaseAndRecordsLastSeen(t *testin
 	if frame := standIn.collect(t, 1, 15*time.Second)[0]; frame.item.EventID != item.EventID {
 		t.Fatalf("the frame relayed to %s carries event %s, want %s", sessionID, frame.item.EventID, item.EventID)
 	}
-	// The relay of a session's own consumer costs no ledger write: this listener hands it
-	// nothing. The one delivery it makes itself is the role-lane forward, which records the pair
-	// delivered once the stream stored the forward, so that is the `delivery.` key this grant must
-	// allow.
 	const role = "granted-keeper"
 	if status, answer := callListener(t, listener.port, http.MethodPost, "/v1/roles/set",
 		fmt.Sprintf(`{"session_id":%q,"role":%q}`, sessionID, role)); status != http.StatusOK {
@@ -124,8 +120,6 @@ func TestAListenerUnderItsMachinesGrantHoldsTheLeaseAndRecordsLastSeen(t *testin
 	}
 }
 
-// registerThroughListener registers body against a started listener process, as a session's
-// plugin does: one POST of /v1/interests/subscribe, which must be answered 200.
 func registerThroughListener(t *testing.T, listener *listenerProcess, body listenerwire.SubscribeRequest) {
 	t.Helper()
 	encoded, err := json.Marshal(body)
@@ -199,8 +193,7 @@ func TestAMachinesGrantRefusesAnotherMachinesLeaseMarkAndLedger(t *testing.T) {
 	for _, refused := range []struct {
 		key   string
 		write func(key string) error
-		// read is whether the write reads the key after it fails, as nats.go's Create does.
-		read bool
+		read  bool
 	}{
 		{"lease." + bus.ListenerDurable("box-b"), func(key string) error {
 			_, err := kv.Create(key, []byte(`{"holder":"pod-a","boot":"0123456789abcdef"}`))
@@ -226,15 +219,10 @@ func TestAMachinesGrantRefusesAnotherMachinesLeaseMarkAndLedger(t *testing.T) {
 	}
 }
 
-// listenerStateDirectGet is the subject a read of key in the listener state bucket sends: nats.go's
-// direct get of the key's last message, on the key's own subject (nats.go@v1.55.0 kv.go:647-660).
 func listenerStateDirectGet(key string) string {
 	return "$JS.API.DIRECT.GET.KV_" + bus.ListenerStateBucket + ".$KV." + bus.ListenerStateBucket + "." + key
 }
 
-// awaitRefusals reads the connection's errors off errs until the server has refused a publish to
-// each of subjects, in any order, within 5 s, and fails on any other error it reads first: what
-// names the call the refusals answer.
 func awaitRefusals(t *testing.T, errs <-chan error, what string, subjects ...string) {
 	t.Helper()
 	left := slices.Clone(subjects)
@@ -271,8 +259,6 @@ func TestAMachinesGrantRefusesAReadOfAnotherMachinesLeaseMarkAndLedgerAndReadsEv
 		testnats.GrantedUser{Public: publicA, Grant: testnats.ListenerGrant(t, "box-a")},
 		testnats.GrantedUser{Public: publicB, Grant: testnats.ListenerGrant(t, "box-b")})
 
-	// box-b writes its own keys, and the last-seen record of a session registered through it,
-	// under its own grant.
 	connB, err := testnats.ConnectSeed(t, granted.URL(), seedB)
 	if err != nil {
 		t.Fatalf("connect as box-b's user: %v", err)
@@ -410,7 +396,6 @@ func TestEveryCallTheListenerMakesOnItsStateBucketPassesUnderItsMachinesGrant(t 
 	if _, renewed := readLease(t, kv); renewed.Revision() <= taken.Revision() {
 		t.Fatalf("the lease record after pod-a's renewal is at revision %d, want past %d", renewed.Revision(), taken.Revision())
 	}
-	// A graceful stop that handed messages back: unsettled, released, and its hand-back marked.
 	a.Unsettle(term.Term)
 	if err := a.Release(t.Context()); err != nil {
 		t.Fatalf("release pod-a's lease: %v", err)
@@ -430,8 +415,6 @@ func TestEveryCallTheListenerMakesOnItsStateBucketPassesUnderItsMachinesGrant(t 
 	if successor, _, err := a.Successor(); !successor || err != nil {
 		t.Fatalf("pod-a reads its successor %v (%v), want pod-b's record", successor, err)
 	}
-	// A pod that delivered without a lease reads pod-b's record, stands by, and marks it; pod-b,
-	// whose term subscribed beside that pod's binding, reads the mark.
 	c := testLease(kv, "pod-c", productionLeaseConfig(), clock.now)
 	c.step()
 	if marked, err := c.MarkStandby(t.Context()); !marked || err != nil {
@@ -458,7 +441,6 @@ func TestEveryCallTheListenerMakesOnItsStateBucketPassesUnderItsMachinesGrant(t 
 	if _, err := ledger.Attempt("granted-2", "ses_granted"); err != nil {
 		t.Fatalf("attempt a second pair: %v", err)
 	}
-	// Another boot's ledger takes over the unsettled attempt at once.
 	takeover := dedupe.NewKV(bucket, dedupe.KVConfig{Durable: durable, Boot: "fedcba9876543210", TakeoverAfter: time.Nanosecond})
 	over, err := takeover.Attempt("granted-2", "ses_granted")
 	if err != nil || over.Verdict != dedupe.Proceed {
@@ -498,10 +480,6 @@ func TestEveryCallTheListenerMakesOnItsStateBucketPassesUnderItsMachinesGrant(t 
 	if info, err := adminJS.StreamInfo(lastSeenStream); err != nil || info.Config.MaxAge != lastSeenMaxAge {
 		t.Fatalf("%s after the open: %v (%v), want its age raised to %s", lastSeenStream, info, err, lastSeenMaxAge)
 	}
-	// The session bucket is one a listener copies, which `envoy-infra buckets` creates before a
-	// listener starts. The admin creates it here, at the row's TTL so that a registration lapses
-	// within the row, through a registry it opens as a test fixture (bustest.Fixture), and the
-	// listener's user opens it under its grant.
 	created, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(admin), session.WithSessionReplicas(1), session.WithSessionTTL(ttl))
 	if err != nil {
 		t.Fatalf("create the session bucket at a %s maximum age as the admin: %v", ttl, err)
@@ -556,16 +534,12 @@ func TestEveryCallTheListenerMakesOnItsStateBucketPassesUnderItsMachinesGrant(t 
 func TestAListenerWhoseGrantRefusesItsDurablesCreateStaysLiveAndUnready(t *testing.T) {
 	t.Parallel()
 	const (
-		machineID = "box-no-create"
-		instance  = "pod-a"
-		// liveHealthWindow is how long packages/envoy/infra's live row watches this answer.
+		machineID        = "box-no-create"
+		instance         = "pod-a"
 		liveHealthWindow = 60 * time.Second
 	)
 	seed, public := testnats.User(t)
 	grant := testnats.ListenerGrant(t, machineID)
-	// Three entries of the listener's grant admit the create of its own durable: the durable's own
-	// subject, and the session consumers' two wildcards, which reach every consumer of the stream
-	// (infra/core sessionConsumerCalls). All three go, or the create the test refuses still stands.
 	durableCreate := "$JS.API.CONSUMER.CREATE." + bus.Stream + "." + bus.ListenerDurable(machineID)
 	refused := []string{durableCreate, "$JS.API.CONSUMER.CREATE." + bus.Stream + ".*", "$JS.API.CONSUMER.CREATE." + bus.Stream + ".*.>"}
 	held := len(grant.Publish.Allow)

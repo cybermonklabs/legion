@@ -7,15 +7,12 @@ import (
 	"time"
 )
 
-// entryCount is how many pairs c holds, read under its lock, as its writes and its sweep change
-// them.
 func entryCount(c *Cache[string]) int {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return len(c.entries)
 }
 
-// mustBeStored fails t unless c answers the pair as recorded with the copy at sequence.
 func mustBeStored(t *testing.T, c *Cache[string], dedupeKey, sessionID string, sequence uint64) {
 	t.Helper()
 	if got, ok := c.Stored(dedupeKey, sessionID); !ok || got != sequence {
@@ -37,9 +34,6 @@ func TestCache_ClearRemovesRecordedDelivery(t *testing.T) {
 	}
 }
 
-// Forward names the newest stored copy recorded for a request, whichever session it went to: not a
-// copy recorded for another request, not a delivery recorded with RecordStored alone, and not
-// after the TTL.
 func TestCache_ForwardNamesTheNewestStoredCopyOfARequest(t *testing.T) {
 	clock := newTestClock()
 	c := NewWithClock[string](10*time.Minute, clock.Now)
@@ -75,14 +69,12 @@ func TestCache_NotSeenAtExactTTLBoundary(t *testing.T) {
 
 	c.RecordStored("key-1", "ses-A", 5)
 
-	// At exactly TTL: Sub(t) == ttl, which satisfies <= ttl
 	clock.Advance(ttl)
 	if !c.Seen("key-1", "ses-A") {
 		t.Fatal("at exact TTL boundary, entry should still be seen (<=)")
 	}
 	mustBeStored(t, c, "key-1", "ses-A", 5)
 
-	// One nanosecond past: now expired
 	clock.Advance(1)
 	if c.Seen("key-1", "ses-A") {
 		t.Fatal("past TTL boundary, entry should not be seen")
@@ -95,7 +87,6 @@ func TestCache_RecordOnlyAfterSuccess(t *testing.T) {
 	c := NewWithClock[string](10*time.Minute, clock.Now)
 	defer c.Stop()
 
-	// Multiple reads without RecordStored
 	c.Seen("key-1", "ses-A")
 	c.Seen("key-1", "ses-A")
 	c.Stored("key-1", "ses-A")

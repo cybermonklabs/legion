@@ -14,15 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The listener's starts of the stream here go through listenerStreamOptions over the settings
-// config.Load reads, as main's do, on an in-process three-server cluster (testnats.StartCluster),
-// one per test, unless a test says single server: the drifts of one test take its cluster in turn.
-
-// listenerSettings is the configuration config.Load reads with NATS_URLS naming urls, the
-// cluster's own list, and ENVOY_NATS_REPLICAS and ENVOY_STREAM_MAX_BYTES as values names them, a
-// setting values lacks unset. It reads those two as config.Load does (bus.ParseNATSReplicas,
-// bus.ParseStreamMaxBytes), from values rather than from the process's environment, so the tests
-// that build one run beside the others.
 func listenerSettings(t *testing.T, urls []string, values map[string]string) config.Service {
 	t.Helper()
 	replicas, err := bus.ParseNATSReplicas(values[bus.ReplicasEnvVar])
@@ -36,7 +27,6 @@ func listenerSettings(t *testing.T, urls []string, values map[string]string) con
 	return config.Service{MachineID: "replicas-test", NATSURLs: urls, NATSReplicas: replicas, StreamMaxBytes: maxBytes}
 }
 
-// startListenerStream is a listener start's connect, which reconciles the stream as main's does.
 func startListenerStream(t *testing.T, cfg config.Service) *bus.Client {
 	t.Helper()
 	client, err := bus.ConnectOwningStream(cfg.NATSURLs, listenerStreamOptions(cfg)...)
@@ -47,12 +37,6 @@ func startListenerStream(t *testing.T, cfg config.Service) *bus.Client {
 	return client
 }
 
-// On an existing three-copy stream with a byte limit, DiscardOld and an id, a listener start whose
-// settings are the deployment's (ENVOY_NATS_REPLICAS=3 and the byte limit) and whose stream differs
-// in its subjects, its age or its duplicate window keeps the three copies, the byte limit and the
-// id, and corrects the subjects, the age, the window and discard, to DiscardNew. The drifts share
-// one cluster, one after another: each deletes the stream the drift before it left and creates
-// its own deployed one, since the start reconciles the one stream every listener names.
 func TestAListenerStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsTheStream(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
@@ -76,9 +60,6 @@ func TestAListenerStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsThe
 	}
 }
 
-// A listener start with ENVOY_NATS_REPLICAS=3 raises the R1 stream an earlier start at the default
-// created, and the durable the lease holder created on it (ensureListenerDurable), which sets no
-// replica count of its own, moves to three copies with it.
 func TestRaisingTheStreamMovesTheListenersDurableToThreeCopies(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
@@ -86,7 +67,6 @@ func TestRaisingTheStreamMovesTheListenersDurableToThreeCopies(t *testing.T) {
 	first := listenerSettings(t, cluster.URLs(), nil)
 	client := startListenerStream(t, first)
 	durable := bus.ListenerDurable(first.MachineID)
-	// A member serving the lookup may still be applying the stream assignment.
 	ctx := testwait.Context(t)
 	testwait.Until(t, "the lease holder to create "+durable, func() (error, bool) {
 		_, err := ensureListenerDurable(ctx, client, durable)

@@ -5,32 +5,21 @@ import (
 	"time"
 )
 
-// sweepEvery is how often a ledger sweeps out records past their age (Memory.sweepLocked,
-// KV.sweepLocked).
 const sweepEvery = time.Minute
 
 type memoryRecord struct {
 	delivered bool
-	// kept marks an attempt Keep settled: it holds for AttemptedAge, an unsettled one for the
-	// takeover age.
-	kept bool
-	// attempt is the number Memory gave the attempt this record is of (Memory.attempts), which
-	// that attempt's Clear and Keep act only while the record still holds; zero for a delivered
-	// record, which no settle touches.
-	attempt uint64
-	at      time.Time
+	kept      bool
+	attempt   uint64
+	at        time.Time
 }
 
 // Memory is the delivery ledger of a listener that cannot open the listener state bucket (its
 // NATS user lacks the grant) and so delivers as the machine's one process: it keeps the records
 // in process, and a restart forgets them. No other process writes to it, so it never defers.
 type Memory struct {
-	mu      sync.Mutex
-	records map[Key]memoryRecord
-	// attempts counts the attempts Attempt has recorded: each takes the next number, which its
-	// record and its Attempt (revision) carry, so a Clear or Keep of an attempt another attempt
-	// has since taken over finds another number on the record and leaves it, as KV's settles are
-	// fenced by the revision their attempt wrote.
+	mu            sync.Mutex
+	records       map[Key]memoryRecord
 	attempts      uint64
 	takeoverAfter time.Duration
 	now           func() time.Time
@@ -60,11 +49,6 @@ func (m *Memory) Attempt(dedupeKey, sessionID string) (Attempt, error) {
 	return Attempt{Verdict: Proceed, pair: pair, revision: m.attempts}, nil
 }
 
-// held answers the pair from the record Memory holds of it, without writing one: Delivered or
-// InFlight as Attempt would answer, and false when no record of the pair still stops a delivery
-// (live). Joining asks it before the KV ledger once it has joined, and from then on makes no
-// Attempt here, so held sweeps as Attempt does (sweepLocked): the records made before the join
-// go once past their age rather than stay for the life of the process.
 func (m *Memory) held(pair Key) (Attempt, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -125,8 +109,6 @@ func (m *Memory) Keep(attempt Attempt) {
 	}
 }
 
-// live reports whether record still stops a delivery of its pair, by the ledgers' shared rules: a
-// delivered record by deliveredStops, an attempt by attemptHolds.
 func (m *Memory) live(record memoryRecord, now time.Time) bool {
 	age := now.Sub(record.at)
 	if record.delivered {
@@ -135,9 +117,6 @@ func (m *Memory) live(record memoryRecord, now time.Time) bool {
 	return attemptHolds(age, record.kept, m.takeoverAfter)
 }
 
-// sweepLocked drops every record past the longest age it can hold for, at most once per
-// sweepEvery: an attempt Keep may still keep is kept until AttemptedAge. The cutoff is exclusive,
-// as the hold rules are and as KV's sweep is: a record exactly that old is dropped.
 func (m *Memory) sweepLocked(now time.Time) {
 	if now.Sub(m.lastSweep) < sweepEvery {
 		return

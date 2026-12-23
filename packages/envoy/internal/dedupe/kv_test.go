@@ -18,14 +18,11 @@ const (
 	testTakeoverAfter = 35 * time.Second
 )
 
-// openTestBucket opens the listener state bucket on the test's NATS as the listener does.
 func openTestBucket(t *testing.T) bus.KeyValue {
 	t.Helper()
 	return openTestBucketOn(t, testnats.URL(t), 1)
 }
 
-// openTestBucketOn opens the listener state bucket as the listener does, with replicas copies, on a
-// connection to url.
 func openTestBucketOn(t *testing.T, url string, replicas int) bus.KeyValue {
 	t.Helper()
 	conn := testnats.Connect(t, url)
@@ -47,12 +44,10 @@ func openTestBucketOn(t *testing.T, url string, replicas int) bus.KeyValue {
 	return kv
 }
 
-// newTestKV makes boot's ledger over kv, aged against clock.
 func newTestKV(kv bus.KeyValue, boot string, clock *testClock) *KV {
 	return NewKV(fixedBucket(kv), KVConfig{Durable: testDurable, Boot: boot, TakeoverAfter: testTakeoverAfter, Now: clock.Now})
 }
 
-// fixedBucket is NewKV's bucket for a ledger whose handle is never replaced: kv at every call.
 func fixedBucket(kv bus.KeyValue) func() bus.KeyValue {
 	return func() bus.KeyValue { return kv }
 }
@@ -117,8 +112,6 @@ func TestKV_ADeliveredRecordIsSkippedByEveryBootUntilDeliveredAge(t *testing.T) 
 	mustAttempt(t, b, "publish.abc", "ses_target", Delivered)
 	mustAttempt(t, b, "publish.abc", "ses_other", Proceed)
 
-	// The record's age is its real KV timestamp against the frozen clock, so advance 5 s past the
-	// age, not 1 s: a write slower than the margin would leave the record short of DeliveredAge.
 	clock.Advance(DeliveredAge + 5*time.Second)
 	mustAttempt(t, b, "publish.abc", "ses_target", Proceed)
 	if record := readRecord(t, kv, a.Key("publish.abc", "ses_target")); record.State != stateAttempted || record.Boot != "boot-b" {
@@ -142,9 +135,6 @@ func TestKV_ThisProcesssUnsettledAttemptIsInFlightUntilTakeoverAfter(t *testing.
 	mustAttempt(t, a, "publish.abc", "ses_target", Proceed)
 }
 
-// faultyKV passes every call through to the bucket but the faults it names: lostCreateReply stores
-// each Create and then answers it nats.ErrTimeout, as a write whose reply the connection lost does;
-// failPut and failDelete answer nats.ErrTimeout and write nothing.
 type faultyKV struct {
 	nats.KeyValue
 	lostCreateReply, failPut, failDelete bool
@@ -235,14 +225,6 @@ func TestKV_AClearThatLosesToAReplicatingWriteLeavesTheRecordForTheNextAttempt(t
 	mustAttempt(t, ledger, "publish.abc", "ses_target", Proceed)
 }
 
-// leaderReadBucket takes direct gets off kv's stream, a stream of three copies on cluster, has
-// member 0 lead it, and returns a handle on the bucket opened after that, whose reads go to that
-// leader. A Create whose first write is refused reads its key back to tell a delete marker from a
-// value, and while a raced write is held the cluster's routes are frozen
-// (testnats.Cluster.HoldReplicatingWrite): a direct get may be handed to another copy across a
-// frozen route and wait out its JetStream wait, and the Create then answers its first write's
-// refusal rather than its write over the marker. The bus package's
-// TestACreateOverADeleteMarkerThatLosesToAReplicatingWriteIsACASConflict does the same.
 func leaderReadBucket(t *testing.T, cluster *testnats.Cluster, kv bus.KeyValue) bus.KeyValue {
 	t.Helper()
 	js, err := kv.Streams().Conn().JetStream(nats.MaxWait(2 * time.Second))
@@ -378,8 +360,6 @@ func TestKV_AnotherBootsYoungAttemptIsDeferredUntilItCanBeTakenOver(t *testing.T
 	mustAttempt(t, a, "publish.abc", "ses_target", Proceed)
 	clock.Advance(10 * time.Second)
 	deferred := mustAttempt(t, b, "publish.abc", "ses_target", Deferred)
-	// The record's age is its KV timestamp against the test clock, which stood still from before
-	// the write while real time moved, so the age is a little short of the 10 s the clock advanced.
 	if want := testTakeoverAfter - 10*time.Second; deferred.RetryIn < want-time.Second || deferred.RetryIn > want+5*time.Second {
 		t.Fatalf("RetryIn = %s, want about %s: the time until boot-a's attempt is %s old", deferred.RetryIn, want, testTakeoverAfter)
 	}
@@ -408,7 +388,6 @@ func TestKV_AGoneBootsYoungAttemptIsTakenOverAtOnce(t *testing.T) {
 	clock.Advance(time.Second)
 	mustAttempt(t, b, "publish.abc", "ses_target", Deferred)
 
-	// Boot A no longer holds the lease: boot B took it over from A.
 	gone["boot-a"] = true
 	taken := mustAttempt(t, b, "publish.abc", "ses_target", Proceed)
 	after, err := kv.Get(key)
@@ -446,14 +425,11 @@ func TestKV_AGoneBootStillSettlingHoldsItsAttempt(t *testing.T) {
 		t.Fatalf("the deferred answer changed the record: %+v", record)
 	}
 
-	// Boot A's settle landed: the pair is delivered, and boot B skips it rather than taking the
-	// attempt over.
 	if err := a.Record(attempt); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
 	mustAttempt(t, b, "publish.abc", "ses_target", Delivered)
 
-	// A second pair boot A never settled: once its settling time is up, boot B takes it over.
 	mustAttempt(t, a, "publish.def", "ses_target", Proceed)
 	mustAttempt(t, b, "publish.def", "ses_target", Deferred)
 	settling = 0
@@ -467,8 +443,6 @@ func TestKV_AnotherBootsOldAttemptIsTakenOverAndItsClearLeavesTheNewOne(t *testi
 	b := newTestKV(kv, "boot-b", clock)
 
 	stale := mustAttempt(t, a, "publish.abc", "ses_target", Proceed)
-	// 5 s past the age, not 1 s: the record's KV timestamp is real time while the clock is frozen,
-	// so a slow write would otherwise leave it short of testTakeoverAfter.
 	clock.Advance(testTakeoverAfter + 5*time.Second)
 	taken := mustAttempt(t, b, "publish.abc", "ses_target", Proceed)
 	key := a.Key("publish.abc", "ses_target")
@@ -476,7 +450,6 @@ func TestKV_AnotherBootsOldAttemptIsTakenOverAndItsClearLeavesTheNewOne(t *testi
 		t.Fatalf("record after the take-over = %+v, want attempted by boot-b", record)
 	}
 
-	// Boot A's delivery fails late: its clear is at the revision it wrote, which boot B replaced.
 	if err := a.Clear(stale); err != nil {
 		t.Fatalf("Clear of the replaced attempt: %v", err)
 	}
@@ -506,7 +479,6 @@ func TestKV_ClearLetsTheNextAttemptProceed(t *testing.T) {
 	}
 	retry := mustAttempt(t, b, "publish.abc", "ses_target", Proceed)
 
-	// A clear after the pair was recorded delivered leaves the delivery.
 	if err := b.Record(retry); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
@@ -531,7 +503,6 @@ func TestKV_ARecordCarryingAnUnknownFieldStillDecodes(t *testing.T) {
 		t.Fatalf("record = %+v, want boot-a's attempted record", record)
 	}
 	mustAttempt(t, b, "publish.abc", "ses_target", Deferred)
-	// 5 s of slack for a slow write against the frozen clock, as the deferred row's margin uses.
 	clock.Advance(testTakeoverAfter + 5*time.Second)
 	mustAttempt(t, b, "publish.abc", "ses_target", Proceed)
 }
@@ -559,12 +530,10 @@ func TestKV_ARecordThisBuildCannotReadIsTreatedAsAnotherBootsAttempt(t *testing.
 		t.Fatalf("write an unreadable record: %v", err)
 	}
 	mustAttempt(t, a, "publish.abc", "ses_target", Deferred)
-	// 5 s of slack for a slow write against the frozen clock, as the deferred row's margin uses.
 	clock.Advance(testTakeoverAfter + 5*time.Second)
 	mustAttempt(t, a, "publish.abc", "ses_target", Proceed)
 }
 
-// failingKV fails every call the ledger makes, as a bucket the server does not answer does.
 type failingKV struct {
 	nats.KeyValue
 	err error
@@ -653,8 +622,6 @@ func TestJoining_HeldSweepsTheRecordsMadeBeforeTheJoinOnceTheirAgePasses(t *test
 
 	ledger.Join(newTestKV(kv, "boot-a", clock))
 
-	// Past the longest age the attempt can hold for, an Attempt after the join reaches held, which
-	// sweeps the record made before the join out.
 	clock.Advance(max(AttemptedAge, testTakeoverAfter) + sweepEvery + time.Second)
 	mustAttempt(t, ledger, "publish.after", "ses_target", Proceed)
 

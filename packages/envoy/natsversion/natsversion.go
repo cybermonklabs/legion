@@ -65,17 +65,12 @@ func Refusal(serverVersion string) error {
 // release apart from the text can read it (errors.As): the Envoy listener's start logs it beside
 // FixedReleases at each try while it waits for a server it takes.
 type RefusedRelease struct {
-	// Release is the version the server reported, as Refusal was given it.
 	Release string
 	text    string
 }
 
 func (r *RefusedRelease) Error() string { return r.text }
 
-// fixed is whether a version is at or after the first fixed release of its line, a prerelease
-// counting as before the release it leads to: 2.11.12 on 2.11, 2.12.4 on 2.12, 2.14.0 on 2.14,
-// every release of a later line, and 2.13, which has no release. Every 2.10 and every line before
-// it is not.
 func fixed(major, minor, patch int, prerelease bool) bool {
 	if major != 2 {
 		return major > 2
@@ -122,8 +117,6 @@ func Parse(version string) (major, minor, patch int, prerelease, ok bool) {
 	return major, minor, patch, prerelease, true
 }
 
-// component reads one of a version's three numbers, and is false unless text is ASCII digits,
-// with no sign and no leading zero but a lone 0, of a number an int holds.
 func component(text string) (int, bool) {
 	if text == "" || (len(text) > 1 && text[0] == '0') {
 		return 0, false
@@ -139,8 +132,6 @@ func component(text string) (int, bool) {
 	return number, true
 }
 
-// identifiers is whether text is one or more dot-separated identifiers, each one or more of
-// [0-9A-Za-z-], as a version's prerelease and its build metadata are.
 func identifiers(text string) bool {
 	for {
 		identifier, rest, more := strings.Cut(text, ".")
@@ -163,7 +154,6 @@ func identifiers(text string) bool {
 // sets a nearer one, its 30 s bootTimeout, the same bound its stream lookup after this has.
 const VersionWait = time.Minute
 
-// reconnectPoll is how often ConnectedVersion looks again at a connection that reports no version.
 const reconnectPoll = 20 * time.Millisecond
 
 // ConnectedVersion is the version conn's server reports, read only once the connection reports
@@ -204,8 +194,6 @@ func ConnectedRefusal(ctx context.Context, conn *nats.Conn) error {
 // version.
 var ErrNotConnected = errors.New("the NATS connection is not connected")
 
-// serverConn is what ConnectedVersion reads of a connection, the seam its tests reach a reconnect
-// between two reads through.
 type serverConn interface {
 	ConnectedServerVersion() string
 	IsClosed() bool

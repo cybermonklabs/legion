@@ -13,11 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A stopped session has no consumer. On an interest stream the retention durable keeps both its
-// inbox and its followed events, and the session gets them when it resumes. The controls show the
-// durable is what keeps them: under limits retention both stay with no durable to keep them; under
-// interest retention a durable over the addressed lanes alone keeps the inbox message and loses the
-// followed one, and with no durable both are lost.
 func TestInterestRetentionResumesStoppedSession(t *testing.T) {
 	t.Parallel()
 	addressedOnly := bus.RetentionDurableConfig()
@@ -101,7 +96,6 @@ func TestInterestRetentionResumesStoppedSession(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			// Nothing more arrives: a control that lost a message loses it for good.
 			quiet, cancel := context.WithTimeout(ctx, 2*time.Second)
 			defer cancel()
 			if msg, err := pull.Next(quiet); err == nil {
@@ -113,7 +107,6 @@ func TestInterestRetentionResumesStoppedSession(t *testing.T) {
 	}
 }
 
-// deleteRetentionDurable deletes this build's retention durable, as a control.
 func deleteRetentionDurable(t *testing.T, js nats.JetStreamContext) {
 	t.Helper()
 	if err := js.DeleteConsumer(bus.Stream, bus.RetentionDurable); err != nil {

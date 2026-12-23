@@ -27,15 +27,8 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// edgeProject is the one project this package's edge listeners serve.
 const edgeProject = "PRIV"
 
-// startEdgeListenerProcess starts binary as an edge listener of projects (ENVOY_EDGE_PROJECTS),
-// machine machineID, against the NATS at uri, with env added to its environment: on a loopback port
-// the test holds (startListenerProcess says why), taking broker access tokens from the broker at
-// brokerURL, which it asks with accountToken, and no other credential, as an edge listener takes
-// them. It leaves the server as the caller prepared it: the caller provisions copied buckets,
-// unless the test deliberately leaves them missing.
 func startEdgeListenerProcess(t *testing.T, binary, uri, machineID, projects, brokerURL, accountToken string, env ...string) *listenerProcess {
 	t.Helper()
 	held := cmdtest.HoldPort(t)
@@ -58,14 +51,8 @@ func startEdgeListenerProcess(t *testing.T, binary, uri, machineID, projects, br
 	return &listenerProcess{Process: cmdtest.Start(t, "the edge listener "+machineID, cmd), port: held.Port}
 }
 
-// edgeServerViolation matches a permissions violation nats-server logs, capturing its kind and
-// the subject it names.
 var edgeServerViolation = regexp.MustCompile(`(Publish|Subscription) Violation - .*?Subject "([^"]*)"`)
 
-// stateBucketRequests are the requests on the listener state bucket (bus.ListenerStateBucket)
-// or the last-seen bucket (bus.LastSeenBucket) a nats-server's log holds refused
-// (edgeServerViolation), each as its kind and subject: a JetStream API call that names either
-// bucket's stream, or a write of one of its keys.
 func stateBucketRequests(log string) []string {
 	var found []string
 	for _, match := range edgeServerViolation.FindAllStringSubmatch(log, -1) {
@@ -172,8 +159,6 @@ func TestAnEdgeListenerOpensNoLeaseAndSendsNothingOnTheListenerStateBucket(t *te
 		Thumbprint:   caller.JKT(),
 		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
 	})
-	// The edge's public origin is the one signedListenerCall signs for: of a variable named twice,
-	// the process reads the last.
 	edge := startEdgeListenerProcess(t, cmdtest.Build(t, "envoy-listener"), granted.URL(), machineID, edgeProject, broker.Server.URL, edgeAccountToken,
 		bus.NkeySeedEnvVar+"="+seed, EnvPublicURL+"="+listenerBrokerOrigin)
 	edge.waitHealthy(t)
@@ -196,8 +181,6 @@ func TestAnEdgeListenerOpensNoLeaseAndSendsNothingOnTheListenerStateBucket(t *te
 		t.Fatalf("the frame relayed to %s carries %q, want the send", sessionID, frame.item.PayloadSummary)
 	}
 
-	// The refusal provoked last, by the edge's own user, on a key no listener writes: a reading
-	// that finds it and no other request on the bucket saw the listener send none.
 	provoked := "$KV." + bus.ListenerStateBucket + ".edge-test-probe"
 	probe, err := testnats.ConnectSeed(t, granted.URL(), seed)
 	if err != nil {
@@ -245,7 +228,6 @@ func TestAnEdgeListenerNamesItsOwnGrantInItsBucketRefusals(t *testing.T) {
 	t.Cleanup(admin.Close)
 	edge := startEdgeListenerProcess(t, cmdtest.Build(t, "envoy-listener"), granted.URL(), machineID, edgeProject, ciphertokentest.NewStubBroker(t).Server.URL, edgeAccountToken,
 		bus.NkeySeedEnvVar+"="+seed)
-	// refusal is the first ERROR line the edge logged at line for one of buckets.
 	refusal := func(line string, buckets ...string) map[string]any {
 		t.Helper()
 		for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {
@@ -281,11 +263,6 @@ func TestAnEdgeListenerNamesItsOwnGrantInItsBucketRefusals(t *testing.T) {
 	}
 }
 
-// An edge listener's main client runs the process's consumer naming mode (ENVOY_CONSUMER_NAMES),
-// as every other listener's does, so its durable and its sessions' consumers, whose connection
-// takes the mode from this client (connectSessionDelivery), are named by the mode its start logs.
-// The client of the listener that owns the stream, which takes the mode through
-// listenerStreamOptions, is read beside it under the same settings.
 func TestAnEdgeListenersClientRunsTheConsumerNamingMode(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv.
 	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
@@ -321,13 +298,7 @@ func TestAnEdgeListenersClientRunsTheConsumerNamingMode(t *testing.T) {
 	}
 }
 
-// Check l16 of dispatch://INFRA-3589 (R18) at the edge's start: an edge listener whose machine id
-// is a fully qualified host name takes the grant natsgrant.Edge builds for that id, and its start
-// names every inbox under the prefix that grant subscribes, the id spelled as its durable spells it
-// (bus.ListenerSpelling), each dot as %2E. The start connects as a user holding that grant, on a
-// server with no stream. Its read of the stream is answered on its inbox, so the start ends naming
-// the missing stream: a reply under any other prefix would be a subscription the server refuses.
-// An id with a space is refused naming edge mode, since its spelling, a hyphen, is another id's.
+// If this test fails because it is brittle, delete it.
 func TestADottedEdgeMachineIDStartsUnderItsSpelledPrefix(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv.
 	const (

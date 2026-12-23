@@ -859,8 +859,6 @@ func startAuthenticated(t testing.TB, config string, serverArgs []string, authen
 	return startIn(t, "", config, serverArgs, authentication)
 }
 
-// The memory-filesystem fixtures pass their validated directory as parent so that store writes
-// cannot make a client deadline test depend on the disk.
 func startIn(t testing.TB, parent, config string, serverArgs []string, authentication natsserver.Authentication, options ...startSettings) *Server {
 	t.Helper()
 	server := newServerIn(t, parent, config, serverArgs, authentication, options...)
@@ -868,15 +866,6 @@ func startIn(t testing.TB, parent, config string, serverArgs []string, authentic
 	return server
 }
 
-// newServerIn makes a server whose whole configuration is config, with serverArgs as its command
-// line after it, behind a relay holding the port of its URL on a loopback address of its own
-// (testport.LoopbackIP), and does not start it: the relay refuses every connection until Start
-// does, as it refuses one to a stopped server. Authentication, when it is not nil, decides which
-// clients the server admits at every start and reload (startAuthenticated), and the optional
-// settings are startIn's. It makes the server's directory in parent, or, when parent is "", under
-// TEST_TMPDIR when that is set and in the default directory for temporary files otherwise. It is
-// the one place a server of this package is made, and the cleanup start describes is registered
-// here.
 func newServerIn(t testing.TB, parent, config string, serverArgs []string, authentication natsserver.Authentication, options ...startSettings) *Server {
 	t.Helper()
 	var settings startSettings

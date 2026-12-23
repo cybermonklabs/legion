@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// maxAgeBucket creates a KV bucket keeping one value per key for ttl and returns the client's
-// connection and a JetStream context on it, so a test can raise the bucket and read its stream
-// back.
 func maxAgeBucket(t *testing.T, bucket string, ttl time.Duration) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
 	client, err := Connect([]string{testnats.URL(t)})
@@ -29,7 +26,6 @@ func maxAgeBucket(t *testing.T, bucket string, ttl time.Duration) (*nats.Conn, n
 	return client.Conn, js
 }
 
-// maxAge reads the age the bucket keeps a key's latest value for.
 func maxAge(t *testing.T, js nats.JetStreamContext, bucket string) time.Duration {
 	t.Helper()
 	info, err := js.StreamInfo("KV_" + bucket)

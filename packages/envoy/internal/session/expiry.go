@@ -8,49 +8,26 @@ import (
 	envoyclock "github.com/sjawhar/envoy/internal/clock"
 )
 
-// expiryKind names what an expiry deadline ends for a session id.
 type expiryKind uint8
 
 const (
-	// expireLive is the deadline of the id's live cache entry. At it the entry leaves the cache,
-	// and its final heartbeat stays readable as the lapsed session's last-seen time.
 	expireLive expiryKind = iota
-	// expireLastSeen is the deadline of the id's per-process last-seen record (seenLocal): the
-	// registry's retention (WithLastSeenRetention, LastSeenMemory by default, and never less than
-	// one TTL) after the id left the cache, and never before LastSeen stops answering from the
-	// record (seenUntil, lastSeenUntilLocked). At it the record leaves seenLocal, unless a later
-	// registration moved that end past it. The id's revision fence is not dropped here: the copy
-	// keeps one fence entry per key and every completed read sweeps the entries the bucket no
-	// longer holds (kvwatch.Copy.CompleteRead), which is the one place a fence may be dropped
-	// safely.
 	expireLastSeen
 )
 
-// unfollowedRecheck is how long expireDue waits before it looks again while the copy does not
-// follow its bucket. Nothing expires then: a row's TTL is the only word that its session ended,
-// since JetStream's MaxAge expiry is never delivered, but a copy that cannot see the heartbeats
-// that renewed a row must not read its age as the end of its session, and the read that restores
-// following delivers them (kvwatch.Watcher.Following). The wait is short because that read's
-// completion arms nothing here; the episode it covers is a reconnect or a re-read, and past the
-// stale bound the copy is not served at all (kvwatch.Watcher.Servable).
 const unfollowedRecheck = time.Second
 
-// expiryKey names one deadline: at most one per id and kind, so the heap holds at most two items
-// per id.
 type expiryKey struct {
 	id   string
 	kind expiryKind
 }
 
-// expiryItem is one deadline in the registry's expiry heap. index is its position in the heap,
-// which heap.Fix needs to move it when a write changes its deadline in place.
 type expiryItem struct {
 	key      expiryKey
 	deadline time.Time
 	index    int
 }
 
-// expiryHeap is a min-heap of expiry deadlines, earliest first (container/heap).
 type expiryHeap []*expiryItem
 
 func (h expiryHeap) Len() int           { return len(h) }
@@ -77,12 +54,6 @@ func (h *expiryHeap) Pop() any {
 	return item
 }
 
-// scheduleLocked sets the deadline of id's kind of expiry to deadline, in place when one is already
-// scheduled, and re-arms the expiry timer when the earliest deadline moved earlier. A lastSeen
-// deadline only ever moves later: the per-process record it ends must outlive every time the id
-// left the cache by the retention. A non-positive ttl or a zero deadline schedules nothing: such an
-// entry never expires. A registry built from a struct literal has no heap, index or timer until its
-// first schedule. Callers must hold r.mu for writing.
 func (r *SessionRegistry) scheduleLocked(id string, kind expiryKind, deadline time.Time) {
 	if r.ttl <= 0 || deadline.IsZero() {
 		return
@@ -91,8 +62,6 @@ func (r *SessionRegistry) scheduleLocked(id string, kind expiryKind, deadline ti
 	r.armExpiryLocked()
 }
 
-// setExpiryLocked is scheduleLocked without re-arming the timer, for the expiry callback, which
-// re-arms once after it has popped every due item. Callers must hold r.mu for writing.
 func (r *SessionRegistry) setExpiryLocked(id string, kind expiryKind, deadline time.Time) {
 	key := expiryKey{id: id, kind: kind}
 	if item, ok := r.expiryIndex[key]; ok {
@@ -111,14 +80,6 @@ func (r *SessionRegistry) setExpiryLocked(id string, kind expiryKind, deadline t
 	r.expiryIndex[key] = item
 }
 
-// armExpiryLocked arms the expiry timer for the earliest deadline when it is not armed or is armed
-// for a later one. A timer armed for an earlier deadline than the earliest (a write moved that
-// deadline later) is left alone: it fires early, finds nothing due, and re-arms. While the copy
-// does not follow its bucket the timer is armed no earlier than unfollowedRecheck from now, since
-// nothing may expire until a read restores following and a deadline already past would otherwise
-// re-arm it at once on every write. AfterFunc runs the callback without a goroutine waiting on a
-// timer channel, so nothing has to stop with the watcher. The wait is computed against r.now and
-// runs on the registry's timer clock, the wall clock by default. Callers must hold r.mu for writing.
 func (r *SessionRegistry) armExpiryLocked() {
 	if len(r.expiries) == 0 {
 		return
@@ -140,25 +101,6 @@ func (r *SessionRegistry) armExpiryLocked() {
 	r.expiryArmedFor = earliest
 }
 
-// expireDue is the expiry timer's callback. It pops every deadline that has passed, re-arms the
-// timer for the next one, and then calls OnLapse's and OnChange's functions for each entry it
-// removed from the cache. A lapse has no watch event: this and PruneLapsed find it by the row's
-// deadline, and a completed read reports one for every row it finds no evidence of (sweptLocked).
-// While the copy does not follow its bucket this timer pops nothing and only looks again
-// (unfollowedRecheck); that read reports rows lost during the gap without trusting their deadlines.
-//
-// A live entry's deadline removes the entry only when the cache still holds it with that same
-// expiresAt; a write that replaced it since moved the deadline, and then nothing happens. It is
-// removed through the copy's own removal (kvwatch.Copy.Remove), which keeps the key's revision in
-// the fence -- no record removed it, so a delayed record older than that revision is still fenced
-// out. The session's final heartbeat is already recorded (storedLocked wrote it to seenLocal, or
-// recordSeen to the last-seen bucket), so LastSeen answers the same before and after the
-// removal; the removal only schedules the id's last-seen deadline.
-//
-// A last-seen deadline removes the id's seenLocal record. It changes no entry, so it reports
-// nothing: a read already answered the id as gone when its entry left. The fence entry does not
-// leave with it: the next completed read that finds the bucket no longer holds the key drops it
-// (kvwatch.Copy.CompleteRead), which can come before or after this deadline.
 func (r *SessionRegistry) expireDue() {
 	r.mu.Lock()
 	defer r.unlockAndNotify()

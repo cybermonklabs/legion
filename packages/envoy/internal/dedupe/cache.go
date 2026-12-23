@@ -8,10 +8,8 @@ import (
 // Cache keeps only copies the local publish route confirmed, including their sequence.
 // The shared ledger records delivery attempts but cannot answer that route's repeat.
 type Cache[K comparable] struct {
-	mu      sync.RWMutex
-	entries map[cacheKey[K]]entry
-	// forwards is, for each request key its recorder names (RecordForward), the newest stored
-	// copy that request's delivery made: the session it went to and the copy's sequence.
+	mu       sync.RWMutex
+	entries  map[cacheKey[K]]entry
 	forwards map[string]stored
 	ttl      time.Duration
 	clock    func() time.Time
@@ -23,15 +21,11 @@ type cacheKey[K comparable] struct {
 	sessionID string
 }
 
-// entry is one recorded delivery: when it was recorded, and the stream sequence of the copy it
-// stored where the recorder named one (RecordStored), 0 where it named none.
 type entry struct {
 	at       time.Time
 	sequence uint64
 }
 
-// stored is the newest stored copy one request's delivery made: the session it went to, when it
-// was recorded, and the copy's stream sequence.
 type stored struct {
 	sessionID string
 	at        time.Time

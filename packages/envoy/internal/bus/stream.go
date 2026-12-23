@@ -266,9 +266,6 @@ func listenerStateToken(durable string) string {
 	return b.String()
 }
 
-// plainSessionID is a session id that is a KV key token as it stands, short enough to keep every
-// key that ends in one, a ledger key of ListenerStateBucket or a key of LastSeenBucket, well inside
-// the bound KeyValue holds a key to.
 var plainSessionID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
 // SessionKeyToken is the session's token in a delivery ledger key of ListenerStateBucket
@@ -679,16 +676,6 @@ var streamSubjects = []string{
 	ExceptionTopicPrefix + "notifications.team.>",
 }
 
-// Each is the stream's alone, and no filter built from the stream's subjects takes one
-// (consumerFilterSubjects): a kept copy still carries its role topic in the envelope, so a
-// consumer that delivered one would deliver it as a role message and re-trigger role delivery on
-// every listener, and a drain cursor, a resume record and a takeover record are no envelope at
-// all. The listener's durable is the one consumer whose filter takes them, since it takes every
-// subject the stream stores, and it acknowledges a record on any of them undelivered, judging each
-// subject by ListenerOwnLaneOf (cmd/listener's durableNeedsDelivery). The listener reads the lanes
-// itself instead (cmd/listener/role_keep.go, cmd/listener/role_takeover.go, SessionConsumers). A
-// lane added here is carried by the stream, kept out of every filter built from the stream's
-// subjects by that one list, and acknowledged by the durable.
 var listenerOwnStreamLanes = []string{KeptTopicPrefix + ">", SessionResumeSubjectPrefix + ">", TakeoverSubjectPrefix + ">"}
 
 // ListenerOwnLanes reports the lanes the stream carries for the listener itself
@@ -1011,8 +998,6 @@ func purgeLegacyRoleMessages(js nats.JetStreamContext) error {
 	return nil
 }
 
-// Session consumers exclude lanes owned by the listener or an independent reader. The
-// listener's all-subject durable still sees those records and acknowledges them without relaying.
 func consumerFilterSubjects(subjects []string) []string {
 	lanes := slices.Concat(listenerOwnStreamLanes, readerOwnStreamLanes)
 	return slices.DeleteFunc(slices.Clone(subjects), func(subject string) bool {

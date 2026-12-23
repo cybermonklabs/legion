@@ -13,62 +13,26 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// The states a ledger record holds.
 const (
 	stateAttempted = "attempted"
 	stateDelivered = "delivered"
 )
 
-// kvRecord is a ledger record's value. at is informational: a record's age is this process's
-// clock (KVConfig.Now) less the entry's KV timestamp, which the server stamps (judge), so it reads
-// both clocks, and a pod whose clock runs ahead of the server's reads every record older by that
-// much, one behind it younger; an attempt this process holds is aged on its own clock alone
-// (holds). A record carrying a field this build does not know decodes as the attempted or
-// delivered record it is: encoding/json ignores unknown fields.
-//
-// It keeps no map of those fields, unlike the registry's records (store.EncodeKeeping), because
-// each write states the writer's own attempt as a whole new value: value builds the record fresh
-// from this process's config and clock, and none of the bucket writes (Create in attempt, its
-// take-over Update, Record's Put) is a read-modify-write. The record the take-over read only
-// feeds judge. A newer build's keys therefore describe the attempt being superseded, and dropping
-// them loses nothing. That holds only while every field describes one attempt: a field about the
-// key across attempts would need a keeping encoder.
 type kvRecord struct {
 	State string `json:"state"`
 	Boot  string `json:"boot"`
 	At    int64  `json:"at"`
 }
 
-// kvAttemptRaces bounds the rounds of one Attempt that another process's write to the same key
-// can cost it (a create that finds the key, then an update that finds it changed).
 const kvAttemptRaces = 4
 
 // KVConfig configures a KV ledger.
 type KVConfig struct {
-	// Durable is the listener's durable (bus.ListenerDurable), which names the machine whose
-	// records these are.
-	Durable string
-	// Boot is this process's boot id (the delivery lease's), random per process start: an
-	// attempt under another boot is another process's.
-	Boot string
-	// TakeoverAfter is the age past which an unresolved attempt is taken over: another process's,
-	// and this process's own that nothing has settled (Record, Clear, Keep), whose delivery has
-	// ended by then. It is the longest one message's handling can take (cmd/listener's
-	// deliveryHandlingLimit) and a margin.
+	Durable       string
+	Boot          string
 	TakeoverAfter time.Duration
-	// GoneBoot reports whether boot belongs to a process that no longer holds the machine's
-	// delivery lease - one the current holder took the lease over from - and how long that
-	// process may still be settling a forward it had in flight when it let go. A former holder
-	// that can settle nothing more (it was killed, its node was lost, or its settling bound has
-	// passed) answers zero, and its unresolved attempt is taken over at once, however young,
-	// since no record of it is coming. One that is still settling answers the time it has left,
-	// and its attempt is deferred until then: the forward it is finishing may already be at the
-	// session, which only its own delivered record, or its giving the attempt up, can say. Nil
-	// treats every other boot as one that may still be delivering.
-	GoneBoot func(boot string) (gone bool, settling time.Duration)
-	// Now is time.Now when nil: the clock each record's KV timestamp, and each attempt this
-	// process holds, is aged against.
-	Now func() time.Time
+	GoneBoot      func(boot string) (gone bool, settling time.Duration)
+	Now           func() time.Time
 }
 
 // KV is the delivery ledger every pod of one machine shares, the `delivery.` keys of the listener
@@ -76,36 +40,20 @@ type KVConfig struct {
 // `delivery.<durable>.<first 32 hex of sha256(dedupe key)>.<session token>` (bus.ListenerLedgerPrefix,
 // bus.SessionKeyToken).
 type KV struct {
-	// bucket answers the bucket's handle each call goes through now (NewKV).
 	bucket func() bus.KeyValue
 	prefix string
 	cfg    KVConfig
 
-	// mu guards writing, held and lastSweep.
-	mu sync.Mutex
-	// writing holds the pairs an Attempt of this process is writing the record of, each entry the
-	// channel that Attempt closes when it returns: the per-pair lock another Attempt for the pair
-	// waits on (claim, release).
-	writing map[Key]chan struct{}
-	// held is what this process knows of its own attempts, by pair: each attempt Attempt answered
-	// Proceed for that nothing has settled yet, and each Keep kept. An attempted record of this
-	// boot holds this process (InFlight) only while held holds the attempt that wrote it; any
-	// other such record, one a clear could not delete or a write whose reply was lost left, is
-	// taken over. A write sweeps out the entries past their age (sweepEvery), so held holds no
-	// more than the attempts of the last AttemptedAge.
+	mu        sync.Mutex
+	writing   map[Key]chan struct{}
 	held      map[Key]heldAttempt
 	lastSweep time.Time
 }
 
-// heldAttempt is one of this process's attempts, as KV.held holds it.
 type heldAttempt struct {
-	// revision is the revision of the attempted record the attempt wrote; zero for none.
 	revision uint64
-	// at is when the attempt was written, by KVConfig.Now.
-	at time.Time
-	// kept marks an attempt Keep settled: it holds for AttemptedAge, an unsettled one for
-	// TakeoverAfter.
-	kept bool
+	at       time.Time
+	kept     bool
 }
 
 // NewKV makes the ledger cfg describes over the listener state bucket, whose handle bucket answers
@@ -168,7 +116,7 @@ func (l *KV) attempt(pair Key, key string) (Attempt, error) {
 		}
 		entry, err := l.bucket().Get(key)
 		if errors.Is(err, nats.ErrKeyNotFound) {
-			continue // cleared between the create and the read
+			continue
 		}
 		if err != nil {
 			return Attempt{}, fmt.Errorf("read delivery record %s: %w", key, err)
@@ -187,8 +135,6 @@ func (l *KV) attempt(pair Key, key string) (Attempt, error) {
 	return Attempt{}, fmt.Errorf("delivery record %s: changed by another writer at each of %d tries", key, kvAttemptRaces)
 }
 
-// judge reads entry, the pair's record, and reports the verdict it holds this process to, or
-// holds=false when the record holds no one and this process takes it over.
 func (l *KV) judge(pair Key, entry nats.KeyValueEntry) (verdict Verdict, retryIn time.Duration, holds bool) {
 	age := l.cfg.Now().Sub(entry.Created())
 	var record kvRecord
@@ -209,8 +155,6 @@ func (l *KV) judge(pair Key, entry nats.KeyValueEntry) (verdict Verdict, retryIn
 	return Deferred, l.cfg.TakeoverAfter - age, age < l.cfg.TakeoverAfter
 }
 
-// claim takes the pair's write lock for an Attempt of this process, once any other Attempt of
-// this process for the pair has returned, and returns the channel release closes.
 func (l *KV) claim(pair Key) chan struct{} {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -228,8 +172,6 @@ func (l *KV) claim(pair Key) chan struct{} {
 	}
 }
 
-// release gives the pair's write lock back: a Proceed attempt is now this process's unsettled
-// attempt for the pair; any other answer leaves what this process held of the pair as it was.
 func (l *KV) release(pair Key, attempt Attempt, writing chan struct{}) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -240,8 +182,6 @@ func (l *KV) release(pair Key, attempt Attempt, writing chan struct{}) {
 	close(writing)
 }
 
-// holds reports whether this process holds the attempt that wrote revision of pair's record, by
-// the ledgers' shared rule (attemptHolds).
 func (l *KV) holds(pair Key, revision uint64) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -249,8 +189,6 @@ func (l *KV) holds(pair Key, revision uint64) bool {
 	return held.revision == revision && attemptHolds(l.cfg.Now().Sub(held.at), held.kept, l.cfg.TakeoverAfter)
 }
 
-// forget drops attempt from what this process holds, unless a later attempt of this process has
-// replaced it.
 func (l *KV) forget(attempt Attempt) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -259,9 +197,6 @@ func (l *KV) forget(attempt Attempt) {
 	}
 }
 
-// sweepLocked drops every attempt this process holds that is past the longest age it can hold
-// for, at most once per sweepEvery, leaving the pairs an Attempt is writing to its release. The
-// caller holds l.mu.
 func (l *KV) sweepLocked(now time.Time) {
 	if now.Sub(l.lastSweep) < sweepEvery {
 		return

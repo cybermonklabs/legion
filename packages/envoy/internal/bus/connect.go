@@ -184,9 +184,6 @@ func connectFirstInBackground(lines *callbackLines, name string, urls []string, 
 	return nc, nil
 }
 
-// authorizationRefusals are the errors nats.go reports the server refusing a connection's
-// credential with: a credential the server does not know (nats.ErrAuthorization), or one whose
-// authorization expired or was revoked.
 var authorizationRefusals = [...]error{nats.ErrAuthorization, nats.ErrAuthExpired, nats.ErrAuthRevoked, nats.ErrAccountAuthExpired}
 
 func authorizationRefusal(err error) bool {
@@ -251,9 +248,6 @@ func FinalTryChain(err error) iter.Seq[error] {
 	}
 }
 
-// refusalItself reports whether err itself, not an error it wraps, is one of
-// authorizationRefusals, matched as errors.Is matches each error of a chain: equal to it, or
-// saying so through an Is method (FinalTryRefused).
 func refusalItself(err error) bool {
 	is, hasIs := err.(interface{ Is(error) bool })
 	for _, refusal := range authorizationRefusals {
@@ -375,12 +369,6 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 		if errors.Is(err, nats.ErrPermissionViolation) {
 			if subject, ok := RefusedPublishSubject(err); ok {
 				if subject == sessionConsumerListSubject {
-					// The grant probe's list (SessionConsumers.ProbeConsumerCalls), or the sweep's,
-					// on a user that holds no session consumer calls: Dispatch's and every host's
-					// listener draws this refusal on purpose, and each caller reads it from its own
-					// answer (ErrConsumerNotGranted) and logs its episode once (cmd/listener's
-					// grantRefusal). This report restates it, so it is a DEBUG. Every other refused
-					// publish stays an ERROR, but for a tracked bucket's (below).
 					level = slog.LevelDebug
 				} else if owner := clientOwning(nc); owner != nil {
 					if key, tracked := owner.bucketSubjectKey(subject); tracked {
@@ -391,9 +379,6 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 			}
 		}
 		if errors.Is(err, nats.ErrConsumerNotActive) {
-			// disconnect logged above, once per watcher. The listener's durable carries no heartbeat:
-			// cmd/listener's ensureListenerDurable refuses one that does before the lease holder
-			// subscribes to it.
 			level = slog.LevelWarn
 		}
 		if sub == nil && peerClosedWrite(err) {
@@ -420,10 +405,6 @@ const (
 	connectRetryWait = time.Second
 )
 
-// connect is one, with no deadline, DialContext's another, within its caller's ctx, and a
-// replacement dial (ensureConnWithContext) another, within its caller's ctx. lines is the writer of
-// the connection's lines, which the caller builds for this connect alone (newCallbackLines) and
-// every attempt of it shares (connectTrying).
 func connectWithContext(ctx context.Context, lines *callbackLines, name string, urls []string, settings nats.Option, dialer *socks5Dialer, dialClock clock.Clock, callbacks connectCallbacks, now func() time.Time) (*nats.Conn, error) {
 	return connectTrying(ctx, connectTries, connectRetryWait, dialClock, lines, name, urls, settings, dialer, callbacks, now)
 }

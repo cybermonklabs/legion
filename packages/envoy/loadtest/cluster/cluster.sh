@@ -1549,8 +1549,6 @@ IDENTITY_PROBE_SCRIPT='printf "Authorization: Bearer %s\n" "$(cat "$ENVOY_ACCOUN
     --data "{\"message\":\"identity probe\",\"role\":\"-identity-probe\"}" \
     -w "\n%{http_code}" "$ENVOY_URL/v1/messages/send"'
 
-# The probe uses the Service, so it cannot reach a lease-aware pod that is still unready.
-# Older listeners can be Ready before serving /v1; allow their startup 503 to settle.
 IDENTITY_CHECK_SECONDS=120
 check_dispatch_identity() {
   local principal pod answer status body ran deadline=$(($(now) + IDENTITY_CHECK_SECONDS))

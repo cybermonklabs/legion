@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// hangingSeenKV is the last-seen bucket as a pod reads it over a bus that went silent
-// without closing the connection: every read blocks until the test releases it.
 type hangingSeenKV struct {
 	natsgo.KeyValue
 	released <-chan struct{}
@@ -49,8 +47,6 @@ func TestTheInterestsListAnswersWithinItsBudgetWhileTheLastSeenBucketHangs(t *te
 		t.Fatalf("connect the listener's bus: %v", err)
 	}
 	t.Cleanup(client.Close)
-	// The interest and session buckets are ones a listener copies, which a connection creates only
-	// once a test fixture marked it as its own (bustest.Fixture).
 	registry, err := store.Open(t.Context(), bustest.Fixture(client.Conn), store.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
@@ -67,8 +63,6 @@ func TestTheInterestsListAnswersWithinItsBudgetWhileTheLastSeenBucketHangs(t *te
 	t.Cleanup(sessions.StopWatch)
 	sessions.SetLastSeenBucket(bus.NewKeyValue(hangingSeenKV{KeyValue: seen.Legacy(), released: released}, seen.WatchHandle(), seen.Streams()))
 
-	// The session never registered, so the session cache misses it and the row's last heartbeat
-	// is read from the bucket, as a lapsed session's is.
 	if _, err := registry.Upsert(store.Interest{SessionID: lapsed, MachineID: "test-machine", Dir: "/test"},
 		[]string{contracts.LegacyAgentSubject(lapsed), "notifications.test.>"}); err != nil {
 		t.Fatalf("write %s's interest record: %v", lapsed, err)

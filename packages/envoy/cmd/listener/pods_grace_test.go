@@ -23,11 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 )
 
-// stateTestPod is one listener pod for a test of the state its pods share: its own NATS connection,
-// its own handles on the listener state bucket and the last-seen bucket and its delivery lease
-// over the first, and its interest and session registries wired to them as main wires them.
-// startedAgo is how long before now the pod started, as its interest registry's clock reads while
-// it opens.
 type stateTestPod struct {
 	deps  *listenerDeps
 	lease *lease
@@ -67,7 +62,6 @@ func openStateTestPod(t *testing.T, instance string, startedAgo time.Duration, s
 	return stateTestPod{deps: &listenerDeps{client: client, registry: registry, sessions: sessions}, lease: podLease}
 }
 
-// lapsedRoleAnswer is GET /v1/roles/<role>'s answer for a holder that is gone.
 type lapsedRoleAnswer struct {
 	Reason        roles.State `json:"reason"`
 	Holder        string      `json:"holder"`
@@ -75,7 +69,6 @@ type lapsedRoleAnswer struct {
 	ClaimReleased *bool       `json:"claim_released"`
 }
 
-// getLapsedRole asks pod for role, whose holder is gone, and returns the raw answer and its fields.
 func (pod stateTestPod) getLapsedRole(t *testing.T, role string) (string, lapsedRoleAnswer) {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -134,8 +127,6 @@ func TestEveryPodAnswersARoleWhoseHolderLapsedAlike(t *testing.T) {
 	t.Run("the machine began serving again after the claim", func(t *testing.T) {
 		a := openStateTestPod(t, "pod-a", 10*time.Minute)
 		a.claim(t, "role", "ses_gone")
-		// Pod a takes the absent lease record, which starts the machine's service at the server's
-		// time of that write, after the claim; pod b, starting now, reads that record.
 		a.lease.step()
 		b := openStateTestPod(t, "pod-b", 0)
 		b.lease.step()
@@ -151,18 +142,11 @@ func TestEveryPodAnswersARoleWhoseHolderLapsedAlike(t *testing.T) {
 		if bodyA != bodyB {
 			t.Fatalf("pod a answers %s, pod b answers %s", bodyA, bodyB)
 		}
-		// The claim the machine's service start is younger than keeps its grace on every pod.
 		requireReaped(t, a, "role", "ses_gone", false)
 		requireReaped(t, b, "role", "ses_gone", false)
 	})
 }
 
-// requireReaped fails the test unless a pass of pod's role claim reaper
-// (store.Registry.ReapRoleClaims), with the live window the listener gives it as its restart grace
-// and holder's session gone, releases role's claim held by holder when released says so and keeps
-// it otherwise. Every other holder answers alive, so the pass weighs that one claim alone, and a
-// live window of a nanosecond counts the claim's own renewal lapsed, as it is for a holder that is
-// gone.
 func requireReaped(t *testing.T, pod stateTestPod, role, holder string, released bool) {
 	t.Helper()
 	live, _ := pod.deps.sessions.Windows()
@@ -184,13 +168,6 @@ func requireReaped(t *testing.T, pod stateTestPod, role, holder string, released
 	}
 }
 
-// heldRoleDeleteKV is the role bucket with its first delete of role held before anything is sent:
-// held closes as that delete is called, and the delete then waits for letGo and deletes as asked.
-// The role claim reaper's release of an expired claim is that delete, called on the goroutine
-// bus.BoundedOn starts for it, so a row lands what it needs between the pass's decision and the
-// write that carries it out. The release is sent under the pass's context through the handle's
-// jetstream handle (bus.KeyValue.DeleteWithin), so the hold is on the wrapper's jetstream twin
-// (heldRoleDeleteJS, which setRegistryRoleKV installs) as well as on its legacy Delete.
 type heldRoleDeleteKV struct {
 	natsgo.KeyValue
 	role  string
@@ -204,7 +181,6 @@ func (kv *heldRoleDeleteKV) Delete(key string, opts ...natsgo.DeleteOpt) error {
 	return kv.KeyValue.Delete(key, opts...)
 }
 
-// hold holds the first delete of the wrapper's role until letGo, closing held as it starts.
 func (kv *heldRoleDeleteKV) hold(key string) {
 	if key == kv.role {
 		kv.holds.Do(func() {
@@ -218,8 +194,6 @@ func (kv *heldRoleDeleteKV) watching(inner jetstream.KeyValue) jetstream.KeyValu
 	return &heldRoleDeleteJS{KeyValue: inner, kv: kv}
 }
 
-// heldRoleDeleteJS is heldRoleDeleteKV's jetstream twin: its delete of the role is held on the
-// wrapper's own channels (heldRoleDeleteKV.hold), as the legacy Delete is.
 type heldRoleDeleteJS struct {
 	jetstream.KeyValue
 	kv *heldRoleDeleteKV
@@ -257,9 +231,6 @@ func TestARoleClaimReleaseReachedAfterTheLeaseSteppedDownKeepsTheNextHoldersClai
 	if !status.Holding {
 		t.Fatalf("pod-a did not take the lease: %+v", status)
 	}
-	// The claim is written after pod-a's take of the absent lease record started the machine's
-	// service, so no restart grace holds it, and is aged past the live window, since its holder
-	// stopped renewing it; that holder never registered, so the pass finds its session gone.
 	live := roleClaimLiveWindow(a.deps)
 	a.claim(t, role, goneHolder)
 	ageRoleClaim(t, a.deps, role, 2*live)
@@ -270,10 +241,6 @@ func TestARoleClaimReleaseReachedAfterTheLeaseSteppedDownKeepsTheNextHoldersClai
 	letGo := sync.OnceFunc(func() { close(release.letGo) })
 	defer letGo()
 
-	// The pass runs on a goroutine of its own, as the loop's does
-	// (store.Registry.StartRoleClaimReaper), with the liveness test and the windows holderLoops
-	// gives it, under a context made as the receive loop makes the loops' one, which nothing here
-	// cancels: the receive loop has not heard the term end.
 	loopCtx, stopLoop := context.WithCancel(context.Background())
 	defer stopLoop()
 	type passAnswer struct {

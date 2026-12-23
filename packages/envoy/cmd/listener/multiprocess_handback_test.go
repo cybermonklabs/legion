@@ -1,10 +1,5 @@
 //go:build multiprocess
 
-// The hand-back rows of the two-pod suite (multiprocess_harness_test.go): what a graceful stop,
-// one after a node loss, one during another pod's settle hold, one with messages on the wire and
-// one with a retry outstanding must leave each session, and the SIGKILLs beside them. Its helpers
-// set a row's pods up for a hand-over chain.
-
 package main
 
 import (
@@ -24,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// mpTakeoverHolder waits until one of pods logs that it took the machine's expired lease, and
-// returns that pod and the other one.
 func mpTakeoverHolder(t *testing.T, within time.Duration, first, second *mpPod) (holder, other *mpPod) {
 	t.Helper()
 	mpEventually(t, within, "a standby to take the expired lease", func() bool {
@@ -54,7 +47,6 @@ func mpTakeoverHolder(t *testing.T, within time.Duration, first, second *mpPod) 
 // MaxDeliver is spent, so a message published meanwhile is never delivered at all.
 func TestTwoPodsGracefulStopAfterANodeLossHandsOverWithin10s(t *testing.T) {
 	// Not parallel: every message published after the SIGTERM must reach its session within
-	// mpGracefulBound (10 s) of it.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a, b := mpStartPair(t, binary, uri)
@@ -76,7 +68,7 @@ func TestTwoPodsGracefulStopAfterANodeLossHandsOverWithin10s(t *testing.T) {
 
 	signalled := holder.Terminate(t)
 	holder.WaitExit(t, "SIGTERM")
-	time.Sleep(4 * time.Second) // publish on past the hand-over
+	time.Sleep(4 * time.Second)
 	stop()
 
 	serving.awaitAll(t, publisher.since(frozen), mpGracefulBound+5*time.Second)
@@ -97,8 +89,6 @@ func TestTwoPodsGracefulStopAfterANodeLossHandsOverWithin10s(t *testing.T) {
 // messages published after the stop before the older ones still due from the lost node's binding.
 func TestTwoPodsGracefulStopWithNoStandbyAfterANodeLossKeepsOrder(t *testing.T) {
 	// Not parallel: pod-b must take the lost node's expired lease within mpHardBound (15 s), and
-	// every message must reach its session within mpHardBound and 20 s, in the order it was
-	// published.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a, b := mpStartPair(t, binary, uri)
@@ -116,23 +106,18 @@ func TestTwoPodsGracefulStopWithNoStandbyAfterANodeLossKeepsOrder(t *testing.T) 
 	mpWaitActive(t, b, mpHardBound)
 	serving.awaitAll(t, publisher.since(frozen), mpHardBound+5*time.Second)
 
-	// No standby is left: the lease record is released to nobody, and the lost node's binding has
-	// the deliver subject to itself until a pod starts.
 	b.Terminate(t)
 	b.WaitExit(t, "SIGTERM")
-	time.Sleep(3 * time.Second) // publish on with no pod receiving
+	time.Sleep(3 * time.Second)
 	c := mpStartPod(t, binary, uri, "pod-c")
 	mpWaitActive(t, c, 30*time.Second)
-	time.Sleep(2 * time.Second) // publish on past the take-over
+	time.Sleep(2 * time.Second)
 	stop()
 
 	messages := publisher.all()
 	serving.awaitAll(t, messages, mpHardBound+20*time.Second)
 	serving.requireKnown(t, messages)
 	serving.requireOrder(t, messages)
-	// The messages are in before the hold ends: pod-c's relay of each session's consumer pushes
-	// them as soon as its term starts, where the durable path's own messages wait out the hold.
-	// So the line comes after them, and the row waits for it rather than reading it once.
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(mpPoll) {
 		if lineWith(c.Output.String(), "settle hold ended", `"hand_back_marked":false`) != "" {
 			break
@@ -155,8 +140,6 @@ func TestTwoPodsGracefulStopWithNoStandbyAfterANodeLossKeepsOrder(t *testing.T) 
 // before the take-over reach their session after newer ones.
 func TestTwoPodsGracefulStopDuringAHardTakeoversHoldKeepsOrder(t *testing.T) {
 	// Not parallel: the stop must land inside the new holder's settle hold of one 6 s ack wait and
-	// a second, which it times by a 2 s time.Sleep after the kill, and every message must arrive
-	// within mpHardBound (15 s) and 5 s more.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a, b := mpStartPair(t, binary, uri)
@@ -175,11 +158,11 @@ func TestTwoPodsGracefulStopDuringAHardTakeoversHoldKeepsOrder(t *testing.T) {
 	stop := publisher.every(100*time.Millisecond, sessions...)
 	holder, other := mpTakeoverHolder(t, mpHardBound, b, c)
 	a.kill(t)
-	a.relay.close()             // the lost pod's connection goes, so the second standby finds no binding
-	time.Sleep(2 * time.Second) // inside the new holder's hold of one ack wait and a second
+	a.relay.close()
+	time.Sleep(2 * time.Second)
 	holder.Terminate(t)
 	holder.WaitExit(t, "SIGTERM")
-	time.Sleep(4 * time.Second) // publish on past the hand-over
+	time.Sleep(4 * time.Second)
 	stop()
 
 	messages := publisher.all()
@@ -199,7 +182,6 @@ func TestTwoPodsGracefulStopDuringAHardTakeoversHoldKeepsOrder(t *testing.T) {
 // message in about three stops arrived 6 s late and out of order.
 func TestTwoPodsGracefulStopWithMessagesOnTheWireKeepsOrder(t *testing.T) {
 	// Not parallel: every message must reach its session within mpGracefulBound (10 s) of its
-	// publish.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a, b := mpStartPair(t, binary, uri)
@@ -215,7 +197,7 @@ func TestTwoPodsGracefulStopWithMessagesOnTheWireKeepsOrder(t *testing.T) {
 	time.Sleep(3 * time.Second)
 	a.Terminate(t)
 	a.WaitExit(t, "SIGTERM")
-	time.Sleep(4 * time.Second) // publish on past the hand-over
+	time.Sleep(4 * time.Second)
 	stop()
 
 	messages := publisher.all()
@@ -249,10 +231,9 @@ func TestTwoPodsSIGKILLMidFrameKeepsTheSessionsOrderWithin15s(t *testing.T) {
 		t.Fatalf("%s never sent %s a frame", a.instance, blocked)
 	}
 	killed := a.kill(t)
-	// The standby's restart at the ack floor after the kill recreates this consumer.
 	awaitSessionConsumerStored(t, publisher.client.Conn, blocked)
 	stop := publisher.every(200*time.Millisecond, blocked)
-	time.Sleep(3 * time.Second) // publish for a while after the kill
+	time.Sleep(3 * time.Second)
 	stop()
 
 	messages := append([]mpMessage{first}, publisher.since(killed)...)
@@ -262,45 +243,10 @@ func TestTwoPodsSIGKILLMidFrameKeepsTheSessionsOrderWithin15s(t *testing.T) {
 	mpWaitActive(t, b, time.Second)
 }
 
-// mpParkedMessages is how many messages mpRetryOutstanding leaves outstanding on the machine's
-// durable, each NAKed for durableRetryDelay (30 s), far past every hold these rows measure.
 const mpParkedMessages = 4
 
-// mpParkedQuiet is how long mpRetryOutstanding reads the durable after the NAKs and requires it to
-// deliver nothing: the 30 s of durableRetryDelay measured on the server rather than quoted.
 const mpParkedQuiet = 5 * time.Second
 
-// mpRetryOutstanding registers on pod a two healthy sessions, named after row, and leaves the
-// machine's durable holding messages no pod of it can settle, by the route production reaches that
-// state on: the backlog. An outage of the pod receiving the durable leaves messages unacknowledged
-// on it, and any registration of their session after them, at its real resume point or fresh,
-// gives it a consumer starting after them. The session follows a stored topic and is live, but its
-// consumer cannot carry those messages (session.Resolve's "one whose consumer cannot carry this
-// message", internal/session/session.go), so when the durable delivers them again the fan-out's
-// resolution of that live session fails, which the durable path NAKs for durableRetryDelay (30 s;
-// fanoutDelivery). Those messages are in no pod's hands over a hand-over and come back only after
-// those 30 s, so the pod taking delivery over never finds every outstanding message in hand,
-// however long the hand-over takes. A registration that asks for no consumer at all is refused
-// (sessionDelivery.consumerFor answers it 409 not_requested, unless its client is one the
-// listener gives a consumer unasked, readsUnaskedRelay), and this is the other state
-// session.Resolve parks a retry for.
-//
-// The outage is a's link frozen (listenerRelay.freeze) while the parked messages are published
-// and the durable pushes them to a, then dropped: what the durable pushed goes with that
-// connection, unacknowledged, and comes back only at the durable's ack wait (consumerAckWait,
-// 6 s). The session registers through a once a has reconnected, inside that ack wait, with the
-// resume point a correct client holds: the stream's identity and the last parked sequence. The
-// freeze alone cannot be ordered against the registration, since every connection of a goes
-// through the one relay: the registration's own writes would wait for the thaw, behind the
-// durable's push, which a would then fan out to no registered interest and ACK.
-//
-// It requires the retry to be outstanding before it returns: pod a answered the parked
-// registration with a consumer starting just after the last parked message, logged a failed
-// delivery to the parked session for every parked message, the fan-out's failure that it NAKs for
-// durableRetryDelay, and counted at least that many NAKs (envoy_messages_naked_total); and the
-// durable, read directly, still holds every parked message and delivers nothing for mpParkedQuiet.
-//
-// It returns the row's sessions, the publisher and the healthy session ids.
 func mpRetryOutstanding(t *testing.T, uri string, a *mpPod, row string) (serving *mpNATSSession, publisher *mpPublisher, healthy []string) {
 	t.Helper()
 	serving = mpStartNATSSessions(t, uri)
@@ -321,7 +267,6 @@ func mpRetryOutstanding(t *testing.T, uri string, a *mpPod, row string) (serving
 		t.Fatalf("%s carries no %s", bus.Stream, bus.StreamIDMetadataKey)
 	}
 
-	// The outage: the parked messages are pushed to a's frozen link, and go with it.
 	var thaw func()
 	publisher.quiesce(t, serving, func() { thaw = a.relay.freeze() })
 	t.Cleanup(thaw)
@@ -339,9 +284,6 @@ func mpRetryOutstanding(t *testing.T, uri string, a *mpPod, row string) (serving
 		info, err := js.ConsumerInfo(bus.Stream, publisher.consumer)
 		return err == nil && info.Delivered.Stream >= lastParked && info.NumAckPending >= mpParkedMessages
 	})
-	// a is back once each connection the registration and the fan-out need has reconnected and
-	// each cache that drop left stale has been read again: the bus logs a connection's name in
-	// Go's text format, quoted when it holds a space.
 	named := func(connection string) string {
 		if strings.Contains(connection, " ") {
 			return "name=" + strconv.Quote(connection) + " "
@@ -406,9 +348,6 @@ func mpRetryOutstanding(t *testing.T, uri string, a *mpPod, row string) (serving
 			metricValue(metricsCtx, t, &listenerProcess{Process: a.Process, port: a.port}, "envoy_messages_naked_total") >= mpParkedMessages
 	})
 
-	// The direct reading: the durable still holds every parked message, and delivers none again,
-	// for mpParkedQuiet after the NAKs. Delivered.Consumer counts every delivery the durable makes,
-	// a redelivery included, and nothing else is published meanwhile.
 	nakedAt := time.Now()
 	var first *natsgo.ConsumerInfo
 	for {
@@ -442,7 +381,6 @@ func mpRetryOutstanding(t *testing.T, uri string, a *mpPod, row string) (serving
 	return serving, publisher, healthy
 }
 
-// mpTo is the messages published to the sessions given.
 func mpTo(messages []mpMessage, sessions ...string) []mpMessage {
 	var to []mpMessage
 	for _, m := range messages {
@@ -463,7 +401,6 @@ func mpTo(messages []mpMessage, sessions ...string) []mpMessage {
 // its 7 s cap and those messages would arrive about 14 s after the SIGTERM.
 func TestTwoPodsGracefulStopWithARetryOutstandingDeliversWithin10s(t *testing.T) {
 	// Not parallel: every healthy message published after the SIGTERM must reach its session
-	// within mpGracefulBound (10 s) of it.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a, b := mpStartPair(t, binary, uri)
@@ -475,7 +412,7 @@ func TestTwoPodsGracefulStopWithARetryOutstandingDeliversWithin10s(t *testing.T)
 		return len(sent) >= 10 && serving.tookAll(sent[:10])
 	})
 	signalled := a.Terminate(t)
-	time.Sleep(6 * time.Second) // publish on through the hand-over
+	time.Sleep(6 * time.Second)
 	stop()
 
 	messages := mpTo(publisher.all(), healthy...)
@@ -488,9 +425,6 @@ func TestTwoPodsGracefulStopWithARetryOutstandingDeliversWithin10s(t *testing.T)
 	if line := lineWith(a.Output.String(), "handed the durable's messages back", `"hand_back_marked":true`); line == "" {
 		t.Fatalf("%s did not mark its hand-back clean:\n%s", a.instance, mpTail(mpLinesWithout(a.Output.String()), 40))
 	}
-	// The hold ends on the mark, or sooner because every message the stopping pod can still
-	// have outstanding is already in this pod's hands; what it must not do is run to its 7 s
-	// cap, which the "settle hold ended" line reports as "outcome":"cap".
 	if line := lineWith(b.Output.String(), "settle hold ended", `"hand_back_marked":true`); line == "" || strings.Contains(line, `"outcome":"cap"`) {
 		t.Fatalf("%s did not end its settle hold inside the hand-back cap on %s's mark: %s\n%s", b.instance, a.instance, line, mpTail(mpLinesWithout(b.Output.String()), 40))
 	}
@@ -509,7 +443,6 @@ func TestTwoPodsGracefulStopWithARetryOutstandingDeliversWithin10s(t *testing.T)
 // take-over, with the messages queued at the SIGTERM arriving about 11 s after their publish.
 func TestTwoPodsEveryGracefulStopWithAFrameInHandAndARetryOutstandingDeliversWithin10s(t *testing.T) {
 	// Not parallel: every message must reach its session within mpGracefulBound (10 s) of its
-	// publish, across each stop.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a, b := mpStartPair(t, binary, uri)
@@ -521,7 +454,7 @@ func TestTwoPodsEveryGracefulStopWithAFrameInHandAndARetryOutstandingDeliversWit
 		return len(sent) >= 10 && serving.tookAll(sent[:10])
 	})
 	mpGracefulStopsInTurn(t, binary, uri, serving, publisher, healthy, "everystop", a, b, "pod-c", "pod-d")
-	time.Sleep(4 * time.Second) // publish on past the last hand-over
+	time.Sleep(4 * time.Second)
 	stop()
 
 	messages := mpTo(publisher.all(), healthy...)
@@ -545,13 +478,12 @@ func TestTwoPodsEveryGracefulStopWithAFrameInHandAndARetryOutstandingDeliversWit
 // the meantime, which is the safe answer rather than the fast one.
 func TestTwoPodsEveryGracefulStopAfterANodeLossWithAFrameInHandAndARetryOutstandingDeliversInOrderWithin15s(t *testing.T) {
 	// Not parallel: every message must reach its session within mpHardBound (15 s) of its publish,
-	// across each stop and in the order it was published.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a, b := mpStartPair(t, binary, uri)
 	c := mpStartPod(t, binary, uri, "pod-c")
 	mpWaitStandby(t, c, 30*time.Second)
-	t.Cleanup(a.relay.freeze()) // the node is lost: its connection stays open, silent
+	t.Cleanup(a.relay.freeze())
 	holder, other := mpTakeoverHolder(t, mpHardBound, b, c)
 	mpWaitActive(t, holder, mpHardBound)
 	serving, publisher, healthy := mpRetryOutstanding(t, uri, holder, "lossstops")
@@ -562,7 +494,7 @@ func TestTwoPodsEveryGracefulStopAfterANodeLossWithAFrameInHandAndARetryOutstand
 		return len(sent) >= 10 && serving.tookAll(sent[:10])
 	})
 	mpGracefulStopsInTurn(t, binary, uri, serving, publisher, healthy, "lossstops", holder, other, "pod-d")
-	time.Sleep(4 * time.Second) // publish on past the last hand-over
+	time.Sleep(4 * time.Second)
 	stop()
 
 	messages := mpTo(publisher.all(), healthy...)
@@ -577,12 +509,6 @@ func TestTwoPodsEveryGracefulStopAfterANodeLossWithAFrameInHandAndARetryOutstand
 	}
 }
 
-// mpGracefulStopsInTurn stops stopping gracefully, then each pod that takes its place in turn, with
-// next the first stop's standby and each later standby a pod started then, named after standbys,
-// one per stop but the first. Each stop comes once the active pod has delivered every message to
-// healthy published so far, past its own settle hold, and a second into a frame that the serving
-// port never answers, to a session of row's registered for it, with healthy's messages queued
-// behind it. It returns once the last stop's standby is active.
 func mpGracefulStopsInTurn(t *testing.T, binary, uri string, serving *mpNATSSession, publisher *mpPublisher, healthy []string, row string, stopping, next *mpPod, standbys ...string) {
 	t.Helper()
 	for handOver := range len(standbys) + 1 {
@@ -599,8 +525,7 @@ func mpGracefulStopsInTurn(t *testing.T, binary, uri string, serving *mpNATSSess
 		case <-time.After(10 * time.Second):
 			t.Fatalf("%s never sent %s a frame", stopping.instance, sessionID)
 		}
-		time.Sleep(time.Second) // healthy's messages queue behind the frame in hand
-		// The next pod's restart at the ack floor after this stop recreates this consumer.
+		time.Sleep(time.Second)
 		awaitSessionConsumerStored(t, publisher.client.Conn, sessionID)
 		stopping.Terminate(t)
 		stopping.WaitExit(t, "SIGTERM")
@@ -623,7 +548,6 @@ func mpGracefulStopsInTurn(t *testing.T, binary, uri string, serving *mpNATSSess
 // ran to its 13 s cap instead would let those messages arrive about 19 s after the kill.
 func TestTwoPodsSIGKILLWithARetryOutstandingHandsOverInOrderWithin15s(t *testing.T) {
 	// Not parallel: every healthy message published after the kill must reach its session within
-	// mpHardBound (15 s) of it.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a, b := mpStartPair(t, binary, uri)
@@ -635,7 +559,7 @@ func TestTwoPodsSIGKILLWithARetryOutstandingHandsOverInOrderWithin15s(t *testing
 		return len(sent) >= 10 && serving.tookAll(sent[:10])
 	})
 	killed := a.kill(t)
-	time.Sleep(3 * time.Second) // publish on after the kill
+	time.Sleep(3 * time.Second)
 	stop()
 
 	messages := mpTo(publisher.all(), healthy...)

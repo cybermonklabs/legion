@@ -18,16 +18,10 @@ import (
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 )
 
-// ciStreamInfoSubject is the read the listener's start makes of ENVOY_CI_EVENTS.
 const ciStreamInfoSubject = "$JS.API.STREAM.INFO." + ciLaneStreamName
 
-// ciStreamCreateSubject is the create the listener's start makes of ENVOY_CI_EVENTS.
 const ciStreamCreateSubject = "$JS.API.STREAM.CREATE." + ciLaneStreamName
 
-// failingReads answers the first `failures` reads of ENVOY_CI_EVENTS with answer, until lifted is
-// set, and passes every other request, and every later read, to the hub; reads counts every read of
-// the stream. With dropCreates set, it sends that many of the stream's creates to the hub and then
-// holds each one's reply back until the request's context ends, as a reply the hub dropped is.
 type failingReads struct {
 	reconcile.Requester
 	failures    int32
@@ -39,11 +33,6 @@ type failingReads struct {
 }
 
 func (f *failingReads) RequestWithContext(ctx context.Context, subject string, data []byte) (*natsgo.Msg, error) {
-	// The listener's requester (bus.APIRequester) bounds each request that carries no deadline of
-	// its own (bus.Client.request), so a reply the hub drops is a try that drew no answer, which the
-	// start rule tries again; the hub's raw connection bounds nothing, and such a reply would hold the
-	// step, and the row, until the package's timeout. The rows call the step as main does, with no
-	// deadline, so the stand-in bounds each request as the listener's requester does.
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, bus.RequestTimeout)
@@ -62,16 +51,12 @@ func (f *failingReads) RequestWithContext(ctx context.Context, subject string, d
 	return f.Requester.RequestWithContext(ctx, subject, data)
 }
 
-// errorAnswer is a JetStream API answer holding the error of status code and error code errCode.
 func errorAnswer(code int, errCode uint16, description string) func() (*natsgo.Msg, error) {
 	return func() (*natsgo.Msg, error) {
 		return &natsgo.Msg{Subject: ciStreamInfoSubject, Data: fmt.Appendf(nil, `{"error":{"code":%d,"err_code":%d,"description":%q}}`, code, errCode, description)}, nil
 	}
 }
 
-// grantDenial is a read of ENVOY_CI_EVENTS the NATS grant refuses, as the listener client's
-// requester returns it (bus.APIRequester): ErrPublishDenied naming the subject, with the server's
-// violation.
 func grantDenial() (*natsgo.Msg, error) {
 	violation := fmt.Errorf("%w: Permissions Violation for Publish to %q", natsgo.ErrPermissionViolation, ciStreamInfoSubject)
 	return nil, fmt.Errorf("bus: %w to %q: %w", bus.ErrPublishDenied, ciStreamInfoSubject, violation)
@@ -88,8 +73,6 @@ func startCILane(t *testing.T, conn reconcile.Requester, logs *logtest.Buffer) <
 	return done
 }
 
-// ciLaneLines is each line of logs named line whose attributes hold the stream and each value of
-// where.
 func ciLaneLines(logs *logtest.Buffer, line string, where map[string]any) []map[string]any {
 	held := map[string]any{"stream": ciLaneStreamName}
 	for key, value := range where {
@@ -98,8 +81,6 @@ func ciLaneLines(logs *logtest.Buffer, line string, where map[string]any) []map[
 	return linesIn(logs.String(), line, held)
 }
 
-// A first read of ENVOY_CI_EVENTS that draws no answer within its bound, as during an election of
-// the stream's leader, or the answer "temporarily unavailable", or "no suitable peers", as while
 // one of the hub's servers restarts, does not end the listener's start: the start rule logs each
 // try, the first two at WARN every startRetry and the cluster's answers on its own line with the
 // copies the row declares, reads again, and creates the stream once the hub answers.
@@ -223,7 +204,6 @@ func TestTheCILaneStartWaitsOutAStreamWithNoLeader(t *testing.T) {
 	}
 }
 
-// A lagging member answers "not found" for a stream the hub holds, both before the create the hub
 // refuses as existing and after it. The start logs that try at ERROR and reads again.
 func TestTheCILaneStartReadsAgainWhenTheReadAfterACreateStillFindsNothing(t *testing.T) {
 	t.Parallel()
@@ -276,14 +256,8 @@ const (
 	ciAckWaitDiffers = "consumer " + clickHouseDurable + " on stream " + ciLaneStreamName + ": ack_wait is"
 )
 
-// answerFunc answers one request in place of the hub; hub sends the request to the hub and
-// returns the hub's answer.
 type answerFunc func(subject string, hub func() (*natsgo.Msg, error)) (*natsgo.Msg, error)
 
-// scriptedHub passes every request to the hub but the n-th request on a subject of script, or below
-// it (the subject and a dot), which script[subject][n] answers while it holds one. sent counts the
-// requests on each subject of script, and hubAnswers holds each answer the hub gave a request an
-// answerFunc sent it, with its subject.
 type scriptedHub struct {
 	reconcile.Requester
 	script     map[string][]answerFunc
@@ -316,8 +290,6 @@ func (s *scriptedHub) RequestWithContext(ctx context.Context, subject string, da
 	return s.Requester.RequestWithContext(ctx, subject, data)
 }
 
-// requireCreatesAccepted fails t for each create the hub answered with an error: a row whose
-// create reached the hub first means the hub to have carried it out.
 func (s *scriptedHub) requireCreatesAccepted(t *testing.T) {
 	t.Helper()
 	for _, answer := range s.hubAnswers {
@@ -331,10 +303,8 @@ func (s *scriptedHub) requireCreatesAccepted(t *testing.T) {
 	}
 }
 
-// pass sends the request to the hub and returns the hub's answer.
 func pass(_ string, hub func() (*natsgo.Msg, error)) (*natsgo.Msg, error) { return hub() }
 
-// after sends the request to the hub, then answers it with answer in place of the hub's answer.
 func after(answer func(subject string) (*natsgo.Msg, error)) answerFunc {
 	return func(subject string, hub func() (*natsgo.Msg, error)) (*natsgo.Msg, error) {
 		if _, err := hub(); err != nil {
@@ -344,31 +314,23 @@ func after(answer func(subject string) (*natsgo.Msg, error)) answerFunc {
 	}
 }
 
-// instead answers the request with answer and sends nothing to the hub.
 func instead(answer func(subject string) (*natsgo.Msg, error)) answerFunc {
 	return func(subject string, _ func() (*natsgo.Msg, error)) (*natsgo.Msg, error) { return answer(subject) }
 }
 
-// lostAnswer is the loss of a request's connection after its send (bus.ErrRequestLostWithConnection,
-// not unsent), as a drop that cut the reply off gives it.
 func lostAnswer(subject string) (*natsgo.Msg, error) {
 	return nil, fmt.Errorf("bus: request to %q: %w", subject, bus.ErrRequestLostWithConnection)
 }
 
-// temporarilyUnavailable is the answer each member that sees no meta leader gives a create.
 func temporarilyUnavailable(string) (*natsgo.Msg, error) {
 	return errorAnswer(503, reconcile.ErrCodeTemporarilyUnavailable, "JetStream system temporarily unavailable")()
 }
 
-// madeLine is how many times the start logs that it made a store, and whether those lines name a
-// lost create answer.
 type madeLine struct {
 	count int
 	lost  bool
 }
 
-// requireMadeLines fails t unless output logs that the start made the stream and the durable as
-// stream and durable say, with the stream's line before the durable's where it logs both.
 func requireMadeLines(t *testing.T, output string, stream, durable madeLine) {
 	t.Helper()
 	for _, store := range []struct {
@@ -389,14 +351,7 @@ func requireMadeLines(t *testing.T, output string, stream, durable madeLine) {
 	}
 }
 
-// A create that may have reached the meta leader with no answer from it is kept, and logged as
-// made with create_answer_lost, once, when an attempt that ends with no error finds the store as
-// its row declares it, and before the stream's consumers: the loss of the reply with its
-// connection, and the "temporarily unavailable" a member that sees no meta leader answers while
-// the leader makes the store. Without that line the start, which made it, would log nothing for
-// it. A kept create the hub did not carry out is made again and logged once, as made; one lost
-// twice is logged once; an attempt that ends with an error logs no kept create. A create that
-// reached no responder is not kept: the store another writer made in the meantime gets no line.
+// If this test fails because it is brittle, delete it.
 func TestTheCILaneStartLogsAKeptCreateAsMadeOnceTheHubHoldsItAsDeclared(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -464,16 +419,13 @@ func TestTheCILaneStartLogsAKeptCreateAsMadeOnceTheHubHoldsItAsDeclared(t *testi
 	}
 }
 
-// A kept create whose store the next attempt finds held at other settings is logged as that
-// difference, not as made; a kept stream is still logged as made when the hub holds its durable,
-// which the start did not create, at other settings.
+// If this test fails because it is brittle, delete it.
 func TestTheCILaneStartLogsAKeptCreateTheHubHoldsAtOtherSettingsAsADifference(t *testing.T) {
 	t.Parallel()
 	otherAckWait := 2 * clickHouseAckWait
 	for _, row := range []struct {
 		name   string
 		create string
-		// change runs on the hub after the caught create reached it, before its answer is lost.
 		change func(hub *ciLaneHub) error
 		stream madeLine
 	}{

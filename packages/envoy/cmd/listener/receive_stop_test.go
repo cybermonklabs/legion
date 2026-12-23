@@ -53,8 +53,6 @@ func TestAGracefulStopHandsWhatItHeldBackAndReleasesTheLeaseToTheStandby(t *test
 	active := startReceiverRig(t, uri, machineID, "pod-a", func(ctx context.Context, msg *natsgo.Msg) {
 		activeHandled.Add(1)
 		inHand <- ctx
-		// A delivery that never answers: it ends only when the stop cancels it, and the handler
-		// then asks for its retry, as the delivery handler does a cancelled delivery.
 		<-ctx.Done()
 		deliveryMessage{mode: durableDelivery, msg: msg, ctx: ctx}.retryAfter(durableRetryDelay)
 	}, handBackTiming(), testLeaseTiming())
@@ -175,8 +173,6 @@ func TestAHandingBackTermNaksWhatReachesItWithTheDelayUpToTheCap(t *testing.T) {
 	if queued, unsettled := len(term.queue), term.unsettledCount(); queued != 0 || unsettled != 0 {
 		t.Fatalf("the term left %d messages queued and %d unsettled, want none", queued, unsettled)
 	}
-	// The term answered on one connection, in order, and the last answer is stream sequence 8's:
-	// once it is read, every answer to sequence 7 the term sent has been read before it.
 	if answer := acks.answer(t, consumer, 8, 1); !answer.waited(handBackDelay) {
 		t.Fatalf("the term answered stream sequence 8 with %s, want a NAK with the %s hand-back delay", answer, handBackDelay)
 	}
@@ -191,9 +187,6 @@ func TestAHandingBackTermNaksWhatReachesItWithTheDelayUpToTheCap(t *testing.T) {
 	}
 }
 
-// ackBoundSubscription is a subscription on a connection of the test's own to the NATS server at
-// uri, which a message built by ackedDelivery answers on, as a delivery answers on the connection
-// that received it.
 func ackBoundSubscription(t *testing.T, uri string) *natsgo.Subscription {
 	t.Helper()
 	conn := testnats.Connect(t, uri)
@@ -205,19 +198,15 @@ func ackBoundSubscription(t *testing.T, uri string) *natsgo.Subscription {
 	return sub
 }
 
-// ackedDelivery is delivery delivered of the message at stream sequence stream on consumer, as the
-// durable pushes it: its reply is the ack subject an answer to it is published on (ackWatch).
 func ackedDelivery(sub *natsgo.Subscription, consumer string, stream, delivered uint64) *natsgo.Msg {
 	return &natsgo.Msg{Sub: sub, Reply: fmt.Sprintf("$JS.ACK.%s.%s.%d.%d.%d.0.0", bus.Stream, consumer, delivered, stream, delivered)}
 }
 
-// handBackEnd waits for the rig's log record of its hand-back's end and returns it.
 func handBackEnd(t *testing.T, rig *receiverRig) map[string]any {
 	t.Helper()
 	return rig.logRecord(t, "handed the durable's messages back to the next holder", 5*time.Second)
 }
 
-// logRecord waits for the rig's log record whose msg is msg and returns it.
 func (rig *receiverRig) logRecord(t *testing.T, msg string, within time.Duration) map[string]any {
 	t.Helper()
 	var found map[string]any
@@ -321,8 +310,6 @@ func TestAGracefulStopKeepsItsSubscriptionUntilTheStandbyReceives(t *testing.T) 
 
 	var samples, unbound atomic.Int32
 	sampling, sampled := make(chan struct{}), make(chan struct{})
-	// Stop the sampler whether the row passes or fails, so a failure before the close below leaves
-	// no goroutine reading the consumer's info for ever.
 	stopSampling := sync.OnceFunc(func() { close(sampling) })
 	t.Cleanup(stopSampling)
 	go func() {
@@ -352,7 +339,7 @@ func TestAGracefulStopKeepsItsSubscriptionUntilTheStandbyReceives(t *testing.T) 
 		return record.Holder == "pod-b" && !record.Released && record.Receiving
 	})
 	standby.awaitState(t, receiveActive, time.Second)
-	time.Sleep(200 * time.Millisecond) // a few samples past the standby's subscription
+	time.Sleep(200 * time.Millisecond)
 	stopSampling()
 	<-sampled
 	if samples.Load() == 0 {
@@ -410,7 +397,6 @@ func TestAGracefulStopMarksTheHandBackForTheRecordItReleased(t *testing.T) {
 	if mark.Instance != "pod-a" || mark.Boot != active.lease.boot || mark.Revision != released {
 		t.Fatalf("the mark = %+v, want pod-a's boot vouching for revision %d", mark, released)
 	}
-	// The standby took that very revision, so the mark it reads is this one.
 	if status := standby.lease.Status(); !status.HandBack() || status.Replaced != released {
 		t.Fatalf("the standby's lease = %+v, want a hand-back candidate over revision %d", status, released)
 	}
@@ -428,8 +414,6 @@ func TestAStopWhoseHandlerIgnoresItsCancelMarksNoHandBack(t *testing.T) {
 	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	uri := testnats.URL(t)
 	const machineID = "box-stuck-handler"
-	// The handler answers neither its delivery's cancel nor the stop: it holds the message past
-	// inflightCancelWait, and is let go only once the test is over.
 	stuck := make(chan struct{})
 	defer close(stuck)
 	inHand := make(chan struct{})
@@ -485,17 +469,11 @@ func TestAStopMarksNoHandBackWhenItsLingerOrItsTermFellShort(t *testing.T) {
 	for _, row := range []struct {
 		name, machineID string
 		lingerEnd       lingerEnd
-		// noMark is the gate that must stop the mark, as the hand-back line names it.
-		noMark string
-		// taker runs a lease without a receive loop, so the record is taken and never received
-		// on, and successor a whole pod, which takes the record and receives on it; binding
-		// leaves a lost node's push binding open beside the stopping pod's own; swallowDrain
-		// holds back everything the stopping pod sends from its drain's UNSUB on, so the server
-		// never confirms its subscription closed.
-		taker        bool
-		successor    bool
-		binding      bool
-		swallowDrain bool
+		noMark          string
+		taker           bool
+		successor       bool
+		binding         bool
+		swallowDrain    bool
 	}{
 		{"the linger ended with no pod having taken the record", "box-unmarked-untaken", lingerEndUntaken, noMarkNoSuccessor, false, false, false, false},
 		{"the linger ran to its cap with a taker that never received", "box-unmarked-mute", lingerEndTimeout, noMarkNoSuccessor, true, false, false, false},
@@ -512,9 +490,6 @@ func TestAStopMarksNoHandBackWhenItsLingerOrItsTermFellShort(t *testing.T) {
 			busURI := uri
 			var relay *listenerRelay
 			if row.swallowDrain {
-				// Only pod-a's bus link goes through the relay: its lease reads the record on a
-				// connection of its own, so its linger still sees pod-b receiving while the
-				// drain it sends reaches nobody.
 				relay = startListenerRelay(t, uri)
 				busURI = relay.relayed
 			}
@@ -523,8 +498,6 @@ func TestAStopMarksNoHandBackWhenItsLingerOrItsTermFellShort(t *testing.T) {
 			active.receiver.Start(nil)
 			active.awaitState(t, receiveActive, 10*time.Second)
 			if row.taker {
-				// A pod that runs a lease and no receive loop: it takes the released record and
-				// never subscribes.
 				mute := newReceiverRig(t, uri, row.machineID, "pod-b", handle, testReceiveTiming(), testLeaseTiming())
 				mute.lease.Start(context.Background(), nil)
 				waitFor(t, "pod-b to read pod-a's lease", func() bool {
@@ -603,7 +576,6 @@ func TestAGracefulStopLingersToItsCapForATakerThatNeverReceives(t *testing.T) {
 	handle, _ := recordingHandler()
 	active := startReceiverRig(t, uri, machineID, "pod-a", handle, handBackTiming(), testLeaseTiming())
 	active.awaitState(t, receiveActive, 10*time.Second)
-	// pod-b runs a lease and no receive loop: it takes the released record and never subscribes.
 	mute := newReceiverRig(t, uri, machineID, "pod-b", handle, testReceiveTiming(), testLeaseTiming())
 	mute.lease.Start(context.Background(), nil)
 	waitFor(t, "pod-b to read pod-a's lease", func() bool {
@@ -659,14 +631,9 @@ func TestASuccessorThatSubscribesAfterTheLingerLetGoSettlesForTheAckWait(t *test
 	// Not parallel: pod-b's take must land in the 200 ms before pod-a's linger ends.
 	uri := testnats.URL(t)
 	const machineID = "box-late-subscriber"
-	// A flush and a release that both ran to their bounds leave the linger's deadline in the
-	// past, which a zero cap stands for: the linger then ends at its floor whatever the successor
-	// is doing.
 	timing := handBackTiming()
 	timing.lingerMax = 0
 	active := startReceiverRig(t, uri, machineID, "pod-a", func(ctx context.Context, msg *natsgo.Msg) {
-		// A delivery that never answers: the stop cancels it and the handler NAKs it, so pod-a's
-		// linger hands that message back with the delay too.
 		<-ctx.Done()
 		_ = msg.Nak()
 	}, timing, testLeaseTiming())
@@ -692,12 +659,6 @@ func TestASuccessorThatSubscribesAfterTheLingerLetGoSettlesForTheAckWait(t *test
 	}()
 	released := awaitReleased(t, active)
 
-	// pod-b takes the released record while pod-a still lingers, as a standby's poll does. Only
-	// timing places the take there: pod-a holds the deliver subject for its floor alone,
-	// lingerUntaken and a poll (1.05 s) after the release, and the take comes about 850 ms after
-	// it, so a take some 200 ms late lands once the linger has ended. The linger ends "timeout"
-	// either way, its cap being past, so once pod-a has stopped the row reads the take against the
-	// linger's end, as the two pods logged them, and fails as UNARRANGED on a take that missed it.
 	time.Sleep(time.Until(released.Add(850 * time.Millisecond)))
 	standby.lease.Start(context.Background(), nil)
 	testwait.WithinPolling(t, 2*time.Second, 50*time.Millisecond, "pod-b to take the released lease", standby.lease.Holding)
@@ -713,11 +674,8 @@ func TestASuccessorThatSubscribesAfterTheLingerLetGoSettlesForTheAckWait(t *test
 		t.Fatalf("UNARRANGED: pod-b took the released record %s after pod-a released it, and pod-a's linger had ended %s after the release (%v): the row needs the take while pod-a still lingers",
 			took.Sub(releasedAt), lingerEnded.Sub(releasedAt), end)
 	}
-	// pod-a's stop has returned, so its linger ended and it has let go of the deliver subject:
-	// what the durable pushes now reaches a binding of a lost node alone.
 	pushToALostBinding(t, uri, active.client, active.consumer, "lost", len(published)+1)
 
-	// pod-b subscribes after pod-a let go, as one whose prepare was slow does.
 	standby.receiver.Start(nil)
 	subscribed := standby.awaitState(t, receiveActive, 10*time.Second)
 	if subscribed.Before(released) {
@@ -753,25 +711,15 @@ func TestASuccessorWhoseSubscribeTheServerNeverGotSettlesForTheAckWait(t *testin
 	uri := testnats.URL(t)
 	const machineID = "box-unflushed-sub"
 	relay := startListenerRelay(t, uri)
-	// A message outstanding for a minute, so the successor's settle hold runs on rather than
-	// ending at its first read and clearing the term's debt with it.
 	leaveARetryOutstanding(t, uri, machineID, "retry")
 	handle, _ := recordingHandler()
-	// The hold's cap is left long, so the row's own reads land well inside it: what it is about
-	// is that the hold does not end at the hand-back delay with no mark to end it.
 	timing := testReceiveTiming()
 	timing.settleCap = 15 * time.Second
 	standby := newReceiverRigVia(t, relay.relayed, uri, machineID, "pod-b", handle, timing, testLeaseTiming())
-	// A request on pod-b's own connection, so nats.go has subscribed its reply inbox before the
-	// relay is armed: from here the only SUB on that link is the one begin sends.
 	if _, err := standby.client.JS().ConsumerInfo(bus.Stream, standby.consumer); err != nil {
 		t.Fatalf("read the durable on pod-b's connection: %v", err)
 	}
-	// The relay swallows that SUB and everything pod-b sends after it, the flush's PING included,
-	// so the subscribe's flush times out and the server never counts the subscription.
 	relay.arm("SUB ", 1)
-	// A record left by a graceful stop: unsettled, owing nothing, no stale binding. Whether that
-	// stop's hand-over went through is the mark's to say, and no mark is written here.
 	putLeaseRecord(t, uri, machineID, `{"holder":"pod-gone","boot":"0123456789abcdef","released":true,"unsettled":true}`)
 	standby.lease.Start(context.Background(), nil)
 	standby.receiver.Start(nil)
@@ -785,21 +733,14 @@ func TestASuccessorWhoseSubscribeTheServerNeverGotSettlesForTheAckWait(t *testin
 	}
 	subscribed := standby.awaitState(t, receiveActive, 15*time.Second)
 
-	// The link comes back and pod-b resubscribes, which records the term receiving: the debt the
-	// term took on stands all the same, and its release hands it to the pod that takes the record
-	// next.
 	relay.arm("", 0)
 	relay.drop()
-	// The connection itself is what the wait reads: a request issued on the dropped link would
-	// hold its own JetStream deadline, long past the term's settle hold.
 	conn := standby.client.Conn
 	waitFor(t, "pod-b to notice the dropped link", func() bool { return !conn.IsConnected() })
 	waitFor(t, "pod-b to reconnect", conn.IsConnected)
 	if err := standby.receiver.resubscribe(context.Background()); err != nil {
 		t.Fatalf("resubscribe pod-b: %v", err)
 	}
-	// Past the hand-back delay and a second, the hold a marked hand-back would have ended at: no
-	// mark came, so pod-b is still holding.
 	time.Sleep(time.Until(subscribed.Add(handBackDelay + settleMargin + 500*time.Millisecond)))
 	if strings.Contains(standby.logs.String(), "settle hold ended") {
 		t.Fatalf("pod-b's settle hold ended inside the hand-back's %s with no mark to end it:\n%s", handBackDelay+settleMargin, standby.logs.String())
@@ -820,9 +761,6 @@ func TestASuccessorWhoseSubscribeTheServerNeverGotSettlesForTheAckWait(t *testin
 	}
 }
 
-// awaitReleased waits for the rig's lease record to read released and returns when it did, within
-// a few milliseconds of the write: a row that times a successor's take-over against the release
-// needs that instant more closely than a renewal's poll gives it.
 func awaitReleased(t *testing.T, rig *receiverRig) time.Time {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
@@ -839,10 +777,6 @@ func awaitReleased(t *testing.T, rig *receiverRig) time.Time {
 	}
 }
 
-// pushToALostBinding publishes data to consumer's durable while no pod of the machine is
-// subscribed, into a connection of the test's own that takes the push and goes without an ack, as
-// a lost node's binding does: nothing hands it back, so it comes back only at its ack wait. It
-// returns once the durable has pushed it and holds pending messages outstanding in all.
 func pushToALostBinding(t *testing.T, uri string, client *bus.Client, consumer, data string, pending int) {
 	t.Helper()
 	info, err := client.JS().ConsumerInfo(bus.Stream, consumer)

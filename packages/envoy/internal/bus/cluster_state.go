@@ -7,24 +7,9 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// The JetStream API error codes of nats-server's answers that come of its cluster's state rather
-// than of the request (ClusterStateAnswer), as nats-server v2.15.1 numbers them in
-// server/errors.json and server/jetstream_errors_generated.go. nats.go v1.55.0 names two of them
-// (nats.JSErrCodeJetStreamNotAvailable, nats.JSErrCodeInsufficientResourcesErr) and none of the
-// others.
 const (
-	// jsClusterNoPeers (JSClusterNoPeersErrF, errors.json:83) answers a create or a raise of a
-	// stream whose copies the meta leader cannot place: fewer members it has heard from than the
-	// copies asked for, or too few of them online for the copies' quorum (selectPeerGroup,
-	// server/jetstream_cluster.go:10630; the create at :11091, the raise at :11435).
-	jsClusterNoPeers = 10005
-	// jsClusterNotLeader (JSClusterNotLeaderErr, errors.json:533) answers a request the member it
-	// reached cannot handle because it leads no longer (server/jetstream_cluster.go:13121,
-	// server/stream.go:7581).
-	jsClusterNotLeader = 10009
-	// jsStreamReplicasNotSupported (JSStreamReplicasNotSupportedErr, errors.json:733) answers a
-	// create or an update of more than one copy on a server that runs with no cluster, a hub of
-	// one member (server/stream.go:866, :2565).
+	jsClusterNoPeers             = 10005
+	jsClusterNotLeader           = 10009
 	jsStreamReplicasNotSupported = 10074
 )
 
@@ -53,9 +38,6 @@ func ClusterStateAnswer(err error) (code int, ok bool) {
 	return 0, false
 }
 
-// apiErrorCode reads the JetStream API error code and the HTTP status of the answer err carries,
-// through the legacy package's *nats.APIError or the jetstream package's *jetstream.APIError (a
-// bucket's handle open, wrapKeyValue). ok is false for an error that carries neither.
 func apiErrorCode(err error) (code, status int, ok bool) {
 	var legacy *nats.APIError
 	var api *jetstream.APIError
@@ -68,32 +50,13 @@ func apiErrorCode(err error) (code, status int, ok bool) {
 	return 0, 0, false
 }
 
-// The JetStream API error codes of nats-server's answers that come of the asker's account's
-// JetStream limits rather than of the request (AccountStateAnswer), as nats-server v2.15.1 numbers
-// them in server/errors.json. nats.go v1.55.0 names none of them.
 const (
-	// jsAccountResourcesExceeded (JSAccountResourcesExceededErr, errors.json:35) answers a write the
-	// account's storage or memory has no room for (server/stream.go:7342, :7610, :8108).
 	jsAccountResourcesExceeded = 10002
-	// jsMaximumConsumersLimit (JSMaximumConsumersLimitErr, errors.json:455) answers the create of a
-	// consumer on a stream or in an account at its consumer cap (server/consumer.go:1174), and the
-	// create or the update of a stream whose cap is above the account's own (server/jetstream.go:
-	// 2561-2562): the notification stream's cap is streamMaxConsumers, compiled in, and no setting
-	// of the asker's lowers it.
-	jsMaximumConsumersLimit = 10026
-	// jsMaximumStreamsLimit (JSMaximumStreamsLimitErr, errors.json:595) answers the create of a
-	// stream, a bucket's included, in an account that holds as many streams as its limit
-	// (server/jetstream_api.go:4343-4344, server/jetstream_cluster.go:11019).
-	jsMaximumStreamsLimit = 10027
-	// jsMemoryResourcesExceeded (JSMemoryResourcesExceededErr, errors.json:655) and
-	// jsStorageResourcesExceeded (JSStorageResourcesExceededErr, errors.json:385) answer the create
-	// or the update of a stream whose reservation the account's memory or storage limit, or the
-	// server's, has no room for (server/jetstream.go:2597-2610).
+	jsMaximumConsumersLimit    = 10026
+	jsMaximumStreamsLimit      = 10027
 	jsMemoryResourcesExceeded  = 10028
 	jsStorageResourcesExceeded = 10047
-	// jsStreamMaxBytesRequired (JSStreamMaxBytesRequired, errors.json:1125) answers the create of a
-	// stream that sets no byte limit in an account that requires one (server/stream.go:2460-2461).
-	jsStreamMaxBytesRequired = 10113
+	jsStreamMaxBytesRequired   = 10113
 )
 
 // AccountStateAnswer reports whether err carries an answer nats-server gives from the state of the
@@ -131,7 +94,6 @@ func BucketAccountStateAnswer(err error) (code int, ok bool) {
 	return accountStateAnswer(err, true)
 }
 
-// accountStateAnswer is AccountStateAnswer, and BucketAccountStateAnswer where bucket is set.
 func accountStateAnswer(err error, bucket bool) (code int, ok bool) {
 	if _, cluster := ClusterStateAnswer(err); cluster {
 		return 0, false

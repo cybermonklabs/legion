@@ -1,31 +1,5 @@
 //go:build multiprocess
 
-// Two listener processes for one machine id, which is what a machine runs once it has an active
-// pod and a standby. This file is the suite's harness; its rows are in
-// multiprocess_takeover_test.go, multiprocess_state_test.go, multiprocess_handback_test.go and
-// multiprocess_relay_settle_test.go, under the same build tag. Every row of the suite starts real
-// cmd/listener binaries against one in-process NATS server, each behind a listenerRelay of its
-// own (reconnect_shutdown_test.go, whose cut is below), and drives them over their real HTTP API
-// and the real bus, because each thing it checks is a property of whole processes: which
-// of two processes delivers from the machine's durable, what happens to the messages one process
-// holds when it is stopped, killed or cut off, and what the other answers meanwhile. A row's
-// sessions are one NATS stand-in (mpNATSSession) that counts each frame it answered by event id;
-// the machine id is arbitrary (box-a). Every pod connects as the machine's nkey user, holding
-// exactly the grant envoy-infra renders for it (mpStartNATS), so a permissions gap fails the row;
-// the row's own clients connect as the server's admin.
-//
-// The rows use nothing but the binary cmdtest.Build builds, its environment, its HTTP API, NATS,
-// the relay in reconnect_shutdown_test.go and the APIs of the internal packages, among them the
-// names of the listener's state bucket, the last-seen bucket and their records
-// (bus.ListenerStateBucket, bus.LastSeenBucket, bus.ListenerLeaseKey, bus.LastSeenPrefix), so these
-// files compile only against a build that has them. The few places a row has to recognise a
-// listener binary of a build without them (a /healthz without "role") say so.
-//
-// Its own build tag, and its own Bazel test (listener_multiprocess_test, a go_tagged_test of
-// listener_test), for the reason cmd/dispatch/multiprocess_test.go has its: a row starts two
-// processes and waits out a lease, an ack wait or a 140 s standby, tens of seconds to minutes
-// each, which the package's untagged test targets should not carry.
-
 package main
 
 import (
@@ -55,29 +29,16 @@ import (
 )
 
 const (
-	// mpMachine is every row's machine id: any machine's, not Dispatch's.
-	mpMachine = "box-a"
-	// mpToken is the /v1 bearer every pod of a row is given.
-	mpToken = "multiprocess-listener-token"
-	// mpPoll is how often a row reads a pod's /healthz or /v1/sessions while it watches it.
-	mpPoll = 250 * time.Millisecond
-	// mpGracefulBound and mpHardBound are the take-over bounds: after a
-	// graceful stop every message reaches its session within 10 s of its publish; after a SIGKILL
-	// or a lost node within 15 s, in per-session publish order.
+	mpMachine       = "box-a"
+	mpToken         = "multiprocess-listener-token"
+	mpPoll          = 250 * time.Millisecond
 	mpGracefulBound = 10 * time.Second
 	mpHardBound     = 15 * time.Second
-	// mpQuiet is how long a row watches for a repeat after every message arrived: past the ack wait
-	// (6 s), so a message a pod held without acking and that came back would have arrived.
-	mpQuiet = 8 * time.Second
+	mpQuiet         = 8 * time.Second
 )
 
-// mpHTTP is every row's HTTP client. Its timeout is the 10 s every answer a row asserts on must
-// come within.
 var mpHTTP = &http.Client{Timeout: 10 * time.Second}
 
-// mpPod is one listener process of the machine, behind its own relay to NATS (listenerRelay), which
-// fails the whole link or one of the pod's connections by its client name and leaves the others
-// (listenerRelay.cutConnection).
 type mpPod struct {
 	*cmdtest.Process
 	instance string
@@ -85,11 +46,6 @@ type mpPod struct {
 	relay    *listenerRelay
 }
 
-// mpStartPod starts binary as instance of mpMachine, on a loopback port the kernel chose and the
-// test holds until the pod serves on it (cmdtest.HoldPort, inherited as ENVOY_LISTEN_FD), reaching
-// the NATS at natsURL, which mpStartNATS started, through a relay of its own as mpMachine's
-// granted user, with env added to its environment. The pod is killed when the test ends, and its
-// output's tail is logged when the test failed.
 func mpStartPod(t *testing.T, binary, natsURL, instance string, env ...string) *mpPod {
 	t.Helper()
 	relay := startListenerRelay(t, mpServerURL(t, natsURL))
@@ -98,8 +54,6 @@ func mpStartPod(t *testing.T, binary, natsURL, instance string, env ...string) *
 	return pod
 }
 
-// mpServerURL is natsURL without the admin user every row's own clients connect as: what a relay
-// dials, since each pod connects as mpMachine's granted nkey user instead.
 func mpServerURL(t *testing.T, natsURL string) string {
 	t.Helper()
 	server, err := url.Parse(natsURL)
@@ -110,8 +64,6 @@ func mpServerURL(t *testing.T, natsURL string) string {
 	return server.String()
 }
 
-// mpStartPodAt starts the pod of mpStartPod, dialling NATS at dial, the address of the relay the
-// caller put in front of the server natsURL names.
 func mpStartPodAt(t *testing.T, binary, natsURL, dial, instance string, env ...string) *mpPod {
 	t.Helper()
 	seed, granted := mpSeeds.Load(natsURL)
@@ -140,36 +92,18 @@ func mpStartPodAt(t *testing.T, binary, natsURL, dial, instance string, env ...s
 	return pod
 }
 
-// mpReceiveConnection is the client name of a pod's main NATS connection, the one the machine's
-// durable is received on (`bus.Dial`, cmd/listener/main.go): every connection a pod opens names
-// itself in its CONNECT frame, and the delivery lease's own connection, `envoy-listener-lease
-// <instance>`, is a second socket to the same server under a name of its own. The pod's relay
-// tells them apart by that name (listenerRelay.cutConnection).
 func mpReceiveConnection(instance string) string { return "envoy-listener " + instance }
 
-// mpSessionConsumerConnection is the client name of the connection a pod's session relays pull
-// and acknowledge their session consumers on (`bus.SessionConsumers`, which names it for every
-// pod alike; each pod has a relay of its own, so the name is that pod's there).
 const mpSessionConsumerConnection = "envoy-session-consumers"
 
-// mpSeeds maps the URL each row's own clients reach its NATS server at (mpStartNATS) to the seed
-// of the nkey user every pod of the row connects as.
 var mpSeeds sync.Map
 
-// mpNATS starts the row's NATS server with the listener's grant (mpStartNATS) and returns the URL
-// the row's own clients use.
 func mpNATS(t *testing.T) string {
 	t.Helper()
 	_, uri := mpStartNATS(t, testnats.ListenerGrant)
 	return uri
 }
 
-// mpStartNATS starts a row's NATS server, where every pod the row starts connects as mpMachine's
-// nkey user holding exactly the grant grant reads for mpMachine: testnats.ListenerGrant, the grant
-// envoy-infra renders for a listener, unless the row's pods need another role's (testnats.HostGrant
-// for a pod with ENVOY_SUBSCRIBE_ALL_TOPICS, which only a host's grant allows). The server's admin
-// provisions the buckets listeners copy before any pod starts. It returns the server and the URL
-// the row's own clients (a publisher, a reader) use, as the admin, which mpStartPod takes.
 func mpStartNATS(t *testing.T, grant func(testing.TB, string) testnats.Grant) (*testnats.Server, string) {
 	t.Helper()
 	seed, public := testnats.User(t)
@@ -180,8 +114,6 @@ func mpStartNATS(t *testing.T, grant func(testing.TB, string) testnats.Grant) (*
 	return granted.Server, granted.AdminURL
 }
 
-// lineWith is the first line of output containing every one of parts, or "": the rows read a
-// pod's log line through it.
 func lineWith(output string, parts ...string) string {
 	for line := range strings.SplitSeq(output, "\n") {
 		if lineHasAll(line, parts) {
@@ -191,8 +123,6 @@ func lineWith(output string, parts ...string) string {
 	return ""
 }
 
-// linesWith counts the lines of output containing every one of parts, which lineWith finds the
-// first of.
 func linesWith(output string, parts ...string) int {
 	n := 0
 	for line := range strings.SplitSeq(output, "\n") {
@@ -203,13 +133,10 @@ func linesWith(output string, parts ...string) int {
 	return n
 }
 
-// lineHasAll reports whether line contains every one of parts.
 func lineHasAll(line string, parts []string) bool {
 	return !slices.ContainsFunc(parts, func(part string) bool { return !strings.Contains(line, part) })
 }
 
-// mpLinesWithout is output without the two lines the listener logs for every delivery, which would
-// bury the rest.
 func mpLinesWithout(output string) string {
 	var kept []string
 	for line := range strings.SplitSeq(output, "\n") {
@@ -220,8 +147,6 @@ func mpLinesWithout(output string) string {
 	return strings.Join(kept, "\n")
 }
 
-// mpStartPair starts pod-a, waits for it to be the machine's active pod, then starts pod-b and
-// waits for it to be its standby, both with env added to their environment.
 func mpStartPair(t *testing.T, binary, natsURL string, env ...string) (a, b *mpPod) {
 	t.Helper()
 	a = mpStartPod(t, binary, natsURL, "pod-a", env...)
@@ -231,7 +156,6 @@ func mpStartPair(t *testing.T, binary, natsURL string, env ...string) (a, b *mpP
 	return a, b
 }
 
-// mpAnswer is one HTTP answer, or the error that stood for it, and how long it took.
 type mpAnswer struct {
 	status int
 	header http.Header
@@ -240,7 +164,6 @@ type mpAnswer struct {
 	took   time.Duration
 }
 
-// call sends method path with body to the pod as the rows' /v1 caller.
 func (p *mpPod) call(method, path, body string) mpAnswer {
 	start := time.Now()
 	request, err := http.NewRequest(method, "http://127.0.0.1:"+strconv.Itoa(p.port)+path, strings.NewReader(body))
@@ -260,7 +183,6 @@ func (p *mpPod) call(method, path, body string) mpAnswer {
 	return mpAnswer{status: response.StatusCode, header: response.Header, body: string(data), err: err, took: time.Since(start)}
 }
 
-// health reads /healthz: its status and its body, status 0 when the pod did not answer.
 func (p *mpPod) health() (int, listenerwire.Health) {
 	answer := p.call(http.MethodGet, "/healthz", "")
 	if answer.err != nil {
@@ -271,18 +193,11 @@ func (p *mpPod) health() (int, listenerwire.Health) {
 	return answer.status, body
 }
 
-// active reports whether the pod says it delivers from the machine's durable: 200 healthy with
-// role active. A build before the lease reports no role; its healthy pod is the one bound to the
-// durable, so it counts as active.
 func (p *mpPod) active() bool {
 	status, body := p.health()
 	return status == http.StatusOK && body.Status == listenerwire.HealthHealthy && (body.Role == listenerwire.RoleActive || body.Role == "")
 }
 
-// standby reports whether the pod is a ready standby: 200 with role standby and nothing it waits
-// for to receive ("receive" names a lease taken and not received on yet). A build before the lease
-// has no standby; the nearest it has, a pod waiting to bind the durable another pod holds, answers
-// 200 "starting" with /v1 already served, which counts here so a row reaches its fault there too.
 func (p *mpPod) standby() bool {
 	status, body := p.health()
 	if status != http.StatusOK {
@@ -304,7 +219,6 @@ func mpWaitStandby(t *testing.T, p *mpPod, within time.Duration) {
 	mpEventually(t, within, p.instance+" to be the machine's standby", p.standby)
 }
 
-// mpEventually polls cond every 100 ms and fails the test when it is not true within the bound.
 func mpEventually(t *testing.T, within time.Duration, what string, cond func() bool) {
 	t.Helper()
 	for deadline := time.Now().Add(within); !cond(); time.Sleep(100 * time.Millisecond) {
@@ -314,7 +228,6 @@ func mpEventually(t *testing.T, within time.Duration, what string, cond func() b
 	}
 }
 
-// kill sends the pod SIGKILL and returns when it was sent.
 func (p *mpPod) kill(t *testing.T) time.Time {
 	t.Helper()
 	killed := time.Now()
@@ -324,9 +237,6 @@ func (p *mpPod) kill(t *testing.T) time.Time {
 	return killed
 }
 
-// stall stops the pod (SIGSTOP) and continues it (SIGCONT) d later, without waiting for that: every
-// thread of the process stops at once while its timers' deadlines pass, as when a loaded box stops
-// scheduling it. It may run off the test's goroutine.
 func (p *mpPod) stall(t *testing.T, d time.Duration) {
 	if err := p.Cmd.Process.Signal(syscall.SIGSTOP); err != nil {
 		t.Errorf("SIGSTOP %s: %v", p.instance, err)
@@ -340,16 +250,11 @@ func (p *mpPod) stall(t *testing.T, d time.Duration) {
 	})
 }
 
-// registerNATS registers sessionID through the pod as a plugin on consumer delivery does,
-// subscribed to topics besides its own inbox, and requires a 200. Its frames reach the row's
-// NATS stand-in (mpNATSSession) on bus.DeliverSubject(sessionID).
 func (p *mpPod) registerNATS(t *testing.T, serving *mpNATSSession, sessionID string, topics ...string) {
 	t.Helper()
 	p.subscribe(t, mpNATSRegistration(t, serving, sessionID, topics...))
 }
 
-// mpNATSRegistration is the registration body of sessionID on consumer delivery, following
-// topics besides its own inbox.
 func mpNATSRegistration(t *testing.T, _ *mpNATSSession, sessionID string, topics ...string) string {
 	t.Helper()
 	topicsJSON, err := json.Marshal(append([]string{}, topics...))
@@ -360,12 +265,6 @@ func mpNATSRegistration(t *testing.T, _ *mpNATSSession, sessionID string, topics
 		sessionID, topicsJSON, "mp-"+sessionID)
 }
 
-// mpOnConsumer is body, a registration naming session_id, asking for consumer delivery as
-// mpNATSRegistration does, with the same epoch, and otherwise unchanged. The listener refuses 409
-// not_requested every registration of this harness that asks for no session consumer
-// (sessionDelivery.consumerFor; the harness names no plugin, so it is no client readsUnaskedRelay
-// gives a consumer unasked), so a row whose subject is not how a session receives, and that only
-// needs the session registered, registers it through this.
 func mpOnConsumer(t *testing.T, body string) string {
 	t.Helper()
 	var registration map[string]any
@@ -387,8 +286,6 @@ func mpOnConsumer(t *testing.T, body string) string {
 	return string(encoded)
 }
 
-// subscribe posts body to the pod's /v1/interests/subscribe, a registration or its heartbeat,
-// requires a 200, and returns the pod's answer.
 func (p *mpPod) subscribe(t *testing.T, body string) mpAnswer {
 	t.Helper()
 	answer := p.call(http.MethodPost, "/v1/interests/subscribe", body)
@@ -398,54 +295,26 @@ func (p *mpPod) subscribe(t *testing.T, body string) mpAnswer {
 	return answer
 }
 
-// mpNATSSession is the stand-in every session of a row receives through: one NATS subscription
-// on notifications.envoy.deliver.* (bus.DeliverSubject), the subject the owning listener relays
-// a session's consumer on. It answers each frame `received` and `done` and records it, under the
-// session and the frame's own event id (identify), once the reply is sent. A frame held (hold) is
-// never answered and is not recorded: the session never took it. A frame to a failing session
-// (fail), or from the relay a session refuses (refuseRelayOf), is answered `nak` and counted apart:
-// the session never took it either. A frame whose event id is not its message's is answered
-// nothing and fails the row (identify). Every frame it sees, whichever of those it is, is recorded
-// in the row's delivery journal (mpJournal), which a failing row prints. The frames it answered,
-// and the checks a row reads them through, are mpFrameLog's (frame_log_test.go), which it embeds.
 type mpNATSSession struct {
 	mpFrameLog
 	conn    *natsgo.Conn
 	journal *mpJournal
 
-	mu    sync.Mutex
-	holds map[string]chan struct{}
-	// gates holds, per session, the next frame's reply until its release closes, then answers it
-	// done (gate).
-	gates map[string]mpFrameGate
-	// receipts holds, per session, the next frame whose "received" goes out at once and whose
-	// "done" waits until its release closes (receiveThenGate), as a plugin that took the frame and
-	// is still writing it.
-	receipts map[string]mpFrameGate
-	failing  map[string]bool
-	failed   map[string]int
-	// firstRelay is, for each session, the relay that sent it its first frame: the reply inbox
-	// of that relay's process (mpRelayOf).
-	firstRelay map[string]string
-	// refusingFirst holds the sessions that refuse every frame of their first relay
-	// (refuseRelayOf).
+	mu            sync.Mutex
+	holds         map[string]chan struct{}
+	gates         map[string]mpFrameGate
+	receipts      map[string]mpFrameGate
+	failing       map[string]bool
+	failed        map[string]int
+	firstRelay    map[string]string
 	refusingFirst map[string]bool
-	// splits holds the split splitFrames armed for a session.
-	splits map[string]*mpFrameSplit
-	// before holds, per session, what runs at the next frame it takes, before it answers
-	// (beforeAnswer).
-	before     map[string]func()
-	unexpected []string
-	// withheld holds, per session, the next frame, which is answered `received` at once and never
-	// `done`, nor recorded taken (withhold): a plugin that took the frame and never wrote it. The
-	// channel closes as the frame arrives. Unlike a gate it holds up no other frame.
-	withheld map[string]chan struct{}
-	stopping chan struct{}
+	splits        map[string]*mpFrameSplit
+	before        map[string]func()
+	unexpected    []string
+	withheld      map[string]chan struct{}
+	stopping      chan struct{}
 }
 
-// mpFrameSplit is a split of a session's frames from any relay but its first (splitFrames): the
-// first such frame is answered as any other and then closes first; the second waits in the
-// receive callback until released is closed.
 type mpFrameSplit struct {
 	seen     int
 	first    chan struct{}
@@ -463,7 +332,6 @@ func mpStartNATSSessions(t *testing.T, uri string) *mpNATSSession {
 	}
 	serving.conn = conn
 	t.Cleanup(conn.Close)
-	// Runs before the connection closes, which a gated frame's handler waits on.
 	t.Cleanup(func() { close(serving.stopping) })
 	if _, err := conn.Subscribe(bus.DeliverSubject("*"), serving.receive); err != nil {
 		t.Fatalf("subscribe the row's sessions to their relay subjects: %v", err)
@@ -481,7 +349,6 @@ func mpStartNATSSessions(t *testing.T, uri string) *mpNATSSession {
 	return serving
 }
 
-// receive answers one relayed frame as its session's plugin would.
 func (s *mpNATSSession) receive(msg *natsgo.Msg) {
 	sessionID, ok := strings.CutPrefix(msg.Subject, bus.DeliverSubject(""))
 	event, refused := s.identify(msg.Data)
@@ -499,7 +366,6 @@ func (s *mpNATSSession) receive(msg *natsgo.Msg) {
 		first = relay
 		s.firstRelay[sessionID] = relay
 	}
-	// nth counts this frame among the frames of the session's split, 0 for a frame outside one.
 	var split *mpFrameSplit
 	var nth int
 	if relay != first {
@@ -587,9 +453,6 @@ func (s *mpNATSSession) receive(msg *natsgo.Msg) {
 	}
 }
 
-// mpRelayOf is the relay that sent a frame to sessionID with reply subject reply: the reply
-// inbox of its process, the part of reply before ".<session>.<token>" (sessionRelays.onReply
-// reads a reply's session and token after that inbox).
 func mpRelayOf(reply, sessionID string) string {
 	if index := strings.LastIndex(reply, "."+sessionID+"."); index >= 0 {
 		return reply[:index]
@@ -597,18 +460,12 @@ func mpRelayOf(reply, sessionID string) string {
 	return reply
 }
 
-// beforeAnswer runs f once, at the next frame to sessionID the session takes, before it answers
-// that frame: a row that stops a pod there has the session's answers reach that pod while it is
-// stopped, unread.
 func (s *mpNATSSession) beforeAnswer(sessionID string, f func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.before[sessionID] = f
 }
 
-// withhold has the next frame to sessionID answered `received` and never `done`, and not recorded
-// taken: the relay that sent it keeps it unacknowledged on the session's consumer, at its floor,
-// with no pause, since the frame was answered. The returned channel closes when it arrives.
 func (s *mpNATSSession) withhold(sessionID string) <-chan struct{} {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -617,23 +474,17 @@ func (s *mpNATSSession) withhold(sessionID string) <-chan struct{} {
 	return arrived
 }
 
-// reply answers a frame with one word, as a session's plugin does.
 func (s *mpNATSSession) reply(msg *natsgo.Msg, word string) {
 	if err := s.conn.Publish(msg.Reply, []byte(word)); err == nil {
 		_ = s.conn.Flush()
 	}
 }
 
-// mpFrameGate is one gated frame: arrived closes when it reaches its session, and the session
-// answers it once release closes.
 type mpFrameGate struct {
 	arrived chan struct{}
 	release chan struct{}
 }
 
-// gate holds the next frame to sessionID until release runs, then answers it done and records it
-// taken, as a session that took a moment to accept it. The returned channel closes when that
-// frame arrives.
 func (s *mpNATSSession) gate(sessionID string) (arrived <-chan struct{}, release func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -642,9 +493,6 @@ func (s *mpNATSSession) gate(sessionID string) (arrived <-chan struct{}, release
 	return g.arrived, sync.OnceFunc(func() { close(g.release) })
 }
 
-// receiveThenGate answers the next frame to sessionID "received" at once and "done" only once
-// release runs, then records it taken: a session that has the frame and is still writing it. The
-// returned channel closes when that frame arrives.
 func (s *mpNATSSession) receiveThenGate(sessionID string) (arrived <-chan struct{}, release func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -653,9 +501,6 @@ func (s *mpNATSSession) receiveThenGate(sessionID string) (arrived <-chan struct
 	return g.arrived, sync.OnceFunc(func() { close(g.release) })
 }
 
-// hold holds the next frame to sessionID: the session never answers it, so the relay that
-// published it waits out its receipt wait and pauses. The returned channel closes when that
-// frame arrives.
 func (s *mpNATSSession) hold(sessionID string) <-chan struct{} {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -664,38 +509,24 @@ func (s *mpNATSSession) hold(sessionID string) <-chan struct{} {
 	return arrived
 }
 
-// fail answers every frame to sessionID `nak` from now on, so the relay that published it has
-// the server deliver that message again after relayNakDelay.
 func (s *mpNATSSession) fail(sessionID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.failing[sessionID] = true
 }
 
-// accept takes sessionID's frames again after fail, so the message at the head of its consumer
-// lands on its next delivery.
 func (s *mpNATSSession) accept(sessionID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.failing, sessionID)
 }
 
-// refuseRelayOf answers `nak` to every frame to sessionID that comes from the relay of its
-// first frame, and takes the frames any other relay sends it: the session refuses one pod's
-// relay and takes its successor's, whenever each frame arrives, with no switch of its own for
-// the row to time against the successor's frames.
 func (s *mpNATSSession) refuseRelayOf(sessionID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.refusingFirst[sessionID] = true
 }
 
-// splitFrames splits the frames to sessionID that come from any relay but its first: the first
-// of them is answered as any other, and then the returned channel closes; the second waits until
-// the row calls release. So whatever the row does between the two runs after the session
-// answered the successor's first frame and before it answers its second, every run, which is
-// the instant a session-wide switch between refusing and taking could split two frames the
-// successor has in flight.
 func (s *mpNATSSession) splitFrames(sessionID string) (first <-chan struct{}, release func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -705,7 +536,6 @@ func (s *mpNATSSession) splitFrames(sessionID string) (first <-chan struct{}, re
 	return split.first, func() { once.Do(func() { close(split.released) }) }
 }
 
-// failures is how many frames to sessionID the session answered nak.
 func (s *mpNATSSession) failures(sessionID string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -722,7 +552,6 @@ func (s *mpNATSSession) tookAll(messages []mpMessage) bool {
 	return true
 }
 
-// awaitAll waits until every message was delivered to its session at least once.
 func (s *mpNATSSession) awaitAll(t *testing.T, messages []mpMessage, within time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(within)
@@ -741,7 +570,6 @@ func (s *mpNATSSession) awaitAll(t *testing.T, messages []mpMessage, within time
 	}
 }
 
-// requireOnce fails the test unless every message was delivered exactly once.
 func (s *mpNATSSession) requireOnce(t *testing.T, messages []mpMessage) {
 	t.Helper()
 	if wrong := s.notOnce(messages); len(wrong) > 0 {
@@ -749,11 +577,6 @@ func (s *mpNATSSession) requireOnce(t *testing.T, messages []mpMessage) {
 	}
 }
 
-// requireAtMostTwice fails the test unless the session took m once, or twice for the reason why
-// names, and returns how often it took it. Every restart of a session's consumer sends again
-// every frame above its ack floor (bus.SessionConsumers.RestartAtFloor), so a frame whose
-// acknowledgement a term's end, a kill or a dropped link cut off comes a second time, under its
-// own event id, which the client's dedupe writes once. A third copy is a fault, and so is none.
 func (s *mpNATSSession) requireAtMostTwice(t *testing.T, m mpMessage, why string) int {
 	t.Helper()
 	took := s.counts()[m.event]
@@ -763,8 +586,6 @@ func (s *mpNATSSession) requireAtMostTwice(t *testing.T, m mpMessage, why string
 	return took
 }
 
-// requireKnown fails the test when a session was given an event id no message carried: a
-// repeat is only ever of a message, with its own event id.
 func (s *mpNATSSession) requireKnown(t *testing.T, messages []mpMessage) {
 	t.Helper()
 	if wrong := s.unknown(messages); len(wrong) > 0 {
@@ -772,8 +593,6 @@ func (s *mpNATSSession) requireKnown(t *testing.T, messages []mpMessage) {
 	}
 }
 
-// requireOrder fails the test unless each session took its messages, each at its first frame,
-// in the order they were published.
 func (s *mpNATSSession) requireOrder(t *testing.T, messages []mpMessage) {
 	t.Helper()
 	want := map[string][]mpMessage{}
@@ -811,8 +630,6 @@ func (s *mpNATSSession) requireOrder(t *testing.T, messages []mpMessage) {
 	}
 }
 
-// requireWithin fails the test unless every message's first frame came within bound of its
-// publish or of since, whichever is later.
 func (s *mpNATSSession) requireWithin(t *testing.T, messages []mpMessage, bound time.Duration, since time.Time) {
 	t.Helper()
 	var late []string
@@ -834,10 +651,6 @@ func (s *mpNATSSession) requireWithin(t *testing.T, messages []mpMessage, bound 
 	t.Logf("all %d messages reached their session within %s, the slowest after %s", len(messages), bound, slowest.Round(time.Millisecond))
 }
 
-// mpPublisher publishes messages to port sessions from a bus client of the test's own, straight to
-// NATS, as a session holding its own connection does: to a session's inbox, or on a topic one
-// session subscribes to (mpTarget). Its lock is held across each publish, so quiesce can put a
-// fault between two publishes.
 type mpPublisher struct {
 	t        *testing.T
 	client   *bus.Client
@@ -858,8 +671,6 @@ func mpConnectPublisher(t *testing.T, natsURL string) *mpPublisher {
 	return &mpPublisher{t: t, client: client, consumer: bus.ListenerDurable(mpMachine)}
 }
 
-// mpTarget is a topic a row publishes on and the one session that receives what is published there:
-// a session's own inbox (mpInbox), or a topic the session subscribed to.
 type mpTarget struct {
 	topic   string
 	session string
@@ -869,14 +680,10 @@ func mpInbox(sessionID string) mpTarget {
 	return mpTarget{topic: contracts.LegacyAgentSubject(sessionID), session: sessionID}
 }
 
-// publish publishes one message to sessionID's inbox and returns it once the stream stored it.
 func (p *mpPublisher) publish(sessionID string) (mpMessage, error) {
 	return p.publishOn(mpInbox(sessionID))
 }
 
-// publishOn publishes one message on target's topic and returns it once it was published: stored,
-// on a subject this test binary's build compiles into the stream, else sent over core NATS, as
-// bus.Client sends every topic.
 func (p *mpPublisher) publishOn(target mpTarget) (mpMessage, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -909,8 +716,6 @@ func (p *mpPublisher) mustPublish(t *testing.T, sessionID string) mpMessage {
 	return m
 }
 
-// every publishes one message every interval, to each of sessions' inboxes in turn, until the
-// returned func runs (or the test ends), which returns once the last publish has.
 func (p *mpPublisher) every(interval time.Duration, sessions ...string) (stop func()) {
 	targets := make([]mpTarget, len(sessions))
 	for index, sessionID := range sessions {
@@ -919,7 +724,6 @@ func (p *mpPublisher) every(interval time.Duration, sessions ...string) (stop fu
 	return p.everyOn(interval, targets...)
 }
 
-// everyOn is every over targets: one message every interval, on each target's topic in turn.
 func (p *mpPublisher) everyOn(interval time.Duration, targets ...mpTarget) (stop func()) {
 	done, stopped := make(chan struct{}), make(chan struct{})
 	go func() {
@@ -946,7 +750,6 @@ func (p *mpPublisher) everyOn(interval time.Duration, targets ...mpTarget) (stop
 	return stop
 }
 
-// since is every message published at or after from.
 func (p *mpPublisher) since(from time.Time) []mpMessage {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -963,17 +766,6 @@ func (p *mpPublisher) all() []mpMessage {
 	return p.since(time.Time{})
 }
 
-// quiesce runs fault between two publishes, once every message published so far has reached its
-// session, the machine's durable holds none unacknowledged, and the own consumer of every
-// session published to holds none either: a fault then cuts no delivery in flight, whose
-// outcome the row would otherwise have to allow for.
-//
-// The session consumers are waited for because a frame the session answered `done` is acked on
-// that consumer, and the reply and the ack ride the link a cut takes down: a cut landing in the
-// milliseconds between the answer and its ack leaves the ack unmade, so the relay's restart at
-// the consumer's ack floor sends that message again and the row sees it twice. Waiting for the
-// durable alone does not cover it, since the durable's own ack is made when the relay takes the
-// message, well before the session answers.
 func (p *mpPublisher) quiesce(t *testing.T, serving *mpNATSSession, fault func()) time.Time {
 	t.Helper()
 	p.mu.Lock()
@@ -999,8 +791,6 @@ func (p *mpPublisher) quiesce(t *testing.T, serving *mpNATSSession, fault func()
 	return at
 }
 
-// mpSessionsOf is each session the messages were published to, once and in the order they were
-// first published to.
 func mpSessionsOf(messages []mpMessage) []string {
 	var sessions []string
 	for _, m := range messages {
@@ -1011,7 +801,6 @@ func mpSessionsOf(messages []mpMessage) []string {
 	return sessions
 }
 
-// ackPending is how many messages the machine's durable has handed out and not had acknowledged.
 func (p *mpPublisher) ackPending() int {
 	info, err := p.client.JS().ConsumerInfo(bus.Stream, p.consumer)
 	if err != nil {
@@ -1020,10 +809,6 @@ func (p *mpPublisher) ackPending() int {
 	return info.NumAckPending
 }
 
-// sessionAckPending is how many messages sessionID's own consumer has had delivered and not
-// acknowledged: what the relay of that consumer holds, where ackPending above is the machine's
-// durable. A session on consumer delivery holds its stored messages in its own consumer, so a row
-// that waits for a pod to hold a message in hand waits here.
 func (p *mpPublisher) sessionAckPending(sessionID string) int {
 	name, ok := bus.SessionConsumerName(sessionID)
 	if !ok {
@@ -1036,8 +821,6 @@ func (p *mpPublisher) sessionAckPending(sessionID string) int {
 	return info.NumAckPending
 }
 
-// mpSessionsWatch polls a pod's GET /v1/sessions every mpPoll, recording whether each answer was
-// 200 and listed every session it wants.
 type mpSessionsWatch struct {
 	pod  *mpPod
 	want []string
@@ -1104,9 +887,6 @@ func (w *mpSessionsWatch) poll() {
 	w.mu.Unlock()
 }
 
-// requireServed fails the test unless the pod listed every wanted session within 10 s of the
-// take-over and in every poll from then on, each answer within the client's 10 s. It watches on
-// until a second past those 10 s, then stops the watch.
 func (w *mpSessionsWatch) requireServed(t *testing.T, takeover time.Time) {
 	t.Helper()
 	served := takeover.Add(10 * time.Second)
@@ -1143,7 +923,6 @@ func (w *mpSessionsWatch) requireServed(t *testing.T, takeover time.Time) {
 	t.Logf("GET /v1/sessions on %s: listed %v %s after the take-over, and in all %d polls from 10 s on", w.pod.instance, w.want, firstOK.Sub(takeover).Round(time.Millisecond), after)
 }
 
-// mpTail is the last n lines of text.
 func mpTail(text string, n int) string {
 	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
 	if len(lines) > n {
@@ -1152,36 +931,6 @@ func mpTail(text string, n int) string {
 	return strings.Join(lines, "\n")
 }
 
-// The row's delivery journal.
-//
-// Every row of this suite publishes tens to hundreds of messages and asserts that each one
-// reached its session. The two lines a listener logs for every delivery are stripped out of the
-// pods' own output (mpLinesWithout), since a hundred messages' worth of them would bury
-// everything else, so without the journal a failed row names the missing message and nothing
-// else, and a run that lost a message cannot be told from one that was merely late with it.
-//
-// The journal is what the harness saw of each message: the publish, every frame the serving
-// port answered for it, and - for a message the port did not take exactly once - the sequence
-// the stream holds it under, what the machine's durable has done with it, and the lines each pod
-// logged that name it, which is where an acknowledgement shows. A pod that logged
-// "listener agent delivered" sent the message and acked it; a message the durable counts
-// neither unacknowledged nor waiting, that no pod ever logged, never reached a pod at all.
-//
-// That last reading is what this exists for. A message the stream stored, that no pod of the
-// machine ever logged and that the durable holds nothing for, was pushed by nats-server into the
-// durable's deliver subject in the moment after its only subscriber's connection went: the
-// server counts such a push undone, and through v2.14.x it counted it below zero, so the message
-// left the pending list at its ack wait with no redelivery (the same behaviour receive.go's
-// hand-back keeps a subscriber for; v2.10.29 consumer.go didNotDeliver, decDeliveryCount and
-// hasMaxDeliveries). The listener requires nats-server v2.15.0 or later, whose decDeliveryCount
-// leaves a first delivery's count alone, so on the server these tests link such a message comes
-// back one ack wait later and this reading should find none (durable_backlog_cut_test.go).
-// The durable's own count of redeliveries rises by one for each message it loses that way.
-//
-// It is printed when the row fails, and only then: a row that passes prints none of it.
-
-// mpFrameTaken and the three beside it are what a session answered one frame, as the
-// journal records it (mpNATSSession.receive).
 const (
 	mpFrameTaken      = "done"
 	mpFrameHeld       = "held"
@@ -1189,26 +938,18 @@ const (
 	mpFrameUnexpected = "unexpected"
 )
 
-// mpJournalScanCap bounds the stream sequences a failing row reads back, so a row that published
-// more than any of this suite's do spends no longer in its cleanup.
 const mpJournalScanCap = 2000
 
-// mpJournalPodLines bounds how many messages the journal quotes the pods' own lines for, and how
-// many lines of one pod it quotes for each: a row that lost every message says so once rather
-// than in a thousand lines.
 const (
 	mpJournalPodLines    = 20
 	mpJournalPodMessages = 10
 )
 
-// mpPublication is one message the row published, with the topic it went on.
 type mpPublication struct {
 	message mpMessage
 	topic   string
 }
 
-// mpReceipt is one frame a session saw and what it answered (mpFrameTaken and the three
-// beside it). event is empty for a request no session expects, which carries no event id.
 type mpReceipt struct {
 	session string
 	event   string
@@ -1216,7 +957,6 @@ type mpReceipt struct {
 	answer  string
 }
 
-// mpJournal is one row's delivery journal (see above).
 type mpJournal struct {
 	started time.Time
 
@@ -1224,20 +964,11 @@ type mpJournal struct {
 	published []mpPublication
 	receipts  []mpReceipt
 	pods      []*mpPod
-	// natsURL is the row's NATS server as its own clients reach it, which the journal reads the
-	// stream and the durable through at the end (mpStreamReads). It is the publisher's
-	// (mpConnectPublisher), not a connection of its own, because a cleanup runs after the
-	// publisher's client was closed and before the server is stopped.
-	natsURL string
+	natsURL   string
 }
 
-// mpJournals is each row's journal, keyed on its *testing.T: the harness's pieces are made one at
-// a time by the row - its pods, its session stand-in, its publisher - and share no object but the
-// test itself. A row whose pods live in a t.Run keeps the subtest's journal, with the subtest.
 var mpJournals sync.Map
 
-// mpJournalOf is t's journal, made on the first call. Its dump is registered before every pod's
-// own output is, so it is printed after them: the last thing a failing row says.
 func mpJournalOf(t *testing.T) *mpJournal {
 	if held, ok := mpJournals.Load(t); ok {
 		return held.(*mpJournal)
@@ -1273,20 +1004,16 @@ func (j *mpJournal) pod(p *mpPod) {
 	j.pods = append(j.pods, p)
 }
 
-// readsFrom names the NATS server the journal reads the stream and the durable from.
 func (j *mpJournal) readsFrom(natsURL string) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.natsURL = natsURL
 }
 
-// into is how long after the row's first harness call at came.
 func (j *mpJournal) into(at time.Time) string {
 	return "+" + at.Sub(j.started).Round(time.Millisecond).String()
 }
 
-// dump prints the journal. The row's own failure says which message it is about; this says where
-// that message went.
 func (j *mpJournal) dump(t *testing.T) {
 	j.mu.Lock()
 	published := slices.Clone(j.published)
@@ -1354,7 +1081,6 @@ func (j *mpJournal) dump(t *testing.T) {
 	t.Log(report.String())
 }
 
-// answers is what a session answered for one message, in the order it answered.
 func (j *mpJournal) answers(receipts []mpReceipt) string {
 	if len(receipts) == 0 {
 		return "no session saw a frame for it"
@@ -1366,7 +1092,6 @@ func (j *mpJournal) answers(receipts []mpReceipt) string {
 	return strings.Join(answers, ", ")
 }
 
-// mpStoredAs says what the stream holds the event under.
 func mpStoredAs(stored map[string]uint64, event string) string {
 	if seq, ok := stored[event]; ok {
 		return fmt.Sprintf("stored at stream sequence %d", seq)
@@ -1377,9 +1102,6 @@ func mpStoredAs(stored map[string]uint64, event string) string {
 	return "no sequence of the stream holds it"
 }
 
-// mpLinesNaming is the lines of a pod's output that name event, at most mpJournalPodLines of
-// them. These are mostly the two lines a listener logs for every delivery, which the pod's own
-// output is stripped of (mpLinesWithout).
 func mpLinesNaming(output, event string) []string {
 	var named []string
 	for line := range strings.SplitSeq(output, "\n") {
@@ -1395,16 +1117,6 @@ func mpLinesNaming(output, event string) []string {
 	return named
 }
 
-// mpStreamReads is what the stream and the machine's durable hold at the end of a failing row:
-// the stream sequence of every event the stream still holds, by event id, and one line describing
-// the durable. A message no session ever took that the stream holds, that the durable
-// counts neither unacknowledged nor waiting, and that no pod ever logged, was dropped between the
-// two rather than delayed. It connects a client of its own, since a cleanup runs after the
-// publisher's was closed.
-//
-// A row whose own fault left the server down - one that stopped it and failed before it was back -
-// is answered by the dial below rather than by bus.Connect, whose ten attempts would hold the
-// cleanup of an already failing row for a minute.
 func mpStreamReads(natsURL string) (map[string]uint64, string) {
 	if natsURL == "" {
 		return nil, "not read: the row connected no publisher"

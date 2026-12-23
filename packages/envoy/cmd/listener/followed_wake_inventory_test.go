@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestNoPrivateStreamSubjectRaisesAFollowedWake tests a concrete subject under every private
-// pattern, with earlier wildcard registrations and a public subject as the positive control.
 func TestNoPrivateStreamSubjectRaisesAFollowedWake(t *testing.T) {
 	t.Parallel()
 	var subjects []string
@@ -29,8 +27,6 @@ func TestNoPrivateStreamSubjectRaisesAFollowedWake(t *testing.T) {
 	assertOnlyPublicTopicWakesFollowers(t, subjects)
 }
 
-// TestAnEdgeListenerRaisesNoFollowedWake checks both the durable's pre-decode decision and
-// delivery's edge guard when an owned row makes the message reach the fan-out anyway.
 func TestAnEdgeListenerRaisesNoFollowedWake(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
@@ -97,8 +93,6 @@ func TestADurableSkipsAPrivateSubjectFollowedByAStoppedRow(t *testing.T) {
 	}
 }
 
-// TestABurstOnOneSubjectPublishesOneFollowedWakeAnInterval counts core publishes separately
-// from stored reports, so JetStream deduplication cannot hide repeated publishes.
 func TestABurstOnOneSubjectPublishesOneFollowedWakeAnInterval(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
@@ -142,9 +136,6 @@ func TestABurstOnOneSubjectPublishesOneFollowedWakeAnInterval(t *testing.T) {
 	check(now, 2)
 }
 
-// TestAFollowedWakeTheStreamDidNotStoreSendsTheMessageBack runs the real durable against a
-// listener grant that refuses wake publishes, then either gives the grant back or keeps it
-// denied through the final delivery. An unparseable delivery count cannot request redelivery.
 func TestAFollowedWakeTheStreamDidNotStoreSendsTheMessageBack(t *testing.T) {
 	t.Parallel()
 	const warn = "listener followed-topic wake not stored"

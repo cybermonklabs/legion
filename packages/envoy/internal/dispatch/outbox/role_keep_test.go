@@ -27,11 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// keptCopies is every copy the stream holds on role's kept lane, in the order the drain walks
-// them: from the lane's first sequence on, one NextStoredMessage per copy, which is the read the
-// listener's handover makes (cmd/listener/role_keep.go, walkKeptRole). The drain reads the lane
-// by stream sequence and not by who wrote it, so a copy Dispatch's outbox kept is read here
-// exactly as one the listener kept.
 func keptCopies(t *testing.T, client *bus.Client, role string) []contracts.Envelope {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -53,19 +48,12 @@ func keptCopies(t *testing.T, client *bus.Client, role string) []contracts.Envel
 	}
 }
 
-// publisherOn is the rig's dependencies with publisher in the client's place, for a test that
-// answers the outbox's sends itself.
 func (r *roleRig) publisherOn(publisher Publisher) Deps {
 	deps := r.deps()
 	deps.Publisher = publisher
 	return deps
 }
 
-// takenKeeps is a publisher whose first kept publishes are the test's own and whose every other
-// send is the publisher's it wraps: the nth kept publish the outbox makes is handed to the nth
-// taker, to make or to leave unmade, and that taker answers the outbox in its place, which is how
-// one wrapper drives each of the ways a keep can go. A keep past the takers is made as the wrapped
-// publisher makes it. keeps counts the kept publishes the outbox has made.
 type takenKeeps struct {
 	Publisher
 	keeps  atomic.Int32
@@ -90,14 +78,9 @@ func (w takenKeepsWindow) PublishStoredAsync(subject string, item contracts.Enve
 	return w.publisher.takers[nth-1](publish)
 }
 
-// lostKeepAck is a publisher whose first kept publish is made and then answered as a lost
-// acknowledgement: the stream stores the copy and the outbox is told nothing came back, which is
-// what a connection lost between the publish and its acknowledgement leaves behind
-// (bus.ErrNotAcknowledged).
 func lostKeepAck(publisher Publisher) *takenKeeps {
 	return &takenKeeps{Publisher: publisher, takers: []func(func() <-chan error) <-chan error{
 		func(publish func() <-chan error) <-chan error {
-			// The publish is made and its answer dropped, as a lost connection drops it.
 			answer := publish()
 			go func() { <-answer }()
 			return answered(fmt.Errorf("the acknowledgement of the kept copy was lost: %w", bus.ErrNotAcknowledged))
@@ -105,8 +88,6 @@ func lostKeepAck(publisher Publisher) *takenKeeps {
 	}}
 }
 
-// failedKeep is a publisher whose first kept publish sends nothing and fails: the keep that failed
-// left the stream holding nothing of the copy.
 func failedKeep(publisher Publisher) *takenKeeps {
 	return &takenKeeps{Publisher: publisher, takers: []func(func() <-chan error) <-chan error{
 		func(func() <-chan error) <-chan error {
@@ -115,11 +96,6 @@ func failedKeep(publisher Publisher) *takenKeeps {
 	}}
 }
 
-// claimedUnderTheKeep is a publisher that runs the nth of claims before its nth kept publish, so
-// each claim lands inside the window that keep's own race leaves open: after the batch resolved
-// the role unheld and before the copy is on its lane (handOverKept). A batch whose keeps of one
-// role sit on one chain makes them in turn, each after the handover behind the one before it, so
-// a second claim named here is one that lands between two handovers.
 func claimedUnderTheKeep(publisher Publisher, claims ...func()) *takenKeeps {
 	takers := make([]func(func() <-chan error) <-chan error, 0, len(claims))
 	for _, claim := range claims {
@@ -131,16 +107,12 @@ func claimedUnderTheKeep(publisher Publisher, claims ...func()) *takenKeeps {
 	return &takenKeeps{Publisher: publisher, takers: takers}
 }
 
-// keptPublish is one stored publish a test publisher took, with the subject and the Nats-Msg-Id it
-// was made under.
 type keptPublish struct {
 	subject string
 	msgID   string
 	item    contracts.Envelope
 }
 
-// keepRecorder is a test publisher with no NATS that takes every publish and records the kept
-// publishes among them, so a test can hold what the outbox kept against what it should have.
 type keepRecorder struct {
 	publishOnly
 	mu   sync.Mutex
@@ -166,15 +138,8 @@ func (p *keepRecorder) keeps() []keptPublish {
 	return append([]keptPublish(nil), p.kept...)
 }
 
-// roleClaimStub is a role-claim store and session reader with one claim and no session at all,
-// for a test that resolves a role without a NATS server: holder is the session the claim names,
-// empty for a role no session claims. Every session read answers "no record", which this build
-// judges session.Gone, so a claim this store names is always a lapsed one whose claim stands:
-// no resolution releases one (dispatch://INFRA-392).
 type roleClaimStub struct {
-	holder string
-	// seenAgo dates a record on the clock that judges it, when Holder reads it.
-	// Zero means there is no session record.
+	holder  string
 	seenAgo time.Duration
 	windows roles.Windows
 }
@@ -185,7 +150,6 @@ func liveClaim(holder string) roleClaimStub {
 	return roleClaimStub{holder: holder, seenAgo: time.Millisecond, windows: roles.Windows{Now: roleRigNow}}
 }
 
-// unclaimedRoles is the store in which no role is claimed.
 var unclaimedRoles = roleClaimStub{}
 
 func (s roleClaimStub) RoleClaim(context.Context, string) (envoystore.RoleClaim, error) {
@@ -207,7 +171,6 @@ func (roleClaimStub) LastSeen(context.Context, string) int64 { return 0 }
 
 func (roleClaimStub) TTL() time.Duration { return 5 * time.Minute }
 
-// keptRoleEvent seeds an event of its own issue routed to role, for a test publisher with no NATS.
 func keptRoleEvent(t *testing.T, key, role string) (*store.Store, *events.Broker, model.Event) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -375,9 +338,6 @@ func TestARoleTokenNoClaimCanNameIsSkippedWithNothingKept(t *testing.T) {
 	publisher := &keepRecorder{}
 	deps := Deps{Store: database, Publisher: publisher, Broker: broker, RoleClaims: unclaimedRoles, Sessions: unclaimedRoles}
 	instance := holding(t, deps).instance
-	// The first batch has no role reader, so it reaches the issue's topic and leaves the role
-	// route pending; the batch under test is the one whose only route left is that role, as
-	// TestABatchWhoseOnlyRouteLeftIsAnUnclaimedRoleKeepsItForTheNextHolder reads its own.
 	if _, err := scanBatch(context.Background(), Deps{Store: database, Publisher: publisher, Broker: broker}, unfenced{}, instance); err != nil {
 		t.Fatalf("scan the first batch: %v", err)
 	}
@@ -432,12 +392,6 @@ func TestAKeptRoleRouteIsPublishedOnTheRolesKeptLaneUnderTheKeptMsgID(t *testing
 	}
 }
 
-// claimUnder makes holder role's holder, registered with entry, as a session plugin's
-// registration does, and reports what failed rather than failing the test: it is called on the
-// goroutine the outbox publishes its keep on, where a t.Fatalf would end that goroutine alone.
-// roleRig.claim is this call made from a test's own goroutine. An entry naming no machine is
-// registered through test-machine, the listener the claim is made through, as every
-// registration names the listener it came through.
 func (r *roleRig) claimUnder(role, holder string, entry session.SessionEntry) error {
 	if _, _, err := r.registry.SetRole(holder, "test-machine", role, false); err != nil {
 		return fmt.Errorf("claim %s for %s: %w", role, holder, err)
@@ -449,13 +403,6 @@ func (r *roleRig) claimUnder(role, holder string, entry session.SessionEntry) er
 	return nil
 }
 
-// handedNow is the forward a scan that has returned handed the holder, waited for until the test
-// binary's deadline (testwait.Receive). The forward's send returns on the stream's acknowledgement
-// (roleForward.forward, a request whose reply is the stream's PubAck), and the holder's own
-// subscription is handed the same message on its own connection, which can arrive just after
-// that acknowledgement on a busy machine. No listener runs in the tests that read it, so nothing
-// but the scan's own forward can reach the holder, and the wait proves no more than that the
-// scan sent it.
 func handedNow(t *testing.T, recv *receiver, what string) contracts.Envelope {
 	t.Helper()
 	return testwait.Receive(t, what+": the holder takes the forward the scan sent", recv.arrived)
@@ -504,9 +451,6 @@ func TestACopyKeptForARoleClaimedUnderTheKeepReachesThatHolderBeforeTheIssuesNex
 		t.Fatalf("the holder was handed event id %q under dedupe key %q, want the role forward of the kept %q",
 			handed.EventID, handed.DedupeKey, keptKey)
 	}
-	// The handover's copy carries the time of the keep, as the drain's own forward of a copy
-	// carries the stream's store time of it: every holder is reached through the stream, which keeps
-	// whichever of the two reached its agent subject first, which is this one here.
 	if handed.KeptAt == nil || *handed.KeptAt != fixtureTime.UnixMilli() {
 		t.Fatalf("the holder was handed kept_at %v, want %d", handed.KeptAt, fixtureTime.UnixMilli())
 	}
@@ -514,9 +458,6 @@ func TestACopyKeptForARoleClaimedUnderTheKeepReachesThatHolderBeforeTheIssuesNex
 		t.Fatalf("role %s's kept lane holds %d copies, want the one the outbox kept with no kept_at of its own: the lane stays the authority for a later holder, and the time is stamped on the forward", role, len(copies))
 	}
 
-	// The issue's next event, which resolves the holder live and is forwarded straight to its
-	// agent subject: it is seeded and sent after the kept copy was handed over, which is what
-	// the holder must receive in that order.
 	next := appendEvent(t, rig.database, rig.broker, model.Event{
 		IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.Message{ID: "3b2f1a8c-5d44-4e7a-9b61-2c8f0a6d1e52", IssueKey: new(key), Body: "the issue's next event"},
@@ -567,8 +508,6 @@ func TestACopyKeptForARoleClaimedUnderTheKeepWaitsBehindTheCopiesOnItsLane(t *te
 	recv := rig.receiver(t, holder)
 	earlier := rig.routedEvent(t, key, role, model.Actor{Kind: "user", ID: "alice"})
 
-	// The issue's earlier event is kept while the role is unheld and stays on the lane: no
-	// claim lands in this scan, so its keep hands nothing over and no drain walks the lane.
 	holding(t, rig.deps()).scan(context.Background(), unfenced{})
 
 	if publishedAt(t, rig.database, earlier.ID) == nil {
@@ -661,9 +600,6 @@ func TestTwoCopiesKeptForOneRoleClaimedUnderTheFirstKeepReachTheHolderInOrder(t 
 		t.Fatalf("the holder received %d forwards (%v) in the scan that kept both copies, want %s and then %s: the second copy is the one the batch's own handover record frees",
 			len(received), eventIDs(received), firstKey, secondKey)
 	}
-	// Both copies stay on the lane, each with no kept_at of its own: the cursor and the drain
-	// remain the authority for a holder that claims later, which is why the record of what this
-	// batch handed over is the batch's and not the lane's.
 	if copies := keptCopies(t, rig.client, role); len(copies) != 2 || copies[0].EventID != firstKey || copies[1].EventID != secondKey {
 		t.Fatalf("role %s's kept lane holds %v, want %s before %s, both left where the drain would read them",
 			role, eventIDs(copies), firstKey, secondKey)
@@ -750,7 +686,6 @@ func TestASecondCopyKeptForARoleIsNotHandedToAHolderTheFirstDidNotReach(t *testi
 	}
 }
 
-// eventIDs is the event id of each envelope, for a failure that reports what a holder received.
 func eventIDs(received []contracts.Envelope) []string {
 	ids := make([]string, 0, len(received))
 	for _, item := range received {
@@ -759,9 +694,6 @@ func eventIDs(received []contracts.Envelope) []string {
 	return ids
 }
 
-// storedMsgIDs is the Nats-Msg-Id of every copy the stream holds on subject, in stream order. A
-// forward's id is what collapses the copies of one message sent to one subject into the one the
-// holder is delivered (bus.ForwardMsgID), so it says which message a stored copy is a forward of.
 func storedMsgIDs(t *testing.T, conn *natsgo.Conn, subject string) []string {
 	t.Helper()
 	var ids []string

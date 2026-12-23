@@ -15,28 +15,10 @@ import (
 )
 
 const (
-	// backlogCutMessages is the backlog the durable pushes at the subscriber that vanishes. It is
-	// more than consumerMaxAckPending, so the push stops at the ack-pending ceiling and the rest
-	// of the backlog waits for the next subscriber's acks: every message must reach a subscriber
-	// either way.
 	backlogCutMessages = 300
-	// backlogCutPayload makes the push long enough for the cut to land inside it: the server has
-	// consumerMaxAckPending of these to write before it stops for want of acks, and the cut costs
-	// a round trip. The row checks that it did land inside the push.
-	backlogCutPayload = 256 * 1024
-	// backlogCutIdle is how long the row waits with no message arriving before it reads the rest
-	// as lost. The server pushes what the vanished subscriber never acked one ack wait
-	// (consumerAckWait) after that push and the rest as the next subscriber acks, and that
-	// subscriber acks at once, so a gap this long with messages outstanding is the server holding
-	// nothing for them.
-	backlogCutIdle = 30 * time.Second
-	// backlogCutWait caps the whole wait, for a machine on which every part of this is slow: the
-	// row ends as soon as the backlog is in, so it costs this only when something is wrong.
-	backlogCutWait = 3 * time.Minute
-	// backlogCutAttempts is how many times the row aims the cut before it fails for having landed
-	// it inside the push on none of them. The push is over in well under a second, and a loaded
-	// machine now and then lets the server push the whole ack-pending ceiling before the cut's
-	// round trip lands: one run in twelve did.
+	backlogCutPayload  = 256 * 1024
+	backlogCutIdle     = 30 * time.Second
+	backlogCutWait     = 3 * time.Minute
 	backlogCutAttempts = 3
 )
 
@@ -88,7 +70,6 @@ func TestEveryBackloggedMessagePushedAtAVanishingSubscriberComesBackExactlyOnce(
 			t.Fatalf("the row did not land the cut inside the push in %d attempts: %s; the row needs the server pushing as its only subscriber goes",
 				backlogCutAttempts, strings.Join(misses, "; "))
 		}
-		// The next attempt starts from an empty stream, with a durable of its own.
 		if err := client.JS().DeleteConsumer(bus.Stream, cut.consumer); err != nil {
 			t.Fatalf("delete attempt %d's durable: %v", attempt, err)
 		}
@@ -97,9 +78,6 @@ func TestEveryBackloggedMessagePushedAtAVanishingSubscriberComesBackExactlyOnce(
 		}
 	}
 	consumer, pushing := cut.consumer, cut.pushing
-	// The next subscriber comes only once the server has read the cut, so every message it gets is
-	// one the server pushes with the deliver subject bound again, never one of the push it was
-	// making as the subscriber went.
 	waitFor(t, "the durable to lose its only subscriber", func() bool {
 		info, err := client.JS().ConsumerInfo(bus.Stream, consumer)
 		return err == nil && !info.PushBound
@@ -135,8 +113,6 @@ func TestEveryBackloggedMessagePushedAtAVanishingSubscriberComesBackExactlyOnce(
 	if err := next.Flush(); err != nil {
 		t.Fatalf("flush the next subscriber's subscription: %v", err)
 	}
-	// The backlog is in, or nothing has arrived for backlogCutIdle, or the cap is spent: a run on
-	// a loaded machine takes its time and still ends as soon as the last message lands.
 	waited := time.Now()
 	for deadline := waited.Add(backlogCutWait); ; {
 		select {
@@ -172,18 +148,11 @@ func TestEveryBackloggedMessagePushedAtAVanishingSubscriberComesBackExactlyOnce(
 	}
 }
 
-// backlogCut is one aim of the row's cut (aimBacklogCut): the attempt's durable, its deliver
-// subject, and how many messages the durable had pushed when the cut landed.
 type backlogCut struct {
 	consumer, deliver string
 	pushing           int
 }
 
-// aimBacklogCut aims the row's cut once, as attempt: a durable of the attempt's own under the
-// listener's consumer policy, over a backlog of backlogCutMessages, whose only subscriber's
-// connection goes as soon as the durable has pushed a message. It returns the cut and, when the
-// durable had pushed its whole ack-pending ceiling by the time the cut landed, why the attempt
-// missed; "" when the cut landed inside the push.
 func aimBacklogCut(t *testing.T, client *bus.Client, uri string, attempt int) (backlogCut, string) {
 	t.Helper()
 	consumer := bus.ListenerDurable("box-backlog-cut-" + strconv.Itoa(attempt))
@@ -193,9 +162,6 @@ func aimBacklogCut(t *testing.T, client *bus.Client, uri string, attempt int) (b
 		t.Fatalf("create attempt %d's durable: %v", attempt, err)
 	}
 
-	// The durable is created before the backlog and has no subscriber, so the server pushes
-	// nothing until one subscribes (an inactive push consumer gathers no messages): the whole
-	// backlog is queued when the push starts.
 	filler := strings.Repeat("x", backlogCutPayload)
 	for id := range backlogCutMessages {
 		if _, err := client.JS().Publish(receiveTestSubject, []byte(strconv.Itoa(id)+" "+filler)); err != nil {
@@ -203,8 +169,6 @@ func aimBacklogCut(t *testing.T, client *bus.Client, uri string, attempt int) (b
 		}
 	}
 
-	// The only subscriber: it acks nothing, so the push stops at the ack-pending ceiling, and it
-	// reads, so the server is not the one to end the connection.
 	vanishing := testnats.Connect(t, uri)
 	t.Cleanup(vanishing.Close)
 	if _, err := vanishing.Subscribe(config.DeliverSubject, func(*natsgo.Msg) {}); err != nil {
@@ -214,8 +178,6 @@ func aimBacklogCut(t *testing.T, client *bus.Client, uri string, attempt int) (b
 		t.Fatalf("flush attempt %d's vanishing subscriber's subscription: %v", attempt, err)
 	}
 	pushing := backlogCutPushing(t, client, consumer)
-	// The cut: the connection goes while the server is still pushing the backlog at it, so what
-	// the server pushes next reaches a deliver subject nothing holds.
 	vanishing.Close()
 	cut := backlogCut{consumer: consumer, deliver: config.DeliverSubject, pushing: pushing}
 	if pushing >= consumerMaxAckPending {
@@ -224,9 +186,6 @@ func aimBacklogCut(t *testing.T, client *bus.Client, uri string, attempt int) (b
 	return cut, ""
 }
 
-// backlogCutPushing reads the durable until it has pushed a message and reports how many it has
-// outstanding then, which is how far the push had got when the caller cut the connection. It
-// reads as fast as the server answers, since the whole push is over in well under a second.
 func backlogCutPushing(t *testing.T, client *bus.Client, consumer string) int {
 	t.Helper()
 	for deadline := time.Now().Add(30 * time.Second); ; {
@@ -241,8 +200,6 @@ func backlogCutPushing(t *testing.T, client *bus.Client, consumer string) int {
 	}
 }
 
-// backlogCutIDs is the first ten ids of list, so a failure naming hundreds of missing messages
-// stays one line, with the count beside it.
 func backlogCutIDs(list []int) []int {
 	if len(list) > 10 {
 		return list[:10]

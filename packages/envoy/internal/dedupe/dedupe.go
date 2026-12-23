@@ -17,11 +17,6 @@ const (
 	AttemptedAge = 5 * time.Minute
 )
 
-// attemptHolds is the hold rule both ledgers settle an unresolved attempt by: an attempt the
-// delivery kept (Keep) holds its pair for AttemptedAge, and one nothing has settled for
-// takeoverAfter, the age past which another delivery takes it over (KVConfig.TakeoverAfter).
-// age is how long ago the attempt was written. The bound is exclusive in both ledgers: an attempt
-// exactly as old as its limit no longer holds, and the delivery that finds it proceeds.
 func attemptHolds(age time.Duration, kept bool, takeoverAfter time.Duration) bool {
 	limit := takeoverAfter
 	if kept {
@@ -30,10 +25,6 @@ func attemptHolds(age time.Duration, kept bool, takeoverAfter time.Duration) boo
 	return age < limit
 }
 
-// deliveredStops is the rule both ledgers judge a delivered record by: it stops a further
-// delivery of its pair until it is DeliveredAge old. age is how long ago the delivery was
-// recorded. The bound is exclusive, as attemptHolds' is: a record exactly that old stops nothing,
-// and the delivery that finds it proceeds.
 func deliveredStops(age time.Duration) bool {
 	return age < DeliveredAge
 }
@@ -84,8 +75,6 @@ func (v Verdict) String() string {
 // Keep of it touch nothing, which is how a lane that delivers without the ledger settles its pairs.
 type Attempt struct {
 	Verdict Verdict
-	// RetryIn is, for Deferred, how long until the other process's attempt is old enough to
-	// take over.
 	RetryIn time.Duration
 
 	pair     Key
@@ -97,19 +86,9 @@ type Attempt struct {
 // message to a session or record a copy it read itself. KV and Memory are its two implementations,
 // and Joining moves from the one to the other.
 type Ledger interface {
-	// Attempt claims (dedupeKey, sessionID) for a delivery by this process, or says why not.
-	// An error means the ledger could not be read or written.
 	Attempt(dedupeKey, sessionID string) (Attempt, error)
-	// Record marks the pair of a Proceed attempt delivered.
 	Record(attempt Attempt) error
-	// Clear gives up a Proceed attempt that failed in a way worth retrying, so a retry of the
-	// message, by this process or another, delivers the pair again. An attempt another process
-	// has since taken over or recorded is left as it is. A clear the ledger cannot write still
-	// gives the attempt up in this process: its next Attempt for the pair proceeds.
 	Clear(attempt Attempt) error
-	// Keep settles a Proceed attempt whose record is to stand: a delivery whose outcome this
-	// process does not know, or a pair the delivery disposed of for good. Attempt answers InFlight
-	// for the pair until the attempt is AttemptedAge old.
 	Keep(attempt Attempt)
 }
 

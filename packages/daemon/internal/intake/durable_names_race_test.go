@@ -15,12 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// The daemon's race regressions that need no hold point: each leaves the daemon's database and the
-// stream as a race or a kill leaves them, boots the daemon, and checks what the next boot does. On
-// main's code each fails (durable_names_mode_test.go says how that run is made): main creates a
-// missing consumer at the next message, or at the stored time, under the fixed name.
-
-// openIntake boots the daemon's intake once and fails t when it refuses.
 func openIntake(t *testing.T, js jetstream.JetStream, pool *pgxpool.Pool, spec ConsumerSpec) *Consumers {
 	t.Helper()
 	consumers, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec)
@@ -30,15 +24,6 @@ func openIntake(t *testing.T, js jetstream.JetStream, pool *pgxpool.Pool, spec C
 	return consumers
 }
 
-// Family 2, a native first create interrupted, a compatibility row: the first boot of a project
-// reserved its wake consumer's create and was killed before the create reached the server. The
-// next boot retires the candidate and creates the durable natively again, DeliverNew, at its own
-// moment: the messages published between the lost reservation and that create are not delivered,
-// which is what today's daemon does when it is killed before its first create and creates a moment
-// later. A first create keeps today's native policy because the daemon reads no stream and a
-// durable whose name never existed must not be handed the events since the cutover; a candidate
-// that landed before the kill is recovered from its own delivered sequence instead
-// (TestABootSettlesTheCreateAnotherDaemonLeftOpen).
 func TestAFirstCreateLostBeforeItReachesTheServerIsCreatedNativelyAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -63,10 +48,6 @@ func TestAFirstCreateLostBeforeItReachesTheServerIsCreatedNativelyAgain(t *testi
 	}
 }
 
-// Family 4, a floor of 0: the wake consumer delivered nothing, its floor 0 recorded at the second
-// boot, and was then deleted outside the daemon with a message pending. The next boot creates it
-// again at that floor + 1, and the pending message arrives. On main the next boot creates the
-// fixed name at the next message, as a first create does, and the message is never delivered.
 func TestAMissingCurrentStartsAtItsOwnFloorOfZero(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -87,10 +68,6 @@ func TestAMissingCurrentStartsAtItsOwnFloorOfZero(t *testing.T) {
 	}
 }
 
-// Family 4, no safe start: a record that selects a consumer the server does not hold, and proves
-// no start for it (no saved start, no last floor of it), stops the boot with the ERROR line, and no
-// consumer of that logical name is created: never at the next message, never by time. On main the
-// boot creates the missing consumer at the next message.
 func TestAMissingCurrentWithNoSafeStartIsRefused(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -119,11 +96,6 @@ func TestAMissingCurrentWithNoSafeStartIsRefused(t *testing.T) {
 	oneErrorLine(t, logs, wake, consumernames.OperationMissingCurrent)
 }
 
-// Family 6, a checkpoint with no selection record: the daemon applied facts on its Dispatch
-// consumer (consumer_positions keeps the logical name's position), and its selection record is
-// not there. The boot stops with the ERROR line before it creates anything, and writes no record:
-// a lost record is never taken for a new project. On main the boot creates the consumer at the
-// stored time.
 func TestACheckpointWithNoSelectionRecordIsRefused(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

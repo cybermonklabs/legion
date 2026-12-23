@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// settledMessage is a durable message whose ack or NAK the test reads back: its reply subject is
-// an inbox the test subscribes, as a JetStream message's is the consumer's ack subject, and
-// nats.go settles a message through its reply subject and its subscription's connection alone.
 func settledMessage(t *testing.T, conn *natsgo.Conn, data []byte) (*natsgo.Msg, func(t *testing.T) string) {
 	t.Helper()
 	inbox := natsgo.NewInbox()
@@ -31,9 +28,6 @@ func settledMessage(t *testing.T, conn *natsgo.Conn, data []byte) (*natsgo.Msg, 
 		t.Fatalf("subscribe the settlement inbox: %v", err)
 	}
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	// The durable's handler reads the subject before it decodes the message (durableNeedsDelivery),
-	// so a message handed to it by hand carries the subject a publisher would have stored it on:
-	// its envelope's topic.
 	var stored struct {
 		Topic string `json:"topic"`
 	}
@@ -50,7 +44,6 @@ func settledMessage(t *testing.T, conn *natsgo.Conn, data []byte) (*natsgo.Msg, 
 	}
 }
 
-// nakDelay reads the delay of a NAK nats.go sent as `-NAK {"delay": <ns>}`.
 func nakDelay(t *testing.T, settlement string) time.Duration {
 	t.Helper()
 	body, ok := strings.CutPrefix(settlement, "-NAK ")
@@ -88,7 +81,6 @@ func TestAPodTakingOverDoesNotForwardARoleMessageTheOldPodDelivered(t *testing.T
 	forwardOn := func(cfg listenerDeliveryHandlerConfig, forwards *int) listenerDeliveryHandlerConfig {
 		cfg.forwardRole = inlineForward(func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) error {
 			*forwards++
-			// Each forward is sent as startRoleForward sends it: StartRequestStoredTo, then Wait.
 			forward, err := harness.client.StartRequestStoredTo(subject, item, msgID, timeout, bus.Keep{})
 			if err != nil {
 				return err
@@ -150,7 +142,6 @@ func TestADurableMessageAnotherPodIsAttemptingIsRetriedOnceItCanBeTakenOver(t *t
 	noException(t, probe)
 }
 
-// unavailableLedger is a delivery ledger whose bucket does not answer.
 type unavailableLedger struct{}
 
 var errLedgerDown = errors.New("nats: timeout")
@@ -223,8 +214,6 @@ func TestAFanoutRefusalIsReportedAtTheStreamsLastDeliveryWhateverTheLedgerAnswer
 		item      contracts.Envelope
 		probe     <-chan *natsgo.Msg
 	}
-	// newRig registers the refused recipient and returns a message for it, with the harness's
-	// delivery ledger, or an unreadable one where unreadable says so.
 	newRig := func(t *testing.T, unreadable bool) *rig {
 		t.Helper()
 		harness := newListenerDeliveryHarness(t)
@@ -234,8 +223,6 @@ func TestAFanoutRefusalIsReportedAtTheStreamsLastDeliveryWhateverTheLedgerAnswer
 		}
 		topic := "notifications.github.acme.fanout-last-" + id.New() + ".mention"
 		harness.registerFanoutTarget(t, r.sessionID, topic, nil)
-		// The refusal and its ledger ask are made only for a recipient whose entry the fan-out
-		// read, so the message goes to the handler once that read answers.
 		testwait.Eventually(t, "the seeded entry of "+r.sessionID+" to be readable", func() bool {
 			_, err := harness.sessions.Get(r.sessionID)
 			return err == nil
@@ -245,8 +232,6 @@ func TestAFanoutRefusalIsReportedAtTheStreamsLastDeliveryWhateverTheLedgerAnswer
 		r.probe = subscribeExceptionFrames(t, harness.client, bus.ExceptionTopicPrefix+">")
 		return r
 	}
-	// deliver hands the message to the durable lane's handler as its delivered'th delivery and
-	// returns how the handler settled it.
 	deliver := func(t *testing.T, r *rig, delivered uint64) string {
 		t.Helper()
 		msg, settlement := settledMessage(t, r.harness.client.Conn, marshalListenerEnvelope(t, r.item))
@@ -293,9 +278,6 @@ func TestAFanoutRefusalIsReportedAtTheStreamsLastDeliveryWhateverTheLedgerAnswer
 		}
 	})
 
-	// The delivery before the last has a later one to report the refusal: it sends the message
-	// back, until the other pod's attempt can be taken over or after durableRetryDelay, and
-	// publishes nothing.
 	t.Run("control: another pod's attempt at an earlier delivery is deferred to", func(t *testing.T) {
 		t.Parallel()
 		r := newRig(t, false)
@@ -331,8 +313,6 @@ func TestAnUnavailableLedgerLetsTheRoleLaneForwardToTheHolder(t *testing.T) {
 	probe := exceptionProbe(t, harness.client)
 	cfg := harness.config
 	cfg.ledger = unavailableLedger{}
-	// The forwarder keeps the configuration it was built from, so the copy is wired again to
-	// report its forward through the unavailable ledger.
 	cfg = wireTestRoleForwarder(t, cfg)
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "ledger-unavailable-"+id.New())
 	item.Payload = `{"type":"worker-queued"}`
@@ -379,17 +359,12 @@ func TestARoleMessageAnotherPodIsAttemptingIsSkippedOnTheRoleLane(t *testing.T) 
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "ledger-deferred-"+id.New())
 	item.Payload = `{"type":"worker-queued"}`
 
-	// The role lane asks the ledger about the message's own dedupe key for the role's holder
-	// (roleTopicDelivery), so that is the pair pod A attempts.
 	podA := testDeliveryLedger(t, harness.client.Conn, "test-machine", "boot-pod-a")
 	if attempt, err := podA.Attempt(item.DedupeKey, holder); err != nil || attempt.Verdict != dedupe.Proceed {
 		t.Fatalf("pod A's attempt = %v, %v; want it to proceed", attempt.Verdict, err)
 	}
 
 	coreNATSDeliveryHandler(harness.config)(&natsgo.Msg{Subject: item.Topic, Data: marshalListenerEnvelope(t, item)})
-	// A forward is handed to the forwarder before the handler returns (roleForwarder.enqueue), and
-	// settled returns once the stream has answered every forward handed to it, so any forward this
-	// lane made is stored by now.
 	harness.config.roleForwards.settled(t)
 	subject := contracts.LegacyAgentSubject(holder)
 	stored, err := harness.client.JS().GetLastMsg(bus.Stream, subject)
@@ -412,8 +387,6 @@ func TestARoleMessageAnotherPodIsAttemptingIsSkippedOnTheRoleLane(t *testing.T) 
 	noException(t, probe)
 }
 
-// failingOnceLedger fails its first Attempt, as a call made while the ledger's connection was
-// reconnecting does, and answers from Ledger after that.
 type failingOnceLedger struct {
 	dedupe.Ledger
 	failed atomic.Bool

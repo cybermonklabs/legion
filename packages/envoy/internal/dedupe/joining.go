@@ -72,9 +72,6 @@ func (j *Joining) Keep(attempt Attempt) {
 	j.of(attempt).Keep(attempt)
 }
 
-// of is the ledger that made attempt: the KV ledger for an attempt that carries a key, which only
-// that ledger gives one, and the Memory for any other, the zero Attempt included, which settles
-// nothing there.
 func (j *Joining) of(attempt Attempt) Ledger {
 	if attempt.key != "" {
 		if kv := j.kv.Load(); kv != nil {

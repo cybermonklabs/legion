@@ -36,20 +36,10 @@ func TestAListenerWhoseAccountIsAtItsStreamLimitWaitsForASlotForTheListenerState
 	listener.waitHealthy(t)
 }
 
-// leaseStartChildEnv has a row below run its open of the delivery lease as a child process of the
-// test binary, so the start's exit ends the child alone; its value is the row's NATS URL.
 const leaseStartChildEnv = "LISTENER_LEASE_START_CHILD_URL"
 
-// leaseStartChildSeedEnv is the nkey seed a row's child dials with. The child cannot be handed
-// NATS_NKEY_SEED itself: testnats clears it as every test binary starts, so the child sets it from
-// this one (leaseStartChild).
 const leaseStartChildSeedEnv = "LISTENER_LEASE_START_CHILD_SEED"
 
-// leaseStartChild runs the open of the delivery lease (openDeliveryLease) as main's start runs it,
-// on the URL leaseStartChildEnv holds, as the nkey user whose seed leaseStartChildSeedEnv holds, if
-// any, with a start that waits out a refusal of the credential for wait, logging to stderr, and
-// prints "lease opened" once it returns. It reports whether this process is such a child, which
-// then has nothing more to do.
 func leaseStartChild(t *testing.T, wait time.Duration) bool {
 	t.Helper()
 	uri := os.Getenv(leaseStartChildEnv)
@@ -57,7 +47,6 @@ func leaseStartChild(t *testing.T, wait time.Duration) bool {
 		return false
 	}
 	if seed := os.Getenv(leaseStartChildSeedEnv); seed != "" {
-		// The child runs this one row, so no other test reads the environment it sets.
 		if err := os.Setenv(bus.NkeySeedEnvVar, seed); err != nil {
 			t.Fatalf("set the child's nkey seed: %v", err)
 		}
@@ -69,8 +58,6 @@ func leaseStartChild(t *testing.T, wait time.Duration) bool {
 	return true
 }
 
-// leaseStartChildRun is a child of startLeaseStartChild's: what it has printed and logged so far,
-// when it began, and its exit once it has ended.
 type leaseStartChildRun struct {
 	child  *exec.Cmd
 	output *lockedBuffer
@@ -78,8 +65,6 @@ type leaseStartChildRun struct {
 	exited chan error
 }
 
-// startLeaseStartChild runs t's row again as a child process with leaseStartChildEnv set to uri and
-// env beside it, and returns it running. A child still running when the row ends is killed.
 func startLeaseStartChild(t *testing.T, uri string, env ...string) *leaseStartChildRun {
 	t.Helper()
 	child := exec.Command(os.Args[0], "-test.run", "^"+t.Name()+"$", "-test.count=1", "-test.v")
@@ -95,8 +80,6 @@ func startLeaseStartChild(t *testing.T, uri string, env ...string) *leaseStartCh
 	return run
 }
 
-// await waits up to within for output, what the child has printed and logged so far, to satisfy
-// cond, and fails t naming what with that output when it does not, or when the child exits first.
 func (r *leaseStartChildRun) await(t *testing.T, within time.Duration, what string, cond func(output string) bool) {
 	t.Helper()
 	deadline := time.Now().Add(within)
@@ -114,8 +97,6 @@ func (r *leaseStartChildRun) await(t *testing.T, within time.Duration, what stri
 	}
 }
 
-// wait answers what the child printed and logged, how long it ran and how it exited. A child still
-// running at within is killed, and answered as such.
 func (r *leaseStartChildRun) wait(within time.Duration) (string, time.Duration, error) {
 	select {
 	case err := <-r.exited:
@@ -127,9 +108,6 @@ func (r *leaseStartChildRun) wait(within time.Duration) (string, time.Duration, 
 	}
 }
 
-// runLeaseStartChild runs t's row again as a child process with leaseStartChildEnv set to uri and
-// env beside it, and answers what it printed and logged, how long it ran and how it exited. A child
-// still running at within is killed, and answered as such.
 func runLeaseStartChild(t *testing.T, uri string, within time.Duration, env ...string) (string, time.Duration, error) {
 	t.Helper()
 	return startLeaseStartChild(t, uri, env...).wait(within)
@@ -189,8 +167,6 @@ func TestAListenerStateBucketConnectionWhoseCredentialIsRefusedWaitsItOutThenEnd
 	}
 }
 
-// leaseAccountConfig is the configuration of a server whose LISTENER account admits the nkey users
-// whose public keys users names and may hold one stream (JetStream's max_streams).
 func leaseAccountConfig(users ...string) string {
 	entries := make([]string, len(users))
 	for i, user := range users {

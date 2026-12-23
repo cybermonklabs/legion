@@ -89,10 +89,8 @@ func TestARoleClaimViewThatSpansAReconnectToAnotherServerHoldsOnlyThatServersCla
 	requireRoleViewHolders(t, holders, b.holders, "B's")
 }
 
-// roleViewEntries is how many writes each server's role claim bucket holds.
 const roleViewEntries = 2000
 
-// rewatchRuns records what each run of the reconnect hook's Rewatch returned.
 type rewatchRuns struct {
 	mu   sync.Mutex
 	runs int
@@ -120,8 +118,6 @@ func (r *rewatchRuns) failures() []error {
 	return slices.Clone(r.errs)
 }
 
-// viewHolders is the role claim view the listener reads (RolesBySession) as each role's holder, or
-// the view's refusal.
 func viewHolders(reg *Registry) (map[string]string, error) {
 	held, err := reg.RolesBySession()
 	if err != nil {
@@ -136,8 +132,6 @@ func viewHolders(reg *Registry) (map[string]string, error) {
 	return holders, nil
 }
 
-// requireRoleViewHolders fails the test unless got is want, role for role and holder for holder;
-// whose names want in the failure.
 func requireRoleViewHolders(t *testing.T, got, want map[string]string, whose string) {
 	t.Helper()
 	if maps.Equal(got, want) {
@@ -163,16 +157,12 @@ func requireRoleViewHolders(t *testing.T, got, want map[string]string, whose str
 	t.Fatalf("the role claim view holds %d claims, not %s %d:\n%s", len(got), whose, len(want), strings.Join(wrong, "\n"))
 }
 
-// roleViewEntry is one write a test makes to the role claim bucket: a claim of key by holder
-// (ses_<key> when holder is empty), or a delete marker of key.
 type roleViewEntry struct {
 	key    string
 	holder string
 	marker bool
 }
 
-// roleViewBucket is n writes to the role claim bucket, of keys role-00001 on, a claim and a delete
-// marker by turns, so a read streams past markers among the claims as it does in the deployment.
 func roleViewBucket(n int) []roleViewEntry {
 	entries := make([]roleViewEntry, n)
 	for i := range entries {
@@ -181,16 +171,11 @@ func roleViewBucket(n int) []roleViewEntry {
 	return entries
 }
 
-// roleViewServer is a NATS server whose role claim bucket the row reads: its address for a
-// forwarder, and the holder of each claim its bucket holds, which is what a view of it must hold.
 type roleViewServer struct {
 	address string
 	holders map[string]string
 }
 
-// startRoleViewServer starts a NATS server with the interest and role claim buckets and writes
-// entries to the role claim bucket in order. The writes are asynchronous publishes to the keys'
-// subjects, a delete marker one with the KV-Operation header nats.go's Delete sends.
 func startRoleViewServer(t *testing.T, entries []roleViewEntry) roleViewServer {
 	t.Helper()
 	_, uri := testnats.Start(t)
@@ -238,11 +223,6 @@ func startRoleViewServer(t *testing.T, entries []roleViewEntry) roleViewServer {
 	return roleViewServer{address: server.Host, holders: holders}
 }
 
-// twoRoleViewServers starts servers A and B, A first, with the same role claim bucket but for three
-// claims: a-only, which only A holds, written among the first thousand entries; b-only, which only
-// B holds, at the same place in B's bucket; and role-00001, which A claims once more at the end of
-// its bucket, naming another session. So B holds two claims A lacks, and its claim of role-00001
-// is at revision 1, below A's: a view that kept A's revision fence across the switch would drop it.
 func twoRoleViewServers(t *testing.T) (a, b roleViewServer) {
 	t.Helper()
 	entries := roleViewBucket(roleViewEntries)
@@ -263,22 +243,15 @@ func twoRoleViewServers(t *testing.T) (a, b roleViewServer) {
 	return a, b
 }
 
-// roleViewForwarder is the TCP forwarder the row puts between its client and a NATS server. It
-// relays each connection it accepts to the server it points at; switchTo points it at another
-// server and drops every connection it relays, so the client's reconnect reaches the other server.
 type roleViewForwarder struct {
 	listener net.Listener
 
-	mu     sync.Mutex
-	target string
-	// generation moves on at each switch and at the end, so a connection accepted before one is
-	// closed rather than joined to the server it was dialing.
+	mu         sync.Mutex
+	target     string
 	generation int
 	relayed    map[net.Conn]struct{}
 }
 
-// startRoleViewForwarder starts a forwarder to target, a server's host and port, on a loopback
-// address of its own (testport.ListenLoopback), until the test ends.
 func startRoleViewForwarder(t *testing.T, target string) *roleViewForwarder {
 	t.Helper()
 	listener, err := testport.ListenLoopback()
@@ -291,11 +264,8 @@ func startRoleViewForwarder(t *testing.T, target string) *roleViewForwarder {
 	return f
 }
 
-// url is the NATS URL of the forwarder's address.
 func (f *roleViewForwarder) url() string { return "nats://" + f.listener.Addr().String() }
 
-// switchTo points the forwarder at target and drops every connection, so the client's reconnect
-// reaches target.
 func (f *roleViewForwarder) switchTo(target string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -303,7 +273,6 @@ func (f *roleViewForwarder) switchTo(target string) {
 	f.dropLocked()
 }
 
-// end stops listening and drops every connection, as the test ends.
 func (f *roleViewForwarder) end() {
 	_ = f.listener.Close()
 	f.mu.Lock()
@@ -311,7 +280,6 @@ func (f *roleViewForwarder) end() {
 	f.dropLocked()
 }
 
-// dropLocked closes every relayed connection and moves the generation on. f.mu is held.
 func (f *roleViewForwarder) dropLocked() {
 	f.generation++
 	for conn := range f.relayed {
@@ -320,7 +288,6 @@ func (f *roleViewForwarder) dropLocked() {
 	}
 }
 
-// serve joins each connection the forwarder accepts to the server it points at.
 func (f *roleViewForwarder) serve() {
 	for {
 		client, err := f.listener.Accept()
@@ -334,8 +301,6 @@ func (f *roleViewForwarder) serve() {
 	}
 }
 
-// join dials target for client and relays the two into each other, unless the forwarder has been
-// switched or ended since client was accepted.
 func (f *roleViewForwarder) join(client net.Conn, target string, generation int) {
 	server, err := net.DialTimeout("tcp", target, 5*time.Second)
 	if err != nil {
@@ -356,7 +321,6 @@ func (f *roleViewForwarder) join(client net.Conn, target string, generation int)
 	go f.relay(client, server)
 }
 
-// relay copies src to dst until either ends, then closes both, which ends the other direction too.
 func (f *roleViewForwarder) relay(dst, src net.Conn) {
 	_, _ = io.Copy(dst, src)
 	_ = dst.Close()

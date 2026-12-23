@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// own disconnect callback, so this is scheduling alone. The bound it stands for is cmd/listener's
-// delivery lease: its holder releases the machine's record once the receive signal has been down
-// for 3 s (leaseReceiveLost), and a flag that reads up for as long as a hook runs pushes that
-// release out by as long again.
 const connectedClearedWithin = time.Second
 
 // If this test fails because it is brittle, delete it.

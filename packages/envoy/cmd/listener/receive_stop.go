@@ -8,34 +8,11 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-// end ends the term being served. On a lost lease (ctx still live) it unsubscribes, the queued
-// messages are dropped without an ack, to come back after the ack wait to whoever holds the lease,
-// and the message in hand finishes, unless a shutdown comes meanwhile; a shutdown after the loss
-// then gives the message in hand inflightGrace, cancels its handling and NAKs what is queued. A
-// shutdown (ctx ended) of a term that still holds the lease hands its messages back (handBack),
-// and one without a lease drains (endWithoutLease).
-//
-// The term stops electing this pod the relayer of its machine's session consumers before any of
-// that (sessionRelays.setOwned, set by durableReceiver.begin): every act a relay started on a
-// session's consumer under the term ends here (sessionRelays.termContext), and the relay loop then
-// cancels every run (sessionRelays.stopAll), whose settle acks what the session answers done and
-// whose hand-over naks only until another pod may act on a session's consumer
-// (sessionRelays.handOverLeft): to the lease's loss deadline, and after a graceful stop's release
-// for the settle wait the pod that takes the lease keeps (lease.UntilHandedOver). A pod that
-// received without a lease and stands by for another pod's lease has cleared the term before this
-// end, with a bound that ends before this end drops its subscription (durableReceiver.joinTerm),
-// and the clear here changes nothing. So no nak of this pod's reaches a consumer the pod that takes
-// over has created again, and each consumer's position in the stream is left for it: a holder
-// whose term must settle and so received beside this pod's binding restarts a consumer only once it
-// has read this pod's standby mark and relayFormerSettle has passed, or its cap has
-// (lease.BesideWait); the README's grant rule excludes the case the cap does not cover.
 func (r *durableReceiver) end(ctx context.Context) {
 	r.mu.Lock()
 	t := r.term
 	r.term = nil
 	r.state = receiveStandby
-	// No term is receiving from here, whatever this one's end does with its subscription, so the
-	// lease's signal reads this pod's connection alone again (durableReceiver.receiveUp).
 	r.subscribed.Store(nil)
 	r.mu.Unlock()
 	r.relays.clearOwned(nil)
@@ -54,10 +31,6 @@ func (r *durableReceiver) end(ctx context.Context) {
 	close(t.stopped)
 }
 
-// endLost ends a term whose lease was lost: it unsubscribes and stops taking messages, drops what
-// is queued while ctx is live and waits for the message in hand, and once ctx has ended (a
-// shutdown) gives the message in hand inflightGrace, cancels its handling and NAKs what is queued.
-// Either way the messages the term handed to the delivery paths end with it.
 func (r *durableReceiver) endLost(ctx context.Context, t *receiveTerm) {
 	r.mu.Lock()
 	sub, conn := t.sub, t.conn
@@ -75,9 +48,6 @@ func (r *durableReceiver) endLost(ctx context.Context, t *receiveTerm) {
 		case <-t.handled:
 		case <-ctx.Done():
 		}
-		// The lease alone is gone: a pod that no longer holds it relays nothing more, and the
-		// server gives the messages it held to the pod holding the lease now once their ack wait
-		// runs out.
 		return
 	}
 	r.settleInHand(t, nil)
@@ -88,9 +58,6 @@ func (r *durableReceiver) endLost(ctx context.Context, t *receiveTerm) {
 	r.logger.Info("stopped receiving the durable", slog.String("consumer", r.consumer), slog.Int("naked", len(queued)))
 }
 
-// endWithoutLease ends a listener's receiving without a lease on a shutdown: the handler takes no
-// more messages, the message in hand gets inflightGrace, the subscription drains, and everything
-// queued is NAKed at once, in stream order, and flushed.
 func (r *durableReceiver) endWithoutLease(t *receiveTerm) {
 	t.stopHandling()
 	r.settleInHand(t, nil)
@@ -107,34 +74,6 @@ func (r *durableReceiver) endWithoutLease(t *receiveTerm) {
 	r.logger.Info("stopped receiving the durable", slog.String("consumer", r.consumer), slog.Int("naked", len(queued)))
 }
 
-// handBack is a holder's graceful stop. The handler takes no more messages while the subscription
-// stays and what arrives is queued; the message in hand gets inflightGrace, and a handling still
-// running then is cancelled with handBackCancel, so the handler's retry of that message waits
-// handBackDelay too. Then every message queued or held is NAKed with handBackDelay, as one batch
-// in stream order, the lease's term is marked unsettled, so the next holder settles, and the NAKs
-// are flushed before the lease is released, which writes the ack wait the term still owes
-// (leaseTerm.ackWaitOwed). The pod then lingers on its subscription, so the deliver subject keeps
-// a subscriber while the server pushes to it: each message that reaches it is NAKed with the same
-// delay, up to handBackNaksMax times for one stream sequence, so a repeat that reached this pod
-// alone before the next holder subscribed comes back to it after the delay; a repeat past that is
-// dropped with neither ack nor NAK (it comes back at its ack wait). The linger ends once the lease
-// record names another holder that is receiving, or lingerMax after the batch was NAKed, the flush
-// and the release included, or once no other pod has taken the record; no end but a receiving
-// holder comes before lingerUntaken and a poll have passed since the release, so a standby still
-// taking the record finds the deliver subject held for it. Then the subscription drains.
-//
-// A stop that went through all of that writes the lease's clean-hand-back mark for the record it
-// released (markHandBack), which is the whole of what its successor's settle hold rests on: its
-// 3 s cap says no message of this hand-over is waiting out an ack wait, and only this pod knows
-// that. Nothing is vouched for by timing. A handler still running after its cancel holds a
-// message this stop cannot account for, so it marks nothing either (settleInHand).
-//
-// A release the lease's loop outlasts (handBackReleaseWait) writes nothing and records the term's
-// ack-wait debt instead (lease.Release): the linger then reads this pod's own unreleased record,
-// ends "timeout" at its floor, its cap having run out before it, and lets go of the deliver
-// subject, the release the receiver's own stop makes next writes the record with that debt
-// (durableReceiver.Stop), and this stop marks nothing, since by then the deliver subject has been
-// let go. A standby that takes that record must settle for an ack wait.
 func (r *durableReceiver) handBack(t *receiveTerm) {
 	t.stopHandling()
 	handled := r.settleInHand(t, handBackCancel{delay: r.timing.handBackDelay})
@@ -171,26 +110,6 @@ func (r *durableReceiver) handBack(t *receiveTerm) {
 	r.logger.Info("handed the durable's messages back to the next holder", fields...)
 }
 
-// markHandBack writes the lease's clean-hand-back mark for the record this stop released, and
-// reports whether it wrote one and, when it did not, why in a few words for the stop's own log
-// line. Every part of the hand-over must have gone through: end is the linger's, which must be
-// another pod receiving on the deliver subject, drained the server's word that this pod's
-// subscription is closed, rather than the drain's wait running out with messages possibly still
-// coming, and handled whether the message in hand's handler returned, since one still running
-// holds a message that comes back only at its ack wait, long after the successor's 3 s hold has
-// ended. The lease adds what it knows: its own release wrote the record, and that record carried
-// no stale binding (lease.MarkHandBack). A write that fails leaves the next holder the settle hold
-// of a hard take-over and nothing worse, so it is a warning and no more; listenerStateRequestWait
-// bounds it, and a stop past the shutdown's budget can be cut off before it by the listener's own
-// exit (shutdownListener).
-//
-// The successor's shorter hold rests on this mark alone, never on timing - how long ago the release
-// was, or whether the successor subscribed inside some window: each such rule leaves another path
-// where a step of the hand-over did not happen. The mark only shortens a hold that is sound
-// without it (the ack wait's cap), so a mark that is missing, unreadable, failed to write or names
-// another hand-over costs time and nothing else. It lives in a key of its own, named by the
-// revision this term's own release wrote (lease.MarkHandBack), never in the record the successor
-// took.
 func (r *durableReceiver) markHandBack(end lingerEnd, drained, handled bool) (bool, string) {
 	switch {
 	case end != lingerEndReceiving:
@@ -214,8 +133,6 @@ func (r *durableReceiver) markHandBack(end lingerEnd, drained, handled bool) (bo
 	return true, ""
 }
 
-// The reasons markHandBack gives for writing no mark, the no_mark of the hand-back log line, one
-// for each gate in the order it checks them.
 const (
 	noMarkNoSuccessor    = "no successor was receiving when the linger ended"
 	noMarkUndrained      = "the server did not confirm the drain"
@@ -224,31 +141,14 @@ const (
 	noMarkRelease        = "this stop's own release wrote no record, or one beside a lost node's binding"
 )
 
-// lingerEnd is how a stopping pod's linger ended, the linger_end of its hand-back log line.
 type lingerEnd string
 
 const (
-	// lingerEndReceiving is the end a clean hand-back needs: the lease record named another
-	// holder of this machine receiving on the deliver subject before this pod let go of it.
 	lingerEndReceiving lingerEnd = "receiving holder seen"
-	// lingerEndTimeout is the linger run to its cap with no such holder read.
-	lingerEndTimeout lingerEnd = "timeout"
-	// lingerEndUntaken is every read answering that no other pod has taken the record, past the
-	// floor that holds the deliver subject for a standby still taking it.
-	lingerEndUntaken lingerEnd = "not taken"
+	lingerEndTimeout   lingerEnd = "timeout"
+	lingerEndUntaken   lingerEnd = "not taken"
 )
 
-// linger waits, reading the lease record every lingerPoll, until it names another holder that is
-// receiving, or until deadline, or until every read has answered that no other pod has taken the
-// record, and reports how long it waited and which ended it. Only lingerEndReceiving earns the
-// stop its clean-hand-back mark (durableReceiver.markHandBack).
-//
-// It starts just after the release, and holds the subscription for lingerUntaken and a poll past
-// that start however far the deadline has run: the deadline is set before the flush and the
-// release, which a slow one can leave in the past. That floor is what gives a standby taking the
-// record the time to subscribe at all, so the linger has a receiving holder to see. A take-over
-// read as taken past the floor is waited for until the deadline all the same, which is where a
-// stop with its cap unspent holds the deliver subject for a successor still preparing.
 func (r *durableReceiver) linger(deadline time.Time) (time.Duration, lingerEnd) {
 	start := time.Now()
 	bridged := start.Add(r.timing.lingerUntaken + r.timing.lingerPoll)
@@ -278,15 +178,6 @@ func (r *durableReceiver) linger(deadline time.Time) (time.Duration, lingerEnd) 
 	}
 }
 
-// handBackCancel is the cause a holder's graceful stop cancels the message in hand's handling with
-// (durableReceiver.handBack): the handler's retry of that message waits delay, the hand-back's
-// own, as every message the stop hands back does (cancelledRetryDelay). A retry due at once would
-// be pushed back to the stopping pod while it still holds the deliver subject, and reach the next
-// holder only once that pod's hand-back NAKed it again, one delivery more; and one that lands
-// after the drain's unsubscribe and before the next holder subscribes, as the retry of a handler
-// still running past its cancel can, reaches no subscriber: the server then leaves the message to
-// its ack wait, and the next holder's settle hold holds every message behind it until it comes
-// back.
 type handBackCancel struct {
 	delay time.Duration
 }
@@ -295,12 +186,6 @@ func (handBackCancel) Error() string {
 	return "the listener handed the message back to the next holder of its lease"
 }
 
-// cancelledRetryDelay is the delay of the retry a handler asks for once the receiver has cancelled
-// its message's handling (deliveryMessage.retryAfter): the hand-back's delay when a holder's
-// graceful stop cancelled it (handBackCancel), and none on any other shutdown, so the pod that
-// takes the lease next delivers the message first. After a hand-back the next holder's settle hold
-// keeps that order: the message comes back with the ones the stop handed back, and the hold
-// delivers them all in stream order.
 func cancelledRetryDelay(ctx context.Context) time.Duration {
 	if cancel, ok := context.Cause(ctx).(handBackCancel); ok {
 		return cancel.delay
@@ -308,12 +193,6 @@ func cancelledRetryDelay(ctx context.Context) time.Duration {
 	return 0
 }
 
-// drain ends the term's subscription as nats.go drains one: the server is told to stop sending,
-// and what it sent before that still reaches intake. It waits handBackDrainWait at most, then
-// unsubscribes, and returns the subscription's connection (nil when there was none) and whether
-// the server confirmed the subscription closed inside that wait. A drain that ran out, or that
-// the client refused, can have left messages the server had sent unreceived, so no clean
-// hand-back is marked for it (durableReceiver.markHandBack).
 func (r *durableReceiver) drain(t *receiveTerm) (*nats.Conn, bool) {
 	r.mu.Lock()
 	sub, conn := t.sub, t.conn
@@ -338,14 +217,6 @@ func (r *durableReceiver) drain(t *receiveTerm) (*nats.Conn, bool) {
 	}
 }
 
-// settleInHand gives the message in hand inflightGrace to settle, then cancels its handling with
-// cause and waits inflightCancelWait more for the handler to return. The cancel stops no delivery
-// call under way, which runs to its own time limit: it makes a retry the handler asks for next a
-// NAK with the delay cause carries (cancelledRetryDelay), the hand-back's for handBackCancel and
-// none for a nil cause, and has an agent delivery skip its wait (deliveryMessage.cancelled). It
-// reports whether the handler returned: one still running holds a message this pod can no longer
-// keep alive, which comes back at its ack wait, long after the next holder's 3 s hold would have
-// ended, so a graceful stop writes no clean-hand-back mark for it (markHandBack).
 func (r *durableReceiver) settleInHand(t *receiveTerm, cause error) bool {
 	grace := time.NewTimer(r.timing.inflightGrace)
 	defer grace.Stop()

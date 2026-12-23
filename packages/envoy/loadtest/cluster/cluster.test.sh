@@ -21,8 +21,6 @@ if [ "$#" -ne 1 ] || ! "$part_known"; then
   exit 2
 fi
 
-# Rendering needs no Kubernetes, registry, or download. The fixture root has the same
-# package and tool paths as the checkout, but its fetch command can only return our Helm.
 part_render() (
   local here repo cluster tools helm tool out
   local -a chart
@@ -74,8 +72,6 @@ EOF
     fail_render 'render fetched Helm or wrote output before the chart check'
   cp -- "$here/${chart[0]##*/}" "${chart[0]}"
 
-  # Without Helm, only the fixture's fetch command can supply it. Reject a fetch that
-  # returned the wrong version and prove the same path renders with the pinned one.
   printf '#!/bin/sh\nprintf "v0.0.0\\n"\n' >"$repo/wrong-helm"
   chmod +x "$repo/wrong-helm"
   if RENDER_HELM=$repo/wrong-helm render >"$repo/render.log" 2>&1; then

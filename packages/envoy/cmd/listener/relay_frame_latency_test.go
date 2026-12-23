@@ -10,11 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// relayFrameRoundTrips is how many frames the measurement below sends, one at a time.
 const relayFrameRoundTrips = 200
 
-// relayFrameP99Bound is what the gate below holds a run's p99 round trip to: half of
-// relaySettleGrace, 375 ms.
 const relayFrameP99Bound = relaySettleGrace / 2
 
 // The settle grace a stopping relay gives the frames it has unanswered (relaySettleGrace) is
@@ -88,13 +85,10 @@ func TestAFramesRoundTripIsFarInsideTheRelaysSettleGrace(t *testing.T) {
 	}
 }
 
-// frameRoundTripRun is one run of the measurement above as the gate reads it: the percentiles of
-// its round trips and the slowest of them.
 type frameRoundTripRun struct {
 	p50, p90, p99, slowest time.Duration
 }
 
-// readFrameRoundTrips sorts samples and reads one run off them.
 func readFrameRoundTrips(samples []time.Duration) frameRoundTripRun {
 	slices.Sort(samples)
 	return frameRoundTripRun{
@@ -105,9 +99,6 @@ func readFrameRoundTrips(samples []time.Duration) frameRoundTripRun {
 	}
 }
 
-// frameRoundTripFailure is the gate itself: the line a run fails with when its p99 is
-// relayFrameP99Bound or more, and empty when that p99 is under the bound. The slowest sample
-// fails nothing, whatever it is.
 func frameRoundTripFailure(run frameRoundTripRun) string {
 	if run.p99 < relayFrameP99Bound {
 		return ""
@@ -116,8 +107,6 @@ func frameRoundTripFailure(run frameRoundTripRun) string {
 		run.p99, relaySettleGrace, run.slowest)
 }
 
-// frameRoundTripSamples is a run's samples: count round trips of each, with slow after them. A
-// run of relayFrameRoundTrips samples reads its p99 off that tail, the second-slowest of 200.
 func frameRoundTripSamples(count int, each time.Duration, slow ...time.Duration) []time.Duration {
 	samples := make([]time.Duration, 0, count+len(slow))
 	for range count {

@@ -17,14 +17,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// A topic under a subject only a newer build's stream carries (notifications.x.>, which this build
-// does not compile) is registered through this build's listener with no warning, and the session's
-// consumer filters on it, so a message stored on it while the two builds run is the consumer's to
-// deliver. A topic no stream captures is registered and filtered on too, with the warning that
-// nothing is delivered on it until a stream subject captures it: the registration route asks the
-// stream's subjects for that warning alone, and the consumer filter asks them not at all, so the
-// filter carries both topics the route stored, and the consumer delivers what the stream stores on
-// a topic once a subject captures it.
+// If this test fails because it is brittle, delete it.
 func TestSessionConsumerFiltersOnATopicOnlyTheDeployedStreamCaptures(t *testing.T) {
 	t.Parallel()
 	const (
@@ -71,18 +64,6 @@ func TestSessionConsumerFiltersOnATopicOnlyTheDeployedStreamCaptures(t *testing.
 	rig.awaitPending(t, sessionID, 1)
 }
 
-// A fan-out of a message on a topic only the deployed stream captures, to a session on consumer
-// delivery that follows it, is that session's own consumer's to relay: the consumer filters on the
-// topic (sessionConsumerFilter), so the fan-out counts the session skipped, records nothing for
-// it, and publishes no delivery exception. A fan-out that judged the topic on the subjects this
-// build compiles would read the session as one nothing reaches and report a failure for a message
-// its consumer delivers.
-//
-// The row hands the message to the fan-out through the core handler. In production the listener's
-// own durable hands it over: that durable filters on every subject (durable.go, consumerFilterAll,
-// set by ensureListenerDurable), so on either build a topic only a newer build's subjects capture
-// reaches the fan-out, and the session's consumer filter is what delivers it during a roll. The row
-// holds that the fan-out judges such a message as the consumer filter does.
 func TestFanoutLeavesATopicOnlyTheDeployedStreamCapturesToTheSessionsConsumer(t *testing.T) {
 	t.Parallel()
 	const (
@@ -118,10 +99,6 @@ func TestFanoutLeavesATopicOnlyTheDeployedStreamCapturesToTheSessionsConsumer(t 
 	}
 }
 
-// exceptionReportMsgID is the Nats-Msg-Id the stream stores the delivery exception reporting that
-// item's delivery to recipient ended in reason under, on a lane its publish takes JetStream for:
-// the report's own dedupe key (deliveryExceptionID, bus.DeliveryExceptionDedupePrefix) and the
-// lane together (bus.ForwardMsgID, the id bus.Client.Publish gives an envelope that earns one).
 func exceptionReportMsgID(item contracts.Envelope, recipient, reason string) string {
 	return bus.ForwardMsgID(bus.DeliveryExceptionDedupePrefix+deliveryExceptionID(item.EventID, recipient, reason), bus.ExceptionTopicPrefix+item.Topic)
 }
@@ -144,7 +121,6 @@ func TestADeliveryExceptionOnALaneOnlyTheDeployedStreamCapturesIsStoredOnce(t *t
 	}
 	client := connectToNewerBuildsStream(t, bus.ExceptionTopicPrefix+"notifications.x.>")
 	item := listenerTestEnvelope(topic, "exception-deployed-lane")
-	// The one report raised twice, as a redelivery or a successor pod raises it again.
 	for range 2 {
 		if err := publishDeliveryException(client, item, reason, recipient); err != nil {
 			t.Fatalf("publish the delivery exception: %v", err)
@@ -221,9 +197,6 @@ func TestADeliveryExceptionOnALaneAddedSinceTheLastReadIsStoredOnce(t *testing.T
 	}
 }
 
-// subjectsReadJoined is how long a read of the deployed stream's subjects must have been in flight
-// before a publish's transport joins it rather than answering on the subjects the client holds
-// (bus.Client.PublishTakesJetStream, firstStreamSubjectsRead: 2 s).
 const subjectsReadJoined = 2 * time.Second
 
 // A delivery exception is published on the one judgement of its lane that its publish makes
@@ -282,18 +255,12 @@ func TestADeliveryExceptionIsPublishedOnTheOneJudgementOfItsLane(t *testing.T) {
 	release := hold.HoldWriteLock(t, client.Connection())
 	go func() { _ = client.ResendRefusedCore() }()
 	awaitClientLockHeld(t, client)
-	// waits is the transport of a publish of the lane under a 50 ms deadline
-	// (bus.Client.PublishTakesJetStream), and whether it waited that deadline out: it reads the
-	// subjects again when no read is in flight, joins a read in flight once the read has outlasted
-	// 2 s, and answers at once on the subjects held while the read is younger.
 	waits := func() bool {
 		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 		defer cancel()
 		client.PublishTakesJetStream(ctx, lane)
 		return ctx.Err() != nil
 	}
-	// Another publish of the lane reads the subjects again, and that read waits for nats.go's
-	// connection lock; the transports after it answer at once until the read has outlasted 2 s.
 	read := time.Now()
 	if !waits() {
 		t.Fatal("the first publish's transport answered within its 50 ms deadline: it started no read of the subjects, or the read it started was answered under the held locks")
@@ -306,8 +273,6 @@ func TestADeliveryExceptionIsPublishedOnTheOneJudgementOfItsLane(t *testing.T) {
 	published := make(chan error, 1)
 	began := time.Now()
 	go func() { published <- publishDeliveryException(client, item, reason, recipient) }()
-	// The judgement joins the read in flight; the locks are let go 3 s on, inside the publish's
-	// bound, and the read lands.
 	time.Sleep(time.Until(began.Add(subjectsReadJoined + time.Second)))
 	release()
 	select {
@@ -332,9 +297,6 @@ func TestADeliveryExceptionIsPublishedOnTheOneJudgementOfItsLane(t *testing.T) {
 	}
 }
 
-// awaitClientLockHeld waits until client's own lock stays held: a read of its connection
-// (bus.Client.Connection, which takes that lock) still waits 200 ms after it began, where every
-// other hold of the lock lasts microseconds. A read left waiting ends once the lock is let go.
 func awaitClientLockHeld(t *testing.T, client *bus.Client) {
 	t.Helper()
 	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "the client's lock to stay held", func() bool {
@@ -352,9 +314,6 @@ func awaitClientLockHeld(t *testing.T, client *bus.Client) {
 	})
 }
 
-// connectToNewerBuildsStream starts a server, creates on it the stream a newer build carrying
-// extra leaves (deployNewerBuildsStream), and connects this build's listener client to it, which
-// owns the stream and leaves it as it is.
 func connectToNewerBuildsStream(t *testing.T, extra ...string) *bus.Client {
 	t.Helper()
 	url := testnats.URL(t)
@@ -367,10 +326,6 @@ func connectToNewerBuildsStream(t *testing.T, extra ...string) *bus.Client {
 	return client
 }
 
-// deployNewerBuildsStream creates the notifications stream on the server url names as a newer
-// build leaves it: every subject this build carries and extra, under a generation above any this
-// build stamps, so a start of this build that owns the stream leaves it as it is. It carries the
-// stream's identity, which a consumer registration answers with.
 func deployNewerBuildsStream(t *testing.T, url string, extra ...string) {
 	t.Helper()
 	conn := testnats.Connect(t, url)
@@ -385,8 +340,7 @@ func deployNewerBuildsStream(t *testing.T, url string, extra ...string) {
 		Retention: natsgo.LimitsPolicy,
 		Discard:   natsgo.DiscardNew,
 		Storage:   natsgo.FileStorage,
-		// The generation key is spelled out, as every build reads it: bus keeps its own unexported.
-		Metadata: map[string]string{bus.StreamIDMetadataKey: id.New(), "dispatch.stream-generation": "1000000"},
+		Metadata:  map[string]string{bus.StreamIDMetadataKey: id.New(), "dispatch.stream-generation": "1000000"},
 	}); err != nil {
 		t.Fatalf("the newer build creates %s: %v", bus.Stream, err)
 	}

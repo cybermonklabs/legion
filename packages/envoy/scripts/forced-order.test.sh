@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Each refusal must reject the control that exits early for a different reason.
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 envoy="$(dirname "$here")"
@@ -7,7 +6,6 @@ out="$(mktemp -d)"
 trap 'rm -rf -- "$out"' EXIT
 failed=0
 
-# The stand-in: a line forced-order.sh prints when go mod download fails, and its exit status.
 early="$out/early-failure.sh"
 cat >"$early" <<'EOF'
 #!/usr/bin/env bash
@@ -16,9 +14,6 @@ exit 1
 EOF
 chmod +x "$early"
 
-# judge <script> <log> <message> <absent> <args...>: whether <script> <args...>, run in packages/envoy,
-# exits non-zero, prints <message> (fixed text) and prints no line matching <absent> (grep -E). It
-# prints why.
 judge() {
   local script=$1 log=$2 message=$3 absent=$4 code=0
   shift 4
@@ -38,7 +33,6 @@ judge() {
   echo "exit $code: $(grep -F -- "$message" "$log" | head -n 1)"
 }
 
-# refused <name> <message> <absent> <args...>
 refused() {
   local name=$1 message=$2 absent=$3 why
   shift 3
@@ -68,7 +62,6 @@ mkdir -p "$fixture/pass"
 printf 'module example.com/summary\n\ngo 1.21\n\nrequire github.com/nats-io/nats-server/v2 v2.15.4\n' >"$fixture/go.mod"
 printf 'package pass\n\nimport "testing"\n\nfunc TestForcedOrderPasses(t *testing.T) {}\n' >"$fixture/pass/summary_test.go"
 
-# A parent test reporting PASS must not make an unmatched subtest count as executed.
 GOWORK=off refused run-subtest-none 'forced-order.sh: no TestForcedOrder test ran in: example.com/summary/pass' \
   '^ok[[:space:]]' -C "$fixture" -run '^TestForcedOrderPasses$/^none$' ./pass
 

@@ -105,7 +105,6 @@ func (kv KeyValue) noStreamDeadlineFrom(caller context.Context, started time.Tim
 	return deadline
 }
 
-// and kv's bucket stream is read after each such answer (StreamGone).
 func sentAgainOn[T any](kv KeyValue, span context.Context, value T, err error, send func() (T, error)) (T, error) {
 	first := true
 	replay := func() (T, error) {

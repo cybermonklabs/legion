@@ -41,8 +41,6 @@ func TestListenerStateBucketIsCreatedAtTheConfiguredReplicas(t *testing.T) {
 				config.Replicas, config.Storage, config.MaxAge, bucket.History())
 		}
 	})
-	// A single test server cannot hold three replicas, and refuses the create for exactly that,
-	// which shows the configured count is what the create asks for.
 	t.Run("three replicas reach the server", func(t *testing.T) {
 		conn := testnats.Connect(t, testnats.URL(t))
 		t.Cleanup(conn.Close)
@@ -96,7 +94,6 @@ func TestListenerStateBucketRefusalIsTheMissingGrant(t *testing.T) {
 	// Not parallel: the refusal must arrive inside the open's 1.5 s (3 waits of 500 ms).
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, "_INBOX.>", "$JS.API.INFO")
-	// The server's violation is expected; the handler keeps nats.go from printing it.
 	conn, err := testnats.ConnectSeed(t, grant.URL, seed, natsgo.ErrorHandler(func(*natsgo.Conn, *natsgo.Subscription, error) {}))
 	if err != nil {
 		t.Fatalf("connect: %v", err)

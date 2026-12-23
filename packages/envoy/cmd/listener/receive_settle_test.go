@@ -17,18 +17,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// bindAsADeadHolder creates machineID's durable and subscribes to its deliver subject on a
-// connection of its own that never acks, as a holder whose node was lost without a FIN: the server
-// keeps its interest, so the durable reads push-bound, and goes on pushing messages to it. It
-// returns a client to publish and read the durable with.
 func bindAsADeadHolder(t *testing.T, uri, machineID string) *bus.Client {
 	t.Helper()
 	client, _ := bindAsAHolder(t, uri, machineID, func(*natsgo.Msg) {})
 	return client
 }
 
-// bindAsAHolder is bindAsADeadHolder with handle taking each message the holder receives, and the
-// holder's subscription returned beside the client.
 func bindAsAHolder(t *testing.T, uri, machineID string, handle natsgo.MsgHandler) (*bus.Client, *natsgo.Subscription) {
 	t.Helper()
 	setup := testnats.Connect(t, uri)
@@ -53,11 +47,6 @@ func bindAsAHolder(t *testing.T, uri, machineID string, handle natsgo.MsgHandler
 	return client, sub
 }
 
-// leaveARetryOutstanding publishes data to machineID's durable and has a holder on a connection
-// of its own NAK it for a retry a minute later, as the delivery handler NAKs a delivery that
-// failed, then go: the message stays outstanding, counted in the durable's NumAckPending, for
-// that minute.
-// It returns a client to publish and read the durable with.
 func leaveARetryOutstanding(t *testing.T, uri, machineID, data string) *bus.Client {
 	t.Helper()
 	naked := make(chan struct{}, 1)
@@ -80,11 +69,6 @@ func leaveARetryOutstanding(t *testing.T, uri, machineID, data string) *bus.Clie
 	return client
 }
 
-// publishToTheDeadHolder publishes data and waits until the durable has pushed it to the dead
-// holder alone. It returns WHEN THE DURABLE PUSHED IT, as the consumer itself records that
-// (ConsumerInfo.Delivered.Last), rather than when this process saw that it had: the wait above
-// polls, so a time taken here would be the push plus however late the poll noticed it, and a row
-// measuring from a late zero reads every interval after it short.
 func publishToTheDeadHolder(t *testing.T, client *bus.Client, machineID, data string) time.Time {
 	t.Helper()
 	publishDurable(t, client, data)
@@ -94,12 +78,6 @@ func publishToTheDeadHolder(t *testing.T, client *bus.Client, machineID, data st
 	return deliveredLast(t, client, bus.ListenerDurable(machineID))
 }
 
-// awaitDurable waits until consumer's durable, read through client, holds what held asks of it.
-// The wait ends on that state, through the shared wait with no bound of its own (testwait.Until),
-// as awaitDurableState's does: the state follows a push, a NAK or an unsubscribe the server takes
-// in its own time, which a loaded machine delays without anything being wrong, so a fixed span,
-// such as 5 s, fails rows whose server answers late. A read that fails is read again. Its
-// failure names what it waited for and what the last read held.
 func awaitDurable(t *testing.T, client *bus.Client, consumer, what string, held func(*natsgo.ConsumerInfo) bool) {
 	t.Helper()
 	testwait.Until(t, what, func() (string, bool) {
@@ -111,13 +89,11 @@ func awaitDurable(t *testing.T, client *bus.Client, consumer, what string, held 
 	})
 }
 
-// settleHoldEnd waits for the rig's log record of its settle hold's end and returns it.
 func (rig *receiverRig) settleHoldEnd(t *testing.T, within time.Duration) map[string]any {
 	t.Helper()
 	return rig.logRecord(t, "settle hold ended; delivering the held messages in stream order", within)
 }
 
-// awaitRecord waits until the rig's lease record satisfies cond, as its renewals write it.
 func (rig *receiverRig) awaitRecord(t *testing.T, what string, cond func(leaseRecord) bool) {
 	t.Helper()
 	var last leaseRecord
@@ -138,21 +114,16 @@ func (rig *receiverRig) awaitRecord(t *testing.T, what string, cond func(leaseRe
 	}
 }
 
-// unsettledCount is how many messages the rig's term counts unsettled (receiveTerm.unsettled),
-// as its intake counts each it queues (receiveTerm.intake), and 0 while it has no term.
 func (rig *receiverRig) unsettledCount() int {
 	return rig.term().unsettledCount()
 }
 
-// term is the rig's receive term, nil while it has none. A term's end takes it off the receiver
-// first (durableReceiver.end), so a row that reads a term during its end reads one it took earlier.
 func (rig *receiverRig) term() *receiveTerm {
 	rig.receiver.mu.Lock()
 	defer rig.receiver.mu.Unlock()
 	return rig.receiver.term
 }
 
-// unsettledCount is how many messages t counts unsettled, and 0 for a nil t.
 func (t *receiveTerm) unsettledCount() int {
 	if t == nil {
 		return 0
@@ -170,8 +141,6 @@ func (t *receiveTerm) unsettledCount() int {
 // beside a stale binding and is no longer unsettled.
 func TestASettleHoldWaitsForAMessageOutstandingWithADeadHolderAndDeliversInStreamOrder(t *testing.T) {
 	// Not parallel: the older message's ack wait times the row. Its lease is patient
-	// (patientLeaseTiming): the row holds one term from the take to its last check, and a term that
-	// ended on one late renewal would drop the held newer message and see it come back as delivery 2.
 	uri := testnats.URL(t)
 	const machineID = "box-expired"
 	putLeaseRecord(t, uri, machineID, `{"holder":"pod-dead","boot":"0123456789abcdef"}`)
@@ -192,22 +161,12 @@ func TestASettleHoldWaitsForAMessageOutstandingWithADeadHolderAndDeliversInStrea
 	if !strings.Contains(rig.logs.String(), "receiving beside it") {
 		t.Fatalf("pod-b did not log receiving beside the dead holder's binding:\n%s", rig.logs.String())
 	}
-	// The newer message reaches pod-b at once; the older one only when its ack wait runs out. The
-	// newer one goes out at least 2 s after the durable pushed the older one, so its own ack wait
-	// ends 2 s after the hold does, which leaves the hold that long to deliver it and its handler to
-	// acknowledge it. Published at once instead, after a take that came as late as the older push (the
-	// record expires its ttl after the row wrote it, and a loaded machine's setup can take as long),
-	// both ack waits ended together, and the newer message came back as delivery 2 while the hold
-	// was delivering it (1 of 15 runs).
 	if wait := time.Until(pushed.Add(2 * time.Second)); wait > 0 {
 		time.Sleep(wait)
 	}
 	publishDurable(t, client, "newer")
 
 	first := awaitReceived(t, received, consumerAckWait+5*time.Second, "pod-b's first message")
-	// The redelivery's own moment, read from the consumer's record before anything else is
-	// delivered: the older message is the last thing the durable pushed, since the newer one went
-	// out when it was published, while pod-b's settle hold held both.
 	redelivered := deliveredLast(t, client, bus.ListenerDurable(machineID))
 	second := awaitReceived(t, received, 5*time.Second, "pod-b's second message")
 	if now := rig.lease.Status(); now.Term != taken.Term {
@@ -218,10 +177,6 @@ func TestASettleHoldWaitsForAMessageOutstandingWithADeadHolderAndDeliversInStrea
 		t.Fatalf("pod-b delivered %q (delivery %d) then %q (delivery %d), want the older message redelivered, then the newer one",
 			first.data, first.delivered, second.data, second.delivered)
 	}
-	// Both ends of this interval are the consumer's own record of when it pushed: the push to the
-	// dead holder and the redelivery. The wall-clock read below keeps the upper bound alone, its
-	// zero being that same server moment and its end this process's receipt, which is why it has
-	// seconds of slack where this floor has none.
 	if held := redelivered.Sub(pushed); held < consumerAckWait {
 		t.Fatalf("the durable brought the older message back %s after it pushed it at the dead holder, want the whole %s ack wait", held, consumerAckWait)
 	}
@@ -291,12 +246,6 @@ func TestASettleHoldEndsAtItsCap(t *testing.T) {
 	publishDurable(t, client, "newer")
 
 	first := awaitReceived(t, received, timing.settleCap+2*time.Second, "pod-b's first message")
-	// The hold's length is read from what the hold itself recorded (held_ms, receive_term.go's
-	// "settle hold ended"), which runs from the moment the term starts settling. The wall clock
-	// here cannot measure it: its zero is rig.awaitState's return, taken after a poll of 50 ms
-	// sees the state, so it reads the hold less the observation lag, which was 8 to 40 ms over
-	// forty runs of this row and 132 ms in one. So this read keeps only the upper bound, that
-	// the message arrives before the ack wait would have brought it back on its own.
 	if after := first.at.Sub(subscribed); first.data != "newer" || after >= consumerAckWait {
 		t.Fatalf("pod-b delivered %q %s after it subscribed, want the newer message once the %s cap ended the hold", first.data, after, timing.settleCap)
 	}
@@ -364,10 +313,8 @@ func TestASettleHoldsCapIsWhatThePreviousHolderCanStillHaveOutstanding(t *testin
 	for _, row := range []struct {
 		name, machineID, record string
 		how                     leaseAcquisition
-		// marked writes the stopping pod's clean-hand-back mark for the record, as a graceful
-		// stop that saw this pod receiving does.
-		marked bool
-		limit  time.Duration
+		marked                  bool
+		limit                   time.Duration
 	}{
 		{"expired", "box-cap-expired", `{"holder":"pod-dead","boot":"0123456789abcdef"}`, leaseTakenExpired, false, consumerAckWait + settleMargin},
 		{"released with a stale binding", "box-cap-stale", `{"holder":"pod-gone","boot":"0123456789abcdef","released":true,"stale_binding":true}`, leaseTakenReleased, false, consumerAckWait + settleMargin},
@@ -393,12 +340,6 @@ func TestASettleHoldsCapIsWhatThePreviousHolderCanStillHaveOutstanding(t *testin
 			}
 			publishDurable(t, client, "fresh")
 
-			// How long the hold ran is read from what the hold itself recorded (held_ms, which
-			// receive_term.go starts at the settle's own start), not from the wall clock here,
-			// whose zero is rig.awaitState's return, taken after a poll of 50 ms sees the state:
-			// that reads the hold less the observation lag, 8 to 40 ms over forty runs of this
-			// file's rows on this pod and 132 ms in one. The wall-clock read keeps the upper
-			// bound alone, that the message arrives once the hold ended and not an ack wait later.
 			first := awaitReceived(t, received, 15*time.Second, "pod-b's first message")
 			if after := first.at.Sub(subscribed); first.data != "fresh" || after > row.limit+700*time.Millisecond {
 				t.Fatalf("pod-b delivered %q %s after it subscribed, want the fresh message once the %s hold ended", first.data, after.Round(time.Millisecond), row.limit)
@@ -447,9 +388,6 @@ func TestAMarkedHandBacksHoldEndsAtTheHandBackDelayAndNotBefore(t *testing.T) {
 	publishDurable(t, client, "fresh")
 
 	limit := handBackDelay + settleMargin
-	// As in the row above: the hold's length is what the hold recorded (held_ms), and the wall
-	// clock here keeps only the upper bound, since its zero is the rig's observation of the
-	// state through a 50 ms poll rather than the settle's own start.
 	first := awaitReceived(t, received, 15*time.Second, "pod-b's first message")
 	if after := first.at.Sub(subscribed); after > limit+700*time.Millisecond {
 		t.Fatalf("pod-b delivered %q %s after it subscribed, want the %s hold: a mark ends it no sooner than the hand-back delay",
@@ -550,15 +488,11 @@ func TestAStoppingPodHandsARepeatBackAgain(t *testing.T) {
 		inHand <- struct{}{}
 		<-ctx.Done()
 		_ = msg.Nak()
-		// The repeat is queued beside the message in hand, which stays unsettled until this
-		// returns. The stop waits inflightCancelWait at most for the return.
 		for until := time.Now().Add(inflightCancelWait); held.Load().unsettledCount() < 2 && time.Now().Before(until); {
 			time.Sleep(5 * time.Millisecond)
 		}
 	}, handBackTiming(), testLeaseTiming())
 	active.awaitState(t, receiveActive, 10*time.Second)
-	// pod-b runs its lease alone at first: it takes the released record and subscribes only once
-	// pod-a has let go, so every redelivery during pod-a's linger reaches pod-a alone.
 	handle, received := recordingHandler()
 	next := newReceiverRig(t, uri, machineID, "pod-b", handle, testReceiveTiming(), testLeaseTiming())
 	next.lease.Start(context.Background(), nil)
@@ -602,9 +536,7 @@ func TestAReleasedRecordUnsettledOrWithAStaleBindingSettlesBesideTheBinding(t *t
 	for _, row := range []struct {
 		name, machineID, record string
 		settle                  bool
-		// handBack has the binding NAK the first message it receives with the hand-back delay,
-		// as a graceful stop does before it releases the record unsettled.
-		handBack bool
+		handBack                bool
 	}{
 		{"unsettled", "box-released-unsettled", `{"holder":"pod-gone","boot":"0123456789abcdef","released":true,"unsettled":true}`, true, true},
 		{"stale binding", "box-released-stale", `{"holder":"pod-gone","boot":"0123456789abcdef","released":true,"stale_binding":true}`, true, false},
@@ -620,7 +552,6 @@ func TestAReleasedRecordUnsettledOrWithAStaleBindingSettlesBesideTheBinding(t *t
 			})
 			pushed := publishToTheDeadHolder(t, client, row.machineID, "older")
 			handle, received := recordingHandler()
-			// The record is written once the rig is ready, as a standby takes a hand-back.
 			rig := newReceiverRig(t, uri, row.machineID, "pod-b", handle, testReceiveTiming(), testLeaseTiming())
 			putLeaseRecord(t, uri, row.machineID, row.record)
 			rig.lease.Start(context.Background(), nil)

@@ -1,12 +1,5 @@
 package main
 
-// The claim route's takeover pass runs on the pod that served the claim, which may be a standby,
-// while the lease holder's sweep runs the passes of the same record (runTakenRoleDrain,
-// keptSweepConfig). Two passes over one record store each copy once, under its message id
-// (takenFrameMsgID), and the new holder receives each message once. And the claim route's pass is
-// bounded by its handover window, not by the request: a pass the window cuts off stores nothing
-// more, and the holder's sweep goes on from what it left.
-
 import (
 	"context"
 	"fmt"
@@ -19,18 +12,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// servingHolder is the role's holder whose process stops, servingTaker the session that takes the
-// role from it and servingRole the role.
 const (
 	servingHolder = "ses_serving_holder"
 	servingTaker  = "ses_serving_taker"
 	servingRole   = "serving-role"
 )
 
-// startServingTakeover has servingHolder hold servingRole and receive n role messages it answers
-// no `done` to, stops its process, and has servingTaker claim the role through the listener's
-// route, which writes the takeover record of servingHolder. It returns the taker's stand-in and the
-// unread messages' event ids. The row's seams decide what the claim route's own pass does.
 func startServingTakeover(t *testing.T, rig *copiesRig, n int) (*sessionStandIn, []string) {
 	t.Helper()
 	holder := rig.startHolder(t, servingHolder)
@@ -47,8 +34,6 @@ func startServingTakeover(t *testing.T, rig *copiesRig, n int) (*sessionStandIn,
 	return taker, unread
 }
 
-// servingRecords is every takeover record of servingRole the stream holds, read with the row's own
-// context as its bound (copiesRig.ctx).
 func servingRecords(t *testing.T, rig *copiesRig) []bus.StoredTakeoverRecord {
 	t.Helper()
 	records, err := rig.harness.client.TakeoverRecords(rig.ctx, servingRole)
@@ -58,8 +43,6 @@ func servingRecords(t *testing.T, rig *copiesRig) []bus.StoredTakeoverRecord {
 	return records
 }
 
-// servingRequireOnce fails the row for each of eventIDs the new holder did not receive exactly
-// once, or whose copy the role's kept lane does not hold exactly once.
 func servingRequireOnce(t *testing.T, rig *copiesRig, received copiesReceived, eventIDs []string) {
 	t.Helper()
 	for _, eventID := range eventIDs {
@@ -82,17 +65,12 @@ func TestAClaimRoutePassOnAStandbyAndTheHoldersSweepPassGiveTheNewHolderEachMess
 	t.Parallel()
 	rig := newCopiesRig(t)
 	met := make(chan struct{})
-	// arrivals counts the passes that have reached their first copy; arrive marks one and, as the
-	// second arrives, closes met to release the first. A counter, not a WaitGroup a goroutine blocks
-	// on, so a row that fails before both arrive leaves nothing waiting past the row's context.
 	var arrivals atomic.Int32
 	arrive := func() {
 		if arrivals.Add(1) == 2 {
 			close(met)
 		}
 	}
-	// meet holds a pass at its first copy until the other pass has reached its own, or the row's
-	// context (copiesRig.ctx: the test binary's deadline less the shared wait's margin) has ended.
 	meet := func(first *sync.Once) func(string, string, uint64) error {
 		return func(string, string, uint64) error {
 			first.Do(func() {
@@ -106,22 +84,7 @@ func TestAClaimRoutePassOnAStandbyAndTheHoldersSweepPassGiveTheNewHolderEachMess
 		}
 	}
 	var holderFirst, standbyFirst sync.Once
-	// Whichever pass walks the kept lane second finds it busy - the other walk's claim of a copy
-	// outstanding, or the cursor taken from under it - and waits before it walks again, which
-	// deployed is bus.KeptRoleClaimWindow, 60 s, since a claim may belong to a walk still
-	// forwarding (handOverKeptRole). The walk holding the lane here ends each claim it writes
-	// before it reads its next copy: it confirms the copy it forwarded, {kept: that copy,
-	// claiming: 0}, or releases the claim of one it does not forward (walkKeptRole). Only a cursor
-	// write that failed would leave a claim behind, and this row fails none, so that walk leaves no
-	// claim outstanding when it ends. The walk after a short pause then finds the lane drained, or
-	// goes on from where that walk is, as it would after the full window: the passes and the new
-	// holder's copies are the same, a minute sooner. Each pass's fault set shortens that pause
-	// (laneBusyPause): the standby's own, and the holder's, which the sweep's copy of its
-	// configuration shares (keptSweepConfig). No other handover of the holder's listener runs in
-	// this row: its claim route starts none, and its relay copies no frame of the role.
 	const busyPause = 500 * time.Millisecond
-	// The holder's own claim route starts no handover: the claim is served by the standby, whose
-	// pass this row runs itself.
 	setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{
 		relayCopy:         copiesRelayCopyHeld(servingRole),
 		skipClaimHandover: func(string) bool { return true },
@@ -160,9 +123,6 @@ func TestAClaimRoutePassOnAStandbyAndTheHoldersSweepPassGiveTheNewHolderEachMess
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), roleKeepHandoverWindow)
 		defer cancel()
-		// The role's kept lane holds no copy until a pass stores one, so the sweep reaches the role
-		// by its takeover record alone, as sweepKeptRoleLanes does a lane its walk found no copy on.
-		// The handover gives the guard back itself (release).
 		handOverSweptRole(ctx, sweep, servingRole, records, nil, release)
 	}()
 	testwait.Returns(t, "the claim route's pass and the holder's sweep pass to end", passes.Wait)
@@ -194,8 +154,6 @@ func TestAClaimRoutePassCutByItsHandoverWindowLeavesTheRestToTheHoldersSweep(t *
 		claimHandoverWindow: window,
 		beforeCopy: func(string, string, uint64) error {
 			if claimPass.Load() && copies.Add(1) == 2 {
-				// The claim route's pass waits here past its window: its copy of the second
-				// message starts after the window has ended.
 				time.Sleep(window + time.Second)
 				copiesSignal(cut)
 			}

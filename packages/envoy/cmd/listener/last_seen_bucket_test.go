@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// lastSeenStreamAge is the MaxAge the last-seen bucket's stream carries, read over conn.
 func lastSeenStreamAge(t *testing.T, conn *natsgo.Conn) time.Duration {
 	t.Helper()
 	js, err := conn.JetStream()
@@ -124,8 +123,6 @@ func TestTheLastSeenBucketOutlivesTheLastSeenWindow(t *testing.T) {
 func TestALongerSessionTTLRaisesTheLastSeenBucketsAge(t *testing.T) {
 	t.Parallel()
 	const configured = 6 * time.Hour
-	// longer opens the session registry over conn as the listener does under an
-	// ENVOY_SESSION_MAX_AGE of configured, and returns it with the age an open asks for under it.
 	longer := func(t *testing.T, conn *natsgo.Conn) (*session.SessionRegistry, time.Duration) {
 		t.Helper()
 		sessions, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(conn), session.WithSessionReplicas(1), session.WithSessionMaxAge(configured))
@@ -231,9 +228,6 @@ func TestOpeningTheLastSeenBucketRaisesAShorterMaxAge(t *testing.T) {
 	}
 }
 
-// withoutBuckets is grant without a subject of any of buckets: a call on its stream
-// (KV_<bucket>), a direct get on it, or a write of one of its keys ($KV.<bucket>.<key>), as a
-// hub's grant rendered before those buckets joined it.
 func withoutBuckets(grant testnats.Grant, buckets ...string) testnats.Grant {
 	grant.Publish.Allow = slices.DeleteFunc(slices.Clone(grant.Publish.Allow), func(subject string) bool {
 		return slices.ContainsFunc(buckets, func(bucket string) bool { return bucketSubject(subject, bucket) })
@@ -241,17 +235,12 @@ func withoutBuckets(grant testnats.Grant, buckets ...string) testnats.Grant {
 	return grant
 }
 
-// lastSeenRow is one of the rows below that start a listener process whose last-seen bucket the
-// NATS server refuses at first: listener is the process, js the server's JetStream as a user that
-// reads every bucket, and machineID the listener's machine.
 type lastSeenRow struct {
 	listener  *listenerProcess
 	js        natsgo.JetStreamContext
 	machineID string
 }
 
-// requireServing fails the test unless the listener is still running and answers /healthz
-// healthy: a pod that serves while the last-seen bucket is refused.
 func (r lastSeenRow) requireServing(t *testing.T, while string) {
 	t.Helper()
 	select {
@@ -265,9 +254,6 @@ func (r lastSeenRow) requireServing(t *testing.T, while string) {
 	}
 }
 
-// awaitTries waits, the listener serving throughout, until it has logged line at least twice with
-// the attributes of where, and checks that the first two name the waits of the open's backoff, 1 s
-// and then 2 s (startLastSeenBucket), and the server's own text (want). It returns the lines.
 func (r lastSeenRow) awaitTries(t *testing.T, line string, where map[string]any, want, while string) []map[string]any {
 	t.Helper()
 	tries := func() []map[string]any { return linesIn(r.listener.Output.String(), line, where) }
@@ -284,9 +270,6 @@ func (r lastSeenRow) awaitTries(t *testing.T, line string, where map[string]any,
 	return found
 }
 
-// register registers sessionID through the listener on consumer delivery, as a session's plugin
-// does, and returns the last_seen GET /v1/registry/<session_id> answers for it while it is live:
-// its registration's time.
 func (r lastSeenRow) register(t *testing.T, sessionID string) int64 {
 	t.Helper()
 	registerThroughListener(t, r.listener, listenerwire.SubscribeRequest{
@@ -302,10 +285,6 @@ func (r lastSeenRow) register(t *testing.T, sessionID string) int64 {
 	return info.LastSeen
 }
 
-// requireLastSeenKeptInProcess registers sessionID, takes its registration out of the session
-// bucket as its expiry would, and requires the listener to answer GET /v1/registry/<session_id>
-// 404 with the registration's time as last_seen while the last-seen bucket holds no record of it:
-// the answer of the listener's own process (session.SessionRegistry's seenLocal).
 func (r lastSeenRow) requireLastSeenKeptInProcess(t *testing.T, sessionID string) {
 	t.Helper()
 	registered := r.register(t, sessionID)
@@ -329,10 +308,6 @@ func (r lastSeenRow) requireLastSeenKeptInProcess(t *testing.T, sessionID string
 	}
 }
 
-// awaitOpened waits for the listener to log lastSeenOpenedLine once the server takes the bucket,
-// within the wait the open's backoff was in and one try, and requires the next registration to
-// write its session's record in the bucket, with no restart: the process that logged its readiness
-// once is the one that opens the bucket.
 func (r lastSeenRow) awaitOpened(t *testing.T, sessionID, while string) {
 	t.Helper()
 	testwait.WithinPolling(t, refusedRetryCap+lastSeenOpenBound+10*time.Second, 200*time.Millisecond, "the listener to open the last-seen bucket once "+while, func() bool {
@@ -469,9 +444,6 @@ func TestAPodWhoseGrantLacksBothStateBucketsServesAndOpensBothOnceAGrantCarriesT
 	row.awaitOpened(t, "ses_last_seen_neither_after", "a grant carried both buckets")
 }
 
-// leaseJoinTry bounds a try of the listener state bucket that was in flight when its grant came:
-// the open waits listenerStateOpenSends of listenerStateRequestWait at most, and a second for the
-// rest of it.
 const leaseJoinTry = listenerStateOpenSends*listenerStateRequestWait + time.Second
 
 // An account at its JetStream stream limit (max_streams) with a slot for every stream and bucket
@@ -656,8 +628,6 @@ func TestTheLastSeenBucketFollowsAConnectionTheBusClientReplaced(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the last-seen bucket: %v\n%s", err, logs.String())
 	}
-	// register registers sessionID through the registry and answers the time its `seen.` record
-	// holds, or false when the registration failed or the bucket holds no record of it.
 	register := func(sessionID string) (int64, bool) {
 		if err := sessions.Put(sessionID, session.SessionEntry{Port: 4242, MachineID: machineID}); err != nil {
 			return 0, false

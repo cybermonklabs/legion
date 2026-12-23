@@ -133,9 +133,6 @@ func TestLeaseAckWaitOwedIsTheTermsDebtAndDecidesTheHandBack(t *testing.T) {
 		t.Fatalf("pod-a status = %+v, want held over an expired record, settling, no hand-back", status)
 	}
 	a.SetStaleBinding(status.Term, true)
-	// A term that must settle goes on owing the ack wait past its subscribe: what the dead holder
-	// had comes back at its ack wait, whatever this pod has subscribed to, and only its settle
-	// hold's end says otherwise.
 	a.SetReceiving(status.Term)
 	clock.advance(leaseRenewEvery)
 	a.step()
@@ -174,8 +171,6 @@ func TestLeaseAckWaitOwedIsTheTermsDebtAndDecidesTheHandBack(t *testing.T) {
 	}
 	b2.Settled(settled.Term)
 	b2.Unsettle(settled.Term)
-	// The durable read not push-bound before pod-b2 subscribed: the stale binding the record
-	// carried is gone, so the record it releases is a hand-back candidate.
 	b2.SetStaleBinding(settled.Term, false)
 	if err := b2.Release(context.Background()); err != nil {
 		t.Fatalf("release pod-b2: %v", err)
@@ -201,9 +196,7 @@ func TestLeaseEverySettlingTermOwesTheAckWaitUntilItsHoldEnds(t *testing.T) {
 	t.Parallel()
 	clock := newFakeLeaseClock()
 	for _, row := range []struct {
-		name string
-		// receiving is whether the term's subscription was recorded, and settled whether its
-		// settle hold ended before the release.
+		name      string
 		receiving bool
 		settled   bool
 		owed      bool
@@ -256,7 +249,6 @@ func TestLeaseAStopDuringALapseReleasesTheRecordUnsettled(t *testing.T) {
 	if !status.Holding {
 		t.Fatalf("pod-a status = %+v, want held from an absent record", status)
 	}
-	// Its settle hold ended and it subscribed: the term owes nothing and holds nothing back.
 	a.Settled(status.Term)
 	a.SetReceiving(status.Term)
 	clock.advance(leaseRenewEvery)
@@ -265,8 +257,6 @@ func TestLeaseAStopDuringALapseReleasesTheRecordUnsettled(t *testing.T) {
 		t.Fatalf("record of a settled term = %+v, want neither flag", record.leaseFields)
 	}
 
-	// The lease connection stalls past the term's validity: the renewals lapse, and SIGTERM
-	// arrives before one resumes.
 	clock.advance(leaseTTL)
 	if a.Holding() {
 		t.Fatal("pod-a still holds the lease past its validity")
@@ -314,10 +304,6 @@ func TestLeaseAHandBackCandidateIsJudgedByItsMarkAlone(t *testing.T) {
 			replaced := putLease(t, kv, row.record)
 			time.Sleep(row.after)
 			a := testLease(kv, "pod-a", productionLeaseConfig(), clock.now)
-			// A step whose read or write of the record fails under a loaded run (the -race build of
-			// the whole package) takes nothing and leaves the record as it stands, so the row steps
-			// until pod-a holds, as the lease's own loop does at its next round: what the row judges
-			// is how the term that takes the record reads it, not which step took it.
 			status := testwait.Until(t, "pod-a to take the released record", func() (leaseStatus, bool) {
 				a.step()
 				s := a.Status()
@@ -431,7 +417,7 @@ func TestLeaseSetReceivingIsWrittenAtOnce(t *testing.T) {
 	a.Start(ctx, nil)
 	defer func() { _ = a.Release(context.Background()) }()
 	awaitLease(t, "pod-a holds", 5*time.Second, a.Holding)
-	time.Sleep(100 * time.Millisecond) // past the acquisition's own renewal, a second from the next
+	time.Sleep(100 * time.Millisecond)
 
 	set := time.Now()
 	a.SetReceiving(a.Status().Term)
@@ -444,8 +430,6 @@ func TestLeaseSetReceivingIsWrittenAtOnce(t *testing.T) {
 	}
 }
 
-// dropListenerState deletes the listener state bucket's stream under kv, as an operator's delete
-// or a store lost with its server drops it.
 func dropListenerState(t *testing.T, kv bus.KeyValue) {
 	t.Helper()
 	js, err := kv.Conn().JetStream()
@@ -457,8 +441,6 @@ func dropListenerState(t *testing.T, kv bus.KeyValue) {
 	}
 }
 
-// remakeListenerState makes the listener state bucket again under kv, empty, as the reopen of the
-// first pod to find it gone does (lease.reopenBucket, openListenerState).
 func remakeListenerState(t *testing.T, kv bus.KeyValue) {
 	t.Helper()
 	if _, err := openListenerState(t.Context(), kv.Conn(), 1, listenerStateRequestWait); err != nil {
@@ -492,13 +474,9 @@ func remakeListenerState(t *testing.T, kv bus.KeyValue) {
 func TestLeaseAnAbsentRecordAfterTheBucketWasLostIsTakenAsOneThatMustSettle(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// settle is whether the taker's term settles, and so whether it takes the absent record
-		// only a ttl after it first found it absent, rather than at once.
+		name   string
 		settle bool
-		// lose drops the bucket and makes it again around pod-a, the holder, and returns the pod
-		// whose next round finds the record absent.
-		lose func(t *testing.T, kv bus.KeyValue, clock *fakeLeaseClock, a *lease) *lease
+		lose   func(t *testing.T, kv bus.KeyValue, clock *fakeLeaseClock, a *lease) *lease
 	}{
 		{name: "the holder after its renewal found its record gone", settle: true, lose: func(t *testing.T, kv bus.KeyValue, clock *fakeLeaseClock, a *lease) *lease {
 			dropListenerState(t, kv)
@@ -562,7 +540,6 @@ func TestLeaseAnAbsentRecordAfterTheBucketWasLostIsTakenAsOneThatMustSettle(t *t
 				t.Fatalf("pod-a did not take the lease: %+v", a.Status())
 			}
 			taker := row.lose(t, kv, clock, a)
-			// The taker's next poll is the first to find the record absent.
 			absent := clock.now()
 			for {
 				taker.step()
@@ -596,8 +573,6 @@ func TestLeaseAnAbsentRecordAfterTheBucketWasLostIsTakenAsOneThatMustSettle(t *t
 	}
 }
 
-// deleteLease deletes the lease record, as an operator's delete does, leaving a delete marker that
-// reads as no record.
 func deleteLease(t *testing.T, kv bus.KeyValue) {
 	t.Helper()
 	if err := kv.Delete(leaseTestKey); err != nil {
@@ -605,8 +580,6 @@ func deleteLease(t *testing.T, kv bus.KeyValue) {
 	}
 }
 
-// pollUntilHeld steps l a standby poll apart, from a poll now, until it holds the lease, and returns
-// how long after that first poll it took it. It fails the test once 2 ttl have passed with no take.
 func pollUntilHeld(t *testing.T, l *lease, clock *fakeLeaseClock) time.Duration {
 	t.Helper()
 	start := clock.now()

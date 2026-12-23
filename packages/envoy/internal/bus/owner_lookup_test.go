@@ -59,9 +59,6 @@ func TestTheOwnerOfAReplacedConnectionIsTheClientThatDialledIt(t *testing.T) {
 		t.Fatalf("control: clientOwning of the client's first connection = %p, want the client %p", owner, client)
 	}
 	first.Close()
-	// The wait's reading says what it read of the connection rather than holding the connection: a
-	// wait that gives up prints its reading's fields without nats.go's lock, which the connection's
-	// own goroutines write as it closes (testwait: a reading must be a snapshot).
 	var replacement *nats.Conn
 	testwait.Until(t, "the client to dial a connection in place of the one the row closed", func() (string, bool) {
 		conn := client.Connection()

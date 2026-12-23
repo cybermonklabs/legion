@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// NATS rejects a second terminal answer locally, so the consumer floor alone cannot detect it.
 type probeTerminalAnswers struct {
 	bus.SessionAcker
 	acks, naks atomic.Int32
@@ -104,8 +103,6 @@ func TestARetainedRoleProbeHasOneTerminalAnswer(t *testing.T) {
 				setTakeoverFaults(t, rig.harness.config, faults)
 				fake.Set(backoff)
 				testwait.Receive(t, row.name, entered)
-				// Both replies travel on one connection to one serial callback. The second
-				// consumer's ACK proves the first reply ran, even when its token was retired.
 				const other = "ses_probe_barrier"
 				barrier := startSessionStandInOn(t, session.conn, other, nil)
 				rig.subscribe(t, consumerRegistration(other, "epoch-1"))

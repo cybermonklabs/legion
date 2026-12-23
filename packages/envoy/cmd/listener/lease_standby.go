@@ -5,68 +5,16 @@ import (
 	"time"
 )
 
-// A standby mark is how a pod that delivered without a lease tells the pod holding the lease that
-// it stood by, so that holder's relays may restart a session's consumer that this pod's relays
-// may have acted on until then.
-//
-// A holder whose term must settle (an expired record, or a released one carrying stale_binding or
-// unsettled) subscribes beside a push binding it finds rather than waiting it out
-// (durableReceiver.serve), and that binding can be a pod of this build that delivers without a
-// lease, whose relays act on the session consumers until its join reads the holder's record and
-// stands by (durableReceiver.joinTerm), and then for the hand-over bound that decision gives them
-// (lease.handOverWait, 800 ms on production timing). The holder cannot tell such a binding from a
-// dead or lost holder's lingering connection: nats-server reports a push consumer's binding as one
-// flag (ConsumerInfo.PushBound), which the holder's own subscription keeps set. So the pod that
-// stands by writes a mark once its relays' term is cleared, and the holder's relays wait, before
-// their first restart of a session's consumer, until the holder has read that mark and
-// relayFormerSettle has passed since, a wait that ends after the hand-over bound counted from the
-// decision, which came before the mark; or, with no mark, until besideCap has passed since the
-// holder's acquisition (BesideWait). The cap covers the race the join runs: a pod whose join
-// already reads the record when the holder takes it decides at its next poll, by leaseStandbyPoll
-// after the take, or once the holder's next renewal lands. It does not cover a pod that first opens
-// the bucket after the holder took the lease: a pod whose grant lacked the listener state bucket
-// while another pod of its machine held the lease, which the README's grant rule excludes, since a
-// wait long enough to cover it (the 30 s retry of the bucket, its join and the bound, about 35 s)
-// would hold every take-over beside a lost node's lingering binding past the 15 s a hard take-over
-// is bounded at. Such a pod logs leaseJoinedBesideReceiverLine at its decision.
-//
-// The mark is its own key in the listener state bucket, `standby.<durable>.<holder boot>`
-// (bus.ListenerStandbyPrefix), named for the boot of the holder the pod stood by for, as the record
-// it read named it. A holder takes a mark only when it names its own boot and the bucket wrote it
-// after the holder's acquiring write (entry revisions are the bucket stream's sequence, which the
-// lease record shares), so a mark an earlier term of the same process was given is not read as
-// this term's. Nothing removes a mark: the bucket's MaxAge (listenerStateMaxAge, 20 minutes) drops
-// it.
-//
-// One key per holder boot is one mark, and the holder's relays wait relayFormerSettle from the
-// first they read. That covers every pod that can act on a session's consumer beside the holder
-// while at most one pod without a lease receives, as the README's one-pod rule has it: a second
-// pod without a lease waits out the first one's push binding before it subscribes
-// (durableReceiver.serve), and its relays follow no term until it does (durableReceiver.begin), so
-// it acts on no consumer and its join, finding the holder's record, stands it by with no term to
-// clear and writes no mark (joinTerm runs only for a term that received). Two pods without a lease
-// that receive at once, both having read the durable unbound or one resubscribing after a replaced
-// connection (durableReceiver.resubscribe), each write the mark at their decisions, and the
-// holder's relays can restart a consumer inside the later pod's hand-over bound. The holder cannot
-// wait for every such mark: nothing tells it how many pods stand by, since a join writes nothing to
-// the bucket before its decision. That configuration is outside what the listener covers, and not
-// for the holder's sake alone: those two pods' relays already act on the same consumers as each
-// other before any pod holds the lease.
 type standbyMark struct {
 	Instance   string `json:"instance"`
 	Boot       string `json:"boot"`
 	HolderBoot string `json:"holder_boot"`
 }
 
-// standbyKey is the key of the mark a pod that stood by writes for the holder with boot holderBoot.
 func (l *lease) standbyKey(holderBoot string) string {
 	return l.standbyKeys + holderBoot
 }
 
-// besideCap is how long after its acquisition a term that subscribed beside a binding keeps its
-// relays from restarting a session's consumer when no standby mark comes (BesideWait): a standby
-// poll, a renewal and relayFormerSettle, the wait the holder keeps from the decision of a pod
-// whose join read the record before or as the holder took it.
 func (l *lease) besideCap() time.Duration {
 	return l.cfg.standbyPoll + l.cfg.renewEvery + relayFormerSettle
 }
@@ -100,11 +48,6 @@ func (l *lease) BesideWait() time.Duration {
 	return max(0, l.current.started.Add(l.besideCap()).Sub(l.now()))
 }
 
-// relayRestartWait is how long a relay of the pod holding l must still wait before it restarts a
-// session's consumer at its ack floor (sessionRelays.restartWait): while a former holder that
-// released the lease may still be settling the frames it had unanswered (FormerSettleWait), and
-// while a term that subscribed beside a binding waits for the standby mark of a pod that delivered
-// without a lease there (BesideWait). A pod without a lease waits for nothing.
 func relayRestartWait(l *lease) time.Duration {
 	if l == nil {
 		return 0

@@ -5,31 +5,12 @@ import (
 	"strconv"
 )
 
-// A clean-hand-back mark is how a pod that stopped gracefully tells the pod that takes its lease
-// record that the hand-over went through: that it NAKed everything it held with the hand-back
-// delay, released the record itself, saw another pod receiving on the deliver subject before it
-// let go, and let go only once the server said its subscription was closed. The next holder's
-// settle hold then needs to wait no longer than that hand-back delay, rather than the ack wait a
-// message is back at when it reached no subscriber of this machine's.
-//
-// The mark is its own key in the listener state bucket, `handback.<durable>.<revision>`
-// (bus.ListenerHandBackPrefix), named for the lease revision it vouches for: the release the
-// stopping pod wrote. A key of its own is what keeps a stop from writing the lease record after
-// another pod has taken it, and keying it by revision keeps a mark of one hand-over from being
-// read as another's, since revisions never repeat. Nothing removes a mark: the bucket's MaxAge
-// (listenerStateMaxAge, 20 minutes) drops it, no pod reads a mark for a revision it did not
-// replace, and the next holder reads its own mark once at most per settle poll.
-//
-// The value names the pod that wrote it and the revision again, so a mark read for the wrong
-// revision - which only a bucket that answered another key could give - is not taken for this
-// one's.
 type handBackMark struct {
 	Instance string `json:"instance"`
 	Boot     string `json:"boot"`
 	Revision uint64 `json:"revision"`
 }
 
-// handBackKey is the key of the mark vouching for the lease record released at revision.
 func (l *lease) handBackKey(revision uint64) string {
 	return l.handBackKeys + strconv.FormatUint(revision, 10)
 }

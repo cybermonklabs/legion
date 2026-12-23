@@ -19,12 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// An edit a browser makes after a settlement has read the document it versions is not in that
-// version, so the version does not credit its author, even when the edit's update observer
-// credits them before the settlement would have taken its authors: the authors are taken with the
-// read. The observer is held once it has credited the edit and before it arms the edit's own
-// settlement, so the settlement goes on to version what it read. The version the edit's own
-// settlement writes holds the edit and credits its author (LEGION-503).
 func TestSettlementCreditsNoAuthorOfAnEditMadeAfterItsRead(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -66,11 +60,6 @@ func TestSettlementCreditsNoAuthorOfAnEditMadeAfterItsRead(t *testing.T) {
 	}
 }
 
-// An edit made after a settlement bounds the in-flight credits it lists and before it reads the
-// tree is in the version it reads. The settlement stores that edit's update itself before it
-// versions (Ledger.flushThrough), with the edit's credit, whose append writes its author to the
-// pending authors the version then lists: the version credits its author although the credit
-// followed the bound, and no later version credits them again.
 func TestSettlementCreditsAnEditMadeBetweenItsCreditBoundAndReadOnce(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -117,11 +106,6 @@ func TestSettlementCreditsAnEditMadeBetweenItsCreditBoundAndReadOnce(t *testing.
 	}
 }
 
-// An author already pending when a settlement takes its authors who edits again before it commits
-// is credited on both versions: the settlement's, which holds the first edit, and the one the
-// second edit's own settlement writes. The second edit's update observer credits the author under
-// the same key before it arms that edit's settlement, and the settlement's commit releases only
-// the entry it took, not that newer one (LEGION-503).
 func TestSettlementKeepsTheCreditOfAnEditItsAuthorMakesBeforeItCommits(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -161,12 +145,6 @@ func TestSettlementKeepsTheCreditOfAnEditItsAuthorMakesBeforeItCommits(t *testin
 	}
 }
 
-// ygo runs a room's update observer, which credits an edit to its authors, only once the edit's
-// transaction has released the document, so a settlement can read the room before the observer of
-// an edit it holds has run. Its read point classifies and credits that edit itself, and the
-// settlement stores it, with that credit, before it versions (Ledger.flushThrough): the version
-// credits the edit's author, the edit's own settlement finds the document already versioned and
-// writes none, and no later version credits the author again.
 func TestAnEditReadBeforeItsObserverRunsIsCreditedOnTheVersionThatStoresIt(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -207,10 +185,6 @@ func TestAnEditReadBeforeItsObserverRunsIsCreditedOnTheVersionThatStoresIt(t *te
 	}
 }
 
-// A new ask block is attributed to the update that introduced it, as the room's update observer
-// records it, whenever in a settlement that update lands. Each case inserts the block between a
-// settlement's author take and its copy, with the observer held at hook, then lets it go and
-// settles again (LEGION-503).
 func TestANewAskIsAttributedToTheUpdateThatIntroducedIt(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -294,10 +268,6 @@ func TestANewAskIsAttributedToTheUpdateThatIntroducedIt(t *testing.T) {
 	}
 }
 
-// An ask block in the room before a settlement takes its authors keeps the author its update
-// recorded when someone else edits in the take-to-copy window: Alice pasted it while she was the
-// room's only editor and left, and Bob, alone after her, types in that window (Qual's probe B,
-// Deep's probe E, Acceptance's present-before-the-take test).
 func TestAnAskInTheRoomBeforeASettlementsTakeKeepsItsAuthor(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -371,14 +341,6 @@ func holdObserver(t *testing.T, service *Service, artifactID string, hook *func(
 	}
 }
 
-// A service write (ReplaceText, distinct from ApplyOps below) is held at its own update observer -
-// its publish is in the room, but the room's update observer has not delivered it yet. A
-// browser's edit then lands and is observed immediately: that observer's catch-up absorbs the
-// still-unobserved service write's change too, which a render keyed on whichever observer's own
-// origin happens to run first would misattribute to the browser (round 5's regression). Each
-// block still goes to its own author - the service write's actor from write-site registration
-// (registerAskAuthors), the browser's from the room's one connected peer - because attribution no
-// longer depends on which update's observer renders the merged catch-up (LEGION-503).
 func TestAServiceWriteAndABrowserEditLandTogetherEachAskGoesToItsOwnAuthor(t *testing.T) {
 	t.Parallel()
 	bob := model.Actor{Kind: "user", ID: "bob"}
@@ -417,9 +379,6 @@ func TestAServiceWriteAndABrowserEditLandTogetherEachAskGoesToItsOwnAuthor(t *te
 	}
 }
 
-// As above, but the service write is a committed transaction's live write, published with
-// liveWriteOrigin (the API-shaped case LEGION-503 reports): an agent's own ask was attributed to a
-// concurrently editing browser user, and the agent never followed its own question.
 func TestAPublishedAgentWriteAndABrowserEditLandTogetherEachAskGoesToItsOwnAuthor(t *testing.T) {
 	t.Parallel()
 	bob := model.Actor{Kind: "user", ID: "bob"}
@@ -493,12 +452,6 @@ func askAuthorByQuestion(t *testing.T, service *Service, artifactID, question st
 	return author
 }
 
-// ApplyOps's own block-id repair (EnsureBlockIDs, stamping the tree before it applies the edit's
-// own operations) can rename an existing, unrelated browser block whose id Postgres cannot store -
-// one an agent's edit elsewhere in the document never touches - and carries forward the author
-// recorded for the id it replaces (registerCarriedAskAuthors), the same rule a settlement's or
-// the backfill's own stamp applies, instead of crediting the renamed block to the edit's own actor
-// (LEGION-503).
 func TestApplyOpsOwnBlockIDRepairCarriesForwardTheRenamedBlocksAuthor(t *testing.T) {
 	t.Parallel()
 	bob := model.Actor{Kind: "user", ID: "bob"}
@@ -523,12 +476,6 @@ func TestApplyOpsOwnBlockIDRepairCarriesForwardTheRenamedBlocksAuthor(t *testing
 	}
 }
 
-// ApplyOps's conditional branch (a precondition given) is always joined - never reachable without
-// one (ApplyOps refuses a precondition outside a transaction) - so it relies entirely on
-// applyLive's own generic before/after diff, deferred to Ledger.credit at commit, rather than an
-// inline registerAskAuthors call of its own: a new ask block a conditional edit introduces still
-// goes to its own actor, not to whichever update's observer happens to render the commit's publish
-// first (LEGION-503).
 func TestAConditionalEditIntroducesAnAskCreditedToItsAuthor(t *testing.T) {
 	t.Parallel()
 	session := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
@@ -562,10 +509,6 @@ func TestAConditionalEditIntroducesAnAskCreditedToItsAuthor(t *testing.T) {
 	}
 }
 
-// A joined write's own before/after diff (applyLive) only registers its ask ids at commit
-// (Ledger.credit) - after Discard, none of it ever reaches the room. registerAskAuthors's
-// first-registration-wins rule must not let a discarded write's registration outrank a later,
-// legitimate commit of the same author-chosen literal id (LEGION-503).
 func TestADiscardedJoinedWriteDoesNotOutrankALaterCommitOfTheSameAskID(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -609,10 +552,6 @@ func TestADiscardedJoinedWriteDoesNotOutrankALaterCommitOfTheSameAskID(t *testin
 	}
 }
 
-// recordStampedAskBlocks must not forget a renamed ask block's previous id from state.askBlocks
-// when the rename is a copy: another live block still carries that id, so it is not retired.
-// Forgetting it anyway would make the room's next observer treat the still-live original as newly
-// introduced (LEGION-503).
 // If this test fails because it is brittle, delete it.
 func TestRecordStampedAskBlocksKeepsACopiedRenamesPreviousIDLive(t *testing.T) {
 	t.Parallel()
@@ -650,14 +589,6 @@ func holdPeerEdit(t *testing.T, service *Service, artifactID string, hook *func(
 	})
 }
 
-// A joined edit's own id-repair stamp stages a renamed block's carried-forward author on the
-// write (registerStampedAskBlocks), not directly into the room's pendingAskAuthors, because the
-// same write can still be refused after the stamp runs and before it commits - refuseGrowth checks
-// what the write leaves only after mutate returns (applyLive) - and a refused write must not leave
-// the room holding a trace of it. Bob's browser leaves an ask block holding an id EnsureBlockIDs
-// must repair live and unrepaired; an agent's edit large enough to trip refuseGrowth is refused,
-// and the room's pendingAskAuthors must hold nothing afterward for any id the refused edit's own
-// stamp renamed (LEGION-503).
 // If this test fails because it is brittle, delete it.
 func TestARefusedGrowthDoesNotLeaveACarriedAskAuthorPending(t *testing.T) {
 	t.Parallel()
@@ -688,9 +619,6 @@ func TestARefusedGrowthDoesNotLeaveACarriedAskAuthorPending(t *testing.T) {
 	}
 }
 
-// A settlement that writes its version and deletes the pending authors it lists, and then fails
-// before its own commit, takes nothing out of them: its transaction rolls back, so alice is still
-// owed, and it marked no in-flight credit consumed. The next settlement lists her.
 func TestASettlementThatAbandonsAfterWritingItsVersionReleasesWhatItRemembered(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -738,11 +666,6 @@ func TestASettlementThatAbandonsAfterWritingItsVersionReleasesWhatItRemembered(t
 	}
 }
 
-// A session that writes a copy of another document's open ask block is that block's author on the
-// copy's document: settlement of the copy opens no ask, and the room keeps the session as the
-// block's author, owed, through every settlement of the copy until one opens the block's own ask,
-// once the source's block leaves its document. That ask names the session, not the copy's latest
-// editor, and the source's ask and document never credit it (LEGION-651).
 func TestACopiedAskBlocksAuthorIsKeptForTheAskItOpensOnceItsSourceIsRetracted(t *testing.T) {
 	t.Parallel()
 	session := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}

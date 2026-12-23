@@ -19,9 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// lastSeenBucket opens the last-seen bucket over conn: one value per key, kept for a default
-// registry's last-seen window (the listener's own open, cmd/listener's openLastSeen, keeps them
-// the interest reaper's allowance longer).
 func lastSeenBucket(t *testing.T, conn *natsgo.Conn) bus.KeyValue {
 	t.Helper()
 	js, err := conn.JetStream()
@@ -35,9 +32,6 @@ func lastSeenBucket(t *testing.T, conn *natsgo.Conn) bus.KeyValue {
 	return kv
 }
 
-// lastSeenPod opens one listener pod's session registry over a NATS connection of its own, gives
-// it the last-seen bucket opened over that connection too, as the listener does once the
-// registry is open (SetLastSeenBucket), and returns it once its cache is warm.
 func lastSeenPod(t *testing.T, name string, ttl time.Duration, options ...SessionRegistryOption) *SessionRegistry {
 	t.Helper()
 	client := setupNATS(t)
@@ -74,7 +68,6 @@ func TestEveryPodReportsALapsedSessionsLastSeenAlike(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read %s's registration: %v", sessionID, err)
 	}
-	// The registration expires when the session bucket's MaxAge removes it.
 	deadline := time.Now().Add(ttl + 10*time.Second)
 	for {
 		if _, err := a.watcher.KV().Get(sessionID); errors.Is(err, natsgo.ErrKeyNotFound) {
@@ -132,8 +125,6 @@ func TestEveryPodAnswersAlikeOnceTheBucketsLastSeenRecordIsGone(t *testing.T) {
 	if onA, onB := a.LastSeen(context.Background(), sessionID), b.LastSeen(context.Background(), sessionID); onA != onB {
 		t.Fatalf("pod a reports %s last seen %d while the record stands; pod b, started after it lapsed, reports %d", sessionID, onA, onB)
 	}
-	// This delete does what a bucket MaxAge shorter than the window does to the record, as the
-	// listener state bucket's 20 minutes did inside the window at the default retention.
 	if err := a.seen.Delete(bus.LastSeenKey(sessionID)); err != nil {
 		t.Fatalf("remove %s's seen record: %v", sessionID, err)
 	}
@@ -182,9 +173,6 @@ func TestLastSeenWindowIsWhereSeenUntilEndsALapsedSessionsAnswer(t *testing.T) {
 	}
 }
 
-// failingPutKV is a last-seen bucket whose every Put fails, through its legacy handle and through
-// the jetstream handle a put under its caller's context goes through (failingPutJS,
-// bus.KeyValue.PutWithin).
 type failingPutKV struct {
 	natsgo.KeyValue
 }
@@ -193,14 +181,12 @@ var errSeenPut = errors.New("injected last-seen put failure")
 
 func (failingPutKV) Put(string, []byte) (uint64, error) { return 0, errSeenPut }
 
-// failingPutJS is the jetstream handle of failingPutKV's bucket, whose every Put fails.
 type failingPutJS struct {
 	jetstream.KeyValue
 }
 
 func (failingPutJS) Put(context.Context, string, []byte) (uint64, error) { return 0, errSeenPut }
 
-// syncBuffer is a log sink the registry writes to from its own goroutines.
 type syncBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -259,9 +245,6 @@ func TestARegistrationUnderTheListenersGrantRecordsItsLastSeen(t *testing.T) {
 	}
 	t.Cleanup(conn.Close)
 	var logs syncBuffer
-	// The listener's grant creates the session bucket only through a connection a test fixture
-	// marked as its own (bus.CreateCopiedBucketsOn), as `envoy-infra buckets` creates it in a
-	// deployment.
 	bus.CreateCopiedBucketsOn(conn)
 	reg, err := OpenSessionRegistry(t.Context(), conn, WithSessionReplicas(1),
 		WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
@@ -360,10 +343,6 @@ func TestALastSeenReadBackThatFindsANewerWriteRecordsNothing(t *testing.T) {
 	}
 }
 
-// behindGetKV is a session bucket whose direct get a copy one write behind the stream's leader
-// answers, as nats-server may hand a direct get to a copy that is 90% caught up (bus.KeyValue.Get):
-// Get answers a key put through it as the key stood before that put, no record for a key that
-// held none. It is no bus.LeaderReads, so a read from the leader goes to the stream.
 type behindGetKV struct {
 	natsgo.KeyValue
 	mu     sync.Mutex
@@ -397,7 +376,6 @@ func (b *behindGetKV) Get(key string) (natsgo.KeyValueEntry, error) {
 	return before, nil
 }
 
-// unansweredLeaderKV is behindGetKV whose stream's leader answers no read either (bus.LeaderReads).
 type unansweredLeaderKV struct {
 	*behindGetKV
 }
@@ -437,8 +415,7 @@ func TestALastSeenReadBackThatACopyBehindAnswersIsReadAgainFromTheLeader(t *test
 
 	for _, row := range []struct {
 		name, sessionID string
-		// earlier is how many registrations of the session the bucket held before the one recorded.
-		earlier int
+		earlier         int
 	}{
 		{"a first registration, which the copy holds no record of", "ses_behind_first", 0},
 		{"a later registration, whose previous write the copy answers", "ses_behind_later", 1},

@@ -1,7 +1,3 @@
-// The session registry's last-seen times: when each session last wrote its registration, which
-// LastSeen answers for a session that has lapsed, from the last-seen bucket's shared record
-// (SetLastSeenBucket) or from this process's own (SessionRegistry.seenLocal).
-
 package session
 
 import (
@@ -94,16 +90,10 @@ func (r *SessionRegistry) LastSeen(ctx context.Context, sessionID string) int64 
 	return at
 }
 
-// seenUntil is when a lapsed session's last-seen time at (Unix milliseconds) stops being reported:
-// the retention after the expiry of the registration written at at, at plus the registry's
-// LastSeenWindow when ttl and retention are the registry's own.
 func seenUntil(at int64, ttl, retention time.Duration) time.Time {
 	return time.UnixMilli(at).Add(ttl + retention)
 }
 
-// lastSeenUntilLocked is when sessionID's per-process last-seen record may be dropped after its
-// entry left the cache at left: the retention past that, and never before the record's own end
-// (seenUntil), so nothing LastSeen still reports is dropped. Callers must hold r.mu.
 func (r *SessionRegistry) lastSeenUntilLocked(sessionID string, left time.Time) time.Time {
 	until := left.Add(r.retention())
 	if at, ok := r.seenLocal[sessionID]; ok {
@@ -114,8 +104,6 @@ func (r *SessionRegistry) lastSeenUntilLocked(sessionID string, left time.Time) 
 	return until
 }
 
-// seenRecord is the value of a session's `seen.` record in the last-seen bucket: at is the
-// server's timestamp, in Unix milliseconds, of the session's last registration write.
 type seenRecord struct {
 	At int64 `json:"at"`
 }
@@ -172,10 +160,6 @@ func (r *SessionRegistry) recordSeen(ctx context.Context, kv bus.KeyValue, sessi
 	}
 }
 
-// readSeen reads sessionID's last-seen time, in Unix milliseconds, from its record in seen, the
-// last-seen bucket: 0 when there is none. The read waits no longer than ctx (bus.BoundedOn),
-// so a route that answers a caller is held no longer than its own budget by a bucket that does not
-// answer; a read ctx ended is an error naming the key, which the caller reports as no time.
 func readSeen(ctx context.Context, seen bus.KeyValue, sessionID string) (int64, error) {
 	key := bus.LastSeenKey(sessionID)
 	entry, answered, err := bus.BoundedOn(ctx, seen, func() (nats.KeyValueEntry, error) { return seen.Get(key) })

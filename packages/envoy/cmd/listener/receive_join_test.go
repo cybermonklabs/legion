@@ -23,34 +23,20 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// startJoiningReceiverRig is startReceiverRig for a pod whose start the NATS grant refused the
-// listener state bucket: its receive loop runs without a lease, as the machine's one deliverer,
-// and the rig's lease is the one the pod joins once a grant lets it open the bucket, which a row
-// hands over through the receiver's join (durableReceiver.startJoin), as main does. Neither the
-// lease's loop nor its first rounds are started here. adjust, when not nil, changes what the
-// receiver is made and started with (joiningOptions): its holder-only loops, its logger, its
-// handler.
 func startJoiningReceiverRig(t *testing.T, uri, machineID string, adjust func(*receiverRig, *joiningOptions)) *receiverRig {
 	t.Helper()
 	return startJoiningReceiverRigVia(t, uri, uri, machineID, testLeaseTiming(), adjust)
 }
 
-// joiningOptions are what a joining rig's adjust changes: the receiver's options, and the
-// holder-only loops its receive loop runs each term (durableReceiver.Start), none unless set.
 type joiningOptions struct {
 	durableReceiverOptions
 	loops func(ctx context.Context) []<-chan struct{}
 }
 
-// startJoiningReceiverRigVia is startJoiningReceiverRig with the bus client connected at busURI
-// (a proxy, say), the listener state bucket's connection at stateURI and the lease on leaseTiming.
 func startJoiningReceiverRigVia(t *testing.T, busURI, stateURI, machineID string, leaseTiming leaseConfig, adjust func(*receiverRig, *joiningOptions)) *receiverRig {
 	t.Helper()
 	handle, _ := recordingHandler()
 	rig := newReceiverRigVia(t, busURI, stateURI, machineID, "pod-a", handle, testReceiveTiming(), leaseTiming)
-	// The rig's own receiver was made with its lease; this one is made without, from the same
-	// options, and it is the one the rig's reconnect hook and cleanup reach, since both read
-	// rig.receiver when they run.
 	options := joiningOptions{durableReceiverOptions: rig.receiver.durableReceiverOptions}
 	if adjust != nil {
 		adjust(rig, &options)
@@ -60,15 +46,12 @@ func startJoiningReceiverRigVia(t *testing.T, busURI, stateURI, machineID string
 	return rig
 }
 
-// stopReceiving stops the rig's receiving as the shutdown does (durableReceiver.Stop), within the
-// shutdown's own 10 s budget.
 func stopReceiving(rig *receiverRig) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	rig.receiver.Stop(ctx)
 }
 
-// leaseRecordOf reads the rig's lease record, and reports false when the bucket holds none.
 func leaseRecordOf(t *testing.T, rig *receiverRig) (leaseRecord, bool) {
 	t.Helper()
 	entry, err := rig.lease.kv.Get(rig.lease.key)
@@ -85,8 +68,6 @@ func leaseRecordOf(t *testing.T, rig *receiverRig) (leaseRecord, bool) {
 	return record, true
 }
 
-// joinOutlived is how long a row waits after the stop for anything of a join the stop should have
-// ended: a lease's take of an absent record and three of testLeaseTiming's renewals.
 const joinOutlived = 400 * time.Millisecond
 
 // A pod delivering without a lease that stops while it still tries to join its machine's lease
@@ -159,11 +140,6 @@ func TestAStopEndsALeaseJoinStillTryingAndReleasesTheLeaseItTook(t *testing.T) {
 	})
 }
 
-// startRefusedJoinRig is startJoiningReceiverRig for a pod whose NATS grant refuses the listener
-// state bucket throughout, on a server of its own whose nkey user may publish to its inboxes and
-// ask for the account's JetStream info ($JS.API.INFO) and nothing of the bucket. It returns the
-// rig, its receive loop active, and the pod's lease connection, dialled as that user as main dials
-// it (openDeliveryLease), which a row hands main's join (joinAsMain).
 func startRefusedJoinRig(t *testing.T, machineID string) (*receiverRig, *natsgo.Conn) {
 	t.Helper()
 	seed, public := testnats.User(t)
@@ -182,12 +158,6 @@ func startRefusedJoinRig(t *testing.T, machineID string) (*receiverRig, *natsgo.
 	return rig, conn
 }
 
-// joinAsMain hands the rig's receiver main's join of machineID's lease over conn (startLeaseJoin,
-// durableReceiver.startJoin): joinDeliveryLease, through the opener main hands it over the lease's
-// connection (leaseBucketOpener), then the first rounds and the loop of the lease it returns
-// (lease.Contend, lease.Start). The opener names no URL: the rows close conn only at their end, so
-// it never dials the connection again. The channel it returns gets what joinDeliveryLease
-// returned, before the try returns.
 func joinAsMain(rig *receiverRig, conn *natsgo.Conn, machineID string) <-chan *lease {
 	tried := make(chan *lease, 1)
 	open := leaseBucketOpener(conn, nil, 1, "pod-a")
@@ -204,9 +174,6 @@ func joinAsMain(rig *receiverRig, conn *natsgo.Conn, machineID string) <-chan *l
 	return tried
 }
 
-// joinRigLease hands the rig's receiver the rig's own lease through its join
-// (durableReceiver.startJoin), as main's join does once joinDeliveryLease has opened the bucket:
-// the lease's first rounds, then its loop (lease.Contend, lease.Start).
 func joinRigLease(rig *receiverRig) {
 	rig.receiver.startJoin(func(ctx context.Context) *lease {
 		rig.lease.Contend(ctx, nil)
@@ -215,9 +182,6 @@ func joinRigLease(rig *receiverRig) {
 	})
 }
 
-// joinRefusedStopBound is how long the stop of a pod whose lease join waits between two tries of
-// the bucket its grant refuses may take: the join returns at the stop, and a pod receiving without
-// a lease and holding no message stops receiving well inside it.
 const joinRefusedStopBound = time.Second
 
 // A pod whose NATS grant refuses the listener state bucket, stopped while its lease join waits
@@ -237,8 +201,6 @@ func TestAStopEndsALeaseJoinWaitingOutTheGrantsRefusal(t *testing.T) {
 	const machineID = "box-join-refused"
 	rig, conn := startRefusedJoinRig(t, machineID)
 	tried := joinAsMain(rig, conn, machineID)
-	// Each refused try runs out the open's listenerStateOpenSends waits: the server drops a refused
-	// request, and a lease connection no bus client owns reads the refusal only once the open ends.
 	secondRefusal := refusedRetryFirst + 2*refusedRetryFirst + 2*listenerStateOpenSends*listenerStateRequestWait + 10*time.Second
 	testwait.WithinPolling(t, secondRefusal, 10*time.Millisecond, "the lease join's second refusal of the listener state bucket", func() bool {
 		return strings.Count(rig.logs.String(), listenerStateRefusedLine) >= 2
@@ -261,10 +223,6 @@ func TestAStopEndsALeaseJoinWaitingOutTheGrantsRefusal(t *testing.T) {
 	}
 }
 
-// joinTryEndLines are the lines joinDeliveryLease logs at the end of a try of the listener state
-// bucket that failed, one at each such try, each naming the wait before the next try: the grant's
-// refusal (listenerStateRefusedLine), an answer from the cluster's state (clusterStateLine) and
-// any other failure (listenerStateOpenFailedLine).
 var joinTryEndLines = []string{listenerStateRefusedLine, clusterStateLine, listenerStateOpenFailedLine}
 
 // A pod whose NATS grant refuses the listener state bucket, stopped while its lease join's open of
@@ -282,12 +240,10 @@ var joinTryEndLines = []string{listenerStateRefusedLine, clusterStateLine, liste
 // listenerStateOpenFailedLine at WARN, each with a retry_in, as it stopped.
 func TestAStopThatCutsALeaseJoinsOpenLogsNoRetry(t *testing.T) {
 	// Not parallel: the stop must follow the open's first request by well under the open's 6 s, and
-	// the row reads the log for the open's end only just before it stops the pod.
 	const machineID = "box-join-cut"
 	rig, conn := startRefusedJoinRig(t, machineID)
 	sentBefore := conn.Stats().OutMsgs
 	tried := joinAsMain(rig, conn, machineID)
-	// The join's first open starts refusedRetryFirst after the join does, with its first request.
 	firstSend := refusedRetryFirst + 10*time.Second
 	if !testwait.Holds(firstSend, time.Millisecond, func() bool { return conn.Stats().OutMsgs > sentBefore }) {
 		t.Fatalf("UNARRANGED: the lease connection sent no request in %s of the join, want its first open's; the row needs the stop inside that open", firstSend)
@@ -316,9 +272,6 @@ func TestAStopThatCutsALeaseJoinsOpenLogsNoRetry(t *testing.T) {
 	}
 }
 
-// joinShutdownRounds is how many pods TestAShutdownThatComesAsTheLeaseJoinsEndsTheTermItReceivedOn
-// stops as their lease joins. A wait that took the join one time in two would pass them all once
-// in 65,536 runs.
 const joinShutdownRounds = 16
 
 // A shutdown that comes as the lease joins a pod receiving without one ends the term the pod
@@ -392,9 +345,6 @@ func TestAShutdownThatComesAsTheLeaseJoinsEndsTheTermItReceivedOn(t *testing.T) 
 	}
 }
 
-// heldLogLine is a log writer that holds the first write of a record carrying line until release
-// is closed, closing at once that write begins, and passes every write on to w: a row stops the
-// goroutine that logs line just after it does, which nothing else of the code lets a row do.
 type heldLogLine struct {
 	w       io.Writer
 	line    []byte
@@ -484,8 +434,6 @@ func TestALeaseTakeBoundsTheRelaysBeforeTheAdopt(t *testing.T) {
 		options.relays = relays
 	})
 	rig.awaitState(t, receiveActive, 10*time.Second)
-	// begin records the loop active before it flushes its subscription and gives the relays their
-	// term, so the row waits for that term itself.
 	testwait.Eventually(t, "the relays to follow the term the receive loop began without a lease", func() bool {
 		term, _ := relays.currentTerm()
 		return term != nil
@@ -529,8 +477,6 @@ func TestAStandbyDecisionGivesBackNothingPastItsHandOverBound(t *testing.T) {
 	// Not parallel: its test leases lapse if one renewal is 300 ms late.
 	const machineID = "box-join-standby-hand-back"
 	relaying := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
-	// The receipt wait is longer than the row, so the relay cannot pause, and so forget its frames,
-	// before the decision. It and the hold are set before the first relay starts.
 	relaying.relays.receiptWait = 10 * time.Minute
 	reached, release := make(chan struct{}), make(chan struct{})
 	var holdOnce sync.Once
@@ -541,8 +487,6 @@ func TestAStandbyDecisionGivesBackNothingPastItsHandOverBound(t *testing.T) {
 		})
 	}
 	letGo := sync.OnceFunc(func() { close(release) })
-	// Registered after the relay rig, so it runs before that rig's cleanup stops the relays, a stop
-	// that waits for every run.
 	t.Cleanup(letGo)
 
 	conn := testnats.Connect(t, relaying.url)
@@ -568,7 +512,6 @@ func TestAStandbyDecisionGivesBackNothingPastItsHandOverBound(t *testing.T) {
 		return term != nil
 	})
 	sessionID := "ses_standby_hand_back_" + id.New()
-	// A nil answer leaves the stand-in silent: every frame stays outstanding.
 	standIn := startSessionStandIn(t, relaying.url, sessionID, nil)
 	relaying.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	const held = 4
@@ -602,11 +545,8 @@ func TestAStandbyDecisionGivesBackNothingPastItsHandOverBound(t *testing.T) {
 	}
 }
 
-// deadHolderRecord is the lease record of a holder that died: another pod's name and boot,
-// written once and never renewed or released.
 const deadHolderRecord = `{"holder":"pod-dead","boot":"0123456789abcdef"}`
 
-// logRecordTime is when the log record was written, as its time field says.
 func logRecordTime(t *testing.T, record map[string]any) time.Time {
 	t.Helper()
 	text, _ := record["time"].(string)
@@ -617,9 +557,6 @@ func logRecordTime(t *testing.T, record map[string]any) time.Time {
 	return at
 }
 
-// heldTakeKV is the listener state bucket as a lease writes it, with the lease's first write of
-// the record, its take, held until Release: reached closes as that write begins, so a row acts
-// while the take is in flight, before the record names this pod. Every other call passes on.
 type heldTakeKV struct {
 	natsgo.KeyValue
 	reached chan struct{}
@@ -648,8 +585,6 @@ func (k *heldTakeKV) Update(key string, value []byte, last uint64) (uint64, erro
 	return k.KeyValue.Update(key, value, last)
 }
 
-// holdTake has the rig's lease, which must not have started, hold its take (heldTakeKV), and
-// lets the take go as the row ends, so a row that fails before it does still stops.
 func holdTake(t *testing.T, rig *receiverRig) *heldTakeKV {
 	t.Helper()
 	kv := rig.lease.kv
@@ -659,11 +594,6 @@ func holdTake(t *testing.T, rig *receiverRig) *heldTakeKV {
 	return held
 }
 
-// dropAtTheBucketsAge has the rig's listener state bucket drop its lease record at the end of
-// the record's life, as its MaxAge drops a record nobody writes again: it shortens the bucket's
-// MaxAge to a second, waits for the record to be gone, and puts the age back, so the join meets
-// the bucket as a listener keeps it. The age is shortened on the bucket the rig opened rather than
-// at its create, since every open raises a shorter one (openListenerState).
 func dropAtTheBucketsAge(t *testing.T, rig *receiverRig) {
 	t.Helper()
 	js := rig.client.JS()
@@ -909,7 +839,6 @@ func TestALateLeaseJoinOverAHolderThatTookMessagesDeliversThoseFirst(t *testing.
 	})
 	rig.awaitState(t, receiveActive, 10*time.Second)
 
-	// pod-a's binding breaks, and the holder binds the durable, takes two messages and goes.
 	proxy.Cut()
 	client, holder := bindAsAHolder(t, uri, machineID, func(*natsgo.Msg) {})
 	publishDurable(t, client, "held-1")
@@ -964,14 +893,6 @@ func TestALateLeaseJoinOverAHolderThatTookMessagesDeliversThoseFirst(t *testing.
 	rig.awaitRecord(t, "pod-a's, no longer unsettled", func(record leaseRecord) bool { return record.Holder == "pod-a" && !record.Unsettled })
 }
 
-// lateJoinLeaseTiming is testLeaseTiming with a validity of 1.2 s from each renewal's start, so the
-// lease outlasts a renewal that lands up to 1.1 s late, where testLeaseTiming's lapses at 300 ms.
-// The row that joins over a dead holder's record needs its lease held from the join until the held
-// messages come back at their ack wait: a lapse in that time ends the adopted term with the newer
-// messages in hand and unacknowledged (durableReceiver.endLost), and the resumed term, which must
-// settle, takes every message again at its ack wait, each delivered twice. The join still takes
-// the dead holder's record once it has stood unchanged for the 1.5 s ttl, inside the held
-// messages' 6 s ack wait.
 func lateJoinLeaseTiming() leaseConfig {
 	timing := testLeaseTiming()
 	timing.ttl, timing.margin = 1500*time.Millisecond, 300*time.Millisecond
