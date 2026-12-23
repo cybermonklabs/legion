@@ -568,8 +568,7 @@ func (a *issueSandboxAPI) createPodLocked(name string, sandbox map[string]any) s
 	return podUID
 }
 
-// sandboxPodStatus is a Running pod's status for spec: every init container completed and every
-// container running (sandbox/rig_test.go's runningStatusOf).
+// sandboxPodStatus models a pod once its init containers complete and its containers pass their readiness checks.
 func sandboxPodStatus(podSpec map[string]any) map[string]any {
 	status := map[string]any{"phase": "Running"}
 	var inits []any
@@ -599,6 +598,7 @@ func sandboxPodStatus(podSpec map[string]any) map[string]any {
 	}
 	if running != nil {
 		status["containerStatuses"] = running
+		status["conditions"] = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
 	}
 	return status
 }
