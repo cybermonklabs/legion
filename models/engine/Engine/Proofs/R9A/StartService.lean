@@ -99,8 +99,6 @@ private theorem gapFailureRoute {s t : RuleRunner.State} {p event id why}
   cases edge
   cases ‹GapControls.Step _ _ _ _ _› with
   | native => exact timedFailure label (by assumption)
-  | mutantObserve => contradiction
-  | droppedSend => cases label
 
 private theorem timeoutLabel (e : RuleRunner.Event) (id : SessionId)
     (seen : timedEvent e = some (.timeout id)) :
@@ -110,6 +108,8 @@ private theorem timeoutLabel (e : RuleRunner.Event) (id : SessionId)
   case gap event =>
     cases event <;> try contradiction
     exact Or.inr (congrArg (fun t => RuleRunner.Event.gap (.fleet t)) (Option.some.inj seen))
+  case acceptReady => cases seen
+  case recoverReady => cases seen
   case dutyInput duty attempt => cases duty <;> cases seen
   case duties event =>
     cases event with
