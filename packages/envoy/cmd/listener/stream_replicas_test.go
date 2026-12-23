@@ -38,12 +38,10 @@ func listenerSettings(t *testing.T, urls []string, values map[string]string) con
 	return config.Service{MachineID: "replicas-test", NATSURLs: urls, NATSReplicas: replicas, StreamMaxBytes: maxBytes}
 }
 
-// startListenerStream is a listener start's connect, which reconciles the stream as main's does,
-// with its hang guard at the test's give-up (startGuardAtGiveUp) in place of the bus's 36 s: a
-// stream's leader election that a loaded machine slows past 36 s would otherwise fail the start.
+// startListenerStream is a listener start's connect, which reconciles the stream as main's does.
 func startListenerStream(t *testing.T, cfg config.Service) *bus.Client {
 	t.Helper()
-	client, err := bus.ConnectOwningStream(cfg.NATSURLs, append(listenerStreamOptions(cfg), startGuardAtGiveUp(t))...)
+	client, err := bus.ConnectOwningStream(cfg.NATSURLs, listenerStreamOptions(cfg)...)
 	if err != nil {
 		t.Fatalf("start the listener's stream with %d replicas and byte limit %d: %v", cfg.NATSReplicas, cfg.StreamMaxBytes, err)
 	}
