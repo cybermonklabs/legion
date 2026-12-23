@@ -58,13 +58,12 @@ cp "$script_dir/with-tools.sh" "$script_dir/race_memory.py" "$runfiles/_main/baz
 
 # The stand-in wrapped test: framing lines, as a rules_go test binary writes them, that leave one
 # test running (one paused, one ended); a line of the test's own output that reads like one; its
-# arguments and GODEBUG; a line with no newline; then it holds $GROW_MIB MiB written (so resident)
-# for $HOLD seconds, 6 by default, past the sampler's second walk 5 s after its first, and exits
-# $STATUS.
+# arguments and GODEBUG; a line with no newline. When sampled, the harness lets it allocate
+# after it has read the framing, and lets it exit after a sample has seen the allocation.
 cat > "$runfiles/_main/grower" <<'SH'
 #!/usr/bin/env bash
 exec python3 -B -c '
-import os, sys, time
+import os, sys
 for line in ["=== RUN   TestNamed", "=== RUN   TestPaused", "=== PAUSE TestPaused", "=== RUN   TestEnded",
              "--- PASS: TestEnded (0.00s)"]:
     sys.stdout.write("\x16" + line + "\n")
@@ -72,10 +71,17 @@ sys.stdout.write("=== RUN   TestOnlyInItsOwnOutput\n")
 for arg in sys.argv[1:]:
     sys.stdout.write("arg: %s\n" % arg)
 sys.stdout.write("GODEBUG: %s\n" % os.environ.get("GODEBUG", "unset"))
+sys.stdout.flush()
+gate_path = os.environ.get("SAMPLE_GATE")
+gate = open(gate_path) if gate_path else None
+if gate:
+    gate.readline()
 sys.stdout.write("no newline")
 sys.stdout.flush()
 block = b"x" * (int(os.environ["GROW_MIB"]) << 20)
-time.sleep(float(os.environ.get("HOLD", "6")))
+if gate:
+    gate.readline()
+    gate.close()
 sys.exit(int(os.environ.get("STATUS", "0")))
 ' "$@"
 SH
@@ -83,19 +89,22 @@ SH
 cat > "$runfiles/_main/late" <<'SH'
 #!/usr/bin/env bash
 trap 'echo "written after the TERM"; exit 5' TERM
-echo ready
-while :; do sleep 0.1; done
+echo ready > "$TERM_READY"
+read -r _ < "$TERM_PARK" || :
 SH
 # The stand-in of a test binary whose tests run in a process below it, as a rules_go test binary under
 # Bazel runs them in a child of its own: it stays small, and its grandchild holds $GROW_MIB MiB
-# written past the sampler's second walk, then it exits 0. The middle process starts the grandchild
-# from a thread other than its main one, as a Go process forks from whichever thread runs the
-# goroutine, and Linux lists a child under the thread that forked it.
+# until a sample sees it. The middle process starts the grandchild from a different thread,
+# as Go can fork from the thread on which a goroutine runs.
 cat > "$runfiles/_main/tree" <<'SH'
 #!/usr/bin/env bash
 python3 -B -c '
 import subprocess, sys, threading
-grow = "import os, time; block = b\"x\" * (int(os.environ[\"GROW_MIB\"]) << 20); time.sleep(6)"
+grow = """import os
+block = b"x" * (int(os.environ["GROW_MIB"]) << 20)
+with open(os.environ["SAMPLE_GATE"]) as gate:
+    gate.readline()
+"""
 done = []
 thread = threading.Thread(target=lambda: done.append(subprocess.run([sys.executable, "-B", "-c", grow]).returncode))
 thread.start()
@@ -112,12 +121,56 @@ capped() {
   shift 2
   local sampler=()
   [ -z "$cap" ] || sampler=(LEGION_RACE_MEMORY=_main/bazel/tools/race_memory.py "RACE_MEM_LIMIT_KB=$cap")
-  set +e
-  out=$(env -u LEGION_RACE_MEMORY -u RACE_MEM_LIMIT_KB TEST_SRCDIR="$runfiles" \
-    LEGION_WRAPPED_TEST="_main/$wrapped" GODEBUG=checkfinalizers=1 "${sampler[@]}" \
-    bash "$runfiles/_main/bazel/tools/with-tools.sh" "$@" 2>&1)
-  status=$?
-  set -e
+  local -a command=(env -u LEGION_RACE_MEMORY -u RACE_MEM_LIMIT_KB TEST_SRCDIR="$runfiles"
+    LEGION_WRAPPED_TEST="_main/$wrapped" GODEBUG=checkfinalizers=1 "${sampler[@]}"
+    bash "$runfiles/_main/bazel/tools/with-tools.sh" "$@")
+  if [[ "$cap" =~ ^[1-9][0-9]*$ ]] && [ "${SAMPLE:-1}" = 1 ] &&
+    [[ "$wrapped" = grower || "$wrapped" = tree ]]; then
+    hold_until_sample "$wrapped" "${command[@]}"
+  else
+    status=0
+    out=$("${command[@]}" 2>&1) || status=$?
+  fi
+}
+
+hold_until_sample() {
+  local wrapped=$1
+  shift
+  local sample_dir gate stream log release pid line left
+  local reached=false allocated=false end=$((SECONDS + 45))
+  local rss_pattern='^race memory: at .*VmRSS ([0-9]+) kB'
+  local minimum=$((GROW_MIB * 768))
+  sample_dir=$(mktemp -d "$work/sample.XXXXXX")
+  gate=$sample_dir/release stream=$sample_dir/output log=$sample_dir/log
+  mkfifo "$gate" "$stream"
+  : > "$log"
+  exec {release}<>"$gate"
+  SAMPLE_GATE="$gate" "$@" > "$stream" 2>&1 &
+  pid=$!
+  while ((left = end - SECONDS, left > 0)) && IFS= read -r -t "$left" line; do
+    printf '%s\n' "$line" >> "$log"
+    if [ "$wrapped" = grower ] && [ "$allocated" = false ] && [[ "$line" = "GODEBUG: "* ]]; then
+      printf '\n' >&"$release"
+      allocated=true
+    elif [ "$reached" = false ] && { [ "$wrapped" = tree ] || [ "$allocated" = true ]; } &&
+      [[ "$line" =~ $rss_pattern ]] && [ "${BASH_REMATCH[1]}" -ge "$minimum" ]; then
+      printf '\n' >&"$release"
+      reached=true
+    fi
+  done < "$stream"
+  if [ "$reached" = false ]; then
+    # A missing sample must fail the harness, not accidentally agree with a failing-command case.
+    printf '\n\n' >&"$release"
+    wait "$pid" || true
+    status=125
+    out=$(cat "$log")
+    echo "no sample observed the fixture's allocation" >&2
+  else
+    status=0
+    wait "$pid" || status=$?
+    out=$(cat "$log")
+  fi
+  exec {release}>&-
 }
 
 echo "case: over the cap"
@@ -144,7 +197,7 @@ GROW_MIB=96 capped tree 8388608
 check "the same test under a higher cap passes" "$(is "$status" 0)"
 
 echo "case: failing test"
-GROW_MIB=1 HOLD=0 STATUS=3 capped grower 8388608
+GROW_MIB=1 SAMPLE=0 STATUS=3 capped grower 8388608
 check "a failing test under the cap keeps its status" "$(is "$status" 3)"
 GROW_MIB=64 STATUS=3 capped grower 32768
 check "a failing test over the cap keeps its status" "$(is "$status" 3)"
@@ -155,30 +208,29 @@ capped killed 8388608
 check "a signalled test reports 128 and its signal" "$(is "$status" 137)"
 
 echo "case: no cap"
-GROW_MIB=1 HOLD=0 capped grower '' -test.v
+GROW_MIB=1 capped grower '' -test.v
 check "the test passes" "$(is "$status" 0)"
 check "the test ran" "$(contains "$out" '^arg: -test.v$')"
 check "no sampler ran" "$(is "$(contains "$out" 'race memory:')" false)"
 
 echo "case: the sampler's own directory"
-# The shadow module is subprocess, since the sampler starts no test without it. A one-second hold
-# keeps the grower alive past the sampler's first walk, which a test that ends at once can miss.
+# The shadow module is subprocess, since the sampler starts no test without it.
 shadow='print("shadow module ran"); raise SystemExit(97)'
 printf '%s\n' "$shadow" > "$runfiles/_main/bazel/tools/subprocess.py"
-GROW_MIB=1 HOLD=1 capped grower 8388608
+GROW_MIB=1 capped grower 8388608
 rm "$runfiles/_main/bazel/tools/subprocess.py"
 check "a module beside the sampler does not run" "$(is "$(contains "$out" 'shadow module ran')" false)"
 check "the sampler still runs the test" "$(is "$status" 0)"
 check "the sampler still reports its peak" "$(contains "$out" 'race memory: the peak was')"
 mkdir "$work/pythonpath"
 printf '%s\n' "$shadow" > "$work/pythonpath/subprocess.py"
-PYTHONPATH="$work/pythonpath" GROW_MIB=1 HOLD=1 capped grower 8388608
+PYTHONPATH="$work/pythonpath" GROW_MIB=1 capped grower 8388608
 check "a module on PYTHONPATH does not run" "$(is "$(contains "$out" 'shadow module ran')" false)"
 check "the sampler on PYTHONPATH still runs the test" "$(is "$status" 0)"
 
 echo "case: bad cap"
 for cap in 0 -1 '8 GiB'; do
-  GROW_MIB=1 HOLD=0 capped grower "$cap"
+  GROW_MIB=1 capped grower "$cap"
   check "cap '$cap' fails with status 2" "$(is "$status" 2)"
   check "cap '$cap' names the variable" "$(contains "$out" 'RACE_MEM_LIMIT_KB is')"
   check "cap '$cap' runs no test" "$(is "$(contains "$out" '=== RUN')" false)"
@@ -186,7 +238,7 @@ done
 
 set +e
 out=$(env -u RACE_MEM_LIMIT_KB TEST_SRCDIR="$runfiles" LEGION_WRAPPED_TEST=_main/grower \
-  LEGION_RACE_MEMORY=_main/bazel/tools/race_memory.py GROW_MIB=1 HOLD=0 \
+  LEGION_RACE_MEMORY=_main/bazel/tools/race_memory.py GROW_MIB=1 \
   bash "$runfiles/_main/bazel/tools/with-tools.sh" 2>&1)
 status=$?
 set -e
@@ -203,20 +255,26 @@ echo "$$" > "$1"
 shift
 exec bash "$@"
 SH
+mkfifo "$work/term.ready" "$work/term.park"
+exec {ready}<>"$work/term.ready" {park}<>"$work/term.park"
 setsid env TEST_SRCDIR="$runfiles" LEGION_WRAPPED_TEST=_main/late \
+  TERM_READY="$work/term.ready" TERM_PARK="$work/term.park" \
   LEGION_RACE_MEMORY=_main/bazel/tools/race_memory.py RACE_MEM_LIMIT_KB=8388608 \
   bash "$work/in-session" "$work/term.group" "$runfiles/_main/bazel/tools/with-tools.sh" \
   > "$work/term.out" 2>&1 &
 session=$!
-for _ in $(seq 300); do
-  ! grep -qx ready "$work/term.out" || break
-  sleep 0.1
-done
+if ! IFS= read -r -t 30 -u "$ready" announced || [ "$announced" != ready ]; then
+  echo "the TERM fixture did not acknowledge readiness" >&2
+  if [ -s "$work/term.group" ]; then kill -TERM -- "-$(cat "$work/term.group")" || true; fi
+  wait "$session" || true
+  exit 1
+fi
 kill -TERM -- "-$(cat "$work/term.group")"
 set +e
 wait "$session"
 status=$?
 set -e
+exec {ready}>&- {park}>&-
 term_out=$(cat "$work/term.out")
 check "the test's output after the TERM reaches the log" "$(contains "$term_out" '^written after the TERM$')"
 check "the sampler reports once the test ends" "$(contains "$term_out" '^race memory: the peak was')"
