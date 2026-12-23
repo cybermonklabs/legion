@@ -1589,6 +1589,85 @@ theorem alternatingFinalizationServices (merge : OpaqueMerge.State) (key : Nativ
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
     cases noFailure.symm.trans (by assumption)
 
+private def pendingSentFleet (merge : OpaqueMerge.State) : TimedFleet.State :=
+  let s := pendingReleased merge
+  let w := world s
+  { s.fleet with
+    fleet := { s.fleet.fleet with engine := { s.fleet.fleet.engine with world := {
+      w with daemon := { w.daemon with runtimeOutbox := put w.daemon.runtimeOutbox 3 (some root) } } } }
+    sent := put s.fleet.sent 3 (some ()) }
+
+/-- When both services are available in the same ordered gap, the original
+runner sends the exact ticket that was pending during the release. -/
+theorem pendingReleaseSendWithJointRecovery (merge : OpaqueMerge.State) :
+    ∃ after, RuleRunner.Path Original (tracked (grantLaunchState merge 0) (baseCursor merge)) (pendingReleased merge) ∧
+      PendingStart (pendingReleased merge) 3 pendingTicket ∧
+      (pendingReleased merge).native.releasePending 3 = some (1, pendingTicket) ∧
+      RuleRunner.Step Original (pendingReleased merge) .daemon (.gap (.fleet (.send 3))) after ∧
+      (fleet (pendingReleased merge)).release = .ready 1 ∧ (fleet after).release = .ready 1 ∧
+      (timed after).sent 3 = some () ∧ (world after).daemon.runtimeOutbox 3 = some root := by
+  let s := pendingReleased merge
+  let t := pendingSentFleet merge
+  let row : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
+  let attempt : Attempt := ⟨root, .architect, .pending⟩
+  have core : TimedFleet.Step s.fleet .daemon (.send 3) t :=
+    .send _ _ pendingTicket _ ⟨rfl, rfl, rfl⟩ (.engine _ _ _ _ (.engine _ _ _ _
+      (.sendStart _ 3 attempt row rfl rfl rfl rfl) rfl) trivial ⟨1, rfl⟩)
+  have guard : ((grantCursor merge).withFleet s.fleet).actGuard (.send 3) := by
+    intro recorded found
+    have exactAttempt : attempt = recorded := Option.some.inj found
+    subst recorded
+    refine ⟨⟨.in_progress, rfl⟩, ?_⟩
+    rintro ⟨_, _, status, epoch, _, _, _, known, past⟩
+    have same : 0 = epoch :=
+      congrArg Prod.snd (Option.some.inj (show some (.in_progress, 0) = some (status, epoch) from known))
+    subst epoch
+    exact (Nat.not_lt_zero _) past
+  have permits : Original.permitsNativeFleet s (.send 3) t := by
+    refine ⟨trivial, trivial, ?_⟩
+    intro recorded found
+    have exactAttempt : attempt = recorded := Option.some.inj found
+    subst recorded
+    exact ⟨Or.inl ⟨row, rfl, rfl, Or.inl rfl⟩, RuleRunner.Rules.permitsEpochZero _ _ _ rfl⟩
+  have capture : Original.permitsDrainFleet s (.send 3) t := by
+    refine ⟨fun i x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro i ⟨kind, id⟩ effect queued
+      cases kind <;> try cases queued
+      by_cases exactId : id = 3
+      · subst id
+        by_cases exactIssue : i = 0
+        · subst i
+          have sameEffect := Option.some.inj queued
+          subst effect
+          exact ⟨rfl, rfl, row, rfl, show OpaqueModeDrain.Process.running ≠ .crashed by decide,
+            rfl, rfl, rfl, rfl⟩
+        · cases stored : (s.native.drain.rows i).effects (.start, 3) with
+          | none => simp [NativeDrain.captureQueue, stored] at queued
+          | some stamp =>
+            simp [NativeDrain.captureQueue, NativeDrain.world, s, pendingReleased, pendingSentFleet,
+              root, put, stored, Ne.symm exactIssue] at queued
+      · simp [NativeDrain.captureQueue, exactId] at queued
+    · rintro i ⟨kind, id⟩ commit
+      cases kind <;> try cases commit
+      have exactId : id = 3 := by
+        by_cases same : id = 3
+        · exact same
+        · simp [NativeDrain.captureCommit, Ne.symm same] at commit
+      subst id
+      have exactIssue : i = 0 := by
+        change decide (0 = i ∧ some root = some root) = true at commit
+        simpa [eq_comm] using commit
+      subst i
+      refine ⟨?_, fun _ => rfl⟩
+      intro effect found
+      have sameEffect := Option.some.inj (show some ⟨3, .start, .a2, 0⟩ = some effect from found)
+      subst effect
+      exact ⟨row, rfl, Or.inl ⟨show OpaqueModeDrain.Process.running ≠ .crashed by decide,
+        rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
+  exact ⟨_, pendingReleasePrefix merge, ⟨rfl, rfl, rfl, rfl⟩, rfl,
+    trackedDaemon rfl rfl rfl rfl core guard permits capture, rfl, rfl, rfl, rfl⟩
+
+#print axioms pendingReleaseSendWithJointRecovery
 #print axioms alternatingWorkerServices
 #print axioms alternatingRetirementServices
 #print axioms alternatingFinalizationServices
