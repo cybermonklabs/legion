@@ -1,7 +1,3 @@
-// oauth_login_test.go drives a person's machine login as an OAuth device grant against the real
-// broker (ciphertest.Rig): a golang.org/x/oauth2 client with a DPoP transport signed by the
-// machine's key asks for a device code, the person decides it through the routes Dispatch relays
-// to, and the machine's token poll and refreshes carry its launcher credential.
 package api_test
 
 import (

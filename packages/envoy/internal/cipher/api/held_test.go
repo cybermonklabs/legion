@@ -1,10 +1,3 @@
-// held_test.go: the broker's hold of a person Dispatch refused (internal/cipher/hold), at each point
-// of the broker's HTTP API that serves a person's credential. Each test runs newTestServer's broker
-// with a real hold.Gate, wired as cmd/cipherd wires one where BROKER_PROJECT_ACCESS_URL is set: one
-// gate on the API's routes and on the OAuth provider, over one Dispatch client of the stand-in in
-// internal/cipher/projectaccess/projectaccesstest, keeping Dispatch's answers in the broker's own
-// database. The stand-in answers ada held once a test holds her and bob never; refusing the
-// broker's own account is how a test makes the gate unable to decide.
 package api_test
 
 import (

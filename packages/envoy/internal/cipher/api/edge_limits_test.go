@@ -1,6 +1,3 @@
-// edge_limits_test.go holds the edge's own buckets to what a caller on the internet can spend:
-// a person's bucket per address, an IPv6 caller's /64, and the one bucket every caller of a device
-// authorization shares.
 package api_test
 
 import (
