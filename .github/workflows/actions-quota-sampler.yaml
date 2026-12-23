@@ -41,6 +41,24 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          read_overview() {
+            local body
+            if body=$(timeout 5s gh api rate_limit); then
+              :
+            elif [[ $? == 124 ]] && (( SECONDS < next + 10 )); then
+              at=$(date -u +%FT%TZ)
+              body=$(timeout 5s gh api rate_limit) || return 1
+            else
+              return 1
+            fi
+            jq -er --arg at "$at" '
+              .resources
+              | select([.core.used, .core.limit, .core.remaining, .core.reset,
+                        .graphql.used, .graphql.limit, .graphql.reset] | all(type == "number"))
+              | "actions-quota sample at=\($at) core used=\(.core.used) limit=\(.core.limit) remaining=\(.core.remaining) reset=\(.core.reset | todateiso8601) graphql used=\(.graphql.used) limit=\(.graphql.limit) reset=\(.graphql.reset | todateiso8601)"
+            ' <<< "$body"
+          }
+
           start=$SECONDS
           end=$((start + 3600))
           next=$start
@@ -49,12 +67,7 @@ jobs:
             delay=$((next - SECONDS))
             if (( delay > 0 )); then sleep "$delay"; fi
             at=$(date -u +%FT%TZ)
-            if ! timeout 5s gh api rate_limit | jq -er --arg at "$at" '
-              .resources
-              | select([.core.used, .core.limit, .core.remaining, .core.reset,
-                        .graphql.used, .graphql.limit, .graphql.reset] | all(type == "number"))
-              | "actions-quota sample at=\($at) core used=\(.core.used) limit=\(.core.limit) remaining=\(.core.remaining) reset=\(.core.reset | todateiso8601) graphql used=\(.graphql.used) limit=\(.graphql.limit) reset=\(.graphql.reset | todateiso8601)"
-            '; then
+            if ! read_overview; then
               echo "actions-quota sample error at=$at"
               failed=1
             fi
