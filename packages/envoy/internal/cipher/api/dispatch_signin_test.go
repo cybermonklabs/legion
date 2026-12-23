@@ -289,6 +289,15 @@ func TestADispatchSignInRefusesScopesOutsideItsConsent(t *testing.T) {
 		refusedWithoutLogin(t, rig)
 	})
 
+	t.Run("a requested settings scope", func(t *testing.T) {
+		rig := ciphertest.NewRig(t)
+		m := newDeviceMachine(t, rig)
+		m.config.Scopes = []string{oauthwire.ScopeDispatch}
+		_, err := m.authorize(m.dispatchSignInRequest(t, []string{oauthwire.ScopePerson, oauthwire.ScopeSettings}), m.thumbprint(t))
+		requestRefused(t, err, "invalid_scope", "SCOPE_NOT_CONSENTABLE")
+		refusedWithoutLogin(t, rig)
+	})
+
 	for name, request := range map[string]func(m *deviceMachine) string{
 		"a machine login asking a scope":             func(m *deviceMachine) string { return m.dispatchSignInRequest(t, []string{oauthwire.ScopePerson}) },
 		"a machine login with an empty actions list": func(m *deviceMachine) string { return m.requestWithEmptyActions(t) },

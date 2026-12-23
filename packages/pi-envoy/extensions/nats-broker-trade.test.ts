@@ -1,10 +1,3 @@
-// The rows on the broker trade a session's NATS dial presents: a broker that answers no trade,
-// answers 503 or grants late, a broker token the hub refuses, the token's renewal for the
-// connection's life, and the token a session switch moves to, with what a viewer of a session is
-// replayed after a switch, a rollback or a resume. They have a file of their own, apart from the
-// rows on the dial itself and the subjects it opens, which are in `nats-start.test.ts`. Their
-// `describe` is "envoy OMP extension", the one `envoy.test.ts` uses, so a row's full name is the
-// same in every file. The files share one harness (`../test/extension-harness`).
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -47,37 +40,15 @@ import type { SessionContext } from "../test/stand-in-host";
 
 useExtensionHarness();
 
-/** A pod's projected service-account token, which this machine trades at a stub broker. */
 const MACHINE_IDENTITY_TOKEN = fixtureSecret("machine");
 
-/** The request a stand-in `fetch` was handed, from whichever form its first argument took. */
 const requestOf = (input: string | URL | Request, init?: RequestInit): Request =>
   input instanceof Request ? new Request(input, init) : new Request(input.toString(), init);
 
 describe("envoy OMP extension", () => {
-  // The row of a broker that answers no trade. Run it alone with
-  // `bun test extensions/nats-broker-trade.test.ts -t 'a broker that answers no trade'` in
-  // packages/pi-envoy.
-  // The broker trade is one retry loop per session: a broker that answers 503 is traded again at
-  // 15 s doubling to 5 minutes, and each caller waits on that loop within its own deadline. A pass
-  // of the session's registration holds several such callers: the listener calls (the pod's
-  // broker credential, since it holds no Envoy bearer) and the NATS dial's `ready` (20 s).
-  // Together they could outlast the pass's 30 s deadline. The queue would then abandon the task,
-  // and the notice would say "a queued task did not settle within 30000ms and was abandoned",
-  // with no word of the trade. The row requires that the pass ends inside its deadline and that
-  // its notice names the failed trade. The acceptance's leak matrix runs the same case on the real
-  // stack, for each trade that cannot succeed: a broker that refuses connections, a broker that
-  // answers 500 or a malformed token, and a machine token that cannot be read.
   test(
     "a broker that answers no trade: the session's notice names the trade, and no pass is abandoned",
     inRow(async () => {
-      // The pass deadline the story above names, 30 s, the deadline's floor (`MIN_PASS_DEADLINE_MS`),
-      // with the heartbeat shortened to it, since a deadline is never shorter than the heartbeat.
-      // Each pass's dial waits for ready within its bound (`startTradeBoundMs`, 20 s of the 30 s),
-      // and that bound and the queue's deadline are this process's timers, so the row reads both
-      // passes on the test's clock (`onPassClock`) rather than leaving their order to how fast the
-      // host runs a pass's work: a pass that outlasts its deadline is abandoned, and the session is
-      // told so instead of the trade.
       const passMs = 30_000;
       const startBoundMs = 20_000;
       await withEnvoyTimings({ heartbeatMs: passMs, passDeadlineMs: passMs }, async () => {
@@ -101,7 +72,6 @@ describe("envoy OMP extension", () => {
         const context: SessionContext = {
           ...sessionContext("ses_broker_away"),
           setInterval: (callback, intervalMs) => intervals.push({ callback, intervalMs }),
-          // The one extra call a failed heartbeat arms is not run: the row reads the heartbeat.
           setTimeout: () => undefined,
           ui: { ...sessionContext().ui, notify: (message) => notifications.push(message) },
         };
@@ -126,15 +96,9 @@ describe("envoy OMP extension", () => {
             answered: () => answered,
             said: () => trade(0) !== undefined,
           });
-          // The next heartbeat pass, while the broker is still away, as a pod's heartbeat runs it:
-          // the heartbeat's own interval, whose tick says what its pass came to, a failure or a pass
-          // the queue abandoned at its deadline. The 15 s retry the start's failure arms says
-          // neither, so a row that ran it saw nothing of its pass.
           const tick = intervals.find(({ intervalMs }) => intervalMs === passMs);
           if (tick === undefined) throw new Error("the heartbeat interval was not registered");
           const from = notifications.length;
-          // It trades no sooner than the retry loop the start's failure left running, whose next
-          // trade waits on the clock, so the clock is held only until the pass arms its bound.
           const heartbeat = await readPass(clock, {
             begin: () => tick.callback(),
             boundMs: startBoundMs,
@@ -142,14 +106,6 @@ describe("envoy OMP extension", () => {
           });
           return { start, from, heartbeat };
         });
-        // Each pass says what its trade came to as its bound ends, with the test's clock standing
-        // at it, and not a step before, and then settles inside its deadline. The two defects this
-        // row is for fail it before these checks. A start whose ready waits with no bound outlives
-        // its pass, which the queue abandons at its deadline before it sets up the heartbeat, so the
-        // row fails at the heartbeat's lookup (`the heartbeat interval was not registered`). A bound
-        // grown into the 10 s the pass keeps after it (`PASS_REST_MS`) is not the 20 s one
-        // `readPass` waits for, so the row fails at that wait (`the pass's work up to its bound`),
-        // at the row's deadline.
         for (const read of [start, heartbeat]) {
           expect(read.early).toBe(false);
           expect(read.saidMs).toBe(startBoundMs);
@@ -164,16 +120,9 @@ describe("envoy OMP extension", () => {
         );
         await stop();
       });
-      // What can hang is `readPass`'s wait for each pass's work up to its bound (`clock.wait`),
-      // which has no bound of turns, because the start's trade reads the pod's token from disk, real
-      // I/O.
     })
   );
 
-  /** A pod whose NATS connection presents its broker token, at a broker that answers each trade
-   *  as `answer(n)` says for its n-th: a 503, or a token it mints for the trade's session.
-   *  Answers the tokens minted, each to its trade's session, and how many trades have reached
-   *  the broker. */
   function brokerPod(answer: (trade: number) => "503" | "grant"): {
     minted: Map<string, string>;
     trades: () => number;
@@ -206,7 +155,6 @@ describe("envoy OMP extension", () => {
     return { minted, trades: () => trades };
   }
 
-  /** A session's context whose notices are kept in the order they were made. */
   function noticeContext(sessionID: string) {
     const notifications: string[] = [];
     const context: SessionContext = {
@@ -216,24 +164,11 @@ describe("envoy OMP extension", () => {
     return { context, notifications };
   }
 
-  /**
-   * Reads one pass on the test's clock (`onPassClock`): `begin` starts it, and its own work up to
-   * the `AbortSignal.timeout` of `boundMs` it arms, and the broker's next answer where the pass
-   * trades at once (`answered`), run with the clock held. That work includes the trade's read of
-   * the pod's token from disk (`projectedToken`'s `readFile`), real I/O that no count of turns
-   * measures, so the clock is held for it with no bound of turns (`wait`). The clock then moves in
-   * 100 ms steps, which let each retry the loop makes be answered on real turns: one step short of
-   * the bound the pass must have said nothing, and at the bound, held, it says what its trade came
-   * to (`said`), which the code makes in process from the last answer it holds. Then it goes on to
-   * its end inside its deadline. Answers when the pass said so, from `begin` on the test's clock,
-   * whether it had said so a step early, and whether it settled.
-   */
   async function readPass(
     clock: PassClock,
     options: {
       readonly begin: () => unknown;
       readonly boundMs: number;
-      /** How many trades the broker has answered, for a pass that trades as it starts. */
       readonly answered?: () => number;
       readonly said: () => boolean;
     }
@@ -267,25 +202,10 @@ describe("envoy OMP extension", () => {
   test(
     "a broker that never grants: the start fails at its 20 s bound, naming the 503, inside its pass",
     inRow(async () => {
-      // The start waits for ready within its bound (`startTradeBoundMs`: the pass less the 10 s the
-      // rest of it needs, `PASS_REST_MS`, which for a 30 s pass is `TRADE_DEADLINE_MS`, 20 s),
-      // through the retry loop's retries, and then fails naming what the last trade came to, before
-      // the pass's deadline: a pass abandoned at that deadline names no cause at all. The deadline is
-      // its floor here, 30 s (`MIN_PASS_DEADLINE_MS`, the heartbeat shortened to it). Both are this
-      // process's timers, so the row reads them on the test's clock (`onPassClock`), from the start
-      // on, rather than leaving their order to how fast the host runs the pass's work. The start's
-      // own notice (`this session is not registered`) is then the one notice that names the trade,
-      // once: the outage notice its refused registration owes (`inbound messages are unavailable`)
-      // waits out the start race's bound (`INBOUND_FIRST_OPEN_BOUND_MS`), which the test's clock
-      // has not reached when the start's pass ends, so it is not given inside that pass.
       const passMs = 30_000;
       const startBoundMs = 20_000;
       await withEnvoyTimings({ heartbeatMs: passMs, passDeadlineMs: passMs }, async () => {
         brokerPod(() => "503");
-        // How many trades the broker has answered. The pod's fetch is `rowFetch()`, as in the
-        // switch-follow row. A trade's body is a stream the broker client watches (`observedBody`,
-        // broker-request.ts), which one request reads once: `pod` reads it, so this wrapper reads
-        // only the URL.
         const pod = rowFetch();
         let answered = 0;
         globalThis.fetch = standInFetch(async (input, init) => {
@@ -312,10 +232,6 @@ describe("envoy OMP extension", () => {
             said: () => notice() !== undefined,
           })
         );
-        // The start names the trade as its bound ends, with the test's clock standing at it, and
-        // not a step before: a start whose ready waits with no bound outlives the pass, and one
-        // whose bound grows into the 10 s the pass keeps after it (`PASS_REST_MS`) waits longer, so
-        // neither names it here.
         expect(read.early).toBe(false);
         const told = notifications.join(" | ");
         expect(read.saidMs, `no notice named the trade: ${told}`).toBe(startBoundMs);
@@ -335,40 +251,18 @@ describe("envoy OMP extension", () => {
         );
         await stop();
       });
-      // What can hang is `readPass`'s wait for the start's work up to its bound (`clock.wait`),
-      // which has no bound of turns, because its trade reads the pod's token from disk, real I/O.
     })
   );
 
   test(
     "a first trade that answers 503 and then grants: the start presents its token in its first pass",
     inRow(async () => {
-      // The start has nothing to do until it holds a token, so it waits for ready: the retry
-      // loop's next trade, 15 s at most later, grants, and the session's first pass dials and
-      // registers with it, rather than waiting for the next heartbeat, 90 s on.
       const { minted, trades } = brokerPod((trade) => (trade === 1 ? "503" : "grant"));
       const { context, notifications } = noticeContext("ses_broker_once_away");
       const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?broker-away-once");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       const stop = rowSessionShutdown(fixture, context);
-      // The retry loop's next trade comes 7.5 to 15 s after the first's 503 (its jittered delay,
-      // at most `RETRY_FIRST_WAIT_MS`) and the start's ready waits for it within its 20 s bound
-      // (`TRADE_DEADLINE_MS`): both are this process's timers, so the start runs on the test's
-      // clock (`onPassClock`). Each trade first reads the pod's token from disk (`projectedToken`'s
-      // `readFile`), real I/O that runs off the event loop; its DPoP proof is signed synchronously.
-      // A clock moved while a read is in flight races the 20 s as the real clock did on a slow
-      // host, so the clock never moves then. It is held until the first trade has reached the
-      // broker, its read done (`wait`, which no count of turns bounds). The broker answers 503, and
-      // all the start waits on is then the retry's delay: the clock moves through it 100 ms at a
-      // time until the retry has fired, which the second trade shows by arming its own 30 s bound
-      // (`TRADE_ATTEMPT_MS`) in the turn it starts its read, and is held from that step on, through
-      // the read, the grant and the start's dial and registration. The delay is set as the code
-      // reads the 503, in process, a step at most after the broker answers, so the retry fires
-      // before the 20 s; the steps stop at the 20 s in any case, which the clock never passes, and
-      // a retry that has not begun by then, with the start unsettled, fails the row there.
-      /** How long one trade of the retry loop may take: the token client's `TRADE_ATTEMPT_MS`
-       *  (`packages/cipher-client/src/token-client.ts`), which pi-envoy does not import. */
       const TRADE_ATTEMPT_MS = 30_000;
       await onPassClock(async (clock) => {
         let settled = false;
@@ -377,11 +271,6 @@ describe("envoy OMP extension", () => {
         ).finally(() => {
           settled = true;
         });
-        /** The trades begun so far, each by the `TRADE_ATTEMPT_MS` bound it arms before its read.
-         *  Between the first trade and the retry's, no other bound of that length arms: the start
-         *  waits for its token within its own bound, armed before the first trade; the retry loop
-         *  sleeps out its delay on a `setTimeout`, which `armed` does not hold; the start's dial and
-         *  registration wait for the token; and this context's `setInterval` runs no heartbeat. */
         const begun = () => clock.armed.filter((ms) => ms === TRADE_ATTEMPT_MS).length;
         await clock.wait("the first trade", () => trades() > 0 || settled);
         const first = begun();
@@ -405,18 +294,9 @@ describe("envoy OMP extension", () => {
         notifications.some((message) => message.includes("the trade for the session's token"))
       ).toBe(false);
       await stop();
-      // What can hang is a wait for a trade's read of the pod's token from disk or for the start's
-      // dial (`clock.wait`, `clock.waitOn`), which has no bound of turns: the read is real I/O.
     })
   );
 
-  // A session whose launcher handed it the broker and the machine identity but not the sign-in
-  // client, on a machine where its person signed in and whose settings file names that client
-  // (`~/.config/agent-secrets/config`, which `agent-secrets` reads). Its trade for its token was
-  // refused for want of a client, so it held no relay subject and the listener gave it no
-  // consumer, at every heartbeat for the process's life. The client is now read from the file,
-  // and a trade the factory refused is asked again at the next pass, so a session whose file
-  // comes after its start registers with its relay then, with no restart.
   test(
     "a session whose sign-in client is in the machine's settings file alone registers with its relay once the file is there, with no restart",
     inRow(async () => {
@@ -427,9 +307,6 @@ describe("envoy OMP extension", () => {
         const tokenFile = join(configDirectory, "projected-token");
         writeFileSync(tokenFile, `${MACHINE_IDENTITY_TOKEN}\n`);
         const signins = join(configDirectory, "signins");
-        // The sign-in names an enrollment the broker answers live, so the sign-in this machine
-        // cannot renew before the file is written is refused, not passed over for the machine's
-        // own identity.
         await writeSignIn(
           signins,
           await signedIn(person, { client_id: clientId, enrollment_id: "enr-live" })
@@ -471,7 +348,6 @@ describe("envoy OMP extension", () => {
         const context: SessionContext = {
           ...noticed,
           setInterval: (callback, intervalMs) => intervals.push({ callback, intervalMs }),
-          // The retry a failed start arms is not run: the row reads the heartbeat's pass.
           setTimeout: () => undefined,
         };
         const { default: envoyExtension }: EnvoyModule = await import(
@@ -482,9 +358,6 @@ describe("envoy OMP extension", () => {
         const stop = rowSessionShutdown(fixture, context);
         await fixture.handlers.get("session_start")?.({}, context);
 
-        // Refused before the broker was asked, and the notice names why in words a person can act
-        // on: the settings file and the two settings, where it said only "Error (message
-        // withheld)". Its words are fixed, so it names neither the person nor this HOME.
         expect(minted.size).toBe(0);
         expect(natsState.subscriptions.has(relay)).toBe(false);
         const why =
@@ -512,11 +385,8 @@ describe("envoy OMP extension", () => {
               notifications.some((message) => message.includes("this session is registered"))
           )
         );
-        // The person's trade: the issuer renewed the sign-in, and the connection presented the
-        // token the broker minted for this session.
         expect(issuer.requests.some((request) => request.path === "/token")).toBe(true);
         expect(natsState.presented.map((token) => minted.get(token))).toEqual([session]);
-        // And the session receives: a message its consumer relays reaches it.
         const text = "a message after the settings file named the sign-in client";
         const own = natsState.controls.get(`notifications.agent.${session}`);
         if (own === undefined) throw new Error("the session's own subject is not relayed");
@@ -529,17 +399,12 @@ describe("envoy OMP extension", () => {
       } finally {
         issuer.stop();
       }
-      // What can hang is the wait for the heartbeat's pass (`until`), whose trade reads the pod's
-      // token from disk and asks the stub issuer over loopback.
     })
   );
 
   test(
     "a first NATS dial whose broker token the hub refuses twice drops it, starts another trade, and says so",
     inRow(async () => {
-      // The pass's dials share the keeper's count of the token's refusals (`connectNats`'
-      // `hooks.credential`), so the dial drops a token the hub refused twice, as the keeper does on
-      // an open connection. The waits between the dials are recorded, not slept.
       const { minted } = brokerPod(() => "grant");
       natsState.failConnects = 2;
       natsState.failError = () =>
@@ -561,16 +426,10 @@ describe("envoy OMP extension", () => {
         const fixture = createPi();
         await envoyExtension(fixture.pi);
         const stop = rowSessionShutdown(fixture, context);
-        // The start's work, two trades that each read the pod's token from disk and three dials,
-        // runs inside this process's own timers: the start's trade bound (`TRADE_DEADLINE_MS`) and
-        // its pass's deadline. On the real clock the row's outcome depended on the host finishing
-        // that work inside them, so the start runs on the test's clock (`onPassClock`), held while
-        // the work runs, which no count of turns measures (`waitOn`): the token's read is real I/O.
         await onPassClock((clock) =>
           clock.waitOn("the start", fixture.handlers.get("session_start")?.({}, context))
         );
         expect(natsState.failConnects, notifications.join(" | ")).toBe(0);
-        // The start's token, and the trade the drop started.
         await until(
           "the trade the drop started",
           rowProbe(() => minted.size === 2)
@@ -584,17 +443,12 @@ describe("envoy OMP extension", () => {
         stopSink();
         setNatsConnectForTests(natsStandIn);
       }
-      // What can hang is the wait for the start (`clock.waitOn`), which has no bound of turns,
-      // because each of its trades reads the pod's token from disk, real I/O.
     })
   );
 
   test(
     "natsCredential follows a session switch",
     inRow(async () => {
-      // A session that presents its broker token (NATS_AUTH=broker) is admitted to its own subjects
-      // alone, so after a switch the connection presents the new session's token, and is back,
-      // before anything of the new session's is subscribed.
       const tokenFile = join(configDirectory, "projected-token");
       writeFileSync(tokenFile, `${MACHINE_IDENTITY_TOKEN}\n`);
       process.env.NATS_AUTH = "broker";
@@ -602,7 +456,6 @@ describe("envoy OMP extension", () => {
       process.env.AGENT_SECRETS_MACHINE_IDENTITY = "kubernetes";
       process.env.AGENT_SECRETS_MACHINE_TOKEN_FILE = tokenFile;
       const traded: string[] = [];
-      /** Each token the stub broker minted, to the session its trade wrote under. */
       const minted = new Map<string, string>();
       globalThis.fetch = standInFetch(async (input, init) => {
         const request = requestOf(input, init);
@@ -625,24 +478,11 @@ describe("envoy OMP extension", () => {
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       const stop = rowSessionShutdown(fixture, sessionContext("ses_switch_to"));
-      // The start waits for its token within its trade bound (`startTradeBoundMs`, 20 s of the 30 s
-      // pass), and the switch's follow takes the new session's token within its share of the
-      // follow's bound (20 s of `followBoundMs`'s 28 s), then waits for the connection to come back
-      // within the rest (`FOLLOW_RECONNECT_MS`, 8 s); each trade is bounded by its own attempt too
-      // (`TRADE_ATTEMPT_MS`, 30 s). Those are timers of this process, which each trade must beat,
-      // and a trade first reads the pod's token from disk, real I/O that runs off the event loop,
-      // which no count of turns measures. So the row runs on the test's clock (`onPassClock`) from
-      // the start on, where none of those timers moves, held while the start and the follow's trade
-      // run (`waitOn`, `wait`). The clock moves once, 1 ms, which ends none of those bounds, after
-      // the follow has asked the connection to come back, its trade done: the stand-in server
-      // answers that on a 0 ms timer, which only a move of the clock runs. On the real clock a host
-      // slow enough to stretch a trade past its bound would fail the row.
       await onPassClock(async (clock) => {
         await clock.waitOn(
           "the start",
           fixture.handlers.get("session_start")?.({}, sessionContext("ses_switch_from"))
         );
-        // Each CONNECT presented a token the broker minted for the session it names here.
         expect(natsState.presented.map((token) => minted.get(token))).toEqual(["ses_switch_from"]);
         expect(natsState.controls.get("notifications.agent.ses_switch_from")?.active()).toBe(true);
 
@@ -663,7 +503,6 @@ describe("envoy OMP extension", () => {
           "ses_switch_from",
           "ses_switch_to",
         ]);
-        // The reconnect comes before every subscribe of the new session's subjects.
         const moved = natsState.timeline.filter(
           (entry) => entry === "reconnect" || entry.includes("ses_switch_to")
         );
@@ -673,17 +512,12 @@ describe("envoy OMP extension", () => {
         expect(traded).toContain("ses_switch_to");
       });
       await stop();
-      // What can hang is the wait for the start, the follow's reconnect or the switch
-      // (`clock.waitOn`, `clock.wait`), which has no bound of turns, because the start's and the
-      // follow's trades read the pod's token from disk, real I/O.
     })
   );
 
   test(
     "the keeper's warning of a refused token reaches the session as a notice, once",
     inRow(async () => {
-      // A token the server refuses though it is live is a session that stops receiving, which the
-      // session is told of as every other inbound outage is.
       const { minted } = brokerPod(() => "grant");
       const { context, notifications } = noticeContext("ses_keeper_notice");
       const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?keeper-notice");
@@ -694,13 +528,6 @@ describe("envoy OMP extension", () => {
         notifications.filter((message) =>
           message.includes("refused the connection's live broker token")
         );
-      // The start's trade and dial wait within its 20 s bound (`TRADE_DEADLINE_MS`), this process's
-      // own timer, so the row runs on the test's clock (`onPassClock`), which the start's work does
-      // not move: on the real clock a host slow enough to stretch the start past that bound failed
-      // the row. The start's trade first reads the pod's token from disk (`projectedToken`'s
-      // `readFile`), real I/O that no count of turns measures, so the clock is held for the start
-      // with no bound of turns (`waitOn`). The reader's warning is this process's own work, done
-      // within turns of the push.
       await onPassClock(async (clock) => {
         await clock.waitOn("the start", fixture.handlers.get("session_start")?.({}, context));
         expect(natsState.presented.map((token) => minted.get(token))).toEqual([
@@ -715,31 +542,19 @@ describe("envoy OMP extension", () => {
         "envoy: the NATS server refused the connection's live broker token (AUTHORIZATION_VIOLATION): the auth service is away, or the token was revoked; the connection keeps redialling, and at the second refusal the token is dropped and another traded",
       ]);
       await stop();
-      // What can hang is the wait for the start (`clock.waitOn`), which has no bound of turns,
-      // because its trade reads the pod's token from disk, real I/O.
     })
   );
 
   test(
     "a switch whose new token never comes fails inside a short pass, naming the trade",
     inRow(async () => {
-      // ENVOY_HEARTBEAT_MS=10000 ENVOY_PASS_DEADLINE_MS=10000: the follow takes at most 8 s of the
-      // pass (`followBoundMs`), its trade half of that, 4 s (`followNatsCredential`), so the pass
-      // names what the trade came to rather than being abandoned at its deadline with no word of
-      // the cause.
       await withEnvoyTimings({ heartbeatMs: 10_000, passDeadlineMs: 10_000 }, async () => {
         brokerPod((trade) => (trade === 1 ? "grant" : "503"));
-        // Whether the follow traded for the new session at the broker. The pod's fetch is
-        // `rowFetch()`: `globalThis.fetch` reads the file's recording wrapper, which calls whatever
-        // a row installed, so a wrapper that called it would call itself forever.
         const pod = rowFetch();
         let followTraded = false;
         globalThis.fetch = standInFetch(async (input, init) => {
           const url = new URL(input instanceof Request ? input.url : input.toString());
           if (url.host !== "broker.test") return await pod(input, init);
-          // A trade's body is a stream the broker client watches (`observedBody`,
-          // broker-request.ts), which one request reads once, so the row reads it here and hands
-          // its bytes on to the pod, as a proxy forwards what it read.
           const request = requestOf(input, init);
           const body = await request.text();
           if (new URLSearchParams(body).get("session") === "ses_follow_to") followTraded = true;
@@ -759,17 +574,6 @@ describe("envoy OMP extension", () => {
         const all = () => [...before.notifications, ...after.notifications];
         const named = () =>
           all().find((message) => message.includes("could not take the new session's token"));
-        // From the boot on, the test's clock (`onPassClock`): the passes' deadlines, the follow's
-        // bound and its trade's share are all this process's timers, so on it they come at the
-        // times the code gives them, whatever the host's speed. The work between those times (the
-        // start's trade and dial, the pass's restores, the follow's trade and the report of how it
-        // ended) comes on real turns, which move no clock, so the clock is held while it runs:
-        // through the boot, until the follow has traded, and again at the trade's share until the
-        // notice is made. Each trade first reads the pod's token from disk (`projectedToken`'s
-        // `readFile`), real I/O that no count of turns measures, so the boot and the follow's trade
-        // are held for with no bound of turns (`waitOn`, `wait`); the rest is in-process here. A
-        // boot on the real clock would race its own 10 s pass deadline, and a boot past it puts
-        // "did not settle within" into the notices this row reads.
         const shareMs = 4_000;
         const { earlyNotice, noticeMs, settled, switching } = await onPassClock(async (clock) => {
           await clock.waitOn(
@@ -785,10 +589,8 @@ describe("envoy OMP extension", () => {
             settled = true;
           });
           await clock.wait("the follow's trade", () => followTraded);
-          // Not before the trade's share: one step short of it, the pass has said nothing.
           await clock.advance(shareMs - 50);
           const earlyNotice = named();
-          // At the share, held until the pass says what the trade came to.
           await clock.advance(50);
           await clock.turns(
             10_000,
@@ -796,16 +598,9 @@ describe("envoy OMP extension", () => {
             () => named() !== undefined
           );
           const noticeMs = named() === undefined ? undefined : clock.now() - switchedAt;
-          // The pass goes on after the follow (its subscribes and its registration), inside its
-          // own deadline, which a pass that outlived it would say below.
           for (let step = 0; step < 120 && !settled; step += 1) await clock.advance(100);
           return { earlyNotice, noticeMs, settled, switching };
         });
-        // The notice is made as the trade's share ends, half the follow's 8 s bound of the pass's
-        // 10 s, with the test's clock standing at that share: a follow given no bound has 20 s
-        // for its trade and is abandoned with the pass at 10 s, saying nothing, and a follow whose
-        // bound grows into the 2 s the pass keeps after it (`FOLLOW_REST_MS`) gives its trade more
-        // than 4 s, so neither names the trade here.
         expect(earlyNotice).toBeUndefined();
         expect(noticeMs).toBe(shareMs);
         expect(named()).toContain("HTTP 503");
@@ -814,19 +609,12 @@ describe("envoy OMP extension", () => {
         await switching;
         await stop();
       });
-      // What can hang is the wait for the boot or for the follow's trade (`clock.waitOn`,
-      // `clock.wait`), which has no bound of turns, because each trade reads the pod's token from
-      // disk, real I/O.
     })
   );
 
   test(
     "after a switch whose move failed, the old session's viewer is replayed nothing of the new one",
     inRow(async () => {
-      // The move to the new session's token fails (its trade is refused outright, a refusal no
-      // trade cures, so the move fails at once rather than at the follow's deadline), so the new
-      // session's agent-stream subject never opens. What the host records next is the new session's,
-      // and the old session's control subject must not answer a replay with it.
       const tokenFile = join(configDirectory, "projected-token");
       writeFileSync(tokenFile, `${MACHINE_IDENTITY_TOKEN}\n`);
       process.env.NATS_AUTH = "broker";
@@ -857,13 +645,6 @@ describe("envoy OMP extension", () => {
       const next = sessionContext("ses_failed_to");
       const stop = rowSessionShutdown(fixture, next);
       const marker = "a turn of the session switched to";
-      // The start's trade and the switch's follow each wait within a bound of this process's own
-      // (`TRADE_DEADLINE_MS`, `followBoundMs`), so the row runs on the test's clock (`onPassClock`),
-      // which their work does not move: on the real clock a host slow enough to stretch the start
-      // past its bound failed the row before it read anything of the switch. Each of their trades
-      // first reads the pod's token from disk (`projectedToken`'s `readFile`), real I/O that no
-      // count of turns measures, so the clock is held for the start and the switch with no bound of
-      // turns (`waitOn`). The turn's end is in-process.
       await onPassClock(async (clock) => {
         await clock.waitOn(
           "the start",
@@ -872,8 +653,6 @@ describe("envoy OMP extension", () => {
         expect(natsState.controls.get(oldControl)?.active()).toBe(true);
 
         await clock.waitOn("the switch", fixture.handlers.get("session_switch")?.({}, next));
-        // The switch's pass closes the old session's control subject before the switch returns
-        // (the close runs inside the pass the switch awaits): a close put off past it fails here.
         expect(natsState.controls.get(oldControl)?.active()).toBe(false);
         expect(natsState.controls.has("agentstream.ses_failed_to.control")).toBe(false);
         await clock.run(
@@ -890,11 +669,6 @@ describe("envoy OMP extension", () => {
           )
         );
 
-        // A viewer of the old session asks for its history right after the new session's turn: a
-        // control subject still open then would answer the replay with it. What the replay would
-        // publish, it publishes within turns of the request, held here: the old session's subject
-        // is closed, so it publishes nothing, and the turns are what a replay that did answer would
-        // need.
         const control = natsState.controls.get(oldControl);
         control?.push(JSON.stringify({ type: "watch", v: 1 }));
         control?.push(JSON.stringify({ type: "replay", v: 1 }), "inbox-old-viewer");
@@ -906,19 +680,12 @@ describe("envoy OMP extension", () => {
       expect(replayed.join("\n")).not.toContain(marker);
       expect(natsState.controls.get(oldControl)?.active()).toBe(false);
       await stop();
-      // What can hang is the wait for the start or the switch (`clock.waitOn`), which has no bound
-      // of turns, because each of their trades reads the pod's token from disk, real I/O.
     })
   );
 
-  // Not decided by the host's speed: the row waits for the viewer's replay, however late it
-  // lands, and reads what it holds only then.
   test(
     "after a rollback with no event, a viewer of the session left is replayed nothing of the one returned to",
     inRow(async () => {
-      // Two sessions of one host: it switches from A to B, B's viewer attaches, and the host then
-      // returns to A with no event. Until the next pass runs, A's control subject is closed and B's
-      // is still open; what the host records then is A's, and B's viewer must be replayed only B's.
       globalThis.fetch = standInFetch(async (input, init) =>
         responseWithRegistration(input, init, [])
       );
@@ -939,32 +706,25 @@ describe("envoy OMP extension", () => {
       });
       const ownTurn = "a turn of the session switched to";
       await fixture.handlers.get("message_end")?.(say(ownTurn, 40), second);
-      // The host returns to A with no event, and records A's next turn.
       const returnedTurn = "a turn of the session returned to";
       await fixture.handlers.get("message_end")?.(say(returnedTurn, 50), first);
 
       control?.push(JSON.stringify({ type: "watch", v: 1 }));
       control?.push(JSON.stringify({ type: "replay", v: 1 }), "inbox-viewer-of-b");
-      // A replay is one answer, every frame of it in one message (`AgentStreamReplay`).
       const answer = await until(
         "the replay's answer to B's viewer",
         rowProbe(() => natsState.published.find((each) => each.subject === "inbox-viewer-of-b"))
       );
       const replayed = new TextDecoder().decode(answer.data);
-      // The replay can carry a turn at all: B's own is in it.
       expect(replayed).toContain(ownTurn);
       expect(replayed).not.toContain(returnedTurn);
       await stop();
-      // What can hang is the session's start, its switch, a turn's end (`message_end`) or its
-      // shutdown.
     })
   );
 
   const replayFrames = async (session: string, inbox: string) =>
     (await replayAnswer(session, inbox)).frames;
 
-  /** What a viewer that attaches to `session` is replayed of its conversation: each message's id,
-   *  role and Dispatch message, each event's visible parts, and each tool result's call, in order. */
   const viewerReplay = async (session: string, inbox: string) =>
     (await replayFrames(session, inbox)).flatMap((frame) => {
       if (frame.kind === "tool-result") {
@@ -983,11 +743,6 @@ describe("envoy OMP extension", () => {
       return [{ dispatchMessageId, id, role, ...(id.startsWith("e:") && { parts }) }];
     });
 
-  /** A session's transcript as Oh My Pi's `getBranch` lists it: a person's Send the session took
-   *  as its typed turn (`sent`, the attempt the session recorded handling, and the user message
-   *  the host wrote with the message's id as its tag), a reply with a tool call, its result, an
-   *  Envoy card the session showed and one it did not, another input's tagged user message, and
-   *  the last reply, between entries that hold no message. */
   const resumedTranscript = (sent: string): unknown[] => [
     { id: "e0", modelId: "claude-opus-5", provider: "anthropic", type: "model_change" },
     {
@@ -1048,8 +803,6 @@ describe("envoy OMP extension", () => {
       timestamp: new Date(45).toISOString(),
       type: "custom_message",
     },
-    // A compaction that kept every turn above from the Send on: the live context, which the
-    // session's terminal draws on a resume, starts there.
     {
       firstKeptEntryId: "e2",
       id: "e7",
@@ -1073,8 +826,6 @@ describe("envoy OMP extension", () => {
     },
   ];
 
-  /** What `viewerReplay` reads of `resumedTranscript(sent)`: the same frames the process that ran
-   *  those turns recorded, the Send tagged with its Dispatch message as it was then. */
   const resumedTurns = (sent: string) => [
     { dispatchMessageId: sent, id: `u10:${sent}`, role: "user" },
     { dispatchMessageId: undefined, id: "a20", role: "assistant" },
@@ -1093,9 +844,6 @@ describe("envoy OMP extension", () => {
     { dispatchMessageId: undefined, id: "a60", role: "assistant" },
   ];
 
-  // A process that resumes a session (a pod's restart, `omp --continue`) recorded none of its
-  // turns, and a viewer who opened the session was replayed none of what its terminal still
-  // showed.
   test(
     "a session the host resumes at its start replays the turns its transcript holds",
     inRow(async () => {
@@ -1123,10 +871,6 @@ describe("envoy OMP extension", () => {
     })
   );
 
-  // Oh My Pi keeps the transcript's message objects and rewrites them in place: a prune pass blanks
-  // a stale tool result's content (`blankToolResult` in its `packages/agent/src/compaction/
-  // pruning.ts`). The replay of a result the session was taken up with keeps the output it had
-  // then, as a result this process recorded keeps the output it had at its `message_end`.
   test(
     "a resumed session's tool result keeps its output in the replay after the host prunes it",
     inRow(async () => {
@@ -1147,7 +891,6 @@ describe("envoy OMP extension", () => {
         },
       };
       await fixture.handlers.get("session_start")?.({}, resumed);
-      // The host's prune pass after the take-up, on the object it holds: the tool result, e4.
       const pruned = Object(transcript[4]);
       expect(Reflect.get(pruned, "id")).toBe("e4");
       Reflect.set(Reflect.get(pruned, "message"), "content", [
@@ -1165,8 +908,6 @@ describe("envoy OMP extension", () => {
     })
   );
 
-  // An in-process `/resume` takes up a session the same way: its viewer reads its transcript's
-  // turns, and none of the session the host left.
   test(
     "a session the host resumes by a switch replays its own transcript's turns alone",
     inRow(async () => {
@@ -1205,7 +946,6 @@ describe("envoy OMP extension", () => {
     })
   );
 
-  // A session with no earlier turns replays what it records, and nothing else.
   test(
     "a session that starts fresh replays only the turns it records",
     inRow(async () => {
@@ -1239,10 +979,6 @@ describe("envoy OMP extension", () => {
     })
   );
 
-  // A ring a session holds does not say its transcript was read back: the host can record a turn
-  // under a session before a pass has taken that session up, and that ring then holds the one turn
-  // and none before it. Here the host leaves A for B, records A's next turn with no event for the
-  // move back, and only then does a pass take A up again.
   test(
     "a session whose ring holds a turn recorded before its pass still replays its earlier turns",
     inRow(async () => {
@@ -1273,12 +1009,10 @@ describe("envoy OMP extension", () => {
         },
       };
       await fixture.handlers.get("session_start")?.({}, rolledBack);
-      // The host moves to another session, and this one's ring is dropped: nobody watches it.
       await fixture.handlers.get("session_switch")?.(
         { reason: "new" },
         sessionContext("ses_other")
       );
-      // It is back, with no event, and records a turn: that turn makes the ring again.
       await fixture.handlers.get("message_end")?.(
         {
           message: {
@@ -1289,7 +1023,6 @@ describe("envoy OMP extension", () => {
         },
         rolledBack
       );
-      // The pass that learns of the move takes the session up.
       await fixture.handlers.get("session_switch")?.({ reason: "new" }, rolledBack);
 
       expect(await viewerReplay("ses_rolled_back", "inbox-rolled-back-viewer")).toEqual([
@@ -1300,11 +1033,6 @@ describe("envoy OMP extension", () => {
     })
   );
 
-  // A move away and back leaves the view where it was: a viewer's watch keeps the ring, the
-  // session is filled once per ring (`restoredAgentStreams`), and a fill into a ring that already
-  // holds the session's turns keeps each of them where it is (`AgentStreamPublisher.restore`). So
-  // a turn the bound dropped stays dropped, and the turn this process recorded is still the
-  // newest.
   test(
     "a session taken up again while its ring is watched replays the turns the ring holds",
     inRow(async () => {
@@ -1338,9 +1066,7 @@ describe("envoy OMP extension", () => {
       expect(await viewerReplay("ses_filled_once", "inbox-filled-first")).toHaveLength(
         historyMessages
       );
-      // One more turn: the ring drops the first.
       await fixture.handlers.get("message_end")?.({ message: say(historyMessages + 1) }, watched);
-      // The host leaves and comes back; the viewer's watch keeps the ring.
       await fixture.handlers.get("session_switch")?.({ reason: "new" }, sessionContext("ses_away"));
       await fixture.handlers.get("session_switch")?.({ reason: "resume" }, watched);
 
@@ -1362,8 +1088,6 @@ describe("envoy OMP extension", () => {
   test(
     "natsCredential is kept renewed for the connection's life, and the keeper stops at shutdown",
     inRow(async () => {
-      // Two-second tokens, so the keeper renews within the test: each renewal lands a new token,
-      // and the connection reconnects to present it before the old one lapses. Shutdown stops it.
       const tokenFile = join(configDirectory, "projected-token");
       writeFileSync(tokenFile, `${MACHINE_IDENTITY_TOKEN}\n`);
       process.env.NATS_AUTH = "broker";
@@ -1390,31 +1114,7 @@ describe("envoy OMP extension", () => {
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       const stop = rowSessionShutdown(fixture, sessionContext("ses_kept"));
-      // The keeper renews on a timer of this process, a second after each two-second token lands
-      // (`renewDelay`), and each trade first reads the pod's token from disk (`projectedToken`'s
-      // `readFile`), real I/O that runs off the event loop. On the real clock a trade could outlast
-      // the shutdown and reach the broker after it: a renewal in flight as the keeper stopped, or
-      // the deregistration's own trade, which its credential waits for 500 ms of the shutdown's 1 s
-      // (`SHUTDOWN_DEADLINE_MS`) before the DELETE goes without it. So the host's speed decided the
-      // row, and it runs on the test's clock (`onPassClock`). The clock is held through the start
-      // (`wait`, `waitOn`, which no count of turns bounds) but for one move of 1 ms: the start's
-      // pass follows the session (`followNatsCredential`), which with two-second tokens trades and
-      // reconnects, and the stand-in server answers the reconnect on a 0 ms timer, which only a move
-      // of the clock runs, made once the follow's trade is done. All the keeper then waits on is its
-      // timer: the clock moves 100 ms at a time until the keeper's renewal arms its bound, and is
-      // held from that step on, through the renewal's read and the reconnect. The session shuts
-      // down there, the clock still held: the keeper's next renewal is a second away, so none is in
-      // flight, and the deregistration's trade reaches the broker before the shutdown ends. The
-      // clock then moves 10 s, five token lifetimes, 100 ms at a time, each step held on real
-      // turns: a keeper that had not stopped would renew about once a second there. No other timer
-      // matters: the bounds of the start, its follow, each trade, each listener call and the
-      // shutdown end only work that is done by then, and this context's `setInterval` runs no
-      // heartbeat.
       await onPassClock(async (clock) => {
-        /** The renewals the keeper has begun, each by the bound it arms as its timer ends
-         *  (`TRADE_DEADLINE_MS`). The start's ready and its follow arm theirs before the start ends;
-         *  after it nothing else arms one: the keeper's reconnect presents a live token, so its
-         *  CONNECT starts no trade of its own. */
         const renewals = () => clock.armed.filter((ms) => ms === TRADE_DEADLINE_MS).length;
         let started = false;
         const starting = Promise.resolve(
@@ -1431,11 +1131,8 @@ describe("envoy OMP extension", () => {
         const [first] = minted;
         expect(first).toBeString();
         expect(natsState.presented[0]).toBe(first);
-        // What the start did is done; from here a reconnect is the keeper's.
         natsState.timeline.length = 0;
         const before = natsState.presented.length;
-        // The keeper renews before the two-second token lapses, and the connection reconnects to
-        // present the new one.
         const begun = renewals();
         for (let step = 0; step < 20 && renewals() === begun; step += 1) await clock.advance(100);
         if (renewals() === begun) throw new Error("the keeper began no renewal in the token's 2 s");
@@ -1443,16 +1140,12 @@ describe("envoy OMP extension", () => {
         expect(natsState.presented.length).toBeGreaterThan(before);
         expect(natsState.presented.at(-1)).not.toBe(natsState.presented[before - 1]);
         await clock.waitOn("the shutdown", stop());
-        // Stopped, it trades and reconnects no more.
         const reconnects = natsState.timeline.filter((entry) => entry === "reconnect").length;
         const traded = minted.length;
         await clock.steps(10_000, 100);
         expect(natsState.timeline.filter((entry) => entry === "reconnect").length).toBe(reconnects);
         expect(minted).toHaveLength(traded);
       });
-      // What can hang is the wait for the start's follow, the start, the keeper's reconnect or the
-      // shutdown (`clock.wait`, `clock.waitOn`), which has no bound of turns, because each waits on
-      // a trade that reads the pod's token from disk, real I/O.
     })
   );
 });

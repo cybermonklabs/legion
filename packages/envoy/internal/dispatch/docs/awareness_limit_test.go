@@ -15,11 +15,8 @@ import (
 	"github.com/reearth/ygo/encoding"
 )
 
-// limitRoom is the document the sockets in these tests are on.
 const limitRoom = "0c4b4f2e-9b1f-4f9a-9c3a-1f6a2b5d7e80"
 
-// scriptedSocket is the connection a document socket's filter reads: it hands out the frames a
-// test wrote for it and then ends, and discards what ygo writes back.
 type scriptedSocket struct{ frames io.Reader }
 
 func (s *scriptedSocket) Read(p []byte) (int, error)       { return s.frames.Read(p) }
@@ -31,14 +28,10 @@ func (s *scriptedSocket) SetDeadline(time.Time) error      { return nil }
 func (s *scriptedSocket) SetReadDeadline(time.Time) error  { return nil }
 func (s *scriptedSocket) SetWriteDeadline(time.Time) error { return nil }
 
-// socketSending is the filter over a socket sending frames.
 func socketSending(frames ...[]byte) *awarenessLimitConn {
 	return newAwarenessLimitConn(&scriptedSocket{frames: bytes.NewReader(bytes.Join(frames, nil))}, limitRoom, nil, nil, newSocketEnd(context.Background(), context.Background()))
 }
 
-// clientFrame is one websocket frame as a browser sends it (RFC 6455 section 5.2): masked, with
-// its own opcode and FIN bit. It is written out byte by byte rather than through the filter's own
-// encoder, so a fault in that encoder cannot cancel itself out here.
 func clientFrame(opcode byte, final bool, payload []byte) []byte {
 	key := []byte{0x11, 0x22, 0x33, 0x44}
 	first := opcode
@@ -61,15 +54,11 @@ func clientFrame(opcode byte, final bool, payload []byte) []byte {
 	return frame
 }
 
-// readMessage is one message ygo reads through the filter: the opcode of its first frame and the
-// payload its frames carry.
 type readMessage struct {
 	opcode  byte
 	payload []byte
 }
 
-// filtered is what ygo reads of the frames a socket sent: the filter's whole stream, split into
-// the messages its frames make.
 func filtered(t *testing.T, conn *awarenessLimitConn) []readMessage {
 	t.Helper()
 	stream, err := io.ReadAll(conn)
@@ -97,7 +86,6 @@ func filtered(t *testing.T, conn *awarenessLimitConn) []readMessage {
 	return messages
 }
 
-// clientWireFrame keeps a client's payload masked so each reader can assemble it without a copy.
 type clientWireFrame struct {
 	opcode  byte
 	final   bool
@@ -105,8 +93,6 @@ type clientWireFrame struct {
 	payload []byte
 }
 
-// nextClientFrame decodes one client's frame without the filter's decoder. cut names the part
-// that is incomplete; filtered rejects it while gorillaMessages leaves that message incomplete.
 func nextClientFrame(t *testing.T, stream []byte) (clientWireFrame, []byte, string) {
 	t.Helper()
 	if len(stream) < 2 {
@@ -141,7 +127,6 @@ func nextClientFrame(t *testing.T, stream []byte) (clientWireFrame, []byte, stri
 	}, stream[end:], ""
 }
 
-// documentMessage is one Hocuspocus-framed message of room: its type and body.
 func documentMessage(room string, kind uint64, body []byte) []byte {
 	return encoding.EncodeBytes(func(encoder *encoding.Encoder) {
 		encoder.WriteVarString(room)
@@ -150,14 +135,12 @@ func documentMessage(room string, kind uint64, body []byte) []byte {
 	})
 }
 
-// awarenessMessageOf is room's awareness message carrying update, as a socket sends one.
 func awarenessMessageOf(room string, update []byte) []byte {
 	return documentMessage(room, hocuspocusAwareness, encoding.EncodeBytes(func(encoder *encoding.Encoder) {
 		encoder.WriteVarBytes(update)
 	}))
 }
 
-// awarenessClients is the document an awareness message names and the clients it carries.
 func awarenessClients(t *testing.T, message readMessage) (string, []uint64) {
 	t.Helper()
 	if message.opcode != gws.BinaryMessage {
@@ -219,10 +202,10 @@ func TestADocumentSocketTakingAnAwarenessClientAwayMayAnnounceAnother(t *testing
 	t.Parallel()
 	removal := encoding.EncodeBytes(func(encoder *encoding.Encoder) {
 		encoder.WriteVarUint(2)
-		encoder.WriteVarUint(11) // held: this socket announced it
+		encoder.WriteVarUint(11)
 		encoder.WriteVarUint(2)
 		encoder.WriteVarString("null")
-		encoder.WriteVarUint(99) // never held: the socket invented it
+		encoder.WriteVarUint(99)
 		encoder.WriteVarUint(2)
 		encoder.WriteVarString("null")
 	})
@@ -318,7 +301,7 @@ func TestAnAwarenessMessagePastTheSizeOneCarriesNamesNoClient(t *testing.T) {
 func TestADocumentSocketWhoseMessageNeverNamesItselfEnds(t *testing.T) {
 	t.Parallel()
 	message := encoding.EncodeBytes(func(encoder *encoding.Encoder) {
-		encoder.WriteVarUint(100_000) // a document name longer than the message itself
+		encoder.WriteVarUint(100_000)
 		encoder.WriteRaw(bytes.Repeat([]byte{'x'}, 4*maxDocumentMessageHeader))
 	})
 	if _, err := io.ReadAll(socketSending(clientFrame(gws.BinaryMessage, true, message))); err == nil {
