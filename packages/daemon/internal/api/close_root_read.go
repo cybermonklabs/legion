@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// CloseRootReadCaller is the caller kind (githubrate.WithCaller) of the root close check's branch
-// and pull request reads, which the daemon's rate reading counts its calls on each installation by.
 const CloseRootReadCaller = "close_root_read"
 
 func (s *server) heldRootRead(w http.ResponseWriter, r *http.Request, recorded record.Issue) (*intake.HeldRead, bool) {

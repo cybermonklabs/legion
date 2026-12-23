@@ -6,24 +6,37 @@ Do not send private bytes to that workflow.
 
 The Job starts PostgreSQL 18 and, unless `--no-nats` is set, a NATS server with JetStream.
 CI's Bazel targets with `services = ["postgres"]`, which hold these packages' tests, run on `//bazel/postgres:server`: `bazel/postgres/pg_server.sh` on the Bazel-pinned PostgreSQL 18.7.
-The Job runs `.github/workflows/ci.yaml`'s Postgres service image beside the tests instead, with that server's settings: the command line that `.github/scripts/postgres-service-settings.sh --command` prints, the `en_US.utf8` locale the image makes its database with, and the password verifier at one SCRAM iteration.
+The Job runs `.github/workflows/ci.yaml`'s Postgres service image beside the tests instead, with that server's settings: the command line that `.github/scripts/postgres-service-settings.sh --command` prints, the `en_US.utf8` locale the image makes its database with, and a one-iteration SCRAM verifier for the default login.
 It also has the service's password and a 1 GiB `/dev/shm`.
-Two differences remain:
+Both servers require password authentication over TCP, including connections from the test container over the pod's shared loopback interface.
+Three differences remain:
 
 - The image is PostgreSQL 18.6, not 18.7.
 
 - The sidecars keep dynamic shared memory in `/dev/shm` (`posix`), where `pg_server.sh` sets `dynamic_shared_memory_type=mmap`.
 
+- Bazel's `postgres_bun` service runs on a separate server.
+  The Job gives those tests a separate 4,096-iteration login on its primary server.
+
 Before the first step, the Job reads each setting back and checks that the role is a superuser.
-A setting with another value stops the Job before any verdict.
+A mismatched setting or a role that is not a superuser stops the Job before it reports a test verdict.
+It stops before any verdict unless each sidecar refuses a wrong password with PostgreSQL error code `28P01`.
 The Job records the settings and the database's locale in `run.json`.
 The Job exports the database URL that `ci.yaml` exports as `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL`, and `LEGION_E2E_PG_DSN`.
 The Job also runs CI's pg_stat server, `//bazel/postgres:server_pg_stat`: the same settings plus the arguments that target adds in `bazel/postgres/BUILD.bazel`, on port 5433, exported as `DISPATCH_PG_STAT_DATABASE_URL`.
-A step runs on the server that CI runs its tests on.
+The client selects the database or login that each step needs.
 A test runs on the pg_stat server where a `go_test_part` target of its package's `BUILD.bazel` in the tested tree sets `DISPATCH_TEST_DATABASE_URL_FROM` to `DISPATCH_PG_STAT_DATABASE_URL` and names the test in its `-test.run` list, as `api_pg_stat_test` does.
-The client splits a step that names tests of both servers into two steps, the pg_stat tests second, and `config.json` marks the second step with `"database": "pg_stat"`.
+If all packages in a named step declare the same login and pg_stat test names, the client splits a step that needs both servers into two steps.
+`config.json` marks the second step with `"database": "pg_stat"`.
 For a whole-package step, the Job runs the two sets on their respective servers and reports their results under the same step number.
+Both forms read the service declarations from the tested tree, including `--patch`.
 The client refuses a step when such a target names no list it can read.
+If the tested package's Bazel target declares `services = ["postgres_bun"]`, both named and whole-package steps use a separate login for that package's tests on the primary server.
+That login uses 4,096 SCRAM iterations for Bun's SQL client, including Oh My Pi's session store.
+In a named step with several packages, the Job selects the login and server for each package separately.
+Packages without a `postgres_bun` target keep the default login, and each package's `postgres_pg_stat` tests still use port 5433.
+When packages declare different database requirements, `config.json` keeps one step and lists each package's invocations in `runs`.
+The Job combines these invocations under that step number: a test is missing only if no listed package ran it.
 The Job runs the worker image, whose `/var/run/legion/private` is the root-owned, empty mount point an issue pod binds each role's own private directory over.
 The Job mounts an empty directory of its own there, which its user can write, as a pod does: the leak guard of `legion gh`, of the relay and of the push step copies its check into that directory whenever it is there, and refuses where it cannot write it.
 The runner sets `LEGION_PREPUSH_STRACE`, the strace recorder of the leak guard's push tests, to the build that `.github/actions/install-strace/install.sh` makes, as CI does.
@@ -81,26 +94,27 @@ It sets fixture variables for the steps that use them, unless the caller sets a 
 The Job streams fixture progress to the test container's log.
 It saves the same output in `step-<n>.stderr.log` for each step that uses a fixture.
 The 21-minute preparation limit covers reading Bazel rules, writing test selection files, and building fixtures.
-If preparation as a whole exceeds the limit, the client exits 3 before running Go tests.
-If the Job finishes preparing test selection but Bazel cannot build a fixture, the Job still runs the selected tests.
+If preparation as a whole exceeds the limit, the Job runs no Go tests and the client exits 3.
+If a fixture build fails within the limit after test selection is ready, the Job still runs the selected tests.
 The log names the missing fixture.
-`LEGION_BASE_SHA` names the commit Bazel uses for comparison in the change-base repository.
-If you do not supply it, the Job uses the merge base with the fetched `origin/main`.
-The Job passes `CI_COMPARISON_KIND=none` instead when the tested commit is on main or no merge base is available.
+To choose the commit Bazel compares with, pass `--env LEGION_BASE_SHA=<full commit id>`.
+Otherwise, the Job uses the merge base with the fetched `origin/main`.
+Without a caller-supplied base, the Job passes `CI_COMPARISON_KIND=none` when the tested commit is on main or no merge base is available.
 Fixture commands and the Envoy database-skip query share these settings, but the Go tests do not receive them.
 The Job does not run a test if all its selected Bazel targets require Docker, an unprivileged user namespace, or a service the Job does not provide.
 It uses the targets' `requires-docker` and `requires-userns` tags and their declared Bazel service labels.
-The Job provides the `postgres` and `postgres_pg_stat` services.
+The Job provides `postgres`, `postgres_pg_stat`, and `postgres_bun`.
 It also provides the ordinary NATS services unless you pass `--no-nats`.
-It does not provide `postgres_bun`, `seaweedfs`, `nats_event_store`, `clickhouse`, `clickhouse_claims`, `clickhouse_replicas`, or `clickhouse_volume`.
-On the current Bazel targets, all tests in `packages/daemon/internal/answer` and `packages/envoy/internal/dispatch/files` are CI only because those targets require `postgres_bun` and `seaweedfs`, respectively.
+It does not provide `seaweedfs`, `nats_event_store`, `clickhouse`, `clickhouse_claims`, `clickhouse_replicas`, or `clickhouse_volume`.
+Tests in `packages/envoy/internal/dispatch/files` are CI only when their Bazel targets require `seaweedfs`.
 This includes pure tests when their only target declares one of those services.
 Older checkouts whose NATS grant target declares `requires-docker` also report those tests as CI only.
 The client prints `CI only, not run here` with the test name and what the Job lacks.
-The client exits 3 before running Go tests if the Job cannot read the Bazel rules or write the test selection files.
+If the Job cannot read the Bazel rules or write the test selection files, it runs no Go tests and the client exits 3.
 If a step cannot use its selection file later, the Job stops that step but runs the other steps.
 The client exits 3 and prints the selection file's path, the error, the fixture notice if any, and any completed results.
-The Job saves `run.json`, the completed step artifacts, and the error in `artifacts/step-<n>.setup_failed`.
+The client prints the run's bucket output path.
+The Job saves `run.json`, the completed step artifacts, and the error in `artifacts/step-<n>.setup_failed` at that path, not in the local `--out` directory.
 It does not publish an overall test verdict.
 The Job runs the checkout script and the runner (`lib/daemon-go-job-run.sh`) from the client's tree, not from the commit under test.
 The Job reads its staged inputs from the build bucket.
@@ -162,6 +176,7 @@ A server that does not build stops the client with exit 2 before it uploads the 
 `--patch <file>` applies a patch to the selected commit's working tree and index before the tests.
 `git ls-files` then omits the files the patch deletes.
 `--env LEGION_NAME=value` exports a value to each step and records it in `run.json`.
+The exception is `LEGION_BASE_SHA`, which the Job passes to the Bazel fixture commands and the Envoy database-skip query, not to Go tests.
 Do not pass credentials through `--env`.
 The values are stored in the Job specification, the bucket's input `config.json` and `run.json`, and the output directory's `job.yaml`, `config.json` and `run.json`.
 The runner owns `LEGION_TEST_PG_DSN`, `LEGION_E2E_PG_DSN`, `LEGION_GO_JOB_ARTIFACTS`, `LEGION_TEST_NATS_URL`, `LEGION_TEST_NATS_MONITOR_URL`, `LEGION_TEST_NATS_IMAGE_HELPER` and `LEGION_PREPUSH_STRACE`; `--env` refuses those names.

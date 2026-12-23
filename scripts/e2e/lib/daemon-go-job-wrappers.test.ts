@@ -14,7 +14,7 @@ import { settled } from "@legion/test-fixtures/wait";
 
 const graphGate = hostGate({ programs: ["python3"] });
 const streamingGate = hostGate({ programs: ["bash", "python3", "tee", "timeout"] });
-const prepareGate = hostGate({ programs: ["bash", "python3", "tee", "timeout", "jq"] });
+const prepareGate = hostGate({ programs: ["bash", "python3", "tee", "timeout"] });
 const python = hostTool("python3");
 const bash = hostTool("bash");
 const jq = hostTool("jq");
@@ -294,7 +294,7 @@ async function prepareFixtures(
     laterCommands = [],
   }: FixtureInputs = {}
 ) {
-  if (python === null || bash === null || jq === null) throw new Error("fixture tool missing");
+  if (python === null || bash === null) throw new Error("fixture tool missing");
   const evidence = join(root, "fixtures");
   const downloader = join(evidence, "bazel-downloader.cfg");
   const home = join(root, "home");
@@ -390,7 +390,7 @@ else:
       cwd: root,
       env: {
         ...pythonEnv,
-        PATH: `${root}:${dirname(jq)}:${dirname(python)}:${pythonEnv.PATH}`,
+        PATH: `${dirname(python)}:${pythonEnv.PATH}`,
         BAZEL: bazel,
         HOME: home,
         TMPDIR: root,
@@ -525,16 +525,18 @@ prepareGate.describe("Bazel preparation through daemon_go_fixtures", () => {
 const stepGate = hostGate({ programs: ["bash", "python3", "jq", "tee", "timeout"] });
 const stepsScratch = temporaryDirectories("fixture-midrun");
 
-function runJobSteps({
+async function runJobSteps({
   loseRoute = false,
   ref,
   mergeBase = ref,
   requestedBase,
+  fixtureFailure = false,
 }: {
   loseRoute?: boolean;
   ref?: string;
-  mergeBase?: string;
+  mergeBase?: string | null;
   requestedBase?: string;
+  fixtureFailure?: boolean;
 }) {
   if (bash === null || python === null || jq === null) throw new Error("fixture tool missing");
   const root = stepsScratch();
@@ -552,7 +554,11 @@ function runJobSteps({
   writeFileSync(join(bin, "cc"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   writeFileSync(
     join(bin, "git"),
-    '#!/bin/sh\n[ "$1" = merge-base ] && printf "%s\\n" "$TEST_MERGE_BASE"\n',
+    `#!/bin/sh
+[ "$#" = 3 ] && [ "$1" = merge-base ] && [ "$2" = ${comparisonRef} ] && [ "$3" = refs/remotes/origin/main ] || exit 64
+[ -n "$TEST_MERGE_BASE" ] || exit 1
+printf '%s\\n' "$TEST_MERGE_BASE"
+`,
     {
       mode: 0o755,
     }
@@ -568,6 +574,7 @@ printf '%s\\t%s\\t%s\\n' "$1" "\${LEGION_BASE_SHA-unset}" "\${CI_COMPARISON_KIND
     join(lib, "daemon-go-job-fixtures.py"),
     `
 import json, subprocess, sys
+import os
 from pathlib import Path
 if sys.argv[1] == '--select':
     package, rules = next(iter(json.loads(Path(sys.argv[2]).read_text()).items()))
@@ -578,6 +585,9 @@ if sys.argv[1] == '--select':
     sys.exit()
 directory = Path(sys.argv[1])
 subprocess.run(['bazel', 'fixtures'], check=True)
+if os.getenv('FAIL_FIXTURES'):
+    print('planted fixture builder failure', file=sys.stderr)
+    sys.exit(1)
 for n in (1, 2, 3):
     targets = [] if n < 3 else [{'label': '//fixture:needs-userns',
                                 'requires': {'tags': ['requires-userns'], 'services': []}}]
@@ -631,7 +641,7 @@ esac
 `,
     { mode: 0o755 }
   );
-  const result = Bun.spawnSync(
+  const child = Bun.spawn(
     [
       bash,
       "-c",
@@ -656,14 +666,29 @@ esac
         ...pythonEnv,
         PATH: `${bin}:${dirname(jq)}:${dirname(python)}:${pythonEnv.PATH}`,
         TEST_ROOT: root,
-        TEST_MERGE_BASE: mergeBase,
+        TEST_MERGE_BASE: mergeBase ?? undefined,
         LEGION_BASE_SHA: requestedBase,
         LOSE_ROUTE: loseRoute ? "1" : undefined,
+        DAEMON_GO_FIXTURE_SECONDS: "5",
+        FAIL_FIXTURES: fixtureFailure ? "1" : undefined,
       },
+      stdin: "ignore",
+      stdout: "ignore",
+      stderr: "pipe",
     }
   );
-  if (!existsSync(join(root, "go-env"))) throw new Error(result.stderr.toString());
-  return { result, root, out, remote };
+  let exitCode: number;
+  let stderr: string;
+  try {
+    [exitCode, stderr] = await settled(
+      "the Job's test steps to finish",
+      Promise.all([child.exited, new Response(child.stderr).text()])
+    );
+  } finally {
+    if (child.exitCode === null) child.kill("SIGKILL");
+    await child.exited;
+  }
+  return { exitCode, stderr, root, out, remote };
 }
 
 for (const [kind, mergeBase, requestedBase, expectedBase, expectedKind] of [
@@ -671,9 +696,9 @@ for (const [kind, mergeBase, requestedBase, expectedBase, expectedKind] of [
   ["branch", comparisonBase, undefined, comparisonBase, "unset"],
   ["explicit base", comparisonRef, comparisonBase, comparisonBase, "unset"],
 ] as const) {
-  stepGate.test(`passes the ${kind} comparison setting only to the two Bazel callers`, () => {
-    const { result, root } = runJobSteps({ ref: comparisonRef, mergeBase, requestedBase });
-    expect(result.exitCode).toBe(0);
+  stepGate.test(`passes the ${kind} comparison setting only to the two Bazel callers`, async () => {
+    const { exitCode, root } = await runJobSteps({ ref: comparisonRef, mergeBase, requestedBase });
+    expect(exitCode).toBe(0);
     expect(readFileSync(join(root, "bazel-env"), "utf8")).toBe(
       `fixtures\t${expectedBase}\t${expectedKind}\nenvoy\t${expectedBase}\t${expectedKind}\n`
     );
@@ -681,34 +706,68 @@ for (const [kind, mergeBase, requestedBase, expectedBase, expectedKind] of [
   });
 }
 
-stepGate.test("publishes completed steps' evidence without a verdict after losing a route", () => {
-  const { result, root, out, remote } = runJobSteps({ loseRoute: true });
-  expect(result.exitCode).toBe(3);
-  expect(readFileSync(join(root, "go-env"), "utf8")).toBe("1\tunset\tunset\n3\tunset\tunset\n");
-  expect(existsSync(join(remote, "run.json"))).toBe(true);
-  const run = JSON.parse(readFileSync(join(remote, "run.json"), "utf8"));
-  expect(run.step_exit_codes).toEqual([0, null, 0]);
-  expect(
-    run.database_skip_checks.map((check: { observed: string } | null) => check?.observed ?? null)
-  ).toEqual(["step-1.log", null, "step-3.log"]);
-  expect(run.ci_only).toMatchObject([{ test: "TestUnprovided", step: 3 }]);
-  expect(run.fixture_notice).toBe("fixture notice from a completed setup");
-  const summary = result.stderr.toString();
-  expect(summary).toContain("The Job has no test verdict. Steps stopped by a setup error: step 2.");
-  expect(summary).toContain("fixture notice from a completed setup");
-  expect(summary).toContain("Step 1: TestStep1 PASS in ./step1");
-  expect(summary).toContain("Step 3: TestStep3 PASS in ./step3");
-  expect(summary).not.toContain("TestStep2");
-  expect(readFileSync(join(remote, "step-1.log"), "utf8")).toContain('"Action":"pass"');
-  expect(readFileSync(join(remote, "step-3.log"), "utf8")).toContain('"Action":"pass"');
-  for (const n of [1, 3]) {
-    expect(readFileSync(join(remote, `artifacts/step-${n}.txt`), "utf8")).toBe(
-      `output from step ${n}\n`
+stepGate.test(
+  "uses no comparison base and reports why even if fixture preparation fails",
+  async () => {
+    const complete = await runJobSteps({ ref: comparisonRef, mergeBase: null });
+    expect(complete.exitCode).toBe(0);
+    expect(complete.stderr).toContain("Bazel uses no comparison base");
+    expect(readFileSync(join(complete.root, "bazel-env"), "utf8")).toBe(
+      "fixtures\tunset\tnone\nenvoy\tunset\tnone\n"
     );
+    expect(readFileSync(join(complete.root, "go-env"), "utf8")).toBe("1\tunset\tunset\n");
+
+    const stopped = await runJobSteps({
+      ref: comparisonRef,
+      mergeBase: null,
+      fixtureFailure: true,
+    });
+    expect(stopped.exitCode).toBe(3);
+    expect(stopped.stderr).toMatch(
+      /Bazel uses no comparison base[\s\S]+planted fixture builder failure/
+    );
+    expect(existsSync(join(stopped.root, "go-env"))).toBe(false);
   }
-  const failure = readFileSync(join(remote, "artifacts/step-2.setup_failed"), "utf8");
-  expect(failure).toContain(join(root, "scratch/fixtures/2.routes"));
-  expect(failure).toContain("Is a directory");
-  expect(existsSync(join(out, "step-2.verdict"))).toBe(false);
-  expect(existsSync(join(remote, "verdict.tsv"))).toBe(false);
-});
+);
+
+stepGate.test(
+  "publishes completed steps' evidence without a verdict after losing a route",
+  async () => {
+    const { exitCode, stderr, root, out, remote } = await runJobSteps({ loseRoute: true });
+    expect(exitCode).toBe(3);
+    expect(readFileSync(join(root, "go-env"), "utf8")).toBe("1\tunset\tunset\n3\tunset\tunset\n");
+    expect(existsSync(join(remote, "run.json"))).toBe(true);
+    const run = JSON.parse(readFileSync(join(remote, "run.json"), "utf8"));
+    expect(run.steps).toMatchObject([
+      { tests: ["TestStep1"] },
+      { setup_failed: true, tests: ["TestStep2"] },
+      { tests: ["TestStep3", "TestUnprovided"] },
+    ]);
+    expect(run.step_exit_codes).toEqual([0, null, 0]);
+    expect(
+      run.database_skip_checks.map((check: { observed: string } | null) => check?.observed ?? null)
+    ).toEqual(["step-1.log", null, "step-3.log"]);
+    expect(run.ci_only).toMatchObject([{ test: "TestUnprovided", step: 3 }]);
+    expect(run.fixture_notice).toBe("fixture notice from a completed setup");
+    const summary = stderr;
+    expect(summary).toContain(
+      "The Job has no test verdict. Steps stopped by a setup error: step 2."
+    );
+    expect(summary).toContain("fixture notice from a completed setup");
+    expect(summary).toContain("Step 1: TestStep1 PASS in ./step1");
+    expect(summary).toContain("Step 3: TestStep3 PASS in ./step3");
+    expect(summary).not.toContain("TestStep2");
+    expect(readFileSync(join(remote, "step-1.log"), "utf8")).toContain('"Action":"pass"');
+    expect(readFileSync(join(remote, "step-3.log"), "utf8")).toContain('"Action":"pass"');
+    for (const n of [1, 3]) {
+      expect(readFileSync(join(remote, `artifacts/step-${n}.txt`), "utf8")).toBe(
+        `output from step ${n}\n`
+      );
+    }
+    const failure = readFileSync(join(remote, "artifacts/step-2.setup_failed"), "utf8");
+    expect(failure).toContain(join(root, "scratch/fixtures/2.routes"));
+    expect(failure).toContain("Is a directory");
+    expect(existsSync(join(out, "step-2.verdict"))).toBe(false);
+    expect(existsSync(join(remote, "verdict.tsv"))).toBe(false);
+  }
+);

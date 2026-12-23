@@ -24,16 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// A role that finished its phase stays live until its issue closes, so its claim can fail while
-// another role works the phase, or while the phase is held for another role's failure. The
-// architect is told in a worker-died naming the role and saying the phase is not its, and the
-// issue's phase stands: nothing is held for a role that holds no phase, and the controller is not
-// told of a phase that is not stalled. A lingering tree and a child that left the workflow tell
-// nobody, since their claims were suspended or closed. A child's own architect's failure holds
-// nothing either, even at accepting, its own phase, since claimFailed answers an architect before
-// it reads the phase: it is told in a worker-died of the architect on the child, which reaches the
-// architect above it, and that architect takes the child's notices until the daemon starts the
-// child's architect again (TestASubArchitectsFailedClaimTellsTheArchitectAboveIt).
 func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
 	t.Parallel()
 	root := "LEGION-208"
@@ -116,9 +106,6 @@ func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
 	}
 }
 
-// An escalation is recorded on the held issue as well as noticed to the architect that owns the
-// issue and to the controller, so a controller that starts after it finds it in the state it reads at boot
-// (issues.<KEY>.holdReason); the retry that ends the hold clears it.
 func TestAnEscalationIsRecordedOnTheHoldForAControllerThatStartsLater(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -142,11 +129,6 @@ func TestAnEscalationIsRecordedOnTheHoldForAControllerThatStartsLater(t *testing
 	}
 }
 
-// An escalation carries the architect's own words where its retry_or_escalate named any: the
-// controller must act on the hold, and why the architect escalated it is what it acts on. They
-// ride a field of their own, since `reason` keeps its one value `escalated`, which both agents'
-// texts read as the hold having been escalated at all. An escalation that named no reason
-// carries no such key.
 func TestAnEscalationCarriesTheArchitectsReason(t *testing.T) {
 	t.Parallel()
 	const said = "the tester has failed twice on the same flake; a person should look at the runner"
@@ -182,8 +164,6 @@ func TestAnEscalationCarriesTheArchitectsReason(t *testing.T) {
 	}
 }
 
-// A held root moved out of the workflow ends its hold, and an escalation with it: its tree lingers
-// with the root's phase done and no hold reason, so the state never shows a closed root escalated.
 func TestAClosedRootEndsItsHoldAndItsEscalation(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -205,10 +185,6 @@ func TestAClosedRootEndsItsHoldAndItsEscalation(t *testing.T) {
 	assertOutboxCount(t, pool, "linger_close", 1)
 }
 
-// A held child keeps its hold when its tree closes, escalation included, since the tree's
-// re-admission leaves it held and the escalation still unanswered. While the tree lingers or is
-// closed, the escalation waits on nobody, so the state the controller reads at every start shows
-// the child held with no hold reason.
 func TestAnEscalatedChildOfAClosedTreeKeepsItsHoldButShowsNoEscalation(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -237,12 +213,6 @@ func TestAnEscalatedChildOfAClosedTreeKeepsItsHoldButShowsNoEscalation(t *testin
 	}
 }
 
-// A lingering tree holds its members where they stood (TestNoFactMovesAMemberOfALingeringTree), so a
-// phase worker's failed claim there holds nothing and tells neither the architect nor the
-// controller. The tree architect's own failed claim holds no phase either, and is still told to the
-// issue's topic, lingering or not. It is not told to the controller: a lingering root is done, and
-// the controller's skill does nothing for a failed architect whose root is done, since the tree is
-// parked or closed already (#4065).
 func TestALingeringTreesFailedClaimHoldsNothingAndItsArchitectsIsStillTold(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -275,9 +245,6 @@ func TestALingeringTreesFailedClaimHoldsNothingAndItsArchitectsIsStillTold(t *te
 	}
 }
 
-// A held member of a lingering tree keeps its hold, escalation included, when its architect retries
-// it: the retry would start the held phase's worker inside a tree that has left the workflow, so it
-// changes nothing, and re-admission finds the member held from the same phase for the same reason.
 func TestARetryInALingeringTreeKeepsTheHoldAndItsReason(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -373,28 +340,6 @@ func noticeRows(t *testing.T, pool *pgxpool.Pool) []record.OutboxPayload {
 	return payloads
 }
 
-// A todo written on a held root whose tree does not linger releases the hold, which is the
-// effect of its architect's retry_or_escalate with retry (R7): the issue returns to the phase
-// the hold came from, the hold is cleared, and that phase's role is started with its task,
-// carrying the daemon's own reason, which names the status write that made the release — no
-// caller of the status route names one. The release writes the Dispatch status of the phase the
-// issue ends in, as a phase transition writes it, so the board shows the phase the issue works
-// and a later todo on the same issue is a status change again. Nothing else moves: the
-// generation, the pass, the rounds, the conflict rounds, the backward moves, the cap count and
-// the admission slot all stand as they were.
-//
-// A person's move in the Dispatch dashboard and the daemon's own write — which the controller's
-// set_status and an operator's `legion issue status` both reach the record as — are the same event
-// here, so each is a row. Each row then fails the worker again, which holds the issue a second
-// time, and writes todo again: the second release runs as the first did, because the first
-// recorded the event it took with the recorded status kept rather than leaving the record to
-// say the issue is todo.
-//
-// The last two rows are releases whose own path moves the issue — a hold from testing whose
-// head is red, and a hold from reviewing whose round is decided — where the phase the issue
-// ends in is not the phase the hold came from. The status written is that phase's either way,
-// which is the whole of R7: the move's own write reaches Dispatch at a status it does not show,
-// or is never queued at all, and the release's is the write the board stands on.
 func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-208"
@@ -507,16 +452,6 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 	})
 }
 
-// A todo a session wrote on a held root whose tree runs is none of the moves that release the hold
-// (TestATodoOnAHeldRootReleasesTheHold): the workflow reads who wrote the status before it reads
-// the hold (sessionStatusWrite), and a session's lifecycle status is set back. The hold stays from
-// the phase it is from, and the root keeps its generation and its counts. The record keeps its own
-// status, in_progress, and takes the observation: Dispatch shown at todo, at the event's sequence.
-// Legion writes no status of a phase the issue works: it writes its own status back over the todo,
-// in a set-back that names the todo and its sequence (record.ReassertStatusWrite). No worker is
-// started, so no worker is told anything. A session that holds a claim in the tree, the tree's
-// architect here, is an agent, and nobody is told; a session that holds none, from outside the
-// tree, has the tree's architect told, in a status-reasserted notice.
 func TestASessionsTodoOnAHeldRootKeepsTheHold(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-208"
@@ -584,29 +519,6 @@ func TestASessionsTodoOnAHeldRootKeepsTheHold(t *testing.T) {
 	}
 }
 
-// A person's todo on a root held from reviewing, by its reviewer's failed claim, ends a hold no plan
-// made (releaseHeldRoot, retryPhase). It opens no new generation: the root keeps its generation and
-// its one slot. The counts of its returns, on its one task where the workflow keeps them
-// (record.Store.ReturnCounts), stand as the hold left them until a review round settles,
-// and the round's move back raises them by one pass and one move back under
-// reviewing-implementing (recordPass). The round settles in one of two places.
-//
-// In the first case the reviewer left its round open, so the release settles nothing and starts the
-// reviewer again, and the counts stand after it. The review that requests changes comes after the
-// todo and settles the round as it is recorded.
-//
-// In the second case the review that requests changes is recorded while the root is held: a hold
-// from reviewing counts as standing there for the review (record.StandsIn), and a held round decides
-// nothing (reviewRound), so the counts stand after the review too. The todo's release settles the
-// round itself (retryPhase's settleRound): the counts rise there and the root moves into
-// implementing. The release writes the status of the phase it ends in, in_progress over the todo
-// Dispatch shows, beside the move's own row, which observes the record's needs_review.
-//
-// A todo on a root held for its stopped task is no such release either (planHold), and it takes
-// one of two roads. A task whose work ran starts again at its first step and raises its pass
-// (startAtFirstStep; TestATodoOnAStoppedRootStartsItsTaskAtStepOne). A task stopped before its first
-// step went out waits for that step again and raises nothing (waitForFirstStep;
-// TestAStopBeforeTheFirstStepSettlesThePlanAndStopsItsTask reads where it then stands).
 func TestATodoOnARootWithAHoldNoPlanMadeKeepsTheCountsUntilAReviewRoundSettles(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-208"
@@ -727,14 +639,6 @@ func slotCount(t *testing.T, pool *pgxpool.Pool, issue string) int {
 	return got
 }
 
-// R2: an architect's claim failing holds nothing and writes no held notice, at admitted as at
-// accepting. Both phases are the architect's own (its admission, and the owner's acceptance on
-// today's line, recordtest.LineRole), and claimFailed answers an architect before it asks which
-// role works the phase: a tree's own architect is told in a
-// worker-died, and a child's own architect's failure, at accepting as anywhere, is told only in a
-// worker-died of the architect on the child, which reaches the architect above it, with no
-// controller copy (TestASubArchitectsFailedClaimTellsTheArchitectAboveIt). Nothing here reaches
-// HeldNotice, which is why no hold is ever recorded from either phase.
 func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-208"

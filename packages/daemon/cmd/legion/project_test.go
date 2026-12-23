@@ -422,7 +422,6 @@ func TestProjectReleaseRefusesToRunWithoutTheOperatorTokenFile(t *testing.T) {
 }
 
 func TestProjectReleaseFindsTheDaemonAsLegionStateDoes(t *testing.T) {
-	// Not parallel: it sets LEGION_DAEMON_URL (t.Setenv) and the package variable projectReleasePoll (releaseDaemon).
 	for name, reach := range map[string]func(t *testing.T, d *operatorDaemon) []string{
 		"--port": func(_ *testing.T, d *operatorDaemon) []string { return d.reach() },
 		"LEGION_DAEMON_URL": func(t *testing.T, d *operatorDaemon) []string {
@@ -450,7 +449,6 @@ func TestProjectReleaseFindsTheDaemonAsLegionStateDoes(t *testing.T) {
 }
 
 func TestProjectReleasePrintsOneLinePerSandboxAndPerStoppedClaim(t *testing.T) {
-	// Not parallel: it sets the package variable projectReleasePoll (releaseDaemon).
 	d := releaseDaemon(t, finishingRelease([]api.ReleasedSandbox{releasedCleanPod, releasedCache},
 		[]api.ReleasedClaim{releasedArchitect, releasedImplementer}))
 	code, out, errb := d.projectRelease(d.reach()...)
@@ -473,7 +471,6 @@ func TestProjectReleasePrintsOneLinePerSandboxAndPerStoppedClaim(t *testing.T) {
 }
 
 func TestProjectReleasePrintsOneJSONObject(t *testing.T) {
-	// Not parallel: it sets the package variable projectReleasePoll (releaseDaemon).
 	release := finishingRelease([]api.ReleasedSandbox{releasedCleanPod}, []api.ReleasedClaim{releasedArchitect})
 	d := releaseDaemon(t, release)
 	code, out, errb := d.projectRelease(append(d.reach(), "--json")...)
@@ -494,7 +491,6 @@ func TestProjectReleasePrintsOneJSONObject(t *testing.T) {
 }
 
 func TestProjectReleaseExitsOneForALeftPod(t *testing.T) {
-	// Not parallel: it sets the package variable projectReleasePoll (releaseDaemon).
 	left := api.ReleasedSandbox{Name: "legion-legion-legion-209", Kind: "issue", Issue: "LEGION-209", Outcome: api.ReleaseLeft,
 		Reason: "an operator suspended its implementer"}
 	held := api.ReleasedClaim{Token: "legion-legion-legion-209-implementer", Issue: "LEGION-209", Role: legionclaim.RoleImplementer,
@@ -514,7 +510,6 @@ func TestProjectReleaseExitsOneForALeftPod(t *testing.T) {
 }
 
 func TestProjectReleaseExitsZeroWithWorkLostAndNamesTheWorkspace(t *testing.T) {
-	// Not parallel: it sets the package variable projectReleasePoll (releaseDaemon).
 	commits, changed := 2, true
 	answered := time.Date(2026, 11, 15, 9, 4, 0, 0, time.UTC)
 	lost := api.ReleasedSandbox{Name: "legion-legion-legion-209", Kind: "issue", Issue: "LEGION-209", Outcome: api.ReleaseDeletedLost,
@@ -533,7 +528,6 @@ func TestProjectReleaseExitsZeroWithWorkLostAndNamesTheWorkspace(t *testing.T) {
 }
 
 func TestProjectReleaseNamesTheReadAPodsCountIsFrom(t *testing.T) {
-	// Not parallel: it sets the package variable projectReleasePoll (releaseDaemon).
 	commits, unchanged := 3, false
 	kept := api.ReleasedSandbox{Name: "legion-legion-legion-209", Kind: "issue", Issue: "LEGION-209", Outcome: api.ReleaseDeletedReadRefused,
 		Commits: &commits, WorkingCopyChanged: &unchanged, Reason: "no role process other than the reviewer's ran at the last read",
@@ -551,7 +545,6 @@ func TestProjectReleaseNamesTheReadAPodsCountIsFrom(t *testing.T) {
 }
 
 func TestProjectReleaseExitsOneWhenTheWaitEndsFirst(t *testing.T) {
-	// Not parallel: it sets the package variable projectReleasePoll (releaseDaemon).
 	d := releaseDaemon(t, &scriptedRelease{views: []api.ProjectReleaseResponse{waitingRelease()}})
 	began := time.Now()
 	code, out, errb := d.projectRelease(append(d.reach(), "--wait", "300ms")...)
@@ -567,7 +560,6 @@ func TestProjectReleaseExitsOneWhenTheWaitEndsFirst(t *testing.T) {
 }
 
 func TestProjectReleasePrintsTheReleaseItHoldsWhenTheWaitCutsARead(t *testing.T) {
-	// Not parallel: it sets the package variable projectReleasePoll (releaseDaemon).
 	d := releaseDaemon(t, &scriptedRelease{views: []api.ProjectReleaseResponse{waitingRelease()}, readTakes: 3 * time.Second})
 	code, out, errb := d.projectRelease(append(d.reach(), "--wait", "300ms")...)
 	if code != 1 || !strings.Contains(errb, releaseGoesOn) {
@@ -579,7 +571,6 @@ func TestProjectReleasePrintsTheReleaseItHoldsWhenTheWaitCutsARead(t *testing.T)
 }
 
 func TestProjectReleaseDryRunTheWaitEndsSaysNothingStarted(t *testing.T) {
-	// Not parallel: it sets the package variable projectReleasePoll (releaseDaemon).
 	d := releaseDaemon(t, &scriptedRelease{startTakes: 3 * time.Second})
 	code, _, errb := d.projectRelease(append(d.reach(), "--dry-run", "--wait", "300ms")...)
 	if code != 1 || !strings.Contains(errb, releaseDryRunStartsNothing) || strings.Contains(errb, releaseMayNotHaveStarted) {
@@ -588,7 +579,6 @@ func TestProjectReleaseDryRunTheWaitEndsSaysNothingStarted(t *testing.T) {
 }
 
 func TestProjectReleaseTheWaitEndsBeforeTheStartIsAnsweredSaysItMayNotHaveStarted(t *testing.T) {
-	// Not parallel: it sets the package variable projectReleasePoll (releaseDaemon).
 	d := releaseDaemon(t, &scriptedRelease{views: []api.ProjectReleaseResponse{waitingRelease()}, startTakes: 3 * time.Second})
 	code, out, errb := d.projectRelease(append(d.reach(), "--wait", "300ms")...)
 	if code != 1 || !strings.Contains(errb, releaseMayNotHaveStarted) || strings.Contains(errb, "goes on in the daemon") {
@@ -673,7 +663,6 @@ func TestProjectReleaseExitsOneWhenAPauseHoldsTheProject(t *testing.T) {
 }
 
 func TestProjectReleaseDryRunAnsweredWithAReleaseReadsThatRelease(t *testing.T) {
-	// Not parallel: it sets the package variable projectReleasePoll (releaseDaemon).
 	left := api.ReleasedSandbox{Name: "legion-legion-legion-209", Kind: "issue", Issue: "LEGION-209", Outcome: api.ReleaseLeft,
 		Reason: "an operator suspended its implementer"}
 	release := finishingRelease([]api.ReleasedSandbox{left, releasedCleanPod}, []api.ReleasedClaim{releasedArchitect})
@@ -704,7 +693,6 @@ func TestProjectReleaseDryRunAnsweredWithAReleaseReadsThatRelease(t *testing.T) 
 }
 
 func TestProjectReleaseDryRunAnsweredWithAReleaseSaysThatReleaseGoesOn(t *testing.T) {
-	// Not parallel: it sets the package variable projectReleasePoll (releaseDaemon).
 	d := releaseDaemon(t, &scriptedRelease{ran: true, views: []api.ProjectReleaseResponse{waitingRelease()}, readTakes: 3 * time.Second})
 	code, _, errb := d.projectRelease(append(d.reach(), "--dry-run", "--wait", "300ms")...)
 	if code != 1 || !strings.Contains(errb, releaseGoesOn) || strings.Contains(errb, releaseDryRunStartsNothing) {

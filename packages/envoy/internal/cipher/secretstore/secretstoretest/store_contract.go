@@ -13,54 +13,27 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Fixture is one secret a rig holds, as a writer other than the broker made it.
 type Fixture struct {
-	// Slug is the secret's name under the prefix.
-	Slug string
-	Tags map[string]string
-	// Value is its current value, "" for a secret with no value.
-	Value string
-	// OffKey holds it off the agent-secrets key.
-	OffKey bool
-	// Deleted holds it scheduled for deletion.
-	Deleted bool
-	// Unfilled holds it as a create waiting for its value: it carries secretstore.CreateLabel and
-	// holds no version.
+	Slug     string
+	Tags     map[string]string
+	Value    string
+	OffKey   bool
+	Deleted  bool
 	Unfilled bool
-	// Outside holds it at a name that holds the prefix's last segment but does not start with
-	// the prefix (on AWS and memory "x"+prefix+slug; on GCP the secret id "x"+id prefix+slug).
-	Outside bool
+	Outside  bool
 }
 
-// StoreRig is one store with the writer a contract case fills it through.
 type StoreRig struct {
-	Store  secretstore.Store
-	Prefix string
-	// Put holds f, or replaces the secret of its slug, as another writer would make it.
-	Put func(t *testing.T, f Fixture)
-	// Remove removes the secret of slug outright.
-	Remove func(t *testing.T, slug string)
-	// OffKey is whether Put can hold a secret off the key; false: every listing must answer
-	// OnKey true.
-	OffKey bool
-	// Unfilled is whether Put can hold an Unfilled secret; false: no listing may be Unfilled.
+	Store    secretstore.Store
+	Prefix   string
+	Put      func(t *testing.T, f Fixture)
+	Remove   func(t *testing.T, slug string)
+	OffKey   bool
 	Unfilled bool
-	// ReadLag is how long the store documents its Read may answer the value, or the not-found,
-	// that was current at its last metadata read rather than now (secretstore.Reader.Read, which
-	// says what "current" means, beside Store.ListLag for metadata): zero for a store whose Read
-	// asks its service each time, and so for the AWS, GCP and memory stores. The cases that read
-	// a secret another writer changed or removed wait it out with Pass before they wait for the
-	// read to show the change, so a declared lag relaxes those cases by exactly what the store
-	// documents and no more: the reference store's read-trust-past-lag mutant
-	// (TestStoreContractOnMutants), which answers a read a minute past the lag it declares, fails.
-	ReadLag time.Duration
-	// Pass lets d go by on the store's clock: a fake's clock moves, and a live rig sleeps. A rig
-	// with a ReadLag must set it.
-	Pass func(t *testing.T, d time.Duration)
+	ReadLag  time.Duration
+	Pass     func(t *testing.T, d time.Duration)
 }
 
-// pass waits out r's ReadLag after another writer's change (Pass), so the reads after it settle
-// within settleBound; a rig with no ReadLag waits nothing.
 func pass(t *testing.T, r StoreRig) {
 	t.Helper()
 	if r.ReadLag <= 0 {
@@ -72,26 +45,17 @@ func pass(t *testing.T, r StoreRig) {
 	r.Pass(t, r.ReadLag)
 }
 
-// mintPrefix opens a type secret's source in the policy (policy.TypeSource); no store's source may
-// start with it, or the policy would read a stored secret as a minted one.
 const mintPrefix = "mint:"
 
-// settleBound is how long a case waits for a store's eventually consistent metadata to show a
-// write: a fake shows it at once, and a live service within it.
 const settleBound = 2 * time.Minute
 
-// settlePoll is how often a case asks a store again while it waits, slow enough that a live
-// service's read quota does not notice.
 const settlePoll = time.Second
 
-// storeCase is one case of StoreContract.
 type storeCase struct {
 	name string
 	run  func(t *testing.T, r StoreRig)
 }
 
-// StoreContract runs every case of the store contract on store, a subtest per case named
-// <store>/<case>, each on a rig of its own from open.
 func StoreContract(t *testing.T, store string, open func(t *testing.T) StoreRig) {
 	t.Helper()
 	t.Run(store, func(t *testing.T) {
@@ -101,13 +65,10 @@ func StoreContract(t *testing.T, store string, open func(t *testing.T) StoreRig)
 	})
 }
 
-// fixture is a secret of slug with value, owned by a person at the agent tier.
 func fixture(slug, value string) Fixture {
 	return Fixture{Slug: slug, Tags: map[string]string{"owner": "ada@example.com", "tier": "agent"}, Value: value}
 }
 
-// settle waits until read holds, asking at settlePoll for up to settleBound, and answers what it
-// read last; it fails t with what it waited for and that reading when the bound passes.
 func settle[T any](t *testing.T, what string, read func() (T, bool)) T {
 	t.Helper()
 	var last T
@@ -122,8 +83,6 @@ func settle[T any](t *testing.T, what string, read func() (T, bool)) T {
 	return last
 }
 
-// listed waits until a List under r's prefix with opts answers every slug of slugs, and answers
-// that listing by ID.
 func listed(t *testing.T, r StoreRig, opts secretstore.ReadOptions, slugs ...string) map[string]secretstore.Listing {
 	t.Helper()
 	return settle(t, fmt.Sprintf("List(%+v) to answer %v", opts, slugs), func() (map[string]secretstore.Listing, bool) {
@@ -144,7 +103,6 @@ func listed(t *testing.T, r StoreRig, opts secretstore.ReadOptions, slugs ...str
 	})
 }
 
-// read is the value the store answers for source, failing t on an error.
 func read(t *testing.T, r StoreRig, source string) string {
 	t.Helper()
 	value, err := r.Store.Read(context.Background(), source, secretstore.ReadOptions{})
@@ -154,7 +112,6 @@ func read(t *testing.T, r StoreRig, source string) string {
 	return value
 }
 
-// onKey is ls.OnKey's answer, failing t on an error.
 func onKey(t *testing.T, ls secretstore.Listing) bool {
 	t.Helper()
 	on, err := ls.OnKey(context.Background())
