@@ -10,14 +10,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// The edge shows a Legion agent registry entry only of a session of its issue's project
-// (edgeScope.showsAgentConfirmed). A chosen entry naming an in-house session of PUB under a PRIV issue's three
-// keys (issue, role token and session), as any writer of the registry's bucket can store it, is
-// listed to the outside session by neither listing, its session read answers 404, and it is no
-// replacement of the outside session's own entry, whose replaced_by stays null. A copy of the
-// outside session's own entry stored under another session's key is passed over by the store's
-// listing (legionagents.Store.list), so the outside session is listed once. The control in the same
-// row is the outside session's own entry, which every read answers.
 func TestAnEdgeShowsALegionAgentOnlyOfASessionOfItsIssuesProject(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, []string{"PRIV"})
@@ -101,11 +93,6 @@ func TestAnEdgeShowsALegionAgentOnlyOfASessionOfItsIssuesProject(t *testing.T) {
 	requireOnlyOwn("/v1/legion/agents/sessions/"+outside, []listenerwire.LegionAgentAnswer{answer})
 }
 
-// The role read's `answering` says whether a project's daemon answers for its stopped agents, and
-// the edge says it only of a role of one of its token's projects, by the issue the role token
-// names, as it shows only such an issue's entries (edgeScope.showsIssue): a role of another
-// project reads false however that project's answering record reads. The control is a role of the
-// token's own project under a record that says it answers, which reads true.
 func TestAnEdgeAnswersTheRoleReadsAnsweringFlagOnlyOfItsOwnProjects(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, []string{"PRIV"})

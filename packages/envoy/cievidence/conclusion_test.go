@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// documentedConclusions is the class each conclusion GitHub documents has. The empty string is a
-// check that has no conclusion yet.
 var documentedConclusions = map[string]ConclusionClass{
 	"success":         ClassPass,
 	"failure":         ClassFail,
@@ -23,10 +21,6 @@ var documentedConclusions = map[string]ConclusionClass{
 	"":                ClassNotCompleted,
 }
 
-// TestEveryConclusionGitHubDocumentsHasOneClass reads every conclusion enum of GitHub's OpenAPI
-// description (testdata/github-conclusions.json) and holds each value, and no conclusion, to its
-// class in the class table (conclusionClasses). A value GitHub adds fails the test until it has a
-// class.
 func TestEveryConclusionGitHubDocumentsHasOneClass(t *testing.T) {
 	raw, err := os.ReadFile("testdata/github-conclusions.json")
 	if err != nil {
@@ -95,8 +89,6 @@ func TestExactKindsAndClassPredicatesKeepReaderOutcomes(t *testing.T) {
 	}
 }
 
-// A skipped run ran nothing. Every other conclusion, neutral included, decides its check, and an
-// empty or undocumented conclusion is not evidence that the run skipped.
 func TestOnlyASkippedConclusionRanNothing(t *testing.T) {
 	for word := range documentedConclusions {
 		if got, want := Conclusion(word).RanNothing(), word == "skipped"; got != want {
