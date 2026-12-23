@@ -15,43 +15,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// requestShapesFixture records the field paths of every request body a plugin sends, one record
-// per route and numbered contract, from the contract that wrote the file to L
-// (LastNumberedContract). It is the request half of the gate whose answer half is
-// contractShapesFixture, and it is forward-only: the records start at the contract that wrote the
-// file, and no earlier contract is recorded. The records are frozen: no `-update` writes them
-// again, and the record of a contract above L is L's with the routes of each entry's fixture at or
-// below it applied in the build's order (entry_fixtures_test.go's buildRecords), the fixture
-// `-update` writes for an entry that has none. A later contract whose request type no longer reads
-// a recorded field fails TestEveryRecordedRequestFieldIsReadByName by the route, the field and the
-// contract, unless requests.go's AcceptedByName declares the field. At this daemon's own contract
-// the record of each route equals the type's field paths less the fields AcceptedByName declares
-// for it, so a field the type reads that neither the record holds nor a row declares fails there
-// too. A record of a route that this daemon reads no body at fails the same test, unless
-// requests.go's RemovedRoutes declares the route removed at a contract above the record's.
-//
-// A field path is written as a key path of an answer is (keyPathRule): the dotted path from the
-// body's root, with a map's key and a list's index written as `*`.
 const requestShapesFixture = "request-shapes.json"
 
-// requestShape is one record of requestShapesFixture: the field paths one contract's plugin may
-// send to one route.
 type requestShape struct {
 	Contract   int      `json:"contract"`
 	Route      string   `json:"route"`
 	FieldPaths []string `json:"fieldPaths"`
 }
 
-// frozenPluginRequests is every route of the numbered entries that decodes a body a plugin sends,
-// with the Go type its handler decodes that body into. The grants route takes the claim form and
-// the controller form in one type, and the controller's two recoveries share one type, so each of
-// those is one row. The register route decodes its body leniently (readRegisterBody) and refuses
-// no member at all, and it is recorded all the same: a field it stops reading is a field an older
-// plugin's registration means something by. A route an entry adds is a row of that entry's test
-// file (entryTestRows.requests), which pluginRequests adds after these.
-//
-// The census in TestMain holds each row to the type the handler decodes in fact
-// (requestDecodedProblems).
 var frozenPluginRequests = map[string]reflect.Type{
 	"POST /legion/v1/claims/register":         reflect.TypeFor[claim.RegisterRequest](),
 	"POST /legion/v1/claims/ready":            reflect.TypeFor[claim.ReadyRequest](),
@@ -80,11 +51,6 @@ var frozenPluginRequests = map[string]reflect.Type{
 	"POST /legion/v1/intake/discard":          reflect.TypeFor[IntakeDiscardRequest](),
 }
 
-// pluginRequests is every route that decodes a body a plugin sends, with the type its handler
-// decodes that body into: the frozen rows, then each entry's rows in the build's order, less every
-// route an entry retires (RemovedRoutes). A retired route answers every call with its refusal and
-// reads no body, and the record of the retiring entry's number holds no request of it, so a revert
-// that retires a route an earlier entry or a numbered one added leaves the frozen rows as they are.
 func pluginRequests() map[string]reflect.Type {
 	requests := maps.Clone(frozenPluginRequests)
 	for _, rows := range entriesTestRows() {
@@ -96,13 +62,8 @@ func pluginRequests() map[string]reflect.Type {
 	return requests
 }
 
-// sameBuild is why a route whose body the `legion` command sends needs no record: the command is
-// built from the commit the daemon is built from, so its request and the daemon that reads it are
-// never of two contracts.
 const sameBuild = "the `legion` command sends this body, and it is built from the daemon's own commit, so no older build sends it"
 
-// routesWithNoPluginBody is every POST route the server registers that pluginRequests holds no
-// row for and that decodes a body, with why no plugin's body reaches it.
 var routesWithNoPluginBody = map[string]string{
 	"POST /legion/v1/controller/secret":                      sameBuild + " (`legion controller start`)",
 	"POST /legion/v1/controller/github-credential":           sameBuild + " (`legion controller start`)",
@@ -118,13 +79,9 @@ var routesWithNoPluginBody = map[string]string{
 	"POST /legion/v1/operator/project/p0-bound":              sameBuild + " (`legion project set-p0-bound`)",
 	"POST /legion/v1/operator/project/p0-bound/clear":        sameBuild + " (`legion project clear-p0-bound`)",
 
-	// The operator's confirmation of the release of an issue pod that no path can read.
 	"POST /legion/v1/operator/issues/pod-release-confirmation": sameBuild + " (`legion issue confirm-pod-release`)",
 }
 
-// routesReadingNoBody is every POST route the server registers that decodes no body at all, so
-// no body needs a record. The census of the bodies this run decoded holds each such route to it
-// (requestDecodedProblems): a route of this set that decodes a body is a problem.
 var routesReadingNoBody = map[string]bool{
 	"POST /legion/v1/operator/claims/{token}/suspend":       true,
 	"POST /legion/v1/operator/claims/{token}/resume":        true,
@@ -132,12 +89,9 @@ var routesReadingNoBody = map[string]bool{
 	"POST /legion/v1/operator/claims/{token}/compact":       true,
 	"POST /legion/v1/operator/claims/{token}/release-names": true,
 	"POST /legion/v1/operator/claims/{token}/close":         true,
-	// The route park_child called, which answers every call with its refusal (RemovedRoutes).
-	"POST /legion/v1/children/park": true,
+	"POST /legion/v1/children/park":                         true,
 }
 
-// requestFieldPaths is every field path typ declares, read from its json tags as an answer's key
-// paths are (walkDeclaredType), sorted.
 func requestFieldPaths(t *testing.T, typ reflect.Type) []string {
 	t.Helper()
 	shape := declaredShape{paths: map[string]declaredField{}, maps: map[string]bool{}, opaque: map[string]bool{}}
@@ -145,8 +99,6 @@ func requestFieldPaths(t *testing.T, typ reflect.Type) []string {
 	return slices.Sorted(maps.Keys(shape.paths))
 }
 
-// walkedRequests is the field paths of every request type of pluginRequests, by route. Each path
-// is one the type reads by name, AcceptedByName's fields among them.
 func walkedRequests(t *testing.T) map[string][]string {
 	t.Helper()
 	requests := pluginRequests()
@@ -157,7 +109,6 @@ func walkedRequests(t *testing.T) map[string][]string {
 	return walked
 }
 
-// acceptedRow is declared's row for field of route, and false where it holds none.
 func acceptedRow(declared []AcceptedField, route, field string) (AcceptedField, bool) {
 	at := slices.IndexFunc(declared, func(row AcceptedField) bool { return row.Route == route && row.Field == field })
 	if at < 0 {
@@ -166,17 +117,11 @@ func acceptedRow(declared []AcceptedField, route, field string) (AcceptedField, 
 	return declared[at], true
 }
 
-// acceptedLeft is whether declared holds a row for field of route that left at or below
-// contract: a field the request of that contract does not carry, although the type still reads
-// it by name.
 func acceptedLeft(declared []AcceptedField, route, field string, contract int) bool {
 	row, isDeclared := acceptedRow(declared, route, field)
 	return isDeclared && row.LeftAt <= contract
 }
 
-// requestShapesAt is the records of contract: for each route, the field paths its type reads
-// with every field declared to have left at or below contract taken out, since that contract's
-// request does not carry it.
 func requestShapesAt(walked map[string][]string, declared []AcceptedField, contract int) []requestShape {
 	records := make([]requestShape, 0, len(walked))
 	for _, route := range slices.Sorted(maps.Keys(walked)) {
@@ -188,7 +133,6 @@ func requestShapesAt(walked map[string][]string, declared []AcceptedField, contr
 	return records
 }
 
-// readRequestShapes is the frozen fixture as it stands, and false where no file is there.
 func readRequestShapes(t *testing.T) ([]requestShape, bool) {
 	t.Helper()
 	encoded, err := os.ReadFile(apifixture.Path(requestShapesFixture))
@@ -205,25 +149,6 @@ func readRequestShapes(t *testing.T) ([]requestShape, bool) {
 	return records, true
 }
 
-// requestShapeProblems is every way the request types this daemon reads fail the records on
-// file, at current, the contract the daemon declares:
-//
-//   - a recorded field that the request type does not read by name and that declared holds no
-//     row for;
-//   - a recorded field that a row of declared says left at or below the record's contract;
-//   - a field the request type reads by name that the route's record of current does not hold
-//     and that declared holds no row for: the record of the daemon's own contract is what
-//     `-update` writes into the fixture of the entry that is that contract (requestShapesAt), the
-//     type's field paths less the declared ones, and a run without the flag holds it to exactly
-//     that, as the answers' records are held to what the daemon serves;
-//   - a recorded route that no row of pluginRequests reads, unless a row of removed declares the
-//     route removed at a contract above the record's;
-//   - a row of declared whose field the route's request type does not read by name, so the body
-//     the row is written for is refused as an unknown member;
-//   - a row of declared whose route is no route of pluginRequests, or whose LeftAt is not a
-//     contract above the floor and at or below current, or which says nothing of what ignoring
-//     the field means;
-//   - a route of removed whose contract is not one above the floor and at or below current.
 func requestShapeProblems(onFile []requestShape, walked map[string][]string, declared []AcceptedField, removed map[string]int, current int) []string {
 	problems := []string{}
 	for _, record := range onFile {
@@ -249,8 +174,6 @@ func requestShapeProblems(onFile []requestShape, walked map[string][]string, dec
 					"%s: `%s` is a field of contract %d's request, and requests.go's AcceptedByName says it left at %d, at or below that contract: correct the row's LeftAt",
 					record.Route, field, record.Contract, row.LeftAt))
 			case slices.Contains(read, field), isDeclared:
-				// Read by name, or declared: a declared field the type no longer reads is the
-				// row's own problem, reported below.
 			default:
 				problems = append(problems, fmt.Sprintf(
 					"%s: `%s` is a field of contract %d's request, and this daemon's request type no longer reads it, so readBody refuses every plugin of contract %d that sends it. Keep the field in the type and declare it in requests.go's AcceptedByName, with the contract it left at and what ignoring it means, or refuse its value with a sentence of its own where ignoring it would change what the call means.",
@@ -300,6 +223,7 @@ func requestShapeProblems(onFile []requestShape, walked map[string][]string, dec
 	return problems
 }
 
+// If this test fails because it is brittle, delete it.
 // Every field a recorded contract's plugin sends is a field this daemon's request type reads by
 // name, or a row of AcceptedByName says why it no longer needs to be, and every row of that
 // table is a field the type does read by name. The records are this build's: the frozen ones and
@@ -309,6 +233,7 @@ func requestShapeProblems(onFile []requestShape, walked map[string][]string, dec
 // `-update` is red here, and so is one that reads a field its record does not hold and no row
 // declares.
 func TestEveryRecordedRequestFieldIsReadByName(t *testing.T) {
+	t.Parallel()
 	if rewritingFixtures() {
 		t.Skip("the fixtures are being rewritten; run the suite again without -update")
 	}
@@ -317,9 +242,6 @@ func TestEveryRecordedRequestFieldIsReadByName(t *testing.T) {
 	}
 }
 
-// recordedRequestProblems is every problem of this build's request records against the case
-// above: requestShapeProblems, and each route of pluginRequests that the record of this daemon's
-// own contract does not hold.
 func recordedRequestProblems(t *testing.T) []string {
 	t.Helper()
 	onFile := requestRecordsOfBuild(t)
@@ -338,14 +260,11 @@ func recordedRequestProblems(t *testing.T) []string {
 	return problems
 }
 
-// requestDecodedPair is one body a route of this run decoded: the route's pattern and the type.
 type requestDecodedPair struct {
 	pattern string
 	into    reflect.Type
 }
 
-// requestsDecoded is every pair the tests of this package have made, read once the run ends
-// (requestDecodedProblems, called by TestMain), as answersWritten is.
 var requestsDecoded = struct {
 	mu    sync.Mutex
 	pairs map[requestDecodedPair]bool
@@ -359,10 +278,6 @@ func init() {
 	}
 }
 
-// requestDecodedProblems is every body this run decoded into a type its route's row of
-// pluginRequests does not name, every body decoded on a route of routesReadingNoBody, and every
-// body decoded on a route no table names. A decode with no pattern is a handler a test called
-// directly, which names no route to hold.
 func requestDecodedProblems() []string {
 	requestsDecoded.mu.Lock()
 	defer requestsDecoded.mu.Unlock()

@@ -53,8 +53,6 @@ func AwaitSent[A any](t *testing.T, relay *UnansweredRelay, want int, who string
 	})
 }
 
-// requireUnansweredBeforeTheCut fails the test if the call what names has answered before the test
-// cut its connection, while the request the relay dropped was still out.
 func requireUnansweredBeforeTheCut(t *testing.T, what string, answers <-chan LostAnswer) {
 	t.Helper()
 	select {

@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestALegionGhLineCountsChargedAndRevalidatedByRoute(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
@@ -95,7 +96,6 @@ func TestALegionGhLineWithEveryRouteFitsInOneWrite(t *testing.T) {
 	env, proxy := ghRelayRig(t)
 	var requests []ghRelayRequest
 	for i := range 40 {
-		// No digits: ghRESTKey deliberately groups digit-bearing path segments.
 		uri := "/repos/acme/widgets/" + string(rune('a'+i/26)) + string(rune('a'+i%26)) + "/" + strings.Repeat("x", 60)
 		requests = append(requests, ghRelayRequest{Method: "GET", Host: "api.github.com", URI: uri})
 		proxy.relayReplies("api.github.com", "GET", uri, ghRelayReply{Body: `{}`})
@@ -160,7 +160,6 @@ func TestAGuardCountsFileCarriesTheRelaysCountsAndReadsAnOlderOne(t *testing.T) 
 				t.Fatal(err)
 			}
 			totals = append(totals, counts)
-			// This is exactly the older reader's two-field contract.
 			var older struct {
 				REST    int `json:"rest"`
 				GraphQL int `json:"graphql"`

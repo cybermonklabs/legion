@@ -22,20 +22,8 @@ type EscalateRequest struct {
 	Reason    string `json:"reason"`
 }
 
-// escalationSource is the source an escalation's request is marked processed under
-// (record.Store.MarkProcessed), as `<architect's claim>:<requestId>`, so one call queues one notice
-// however often it arrives.
 const escalationSource = "architect-escalation"
 
-// escalate queues an architect's escalation to the project's controller: one controller notice of
-// kind architect-escalation on the architect's own issue, with the architect's role and its words
-// (record.ArchitectEscalationNotice), which the outbox publishes to the controller's role topic as
-// an escalation. It takes an architect's grant alone (`403 ARCHITECT_REQUIRED`), whose claim is an
-// architect of its own issue's tree now (architectOfRecord's rule: `403 ISSUE_OUTSIDE_TREE`, and
-// `404 ISSUE_NOT_FOUND` where the daemon records no such issue), and it changes nothing but the
-// outbox: the controller decides what to do, and acts with its own grant. The request's id and the
-// notice are written in one transaction, so a request under an id the same claim already sent
-// queues nothing and is answered the same.
 func (s *server) escalate(w http.ResponseWriter, r *http.Request) {
 	var req EscalateRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
@@ -69,7 +57,6 @@ func (s *server) escalate(w http.ResponseWriter, r *http.Request) {
 	s.writeAnswer(w, r, AnswerEmptyObject, http.StatusOK, EmptyResponse{})
 }
 
-// enqueueOnce atomically records a request's first handling and queues its outbox row.
 func (s *server) enqueueOnce(ctx context.Context, source, request string, row record.OutboxRow) error {
 	return store.Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		fresh, err := s.records.MarkProcessed(ctx, tx, source, request)

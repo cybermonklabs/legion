@@ -18,9 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// servedRoles is what a state body serves of the roles the issues' plans define: the issues by key, the
-// admission's active issues, and the role of each stranded claim, waiting wake and pause stop by
-// issue.
 type servedRoles struct {
 	Issues    map[string]map[string]any `json:"issues"`
 	Admission struct {
@@ -42,18 +39,12 @@ type servedRoles struct {
 	} `json:"paused"`
 }
 
-// leftOutLine is one line the daemon writes for a claim a narrowing leaves out (leftAClaimOut).
 type leftOutLine struct {
 	Message        string `json:"msg"`
 	PluginContract int    `json:"pluginContract"`
 	Claim          string `json:"claim"`
 }
 
-// stateServedWithLog is GET /legion/v1/state asked by a caller that states contract in
-// pluginContractHeader, the body decoded, the narrowing lines that call wrote and the lines of
-// each claim left out. A pod's claims could not place a caller just below deploymentRolesContract:
-// a pod's reckoning counts no claim at shapedAnswersContract or above (podContracts), since a
-// build of that contract or later states its own.
 func stateServedWithLog(t *testing.T, state State, contract int) (servedRoles, []narrowingLine, []leftOutLine) {
 	t.Helper()
 	var logged bytes.Buffer
@@ -88,7 +79,6 @@ func stateServedWithLog(t *testing.T, state State, contract int) (servedRoles, [
 	return served, narrowings, left
 }
 
-// deploymentRolesDropped is the `dropped` of the band of deploymentRolesContract's entry.
 func deploymentRolesDropped() string {
 	for _, row := range stateNarrowings() {
 		if row.contract == entryNumber(deploymentRolesContract) {
@@ -107,6 +97,7 @@ func deploymentRolesDropped() string {
 // LEGION-240 is at step, both name the checker, LEGION-241's checker is served as its worker, and
 // the checker's stranded claim, which the populated state's report names, is served.
 func TestAnOlderCallerSeesAStepIssueAsAtWork(t *testing.T) {
+	t.Parallel()
 	var contracts []int
 	for _, row := range stateNarrowings() {
 		if below := row.contract - 1; below >= supervise.PodUpdateContract-1 && !slices.Contains(contracts, below) {
@@ -176,6 +167,7 @@ func TestAnOlderCallerSeesAStepIssueAsAtWork(t *testing.T) {
 // worker of a role of the issue's plan, whose task a step queues, reaches such a caller at all
 // (TestAnOlderCallerIsServedNoWorkerOfARoleOfTheDeployment).
 func TestAnOlderCallerSeesATaskPendingAtStepAsAtImplementing(t *testing.T) {
+	t.Parallel()
 	state := populatedState(t)
 	issues := maps.Clone(state.Issues)
 	atStep := issues["LEGION-240"]
@@ -203,6 +195,7 @@ func TestAnOlderCallerSeesATaskPendingAtStepAsAtImplementing(t *testing.T) {
 // six, is served, so the band takes the role of the issue's plan alone. At the entry the checker is
 // served in both, and no line names it.
 func TestAnOlderCallerIsServedNoWorkerOfARoleOfTheDeployment(t *testing.T) {
+	t.Parallel()
 	state := populatedState(t)
 	if _, held := state.Issues["LEGION-241"].Workers["checker"]; !held {
 		t.Fatal("the populated state holds no checker among LEGION-241's workers; this proves nothing")
@@ -245,12 +238,6 @@ func TestAnOlderCallerIsServedNoWorkerOfARoleOfTheDeployment(t *testing.T) {
 	}
 }
 
-// servedWithoutDeploymentRoles changes want, a state body as decoded JSON, to what the band of
-// deploymentRolesContract serves a caller below it (withoutDeploymentRoles and
-// withoutDeploymentRoleClaims): each phase, heldFrom and pending task's phase of step served as
-// implementing, no stepRole, and no stranded claim, waiting wake, pause stop or worker of a role
-// outside Legion's six. The tests that build a narrowed body from the full one apply it as they
-// take out the keys of every other row.
 func servedWithoutDeploymentRoles(want map[string]any) {
 	issues, _ := want["issues"].(map[string]any)
 	for _, issue := range issues {
@@ -303,8 +290,6 @@ func servedWithoutDeploymentRoles(want map[string]any) {
 	}
 }
 
-// withoutDeploymentRoleKeys is body, a state body, as the band of deploymentRolesContract serves
-// it (servedWithoutDeploymentRoles), written back as JSON.
 func withoutDeploymentRoleKeys(t *testing.T, body []byte) []byte {
 	t.Helper()
 	var state map[string]any
@@ -319,8 +304,6 @@ func withoutDeploymentRoleKeys(t *testing.T, body []byte) []byte {
 	return out
 }
 
-// checkerRegistered is the answer to a registration of a claim of the checker on LEGION-209,
-// launched on h, from a plugin of contract, and the claim's token.
 func checkerRegistered(t *testing.T, h *harness, contract int) (claim.Token, *httptest.ResponseRecorder) {
 	t.Helper()
 	token, boot := h.launch("LEGION-209", "checker")
@@ -337,6 +320,7 @@ func checkerRegistered(t *testing.T, h *harness, contract int) (claim.Token, *ht
 // relaunches the process onto the current plugin, which reads the role, and refuses it with the
 // stale-plugin sentence (supervise's staleRegistration).
 func TestARelaunchableCheckerOnAnOlderPluginIsAnsweredByItsMachine(t *testing.T) {
+	t.Parallel()
 	contract := entryNumber(deploymentRolesContract) - 1
 	h := newHarnessDeps(t, true)
 	token, answer := checkerRegistered(t, h, contract)
@@ -347,8 +331,6 @@ func TestARelaunchableCheckerOnAnOlderPluginIsAnsweredByItsMachine(t *testing.T)
 	}
 }
 
-// The compatibility refusal must preserve the response shape and identify the role, both
-// contract numbers and the applicable remedy, without pinning its explanatory prose.
 func wantRoleContractRefusal(t *testing.T, answer *httptest.ResponseRecorder, role string, got, required int, remedy string) {
 	t.Helper()
 	if answer.Code != http.StatusConflict {

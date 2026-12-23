@@ -270,8 +270,6 @@ func deferredReviewDue(t *testing.T, pool *pgxpool.Pool, records record.Store, p
 	return due
 }
 
-// standSerialReviewFixture moves the task, not the issue's derived phase copy, while preserving
-// the reviewer's deferred decision and its run.
 func standSerialReviewFixture(t *testing.T, pool *pgxpool.Pool, issue record.Issue, at phase.Phase) {
 	t.Helper()
 	place, ok := record.PlaceOn(phase.Order, at)
@@ -320,8 +318,6 @@ func TestADeferredTechnicalReviewDoesNotExpireInUnrelatedTesting(t *testing.T) {
 	}
 }
 
-// pullRequestReadCount is a store that counts its reads of a pull request's row by its number
-// (record.Store.PullRequestRowByNumber).
 type pullRequestReadCount struct {
 	record.Store
 	reads int

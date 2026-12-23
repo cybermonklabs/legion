@@ -38,7 +38,6 @@ func init() {
 	}
 }
 
-// keptServers is two processes of one database, each a server and its kept count worker.
 type keptServers struct {
 	t        *testing.T
 	database *store.Store
@@ -62,7 +61,6 @@ func newKeptServers(t *testing.T) *keptServers {
 	}
 }
 
-// settle runs both workers' units, one by one, until neither has work.
 func (k *keptServers) settle() {
 	k.t.Helper()
 	for range 500 {
@@ -81,7 +79,6 @@ func (k *keptServers) settle() {
 	k.t.Fatal("the workers still had work after 500 units")
 }
 
-// asWorker runs one statement as the kept count's worker does.
 func (k *keptServers) asWorker(statement string, args ...any) {
 	k.t.Helper()
 	tx, err := k.database.Pool.Begin(k.t.Context())
@@ -100,7 +97,6 @@ func (k *keptServers) asWorker(statement string, args ...any) {
 	}
 }
 
-// read is one route's answer on handler as login.
 func (k *keptServers) read(handler http.Handler, target, login string) []byte {
 	k.t.Helper()
 	response := dispatchRequest(k.t, handler, http.MethodGet, target, nil, login)
@@ -110,8 +106,6 @@ func (k *keptServers) read(handler http.Handler, target, login string) []byte {
 	return response.Body.Bytes()
 }
 
-// expand runs the first worker's units while a pending row stands. Each such unit turns pending
-// rows into marks and counts no ask (KeptCounts.Pass), so every mark a write left stays.
 func (k *keptServers) expand() {
 	k.t.Helper()
 	for range 500 {
@@ -129,13 +123,6 @@ func (k *keptServers) expand() {
 	k.t.Fatal("a pending row still stood after 500 units")
 }
 
-// requireAsLive holds the read of each of asks and each of lists, read by alice and bob on both
-// servers and on a third server started now, after the last write, to the third server's answer
-// while a pending row of everything stands, under which every kept read counts live as a build
-// without kept counts does: what a process started after the last write answers with its count
-// live. It also holds each ask read's count to the live statement's. The live answer is read
-// first: the event feed keeps a process's answer under the issue's sequence, so a live read after
-// the third server's own read would answer that read's bytes.
 func (k *keptServers) requireAsLive(asks, lists []string, when string) {
 	k.t.Helper()
 	third, err := store.Open(k.t.Context(), k.database.Pool.Config().ConnString())
@@ -184,10 +171,6 @@ func (k *keptServers) requireAsLive(asks, lists []string, when string) {
 	}
 }
 
-// requireMixed holds the kept count's tables to the four states the spec's asks are read in: a
-// stored count of stored, of marked with a mark of it, of another under another build's definition,
-// none of unfilled, and no pending row, so that a read answers stored from its stored count and
-// counts the other three live.
 func (k *keptServers) requireMixed(stored, marked, unfilled, another string) {
 	k.t.Helper()
 	var counted, markedAsks []string
@@ -210,10 +193,6 @@ func (k *keptServers) requireMixed(stored, marked, unfilled, another string) {
 	}
 }
 
-// requireListStored holds each of lists to stored's stored count beside asks that count live: with
-// that count set 100 too high, each list on both servers answers it for stored, as alice and bob
-// read it, and each other ask's live count (the live statement's), so the list read the stored
-// count of one ask and counted the others live in the same answer.
 func (k *keptServers) requireListStored(stored string, asks, lists []string, when string) {
 	k.t.Helper()
 	k.asWorker(`update backlink_counts set count = count + 100 where target_kind = 'ask' and target_id = $1`, stored)
@@ -242,9 +221,6 @@ func (k *keptServers) requireListStored(stored string, asks, lists []string, whe
 	}
 }
 
-// listedCounts is every count body answers for one of asks, by ask: each object that carries the
-// ask's id beside referenced_by_count, as an ask row, a Decisions question and an ask event's
-// payload do.
 func listedCounts(t *testing.T, body []byte, asks []string) map[string][]int {
 	t.Helper()
 	var decoded any
@@ -273,8 +249,6 @@ func listedCounts(t *testing.T, body []byte, asks []string) map[string][]int {
 	return counts
 }
 
-// requireStored holds ask's stored count to the one the read answers: one set 100 too high is what
-// GET /api/v1/asks/{id} answers on both servers.
 func (k *keptServers) requireStored(ask, when string) {
 	k.t.Helper()
 	was := askReadCount(k.t, k.read(k.handlers[0], "/api/v1/asks/"+ask, "alice"))
@@ -288,7 +262,6 @@ func (k *keptServers) requireStored(ask, when string) {
 	}
 }
 
-// askReadCount is the count an ask read's answer carries, nil where it carries none.
 func askReadCount(t *testing.T, body []byte) *int {
 	t.Helper()
 	var read struct {
@@ -300,8 +273,6 @@ func askReadCount(t *testing.T, body []byte) *int {
 	return read.Ask.ReferencedByCount
 }
 
-// keptCountRow is an ask's stored count as a worker wrote it: the count, each reader key with its
-// delta, and the storage identity it was counted under.
 type keptCountRow struct {
 	count   int64
 	keys    []string
@@ -309,7 +280,6 @@ type keptCountRow struct {
 	storage string
 }
 
-// stored is ask's row of backlink_counts.
 func (k *keptServers) stored(ask string) keptCountRow {
 	k.t.Helper()
 	var row keptCountRow
@@ -320,7 +290,6 @@ func (k *keptServers) stored(ask string) keptCountRow {
 	return row
 }
 
-// liveCount is ask's count by the live statement, as alice reads it.
 func (k *keptServers) liveCount(ask string) int {
 	k.t.Helper()
 	counted, err := refs.BacklinkCounts(k.t.Context(), k.database.Pool, model.Actor{Kind: "user", ID: "alice"}, "ask", []string{ask}, refs.AskBacklinkExclusions)
@@ -330,7 +299,6 @@ func (k *keptServers) liveCount(ask string) int {
 	return counted[ask]
 }
 
-// dump is a pg_dump of the whole database in the custom format, and answers its file's path.
 func (k *keptServers) dump() string {
 	k.t.Helper()
 	program, err := exec.LookPath("pg_dump")
@@ -344,9 +312,6 @@ func (k *keptServers) dump() string {
 	return path
 }
 
-// restore runs pg_restore --clean --if-exists of path over the database while both servers run,
-// going on past the errors a restore over a database whose extensions another role owns meets, and
-// answers the database's clock once it has.
 func (k *keptServers) restore(path string) time.Time {
 	k.t.Helper()
 	program, err := exec.LookPath("pg_restore")
@@ -362,9 +327,6 @@ func (k *keptServers) restore(path string) time.Time {
 	return restored
 }
 
-// requireNewStorage holds every row a worker counted since since, a restore's end, to a storage
-// other than kept, the one the ask's row was counted under before that restore, and requires at
-// least one such row.
 func (k *keptServers) requireNewStorage(kept string, since time.Time, when string) {
 	k.t.Helper()
 	rows, err := k.database.Pool.Query(k.t.Context(), `select target_id, storage from backlink_counts where counted_at > $1`, since)

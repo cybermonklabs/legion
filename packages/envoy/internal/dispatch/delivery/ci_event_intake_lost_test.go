@@ -26,11 +26,6 @@ func failingCommits(r *ciRig) {
 	r.tuning.beforeCommit.Store(&outage)
 }
 
-// A process that loses dispatch-ci's hold while behind reports no lag and no bind: its
-// oldest-pending, lag and bound gauges read 0 once it stops delivering, so the alerts' largest
-// value across Dispatch's processes is the new holder's. The hold is lost as a renewal finds its row
-// naming another holder. Mutant: no reset when delivery stops (the old holder keeps its last
-// reading; fails).
 func TestAProcessThatLosesTheCIHoldReportsNoLag(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: time.Hour})
@@ -73,11 +68,6 @@ func TestAProcessThatLosesTheCIHoldReportsNoLag(t *testing.T) {
 	}
 }
 
-// The bound gauge reads 1 only in the process that holds the hold and has bound dispatch-ci: a
-// process that takes the hold but whose create of the missing durable the server refuses reads 0
-// at each refused create and after it, and so does a second process that never takes the hold;
-// once the create goes through, the holder reads 1 and the other process still 0. Mutant: the
-// gauge set at the hold, before the bind (the holder reads 1 at the refused create; fails).
 func TestTheIntakeExportsWhetherItHoldsABoundDurable(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{noDurable: true})
@@ -93,7 +83,7 @@ func TestTheIntakeExportsWhetherItHoldsABoundDurable(t *testing.T) {
 	var refused atomic.Bool
 	refused.Store(true)
 	var tries atomic.Int32
-	var atCreate sync.Map // try number -> the holder's gauge as the create was refused
+	var atCreate sync.Map
 	refuse := func() error {
 		if refused.Load() {
 			atCreate.Store(tries.Add(1), bound(holder))
@@ -125,12 +115,11 @@ func TestTheIntakeExportsWhetherItHoldsABoundDurable(t *testing.T) {
 	}
 }
 
-// An uncommitted message which expires produces one time-based gap, including
-// when its batch repeatedly fails, it is handed back, or it is held.
 func TestAMessageLeftUnworkedIsRecordedAsAGap(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"commit", "handback", "held"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			calls := &heldCalls{}
 			release := make(chan struct{})
 			registry := recordingRegistry(&recordingCI{})
@@ -174,6 +163,7 @@ func TestAMessageLeftUnworkedIsRecordedAsAGap(t *testing.T) {
 		})
 	}
 	t.Run("parked and caught up", func(t *testing.T) {
+		t.Parallel()
 		r := newCIRig(t, cievents.NewRegistry(), ciRigOptions{maxAge: 2 * time.Second})
 		r.start()
 		r.awaitBound()
@@ -190,12 +180,6 @@ func TestAMessageLeftUnworkedIsRecordedAsAGap(t *testing.T) {
 	})
 }
 
-// A gap row stays open until a quiet check and the time rule counts it once: repeated checks of
-// one stall extend the row, and a quiet check closes it before a later stall opens a second row
-// with the same sequences. A changed durable while a row is open is a new loss: it extends the row
-// and counts again. Mutants: a count on every recording (the stall counts more than 1); a merge
-// across a quiet check (one row); a changed durable counted only when it opens a row (it counts
-// nothing).
 func TestAGapRowStaysOpenUntilAQuietCheckAndCountsOnce(t *testing.T) {
 	t.Parallel()
 	t.Run("a stall, a quiet check, then a second stall", func(t *testing.T) {
@@ -258,8 +242,6 @@ func TestAGapRowStaysOpenUntilAQuietCheckAndCountsOnce(t *testing.T) {
 	})
 }
 
-// A continuous stream of committed work does not become behind merely because
-// the intake never becomes quiet. Mutant: advance behind_since only when quiet.
 func TestConstantTrafficWithHoldsLongerThanMaxAgeRecordsNoGap(t *testing.T) {
 	// Not parallel: its holds of a second under a 2-second MaxAge are a bound a busy process can pass, which records a gap the row does not make.
 	counts := &heldCalls{}
@@ -302,7 +284,6 @@ func TestConstantTrafficWithHoldsLongerThanMaxAgeRecordsNoGap(t *testing.T) {
 	}
 }
 
-// Restart evaluates the stored time before advancing it. Mutant: update first.
 func TestAStopLongerThanMaxAgeRecordsOneGap(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: 2 * time.Second})
@@ -324,8 +305,6 @@ func TestAStopLongerThanMaxAgeRecordsOneGap(t *testing.T) {
 	}
 }
 
-// Copies on a CI subject outside dispatch-ci's filters leave when their own reader acknowledges them.
-// Mutant: comparing the stream first sequence to dispatch-ci's position.
 func TestOtherSubjectsOfTheSharedStreamNeverReadAsAGap(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{})
@@ -374,7 +353,6 @@ func TestOtherSubjectsOfTheSharedStreamNeverReadAsAGap(t *testing.T) {
 	}
 }
 
-// Checks occur after fetch and bind, not while a commit blocks the fetch loop.
 func TestTheGapCheckRunsAtBindAndAfterEachFetchNotOnATimer(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: time.Second})
@@ -394,8 +372,6 @@ func TestTheGapCheckRunsAtBindAndAfterEachFetchNotOnATimer(t *testing.T) {
 	t.Run("failed fetch rebind", recreatedWhileRunning)
 }
 
-// A lost durable is recreated at fetched_seq + 1, not at the end. A stand-in
-// holds the copies while dispatch-ci is absent. Deletion here is fault injection.
 func TestALostCIDurableIsCreatedAgainAtItsPositionAndRecordsAGap(t *testing.T) {
 	t.Parallel()
 	for _, truncate := range []bool{false, true} {
@@ -440,12 +416,6 @@ func TestALostCIDurableIsCreatedAgainAtItsPositionAndRecordsAGap(t *testing.T) {
 	}
 }
 
-// A change of holder binds dispatch-ci as it stands: process B applies the copy process A left
-// unacknowledged, which a stand-in durable on ClickHouse's filters has already acknowledged, with
-// the durable's created unchanged and no gap row. The fault-injected subtest deletes and creates
-// the durable at its floor, as the delivery intakes' take-over does: the copy is gone and a gap row
-// is written. Code mutant: ensureCIDurable deleting and creating dispatch-ci at its floor (the
-// first subtest fails).
 func TestAChangeOfHolderBindsTheCIDurableAndNeverDeletesIt(t *testing.T) {
 	t.Parallel()
 	for _, mutant := range []bool{false, true} {
@@ -484,7 +454,6 @@ func TestAChangeOfHolderBindsTheCIDurableAndNeverDeletesIt(t *testing.T) {
 			close(release)
 			stop()
 			if mutant {
-				// Fault injection: simulate the former take-over deleting and recreating the durable.
 				if err := r.js.DeleteConsumer(bus.Stream, ciRigDurable); err != nil {
 					t.Fatal(err)
 				}

@@ -19,7 +19,6 @@ import (
 func TestAnIssuesLegionLiveViewAloneRefusesAnIssueThatIsNotAString(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
-	// A pipeline view is answered a snapshot only where delivery is configured.
 	seedHubSettings(t, rig.database)
 	subscribe := func(t *testing.T, sub, view string) *socketClient {
 		t.Helper()

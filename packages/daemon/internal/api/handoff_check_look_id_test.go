@@ -22,16 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The route takes a report's look from the report's look id (R1 and R2 of dispatch://INFRA-3518):
-// the look the id names is the check's current one, whatever the claim's turn is on, and a report
-// whose id names no current look records nothing, from any turn. These tests drive the completion
-// route over a real Postgres. Each test of a check report runs the workflow, which decides the
-// report, so a recorded report is one the engine took and wrote on the check. The test of a phase
-// completion that gives a look id runs no workflow: it reads the facts the route applied.
-
-// lookIDHarness is the completion route with the workflow of a project whose production check is
-// the tester's, deciding every fact the route applies: it answers the engine a test applies its
-// own facts with (a check's wake) and the recorder of every fact the route applied.
 func lookIDHarness(t *testing.T) (*harness, *workflow.Engine, *factRecorder) {
 	t.Helper()
 	now := checkOpenedAt.Add(3 * time.Hour)
@@ -40,8 +30,6 @@ func lookIDHarness(t *testing.T) (*harness, *workflow.Engine, *factRecorder) {
 		ProductionCheckBound: 336 * time.Hour, Clock: func() time.Time { return now }})
 }
 
-// reseedCheck writes key's production check again as change leaves the record's copy of it: a
-// state that seedCheck's look 2 does not hold, as the workflow or an older daemon left it.
 func reseedCheck(t *testing.T, h *harness, key string, change func(*record.ProductionCheck)) {
 	t.Helper()
 	check := recordedCheck(t, h, key)
@@ -53,8 +41,6 @@ func reseedCheck(t *testing.T, h *harness, key string, change func(*record.Produ
 	}
 }
 
-// readyClaimIn is the live claim of role on issue of tree, registered and ready, which the daemon
-// handed no task: a claim that serves nothing and holds nothing.
 func readyClaimIn(t *testing.T, h *harness, tree, issue string, role claim.Role) liveClaim {
 	t.Helper()
 	token, boot := h.launchIn(tree, issue, role)
@@ -70,7 +56,6 @@ func readyClaimIn(t *testing.T, h *harness, tree, issue string, role claim.Role)
 	return liveClaim{h: h, token: token, session: session, secret: registration.Secret, tree: tree, issue: issue}
 }
 
-// claimOf is the claim c's machine holds now.
 func claimOf(t *testing.T, c liveClaim) supervise.Claim {
 	t.Helper()
 	machine, ok := c.h.supervisor.Machine(c.token)
@@ -86,12 +71,10 @@ func claimOf(t *testing.T, c liveClaim) supervise.Claim {
 // issue runs again. Each row ends with the engine's record of the report: the check closed as
 // recorded on look 2, its one check event processed.
 func TestAReportGivingTheCurrentLooksIDIsRecordedWhateverTheTurn(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// key is the issue whose check the tester reports on.
-		key string
-		// arrange records the issue and its check (seedCheck's, at look 2 with checkLookID), and
-		// answers the tester's claim in the state the row is about.
+		name    string
+		key     string
 		arrange func(t *testing.T, h *harness) liveClaim
 	}{
 		{name: "a claim that served its testing run", key: "LEGION-208", arrange: func(t *testing.T, h *harness) liveClaim {
@@ -173,8 +156,6 @@ func TestAReportGivingTheCurrentLooksIDIsRecordedWhateverTheTurn(t *testing.T) {
 			return newCheckLookClaim(t, h, "LEGION-208", claim.RoleTester, 2)
 		}},
 		{name: "a child re-entered", key: "LEGION-209", arrange: func(t *testing.T, h *harness) liveClaim {
-			// The child is back in the workflow at a later run with its check still open: the
-			// record a re-entry that keeps the check leaves, seeded here as it stands.
 			h.recordIssue(record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208",
 				Project: testProject, Title: "LEGION-208", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
 			parent := "LEGION-208"
@@ -182,7 +163,6 @@ func TestAReportGivingTheCurrentLooksIDIsRecordedWhateverTheTurn(t *testing.T) {
 				Parent: &parent, Project: testProject, Title: "LEGION-209", Phase: phase.Implementing, Generation: 2, Status: "in_progress"})
 			seedCheck(t, h, "LEGION-209", claim.RoleTester, false, false)
 			reseedCheck(t, h, "LEGION-209", func(check *record.ProductionCheck) { check.Tree = "LEGION-208" })
-			// The tester's turn is on a task of the child's new run.
 			return newLiveClaimIn(t, h, "LEGION-208", "LEGION-209", claim.RoleTester)
 		}},
 		{name: "the claim holds the testing task of a new run", key: "LEGION-208", arrange: func(t *testing.T, h *harness) liveClaim {
@@ -217,13 +197,6 @@ func TestAReportGivingTheCurrentLooksIDIsRecordedWhateverTheTurn(t *testing.T) {
 	}
 }
 
-// holdLooks wires the supervisor to the issue and production check records the way
-// daemon_supervision.go wires workflowRuntime.lookHolds in production, with the predicate that
-// function answers with (record.LookHolds): a look's task holds only while its check is open, its
-// look is the check's current look and is open, the issue is out of the workflow, and the id the
-// task carries is that look's own. The harness wires none of its own, so every look's task holds
-// until a test asks for this. As with wireStepStands, it is called before the test creates its
-// first claim: each machine carries the deps it was made with.
 func holdLooks(h *harness) {
 	h.supervisor.deps.LookHolds = func(ctx context.Context, key string, role claim.Role, look supervise.CheckLook, lookID string) (bool, error) {
 		var holds bool
@@ -236,8 +209,6 @@ func holdLooks(h *harness) {
 	}
 }
 
-// queuedLookRetirements is every retire_look row the workflow queued for issue, in the order it
-// queued them.
 func queuedLookRetirements(t *testing.T, h *harness, issue string) []record.SuperviseRequest {
 	t.Helper()
 	rows, err := h.store.Pool().Query(context.Background(), `select payload from outbox
@@ -264,9 +235,6 @@ func queuedLookRetirements(t *testing.T, h *harness, issue string) []record.Supe
 	return queued
 }
 
-// reportNamesOf is the check_opened_at and the look id that a look's task gives, read from its
-// text as the live driver reads them (daemon's ownerStepsRig.lookOpens): after "check_opened_at `"
-// and after "look id `", each up to the next backquote.
 func reportNamesOf(t *testing.T, task string) (time.Time, string) {
 	t.Helper()
 	_, value, ok := strings.Cut(task, "check_opened_at `")
@@ -308,19 +276,18 @@ func reportNamesOf(t *testing.T, task string) (time.Time, string) {
 // serves look 2, and its prompt failures and retirements read 0. The close's own row, queued
 // after it, finds nothing more to retire.
 func TestAReportFromALookTaskNoTurnConfirmedIsRecordedAndRetiresItsTask(t *testing.T) {
+	t.Parallel()
 	h, engine, facts := lookIDHarness(t)
 	holdLooks(h)
 	ctx := context.Background()
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
 	seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)
-	// Look 1 ended with a pending report, which named the wake that starts look 2.
 	wake := checkOpenedAt.Add(2 * time.Hour)
 	reseedCheck(t, h, "LEGION-208", func(check *record.ProductionCheck) {
 		check.Looks, check.LookOpen, check.WakeAt = 1, false, &wake
 		check.LookID, check.LookIDLook = "LOOKONEIDOFTHEFIRSTLOOKABC", 1
 	})
 
-	// 1. The tester's claim serves its testing run: that task's turn ran and ended.
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
 	machine, ok := h.supervisor.Machine(tester.token)
 	if !ok {
@@ -334,10 +301,6 @@ func TestAReportFromALookTaskNoTurnConfirmedIsRecordedAndRetiresItsTask(t *testi
 		t.Fatalf("the tester holds %+v and serves run %d and look %+v, want nothing held, its testing run served and no look", c.Pending, c.ServingRun(), c.ServingCheck())
 	}
 
-	// 2. The agent begins a turn of its own while the claim holds no task, so no send of the look's
-	// task is in flight and no prompt of it is outstanding. Look 2 starts while that turn runs, and
-	// its start row's task reaches the claim as the outbox hands it on. No turn of the task's own
-	// ever starts: Oh My Pi runs it in the same agent run, from its follow-up queue.
 	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: tester.token}); err != nil {
 		t.Fatalf("start the agent's own turn: %v", err)
 	}
@@ -360,7 +323,6 @@ func TestAReportFromALookTaskNoTurnConfirmedIsRecordedAndRetiresItsTask(t *testi
 		t.Fatalf("the tester serves look %+v, want none: the turn match gives this report no look", got)
 	}
 
-	// 3. The report from that run gives checkOpenedAt and the look id from the task's text.
 	opened, lookID := reportNamesOf(t, held.Pending.Task)
 	if !opened.Equal(checkOpenedAt) || lookID != start.LookID {
 		t.Fatalf("the task gives check_opened_at %s and look id %q, want %s and look 2's id %q", opened, lookID, checkOpenedAt, start.LookID)
@@ -378,7 +340,6 @@ func TestAReportFromALookTaskNoTurnConfirmedIsRecordedAndRetiresItsTask(t *testi
 		t.Fatalf("processed check events = %d, want the report's one", got)
 	}
 
-	// R5: the report's retire_look row, marked reported, retires the task as served.
 	queued := queuedLookRetirements(t, h, "LEGION-208")
 	if len(queued) != 2 || !queued[0].Reported || queued[1].Reported {
 		t.Fatalf("the queued retire_look rows = %+v, want the report's, marked reported, and then the close's", queued)
@@ -416,6 +377,7 @@ func TestAReportFromALookTaskNoTurnConfirmedIsRecordedAndRetiresItsTask(t *testi
 // gives check_opened_at and look_id from the task of its look, holds no look id, and is not
 // CHECK_LOOK_NOT_SERVED.
 func TestAReportWithoutTheCurrentLooksIDRecordsNothing(t *testing.T) {
+	t.Parallel()
 	const (
 		madeUpLookID   = "MADEUPLOOKIDOFNOLOOKABCDEF"
 		earlierLookID  = "EARLIERLOOKONEIDABCDEFGHIJ"
@@ -423,10 +385,8 @@ func TestAReportWithoutTheCurrentLooksIDRecordsNothing(t *testing.T) {
 	)
 	replacedOpenedAt := checkOpenedAt.Add(-24 * time.Hour)
 	for _, tc := range []struct {
-		name string
-		// change writes the record the row is about over seedCheck's look 2 with checkLookID.
-		change func(*record.ProductionCheck)
-		// openedAt is the check the report names, and lookID the id it gives.
+		name     string
+		change   func(*record.ProductionCheck)
 		openedAt time.Time
 		lookID   string
 		status   int
@@ -434,10 +394,7 @@ func TestAReportWithoutTheCurrentLooksIDRecordsNothing(t *testing.T) {
 	}{
 		{name: "no id", openedAt: checkOpenedAt, status: http.StatusBadRequest, code: "CHECK_LOOK_ID_REQUIRED"},
 		{name: "a made-up id of 26 characters", openedAt: checkOpenedAt, lookID: madeUpLookID, status: http.StatusConflict, code: "CHECK_LOOK_NOT_OPEN"},
-		// Look 1 had earlierLookID, and look 2's start gave look 2 checkLookID.
 		{name: "the id of a look that a later look replaced", openedAt: checkOpenedAt, lookID: earlierLookID, status: http.StatusConflict, code: "CHECK_LOOK_NOT_OPEN"},
-		// The check opened a day earlier had replacedLookID on its look 2, and the check that
-		// replaced it is the open one.
 		{name: "the id of a check that a later merge replaced, naming the check that replaced it", openedAt: checkOpenedAt, lookID: replacedLookID,
 			status: http.StatusConflict, code: "CHECK_LOOK_NOT_OPEN"},
 		{name: "the id of a check that a later merge replaced, naming that check", openedAt: replacedOpenedAt, lookID: replacedLookID,
@@ -498,6 +455,7 @@ func TestAReportWithoutTheCurrentLooksIDRecordsNothing(t *testing.T) {
 // with its look open. Control: the report that gives the look id the look's task gives is
 // recorded.
 func TestANamedReportFromATestingTurnWithNoLookIDIsNoProductionPass(t *testing.T) {
+	t.Parallel()
 	h, facts, tester, _ := mergedCloseBehindATestingTurn(t)
 	opened := recordedCheck(t, h, "LEGION-209").OpenedAt
 	for _, tc := range []struct {
@@ -534,6 +492,7 @@ func TestANamedReportFromATestingTurnWithNoLookIDIsNoProductionPass(t *testing.T
 // the answer does not echo it. Control, on the issue in testing alone, since a done issue runs no
 // phase: the same phase completion without the look id is taken.
 func TestAPhaseCompletionCarryingALookIDIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, at := range []phase.Phase{phase.Testing, phase.Done} {
 		t.Run(string(at), func(t *testing.T) {
 			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)

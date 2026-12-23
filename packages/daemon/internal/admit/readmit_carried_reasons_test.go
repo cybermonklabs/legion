@@ -17,25 +17,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// The tests of a reason that a re-admission left carried (record.CarriedNow), each reached through
-// the doors that re-admit an issue, so admission's readmit runs: a person's backlog and todo of a
-// root whose work never merged, and the hand-over of a child whose tree closed while its next change
-// was open. Each re-admission raises the issue's generation past the change that carried the reason,
-// and that change never merged it.
-
 const (
-	// rcRoot is the root of each case, and rcChild the child the check's case hands over.
-	rcRoot  = "LEGION-880"
-	rcChild = "LEGION-881"
-	// rcDefect is the defect the implementer reports in the root's retro.
+	rcRoot   = "LEGION-880"
+	rcChild  = "LEGION-881"
 	rcDefect = "The retry never stops past its budget."
-	// rcHead is the head of the pull request a role saw the defect at, 40 lowercase hex as the record
-	// requires of a reported defect.
-	rcHead = "4d2f6a0c8e1b3d5f7a9c0e2b4d6f8a1c3e5b7d90"
+	rcHead   = "4d2f6a0c8e1b3d5f7a9c0e2b4d6f8a1c3e5b7d90"
 )
 
-// rcApply applies fact under id through the workflow's handler and admission's, as the daemon
-// does, settles the pass it owes (settleOwedPasses), and answers its result.
 func rcApply(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string, fact intake.Fact) intake.Result {
 	t.Helper()
 	result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "test", id, fact, admission.engine, admission)
@@ -46,10 +34,8 @@ func rcApply(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string, 
 	return result
 }
 
-// rcMergeOf is the merge commit GitHub names for pull request number.
 func rcMergeOf(number int) string { return "merge-" + strconv.Itoa(number) }
 
-// rcPullRequest records key's open pull request number from its branch into main, at head-<number>.
 func rcPullRequest(t *testing.T, pool *pgxpool.Pool, key string, number int) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -61,14 +47,6 @@ func rcPullRequest(t *testing.T, pool *pgxpool.Pool, key string, number int) {
 	})
 }
 
-// rcMerging stands key's record in merging at the generation it holds, on its open pull request
-// number: the re-run of a re-admission reaching its merge, which these tests do not walk step by
-// step. Where that generation has plan rows, its task that merges stands running at its merge, as
-// the retro's completion leaves it: a fact of the pull request reads where that task stands
-// (workflow's pullRequestScope), not the issue's phase. A run with no plan rows is its issue. The
-// earlier run's pull request on the branch, which the re-admission's clear kept open, is closed
-// first: a second pull request from one branch replaces none, and the re-run's own pull request is
-// its open one.
 func rcMerging(t *testing.T, pool *pgxpool.Pool, key string, number int) {
 	t.Helper()
 	merging := issue(t, pool, key)
@@ -97,7 +75,6 @@ func rcMerging(t *testing.T, pool *pgxpool.Pool, key string, number int) {
 	rcPullRequest(t, pool, key, number)
 }
 
-// rcMerge is GitHub's merge of key's pull request number, which stands key in verifying.
 func rcMerge(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string, number int) {
 	t.Helper()
 	rcApply(t, pool, admission, key+"-merged-"+strconv.Itoa(number), intake.PullRequestMerged{Repo: "acme/widgets", Number: number,
@@ -107,9 +84,6 @@ func rcMerge(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string,
 	}
 }
 
-// rcCheck is check c-after of key's Verification document as the results read answers it at the
-// merge of pull request number: passing where result is "", and failing with result as its deciding
-// result otherwise.
 func rcCheck(key string, number int, result string) dispatch.CheckBlock {
 	block := dispatch.CheckBlock{BlockID: "c-after", ArtifactID: "verification-" + key, When: dispatch.CheckAfterMerge,
 		ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: "main", MergeCommit: rcMergeOf(number)}},
@@ -121,8 +95,6 @@ func rcCheck(key string, number int, result string) dispatch.CheckBlock {
 	return block
 }
 
-// rcRead is the outbox's read of key's checks at generation coming back with check, begun after
-// key's newest entry into verifying, which the fixed clock stands at fixedNow: at is how long after.
 func rcRead(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string, generation uint64, at time.Duration, check dispatch.CheckBlock) {
 	t.Helper()
 	answer := record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: key, VerificationArtifactID: check.ArtifactID,
@@ -131,7 +103,6 @@ func rcRead(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string, 
 		ReadAt: fixedNow.Add(at), Answer: &answer})
 }
 
-// rcReason is one row of defects as these tests read it.
 type rcReason struct {
 	generation int64
 	kind       record.DefectKind
@@ -140,7 +111,6 @@ type rcReason struct {
 	open       bool
 }
 
-// rcReasons is every defect of key, oldest first, whatever its state.
 func rcReasons(t *testing.T, pool *pgxpool.Pool, key string) []rcReason {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select generation, kind, result_id, coalesce(carried_by, 0),
@@ -163,8 +133,6 @@ func rcReasons(t *testing.T, pool *pgxpool.Pool, key string) []rcReason {
 	return got
 }
 
-// rcChanged fails the test unless key stands at generation on its open next change, the count-th
-// it has started.
 func rcChanged(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, count int) {
 	t.Helper()
 	if got := issue(t, pool, key); got.Generation != generation || got.NextChange != generation || got.NextChanges != count {

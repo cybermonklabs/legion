@@ -16,21 +16,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The opened-hit route (search_opened_hits.go): POST /api/v1/search-records/{id}/opened-hits and
-// its /api/v2 path store one row of search_opened_hits for a hit a person opened from a search's
-// answer, only for the caller's own search and only where the search's record holds that hit at
-// that rank, and refuse every other with a code of its own, storing nothing. Each test reads the
-// rows back from the store itself.
-
-// storedOpenedHit is one row of search_opened_hits as a test reads it.
 type storedOpenedHit struct {
 	Rank   int
 	Kind   string
 	ItemID string
 }
 
-// openedHitsOf is every opened hit database holds for the search search, in the order they were
-// stored.
 func openedHitsOf(t *testing.T, database *store.Store, search string) []storedOpenedHit {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -53,7 +44,6 @@ func openedHitsOf(t *testing.T, database *store.Store, search string) []storedOp
 	return hits
 }
 
-// requireOpenedHits fails t unless database holds exactly want as the opened hits of search.
 func requireOpenedHits(t *testing.T, database *store.Store, what, search string, want ...storedOpenedHit) {
 	t.Helper()
 	if got := openedHitsOf(t, database, search); !slices.Equal(got, want) {
@@ -61,19 +51,15 @@ func requireOpenedHits(t *testing.T, database *store.Store, what, search string,
 	}
 }
 
-// openedHitOf is the body the command bar sends for hit, opened at rank.
 func openedHitOf(hit displaymodel.SearchResult, rank int) map[string]any {
 	return map[string]any{"kind": hit.Kind, "id": hit.ID, "rank": rank}
 }
 
-// openHit posts body as an opened hit of the search search through version's path ("/api/v1" or
-// "/api/v2"), as the person login, under the Idempotency-Key key, as the command bar sends one.
 func openHit(t *testing.T, handler http.Handler, version, search, login, key string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	return keyedRequest(t, handler, http.MethodPost, version+"/search-records/"+search+"/opened-hits", body, login, key)
 }
 
-// requireOpenedHitRefused fails t unless response is code's refusal at its status.
 func requireOpenedHitRefused(t *testing.T, what string, response *httptest.ResponseRecorder, code apicode.Code) {
 	t.Helper()
 	if got, _ := refusalOf(t, response); response.Code != code.Status() || got != code.Name() {
@@ -81,8 +67,6 @@ func requireOpenedHitRefused(t *testing.T, what string, response *httptest.Respo
 	}
 }
 
-// createSixIssuesNaming makes a project of six issues whose titles and specs all name word, so a
-// search for it has more than one page of three.
 func createSixIssuesNaming(t *testing.T, handler http.Handler, project, word string) {
 	t.Helper()
 	if created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": project}, "alice"); created.Code != http.StatusCreated {
@@ -96,8 +80,6 @@ func createSixIssuesNaming(t *testing.T, handler http.Handler, project, word str
 	}
 }
 
-// searchPage is alice's search at target, its record's id and its hits, failing t for a page of
-// fewer than want hits.
 func searchPage(t *testing.T, handler http.Handler, target string, want int) (string, []displaymodel.SearchResult) {
 	t.Helper()
 	response := serveSearch(handler, searchAs(target, "alice", ""))

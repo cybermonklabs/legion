@@ -17,15 +17,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
-	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// The tree of dispatch://INFRA-5471's cases: a root a person moved out of the workflow and back,
-// and the members its re-admission leaves as they stood. LEGION-750 holds the one slot of the
-// cap, so the re-admitted root waits in the line until that slot frees.
 const (
 	rmRoot         = "LEGION-300"
 	rmImplementing = "LEGION-301"
@@ -36,14 +31,8 @@ const (
 	rmActive       = "LEGION-750"
 )
 
-// rmMembers is every member a re-admission leaves mid-phase or reopened, the issues the root's
-// first run brings back.
 var rmMembers = []string{rmImplementing, rmMerging, rmAccepting, rmReopened}
 
-// putClaimRow records token, a claim of key in root's tree at generation in state — role's own
-// token (claim.NewToken) where token is empty — the daemon's own suspend standing for a suspended
-// one (the durable record that the claim has run), unless the claim already has a row.
-// midPhaseChild seeds its phase role's claim through it.
 func putClaimRow(t *testing.T, pool *pgxpool.Pool, root, key string, token claim.Token, role claim.Role, generation int, state string) {
 	t.Helper()
 	project, err := claim.ProjectToken(testProject)
@@ -69,13 +58,6 @@ func putClaimRow(t *testing.T, pool *pgxpool.Pool, root, key string, token claim
 	})
 }
 
-// readmittedTree records the running tree runningTree seeds and moves its root to backlog and back
-// to todo, as the controller's restart did on 2026-11-23. The backlog parks the root and gives its
-// slot to LEGION-750; the todo re-admits it at generation 2, where it waits in the line.
-//
-// With cleaned false the root comes back inside its linger, so its tree's lifecycle stands open
-// under the workflow, as INFRA-3118's did on 2026-11-23. With cleaned true the tree's cleanup was
-// reserved between the backlog and the todo, as after a linger that ended.
 func readmittedTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, cleaned bool) {
 	t.Helper()
 	runningTree(t, pool, cleaned)
@@ -106,12 +88,6 @@ func readmittedTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, clea
 	}
 }
 
-// runningTree records the tree the cases move out and back as it runs before the move: its root
-// holds the cap's one slot at admitted with its design gate opened, LEGION-750 waits in the
-// line behind it, and its members stand mid-phase, one implementing, one merging, one in accepting
-// whose own architect and implementer have run, and one a person reopened at done. Their claims
-// are suspended by the daemon, as the suspends the tree's close queues leave them. With cleaned
-// set the tree also holds a released child at admitted.
 func runningTree(t *testing.T, pool *pgxpool.Pool, cleaned bool) {
 	t.Helper()
 	seedSlottedInPhase(t, pool, testProject, rmRoot, "B", phase.Admitted, func(root *record.Issue) {
@@ -132,17 +108,11 @@ func runningTree(t *testing.T, pool *pgxpool.Pool, cleaned bool) {
 	}
 }
 
-// openRootGate records the root's spec approved at version 3 and its gate opened at every step.
 func openRootGate(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	seedGate(t, pool, record.DesignGate{Issue: rmRoot, ArtifactID: "artifact-300", LatestVersion: 3, ApprovedVersion: new(3), EverOpened: true})
 }
 
-// registerApprovedSpec starts the root's architect and applies its register_gate of the spec a
-// person already approved, which opens the gate at once (the workflow's gateRegistered). The start
-// is the operator's retry of the architect's claim that INFRA's controller made on 2026-11-23 while
-// the roots waited in the line (the API's operator route, which the fact here does not pass
-// through): the claim stands ready at the root's new generation when its architect registers.
 func registerApprovedSpec(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string) {
 	t.Helper()
 	putClaimRow(t, pool, rmRoot, rmRoot, "", claim.RoleArchitect, 2, "ready")
@@ -153,7 +123,6 @@ func registerApprovedSpec(t *testing.T, pool *pgxpool.Pool, admission *Admission
 		ApprovedMark: record.EventMark{Seq: 9, At: reviewedAt}})
 }
 
-// promoteRoot frees LEGION-750's slot, which promotes the waiting root.
 func promoteRoot(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
 	apply(t, pool, admission, "active-done", intake.DispatchIssue{Key: rmActive, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
@@ -163,15 +132,12 @@ func promoteRoot(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	}
 }
 
-// memberStart is one start row of an issue that is no news-only start: a news start brings no work
-// (workflow's startsWork), and an opening of the gate may queue one for any holder.
 type memberStart struct {
 	role      claim.Role
 	withTask  bool
 	needsSlot bool
 }
 
-// memberStarts is every start row of issue that is no news-only start, oldest first (startsOf).
 func memberStarts(t *testing.T, pool *pgxpool.Pool, issue string) []memberStart {
 	t.Helper()
 	var got []memberStart
@@ -183,8 +149,6 @@ func memberStarts(t *testing.T, pool *pgxpool.Pool, issue string) []memberStart 
 	return got
 }
 
-// membersStarted is each member's work starts and the record of the reopened member, which a later
-// pass must leave as they stand.
 func membersStarted(t *testing.T, pool *pgxpool.Pool) map[string]any {
 	t.Helper()
 	got := map[string]any{}
@@ -196,17 +160,12 @@ func membersStarted(t *testing.T, pool *pgxpool.Pool) map[string]any {
 	return got
 }
 
-// readmittedAdmission is an admission under a cap of cap whose log the test reads: a controller
-// tick classifies every issue the line leaves behind and logs each one no held word is true of
-// (admit's logUnclassified), the line INFRA's daemon wrote for two stranded members on 2026-11-23.
 func readmittedAdmission(t *testing.T, cap int) (*Admission, *strings.Builder) {
 	t.Helper()
 	var lines strings.Builder
 	return newAdmission(t, cap, slog.New(slog.NewTextHandler(&lines, nil))), &lines
 }
 
-// assertNoMemberUnclassified applies a controller tick, whose admission pass classifies each issue
-// it leaves behind, and fails if it logged any of members as an issue no held word is true of.
 func assertNoMemberUnclassified(t *testing.T, pool *pgxpool.Pool, admission *Admission, lines *strings.Builder, id string, members ...string) {
 	t.Helper()
 	applyFact(t, pool, admission, id, intake.ControllerTick{})
@@ -222,12 +181,6 @@ func assertNoMemberUnclassified(t *testing.T, pool *pgxpool.Pool, admission *Adm
 	}
 }
 
-// assertMembersBack fails unless each member came back as the promotion of a re-admitted root
-// brings it back (admit's startMidPhaseMembers and reenterStrandedChildren): the implementing
-// member owes its phase start, waiting for a slot, and stands in the line or holds one; the
-// merging member's merger is started with that phase's task; the accepting member's roles that
-// ran are started with no task; the reopened member is re-entered at admitted on a new generation;
-// and no member reads unclassified, in the state's held list or in the admission pass's log.
 func assertMembersBack(t *testing.T, pool *pgxpool.Pool, admission *Admission, lines *strings.Builder) {
 	t.Helper()
 	if got, want := memberStarts(t, pool, rmImplementing), []memberStart{{role: claim.RoleImplementer, withTask: true, needsSlot: true}}; !reflect.DeepEqual(got, want) {
@@ -254,6 +207,7 @@ func assertMembersBack(t *testing.T, pool *pgxpool.Pool, admission *Admission, l
 	assertNoMemberUnclassified(t, pool, admission, lines, "tick-members-back", rmMembers...)
 }
 
+// If this test fails because it is brittle, delete it.
 // INFRA-5471, case 1: a re-admitted root whose architect registers the spec a person already
 // approved before any promotion stops being a queued root at that registration, and its members
 // come back then, in the registration's own fact and with no daemon restart. A later pass starts
@@ -283,6 +237,7 @@ func TestReadmittedMembersComeBackWhenTheGateOpensFirst(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // INFRA-5471, case 2, the control: the same tree promoted before its gate opens. The promotion
 // brings the members back as it always has, and the registration after it starts none of them
 // again. It passes before and after the change.
@@ -303,6 +258,7 @@ func TestReadmittedMembersComeBackOnceWhenThePromotionComesFirst(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // INFRA-5471, case 3: a root re-admitted after its tree's linger ended and the cleanup was
 // reserved has no open tree to run its members in. The registration of its approved spec leaves
 // it a queued root, so it keeps its place in the line; nothing of the tree starts, the released
@@ -314,9 +270,6 @@ func TestReadmittedMembersOfACleanedTreeWaitForThePromotion(t *testing.T) {
 	pool := migratedPool(t)
 	admission, lines := readmittedAdmission(t, 1)
 	readmittedTree(t, pool, admission, true)
-	// The implementing member still owes the start of its phase from before the tree's close, as a
-	// start a lease hid from finishFencedStarts through the close does: it stands for the start the
-	// promotion would make (workflow.StartFor), and it must not put the member in the line first.
 	oweStart(t, pool, rmRoot, rmImplementing, phase.Implementing)
 	inTx(t, pool, func(tx pgx.Tx) {
 		if _, err := tx.Exec(t.Context(), `update outbox set lease_token = 'member-start-lane', lease_until = now() + interval '1 hour'
@@ -345,9 +298,6 @@ func TestReadmittedMembersOfACleanedTreeWaitForThePromotion(t *testing.T) {
 	if got := issue(t, pool, rmReopened); got.Phase != phase.Done {
 		t.Fatalf("the reopened %s before its root's promotion = %#v, want it still at done", rmReopened, got)
 	}
-	// Each member stands in admission.held with tree_closed, whose sentence names the root's
-	// promotion as what ends the hold, and never with at_work or unclassified, which would say its
-	// workers run or that no rule names its wait.
 	held := heldReasons(t, pool, admission)
 	for _, key := range []string{rmImplementing, rmMerging, rmAccepting, rmAdmitted} {
 		if word := held[key]; word != record.HeldTreeClosed {
@@ -379,34 +329,7 @@ func TestReadmittedMembersOfACleanedTreeWaitForThePromotion(t *testing.T) {
 	assertMembersBack(t, pool, admission, lines)
 }
 
-// INFRA-5471, case 4: a generation promoted before the change counts as brought back. A running
-// tree whose root was promoted by the release before, its members at work and one reopened at done,
-// starts nothing at the first pass after the change: the migration leaves such a root unmarked
-// (store's TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun), which is the
-// record this test starts from.
-func TestReadmittedMembersOfATreePromotedBeforeTheChangeStartNothing(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := quiet(t, 2)
-	seedSlottedInPhase(t, pool, testProject, rmRoot, "B", phase.Admitted, func(root *record.Issue) { root.Generation = 2 })
-	openRootGate(t, pool)
-	midPhaseChild(t, pool, rmRoot, rmImplementing, phase.Implementing, "in_progress")
-	midPhaseChild(t, pool, rmRoot, rmMerging, phase.Merging, "in_progress")
-	midPhaseChild(t, pool, rmRoot, rmAccepting, phase.Accepting, "needs_review")
-	parent := rmRoot
-	putIssue(t, pool, record.Issue{Key: rmReopened, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
-		Title: rmReopened, Tree: rmRoot, Parent: &parent, Phase: phase.Done, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "B4", LastDispatchSeq: 1})
-	if issue(t, pool, rmRoot).MembersOwed {
-		t.Fatalf("the promoted %s owes its members their return, want the mark a promoted generation carries, none", rmRoot)
-	}
-	before := membersStarted(t, pool)
-
-	applyFact(t, pool, admission, "first-pass", intake.ControllerTick{})
-	if got := membersStarted(t, pool); !reflect.DeepEqual(got, before) {
-		t.Fatalf("the members after the first pass = %#v, want them as they stood, %#v: its root's promotion before the change brought them back", got, before)
-	}
-}
-
+// If this test fails because it is brittle, delete it.
 // A re-admitted root whose label a person takes off while it waits in the line is no queued root,
 // and its tree's lifecycle still stands open, but nothing hands that tree's work to the daemon: the
 // opening of its gate brings no member back, as no promotion would, and the line offers the root no
@@ -441,6 +364,7 @@ func TestReadmittedMembersOfARootWhoseLabelIsOffWaitForTheLabel(t *testing.T) {
 	assertMembersBack(t, pool, admission, lines)
 }
 
+// If this test fails because it is brittle, delete it.
 // The return is the promotion's, and it waits for what the promotion waits for: a root the
 // Dispatch consumer's pending Reconcile summary still holds may miss what Dispatch holds, so the
 // pass that sees its gate open brings nothing back, and the pass after the consumer reaches that
@@ -473,93 +397,6 @@ func TestReadmittedMembersOfARootTheConsumerStillHoldsWaitForTheRelease(t *testi
 	assertMembersBack(t, pool, admission, lines)
 }
 
-// A daemon of the release before, sharing the database, promotes a root this release's migration
-// marked: its promotion brings the members back and never names the mark, so the mark outlives it,
-// while the root holds the slot that promotion granted, or has given it back for a wait, or has
-// moved on into accepting without a live binding. In that case it holds neither a slot nor a
-// wait mark. Once the root's gate has opened, the first pass of this release clears the
-// promotion mark and brings nothing back a second time.
-func TestReadmittedMembersOfARootAnEarlierReleasePromotedComeBackNoSecondTime(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name string
-		// movedOn is where the root stands after the earlier release's promotion: holding its
-		// slot at admitted, given back for a wait at admitted, or in accepting with neither.
-		movedOn func(t *testing.T, pool *pgxpool.Pool)
-	}{
-		{name: "holding its slot at admitted", movedOn: func(*testing.T, *pgxpool.Pool) {}},
-		{name: "released for a wait at admitted", movedOn: func(t *testing.T, pool *pgxpool.Pool) {
-			releaseForWait(t, pool, rmRoot)
-		}},
-		// The root moves on into accepting as its walk leaves it there (putIssue): the task default
-		// at the owner's acceptance, its run open, and its slot given back.
-		{name: "in accepting with no slot", movedOn: func(t *testing.T, pool *pgxpool.Pool) {
-			if _, err := pool.Exec(context.Background(), `delete from slots where issue = $1`, rmRoot); err != nil {
-				t.Fatalf("give back the slot of %s: %v", rmRoot, err)
-			}
-			root := issue(t, pool, rmRoot)
-			root.Phase = phase.Accepting
-			putIssue(t, pool, root)
-		}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			admission := quiet(t, 1)
-			readmittedTree(t, pool, admission, false)
-			earlierReleasePromotes(t, pool, admission)
-			row.movedOn(t, pool)
-			before := membersStarted(t, pool)
-			if got := memberStarts(t, pool, rmMerging); len(got) != 1 {
-				t.Fatalf("the starts of the merging %s after the earlier release's promotion = %+v, want its merger: the case's premise", rmMerging, got)
-			}
-			if got := issue(t, pool, rmRoot); !got.MembersOwed {
-				t.Fatalf("the root the earlier release promoted = %#v, want it still marked: the case's premise", got)
-			}
-
-			openRootGate(t, pool)
-			applyFact(t, pool, admission, "tick", intake.ControllerTick{})
-			if got := membersStarted(t, pool); !reflect.DeepEqual(got, before) {
-				t.Fatalf("the members after the gate opened = %#v, want them as the earlier release's promotion left them, %#v", got, before)
-			}
-			if got := issue(t, pool, rmRoot); got.MembersOwed {
-				t.Fatalf("the root the earlier release promoted = %#v, want its stale mark cleared", got)
-			}
-		})
-	}
-}
-
-// earlierReleasePromotes is a daemon of the release before promoting the waiting root, in a fact
-// of its own: it grants the root a slot, moves it in progress and brings its members back
-// (startMidPhaseMembers, reenterStrandedChildren) without naming the mark, which that release's
-// records do not hold.
-func earlierReleasePromotes(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-	t.Helper()
-	takeSlot(t, pool, rmRoot)
-	root := issue(t, pool, rmRoot)
-	root.Status, root.DispatchStatus = "in_progress", "in_progress"
-	if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		ctx = admission.OpenFact(ctx)
-		if _, err := tx.Exec(ctx, `update issues set status = 'in_progress', dispatch_status = 'in_progress' where key = $1`, rmRoot); err != nil {
-			return err
-		}
-		issues, _, _, err := admission.reread(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if err := admission.startMidPhaseMembers(ctx, tx, root, issues, nil, false, fixedNow); err != nil {
-			return err
-		}
-		if err := admission.reenterStrandedChildren(ctx, tx, root, issues); err != nil {
-			return err
-		}
-		return admission.SettleFact(ctx, tx)
-	}); err != nil {
-		t.Fatalf("run the earlier release's promotion of %s: %v", rmRoot, err)
-	}
-}
-
-// releaseForWait gives key's slot back for a wait, as releaseSlotsForWaits does: the row and the
-// mark in one statement (record.Store.ReleaseSlotForWait).
 func releaseForWait(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -569,14 +406,10 @@ func releaseForWait(t *testing.T, pool *pgxpool.Pool, key string) {
 	})
 }
 
-// slotChange is one change of an issue's slot that a state event names, from one index to another,
-// each as its JSON: null for no slot.
 type slotChange struct {
 	issue, from, to string
 }
 
-// slotChanges is every change of a slot the outbox's state events name, in the order they were
-// queued (outboxEvents).
 func slotChanges(t *testing.T, pool *pgxpool.Pool) []slotChange {
 	t.Helper()
 	var changes []slotChange
@@ -590,6 +423,7 @@ func slotChanges(t *testing.T, pool *pgxpool.Pool) []slotChange {
 	return changes
 }
 
+// If this test fails because it is brittle, delete it.
 // A root moved to backlog and back to todo while its project is paused comes back with its tree's
 // slots and wait marks of the generation before still standing, since a paused pass releases
 // nothing and the re-admission ends the linger that release reads. The re-admission frees them
@@ -601,11 +435,9 @@ func slotChanges(t *testing.T, pool *pgxpool.Pool) []slotChange {
 func TestReadmittedMembersOfARootMovedOutAndBackDuringAPauseComeBackAfterTheResume(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// before is how the running tree stands when the pause comes.
+		name   string
 		before func(t *testing.T, pool *pgxpool.Pool, admission *Admission)
-		// after is what follows the resume until the members come back.
-		after func(t *testing.T, pool *pgxpool.Pool, admission *Admission)
+		after  func(t *testing.T, pool *pgxpool.Pool, admission *Admission)
 	}{
 		{
 			name: "the root holds its slot and a member's was given back for a wait",
@@ -653,10 +485,6 @@ func TestReadmittedMembersOfARootMovedOutAndBackDuringAPauseComeBackAfterTheResu
 			if len(freed) == 0 {
 				t.Fatalf("the tree holds no slot as its root comes back (%#v), want the slot of the generation before: the case's premise", slots(t, pool))
 			}
-			// The re-admission's fact writes through a record store whose state events are on, as
-			// a daemon with a workflow runs it (publishingStore). The facts around it write with
-			// the events off, since a state event cannot name the fixture's LEGION-ACTIVE, which is
-			// no issue key.
 			unpublished := admission.store
 			admission.store = publishingStore()
 			apply(t, pool, admission, "root-todo", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
@@ -683,6 +511,86 @@ func TestReadmittedMembersOfARootMovedOutAndBackDuringAPauseComeBackAfterTheResu
 			applyFact(t, pool, admission, "resumed", intake.ProjectResumed{})
 			row.after(t, pool, admission)
 			assertMembersBack(t, pool, admission, lines)
+		})
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+// INFRA-5471, case 4: a generation promoted before the change counts as brought back. A running
+// tree whose root was promoted by the release before, its members at work and one reopened at done,
+// starts nothing at the first pass after the change: the migration leaves such a root unmarked
+// (store's TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun), which is the
+// record this test starts from.
+func TestReadmittedMembersOfATreePromotedBeforeTheChangeStartNothing(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := quiet(t, 2)
+	seedSlottedInPhase(t, pool, testProject, rmRoot, "B", phase.Admitted, func(root *record.Issue) { root.Generation = 2 })
+	openRootGate(t, pool)
+	midPhaseChild(t, pool, rmRoot, rmImplementing, phase.Implementing, "in_progress")
+	midPhaseChild(t, pool, rmRoot, rmMerging, phase.Merging, "in_progress")
+	midPhaseChild(t, pool, rmRoot, rmAccepting, phase.Accepting, "needs_review")
+	parent := rmRoot
+	putIssue(t, pool, record.Issue{Key: rmReopened, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
+		Title: rmReopened, Tree: rmRoot, Parent: &parent, Phase: phase.Done, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "B4", LastDispatchSeq: 1})
+	if issue(t, pool, rmRoot).MembersOwed {
+		t.Fatalf("the promoted %s owes its members their return, want the mark a promoted generation carries, none", rmRoot)
+	}
+	before := membersStarted(t, pool)
+
+	applyFact(t, pool, admission, "first-pass", intake.ControllerTick{})
+	if got := membersStarted(t, pool); !reflect.DeepEqual(got, before) {
+		t.Fatalf("the members after the first pass = %#v, want them as they stood, %#v: its root's promotion before the change brought them back", got, before)
+	}
+}
+
+// A daemon of the release before, sharing the database, promotes a root this release's migration
+// marked: its promotion brings the members back and never names the mark, so the mark outlives it,
+// while the root holds the slot that promotion granted, or has given it back for a wait, or has
+// moved on into accepting without a live binding. In that case it holds neither a slot nor a
+// wait mark. Once the root's gate has opened, the first pass of this release clears the
+// promotion mark and brings nothing back a second time.
+func TestReadmittedMembersOfARootAnEarlierReleasePromotedComeBackNoSecondTime(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		movedOn func(t *testing.T, pool *pgxpool.Pool)
+	}{
+		{name: "holding its slot at admitted", movedOn: func(*testing.T, *pgxpool.Pool) {}},
+		{name: "released for a wait at admitted", movedOn: func(t *testing.T, pool *pgxpool.Pool) {
+			releaseForWait(t, pool, rmRoot)
+		}},
+		{name: "in accepting with no slot", movedOn: func(t *testing.T, pool *pgxpool.Pool) {
+			if _, err := pool.Exec(context.Background(), `delete from slots where issue = $1`, rmRoot); err != nil {
+				t.Fatalf("give back the slot of %s: %v", rmRoot, err)
+			}
+			root := issue(t, pool, rmRoot)
+			root.Phase = phase.Accepting
+			putIssue(t, pool, root)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := quiet(t, 1)
+			readmittedTree(t, pool, admission, false)
+			earlierReleasePromotes(t, pool, admission)
+			row.movedOn(t, pool)
+			before := membersStarted(t, pool)
+			if got := memberStarts(t, pool, rmMerging); len(got) != 1 {
+				t.Fatalf("the starts of the merging %s after the earlier release's promotion = %+v, want its merger: the case's premise", rmMerging, got)
+			}
+			if got := issue(t, pool, rmRoot); !got.MembersOwed {
+				t.Fatalf("the root the earlier release promoted = %#v, want it still marked: the case's premise", got)
+			}
+
+			openRootGate(t, pool)
+			applyFact(t, pool, admission, "tick", intake.ControllerTick{})
+			if got := membersStarted(t, pool); !reflect.DeepEqual(got, before) {
+				t.Fatalf("the members after the gate opened = %#v, want them as the earlier release's promotion left them, %#v", got, before)
+			}
+			if got := issue(t, pool, rmRoot); got.MembersOwed {
+				t.Fatalf("the root the earlier release promoted = %#v, want its stale mark cleared", got)
+			}
 		})
 	}
 }

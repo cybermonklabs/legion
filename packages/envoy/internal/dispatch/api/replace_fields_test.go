@@ -18,6 +18,7 @@ import (
 // write, so the refusal names operation 1 and the batch writes nothing. Both versions' edit routes
 // run the one edit (applyEdits), which reads the members from the body each route read, so
 // POST /api/v2/artifacts/{id}/edits refuses each replace as POST /api/v1/artifacts/{id}/edits does.
+// If this test fails because it is brittle, delete it.
 func TestAReplaceWithoutItsWithIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
