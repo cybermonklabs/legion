@@ -1,15 +1,3 @@
-// packages/envoy/cmd/cipher/airlock_vars_test.go
-//
-// The run form's variables after the release: each name the release hands over goes in the
-// variables its name and its kind give it (releasedVariables), the command inherits no variable
-// the release fills or names, and a release the rule cannot carry out exits 2 before any file is
-// written or any command starts. Most rows run the built agent-secrets against the stand-in Cipher
-// of airlock_run_test.go, which answers with what real brokers answered (testdata/broker-answers),
-// and read the command's environment from `env`, one entry per line. The rows of the trust bundle
-// run in this process, since the system store they change is a variable of this process. Nothing
-// here holds a credential: a placeholder stands for one, and every capture is sanitized. A value
-// the command holds that the release did not set is the test process's own and is never printed
-// (shownChildValue).
 package main
 
 import (
@@ -223,9 +211,6 @@ func TestAnAWSPairFillsItsThreeVariablesWhateverItsKind(t *testing.T) {
 	)
 	stale := []string{"AWS_ACCESS_KEY_ID=" + staleKeyID, "AWS_SECRET_ACCESS_KEY=" + staleSecret, "AWS_SESSION_TOKEN=" + staleSession}
 	awsVariables := []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"}
-	// requireSlots fails t unless child holds each of the pair's two or three slot placeholders,
-	// each distinct, once in its own variable, and no stale value; a pair of two slots leaves
-	// AWS_SESSION_TOKEN to want, which is "" for none.
 	requireSlots := func(t *testing.T, child []string, entry AirlockName, session string) {
 		t.Helper()
 		id, secret := entry.Slots[slotAWSAccessKeyID], entry.Slots[slotAWSSecretAccessKey]
@@ -890,8 +875,6 @@ func proxyRelease(t *testing.T, name string, variables ...string) *cipherStandIn
 func TestAVariableTheRunWritesIsRefusedOnlyWhenItCollides(t *testing.T) {
 	// Not parallel: useSystemTrustFiles sets a package variable, and t.Chdir changes the working directory.
 
-	// The rows in this process. root is a parseable root the release carries, held by rootFile,
-	// which each of the eight trust file settings names.
 	root := proxyTestRoot(t, "test proxy root of the variables a run writes")
 	rootFile := writeLoginFile(t, "root.pem", root)
 	trustRelease := func(t *testing.T, s *cipherStandIn) *AirlockRelease {
@@ -949,8 +932,6 @@ func TestAVariableTheRunWritesIsRefusedOnlyWhenItCollides(t *testing.T) {
 		environ := []string{"XDG_RUNTIME_DIR=" + inherited}
 		s := proxyRelease(t, "UONE", "ANTHROPIC_ADMIN_TOKEN")
 		release := s.servedRelease(t).Airlock
-		// The capture is read by a path relative to the package, so the run moves to the directory
-		// the command starts in only after it.
 		t.Chdir(start)
 		released, err := releasedVariables(environ, []nameArg{{Name: "UONE", Variable: "XDG_RUNTIME_DIR", hasVariable: true}}, nil, release)
 		if err != nil {
@@ -1002,7 +983,6 @@ func TestAVariableTheRunWritesIsRefusedOnlyWhenItCollidesInARun(t *testing.T) {
 	binary := buildAgentSecrets(t)
 	keyDir := newKeyDir(t)
 
-	// The parent holds AGENT_SECRETS_URL unless a row says otherwise (runAgentSecrets).
 	t.Run("UONE=OTHER whose release names AGENT_SECRETS_URL, which the parent holds", func(t *testing.T) {
 		t.Parallel()
 		s := proxyRelease(t, "UONE", "AGENT_SECRETS_URL")
@@ -1044,9 +1024,6 @@ func TestAVariableTheRunWritesIsRefusedOnlyWhenItCollidesInARun(t *testing.T) {
 		requireRefusedAfterTheRelease(t, s, binary, keyDir, nil, runSetsLine("UONE", "HTTPS_PROXY"), "UONE=HTTPS_PROXY")
 	})
 
-	// git's configuration: an inherited GIT_CONFIG_COUNT of 1 with a whole pair at index 0,
-	// which the run keeps, a count git refuses, under which the run keeps every GIT_CONFIG_* as it
-	// is, and GIT_CONFIG_PARAMETERS, which the run never rewrites.
 	inherited := pairEntries("1", inheritedPairs(1))
 	t.Run("UONE=OTHER whose release names GIT_CONFIG_VALUE_0, an inherited pair's value", func(t *testing.T) {
 		t.Parallel()
@@ -1118,9 +1095,6 @@ func TestAVariableTheRunWritesIsRefusedOnlyWhenItCollidesInARun(t *testing.T) {
 		requireRefusedAfterTheRelease(t, s, binary, keyDir, []string{"GIT_CONFIG_PARAMETERS='core.unrelated'='kept'"}, gitKeepsLine("UONE", "GIT_CONFIG_PARAMETERS"), "UONE=GIT_CONFIG_PARAMETERS")
 	})
 
-	// The variable git's credential helper prints, which the run writes itself: no release may
-	// fill it or take it away, whatever the release holds, through a name, its VARIABLE or its
-	// entry's variables.
 	t.Run("UONE=OTHER whose release names CIPHER_GIT_PLACEHOLDER", func(t *testing.T) {
 		t.Parallel()
 		s := proxyRelease(t, "UONE", "CIPHER_GIT_PLACEHOLDER")

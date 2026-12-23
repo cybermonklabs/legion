@@ -13,12 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// stepHead is the commit every completion of these tests reports.
 const stepHead = "0123456789abcdef0123456789abcdef01234567"
 
-// stepReports applies role's completion of key at its generation 1 with summary, naming the
-// handoff record handoffRecord ("" for none), as the route hands it to the engine, and fails the
-// test on a refusal.
 func stepReports(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role, summary, handoffRecord string) {
 	t.Helper()
 	token := wakeTokenOf(t, key, role)
@@ -29,7 +25,6 @@ func stepReports(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, r
 	}
 }
 
-// stepPlace is the step at place n of a task.
 func stepPlace(n int) record.TaskPlace { return record.TaskPlace{Kind: record.PlaceStep, Position: n} }
 
 // A completion of a phase its role has left is recorded on the role's row, and moves nothing,
@@ -119,16 +114,12 @@ func TestACompletionOfALeftPhaseOfAnEntryRaisedSinceIsRefused(t *testing.T) {
 func TestACompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// back is whether the reviewer's move back enters testing again, rather than the
-		// implementer's completion after a move back to implementing.
-		back   bool
-		stale  bool
-		commit string
-		// refused is the refusal's code, "" for a completion that is taken.
+		name    string
+		back    bool
+		stale   bool
+		commit  string
 		refused string
-		// then is the phase the issue stands in after the completion.
-		then phase.Phase
+		then    phase.Phase
 	}{
 		{"the tester's pass of the entry the forward entry left, at a commit the pull request left", false, true, stepHead, "HANDOFF_STALE_ENTRY", phase.Testing},
 		{"the tester's pass of the entry the forward entry left, at the pull request's head", false, true, "head", "", phase.Reviewing},
@@ -146,7 +137,6 @@ func TestACompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(t *testing.T) 
 			assertWalksAt(t, pool, engine, root.Key, phase.Testing, stepPlace(2))
 			first := roleEntryOf(t, pool, engine, root.Key, claim.RoleTester).Entry.Entry
 
-			// While the tester's turn of entry `first` still runs, step 2 is entered again.
 			if tc.back {
 				move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
 				assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, stepPlace(3))
@@ -225,7 +215,7 @@ func TestTheWorkflowsStaleEntryRefusalQueuesTheTaskOfTheEntryThePhaseIsOn(t *tes
 	}
 }
 
-// The checker, a role of the deployment, runs as step, which ends with no handoff record: its
+// The checker, a role of the issue's plan, runs as step, which ends with no handoff record: its
 // completion of an entry raised after the route's read is refused HANDOFF_STALE_ENTRY whatever
 // commit it names, records nothing on the row, and leaves the fact unspent; the issue stays at
 // step 2. The control completes the entry that stands, starting merging with the retro beside it.
@@ -242,7 +232,7 @@ func TestADeploymentStepCompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			engine := deploymentEngine()
+			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Admitted)
 			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "checker")
 			if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'testing' where issue = $1 and task = 'a' and position = 2", root.Key); err != nil {
@@ -253,8 +243,6 @@ func TestADeploymentStepCompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(
 			assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
 			first := roleEntryOf(t, pool, engine, root.Key, "checker").Entry.Entry
 
-			// A move back the checker did not make, while its turn of entry `first` still runs;
-			// then the implementer's fix enters step 2 again.
 			move(t, pool, engine, root.Key, TriggerBackward, stepPlace(1), record.PhaseRow{})
 			assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(1))
 			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "rebased", "impl-2")

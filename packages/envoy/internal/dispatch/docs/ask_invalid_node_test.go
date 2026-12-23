@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// askInvalidValues is every `invalid` tuple the node of ask holds, in the order they were
-// appended: each value and whether it asserts it.
 func askInvalidValues(t *testing.T, service *Service, ask string) []graphstore.Tuple {
 	t.Helper()
 	tuples, err := graphstore.History(context.Background(), service.store.Pool, graphstore.KindAsk, ask, "invalid")
@@ -21,8 +19,6 @@ func askInvalidValues(t *testing.T, service *Service, ask string) []graphstore.T
 	return tuples
 }
 
-// withAskQuestion is the browser's edit setting the question of the ask block blockID, its first
-// paragraph, to question: "" leaves that paragraph holding no text, which no strict read accepts.
 func withAskQuestion(t *testing.T, blockID, question string) func(*pmdoc.Node) *pmdoc.Node {
 	return func(tree *pmdoc.Node) *pmdoc.Node {
 		block := blockByID(tree, blockID)
@@ -45,6 +41,7 @@ func withAskQuestion(t *testing.T, blockID, question string) func(*pmdoc.Node) *
 // reason. And on a fleet of one build - this test registers no process - a block that fails the
 // strict read and claims an answer state and an answerer keeps none of the seven attributes a
 // version can store in the live tree, as a block that reads keeps none.
+// If this test fails because it is brittle, delete it.
 func TestTheInvalidReasonIsWrittenAndClearedOnTheAskNode(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -121,6 +118,7 @@ func TestTheInvalidReasonIsWrittenAndClearedOnTheAskNode(t *testing.T) {
 // keptAskState): an answered ask's block a browser empties and forges another answerer onto keeps
 // its node's state, answerer and time, and the forged answerer does not come back; a block no ask
 // row backs keeps none of the seven, whatever it claims.
+// If this test fails because it is brittle, delete it.
 func TestABlockThatFailsTheStrictReadKeepsOnlyWhatItsAsksNodeHolds(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

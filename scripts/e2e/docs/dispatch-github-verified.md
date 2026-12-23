@@ -71,7 +71,7 @@ At the Dispatch commit it builds what CI's browser jobs run:
 
 - the contracts, `bun run build:dispatch` in `packages/contracts`
 
-- the dashboard, `DISPATCH_TEST_HOOKS=1 bun run build:web` in `packages/dispatch` (the test build, `build:web:test` spelled out, since the Dispatch commit may predate that script), the build CI makes as `//packages/dispatch:web_dist`, into the `web/dist` the harness serves
+- the dashboard, `DISPATCH_TEST_HOOKS=1 bun --bun run build:web` in `packages/dispatch` (the test build, `build:web:test` spelled out, since the Dispatch commit may predate that script, on Bun whatever that commit's script says), the build CI makes as `//packages/dispatch:web_dist`, into the `web/dist` the harness serves
 
 - the verified profile's binaries into `packages/envoy/out/dispatch-verified-github`, each with cgo off by a `CGO_ENABLED=0` line with `-ldflags='-s -w'`, as `//packages/envoy:dispatch_e2e_binaries` and `//packages/envoy:dispatch_e2e_verified_github_binaries` build them:
   `dispatch` with `go build -tags testhooks`, the test server, as `//packages/envoy/cmd/dispatch:dispatch_test_plain` is built; `dev-oidc-issuer` and `natsd` with `go build`, untagged as Bazel builds them; `dispatch-iap-e2e`, the test-only signed-IAP server, with `go test -c -tags testhooks ./cmd/dispatch`; and `fixturebuckets` where the commit holds `internal/testnats/cmd/fixturebuckets`.

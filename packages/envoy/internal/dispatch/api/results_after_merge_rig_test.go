@@ -24,47 +24,30 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// afterMergeProject is the project of every issue of an afterMergeRig, so its issues are ACME-1,
-// ACME-2 and on, in the order a test makes them.
 const afterMergeProject = "ACME"
 
-// afterMergeGitHub is the GitHub of an afterMergeRig. Its tables are the test's to fill, under mu,
-// before the read that asks; each read is counted.
 type afterMergeGitHub struct {
-	mu sync.Mutex
-	// carries is the commits each branch carries, by branch: compare/<branch>...<sha> answers
-	// behind for one of them and diverged for every other commit.
-	carries map[string][]string
-	// holds is the merge commits each commit's history holds, by commit: compare/<sha>...<merge>
-	// answers behind for one of them and diverged for every other commit. A compare base that is
-	// no branch of carries is a commit.
-	holds map[string][]string
-	// failing is the commits whose every compare read answers 502, a read of GitHub's that did not
-	// answer.
-	failing []string
-	// pulls is GET /repos/acme/widgets/pulls/{number}'s answer for each pull request it names, and
-	// pullStatus a status a pull request read answers in place of it; a number neither names
-	// answers 404.
+	mu         sync.Mutex
+	carries    map[string][]string
+	holds      map[string][]string
+	failing    []string
 	pulls      map[int]map[string]any
 	pullStatus map[int]int
-	// compares counts the compare reads by `base...head`, and pullReads the pull request reads by
-	// number.
-	compares  map[string]int
-	pullReads map[int]int
+	compares   map[string]int
+	pullReads  map[int]int
 }
 
-// carry says that branch carries each of commits.
 func (g *afterMergeGitHub) carry(branch string, commits ...string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.carries[branch] = append(g.carries[branch], commits...)
 }
 
-// hold says that the history of each of commits holds merge.
 func (g *afterMergeGitHub) hold(merge string, commits ...string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -73,15 +56,12 @@ func (g *afterMergeGitHub) hold(merge string, commits ...string) {
 	}
 }
 
-// fail makes every compare read naming commit answer 502.
 func (g *afterMergeGitHub) fail(commit string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.failing = append(g.failing, commit)
 }
 
-// setPull is the answer of the read of pull request number; status, where it is not 0, is the
-// status that read answers in place of it.
 func (g *afterMergeGitHub) setPull(number int, pull map[string]any, status int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -91,21 +71,18 @@ func (g *afterMergeGitHub) setPull(number int, pull map[string]any, status int) 
 	}
 }
 
-// comparesOf is how often GitHub was asked compare/<base>...<head>, so far.
 func (g *afterMergeGitHub) comparesOf(base, head string) int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.compares[base+"..."+head]
 }
 
-// pullReadsOf is how often GitHub was asked for pull request number, so far.
 func (g *afterMergeGitHub) pullReadsOf(number int) int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.pullReads[number]
 }
 
-// compare answers compare/<base>...<head> from the tables.
 func (g *afterMergeGitHub) compare(w http.ResponseWriter, r *http.Request) {
 	base, head, _ := strings.Cut(r.PathValue("basehead"), "...")
 	g.mu.Lock()
@@ -128,8 +105,6 @@ func (g *afterMergeGitHub) compare(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// pull answers GET /repos/acme/widgets/pulls/{number} from the table. The pull request's
-// updated_at is the time of the read, so a refresh of a row whose last event is older applies.
 func (g *afterMergeGitHub) pull(w http.ResponseWriter, r *http.Request) {
 	number, err := strconv.Atoi(r.PathValue("number"))
 	if err != nil {
@@ -163,10 +138,6 @@ func (g *afterMergeGitHub) pull(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(body)
 }
 
-// afterMergePull is pull request number of acme/widgets as GitHub answers it once it merged into
-// base at mergedAt as merge, from the branch headRef at its final head head, its title naming
-// issue, so a refresh of it attributes it to issue as before. An empty merge is a merged pull
-// request whose answer names no merge commit.
 func afterMergePull(issue string, number int, head, headRef, base, merge, mergedAt string) map[string]any {
 	var mergeCommit any
 	if merge != "" {
@@ -183,8 +154,6 @@ func afterMergePull(issue string, number int, head, headRef, base, merge, merged
 	}
 }
 
-// afterMergeRig is a Dispatch holding an App key whose GitHub is github: every repository is
-// installed and answers main as its default branch, and holds every commit asked about.
 type afterMergeRig struct {
 	handler  http.Handler
 	database *store.Store
@@ -194,11 +163,22 @@ type afterMergeRig struct {
 
 func newAfterMergeRig(t *testing.T) *afterMergeRig {
 	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate fixture key: %v", err)
+	return newAfterMergeRigWithSource(t, nil)
+}
+
+const afterMergeReadToken = "test-after-merge-installation"
+
+func newAfterMergeRigWithSource(t *testing.T, source githubapp.RepositoryTokenSource) *afterMergeRig {
+	t.Helper()
+	options := testServerOptions{resultsGitHubTokenSource: source}
+	if source == nil {
+		key, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			t.Fatalf("generate fixture key: %v", err)
+		}
+		pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+		options.app = &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText}
 	}
-	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
 	github := &afterMergeGitHub{
 		carries: map[string][]string{}, holds: map[string][]string{},
 		pulls: map[int]map[string]any{}, pullStatus: map[int]int{},
@@ -226,16 +206,23 @@ func newAfterMergeRig(t *testing.T) *afterMergeRig {
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `[]`)
 	})
-	upstream := githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
-	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
-		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
-		githubAPIBase: upstream,
-	})
+	upstream := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if source != nil && (r.Header.Get("Authorization") != "Bearer "+afterMergeReadToken ||
+			r.Method != http.MethodGet || strings.HasSuffix(r.URL.Path, "/installation")) {
+			t.Errorf("results-only GitHub fixture received an unexpected %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	}})
+	options.githubAPIBase = upstream
+	handler, database, deps, _ := newRegisteredTestServer(t, options)
+	if source != nil && deps.GitHub != nil {
+		t.Fatal("the results token source enabled the App client")
+	}
 	return &afterMergeRig{handler: handler, database: database, github: github}
 }
 
-// issue is a new issue of acme/widgets holding verification as its Verification document, and
-// its key: ACME-1 for the rig's first, ACME-2 for its second, and on.
 func (r *afterMergeRig) issue(t *testing.T, title, verification string) string {
 	t.Helper()
 	r.issues++
@@ -247,20 +234,16 @@ func (r *afterMergeRig) issue(t *testing.T, title, verification string) string {
 	return issueOfProject(t, r.handler, afterMergeProject, title, verification)
 }
 
-// record records role's verdict of check of issue at commit, and answers the stored result's id.
 func (r *afterMergeRig) record(t *testing.T, issue, check, role, verdict, commit string) string {
 	t.Helper()
 	return recordAfterMerge(t, r.handler, issue, check, role, verdict, commit)
 }
 
-// read is each check of one results read of issue, by its block id.
 func (r *afterMergeRig) read(t *testing.T, issue string) map[string]afterMergeCheck {
 	t.Helper()
 	return readAfterMerge(t, r.handler, issue)
 }
 
-// recordAfterMerge records role's verdict of check of issue at commit through handler, and answers
-// the stored result's id.
 func recordAfterMerge(t *testing.T, handler http.Handler, issue, check, role, verdict, commit string) string {
 	t.Helper()
 	fields := map[string]any{"role": role}
@@ -282,7 +265,6 @@ func recordAfterMerge(t *testing.T, handler http.Handler, issue, check, role, ve
 	return recorded.Result.ID
 }
 
-// afterMergeStands is a check's pass_stands, with the members these tests read.
 type afterMergeStands struct {
 	Answer  string   `json:"answer"`
 	Reason  string   `json:"reason"`
@@ -291,7 +273,6 @@ type afterMergeStands struct {
 	Commit  string   `json:"commit"`
 }
 
-// afterMergeBasis is one basis of a check, or the one a result's commit stands at.
 type afterMergeBasis struct {
 	Kind        string `json:"kind"`
 	Repo        string `json:"repo"`
@@ -299,7 +280,6 @@ type afterMergeBasis struct {
 	MergeCommit string `json:"merge_commit"`
 }
 
-// afterMergeResult is one result of a check, with where its commit stands.
 type afterMergeResult struct {
 	ID           string `json:"id"`
 	CommitStands *struct {
@@ -310,7 +290,6 @@ type afterMergeResult struct {
 	} `json:"commit_stands"`
 }
 
-// afterMergeCheck is one check of a results read, with the members these tests read.
 type afterMergeCheck struct {
 	ComparedWith    []afterMergeBasis  `json:"compared_with"`
 	ComparedNothing string             `json:"compared_nothing"`
@@ -318,7 +297,6 @@ type afterMergeCheck struct {
 	Results         []afterMergeResult `json:"results"`
 }
 
-// result is the result of the check with that id.
 func (c afterMergeCheck) result(t *testing.T, id string) afterMergeResult {
 	t.Helper()
 	for _, result := range c.Results {
@@ -333,7 +311,6 @@ func (c afterMergeCheck) result(t *testing.T, id string) afterMergeResult {
 	return afterMergeResult{}
 }
 
-// readAfterMerge is each check of one results read of issue through handler, by its block id.
 func readAfterMerge(t *testing.T, handler http.Handler, issue string) map[string]afterMergeCheck {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")

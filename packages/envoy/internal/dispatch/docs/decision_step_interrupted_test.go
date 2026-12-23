@@ -14,15 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// interruptedAsks is how many asks TestAnInterruptedAsksPassReportsWhatItCommittedAndNoUncountedRemaining
-// seeds naming no node: more than two of graphcensus's batches of 200, so the asks pass commits
-// its first batch, fails its second, and leaves a third.
 const interruptedAsks = 450
 
-// failSecondAskMark is a trigger of the test's own that fails the second statement that writes
-// asks rows once it is installed and lets every other one through. The asks pass marks each batch
-// in one statement, so its first batch commits and its second fails; a sequence moves whatever the
-// transaction that draws from it does, so the failure does not come back on a later pass.
 const failSecondAskMark = `
 	create sequence fail_second_ask_mark;
 	create function fail_second_ask_mark() returns trigger language plpgsql as $$
@@ -45,6 +38,7 @@ const failSecondAskMark = `
 // fewer than all, and names a remaining count only where it is the count of the rows still naming
 // none. The second boot answers nil, marks every ask, and its line names the rows it stated and a
 // remaining count of zero.
+// If this test fails because it is brittle, delete it.
 func TestAnInterruptedAsksPassReportsWhatItCommittedAndNoUncountedRemaining(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -97,7 +91,6 @@ func TestAnInterruptedAsksPassReportsWhatItCommittedAndNoUncountedRemaining(t *t
 	}
 }
 
-// countAskMarks counts the asks rows that name their node and those that name none.
 func countAskMarks(t *testing.T, database *store.Store) (marked, owed int64) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -108,8 +101,6 @@ func countAskMarks(t *testing.T, database *store.Store) (marked, owed int64) {
 	return marked, owed
 }
 
-// asksPassLine is the attributes of the one line records holds for the asks pass, the line whose
-// kind is "asks" (graphcensus's backfillAsks), keyed by name.
 func asksPassLine(t *testing.T, records *logtest.Recorder) map[string]slog.Value {
 	t.Helper()
 	var lines []map[string]slog.Value

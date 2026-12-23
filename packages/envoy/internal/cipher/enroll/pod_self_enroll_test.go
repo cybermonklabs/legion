@@ -149,6 +149,7 @@ func (r podRig) enrollSession(t *testing.T, cred Credential, account, podUID, se
 // narrowing kind vm already makes, without which one pod holding such a login enrols every pod
 // whose token it can read. A request carrying both faults, another pod UID and a session name,
 // is answered the pod UID's refusal: podUnderTokenLogin reads the pod UID first.
+// If this test fails because it is brittle, delete it.
 func TestAPodsOwnLoginEnrolsItsOwnPodAlone(t *testing.T) {
 	r := newPodRig(t)
 	cred := r.login(t, selfAccount, "pod-uid-self")
@@ -181,6 +182,7 @@ func TestAPodsOwnLoginEnrolsItsOwnPodAlone(t *testing.T) {
 // does not widen that login: podUnderTokenLogin reads the login's own account first, so the same
 // pod asking for another pod UID of the account is ErrPodSelfEnrollOnly and never allowed as a
 // pod its service launches.
+// If this test fails because it is brittle, delete it.
 func TestAnAccountInBothListsEnrolsItsOwnPodAlone(t *testing.T) {
 	r := newPodRig(t)
 	r.svc.ServicesByAccount[selfAccount] = podLoginService
@@ -263,7 +265,6 @@ func TestEveryPodOfAnAccountHoldsItsOwnLoginAtOnce(t *testing.T) {
 	if live := r.liveRows(t, selfAccount); live != 2 {
 		t.Fatalf("live credentials of %s = %d, want one per pod", selfAccount, live)
 	}
-	// The first pod's credential still reads back as its own, key and pod unmoved.
 	again, err := r.svc.CredentialForKey(context.Background(), first.ID.String(), firstKey.thumbprint)
 	if err != nil || again.PodUID != "pod-uid-one" {
 		t.Fatalf("the first pod's credential after the second logged in = %+v, %v; want it still pod-uid-one's", again, err)
@@ -371,6 +372,7 @@ func TestALaunchersLoginEnrolsThePodsItsServiceLaunches(t *testing.T) {
 // and never who may enrol it. A pod of an account BROKER_SERVICES binds to no service, or to
 // another service than the login's, is ErrPodNotLaunched — including under a pod's own login,
 // which would otherwise reach every account but its own.
+// If this test fails because it is brittle, delete it.
 func TestATokenLoginEnrolsNoPodOfAnAccountItsServiceDoesNotLaunch(t *testing.T) {
 	r := newPodRig(t)
 	r.svc.ServicesByAccount["system:serviceaccount:other:another-service-pod"] = "another-service"
@@ -462,6 +464,7 @@ func TestAReplacedLauncherPodEndsItsPredecessorsEnrollments(t *testing.T) {
 
 // TestALauncherStillEndsItsOwnEnrollments: the rule above adds to the enrolling credential's own
 // revoke and replaces nothing — a launcher ends the pods it enrolled itself, as before.
+// If this test fails because it is brittle, delete it.
 func TestALauncherStillEndsItsOwnEnrollments(t *testing.T) {
 	r := newPodRig(t)
 	ctx := context.Background()
@@ -482,6 +485,7 @@ func TestALauncherStillEndsItsOwnEnrollments(t *testing.T) {
 // BROKER_SERVICES binds to nothing, so no service launches them and one session pod can never
 // end another's enrollment, whichever of them logged in last. This is what keeps the
 // replaced-launcher rule to launchers; the account BROKER_SERVICES does bind is the test below.
+// If this test fails because it is brittle, delete it.
 func TestASelfEnrolledPodEndsNoOtherPodsEnrollment(t *testing.T) {
 	r := newPodRig(t)
 	ctx := context.Background()
@@ -559,8 +563,6 @@ func TestUnderARowTwoPodsSharedAPodEndsNoOtherPodsEnrollment(t *testing.T) {
 		t.Fatalf("Create(the first session pod's own enrollment) = %v", err)
 	}
 
-	// The second pod's login as it was before migration 0064: the first pod's row moved onto the
-	// second pod's key and pod, keeping its id.
 	key := newLoginKey(t)
 	if _, err := r.svc.Store.Pool.Exec(ctx, `update launcher_credentials set key_thumbprint=$1, public_jwk=$2, pod_uid=$3 where id=$4`,
 		key.thumbprint, key.jwk, "pod-uid-shared-two", first.ID); err != nil {

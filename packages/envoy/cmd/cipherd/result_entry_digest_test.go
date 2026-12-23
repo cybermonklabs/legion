@@ -1,8 +1,3 @@
-// result_entry_digest_test.go drives REAL compiled brokers on one database with a result grant
-// made under another results entry than theirs: a grant records the digest of the profile
-// DISPATCH_RESULTS_TOKEN and the private destination it was made under (result_grants.entry_digest),
-// and a broker whose own differs serves it nothing (requests.MintedKind.EntryDigest). The
-// helpers are result_write_test.go's, result_entry_start_test.go's and main_test.go's.
 package main
 
 import (
@@ -143,8 +138,6 @@ func TestABrokerOfAnotherResultsEntryServesNoGrant(t *testing.T) {
 		})
 		return service
 	}
-	// Each stand-in on a loopback address of its own: BROKER_AIRLOCK_TEST_RESOLVE refuses one
-	// address given two ports, and Dispatch's stand-in has 127.0.0.1.
 	evil := standIn("127.0.0.2:0", otherResultsHost)
 	elsewhere := standIn("127.0.0.3:0", "127.0.0.3")
 	a := e.start(t)
@@ -197,7 +190,6 @@ func TestABrokerOfAnotherResultsEntryServesNoGrant(t *testing.T) {
 		})
 	}
 
-	// Control: D, of A's own profile and destination, serves A's grant, and its token is counted.
 	later := *e
 	later.env = append(withoutSettings(e.env, "BROKER_PROFILES_FILE"), "BROKER_PROFILES_FILE="+profilesFile(t, atGeneration(t, resultsProfiles, 3)))
 	d := later.start(t)

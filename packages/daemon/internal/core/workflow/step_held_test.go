@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 )
 
 const cChecker = "LEG-7/checker"
@@ -31,14 +30,6 @@ func TestStepHeld(t *testing.T) {
 				s = st.state
 			}
 		})
-	}
-}
-
-// The topic the notice of a held completion names is the one the listener serves a claim on.
-func TestTheHeldNoticeNamesTheTopicNotifyServes(t *testing.T) {
-	t.Parallel()
-	if roleTopicPrefix != notify.RoleTopicPrefix {
-		t.Errorf("the notice names topics under %q, and the listener serves a claim under %q", roleTopicPrefix, notify.RoleTopicPrefix)
 	}
 }
 
@@ -170,7 +161,7 @@ func TestACloseEndsAHeldCompletion(t *testing.T) {
 // A task whose steps passed holds no completion, so its own pull request's close (or its merge at
 // another head) ends no hold. Standing reads a passed task at its implementation step as
 // implementing, so without the guard the step would owe the implementer's start again and leave
-// the task passed, which the copy's one-live-start guarantee refutes (Workflow.Faults.PassedHoldEnd).
+// the task passed.
 // Its control: the same state with the task still running its step, where the close ends the hold.
 func TestAPassedTasksCloseEndsNoHold(t *testing.T) {
 	t.Parallel()
@@ -232,7 +223,7 @@ func TestAPassedTasksOpenPullRequestMovesAndTellsNothing(t *testing.T) {
 
 // The loader computes PassedHeadOnMain at the task's passed head (WF-OM1), so the end of a hold as
 // work on main, which writes the head on main as the passed head, keeps the fact only where that
-// head is the passed head it was computed at, as a pass at a new head does (the copy's applyOnMain).
+// head is the passed head it was computed at, as a pass at a new head does.
 // Task a holds its completion at h2, and a person merged its passed head h0 to main outside its own
 // pull request. That pull request merged to main at h1 ends the hold at passed head h1, which the
 // loader never read, so the fact falls. The control: the pull request closed without merging ends

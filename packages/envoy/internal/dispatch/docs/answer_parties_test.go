@@ -15,13 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// namedPartiesText is an answer's text that names an agent and a role, as the dashboard writes
-// their mentions.
 const namedPartiesText = "REST first. [@Planner](dispatch://agent/session-planner) and [@Reviewer](dispatch://role/reviewer) take it."
 
-// answeredEvent is one ask.answered event of an ask as the event log holds it: whether it is a
-// restore, the answer's text, and the parties it records (model.AskAnsweredEventPayload's
-// named_targets), present false where the payload carries no such field.
 type answeredEvent struct {
 	restored bool
 	text     string
@@ -29,7 +24,6 @@ type answeredEvent struct {
 	present  bool
 }
 
-// answeredEvents is every ask.answered event of askID, oldest first.
 func answeredEvents(t *testing.T, database *store.Store, askID string) []answeredEvent {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `

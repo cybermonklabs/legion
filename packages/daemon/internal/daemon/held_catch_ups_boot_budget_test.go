@@ -97,13 +97,14 @@ func TestABootWhoseOrphanSweepSpendsItsBudgetStillRestoresItsHeldCatchUps(t *tes
 	o := fakeRuntime(rt, &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.holdOutbox = func(row record.OutboxRow) bool { return row.Kind == record.OutboxKindNotice }
+	o.bootTimeout = 6 * time.Second
 	startDaemonLogging(t, cfg, o, quietLogger())
 
 	select {
 	case ended := <-rt.ended:
 		// The call is given its whole bound, less the moment between the bound's start and the
 		// call, and never more, and its context cut it no earlier than the deadline it was given.
-		bound := bootOrphanReconcileBound()
+		bound := o.bootTimeout
 		given := ended.deadline.Sub(ended.began)
 		if !errors.Is(ended.err, context.DeadlineExceeded) || given > bound || given < bound-3*time.Second ||
 			ended.returned.Before(ended.deadline) {

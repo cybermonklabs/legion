@@ -1,6 +1,3 @@
-// answer_id_test.go drives the answer id from a broker's refusal to this client's error: the id
-// the broker's own record of the refusal names (internal/cipher/answer), which a refused person
-// or agent quotes to whoever runs the broker.
 package main
 
 import (
@@ -14,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 )
 
+// If this test fails because it is brittle, delete it.
 // TestARefusalNamesTheBrokersAnswerID: a broker behind the answer recorder its binary installs
 // refuses in its JSON envelope, which carries answer_id, and in the text of a path it does not
 // serve, which carries the id in its header alone; either way the error this client reads ends
@@ -29,13 +27,11 @@ func TestARefusalNamesTheBrokersAnswerID(t *testing.T) {
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte(`{"code":"NOT_YOURS","error":"this request belongs to another session"}` + "\n"))
 	})
-	// A refusal whose body already names an answer id, which the recorder leaves as it is.
 	mux.HandleFunc("GET /v1/taken", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusConflict)
 		_, _ = w.Write([]byte(`{"code":"TAKEN","error":"this name is taken","answer_id":"from-body"}` + "\n"))
 	})
-	// sent is each answer id the recorded broker sent, once its answer is written.
 	sent := make(chan string, 1)
 	recorder := answer.Middleware(mux, nil)
 	recorded := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

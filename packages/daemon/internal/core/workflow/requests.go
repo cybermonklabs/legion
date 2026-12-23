@@ -14,8 +14,7 @@ import (
 // step returns its own task alone. A retry (retry) is the one restart of a step's worker: it re-sends
 // the entry the step stands on, or keeps the start held for a busy agent, fresh where it asks for a
 // fresh session. A lost worker (workerLost) owes the entry of its claim's step again, with its open,
-// so the issue's architect is told while no session works it. The Lean copy's Step.lean holds the
-// same rules, its S6Guarantees.lean their guarantees.
+// so the issue's architect is told while no session works it.
 
 // taskAtIndex is the task at index i of tasks, the zero task where tasks holds none there.
 func taskAtIndex(tasks []Task, i int) Task {
@@ -25,7 +24,7 @@ func taskAtIndex(tasks []Task, i int) Task {
 	return tasks[i]
 }
 
-// planless says whether the issue holds no plan rows: its one task has no id (the copy's noPlan).
+// planless says whether the issue holds no plan rows: its one task has no ID.
 func planless(s State) bool {
 	return len(s.Tasks) == 1 && s.Tasks[0].ID == ""
 }
@@ -476,6 +475,7 @@ func restartOut(s State, at core.Time, r restart) (State, []Effect) {
 	case restartAwaitChildren:
 		t := taskAtIndex(s.Tasks, r.ti)
 		step := t.Line[t.At-1]
+		st.forgetRunningAgent(t.ID)
 		st.awaitChildren(r.ti, t, false, Handoff{}, r.reason, Notice{Phase: step.Phase, Role: step.Role, Why: r.reason})
 	}
 	return st.s, st.effects

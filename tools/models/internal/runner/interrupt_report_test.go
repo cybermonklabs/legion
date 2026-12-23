@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/selection"
 )
 
-// An interrupt that stops the TLC run of a hold invariant leaves that property
-// undecided: the report must not end it with pass on the simulation alone,
-// since a run that ends with no result is never a pass.
 func TestInterruptedTLCRunEndsNoPropertyWithPass(t *testing.T) {
 	s, m := searchFixture(t)
 	t.Setenv("MODELS_JAVA", "1")

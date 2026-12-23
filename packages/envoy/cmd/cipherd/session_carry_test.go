@@ -1,41 +1,3 @@
-// session_carry_test.go drives the REAL compiled broker on a real Postgres and measures one
-// thing: a session's grant, and its pending request, follow the session to a new box
-// (dispatch://INFRA-1167). A session is a name — the session_id its launcher states at
-// POST /v1/enrollments — and a box is whatever holds the launcher credential that enrols it. The
-// box is replaced far more often than the session it runs: a helper restarts, a machine is
-// rebuilt, a person signs in on a second machine. Today each of those enrols the session again
-// under a new enrollment row, and the grant a person approved stays with the row the first box
-// made: the moved session is refused its own grant (requests.Machine.Values, "this request or
-// grant belongs to another session"), and ending the old box's enrollment revokes that grant and
-// cancels whatever it still had pending (enroll.endEnrollment), so the session asks a person
-// again for a secret that person has already approved.
-//
-// Nothing here is a unit test. The binary is the one cmd/cipherd builds, the schema is a fresh one
-// on the test server, every request crosses a socket, each approval is a person signing in to the
-// broker's own page and pressing Approve, and the row counts are read with a database handle of
-// the test's own.
-//
-// Three shapes of "a new box", each on a session name of its own, because they differ in what the
-// broker can tell them apart by, and the carry has to hold for all three:
-//
-//   - The same machine credential with a new runtime id: a machine's own session restarting on the
-//     same box. The identity key is a file on that box's disk, so the exchange moves the one
-//     credential the machine already holds rather than minting another (google.MachineSubject),
-//     and only the runtime id is new.
-//   - A new machine credential of the same Google account: the box is replaced. A second identity
-//     token of the same fleet account, presented under a key of its own, mints a second launcher
-//     credential, because the key is part of the subject a credential is keyed by.
-//   - A person's second sign-in: the person signs in on a second box, under a second box key, and
-//     holds a credential per box (google.PersonSubject) with one login behind both.
-//
-// What every carry arm asserts is the same: the session, proving the enrollment the new box made,
-// reads the same value from the same grant id, and the broker holds exactly one requests row and
-// one grants row for the session name — the grant moved rather than a second one being asked for.
-// Two arms beside them take the orderings the incident takes: the old box's session ending before
-// the new one enrols, where the grant must still be live for the new enrollment to take, and a
-// request left pending across the move, where the approval has to land on the session as it
-// stands then. The last arm is the rule none of this may weaken: another session name, on either
-// box, is refused that grant.
 package main
 
 import (
@@ -85,19 +47,11 @@ const (
 func TestASessionsGrantFollowsItToANewBox(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
-	// Three issuers this test controls: the cluster's, GitHub's, and the one standing in for
-	// Google, which the machine grant and the person sign-in both trade tokens of. The cluster's
-	// issuer serves the approval page's provider too, as the approval page's own fixture has one
-	// issuer serve both (approval_page_test.go), which is what lets a person sign in and press
-	// Approve against this broker.
 	cluster, github, google := oidctest.New(t), oidctest.New(t), oidctest.New(t)
 	github.PublishKey(t, "github-key")
 	googleKey := google.PublishKey(t, "google-key")
 	ciphertest.SignIn(cluster, cluster.PublishKey(t, "signin-key"))
 
-	// productionEnv already names the broker's own sign-in client, its secret file and the
-	// Workspace domain every approver here belongs to, so the issuer is the one setting this
-	// broker needs beyond the exchange's own.
 	broker := startBroker(t, brokerOptions{Env: append(
 		googleExchangeEnv(t, databaseURL, cluster, github, google, longAccessSeconds),
 		"BROKER_SIGNIN_ISSUER="+cluster.URL())})
@@ -106,8 +60,6 @@ func TestASessionsGrantFollowsItToANewBox(t *testing.T) {
 	ctx := testwait.Context(t)
 	db := connectToBroker(t, databaseURL)
 
-	// Each subtest reads and writes through a rig of its own, holding that subtest's t: a
-	// failure a helper reports belongs to the arm that drove it.
 	newRig := func(t *testing.T) carryRig {
 		return carryRig{t: t, ctx: ctx, addr: broker.Addr, base: "http://" + broker.Addr, db: db,
 			google: google, googleKey: googleKey, signIn: cluster}
@@ -129,10 +81,6 @@ func TestASessionsGrantFollowsItToANewBox(t *testing.T) {
 			name: "the same machine credential with a new runtime id", session: carryRestartSession,
 			secret: personSecret, value: personSecretValue, approver: fleetPerson,
 			boxes: func(rig carryRig) (box, box) {
-				// One box, one identity key, two trades: the helper trades again when its process
-				// restarts, reading the same identity key back from the same disk
-				// (helper.LoadOrMakeIdentityKey), so the exchange moves the credential the machine
-				// already holds under the same id.
 				key := proofKey(rig.t)
 				first := rig.machineCredential(key, carryRestartSession)
 				again := rig.machineCredential(key, carryRestartSession)
@@ -146,9 +94,6 @@ func TestASessionsGrantFollowsItToANewBox(t *testing.T) {
 			name: "a new machine credential of the same Google account", session: carryRebuildSession,
 			secret: personSecret, value: personSecretValue, approver: fleetPerson,
 			boxes: func(rig carryRig) (box, box) {
-				// The box is replaced: the same fleet account, a key of the new box's own, and so
-				// a launcher credential of its own, since the key is part of the subject a
-				// credential is keyed by (google.MachineSubject).
 				firstKey, secondKey := proofKey(rig.t), proofKey(rig.t)
 				first := rig.machineCredential(firstKey, carryRebuildSession)
 				second := rig.machineCredential(secondKey, carryRebuildSession)
@@ -162,8 +107,6 @@ func TestASessionsGrantFollowsItToANewBox(t *testing.T) {
 			name: "a person's second sign-in", session: carrySignInSession,
 			secret: otherPersonSecret, value: otherPersonSecretValue, approver: person,
 			boxes: func(rig carryRig) (box, box) {
-				// One person, two boxes: `agent-secrets login` makes a box key per box, and the
-				// sign-in on each holds a credential of its own, with the one login behind both.
 				firstKey, secondKey := proofKey(rig.t), proofKey(rig.t)
 				first := rig.signInCredential(firstKey, carrySignInSession)
 				second := rig.signInCredential(secondKey, carrySignInSession)
@@ -196,8 +139,6 @@ func TestASessionsGrantFollowsItToANewBox(t *testing.T) {
 					grant, held.GrantEnrollment, moved.enrollmentID)
 			}
 
-			// The old box stops last: its helper ends the session it enrolled once the new box is
-			// up. That end must take nothing the session still holds.
 			rig.endSession(first.key, first.credential, old)
 			rig.requireValue(moved, grant, shape.secret, shape.value,
 				"ending the enrollment the session moved off takes nothing from the session: that enrollment holds no grant any more")
@@ -205,10 +146,6 @@ func TestASessionsGrantFollowsItToANewBox(t *testing.T) {
 	}
 
 	t.Run("the old box's session ends before the new box enrols", func(t *testing.T) {
-		// The ordering the incident takes: the box is gone before its session comes up again
-		// elsewhere, so what the new enrollment adopts is whatever the ended one left. Today the
-		// end revokes the grant, which is why the arm reads the grant's own row before it enrols
-		// anything: a revoked grant is nothing for a new enrollment to take.
 		rig := newRig(t)
 		firstKey, secondKey := proofKey(t), proofKey(t)
 		firstCredential := rig.machineCredential(firstKey, carryDormantSession)
@@ -232,9 +169,6 @@ func TestASessionsGrantFollowsItToANewBox(t *testing.T) {
 	})
 
 	t.Run("a request left pending across the move is granted to the moved session", func(t *testing.T) {
-		// The pending half. The person is asked while the session runs on the first box and
-		// answers after it has moved, which is minutes later and a box later: the approval has to
-		// land on the session as it stands then, not on the row that asked.
 		rig := newRig(t)
 		firstKey, secondKey := proofKey(t), proofKey(t)
 		firstCredential := rig.machineCredential(firstKey, carryPendingSession)
@@ -273,9 +207,6 @@ func TestASessionsGrantFollowsItToANewBox(t *testing.T) {
 	})
 
 	t.Run("another session name is refused the grant on either box", func(t *testing.T) {
-		// The rule the carry must not weaken, and the one arm here that holds at this head too:
-		// what follows a session is that session's name under one principal, so a second session
-		// of the very same fleet, on the very same box or on the new one, reaches none of it.
 		rig := newRig(t)
 		firstKey, secondKey := proofKey(t), proofKey(t)
 		firstCredential := rig.machineCredential(firstKey, carryStrangerOwner)
@@ -322,8 +253,6 @@ const enrollmentTookName = "broker: an enrollment took a session name from the a
 // It skips when BROKER_TEST_DATABASE_URL is unset, as every Postgres-backed broker test does.
 func TestAPairedAccountsPodEnrolsUnderItsPairsNameAndReadsItsGrant(t *testing.T) {
 	t.Parallel()
-	// One issuer stands in for the cluster's ServiceAccount token issuer and for the approval
-	// page's provider, as approval_page_test.go's fixture has one serve both.
 	issuer := oidctest.New(t)
 	podKey := issuer.PublishKey(t, "pod-key")
 	ciphertest.SignIn(issuer, issuer.PublishKey(t, "signin-key"))
@@ -333,14 +262,11 @@ func TestAPairedAccountsPodEnrolsUnderItsPairsNameAndReadsItsGrant(t *testing.T)
 		loginAccount     = "system:serviceaccount:example-system:example-service-login"
 		oldPod, movedPod = "pod-uid-old", "pod-uid-moved"
 	)
-	// The one secret the role's pod asks for: fleetPerson's own, so it waits for her approval.
 	stored := writeTempFile(t, "memory-secrets.json",
 		[]byte(`{"secrets": [`+fakeSecret("example/agent-secrets/person-secret", fleetPerson, personSecretValue)+`]}`))
 	binary := buildBroker(t)
 	oldPrincipal, movedPrincipal := kubernetes.Principal(podAccount), kubernetes.Principal(pairedPodAccount)
 
-	// moving is one arm's broker and the state its move starts from: the service's launcher
-	// credential, the old account's pod enrolled under pairedSession, and the grant it holds.
 	type moving struct {
 		broker   *brokerProcess
 		rig      carryRig
@@ -349,9 +275,6 @@ func TestAPairedAccountsPodEnrolsUnderItsPairsNameAndReadsItsGrant(t *testing.T)
 		old      pod
 		grant    string
 	}
-	// start starts a broker with env on a database of its own and drives it to that state: the
-	// service logs in once, its credential enrols the old account's pod under the name, and that
-	// pod asks for fleetPerson's secret, which she approves on the broker's own page.
 	start := func(t *testing.T, env ...string) moving {
 		t.Helper()
 		databaseURL := storetest.URL(t)
