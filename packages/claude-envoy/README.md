@@ -141,7 +141,8 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   (`$.session.append`), or, while the session is idle, a prompt the engine took
   (`$.prompt.submit`). Envoy sends a frame the mod reported no write for again, and the mod
   writes each Envoy event once, by its event id (`writeOnce` in `hooks/mod-writer.ts`), so the
-  repeat is answered from the first write's record.
+  repeat, which carries the same event id, is answered from the first write's record where that
+  record saved.
   A frame not taken yet when Claude Code stops, or published while the session was not running
   or disconnected, comes again and is delivered once, for up to 72 hours. A
   `notifications.team.<name>` topic is stored and delivered like any other followed topic. The
