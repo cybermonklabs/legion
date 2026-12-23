@@ -947,3 +947,29 @@ func TestRequestsOnASessionThisConnectionNeverLoaded(t *testing.T) {
 		t.Fatalf("the close requests read %+v and %+v; want their reasons and assigned delivery ids", first, second)
 	}
 }
+
+// A result whose output the log keeps only in part says so to the client: its content carries the
+// executor's line about what was left out, and its rawOutput counts the bytes the log does not
+// hold.
+func TestAToolResultTellsTheClientWhatTheLogLeftOut(t *testing.T) {
+	t.Parallel()
+	const line = "[96 bytes of output left out here; the output was 128 bytes, and the log keeps only the first 64 of them]"
+	ev, err := event.New(event.KindToolResult, event.AuthorExecutor, event.ToolResult{
+		CallID: "c1", Status: event.StatusOK, Result: event.TextResult("head\n"+line+"\ntail", false),
+		OutputRef: &event.OutputRef{From: 0, To: 1, Omitted: 64},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	update, ok := callUpdate(ev)
+	if !ok {
+		t.Fatal("a tool_result gave no update")
+	}
+	got, err := json.Marshal(update)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), `"omittedBytes":64`) || !strings.Contains(string(got), line) {
+		t.Fatalf("the update is %s; want rawOutput.omittedBytes 64 and the text's line %q", got, line)
+	}
+}

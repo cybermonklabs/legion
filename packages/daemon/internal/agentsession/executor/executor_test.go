@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -465,10 +466,11 @@ func text(res event.ToolResult) string {
 	return res.Result.Content[0].Text
 }
 
-// A tool that prints 64 MiB at once reaches the log as its exact bytes, in 1,024 chunks of
-// 64 KiB, while the model's text is its first and last 16 KiB, and the executor holds a few
-// chunks at a time, not the output.
-func TestA64MiBBurstReachesTheLogExactlyInBoundedMemory(t *testing.T) {
+// A tool that prints 64 MiB at once reaches the log as its first StoredOutput bytes exactly, in
+// chunks of 64 KiB, while the model's text is its first and last 16 KiB around a line that says
+// what the log left out, the result counts the bytes the log does not hold, and the executor holds
+// a few chunks at a time, not the output.
+func TestA64MiBBurstKeepsTheCappedOutputInBoundedMemory(t *testing.T) {
 	// Not parallel: it reads the process's heap, which other tests' allocations would move.
 	r := newRig(t)
 	const lines = 64 << 20 / 16
@@ -502,8 +504,8 @@ func TestA64MiBBurstReachesTheLogExactlyInBoundedMemory(t *testing.T) {
 	<-sampled
 
 	chunks := r.log.chunks(t, r.sid, "burst")
-	if len(chunks) != 1024 {
-		t.Fatalf("the log holds %d chunks, want 1024", len(chunks))
+	if len(chunks) != storedChunks {
+		t.Fatalf("the log holds %d chunks of the 64 MiB output, want %d (its first %d MiB)", len(chunks), storedChunks, StoredOutput>>20)
 	}
 	var want bytes.Buffer
 	for k, c := range chunks {
@@ -515,18 +517,22 @@ func TestA64MiBBurstReachesTheLogExactlyInBoundedMemory(t *testing.T) {
 			t.Fatalf("chunk %d holds %d bytes that are not lines %d to %d", k, c.size, k*ChunkSize/16, (k+1)*ChunkSize/16-1)
 		}
 	}
-	if res.Status != event.StatusOK || res.ExitCode == nil || *res.ExitCode != 0 || res.OutputRef == nil || *res.OutputRef != (event.OutputRef{From: 0, To: 1024}) {
-		t.Fatalf("result %+v, want ok, exit 0, output chunks 0 to 1024", res)
+	const omitted = 64<<20 - StoredOutput
+	if res.Status != event.StatusOK || res.ExitCode == nil || *res.ExitCode != 0 || res.OutputRef == nil ||
+		*res.OutputRef != (event.OutputRef{From: 0, To: storedChunks, Omitted: omitted}) {
+		t.Fatalf("result %+v, output %+v; want ok, exit 0, output chunks 0 to %d and %d bytes omitted", res, res.OutputRef, storedChunks, omitted)
 	}
 	got := text(res)
+	note := fmt.Sprintf("[%d bytes of output left out here; the output was %d bytes, and the log keeps only the first %d of them, in output chunks 0 to %d, and the last %d shown below]",
+		64<<20-2*HeadTail, 64<<20, StoredOutput, storedChunks-1, HeadTail)
 	if !utf8.ValidString(got) || !strings.HasPrefix(got, "000000000000000\n") || !strings.HasSuffix(got, "000000004194303\n") ||
-		!strings.Contains(got, fmt.Sprintf("[%d bytes of output left out here", 64<<20-2*HeadTail)) || len(got) > 2*HeadTail+200 {
-		t.Fatalf("the model's text is %d bytes, %q … %q; want the first and last %d bytes around the line that counts the rest", len(got), got[:min(len(got), 40)], got[max(0, len(got)-40):], HeadTail)
+		!strings.Contains(got, note) || len(got) > 2*HeadTail+300 {
+		t.Fatalf("the model's text is %d bytes, %q … %q; want the first and last %d bytes around %q", len(got), got[:min(len(got), 40)], got[max(0, len(got)-40):], HeadTail, note)
 	}
 	if grew := int64(peak.Load()) - int64(base); grew > 16<<20 {
-		t.Fatalf("the heap grew by %d MiB while the 64 MiB went to the log, want under 16 MiB", grew>>20)
+		t.Fatalf("the heap grew by %d MiB while the executor followed 64 MiB of output, want under 16 MiB", grew>>20)
 	}
-	t.Logf("heap: %d MiB before, %d MiB at most while 64 MiB went to the log", base>>20, peak.Load()>>20)
+	t.Logf("heap: %d MiB before, %d MiB at most while the executor followed 64 MiB of output", base>>20, peak.Load()>>20)
 }
 
 func heapInUse() uint64 {
@@ -548,6 +554,22 @@ func TestNULAndInvalidBytesReachTheChunksExactlyAndTheTextAsReplacements(t *test
 	}
 	if got := text(res); got != "a\uFFFDb\uFFFDc\n" || res.Status != event.StatusOK {
 		t.Fatalf("result %q, %s; want the text with U+FFFD for the NUL and the 0xff byte, ok", got, res.Status)
+	}
+}
+
+// A call whose output fits in one chunk reaches the log in one append: the chunk and the result
+// in one transaction, not a chunk append and then a result append.
+func TestASmallOutputReachesTheLogWithItsResultInOneAppend(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.run("small", "echo small")
+	res := r.result("small")
+	if res.Status != event.StatusOK || text(res) != "small\n" || res.OutputRef == nil || *res.OutputRef != (event.OutputRef{From: 0, To: 1}) {
+		t.Fatalf("result %+v, output %+v; want ok with the text and output chunk 0", res, res.OutputRef)
+	}
+	want := [][]event.Kind{{event.KindOutputChunk, event.KindToolResult}}
+	if got := r.log.appendsOf(r.sid); !slices.EqualFunc(got, want, slices.Equal) {
+		t.Fatalf("the executor's appends carried %v, want %v", got, want)
 	}
 }
 

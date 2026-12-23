@@ -101,7 +101,7 @@ type ToolStarted struct {
 }
 
 // ToolResult is the body of KindToolResult. OutputRef names the output chunks [From, To) that
-// hold the call's exact output.
+// hold the call's exact output, or as much of it as the log keeps.
 type ToolResult struct {
 	CallID    string         `json:"call_id"`
 	Status    ResultStatus   `json:"status"`
@@ -126,10 +126,14 @@ const (
 	StatusMayHaveRun ResultStatus = "may_have_run"
 )
 
-// OutputRef is a range of output chunk numbers, From included and To excluded.
+// OutputRef is a range of output chunk numbers, From included and To excluded. Omitted counts the
+// bytes of the call's output after chunk To-1 that the log does not hold: the executor keeps at
+// most its cap of one call's output as chunks, and the result's text shows the model the output's
+// end and says how much the log left out.
 type OutputRef struct {
-	From int `json:"from"`
-	To   int `json:"to"`
+	From    int   `json:"from"`
+	To      int   `json:"to"`
+	Omitted int64 `json:"omitted,omitempty"`
 }
 
 // OutputChunk is the body of KindOutputChunk: chunk N (from 0) of a call's output, whose exact

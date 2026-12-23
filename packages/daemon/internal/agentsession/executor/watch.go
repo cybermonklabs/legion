@@ -19,9 +19,17 @@ import (
 )
 
 const (
-	// ChunkSize is the size of each output chunk but a call's last: the log holds a call's exact
+	// ChunkSize is the size of each output chunk but a call's last: the log holds a call's
 	// output as chunks 0..n, and chunk k starts at byte k*ChunkSize.
 	ChunkSize = 64 << 10
+	// StoredOutput is the most of one call's output the log keeps, as chunks: its first
+	// StoredOutput bytes. The result still shows the model the output's last HeadTail bytes, and
+	// counts the bytes the chunks do not hold (event.OutputRef.Omitted). It is the kubelet's
+	// default cap on one container's log file (containerLogMaxSize, 10 MiB), and 320 times the
+	// 32 KiB the model reads of one output.
+	StoredOutput = 10 << 20
+	// storedChunks is StoredOutput in chunks.
+	storedChunks = StoredOutput / ChunkSize
 	// HeadTail is how much of the start and of the end of a call's output the model sees as text
 	// when the output is longer than twice it.
 	HeadTail = 16 << 10
@@ -136,7 +144,8 @@ func (e *Executor) endPastDeadline(sid uuid.UUID, call string) error {
 	return toolwrap.WriteRecord(path, rec)
 }
 
-// output is a follower's read of one call's output file.
+// output is a follower's read of one call's output file. off and sent are the bytes and chunks
+// the log holds; held are the last chunks pump(true) read, which finish appends with the result.
 type output struct {
 	e     *Executor
 	sid   uuid.UUID
@@ -146,6 +155,7 @@ type output struct {
 	file  *os.File
 	off   int64
 	sent  int
+	held  []event.Event
 	bufs  [chunkBatch][]byte
 }
 
@@ -171,15 +181,16 @@ func (o *output) open() (bool, error) {
 	return true, nil
 }
 
-// pump appends each whole chunk the file holds past what was sent, and with final the last part
-// chunk as well. A follower that starts again sends from chunk 0: the log keeps the first copy of
-// each chunk number.
+// pump appends each whole chunk the file holds past what was sent, up to StoredOutput, at most
+// chunkBatch chunks an append. With final it also reads the last part chunk, and holds the chunks
+// of its last batch for finish, which appends them with the call's result in one transaction. A
+// follower that starts again sends from chunk 0: the log keeps the first copy of each chunk number.
 func (o *output) pump(final bool) error {
 	if ok, err := o.open(); !ok || err != nil {
 		return err
 	}
 	var batch []event.Event
-	for {
+	for o.sent+len(batch) < storedChunks {
 		buf := o.bufs[len(batch)]
 		if buf == nil {
 			buf = make([]byte, ChunkSize)
@@ -197,20 +208,37 @@ func (o *output) pump(final bool) error {
 			ev.Epoch, ev.Raw = o.epoch, buf[:n]
 			batch = append(batch, ev)
 		}
-		if n < ChunkSize || len(batch) == chunkBatch {
-			if len(batch) > 0 {
-				if err := o.e.append(o.sid, batch...); err != nil {
-					return err
-				}
-				o.off += int64(len(batch)-1)*ChunkSize + int64(len(batch[len(batch)-1].Raw))
-				o.sent += len(batch)
-				batch = batch[:0]
+		if n < ChunkSize {
+			break
+		}
+		if len(batch) == chunkBatch {
+			if err := o.send(batch); err != nil {
+				return err
 			}
-			if n < ChunkSize {
-				return nil
-			}
+			batch = batch[:0]
 		}
 	}
+	if final {
+		o.held = batch
+		return nil
+	}
+	return o.send(batch)
+}
+
+// send appends chunks, the next ones of the call's output, followed by any of with, in one
+// transaction, and counts the chunks as held by the log.
+func (o *output) send(chunks []event.Event, with ...event.Event) error {
+	if len(chunks)+len(with) == 0 {
+		return nil
+	}
+	if err := o.e.append(o.sid, append(chunks, with...)...); err != nil {
+		return err
+	}
+	for _, c := range chunks {
+		o.off += int64(len(c.Raw))
+	}
+	o.sent += len(chunks)
+	return nil
 }
 
 // append appends evs to the log, and tries again after a backoff until the log takes them or the
@@ -239,13 +267,26 @@ func (e *Executor) append(sid uuid.UUID, evs ...event.Event) error {
 	}
 }
 
-// finish appends the rest of the output and the call's result, then deletes the call's record and
-// files: the log holds its bytes and its result now, so the record has nothing left to tell.
+// finish appends the rest of the output and the call's result in one transaction, then deletes the
+// call's record and files: the log holds what it keeps of the output and the result now, so the
+// record has nothing left to tell.
 func (o *output) finish(rec *toolwrap.Record) error {
 	if err := o.pump(true); err != nil {
 		return err
 	}
-	text, err := o.text()
+	stored, chunks := o.off, o.sent+len(o.held)
+	for _, c := range o.held {
+		stored += int64(len(c.Raw))
+	}
+	total := stored
+	if o.file != nil {
+		info, err := o.file.Stat()
+		if err != nil {
+			return err
+		}
+		total = max(total, info.Size())
+	}
+	text, err := o.text(total, stored, chunks)
 	if err != nil {
 		return err
 	}
@@ -260,15 +301,15 @@ func (o *output) finish(rec *toolwrap.Record) error {
 	if note != "" {
 		result.Result.Content = append(result.Result.Content, event.Content{Type: "text", Text: note})
 	}
-	if o.sent > 0 {
-		result.OutputRef = &event.OutputRef{From: 0, To: o.sent}
+	if total > 0 {
+		result.OutputRef = &event.OutputRef{From: 0, To: chunks, Omitted: total - stored}
 	}
 	ev, err := event.New(event.KindToolResult, event.AuthorExecutor, result)
 	if err != nil {
 		return err
 	}
 	ev.Epoch = rec.Epoch
-	if err := o.e.append(o.sid, ev); err != nil {
+	if err := o.send(o.held, ev); err != nil {
 		return err
 	}
 	s := o.e.session(o.sid)
@@ -283,9 +324,9 @@ func (o *output) finish(rec *toolwrap.Record) error {
 
 // text is the output as the model reads it: all of it up to 2*HeadTail bytes, else its first and
 // last HeadTail bytes, each cut at a whole character, around a line that says how much was left
-// out. The result's event holds it to the text rule (event.New).
-func (o *output) text() (string, error) {
-	total := o.off
+// out and how much of it the log keeps (stored bytes, in chunks). The result's event holds it to
+// the text rule (event.New).
+func (o *output) text(total, stored int64, chunks int) (string, error) {
 	if total == 0 {
 		return "", nil
 	}
@@ -319,8 +360,12 @@ func (o *output) text() (string, error) {
 		}
 	}
 	left := total - int64(len(head)) - int64(len(tail))
-	return fmt.Sprintf("%s\n[%d bytes of output left out here; the whole output is in output chunks 0 to %d]\n%s",
-		head, left, o.sent-1, tail), nil
+	kept := fmt.Sprintf("the whole output is in output chunks 0 to %d", chunks-1)
+	if stored < total {
+		kept = fmt.Sprintf("the output was %d bytes, and the log keeps only the first %d of them, in output chunks 0 to %d, and the last %d shown below",
+			total, stored, chunks-1, len(tail))
+	}
+	return fmt.Sprintf("%s\n[%d bytes of output left out here; %s]\n%s", head, left, kept, tail), nil
 }
 
 // ending is the result status of an exited call and, for any status but ok, the line that tells
