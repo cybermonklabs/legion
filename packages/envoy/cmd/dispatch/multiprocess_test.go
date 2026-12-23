@@ -3925,7 +3925,9 @@ func requireOneBinderThroughout(t *testing.T, pair *dispatchPair, js natsgo.JetS
 // build takes (delivery.intakeHoldName), and so what holds every process but one off it; a name
 // of each process's own would hold nobody off. The Legion state intake's hold is of that shape
 // too, and one per durable like the delivery durables' two: it runs through the same held durable
-// (delivery.NewHeldDurable) in every process with NATS.
+// (delivery.NewHeldDurable) in every process with NATS. So is the CI intake's hold of dispatch-ci,
+// which every process with NATS tries for by that name (delivery.StartCIIntake). The names are in
+// the query's order.
 func requireOneHoldPerDurable(t *testing.T, pair *dispatchPair) {
 	t.Helper()
 	rows, err := pair.database.Pool.Query(context.Background(),
@@ -3937,8 +3939,8 @@ func requireOneHoldPerDurable(t *testing.T, pair *dispatchPair) {
 	if err != nil {
 		t.Fatalf("read the intakes' holds: %v", err)
 	}
-	want := make([]string, 0, len(deliveryDurables)+1)
-	for _, durable := range append(slices.Clone(deliveryDurables), bus.DispatchLegionStateDurable) {
+	want := make([]string, 0, len(deliveryDurables)+2)
+	for _, durable := range append(slices.Clone(deliveryDurables), bus.DispatchCIDurable, bus.DispatchLegionStateDurable) {
 		want = append(want, "delivery-intake-"+durable)
 	}
 	if !slices.Equal(held, want) {
@@ -4357,8 +4359,8 @@ const (
 // pretending: refs-forms-result is a timer loop whose passes, on a database owing nothing, are
 // a read of each of its four live queues and a count of each, and one pass of its bootstrap queue,
 // which it then stops reading, so whether the two processes' passes meet is luck;
-// issue-ask-repair's first leased pass is one IssueAskRepairInterval (10 min) in, the
-// boot's repair taking no lease; suggestion-outcomes is held only by the keyed writes'
+// issue-ask-repair takes the lease for a full first sweep at startup, with no held work on this
+// fixture to make the two startup sweeps overlap; suggestion-outcomes is held only by the keyed writes'
 // maintenance sweep now (api.RunMaintenanceSweep, the suggestion outcome sweep taking no lease),
 // which no longer touches write_suggestions, the table this row once held it by, and whose first
 // leased pass is one MaintenanceSweepInterval (1 min) in on a phase of each process's own
@@ -4482,7 +4484,7 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	requireLeasedOncePerPeriod(t, pair, "search-term-stats")
 	for _, unobserved := range []struct{ lease, why string }{
 		{"refs-forms-result", "a timer loop whose passes, on a database owing nothing, are one read of each of refs_forms_owed, refs_decisions_forms_owed, refs_store_forms_owed and refs_result_forms_owed and one count of each, with one such pass of the bootstrap queue refs_decisions_forms_seed_owed, which the duty then stops reading, so whether the two processes' passes meet is luck"},
-		{"issue-ask-repair", "its first leased pass is one IssueAskRepairInterval (10 min) after each process started"},
+		{"issue-ask-repair", "each process takes the lease for a full startup sweep, but this fixture holds no repair work to make the sweeps overlap"},
 		{"suggestion-outcomes", "only the keyed writes' maintenance sweep holds it, which no longer touches write_suggestions; api.TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners holds its lease"},
 		{"architecture-import", "its first pass is jittered over SyncInterval (5 min) and each process draws its own"},
 		{"delivery-reconcile", "its first pass is jittered over ReconcileInterval (5 min) and each process draws its own"},
