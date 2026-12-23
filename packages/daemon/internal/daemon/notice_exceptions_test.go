@@ -403,6 +403,47 @@ func TestANoticeIsQueuedAgainAtMostThreeTimes(t *testing.T) {
 	}
 }
 
+// A logical end deletes no row of its notice. The last copy of a notice of an issue pod's disk
+// (record.WorkspaceKeptNotice) waits for its retry, its publish's answer lost, when an earlier
+// listener's report of that publish spends its re-holds and ends the notice. The copy stays queued
+// and due at once, and its own run reads the end and finishes the row with no publish, as every
+// row of an ended notice does (stillOwed, finishEndedNotice).
+//
+// The control: an end that deletes the notice's unleased rows leaves no copy after the report.
+func TestAWaitingCopyOfAnEndedNoticeFinishesThroughItsOwnRun(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	noticeTree(t, pool, records, false)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	architectClaimOn(t, sup, "LEGION-1", supervise.StateWorking, "ses_live")
+	publisher := &outboxPublisher{}
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion",
+		now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	kept := record.Notice{Kind: record.WorkspaceKeptNotice, Role: claim.RoleArchitect, Reason: "The pod was kept.", Resends: len(noticeReholdDelays)}
+	waiting := kept
+	waiting.ResendOf = 7
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", waiting, time.Now().Add(time.Hour)))
+	report := laneReport{"evt-last", "delivery_failed", architectTopic(t, "LEGION-1"), "workspace-kept on LEGION-2", kept, "legion-outbox:7", "ses_live"}
+	reported := time.Now()
+	if err := runner.rehold(context.Background(), report.envelope(t)); err != nil {
+		t.Fatalf("rehold the last copy's report: %v", err)
+	}
+	var due time.Time
+	if err := pool.QueryRow(context.Background(), "select next_at from outbox where kind = 'notice'").Scan(&due); err != nil {
+		t.Fatalf("read the waiting copy after the report, want it queued: %v", err)
+	}
+	if due.After(time.Now()) || due.Before(reported.Add(-time.Minute)) {
+		t.Fatalf("the waiting copy is due at %s after the report at %s, want due at once", due, reported)
+	}
+	if err := runner.RunOnce(context.Background()); err != nil {
+		t.Fatalf("run the copy: %v", err)
+	}
+	if rows, published := outboxRows(t, pool), publisher.publishes(); rows != 0 || len(published) != 0 {
+		t.Fatalf("%d rows left and publishes %+v after the copy's run, want it finished with no publish", rows, published)
+	}
+}
+
 // confirmedAnswer is the error notify.HTTPPublisher returns for the 504 of a listener that
 // confirms a role message before it answers (packages/envoy/cmd/listener/confirmed.go), naming
 // reason and the holder it forwarded to.

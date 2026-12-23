@@ -83,7 +83,7 @@ func (s *Postgres) DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([
 	for _, row := range dropped {
 		// Every key was taken before the DELETE, so this writes no marker for a group skipped
 		// by the actual delete and takes no new lock after an outbox-row lock.
-		if err := endLogicalNotice(ctx, tx, row.logical, row.id, time.Now().UTC()); err != nil {
+		if err := endLogicalNotice(ctx, tx, row.logical, time.Now().UTC()); err != nil {
 			return nil, err
 		}
 		ids = append(ids, row.id)

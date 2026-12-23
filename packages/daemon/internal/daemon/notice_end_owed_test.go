@@ -61,11 +61,12 @@ func endTelling(t *testing.T, c *endCase, id int64) {
 // records the notice the listener took in its own transaction, as the finish does: the worker lane
 // holds the owner-step's one notice and its send_back, and the outbox owes nothing for the row.
 // The ends are the row's next run ending it locally (finishEndedNotice), on a run of the
-// acceptance that ended meanwhile or on a logical notice another telling ended; a final answer,
-// the listener's refusal of the message itself or the stream's (finishRefused); and a retry that
-// RetryOutbox refuses because another telling ended the logical notice, which then ends the row
-// (settle's finishEndedNotice). A notice left unrecorded by such an end is lost for good: the row,
-// the one source that could record it again, is gone.
+// acceptance that ended meanwhile or on a logical notice another telling ended, that one also after
+// the project release held the row unleased (HoldOutbox), since the end leaves the row in place for
+// its run; a final answer, the listener's refusal of the message itself or the stream's
+// (finishRefused); and a retry that RetryOutbox refuses because another telling ended the logical
+// notice, which then ends the row (settle's finishEndedNotice). A notice left unrecorded by such an
+// end is lost for good: the row, the one source that could record it again, is gone.
 func TestEveryEndOfARowRecordsTheNoticeItOwes(t *testing.T) {
 	t.Parallel()
 	refused := fmt.Errorf("publish notice: listener returned 413 Request Entity Too Large: %w",
@@ -90,6 +91,11 @@ func TestEveryEndOfARowRecordsTheNoticeItOwes(t *testing.T) {
 			runAgain(t, c, runner)
 		}},
 		{name: "a local end: another telling ended the logical notice", end: func(t *testing.T, c *endCase, runner *outbox, id int64) {
+			endTelling(t, c, id)
+			runAgain(t, c, runner)
+		}},
+		{name: "a local end: another telling ended the logical notice while the release held the row", end: func(t *testing.T, c *endCase, runner *outbox, id int64) {
+			runner.holdForRelease(c.ctx, claimAgain(t, c))
 			endTelling(t, c, id)
 			runAgain(t, c, runner)
 		}},

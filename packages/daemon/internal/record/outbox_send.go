@@ -117,18 +117,14 @@ func LockNoticeBeforeRow(ctx context.Context, tx pgx.Tx, id int64, decisions boo
 }
 
 // endLogicalNotice records the terminal marker without changing any floor or stealing another
-// run's lease or kept decisions. Eligible unleased continuations holding no kept claims are
-// removed; leased or kept-claim survivors stay for their own nonpublishing terminal evaluation,
-// with unleased survivors made due at now even while their send floor stands.
-func endLogicalNotice(ctx context.Context, tx pgx.Tx, id, keepID int64, now time.Time) error {
+// run's lease or kept decisions. It deletes no row: each row of the notice ends only through its
+// own lease-checked finish, which reads the marker and runs that row's own duties beside its delete
+// (the daemon's finishEndedNotice and endNotice: the role notice the listener took for it, the
+// settlement of what it claims, an owner-step's end). Its unleased rows are made due at now, even
+// while their send floor stands, so they end without waiting.
+func endLogicalNotice(ctx context.Context, tx pgx.Tx, id int64, now time.Time) error {
 	if _, err := tx.Exec(ctx, `insert into processed_events (source,event_id) values ($1,$2)
 		on conflict do nothing`, NoticeEndedSource, OutboxKey(id)); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `delete from outbox where kind='notice' and `+noticeLogicalID+`=$1
-		and id <> $2 and lease_token=''
-		and not exists(select 1 from parked_decisions where claimed_by=outbox.id)
-		and not exists(select 1 from readmitted_approvals where claimed_by=outbox.id)`, id, keepID); err != nil {
 		return err
 	}
 	_, err := tx.Exec(ctx, `update outbox set next_at=least(next_at,$2) where kind='notice'
@@ -167,7 +163,7 @@ func (s *Postgres) EndNotice(ctx context.Context, tx pgx.Tx, row OutboxRow, now 
 	if err != nil {
 		return err
 	}
-	return endLogicalNotice(ctx, tx, logical, row.ID, now)
+	return endLogicalNotice(ctx, tx, logical, now)
 }
 
 // RetryOutbox atomically records one leased evaluation, preserving the longest observed server
@@ -255,5 +251,5 @@ func EndNoticeSend(ctx context.Context, tx pgx.Tx, id int64, now time.Time) erro
 	if err := LockNoticeSend(ctx, tx, id); err != nil {
 		return err
 	}
-	return endLogicalNotice(ctx, tx, id, 0, now)
+	return endLogicalNotice(ctx, tx, id, now)
 }

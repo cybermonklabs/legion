@@ -3501,8 +3501,9 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // running the row is the wake only if the architect is given the catch-up to read.
 //
 // An owner-step row ends its notice when its row finishes, told or not, in the finish's own
-// transaction (finish, endRefused, finishOwnerStep), so no end of the row here can leave the end of
-// its notice out. A told one has its mark written at the publish (ownerStepTold), before that end.
+// transaction (finish, endNotice, finishOwnerStep), and a logical end deletes no row (record's
+// endLogicalNotice), so no end of the row here can leave the end of its notice out. A told one has
+// its mark written at the publish (ownerStepTold), before that end.
 func (r *outbox) notice(ctx context.Context, row record.OutboxRow, payload record.Notice) error {
 	if err := r.deliverNotice(ctx, row, payload); err != nil {
 		return err

@@ -337,9 +337,9 @@ const refusedNoReaderOutcome = "not delivered: the listener refused the message 
 // of delivery. The write takes the project barrier (store.EndNoReaderNoticeTx), so endNotice and
 // endRefusedNoReader run it under the runner, exclusive, before the delete in the finish's own
 // transaction, and both commit together or neither does: a re-hold of an earlier publish that
-// commits before the end clears the record and queues a copy, which that end then deletes, so a
-// record written before the finish would be left with no outcome and no row to write one. Other
-// rows return no write.
+// commits before the end clears the record and queues a copy, which then meets the end and writes
+// no record, so a record written before the finish would be left with no outcome. Other rows
+// return no write.
 func (r *outbox) noReaderEnd(row record.OutboxRow, outcome string) (func(context.Context, pgx.Tx) error, error) {
 	recipient := store.NoReaderArchitect
 	switch row.Kind {
@@ -564,8 +564,8 @@ func (r *outbox) noticePublished(row record.OutboxRow, payload record.Notice, re
 // read the claim from memory, outside ApplyFact's lock, which the
 // ready handler holds, so a copy can still lose the race to a ready; the notice executor checks
 // again when it runs the row. An owner-step that is not queued again writes no end of its notice
-// here: the row the executor runs ends it as it finishes (finishOwnerStep), and an earlier
-// listener reports a failed forward only after that finish.
+// here: the end deletes no row (record's endLogicalNotice), so each row of the notice, a copy that
+// waits for its retry included, ends it as its own run finishes it (finishOwnerStep).
 //
 // The re-hold a run makes from its own answer (reported.leased) writes on that row's behalf only
 // under the lease that ran it: the stopped tree's relay and end, with the release of what a

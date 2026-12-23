@@ -104,11 +104,12 @@ func (r *outbox) beforeRoleSend(ctx context.Context, row record.OutboxRow) error
 // again. outcome is why a notice nobody will hear ended undelivered, "" for an end that names
 // none. A notice of a pod no path can read writes it on the store's record of that read in that
 // same transaction (noReaderEnd): a re-hold of an earlier publish clears that record while the
-// logical notice is open, so a record written before the end could be cleared after it, with no
-// row left to write it again. Bare record.ErrNoticeEnded instead marks a row that observed
-// state.Ended: a surviving continuation, which still must run its own kept-claim hand-over before
-// finishing, or the same row run again after its re-hold committed the end and its finish was
-// lost, whose end stands.
+// logical notice is open, so a record written before the end could be cleared after it, and no row
+// of the notice would write it again. Bare record.ErrNoticeEnded instead marks a row that observed
+// state.Ended: another row of a notice that ended, which the end left in place (record's
+// endLogicalNotice) so that its own finish runs its own duties, a kept-claim hand-over among them,
+// or the same row run again after its re-hold committed the end and its finish was lost, whose end
+// stands.
 type noticeEndedLocally struct {
 	outcome string
 }
@@ -199,9 +200,9 @@ func (r *outbox) leasedSettle(ctx context.Context, row record.OutboxRow, lock se
 // finishEndedNotice finishes row on ended, the end of its logical notice that its run returned or
 // its retry found committed (settle). A local end (noticeEndedLocally) owes no hand-over, and its
 // write on the record of a read of a pod no path can read goes first in the finish's transaction
-// (endNotice's follow); a bare record.ErrNoticeEnded preserves a surviving continuation's existing
-// claim hand-over before finalizing its own lease. The settlement of what its catch-up named
-// (settleTold, and for a surviving continuation supersededKeptIn), its terminal marker and its
+// (endNotice's follow); a bare record.ErrNoticeEnded hands over what a row the end left in place
+// still claims before finalizing its own lease. The settlement of what its catch-up named
+// (settleTold, and for such a row supersededKeptIn), its terminal marker and its
 // physical finish commit in one transaction, in the settlement's lock order (lockSettlement), then
 // the decisions the row claims, its logical key and the row itself under its lease (EndNotice). A
 // lease another run holds by then, or a row gone, rolls the whole transaction back, so a stale

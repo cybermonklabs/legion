@@ -508,7 +508,7 @@ func (s *Postgres) DropOutboxRows(ctx context.Context, tx pgx.Tx, rows []int64) 
 		return err
 	}
 	for _, key := range keys {
-		if err := endLogicalNotice(ctx, tx, key, 0, time.Now().UTC()); err != nil {
+		if err := endLogicalNotice(ctx, tx, key, time.Now().UTC()); err != nil {
 			return err
 		}
 	}

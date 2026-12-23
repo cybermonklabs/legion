@@ -460,3 +460,93 @@ func awaitFloorOperationLock(t *testing.T, holder pgx.Tx, pid uint32, locktype, 
 		return waiting
 	})
 }
+
+// A logical end deletes no row of its notice, whether the run that holds a row ends it under its
+// lease (EndNotice) or a report of an earlier publish ends it with no row held (EndNoticeSend):
+// every row of the notice stays, each to end through its own lease-checked finish. A held row
+// keeps its lease and due time; an unleased row is due by the end's moment, a copy waiting out a
+// send floor at that moment and the source already due at its own; a row of another notice stays
+// as it was; and the notice reads ended.
+//
+// The control: an end that deletes the notice's unleased rows fails both arms.
+func TestALogicalEndLeavesEveryRowOfItsNoticeToItsOwnFinish(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	floor := at.Add(time.Hour)
+	ended := at.Add(time.Minute)
+	for _, byRun := range []bool{true, false} {
+		t.Run(fmt.Sprintf("held-by-a-run-%t", byRun), func(t *testing.T) {
+			t.Parallel()
+			st, records := migratedStore(t), NewStore()
+			notice := Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}
+			var source, waiting, other int64
+			var held OutboxRow
+			inTx(t, st, func(tx pgx.Tx) {
+				row, err := NewOutboxRow("LEGION-208", notice, at)
+				must(t, err)
+				source, err = records.EnqueueID(ctx, tx, row)
+				must(t, err)
+				copied := notice
+				copied.ResendOf, copied.Resends = source, 1
+				row, err = NewOutboxRow("LEGION-208", copied, floor)
+				must(t, err)
+				row.RetryAfterAt = &floor
+				waiting, err = records.EnqueueID(ctx, tx, row)
+				must(t, err)
+				row, err = NewOutboxRow("LEGION-208", notice, floor)
+				must(t, err)
+				other, err = records.EnqueueID(ctx, tx, row)
+				must(t, err)
+				if byRun {
+					var ok bool
+					held, ok, err = records.ClaimRow(ctx, tx, source, at, time.Minute)
+					must(t, err)
+					if !ok {
+						t.Fatal("the source was not leased")
+					}
+				}
+			})
+			inTx(t, st, func(tx pgx.Tx) {
+				if byRun {
+					must(t, records.EndNotice(ctx, tx, held, ended))
+					return
+				}
+				must(t, EndNoticeSend(ctx, tx, source, ended))
+			})
+			type stands struct {
+				due   time.Time
+				lease string
+			}
+			rows := map[int64]stands{}
+			read, err := st.Pool().Query(ctx, `select id, next_at, lease_token from outbox`)
+			must(t, err)
+			for read.Next() {
+				var id int64
+				var row stands
+				must(t, read.Scan(&id, &row.due, &row.lease))
+				rows[id] = row
+			}
+			must(t, read.Err())
+			want := map[int64]stands{source: {due: at}, waiting: {due: ended}, other: {due: floor}}
+			if byRun {
+				want[source] = stands{due: held.NextAt, lease: held.LeaseToken}
+			}
+			if len(rows) != len(want) {
+				t.Fatalf("rows after the end = %+v, want %+v: every row of the notice stays", rows, want)
+			}
+			for id, row := range want {
+				if got, ok := rows[id]; !ok || !got.due.Equal(row.due) || got.lease != row.lease {
+					t.Fatalf("row %d after the end = %+v (present %t), want %+v", id, got, ok, row)
+				}
+			}
+			inTx(t, st, func(tx pgx.Tx) {
+				state, err := NoticeSendState(ctx, tx, source)
+				must(t, err)
+				if !state.Ended {
+					t.Fatal("the notice does not read ended")
+				}
+			})
+		})
+	}
+}

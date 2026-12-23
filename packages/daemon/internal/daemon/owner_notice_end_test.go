@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -114,6 +115,29 @@ func noticeEndedOf(t *testing.T, pool *store.Pool, key string, starts int64) tim
 		return time.Time{}
 	}
 	return at.UTC()
+}
+
+// queuedOwnerStep is the one owner-step queued for the rig's issue as the listener's report of its
+// publish names it (record.Notice.Published): the notice it published and the row its key names,
+// the source of a re-held copy.
+func (r *acceptanceRig) queuedOwnerStep() (record.Notice, int64) {
+	r.t.Helper()
+	var id int64
+	var payload []byte
+	if err := r.pool.QueryRow(r.ctx, `select id, payload from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'owner-step'`,
+		r.issue.Key).Scan(&id, &payload); err != nil {
+		r.t.Fatalf("read the queued owner-step of %s: %v", r.issue.Key, err)
+	}
+	var queued record.Notice
+	if err := json.Unmarshal(payload, &queued); err != nil {
+		r.t.Fatalf("decode the queued owner-step of %s: %v", r.issue.Key, err)
+	}
+	published, key := queued.Published(id)
+	source, _, ok := record.ParseOutboxKey(key)
+	if !ok {
+		r.t.Fatalf("the key %q of the queued owner-step names no row", key)
+	}
+	return published, source
 }
 
 // ownerStepOf is the owner-step of run starts of key's acceptance, step 5 of task, as a start
@@ -290,14 +314,41 @@ func TestASilenceSweptWhileItsAcceptanceNoticeWaitsIsToldOnceItLeaves(t *testing
 // A notice refused at its publish is no telling, and its end opens a silence of its own: the real
 // sweep's owner-step is answered, in one row each, 403 publish_denied, 403 capability, and 504
 // receipt_timeout until its copies are spent (noticeReholdDelays), so its last row finishes
-// undelivered at T and writes owner_notice_ended_at. The cause then clears, with no turn of the
-// owner and no relaunch. A pass before T plus the bound queues nothing, and the first pass after it
-// queues exactly one owner-step, which is published.
+// undelivered at T and writes owner_notice_ended_at. A last row holds a late report: the last copy
+// is published and its answer is lost, so it waits for its retry; a pass while it waits, past the
+// bound of the copy before it, queues nothing; and an earlier listener's report of that publish,
+// receipt_timeout, ends the logical notice while the copy waits. The copy's own run then finishes
+// it unpublished at T. The cause then clears, with no turn of the owner and no relaunch. A pass
+// before T plus the bound queues nothing, and the first pass after it queues exactly one
+// owner-step, which is published.
 //
-// The control: a finish of an owner-step row undelivered that writes no owner_notice_ended_at: no
-// later pass queues a notice, since the owner's silence keeps the event id of the first telling.
+// The controls: a finish of an owner-step row undelivered that writes no owner_notice_ended_at: no
+// later pass queues a notice, since the owner's silence keeps the event id of the first telling;
+// and a logical end that deletes the waiting copy fails the late report: its notice keeps the end
+// of the copy before it, whose silence the pass while the copy waited spent.
 func TestARefusedNoticeIsToldOnceMoreAfterTheBound(t *testing.T) {
 	t.Parallel()
+	// toldOnceMoreAfter holds, the cause cleared, the passes after the run's notice ended at ended:
+	// none within the bound, then exactly one owner-step and no start, which is published.
+	toldOnceMoreAfter := func(t *testing.T, r *acceptanceRig, stepped, ended time.Time, publisher *outboxPublisher) {
+		t.Helper()
+		publisher.refuseWith(nil)
+		r.sweep(ended.Add(ownerBound-time.Minute), stepped)
+		if told, _ := r.told(); told != 0 {
+			t.Fatalf("the pass within the bound of the refusal queued %d owner-steps, want none", told)
+		}
+		r.sweep(ended.Add(ownerBound+time.Minute), stepped)
+		if told, _ := r.told(); told != 1 || architectStarts(t, r.pool, r.issue.Key) != 0 {
+			t.Fatalf("the pass past the bound of the refusal queued %d owner-steps and %d starts, want one owner-step and no start",
+				told, architectStarts(t, r.pool, r.issue.Key))
+		}
+		before := len(publisher.publishes())
+		r.deliver(ended.Add(ownerBound+2*time.Minute), publisher)
+		published := publisher.publishes()
+		if told, _ := r.told(); told != 0 || len(published) != before+1 || published[len(published)-1].message != "owner-step on LEGION-208" {
+			t.Fatalf("after the cause cleared %d owner-steps are queued and the publishes are %+v, want the owner-step published", told, published[before:])
+		}
+	}
 	for _, tc := range []struct {
 		name    string
 		refusal error
@@ -330,24 +381,51 @@ func TestARefusedNoticeIsToldOnceMoreAfterTheBound(t *testing.T) {
 			if ended.IsZero() {
 				t.Fatal("the refused owner-step finished and marked no end of the run's notice")
 			}
-			publisher.refuseWith(nil)
-			r.sweep(ended.Add(ownerBound-time.Minute), stepped)
-			if told, _ := r.told(); told != 0 {
-				t.Fatalf("the pass within the bound of the refusal queued %d owner-steps, want none", told)
-			}
-			r.sweep(ended.Add(ownerBound+time.Minute), stepped)
-			if told, _ := r.told(); told != 1 || architectStarts(t, r.pool, r.issue.Key) != 0 {
-				t.Fatalf("the pass past the bound of the refusal queued %d owner-steps and %d starts, want one owner-step and no start",
-					told, architectStarts(t, r.pool, r.issue.Key))
-			}
-			before := len(publisher.publishes())
-			r.deliver(ended.Add(ownerBound+2*time.Minute), publisher)
-			published := publisher.publishes()
-			if told, _ := r.told(); told != 0 || len(published) != before+1 || published[len(published)-1].message != "owner-step on LEGION-208" {
-				t.Fatalf("after the cause cleared %d owner-steps are queued and the publishes are %+v, want the owner-step published", told, published[before:])
-			}
+			toldOnceMoreAfter(t, r, stepped, ended, publisher)
 		})
 	}
+	t.Run("504 receipt_timeout, the last copy's answer lost and its report late", func(t *testing.T) {
+		t.Parallel()
+		base := time.Now().UTC().Truncate(time.Second)
+		stepped := base.Add(-3 * time.Hour)
+		r := newOwnerRig(t, ownerAt{state: supervise.StateIdle, stepped: stepped, started: base.Add(-2 * time.Hour)})
+		r.sweep(base, stepped)
+		publisher := &outboxPublisher{err: confirmedAnswer(notify.ReasonReceiptTimeout, "ses-owner")}
+		at := base.Add(time.Minute)
+		for attempt := 0; ; attempt++ {
+			if queued, _ := r.queuedOwnerStep(); queued.Resends == len(noticeReholdDelays) {
+				break
+			}
+			if attempt > len(noticeReholdDelays) {
+				t.Fatalf("the owner-step's last copy is not queued after %d attempts", attempt)
+			}
+			r.deliver(at, publisher)
+			at = at.Add(time.Hour)
+		}
+		before := noticeEndedOf(t, r.pool, r.issue.Key, 1)
+		publisher.refuseWith(errors.New(`Post "http://listener/v1/publish": read: connection reset by peer`))
+		r.deliver(at, publisher)
+		r.sweep(at.Add(time.Minute), stepped)
+		if told, _ := r.told(); told != 1 {
+			t.Fatalf("%d owner-steps are queued after the last copy's answer was lost and a pass, want that copy alone, waiting", told)
+		}
+		last, source := r.queuedOwnerStep()
+		reported := reportedNotice{issue: r.issue.Key, notice: last, row: source, architect: r.token}
+		if err := r.runner(&heldClock{at: at.Add(2 * time.Minute)}, publisher).reholdNotice(r.ctx, reported,
+			notify.ReasonReceiptTimeout, "ses-owner"); err != nil {
+			t.Fatalf("the late report of the last copy's publish: %v", err)
+		}
+		ended := at.Add(3 * time.Minute)
+		sent := len(publisher.publishes())
+		r.deliver(ended, publisher)
+		if published := publisher.publishes(); len(published) != sent {
+			t.Fatalf("the last copy's run after the report published %+v, want nothing: its notice ended", published[sent:])
+		}
+		if got := noticeEndedOf(t, r.pool, r.issue.Key, 1); !got.Equal(ended) {
+			t.Fatalf("the run's notice ended at %s, want %s, the last copy's finish after the report; the copy before it ended at %s", got, ended, before)
+		}
+		toldOnceMoreAfter(t, r, stepped, ended, publisher)
+	})
 }
 
 // endShape is where the owner-step of an end case stands (newEndCase).
@@ -463,13 +541,17 @@ func (c *endCase) rehold() {
 // holder, where the architect will not hold its role again; (f) an issue with no architect; (g) an
 // architect stopped with its finished tree; (h) a step that no longer runs; (i) the listener's
 // refusal of the message itself, which ends the row in finishRefused rather than in finish
-// (endRefused). A last row holds a stale notice: run 2 of the acceptance started while the
+// (endRefused); (j) a copy of row 1 that waits for its retry, its publish's answer lost, whose
+// architect has since stopped with its finished tree, and which an earlier listener's report of
+// that publish ends while it waits, a minute later: the copy's own run finishes it unpublished a
+// minute after that. A last row holds a stale notice: run 2 of the acceptance started while the
 // owner-step of run 1 was queued, and the end of the notice of run 1 leaves owner_notice_ended_at
 // of run 2 as it was, so the owner's silence over run 2 still runs from its own moments.
 //
 // The controls: an end path that finishes its row outside the finish leaves its row's end
-// unwritten; an end written at the publish fails the telling, which then holds T; and a write not
-// bound to the run of the notice fails the stale row, because the clock of run 2 moves.
+// unwritten; an end written at the publish fails the telling, which then holds T; a write not
+// bound to the run of the notice fails the stale row, because the clock of run 2 moves; and a
+// logical end that deletes the waiting copy fails (j), whose notice then never ends.
 func TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice(t *testing.T) {
 	t.Parallel()
 	denied := fmt.Errorf("publish notice: listener returned 403 Forbidden: %w", notify.ErrPublishDenied{Message: "envoy: the message bus denied the publish"})
@@ -505,6 +587,26 @@ func TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice(t *testing.T) {
 				c.clock.advance(time.Hour)
 				c.rehold()
 				return c.at
+			}},
+		{name: "(j) a waiting copy whose architect stopped with its finished tree, reported while it waits", shape: endAtLingering, starts: 1,
+			end: func(c *endCase) time.Time {
+				copied := ownerStepOf("default", 1, 1)
+				copied.ResendOf = 1
+				enqueueOutbox(c.t, c.pool, c.records, mustOutboxRow(c.t, c.key, copied, c.at.Add(time.Hour)))
+				runner := ownerRunner(c.pool, c.records, &outboxPublisher{}, c.sup, c.clock.Now)
+				c.clock.advance(time.Minute)
+				reported := reportedNotice{issue: c.key, notice: ownerStepOf("default", 1, 1), row: 1, architect: c.architect}
+				if err := runner.reholdNotice(context.Background(), reported, notify.ReasonReceiptTimeout, "ses-owner"); err != nil {
+					c.t.Fatalf("the report of the copy's publish: %v", err)
+				}
+				c.clock.advance(time.Minute)
+				if err := runner.RunOnce(context.Background()); err != nil {
+					c.t.Fatalf("run the outbox: %v", err)
+				}
+				if rows := outboxRows(c.t, c.pool); rows != 0 {
+					c.t.Fatalf("%d rows are left after the copy's run, want none", rows)
+				}
+				return c.clock.Now()
 			}},
 		{name: "(c) a holder that refuses the delivery mode", shape: endAtOwn, state: supervise.StateIdle, starts: 1,
 			end: endsAt(&outboxPublisher{err: fmt.Errorf("publish notice: listener returned 403 Forbidden: %w", notify.ErrRefusedByHolder{Holder: "ses-owner"})})},
