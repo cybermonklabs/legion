@@ -8,8 +8,6 @@ import (
 	"time"
 )
 
-// GitHub caps each filtered Actions query at 1000 results. Keep each query to
-// one UTC day and refuse saturated slices rather than judging a partial set.
 func (c *apiClient) goalRuns(ctx context.Context, repo string, from, end time.Time) ([]workflowRun, error) {
 	var runs []workflowRun
 	seen := map[int64]bool{}
@@ -43,7 +41,7 @@ func (c *apiClient) goalRuns(ctx context.Context, repo string, from, end time.Ti
 }
 
 func (c *apiClient) goalRunSlice(ctx context.Context, repo, event string, start, end time.Time) ([]workflowRun, error) {
-	query := url.Values{"event": {event}, "created": {start.UTC().Format(time.RFC3339) + ".." + end.Add(-time.Second).UTC().Format(time.RFC3339)}, "per_page": {"100"}}
+	query := url.Values{"created": {start.UTC().Format(time.RFC3339) + ".." + end.Add(-time.Second).UTC().Format(time.RFC3339)}, "event": {event}, "per_page": {"100"}}
 	var runs []workflowRun
 	seen := map[int64]bool{}
 	total := -1
@@ -60,7 +58,7 @@ func (c *apiClient) goalRunSlice(ctx context.Context, repo, event string, start,
 			return nil, fmt.Errorf("ci.yaml %s run slice has no readable total_count", event)
 		}
 		if *response.Total >= 1000 {
-			return nil, fmt.Errorf("ci.yaml %s run slice %s has %d runs at GitHub's 1000-result limit", event, start.UTC().Format(time.RFC3339), *response.Total)
+			return nil, fmt.Errorf("ci.yaml %s run slice %s has %d runs, at GitHub's 1000-result limit", event, start.UTC().Format(time.RFC3339), *response.Total)
 		}
 		if total < 0 {
 			total = *response.Total
@@ -84,4 +82,29 @@ func (c *apiClient) goalRunSlice(ctx context.Context, repo, event string, start,
 			return nil, fmt.Errorf("ci.yaml %s run slice enumerated %d of %d runs", event, len(runs), total)
 		}
 	}
+}
+
+func (c *apiClient) mergedPullRequests(ctx context.Context, repo string, from, end time.Time) ([]int, error) {
+	const searchTime = "2006-01-02T15:04:05-07:00"
+	var numbers []int
+	seen := map[int]bool{}
+	for start := from; start.Before(end); {
+		until := start.Add(24 * time.Hour)
+		if until.After(end) {
+			until = end
+		}
+		prs, err := c.searchPRs(ctx, repo, "is:merged merged:"+start.UTC().Format(searchTime)+".."+until.Add(-time.Second).UTC().Format(searchTime))
+		if err != nil {
+			return nil, err
+		}
+		for _, pr := range prs {
+			if pr.Number <= 0 || seen[pr.Number] {
+				return nil, fmt.Errorf("merged pull-request search has an unreadable or repeated number %d", pr.Number)
+			}
+			seen[pr.Number] = true
+			numbers = append(numbers, pr.Number)
+		}
+		start = until
+	}
+	return numbers, nil
 }

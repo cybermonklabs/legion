@@ -353,7 +353,7 @@ func onTerminal(t *testing.T, git string, args, env []string, dir string) string
 		defer close(copied)
 		_, _ = io.Copy(&said, master)
 	}()
-	cmd := exec.Command(git, args...)
+	cmd := exec.CommandContext(testwait.Context(t), git, args...)
 	cmd.Env, cmd.Dir, cmd.Stdout, cmd.Stderr = env, dir, slave, slave
 	_ = cmd.Run()
 	// A read of the master ends once no process holds the slave open.

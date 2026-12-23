@@ -58,21 +58,15 @@ const (
 // alone.
 func CheckClient(ctx context.Context, issuer, clientID, clientSecret string, options ...LazyOption) (ClientCheck, error) {
 	arm := lazyOptionsOf(options).arm
-	// One client bounds discovery and the invented-code request by TokenTimeout,
-	// or by the test's arm when WithWaitArm was supplied.
 	client := tokenClient(arm)
 	flow, err := discoverCodeFlow(gooidc.ClientContext(ctx, client), issuer, clientID, clientSecret, arm)
 	if err != nil {
 		return ClientCheckIssuerUnreachable, err
 	}
-	// GenerateVerifier is PKCE's random high-entropy string, which is all this needs of it: a
-	// code no issuer has ever issued.
 	_, err = flow.config.Exchange(context.WithValue(ctx, oauth2.HTTPClient, client), oauth2.GenerateVerifier())
 	var retrieve *oauth2.RetrieveError
 	switch {
 	case err == nil:
-		// An issuer that exchanged a code it never issued has a problem of its own, but it has
-		// plainly accepted the client, which is the one question this asks.
 		return ClientCheckReady, nil
 	case !errors.As(err, &retrieve) || retrieve.Response == nil:
 		return ClientCheckIssuerUnreachable, fmt.Errorf("oidc: check the client at %s: %w", redact.URL(issuer), issuerError(issuer, err))

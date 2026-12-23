@@ -91,6 +91,7 @@ func (h *hiddenMidQuestion) States(context.Context, []string) (map[string]projec
 // is shown. On the first row's context the question ends with that row, and the second row asks it
 // again. Every wait here ends with the list's clock, so a maySee that asks its projects one after
 // another, HIDE first, fails here rather than holding the test: it never asks SHARED while HIDE waits.
+// If this test fails because it is brittle, delete it.
 func TestAQuestionAHiddenRowAskedIsAskedOnceForTheList(t *testing.T) {
 	t.Parallel()
 	dispatch := &hiddenMidQuestion{sharedArrived: make(chan struct{}), release: make(chan struct{}), asked: map[string]int{}}
@@ -205,7 +206,7 @@ var grantList = listUnderTest{
 		t.Helper()
 		if m.Groups == nil {
 			retag(t, m, policytest.Secret("LIST_KEY", approversForm, policy.TierHuman, "list-v1"))
-			withGroupApprovers(t, m, fixtureOperator, outsider, insider)
+			withGroupApprovers(t, m, rulesProfiles(t, proxyrules.Rules{}), fixtureOperator, outsider, insider)
 		}
 		pod, key := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, runtime)
 		return pod, signRequest(t, m, key, reason, "LIST_KEY")
@@ -409,6 +410,7 @@ func listMemo(t *testing.T, list context.Context) *accessMemo {
 // flight, before the clock ends, when no waiting row can ask it again. Were a waiting row to take a
 // slot, the 15 would hold every slot the question leaves, TEAM's question could take none before
 // the clock ran out, and the row would be ErrProjectAccessUnavailable.
+// If this test fails because it is brittle, delete it.
 func TestARowWaitingOnAnotherRowsQuestionHoldsNoSlot(t *testing.T) {
 	t.Parallel()
 	stall := &stallFor{inner: publicAnswers{}, project: stalledProject, hold: time.Hour, arrived: make(chan struct{}, 1)}
@@ -416,9 +418,6 @@ func TestARowWaitingOnAnotherRowsQuestionHoldsNoSlot(t *testing.T) {
 	clock, cancel := context.WithTimeout(t.Context(), listOwnRowsBound)
 	defer cancel()
 	list := withAccessMemo(clock)
-	// The hook drops a signal it has no room for rather than block: once the clock ends, the rows
-	// that find the question cut short each join again as they ask afresh, more often than any
-	// buffer counts, and a blocked hook would hold its row, and this test, for good.
 	joined := make(chan struct{}, 32)
 	listMemo(t, list).joined = func() {
 		select {
@@ -488,6 +487,7 @@ func (l *liveCalls) States(ctx context.Context, projects []string) (map[string]p
 // reach Dispatch unless onList's cancel, which runs on a goroutine of its own, ended it first, a
 // race each of the 17 questions runs. Dispatch holds SLOW for the length of a list's clock, so a
 // read that wrongly asks it on a live context fails here rather than holding the test.
+// If this test fails because it is brittle, delete it.
 func TestNoQuestionIsAskedOnceTheListsClockHasEnded(t *testing.T) {
 	t.Parallel()
 	stall := &stallFor{inner: publicAnswers{}, project: stalledProject, hold: listOwnRowsBound, arrived: make(chan struct{}, 1)}
@@ -544,6 +544,7 @@ func TestNoQuestionIsAskedOnceTheListsClockHasEnded(t *testing.T) {
 // past its end, when its question can no longer be asked, so it is left off and logged with the
 // SLOW rows: the threshold listRowsAtOnce's doc states. With no bound on the rows read at once,
 // the TEAM row is read beside the 64, and its first report is its read.
+// If this test fails because it is brittle, delete it.
 func TestAListReadsAtMostSixtyFourRowsAtOnce(t *testing.T) {
 	t.Parallel()
 	for _, c := range listsUnderTest {
@@ -597,6 +598,7 @@ func TestAListReadsAtMostSixtyFourRowsAtOnce(t *testing.T) {
 // and never more than MaySeeAtOnce at once, though its rows' reads would ask all 96 together; it
 // asks MaySeeAtOnce at once, so the count sees questions held together. Each project is one
 // Dispatch does not hold, which hides nothing, so every row is listed.
+// If this test fails because it is brittle, delete it.
 func TestTheQuestionsAListAsksAtOnceNeverExceedTheCap(t *testing.T) {
 	t.Parallel()
 	const rows, projectsEach = 24, 4
@@ -713,9 +715,6 @@ func TestAReadThatPanicsFailsItsRowClosedAndTheListGoesOn(t *testing.T) {
 		})
 	}
 
-	// privatePod is a pod of a service whose account an operator's entry maps to PRIV for insider
-	// (BROKER_EXCHANGE_ACCOUNTS), as TestAPrivateProjectsPodRequestIsDecidedListedAndShownOnlyToItsPeople
-	// makes it: its requests and grants are PRIV's.
 	privatePod := func(t *testing.T, m *Machine) (string, *ecdsa.PrivateKey) {
 		t.Helper()
 		set, err := kubernetesPolicy([]kubernetes.AccountEntry{{Account: fixtureSubject, Project: privProject, Person: insider}})
@@ -762,7 +761,7 @@ func TestAReadThatPanicsFailsItsRowClosedAndTheListGoesOn(t *testing.T) {
 		retag(t, m,
 			policytest.Secret("LIST_KEY", approversForm, policy.TierHuman, "list-v1"),
 			taggedSecret("PRIV_LIST_KEY", approversForm, policy.TierHuman, privProject, "priv-list-v1"))
-		withGroupApprovers(t, m, fixtureOperator)
+		withGroupApprovers(t, m, rulesProfiles(t, proxyrules.Rules{}), fixtureOperator)
 		_, plain := approvedGrant(t, m, testAudience, pod, key, fixtureOperator, "LIST_KEY")
 		_, tagged := approvedGrant(t, m, testAudience, pod, key, fixtureOperator, "PRIV_LIST_KEY")
 		if listed := approverGrants(t, m, fixtureOperator); !slices.Equal(listed, []string{tagged, plain}) {

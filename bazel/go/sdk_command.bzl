@@ -39,9 +39,8 @@ def _go_sdk_command_impl(ctx):
             "CGO_ENABLED": "0",
             "GOARCH": toolchain.default_goarch,
             "GOOS": toolchain.default_goos,
+            "PATH": "/usr/bin:/bin",
         },
-        # PATH, for mktemp and rm; env's variables are set over it.
-        use_default_shell_env = True,
         mnemonic = "GoSdkCommand",
         progress_message = "Building the Go SDK's %s %%{label}" % ctx.attr.command,
     )

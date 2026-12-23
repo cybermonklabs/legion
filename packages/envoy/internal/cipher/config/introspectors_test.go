@@ -36,6 +36,7 @@ func introspectorsEnv() map[string]string {
 // TestBrokerExchangeIntrospectorsReadsEachBinding: each entry binds its account to the listed
 // accounts it names, in the order it names them, an account entry's and a read entry's alike, and
 // an unset or blank setting binds nothing.
+// If this test fails because it is brittle, delete it.
 func TestBrokerExchangeIntrospectorsReadsEachBinding(t *testing.T) {
 	account := func(text string) identity.Account {
 		t.Helper()
@@ -67,6 +68,39 @@ func TestBrokerExchangeIntrospectorsReadsEachBinding(t *testing.T) {
 	}
 }
 
+// TestBrokerExchangeIntrospectorsNamesTheNATSAuthService: on a broker that runs the NATS auth
+// service, the word nats among an entry's accounts binds the entry's tokens to that service,
+// read as NATSAuthReader, beside the listed accounts the entry names, in the order given.
+//
+// Control: take the word out of the parser and Load refuses the entry, nats being no account a
+// provider reads.
+// If this test fails because it is brittle, delete it.
+func TestBrokerExchangeIntrospectorsNamesTheNATSAuthService(t *testing.T) {
+	user, issuer, curve, _ := natsSeeds(t)
+	e := introspectorsEnv()
+	e["BROKER_NATS_URLS"] = "nats://hub-a:4222"
+	e["BROKER_NATS_SEED_FILE"] = user
+	e["BROKER_NATS_ISSUER_SEED_FILE"] = issuer
+	e["BROKER_NATS_XKEY_SEED_FILE"] = curve
+	e["BROKER_EXCHANGE_INTROSPECTORS"] = introspectedWorker + "=" + testDispatch + "," + NATSAuthReaderWord
+	cfg, err := Load(env(e))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dispatch, err := ParseAccount("BROKER_EXCHANGE_INTROSPECTORS", testDispatch, testDispatch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker, err := ParseAccount("BROKER_EXCHANGE_INTROSPECTORS", introspectedWorker, introspectedWorker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[identity.Account][]identity.Account{worker: {dispatch, NATSAuthReader()}}
+	if !reflect.DeepEqual(cfg.Introspectors, want) {
+		t.Errorf("Introspectors = %v, want %v", cfg.Introspectors, want)
+	}
+}
+
 // TestBrokerExchangeIntrospectorsRefusesWhatItCannotBind: each BROKER_EXCHANGE_INTROSPECTORS value
 // below refuses the start, naming the setting and what is wrong, since a binding the broker cannot
 // keep would leave a row's tokens readable by an account the operator meant to shut out, or by
@@ -76,6 +110,7 @@ func TestBrokerExchangeIntrospectorsReadsEachBinding(t *testing.T) {
 // Control: take the check against BROKER_API_ACCOUNTS out of the parser and the first two rows
 // fail, the unlisted account then refused as a caller that reads no token back, which does not say
 // the list leaves it out.
+// If this test fails because it is brittle, delete it.
 func TestBrokerExchangeIntrospectorsRefusesWhatItCannotBind(t *testing.T) {
 	for _, row := range []struct {
 		name, value string
@@ -106,6 +141,12 @@ func TestBrokerExchangeIntrospectorsRefusesWhatItCannotBind(t *testing.T) {
 		{"one account named twice for one row",
 			introspectedWorker + "=" + testDispatch + "," + testDispatch,
 			[]string{testDispatch, "twice"}},
+		{"the NATS auth service on a broker that runs none",
+			introspectedWorker + "=" + testDispatch + "," + NATSAuthReaderWord,
+			[]string{introspectedWorker, NATSAuthReaderWord, "BROKER_NATS_URLS"}},
+		{"the NATS auth service named twice for one row",
+			introspectedWorker + "=" + NATSAuthReaderWord + "," + NATSAuthReaderWord,
+			[]string{NATSAuthReaderWord, "twice"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			e := introspectorsEnv()

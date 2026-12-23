@@ -98,6 +98,11 @@ func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 				return intake.Result{}, fmt.Errorf("mirror the turn's re-read of %s: %w", observed.Key, err)
 			}
 		}
+		if len(fact.BlockerMerges) != 0 {
+			if err := m.store.PutBlockerMergeReads(ctx, tx, fact.BlockerMerges); err != nil {
+				return intake.Result{}, err
+			}
+		}
 	}
 	return intake.Result{}, nil
 }

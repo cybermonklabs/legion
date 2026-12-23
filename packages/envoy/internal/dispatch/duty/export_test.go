@@ -21,9 +21,13 @@ const (
 	FreeLease      = freeLease
 	// LeaseCallTimeout is the bound every statement on a lease's own connection gets.
 	LeaseCallTimeout = leaseCallTimeout
-	// RenewHold is a hold's renewal statement, so a test can pick it out among the statements
-	// a hold sends.
+	// TakeHold and RenewHold are a hold's take and renewal statements, so a test can pick them out
+	// among the statements a hold sends.
+	TakeHold  = takeHold
 	RenewHold = renewHold
+	// SetHoldToken is a hold's token write (SetToken), so a test can pick it out among the
+	// statements a hold sends.
+	SetHoldToken = setHoldToken
 	// ReadPeriod is the SQL statement that reads whether a period has been served.
 	ReadPeriod = readPeriod
 )

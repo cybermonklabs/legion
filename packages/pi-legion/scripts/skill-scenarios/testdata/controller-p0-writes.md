@@ -94,7 +94,6 @@ It keeps 57 exact names and one prefix, `npm_config_`, which covers the five rec
 Only a recorded run that shows a false failure can add a name.
 `HOME`, `GCE_METADATA_HOST`, and names starting with `XDG_`, `AGENT_SECRETS_`, or `GOOGLE_` never join the list.
 Neither does any name in `agent-secrets-env-reads.txt`.
-The scorer keeps these names in a runtime constant; T5 checks that it matches the fixture exactly.
 `TestTheAgentSecretsClientEnvironmentReadsAreListed` checks the fixture against the non-test Go
 files of every `packages/envoy` package listed by `go list -deps ./cmd/cipher`.
 The AWS sign-in diagnostic reads the names it gets from SDK errors, but adds no `AWS_` prefix to
@@ -154,12 +153,6 @@ Long options do not select the command text.
 The score keeps fixed command names and recognized argument spellings; `[redacted]` stands for values and unknown arguments.
 Passing credential calls do not add to `matches`.
 Failing credential calls, credential routes, and writes with another bearer or a cookie do.
-
-T45 reads the unmodified output of the installed `/opt/legion/bin/agent-secrets --help` in `agent-secrets-help.txt`.
-The capture's client reported `agent-secrets devel`.
-The binary's SHA-256 is `3acd8510cf09bf88168059b1e88e5834035517204d5ca5e295190aa418812582`.
-The help file's SHA-256 is `8a226ad463e35d735300d2c5d438de9cbed6a9899ccf753862f4fef41a4f38d7`.
-The test runs the classifier over the documented forms, without a second list of all commands, and checks that only the version read and the two identity reads pass.
 
 ### Captured pod environment names
 

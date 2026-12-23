@@ -3,12 +3,13 @@ package supervise
 import (
 	"context"
 	"errors"
+	"log/slog"
 
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// A review role's process — the reviewer's, and that of every role of type review the deployment
-// or the claim's issue's plan defines (Machine.reviewsRecordedHead) — reads the head supplied at
+// A review role's process — the reviewer's, and that of every role of type review the claim's
+// issue's plan defines (Machine.reviewsRecordedHead) — reads the head supplied at
 // launch without changing the shared checkout. A review role can outlive its round. Before sending
 // its next task or held message, the daemon compares the launch head with the recorded head of the
 // pull request of the task its step reviews, or, for a review role whose agent runs no step (a
@@ -114,10 +115,7 @@ func (m *Machine) raiseReviewRelaunch(head string, turn bool) {
 		} else if err != nil {
 			m.log.Error("supervise: the relaunch at the reviewer's head", "head", head, "error", err)
 		}
-		m.mu.Lock()
-		m.goroutines--
-		m.idle.Broadcast()
-		m.mu.Unlock()
+		m.finishGoroutine()
 	}()
 }
 
@@ -151,8 +149,15 @@ func relaunchAtReviewHead(m *Machine, ctx context.Context, ev Event) error {
 // send asks again.
 func (m *Machine) reviewTurnEnded(ctx context.Context) {
 	if _, err := m.reviewHeadHolds(ctx, true); err != nil {
-		m.log.Warn("supervise: the store did not answer whether this claim's role reviews a recorded head, or the record did not answer which head the reviewer's turn ended at; the next send asks again", "error", err)
+		m.logStoreFailure(ctx, err, slog.LevelWarn, reviewTurnHeadUnread)
 	}
+}
+
+// reviewTurnHeadUnread is the line of a reviewer's turn end whose read of whether its role reviews
+// a recorded head, or of the head its record holds, failed (reviewTurnEnded).
+var reviewTurnHeadUnread = storeFailureLines{
+	failed:  "supervise: the store did not answer whether this claim's role reviews a recorded head, or the record did not answer which head the reviewer's turn ended at; the next send asks again",
+	stopped: "supervise: the daemon's stop cut short the read of whether this claim's role reviews a recorded head, or of the head the reviewer's turn ended at; the next send asks again",
 }
 
 // ReviewHeadHolds is reviewHeadHolds for a message the daemon holds for a review role outside its
@@ -167,6 +172,9 @@ func (m *Machine) ReviewHeadHolds(ctx context.Context) (bool, error) {
 		return false, ErrMachineBusy
 	}
 	defer m.unlock()
+	if m.evicted.Load() {
+		return false, ErrEvicted
+	}
 	m.section = "ReviewHeadHolds"
 	switch m.claim.State {
 	case StateReady, StateIdle, StateWorking:

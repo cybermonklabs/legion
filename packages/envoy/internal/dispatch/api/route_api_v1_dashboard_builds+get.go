@@ -11,6 +11,7 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/dashboard/builds",
 	Auth:    authAny,
+	Sight:   sightDeployment,
 	Description: "Which dashboard builds are served: {serving, live}, serving the entry chunk (/assets/index-*.js) of the build this process serves (empty when none), live the distinct entry chunks of the builds every live server process serves, sorted. A tab offers its reload notice only when live holds exactly one entry and it is not the tab's own." +
 		" The response is {serving, live}. serving is this process's entry chunk (/assets/index-*.js), or an " +
 		"empty string if it serves none. live lists distinct entry chunks of live server processes by " +

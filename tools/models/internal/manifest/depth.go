@@ -12,12 +12,10 @@ import (
 
 var searchStages = []string{"simulate", "exhaustive"}
 
-// SeedPattern is the syntax accepted for nonnegative integer seed strings.
 const SeedPattern = `[0-9]+|0[xX][0-9a-fA-F]+|0[bB][01]+|0[oO][0-7]+`
 
 func IsSeed(s string) bool { return seedPattern.matches(s) }
 
-// ParseSeed converts a seed matching SeedPattern to a Go test's uint64 seed.
 func ParseSeed(seed string) (uint64, error) {
 	base := 10
 	if len(seed) > 2 && seed[0] == '0' && strings.ContainsRune("xXbBoO", rune(seed[1])) {
@@ -26,12 +24,9 @@ func ParseSeed(seed string) (uint64, error) {
 	return strconv.ParseUint(seed, base, 64)
 }
 
-// tlcKinds are the bounds an exhaustive depth can override. `transpile` bounds the one
-// `quint compile --target=tlaplus` of an entry; the others bound one TLC run each.
 var tlcKinds = []string{"hold", "violate", "temporal", "witness", "fault", "transpile"}
 var heapPattern = fullMatch(`[1-9][0-9]*[kKmMgG]`)
 
-// DefaultTLCTimeout applies when neither an override nor a timeout is set.
 const DefaultTLCTimeout = "1800s"
 
 const deepMinutes = 350
@@ -66,9 +61,6 @@ func tlcTimeout(bounds object, kind string) string {
 	return tlcDefault(bounds)
 }
 
-// tlcRun is one TLC run, with the bound it names for itself, if any. A run of the `transpile`
-// kind is not a check but the one `quint compile --target=tlaplus` of an entry, which the checks
-// of that entry share.
 type tlcRun struct{ kind, timeout string }
 
 func tlcRuns(config, depth object, props []property, faults []fault, stages []string) []tlcRun {
@@ -86,8 +78,6 @@ func tlcRuns(config, depth object, props []property, faults []fault, stages []st
 	}
 	cfg := entryConfig(config)
 	var runs []tlcRun
-	// One transpile for each entry the unpatched checks read, and one for each fault, which
-	// patches a tree of its own.
 	var entries []QuintEntry
 	transpiles := 0
 	reads := func(p property) {
@@ -107,8 +97,6 @@ func tlcRuns(config, depth object, props []property, faults []fault, stages []st
 			runs = append(runs, tlcRun{"temporal", p.timeout})
 			reads(p)
 		case p.kind == "hold":
-			// Every non-temporal hold shares one run at its kind's bound, and the reruns after a
-			// combined violation share what that run left of it (runner/search_batch.go).
 			if !holds {
 				holds = true
 				runs = append(runs, tlcRun{kind: "hold"})
@@ -132,7 +120,6 @@ func tlcRuns(config, depth object, props []property, faults []fault, stages []st
 	return runs
 }
 
-// SameQuintEntry compares the cleaned main paths and the Quint module names.
 func SameQuintEntry(main, module, otherMain, otherModule string) bool {
 	return filepath.Clean(main) == filepath.Clean(otherMain) && module == otherModule
 }
@@ -149,8 +136,6 @@ func tlcBudget(config, depth object, props []property, faults []fault, stages []
 	return total
 }
 
-// ExhaustiveBudget returns the selected model's TLC-only budget, without simulation.
-// The model must have been loaded and validated by Load.
 func (m Manifest) ExhaustiveBudget(id, depth string) *big.Int {
 	for _, value := range m.models {
 		model := value.(object)
@@ -169,9 +154,6 @@ func (m Manifest) ExhaustiveBudget(id, depth string) *big.Int {
 	return new(big.Int)
 }
 
-// budget holds the deep depth's check bounds to the job's limit. A depth in legs counts as it does
-// without them: the stages that decide a property share a leg (legs.go), so the leg that runs
-// exhaustive runs every TLC check of the depth, and the other legs run none.
 func (v validator) budget(depth object, facts *modelFacts) error {
 	if facts.kind == "lean" {
 		return v.withinBudget("depths.deep", new(big.Int).Mul(big.NewInt(int64(facts.deepFuzz)), big.NewInt(int64(duration(depth.get("fuzz"))))))
@@ -208,7 +190,7 @@ func (v validator) depths(value any, facts modelFacts) error {
 	if err != nil {
 		return err
 	}
-	inTLC := make(set) // The properties a depth that checks them runs in TLC.
+	inTLC := make(set)
 	for _, name := range depths.keys {
 		field := "depths." + name
 		if name == "sim" {
@@ -318,10 +300,6 @@ func (v validator) depths(value any, facts modelFacts) error {
 	return nil
 }
 
-// faultModule checks decision 25's fault module: a Quint module that declares the witness
-// FaultWitness(f) of each planted fault f that this depth checks, so one simulator call decides them.
-// A fault of a Go property keeps its patch, since a Quint module cannot plant a change to Go code.
-// A fault the module decides keeps its patch, which deep runs, so deep must check that fault's property.
 func (v validator) faultModule(value any, facts modelFacts, depth, field string) error {
 	module, err := v.fields(value, field, "main module", "samples steps")
 	if err != nil {
@@ -415,9 +393,12 @@ func (v validator) stage(value any, facts modelFacts, depth, stage, field string
 		if depth == "ci" {
 			required = "seed " + required
 		}
-		bounds, err = v.fields(value, field, required, "main module trace_module")
+		bounds, err = v.fields(value, field, required, "main module trace_module timeout")
 		if err != nil {
 			return err
+		}
+		if bounds.has("timeout") && duration(bounds.get("timeout")) <= 0 {
+			return v.error(field+".timeout", "expected a positive Go duration")
 		}
 		if depth == "ci" && !seedPattern.matches(bounds.get("seed")) {
 			return v.error(field+".seed", "expected a nonnegative integer string")

@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `dispatch-openapi.json` and `dispatch-openapi-v2.json` describe the hold-persistence test hook's
+  `until_flush`, which also ends the hold as another process's flush query for the document
+  arrives, and the room counters' `flush_released_holds`, the holds such a query ended.
+time: 2026-12-21T01:15:00Z
+custom:
+    Issue: INFRA-8087

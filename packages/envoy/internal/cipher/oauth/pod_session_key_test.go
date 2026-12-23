@@ -1,9 +1,5 @@
 package oauth_test
 
-// The roles of one issue pod read one exchange token and are registered for one pod uid, so a
-// registration names the key its own role proves: the exchange refuses a trade for a session
-// proved with a sibling's key, and a registration that names none stays the pod's.
-
 import (
 	"context"
 	"crypto/ecdsa"
@@ -16,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
@@ -31,7 +28,7 @@ const (
 // role.
 func (f *exchangeFixture) registersBound(t *testing.T, of, uid, session, jkt string) {
 	t.Helper()
-	if _, err := f.provider.RegisterPodSession(context.Background(), registrar, of, uid, session, jkt, 0); err != nil {
+	if _, err := f.provider.RegisterPodSession(context.Background(), registrar, oauthstore.PodEvidence{Account: of}, uid, session, jkt, 0); err != nil {
 		t.Fatalf("register %s's pod %s for %s bound to %s: %v", of, uid, session, jkt, err)
 	}
 }
@@ -45,6 +42,7 @@ func (f *exchangeFixture) podTrade(t *testing.T, session string) url.Values {
 // TestASiblingRoleCannotTradeForAnotherRolesSession: pod P is registered for A with A's key and
 // for B with B's. A trade presenting P's token for B, proved with A's key, is refused
 // invalid_grant naming B; the same trade proved with B's key is admitted, as is A's own with A's.
+// If this test fails because it is brittle, delete it.
 func TestASiblingRoleCannotTradeForAnotherRolesSession(t *testing.T) {
 	t.Parallel()
 	f := newExchangeFixture(t, func(*oauth.Config) {})
@@ -71,8 +69,11 @@ func TestASiblingRoleCannotTradeForAnotherRolesSession(t *testing.T) {
 // the key the trade proved. writeError logs only a server error, so without it the broker's log
 // shows this refusal as it shows an expired grant or a registration not yet written. Neither
 // admitted trade logs it, and no line repeats the subject token.
+//
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // logtest.SetDefault
 func TestASiblingRolesRefusedTradeLogsALineOfItsOwn(t *testing.T) {
-	// Not parallel: logtest.SetDefault
 	logs := capturedLog(t)
 	f := newExchangeFixture(t, func(*oauth.Config) {})
 	kA, kB := newKey(t), newKey(t)

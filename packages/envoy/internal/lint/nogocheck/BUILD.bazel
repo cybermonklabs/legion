@@ -1,0 +1,24 @@
+load("//bazel/go:defs.bzl", "all_files")
+load("//bazel/go:vet.bzl", "nogo_findings")
+load("//bazel/sh:defs.bzl", "harness_test")
+
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()
+
+# Analyze the fixture as the Dispatch docs package. The Darwin-only source is
+# excluded from the Linux build but still supplied to the analyzer.
+nogo_findings(
+    name = "fixture_findings",
+    srcs = glob(["testdata/internal/dispatch/nogotest/*.go"]),
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/docs",
+)
+
+# Job test-arm64: the code rules as nogo report a file the build leaves out, and honor no //nolint
+# comment (nogocheck.test.sh says each case and the patch it fails without).
+harness_test(
+    name = "nogocheck_test",
+    size = "small",
+    src = "nogocheck.test.sh",
+    args = ["$(rootpath :fixture_findings)"],
+    data = [":fixture_findings"],
+)

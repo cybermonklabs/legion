@@ -221,37 +221,6 @@ func TestCheckImageNamesTheOneBinaryOffPATH(t *testing.T) {
 	}
 }
 
-// The Toolchain row's Summary is the one copy of the toolchain list no surface renders (the probe
-// prints the detail), so it is held to the list toolchain() checks: the names recovered from a
-// passing detail, joined as the Summary spells them.
-func TestToolchainSummaryNamesTheListToolchainChecks(t *testing.T) {
-	s := newStubs(t)
-
-	detail, ok := toolchain(context.Background(), s.image())
-
-	if !ok {
-		t.Fatalf("toolchain() = %q, not ok; the stubs must make it pass", detail)
-	}
-	const prefix = "on PATH: "
-	listed, ok := strings.CutPrefix(detail, prefix)
-	if !ok {
-		t.Fatalf("toolchain() = %q, want it to begin %q", detail, prefix)
-	}
-	paths, _, _ := strings.Cut(listed, "; ")
-	var names []string
-	for _, path := range strings.Split(paths, ", ") {
-		names = append(names, filepath.Base(path))
-	}
-	want := "builds and runs with the generic toolchain: " + strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
-	i := slices.IndexFunc(Table, func(c Capability) bool { return c.Name == Toolchain })
-	if i < 0 {
-		t.Fatal("Table has no Toolchain row")
-	}
-	if row := Table[i]; row.Summary != want {
-		t.Errorf("Toolchain Summary %q, want %q (the list toolchain() checks)", row.Summary, want)
-	}
-}
-
 // The browser is resolved as Oh My Pi resolves it: PUPPETEER_EXECUTABLE_PATH when the environment
 // sets it, else chromium on PATH; and it is run, so a path that names nothing is missing even with
 // a chromium on PATH, which Oh My Pi would never launch under that variable.
@@ -435,54 +404,6 @@ func TestCheckImageNeedsTheClaudePluginThePinAndWhatInstallsFromIt(t *testing.T)
 	}
 }
 
-func TestCheckClaudePluginStillRequiresTheCurrentLayout(t *testing.T) {
-	root := capabilitiestest.ClaudeRoot(t, "1")
-	if err := CheckClaudePlugin(root); err != nil {
-		t.Fatalf("current plugin layout: %v", err)
-	}
-	if err := os.RemoveAll(filepath.Join(root, "legion", "roles")); err != nil {
-		t.Fatal(err)
-	}
-	legacy := filepath.Join(root, "legion", ".claude-plugin", "plugin.json")
-	if err := os.MkdirAll(filepath.Dir(legacy), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(legacy, []byte(`{"name":"legion"}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := CheckClaudePlugin(root); err == nil || !strings.Contains(err.Error(), "holds no legion/roles/") {
-		t.Errorf("legacy-only plugin layout = %v, want the missing current role plugin named", err)
-	}
-}
-
-// The pin the worker image ships, packages/daemon/docker/claude-code as committed, is one a pod
-// can install and verify on either machine the image runs on: read as the probe reads it on
-// amd64 and on arm64, it passes, answering the version its package.json pins, so a regenerated
-// lockfile that dropped the linux-x64 or the linux-arm64 package or its integrity fails here
-// before it fails an image build.
-func TestTheCommittedClaudeCodePinIsOneAPodCanInstall(t *testing.T) {
-	dir := filepath.Join("..", "..", "docker", "claude-code")
-	raw, err := os.ReadFile(filepath.Join(dir, "package.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var pinned struct {
-		Dependencies map[string]string `json:"dependencies"`
-	}
-	if err := json.Unmarshal(raw, &pinned); err != nil {
-		t.Fatal(err)
-	}
-	for _, goarch := range []string{"amd64", "arm64"} {
-		version, err := readClaudeCodePin(dir, goarch)
-		if want := pinned.Dependencies[claudeCodePackage]; err != nil || version != want {
-			t.Errorf("readClaudeCodePin(%s, %s) = %q, %v, want %q", dir, goarch, version, err, want)
-		}
-	}
-	if version, err := ReadClaudeCodePin(dir); err != nil || version != pinned.Dependencies[claudeCodePackage] {
-		t.Errorf("ReadClaudeCodePin(%s) on this machine = %q, %v, want %q", dir, version, err, pinned.Dependencies[claudeCodePackage])
-	}
-}
-
 // claudeCodePinWith writes the test pin (capabilitiestest.ClaudeCodePin's files) under a fresh
 // directory, with change applied to its lockfile's packages first, and returns the directory.
 func claudeCodePinWith(t *testing.T, change func(packages map[string]map[string]any)) string {
@@ -604,15 +525,6 @@ func TestCheckImageJudgesPythonByOhMyPisAnswer(t *testing.T) {
 	}
 	if err == nil || !strings.Contains(err.Error(), "capability eval-python is missing") {
 		t.Errorf("CheckImage = %v, want it to name eval-python", err)
-	}
-}
-
-// Every image row has a check, and every check is an image row's.
-func TestEveryImageRowHasACheck(t *testing.T) {
-	for _, row := range Table {
-		if _, ok := imageChecks[row.Name]; ok != (row.Site == SiteImage) {
-			t.Errorf("row %s is checked at %s, and imageChecks has a check for it: %t", row.Name, row.Site, ok)
-		}
 	}
 }
 

@@ -12,7 +12,6 @@ type rankInput struct {
 	After  *string `json:"after"`
 }
 
-// issueRankText is what the issue PATCH routes' descriptions say of a move (rank).
 const issueRankText = "rank is {before, after}: the issues this one lands directly before and after in the one board " +
 	"order across every project (rank in byte order, then creation time, then key), each an issue of any project the " +
 	"caller may see; a move naming one lands directly next to it. A neighbour no issue holds, and one of another project " +
@@ -24,7 +23,6 @@ const issueRankText = "rank is {before, after}: the issues this one lands direct
 	"changes anything."
 
 // refuseBoardRank answers a boardrank refusal with the code and the text the issue board's move
-// has always answered it with, and passes any other error through.
 func refuseBoardRank(err error) error {
 	switch {
 	case errors.Is(err, boardrank.ErrSelfNeighbour):
@@ -40,7 +38,6 @@ func refuseBoardRank(err error) error {
 	return err
 }
 
-// rankPlacementChanged answers a move whose placement changed under it rankMoveAttempts times.
 func rankPlacementChanged() error {
 	return errorf(apicode.RankContended, "the issues around this move kept changing while it ran; nothing changed, so retry")
 }

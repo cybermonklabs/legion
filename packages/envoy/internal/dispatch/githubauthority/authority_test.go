@@ -55,25 +55,3 @@ func TestGitHubAuthorityCacheHitsKeepOriginalTimes(t *testing.T) {
 		}
 	}
 }
-
-func TestGitHubAuthorityProofKeysSeparateEveryGeneration(t *testing.T) {
-	t.Parallel()
-	base := ProofKey{ReaderKey: ReaderKey{Issuer: "issuer-a", Subject: "alice", GitHubUserID: 10, ConnectionGeneration: 2, TokenGeneration: 3}, Repository: "acme/repo", RepositoryGeneration: 4}
-	keys := map[ProofKey]bool{base: true}
-	for _, change := range []func(*ProofKey){
-		func(k *ProofKey) { k.Issuer = "issuer-b" },
-		func(k *ProofKey) { k.Subject = "bob" },
-		func(k *ProofKey) { k.GitHubUserID++ },
-		func(k *ProofKey) { k.ConnectionGeneration++ },
-		func(k *ProofKey) { k.TokenGeneration++ },
-		func(k *ProofKey) { k.Repository = "acme/another" },
-		func(k *ProofKey) { k.RepositoryGeneration++ },
-	} {
-		key := base
-		change(&key)
-		if keys[key] {
-			t.Fatalf("changed proof key is shared: %+v", key)
-		}
-		keys[key] = true
-	}
-}

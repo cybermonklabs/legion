@@ -15,15 +15,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The round every case below asks for, the pod it was opened over, and the text the sweep built.
 const (
 	askedRound = "pod:9d3f0c7a"
 	askedPod   = "9d3f0c7a"
 	askedText  = "The daemon must replace the pod that runs this issue's roles. The reasons are: image a, now b."
 )
 
-// The five lines the executor writes, one for each way a row ends without an error. The first
-// is the line the production check reads (requirement R8).
 const (
 	askPublishedLine = "outbox update ask published to the role topic"
 	askNoHolderLine  = "outbox update ask finished undelivered: no live session holds the role"
@@ -32,15 +29,11 @@ const (
 	askAnsweredLine  = "outbox update ask finished without a publish: the role has answered its round"
 )
 
-// askRunner is an outbox runner as hook_prompt_test.go's unit case builds one — a project, a
-// publisher and a log — with the claim supervisor the executor reads the round from. Each role in
-// rounds gets a claim on LEGION-208 in the round given, "" for no round; a role not in rounds has
-// no claim this daemon supervises.
 func askRunner(t *testing.T, publisher outboxNotices, rounds map[claim.Role]string) (*outbox, *syncBuffer) {
 	t.Helper()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	for role, round := range rounds {
-		if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", role), Project: "legion",
+		if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", role), Project: "legion",
 			Tree: "LEGION-208", Issue: "LEGION-208", Role: role, State: supervise.StateQueued, UpdateRound: round}, ""); err != nil {
 			t.Fatalf("create the %s's claim: %v", role, err)
 		}
@@ -49,12 +42,10 @@ func askRunner(t *testing.T, publisher outboxNotices, rounds map[claim.Role]stri
 	return &outbox{project: "legion", pool: isolatedOutboxPool(t), records: record.NewStore(), notices: publisher, supervisor: sup, log: jsonLogger(logs), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}, logs
 }
 
-// askRow is the ask of askedRound to role, as row id.
-func askRow(t *testing.T, id int64, role claim.Role) record.OutboxRow {
+func askRow(t *testing.T, runner *outbox, role claim.Role) record.OutboxRow {
 	t.Helper()
-	row := mustOutboxRow(t, "LEGION-208", record.UpdateAsk{Role: role, Round: askedRound, Pod: askedPod, Text: askedText}, time.Now())
-	row.ID = id
-	return row
+	return leasedOutboxRow(t, runner.pool, runner.records,
+		mustOutboxRow(t, "LEGION-208", record.UpdateAsk{Role: role, Round: askedRound, Pod: askedPod, Text: askedText}, time.Now()))
 }
 
 // The ask reaches the role it names on that role's own topic, a worker and the architect alike,
@@ -65,11 +56,11 @@ func askRow(t *testing.T, id int64, role claim.Role) record.OutboxRow {
 // the row, the issue, the round, the pod, the claim, the role and the topic.
 func TestPodUpdateAskReachesEachRoleOnItsOwnTopic(t *testing.T) {
 	t.Parallel()
-	for i, role := range []claim.Role{claim.RoleTester, claim.RoleArchitect} {
+	for _, role := range []claim.Role{claim.RoleTester, claim.RoleArchitect} {
 		t.Run(string(role), func(t *testing.T) {
 			publisher := &outboxPublisher{}
 			runner, logs := askRunner(t, publisher, map[claim.Role]string{role: askedRound})
-			row := askRow(t, int64(71+i), role)
+			row := askRow(t, runner, role)
 			if err := runner.execute(context.Background(), row); err != nil {
 				t.Fatalf("run the ask to the %s: %v", role, err)
 			}
@@ -83,9 +74,9 @@ func TestPodUpdateAskReachesEachRoleOnItsOwnTopic(t *testing.T) {
 				t.Fatalf("the ask went as %#v, want %q on %s", got, askedText, topic)
 			}
 			other := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-			if key := published[0].key; key != record.UpdateAskKey(token, row.ID) || !record.IsUpdateAskKey(token, key) || record.IsUpdateAskKey(other, key) {
+			if key := published[0].key; key != record.UpdateAskKey(token, row.ID, row.CreatedAt) || !record.IsUpdateAskKey(token, key) || record.IsUpdateAskKey(other, key) {
 				t.Fatalf("the ask went under the key %q, want the %s's update-ask key of row %d, %q, which the implementer's claim does not read as its own",
-					key, role, row.ID, record.UpdateAskKey(token, row.ID))
+					key, role, row.ID, record.UpdateAskKey(token, row.ID, row.CreatedAt))
 			}
 			lines := loggedLines(t, logs.String(), `"msg":"`+askPublishedLine+`"`)
 			if len(lines) != 1 {
@@ -113,7 +104,7 @@ func TestPodUpdateAskNobodyHoldsFinishesTheRow(t *testing.T) {
 	t.Parallel()
 	publisher := &outboxPublisher{err: fmt.Errorf("publish to the tester's topic: %w", notify.ErrNoHolder)}
 	runner, logs := askRunner(t, publisher, map[claim.Role]string{claim.RoleTester: askedRound})
-	row := askRow(t, 73, claim.RoleTester)
+	row := askRow(t, runner, claim.RoleTester)
 	if err := runner.execute(context.Background(), row); err != nil {
 		t.Fatalf("the ask no session holds = %v, want the row finished", err)
 	}
@@ -132,7 +123,7 @@ func TestPodUpdateAskNobodyHoldsFinishesTheRow(t *testing.T) {
 // a role is never asked about a round that is not its own.
 func TestPodUpdateAskForARoundTheClaimLeftPublishesNothing(t *testing.T) {
 	t.Parallel()
-	for i, tc := range []struct {
+	for _, tc := range []struct {
 		name    string
 		rounds  map[claim.Role]string
 		current string
@@ -144,7 +135,7 @@ func TestPodUpdateAskForARoundTheClaimLeftPublishesNothing(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			publisher := &outboxPublisher{}
 			runner, logs := askRunner(t, publisher, tc.rounds)
-			row := askRow(t, int64(74+i), claim.RoleTester)
+			row := askRow(t, runner, claim.RoleTester)
 			if err := runner.execute(context.Background(), row); err != nil {
 				t.Fatalf("the ask of a round the claim left = %v, want the row finished", err)
 			}
@@ -171,7 +162,7 @@ func TestPodUpdateAskKeepsItsRetryOnEveryOtherFailure(t *testing.T) {
 	t.Parallel()
 	publisher := &outboxPublisher{}
 	runner, logs := askRunner(t, publisher, map[claim.Role]string{claim.RoleImplementer: askedRound})
-	row := askRow(t, 77, claim.RoleImplementer)
+	row := askRow(t, runner, claim.RoleImplementer)
 	for _, cause := range []error{
 		notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_i"},
 		notify.ErrRefusedByHolder{Holder: "ses_i"},
@@ -187,7 +178,7 @@ func TestPodUpdateAskKeepsItsRetryOnEveryOtherFailure(t *testing.T) {
 	if published := loggedLines(t, logs.String(), `"msg":"`+askPublishedLine+`"`); len(published) != 0 {
 		t.Fatalf("the failed asks logged %v, want no published line", published)
 	}
-	second := askRow(t, 78, claim.RoleImplementer)
+	second := askRow(t, runner, claim.RoleImplementer)
 	if err := runner.execute(context.Background(), second); err == nil {
 		t.Fatalf("the ask of row %d was taken while every publish fails, want its retry", second.ID)
 	}
@@ -211,9 +202,6 @@ func TestPodUpdateAskKeepsItsRetryOnEveryOtherFailure(t *testing.T) {
 	}
 }
 
-// wakeCountingTrees is the runner's tree store with every pod wake counted: TakeDeliveryWake is
-// the step that brings a released pod back for a delivery (wakeForDelivery), and every other call
-// goes to the store it wraps.
 type wakeCountingTrees struct {
 	outboxTrees
 	mu    sync.Mutex
@@ -263,8 +251,8 @@ func TestPodUpdateAskWakesNoReleasedPod(t *testing.T) {
 	rig.runner.log = jsonLogger(logs)
 	resumes := len(rig.rt.CallsOf("Resume"))
 
-	row := mustOutboxRow(t, rig.issue.Key, record.UpdateAsk{Role: claim.RoleImplementer, Round: askedRound, Pod: askedPod, Text: askedText}, time.Now())
-	row.ID = 81
+	row := leasedOutboxRow(t, rig.runner.pool, rig.runner.records,
+		mustOutboxRow(t, rig.issue.Key, record.UpdateAsk{Role: claim.RoleImplementer, Round: askedRound, Pod: askedPod, Text: askedText}, time.Now()))
 	if err := rig.runner.execute(ctx, row); err != nil {
 		t.Fatalf("the ask to a released role = %v, want the row finished", err)
 	}

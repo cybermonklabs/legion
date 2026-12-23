@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -188,6 +191,24 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_SETTLE_DELAY": "1s"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
+	"DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD": func(t *testing.T) {
+		const name = "DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD"
+		boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "5s"})
+		if boot.SettlementResumePeriod != 5*time.Second {
+			t.Errorf("%s: period = %s, want 5s", name, boot.SettlementResumePeriod)
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "0s"}, `DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD="0s" (expected a positive Go duration)`)
+		refusedWith(t, map[string]string{name: "5s"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
+	"DISPATCH_TEST_STREAM_KEEP_PERIOD": func(t *testing.T) {
+		const name = "DISPATCH_TEST_STREAM_KEEP_PERIOD"
+		boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "2s"})
+		if boot.StreamKeepPeriod != 2*time.Second {
+			t.Errorf("%s: period = %s, want 2s", name, boot.StreamKeepPeriod)
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "0s"}, `DISPATCH_TEST_STREAM_KEEP_PERIOD="0s" (expected a positive Go duration)`)
+		refusedWith(t, map[string]string{name: "2s"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
 	"DISPATCH_TEST_MARK_WAIT": func(t *testing.T) {
 		const shortWait = 250 * time.Millisecond
 		boot := resolveWith(t, map[string]string{
@@ -239,6 +260,27 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_ROUTE_ROSTER_TTL": "1m"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
+	"DISPATCH_TEST_CREDENTIAL_CHECK": func(t *testing.T) {
+		if boot := resolveWith(t, map[string]string{}); boot.CredentialCheck != 0 {
+			t.Errorf("DISPATCH_TEST_CREDENTIAL_CHECK unset: CredentialCheck = %v, want 0 (the server's own one second)", boot.CredentialCheck)
+		}
+		const longCheck = 15 * time.Second
+		boot := resolveWith(t, map[string]string{
+			"DISPATCH_TEST_HOOKS":            "1",
+			"DISPATCH_TEST_CREDENTIAL_CHECK": longCheck.String(),
+		})
+		if boot.CredentialCheck != longCheck {
+			t.Errorf("DISPATCH_TEST_CREDENTIAL_CHECK: CredentialCheck = %v, want %v", boot.CredentialCheck, longCheck)
+		}
+		if options := appContextOptions(boot, routes.AppContextOptions{}); options.CredentialCheck != longCheck {
+			t.Errorf("DISPATCH_TEST_CREDENTIAL_CHECK: the router is handed CredentialCheck = %v, want %v", options.CredentialCheck, longCheck)
+		}
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_CREDENTIAL_CHECK": invalid},
+				fmt.Sprintf("DISPATCH_TEST_CREDENTIAL_CHECK=%q (expected a positive Go duration)", invalid))
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_CREDENTIAL_CHECK": "15s"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
 	"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{}); boot.ListenerTakeoverWindow != 0 {
 			t.Errorf("DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW unset: ListenerTakeoverWindow = %v, want 0 (the server's own twelve seconds)", boot.ListenerTakeoverWindow)
@@ -285,6 +327,33 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				fmt.Sprintf("DISPATCH_TEST_DEFINE_BOUND=%q (expected a positive Go duration)", invalid))
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_DEFINE_BOUND": "10s"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
+	"DISPATCH_TEST_GOING_FROZEN_SEARCH": func(t *testing.T) {
+		if boot := resolveWith(t, map[string]string{}); boot.GoingFrozenSearch != nil {
+			t.Error("DISPATCH_TEST_GOING_FROZEN_SEARCH unset: GoingFrozenSearch is set, want nil (the local search)")
+		}
+		frozenFile := func(answer string) string {
+			path := filepath.Join(t.TempDir(), "frozen-search.jsonl")
+			line := `{"project":"INFRA","words":"What is the status of INFRA-1588?","reads":[{"read_at":"2026-12-20T01:26:06Z","answer":` + answer + `}]}`
+			if err := os.WriteFile(path, []byte(line+"\n"), 0o600); err != nil {
+				t.Fatalf("write the frozen search: %v", err)
+			}
+			return path
+		}
+		held := frozenFile(`{"results":[],"total":0,"limit":20,"offset":0,"took_ms":1500}`)
+		boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_GOING_FROZEN_SEARCH": held})
+		if boot.GoingFrozenSearch == nil {
+			t.Fatal("DISPATCH_TEST_GOING_FROZEN_SEARCH set: GoingFrozenSearch is nil")
+		}
+		if options := appContextOptions(boot, routes.AppContextOptions{}); options.GoingFrozenSearch != boot.GoingFrozenSearch {
+			t.Error("DISPATCH_TEST_GOING_FROZEN_SEARCH: the router is not handed the frozen search")
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1",
+			"DISPATCH_TEST_GOING_FROZEN_SEARCH": frozenFile(`{"results":[],"took_ms":900,"degraded":"meaning_timeout"}`)},
+			"read 1 is degraded (meaning_timeout)")
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1",
+			"DISPATCH_TEST_GOING_FROZEN_SEARCH": filepath.Join(t.TempDir(), "absent.jsonl")}, "no such file")
+		refusedWith(t, map[string]string{"DISPATCH_TEST_GOING_FROZEN_SEARCH": held}, "DISPATCH_TEST_HOOKS=1 required")
 	},
 	"DISPATCH_TEST_HORIZON_STALL_AFTER": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{}); boot.HorizonStallAfter != 0 {
@@ -437,6 +506,101 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE": "none"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE")
 	},
+	"DISPATCH_TEST_DELIVERY_SHORT_HOLDS": func(t *testing.T) {
+		const name = "DISPATCH_TEST_DELIVERY_SHORT_HOLDS"
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "1"}); !boot.DeliveryShortHolds {
+			t.Errorf("%s=1 did not select shorter delivery holds", name)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); boot.DeliveryShortHolds {
+			t.Errorf("%s unset selected shorter delivery holds", name)
+		}
+		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+	},
+	"DISPATCH_TEST_INTAKE_TAKE_DEADLINE": func(t *testing.T) {
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); !boot.IntakeTakeDeadline.IsZero() {
+			t.Errorf("DISPATCH_TEST_INTAKE_TAKE_DEADLINE unset: IntakeTakeDeadline = %q, want the zero value (each try at production's bounds)", boot.IntakeTakeDeadline)
+		}
+		for _, want := range []clock.Deadline{
+			clock.DeadlineAt(time.Date(2026, time.December, 17, 12, 0, 0, 123456789, time.UTC), true),
+			clock.DeadlineAt(time.Time{}, false),
+		} {
+			boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_INTAKE_TAKE_DEADLINE": want.String()})
+			if got := boot.IntakeTakeDeadline; got.String() != want.String() {
+				t.Errorf("DISPATCH_TEST_INTAKE_TAKE_DEADLINE=%q: IntakeTakeDeadline = %q, want %q", want, got, want)
+			}
+		}
+		for _, invalid := range []string{"not-a-deadline", "5s", "0", "2026-12-17"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_INTAKE_TAKE_DEADLINE": invalid},
+				fmt.Sprintf("DISPATCH_TEST_INTAKE_TAKE_DEADLINE=%q (expected an RFC 3339 moment, or none for no end)", invalid))
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_INTAKE_TAKE_DEADLINE": "none"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_INTAKE_TAKE_DEADLINE")
+	},
+	"DISPATCH_TEST_ROOM_QUERY_DEADLINE": func(t *testing.T) {
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); !boot.RoomQueryDeadline.IsZero() {
+			t.Errorf("DISPATCH_TEST_ROOM_QUERY_DEADLINE unset: RoomQueryDeadline = %q, want the zero value (the room queries' 500 ms budget)", boot.RoomQueryDeadline)
+		}
+		for _, want := range []clock.Deadline{
+			clock.DeadlineAt(time.Date(2026, time.December, 21, 12, 0, 0, 123456789, time.UTC), true),
+			clock.DeadlineAt(time.Time{}, false),
+		} {
+			boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_ROOM_QUERY_DEADLINE": want.String()})
+			if got := boot.RoomQueryDeadline; got.String() != want.String() {
+				t.Errorf("DISPATCH_TEST_ROOM_QUERY_DEADLINE=%q: RoomQueryDeadline = %q, want %q", want, got, want)
+			}
+		}
+		for _, invalid := range []string{"not-a-deadline", "500ms", "0", "2026-12-21"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_ROOM_QUERY_DEADLINE": invalid},
+				fmt.Sprintf("DISPATCH_TEST_ROOM_QUERY_DEADLINE=%q (expected an RFC 3339 moment, or none for no end)", invalid))
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_ROOM_QUERY_DEADLINE": "none"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_ROOM_QUERY_DEADLINE")
+	},
+	"DISPATCH_TEST_ENVOY_CALL_DEADLINE": func(t *testing.T) {
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); !boot.EnvoyCallDeadline.IsZero() {
+			t.Errorf("DISPATCH_TEST_ENVOY_CALL_DEADLINE unset: EnvoyCallDeadline = %q, want the zero value (each call's window)", boot.EnvoyCallDeadline)
+		}
+		for _, want := range []clock.Deadline{
+			clock.DeadlineAt(time.Date(2026, time.December, 19, 12, 0, 0, 123456789, time.UTC), true),
+			clock.DeadlineAt(time.Time{}, false),
+		} {
+			boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_ENVOY_CALL_DEADLINE": want.String()})
+			if got := boot.EnvoyCallDeadline; got.String() != want.String() {
+				t.Errorf("DISPATCH_TEST_ENVOY_CALL_DEADLINE=%q: EnvoyCallDeadline = %q, want %q", want, got, want)
+			}
+		}
+		for _, invalid := range []string{"not-a-deadline", "5s", "0", "2026-12-19"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_ENVOY_CALL_DEADLINE": invalid},
+				fmt.Sprintf("DISPATCH_TEST_ENVOY_CALL_DEADLINE=%q (expected an RFC 3339 moment, or none for no end)", invalid))
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_ENVOY_CALL_DEADLINE": "none"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_ENVOY_CALL_DEADLINE")
+
+		// The router's listener client ends GET /api/v1/agents's read of the listener at the
+		// setting's moment: a moment already past ends the call before it goes out, where the
+		// call's window lets the same read reach the listener.
+		var reads atomic.Int32
+		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			reads.Add(1)
+			_, _ = w.Write([]byte("[]"))
+		}))
+		defer listener.Close()
+		agents := func(overrides map[string]string) *httptest.ResponseRecorder {
+			t.Helper()
+			overrides["DISPATCH_TEST_HOOKS"] = "1"
+			overrides["ENVOY_URL"] = listener.URL
+			response := httptest.NewRecorder()
+			routerFor(t, resolveWith(t, overrides), routes.AppContextOptions{Store: storetest.Open(t)}).
+				ServeHTTP(response, signedIn(t, httptest.NewRequest(http.MethodGet, "/api/v1/agents", nil), "alice"))
+			return response
+		}
+		past := clock.DeadlineAt(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC), true)
+		if response := agents(map[string]string{"DISPATCH_TEST_ENVOY_CALL_DEADLINE": past.String()}); response.Code != http.StatusServiceUnavailable ||
+			!strings.Contains(response.Body.String(), "the end "+past.String()) || reads.Load() != 0 {
+			t.Errorf("DISPATCH_TEST_ENVOY_CALL_DEADLINE=%q: GET /api/v1/agents answered %d %s after %d listener reads, want 503 naming the call's end and no read",
+				past, response.Code, response.Body.String(), reads.Load())
+		}
+		if response := agents(map[string]string{}); response.Code != http.StatusOK || reads.Load() != 1 {
+			t.Errorf("unset: GET /api/v1/agents answered %d %s after %d listener reads, want 200 after one", response.Code, response.Body.String(), reads.Load())
+		}
+	},
 	"DISPATCH_TEST_REDELIVERY_INTERVAL": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{}); boot.RedeliveryInterval != 0 {
 			t.Errorf("DISPATCH_TEST_REDELIVERY_INTERVAL unset: RedeliveryInterval = %v, want 0 (redeliver.Interval's two minutes)", boot.RedeliveryInterval)
@@ -472,6 +636,24 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				fmt.Sprintf("DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=%q (expected a positive Go duration)", invalid))
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
+	"DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY": func(t *testing.T) {
+		if boot := resolveWith(t, map[string]string{}); boot.ParentPullRequestReadEvery != 0 {
+			t.Errorf("DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY unset: ParentPullRequestReadEvery = %v, want 0 (delivery.ParentPullRequestReadEvery's hour)", boot.ParentPullRequestReadEvery)
+		}
+		const quick = 2 * time.Second
+		boot := resolveWith(t, map[string]string{
+			"DISPATCH_TEST_HOOKS":                          "1",
+			"DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY": quick.String(),
+		})
+		if boot.ParentPullRequestReadEvery != quick {
+			t.Errorf("DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY: ParentPullRequestReadEvery = %v, want %v", boot.ParentPullRequestReadEvery, quick)
+		}
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY": invalid},
+				fmt.Sprintf("DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY=%q (expected a positive Go duration)", invalid))
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY": "1s"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
 	"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{}); boot.MaintenanceSweepInterval != 0 {
@@ -635,6 +817,21 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			`DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT="999us" (expected at least 1ms`)
 		refusedWith(t, map[string]string{"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT": "500ms"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
+	"DISPATCH_TEST_BOOT_REPAIR_RETRY": func(t *testing.T) {
+		const name = "DISPATCH_TEST_BOOT_REPAIR_RETRY"
+		if boot := resolveWith(t, nil); boot.BootRepairRetry != 0 {
+			t.Errorf("%s unset: BootRepairRetry = %v, want 0", name, boot.BootRepairRetry)
+		}
+		boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "100ms"})
+		if boot.BootRepairRetry != 100*time.Millisecond {
+			t.Errorf("%s: BootRepairRetry = %v, want 100ms", name, boot.BootRepairRetry)
+		}
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
+				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+		}
+		refusedWith(t, map[string]string{name: "100ms"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
 	"DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY": func(t *testing.T) {
 		const name = "DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY"
 		if boot := resolveWith(t, nil); boot.SearchFillStandbyRetry != 0 {
@@ -652,6 +849,16 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "11s"},
 			name+`="11s" (expected at most 10s`)
 		refusedWith(t, map[string]string{name: "500ms"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+	},
+	"DISPATCH_TEST_SEARCH_FILL_SHORT_HOLD": func(t *testing.T) {
+		const name = "DISPATCH_TEST_SEARCH_FILL_SHORT_HOLD"
+		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "1"}); !boot.SearchFillShortHold {
+			t.Errorf("%s=1 did not select the shorter hold", name)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); boot.SearchFillShortHold {
+			t.Errorf("%s unset selected the shorter hold", name)
+		}
 	},
 	"DISPATCH_TEST_SEARCH_INDEX_BACKGROUND": func(t *testing.T) {
 		const name = "DISPATCH_TEST_SEARCH_INDEX_BACKGROUND"
@@ -706,6 +913,46 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HTTP_DRAIN": "11.001s"},
 			`DISPATCH_TEST_HTTP_DRAIN="11.001s" (expected at most 11s`)
 		refusedWith(t, map[string]string{"DISPATCH_TEST_HTTP_DRAIN": "2s"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
+	"DISPATCH_TEST_DELIVERY_COMMIT": func(t *testing.T) {
+		// Its reader is the seam main hands the router (api.Deps.BeforeDeliveryCommit), which
+		// every write that makes a delivery runs before it commits.
+		seamOf := func(t *testing.T, values map[string]string) func(context.Context, string, string) error {
+			t.Helper()
+			return appContextOptions(resolveWith(t, values), routes.AppContextOptions{}).BeforeDeliveryCommit
+		}
+		for _, mode := range []string{"hold", "rollback"} {
+			values := map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_DELIVERY_COMMIT": mode}
+			if boot := resolveWith(t, values); boot.DeliveryCommit != mode {
+				t.Errorf("DISPATCH_TEST_DELIVERY_COMMIT=%s: DeliveryCommit = %q", mode, boot.DeliveryCommit)
+			}
+			if seamOf(t, values) == nil {
+				t.Errorf("DISPATCH_TEST_DELIVERY_COMMIT=%s: the router takes no seam, so every delivery write would commit", mode)
+			}
+		}
+		unset := map[string]string{"DISPATCH_TEST_HOOKS": "1"}
+		if boot := resolveWith(t, unset); boot.DeliveryCommit != "" {
+			t.Errorf("unset: DeliveryCommit = %q", boot.DeliveryCommit)
+		}
+		if seamOf(t, unset) != nil {
+			t.Error("unset: the router takes a seam, want every delivery write committing")
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_DELIVERY_COMMIT": "1"},
+			`DISPATCH_TEST_DELIVERY_COMMIT="1" (expected hold, rollback or unset)`)
+		refusedWith(t, map[string]string{"DISPATCH_TEST_DELIVERY_COMMIT": "hold"},
+			"DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_DELIVERY_COMMIT")
+		// The rollback fails the write it is given, so that write rolls back.
+		rollback := seamOf(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_DELIVERY_COMMIT": "rollback"})
+		if err := rollback(context.Background(), "comment", "c-1"); err == nil {
+			t.Error("rollback: the seam answered no error, so the write would commit")
+		}
+		// The hold returns once the request ends, with the request's own error.
+		hold := seamOf(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_DELIVERY_COMMIT": "hold"})
+		ended, endRequest := context.WithCancel(context.Background())
+		endRequest()
+		if err := hold(ended, "comment", "c-2"); err != context.Canceled {
+			t.Errorf("hold: the seam of an ended request answered %v, want the request's own error", err)
+		}
 	},
 	"DISPATCH_TEST_POOL_BUDGET": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{}); boot.PoolBudget != 0 {

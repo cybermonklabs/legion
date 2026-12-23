@@ -150,8 +150,11 @@ const heldLoginValue = `{"type":"authorized_user","client_id":"client","client_s
 //
 // The named revert: answer a release's error as before, whatever the request's context, and the
 // value read writes "broker: read grant values failed" and the mint "broker: mint failed".
+//
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // each row captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestAReleaseWhoseRequestEndedIsNoFailure(t *testing.T) {
-	// Not parallel: each row captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	for _, row := range []struct {
 		name, secret string
 		// stored puts the row's secret in ts's store, where the fixture does not hold it.
@@ -203,8 +206,11 @@ func TestAReleaseWhoseRequestEndedIsNoFailure(t *testing.T) {
 // value fails while its caller still waits is the store's failure: 500 INTERNAL with its
 // "broker: read grant values failed" line at ERROR. TestAFailedMintIs502MintFailed holds the same
 // of a mint that fails while its release lives.
+//
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestAReleaseWhoseStoreFailsWhileItsRequestLivesIsAFailure(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	ts := newTestServerWith(t, func(*api.Deps) {})
@@ -225,8 +231,11 @@ func TestAReleaseWhoseStoreFailsWhileItsRequestLivesIsAFailure(t *testing.T) {
 // is that 500 INTERNAL and that line.
 //
 // The named revert: answer every failed read as before, and the ended read writes the line.
+//
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestAPendingListWhoseRequestEndedIsNoFailure(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	ts := newTestServerWith(t, func(*api.Deps) {})

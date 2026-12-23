@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -15,7 +16,7 @@ import (
 // limit and whose merge queue holds entries, front first.
 func capped(limit int, entries []mergewindow.QueueEntry, prs ...mergewindow.PullRequest) mergewindow.Snapshot {
 	s := window(prs...)
-	s.RequiredChecks = append(s.RequiredChecks, mergewindow.CheckRunName)
+	s.RequiredChecks = append(s.RequiredChecks, checknames.MergeWindowCheck)
 	s.QueueCap, s.Queue = limit, entries
 	return s
 }
@@ -343,7 +344,7 @@ func TestQueueCapNotJudgesOnAQueueReadOlderThanTheLastCompleteRead(t *testing.T)
 	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
 	stale := now.Add(-time.Minute)
 	s := mergewindow.BuildSnapshot(mergewindow.SnapshotInput{Repo: "acme/widgets", ReadAt: &now, DefaultBranch: "main", BaseSHA: "base",
-		RequiredChecks: []string{"ci-ok", mergewindow.CheckRunName}, Queue: inQueue(), QueueReadAt: &stale,
+		RequiredChecks: []string{"ci-ok", checknames.MergeWindowCheck}, Queue: inQueue(), QueueReadAt: &stale,
 		PullRequests: []mergewindow.SnapshotPullRequest{{PullRequest: pull(10, mergewindow.DeliveryRank{}), CheckedAt: &now}}}, now)
 	s.QueueCap = 3
 	requireKind(t, evaluate(s).Heads, 10, mergewindow.NotJudged, "Not judged: the merge queue of acme/widgets")
@@ -400,6 +401,65 @@ func TestQueueCapGivesAPullRequestThatIsNotReadyOnlyAPlaceNoReadyOneTakes(t *tes
 	room := evaluate(capped(5, inQueue(1, 2), append(queuedPulls(1, 2), notReady(60, 15), pull(61, issueAt("ACME", 35)))...)).Heads
 	requireKind(t, room, 60, mergewindow.Free, freeTitle(60))
 	requireKind(t, room, 61, mergewindow.Free, freeTitle(61))
+}
+
+func TestQueueCapDoesNotGiveBacklogOrOldApprovalPriority(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		setup func(*mergewindow.PullRequest)
+		first int
+		next  int
+	}{
+		{"current approval", func(*mergewindow.PullRequest) {}, 60, 61},
+		{"backlog", func(p *mergewindow.PullRequest) { p.IssueBacklog = true }, 61, 60},
+		{"older approval", func(p *mergewindow.PullRequest) { p.Approvals[0].Commit = "older" }, 61, 60},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			high := pull(60, issueAt("ACME", 15), row.setup)
+			low := pull(61, issueAt("ACME", 35))
+			got := evaluate(capped(1, nil, high, low)).Heads
+			requireKind(t, got, row.first, mergewindow.Free, freeTitle(row.first))
+			requireWait(t, got, row.next, 0, 1, 0)
+		})
+	}
+}
+
+func TestIneligibleHolderKeepsTheRankOfItsOwnCheck(t *testing.T) {
+	t.Parallel()
+	olderApproval := func(p *mergewindow.PullRequest) { p.Approvals[0].Commit = "older" }
+	t.Run("shared head", func(t *testing.T) {
+		high := pull(1, issueAt("ACME", 10), olderApproval)
+		shared := pull(2, issueAt("ACME", 50), atHead(high.Head))
+		middle := pull(3, issueAt("ACME", 30))
+		got := evaluate(window(high, shared, middle), conflictEdges(high.Head, middle.Head)...).Heads
+		requireKind(t, got, 1, mergewindow.Free, "")
+		requireKind(t, got, 2, mergewindow.Free, "")
+		requireKind(t, got, 3, mergewindow.Free, "")
+	})
+	for _, bottomConflict := range []bool{false, true} {
+		name := "conflict with upper layer"
+		if bottomConflict {
+			name = "conflict with lower layer"
+		}
+		t.Run(name, func(t *testing.T) {
+			bottom := pull(1, issueAt("ACME", 90), layerOf(7, "main"))
+			top := pull(2, issueAt("ACME", 10), layerOf(7, "b1"), olderApproval)
+			middle := pull(3, issueAt("ACME", 30))
+			conflicted := top.Head
+			if bottomConflict {
+				conflicted = bottom.Head
+			}
+			s := window(bottom, top, middle)
+			got := evaluate(s, conflictEdges(conflicted, middle.Head)...).Heads
+			requireKind(t, got, 1, mergewindow.Free, "")
+			requireKind(t, got, 2, mergewindow.Free, "")
+			requireKind(t, got, 3, mergewindow.Free, "")
+			if lending := mergewindow.StackLendingOf(s); len(lending) != 0 {
+				t.Fatalf("the ineligible upper layer lent rank for holds: %+v", lending)
+			}
+		})
+	}
 }
 
 // Two ready pull requests at one head share its check, so the head takes a place for each, and

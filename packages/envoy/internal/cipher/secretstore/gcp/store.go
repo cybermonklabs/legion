@@ -148,7 +148,6 @@ func (h *heldCache) verdict(source string, look func() error) error {
 	if !e.at.IsZero() && h.now().Sub(e.at) < gcpHeldFor {
 		return e.err
 	}
-	// The verdict dates from before the lookup, so a slow one does not stretch gcpHeldFor.
 	start := h.now()
 	err := look()
 	if err == nil || errors.Is(err, secretstore.ErrNotFound) {
@@ -167,12 +166,6 @@ func NewClient(ctx context.Context, opts ...option.ClientOption) (*secretmanager
 	if err != nil {
 		return nil, fmt.Errorf("open Secret Manager: %w", err)
 	}
-	// The library retries only AccessSecretVersion; the metadata calls a reload and a reread make
-	// get a retry of UNAVAILABLE, at most gcpMetadataAttempts calls in all, so one transient failure
-	// neither fails a reload (and so writes no failed-load line) nor a value release, and a lasting
-	// outage fails each call within seconds with its own code, as the AWS SDK's three attempts do.
-	// RESOURCE_EXHAUSTED is not retried: the read quota is shared by the whole project, and
-	// retrying into it only spends more of it.
 	retry := gax.WithRetry(func() gax.Retryer {
 		return &boundedRetryer{inner: gax.OnCodes([]codes.Code{codes.Unavailable}, gax.Backoff{Initial: 200 * time.Millisecond, Max: 2 * time.Second, Multiplier: 2}), left: gcpMetadataAttempts - 1}
 	})
@@ -203,13 +196,12 @@ func (b *boundedRetryer) Retry(err error) (time.Duration, bool) {
 	return pause, ok
 }
 
-// gcpListLag is how stale Secret Manager's metadata may be. Google documents every operation but
-// adding a version and reading it back by number as eventually consistent, converging "typically
-// within minutes, but may take a few hours" (Secret Manager's resource consistency reference), for
-// ListSecrets and GetSecret alike; six hours covers that bound.
+// gcpListLag is this driver's six-hour operational window for reread anchors. Google documents
+// List and Get as eventually consistent, typically converging within minutes but possibly taking
+// hours, and states no maximum (Secret Manager's resource consistency reference).
 const gcpListLag = 6 * time.Hour
 
-// ListLag is Secret Manager's documented convergence bound for its metadata, six hours.
+// ListLag is the driver's chosen anchor window, not a Google-documented convergence bound.
 func (Store) ListLag() time.Duration { return gcpListLag }
 
 // ValidName refuses a full name whose secret id (the segment after secrets/) is not 1 to 255 of
@@ -299,14 +291,11 @@ func (g Store) listing(ctx context.Context, secret *secretmanagerpb.Secret, opts
 			versionName := version.GetName()
 			ls.Version = versionName[strings.LastIndex(versionName, "/")+1:]
 		}
-		// The version's own key is what encrypts the value; a version made before the secret's
-		// replication policy was changed stays on the key it was made with.
-		onKey = g.onKey(version.GetReplicationStatus().GetAutomatic().GetCustomerManagedEncryption().GetKmsKeyVersionName())
+		ls.KeyReference = version.GetReplicationStatus().GetAutomatic().GetCustomerManagedEncryption().GetKmsKeyVersionName()
+		onKey = g.onKey(ls.KeyReference)
 	case codes.NotFound:
-		// A secret with no version: the policy refuses it for its missing value, unless its
-		// replication policy names another key, which a value alone would not fix, or it is a
-		// create still waiting for its value (Unfilled).
-		onKey = secret.GetReplication().GetAutomatic().GetCustomerManagedEncryption().GetKmsKeyName() == g.KeyName
+		ls.KeyReference = secret.GetReplication().GetAutomatic().GetCustomerManagedEncryption().GetKmsKeyName()
+		onKey = ls.KeyReference == g.KeyName
 		_, ls.Unfilled = secret.GetLabels()[secretstore.CreateLabel]
 	default:
 		return secretstore.Listing{}, g.words().Failed("describe "+latest, err)
@@ -390,13 +379,6 @@ func (g Store) Read(ctx context.Context, source string, opts secretstore.ReadOpt
 	case codes.NotFound:
 		return "", words.Missing(err)
 	case codes.FailedPrecondition:
-		// A disabled or destroyed latest version answers FAILED_PRECONDITION, and that is the
-		// secret having no value. Google does not document it as the code's only meaning (an
-		// unusable CMEK key may answer it too), so the version's own state decides: anything but
-		// DISABLED or DESTROYED stays an error the broker logs.
-		// That check is a metadata read too, so its "no value" verdict is cached under the same
-		// 30 s as Read's other check, keyed on the version: it is consulted only after a fresh
-		// FAILED_PRECONDITION, so a re-enabled or new version is served at once.
 		accessErr := err
 		if err := g.held.verdict(latest, func() error {
 			version, err := g.Client.GetSecretVersion(ctx, &secretmanagerpb.GetSecretVersionRequest{Name: latest})

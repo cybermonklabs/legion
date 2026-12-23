@@ -1,6 +1,5 @@
 import { mkdirSync, rmSync } from "node:fs";
-import { dirname, relative, resolve } from "node:path";
-
+import { dirname, resolve } from "node:path";
 import {
   AGENT_STREAM_HISTORY_CURSOR_BYTES,
   AGENT_STREAM_HISTORY_PROBE,
@@ -10,6 +9,13 @@ import {
   AGENT_STREAM_PROTOCOL,
   AGENT_STREAM_SUBJECT_PREFIX,
 } from "../src/agent-stream";
+import {
+  ASSIGNEE_ACCEPTANCE_GENERATION,
+  ASSIGNEE_ACCEPTANCE_KIND,
+  ASSIGNEE_ACCEPTANCE_PLACE,
+  ASSIGNEE_ACCEPTANCE_ROLE,
+  ASSIGNEE_ACCEPTANCE_TASK,
+} from "../src/assignee-acceptance";
 import {
   BROKER_REQUEST_REASON_MAX,
   CHECK_CI_CASES_ENDED,
@@ -28,9 +34,11 @@ import {
   DISPATCH_AS_OF_SEARCH_NOT_FILLED,
   DISPATCH_AS_OF_TOKEN_NOT_SERVED,
   DISPATCH_ASKS_HEADER,
+  DISPATCH_DELEGATION_ONLY_TOKEN,
   DISPATCH_DOCUMENT_RETIRED_HEADER,
   DISPATCH_DOCUMENT_RETIRED_VALUE,
   DISPATCH_EVENT_TYPES,
+  DISPATCH_EXPLICIT_ONLY_SCOPES,
   DISPATCH_INVALID_AS_OF,
   DISPATCH_LOGIN_CHANGED,
   DISPATCH_LOGIN_HEADER,
@@ -143,6 +151,8 @@ import {
   MINUTES_ATTRIBUTE_MAX,
 } from "../src/dispatch-api-limits";
 import {
+  COMMIT_ID_PATTERN,
+  COMMIT_ID_RULE_WORDS,
   DISPATCH_BLOCK_UNITS,
   DISPATCH_EVENT_BODY_MAX,
   DISPATCH_HANDOFF_BODY_MAX,
@@ -173,7 +183,7 @@ import {
   STEP_TASK_RULE_WORDS,
   STEP_WRITER_CODE,
 } from "../src/dispatch-tools";
-import { MINTED_DEDUPE_KEY_PATTERN } from "../src/envelope";
+import { GITHUB_PUSH_FORCED_FIELD, MINTED_DEDUPE_KEY_PATTERN } from "../src/envelope";
 import {
   BUS_UNANSWERED_PREFIX,
   LISTENER_CALL_ATTEMPTS,
@@ -206,9 +216,9 @@ import {
   GOING_RUN_HEADER,
   GOING_RUN_MS,
   GOING_SEARCH_MAX,
-  GOING_SEARCH_TOOL,
   GOING_WORDS_MAX,
 } from "../src/going";
+import { WORKER_TEXT_SHA256_PATTERN } from "../src/legion-api";
 import {
   controllerToken,
   LEGION_PLAN_RATING_LEAST,
@@ -219,13 +229,17 @@ import {
   agentSubject,
   DISPATCH_ISSUE_TOPIC_PREFIX,
   dispatchIssueSubject,
+  dispatchRecordSubject,
   LEGION_STATE_SUFFIX,
+  LEGION_WORKER_SUFFIX,
   legacyAgentSubject,
   legacyDispatchIssueSubject,
   legionControllerNoticeSubject,
   legionStateSubject,
   legionWakeSubject,
+  legionWorkerSubject,
   MESSAGE_NOT_SENT_PREFIX,
+  mergeBotRunSubject,
   NO_PROJECT,
   roleSubject,
   SUBJECT_MAX_BYTES,
@@ -233,22 +247,29 @@ import {
   uncapturedTopicWarning,
 } from "../src/subject";
 import {
+  renderEnvelopeDecoderGo,
+  renderEnvelopeTypescript,
+  renderStatedEnvelopeGo,
+} from "./gen-envelope";
+import {
   renderDispatchFrameSchema,
   renderDispatchFrameSchemaGo,
   renderDispatchFrameVerdicts,
 } from "./gen-go-dispatch-frame";
+import { renderEnvoyNativeFramesGo } from "./gen-go-envoy-native-frames";
+import { renderEnvoyNativeRecordsGo } from "./gen-go-envoy-native-records";
+import { renderEnvoyNativeSubjectsGo } from "./gen-go-envoy-native-subjects";
+import { renderLegionProjectTokenGo } from "./gen-go-legion-project-token";
 import { renderDispatchTools } from "./gen-go-tools";
+import { goConcat, goNamedValues, splitAtSentinels } from "./gen-go-words";
 
 type ScalarKind = "string" | "integer" | "boolean";
 
-// The slice of JSON Schema that schemas/envelope.schema.json uses. A property with no `type` is
-// one whose values are not of a single JSON type, such as a mixed literal set; it names the Go
-// type holding it through `x-go-type`, which is hand-written beside the generated file and
-// validates itself.
 type Prop = {
   type?: ScalarKind | "array" | "object";
   enum?: (string | boolean)[];
   minLength?: number;
+  minimum?: number;
   properties?: Record<string, Prop>;
   required?: string[];
   items?: Prop;
@@ -265,8 +286,6 @@ type Schema = {
 
 const envelopeFile = resolve(import.meta.dir, "../schemas/envelope.schema.json");
 const blockSchemaFile = resolve(import.meta.dir, "../schemas/block-schema.schema.json");
-// The dashboard's pages file: packages/dispatch's web/src/features/refs/dashboard-pages-file.ts
-// writes it from the dashboard's route table, and src/dispatch-href.ts imports it.
 const dashboardPagesFile = resolve(import.meta.dir, "../src/dashboard-pages.json");
 
 const map = {
@@ -275,45 +294,6 @@ const map = {
   boolean: "bool",
 } satisfies Record<ScalarKind, string>;
 
-// splitAtSentinels is the text a builder puts around the values it interpolates: what comes
-// before the first value, between each pair of them, and after the last, read by building it with
-// one sentinel per value. A builder that stopped interpolating one of them, interpolated one
-// twice, or interpolated them in another order throws here rather than generating Go that reads
-// nothing like it.
-function splitAtSentinels(built: string, ...sentinels: string[]): string[] {
-  const parts: string[] = [];
-  let rest = built;
-  for (const sentinel of sentinels) {
-    const at = rest.indexOf(sentinel);
-    if (built.split(sentinel).length !== 2 || at < 0) {
-      throw new Error(`cannot split ${JSON.stringify(built)} at the sentinel ${sentinel}`);
-    }
-    parts.push(rest.slice(0, at));
-    rest = rest.slice(at + sentinel.length);
-  }
-  parts.push(rest);
-  return parts;
-}
-
-function goConcat(parts: string[], values: string[]): string {
-  const terms = parts.flatMap((part, index) => {
-    const value = values[index];
-    return [
-      ...(part === "" ? [] : [JSON.stringify(part)]),
-      ...(value === undefined ? [] : [value]),
-    ];
-  });
-  return terms.join(" + ");
-}
-
-// goNamedValues is one line of a Go const block for each of values: the constant prefix followed
-// by the value in Go's spelling (name), set to the value itself.
-function goNamedValues(prefix: string, values: readonly string[]): string {
-  return values.map((value) => `\t${prefix}${name(value)} = ${JSON.stringify(value)}`).join("\n");
-}
-
-// A Legion project token is lowercase alphanumeric (PROJECT_TOKEN in src/legion-roles.ts), which
-// this sentinel is, so both builders below accept it.
 const projectSentinel = "zzprojectzz";
 const [legionNoticeTopicPrefix, controllerNoticeSuffix] = splitAtSentinels(
   legionControllerNoticeSubject(projectSentinel),
@@ -323,8 +303,6 @@ const controllerRoleToken = goConcat(
   splitAtSentinels(controllerToken(projectSentinel), projectSentinel),
   ["project"]
 );
-// The warning interpolates a topic and a session id, reading neither, so any text that appears
-// nowhere else in the sentence stands in for them.
 const topicSentinel = "zztopiczz";
 const sessionSentinel = "zzsessionzz";
 const uncapturedTopicWarningText = goConcat(
@@ -336,15 +314,21 @@ const uncapturedTopicWarningText = goConcat(
   ["topic", "sessionID"]
 );
 
-// Each builder of a project's message names is read at sentinels for its values, so the Go twin
-// writes the very text the builder writes: a project token, an issue key and a type, a session
-// and a role each stand in for one value. Any text that appears nowhere else in the name will do.
 const issueSentinel = "zzissuezz";
 const typeSentinel = "zztypezz";
 const roleSentinel = "zzrolezz";
 const dispatchIssueSubjectText = goConcat(
   splitAtSentinels(
     dispatchIssueSubject(projectSentinel, issueSentinel, typeSentinel),
+    projectSentinel,
+    issueSentinel,
+    typeSentinel
+  ),
+  ["project", "issueKey", "typ"]
+);
+const dispatchRecordSubjectText = goConcat(
+  splitAtSentinels(
+    dispatchRecordSubject(projectSentinel, issueSentinel, typeSentinel),
     projectSentinel,
     issueSentinel,
     typeSentinel
@@ -383,11 +367,19 @@ const legionStateSubjectText = goConcat(
   splitAtSentinels(legionStateSubject(projectSentinel), projectSentinel),
   ["token"]
 );
+const legionWorkerSubjectText = goConcat(
+  splitAtSentinels(legionWorkerSubject(projectSentinel), projectSentinel),
+  ["token"]
+);
+const mergeBotRunSubjectText = goConcat(
+  splitAtSentinels(
+    mergeBotRunSubject(projectSentinel, typeSentinel),
+    projectSentinel,
+    typeSentinel
+  ),
+  ["token", "event"]
+);
 
-// job_recorded is the one case of CHECK_CI_CASES_ENDED that is no conclusion GitHub writes, so it
-// is the one ended case Go takes from the list: Go reads the ended conclusions from cievidence's
-// table (Conclusion.Ended), the one list of GitHub's conclusions in the Envoy module. A list that
-// loses it stops the generator here rather than generating Go whose ended cases miss it.
 const checkCICaseJobRecorded = CHECK_CI_CASES_ENDED.find((ciCase) => ciCase === "job_recorded");
 if (checkCICaseJobRecorded === undefined) {
   throw new Error(
@@ -489,6 +481,9 @@ const IssueClaimUnresponsiveGrace = ${ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS} * time.
 // naming its event. Generated from MINTED_DEDUPE_KEY_PATTERN in packages/contracts, which the
 // hosts' dedupe reads too, so the stream and the hosts answer one question the same way.
 const MintedDedupeKeyPattern = ${JSON.stringify(MINTED_DEDUPE_KEY_PATTERN)}
+
+// GithubPushForcedField is the optional force flag in the GitHub push payload.
+const GithubPushForcedField = ${JSON.stringify(GITHUB_PUSH_FORCED_FIELD)}
 
 // ReceiptTimeoutCause is what a delivery attempt records when the listener never answered its
 // send. Generated from RECEIPT_TIMEOUT_CAUSE in packages/contracts so the string Dispatch writes
@@ -674,11 +669,6 @@ const GoingErrorAnswerFailed = ${JSON.stringify(GOING_ERROR_ANSWER_FAILED)}
 const GoingErrorAnswerWithdrawn = ${JSON.stringify(GOING_ERROR_ANSWER_WITHDRAWN)}
 const GoingErrorServerBusy = ${JSON.stringify(GOING_ERROR_SERVER_BUSY)}
 
-// GoingSearchTool is the name of the one tool the model is given, another search of Dispatch.
-// Generated from GOING_SEARCH_TOOL in packages/contracts so the name the server declares and the
-// name the page explains cannot drift apart.
-const GoingSearchTool = ${JSON.stringify(GOING_SEARCH_TOOL)}
-
 // GoingAnswerWordMax is the most words an answer carries, past which the stream cuts it and says
 // so. Generated from GOING_ANSWER_WORD_MAX in packages/contracts so the server's cut and the
 // page's account of it cannot drift apart.
@@ -854,6 +844,11 @@ var DispatchSignInScopes = []string{
 ${DISPATCH_SIGN_IN_SCOPES.map((scope) => `\t${JSON.stringify(scope)},`).join("\n")}
 }
 
+// DispatchExplicitOnlyScopes are granted only when the mint explicitly names them.
+var DispatchExplicitOnlyScopes = []string{
+${DISPATCH_EXPLICIT_ONLY_SCOPES.map((scope) => `\t${JSON.stringify(scope)},`).join("\n")}
+}
+
 // BrokerRequestReasonMax is the most characters, counted as Unicode code points, the reason of a
 // request to the secrets broker may carry. Generated from BROKER_REQUEST_REASON_MAX in
 // packages/contracts, so the broker's refusal (record.MaxReasonRunes) and each client's check
@@ -931,6 +926,14 @@ const (
 	StepOtherIssueCode = ${JSON.stringify(STEP_OTHER_ISSUE_CODE)}
 )
 
+const (
+	AssigneeAcceptanceTask       = ${JSON.stringify(ASSIGNEE_ACCEPTANCE_TASK)}
+	AssigneeAcceptancePlace      = ${ASSIGNEE_ACCEPTANCE_PLACE}
+	AssigneeAcceptanceKind       = ${JSON.stringify(ASSIGNEE_ACCEPTANCE_KIND)}
+	AssigneeAcceptanceRole       = ${JSON.stringify(ASSIGNEE_ACCEPTANCE_ROLE)}
+	AssigneeAcceptanceGeneration = ${ASSIGNEE_ACCEPTANCE_GENERATION}
+)
+
 // The states of a step of an issue's plan in the steps read beside the results of a run that
 // ended: not started before any run of it, and running while its newest run has no end.
 // Generated from PLANNED_STEP_STATES in packages/contracts: Dispatch's steps read writes them.
@@ -974,6 +977,14 @@ const StepAnswersMax = ${STEP_ANSWERS_MAX}
 const StepTaskPattern = ${JSON.stringify(STEP_TASK_PATTERN.source)}
 const StepTaskMax = ${STEP_TASK_MAX}
 const StepTaskRule = ${JSON.stringify(STEP_TASK_RULE_WORDS)}
+
+// CommitIDPattern is the form of a whole commit id as GitHub and git name one: lowercase
+// hexadecimal, 40 digits in a repository whose objects are named in SHA-1 and 64 in one named in
+// SHA-256. CommitIDRule says it in words, which the refusal of either side gives. Generated from
+// COMMIT_ID_PATTERN and COMMIT_ID_RULE_WORDS in packages/contracts; envoy's commitid package holds
+// every Dispatch route, reader and writer of a commit to them, so client and server cannot drift.
+const CommitIDPattern = ${JSON.stringify(COMMIT_ID_PATTERN.source)}
+const CommitIDRule = ${JSON.stringify(COMMIT_ID_RULE_WORDS)}
 
 // ProjectNameMax is the longest project name, in UTF-16 units, that POST /api/v1/projects
 // accepts. Generated from PROJECT_NAME_MAX in packages/contracts so the server's refusal, the
@@ -1326,17 +1337,22 @@ const DispatchReadOnlyToken = ${JSON.stringify(DISPATCH_READ_ONLY_TOKEN)}
 // DispatchApproveOnlyToken is the code of the 403 for a request by an approve-only token - the
 // token the secrets broker mints for a person's approve grant and spends through Cipher's proxy -
 // to a route outside the approve list and the caller-introspection routes, or for its answer
-// of an ask that is not an approval request: nothing ran and nothing was recorded. Generated
-// from DISPATCH_APPROVE_ONLY_TOKEN in packages/contracts so the server's refusal and every
-// client's reading of it cannot drift apart.
+// of an ask that is not an approval request: nothing ran, and the request wrote only the record
+// of the token's use. Generated from DISPATCH_APPROVE_ONLY_TOKEN in packages/contracts so the
+// server's refusal and every client's reading of it cannot drift apart.
 const DispatchApproveOnlyToken = ${JSON.stringify(DISPATCH_APPROVE_ONLY_TOKEN)}
 
+// DispatchDelegationOnlyToken is the code of a 403 when a delegated session token requests an
+// operation, body or project outside its delegation policy. Generated from
+// DISPATCH_DELEGATION_ONLY_TOKEN so the server and its clients share the refusal code.
+const DispatchDelegationOnlyToken = ${JSON.stringify(DISPATCH_DELEGATION_ONLY_TOKEN)}
+
 // DispatchAsOfTokenNotServed is the code of the 403 for a request by a read-only token that
-// carries a cut (as_of) to GET /ws/live or to a read that holds no past answer, except
-// GET /api/v1/whoami, GET /api/v2/me and the caller-introspection routes. A route that answers
-// as_of answers as of the cut, the two identity reads name the cut, and caller-introspection
-// routes (currently GET /api/v2/openapi) answer with no cut. No /api/v2 route answers as_of.
-// The refused route ran nothing rather than answer with the present.
+// carries a cut (as_of) to GET /ws/live, to GET /ws/doc/{room} or to a read that holds no past
+// answer, except GET /api/v1/whoami, GET /api/v2/me and the caller-introspection routes. A route
+// that answers as_of answers as of the cut, the two identity reads name the cut, and
+// caller-introspection routes (currently GET /api/v2/openapi) answer with no cut. No /api/v2 route
+// answers as_of. The refused route ran nothing rather than answer with the present.
 // Generated from DISPATCH_AS_OF_TOKEN_NOT_SERVED in packages/contracts so the server's refusal and
 // every client's reading of it cannot drift apart.
 const DispatchAsOfTokenNotServed = ${JSON.stringify(DISPATCH_AS_OF_TOKEN_NOT_SERVED)}
@@ -1369,6 +1385,18 @@ func LegacyDispatchIssueSubject(issueKey, typ string) string {
 	return ${legacyDispatchIssueSubjectText}
 }
 
+// DispatchRecordSubject names a Legion record of a run of an issue (step.recorded, plan.recorded)
+// under the issue's project and then its key
+// (notifications.dispatch.record.ACME.ACME-12.step.recorded): a row of Dispatch's event log that
+// no issue owns, which the outbox publishes on this family alone, and which no Legion daemon's
+// durable filter takes. It takes any type, since this package cannot import model: the outbox's
+// envelope (internal/dispatch/outbox) refuses a record row of a type outside
+// model.RecordEventTypes. Generated from dispatchRecordSubject in packages/contracts, so the two
+// languages write one name.
+func DispatchRecordSubject(project, issueKey, typ string) string {
+	return ${dispatchRecordSubjectText}
+}
+
 func RoleSubject(project, role string) string {
 	return ${roleSubjectText}
 }
@@ -1388,6 +1416,22 @@ const LegionStateSuffix = ${JSON.stringify(LEGION_STATE_SUFFIX)}
 
 func LegionStateSubject(token string) string {
 	return ${legionStateSubjectText}
+}
+
+const LegionWorkerSuffix = ${JSON.stringify(LEGION_WORKER_SUFFIX)}
+
+func LegionWorkerSubject(token string) string {
+	return ${legionWorkerSubjectText}
+}
+
+// MergeBotRunSubject is an event of a merge bot runner's run for the Legion deployment whose
+// project token is token: started, finished or unavailable, as
+// notifications.legion.<token>.mergebot.run.<event>. The runner publishes the family, and
+// the merge bot reads it on its durable of the notification stream; "*" in both places names the
+// whole family, as a grant writes it. Generated from mergeBotRunSubject in packages/contracts, so
+// the runner's publish and the bot's filter name one family.
+func MergeBotRunSubject(token, event string) string {
+	return ${mergeBotRunSubjectText}
 }
 
 // GithubRepositoryPrefix begins every GitHub subject with its repository's owner and name, each one
@@ -1537,8 +1581,6 @@ function mapValues(prop: Prop): Prop | undefined {
 }
 
 function envelopeKind(prop: Prop, req: Set<string>, key: string) {
-  // A property whose Go type is hand-written beside the generated file holds it whole: the type
-  // decides what the field reads off the wire and writes back, and validates itself.
   const goType = prop["x-go-type"];
   if (goType) return goType;
   if (prop.type === "object") {
@@ -1587,9 +1629,6 @@ function valueChecks(key: string, prop: Prop, optional: boolean) {
   if (!prop.enum?.length) return "";
   const n = name(key);
   const indent = optional ? "\t\t" : "\t";
-  // The switch below reads a Go string, and the optional case leans on `""` being its zero
-  // value, so a set holding anything else needs a Go type of its own to read and validate it
-  // (`x-go-type`, answered above). Refuse such a set rather than emit Go that does not compile.
   const list = prop.enum
     .map((item) => {
       if (typeof item !== "string") {
@@ -1651,7 +1690,12 @@ function renderEnvelope(schema: Schema) {
     ...keys.map((key) => envelopeKind(schema.properties[key], req, key).length)
   );
   const body = keys
-    .map((key) => envelopeField(key, schema.properties[key], req, wide, types))
+    .flatMap((key) => [
+      ...(key === "format"
+        ? ['\tIgnoredFormat ignoredEnvelopeFormat `json:"FORMAT,omitzero"`']
+        : []),
+      envelopeField(key, schema.properties[key], req, wide, types),
+    ])
     .join("\n");
   const checks = (schema.required ?? [])
     .map((key) => {
@@ -1702,11 +1746,6 @@ function envelopeObjects(schema: Schema) {
   );
 }
 
-// The daemon is a Go module of its own, which cannot import envoy's internal contracts, so the
-// key names and codes its Dispatch client reads a keyed write's answer by, and the cap of the
-// handoff body its completion route holds a report to, are written into its dispatch package as
-// well (packages/daemon/internal/dispatch/keyed_generated.go), from the same constants, so the
-// daemon's reading of Dispatch's keyed layer and its handoff cap cannot drift from the server's.
 function renderDaemonKeyed() {
   return `// Code generated by scripts/gen-go.ts from packages/contracts. DO NOT EDIT.
 
@@ -1743,11 +1782,6 @@ const DispatchHandoffBodyMax = ${DISPATCH_HANDOFF_BODY_MAX}
 `;
 }
 
-// The api package's tests hold the Go types that write the issue tree at a stored version
-// (displaymodel.HistoricalIssueTreeRead) to HISTORICAL_TREE_SHAPES, so the inventory is written into a
-// test file of that package
-// (packages/envoy/internal/dispatch/api/issue_tree_history_fields_generated_test.go), which no
-// server binary carries.
 function renderHistoricalTreeShapes() {
   const shapes: Readonly<Record<string, HistoricalTreeShapeRule>> = HISTORICAL_TREE_SHAPES;
   const rows = Object.entries(shapes).map(([shape, rule]) => {
@@ -1781,21 +1815,24 @@ ${rows.join("\n")}
 `;
 }
 
-// The envelope's Go mirror is the Envoy listener's wire package's, packages/envoy/listenerwire,
-// which the listener and its clients import and which imports the standard library and
-// httpoutage alone, and so is the one sentence of a registration's answer that a plugin reads by
-// its words; the generated file imports the standard library alone.
 function renderListenerwireEnvelope(envelope: Schema) {
-  return `// Code generated by scripts/gen-go.ts from schemas/envelope.schema.json and src/subject.ts. DO NOT EDIT.
+  return `// Code generated by scripts/gen-go.ts from packages/contracts. DO NOT EDIT.
 
 package listenerwire
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 )
 
 ${renderEnvelope(envelope)}
+
+const WorkerTextSHA256Pattern = ${JSON.stringify(WORKER_TEXT_SHA256_PATTERN.source)}
+${renderEnvelopeDecoderGo(envelope)}
 
 // UncapturedTopicWarning is the warning POST /v1/interests/subscribe answers for topic, a
 // notification topic that no stream subject captures yet, that is no role lane and that reaches
@@ -1811,10 +1848,13 @@ func UncapturedTopicWarning(topic, sessionID string) string {
 `;
 }
 
-// internal/contracts names each envelope type listenerwire declares, so the code of the envoy
-// module reads the one type as contracts.Envelope.
 function renderContracts(envelope: Schema) {
-  const aliases = ["Envelope", ...envelopeObjects(envelope).map((key) => `Envelope${name(key)}`)]
+  const aliases = [
+    "Envelope",
+    "EnvelopeFormat",
+    "UnsupportedEnvelopeFormatError",
+    ...envelopeObjects(envelope).map((key) => `Envelope${name(key)}`),
+  ]
     .map((type) => `type ${type} = listenerwire.${type}`)
     .join("\n");
   return `// Code generated by packages/contracts/scripts/gen-go.ts from
@@ -1842,11 +1882,6 @@ ${keep}
 `;
 }
 
-// The slice of JSON Schema that schemas/block-schema.schema.json uses, which the block schema
-// renderers below read. `x-ordered` marks an object whose keys carry their declaration order and
-// `x-go-type` names the Go type holding such an object; an object without `x-ordered` is a plain
-// map, keyed by its property names. `x-go-constants` names the Go constant of each value of a
-// string enum. `default` is the value a field holds where the manifest names none.
 type BlockProp = {
   description?: string;
   type?: "object" | "array" | "string" | "integer" | "boolean";
@@ -1899,7 +1934,6 @@ function blockDoc(text: string) {
 
 function blockGoType(prop: BlockProp): string {
   if (prop.$ref) return blockRefName(prop.$ref);
-  // A value of several scalar shapes (an attribute's default) is held as it comes off the wire.
   if (prop.anyOf) return "any";
   switch (prop.type) {
     case "string":
@@ -1907,8 +1941,6 @@ function blockGoType(prop: BlockProp): string {
     case "integer":
       return "int";
     case "boolean":
-      // A flag true by default is held as a pointer: an absent one then reads as its default,
-      // and a false one is written back rather than dropped as the zero value `omitempty` drops.
       return prop.default === true ? "*bool" : "bool";
     case "array":
       if (!prop.items) throw new Error("a block schema array has no items");
@@ -1942,8 +1974,6 @@ function blockTypeScriptType(prop: BlockProp): string {
     case "object": {
       const values = prop.additionalProperties;
       if (!values) throw new Error("a block schema object property needs additionalProperties");
-      // A JavaScript object keeps the insertion order of its string keys, so an ordered object
-      // the server sends carries the declaration order the Go decoder keeps.
       return `Readonly<Record<string, ${blockTypeScriptType(values)}>>`;
     }
     default:
@@ -1964,7 +1994,6 @@ function blockFields(typeName: string, prop: BlockProp) {
 function renderBlockGoStruct(typeName: string, prop: BlockProp) {
   const fields = blockFields(typeName, prop).map(({ key, field, required }) => {
     const tag = required ? key : `${key},omitempty`;
-    // A $ref carries its description on the definition it names, which is rendered there.
     const doc = field.$ref
       ? []
       : blockComment(blockDescription(field, `${typeName}.${key}`), "\t// ");
@@ -2025,10 +2054,6 @@ function renderBlockUnion(typeName: string, prop: BlockProp) {
   return [...blockDoc(blockDescription(prop, typeName)), body].join("\n");
 }
 
-// The Go the server reads its own block schema with: the types blocks.json is decoded into, and
-// the attribute order every renderer of a typed block follows. The BlockAttributes type that
-// `x-go-type` names is hand-written beside the generated file, in pmdoc/block_attributes.go: the
-// schema shapes the field, not the ordered decoding behind it.
 function renderBlockSchemaGo(document: BlockSchemaDocument) {
   const definitions = Object.entries(document.$defs).map(([typeName, definition]) =>
     definition.enum
@@ -2046,7 +2071,6 @@ ${definitions.join("\n\n")}
 `;
 }
 
-// The same shape for every TypeScript client: the browser editor, the SPA and the tools.
 function renderBlockSchemaTypes(document: BlockSchemaDocument) {
   const definitions = Object.entries(document.$defs).map(([typeName, definition]) =>
     definition.enum
@@ -2078,6 +2102,16 @@ const outputs = [
     language: "go",
   },
   {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/envelope_generated.go"),
+    rendered: renderStatedEnvelopeGo(envelope),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../src/envelope.generated.ts"),
+    rendered: renderEnvelopeTypescript(envelope),
+    language: "ts",
+  },
+  {
     path: resolve(import.meta.dir, "../../envoy/internal/dispatch/pmdoc/schema_generated.go"),
     rendered: renderBlockSchemaGo(blockSchema),
     language: "go",
@@ -2092,9 +2126,6 @@ const outputs = [
     rendered: renderBlockSchemaTypes(blockSchema),
     language: "ts",
   },
-  // The server's reader of a dashboard address embeds the pages file
-  // (internal/dispatch/text/dashboard_pages.go), and go:embed names no file outside its package's
-  // directory, so the copy there is this file's, byte for byte.
   {
     path: resolve(import.meta.dir, "../../envoy/internal/dispatch/text/dashboard-pages.json"),
     rendered: await Bun.file(dashboardPagesFile).text(),
@@ -2128,24 +2159,38 @@ const outputs = [
     rendered: renderDaemonKeyed(),
     language: "go",
   },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/legion_project_token_generated.go"),
+    rendered: renderLegionProjectTokenGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/subjects_generated.go"),
+    rendered: renderEnvoyNativeSubjectsGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/records_generated.go"),
+    rendered: renderEnvoyNativeRecordsGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/frames_generated.go"),
+    rendered: renderEnvoyNativeFramesGo(),
+    language: "go",
+  },
 ] satisfies { path: string; rendered: string; language: "go" | "ts" | "json" }[];
 
-// Removed tools and the old aggregate must not survive a regeneration.
 const toolDirectory = resolve(import.meta.dir, "../../envoy/internal/dispatch/toolspec");
-// The web image starts without Go output directories.
-// Check mode must remain read-only.
 if (!process.argv.includes("--check")) {
   mkdirSync(toolDirectory, { recursive: true });
 }
 const expectedTools = new Set(
   Object.keys(renderDispatchTools()).map((name) => resolve(toolDirectory, name))
 );
-const toolRoot = process.env.GEN_GO_CHECK_ROOT
-  ? resolve(process.env.GEN_GO_CHECK_ROOT, "packages/envoy/internal/dispatch/toolspec")
-  : toolDirectory;
-for (const name of new Bun.Glob("dispatch_tool*_generated.go").scanSync(toolRoot)) {
-  if (expectedTools.has(resolve(toolDirectory, name))) continue;
-  const path = resolve(toolRoot, name);
+for (const name of new Bun.Glob("dispatch_tool*_generated.go").scanSync(toolDirectory)) {
+  const path = resolve(toolDirectory, name);
+  if (expectedTools.has(path)) continue;
   if (process.argv.includes("--check")) {
     throw new Error(`${path} is stale: remove it with bun run gen:go`);
   }
@@ -2153,20 +2198,11 @@ for (const name of new Bun.Glob("dispatch_tool*_generated.go").scanSync(toolRoot
 }
 const fmt = Bun.which("gofmt");
 
-// `--check` pipes each Go render through gofmt and compares every render with the committed
-// file, writing nothing, so CI fails on a generated file that no longer matches the TypeScript or
-// the schema it comes from.
 if (process.argv.includes("--check")) {
   if (fmt === null) {
     throw new Error("gen-go --check needs gofmt: the committed Go files are gofmt-formatted");
   }
-  // GEN_GO_CHECK_ROOT points the comparison at copies of the outputs under another root, laid out
-  // by their repository-relative paths, so a test can check a copy instead of a tracked file.
-  // Unset, `--check` compares the committed files.
-  const checkRoot = process.env.GEN_GO_CHECK_ROOT;
-  const repoRoot = resolve(import.meta.dir, "../../..");
-  for (const { path: output, rendered, language } of outputs) {
-    const path = checkRoot ? resolve(checkRoot, relative(repoRoot, output)) : output;
+  for (const { path, rendered, language } of outputs) {
     let expected = rendered;
     if (language === "go") {
       const gofmt = Bun.spawnSync({

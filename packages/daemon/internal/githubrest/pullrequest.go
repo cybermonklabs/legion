@@ -11,10 +11,9 @@ import (
 // PullRequest is one pull request as GitHub answers GET /pulls/{number} and lists it in GET
 // /pulls: its number, state (open or closed), whether it is a draft, page, body, base branch and
 // repository, head branch, commit and the repository the head lives in (nil when GitHub no longer
-// has it, a deleted fork), when it last changed, when it closed (closed_at, nil while it is open; a
-// merge closes it too), whether and when it merged and its merge commit, and its nullable, lazily
-// computed `mergeable`, which the list leaves out, as it leaves out `merged` (merged_at says it
-// there).
+// has it, a deleted fork), when it was created, changed and closed, and whether and when it merged.
+// A merge closes the pull request too. The list leaves out the lazily computed `mergeable`
+// and `merged`; `merged_at` still tells whether the pull request merged.
 type PullRequest struct {
 	Number  int    `json:"number"`
 	State   string `json:"state"`
@@ -30,6 +29,7 @@ type PullRequest struct {
 		SHA  string `json:"sha"`
 		Repo *Repo  `json:"repo"`
 	} `json:"head"`
+	CreatedAt      time.Time  `json:"created_at"`
 	UpdatedAt      time.Time  `json:"updated_at"`
 	ClosedAt       *time.Time `json:"closed_at"`
 	Mergeable      *bool      `json:"mergeable"`
@@ -98,12 +98,18 @@ func (r *Repo) fullName() string {
 // can hold a fork's pull request on a branch of the same name. It reads every page GitHub answers
 // (GetPages), and filters them all as one list.
 func (c Client) OpenPullRequestsOn(ctx context.Context, owner, branch string) ([]PullRequest, error) {
-	query := url.Values{"head": {owner + ":" + branch}, "state": {"open"}}
-	listed, err := GetPages[PullRequest](ctx, c, "/pulls?"+query.Encode())
+	listed, err := c.PullRequestCandidatesOn(ctx, owner, branch, "open")
 	if err != nil {
 		return nil, err
 	}
 	return slices.DeleteFunc(listed, func(pull PullRequest) bool {
 		return pull.Head.Ref != branch || !pull.HeadInBase()
 	}), nil
+}
+
+// PullRequestCandidatesOn reads every page for the given state on a head branch, retaining
+// incomplete and fork heads so callers can distinguish unknown matches from proved non-matches.
+func (c Client) PullRequestCandidatesOn(ctx context.Context, owner, branch, state string) ([]PullRequest, error) {
+	query := url.Values{"head": {owner + ":" + branch}, "state": {state}}
+	return GetPages[PullRequest](ctx, c, "/pulls?"+query.Encode())
 }

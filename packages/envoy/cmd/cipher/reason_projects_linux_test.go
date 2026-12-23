@@ -1,9 +1,5 @@
-// packages/envoy/cmd/cipher/reason_projects_linux_test.go
 //go:build linux
 
-// Round 4's B9 on cybermonklabs/legion#4135 through the CLI: the real agent-secrets, a real helper
-// and a real broker (ciphertest.NewRig), as machine_linux_test.go drives them. Linux-only for the
-// real helper's pidfd pinning.
 package main
 
 import (

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // freeTitle is the title of a pass of pull request n.
@@ -132,6 +133,53 @@ func newPairWith(t *testing.T, pFile string, settleQ bool) *pair {
 	return x
 }
 
+func TestRankApprovalCarriesOnlyAcrossMergesOfMain(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	for _, row := range []struct {
+		name, wantConclusion, wantTitle string
+		edit                            bool
+		resolve                         bool
+	}{
+		{name: "only merges of main", wantConclusion: "failure", wantTitle: "Held by #2"},
+		{name: "merge of main with a conflict resolution", resolve: true, wantConclusion: "failure", wantTitle: "Held by #2"},
+		{name: "ordinary commit after a merge of main", edit: true, wantConclusion: "success", wantTitle: freeTitle(1)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			x := newPair(t)
+			h := x.h
+			approved := x.q
+			if row.resolve {
+				approved = h.Commit(approved, "branch changes a second file", map[string]string{"main-only.txt": "branch\n"})
+				h.Push(2, approved)
+				h.Settle(2, approved)
+			}
+			h.Approve(2, approved)
+			h.Pass()
+			x.w.require(t, "approval at the current head", create(x.p, "failure", "Held by #2"), create(approved, "success", freeTitle(2)))
+			main2 := h.Commit(x.base, "main advances", map[string]string{"main-only.txt": "main\n"})
+			h.PushMain(x.base, main2)
+			var head string
+			if row.resolve {
+				head = mergeWithEdits(t, h.Origin, h.Work(), approved, map[string]string{"main-only.txt": "resolved\n"}, "merge main with resolution", approved, main2)
+			} else {
+				head = mergeOn(t, h.Origin, h.Work(), approved, main2, "merge main")
+			}
+			if row.edit {
+				head = h.Commit(head, "add unreviewed work", map[string]string{"unreviewed.txt": "new work\n"})
+			}
+			h.Push(2, head)
+			h.Settle(2, head)
+			h.Pass()
+			got, ok := h.GitHub.LatestCheckRun(x.p)
+			if !ok || got.Conclusion != row.wantConclusion || got.Title != row.wantTitle {
+				t.Errorf("lower-ranked check = %q %q (posted: %t), want %q %q", got.Conclusion, got.Title, ok, row.wantConclusion, row.wantTitle)
+			}
+		})
+	}
+}
+
 func TestEventsRecomputeTouchedVerdicts(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -144,16 +192,16 @@ func TestEventsRecomputeTouchedVerdicts(t *testing.T) {
 	h.Pass()
 	w.require(t, "1. Q's approval at its head", create(x.p, "failure", "Held by #2"), create(x.q, "success", freeTitle(2)))
 
-	// Q's approval of its earlier head counts at the head a push gives it, so Q still holds P.
+	// The old approval still stands, but Q cannot hold P without an approval at q2.
 	q2 := h.Commit(x.q, "q edits s again", map[string]string{"s.txt": "q2\n"})
 	h.Push(2, q2)
 	h.Settle(2, q2)
 	h.Pass()
-	w.require(t, "2. a push to Q", create(q2, "success", freeTitle(2)))
+	w.require(t, "2. a push to Q", create(q2, "success", freeTitle(2)), create(x.p, "success", freeTitle(1)))
 
 	h.Approve(2, q2)
 	h.Pass()
-	w.require(t, "3. Q approved again", patch(x.p), patch(q2))
+	w.require(t, "3. Q approved again", create(x.p, "failure", "Held by #2"), patch(q2))
 
 	// P stays held: its run's summary names Q's place in the queue, so only that patch is written.
 	// Q still passes, so its run takes the queued title as a patch. The queue read that answers
@@ -299,17 +347,18 @@ func TestPostsAreBoundedPerPass(t *testing.T) {
 	}
 }
 
-// Past the hourly cap, a pass posts every failure first and then the successes by delivery rank,
-// never more than the hour leaves. #5 and #6 have no Dispatch issue and change s.txt, as #1 does,
-// so #1 holds both; #1 to #4 change files of their own and are at places 10 to 40 on the board,
-// ranked in the reverse of their heads' order, which is the order Evaluate answers and the order a
-// pass without ranks posts in. With four posts left in the hour, the pass posts the two holds and
-// then places 10 and 20, and the pass an hour later place 30 and then place 40. Negative control:
-// posting the successes in that arrival order posts places 40 and 30 first, and the test fails.
+// Past the hourly cap, a pass posts the successes by delivery rank first and then the holds that
+// revoke no pass, never more than the hour leaves. #5 and #6 have no Dispatch issue and change
+// s.txt, as #1 does, so #1 holds both, though neither had a run to revoke; #1 to #4 change files of
+// their own and are at places 10 to 40 on the board, ranked in the reverse of their heads' order,
+// which is the order Evaluate answers and the order a pass without ranks posts in. With four posts
+// left in the hour, the pass posts places 10 to 40, and the pass an hour later the two holds.
+// Negative controls: posting the successes in that arrival order posts place 40 first; posting
+// failures first posts the two holds first. Either fails the test.
 // Its rows leave one or two posts in the hour for two merge groups, the front one at queue
 // position 1 and the back one at 2, beside an ordinary success and a failure where a row has them:
-// one post goes to the front group before the back group and before the ordinary success, and to
-// a failure before either; two posts go to the failure and then the front group.
+// one post goes to the front group before the back group, the ordinary success and the failure;
+// two posts go to the front group and then the back group.
 func TestEvaluatorPostOrderWithinTheHourlyCap(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -357,16 +406,9 @@ func TestEvaluatorPostOrderWithinTheHourlyCap(t *testing.T) {
 	if len(first) != 4 {
 		t.Fatalf("the pass with four posts left in the hour posted %d:\n%s", len(first), strings.Join(render(first), "\n"))
 	}
-	holds := []string{first[0].Head, first[1].Head}
-	slices.Sort(holds)
-	wantHolds := []string{heads[5], heads[6]}
-	slices.Sort(wantHolds)
-	if first[0].Conclusion != "failure" || first[1].Conclusion != "failure" || !slices.Equal(holds, wantHolds) {
-		t.Fatalf("the pass posted\n%s\nwant #5's and #6's holds first", strings.Join(render(first), "\n"))
-	}
-	for k, n := range ranked[:2] {
-		if p := first[2+k]; p.Head != heads[n] || p.Conclusion != "success" {
-			t.Fatalf("post %d of the pass is %s %s, want #%d (place %d)'s success:\n%s", 3+k, p.Conclusion, p.Head, n, place[n], strings.Join(render(first), "\n"))
+	for k, n := range ranked {
+		if p := first[k]; p.Head != heads[n] || p.Conclusion != "success" {
+			t.Fatalf("post %d of the pass is %s %s, want #%d (place %d)'s success:\n%s", 1+k, p.Conclusion, p.Head, n, place[n], strings.Join(render(first), "\n"))
 		}
 	}
 	h.Clock.Advance(time.Hour)
@@ -376,8 +418,17 @@ func TestEvaluatorPostOrderWithinTheHourlyCap(t *testing.T) {
 	}
 	h.Pass()
 	rest := w.since()
-	if len(rest) != 2 || rest[0].Head != heads[ranked[2]] || rest[1].Head != heads[ranked[3]] {
-		t.Fatalf("the pass an hour later posted\n%s\nwant #%d (place 30) and then #%d (place 40)", strings.Join(render(rest), "\n"), ranked[2], ranked[3])
+	holds := make([]string, 0, len(rest))
+	for _, p := range rest {
+		if p.Conclusion == "failure" {
+			holds = append(holds, p.Head)
+		}
+	}
+	slices.Sort(holds)
+	wantHolds := []string{heads[5], heads[6]}
+	slices.Sort(wantHolds)
+	if len(rest) != 2 || !slices.Equal(holds, wantHolds) {
+		t.Fatalf("the pass an hour later posted\n%s\nwant #5's and #6's holds", strings.Join(render(rest), "\n"))
 	}
 
 	for _, row := range []struct {
@@ -388,8 +439,8 @@ func TestEvaluatorPostOrderWithinTheHourlyCap(t *testing.T) {
 	}{
 		{name: "groups_only_one_slot", slots: 1, want: []string{"front"}},
 		{name: "group_before_ordinary_one_slot", slots: 1, ordinary: true, want: []string{"front"}},
-		{name: "failure_takes_last_slot", slots: 1, failure: true, ordinary: true, want: []string{"failure"}},
-		{name: "failure_then_front_group_two_slots", slots: 2, failure: true, ordinary: true, want: []string{"failure", "front"}},
+		{name: "group_before_failure_one_slot", slots: 1, failure: true, ordinary: true, want: []string{"front"}},
+		{name: "groups_before_failure_two_slots", slots: 2, failure: true, ordinary: true, want: []string{"front", "back"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -466,17 +517,19 @@ func TestEvaluatorDoesNotPostAGroupDestroyedDuringBudgetWait(t *testing.T) {
 	}
 }
 
-// Two repositories of one installation share its hourly cap, so a pass posts every failure of both
-// before a success of either, and then their successes in one delivery-rank order. The pass's
+// Two repositories of one installation share its hourly cap, so a pass posts the successes of both
+// first, in one delivery-rank order, and then the holds of both that revoke no pass. The pass's
 // first repository, o/r, has only successes, at places 20 and 30 on the board; its second, o/q,
-// has two failures, pull requests whose Dispatch issue was not read, and successes at places 10
-// and 40. No pull request is ready (ci-ok failed at each head), so none holds another and the
-// conflict worker is asked nothing. The heads run against the ranks and o/q's name sorts before
-// o/r's, so neither the heads' order, the repositories' order in the pass nor their names' order
-// is the delivery order. With four posts left in the hour, the pass posts o/q's two failures, its
-// place 10 and o/r's place 20, and the pass an hour later o/r's place 30 and then o/q's place 40.
-// Negative control: posting each repository's own plan in turn posts o/r's places 20 and 30
-// before o/q's failures, and the test fails.
+// has two failures, pull requests whose Dispatch issue was not read and which have no run yet, and
+// successes at places 10 and 40. No pull request is ready (ci-ok failed at each head), so none
+// holds another and the conflict worker is asked nothing. The heads run against the ranks and
+// o/q's name sorts before o/r's, so neither the heads' order, the repositories' order in the pass
+// nor their names' order is the delivery order. With three posts left in the hour, the pass posts
+// o/q's place 10 and o/r's places 20 and 30, and the pass an hour later o/q's deferred place 40
+// first and then its two failures.
+// Negative controls: posting each repository's own plan in turn posts o/r's places 20 and 30
+// before o/q's place 10; posting failures first posts o/q's two failures in the first pass. Either
+// fails the test.
 func TestEvaluatorPostOrderAcrossRepositoriesOfOneInstallation(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -502,8 +555,8 @@ func TestEvaluatorPostOrderAcrossRepositoriesOfOneInstallation(t *testing.T) {
 		return mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: base, RequiredChecks: []string{"ci-ok"}, PullRequests: prs[repo]}, nil
 	}
 	if _, err := h.Store.Pool.Exec(t.Context(), `insert into merge_window_post_attempts (installation, attempted_at)
-		select 'installation:1', $1 from generate_series(1, $2)`, h.Clock.Now().Add(-30*time.Minute), mergewindow.PostsPerHour-4); err != nil {
-		t.Fatalf("spend all but four of the hour's posts: %v", err)
+		select 'installation:1', $1 from generate_series(1, $2)`, h.Clock.Now().Add(-30*time.Minute), mergewindow.PostsPerHour-3); err != nil {
+		t.Fatalf("spend all but three of the hour's posts: %v", err)
 	}
 	// posts is each create since the last read, in order, as its conclusion and its pull request.
 	posts := func() []string {
@@ -514,12 +567,12 @@ func TestEvaluatorPostOrderAcrossRepositoriesOfOneInstallation(t *testing.T) {
 		return lines
 	}
 	h.Pass()
-	if got, want := posts(), []string{"POST failure o/q #1", "POST failure o/q #2", "POST success o/q #3 (place 10)", "POST success o/r #1 (place 20)"}; !slices.Equal(got, want) {
-		t.Fatalf("the pass with four posts left in the hour posted\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+	if got, want := posts(), []string{"POST success o/q #3 (place 10)", "POST success o/r #1 (place 20)", "POST success o/r #2 (place 30)"}; !slices.Equal(got, want) {
+		t.Fatalf("the pass with three posts left in the hour posted\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
 	}
 	h.Clock.Advance(time.Hour)
 	h.Pass()
-	if got, want := posts(), []string{"POST success o/r #2 (place 30)", "POST success o/q #4 (place 40)"}; !slices.Equal(got, want) {
+	if got, want := posts(), []string{"POST success o/q #4 (place 40)", "POST failure o/q #1", "POST failure o/q #2"}; !slices.Equal(got, want) {
 		t.Fatalf("the pass an hour later posted\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
 	}
 }
@@ -607,31 +660,23 @@ func TestEvaluatorPostOrderOfTwoInstallations(t *testing.T) {
 	}
 }
 
-// While a retry backoff holds back one repository of an installation, no ordinary pull-request
-// success of another of its repositories is posted until the held one is planned again, and then
-// the held one's failure goes first; a repository the pass cannot read, or one its own judgement
-// settles into a backoff, holds back those successes alike. o/r and o/q are of one installation.
-// o/r's one verdict, a failure (#1's Dispatch issue is not read), meets a 502, so o/r waits out
-// its pass backoff; o/q, empty until then, opens a pull request that is free a second later,
-// before that backoff ends.
-// The pass then judges o/r with o/q, once, before o/r's retry time, and posts o/r's failure before
-// o/q's success. Where that pass's one load of o/r fails, it posts no success, and the pass after
-// both backoffs posts the two, the failure first. Where o/r's failure was posted, and o/r, changed
-// a second later, cannot have its posted verdicts read, the pass posts o/q's failure alone, and
-// the pass after both backoffs posts o/r's new failure and then o/q's success. A repository whose
-// check-token mint fails once GitHub has named its installation holds them back alike: with one
-// place left in the installation's hour, o/r, whose mint fails at the first pass, keeps o/q's
-// success from that place a second later, and once its mint works again, past its retry time, its
-// failure takes the place; where o/q's success is already planned at that first pass, o/r keeps it
-// back there too, and the pass after both backoffs posts the failure and then the success.
-// Negative controls: skipping o/r until its retry time, as a repository that waits out its backoff
-// is skipped where nothing else of its installation is planned, posts o/q's success while o/r's
-// failure waits, and the first row fails; letting a repository the pass could not read, or one its
-// judgement settled, hold back nothing posts o/q's success a second later, and the next two rows
-// fail; putting a repository whose mint failed in a group of its own, as one whose installation
-// lookup failed is, posts o/q's success in the last place, and the fourth row fails, and, at the
-// pass that could not mint, posts it before o/r's failure can, and the last row fails.
-func TestEvaluatorPostOrderWaitsForARepositoryInItsBackoff(t *testing.T) {
+// A repository of an installation that a pass cannot plan holds back no post of another of its
+// repositories, whatever keeps it out: a retry backoff, a read that fails, a judgement that settles
+// it, or a check-token mint that fails. The window judges each repository from its own snapshot,
+// so no hold of one stands for another's pull request. o/r and o/q are of one installation. o/r's
+// one verdict is a failure (#1's Dispatch issue is not read); o/q, empty until then, opens a pull
+// request that is free a second later. Where GitHub answers o/r's first post 502, o/r waits out its
+// pass backoff, and o/q's success posts a second later, with or without o/r's load failing then;
+// o/r's failure posts once its backoff ends. Where o/r's failure was posted and o/r, changed a
+// second later, cannot have its posted verdicts read, o/q's success and then its new failure post a
+// second later, and o/r's new failure once its backoff ends. Where o/r's check-token mint fails,
+// o/q's success takes the one place left in the installation's hour a second later, and o/r's
+// failure, minted past its retry time, waits for the hour; where o/q's success is already planned
+// at the pass that cannot mint, it posts in that pass, and o/r's failure after o/r's backoff.
+// Negative control: holding back the ordinary successes of an installation while one of its
+// repositories cannot be planned, as before, posts none of o/q's success in the pass a second
+// later, or in the pass that cannot mint, and each row fails.
+func TestEvaluatorPostOrderHoldsNothingBackForARepositoryInItsBackoff(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	const (
@@ -651,16 +696,18 @@ func TestEvaluatorPostOrderWaitsForARepositoryInItsBackoff(t *testing.T) {
 		// fault is what fails of o/r in the pass a second later: "load", its one load, or
 		// "verdicts", the read of its posted verdicts once o/r has changed.
 		fault string
-		// later and after are the posts of the pass a second later and of the pass after both
-		// backoffs, which runs only where after names posts.
-		later, after []string
+		// unminted, later and after are the posts of the pass that could not mint o/r's check token,
+		// of the pass a second later, and of the pass after both backoffs, which runs only where
+		// after is not nil.
+		unminted, later, after []string
 	}{
-		{name: "the held repository is planned with the other", refused: true, later: []string{first, second}},
-		{name: "the held repository's first read fails", refused: true, fault: "load", after: []string{first, second}},
+		{name: "the held repository", refused: true, later: []string{second}, after: []string{first}},
+		{name: "the held repository's read fails", refused: true, fault: "load", later: []string{second}, after: []string{first}},
 		{name: "a repository's posted verdicts cannot be read", fault: "verdicts",
-			later: []string{"POST failure o/q #2"}, after: []string{"POST failure o/r #2", second}},
-		{name: "a repository whose mint fails on its known installation", mintRefused: true, placesLeft: 1, after: []string{first}},
-		{name: "a repository whose mint fails in the pass that plans its sibling's success", mintRefused: true, siblingFirst: true, after: []string{first, second}},
+			later: []string{second, "POST failure o/q #2"}, after: []string{"POST failure o/r #2"}},
+		{name: "a repository whose mint fails on its known installation", mintRefused: true, placesLeft: 1, later: []string{second}, after: []string{}},
+		{name: "a repository whose mint fails in the pass that plans its sibling's success", mintRefused: true, siblingFirst: true,
+			unminted: []string{second}, after: []string{first}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -724,7 +771,7 @@ func TestEvaluatorPostOrderWaitsForARepositoryInItsBackoff(t *testing.T) {
 				}
 				h.GitHub.RefuseCheckMints("o/r", http.StatusBadGateway, 1)
 				h.Pass()
-				requirePosts("the pass that could not mint o/r's check token")
+				requirePosts("the pass that could not mint o/r's check token", row.unminted...)
 			default:
 				h.Pass()
 				requirePosts("the first pass", first)
@@ -888,12 +935,14 @@ func TestEvaluatorPostOrderTriesAFailingMintOncePerBackoff(t *testing.T) {
 	}
 }
 
-// A replica without a held repository's token resolves its installation without minting and
-// defers sibling ordinary pull-request successes until the held failures can be planned. A
-// changed input still waits for the stored retry time when the replica has no token. Minting a
-// held repository fails the mint count; omitting it from its installation posts the sibling
-// success before the failure.
-func TestEvaluatorPostOrderHoldsWithoutATokenAcrossReplicas(t *testing.T) {
+// A replica without a held repository's check token neither mints it nor reads the repository's
+// installation before its stored retry time, changed input included, and holds back no post of
+// another repository: o/q's success posts at once, and its patch a second later. At the retry time
+// the replica mints o/r's token and posts o/r's failures.
+// Negative controls: minting a held repository fails the mint count; reading its installation, as
+// the pass did to hold back the other's successes, fails the lookup count; holding back o/q's
+// success until o/r is planned posts nothing before the retry. Each fails the test.
+func TestEvaluatorPostOrderHoldsNothingBackForARepositoryWithoutAToken(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	for _, row := range []struct {
@@ -949,7 +998,7 @@ func TestEvaluatorPostOrderHoldsWithoutATokenAcrossReplicas(t *testing.T) {
 				prs["o/r"] = append(prs["o/r"], pull(2, unreadRank, atHead(changed), failed))
 			}
 			h.GitHub.RefuseCheckMints("o/r", http.StatusBadGateway, 100)
-			for pass := range 2 {
+			for pass, want := range []write{create(free, "success", freeTitle(1)), patch(free)} {
 				if pass > 0 {
 					prs["o/q"][0].Rank = issueAt("ACME", 20)
 				}
@@ -957,7 +1006,7 @@ func TestEvaluatorPostOrderHoldsWithoutATokenAcrossReplicas(t *testing.T) {
 				if next := second.Pass(t.Context()); !next.Equal(retryAt) {
 					t.Fatalf("the second replica's next pass = %s, want the stored retry %s", next, retryAt)
 				}
-				w.require(t, "the second replica before o/r's retry time")
+				w.require(t, "the second replica before o/r's retry time", want)
 				if got := h.GitHub.CheckMints("o/r") - 1; got != 0 {
 					t.Fatalf("the second replica made %d Checks write mints for held o/r, want 0", got)
 				}
@@ -968,8 +1017,8 @@ func TestEvaluatorPostOrderHoldsWithoutATokenAcrossReplicas(t *testing.T) {
 					lookups++
 				}
 			}
-			if lookups != 1 {
-				t.Fatalf("the second replica made %d installation lookups for held o/r, want 1", lookups)
+			if lookups != 0 {
+				t.Fatalf("the second replica made %d installation lookups for held o/r, want none", lookups)
 			}
 			var heldPending string
 			var heldRetry time.Time
@@ -983,16 +1032,16 @@ func TestEvaluatorPostOrderHoldsWithoutATokenAcrossReplicas(t *testing.T) {
 			h.Clock.Set(retryAt)
 			second.Pass(t.Context())
 			posted := w.since()
-			want := []string{held + " failure", free + " success"}
+			want := []string{held + " failure"}
 			if row.changedInput {
-				want = []string{held + " failure", changed + " failure", free + " success"}
+				want = []string{held + " failure", changed + " failure"}
 			}
 			var got []string
 			for _, post := range posted {
 				got = append(got, post.Head+" "+post.Conclusion)
 			}
 			if !slices.Equal(got, want) {
-				t.Fatalf("the retry posted %v, want failures before the sibling success: %v", got, want)
+				t.Fatalf("the retry posted %v, want o/r's failures alone: %v", got, want)
 			}
 			var completed string
 			if err := h.Store.Pool.QueryRow(t.Context(), `select completed from merge_window_passes where repo='o/r'`).Scan(&completed); err != nil {
@@ -1005,12 +1054,17 @@ func TestEvaluatorPostOrderHoldsWithoutATokenAcrossReplicas(t *testing.T) {
 	}
 }
 
-// Unavailable siblings defer ordinary successes, not live merge-group acknowledgements.
-// Both creates and summary patches use the real evaluator's planning and publication path.
-func TestEvaluatorGroupAcknowledgementsIgnoreUnavailableSiblings(t *testing.T) {
+// A repository of the installation that a pass cannot plan, unread or without its check token,
+// holds back no post of another: beside it, a live merge group's acknowledgement and an ordinary
+// success are both written, by create or by summary patch, through the real evaluator's planning
+// and publication path, and the other repository's pass completes.
+// Negative control: deferring ordinary successes while a sibling cannot be planned, as before,
+// writes the group's alone and leaves the pass incomplete, and the test fails.
+func TestEvaluatorPostsEveryChangeBesideAnUnavailableSibling(t *testing.T) {
 	t.Parallel()
 	for _, sibling := range []string{"unread_sibling", "token_held_sibling"} {
 		t.Run(sibling, func(t *testing.T) {
+			t.Parallel()
 			for _, operation := range []string{"create", "patch"} {
 				t.Run(operation, func(t *testing.T) {
 					t.Parallel()
@@ -1075,26 +1129,24 @@ func TestEvaluatorGroupAcknowledgementsIgnoreUnavailableSiblings(t *testing.T) {
 					}
 					attempts, mints := h.GitHub.Attempts(), h.GitHub.CheckMints("o/r")
 					second.Pass(t.Context())
-					want := create(group, "success", mergeGroupTitle)
+					want := []write{create(group, "success", mergeGroupTitle), create(ordinary, "success", freeTitle(1))}
 					if operation == "patch" {
-						want = patch(group)
+						want = []write{patch(group), patch(ordinary)}
 					}
-					posted := w.require(t, "the live group beside an unavailable sibling", want)
-					if h.GitHub.Attempts() != attempts+1 || h.GitHub.CheckMints("o/r") != mints {
-						t.Fatalf("the pass attempted %d writes and %d sibling mints, want one group write and no sibling mint",
+					posted := w.require(t, "the live group and the ordinary success beside an unavailable sibling", want...)
+					if h.GitHub.Attempts() != attempts+2 || h.GitHub.CheckMints("o/r") != mints {
+						t.Fatalf("the pass attempted %d writes and %d sibling mints, want the two writes and no sibling mint",
 							h.GitHub.Attempts()-attempts, h.GitHub.CheckMints("o/r")-mints)
 					}
-					if operation == "patch" && posted[0].ID != originalID {
-						t.Fatalf("the group's summary patch used run %d, want the original %d", posted[0].ID, originalID)
+					if k := slices.IndexFunc(posted, func(p mergewindowtest.PostedCheckRun) bool { return p.Head == group }); operation == "patch" && posted[k].ID != originalID {
+						t.Fatalf("the group's summary patch used run %d, want the original %d", posted[k].ID, originalID)
 					}
-					var completed, pending string
-					var retryAt time.Time
-					if err := h.Store.Pool.QueryRow(t.Context(), `select completed, pending, retry_at from merge_window_passes where repo='o/q'`).
-						Scan(&completed, &pending, &retryAt); err != nil {
+					var completed string
+					if err := h.Store.Pool.QueryRow(t.Context(), `select completed from merge_window_passes where repo='o/q'`).Scan(&completed); err != nil {
 						t.Fatal(err)
 					}
-					if completed != "" || pending == "" || !retryAt.After(h.Clock.Now()) {
-						t.Fatalf("the deferred ordinary post left completed=%q pending=%q retry=%v", completed, pending, retryAt)
+					if completed == "" {
+						t.Fatal("the pass beside an unavailable sibling left its input incomplete, want it completed")
 					}
 				})
 			}
@@ -1102,9 +1154,12 @@ func TestEvaluatorGroupAcknowledgementsIgnoreUnavailableSiblings(t *testing.T) {
 	}
 }
 
-// An unread repository never mints. Its failed installation lookup waits out the pass backoff
-// even when a sibling's changing input makes grouping necessary at every pass.
-func TestEvaluatorPostOrderBoundsUnreadInstallationLookups(t *testing.T) {
+// An unread repository is never minted, and its installation is never read, even when a sibling's
+// changing input makes the pass judge at every pass: an unread repository holds back nothing, so
+// the pass has no use for its installation.
+// Negative control: reading an unread repository's installation to group it, as the pass did to
+// hold back the others' successes, makes a lookup at the first pass, and the test fails.
+func TestEvaluatorPostOrderReadsNoUnreadRepositorysInstallation(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
@@ -1120,113 +1175,23 @@ func TestEvaluatorPostOrderBoundsUnreadInstallationLookups(t *testing.T) {
 		}
 		return mergewindow.Snapshot{Repo: repo, DefaultBranch: fmt.Sprintf("main-%d", revision)}, nil
 	}
-	h.GitHub.RefuseInstallationLookups("o/r", http.StatusBadGateway, 100)
-	requireLookups := func(want int) {
-		t.Helper()
-		lookups := 0
-		for _, request := range recorder.requests() {
-			if request.method == http.MethodGet && request.path == "/repos/o/r/installation" {
-				lookups++
-			}
-		}
-		if lookups != want {
-			t.Fatalf("the unread repository made %d installation lookups, want %d", lookups, want)
-		}
-		if mints := h.GitHub.CheckMints("o/r"); mints != 0 {
-			t.Fatalf("the unread repository made %d Checks write mints, want 0", mints)
-		}
-	}
-	start := h.Clock.Now()
 	for range 5 {
 		h.Pass()
 		revision++
 		h.Clock.Advance(time.Second)
 	}
-	requireLookups(1)
-	h.Pass()
-	requireLookups(2)
-	h.GitHub.RefuseInstallationLookups("o/r", 0, 0)
-	revision++
-	h.Clock.Set(start.Add(15 * time.Second))
-	h.Pass()
-	requireLookups(3)
-	revision++
-	h.Clock.Advance(time.Second)
-	h.Pass()
-	requireLookups(3)
-}
-
-// A remembered mint failure identifies an unread repository only until its backoff ends.
-// After that bound, the installation lookup can discover a move; its cache avoids another read.
-func TestEvaluatorPostOrderRefreshesExpiredMintFailureInstallation(t *testing.T) {
-	t.Parallel()
-	requireDatabaseInCI(t)
-	h := mergewindowtest.NewHarness(t, storetest.Open(t))
-	h.Clock = clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
-	h.Evaluator.Clock = h.Clock
-	recorder := &requestRecorder{}
-	h.Evaluator.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: recorder}))
-	h.Evaluator.Repos = []string{"o/r", "o/q"}
-	readable := true
-	base := h.Origin.SHA("main")
-	var sibling []mergewindow.PullRequest
-	h.Evaluator.Load = func(_ context.Context, repo string, _ time.Time) (mergewindow.Snapshot, error) {
-		if repo == "o/r" && !readable {
-			return mergewindow.Snapshot{}, errors.New("the window could not be read")
-		}
-		s := mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: base, RequiredChecks: []string{"ci-ok"}}
-		if repo == "o/q" {
-			s.PullRequests = sibling
-		}
-		return s, nil
-	}
-	w := &writes{h: h}
-	requireLookups := func(want int) {
-		t.Helper()
-		lookups := 0
-		for _, request := range recorder.requests() {
-			if request.method == http.MethodGet && request.path == "/repos/o/r/installation" {
-				lookups++
-			}
-		}
-		if lookups != want {
-			t.Fatalf("the unread repository made %d installation lookups, want %d", lookups, want)
-		}
-		if mints := h.GitHub.CheckMints("o/r"); mints != 1 {
-			t.Fatalf("the unread repository made %d Checks write mints in total, want its initial failed mint alone", mints)
+	lookups := 0
+	for _, request := range recorder.requests() {
+		if request.method == http.MethodGet && request.path == "/repos/o/r/installation" {
+			lookups++
 		}
 	}
-	h.GitHub.RefuseCheckMints("o/r", http.StatusBadGateway, 1)
-	h.Pass()
-	w.require(t, "the pass whose mint failed")
-	requireLookups(1)
-	retryAt := h.Clock.Now()
-	if err := h.Store.Pool.QueryRow(t.Context(), `select retry_at from merge_window_passes where repo='o/r'`).Scan(&retryAt); err != nil {
-		t.Fatal(err)
+	if mints := h.GitHub.CheckMints("o/r"); lookups != 0 || mints != 0 {
+		t.Fatalf("the unread repository made %d installation lookups and %d Checks write mints, want none", lookups, mints)
 	}
-	readable = false
-	free := strings.Repeat("b", 40)
-	sibling = []mergewindow.PullRequest{pull(1, issueAt("ACME", 10), atHead(free), func(p *mergewindow.PullRequest) {
-		p.FailedChecks = []string{"ci-ok"}
-	})}
-	h.GitHub.SetInstallation("o", 2)
-	h.Clock.Set(retryAt.Add(-time.Second))
-	h.Pass()
-	w.require(t, "the unexpired failure still holds its original installation's success")
-	requireLookups(1)
-	sibling[0].Rank = issueAt("ACME", 20)
-	h.Clock.Set(retryAt)
-	h.Pass()
-	requireLookups(2)
-	w.require(t, "the expired failure no longer holds its old installation", create(free, "success", freeTitle(1)))
-	if id, err := h.Evaluator.GitHub.RepositoryInstallation(t.Context(), "o", "r"); err != nil || id != 2 {
-		t.Fatalf("the refreshed installation = %d, %v; want 2, nil", id, err)
+	if mints := h.GitHub.CheckMints("o/q"); mints == 0 {
+		t.Fatal("the sibling made no Checks write mint, so its passes judged nothing and prove nothing")
 	}
-	sibling[0].Rank = issueAt("ACME", 30)
-	h.Clock.Advance(time.Second)
-	h.Pass()
-	requireLookups(2)
-	w.require(t, "the refreshed installation lookup is cached", patch(free))
 }
 
 // mintRefusalDelay makes a refused mint consume ten seconds on the evaluator's clock.
@@ -1750,12 +1715,29 @@ func TestPostAttemptsShareInstallationBudget(t *testing.T) {
 	}
 }
 
-// A conflict answer survives a wake that changes nothing it was asked about, and an approval of an
-// earlier head asks the worker nothing.
+// A conflict answer and a decided carry answer survive a wake that changes neither question.
 func TestWorkerRepliesSurviveUnrelatedWakes(t *testing.T) {
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
-	conflictCalls, changed := 0, false
+	conflictCalls, carryCalls, changed := 0, 0, false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/forward-merges" {
+			var req conflicts.ForwardMergeRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			carryCalls++
+			if len(req.Pairs) != 1 {
+				t.Errorf("got %d carry questions, want one", len(req.Pairs))
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(conflicts.ForwardMergeResponse{Answers: []conflicts.ForwardMergeAnswer{
+				{Pair: req.Pairs[0], ConflictMerges: []string{}},
+			}})
+			return
+		}
 		if r.URL.Path != "/v1/conflicts" {
 			t.Errorf("the window asked the worker %s, want its conflict questions alone", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -1778,7 +1760,7 @@ func TestWorkerRepliesSurviveUnrelatedWakes(t *testing.T) {
 	t.Cleanup(server.Close)
 	h.Evaluator.Worker = conflicts.NewClient(server.URL, server.Client())
 	h.Evaluator.Load = func(_ context.Context, _ string, _ time.Time) (mergewindow.Snapshot, error) {
-		s := window(pull(1, issueAt("ACME", 30), atHead(fmt.Sprintf("%040x", 1)), func(p *mergewindow.PullRequest) { p.Approvals[0].Commit = "older" }),
+		s := window(pull(1, issueAt("ACME", 30), atHead(fmt.Sprintf("%040x", 1)), func(p *mergewindow.PullRequest) { p.Approvals[0].Commit = fmt.Sprintf("%040x", 3) }),
 			pull(2, issueAt("ACME", 20), atHead(fmt.Sprintf("%040x", 2))))
 		if changed {
 			s.MergeGroups = []string{fmt.Sprintf("%040x", 99)}
@@ -1786,13 +1768,13 @@ func TestWorkerRepliesSurviveUnrelatedWakes(t *testing.T) {
 		return s, nil
 	}
 	h.Pass()
-	if conflictCalls != 1 {
-		t.Fatalf("the first pass asked the worker %d times, want once", conflictCalls)
+	if conflictCalls != 1 || carryCalls != 1 {
+		t.Fatalf("the first pass asked %d conflict and %d carry requests, want one of each", conflictCalls, carryCalls)
 	}
 	changed = true
 	h.Pass()
-	if conflictCalls != 1 {
-		t.Fatalf("unrelated wake repeated answered work: conflicts 1 -> %d", conflictCalls)
+	if conflictCalls != 1 || carryCalls != 1 {
+		t.Fatalf("unrelated wake repeated answered work: conflicts 1 -> %d, carries 1 -> %d", conflictCalls, carryCalls)
 	}
 }
 
@@ -1814,17 +1796,9 @@ func TestWorkerDeadlineStillPostsNotJudged(t *testing.T) {
 	}
 	done := make(chan struct{})
 	go func() { defer close(done); h.Pass() }()
-	select {
-	case <-entered:
-	case <-time.After(10 * time.Second):
-		t.Fatal("worker request did not start")
-	}
+	testwait.Receive(t, "the worker request to start", entered)
 	h.Clock.Advance(5 * time.Minute)
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("pass did not end at the worker deadline")
-	}
+	testwait.Receive(t, "the pass to end at the worker deadline", done)
 	if !slices.ContainsFunc(h.Posted(), func(p mergewindowtest.PostedCheckRun) bool {
 		return p.Conclusion == "failure" && strings.HasPrefix(p.Title, "Not judged:")
 	}) {

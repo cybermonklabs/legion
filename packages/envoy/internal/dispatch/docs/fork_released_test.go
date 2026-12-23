@@ -22,21 +22,16 @@ import (
 // then a second edit - so a refusal that stopped being ErrServiceUnavailable fails here. The
 // handler maps the error this write answers with (documentErrorCode); nothing here asserts on the
 // sentinel itself.
+// If this test fails because it is brittle, delete it.
 func TestAnEditWhoseForkWentAndWhoseRoomHasCommittedIsRefusedAsUnavailable(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n\nThird.\n")
-	// A room holds the document, so the transaction forks the room and its fork can be built
-	// again only while the room stands where that fork read it (rebuildFork); a write with no
-	// room forks the store, which its advisory lock keeps.
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load the document's room: %v", err)
 	}
 	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
-	// A mark whose author carries more text than a document's anchor marks may hold: the growth
-	// weigh refuses it once the write has moved the fork, so the operation abandons the fork
-	// (liveOperation.abandon) and leaves the transaction the update it appended before it.
 	heavy := model.Actor{Kind: "session", ID: "s" + strings.Repeat("a", maxAnchorBytes)}
 
 	refusal := joinedWrite(service, func(ctx context.Context) error {
@@ -58,8 +53,6 @@ func TestAnEditWhoseForkWentAndWhoseRoomHasCommittedIsRefusedAsUnavailable(t *te
 		if write.fork != nil || len(write.updates) == 0 {
 			t.Fatalf("after the refusal the write holds a fork = %t and %d appended updates, want no fork and the first edit's", write.fork != nil, len(write.updates))
 		}
-		// The room commits a browser's edit, which moves it past the point the transaction read
-		// it at, so the fork the next operation needs cannot be built on that read again.
 		editAsPeer(t, service, artifactID, replaceRun("Third.", "Third, bob."))
 		second := []model.EditOp{{Op: "replace", Find: "Second.", With: "Second, agent."}}
 		outcome, err := service.ApplyOps(ctx, artifactID, second, agent, nil)

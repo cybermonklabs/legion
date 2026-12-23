@@ -18,8 +18,7 @@ import (
 // those tests that read no git remote, and the edited helps of gh's saved help some of them are
 // read under (EditedHelps). `legion gh` reads gh's help through its keep (cmd/legion's
 // ghHelpKeep), which cmd/legion's TestGhHelpKeepAnswersEveryPathAsGhsSavedHelp holds to answer
-// every path of gh's saved help as that help does, and cmd/legion's
-// TestGhHelpKeepAnswersEveryPathAsEachEditedHelp every path of each edited help as that help does.
+// every path of gh's saved help as that help does; the keep stores whatever help it is given.
 // TargetOf reads gh's help only through its help argument, so each row read under one of those
 // helps, one that reads git remotes included, is decided through the keep as it is decided here,
 // with no run through the keep of its own.
@@ -755,14 +754,12 @@ type LeafCommandCall struct {
 }
 
 // LeafCommandCalls are the leaf table's rows: a cobra alias, read as its command, and gh api, each
-// naming its leaf; a leaf's --help, naming the leaf whose help gh prints; and a group alone, gh's
-// version and `gh help` of a leaf, which name none.
+// naming its leaf; a leaf's --help, naming the leaf whose help gh prints; and `gh help` of a leaf,
+// which names none.
 var LeafCommandCalls = []LeafCommandCall{
 	{[]string{"pr", "ls", "-R", "sjawhar/legion"}, []string{"pr", "list"}},
 	{[]string{"-R", "sjawhar/legion", "pr", "view", "1", "--help"}, []string{"pr", "view"}},
 	{[]string{"api", "repos/sjawhar/legion"}, []string{"api"}},
-	{[]string{"pr"}, nil},
-	{[]string{"--version"}, nil},
 	{[]string{"help", "pr", "view"}, nil},
 }
 

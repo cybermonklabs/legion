@@ -1,11 +1,3 @@
-// result_write_test.go drives the REAL compiled broker's airlock with a CI run's result write: the
-// run trades its token for a placeholder (result_grant_test.go), and a write carrying the
-// placeholder through the broker's proxy port reaches a TLS stand-in for Dispatch with the run's
-// results token, which the broker pod minted for itself, and a DPoP proof of that pod's own key.
-// The stand-in is the broker's private destination (resultsUpstream, whose URL names the bound host
-// itself): BROKER_AIRLOCK_TEST_RESOLVE names where that host is, BROKER_AIRLOCK_TEST_DIAL_ALLOW lets
-// the proxy dial that loopback address, and BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE trusts its
-// certificate.
 package main
 
 import (
@@ -399,9 +391,6 @@ func TestAnExpiredResultGrantEndsTheProxysUse(t *testing.T) {
 		where placeholder_sha256 = $1`, hash).Scan(&session, &createdAt, &expiresAt); err != nil {
 		t.Fatalf("read the result grant: %v", err)
 	}
-	// created_at is Postgres's now() at the start of the exchange transaction, while expires_at
-	// comes from the provider's time.Now() later in it. Allow the same 10-second tolerance as
-	// internal/cipher/oauth/result_grant_test.go.
 	if lifetime := expiresAt.Sub(createdAt); (lifetime - time.Minute).Abs() > 10*time.Second {
 		t.Fatalf("result grant lifetime = %v, want 60s within 10s (BROKER_RESULT_GRANT_TEST_SECONDS)", lifetime)
 	}
@@ -440,8 +429,6 @@ func TestAnExpiredResultGrantEndsTheProxysUse(t *testing.T) {
 	if received := len(e.dispatch.service.Requests()); received != 1 {
 		t.Errorf("the stand-in for Dispatch received %d writes, want the one inside the grant", received)
 	}
-	// e.introspect reads a live answer and refuses one whose exp is not ahead; an inactive answer
-	// carries exp 0, so the ended grant's token is read through requireActive instead.
 	newPlainBroker(b.Addr).requireActive(t, token, e.apiToken, false, "the grant the token was minted for has ended")
 }
 

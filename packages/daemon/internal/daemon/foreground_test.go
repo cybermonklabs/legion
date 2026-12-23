@@ -16,19 +16,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// startsIgnoring is whether a shell run as wrap has it run - inside a probe attempt's script, or
-// bare, as a later child such as the controller's Oh My Pi runs - starts with the signal named sig
-// (TSTP, TTOU) ignored. It reads that by behaviour, which every kernel shows: the shell sets a trap
-// for the signal and sends the signal to itself. POSIX lets a non-interactive shell set no trap for
-// a signal it was started ignoring, so there the signal is discarded and the shell prints only
-// "sent"; a shell started with the signal at its default sets the trap, takes the signal, and
-// prints "caught" first. Either way the shell does not stop, though both signals stop a process at
-// their default. A kill that could not send the signal, or any other answer, fails the row: the
-// row then has no answer, not a clean one.
 func startsIgnoring(t *testing.T, wrap func(string) string, sig string) bool {
 	t.Helper()
 	probe := `trap "echo caught" ` + sig + `; kill -s ` + sig + ` $$ || exit 3; echo sent`
-	out, err := exec.Command("sh", "-c", wrap("exec sh -c '"+probe+"'")).Output()
+	out, err := exec.CommandContext(testwait.Context(t), "sh", "-c", wrap("exec sh -c '"+probe+"'")).Output()
 	if err != nil {
 		t.Fatalf("a child shell's probe of its SIG%s: %v", sig, err)
 	}
@@ -42,14 +33,6 @@ func startsIgnoring(t *testing.T, wrap func(string) string, sig string) bool {
 	return false
 }
 
-// requireStartedAtDefault ends t where this test process was started with the signal named sig
-// (TSTP, TTOU) ignored, as a child shell started bare shows it (startsIgnoring): the row could then
-// not tell an ignore the attempt set from one this process inherited. Either way it first writes
-// what it found to stderr, as one line that starts "signal probe:". Where the signal was ignored
-// the row follows the daemon's rule for a test this machine cannot run (internal/launcher's
-// skipOutsideCI): under GITHUB_ACTIONS it fails, since CI's runner starts go test with every signal
-// at its default, so an ignore there is a broken runner or a probe that cannot see a default, never
-// a green job with the proof gone from it; anywhere else it skips, naming why.
 func requireStartedAtDefault(t *testing.T, sig string) {
 	t.Helper()
 	ignored := startsIgnoring(t, bare, sig)
@@ -67,12 +50,9 @@ func requireStartedAtDefault(t *testing.T, sig string) {
 	t.Skipf("this test process was started with SIG%s ignored (a child shell started bare could not trap it), so the row cannot tell an ignore the attempt set from one it inherited", sig)
 }
 
-// ignoredBy is the SigIgn mask of a process that reads its own /proc/self/status, run as wrap has
-// it run (startsIgnoring). A row calls it only once testkernel.RequireSignalMasks has found the
-// line, so a status without it fails the row.
 func ignoredBy(t *testing.T, wrap func(string) string) uint64 {
 	t.Helper()
-	out, err := exec.Command("sh", "-c", wrap("exec sed -n 's/^SigIgn:[[:space:]]*//p' /proc/self/status")).Output()
+	out, err := exec.CommandContext(testwait.Context(t), "sh", "-c", wrap("exec sed -n 's/^SigIgn:[[:space:]]*//p' /proc/self/status")).Output()
 	if err != nil {
 		t.Fatalf("read a child's SigIgn: %v", err)
 	}
@@ -91,8 +71,6 @@ func bit(sig syscall.Signal) uint64 { return 1 << (uint(sig) - 1) }
 
 func bare(command string) string { return command }
 
-// terminalAttempt is a terminal job whose terminal is /dev/null and an attempt for it, enough for
-// attach and release to start and end this process's SIGTTOU immunity.
 func terminalAttempt(t *testing.T) (*terminalJob, *exec.Cmd) {
 	t.Helper()
 	devNull, err := os.Open(os.DevNull)
@@ -105,15 +83,8 @@ func terminalAttempt(t *testing.T) (*terminalJob, *exec.Cmd) {
 	return &terminalJob{fd: int(devNull.Fd()), owner: syscall.Getpgrp()}, attempt
 }
 
-// The attempt's SIGTTOU immunity ends with it: a child started after release - the controller's
-// Oh My Pi - is stopped by SIGTTOU again rather than inheriting SIG_IGN, which signal.Reset alone
-// leaves in place. The row reads a child's SIGTTOU by behaviour (startsIgnoring), which every
-// kernel shows. Its subtest reads a child's whole ignore set from the kernel's record,
-// /proc/<pid>/status's SigIgn, and requires the release to leave every signal as it was before the
-// attempt; only a kernel that keeps that record can show it (testkernel.RequireSignalMasks), and
-// the build cluster's gVisor keeps none.
+//nolint:paralleltest // it changes the whole process's SIGTTOU disposition (terminalJob.attach, release).
 func TestATerminalAttemptLeavesLaterChildrenSIGTTOUsDefault(t *testing.T) {
-	// Not parallel: it changes the whole process's SIGTTOU disposition (terminalJob.attach, release).
 	requireStartedAtDefault(t, "TTOU")
 	job, attempt := terminalAttempt(t)
 	job.attach(attempt)
@@ -141,11 +112,6 @@ func TestATerminalAttemptLeavesLaterChildrenSIGTTOUsDefault(t *testing.T) {
 	})
 }
 
-// At the terminal the attempt ignores SIGTSTP, so a Ctrl-Z cannot stop the terminal's foreground
-// job while this process waits in the background; an attempt run as the daemon's are does not.
-// The row reads a child's SIGTSTP by behaviour (startsIgnoring), which every kernel shows, and its
-// subtest reads the same from the kernel's record, /proc/<pid>/status's SigIgn, where the kernel
-// keeps one (testkernel.RequireSignalMasks).
 func TestATerminalAttemptIgnoresSIGTSTP(t *testing.T) {
 	t.Parallel()
 	requireStartedAtDefault(t, "TSTP")
@@ -167,9 +133,6 @@ func TestATerminalAttemptIgnoresSIGTSTP(t *testing.T) {
 	})
 }
 
-// A terminal attempt the operator's Ctrl-C ended is an interrupt whether it died of SIGINT or, as
-// Oh My Pi does, caught it and exited 130; any other end is judged as an answer, and an attempt
-// away from a terminal is never an interrupt.
 func TestATerminalAttemptEndedByCtrlCIsInterrupted(t *testing.T) {
 	t.Parallel()
 	ended := func(script string) *os.ProcessState {
@@ -200,10 +163,6 @@ func TestATerminalAttemptEndedByCtrlCIsInterrupted(t *testing.T) {
 	}
 }
 
-// At the terminal a Ctrl-C ends the attempt as interrupted even when the launch answers it and
-// exits 0, as Oh My Pi does when the SIGINT lands late in `omp models`: the attempt's shell records
-// the signal rather than reading it from the launch's status. Without a Ctrl-C the launch's own
-// status comes through.
 func TestATerminalAttemptRecordsACtrlCTheLaunchExitsZeroOn(t *testing.T) {
 	t.Parallel()
 	job := &terminalJob{}
@@ -211,9 +170,6 @@ func TestATerminalAttemptRecordsACtrlCTheLaunchExitsZeroOn(t *testing.T) {
 		t.Helper()
 		dir := t.TempDir()
 		release, ready := filepath.Join(dir, "release"), filepath.Join(dir, "ready")
-		// The launch ignores SIGINT and then writes ready, so ready exists only once the attempt's
-		// shell has set its INT trap and the launch's ignore is in place. It exits 0 only when
-		// released or the test process is gone, never on a timer of its own.
 		launch := `exec sh -c 'trap "" INT; : > "$3"; while [ ! -e "$1" ] && kill -0 "$2" 2>/dev/null; do sleep 0.01; done; exit 0' sh ` +
 			shellprefix.Literal(release) + " " + shellprefix.Literal(strconv.Itoa(os.Getpid())) + " " + shellprefix.Literal(ready)
 		cmd := exec.Command("sh", "-c", job.script(launch))
@@ -221,29 +177,30 @@ func TestATerminalAttemptRecordsACtrlCTheLaunchExitsZeroOn(t *testing.T) {
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
+		exited := make(chan struct{})
+		go func() {
+			defer close(exited)
+			_ = cmd.Wait()
+		}()
 		defer func() {
-			if cmd.ProcessState != nil {
+			select {
+			case <-exited:
 				return
+			default:
 			}
-			// On any early exit, release the child before joining the owned command.
 			if err := os.WriteFile(release, nil, 0o644); err != nil {
 				t.Errorf("release the launch during cleanup: %v", err)
-				// Unreleased, the inner loop runs while this process lives: end the whole
-				// owned process group (Setpgid), not only the outer shell, before joining it.
 				if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
 					t.Errorf("kill the unreleased launch's process group: %v", err)
 				}
 			}
-			_ = cmd.Wait()
+			testwait.Receive(t, "the attempt's shell to exit after its cleanup", exited)
 		}()
 		if ctrlC {
-			// A Ctrl-C before the attempt's shell sets its trap would end that shell rather than be
-			// recorded by it.
 			testwait.Until(t, "the launch to start under the attempt's INT trap (the reading is the stat of its ready file)", func() (string, bool) {
 				_, err := os.Stat(ready)
 				return fmt.Sprint(err), err == nil
 			})
-			// The terminal's Ctrl-C reaches the whole foreground process group.
 			if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGINT); err != nil {
 				t.Fatal(err)
 			}
@@ -251,7 +208,7 @@ func TestATerminalAttemptRecordsACtrlCTheLaunchExitsZeroOn(t *testing.T) {
 		if err := os.WriteFile(release, nil, 0o644); err != nil {
 			t.Fatal(err)
 		}
-		_ = cmd.Wait()
+		testwait.Receive(t, "the attempt's shell to exit after the release", exited)
 		return cmd.ProcessState
 	}
 	if state := run(true); state.ExitCode() != 130 || !job.interrupted(state) {
@@ -269,7 +226,6 @@ func (c *chunks) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// The terminal sees the attempt's stderr as it arrives, without the load probe's report.
 func TestTheTerminalCopyDropsTheProbesReportAndShowsAPromptAtOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

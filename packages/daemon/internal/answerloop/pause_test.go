@@ -377,7 +377,7 @@ func TestDuringAPauseAProviderFaultKeepsTheQuestionForTheResume(t *testing.T) {
 			}()
 			t.Cleanup(func() {
 				cancel()
-				<-done
+				testwait.Receive(t, "the loop's Run to end", done)
 			})
 			testwait.Eventually(t, "the loop's first schedule to read the pause", func() bool { return p.reads.Load() > reads })
 			p.paused.Store(false)

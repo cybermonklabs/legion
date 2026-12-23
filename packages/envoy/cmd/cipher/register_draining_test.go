@@ -55,12 +55,14 @@ func TestRegisterRetriesADrainingHelper(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestRegisterStopsRetryingDrainingAtItsWait: a helper still draining when the --wait budget runs
 // out is reported, as before, with its DRAINING code, and not before that budget has passed. A
 // retry that never stops, or one that stops late, is caught by timing the call against its 1 s
 // wait, allowing for the time this process was held up (endsByItsDeadline).
+//
+//nolint:paralleltest // it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (endsByItsDeadline at register_draining_test.go:72).
 func TestRegisterStopsRetryingDrainingAtItsWait(t *testing.T) {
-	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (endsByItsDeadline at register_draining_test.go:72).
 	sock, _ := drainingHelper(t, 1<<30)
 	done := make(chan error, 1)
 	meter := testwait.StartStallMeter(t)

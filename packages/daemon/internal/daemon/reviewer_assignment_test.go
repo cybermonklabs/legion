@@ -22,17 +22,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The second assignment of the machine-level case: pull request 43 of acme/widgets at its head,
-// over its base tip.
 const (
 	reassignedHead = "a5519e0d00000000000000000000000000000043"
 	reassignedBase = "ba5e000000000000000000000000000000000043"
 )
 
-// assignedPullsGitHub answers acme/widgets' pull request 42 at head42 on assignedBase, and 43 at
-// reassignedHead on reassignedBase; every other request is a 404.
 func assignedPullsGitHub(t *testing.T, head42 string) string {
 	t.Helper()
 	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -49,14 +46,8 @@ func assignedPullsGitHub(t *testing.T, head42 string) string {
 	return github.URL
 }
 
-// preparedReview is one preparation of a reviewer's commits: the base and head it read.
 type preparedReview struct{ base, head string }
 
-// assignedReviewerRig is the reviewer of CAPTURE-1 under a supervisor whose launches and sends read
-// the daemon's own record over pool (workflowRuntime.reviewCommits and reviewHead over the store,
-// not a stand-in of it), on a fake runtime, with a launch budget of two failures. The machine and
-// the record's reads share clock, whose timers fire only when the test fires them: a launch that
-// waits is tried again at assignedReviewerProbe (retry).
 type assignedReviewerRig struct {
 	t        *testing.T
 	pool     *store.Pool
@@ -69,12 +60,8 @@ type assignedReviewerRig struct {
 	prepared []preparedReview
 }
 
-// assignedReviewerProbe is the rig's probe interval, which a launch that waits is tried again at:
-// no other timer of the rig's machine is armed for it, so firing it fires that retry alone.
 const assignedReviewerProbe = 7 * time.Second
 
-// newAssignedReviewerRig is an assignedReviewerRig whose GitHub is github, its reviewer's claim
-// queued.
 func newAssignedReviewerRig(t *testing.T, github string) *assignedReviewerRig {
 	t.Helper()
 	composer, err := prompts.New(t.TempDir())
@@ -120,7 +107,7 @@ func newAssignedReviewerRig(t *testing.T, github string) *assignedReviewerRig {
 	if rig.token, err = claim.NewToken("legion", "CAPTURE-1", claim.RoleReviewer); err != nil {
 		t.Fatal(err)
 	}
-	if rig.machine, _, err = sup.Create(ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: "CAPTURE-1",
+	if rig.machine, _, err = createPinnedForTest(t, sup, ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: "CAPTURE-1",
 		Issue: "CAPTURE-1", Role: claim.RoleReviewer, State: supervise.StateQueued}, ""); err != nil {
 		t.Fatalf("create the reviewer's claim: %v", err)
 	}
@@ -129,26 +116,22 @@ func newAssignedReviewerRig(t *testing.T, github string) *assignedReviewerRig {
 	return rig
 }
 
-// handle hands the reviewer's machine each of events and waits for its work to end.
 func (rig *assignedReviewerRig) handle(events ...supervise.Event) {
 	rig.t.Helper()
 	for _, ev := range events {
 		_ = rig.machine.Handle(context.Background(), ev)
 	}
-	rig.machine.Wait()
+	testwait.Returns(rig.t, "the machine's decisions in flight to end", rig.machine.Wait)
 }
 
-// retry fires the retry of a launch that waits (assignedReviewerProbe) and waits for its work to
-// end.
 func (rig *assignedReviewerRig) retry() {
 	rig.t.Helper()
 	if fired := rig.clock.fire(assignedReviewerProbe); fired != 1 {
 		rig.t.Fatalf("fired %d retries of the reviewer's launch, want the one it waits on", fired)
 	}
-	rig.machine.Wait()
+	testwait.Returns(rig.t, "the machine's decisions in flight to end", rig.machine.Wait)
 }
 
-// ready registers the reviewer's process at the claim's generation and reports it ready.
 func (rig *assignedReviewerRig) ready() {
 	rig.t.Helper()
 	generation := rig.machine.Claim().Generation
@@ -157,30 +140,21 @@ func (rig *assignedReviewerRig) ready() {
 		supervise.RequestReady{Claim: rig.token, Generation: generation, Session: "ses-reviewer"})
 }
 
-// assign records the architect's assignment of acme/widgets' pull request number at head to the
-// reviewer of CAPTURE-1.
 func (rig *assignedReviewerRig) assign(number int, head string) {
 	rig.t.Helper()
 	writeRecords(rig.t, rig.pool, assignReview("CAPTURE-1", number, head))
 }
 
-// prepares is each preparation of the reviewer's commits so far.
 func (rig *assignedReviewerRig) prepares() []preparedReview {
 	rig.mu.Lock()
 	defer rig.mu.Unlock()
 	return slices.Clone(rig.prepared)
 }
 
-// A reviewer whose issue records no pull request of its own is refused at each launch until its
-// claim fails, as a reviewer an architect asked for a side review was. Once its tree's architect
-// records the assignment, the claim's retry launches it exactly once, at the assigned head over the
-// base GitHub answers for that pull request, and its round is sent to that process. A new
-// assignment replaces the old: the next round waits for a process started again at the new head.
 func TestAnAssignedReviewerLaunchesOnceAtTheAssignedHead(t *testing.T) {
 	t.Parallel()
 	rig := newAssignedReviewerRig(t, assignedPullsGitHub(t, assignedHead))
 
-	// Before the architect records an assignment, every launch is refused and the claim fails.
 	rig.handle(supervise.RequestSpawn{Claim: rig.token})
 	if got := rig.machine.Claim(); got.State != supervise.StateFailed || !strings.Contains(got.LastStartFailure, "no pull request is recorded for CAPTURE-1") {
 		t.Fatalf("the reviewer with nothing to review is %s, last refused %q; want failed on the refusal of its launch", got.State, got.LastStartFailure)
@@ -189,7 +163,6 @@ func TestAnAssignedReviewerLaunchesOnceAtTheAssignedHead(t *testing.T) {
 		t.Fatalf("the reviewer with nothing to review was launched %d times, want none", len(spawns))
 	}
 
-	// The architect assigns pull request 42 at its head, and the failed claim is retried.
 	rig.assign(42, assignedHead)
 	rig.handle(supervise.RequestAskedRetry{Claim: rig.token, By: supervise.SuspendedByController})
 	spawns := rig.rt.CallsOf("Spawn")
@@ -206,7 +179,6 @@ func TestAnAssignedReviewerLaunchesOnceAtTheAssignedHead(t *testing.T) {
 		t.Fatalf("the reviewer launched at the assigned head was sent %+v, want round one", sent)
 	}
 
-	// A new assignment replaces the old one: the next round waits for a process at its head.
 	rig.assign(43, reassignedHead)
 	rig.handle(supervise.RequestDeliver{Claim: rig.token, Task: "review round two", Phase: phase.Reviewing, Generation: 1})
 	if sent := rig.conn.Prompts(); len(sent) != 1 {
@@ -225,10 +197,6 @@ func TestAnAssignedReviewerLaunchesOnceAtTheAssignedHead(t *testing.T) {
 	}
 }
 
-// A pull request an architect assigned that GitHub answers at another head waits for the
-// architect's new assignment, charging nothing: nothing updates an assignment, but the architect
-// assigns the head GitHub answers (assign_review), and the wait's next try reads that assignment
-// and launches the reviewer once, at that head, over the base GitHub answers for it.
 func TestAnAssignedReviewerWhosePullRequestMovedWaitsForANewAssignment(t *testing.T) {
 	t.Parallel()
 	rig := newAssignedReviewerRig(t, assignedPullsGitHub(t, assignedMovedHead))
@@ -243,7 +211,6 @@ func TestAnAssignedReviewerWhosePullRequestMovedWaitsForANewAssignment(t *testin
 		t.Fatalf("the reviewer whose assigned pull request moved was launched %+v while it waits, want never", spawns)
 	}
 
-	// The architect assigns the head GitHub answers, and the wait's next try launches there.
 	rig.assign(42, assignedMovedHead)
 	rig.retry()
 	spawns := rig.rt.CallsOf("Spawn")
@@ -258,16 +225,6 @@ func TestAnAssignedReviewerWhosePullRequestMovedWaitsForANewAssignment(t *testin
 	}
 }
 
-// The wait for a new assignment has the bound of a first message's keep (firstMessageKeepBound),
-// measured from when the launch was raised (supervise.Claim.OwedStartSince): a try a minute inside
-// it still waits, charging nothing, and the first try past it is refused and charged, so the claim
-// fails once its launch budget runs out, under the moved head's own cause
-// (supervise.CauseAssignedHeadMoved), the one failure the assignment route retries. Its failure,
-// which the architect's notice of it carries, names the head GitHub answers, the head assigned and
-// the whole fix: assign that head again (assign_review), which retries the reviewer's claim (api's
-// reviewAssign). Nothing is launched at either head until the fix is made, and then the retry the
-// assignment route makes (the launch window forgotten, then the workflow's retry) launches once at
-// the new head.
 func TestAnAssignedReviewerWhosePullRequestMovedFailsAtTheKeepsBound(t *testing.T) {
 	t.Parallel()
 	rig := newAssignedReviewerRig(t, assignedPullsGitHub(t, assignedMovedHead))
@@ -306,8 +263,6 @@ func TestAnAssignedReviewerWhosePullRequestMovedFailsAtTheKeepsBound(t *testing.
 		t.Fatalf("the reviewer whose assigned pull request moved was launched %+v, want never", spawns)
 	}
 
-	// The fix the failure names: the architect assigns the head GitHub answers, and the route's
-	// retry of the failed reviewer launches it once, there.
 	rig.assign(42, assignedMovedHead)
 	if err := rig.machine.ForgetLaunchFailures(context.Background(), "legion-CAPTURE-1-architect"); err != nil {
 		t.Fatalf("forget the reviewer's failed launches: %v", err)

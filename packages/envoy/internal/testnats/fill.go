@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// messageNotStored is nats-server's code for a message its stream did not store
-// (JSStreamStoreFailedF), and maxBytesExceeded its description when the stream refused the message
-// because it holds its byte limit (ErrMaxBytes). nats.go names neither.
 const (
 	messageNotStored natsgo.ErrorCode = 10077
 	maxBytesExceeded                  = "maximum bytes exceeded"
@@ -71,8 +68,6 @@ func FillStream(t *testing.T, js natsgo.JetStreamContext, stream, subject string
 		t.Helper()
 		return limit - int64(state().Bytes)
 	}
-	// full reports that err is the stream's refusal of a fill message at its byte limit, and fails
-	// the test on any other error.
 	full := func(message string, err error) bool {
 		t.Helper()
 		var answer natsgo.JetStreamError

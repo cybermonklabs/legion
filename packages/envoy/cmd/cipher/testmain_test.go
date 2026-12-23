@@ -13,6 +13,7 @@ import (
 // caller's environment. Tests that need a setting set it themselves.
 var inheritedSettings = []string{
 	"AGENT_SECRETS_ENROLL_WAIT",
+	"CIPHER_POLICY_STALE_RETRY_BUDGET",
 	cipherclient.IdentityVar,
 	cipherclient.ProjectsVar,
 	"AWS_ENDPOINT_URL",
@@ -27,6 +28,9 @@ var inheritedSettings = []string{
 	"CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE",
 	"GOOGLE_CLOUD_UNIVERSE_DOMAIN",
 	renewTestSecondVar,
+	"TEST_TOTAL_SHARDS",
+	"TEST_SHARD_INDEX",
+	"TEST_SHARD_STATUS_FILE",
 }
 
 // TestMain unsets inheritedSettings, including in self-exec helper copies. Commands run in

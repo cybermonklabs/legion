@@ -155,3 +155,25 @@ func TestTheKubernetesPolicySortsEachStatusItsFixturesHold(t *testing.T) {
 		checkFault(t, &got, fault.KubernetesBoundary, fault.KubeSandboxGet, row.class, row.code, cause)
 	}
 }
+
+// KubernetesCode reads the HTTP code of a Status in the chain, for text alone, and 0 where the
+// chain holds none: an answer that never came, or no error.
+func TestKubernetesCodeIsTheStatusCodeInTheChainOrZero(t *testing.T) {
+	t.Parallel()
+	resource := schema.GroupResource{Group: "agents.x-k8s.io", Resource: "sandboxes"}
+	for _, row := range []struct {
+		name string
+		err  error
+		want int32
+	}{
+		{"a 422 wrapped", fmt.Errorf("patch: %w", apierrors.NewInvalid(schema.GroupKind{Group: resource.Group, Kind: "Sandbox"}, "s", nil)), http.StatusUnprocessableEntity},
+		{"a 429", apierrors.NewTooManyRequests("slow down", 1), http.StatusTooManyRequests},
+		{"a 404", apierrors.NewNotFound(resource, "s"), http.StatusNotFound},
+		{"a lost answer", errors.New("read tcp 192.0.2.1:443: connection reset by peer"), 0},
+		{"no error", nil, 0},
+	} {
+		if got := fault.KubernetesCode(row.err); got != row.want {
+			t.Errorf("KubernetesCode(%s) = %d, want %d", row.name, got, row.want)
+		}
+	}
+}

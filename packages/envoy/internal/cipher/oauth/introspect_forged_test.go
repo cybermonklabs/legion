@@ -29,8 +29,6 @@ func TestAnUnsignedTokenIsAnsweredWithNoStoreRead(t *testing.T) {
 	if !found {
 		t.Fatalf("the broker's token %q has no '.', so the forged tokens below do not have its shape", "<redacted>")
 	}
-	// The real token's key half with another signature: the one forgery that looks like a token
-	// the broker issued, and the one only the MAC check refuses.
 	wrongMAC := random + ".AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 
 	f.pool.Close()
@@ -40,7 +38,7 @@ func TestAnUnsignedTokenIsAnsweredWithNoStoreRead(t *testing.T) {
 		"two random halves":                            "forged-key-half.forged-signature-half",
 		"empty":                                        "",
 	} {
-		answer, err := f.provider.Introspect(ctx, forged)
+		answer, err := f.provider.IntrospectAs(ctx, forged, testReader)
 		if err != nil {
 			t.Fatalf("%s: Introspect answered %v with the store closed: the forged token reached the store", name, err)
 		}
@@ -48,7 +46,7 @@ func TestAnUnsignedTokenIsAnsweredWithNoStoreRead(t *testing.T) {
 			t.Fatalf("%s: a forged token was answered live", name)
 		}
 	}
-	if _, err := f.provider.Introspect(ctx, token); err == nil {
+	if _, err := f.provider.IntrospectAs(ctx, token, testReader); err == nil {
 		t.Fatal("the real token was answered with no error on a closed store: the store was never read, so the forged rows prove nothing")
 	}
 }

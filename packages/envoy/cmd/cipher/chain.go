@@ -1,23 +1,3 @@
-// packages/envoy/cmd/cipher/chain.go
-//
-// Where every session form takes this process's broker identity from: the first of four sources
-// that has one for it, in this order, as the AWS SDK takes a credential from the first provider
-// in its chain that holds one.
-//
-//  1. key-dir: the key.pem and enrollment a launcher put in the key directory (a box, a pod).
-//  2. sign-in: a person's `agent-secrets login` on this machine.
-//  3. helper: agent-secrets-helper, for a caller inside a session it registered.
-//  4. machine: the machine's own cloud identity, found with no setting (machineSource), whose
-//     session the machine cache keeps.
-//
-// A source that has nothing for the caller answers errSourceAbsent with its reason and the next
-// is tried; a helper that answers that the caller is in no session it registered is such a
-// source, and so is a person's sign-in this machine cannot renew that holds no live enrollment
-// (signInPassedOver), which the walk also names on stderr when it takes a later source. A source
-// that is present but broken, and any other refusal of the broker's, stops the command with that
-// error: falling through would act under another identity than the one the caller set up, and
-// hide what is wrong with it. With no source left, one refusal names each source and why it had
-// nothing. No source needs a registered agent session.
 package main
 
 import (
@@ -478,7 +458,6 @@ func machineSource(ctx context.Context, keep bool) (cipherclient.Source, []ciphe
 	settings, err := newClient(base).Settings(ctx)
 	var refused *apiError
 	if errors.As(err, &refused) && refused.Status == http.StatusNotFound {
-		// A broker that serves no settings at all publishes no exchange audience either.
 		settings, err = Settings{}, nil
 	}
 	if err != nil {

@@ -27,6 +27,20 @@ type Shared struct {
 	// result entries need: their runs are granted a placeholder that only a profile's proxy block
 	// makes a write.
 	ProfilesFile string
+	// PersonPods is the broker's one decision of whom a person's pod acts for
+	// (podperson.Persons), which the kubernetes provider's token exchange asks for a pod no entry
+	// lists; nil on a broker with no person pods. cipherd hands over the value enrollment reads
+	// (boot.Settings.WithPersonPods).
+	PersonPods PersonPods
+}
+
+// PersonPods is the broker's decision of whom a person's pod acts for (podperson.Persons):
+// Rostered reports whether subject, the account of a token of the issuer named issuer, is a
+// person's pod's, which no setting names, and PersonOfPod answers the person the pod's own token
+// proves, asking the pod's cluster about token (the raw token) and pod (its verified claims).
+type PersonPods interface {
+	Rostered(issuer, subject string) bool
+	PersonOfPod(ctx context.Context, token string, pod PodClaims) (string, error)
 }
 
 // NATSService is one listed service of the NATS auth service: the kind of account its token
@@ -91,6 +105,15 @@ type ProviderConfig interface {
 // answers it carrying them.
 type SharingConfig interface {
 	WithShared(shared Shared) ProviderConfig
+}
+
+// ArmedConfig is the configuration of a provider that reads its issuers itself rather than through
+// Keys, at its boot and in the background: WithWaitArm answers it with arm as the wait arm of those
+// reads (oidc.WithWaitArm). WithWaitArm(nil) answers a configuration its package loaded, or its
+// zero value, unchanged: boot.Settings hands its arm to each configuration it answers, nil where
+// none is set (boot.Settings.WithWaitArm).
+type ArmedConfig interface {
+	WithWaitArm(arm oidc.WaitArm) ProviderConfig
 }
 
 // ServingConfig is the configuration of a provider whose accounts the broker's settings name as

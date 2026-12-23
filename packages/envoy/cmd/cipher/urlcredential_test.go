@@ -1,5 +1,3 @@
-// packages/envoy/cmd/cipher/urlcredential_test.go
-
 package main
 
 import (
@@ -105,8 +103,9 @@ func TestTheCLIsBrokerClientFollowsNoRedirect(t *testing.T) {
 // whose words are cipheraddr.WordsNotPrinted itself is a clean broker still, so its code and its
 // answer id print on `agent-secrets status`'s stderr and in the client's error, and its code in a
 // pod login's refusal line.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (t.Setenv at urlcredential_test.go:130); it signals the test process or changes its signal handling (main.run, main.cmdLogin, signal.NotifyContext at login.go:48); it sets a package variable the package's other tests read (main.run, main.loadClientConfig, clientConfig set at config.go:98).
 func TestABrokerRefusalPrintsNoCredentialItsWordsRepeat(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at urlcredential_test.go:130); it signals the test process or changes its signal handling (main.run, main.cmdLogin, signal.NotifyContext at login.go:48); it sets a package variable the package's other tests read (main.run, main.loadClientConfig, clientConfig set at config.go:98).
 	const answerID = "demopass9z-not-a-secret"
 	var asked atomic.Int64
 	var words string
@@ -123,8 +122,6 @@ func TestABrokerRefusalPrintsNoCredentialItsWordsRepeat(t *testing.T) {
 	t.Cleanup(srv.Close)
 	credentialed := strings.Replace(srv.URL, "://", "://demouser7q:demopass9z-not-a-secret@", 1)
 	words = "the request object names " + credentialed + ", which is not this broker"
-	// status is `agent-secrets status req-1` against address: its stderr, and the refusal its
-	// client reads.
 	status := func(t *testing.T, address string) (string, error) {
 		t.Helper()
 		t.Setenv("AGENT_SECRETS_URL", address)
@@ -184,7 +181,6 @@ func TestABrokerRefusalPrintsNoCredentialItsWordsRepeat(t *testing.T) {
 				}
 			}
 		}
-		// status left AGENT_SECRETS_URL naming srv.URL, which answers the pod login's call too.
 		tokenFile := writePodToken(t, fakePodToken(t, testPodAccount, testPodUID))
 		var stdout, podStderr bytes.Buffer
 		if code := cmdEnroll([]string{"--pod", "--service", testPodService, "--pod-token-file", tokenFile, "--out", t.TempDir()}, &stdout, &podStderr); code != 1 {

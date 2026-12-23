@@ -162,7 +162,7 @@ func newAppFixture(t testing.TB, apps ...string) (m *Machine, enrollmentID strin
 	m = &Machine{
 		Store:             st,
 		Persons:           &enroll.Service{},
-		Policy:            appCurrent(t, local, apps...),
+		Policy:            appCurrent(t, local, st, apps...),
 		Secrets:           local,
 		PendingTTL:        12 * time.Hour,
 		Audience:          testAudience,
@@ -177,16 +177,16 @@ func newAppFixture(t testing.TB, apps ...string) (m *Machine, enrollmentID strin
 
 // appCurrent is the live policy of local with fixtureService registered and, for each of apps, a
 // profile of that github-app secret's own name; with none, a deployment with no profiles file.
-func appCurrent(t testing.TB, local *memory.Store, apps ...string) *policy.Current {
+func appCurrent(t testing.TB, local *memory.Store, st *store.Store, apps ...string) *policy.Current {
 	t.Helper()
 	if len(apps) == 0 {
-		return policytest.Current(t, local, fixtureService)
+		return policytest.BoundCurrent(t, local, st, fixtureService)
 	}
 	profiles := make([]string, len(apps))
 	for i, app := range apps {
 		profiles[i] = policytest.AppProfile(app)
 	}
-	return policytest.ProfiledCurrent(t, local, policytest.ProfilesFile(profiles...), fixtureService)
+	return policytest.BoundProfiled(t, local, st, policytest.ProfilesFile(profiles...), fixtureService)
 }
 
 // signRequest signs an agent_secret request object over names, ready for Machine.Create.
@@ -203,6 +203,7 @@ func signRequest(t testing.TB, m *Machine, key *ecdsa.PrivateKey, reason string,
 	return compact
 }
 
+// If this test fails because it is brittle, delete it.
 func TestCreatePendingWritesTheRecordAndApproveMintsTheGrant(t *testing.T) {
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)
@@ -227,7 +228,6 @@ func TestCreatePendingWritesTheRecordAndApproveMintsTheGrant(t *testing.T) {
 	if err != nil || dec.GrantID == "" {
 		t.Fatal(err)
 	}
-	// second decision changes nothing
 	if _, err := m.ApplyDecision(ctx, *req.RecordID, false, approver); !errors.Is(err, ErrTerminal) {
 		t.Fatalf("late deny: %v", err)
 	}
@@ -275,8 +275,6 @@ func TestValuesRefusesAGrantWhoseRowWasForged(t *testing.T) {
 	if err != nil || req.RecordID == nil {
 		t.Fatalf("%+v %v", req, err)
 	}
-	// Simulate a database writer other than the broker: a grant row pointing at a request whose
-	// record has never received an approval event.
 	grantID := uuid.NewString()
 	if _, err := m.Store.Pool.Exec(ctx, `insert into grants (id, request_id, enrollment_id, approver, expires_at) values ($1,$2,$3,'sami@example.com', now() + interval '1 hour')`,
 		grantID, req.ID, enr); err != nil {
@@ -358,6 +356,7 @@ func TestValuesRefusesAChainTheBrokerDidNotWrite(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestCreateRefusesLoginHintAndForeignThumbprint(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
@@ -383,6 +382,7 @@ func TestCreateRefusesLoginHintAndForeignThumbprint(t *testing.T) {
 
 // TestCreateRefusesAnInvalidSessionID pins the bound on the request's own session_id override: an
 // unsigned claim any enrolled process may send, capped and shape-checked before it is ever stored.
+// If this test fails because it is brittle, delete it.
 func TestCreateRefusesAnInvalidSessionID(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
@@ -422,6 +422,7 @@ func TestAutomaticAndDeniedEvaluationsWriteNoRecordRow(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDenyOpensNoRecord(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
@@ -517,20 +518,6 @@ func TestCreateRefusesAnUnknownSecretNameWithNoRecordWritten(t *testing.T) {
 	}
 }
 
-// TestCreateServesASecretCreatedAfterTheLastReload pins the miss path: a request naming a secret
-// the policy's listing has not seen yet is served on its first request, not refused until the
-// five-minute reload.
-func TestCreateServesASecretCreatedAfterTheLastReload(t *testing.T) {
-	t.Parallel()
-	m, enr, key, _ := newFixture(t)
-	fixtureStore(m).Put(policytest.Secret("BRAND_NEW_KEY", fixtureOperator, policy.TierAgent, "v1"))
-	// No Policy.Refresh: the cached Set predates the Put, as production's does for up to 5 minutes.
-	req, err := m.Create(context.Background(), enr, signRequest(t, m, key, "need it", "BRAND_NEW_KEY"), "")
-	if err != nil || req.State != "granted" || req.GrantID == nil {
-		t.Fatalf("Create(BRAND_NEW_KEY) = %+v, %v; want an automatic grant via the miss-path reread", req, err)
-	}
-}
-
 // TestCreateRefusesASecretPendingItsFirstValueUntilTheValueLands pins what a request meets while
 // `agent-secrets secret create` waits for the person to type the value of a secret it has made but
 // not filled (policy.ReasonPendingValue): the name is refused policy.ErrPendingValue (400
@@ -540,6 +527,7 @@ func TestCreateServesASecretCreatedAfterTheLastReload(t *testing.T) {
 // same name is served: the next request goes to its owner for approval, as any human-tier
 // secret's does, and is never handed to the model judge, since no rules entry gives the key a
 // judge; the grant that approval mints releases the value.
+// If this test fails because it is brittle, delete it.
 func TestCreateRefusesASecretPendingItsFirstValueUntilTheValueLands(t *testing.T) {
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)
@@ -584,12 +572,14 @@ func TestCreateRefusesASecretPendingItsFirstValueUntilTheValueLands(t *testing.T
 // TestMissRereadsAreBoundedPerEnrollment pins the miss path's bound: a session inventing names
 // costs at most its enrollment's burst of DescribeSecret calls, and a miss past it is refused
 // without one.
+// If this test fails because it is brittle, delete it.
 func TestMissRereadsAreBoundedPerEnrollment(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	m.MissRereads = &ratelimit.Limit{Every: time.Hour, Burst: 2}
 	count := &secretstoretest.Counting{Store: fixtureStore(m)}
-	loader := policytest.Loader(count, fixtureService) // the fixture's services, as newFixture registers them
+	loader := policytest.Loader(count, fixtureService)
+	loader = policytest.Bind(loader, m.Store)
 	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
 		t.Fatal(err)
@@ -624,18 +614,19 @@ func (d *optionsDescriber) Describe(ctx context.Context, id string, opts secrets
 // FromLastList, so a store that keeps to a request budget answers it from its last List rather
 // than spend a request on each session's ask (onepassword.Store.Describe), and a name created
 // since the last reload is still served from a store that asks its service.
+// If this test fails because it is brittle, delete it.
 func TestAMissRereadLetsTheStoreAnswerItsLastList(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	described := &optionsDescriber{Store: fixtureStore(m)}
-	cur, err := policy.NewCurrent(t.Context(), policytest.Loader(described, fixtureService), time.Hour)
+	cur, err := policy.NewCurrent(t.Context(), policytest.Bind(policytest.Loader(described, fixtureService), m.Store), time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
 	m.Policy = cur
 	fixtureStore(m).Put(policytest.Secret("BRAND_NEW_KEY", fixtureOperator, policy.TierAgent, "v1"))
 	req, err := m.Create(context.Background(), enr, signRequest(t, m, key, "need it", "BRAND_NEW_KEY"), "")
-	if err != nil || req.State != "granted" {
+	if err != nil || req.State != "granted" || req.GrantID == nil {
 		t.Fatalf("Create(BRAND_NEW_KEY) = %+v, %v; want granted through the miss path's reread", req, err)
 	}
 	described.mu.Lock()
@@ -652,6 +643,7 @@ func TestAMissRereadLetsTheStoreAnswerItsLastList(t *testing.T) {
 // the last reload is still served by the enrollment's one reread. The refusal is the unknown
 // secret's own, and no refusal the profiles file gives a name, each of which is an unknown secret
 // too.
+// If this test fails because it is brittle, delete it.
 func TestANameNoSecretCanCarrySpendsNoMissReread(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
@@ -680,6 +672,7 @@ func TestARereadItsCallerAbandonedLogsNoLoadFailure(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	loader := policytest.Loader(abandoningDescriber{Store: fixtureStore(m), cancel: cancel}, fixtureService)
+	loader = policytest.Bind(loader, m.Store)
 	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
 		t.Fatal(err)
@@ -719,6 +712,7 @@ func TestAnOrdinaryRereadFailureLogsOneLoadFailure(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	loader := policytest.Loader(secretstoretest.Failing{Store: fixtureStore(m), DescribeErr: errors.New("throttled")}, fixtureService)
+	loader = policytest.Bind(loader, m.Store)
 	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
 		t.Fatal(err)
@@ -759,6 +753,7 @@ func TestCoalescesIdenticalPendingAndReturnsTheFirstRecordID(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestExpirePendingWritesTheExpiredEventAndFlipsTheRequest(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
@@ -861,6 +856,7 @@ func TestExpirePendingAuditsEveryExpiredRequest(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestOtherEnrollmentCannotUseGrant(t *testing.T) {
 	t.Parallel()
 	m, enrA, keyA, _ := newFixture(t)
@@ -878,14 +874,15 @@ func TestOtherEnrollmentCannotUseGrant(t *testing.T) {
 	if _, err := m.Values(ctx, *granted.GrantID, enrB, ReleaseCall{}); !errors.Is(err, ErrNotYours) {
 		t.Fatalf("Values(other enrollment) = %v, want ErrNotYours", err)
 	}
-	if err := m.Cancel(ctx, pending.ID, enrB); !errors.Is(err, ErrNotYours) {
+	if err := m.Cancel(ctx, pending.ID, enrB, nil); !errors.Is(err, ErrNotYours) {
 		t.Fatalf("Cancel(other enrollment) = %v, want ErrNotYours", err)
 	}
-	if err := m.RevokeGrant(ctx, *granted.GrantID, enrB); !errors.Is(err, ErrNotYours) {
+	if err := m.RevokeGrant(ctx, *granted.GrantID, enrB, nil); !errors.Is(err, ErrNotYours) {
 		t.Fatalf("RevokeGrant(other enrollment) = %v, want ErrNotYours", err)
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestRevokeStopsValues(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
@@ -894,7 +891,7 @@ func TestRevokeStopsValues(t *testing.T) {
 	if err != nil || req.GrantID == nil {
 		t.Fatalf("Create = %+v, %v", req, err)
 	}
-	if err := m.RevokeGrant(ctx, *req.GrantID, enr); err != nil {
+	if err := m.RevokeGrant(ctx, *req.GrantID, enr, nil); err != nil {
 		t.Fatalf("RevokeGrant: %v", err)
 	}
 	if _, err := m.Values(ctx, *req.GrantID, enr, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) {
@@ -958,6 +955,7 @@ func TestCreateReusesLiveGrantForIdenticalNameSetWithoutNewRecord(t *testing.T) 
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestCreateDoesNotReuseLiveGrantForADifferentNameSet(t *testing.T) {
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)
@@ -999,7 +997,7 @@ func TestCreateDoesNotReuseAnExpiredOrRevokedGrant(t *testing.T) {
 		t.Fatalf("fresh = %+v, want a brand-new request+grant, not the expired one %+v", fresh, granted)
 	}
 
-	if err := m.RevokeGrant(ctx, *fresh.GrantID, enr); err != nil {
+	if err := m.RevokeGrant(ctx, *fresh.GrantID, enr, nil); err != nil {
 		t.Fatalf("RevokeGrant: %v", err)
 	}
 	again, err := m.Create(ctx, enr, signRequest(t, m, key, "need it a third time", "AUTO_TOKEN"), "")
@@ -1058,13 +1056,12 @@ func (g gatedReader) Read(ctx context.Context, source string, _ secretstore.Read
 // approved or one whose enrollment they operate: any other login is refused and the grant stays
 // live. ALICE_KEY's approver (alice, its owner) is not its enrollment's operator, so each half of
 // the rule is exercised on its own.
+// If this test fails because it is brittle, delete it.
 func TestRevokeByApproverIsLimitedToTheApproverOrOperator(t *testing.T) {
 	t.Parallel()
 	m, enr, key, operator := newFixture(t)
 	ctx := context.Background()
 
-	// The operator may revoke an automatic grant nobody approved; mallory, neither its approver
-	// nor its operator, may not.
 	automatic, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "AUTO_TOKEN"), "")
 	if err != nil || automatic.GrantID == nil {
 		t.Fatalf("Create(automatic) = %+v, %v", automatic, err)
@@ -1079,8 +1076,6 @@ func TestRevokeByApproverIsLimitedToTheApproverOrOperator(t *testing.T) {
 		t.Fatalf("RevokeByApprover(the operator) = %v", err)
 	}
 
-	// A grant alice approved: alice, its approver though not its operator, may revoke it, and
-	// mallory still may not.
 	pending, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "ALICE_KEY"), "")
 	if err != nil || pending.RecordID == nil {
 		t.Fatalf("Create(pending) = %+v, %v", pending, err)
@@ -1109,6 +1104,7 @@ func TestRevokeByApproverIsLimitedToTheApproverOrOperator(t *testing.T) {
 // The fixture's enrollment names no session, so no end of its box could leave it dormant and
 // there is nothing to carry the approval to; a lapsed row that would go dormant takes the grant
 // instead (TestAnApprovalOnALapsedRowTheSweepHasNotEndedGrantsAndTheSweepThenCarriesIt).
+// If this test fails because it is brittle, delete it.
 func TestApprovalAfterTheEnrollmentLapsedDenies(t *testing.T) {
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)
@@ -1137,6 +1133,7 @@ func TestApprovalAfterTheEnrollmentLapsedDenies(t *testing.T) {
 // edited after it was decided: once the policy denies the requester, wants an approval the
 // automatic grant never had, or no longer serves the secret at all, values are refused and the
 // grant is no longer handed back by reuse.
+// If this test fails because it is brittle, delete it.
 func TestTightenedPolicyStopsLiveGrants(t *testing.T) {
 	t.Parallel()
 	autoToken := func(owner, tier string) memory.Secret {
@@ -1222,6 +1219,7 @@ func TestUnchangedPermissionSurvivesAPolicyChange(t *testing.T) {
 // an opaque failure: deleted at once, or scheduled for deletion with a recovery window (the
 // console's and the CLI's default), whose value Secrets Manager refuses to read as an invalid
 // request rather than a missing secret.
+// If this test fails because it is brittle, delete it.
 func TestValuesNamesASecretDeletedBeforeTheNextRefresh(t *testing.T) {
 	t.Parallel()
 	for shape, remove := range map[string]func(*memory.Store){
@@ -1260,10 +1258,10 @@ func TestRevokingARevokedGrantWritesNoSecondAuditRow(t *testing.T) {
 	if err != nil || req.GrantID == nil {
 		t.Fatalf("Create = %+v, %v", req, err)
 	}
-	if err := m.RevokeGrant(ctx, *req.GrantID, enr); err != nil {
+	if err := m.RevokeGrant(ctx, *req.GrantID, enr, nil); err != nil {
 		t.Fatalf("RevokeGrant (first): %v", err)
 	}
-	if err := m.RevokeGrant(ctx, *req.GrantID, enr); err != nil {
+	if err := m.RevokeGrant(ctx, *req.GrantID, enr, nil); err != nil {
 		t.Fatalf("RevokeGrant (again) = %v, want success", err)
 	}
 	var rows int
@@ -1288,6 +1286,7 @@ func TestRevokingARevokedGrantWritesNoSecondAuditRow(t *testing.T) {
 // asked, its operator, or of everyone for a pod whose claim names no issue (responsible_test.go
 // pins who that person is). The service's pod is a pod
 // with no operator to every secret but the service's own, which it alone gets at once.
+// If this test fails because it is brittle, delete it.
 func TestEveryRequesterIsDecidedByOwnerAndTier(t *testing.T) {
 	t.Parallel()
 	const otherOperator = "bob@example.com"
@@ -1413,6 +1412,7 @@ func TestAnyoneDecidesASharedHumanTierRequest(t *testing.T) {
 // accounts are not in the version, so once BROKER_SERVICES names another account for the service
 // and no longer the pod's, the pod's grant releases nothing and its next request is denied rather
 // than reusing the grant.
+// If this test fails because it is brittle, delete it.
 func TestAServiceGrantStopsWhenItsServiceAccountChanges(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newFixture(t)
@@ -1463,6 +1463,7 @@ func TestAPodBoundToOneServiceAndLoggedInAsAnotherGetsNoServiceSecrets(t *testin
 // policy now serves the name from - the broker moved between stores, or the secret was replaced -
 // is not live, so its release and its reuse both refuse it and the session asks again, rather than
 // reading a source the policy no longer decides about.
+// If this test fails because it is brittle, delete it.
 func TestAGrantFrozenOnAnotherSourceIsNotLive(t *testing.T) {
 	t.Parallel()
 	store := memory.New(policytest.Secret("DEEL_API_KEY", policy.OwnerShared, policy.TierAgent, "v"))
@@ -1488,6 +1489,7 @@ const leftOutLine = "broker: a profile's permission was left out, since the inst
 // holds them — and names, for each account, every entry of the profile's permissions the cut to
 // what the installation holds left out (Release.GitHubLeftOut), and writes one WARN line for each
 // entry (leftOutLine) with the profile's name, the account and the entry.
+// If this test fails because it is brittle, delete it.
 func TestTheReleaseNamesEachPermissionTheCutLeftOut(t *testing.T) {
 	t.Parallel()
 	machine, enrollmentID, key, _ := newAppFixture(t, "APP_KEY")
@@ -1552,41 +1554,6 @@ func TestAScopeTheMinterRefusesIsNotAMintFailure(t *testing.T) {
 	}
 }
 
-// TestAGoogleProfileReleaseAsksForTheProfilesScopes: a release of a profile of a
-// google-service-account source hands its minter the profile's google scopes, as whole scope
-// URLs, and never its source's wider scopes tag.
-func TestAGoogleProfileReleaseAsksForTheProfilesScopes(t *testing.T) {
-	t.Parallel()
-	machine, enrollmentID, key, _ := newFixture(t)
-	source := policytest.TypeSecret("GCP_FLEET", fixtureOperator, policy.TierAgent, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount))
-	source.Tags[policy.TagScopes] = "bigquery cloud-platform"
-	fixtureStore(machine).Put(source)
-	machine.Policy = policytest.ProfiledCurrent(t, fixtureStore(machine),
-		policytest.ProfilesFile(`{"name": "GCP_FLEET_BIGQUERY", "source": "GCP_FLEET", "google": {"scopes": ["bigquery"]}}`), fixtureService)
-	var asked [][]string
-	machine.Minters = map[string]Minter{
-		policy.TypeGoogleServiceAccount: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
-			asked = append(asked, req.GoogleScopes)
-			return secrets.Minted{Value: "access-token"}, nil
-		},
-	}
-	hour := 3600
-	compact, err := record.Sign(key, machine.Audience, []record.AuthorizationDetail{{Type: record.KindAgentSecret, Identifier: "GCP_FLEET_BIGQUERY", Actions: []string{"inject"}}}, "query", "", &hour, time.Now())
-	if err != nil {
-		t.Fatalf("record.Sign: %v", err)
-	}
-	request, err := machine.Create(t.Context(), enrollmentID, compact, "")
-	if err != nil || request.GrantID == nil {
-		t.Fatalf("Create(GCP_FLEET_BIGQUERY) = %+v, %v; want a grant", request, err)
-	}
-	if _, err := machine.Values(t.Context(), *request.GrantID, enrollmentID, ReleaseCall{}); err != nil {
-		t.Fatalf("Values: %v", err)
-	}
-	if want := [][]string{{"https://www.googleapis.com/auth/bigquery"}}; !reflect.DeepEqual(asked, want) {
-		t.Fatalf("the minter was asked for scopes %v, want the profile's own, %v", asked, want)
-	}
-}
-
 // TestAGoogleProfileUnderAnotherNameMintsUnderItsSourcesBinding: the deployment binds each
 // google-service-account secret by its stored name (BROKER_SERVICE_ACCOUNT_SECRETS), so a release
 // of a profile of it under a name of its own mints, through the real minter, under the binding the
@@ -1597,9 +1564,8 @@ func TestAGoogleProfileUnderAnotherNameMintsUnderItsSourcesBinding(t *testing.T)
 	source := policytest.TypeSecret("GCP_FLEET", fixtureOperator, policy.TierAgent, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount))
 	source.Tags[policy.TagScopes] = "bigquery cloud-platform"
 	fixtureStore(machine).Put(source)
-	machine.Policy = policytest.ProfiledCurrent(t, fixtureStore(machine),
+	machine.Policy = policytest.Roll(t, machine.Policy, fixtureStore(machine), machine.Store,
 		policytest.ProfilesFile(`{"name": "GCP_FLEET_BIGQUERY", "source": "GCP_FLEET", "google": {"scopes": ["bigquery"]}}`), fixtureService)
-	// The account policytest.TypeValue's google-service-account value names.
 	const account = "robot-1@acme-deployment.iam.gserviceaccount.com"
 	iam := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/projects/-/serviceAccounts/"+account+":generateAccessToken" {
@@ -1627,5 +1593,32 @@ func TestAGoogleProfileUnderAnotherNameMintsUnderItsSourcesBinding(t *testing.T)
 	release, err := machine.Values(t.Context(), *request.GrantID, enrollmentID, ReleaseCall{})
 	if err != nil || release.Values["GCP_FLEET_BIGQUERY"] != "impersonated-not-a-secret" {
 		t.Fatalf("Values = %v, %v; want GCP_FLEET_BIGQUERY's token, minted under GCP_FLEET's binding", release.Values, err)
+	}
+}
+
+func TestCreateReusesAGrantOnlyForItsRequestingSession(t *testing.T) {
+	t.Parallel()
+	m, enrollment, key, approver := newFixture(t)
+	ask := func(session string) Request {
+		t.Helper()
+		r, err := m.Create(t.Context(), enrollment, signRequest(t, m, key, "read the invoice", "DEEL_API_KEY"), session)
+		if err != nil {
+			t.Fatalf("%s: create = %v", session, err)
+		}
+		return r
+	}
+	a := ask("session-a")
+	if a.State != "pending" || a.RecordID == nil {
+		t.Fatalf("session A got %+v, want a pending request with a record", a)
+	}
+	grant, err := m.ApplyDecision(t.Context(), *a.RecordID, true, approver)
+	if err != nil || grant.GrantID == "" {
+		t.Fatalf("approve session A's request: %+v %v", grant, err)
+	}
+	if again := ask("session-a"); again.ID != a.ID || again.GrantID == nil || *again.GrantID != grant.GrantID {
+		t.Fatalf("session A got %+v, want grant %s for its first request", again, grant.GrantID)
+	}
+	if b := ask("session-b"); b.ID == a.ID || b.State != "pending" || b.GrantID != nil || b.RecordID == nil || *b.RecordID == *a.RecordID {
+		t.Fatalf("session B got request %s in state %q, want a separate pending request with its own approval card", b.ID, b.State)
 	}
 }

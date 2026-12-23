@@ -1,39 +1,15 @@
-/** Whether the legs of a sharded run ran each row of their selection exactly once: the check the
- *  merge job of .github/workflows/dispatch-browser.yaml and ci-ok's browser row accounting
- *  (`e2e/tools/dispatch-browser-target-rows.ts`) make over the row lists each browser target
- *  writes (`e2e/shard-reporter.ts`), and the one `e2e/__tests__/shard-split.test.ts` makes over
- *  its listings.
- *
- * Why it is needed beside the merge job's count. That job compares the rows the legs printed with
- * the rows the merged report holds, and both count only what the legs ran: a file that no leg
- * kept is missing from both, and a file two legs kept is in both twice, so the counts agree and
- * the run is green. On 2026-11-22 a planted reporter that put the selection's last file on no leg
- * ran 1,616 of the full lane's 1,617 rows, and that count read 1,616 against 1,616. What can see
- * it is the selection itself, which every leg reads whole before it keeps its own part
- * (`preprocess`), against the rows each leg was given to run (`onBegin`).
- *
- * A row is any string that names it the same way in both lists: the reporter writes
- * `JSON.stringify([project, file, ...titles])`, one a line. Nothing here imports Playwright.
- */
-
-/** One leg's two lists: every row of the selection as the leg read it, and the rows it ran. */
 export type LegRows = {
   readonly leg: string;
   readonly selection: readonly string[];
   readonly ran: readonly string[];
 };
 
-/** How many rows a fault names before it says how many more there are. */
 const shownAtMost = 10;
 
-/** A row's name in a leg's lists: its project, its file and its titles, from a Playwright
- *  `TestCase.titlePath()` (whose first entry is the root's empty title), as one JSON line. One
- *  spelling for both lists, which the reporter writes and the merge job reads. */
 export function rowId(titlePath: readonly string[]): string {
   return JSON.stringify(titlePath.slice(1));
 }
 
-/** A row as Playwright's list reporter prints it, `[project] › file › titles`, for a fault. */
 export function shownRow(row: string): string {
   try {
     const [project, ...rest] = JSON.parse(row) as string[];
@@ -43,7 +19,6 @@ export function shownRow(row: string): string {
   }
 }
 
-/** `entries`, at most `shownAtMost` of them, then how many are left. */
 function named(entries: readonly string[]): string {
   const shown = entries.slice(0, shownAtMost).join("; ");
   return entries.length > shownAtMost
@@ -51,12 +26,6 @@ function named(entries: readonly string[]): string {
     : shown;
 }
 
-/** The legs in groups: legs whose selections share a row are one group, through any chain of
- *  such legs, and a leg that shares no row with another (an empty selection among them) is a
- *  group of its own. The browser spec groups of packages/dispatch/BUILD.bazel each read their own
- *  specs' rows, so each is its own group, but for a group whose rows several targets split with
- *  Playwright's `--shard`: those targets read one selection and are one group. Groups come in the
- *  order of their first leg. */
 function rowGroups(legs: readonly LegRows[]): LegRows[][] {
   const parent = legs.map((_, index) => index);
   const root = (index: number): number => {
@@ -79,10 +48,6 @@ function rowGroups(legs: readonly LegRows[]): LegRows[][] {
   return [...groups.values()];
 }
 
-/** Every fault of the legs' lists, each a sentence naming the rows and legs it is about; none
- *  when the legs of each group (`rowGroups`) read the same selection and each of its rows ran on
- *  exactly one leg of the group. `show` turns a row into what a reader reads. No legs at all is a
- *  fault: a check that read nothing has not passed. */
 export function legRowFaults(
   legs: readonly LegRows[],
   show: (row: string) => string = (row) => row
@@ -92,7 +57,6 @@ export function legRowFaults(
   return rowGroups(legs).flatMap((group) => groupFaults(group, show));
 }
 
-/** The faults of one group of legs that must read one selection between them. */
 function groupFaults(legs: readonly LegRows[], show: (row: string) => string): string[] {
   const faults: string[] = [];
   const [first] = legs as [LegRows, ...LegRows[]];

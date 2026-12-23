@@ -1,21 +1,37 @@
+load("//bazel:ci_tools_excerpt.bzl", "ci_tools_excerpt")
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:exclude jj_pin_lookup_test.go
+
+# The jj rows of .github/ci-tools.yaml, which readJJPin reads under Bazel for every test that runs
+# the pinned jj: a change to any other row re-keys none of the tests that link this package.
+ci_tools_excerpt(
+    name = "jj_rows",
+    ci_tools = "//:.github/ci-tools.yaml",
+    rows = [
+        "jj",
+        "jj-aarch64",
+    ],
+)
 
 go_library(
     name = "fixturegit",
     srcs = [
         "daemon.go",
         "fixturegit.go",
+        "gitcache.go",
         "githost.go",
         "github.go",
         "httporigin.go",
+        "issuelayout.go",
         "layout.go",
         "packedrefs.go",
         "pinned.go",
         "subcommands.go",
     ],
-    # readJJPin reads the jj pin from the checkout's .github/ci-tools.yaml for every test that
-    # runs the pinned jj.
-    data = ["//:.github/ci-tools.yaml"],  # keep
+    # readJJPin reads from :jj_rows under Bazel or .github/ci-tools.yaml in a plain go test.
+    data = [":jj_rows"],  # keep
+    embedsrcs = ["gitcache.gitconfig"],
     importpath = "github.com/sjawhar/legion/daemon/internal/fixturegit",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
@@ -29,9 +45,16 @@ go_library(
 
 go_test(
     name = "fixturegit_test",
-    srcs = ["pinned_test.go"],
+    srcs = ["gitcache_test.go"],
     deadline = 900,  # keep
     embed = [":fixturegit"],
     tags = ["x86_64"],
-    deps = ["//packages/daemon/internal/fixtureenv"],
+)
+
+# Check the Bazel fixture's pin lookup independently of the Git cache tests.
+# keep
+go_test(
+    name = "jj_pin_lookup_test",
+    srcs = ["jj_pin_lookup_test.go"],
+    embed = [":fixturegit"],
 )

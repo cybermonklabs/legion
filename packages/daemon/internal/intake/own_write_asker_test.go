@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -33,7 +34,7 @@ type ownWriteRig struct {
 
 func newOwnWriteRig(t *testing.T) *ownWriteRig {
 	t.Helper()
-	return &ownWriteRig{t: t, pool: store.NewPool(migratedPool(t))}
+	return &ownWriteRig{t: t, pool: testpg.ForProject(migratedPool(t)).(*store.Pool)}
 }
 
 // record records write before its Dispatch write goes, as its writer does
