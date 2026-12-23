@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -46,7 +46,7 @@ var blockSchemaJSON []byte
 
 // LinkKinds is the edge kinds the manifest's `block[]` attributes make, sorted: each such
 // attribute's name, once however many types declare it. None is a structural edge kind
-// (model.GraphEdgeKinds).
+// (blockwire.GraphEdgeKinds).
 func LinkKinds() []string {
 	return slices.Clone(active.Load().linkKinds)
 }
@@ -259,8 +259,8 @@ func validateAttributeSchema(typeName, name string, attr BlockAttributeSchema) e
 		if !linkKindPattern.MatchString(name) {
 			return fmt.Errorf("type %q attribute %q is a block[] attribute, whose name is the kind of the links it makes and must match %s", typeName, name, linkKindPattern)
 		}
-		if slices.Contains(model.GraphEdgeKinds, name) {
-			return fmt.Errorf("type %q attribute %q is a block[] attribute named after a structural edge kind (%s)", typeName, name, strings.Join(model.GraphEdgeKinds, ", "))
+		if slices.Contains(blockwire.GraphEdgeKinds, name) {
+			return fmt.Errorf("type %q attribute %q is a block[] attribute named after a structural edge kind (%s)", typeName, name, strings.Join(blockwire.GraphEdgeKinds, ", "))
 		}
 	} else if attr.Targets != nil {
 		return fmt.Errorf("type %q attribute %q has targets, which only a block[] attribute may carry", typeName, name)
@@ -623,7 +623,7 @@ func withWrittenDefaults(typ BlockTypeSchema, attrs BlockValues) BlockValues {
 	return attrs
 }
 
-func TypedBlockAttributes(node *Node) []model.BlockAttributeValue {
+func TypedBlockAttributes(node *Node) []blockwire.BlockAttributeValue {
 	typ, ok := typedBlock(node.Type)
 	if !ok {
 		return nil
@@ -647,8 +647,8 @@ func (a BlockAttributeSchema) InMarkdown() bool {
 // its type declares each under, in declaration order, leaving out one the block does not hold and
 // one the markdown never carries (InMarkdown). A `minutes` value carries its count as digits too
 // (minutesDigits), which the JSON gives as a number.
-func typedAttributeValues(n *Node, typ BlockTypeSchema) ([]model.BlockAttributeValue, error) {
-	values := make([]model.BlockAttributeValue, 0, len(typ.Attributes))
+func typedAttributeValues(n *Node, typ BlockTypeSchema) ([]blockwire.BlockAttributeValue, error) {
+	values := make([]blockwire.BlockAttributeValue, 0, len(typ.Attributes))
 	for _, attribute := range typ.Attributes {
 		name, definition := attribute.Name, attribute.BlockAttributeSchema
 		if !definition.InMarkdown() {
@@ -665,7 +665,7 @@ func typedAttributeValues(n *Node, typ BlockTypeSchema) ([]model.BlockAttributeV
 		if err != nil {
 			return nil, err
 		}
-		listed := model.BlockAttributeValue{Name: name, Value: encoded, Kind: string(definition.Kind)}
+		listed := blockwire.BlockAttributeValue{Name: name, Value: encoded, Kind: string(definition.Kind)}
 		if definition.Kind == BlockAttributeMinutes {
 			listed.Minutes = minutesDigits(value)
 		}
@@ -682,7 +682,7 @@ func typedAttributeValues(n *Node, typ BlockTypeSchema) ([]model.BlockAttributeV
 // answers the values it wrote beside the line, so the one caller that wants them both - a
 // version write, which lists every typed block's attributes beside the markdown it renders -
 // encodes each value once rather than walking the tree again for them.
-func renderTypedAttributes(n *Node, typ BlockTypeSchema) (string, []model.BlockAttributeValue, error) {
+func renderTypedAttributes(n *Node, typ BlockTypeSchema) (string, []blockwire.BlockAttributeValue, error) {
 	id := n.ID()
 	if id == "" {
 		return "", nil, fmt.Errorf("%w: typed block %q is missing blockId", ErrSchema, n.Type)

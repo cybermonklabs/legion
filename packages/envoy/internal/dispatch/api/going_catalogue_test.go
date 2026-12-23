@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -645,13 +646,13 @@ func TestAGoingCallerNamesItsRunOnEveryWriteItMakes(t *testing.T) {
 
 // TestAGoingRelationOutsideBothEdgeFamiliesFails: a catalogue entry names the relations its
 // verbs write, and a name in neither edge family — the global relation names
-// (model.GraphEdgeKinds) and the `block[]` attributes of the typed blocks (pmdoc.LinkKinds) — is
+// (blockwire.GraphEdgeKinds) and the `block[]` attributes of the typed blocks (pmdoc.LinkKinds) — is
 // refused, so no entry can promise an edge the graph has no kind for.
 //
 //nolint:paralleltest // it adds a tool's rows to goingToolRoutes (withThrowawayToolRoutes), the table every server of the package reads at Register.
 func TestAGoingRelationOutsideBothEdgeFamiliesFails(t *testing.T) {
 	families := edgeFamilies()
-	for _, relation := range append(slices.Clone(model.GraphEdgeKinds), pmdoc.LinkKinds()...) {
+	for _, relation := range append(slices.Clone(blockwire.GraphEdgeKinds), pmdoc.LinkKinds()...) {
 		if !slices.Contains(families, relation) {
 			t.Errorf("the catalogue reads no %q, which one of the two edge families declares", relation)
 		}

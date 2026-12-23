@@ -101,7 +101,7 @@ const KEPT_BUILD_WAIT_MS = 900_000;
 /** How often a call that waits for another's build looks for it. */
 const KEPT_BUILD_POLL_MS = 250;
 
-/** A typed block's attribute as Dispatch's blocks read lists it (model.BlockAttributeValue): its
+/** A typed block's attribute as Dispatch's blocks read lists it: its
  *  name, its value unescaped and unquoted (a `minutes` attribute's, a task's size, the JSON number
  *  of whole minutes Dispatch serves), and the kind the block schema declares it. */
 const BlockAttribute = z.strictObject({

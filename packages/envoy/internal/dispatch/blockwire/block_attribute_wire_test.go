@@ -1,4 +1,4 @@
-package model
+package blockwire
 
 import (
 	"encoding/json"
