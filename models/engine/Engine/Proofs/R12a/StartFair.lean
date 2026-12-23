@@ -91,6 +91,17 @@ private theorem noReadyWork {m : OpaqueMerge.State} {bad : Bool} {clock : Nat} {
   case deliver => obtain ⟨_, _, reported, _⟩ := ready; cases bad <;> cases reported
   case commit => obtain ⟨_, _, _, _, _, _, authored, _⟩ := ready; cases bad <;> cases authored
 
+private theorem noCandidate {m : OpaqueMerge.State} {clock i : Nat} {x : Issue} {route : Admission.Route}
+    (candidate : (fleet (frame m false clock)).admission.candidate i x route) : False := by
+  have found := candidate.1.1
+  have stale := candidate.1.2.2
+  by_cases root : i = 0
+  · subst i
+    cases Option.some.inj found
+    cases stale
+  · change (if i = 0 then some RuleRunner.grantLaunchVerdict.eligibility else none) = some _ at stale
+    simp [root] at stale
+
 private theorem noBase {m : OpaqueMerge.State} {bad : Bool} {clock : Nat} {p e t}
     (step : Fleet.Step (fleet (frame m bad clock)) p e t) (needed : CloseBaseNeed e) : False := by
   cases step
@@ -102,16 +113,9 @@ private theorem noBase {m : OpaqueMerge.State} {bad : Bool} {clock : Nat} {p e t
     | (cases bad <;> contradiction)
   case admission =>
     cases ‹Admission.Step _ _ _ _› <;> try exact needed
-    case reserve i _ x _ candidate _ _ _ =>
+    case reserve =>
       cases bad
-      · have found := candidate.1.1
-        have stale := candidate.1.2.2
-        by_cases root : i = 0
-        · subst i
-          cases Option.some.inj found
-          cases stale
-        · change (if i = 0 then some RuleRunner.grantLaunchVerdict.eligibility else none) = some _ at stale
-          simp [root] at stale
+      · exact noCandidate (m := m) (clock := clock) (by assumption)
       · exact (Nat.lt_irrefl 1) (by assumption)
     case answer => exact noGrant (m := m) (bad := bad) (clock := clock) (by assumption) (by assumption)
     case release => exact noRelease (m := m) (bad := bad) (clock := clock) (by assumption) (by assumption)
@@ -172,7 +176,7 @@ private theorem onlyObservedStart {m : OpaqueMerge.State} {bad : Bool} {clock : 
   case dutyInput => cases ‹NativeDuties.Duty› <;> cases seen <;> exact needed.elim
   case duties =>
     cases ‹NativeDuties.Event› <;> first
-    | assumption
+    | exact False.elim (by assumption)
     | (try simp at seen) <;> subst label <;> exact needed.elim
   case eligibility => subst label; exact needed.elim
 
@@ -406,6 +410,11 @@ theorem onlySkippedRecovery : SingleFault fault := by
     same | same | same | same | same | same | same <;>
     subst p <;> exact fun mismatch => mismatch rfl
 
+theorem certifiedLaunchOfR9A (original : R9A) : CertifiedOriginal Temporal (fun r b => r9A r b) :=
+  fun r input boot causal fair => (original r input boot causal fair).1
+
+#print axioms certifiedLaunchOfR9A
+
 theorem startOwedOfR9A (original : R9A) : r12_01_startOwed := by
   let merge := OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩
   let good := recoveringRun merge
@@ -417,11 +426,11 @@ theorem startOwedOfR9A (original : R9A) : r12_01_startOwed := by
   have fairGood := recoveringTemporal merge
   have same := recoveringMatched merge
   unfold r12_01_startOwed ExactControl
-  exact ⟨onlySkippedRecovery, original, good, bad, recoveringInput, missedInput, 4, key,
+  exact ⟨onlySkippedRecovery, certifiedLaunchOfR9A original, good, bad, recoveringInput, missedInput, 4, key,
     bootGood, missedBoots merge, causalGood, missedCausal merge, rfl, recoveringMatchedArrivals,
     recoveryCausalArrivals merge, same.1, same.2, fairGood, missedTemporal merge,
     recoveringOffered merge g, missedOffered merge b, recoveringOutcome merge g, missedOutcome merge b,
-    original good recoveringInput bootGood causalGood fairGood, missedBreaksR9A merge b⟩
+    (original good recoveringInput bootGood causalGood fairGood).1, missedBreaksR9A merge b⟩
 
 #print axioms recoveringTemporal
 #print axioms missedTemporal

@@ -441,11 +441,11 @@ theorem grantCrashOfR9A (original : R9A) : r12_01_grantCrash := by
   have fairGood := recoveringCrashTemporal merge
   have same := crashPrefixMatches merge
   unfold r12_01_grantCrash ExactControl
-  exact ⟨onlySkippedRecovery, original, good, bad, recoveringCrashInput, missedCrashInput, 4, startSlot,
+  exact ⟨onlySkippedRecovery, certifiedLaunchOfR9A original, good, bad, recoveringCrashInput, missedCrashInput, 4, startSlot,
     bootGood, bootBad, causalGood, missedCrashCausal merge, rfl, crashMatchedArrivals, crashCausalArrivals merge,
     same.1, same.2, fairGood, missedCrashTemporal merge, recoveringCrashTrigger merge g,
     missedCrashTrigger merge b, recoveringCrashOutcome merge g, missedCrashOutcome merge b,
-    original good recoveringCrashInput bootGood causalGood fairGood, missedCrashBreaksR9A merge b⟩
+    (original good recoveringCrashInput bootGood causalGood fairGood).1, missedCrashBreaksR9A merge b⟩
 
 #print axioms crashCausalArrivals
 #print axioms grantCrashOfR9A

@@ -534,7 +534,7 @@ def settledUnansweredPrefix (choice : UnansweredChoice) (merge : OpaqueMerge.Sta
         · rw [last]; rfl
         · simp only [settledUnansweredState, show n + 1 < 14 by omega, ite_true]
       rw [stateBound]
-      simpa only [settledUnansweredState, settledUnansweredOwner, settledUnansweredEvent, settledUnansweredTag,
+      simpa only [unansweredPrefix, settledUnansweredState, settledUnansweredOwner, settledUnansweredEvent, settledUnansweredTag,
         early, ite_true, show n - 14 = 0 by omega, show n + 1 - 14 = 0 by omega, settleOne]
         using (unansweredPrefix choice merge).valid n early
     · have recorded : RequestRecorded (choice.after merge) (.grant 3) := by
