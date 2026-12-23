@@ -1409,12 +1409,19 @@ test("the live view retries a read mark that failed to save", async () => {
     putAgentState,
   });
 
-  await waitFor(() => expect(putAgentState).toHaveBeenCalledTimes(2));
-  const [refused, retried] = putAgentState.mock.calls;
+  await waitFor(() => expect(putAgentState).toHaveBeenCalledTimes(1));
+  await onFakeClock(async () => {
+    await act(async () => {
+      refused.reject(new ApiError(503, { code: "UNAVAILABLE", error: "restarting" }));
+    });
+    await jump(FIRST_BACKOFF_MS);
+    await waitFor(() => expect(putAgentState).toHaveBeenCalledTimes(2));
+  });
+  const [first, retried] = putAgentState.mock.calls;
   expect(retried?.[0]).toBe(SESSION);
-  expect(retried?.[1]).toEqual(refused?.[1]);
+  expect(retried?.[1]).toEqual(first?.[1]);
   expect(retried?.[2]).toEqual(keyedAttempt);
-  expect(retried?.[2]?.key).toBe(refused?.[2]?.key);
+  expect(retried?.[2]?.key).toBe(first?.[2]?.key);
 });
 
 test("the live view attributes other people's messages to the session to their authors", async () => {
