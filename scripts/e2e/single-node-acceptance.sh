@@ -484,7 +484,8 @@ write_role_apps() {
 }
 
 write_legion_config() {
-  local -a pane_env=()
+  # Resolve toolchain defaults before the daemon and its panes switch to their scratch HOME.
+  local -a pane_env=("RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}")
   [ -z "$model_base_url" ] || pane_env+=("ANTHROPIC_BASE_URL=$model_base_url")
   {
     scratch_legion_config
