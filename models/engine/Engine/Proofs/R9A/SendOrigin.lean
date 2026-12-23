@@ -188,6 +188,8 @@ private theorem sendEstablishesMode {s t : RuleRunner.State} {p event id}
     cases ‹GapControls.Event› <;> try contradiction
     cases Option.some.inj seen
     exact (by assumption : s.keepsModeAt (.gap (.fleet (.send id))) _)
+  case acceptReady => cases seen
+  case recoverReady => cases seen
   case dutyInput => cases ‹NativeDuties.Duty› <;> cases seen
   case duties =>
     cases ‹NativeDuties.Event› <;> try cases seen
@@ -214,6 +216,7 @@ theorem sentKeepsMode (r : Runner Original) (boot : Boots r) (n id : Nat)
     induction d with
     | zero => exact established
     | succ d prior =>
+      change (r.state (m + 1 + d + 1)).keepsMode (timed (r.state (m + 1 + d + 1)))
       cases tag : r.senderEvent (m + 1 + d) with
       | some action => rwa [((r.senderMoveAt (m + 1 + d) action).mp tag).2.1]
       | none =>

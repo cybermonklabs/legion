@@ -2025,6 +2025,97 @@ private theorem protectedTransferEdge (merge : OpaqueMerge.State) :
       (by intro _ no; cases no) (by intro _ no; cases no))
     (by intro _ no; cases no) (Or.inr (Or.inl rfl))
 
+private def transferGrantAddr : NativeDrain.Addr := (.admissionGrant 0, 3)
+private def transferGrantEffect : OpaqueModeDrain.Effect := ⟨3, .admissionGrant 0, .a2, 0⟩
+
+private noncomputable def protectedGrantCompleted (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := protectedTransferred merge
+  { s with native := { s.native with drain := s.native.drain.setRows 0
+      ((s.native.drain.rows 0).dispose transferGrantAddr .completed) }
+    gap := s.gap.map (fun cursor => published cursor .dispatch) }
+
+private theorem protectedGrantCompleteEdge (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (protectedTransferred merge) .dispatch
+      (.drain (.complete 0 transferGrantAddr)) (protectedGrantCompleted merge) :=
+  .drain _ rfl (.complete _ _ 0 transferGrantAddr transferGrantEffect 0
+    ⟨by intro no; cases no, .a2, .a1, rfl⟩ ⟨rfl, rfl, rfl, by decide⟩ rfl (by decide))
+    (by intro _ no; cases no) (Or.inr (Or.inl rfl))
+
+private theorem protectedNoHeldGrant (merge : OpaqueMerge.State) (id : Nat) :
+    ¬ NativeDrain.HeldPendingGrant (protectedGrantCompleted merge).fleet 0 id := by
+  rintro ⟨res, held, identity, _, _, absent, _⟩
+  have exactRes : res = (⟨3, root, ⟨1, 0⟩, .needsGrant⟩ : Admission.Reservation) :=
+    List.mem_singleton.mp held
+  subst res
+  change 3 = id at identity
+  subst id
+  cases absent
+
+private theorem protectedEffectSupport (merge : OpaqueMerge.State) (a : NativeDrain.Addr)
+    (effect : OpaqueModeDrain.Effect)
+    (found : ((protectedGrantCompleted merge).native.drain.rows 0).effects a = some effect) :
+    a = transferStartAddr ∨ a = transferGrantAddr := by
+  obtain ⟨kind, id⟩ := a
+  cases kind <;> try cases found
+  case start =>
+    by_cases same : id = 3
+    · exact Or.inl (congrArg (fun n => (.start, n)) same)
+    · change (if decide (3 = id) && _ then _ else none) = some effect at found
+      simp [Ne.symm same] at found
+  case admissionGrant generation =>
+    by_cases same : id = 3
+    · subst id
+      by_cases gen : generation = 0
+      · subst generation; exact Or.inr rfl
+      · change (if decide (0 = generation) then _ else none) = some effect at found
+        simp [Ne.symm gen] at found
+    · change (if decide (3 = id) && _ then _ else none) = some effect at found
+      simp [Ne.symm same] at found
+
+private noncomputable def protectedSwitched (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := protectedGrantCompleted merge
+  let f := NativeDrain.reflect s.fleet 0 { transferStartRow with modeEpoch := 1 } .a1 1
+  let drain := (s.native.drain.handoverGrants s.fleet 0 .a1 1).setControl 0 { phase := .active .a1, epoch := 1 }
+  { s with fleet := f
+    native := { s.native with drain, dutyDrain := Original.afterNativeDutyDrain s 0 f (.finishSwitch 0 1 .a1) }
+    gap := s.gap.map (fun cursor => published cursor .dispatch) }
+
+private theorem protectedSwitchEdge (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (protectedGrantCompleted merge) .dispatch
+      (.drain (.finishSwitch 0 1 .a1)) (protectedSwitched merge) := by
+  let s := protectedGrantCompleted merge
+  have covered : (s.native.drain.ledger s.fleet 0).covered := by
+    intro a e found
+    rcases protectedEffectSupport merge a e found with rfl | rfl
+    · exact ⟨.transferred none, rfl⟩
+    · exact ⟨.completed, rfl⟩
+  have coveredDuties : Original.permitsNativeDutyDrain s 0 (.finishSwitch 0 1 .a1) := by
+    refine Or.inr (Or.inr ⟨?_, by intro _ _ absent; cases absent⟩)
+    intro duty d found
+    rw [NativeDutyDrain.State.frozenCut rfl] at found
+    cases duty <;> cases found
+  exact .drain s rfl (.finishSwitch _ _ 0 { transferStartRow with modeEpoch := 1 } .a2 .a1 1
+    rfl (by intro no; cases no) rfl rfl rfl
+    (s.native.drain.coveredAtSwitchOfNoneHeld _ _ _ covered (protectedNoHeldGrant merge)))
+    (by intro _ no; cases no) (Or.inr (Or.inr (by intro no; cases no))) coveredDuties
+
+/-- The switch can complete without ending the pending attempt. The real
+transfer records a duty, but does not write the attempt's required result. -/
+theorem protectedStartSurvivesCompletedSwitch (merge : OpaqueMerge.State) :
+    ∃ fence after completed switched,
+      RuleRunner.Step Original (pendingReleased merge) .dispatch (.drain (.fence 0 .a1)) fence ∧
+      RuleRunner.Step Original fence .dispatch (.drain (.transfer 0 (.start, 3) 4)) after ∧
+      RuleRunner.Step Original after .dispatch (.drain (.complete 0 (.admissionGrant 0, 3))) completed ∧
+      RuleRunner.Step Original completed .dispatch (.drain (.finishSwitch 0 1 .a1)) switched ∧
+      PendingStart switched 3 pendingTicket ∧ (timed switched).current root ∧
+      switched.native.releasePending 3 = some (1, pendingTicket) ∧
+      (switched.native.drain.ledger switched.fleet 0).phase = .active .a1 := by
+  let row := { transferStartRow with stepless := false, modeEpoch := 1 }
+  exact ⟨_, _, _, _, protectedFenceEdge merge, protectedTransferEdge merge, protectedGrantCompleteEdge merge,
+    protectedSwitchEdge merge, ⟨rfl, rfl, rfl, rfl⟩, ⟨row, rfl, rfl, Or.inl rfl⟩, rfl, rfl⟩
+
+#print axioms protectedStartSurvivesCompletedSwitch
+
 /-- A generic drain transfer can dispose the exact start effect without
 retiring the protected pending attempt or changing its run epoch. -/
 theorem protectedStartTransferLeavesPending (merge : OpaqueMerge.State) :

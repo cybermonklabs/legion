@@ -50,7 +50,7 @@ private theorem fleetObligations {s t : Fleet.State} {p e} (move : Fleet.Step s 
 
 private theorem timedObligations {s t : TimedFleet.State} {p e} (move : TimedFleet.Step s p e t) :
     KeepsObligations (NativeDuties.world s) (NativeDuties.world t) :=
-  fleetObligations move.projectsFleet
+  fleetObligations (TimedFleet.projectsFleet move)
 
 private theorem observedObligations {s t : TimedFleet.State} {e} (move : AdmissionControls.DispatchObservation s e t) :
     KeepsObligations (NativeDuties.world s) (NativeDuties.world t) := by

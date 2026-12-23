@@ -82,7 +82,7 @@ theorem readyReaderCanDepartBeforeFirstRead (merge : OpaqueMerge.State) :
       by_cases same : id = reader
       · subst id
         have exactAttempt : (⟨key, .architect, .ended⟩ : Attempt) = a :=
-          Option.some.inj (by simpa only [put, if_pos rfl] using known)
+          Option.some.inj (by simpa [put] using known)
         subst a
         cases phase <;> contradiction
       · simp [put, same] at known
