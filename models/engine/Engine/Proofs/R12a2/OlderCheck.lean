@@ -1,3 +1,4 @@
+import Engine.Proofs.FairContinuation.All
 import Engine.Proofs.R12a2.ReadyFork
 
 namespace Engine.V7.Contracts.Proofs.R12a2
@@ -17,6 +18,9 @@ private def mutant : Rules := { fleet := .creditsOldCheck }
 private def submit : TimedFleet.Event := .base (.terminal (.submit 7))
 private def answer : TimedFleet.Event := .base (.terminal (.answer 7))
 private def recordBasis : TimedFleet.Event := .base (.engine (.engine (.basisRecorded 0)))
+private def stop : TerminalRequest := .stop close.key (.person 0) 0 3
+private def stopSubmission : TimedFleet.Event := .base (.terminal (.submit 8))
+private def stopAnswer : TimedFleet.Event := .base (.terminal (.answer 8))
 
 private def capture (s : RuleRunner.State) (e : TimedFleet.Event) (t : TimedFleet.State) : RuleRunner.State :=
   { s with fleet := t, native := s.native.captureFleet s.fleet e t }
@@ -38,6 +42,30 @@ private def submitted (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := withOldMark merge
   let f := { s.fleet.fleet with finalRequests := put s.fleet.fleet.finalRequests 7 (some close.payload) }
   capture s submit { s.fleet with fleet := f }
+
+private def submittedBoth (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := submitted merge
+  let f := { s.fleet.fleet with finalRequests := put s.fleet.fleet.finalRequests 8 (some stop) }
+  capture s stopSubmission { s.fleet with fleet := f }
+
+private def closed : Issue := { checked with row := checked.row.edit .done true, closed := some close.key }
+private def deniedAfter (s : RuleRunner.State) : TimedFleet.State :=
+  let rejection : TerminalState := { s.fleet.fleet.terminal with
+    replies := put s.fleet.fleet.finalReplies 7 (some .refused)
+    architectNext := put s.fleet.fleet.refusalActs 7 (some 0) }
+  s.fleet.afterBase (.terminal (.answer 7)) (s.fleet.fleet.applyTerminal rejection)
+
+private def creditedAfter (s : RuleRunner.State) : TimedFleet.State :=
+  let f := withIssue s.fleet closed
+  { f with fleet := { f.fleet with finalReplies := put f.fleet.finalReplies 7 (some .committed) } }
+
+private def originalAfterClose (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := submittedBoth merge
+  capture s answer (deniedAfter s)
+
+private def mutantAfterClose (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := submittedBoth merge
+  capture s answer (creditedAfter s)
 
 private theorem modesAfterIssue {s : TimedFleet.State} {old row : Issue}
     (prior : (NativeDrain.world s).dispatch.issues 0 = some old)
@@ -113,7 +141,41 @@ private theorem submitClose (merge : OpaqueMerge.State) :
   · rintro _ ⟨kind, _⟩ impossible
     cases kind <;> cases impossible
 
-private theorem missingCurrent (merge : OpaqueMerge.State) : ¬ close.payload.ready (world (submitted merge)) := by
+private theorem submitStop (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (submitted merge) .agent (.fleet stopSubmission) (submittedBoth merge) := by
+  let s := submitted merge
+  let t := (submittedBoth merge).fleet
+  have startStop : TimedFleet.Step s.fleet .agent stopSubmission t :=
+    .base _ _ _ _ (.terminal _ _ _ _ (.submit _ 8 stop rfl
+      ⟨checked, rfl, rfl, .inl rfl, rfl, (by intro _ impossible; cases impossible)⟩) trivial) trivial trivial
+  refine .fleet _ (.native startStop) (by intro _ impossible; cases impossible) rfl trivial (.inl rfl)
+    ⟨trivial, trivial⟩ ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+  · rintro i ⟨kind, id⟩ effect captured
+    cases kind <;> try cases captured
+    change (if decide (8 = id ∧ s.fleet.fleet.finalRequests id = none) &&
+        (t.fleet.finalRequests id).any (fun req => decide (req.key.issue = i))
+      then ((world s).dispatch.issues i).map
+        (fun x => ⟨id, .terminalRequest, NativeDrain.issueMode x,
+          ((t.fleet.finalRequests id).map fun
+            | .close _ _ epoch _ | .stop _ _ epoch _ => epoch).getD x.modeEpoch⟩)
+      else none) = some effect at captured
+    have atId : id = 8 := by
+      by_cases same : id = 8
+      · exact same
+      · simp [Ne.symm same] at captured
+    subst id
+    by_cases atIssue : i = 0
+    · subst i
+      have same : (⟨8, .terminalRequest, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect :=
+        Option.some.inj captured
+      subst effect
+      exact ⟨rfl, rfl, checked, rfl, (by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩
+    · change (if decide (0 = i) then _ else none) = some effect at captured
+      simp [Ne.symm atIssue] at captured
+  · rintro _ ⟨kind, _⟩ impossible
+    cases kind <;> cases impossible
+
+private theorem missingCurrent (merge : OpaqueMerge.State) : ¬ close.payload.ready (world (submittedBoth merge)) := by
   rintro ⟨x, found, _, _, _, holds, _⟩
   have same : checked = x := Option.some.inj found
   subst x
@@ -123,17 +185,13 @@ private theorem missingCurrent (merge : OpaqueMerge.State) : ¬ close.payload.re
   cases checkedAll currentCheck (List.mem_cons_self ..)
 
 private theorem forkClose (merge : OpaqueMerge.State) :
-    ∃ good bad : RuleRunner.State,
-      RuleRunner.Step Original (submitted merge) .dispatch (.fleet answer) good ∧
-      RuleRunner.Step mutant (submitted merge) .dispatch (.fleet answer) bad ∧
-      (fleet good).finalReplies 7 = some .refused ∧ (fleet bad).finalReplies 7 = some .committed ∧
-      TerminalEffect close.payload (world bad) := by
-  let s := submitted merge
+    RuleRunner.Step Original (submittedBoth merge) .dispatch (.fleet answer) (originalAfterClose merge) ∧
+    RuleRunner.Step mutant (submittedBoth merge) .dispatch (.fleet answer) (mutantAfterClose merge) := by
+  let s := submittedBoth merge
   let refusal : TerminalState := { s.fleet.fleet.terminal with
     replies := put s.fleet.fleet.finalReplies 7 (some .refused)
     architectNext := put s.fleet.fleet.refusalActs 7 (some 0) }
-  let denied := s.fleet.afterBase (.terminal (.answer 7)) (s.fleet.fleet.applyTerminal refusal)
-  have good : TimedFleet.Step s.fleet .dispatch answer denied :=
+  have good : TimedFleet.Step s.fleet .dispatch answer (deniedAfter s) :=
     .base _ _ _ _ (.terminal _ _ _ refusal (.refuse _ 7 close.payload rfl rfl (missingCurrent merge)) trivial)
       trivial trivial
   let credited : CloseBasis := { checked.closeBasis with
@@ -149,9 +207,9 @@ private theorem forkClose (merge : OpaqueMerge.State) :
     rfl
   have bad := Audit.MoveWith.acceptsWrongCloseEvidence s.fleet 7 0 0 close.key 3 checked credited
     rfl rfl rfl rfl rfl (.inl rfl) rfl rfl ⟨rfl, rfl⟩ credit holds
-  refine ⟨_, _, .fleet _ (.native good) (by intro _ impossible; cases impossible) rfl trivial (.inl rfl)
+  refine ⟨.fleet _ (.native good) (by intro _ impossible; cases impossible) rfl trivial (.inl rfl)
     ⟨trivial, trivial⟩ ?_, .fleet _ bad (by intro _ impossible; cases impossible) rfl trivial (.inl rfl)
-    ⟨trivial, trivial⟩ ?_, rfl, rfl, ⟨_, rfl, rfl, rfl⟩⟩
+    ⟨trivial, trivial⟩ ?_⟩
   · refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
     · rintro _ ⟨kind, _⟩ _ impossible
       cases kind <;> cases impossible
@@ -161,8 +219,7 @@ private theorem forkClose (merge : OpaqueMerge.State) :
       · subst id
         cases impossible
       · simp [NativeDrain.captureCommit, answer, Ne.symm atId] at impossible
-  · let closed : Issue := { checked with row := checked.row.edit .done true, closed := some close.key }
-    refine ⟨modesAfterIssue (old := checked) (row := closed) rfl rfl rfl, ?_, ?_⟩
+  · refine ⟨modesAfterIssue (old := checked) (row := closed) rfl rfl rfl, ?_, ?_⟩
     · rintro _ ⟨kind, _⟩ _ impossible
       cases kind <;> cases impossible
     · rintro i ⟨kind, id⟩ recorded
@@ -198,10 +255,12 @@ theorem configuredOlderCheckFork (merge : OpaqueMerge.State) :
       (fleet good).finalReplies 7 = some .refused ∧ (fleet bad).finalReplies 7 = some .committed ∧
       TerminalEffect close.payload (world bad) := by
   obtain ⟨s, r, reaches, ingress, ready, _⟩ := configuredReadyPrefix merge
-  obtain ⟨good, bad, refuses, commits, goodReply, badReply, effect⟩ := forkClose merge
-  refine ⟨submitted merge, good, bad, ?_, rfl, rfl, rfl, List.mem_cons_self .., rfl, by decide,
-    rfl, (by intro impossible; cases impossible), refuses, commits, goodReply, badReply, effect⟩
-  exact .next (.next (.next (.next (.next reaches ingress) ready) (basisStep merge)) (markOld merge)) (submitClose merge)
+  obtain ⟨refuses, commits⟩ := forkClose merge
+  refine ⟨submittedBoth merge, originalAfterClose merge, mutantAfterClose merge, ?_, rfl, rfl, rfl,
+    List.mem_cons_self .., rfl, by decide, rfl, (by intro impossible; cases impossible), refuses, commits,
+    rfl, rfl, ⟨closed, rfl, rfl, rfl⟩⟩
+  exact .next (.next (.next (.next (.next (.next reaches ingress) ready) (basisStep merge))
+    (markOld merge)) (submitClose merge)) (submitStop merge)
 
 #print axioms configuredOlderCheckFork
 
