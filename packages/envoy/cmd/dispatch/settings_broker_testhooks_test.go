@@ -20,12 +20,17 @@ func TestMergeBotBrokerStandInIAM(t *testing.T) {
 	ca := writeTestAuthority(t, t.TempDir())
 	const iamURL = "http://127.0.0.1:4242"
 	t.Run("beside a broker", func(t *testing.T) {
-		checkMergeBotBroker(t, map[string]string{
-			"DISPATCH_BROKER_URL": testBrokerURL, "DISPATCH_BROKER_PROXY_URL": testBrokerProxyURL, "DISPATCH_BROKER_CA_FILE": ca, "DISPATCH_TEST_BROKER_IAM_URL": iamURL,
-		}, brokertokens.Config{BrokerURL: testBrokerURL, ProxyURL: testBrokerProxyURL, CAFile: ca, IAMCredentialsURL: iamURL}, "", "")
+		checkMergeBotBroker(t, mergeBotBrokerCase{
+			env: map[string]string{
+				"DISPATCH_BROKER_URL": testBrokerURL, "DISPATCH_BROKER_PROXY_URL": testBrokerProxyURL, "DISPATCH_BROKER_CA_FILE": ca, "DISPATCH_TEST_BROKER_IAM_URL": iamURL,
+			},
+			want: brokertokens.Config{BrokerURL: testBrokerURL, ProxyURL: testBrokerProxyURL, CAFile: ca, IAMCredentialsURL: iamURL},
+		})
 	})
 	t.Run("beside no broker", func(t *testing.T) {
-		checkMergeBotBroker(t, map[string]string{"DISPATCH_TEST_BROKER_IAM_URL": iamURL}, brokertokens.Config{},
-			"DISPATCH_TEST_BROKER_IAM_URL is read only beside DISPATCH_BROKER_URL", "")
+		checkMergeBotBroker(t, mergeBotBrokerCase{
+			env:     map[string]string{"DISPATCH_TEST_BROKER_IAM_URL": iamURL},
+			refusal: "DISPATCH_TEST_BROKER_IAM_URL is read only beside DISPATCH_BROKER_URL",
+		})
 	})
 }

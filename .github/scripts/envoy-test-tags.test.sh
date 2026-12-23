@@ -285,8 +285,8 @@ check "the list holds entries" "$(is "$((entries > 0))" 1)"
 check "no entry is malformed" "$(is "$(grep -c 'malformed exception' <<<"$out" || true)" 0)"
 check "each entry is stale" "$(is "$(grep -c 'stale exception' <<<"$out")" "$entries")"
 
-# control_files <root>: fixture copies of six fixed files of the tree, each holding its fix as the
-# tree does, in the context that gives its command its module: a TypeScript spawn, a TypeScript
+# control_files <root>: fixture copies of six fixes of the tree in five files, each holding its fix
+# as the tree does, in the context that gives its command its module: a TypeScript spawn, a TypeScript
 # argv Biome wraps across lines, a tag array a helper fills, a wrapper function whose body passes
 # the tag, a call that passes a wrapper its tags, and the daemon Go Job runner's tag array, which a
 # guard empties for a step of another module.
@@ -397,7 +397,7 @@ echo "case: each fix of the tree passes, and with the fix reverted fails, named 
 root=$(tree controls)
 control_files "$root"
 run_check "$root"
-check "with each fix in place, the check passes the six files, reading each command and each call of the wrapper" \
+check "with each fix in place, the check passes the five files, reading each command and each call of the wrapper" \
   "$(contains "$out" '^envoy_test_tags: 7 commands read, 0 envoy commands, 0 of 0 exceptions used, 0 failures$')"
 control control-spawn packages/proof-editor/scripts/parity-fuzz.ts '"-c", "-tags", "testhooks", "-o"' '"-c", "-o"'
 check "the spawn without its tags fails at its line, and alone" \

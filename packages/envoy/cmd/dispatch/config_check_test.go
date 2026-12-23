@@ -1117,10 +1117,7 @@ func TestConfigCheckNamesEachRefusedSettingOfAPair(t *testing.T) {
 		proxy    = "DISPATCH_BROKER_PROXY_URL"
 		caFile   = "DISPATCH_BROKER_CA_FILE"
 	)
-	ca := filepath.Join(t.TempDir(), "ca.crt")
-	if err := os.WriteFile(ca, testAuthorityPEM(t), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	ca := writeTestAuthority(t, t.TempDir())
 	for _, row := range []struct {
 		name string
 		env  map[string]string

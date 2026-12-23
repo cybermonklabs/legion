@@ -291,9 +291,7 @@ begin dispatch
 # runs it at (DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL, a setting of dispatchd-test;
 # packages/dispatch/e2e/run-server.sh runs it the same way), and its first pass runs as the server
 # starts: the attribution case waits for a pass to re-judge two stored rows, and a run that waited
-# five minutes for one would be no proof a reader runs. DISPATCH_BIN may name a base build from
-# before the testhooks tag, which takes those settings only with the DISPATCH_TEST_HOOKS=1 below;
-# dispatchd-test takes the switch and ignores it.
+# five minutes for one would be no proof a reader runs.
 agent_token=$(openssl rand -hex 24)
 app_pem=$(openssl genrsa 2048 2>/dev/null) || fail "could not generate the throwaway App key"
 # Its settings are this shell's and reach the server through the environment
@@ -316,6 +314,8 @@ verification_settings=(
   DISPATCH_INSECURE_COOKIE=1
   DISPATCH_LISTEN_HOST=127.0.0.1
   DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=2s
+  # DISPATCH_BIN may name a base build from before the testhooks tag, which takes the
+  # DISPATCH_TEST_* settings only with this switch; dispatchd-test ignores it.
   DISPATCH_TEST_HOOKS=1
   DISPATCH_TEST_RECONCILE_AT_START=1
   DISPATCH_WEB_DIST="$work/web-dist"

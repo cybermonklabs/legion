@@ -12,18 +12,19 @@ package main
 // production build's refusal of each of these settings is
 // TestTheProductionBuildRefusesEachTestSetting's.
 func init() {
-	for name, tc := range testSettingConfigCheckCases {
-		if _, found := configCheckCases[name]; found {
-			panic("duplicate config check case for " + name)
-		}
-		configCheckCases[name] = tc
-	}
+	addEachOnce(configCheckCases, testSettingConfigCheckCases, "case")
 	configCheckFreeText = append(configCheckFreeText, testSettingFreeText...)
-	for name, exception := range testSettingTogetherUnnamed {
-		if _, found := configCheckTogetherUnnamed[name]; found {
-			panic("duplicate config check exception for " + name)
+	addEachOnce(configCheckTogetherUnnamed, testSettingTogetherUnnamed, "exception")
+}
+
+// addEachOnce adds each entry of from to into, and panics naming the entry where into holds its
+// name already.
+func addEachOnce[V any](into, from map[string]V, entry string) {
+	for name, value := range from {
+		if _, found := into[name]; found {
+			panic("duplicate config check " + entry + " for " + name)
 		}
-		configCheckTogetherUnnamed[name] = exception
+		into[name] = value
 	}
 }
 

@@ -75,28 +75,35 @@ func TestMergeBotBrokerSettings(t *testing.T) {
 					env[name] = value
 				}
 			}
-			checkMergeBotBroker(t, env, row.want, row.refusal, row.withheld)
+			checkMergeBotBroker(t, mergeBotBrokerCase{env: env, want: row.want, refusal: row.refusal, withheld: row.withheld})
 		})
 	}
 }
 
-// checkMergeBotBroker fails the test unless resolving the boot configuration of env refuses the
-// start, naming refusal and printing no withheld, a part of a value, or, where refusal is "", gives
-// want as the merge bot's broker.
-func checkMergeBotBroker(t *testing.T, env map[string]string, want brokertokens.Config, refusal, withheld string) {
+// mergeBotBrokerCase is a boot environment and what resolving it gives: a refusal that names
+// refusal and prints no withheld, a part of a value, or, where refusal is "", want as the merge
+// bot's broker.
+type mergeBotBrokerCase struct {
+	env               map[string]string
+	want              brokertokens.Config
+	refusal, withheld string
+}
+
+// checkMergeBotBroker fails the test unless resolving c's boot environment gives what c says.
+func checkMergeBotBroker(t *testing.T, c mergeBotBrokerCase) {
 	t.Helper()
-	boot, err := resolveBootConfig(bootEnvironment(env))
-	if refusal != "" {
-		if err == nil || !strings.Contains(err.Error(), refusal) {
-			t.Fatalf("resolveBootConfig = %v; want the refusal %q", err, refusal)
+	boot, err := resolveBootConfig(bootEnvironment(c.env))
+	if c.refusal != "" {
+		if err == nil || !strings.Contains(err.Error(), c.refusal) {
+			t.Fatalf("resolveBootConfig = %v; want the refusal %q", err, c.refusal)
 		}
-		if withheld != "" && strings.Contains(err.Error(), withheld) {
+		if c.withheld != "" && strings.Contains(err.Error(), c.withheld) {
 			t.Fatalf("the refusal prints the value: %v", err)
 		}
 		return
 	}
-	if err != nil || boot.MergeBotBroker != want {
-		t.Fatalf("MergeBotBroker = %+v, %v; want %+v", boot.MergeBotBroker, err, want)
+	if err != nil || boot.MergeBotBroker != c.want {
+		t.Fatalf("MergeBotBroker = %+v, %v; want %+v", boot.MergeBotBroker, err, c.want)
 	}
 }
 
