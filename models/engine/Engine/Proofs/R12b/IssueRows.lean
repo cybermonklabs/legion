@@ -237,6 +237,7 @@ private theorem nativeRows {s t : RuleRunner.State} {p e} (edge : RuleRunner.Ste
   case drain =>
     cases ‹NativeDrain.Step _ _ _ _ _ _› <;> try exact equalTable rfl
     case fleet => exact timedRows (by assumption)
+    case cancelWorkerReservation => cases ‹Option Nat› <;> exact equalTable rfl
     case fence | finishSwitch | abortSwitch =>
       expose_names
       exact putRow found (fixedRow x.row)
