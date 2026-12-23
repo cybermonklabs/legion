@@ -26,6 +26,12 @@ type Service struct {
 	// StreamMaxBytes is ENVOY_STREAM_MAX_BYTES (bus.ParseStreamMaxBytes): the stream's byte limit,
 	// or 0 when unset, which sets none and keeps a deployed one.
 	StreamMaxBytes int64
+	// InterestRetention is ENVOY_NOTIFICATIONS_RETENTION=interest: the session listener switches the
+	// stream to interest retention once its retention durable exists (bus.WithInterestRetention).
+	// limits, the default, leaves the deployed retention as it is.
+	InterestRetention bool
+	// NotificationsAllowMsgTTL enables expiry on the Limits stream without owning the off value.
+	NotificationsAllowMsgTTL bool
 	// SessionMaxAge is ENVOY_SESSION_MAX_AGE (bus.ParseSessionMaxAge): how long the session
 	// bucket keeps a registration record, or 0 when unset, which leaves the deployed bucket's own
 	// maximum age alone. The listener applies it at open and on every pass of its session reaper.
@@ -131,6 +137,14 @@ func Load(defaultPort int) (Service, error) {
 	if err != nil {
 		return Service{}, err
 	}
+	interestRetention, err := bus.ParseNotificationsRetention(os.Getenv(bus.NotificationsRetentionEnvVar))
+	if err != nil {
+		return Service{}, err
+	}
+	allowMsgTTL, err := bus.ParseNotificationsAllowMsgTTL(os.Getenv(bus.NotificationsAllowMsgTTLEnvVar))
+	if err != nil {
+		return Service{}, err
+	}
 	sessionMaxAge, err := bus.ParseSessionMaxAge(os.Getenv(bus.SessionMaxAgeEnvVar))
 	if err != nil {
 		return Service{}, err
@@ -155,19 +169,27 @@ func Load(defaultPort int) (Service, error) {
 	if err != nil {
 		return Service{}, err
 	}
+	if allowMsgTTL && (hostListener || len(edgeProjects) != 0) {
+		return Service{}, fmt.Errorf("%s=true requires a shared stream-owning listener", bus.NotificationsAllowMsgTTLEnvVar)
+	}
+	if allowMsgTTL && interestRetention {
+		return Service{}, fmt.Errorf("%s=true requires Limits retention; unset %s or set it to limits", bus.NotificationsAllowMsgTTLEnvVar, bus.NotificationsRetentionEnvVar)
+	}
 	return Service{
-		AllowedHosts:   allowedHosts,
-		MachineID:      machine,
-		NATSURLs:       urls,
-		NATSReplicas:   replicas,
-		StreamMaxBytes: streamMaxBytes,
-		SessionMaxAge:  sessionMaxAge,
-		ListenHost:     listenHost,
-		Port:           port,
-		ListenSocket:   listenSocket,
-		ConsumerNames:  consumerNames,
-		HostListener:   hostListener,
-		EdgeProjects:   edgeProjects,
+		AllowedHosts:             allowedHosts,
+		MachineID:                machine,
+		NATSURLs:                 urls,
+		NATSReplicas:             replicas,
+		StreamMaxBytes:           streamMaxBytes,
+		InterestRetention:        interestRetention,
+		NotificationsAllowMsgTTL: allowMsgTTL,
+		SessionMaxAge:            sessionMaxAge,
+		ListenHost:               listenHost,
+		Port:                     port,
+		ListenSocket:             listenSocket,
+		ConsumerNames:            consumerNames,
+		HostListener:             hostListener,
+		EdgeProjects:             edgeProjects,
 	}, nil
 }
 

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
-	"fmt"
 	"io"
 
 	reconcile "github.com/sjawhar/envoy/internal/topology"
@@ -22,7 +21,7 @@ type listing struct {
 }
 
 // listedStore is one row as list prints it: its stream's name (topology.Store.Name); its kind,
-// stream or bucket; its owner; its rendered byte limit, message limit, age and copies
+// stream, key-value bucket or object store; its owner; its rendered byte limit, message limit, age and copies
 // (topology.Store.Config), a limit of -1 or 0 being none and an age of 0s none; and its declared
 // durables.
 type listedStore struct {
@@ -42,13 +41,13 @@ func list(args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(io.Discard)
 	asJSON := flags.Bool("json", false, "print the table as JSON")
 	usage := func(problem string) int {
-		fmt.Fprintf(stderr, "%s: %s\n", program, problem)
-		fmt.Fprint(stderr, usageText)
+		stderrf(stderr, "%s: %s\n", program, problem)
+		stderrf(stderr, "%s", usageText)
 		return 2
 	}
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			fmt.Fprint(stderr, usageText)
+			stderrf(stderr, "%s", usageText)
 			return 0
 		}
 		return usage("a flag it does not take")
@@ -72,6 +71,9 @@ func list(args []string, stdout, stderr io.Writer) int {
 		if row.Bucket != nil {
 			kind = "bucket"
 		}
+		if row.Object != nil {
+			kind = "object"
+		}
 		consumers := make([]string, 0, len(row.Consumers))
 		for _, consumer := range row.Consumers {
 			consumers = append(consumers, consumer.Config.Durable)
@@ -84,11 +86,11 @@ func list(args []string, stdout, stderr io.Writer) int {
 	}
 	data, err := json.MarshalIndent(out, "", "  ")
 	if err != nil {
-		fmt.Fprintf(stderr, "%s: %v\n", program, err)
+		stderrf(stderr, "%s: %v\n", program, err)
 		return 1
 	}
 	if _, err := stdout.Write(append(data, '\n')); err != nil {
-		fmt.Fprintf(stderr, "%s: write: %v\n", program, err)
+		stderrf(stderr, "%s: write: %v\n", program, err)
 		return 1
 	}
 	return 0

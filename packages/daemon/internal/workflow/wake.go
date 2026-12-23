@@ -218,9 +218,8 @@ type WakeStop int
 
 const (
 	// StoppedByRelease: an idle release stopped the session and took its pod, which the wake
-	// brings back as a fresh pod. The release took the pod only because no working copy and no
-	// bookmark of its workspace held a commit origin does not hold and no working-copy change was in
-	// it (WorkspaceAfterRelease).
+	// brings back as a fresh pod. The release applies the workspace check before taking a disk;
+	// a retained volume can outlive the pod (WorkspaceAfterRelease).
 	StoppedByRelease WakeStop = iota
 	// StoppedByPause: a project's pause stopped the session and kept its pod, its workspace and
 	// its unpushed work as they were (decision 16 of dispatch://INFRA-3759).
@@ -236,22 +235,13 @@ const (
 	StoppedByExit
 )
 
-// WorkspaceAfterRelease is what a role woken after an idle release is told of its workspace, in
-// the daemon's wake task (WakeTask) and in the notice the role's plugin writes when its launcher
-// finds the workspace made again (WORKSPACE_AFTER_RELEASE in
-// packages/pi-shared/src/workspace-recreated.ts). The two say it in the same words, so a woken
-// role reads one account of its workspace, and what they say is what the daemon knows: the
-// release's check keeps a pod whose workspace holds a commit on a working copy or a local bookmark
-// that no branch or tag on origin holds, or a working-copy change (internal/daemon's
-// checkIssueWorkspace, workspace.WorkRevset), and a pod whose disk went with it comes
-// back with a workspace that provisioning made from the issue's pushed branch. The read does not
-// count a commit that no working copy and no bookmark reaches, a side head a role left with
-// `jj new <base>`, so the release can take one, and the text says so: it never says that nothing
-// unpushed was lost, nor that unpushed work was kept, since the daemon keeps none. A kept volume is
-// the one disk that does not go, which is why the second sentence is conditional. The text is the data file
-// workspace-after-release.txt beside this one, embedded here and read by the plugin's test
-// (packages/pi-shared/src/workspace-recreated.test.ts), which holds its copy to it byte for byte;
-// the file's one line ends in a newline, which the text does not carry.
+// WorkspaceAfterRelease is the shared workspace notice in the wake task of a role whose pod was
+// released (WakeTask) and in the role plugin's notice when its launcher recreated the workspace
+// (packages/pi-shared/src/workspace-recreated.ts). It describes what the workspace read protects
+// before a release takes a disk, what a recreated workspace holds, and what work can still be lost.
+// A retained volume can outlive the pod, so the text says what happens when the disk goes with it.
+// The text is workspace-after-release.txt beside this file, embedded here and read by the plugin's
+// test, which holds the plugin's copy to the data file; the file's final newline is not included.
 var WorkspaceAfterRelease = strings.TrimSuffix(workspaceAfterReleaseFile, "\n")
 
 //go:embed workspace-after-release.txt
@@ -1425,9 +1415,10 @@ func OpenStepsOf(issue record.Issue) []record.RunningStep {
 // message, pods.RetroWakeWindow, since the retro's agent reports a moment after it publishes);
 // neither where the claim serves no such retro. It is the one rule of which claims a retro after a
 // close holds the pod for (pods.Standing.RetroHolds), which the workflow's wake of a released claim
-// (wakeReleased), its wake of a root architect a role message names (retroWake) and the outbox's
-// wake for a delivery it holds (internal/daemon's retroHoldsClaim) each read in their own
-// transaction, so they bring the same claims back.
+// (wakeReleased), its wake of a root architect a role message names (retroWake), the outbox's wake
+// for a delivery it holds (internal/daemon's retroHoldsClaim) and the boot's start of a claim the
+// project release stopped (OutOfWorkflowStartOf) each read in the transaction it runs in, so they
+// bring the same claims back.
 func RetroWakeOf(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token, now time.Time) (run uint64, architect bool, err error) {
 	open, err := records.OpenRetroOfIssue(ctx, tx, issue.Key)
 	if err != nil {

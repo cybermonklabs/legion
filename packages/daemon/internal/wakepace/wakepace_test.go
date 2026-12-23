@@ -5,6 +5,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
@@ -54,14 +56,6 @@ func mostInAnyMinute(releases []time.Time) int {
 		most = max(most, count)
 	}
 	return most
-}
-
-// The first wake a limiter is ever asked about runs at once: a daemon that has woken nobody has
-// spent none of its rate.
-func TestFirstReserveReturnsNow(t *testing.T) {
-	if release := New(rate, 1, nil).Reserve(origin); !release.Equal(origin) {
-		t.Fatalf("the first Reserve(%s) = %s, want %s", origin, release, origin)
-	}
 }
 
 // A queue saturated at one instant leaves at once and then one interval at a time, and no minute
@@ -239,7 +233,7 @@ func TestConcurrentReservesShareOneSchedule(t *testing.T) {
 			}
 		}()
 	}
-	wg.Wait()
+	testwait.Returns(t, "the 10 reserving goroutines to end", wg.Wait)
 
 	slices.SortFunc(releases, time.Time.Compare)
 	if distinct := slices.CompactFunc(slices.Clone(releases), time.Time.Equal); len(distinct) != len(releases) {

@@ -185,7 +185,7 @@
       "omp": false,
       "evidence_variable": "ISSUE_CREATE_EVIDENCE_DIR",
       "timeout_minutes": 120,
-      "why_hosted": "The hosted pgvector service supplies the loopback database server. The proof builds real Dispatch and broker binaries, uses local OIDC/Kubernetes issuers, runs the repository CLI, and repeats the same process check under five independent source patches. It needs no outside credential or container.",
+      "why_hosted": "The hosted pgvector service supplies the loopback database server. The proof builds real Dispatch and broker binaries, uses local OIDC/Kubernetes issuers, runs the repository CLI, and repeats the same process check under seven independent source patches. It needs no outside credential or container.",
       "jj": false
     },
     {
@@ -324,6 +324,17 @@
       "jj": true
     },
     {
+      "script": "missed-merge-report.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "MISSED_MERGE_REPORT_EVIDENCE_DIR",
+      "timeout_minutes": 25,
+      "why_hosted": "The proof boots a real daemon, a scratch Dispatch on the runner's PostgreSQL, and a stand-in for GitHub. It needs no outside service.",
+      "jj": true
+    },
+    {
       "script": "nats-callout-sessions.sh",
       "go_version_file": "packages/envoy/go.mod",
       "apt": ["postgresql-client"],
@@ -354,6 +365,17 @@
       "evidence_variable": "HELD_MERGE_CLOSE_EVIDENCE_DIR",
       "timeout_minutes": 25,
       "why_hosted": "Run it from a checkout on a Linux host with go, awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/held-merge-close.sh; CI's service is the PostgreSQL it needs, the lib builds the nats-server packages/envoy pins, and it starts no container and reaches no outside service",
+      "jj": true
+    },
+    {
+      "script": "left-issue-reads.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "LEFT_ISSUE_READS_EVIDENCE_DIR",
+      "timeout_minutes": 40,
+      "why_hosted": "Run it from a checkout on a Linux host with go, git, jj 0.38 or later, awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/left-issue-reads.sh; CI's pgvector service is the server it needs, its role creates Dispatch's database there, it builds and starts Dispatch and the daemon itself, and it reaches no outside service",
       "jj": true
     },
     {
@@ -448,6 +470,18 @@
       "dispatch_only": true
     },
     {
+      "script": "missed-turn-end.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "MISSED_TURN_END_EVIDENCE_DIR",
+      "timeout_minutes": 35,
+      "why_hosted": "The driver starts its own NATS and listener, uses the CI PostgreSQL service and a scripted model, and needs jj for the predecessor's real workspace.",
+      "jj": true,
+      "dispatch_only": true
+    },
+    {
       "script": "first-message-pod-kind.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -456,6 +490,32 @@
       "evidence_variable": "FIRST_MESSAGE_POD_EVIDENCE_DIR",
       "timeout_minutes": 120,
       "why_hosted": "The driver creates an isolated kind cluster with gVisor, PostgreSQL, a real listener, this head's worker image and lib/kind-broker.sh's fake secrets broker, which bun bundles and the cluster serves over https under a CA openssl makes; it needs no external credential.",
+      "jj": false,
+      "dispatch_only": true,
+      "head_worker_image": true
+    },
+    {
+      "script": "round-read-full-checkout-kind.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "ROUND_READ_FULL_CHECKOUT_EVIDENCE_DIR",
+      "timeout_minutes": 250,
+      "why_hosted": "As first-message-pod-kind.sh does, the driver creates an isolated kind cluster with gVisor, PostgreSQL, a real listener, scratch Dispatch, this head's worker image and lib/kind-broker.sh's fake secrets broker, which bun bundles and the cluster serves over https under a CA openssl makes; its git origin, which holds a checkout of 451,940 files, is the driver's own, and it needs no external credential. The kind node's volumes go to /mnt/legion-e2e on a GitHub-hosted runner, and the run ends void below 10 GB free there. It is dispatch_only because it runs the worker image of its checkout's own commit: the daemon and the pod's shim must be of one commit. Its test runs up to 190 minutes (a 30-minute launch, a CodeGraph warm-up of up to 35 minutes, the round's read of up to 30 minutes and the replacement) after the cluster, the listener and the driver are built.",
+      "jj": false,
+      "dispatch_only": true,
+      "head_worker_image": true
+    },
+    {
+      "script": "issue-create-production-kind.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "ISSUE_CREATE_PRODUCTION_EVIDENCE_DIR",
+      "timeout_minutes": 200,
+      "why_hosted": "The driver creates an isolated kind cluster with gVisor, PostgreSQL, a real listener, this head's worker image and the real secrets broker, cmd/cipherd built here, which lib/kind-broker.sh runs in the cluster behind an https front under a CA openssl makes; it builds Dispatch from this checkout and from the commit before DISPATCH_ISSUE_CREATE_SCOPE, which it fetches from the public repository, and needs no external credential.",
       "jj": false,
       "dispatch_only": true,
       "head_worker_image": true
@@ -626,6 +686,17 @@
       "jj": true
     },
     {
+      "script": "proven-sessions.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "PROVEN_SESSIONS_EVIDENCE_DIR",
+      "timeout_minutes": 35,
+      "why_hosted": "Run it from a checkout on a Linux host with go, git, jj 0.38 or later, awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/proven-sessions.sh; CI's pgvector service is the server it needs, its role creates Dispatch's database there, it builds and starts Dispatch and the daemon itself twice, the control with the project's proven sessions off and then the proof with them on, and it reaches no outside service; a run takes four to ten minutes",
+      "jj": true
+    },
+    {
       "script": "plan-roles.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -660,6 +731,17 @@
     },
     {
       "script": "check-states-publish.sh",
+      "go_version_file": "packages/envoy/go.mod",
+      "apt": ["postgresql-client"],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "",
+      "timeout_minutes": 20,
+      "why_hosted": "DATABASE_URL is required and must name a loopback host; its prerequisite loop takes go, bun, curl, psql, openssl and python3, and it starts no container",
+      "jj": false
+    },
+    {
+      "script": "answers-cursor.sh",
       "go_version_file": "packages/envoy/go.mod",
       "apt": ["postgresql-client"],
       "bun": true,
@@ -735,7 +817,7 @@
       "omp": false,
       "evidence_variable": "SHARED_CLONE_EVIDENCE_DIR",
       "timeout_minutes": 75,
-      "why_hosted": "Run it from a checkout on an amd64 Linux host with docker, go, kubectl, curl, jq, zstd and a tar that supports --zstd, all on a GitHub-hosted ubuntu-24.04 runner, as bash scripts/e2e/shared-clone-kind.sh; it installs kind v0.33.0 by sha256, makes its own kind cluster with gVisor on the node image and busybox .github/ci-images.yaml copies by digest, which a GKE Autopilot cluster cannot (autogke-disallow-privilege refuses its privileged node container), and runs the worker image ghcr.io/cybermonklabs/legion-worker publishes for the checkout's own commit (sha-<12 hex of HEAD>), which needs no secret. It is dispatch_only: e2e.yaml's head-worker-image job waits on a worker-image.yaml run dispatched on the branch at its head (dispatching one when none is queued, running or succeeded), which publishes that image for the branch's head, and `gh workflow run e2e.yaml --ref <branch> -f script=shared-clone-kind` checks that head out, where the nightly checks out main's head, whose image release.yaml builds only for a push whose paths call it, so the nightly cannot rely on the tag existing yet",
+      "why_hosted": "Run it from a checkout on an amd64 Linux host with docker, go, kubectl, curl, jq, zstd and a tar that supports --zstd, all on a GitHub-hosted ubuntu-24.04 runner, as bash scripts/e2e/shared-clone-kind.sh; it installs kind v0.33.0 by sha256, makes its own kind cluster with gVisor on the node image and busybox .github/ci-images.yaml copies by digest, which a GKE Autopilot cluster cannot (autogke-disallow-privilege refuses its privileged node container), and runs the worker image ghcr.io/cybermonklabs/legion-worker publishes for the checkout's own commit (sha-<12 hex of HEAD>), which needs no secret. It is dispatch_only: e2e.yaml's head-worker-image job waits on a worker-image.yaml run dispatched on the branch at its head (dispatching one when none is queued, running or succeeded), which publishes that image for the branch's head. The nightly checks out main's head. release.yaml builds the worker image on every main push but pushes its sha- tag only for a tested tree, so the nightly cannot rely on that tag.",
       "jj": false,
       "dispatch_only": true,
       "head_worker_image": true
@@ -799,7 +881,7 @@
       "omp": false,
       "evidence_variable": "ISSUE_POD_START_EVIDENCE_DIR",
       "timeout_minutes": 120,
-      "why_hosted": "Run it from a checkout on an amd64 Linux host with docker, go, git, kubectl, curl, jq, zstd and a tar that supports --zstd, all on a GitHub-hosted ubuntu-24.04 runner, as bash scripts/e2e/issue-pod-start-kind.sh; as shared-clone-kind.sh does, it installs kind v0.33.0 by sha256 and makes its kind clusters with gVisor on the node image and busybox .github/ci-images.yaml copies by digest, which a GKE Autopilot cluster cannot. It runs two arms in turn on the one runner, each a cluster of its own starting two issue pods of rust-lang/crates.io-index: the base, its merge base with main, which git reads from main's history, and the head, each on the worker image ghcr.io/cybermonklabs/legion-worker publishes for that commit (sha-<12 hex>), which needs no secret; the volumes go to /mnt/legion-e2e, the runner's disk with room for them. It is dispatch_only, as shared-clone-kind.sh is: e2e.yaml's head-worker-image job waits on a worker-image.yaml run dispatched on the branch at its head (dispatching one when none is queued, running or succeeded), which publishes the head's image, and `gh workflow run e2e.yaml --ref <branch> -f script=issue-pod-start-kind` checks that head out, where the nightly checks out main's head, whose image release.yaml builds only for a push whose paths call it",
+      "why_hosted": "Run it from a checkout on an amd64 Linux host with docker, go, git, kubectl, curl, jq, zstd and a tar that supports --zstd, all on a GitHub-hosted ubuntu-24.04 runner, as bash scripts/e2e/issue-pod-start-kind.sh; as shared-clone-kind.sh does, it installs kind v0.33.0 by sha256 and makes its kind clusters with gVisor on the node image and busybox .github/ci-images.yaml copies by digest, which a GKE Autopilot cluster cannot. It runs two arms in turn on the one runner, each a cluster of its own starting two issue pods of rust-lang/crates.io-index: the base, its merge base with main, which git reads from main's history, and the head, each on the worker image ghcr.io/cybermonklabs/legion-worker publishes for that commit (sha-<12 hex>), which needs no secret; the volumes go to /mnt/legion-e2e, the runner's disk with room for them. It is dispatch_only, as shared-clone-kind.sh is: e2e.yaml's head-worker-image job waits on a worker-image.yaml run dispatched on the branch at its head (dispatching one when none is queued, running or succeeded), which publishes the head's image. The nightly checks out main's head. release.yaml builds the worker image on every main push but pushes its sha- tag only for a tested tree, so the nightly cannot rely on that tag.",
       "jj": false,
       "dispatch_only": true,
       "head_worker_image": true
@@ -825,7 +907,7 @@
       "evidence_variable": "FIRST_MESSAGE_SCOPE_EVIDENCE_DIR",
       "timeout_minutes": 25,
       "why_hosted": "The proof starts its own NATS and listener, uses the CI PostgreSQL service and a scripted model, and needs no external credential.",
-      "jj": false,
+      "jj": true,
       "dispatch_only": true
     },
     {
@@ -849,7 +931,7 @@
       "evidence_variable": "FIRST_MESSAGE_STOPPED_EVIDENCE_DIR",
       "timeout_minutes": 25,
       "why_hosted": "The proof starts its own NATS and listener, uses the CI PostgreSQL service and a scripted model, and needs no external credential.",
-      "jj": false,
+      "jj": true,
       "dispatch_only": true
     },
     {
@@ -873,7 +955,7 @@
       "evidence_variable": "FIRST_MESSAGE_SUSPENSION_EVIDENCE_DIR",
       "timeout_minutes": 35,
       "why_hosted": "The proof starts its own NATS and listener, uses the CI PostgreSQL service and a scripted model, and needs no external credential.",
-      "jj": false,
+      "jj": true,
       "dispatch_only": true
     },
     {
@@ -897,7 +979,7 @@
       "evidence_variable": "FIRST_MESSAGE_UNKEPT_EVIDENCE_DIR",
       "timeout_minutes": 25,
       "why_hosted": "The proof starts its own NATS and listener, uses the CI PostgreSQL service and a scripted model, and needs no external credential.",
-      "jj": false,
+      "jj": true,
       "dispatch_only": true
     },
     {
@@ -909,7 +991,7 @@
       "evidence_variable": "FIRST_MESSAGE_FAILED_KEEP_EVIDENCE_DIR",
       "timeout_minutes": 35,
       "why_hosted": "The proof starts its own NATS and listener, uses the CI PostgreSQL service and a scripted model, and needs no external credential.",
-      "jj": false,
+      "jj": true,
       "dispatch_only": true
     },
     {
@@ -1011,6 +1093,22 @@
       "needs": "a devbox, from the operator's own session, or a Legion issue pod: tmux, docker (or, with none, legion-testpg, psql and the nats-server packages/envoy pins, which it builds), Claude Code on PATH (or, with none, npm and the /opt/legion/claude-code pin it installs), Oh My Pi on a model route (LEGION_E2E_MODEL_ROUTE, with a gateway or a key file; in a pod key-file, the gateway's key file and LEGION_E2E_MODEL_BASE_URL the in-cluster model gateway), agent-secrets, and the smoke repository, written as the proof human: the operator's own session's gh, or, in a Legion issue pod, LEGION_E2E_PROOF_HUMAN_SECRET, a broker proxy profile of the proof human's App that the driver's gh alone runs through; with LEGION_E2E_REVIEW_APP_KEY_COMMAND the roles take the key route, two Apps, and without it, as in a pod, the proxy route, both roles the implement App through the secrets broker's airlock proxy (GITHUB_WRITE and GITHUB_READ narrowed to the smoke repository); in a Legion role's process the run first drops the role's own session store, agent directory, App tokens, Envoy and Dispatch from its environment"
     },
     {
+      "script": "single-node-acceptance.sh",
+      "needs": "a devbox, from the operator's own session, whose gh is the proof human: docker with compose and room to build the Envoy image of the checkout it runs, tmux, mise with the Oh My Pi .omp-pin names, bun and this repository's node_modules, jq, curl, python3, git, jj, agent-secrets with the implement App's and the review App's broker github-app secrets (SINGLE_NODE_REVIEW_APP_ID and SINGLE_NODE_REVIEW_APP_SECRET), a model route (LEGION_E2E_MODEL_ROUTE, with a gateway or a key file), the real test repository it writes branches and pull requests on (SINGLE_NODE_REPOSITORY), and a Legion checkout or a prebuilt kit to run (--source, --kit)"
+    },
+    {
+      "script": "prod-run.sh",
+      "needs": "an off-box build kit of a main commit (LIVE_RIG_PREBUILT, its legion, dispatch, driver and envoy-listener), a loopback PostgreSQL (LEGION_TEST_PG_DSN), the pinned Oh My Pi (LEGION_OMP_PATH), an installed nats-server (LEGION_E2E_NATS_BIN) and an authenticated model route (LEGION_E2E_MODEL_BASE_URL, LEGION_E2E_MODEL and its key command or file)"
+    },
+    {
+      "script": "staging-reader-bundle.sh",
+      "needs": "a pristine checkout of the reviewed source commit with git and bun, the exact bun revision, the trusted bundle's SHA-256 and a new output path; it runs outside the reader Job, never on a hosted runner"
+    },
+    {
+      "script": "multi-task-release.sh",
+      "needs": "a devbox, from the operator's own session, or a Legion issue pod: a clean git checkout of the release under test (MULTI_TASK_RELEASE_TREE, this checkout when unset), bun, which installs node_modules in that checkout and this one, tmux, docker (or, with none, legion-testpg, psql and the nats-server packages/envoy pins, which it builds), the Oh My Pi that checkout's .omp-pin names (or LEGION_OMP_PATH), every pane on a model route (LEGION_E2E_MODEL_ROUTE, with a gateway or a key file and LEGION_E2E_MODEL_BASE_URL; LEGION_E2E_MODEL where the endpoint's Claude ids are not Anthropic's), agent-secrets, and the smoke repository, written by its role Apps and as the proof human as claude-backend-tmux.sh writes it; real agents walk four issues to done there, merging into its main, for an hour or more"
+    },
+    {
       "script": "claude-bridge-stop.sh",
       "needs": "a Linux host with go, bun and bunx, the local Git object store with the commit named by --base, writable TMPDIR, and a real model key file (CLAUDE_BRIDGE_STOP_MODEL_KEY_FILE, default /var/run/model-gateway-key/key); optionally ANTHROPIC_BASE_URL for a model gateway. It runs the worker image's pinned Claude Code, two builds of the bridge and no database"
     },
@@ -1040,7 +1138,11 @@
     },
     {
       "script": "daemon-go-job.sh",
-      "needs": "git with origin/main, jq, python3, gcc, kubectl, gcloud, a manager kubeconfig, and the build bucket of LEGION_BUILD_JOB_SETTINGS with the prepush strace recorder of install-strace's inputs; it runs in a build Job, never on a hosted runner"
+      "needs": "an x86_64 Linux client with git holding the whole history and origin/main, jq, python3 with PyYAML, gcc, go, kubectl, gcloud, a manager kubeconfig, and the build bucket of LEGION_BUILD_JOB_SETTINGS with the prepush strace recorder of install-strace's inputs; it runs in a build Job, never on a hosted runner"
+    },
+    {
+      "script": "daemon-dispatch-skew.sh",
+      "needs": "two commits of this repository's own history, a daemon commit and a Dispatch commit, which a caller chooses and no job can pick, in a full checkout with git, go, python3, psql, curl and Docker: a local run starts CI's PostgreSQL image, downloads the daemon commit's pinned Oh My Pi, and the daemon's tests start their own NATS containers; --job also needs what daemon-go-job.sh needs (jq, kubectl, gcloud, a manager kubeconfig and the build bucket of LEGION_BUILD_JOB_SETTINGS); it runs by hand, never on a hosted runner"
     },
     {
       "script": "dispatch-two-builds.sh",
@@ -1104,11 +1206,15 @@
     },
     {
       "script": "envoy-session-delivery.sh",
-      "needs": "an issue pod and a model provider, so it is run by hand and never in CI: a loopback Postgres with pgvector (LEGION_TEST_PG_DSN), the model gateway key file (/var/run/model-gateway-key/key, or SESSION_DELIVERY_MODEL_KEY_FILE), go (only to build a Go part that no prebuilt input names), bun and the checkout's node_modules, jq, curl, socat 1.8.0 or later, setsid, psql, git, tar, mkfifo and python3"
+      "needs": "an issue pod and a model provider, so it is run by hand and never in CI: a loopback Postgres with pgvector (LEGION_TEST_PG_DSN), the model gateway key file (/var/run/model-gateway-key/key, or SESSION_DELIVERY_MODEL_KEY_FILE), go (only to build a Go part that no prebuilt input names), bun and the checkout's node_modules, jq, curl, socat 1.8.0 or later, setsid, psql, git, tar, mkfifo and python3; with --serve --sessions naming codex, also SESSION_DELIVERY_MODEL_KEY_FILE named, an OpenAI Responses-compatible endpoint (SESSION_DELIVERY_CODEX_BASE_URL) and model (SESSION_DELIVERY_CODEX_MODEL), npm (for the .codex-pin release) and tmux"
+    },
+    {
+      "script": "relay-too-large-sessions.sh",
+      "needs": "a builds Job or host with a model provider and a full checkout (clean tracked tree holding any --build-from or --plugins-from commit), so it is run by hand and never in CI: a loopback Postgres with pgvector (LEGION_TEST_PG_DSN), a readable non-empty model key file (SESSION_DELIVERY_MODEL_KEY_FILE), a model gateway (ANTHROPIC_BASE_URL) when --sessions names pi or cc, an OpenAI Responses-compatible endpoint (SESSION_DELIVERY_CODEX_BASE_URL) and model (SESSION_DELIVERY_CODEX_MODEL) with npm and tmux when it names codex (the default names all three), go (for natscli v0.5.2, the sizing helper and the Go parts the serving harness builds), git, jq, curl, base64, sha256sum, awk, find, od, sed, bun with node_modules, socat 1.8.0 or later, setsid, psql, tar, mkfifo and python3"
     },
     {
       "script": "envoy-session-states.sh",
-      "needs": "a Legion pod: its own model route for both agent runtimes (LEGION_E2E_MODEL_BASE_URL, LEGION_E2E_MODEL_KEY_FILE, LEGION_E2E_MODEL_ID and LEGION_E2E_CLAUDE_MODEL), the worker image's Oh My Pi and Claude Code pin, and a loopback PostgreSQL with pgvector (ENVOY_SESSION_STATES_PG_DSN); it starts its own NATS, listeners and Dispatch"
+      "needs": "a Legion pod: its own model route for both agent runtimes (LEGION_E2E_MODEL_BASE_URL, LEGION_E2E_MODEL_KEY_FILE, LEGION_E2E_MODEL_ID and LEGION_E2E_CLAUDE_MODEL), which every check that has an agent take a model turn needs and unchanged-heartbeats, whose sessions take none, does not, the worker image's Oh My Pi and Claude Code pin, and a loopback PostgreSQL with pgvector (ENVOY_SESSION_STATES_PG_DSN); it starts its own NATS, listeners and Dispatch"
     },
     {
       "script": "forward-count.sh",
@@ -1172,7 +1278,7 @@
     },
     {
       "script": "plan-task-size.sh",
-      "needs": "the caller's own builds of Dispatch at 6cece6d2631c, the version-16 release before (LEGION_E2E_SIZE_V16_BINARY), of the ordinary Dispatch and of the overlay-built candidate writer, whose embedded manifest alone is raised to size's creatable_since (LEGION_E2E_SIZE_READER_BINARY and LEGION_E2E_SIZE_WRITER_BINARY), a disposable loopback PostgreSQL with pgvector and permission to create and drop databases (LEGION_TEST_PG_DSN), a writable TMPDIR, go, awk, python3 and libpq. The wrapper uses a native nats-server from LEGION_E2E_NATS_BIN or builds its pinned version. The daemon's boot also needs git and jj 0.38 or later. scripts/e2e/docs/plan-task-size.md gives the build commands"
+      "needs": "the caller's own builds of Dispatch at 6cece6d2631c, the version-16 release before (LEGION_E2E_SIZE_V16_BINARY), and of Dispatch built from this checkout with overlays selecting schemas 18 and 19 (LEGION_E2E_SIZE_READER_BINARY and LEGION_E2E_SIZE_WRITER_BINARY), a disposable loopback PostgreSQL with pgvector and permission to create and drop databases (LEGION_TEST_PG_DSN), a writable TMPDIR, go, awk, python3 and libpq. The wrapper uses a native nats-server from LEGION_E2E_NATS_BIN or builds its pinned version. The daemon's boot also needs git and jj 0.38 or later. scripts/e2e/docs/plan-task-size.md gives the build commands"
     },
     {
       "script": "role-profile-tmux.sh",

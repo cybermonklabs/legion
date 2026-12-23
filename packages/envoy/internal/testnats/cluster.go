@@ -24,6 +24,9 @@ import (
 // route URL.
 type Cluster struct {
 	Servers []*Server
+	// OnStoredRead lets a forced-order test release a held store only after the waiter has
+	// observed it short. Set it before AwaitStreamStored and do not change it during that call.
+	OnStoredRead func(err error)
 	// routes are the relays of the members' route ports, member i's at i, which FreezeRoutes
 	// freezes to hold every message between the members.
 	routes []*relay
@@ -62,6 +65,20 @@ func StartCluster(t testing.TB, n int) *Cluster {
 func StartClusterConfig(t testing.TB, n int, config string) *Cluster {
 	t.Helper()
 	cluster := noFileStoreLimit.startCluster(t, "", n, config)
+	cluster.awaitInitial(t)
+	return cluster
+}
+
+// StartClusterConfigWithSeed is StartClusterConfig for a config that admits no client without a
+// credential: AwaitReady connects as the nkey user of seed instead, which config must admit
+// without a callout and let publish to $JS.API.INFO.
+func StartClusterConfigWithSeed(t testing.TB, n int, config, seed string) *Cluster {
+	t.Helper()
+	if seed == "" {
+		t.Fatal("a readiness user seed is required")
+	}
+	cluster := noFileStoreLimit.startCluster(t, "", n, config)
+	cluster.readySeed = seed
 	cluster.awaitInitial(t)
 	return cluster
 }
@@ -287,9 +304,8 @@ func (c *Cluster) URL() string { return strings.Join(c.URLs(), ",") }
 // restarts takes at least routeSettle.
 //
 // The wait ends on that state, not on a fixed time, and a cluster that never converges fails the
-// wait naming the state it waited for, before go test ends the binary. A fixed 30 s bound failed
-// TestForcedOrderALameDuckReleasesTheHoldOnItsServer on a loaded machine with the meta leader
-// counting 2 of the 3 running members online, no member mute.
+// wait naming the state it waited for, before go test ends the binary. A fixed 30 s bound fails on
+// a loaded machine, whose meta leader can count 2 of the 3 running members online, no member mute.
 //
 // On a linked nats-server that can start a mute member (startsMute), a member that no other
 // running member's meta group hears from within muteAfter is restarted, at most muteRestarts times
@@ -328,7 +344,7 @@ func (c *Cluster) AwaitReady(t testing.TB) {
 // awaitReplyRoutes waits, until testDeadline (until), for replyRoutesReady.
 func (c *Cluster) awaitReplyRoutes(t testing.TB) {
 	t.Helper()
-	until(t, boundOf(t), "every running member's routes to hold every other running member's JetStream reply wildcard", func() (error, bool) {
+	untilErr(t, boundOf(t), "every running member's routes to hold every other running member's JetStream reply wildcard", func() (error, bool) {
 		err := c.replyRoutesReady()
 		return err, err == nil
 	})
@@ -453,7 +469,7 @@ func (c *Cluster) awaitMeta(t testing.TB) {
 	// listening is when the wait began listening for the members: its call, or its last restart.
 	listening := time.Now()
 	restarts := 0
-	until(t, boundOf(t), "the JetStream meta group to be ready on every running member, over settled routes", func() (error, bool) {
+	untilErr(t, boundOf(t), "the JetStream meta group to be ready on every running member, over settled routes", func() (error, bool) {
 		err := c.settledMeta(memberRoutes)
 		if err == nil {
 			return nil, true
@@ -461,7 +477,7 @@ func (c *Cluster) awaitMeta(t testing.TB) {
 		if startsMute[natsserver.VERSION] && restarts < muteRestarts {
 			if i := c.mute(time.Since(listening)); i >= 0 {
 				t.Logf("restart cluster member %s: no other member's JetStream meta group heard from it within %s (%v)", c.Name(i), muteAfter, err)
-				c.Servers[i].stop()
+				c.Servers[i].stop(t)
 				c.Servers[i].launch(t)
 				restarts++
 				listening = time.Now()
@@ -567,14 +583,15 @@ func (c *Cluster) MetaLeader() int {
 // has applied the removal (nats-server v2.15.1 processClusterDeleteStream,
 // processClusterDeleteConsumer), so the meta leader can apply it after the delete answered. Until it
 // does, it holds the assignment, and while its own copy still counts the deleted leader as the
-// group's it answers no read of the stream or the consumer; the members that applied the removal
-// hold no assignment, which only the meta leader answers as not found (jsStreamInfoRequest,
+// group's it answers no read of the stream or the consumer, and once that copy names no leader it can
+// answer the cluster's no-leader error (10008, isGroupLeaderless); the members that applied the
+// removal hold no assignment, which only the meta leader answers as not found (jsStreamInfoRequest,
 // jsConsumerInfoRequest). The removal was committed before the delete answered, so it is at or below
 // the commit index read after. Unlike AwaitStreamApplied, it needs no member to lead a stream.
 func (c *Cluster) AwaitMetaApplied(t testing.TB) {
 	t.Helper()
 	var commit uint64
-	until(t, boundOf(t), "the JetStream meta group's committed entries to be applied by every running member", func() (error, bool) {
+	untilErr(t, boundOf(t), "the JetStream meta group's committed entries to be applied by every running member", func() (error, bool) {
 		err := c.metaApplied(&commit)
 		return err, err == nil
 	})
@@ -597,7 +614,7 @@ func (c *Cluster) AwaitMetaApplied(t testing.TB) {
 func (c *Cluster) AwaitStreamApplied(t testing.TB, account, stream string) {
 	t.Helper()
 	var commit uint64
-	until(t, boundOf(t), fmt.Sprintf("stream %s to be applied by every running member and led by one", stream), func() (error, bool) {
+	untilErr(t, boundOf(t), fmt.Sprintf("stream %s to be applied by every running member and led by one", stream), func() (error, bool) {
 		err := c.streamApplied(account, stream, &commit)
 		return err, err == nil
 	})
@@ -655,8 +672,11 @@ func (c *Cluster) metaApplied(commit *uint64) error {
 // stream can lag the leader's last sequence; a member that does not host it counts for nothing.
 func (c *Cluster) AwaitStreamStored(t testing.TB, account, stream string, copies int, seq uint64) {
 	t.Helper()
-	until(t, boundOf(t), fmt.Sprintf("stream %s to be stored through sequence %d by %d members", stream, seq, copies), func() (error, bool) {
+	untilErr(t, boundOf(t), fmt.Sprintf("stream %s to be stored through sequence %d by %d members", stream, seq, copies), func() (error, bool) {
 		err := c.streamStored(account, stream, copies, seq)
+		if c.OnStoredRead != nil {
+			c.OnStoredRead(err)
+		}
 		return err, err == nil
 	})
 }

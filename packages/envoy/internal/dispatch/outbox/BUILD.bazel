@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The rows whose bound is on time, which run alone (exclusive) so nothing else loads their machine.
+# The rows whose bound is on time, which run alone (exclusive-if-local) so nothing else loads their machine.
 # keep
 ALONE = [
     "TestABatchCutOffInFlightKeepsItsOrder",
@@ -15,7 +15,7 @@ ALONE = [
     "TestTheOutboxDoesNotScanWhileIdle",
 ]
 
-# The one test of outbox_test that reads files outside this package:
+# The one test of outbox_test that reads source files outside this package:
 # TestNoDispatchServerPathWritesExpectsReplyFalse (expects_reply_never_false_test.go) reads the API
 # modules of packages/contracts/src. outbox_test skips it, and outbox_expects_reply_test runs it
 # with those files, so an edit there runs this test again, not outbox_test.
@@ -50,7 +50,6 @@ go_library(
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphstore",
-        "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox/copyrule",
         "//packages/envoy/internal/dispatch/outbox/threadreach",
@@ -78,6 +77,7 @@ go_test(
     timeout = "eternal",  # keep
     srcs = [
         "answer_parties_test.go",
+        "ask_answer_cases_test.go",
         "ask_opened_test.go",
         "attempt_test.go",
         "claim_test.go",
@@ -132,6 +132,7 @@ go_test(
         "route_change_test.go",
         "session_answers_test.go",
         "stalled_holder_latency_test.go",
+        "step_recorded_test.go",
         "store_claims_test.go",
         "store_tuples_test.go",
         "targeted_message_role_test.go",
@@ -158,6 +159,12 @@ go_test(
         "-test.skip",
         anchored(ALONE + EXPECTS_REPLY),
     ],  # keep
+    data = [
+        "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",  # keep
+        # step_recorded_test.go captures these under -update and holds them otherwise.
+        "//packages/contracts:fixtures/dispatch-events/plan-recorded.json",  # keep
+        "//packages/contracts:fixtures/dispatch-events/step-recorded.json",  # keep
+    ],
     deadline = 3600,  # keep
     embed = [":outbox"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
@@ -182,6 +189,7 @@ go_test(
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/model/answercases",
         "//packages/envoy/internal/dispatch/outbox/copyrule",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/retry",
@@ -191,6 +199,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
@@ -223,8 +232,11 @@ go_test_part(
         "-test.parallel=1",
     ],
     deadline = 600,
-    # Its own tags, exclusive alone; it starts the Postgres server outbox_test's services name.
-    tags = ["exclusive"],
+    # Its own tags, cpu:16 and exclusive-if-local alone; it starts the Postgres server outbox_test's services name.
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
 )
 
 # The reader of the contracts, EXPECTS_REPLY, on outbox_test's binary (shared), with the files only

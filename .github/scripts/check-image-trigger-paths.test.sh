@@ -27,15 +27,11 @@ fixture() {
     echo "  FAIL: the fixture name '$1' is already taken by an earlier case" >&2
     return 1
   fi
-  mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/bazel/go" "$root/docker" \
+  mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/bazel" "$root/docker" \
     "$root/packages/app/src/deep" "$root/packages/app/dist" "$root/packages/other"
   ln -s "$check_script" "$root/.github/scripts/check-image-trigger-paths.sh"
   ln -s "$script_dir/workflow_paths.py" "$root/.github/scripts/workflow_paths.py"
   ln -s "$script_dir/../../bazel/bazel_patterns.py" "$root/bazel/bazel_patterns.py"
-  # The two files the check reads its context trees from: CONTEXT_TREES of tree-aggregates.sh and
-  # CONTEXT_EXCLUDED of defs.bzl, linked as they stand.
-  ln -s "$script_dir/../../bazel/tree-aggregates.sh" "$root/bazel/tree-aggregates.sh"
-  ln -s "$script_dir/../../bazel/go/defs.bzl" "$root/bazel/go/defs.bzl"
   echo '{}' > "$root/package.json"
   echo 'export {};' > "$root/packages/app/src/index.ts"
   echo 'export {};' > "$root/packages/app/src/deep/nested.ts"
@@ -460,12 +456,13 @@ check "no image build at all fails" "$(is "$status" 1)"
 check "says it proves nothing" "$(contains "$out" 'proves nothing')"
 
 echo "case: a called workflow is covered by its caller's trigger and the gates of the call"
+# Use a synthetic path so these generic caller cases do not claim a production workflow's pinned gates.
 callers() {
   local root=$1
   sed -i 's|^  workflow_dispatch:$|  workflow_call:|; /^  push:$/,/^  workflow_call:$/{/^  workflow_call:$/!d}' \
     "$root/.github/workflows/image.yaml"
-  cat > "$root/.github/workflows/release.yaml" <<YAML
-name: Release
+  cat > "$root/.github/workflows/caller.yaml" <<YAML
+name: Caller
 on:
   push:
     branches: [main]
@@ -482,13 +479,13 @@ root=$(fixture called-green)
 callers "$root"
 run_check "$root"
 check "a caller whose push covers every input passes" "$(is "$status" 0)"
-check "names the caller and its job" "$(contains "$out" 'release.yaml on.push.paths (jobs.image)')"
+check "names the caller and its job" "$(contains "$out" 'caller.yaml on.push.paths (jobs.image)')"
 
 # The calling job is gated by the jobs it needs as well as by its own if:: a gate that admits no
 # push leaves the caller's push owing nothing.
 root=$(fixture called-transitive-gate)
 callers "$root"
-python3 - "$root/.github/workflows/release.yaml" <<'PYEOF'
+python3 - "$root/.github/workflows/caller.yaml" <<'PYEOF'
 import sys
 path = sys.argv[1]
 text = open(path).read()
@@ -504,21 +501,54 @@ open(path, "w").write(text)
 PYEOF
 run_check "$root"
 check "a gate the calling job inherits through needs: reaches the call" "$(is "$status" 0)"
-check "names the job it came from" "$(contains "$out" 'release.yaml on.push.paths: not checked, since jobs.gatekeeper.if admits no push run')"
+check "names the job it came from" "$(contains "$out" 'caller.yaml on.push.paths: not checked, since jobs.gatekeeper.if admits no push run')"
 
 echo "case: a gate on a job's output fails, rather than reading as ungated"
 root=$(fixture called-output-gate)
 callers "$root"
-sed -i 's|^  image:$|&\n    if: needs.setup.outputs.image == '"'"'true'"'"'|' "$root/.github/workflows/release.yaml"
+sed -i 's|^  image:$|&\n    if: needs.setup.outputs.image == '"'"'true'"'"'|' "$root/.github/workflows/caller.yaml"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "quotes the term" "$(contains "$out" "jobs.image builds or calls an image, and its if: is narrowed by \`needs.setup.outputs.image == 'true'\`")"
 
+echo "case: the tested-source gate keeps the production push's coverage"
+root=$(fixture called-release-pin)
+callers "$root"
+mv "$root/.github/workflows/caller.yaml" "$root/.github/workflows/release.yaml"
+cat > "$root/.github/workflows/release-tree-tested.yaml" <<'YAML'
+name: Release tree check
+on: workflow_call
+jobs: {}
+YAML
+sed -i "s|^  image:$|  tree_tested:\n    uses: ./.github/workflows/release-tree-tested.yaml\n    permissions: {actions: read, checks: read, contents: read}\n  worker_image_attest:\n    needs: [tree_tested, worker_image]\n    if: always() \\&\\& needs.tree_tested.result == 'success' \\&\\& needs.tree_tested.outputs.release_sha != '' \\&\\& needs.worker_image.outputs.digest != ''|" \
+  "$root/.github/workflows/release.yaml"
+cat >> "$root/.github/workflows/release.yaml" <<'YAML'
+  worker_image:
+    runs-on: ubuntu-24.04
+    outputs:
+      digest: ${{ steps.digest.outputs.value }}
+    steps:
+      - id: digest
+        run: echo 'value=fixture' >> "$GITHUB_OUTPUT"
+YAML
+run_check "$root"
+check "pin and full push coverage pass together" "$(is "$status" 0)"
+check "the main push still owes the build's inputs" "$(contains "$out" 'release.yaml on.push.paths (jobs.worker_image_attest)')"
+sed -i 's|^      - "\*\*"$|      - "docker/**"|' "$root/.github/workflows/release.yaml"
+run_check "$root"
+check "the pin does not excuse missing inputs" "$(is "$status" 1)"
+check "names the production push's missing input" "$(contains "$out" 'release.yaml on.push.paths (jobs.worker_image_attest) does not cover')"
+sed -i 's|^      - "docker/\*\*"$|      - "**"|; s|checks: read|checks: write|' \
+  "$root/.github/workflows/release.yaml"
+run_check "$root"
+check "a similarly named write-capable gate is not a trusted release intake" "$(is "$status" 1)"
+check "names the rejected pin condition" "$(contains "$out" "jobs.worker_image_attest builds or calls an image, and its if: is narrowed by \`needs.tree_tested.outputs.release_sha != ''\`")"
+
 echo "case: a workflow_call input tested == '' is a call mode, not a path filter"
-# call_modes <root> <docker job if line> <calling job if line> [extra release.yaml on: line]:
+# call_modes <root> <docker job if line> <calling job if line> [extra caller.yaml on: line]:
 # makes image.yaml a called workflow declaring one workflow_call input, mode, beside a
 # pull_request trigger of its own, whose paths drop the dist the .dockerignore drops so they match
-# only files the build reads, and adds a release.yaml whose push covers everything and calls it
+# only files the build reads, and adds a caller.yaml whose push covers everything and calls it
 # twice, the way release.yaml calls worker-image.yaml: build with mode unset, then attest with
 # mode: attest. An empty line argument leaves that if: out.
 call_modes() {
@@ -550,8 +580,8 @@ jobs:
           context: .
           file: docker/Dockerfile
 YAML
-  cat > "$root/.github/workflows/release.yaml" <<YAML
-name: Release
+  cat > "$root/.github/workflows/caller.yaml" <<YAML
+name: Caller
 on:
   push:
     branches: [main]
@@ -575,15 +605,15 @@ call_modes "$root" "if: inputs.mode == ''" ""
 run_check "$root"
 check "a build job gated on its own workflow's workflow_call input passes" "$(is "$status" 0)"
 check "the called workflow's own trigger is still checked" "$(contains "$out" 'against .github/workflows/image.yaml on.pull_request.paths$')"
-check "and so is the call that leaves the input unset" "$(contains "$out" 'against .github/workflows/release.yaml on.push.paths (jobs.build)$')"
-check "and the call that sets it" "$(contains "$out" 'against .github/workflows/release.yaml on.push.paths (jobs.attest)$')"
+check "and so is the call that leaves the input unset" "$(contains "$out" 'against .github/workflows/caller.yaml on.push.paths (jobs.build)$')"
+check "and the call that sets it" "$(contains "$out" 'against .github/workflows/caller.yaml on.push.paths (jobs.attest)$')"
 
 root=$(fixture call-mode-narrow-caller)
 call_modes "$root" "if: inputs.mode == ''" ""
-sed -i 's|^      - "\*\*"$|      - "docker/**"|' "$root/.github/workflows/release.yaml"
+sed -i 's|^      - "\*\*"$|      - "docker/**"|' "$root/.github/workflows/caller.yaml"
 run_check "$root"
 check "a call-mode gate does not excuse a caller's narrow push" "$(is "$status" 1)"
-check "  which is named" "$(contains "$out" 'release.yaml on.push.paths (jobs.build) does not cover')"
+check "  which is named" "$(contains "$out" 'caller.yaml on.push.paths (jobs.build) does not cover')"
 
 root=$(fixture call-mode-case)
 call_modes "$root" "if: \"!cancelled() && Inputs.MODE == ''\"" ""
@@ -924,12 +954,12 @@ called_draft() {
   root=$(fixture "$1")
   callers "$root"
   sed -i 's|^  docker:$|&\n    if: "!github.event.pull_request.draft"|' "$root/.github/workflows/image.yaml"
-  on_pull_request "$root/.github/workflows/release.yaml" "${2:-}"
+  on_pull_request "$root/.github/workflows/caller.yaml" "${2:-}"
   run_check "$root"
 }
 called_draft draft-called-default-types
 check "a called draft-gated build whose caller's pull_request lacks ready_for_review is refused" "$(is "$status" 1)"
-check "  and names the caller's trigger" "$(contains "$out" 'release.yaml on.pull_request, which runs it, does not list ready_for_review')"
+check "  and names the caller's trigger" "$(contains "$out" 'caller.yaml on.pull_request, which runs it, does not list ready_for_review')"
 called_draft draft-called-with-ready "$with_ready"
 check "a called draft-gated build whose caller's pull_request lists ready_for_review passes" "$(is "$status" 0)"
 
@@ -2408,14 +2438,14 @@ echo "case: a called workflow whose job builds and then runs a step of its own"
 # build, and the caller's pull request trigger owes the suite's files.
 root=$(fixture called-builds-only)
 callers "$root"
-sed -i 's|^  push:$|  pull_request:|' "$root/.github/workflows/release.yaml"
+sed -i 's|^  push:$|  pull_request:|' "$root/.github/workflows/caller.yaml"
 run_check "$root"
 check "a caller's pull request trigger of a workflow that only builds is held to the files the build reads" "$(is "$status" 1)"
-check "  and names a file no build reads" "$(contains "$out" 'release.yaml on.pull_request.paths (jobs.image) matches .*, which no image build reads')"
+check "  and names a file no build reads" "$(contains "$out" 'caller.yaml on.pull_request.paths (jobs.image) matches .*, which no image build reads')"
 
 root=$(fixture called-does-more)
 callers "$root"
-sed -i 's|^  push:$|  pull_request:|' "$root/.github/workflows/release.yaml"
+sed -i 's|^  push:$|  pull_request:|' "$root/.github/workflows/caller.yaml"
 printf '      - run: echo test\n' >> "$root/.github/workflows/image.yaml"
 run_check "$root"
 check "a caller of a workflow whose job does more is left alone" "$(is "$status" 0)"
@@ -2468,14 +2498,11 @@ run_check "$root"
 check "a .dockerignore brace drops nothing, as Docker reads it" "$(is "$status" 1)"
 check "  so the sources stay owed" "$(contains "$out" "does not cover packages/app (docker/Dockerfile:3): packages/app/[a-z/.]* and 2 more are built")"
 
-echo "case: a file under a directory whose context_tree an image target holds names bazel/tree-aggregates.sh"
-# bazel/tree-aggregates.sh writes the context_tree of each directory its CONTEXT_TREES names, the
-# context_files of every Bazel package under it, and the worker image's target holds those lists:
-# a package added under such a directory is in no list until the script runs again. A file that
-# context_files leave out (bazel/go/defs.bzl's CONTEXT_EXCLUDED: a Go test file, testdata) is in no
-# list whatever the script writes, so its refusal keeps the one remedy of the target's data, as the
-# refusal of a file outside every such directory does. The check reads both lists from those two
-# files, which every fixture links but the ones that replace them.
+echo "case: a file of a directory the build copies whole that the image target's data miss names the data"
+# The worker image's target holds packages/daemon, packages/envoy and packages/pi-legion by their
+# context_tree aggregates (bazel/go/defs.bzl), which hold the context_files of every package below
+# them, whatever package a change adds: a file the data miss is one context_files leave out (a Go
+# test file, testdata) or one under no such directory, and its refusal names the target's data.
 # tree_data <root> [<path>...]: the files docker/Dockerfile reads as the fixture writes it, and
 # each <path>, are the data of the stand-in's image target //docker:image.
 tree_data() {
@@ -2502,16 +2529,6 @@ copied_file() {
     echo 'package tool' > "$root/$path"
   done
 }
-# set_source <root> <path> <how>: leaves the linked source <path> as it is (real), takes it away
-# (absent), puts an empty directory in its place (unreadable), or writes <how> in its place.
-set_source() {
-  case $3 in
-    real) ;;
-    absent) rm -f "$1/$2" ;;
-    unreadable) rm -f "$1/$2" && mkdir "$1/$2" ;;
-    *) rm -f "$1/$2" && printf '%s' "$3" > "$1/$2" ;;
-  esac
-}
 # refusal <directory> <what is missing> <remedy> [<label> <Dockerfile>]: the whole line that
 # refuses <what is missing>, the files of copied_file's <directory> the message names, for the
 # build of <Dockerfile> (docker/Dockerfile) by the image target <label> (//docker:image).
@@ -2519,76 +2536,15 @@ refusal() {
   local label=${4:-//docker:image} dockerfile=${5:-docker/Dockerfile}
   printf '%s' "::error::$label builds $dockerfile, which reads $1 ($dockerfile:3): $2 no source file of the target's data, so a change to it starts no build of the image; $3"
 }
-# tree_remedy <path> <tree>: the remedy for <path>, a file context_files hold under <tree>.
-tree_remedy() {
-  printf '%s' "$1 is under $2, whose context_tree lists the context_files of every Bazel package under it: for a file of a package that list does not hold yet, run bazel/tree-aggregates.sh, and add any other such file to that target's data"
-}
 data_only_remedy="add it to that target's data"
 
 root=$(fixture image-target-context-tree)
 tree_target "$root"
-copied_file "$root" packages/daemon packages/daemon/newpkg/main.go
-run_check "$root"
-check "a file under a context tree that the image target's data do not hold fails" "$(is "$status" 1)"
-check "  naming bazel/tree-aggregates.sh for a package the context_tree does not list yet, and the target's data for any other file" \
-  "$(has_line "$out" "$(refusal packages/daemon 'packages/daemon/newpkg/main.go is' "$(tree_remedy packages/daemon/newpkg/main.go packages/daemon)")")"
-
-root=$(fixture image-target-context-tree-not-go)
-tree_target "$root"
-copied_file "$root" packages/pi-legion packages/pi-legion/src/new.ts
-run_check "$root"
-check "a file that is not Go under another context tree fails" "$(is "$status" 1)"
-check "  naming bazel/tree-aggregates.sh too" \
-  "$(has_line "$out" "$(refusal packages/pi-legion 'packages/pi-legion/src/new.ts is' "$(tree_remedy packages/pi-legion/src/new.ts packages/pi-legion)")")"
-
-root=$(fixture image-target-context-tree-test-file)
-tree_target "$root"
 copied_file "$root" packages/daemon packages/daemon/newpkg/main_test.go
 run_check "$root"
-check "a Go test file under a context tree, which the .dockerignore keeps, fails" "$(is "$status" 1)"
+check "a Go test file under a directory the build copies whole, which the .dockerignore keeps, fails" "$(is "$status" 1)"
 check "  with the target's data as its one remedy" \
   "$(has_line "$out" "$(refusal packages/daemon 'packages/daemon/newpkg/main_test.go is' "$data_only_remedy")")"
-
-for row in "packages/daemon packages/daemon/testdata/a" "packages/envoy packages/envoy/x/testdata/a.json"; do
-  read -r tree testdata <<<"$row"
-  root=$(fixture "image-target-context-tree-testdata-${testdata//\//-}")
-  tree_target "$root"
-  copied_file "$root" "$tree" "$testdata"
-  run_check "$root"
-  check "a testdata file under a context tree, $testdata, which the .dockerignore keeps, fails" "$(is "$status" 1)"
-  check "  with the target's data as its one remedy" \
-    "$(has_line "$out" "$(refusal "$tree" "$testdata is" "$data_only_remedy")")"
-done
-
-for prefixed in packages/envoy-client/x.go packages/daemonx/a; do
-  root=$(fixture "image-target-context-tree-prefix-${prefixed//\//-}")
-  tree_target "$root"
-  copied_file "$root" "${prefixed%/*}" "$prefixed"
-  run_check "$root"
-  check "a file whose path starts with a context tree's name but not its directory, $prefixed, fails" "$(is "$status" 1)"
-  check "  with the target's data as its one remedy" \
-    "$(has_line "$out" "$(refusal "${prefixed%/*}" "$prefixed is" "$data_only_remedy")")"
-done
-
-# Several files of one COPY: the message names the first the walk lists (workflow_paths.walk), which
-# takes the last subdirectory of a directory first, so packages/other's readme.md comes before
-# packages/daemon's files, and they before a file of packages/app.
-root=$(fixture image-target-context-tree-several)
-tree_target "$root"
-copied_file "$root" packages packages/daemon/newpkg/main.go packages/app/extra.md
-tree_data "$root" packages/other/readme.md
-run_check "$root"
-check "several files, the first under a context tree and a later one outside every such tree, fail" "$(is "$status" 1)"
-check "  with the remedy of the file the message names, one context_files hold" \
-  "$(has_line "$out" "$(refusal packages 'packages/daemon/newpkg/main.go and 1 more are' "$(tree_remedy packages/daemon/newpkg/main.go packages/daemon)")")"
-
-root=$(fixture image-target-context-tree-several-outside-first)
-tree_target "$root"
-copied_file "$root" packages packages/daemon/newpkg/main.go
-run_check "$root"
-check "several files, the first outside every context tree and a later one under one, fail" "$(is "$status" 1)"
-check "  with the remedy of the file the message names, which is outside" \
-  "$(has_line "$out" "$(refusal packages 'packages/other/readme.md and 1 more are' "$data_only_remedy")")"
 
 root=$(fixture context-tree-path-trigger)
 copied_file "$root" packages/daemon packages/daemon/newpkg/main.go
@@ -2597,59 +2553,18 @@ check "a file under a context tree that a path trigger leaves out fails" "$(is "
 check "  with that trigger's remedy alone" \
   "$(has_line "$out" "::error file=.github/workflows/image.yaml::.github/workflows/image.yaml on.push.paths does not cover packages/daemon (docker/Dockerfile:3): packages/daemon/newpkg/main.go is built into the image, so a commit touching only that builds no image; add a path covering it to that trigger")"
 
-# Where the check cannot read, decode or parse either list, or compile an entry of CONTEXT_EXCLUDED,
-# the refusal keeps the remedy of the target's data, and the whole output is that of the run with
-# neither file.
-# unread_lists <fixture> <what> <tree-aggregates.sh> <defs.bzl>: packages/daemon/newpkg/main.go,
-# the file of the first case above, with each source as set_source leaves it.
-unread_lists() {
-  local root
-  root=$(fixture "$1")
-  tree_target "$root"
-  copied_file "$root" packages/daemon packages/daemon/newpkg/main.go
-  set_source "$root" bazel/tree-aggregates.sh "$3"
-  set_source "$root" bazel/go/defs.bzl "$4"
-  run_check "$root"
-  check "$2: a file under a context tree fails" "$(is "$status" 1)"
-  check "  with the target's data as its one remedy" \
-    "$(has_line "$out" "$(refusal packages/daemon 'packages/daemon/newpkg/main.go is' "$data_only_remedy")")"
-}
-unread_lists context-lists-neither "with neither source file" absent absent
-neither=$out
-check "  and no other problem" "$(has_line "$out" '::error::1 image trigger problem(s)')"
-while IFS='|' read -r name what trees rules <&3; do
-  unread_lists "context-lists-$name" "$what" "$(printf '%b' "$trees")" "$(printf '%b' "$rules")"
-  check "  and the output of the run with neither file" "$(is "$out" "$neither")"
-done 3<<'ROWS'
-no-trees-file|with no bazel/tree-aggregates.sh|absent|real
-no-trees-assignment|with no CONTEXT_TREES assignment|TREES=(\n  packages/daemon\n)\n|real
-unreadable-trees|with bazel/tree-aggregates.sh unreadable|unreadable|real
-no-rules-file|with no bazel/go/defs.bzl|real|absent
-no-rules-assignment|with no CONTEXT_EXCLUDED assignment|real|EXCLUDED = ["**/*_test.go"]\n
-unreadable-rules|with bazel/go/defs.bzl unreadable|real|unreadable
-not-utf8-trees|with bazel/tree-aggregates.sh not valid UTF-8|CONTEXT_TREES=(\n  packages/daemon\n)\n# \xff\n|real
-not-utf8-rules|with bazel/go/defs.bzl not valid UTF-8|real|CONTEXT_EXCLUDED = ["**/*_test.go"]\n# \xff\n
-uncompilable-exclusion|with a CONTEXT_EXCLUDED entry the check cannot compile, [z-a]|real|CONTEXT_EXCLUDED = ["[z-a]"]\n
-warned-exclusion|with a CONTEXT_EXCLUDED entry that warns before it fails to compile, [[z-a]|real|CONTEXT_EXCLUDED = ["[[z-a]"]\n
-warned-rules|with bazel/go/defs.bzl whose parse warns of an invalid escape sequence|real|CONTEXT_EXCLUDED = ["\\d"]\n
-empty-trees|with CONTEXT_TREES=(), which names no directory|CONTEXT_TREES=()\n|real
-ROWS
-
 # Two builds whose .dockerignore patterns give one warning each, [[a] and [[b], from the same line
-# of workflow_paths.py: Python prints it once. The check's first read of the lists must not reset
-# that record between the builds, so the run prints it once, beside both refusals. Its whole
-# output, stderr included, is that of the same two builds where only the first pattern warns,
+# of workflow_paths.py: Python prints it once, so the run prints it once, beside both refusals. Its
+# whole output, stderr included, is that of the same two builds where only the first pattern warns,
 # which prints that warning once whatever the check does.
 # two_builds <fixture> <the second build's .dockerignore>: a second image target, //docker:second,
 # builds docker/Secondfile, a copy of docker/Dockerfile beside its own .dockerignore; both copy
-# row 1's file, with no bazel/go/defs.bzl; out is the output with the fixture's path in the
-# warning made `<root>`.
+# row 1's file; out is the output with the fixture's path in the warning made `<root>`.
 two_builds() {
   local root
   root=$(fixture "$1")
   tree_target "$root"
   copied_file "$root" packages/daemon packages/daemon/newpkg/main.go
-  set_source "$root" bazel/go/defs.bzl absent
   printf '**/dist\n[[a]\n' > "$root/.dockerignore"
   cp "$root/docker/Dockerfile" "$root/docker/Secondfile"
   printf '%b' "$2" > "$root/docker/Secondfile.dockerignore"
@@ -2668,7 +2583,7 @@ YAML
 two_builds context-lists-warning-in-one-build '**/dist\n'
 one_warning=$out
 two_builds context-lists-warning-across-builds '**/dist\n[[b]\n'
-check "two builds whose ignore patterns warn alike, with no bazel/go/defs.bzl, fail" "$(is "$status" 1)"
+check "two builds whose ignore patterns warn alike fail" "$(is "$status" 1)"
 check "  refusing the first build's file" \
   "$(has_line "$out" "$(refusal packages/daemon 'packages/daemon/newpkg/main.go is' "$data_only_remedy")")"
 check "  and the second's" \
@@ -2676,15 +2591,6 @@ check "  and the second's" \
 check "  printing their shared warning once" \
   "$(is "$(grep -c 'FutureWarning: Possible nested set at position 1' <<<"$out")" 1)"
 check "  with the whole output of the builds where only the first pattern warns" "$(is "$out" "$one_warning")"
-
-root=$(fixture image-target-context-tree-nothing-excluded)
-tree_target "$root"
-copied_file "$root" packages/daemon packages/daemon/newpkg/main_test.go
-set_source "$root" bazel/go/defs.bzl $'CONTEXT_EXCLUDED = []\n'
-run_check "$root"
-check "with CONTEXT_EXCLUDED = [], a Go test file under a context tree fails" "$(is "$status" 1)"
-check "  naming bazel/tree-aggregates.sh, since context_files then hold it" \
-  "$(has_line "$out" "$(refusal packages/daemon 'packages/daemon/newpkg/main_test.go is' "$(tree_remedy packages/daemon/newpkg/main_test.go packages/daemon)")")"
 
 echo "case: each image target holds the files its build reads, read from its own args"
 root=$(fixture image-targets)

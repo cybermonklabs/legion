@@ -205,8 +205,9 @@ var keptStream = time.Date(2026, 10, 8, 0, 0, 0, 0, time.UTC)
 // Control: let the recorder commit what it read before its transaction (apply a kept review its
 // reads did not resolve as it was kept, or skip it), and late-every-time records #86 on its first
 // run: the test finds the recording with no error where it wants none, or a review lost.
+//
+//nolint:paralleltest // intake.UseTestHooks sets the process's hooks.
 func TestAReviewKeptAfterARecordersReadsIsIncludedOnItsRetry(t *testing.T) {
-	// Not parallel: intake.UseTestHooks sets the process's hooks.
 	for _, tc := range []struct {
 		name  string
 		every bool
@@ -291,16 +292,4 @@ func TestAReviewKeptAfterARecordersReadsIsIncludedOnItsRetry(t *testing.T) {
 			}
 		})
 	}
-}
-
-// identityLockWaiters is the count of backends waiting on a pull request's identity lock
-// (legion_take_pull_request_keys, namespace 1208005).
-func identityLockWaiters(t *testing.T, pool *store.Pool) int {
-	t.Helper()
-	var count int
-	if err := pool.QueryRow(context.Background(), `select count(*) from pg_locks where locktype = 'advisory' and classid = 1208005 and not granted
-		and database = (select oid from pg_database where datname = current_database())`).Scan(&count); err != nil {
-		t.Fatalf("read the identity lock waiters: %v", err)
-	}
-	return count
 }

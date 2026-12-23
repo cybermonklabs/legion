@@ -17,8 +17,8 @@
 //
 //	go run ./cmd/dispatch-route-adopt [-C <worktree>] [<revision>]
 //
-// It makes the merge itself: do not merge first. <revision> is what to merge: main as the remote
-// has it by default, which jj names main@origin and git origin/main. -C names the worktree to
+// It makes the merge itself: do not merge first. <revision> is what to merge: origin's main
+// branch by default. -C names the worktree to
 // adopt, which a branch made before the move needs, since that branch does not hold this command
 // until the merge brings it in: run it from a checkout of main (or of the branch that adds it)
 // with -C naming the branch's worktree.
@@ -137,7 +137,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		case !strings.HasPrefix(args[0], "-"):
 			into, args = args[0], args[1:]
 		default:
-			fmt.Fprintf(stderr, "dispatch-route-adopt: unknown argument %q: run it with none to merge main (origin/main; main@origin under jj), with `-C <worktree>` for another checkout, with one revision to merge that, or as `split -rev <commit> -out <dir>`\n", args[0])
+			fmt.Fprintf(stderr, "dispatch-route-adopt: unknown argument %q: run it with none to merge origin's main branch, with `-C <worktree>` for another checkout, with one revision to merge that, or as `split -rev <commit> -out <dir>`\n", args[0])
 			return 1
 		}
 	}

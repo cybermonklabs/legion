@@ -34,7 +34,7 @@ import (
 //
 // It is the sequential half of the one count: QueueBacklinkCounts queues the same statement and
 // reads it with the same scan, for a caller that counts beside its other reads (the issue read's
-// own count, and api.queueAskDetails for every list of asks), so the two paths cannot drift.
+// own count), so the two paths cannot drift.
 func BacklinkCounts(
 	ctx context.Context,
 	q store.Queryer,
@@ -64,7 +64,7 @@ func BacklinkCounts(
 
 // QueueBacklinkCounts is the batched half: it queues BacklinkCounts's statement in b and reads its
 // rows into counts, for a caller that counts beside its other reads instead of spending a round
-// trip on it (the issue read's own count, api.getIssue, and api.queueAskDetails). No id queues
+// trip on it (the issue read's own count, api.getIssue). No id queues
 // nothing and leaves counts as it is, so a caller need not ask whether it has any. A kind the arm
 // table does not declare is refused here as BacklinkCounts refuses it, before anything is queued.
 // ctx is the read's, which names the statement a test reads the count under (WithCountStatement).
@@ -116,6 +116,22 @@ func backlinkCountStatement(ctx context.Context, who model.Actor, toKind string,
 		args = append(args, excludeKinds)
 	}
 	return statement, args, nil
+}
+
+// BacklinkCountRead is the count's statement over many addresses of toKind, as BacklinkCounts sends
+// it for two or more, with what it binds at $2 and, where excludeKinds names any, at $4: $1 is the
+// addresses (text[]) and $3 the acting credential (VisibilityArg). The Inbox's one read (package
+// inbox) splices it in over the asks of its page, which may be one ask or none, so it binds the
+// array form whatever the count.
+func BacklinkCountRead(toKind string, excludeKinds []string) (statement string, kinds, excluded any, err error) {
+	statement, ok := backlinkCountSQL(toKind, excludeKinds, false)
+	if !ok {
+		return "", nil, nil, fmt.Errorf("count %s backlinks: no arms declared for that node kind", toKind)
+	}
+	if len(excludeKinds) > 0 {
+		excluded = excludeKinds
+	}
+	return statement, nodeKinds, excluded, nil
 }
 
 // CountStatement is a test's rewrite of a count's statement: given the statement this build sends

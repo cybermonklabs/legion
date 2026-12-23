@@ -137,10 +137,9 @@ func TestOneGUIDWithTwoInstallationsIsOneStreamMessage(t *testing.T) {
 		}
 	})
 
-	// A check suite and a pull request's check runs are folded into the CI store and published
-	// only as its settlement (contracts.GithubEnvelopes), so the ci kind reaches the stream from no
-	// delivery.
-	covered := map[string]bool{"ci": true}
+	// Raw CI copies are off in these handlers and have their own delivery-key test. Event
+	// Streams come from cipher, not the webhook route.
+	covered := map[string]bool{contracts.GithubCIKind: true, contracts.GithubEventStreamsKind: true}
 	for _, topic := range published {
 		for _, token := range strings.Split(topic, ".")[4:] {
 			covered[token] = true

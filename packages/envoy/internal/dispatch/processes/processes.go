@@ -17,13 +17,11 @@
 // Each row also records what the decisions over the fleet read (migration 20261101030537): the
 // document schema numbers the process reads and creates, which the document socket's admission
 // takes (docs.Service.authorize), its embedder's identity, and whether it stores files in a bucket;
-// and the owner lock protocol it serialises an owner's writers by (migration 20261115100924),
-// which every owner lock's fleet read takes (store.LockOwner): a row at 0 counts there until it is
-// deregistered or pruned (store.OwnerLockLegacyWindow, PruneAge), and its insert, an earlier
-// build's registration or the return of its lapsed row, takes the owner lock gate (migration
-// 20261115200014). It records too whether the process takes the Legion daemons' observations from
-// their state events (LegionStateIntake, migration 20261118212431), which the Legion intake reads
-// before it takes a project's starting point (EarlierLegionIntake). Three registration tables hold
+// and the owner lock protocol it serialises an owner's writers by (migration 20261115100924).
+// The database refuses registrations at protocol 0 (migration 20261221082654). The row also
+// records whether the process takes the Legion daemons' observations from their state events
+// (LegionStateIntake, migration 20261118212431), which the Legion intake reads before it takes a
+// project's starting point (EarlierLegionIntake). Four registration tables hold
 // facts whose migrations take no lock on server_processes: server_process_keyword_spec_vectors
 // records whether the process reads an issue version that stores its spec's vector once whole
 // (KeywordSpecVectors, migration 20261202072449), which the keyword pass reads before it narrows
@@ -33,7 +31,10 @@
 // version write that owes its document reads (ExcerptsOwedByRow); server_process_rank_lock_order
 // records whether it takes the owner locks of an issue write before it tries the board rank keys
 // (RankLockOrder, migration 20261217112819), which a board move between equal neighbours reads
-// before it takes any lock (EarlierRankLockOrder).
+// before it takes any lock (EarlierRankLockOrder); and server_process_version_forms records the
+// highest version form the process reads (VersionForms, migration 20261222010750). admit writes
+// each in the statement that writes the process's server_processes row, and deregister and prune
+// delete each in the statement that deletes it.
 package processes
 
 import (
@@ -70,9 +71,7 @@ var (
 	LiveWindow = 15 * time.Second
 	// PruneAge is how old a heartbeat must be before the prune loop deletes its row: a process
 	// that died without deregistering (killed, out of memory, its node lost) leaves its row
-	// behind, and long past LiveWindow nothing reads it but the owner lock's fleet read, which
-	// counts a row of an earlier build until it is pruned (store.OwnerLockLegacyWindow, the same
-	// ten minutes).
+	// behind until the next prune.
 	PruneAge = 10 * time.Minute
 	// PruneInterval is the prune loop's period, and the period of its lease (duty.Exclusive).
 	PruneInterval = time.Minute
@@ -88,12 +87,22 @@ const heartbeatTimeout = 2 * time.Second
 // two processes booting at once are serialised and the second one's read sees the first one's row.
 // Every heartbeat takes it too, so a process whose heartbeat lapsed and a process registering
 // meanwhile are serialised the same way (Registration.renew).
+// The dashboard prune takes it after its asset lock. A registry transaction must not take the
+// asset lock, so registration, renewal and the prune cannot wait on one another in a cycle.
 // It is a single 64-bit key, the ASCII of "DPROCREG", which no other fixed key of the server is.
 // The server's other single-key advisory locks are each a fixed key of its own or a hash
 // of a name: a hashtext, which Postgres widens from 32 bits and so never reaches this value, or a
 // hashtextextended, which is 64 bits wide and could meet it only by a collision of its hash. The
 // two-key form other locks take is a key space of its own.
 const registryLock int64 = 0x4450524F43524547
+
+// LockRegistry takes the registry's transaction advisory lock until tx ends.
+func LockRegistry(ctx context.Context, tx pgx.Tx) error {
+	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
+		return fmt.Errorf("lock the server process registry: %w", err)
+	}
+	return nil
+}
 
 // pruneLease is the duty.Exclusive lease the prune loop runs under, so one process prunes per
 // PruneInterval however many serve the database.
@@ -104,6 +113,9 @@ const pruneLease = "server-processes"
 // had dropped out of Live as live again beside one (Registration.Lost). The error wraps it and
 // names the other process.
 var ErrKeySetMismatch = errors.New("this process's signing key set does not match a live server process's")
+
+// ErrNotYet means a prerequisite was absent, so registration wrote nothing and can be retried.
+var ErrNotYet = errors.New("this server process is not ready to register")
 
 // Instance is what a process registers: the build it serves, the keys it signs and verifies with,
 // and what the decisions over the fleet read (migration 20261101030537); and the clock its own
@@ -126,6 +138,9 @@ type Instance struct {
 	EmbedderIdentity string
 	// FileStore is whether the process stores uploaded files in a bucket.
 	FileStore bool
+	// GoingRunShape is the highest saved command-bar run shape this process can work.
+	// Zero means it runs none and registers NULL.
+	GoingRunShape int
 	// MergeableReadSince is this print process's database-clock boot cutoff. Zero registers no
 	// mergeability barrier. It is retained across re-admission but is not a liveness clock.
 	MergeableReadSince time.Time
@@ -199,9 +214,17 @@ const selectLive = `
 // rule of legion's startBlocked.
 const LegionStateIntake = 1
 
-// selectEarlierLegionIntake is the owner lock's fleet read of an earlier build
-// (public.owner_lock_fleet_read, migration 20261115200014) on legion_state_intake: a row at 0 whose
-// heartbeat is within $1 seconds of the database's now().
+// VersionForms is the highest version form this build reads, which admit registers in
+// server_process_version_forms (migration 20261222010750_server_processes_version_forms): 2, a
+// delta row (artifact_version_forms.text_form 2) as well as a whole row. A live process with no
+// row there is of a build before this one, which reads a delta row as a file version. Deregister
+// and prune delete a process's row there with its server_processes row; a row that an earlier
+// build's delete of a server_processes row leaves behind counts for nothing, since every reader
+// reads from the live server_processes rows.
+const VersionForms = 2
+
+// selectEarlierLegionIntake finds a row at legion_state_intake 0 whose heartbeat is within
+// $1 seconds of the database's now().
 const selectEarlierLegionIntake = `
 	select exists (
 		select from server_processes
@@ -210,8 +233,8 @@ const selectEarlierLegionIntake = `
 
 // EarlierLegionIntake reports whether a process of a build before LegionStateIntake is in the
 // fleet: a server_processes row at legion_state_intake 0 that has heartbeated within
-// store.OwnerLockLegacyWindow of the database's now(), the window in which the owner lock counts a
-// row of an earlier build, so until that row is deregistered or pruned (PruneAge).
+// store.OwnerLockLegacyWindow of the database's now(), the same duration as PruneAge.
+// It stops counting when its heartbeat leaves that window or it is deregistered; no prune is needed.
 func EarlierLegionIntake(ctx context.Context, pool *store.Pool) (bool, error) {
 	return earlierInFleet(ctx, pool, selectEarlierLegionIntake, "read whether a Dispatch process of an earlier build is in the fleet")
 }
@@ -225,10 +248,9 @@ func EarlierLegionIntake(ctx context.Context, pool *store.Pool) (bool, error) {
 // while such a process is in the fleet (EarlierKeywordSpecVectors).
 const KeywordSpecVectors = 1
 
-// selectEarlierKeywordSpecVectors is the owner lock's fleet read of an earlier build
-// (public.owner_lock_fleet_read, migration 20261115200014): a server_processes row whose heartbeat
-// is within $1 seconds of the database's now() and whose keyword registration reads 0, either
-// because it has no row in server_process_keyword_spec_vectors or because that row holds 0.
+// selectEarlierKeywordSpecVectors finds a server_processes row whose heartbeat is within $1
+// seconds of the database's now() and whose keyword registration reads 0, either because it has
+// no row in server_process_keyword_spec_vectors or because that row holds 0.
 const selectEarlierKeywordSpecVectors = `
 	select exists (
 		select from server_processes
@@ -237,17 +259,17 @@ const selectEarlierKeywordSpecVectors = `
 
 // EarlierKeywordSpecVectors reports whether a process whose keyword registration reads 0 (no
 // row, or a row at 0) has heartbeated within store.OwnerLockLegacyWindow of the database's now(),
-// the window in which the owner lock counts a row of an earlier build, so until that row is
-// deregistered or pruned (PruneAge). A build that registered only the unused
+// the same duration as PruneAge. It stops counting when its heartbeat leaves that window or it is
+// deregistered; no prune is needed. A build that registered only the unused
 // server_processes.keyword_spec_vectors column also has no registration row and counts here.
 func EarlierKeywordSpecVectors(ctx context.Context, db store.Queryer) (bool, error) {
 	return earlierInFleet(ctx, db, selectEarlierKeywordSpecVectors,
 		"read whether a Dispatch process of a build that reads no narrowed keyword version is in the fleet")
 }
 
-// earlierInFleet answers query, an owner lock's fleet read of an earlier build
-// (selectEarlierLegionIntake, selectEarlierKeywordSpecVectors), over store.OwnerLockLegacyWindow,
-// through db; a failed read's error starts with what, which names the read.
+// earlierInFleet answers query, a fleet read of an earlier build (selectEarlierLegionIntake,
+// selectEarlierKeywordSpecVectors), over store.OwnerLockLegacyWindow, through db; a failed read's
+// error starts with what, which names the read.
 func earlierInFleet(ctx context.Context, db store.Queryer, query, what string) (bool, error) {
 	var earlier bool
 	if err := db.QueryRow(ctx, query, store.OwnerLockLegacyWindow.Seconds()).Scan(&earlier); err != nil {
@@ -294,6 +316,26 @@ func Live(ctx context.Context, db store.Queryer) ([]Process, error) {
 	return collectLive(rows)
 }
 
+// EveryLiveServes reports whether every live process (Live) serves commit, comparing each
+// process's commit with it as it is: an unstamped build's empty commit is one build with every
+// other unstamped one, so a fleet of test binaries or devbox builds serves one build, and a fleet
+// that mixes stamped and unstamped processes does not. A step whose effect a process of another
+// build would undo or misread waits while this answers false: the check states settler's backlog
+// (api's checkStatesSettler.pass) and the move of the parent pull requests
+// (delivery.Reconcile.ReadParentPullRequests).
+func EveryLiveServes(ctx context.Context, db store.Queryer, commit string) (bool, error) {
+	live, err := Live(ctx, db)
+	if err != nil {
+		return false, err
+	}
+	for _, process := range live {
+		if process.Commit != commit {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 // QueueLive queues in b the read Live makes, for a caller that sends it beside other reads in one
 // round trip: once b has run, live holds what Live would have returned. The fleet guard of an ask
 // block's write is its one caller (docs' blockWriteReads).
@@ -325,6 +367,40 @@ func collectLive(rows pgx.Rows) ([]Process, error) {
 		return nil, fmt.Errorf("read the live server processes: %w", err)
 	}
 	return live, nil
+}
+
+// LiveDashboardBuilds returns the distinct non-empty dashboard build IDs from Live, in the same
+// order. With no live dashboard builds it returns an empty slice, not SQL null when bound.
+func LiveDashboardBuilds(ctx context.Context, db store.Queryer) ([]string, error) {
+	live, err := Live(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	builds := make([]string, 0, len(live))
+	for _, process := range live {
+		if process.DashboardBuild != "" && !slices.Contains(builds, process.DashboardBuild) {
+			builds = append(builds, process.DashboardBuild)
+		}
+	}
+	return builds, nil
+}
+
+// LiveGoingRunShape returns the highest saved command-bar run shape a live process can work,
+// or 0 when none can. It holds registryLock until tx ends, serializing the decision with
+// registration and renewal. Read the database's clock after taking the lock so a heartbeat
+// that lapsed while this transaction waited no longer protects queued work.
+func LiveGoingRunShape(ctx context.Context, tx pgx.Tx) (int, error) {
+	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
+		return 0, fmt.Errorf("lock the live run capability: %w", err)
+	}
+	var shape int
+	if err := tx.QueryRow(ctx, `
+		select coalesce(max(going_run_shape), 0) from server_processes
+		where heartbeat_at > clock_timestamp() - make_interval(secs => $1)
+	`, LiveWindow.Seconds()).Scan(&shape); err != nil {
+		return 0, fmt.Errorf("read the live run capability: %w", err)
+	}
+	return shape, nil
 }
 
 // Bucketless returns the live processes (Live) with no bucket: each one started without
@@ -411,8 +487,15 @@ type Registration struct {
 	lost chan error
 }
 
-// Register records this process in the registry and starts its heartbeat, unless a live process's
-// signing key set does not share this one's: then it records nothing and returns an error wrapping
+// Precondition reads whether admission may proceed in the transaction holding the registry lock.
+// It must not take the dashboard asset lock. A false result makes Register return ErrNotYet.
+type Precondition func(ctx context.Context, tx pgx.Tx) (bool, error)
+
+// Register records this process and starts its heartbeat. A nil check skips the admission
+// prerequisite. If the prerequisite or a named dashboard build is missing, Register returns
+// ErrNotYet without recording a process.
+//
+// If a live process's signing key set does not share this one's, Register records nothing and returns an error wrapping
 // ErrKeySetMismatch. Sharing means both ways: the other process's current key (the one its new
 // cookies are signed with) is among this process's keys, and this process's current key is among
 // the other's, so a cookie either one mints verifies on the other. "K1 K0" beside "K0 K1" shares;
@@ -443,7 +526,7 @@ type Registration struct {
 // shutdown decides whether the database has stopped answering from the shared pool's
 // connections (store.Pool.Use): a heartbeat timing out there every few seconds hands a connection
 // back each time, which reads as a database still answering, and the process would never exit.
-func Register(ctx context.Context, pool *store.Pool, instance Instance) (*Registration, error) {
+func Register(ctx context.Context, pool *store.Pool, instance Instance, check Precondition) (*Registration, error) {
 	if len(instance.SigningKeys) == 0 {
 		return nil, errors.New("register this server process: it names no signing key")
 	}
@@ -457,7 +540,7 @@ func Register(ctx context.Context, pool *store.Pool, instance Instance) (*Regist
 	}
 	id := uuid.NewString()
 	clk := cmp.Or[clock.Clock](instance.Clock, clock.Real())
-	if err := waitForAdmission(ctx, clk, own, id, instance); err != nil {
+	if err := waitForAdmission(ctx, clk, own, id, instance, check); err != nil {
 		own.Close()
 		return nil, err
 	}
@@ -482,11 +565,14 @@ func Register(ctx context.Context, pool *store.Pool, instance Instance) (*Regist
 // that fails once ctx has ended returns an error wrapping both ctx's error and the try's: a caller
 // tells a stop from a failure by ctx's error - cmd/dispatch logs a SIGTERM during the wait as a
 // clean stop - and the log still reads what the statement hit.
-func waitForAdmission(ctx context.Context, clk clock.Clock, pool *pgxpool.Pool, id string, instance Instance) error {
+func waitForAdmission(ctx context.Context, clk clock.Clock, pool *pgxpool.Pool, id string, instance Instance, check Precondition) error {
 	var giveUp time.Time
 	logged := ""
 	for {
-		refusal, err := tryRegister(ctx, pool, id, instance)
+		refusal, err := tryRegister(ctx, pool, id, instance, check)
+		if errors.Is(err, ErrNotYet) {
+			return err
+		}
 		if err != nil {
 			if ctx.Err() != nil && !errors.Is(err, ctx.Err()) {
 				return fmt.Errorf("register this server process: %w: %w", ctx.Err(), err)
@@ -515,8 +601,9 @@ func waitForAdmission(ctx context.Context, clk clock.Clock, pool *pgxpool.Pool, 
 }
 
 // tryRegister is one admission of Register, in its own transaction under registryLock: admit's
-// refusal, nil once the row is written, and an error when no decision was reached.
-func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance Instance) (refusal error, err error) {
+// refusal, nil once the row is written, and an error if no decision was reached or a
+// prerequisite was missing.
+func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance Instance, check Precondition) (refusal error, err error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -528,11 +615,39 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 	// database that does not answer: once that context has ended, pgx closes the connection, and
 	// Postgres rolls back the transaction of a connection that is gone.
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
+	if err := LockRegistry(ctx, tx); err != nil {
 		return nil, err
+	}
+	if check != nil {
+		ok, err := check(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, ErrNotYet
+		}
 	}
 	if refusal, err := admit(ctx, tx, id, instance); refusal != nil || err != nil {
 		return refusal, err
+	}
+	if instance.DashboardBuild != "" {
+		tag, err := tx.Exec(ctx, `
+			update dashboard_builds b
+			set last_started_at = now(),
+			    first_started_at = case when last_live_at is null and not exists (
+			        select from server_processes p
+			        where p.dashboard_build = b.build and p.instance <> $2
+			          and p.heartbeat_at > now() - make_interval(secs => $3)
+			    ) then now() else first_started_at end
+			where b.build = $1`, instance.DashboardBuild, id, LiveWindow.Seconds())
+		if err != nil {
+			return nil, fmt.Errorf("stamp dashboard build %s's serving start: %w", instance.DashboardBuild, err)
+		}
+		// An older prune does not take the registry lock and can delete the build after the
+		// precondition read. Roll back the process row if its build can no longer be stamped.
+		if tag.RowsAffected() == 0 {
+			return nil, ErrNotYet
+		}
 	}
 	return nil, tx.Commit(ctx)
 }
@@ -544,16 +659,18 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 // heartbeat. The second result is a failure to reach a decision. The caller commits.
 //
 // The row names this build's owner lock protocol, store.OwnerLockProtocol, which no Instance
-// carries: the column's default, 0, is an earlier build's, whose insert takes the owner lock gate
-// and stamps the earlier build's mark (migration 20261115200014), which a registration of this
-// build must never do. It names this build's Legion state intake, LegionStateIntake, as well: the
-// column's default, 0, is an earlier build's, which legion's startBlocked reads
-// (EarlierLegionIntake). In the same statement, fed by the registry row, it writes the process's
-// feature rows in server_process_rank_lock_order, server_process_keyword_spec_vectors,
-// server_process_excerpts_owed_by_document and, for a print-enabled Instance,
-// server_process_mergeable_barriers. A process with no rank row records no rank lock order; one
-// with no keyword row reads as 0; one with no excerpt row reads refs alone; one with no barrier row
-// requires no mergeability cutoff. Feature tables avoid locking the registry that every page reads.
+// carries: the database refuses the column's default, 0. The row also names this build's Legion
+// state intake, LegionStateIntake. That column's default, 0, is an earlier build's, which
+// legion's startBlocked reads (EarlierLegionIntake). In the same statement, fed by the registry
+// row, it writes the process's feature rows in server_process_rank_lock_order,
+// server_process_keyword_spec_vectors, server_process_excerpts_owed_by_document and, for a
+// print-enabled Instance, server_process_mergeable_barriers, and its row in
+// server_process_version_forms with this build's VersionForms, over the row that is there already,
+// so a process admitted again after its heartbeat lapsed registers this build's. A process with no
+// rank row records no rank lock order; one with no keyword row reads as 0; one with no excerpt row
+// reads refs alone; one with no barrier row requires no mergeability cutoff; one with no version
+// forms row reads as an earlier build. Feature tables avoid locking the registry that every page
+// reads.
 func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusal error, err error) {
 	live, err := Live(ctx, tx)
 	if err != nil {
@@ -576,29 +693,33 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		with registered as (
 			insert into server_processes (instance, commit, dashboard_build, signing_keys,
 				schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
-				legion_state_intake)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+				legion_state_intake, going_run_shape)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, nullif($15::integer, 0))
 			on conflict (instance) do update set heartbeat_at = now()
 			returning instance
 		), ranks as (
 			insert into server_process_rank_lock_order (instance, rank_lock_order)
-			select instance, $13::integer from registered
+			select instance, $14::integer from registered
 			on conflict (instance) do nothing
 		), keywords as (
 			insert into server_process_keyword_spec_vectors (instance, keyword_spec_vectors)
 			select instance, $11::integer from registered
 			on conflict (instance) do nothing
+		), forms as (
+			insert into server_process_version_forms (instance, version_forms)
+			select instance, $12::integer from registered
+			on conflict (instance) do update set version_forms = excluded.version_forms
 		), excerpts as (
 			insert into server_process_excerpts_owed_by_document (instance)
 			select instance from registered
 			on conflict (instance) do nothing
 		)
 		insert into server_process_mergeable_barriers (instance, read_since)
-		select instance, $12::timestamptz from registered where $12::timestamptz is not null
+		select instance, $13::timestamptz from registered where $13::timestamptz is not null
 		on conflict (instance) do update set read_since = excluded.read_since`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, mergeableReadSince, RankLockOrder); err != nil {
+		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, VersionForms, mergeableReadSince, RankLockOrder, instance.GoingRunShape); err != nil {
 		return nil, err
 	}
 	return nil, nil
@@ -706,7 +827,7 @@ func (r *Registration) renew(ctx context.Context) (refusal error, err error) {
 	// the database does not answer: once that context has ended, pgx closes the connection, and
 	// Postgres rolls back the transaction of a connection that is gone.
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
+	if err := LockRegistry(ctx, tx); err != nil {
 		return nil, err
 	}
 	var live bool
@@ -784,7 +905,7 @@ func (r *Registration) RefreshSchema(ctx context.Context, current func() (versio
 	return nil
 }
 
-// Deregister stops the heartbeat, deletes the process's row and both registration rows
+// Deregister stops the heartbeat, deletes the process's row and its feature registration rows
 // (deregister) and closes the registry's pool. It is called once the process's HTTP drain has
 // ended, and at most once.
 func (r *Registration) Deregister(ctx context.Context) error {
@@ -818,6 +939,8 @@ const deregisterStatement = `
 		delete from server_process_rank_lock_order r using removed where r.instance = removed.instance
 	), keywords as (
 		delete from server_process_keyword_spec_vectors k using removed where k.instance = removed.instance
+	), forms as (
+		delete from server_process_version_forms f using removed where f.instance = removed.instance
 	), barriers as (
 		delete from server_process_mergeable_barriers b using removed where b.instance = removed.instance
 	)
@@ -852,6 +975,8 @@ const pruneStatement = `
 		delete from server_process_rank_lock_order r using pruned where r.instance = pruned.instance
 	), keywords as (
 		delete from server_process_keyword_spec_vectors k using pruned where k.instance = pruned.instance
+	), forms as (
+		delete from server_process_version_forms f using pruned where f.instance = pruned.instance
 	), excerpts as (
 		delete from server_process_excerpts_owed_by_document e using pruned where e.instance = pruned.instance
 	), barriers as (

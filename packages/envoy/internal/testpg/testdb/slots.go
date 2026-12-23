@@ -481,8 +481,8 @@ func slotDirName(systemIdentifier string) (string, error) {
 // superuserReserved and reserved: maxConnections less superuserReserved, reserved and
 // OtherClients, over SlotConnections, and at least 1. With Postgres's default superuser reserve of
 // 3 and no reserved_connections, a CI job's Postgres service and a Bazel target's own server
-// (bazel/postgres/pg_server.sh) at max_connections 1055 have 52 slots, a pod's legion-testpg
-// (packages/daemon/docker/legion-testpg) at 1047 has 52, and //bazel/postgres:server_pg_stat at
+// (bazel/postgres/pg_server.sh) at max_connections 1255 have 62 slots, a pod's legion-testpg
+// (packages/daemon/docker/legion-testpg) at 1063 has 52, and //bazel/postgres:server_pg_stat at
 // 200, which api_pg_stat_test reads through DISPATCH_TEST_DATABASE_URL_FROM, has 9.
 func slotCount(maxConnections, superuserReserved, reserved int) int {
 	return max(1, (maxConnections-superuserReserved-reserved-OtherClients)/SlotConnections)

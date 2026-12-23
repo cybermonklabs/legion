@@ -219,8 +219,7 @@ After a stop or disconnect, frames without `done` return for up to 72 hours.
 A frame published while the session is stopped or disconnected also waits for replay.
 Each frame is shown once unless the session skips it.
 A `notifications.team.<name>` topic is stored and delivered like any other followed topic.
-`packages/envoy/docs/architecture.md`, "Runtime shape", states the listener's side for every host
-(its "Session consumers" item).
+`sessionRelays` in `packages/envoy/cmd/listener/session_relay.go` implements the listener's side for every host.
 
 A message published while the session's NATS connection was down, or while the session was not
 running, waits in that consumer: nothing has to be fetched back. It is shown once when the
@@ -395,15 +394,24 @@ streams, moves to that place once the journal holds it.
 
 ## A `task` subagent
 
-A `task` subagent runs its own instance of this extension inside its parent's process and shares
-the parent's Envoy identity (`subagentSessionCheck` in `@legion/pi-shared/subagent-session`): the
-instance skips its `session_start` and its session switches, so it registers nothing and opens no
-relay subject. Its reply address is its parent's session, found through the sessions each
-top-level instance publishes under `Symbol.for("legion.pi-envoy.envoy-session")`
-(`src/envoy-session.ts`); when none of them is its parent, it has no reply address. The listener
-forwards a role message to no holder that is the message's own source, so a subagent's
-`envoy_publish` to a role its parent holds reaches no session: the subagent reaches its parent
-with a `write` to the parent's `agent://` address.
+A `task` subagent runs its own instance of this extension inside its parent's process.
+When it runs on the main thread, it can use `envoy_subscribe`, `envoy_unsubscribe` and `envoy_list` for its own topic subscriptions.
+The parent's listener registration carries those topics, but a matching event reaches the
+subagent's conversation, not the parent's unless the parent also follows it.
+The subagent's subscriptions end when its session shuts down.
+
+On a listener with direct subagent support, `envoy_whoami` and `envoy_send` register the subagent's private address on the parent's relay.
+The host roster or transcript ancestry identifies the parent, including after it switches sessions.
+Worker threads ask the main thread to register the address and pass replies to them.
+The reply hint names the subagent, and direct replies do not appear in the parent's `envoy_inbox`.
+The parent can revive a parked subagent to deliver a reply.
+The tools use the parent's address only after a successful registration with a listener that has never advertised direct subagent support.
+Once the listener advertises that support, failed registration or a missing capability returns an error instead of using the parent's address.
+
+`envoy_publish` uses the parent's session as the source when it can find the parent.
+The listener forwards a role message to no holder that is the message's own source, so a
+subagent's `envoy_publish` to a role its parent holds reaches no session.
+The subagent reaches its parent with a `write` to the parent's `agent://` address.
 
 ## Session identity
 
@@ -420,14 +428,13 @@ set -g set-clipboard on
 ## What every model request carries
 
 A session with Dispatch configured — a top-level session, a Legion pane or a `task` subagent —
-sends extra user messages with every model request of its conversation. At the head, after
-any compaction summary, it sends the `dispatch-first` skill, whose text never changes. It also
-sends what people wrote to the session in the last 72
-hours that Dispatch delivered to it: answers to its asks, replies on them and in its comment
-threads, comments on its documents and routed issues, mentions, and messages, newest first and
-word for word. A subagent reads its parent's list. The list stays under 8,000 characters (at most 7,999): the oldest
-items that do not fit are left out, and its last line says how many and that `dispatch answers`
-prints them all. It is read on every request and waits at most 800 ms for Dispatch. Past that,
+sends the `dispatch-first` skill after any compaction summary. A top-level session also receives
+what people wrote to it in the last 72 hours: answers to its asks, replies on them and in its
+comment threads, comments on its documents and routed issues, mentions, and messages, newest
+first and word for word. A task subagent does not read or receive session answers. The list
+block stays under 8,000 characters: it leaves out the items that do not fit, and its last line
+says how many and that `dispatch answers` prints them all. Each read waits at most 800 ms for
+Dispatch. Past that,
 or when the read fails, the read gives the last list read, with the time it was read and why
 this read failed, or, when no list read has an item from the last 72 hours, one line saying the
 list could not be read and why. A Dispatch build older than the answers route answers it with its
@@ -438,27 +445,25 @@ route; and that Dispatch is not asked again for 5 minutes. Any other answer, a p
 a 200 that is no answers list included, is a failed read.
 
 What people wrote goes to the model in answers messages: user messages of their own, never at
-the head and never merged into a message of the conversation. A list is one message of two text
-blocks: the list, then the sentence "This list replaces every earlier list of people's answers
-in this conversation, and every earlier line saying the list could not be read: read only the
-newest one as current." The line saying the list could not be read is a message of one block,
-with no sentence. The session file records each answers message a request sends, with its exact
-text, structured items, the kind/id identities actually printed and the message it followed.
-Every later request of the session, in the same process or in one that resumed the session,
-carries each of them again right after that
-message, with the same bytes unless Stop withdrew an item it contains or the targeted-message
-take rule below removes one. Both rules match Dispatch ids, not words in the rendered prompt.
-A request otherwise changes no byte that an earlier request sent, with two exceptions: a request made while a compaction
-runs (below), and a message the session file did not record, because the host moved to another
-session while the read waited or the write failed. The session's next request does not carry such
-a message again, and adds the list anew after its own
-last message when its read still shows it. A request whose read shows nothing new adds nothing
-and ends with its own last message, so the model does not take a list with nothing new in it
-for a new turn.
+the head and never merged into a message of the conversation. When the conversation has no
+answers message, the request carries the full list. Later messages carry only new or changed
+items. The second block identifies previously shown items whose new words do not fit, and items
+removed from the read's covered range. Items beyond a read's character cutoff are not reported
+as removed. The line saying the list could not be read is a message of one block. The session file
+records each answers message with its exact text, structured items, printed identities and where
+the message went.
+Later requests rebuild each message at that place with the same bytes unless Stop withdrew an
+item it contains or the targeted-message take rule removes one. Both rules match Dispatch ids,
+not words in the rendered prompt. A legacy list with no item identities is replaced once when
+a structured read is available; that request changes the cached prefix rather than guessing
+which items the old list showed. A request otherwise changes no earlier byte, except during
+compaction or when the host moved to another session while the read waited or the write failed.
+A request whose read shows nothing new adds nothing and ends with its own last
+message.
 
 After Stop, each affected historical list is rebuilt without the withdrawn message items.
 The stored snapshots and transcript remain unchanged.
-The current filtered list, or the list with no item, is still appended once when it shows a change.
+When the filtered read adds or changes an item, the request appends that item.
 Unchanged historical lists keep their exact bytes.
 A withdrawn item that the character cap never showed does not rewrite the old list.
 A list Dispatch explicitly left out at a cut records an empty snapshot and keeps its omission notice byte for byte after Stop.
@@ -478,38 +483,30 @@ The entry holds the session's id and the Dispatch message's id; a text turn's en
 A command whose outcome reads `ran`, `refused` or `not_sent` is taken whatever the file holds; `not_known` is also what a command still running reads, so it needs the entry.
 A handled attempt, a claim or a frame received proves nothing: a message the host still holds, one whose frame has not reached the plugin, as at a start or a resume, and one an older release took on a path that left no proof, are all left out until the session takes them or they leave the 72 hours.
 A request also leaves out every targeted message it carries as its new input, after its last reply, so the first request after the session's reply to it adds a list that holds it.
-A `task` subagent reads its parent's file, and carries none of its parent's conversation.
+An update applies the same check before showing an item that was below the full list's cutoff.
 Each list rendered again for this keeps its header, its window and its cut: the items it still prints keep their bytes, and its left-out line counts the same items, so no item the character cap left out takes a removed item's place.
 An answers message sent before that prints such a message, as an older release could send, is rebuilt the same way, by the target the current read names where its own items name none; an affected legacy list without structured items follows the legacy path above.
 An item Dispatch marks no target for, every item of an older Dispatch among them, stays as read.
 When the session's file cannot be read, targeted messages need a posted final command outcome; every other item stays and the log says why once.
 With differently released extension copies loaded together, this copy recovers a trailing legacy list from the same session and Dispatch URL's raw memory or disk cache only if its complete re-render matches.
-A matching cache without targeted metadata keeps the legacy bytes.
+It uses the recovered items to compare later reads, even when they have no targeted metadata.
 If no cache matches, this copy uses its ordinary ordered read under the read's deadline, then applies the take rule.
 That mixed-version recovery is the only extra network-read path; the log says whether cache recovery or the ordered read ran.
 Already interleaved host lists are identified at their recorded anchors and rebuilt once from their structured records; ordinary quoted lists remain conversation.
 Take-aware extension copies share a separate decision marker and publish safe decisions to older copies too, so neither handler order can restore an unfiltered list.
 
 A request adds an answers message after its last message when its read gives a list or the
-failure line and the request holds no answers message. Otherwise it adds one only when the read
-shows a change against the newest answers message it holds: a new item, new words in one, or an
-item withdrawn while its time is still inside the 72 hours. Items the 8,000-character limit
-leaves out count too: a new message longer than the limit, or a comment an edit made too long
-to fit, adds a list whose last line says how many items were left out. The answers messages sent
-before stay where they went. An item that only aged out of the 72 hours adds nothing, and so
-does a list that differs only in the read it names. The request then still carries the newest
-list sent, which can name an older read than the request's own and still show an item that has
-since left the 72 hours. When a read finds no item for the session but an item of the newest list
-sent was withdrawn inside the 72 hours, as when a person retracts the only answer, the request
-adds a list with no item: the list's first line, then "No item: every item an earlier list
-showed was withdrawn or is now older than 72 hours.", then the same sentence. An older copy of
-the extension adds its list after the last message of every request. This copy takes that list
-as its own read, under the same rules, and compares its text, except its read time and reason,
-with the newest answers message sent.
+failure line and the request holds no answers message. Otherwise it adds one when the read shows
+a new item, a changed item, or an item withdrawn while its time is still inside the 72 hours.
+The appended message excludes items already shown unchanged, and its notice identifies items no
+longer in the read. Items the 8,000-character limit leaves out still count as changes: the
+message says how many were left out. An item that only aged out adds nothing, and neither does a
+list that differs only in the read it names. When the only item was withdrawn, the request adds
+the no-item list. Except for the legacy case above, earlier messages stay where they went.
 
 A read with no list to give adds the line saying the list could not be read, and adds it once:
-later failed reads add nothing, and the line stays the newest answers message until a read
-gives a list, which goes after the last message. A read that Dispatch answers with no item
+later failed reads add nothing. A later list appends its new or changed items, or the read's
+status when none changed. A read that Dispatch answers with no item
 adds nothing after that line, so the line stays the newest answers message, unless an item of
 the newest list sent was withdrawn inside the 72 hours: then the request adds the list with no
 item. A read that fails but still gives the last list read, with the same items, adds nothing,
@@ -636,7 +633,7 @@ From this directory:
 
 ```sh
 bun run test
-bun test extensions/envoy.test.ts -t "<name>"   # one test
+bun run test:main extensions/envoy.test.ts -t "<name>"   # one test, under the scripts' guard
 bun run typecheck   # renders the Dispatch API types from the documents first, then tsc --noEmit
 bun run lint
 bun run build
@@ -757,7 +754,13 @@ and hands the session's envoy.json on as `ENVOY_CONFIG_FILE`; each session start
 branch sets `DISPATCH_SESSION_ID` to the session's id, so a command acts as the session whose shell
 ran it and reads the file that session reads. It also sets `DISPATCH_STATE_DIR` when it is not
 set, so a command that changes `HOME` or `XDG_STATE_HOME` still finds the session's state
-directory.
+directory. On Linux it sets `OMP_SERVICE_REQUESTER` at load to name its own process
+(`<boot id>:<pid>:<start ticks>`), over any value the process inherited, so the `bash` services
+Oh My Pi's service broker runs for the session name this process, and agent-secrets-helper signs
+them as this session, within the limits `packages/envoy/cmd/cipher/README.md` lists under
+`register` (a project `.env` that declares the variable, a service started with its own value, a
+requester that exits); where `/proc` cannot name the process the value is empty, which the helper
+refuses, and the extension logs why.
 
 A session reads one envoy.json, with a section for Dispatch and one for Envoy:
 
@@ -794,7 +797,9 @@ exit status deciding; never run from a checkout's file). `DISPATCH_URL`, `DISPAT
 field; a file's token goes with
 `DISPATCH_URL` or `ENVOY_URL` only when it names the file's own server, and a file's seed with
 `ENVOY_NATS_URL` only when it names the file's NATS servers, so another server needs its own token
-or seed variable. `ENVOY_INBOUND=listener` (or `"inbound": "listener"` in the `envoy` section)
+or seed variable. A `wss://` NATS URL uses TLS WebSocket; see
+`packages/envoy-client/README.md`, "NATS connection", for certificate trust and reconnects.
+`ENVOY_INBOUND=listener` (or `"inbound": "listener"` in the `envoy` section)
 takes inbound messages through the listener's relay socket, `<ENVOY_URL>/v1/sessions/<id>/relay`,
 over HTTPS alone, with the session's own broker token, rather than over NATS: for an agent on a
 machine with no NATS connection to the deployment. It is refused beside `ENVOY_NATS_URL` or

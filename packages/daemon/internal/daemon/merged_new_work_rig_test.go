@@ -23,6 +23,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -34,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -154,11 +156,16 @@ func (r *mnwRig) at(at time.Time) {
 }
 
 // transact runs write in a transaction of its own and fails the test on its error. The transaction
-// counts in facts, as the daemon's record writes do, so a write in it may take the fact lock
-// (a tree's lifecycle among them).
+// counts in facts and holds the project barrier exclusive first (testpg.TakeExclusive), as the
+// daemon's record writes do, so a write in it may open a tree's lifecycle.
 func (r *mnwRig) transact(write func(ctx context.Context, tx pgx.Tx) error) {
 	r.t.Helper()
-	if err := store.TransactWith(pg.InClass(r.ctx, pg.ClassFacts), r.pool, pgx.TxOptions{}, write); err != nil {
+	if err := store.TransactWith(pg.InClass(r.ctx, pg.ClassFacts), r.pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
+		return write(ctx, tx)
+	}); err != nil {
 		r.t.Fatalf("write the record: %v", err)
 	}
 }
@@ -453,11 +460,11 @@ func (r *mnwRig) delivered(kind string) []markedNotice {
 // finished the row (store.RetainControllerNotice): the row's payload as the workflow queued it.
 func (r *mnwRig) retained(key string) markedNotice {
 	r.t.Helper()
-	id, ok := record.ParseOutboxKey(key)
-	if !ok {
-		r.t.Fatalf("the key %q of a delivered notice names no outbox row", key)
+	id, createdAt, ok := record.ParseOutboxKey(key)
+	if !ok || createdAt.IsZero() {
+		r.t.Fatalf("the key %q of a delivered notice names no outbox row and its created_at", key)
 	}
-	kept, found, err := store.PublishedControllerNotice(r.ctx, r.pool, mnwProject, id, r.clock())
+	kept, found, err := store.PublishedControllerNotice(r.ctx, r.pool, mnwProject, id, key, r.clock())
 	if err != nil || !found {
 		r.t.Fatalf("the notice kept for outbox row %d = found %t, %v; want the one published", id, found, err)
 	}
@@ -573,7 +580,7 @@ type mnwCountedDispatch struct {
 // newMNWCountedDispatch is the daemon's client of the scratch Dispatch at base, with the agent
 // bearer token, as the daemon reads it.
 func newMNWCountedDispatch(base, token string) *mnwCountedDispatch {
-	return &mnwCountedDispatch{Client: dispatch.New(base, dispatch.BearerTransport(token, nil)), reads: map[string]int{}}
+	return &mnwCountedDispatch{Client: dispatch.New(base, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)), reads: map[string]int{}}
 }
 
 func (d *mnwCountedDispatch) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {

@@ -1,10 +1,11 @@
 package githubapi
 
 import (
-	"context"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -12,7 +13,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -164,28 +167,12 @@ func TestARateLimitIsServedFromTheKeptAnswer(t *testing.T) {
 	wantKeptPull(t, read(), "") // The rate limit did not remove the validator.
 }
 
-// holdingLimits is the shared rate-limit ledger: it holds no scope until hold is set, then holds
-// every scope for 30 seconds, as a limit another process recorded does.
-type holdingLimits struct{ hold atomic.Bool }
-
-func (l *holdingLimits) Wait(context.Context, string) (time.Duration, time.Time, error) {
-	if l.hold.Load() {
-		return 30 * time.Second, time.Now(), nil
-	}
-	return 0, time.Time{}, nil
-}
-
-func (*holdingLimits) Record(context.Context, string, time.Duration) error { return nil }
-
-func (*holdingLimits) Strike(context.Context, string, time.Duration) (ratelimit.Limit, error) {
-	return ratelimit.Limit{}, nil
-}
-
-// A read that a recorded rate limit holds never reaches GitHub, and it is served the kept answer
-// as a rate limit GitHub answers is; with no kept answer it stays a 503 with the held wait.
-func TestAReadARecordedRateLimitHoldsIsServedFromTheKeptAnswer(t *testing.T) {
-	limits := &holdingLimits{}
-	client, fake := newProxyRig(t, githubapp.WithLimits(limits))
+// A read that a hold another process recorded in github_rate_limits covers never reaches GitHub,
+// and it is served the kept answer as a rate limit GitHub answers is; with no kept answer it stays
+// a 503 whose Retry-After is what the hold has left.
+func TestAHoldRecordedInGitHubRateLimitsIsServedFromTheKeptAnswer(t *testing.T) {
+	database := storetest.Open(t)
+	client, fake := newProxyRig(t, githubapp.WithLimits(ratelimit.New(database.Pool)))
 	now := time.Now()
 	cache := clockedCache(&now)
 	var reads atomic.Int32
@@ -195,10 +182,22 @@ func TestAReadARecordedRateLimitHoldsIsServedFromTheKeptAnswer(t *testing.T) {
 		answering(keptPull)(w, r)
 	}
 	wantKeptPull(t, cacheRequest(client, cache, upstreamPull), "")
+
+	// The hold's end is staged state for the database's clock, which judges it, not a wait: longer
+	// than any go test -timeout, so it still holds at each later read however slow the run is.
+	const heldFor = 24 * time.Hour
+	ctx := testwait.Context(t)
+	scope := githubapp.InstallationScope(11)
+	if err := ratelimit.New(storetest.SecondProcess(t, database).Pool).Record(ctx, scope, heldFor); err != nil {
+		t.Fatalf("record a hold under %s: %v", scope, err)
+	}
 	now = now.Add(40 * time.Second)
-	limits.hold.Store(true)
 	logged := captureProxyLog(t)
-	wantKeptPull(t, cacheRequest(client, cache, upstreamPull), "40")
+	kept := cacheRequest(client, cache, upstreamPull)
+	wantKeptPull(t, kept, "40")
+	if retry := kept.Header().Get("Retry-After"); retry != "" {
+		t.Errorf("Retry-After on a kept answer = %q, want none", retry)
+	}
 	if n := reads.Load(); n != 1 {
 		t.Errorf("GitHub reads %d, want 1: a held read sends nothing", n)
 	}
@@ -206,10 +205,25 @@ func TestAReadARecordedRateLimitHoldsIsServedFromTheKeptAnswer(t *testing.T) {
 	if strings.Count(warnings, "\n") != 1 || !strings.Contains(warnings, "dispatch: GitHub proxy served a kept answer") || !strings.Contains(warnings, "limit=") || !strings.Contains(warnings, "age_seconds=40") {
 		t.Errorf("WARN lines %q, want one kept-answer line naming the limit and an age of 40 s", warnings)
 	}
+
+	left := func() float64 {
+		t.Helper()
+		var seconds float64
+		if err := database.Pool.QueryRow(ctx, `select extract(epoch from until - clock_timestamp()) from github_rate_limits where scope = $1`, scope).Scan(&seconds); err != nil {
+			t.Fatalf("read what the hold under %s has left: %v", scope, err)
+		}
+		return seconds
+	}
+	before := left()
 	none := cacheRequest(client, cache, "repos/acme/web/pulls/8")
+	after := left()
 	wantProxyError(t, none, http.StatusServiceUnavailable, "GITHUB_RATE_LIMITED")
-	if retry := none.Header().Get("Retry-After"); retry != "30" {
-		t.Errorf("Retry-After %q on a held read with no kept answer, want 30", retry)
+	retry, err := strconv.Atoi(none.Header().Get("Retry-After"))
+	if low, high := int(math.Ceil(after)), int(math.Ceil(before)); err != nil || retry < low || retry > high {
+		t.Errorf("Retry-After %q on a held read with no kept answer, want whole seconds from %d to %d, what the hold had left around the read", none.Header().Get("Retry-After"), low, high)
+	}
+	if n := reads.Load(); n != 1 {
+		t.Errorf("GitHub reads %d after the read with no kept answer, want 1: a held read sends nothing", n)
 	}
 }
 

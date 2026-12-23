@@ -24,7 +24,7 @@ package api
 // role runs in that the daemon keeps for its disk (`record.WorkspaceKeptNotice`), and two members
 // of the workspace check's outbox row, `launcher` and `close` (`record.IssueWorkspaceCheck`). An
 // outbox payload is decoded strictly, so no daemon of an earlier release decodes such a row, and the
-// rollback deletes those rows first (docs/kubernetes.md, "Rolling back the release that keeps no
+// rollback deletes those rows first (docs/rollbacks/20261123050533_idle_release_keeps_no_workspace.md, "Rolling back the release that keeps no
 // saved workspace"). R6 adds one migration, 20261125023041_idle_release_declines_told_pod
 // (`idle_release_declines.told_pod`, the uid of the pod the architect's workspace-kept notice named:
 // the empty string where it named none, and null where the row queued no such notice), beside R7's

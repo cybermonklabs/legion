@@ -36,7 +36,9 @@ It runs on any Linux host with `go`, `awk`, `tar`, `jj`, `git`, `bun` (after `bu
 `LEGION_TEST_PG_DSN` is required, its host must be loopback, and, as for [`handoff-records.sh`](./handoff-records.md#handoff-recordssh), the driver also creates Dispatch's own database on that server, so the DSN's role must be allowed to create databases and the server must offer `pgvector`.
 The broker is the run's own.
 In CI, `ci.yaml`'s `test-x86_64` job runs the test of the Claude Code mode through Bazel (`//packages/daemon/internal/daemon:daemon_step_models_chain_test`) and not through this script.
-There the job's PostgreSQL service is the store, the job's `install-omp` names `LEGION_TEST_OMP`, the target's declared `claude` tool names `LEGION_TEST_CLAUDE` (`bazel/tools/defs.bzl`; no job installs Claude Code), and, with `LEGION_E2E_NATS_URL` unset, the test takes the package's own broker (`workflowNATS`).
+The target starts its own PostgreSQL store.
+The target's declared `omp` and `claude` tools name `LEGION_TEST_OMP` and `LEGION_TEST_CLAUDE` (`bazel/tools/defs.bzl`), so no job installs either for it.
+With `LEGION_E2E_NATS_URL` unset, the test takes the package's own broker (`workflowNATS`).
 The target's runner, `packages/daemon/internal/daemon/step-models-chain-run.sh`, sets `LEGION_E2E_DAEMON_LOG` to a file in the evidence directory it makes for `TestStepModelsLive`, which runs after this test, so this test makes `late-completion/` inside that directory first and writes its daemon, Dispatch and pane logs there, apart from that test's own.
 The proof waits on no clock of its own beyond the 3 s it watches after each completion for a second request.
 The four checks are [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s;
@@ -194,7 +196,7 @@ It uses the same three build slots: `Old` is the actual OLD release, `Server` is
 The independent expected commit/tree declarations above still bind each slot.
 Without this flag, the existing two-boot and rollback routes keep their behavior.
 The seed input has no new field.
-Each selected release builds its native seed API adapter; its seed-source digest hashes the selected base and adapter, not a modern template substituted for OLD.
+Each selected release builds its native seed API adapter; its seed-source digest hashes the selected base, adapter and engine form, not a modern template substituted for OLD.
 
 On each of the two isolated stores, OLD starts the actual working turn.
 The driver retains that same OLD claim, generation, incarnation, session, pane, shim, host, process start, selected package paths/digests and pending delivery/run/entry through boot(R,R) and then boot(H,H).

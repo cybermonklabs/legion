@@ -43,7 +43,7 @@
 -- paragraph (migrations.WayBack), run with the daemon stopped and before the earlier image is
 -- pinned, through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1. Run it in
 -- reverse recorded application order with the other ways back, as "The ways back a rollback runs"
--- in docs/kubernetes.md describes. This table's foreign key stands on issue_plans, so this way
+-- in docs/kubernetes/the-ways-back-a-rollback-runs.md describes. This table's foreign key stands on issue_plans, so this way
 -- back must run before the issue plans' tables are dropped. As
 -- docs/rollbacks/20261205150814_plan_roles.md says, the operator removes the models key from
 -- legion.yaml before the way back, since the release before refuses a file that sets it.
