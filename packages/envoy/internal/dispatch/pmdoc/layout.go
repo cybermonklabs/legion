@@ -41,6 +41,9 @@ type Layout struct {
 	// Unlike records, it belongs to one edit's own copy of a layout and is never shared with the
 	// room's.
 	partial *partialRecords
+	// stampedStored belongs to one edit: old byte-span readings with the IDs its stamp assigned,
+	// while shared records and aggregate measurements still describe the original rendering.
+	stampedStored map[int]blockStored
 	// census is, where records are not measured, the carry unit of each top-level block the carry
 	// reads something of, which the render recorded off its own writing (renderer.blocks) and a
 	// splice keeps (carry_census.go), and nil where no render recorded one.

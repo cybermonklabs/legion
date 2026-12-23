@@ -3082,6 +3082,15 @@ func (s *Service) runEditBatch(ctx context.Context, artifactID string, txn *crdt
 	if err != nil {
 		return none, none, anchorWatch{}, operationTouch{}, err
 	}
+	if repaired {
+		sparse.layout, err = sparse.layout.WithStampedStoredIDs(sparse.markdown, sparse.doc, sparse.census.RepairBlocks())
+		if err != nil {
+			return none, none, anchorWatch{}, operationTouch{}, err
+		}
+		if write != nil {
+			write.batchLayout = sparse.layout
+		}
+	}
 	batch, err := applyBatch(start, ops, validate, before)
 	if err != nil {
 		// A tried placement refusal is judged against the document the batch started from once

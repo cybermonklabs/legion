@@ -1538,7 +1538,6 @@ func (w *batchWrite) prepareStored(from, now *pmdoc.Layout) error {
 	w.stored, w.cause = now.StoredVerdictFromBlocks(from, w.batch.beforeTree, w.valid.Node())
 	w.prepared = true
 	if w.cause != "" && w.batch.sparse != nil {
-		fmt.Printf("ID-STAMP prepareStored cause=%q\n", w.cause)
 		return w.batch.sparse.fillAll()
 	}
 	return nil

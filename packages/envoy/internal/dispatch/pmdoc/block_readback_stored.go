@@ -1,6 +1,9 @@
 package pmdoc
 
-import "slices"
+import (
+	"fmt"
+	"slices"
+)
 
 // blockStored retains only exceptional readings and spread-bearing nodes. found omits reasons,
 // which quote document text and are needed only by the whole path that constructs refusals.
@@ -92,6 +95,35 @@ func (records *blockRecords) appendStored(index int, stored blockStored) {
 	records.stored = append(records.stored, stored)
 }
 
+// WithStampedStoredIDs identifies prior read-back differences by the IDs stamped before an edit.
+// It parses only stamped blocks' old bytes; no stored counts or written-shape fingerprints change.
+func (l *Layout) WithStampedStoredIDs(markdown string, before *Node, indexes []int) (*Layout, error) {
+	if l == nil || len(indexes) == 0 {
+		return l, nil
+	}
+	next := *l
+	next.stampedStored = make(map[int]blockStored, len(indexes))
+	for _, index := range indexes {
+		if index < 0 || index >= len(l.ends) || index >= len(before.Children) || int(l.ends[index]) > len(markdown) {
+			return nil, fmt.Errorf("%w: stamped block %d is outside its prior rendering", ErrSchema, index)
+		}
+		block := before.Children[index]
+		if block.Unfilled() {
+			return nil, fmt.Errorf("%w: stamped block %d was not read", ErrStandIn, index)
+		}
+		own := markdown[l.start(index):l.ends[index]]
+		nodes, measure := readRenderingBlock(own, index == 0, blockStandIns(own, l.footnoteKeys()))
+		if measure.read != nil {
+			continue
+		}
+		var record blockRecord
+		stored := recordStored(asWritten(block), nodes, &record)
+		stored.block = int32(index)
+		next.stampedStored[index] = stored
+	}
+	return &next, nil
+}
+
 // StoredVerdictFromBlocks accepts exactly the stale differences RefuseMisreadStored excuses,
 // using the readings captured from each block's stored bytes at render time. It never parses,
 // renders, logs or constructs a refusal. A nonempty cause asks the caller to run the unchanged
@@ -99,7 +131,7 @@ func (records *blockRecords) appendStored(index int, stored blockStored) {
 // before and after need hold only the blocks an edit read; carried records prove unchanged
 // stale spreads even when their nodes remain unfilled stand-ins.
 func (l *Layout) StoredVerdictFromBlocks(from *Layout, before, after *Node) (StoredVerdict, string) {
-	if l.HoldsDocumentTotals() || from.HoldsDocumentTotals() {
+	if l.HoldsDocumentTotals() || from.HoldsDocumentTotals() || from != nil && len(from.stampedStored) > 0 {
 		return l.storedVerdictFromTotals(from, before, after)
 	}
 	for _, layout := range []*Layout{l, from} {
@@ -248,7 +280,21 @@ func (l *Layout) totalsStored() (stored []blockStored, beside bool, cause string
 		if !l.storedAligned() {
 			return nil, false, "unaligned blocks"
 		}
-		return l.recorded().stored, false, ""
+		if len(l.stampedStored) == 0 {
+			return l.recorded().stored, false, ""
+		}
+		stored = slices.Clone(l.recorded().stored)
+		for index, entry := range l.stampedStored {
+			at, found := slices.BinarySearchFunc(stored, int32(index), func(a blockStored, b int32) int {
+				return int(a.block - b)
+			})
+			if found {
+				stored[at] = entry
+			} else if entry.nonEmpty() {
+				stored = slices.Insert(stored, at, entry)
+			}
+		}
+		return stored, false, ""
 	}
 	totals := l.partial.totals
 	switch {
@@ -281,6 +327,9 @@ func (l *Layout) totalsStored() (stored []blockStored, beside bool, cause string
 	stored = make([]blockStored, 0, len(indexes))
 	for _, index := range indexes {
 		entry := l.partial.blocks[index].stored
+		if stamped, held := l.stampedStored[index]; held {
+			entry = stamped
+		}
 		entry.block = int32(index)
 		stored = append(stored, entry)
 	}
