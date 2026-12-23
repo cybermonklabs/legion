@@ -47,7 +47,6 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 	indexJoin := "join"
 	latest := "0"
 	if pin != 0 {
-		// The document can already hold a check that its index has not seen.
 		indexJoin = "left join"
 		latest = resultLatestStoredSQL
 	}
@@ -115,11 +114,8 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 	return check, nil
 }
 
-// Reconciliation runs every 30 seconds. One short wait can catch a pass already in progress.
 const resultIndexWait = time.Second
 
-// Only an owed index can get one more read. The initial resolution and later refreshes share
-// the request's wait, and neither holds the owner locks while the index catches up.
 func withResultIndexRetry[T any](ctx context.Context, s *server, waited *bool, read func() (T, error)) (T, error) {
 	result, err := read()
 	refusal, ok := err.(*apiError)
@@ -134,25 +130,18 @@ func withResultIndexRetry[T any](ctx context.Context, s *server, waited *bool, r
 	return read()
 }
 
-// Read the newest stored version alongside the index stamp: separate reads can make a check
-// look owed even when a save updated both in one commit.
 const (
 	resultCheckIndexSQL     = `coalesce(d.changed_version, 0), coalesce(d.text_sha256, '')`
 	resultCheckIndexJoinSQL = `document_blocks d on d.artifact_id = a.id and d.type = 'check' and d.block_id = $2`
 	resultLatestStoredSQL   = `coalesce((select max(number) from artifact_versions where artifact_id = a.id), 0)`
 )
 
-// Only use this after resolving a document the caller may see. Missing and hidden documents
-// must not disclose a current version.
 func unknownResultPin(value string, latest int) error {
 	return errorf(apicode.UnknownCheck,
 		"%s names a missing version or does not name the check's current words. Read the check before retrying: the current document version is v%d",
 		value, latest)
 }
 
-// A pin must agree with both the newest stored words and the words the index can stamp on a
-// result. A large version can commit before reconciliation updates the block's index row.
-// Read the immutable versions with one renderer so a change in spelling alone cannot move a pin.
 func (s *server) resolveCheckPin(ctx context.Context, q queryer, check checkBlockRef, indexed indexedCheck, latest, pin int, value string) (checkResolution, error) {
 	if latest == 0 {
 		return checkResolution{}, unknownCheck(value)

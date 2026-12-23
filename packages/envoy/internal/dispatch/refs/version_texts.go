@@ -15,10 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// each of its texts is a slice of that one rendering (versionTextsOf). It serves reference
-// reads while the index is owed and result requests that pin a version. 32 entries of the
-// 848 kB document whose pmdoc.ParseRendering took 224 ms (pmdoc.QuestionBlocks) hold about
-// 27 MB. When another version would exceed the bound, the least recently read entry
 const versionTextsHeld = 32
 
 type versionKey struct {

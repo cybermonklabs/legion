@@ -120,7 +120,6 @@ func resultPinWaitsForIndex(t *testing.T, blockID string, saveDuringRead bool) {
 		requireIndexedAt(t, database, document, 2)
 		clock.Set(retryAt)
 	} else {
-		// V3 indexes different words. The save of v4 must not be combined with v3's index stamp.
 		uploadDocument(t, handler, owner, "verification.md", siblingChecks)
 		requireIndexedAt(t, database, document, 3)
 		read.armed.Store(true)
@@ -150,7 +149,6 @@ func startResultRequest(handler http.Handler, request *http.Request) <-chan *htt
 	return done
 }
 
-// Observe the marked request's wait separately from background timers on the same clock.
 type resultRetryClock struct {
 	*clocktest.Fake
 	waits chan time.Duration

@@ -49,12 +49,9 @@ type indexedCheck struct {
 	SHA256  string
 }
 
-// checkResolution is one reading of a check block: its attributes (when, run, negative control
-// and ci_check) from the live document or a pinned request's newest stored version, carried with
 type checkResolution struct {
 	indexedCheck
-	Attributes docs.CheckAttributes
-	// A versioned request fences the document too: its latest version can be ahead of the index.
+	Attributes            docs.CheckAttributes
 	pinnedDocumentVersion int
 }
 
@@ -193,7 +190,6 @@ func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if request.check.pinnedDocumentVersion != 0 {
-		// A save during preflight can move the check. Refresh both the pin and its attributes.
 		latest, err := settledVersionNumber(r.Context(), s.deps.Store.Pool, request.check.ArtifactID)
 		if err == nil && latest != request.check.pinnedDocumentVersion {
 			request.check.checkResolution, err = s.refreshResultPin(r.Context(), &request)
@@ -254,9 +250,6 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 		return refused(err)
 	}
 
-	// Resolve and, if needed, wait for indexing before opening the transaction so document
-	// reads cannot stall writers holding or waiting for an issue's owner lock.
-	// resolveCheck excludes private checks the caller cannot see before it judges a pin.
 	callerProject, _ := s.callerProject(r)
 	var waitedForIndex bool
 	check, err := withResultIndexRetry(r.Context(), s, &waitedForIndex, func() (resolvedCheck, error) {
@@ -322,9 +315,6 @@ type recordedCheckResult struct {
 	role   issueActorRole
 }
 
-// A pin also checks the newest saved version because indexing can lag behind a save.
-// Reading the document outside the owner locks keeps a cold cache from stalling
-// every writer of either issue (docs/read_cache.go, store.LockOwner).
 func (s *server) recordResultWithFreshWords(ctx context.Context, request *resultRequest) (recordedCheckResult, error) {
 	message := "check %s was reworded at each of %d attempts while this request waited to lock its issues, so nothing was recorded: read the check and retry"
 	if request.check.pin != 0 {
@@ -365,8 +355,6 @@ func (s *server) recordResultWithFreshWords(ctx context.Context, request *result
 	return written, err
 }
 
-// An edit between attempts can leave the index behind. The redo shares the first read's
-// wait budget and reads the index again before asking the writer to use its stamp.
 func (s *server) refreshResultPin(ctx context.Context, request *resultRequest) (checkResolution, error) {
 	pool := s.deps.Store.Pool
 	return withResultIndexRetry(ctx, s, &request.waitedForIndex, func() (checkResolution, error) {
@@ -421,8 +409,6 @@ func (s *server) recordResultUnderOwnerLocks(
 			return recordedCheckResult{}, indexedCheck{}, err
 		}
 		if latest != resolved.pinnedDocumentVersion {
-			// An indexed save that leaves this check's index entry unchanged cannot move
-			// its words. An unindexed save can, so the pin must be resolved again.
 			var latestIndexed bool
 			if err := tx.QueryRow(ctx, `
 				select exists (select 1 from document_indexed_versions where artifact_id = $1 and version = $2)
@@ -692,9 +678,6 @@ func unknownCheck(value string) error {
 		"%s is no check of this issue's Verification document or of one above it", value)
 }
 
-// one check block: the version its words last changed in and their digest. A zero pair leaves
-// the caller to distinguish a missing check from a pin that still needs its block indexed.
-// Whether that pair agrees with the resolution in hand is the locked half's judgement
 func indexedCheckBlock(ctx context.Context, q queryer, check checkBlockRef) (indexedCheck, error) {
 	var indexed indexedCheck
 	err := q.QueryRow(ctx, `

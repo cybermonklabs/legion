@@ -202,7 +202,6 @@ func TestAPinnedResultDoesNotRetryForIndexedEditsOutsideItsCheck(t *testing.T) {
 	select {
 	case response = <-done:
 	case <-reads.held:
-		// An unnecessary retry lets another unrelated save contend again.
 		uploadDocument(t, handler, owner, "verification.md", siblingChecks+"\nA second unrelated edit.\n")
 		requireIndexedAt(t, database, document, 3)
 		reads.release <- struct{}{}
@@ -242,7 +241,6 @@ func TestAPinnedResultWaitsAtMostOnceAcrossItsWriteAttempts(t *testing.T) {
 	clock.Set(retryAt)
 	testwait.Receive(t, "the write to reach its owner lock after the wait", reads.held)
 
-	// The next save restores the pinned words but its index still holds the other words.
 	uploadDocument(t, handler, owner, "verification.md", siblingChecks)
 	requireIndexedAt(t, database, document, 3)
 	uploadDocument(t, handler, owner, "verification.md", large)
@@ -311,7 +309,6 @@ func checkPinAcrossResultWrite(t *testing.T, restoreBeforeRetry, deferIndex bool
 		testwait.Receive(t, "the retry to resolve the restored words", reads.held)
 		uploadDocument(t, handler, owner, "verification.md", siblingChecksReworded)
 		if deferIndex {
-			// The pin is current again; only the index still holds the other words.
 			uploadDocument(t, handler, owner, "verification.md", siblingChecks+large)
 			wantStatus, wantCode = http.StatusConflict, "BLOCK_INDEX_OWED"
 		}
@@ -335,7 +332,6 @@ func checkPinAcrossResultWrite(t *testing.T, restoreBeforeRetry, deferIndex bool
 	}
 }
 
-// Hold only the marked request just before it takes the issue owner locks.
 type heldResultStatements struct {
 	stop    <-chan struct{}
 	held    chan struct{}
