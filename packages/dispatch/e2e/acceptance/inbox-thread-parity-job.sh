@@ -17,7 +17,8 @@ while (($# > 1)); do
   shift 2
 done
 if (($# > 0)) || [[ -z $job || -z $jobs || -z $rounds ]]; then
-  sed -n '5,7p' "$0" >&2
+  printf '%s\n' 'Usage: DISPATCH_E2E_THREAD_BASE=<commit> inbox-thread-parity-job.sh' \
+    '  --job <j> --jobs <n> --rounds <r> [--pairs <p>] [--out <dir>]' >&2
   exit 64
 fi
 base=${DISPATCH_E2E_THREAD_BASE:-}

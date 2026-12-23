@@ -14,7 +14,6 @@
 set -uo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-self="$here/$(basename "$0")"
 repo=$(cd "$here/../../../.." && pwd)
 label_key=theorem.dev/timing-set
 label=$(<"$here/timing-label") || exit 2
@@ -24,7 +23,12 @@ wrapper=packages/dispatch/e2e/acceptance/timing-placement.sh
 poll=${TIMING_POLL_SECONDS:-60}
 
 usage() {
-  sed -n '7,18p' "$self" >&2
+  printf '%s\n' \
+    'Usage: timing-job-launch.sh launch|render --ref <commit> --side candidate|base' \
+    '  (--held <reason> | --untimed) --record <path> --out <new dir> -- <runner arguments> --sh <command>' \
+    '       timing-job-launch.sh status <dir>' \
+    '       timing-job-launch.sh wait <dir>...' \
+    '       timing-job-launch.sh follow <dir>' >&2
   exit 64
 }
 refuse() {
