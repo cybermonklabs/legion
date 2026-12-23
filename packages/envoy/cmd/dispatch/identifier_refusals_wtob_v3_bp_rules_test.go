@@ -191,6 +191,8 @@ func wtobV3TestWB57(t *testing.T) {
 		"another session":          {build(credBrokerPerson, nil, tie("ctid=(0,1)", "ses-other", person, inWindow)), "which no broker token"},
 		"another person":           {build(credBrokerPerson, nil, tie("ctid=(0,1)", wtobFxBrokerSession, "bob@example.test", inWindow)), "not the broker token's person"},
 		"no broker token":          {build(credPersonalPerson, nil, own), "which no broker token"},
+		"a personless token":       {build(credSharedAgent, nil, own), "which no broker token"},
+		"another pair beside it":   {build(credBrokerPerson, nil, own, tie("ctid=(0,2)", "ses-other", person, inWindow)), "which no broker token"},
 		"a row on W":               {build(credBrokerPerson, []r4TableRow{own}, own), "W's window changed session_owners row"},
 		"a tie outside the window": {build(credBrokerPerson, nil, tie("ctid=(0,1)", wtobFxBrokerSession, person, wtobFxStart.Format(time.RFC3339Nano))), "outside B's window"},
 	} {
