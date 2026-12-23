@@ -2437,7 +2437,11 @@ func (r *workerAloneRig) seedLegacyReview() {
 		select id, 1, 'approved', `+workerAloneActor+` from artifacts where slug = 'legacy-review'`); err != nil {
 		r.t.Fatalf("seed the legacy review: %v", err)
 	}
-	if _, err := tx.Exec(r.ctx, `alter table artifact_reviews enable trigger artifact_reviews_content_sha256_insert`); err != nil {
+	// The review's deferred constraint triggers fire first, as seedLegacyBootReviews has them: a
+	// table with pending trigger events takes no ALTER TABLE.
+	if _, err := tx.Exec(r.ctx, `
+		set constraints all immediate;
+		alter table artifact_reviews enable trigger artifact_reviews_content_sha256_insert`); err != nil {
 		r.t.Fatal(err)
 	}
 	if err := tx.Commit(r.ctx); err != nil {
