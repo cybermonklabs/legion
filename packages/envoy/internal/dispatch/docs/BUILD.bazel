@@ -272,7 +272,6 @@ go_test(
         "compaction_test.go",
         "composed_upload_asks_test.go",
         "conditional_edit_queue_test.go",
-        "copied_asks_plan_test.go",
         "copied_asks_test.go",
         "copy_lock_order_test.go",
         "corpus_rooms_test.go",
