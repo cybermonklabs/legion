@@ -1,6 +1,3 @@
-// answer_fields_line_test.go drives the values this CLI prints from an answer it accepts - a
-// machine login's user_code and verification_uri, and a pending request's approve_url - with a
-// control character in them, each of which must print on one line.
 package main
 
 import (

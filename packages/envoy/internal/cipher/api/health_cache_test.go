@@ -1,5 +1,3 @@
-// This file is package api rather than api_test because it drives cachedPing, the edge's health
-// check's ping, which is not exported.
 package api
 
 import (

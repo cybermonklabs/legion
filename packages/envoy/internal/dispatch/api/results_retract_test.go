@@ -85,11 +85,6 @@ func retractionEventsOn(t *testing.T, database *store.Store, key string) int {
 	return count
 }
 
-// Three callers retract a result, and each writes a record of its own: the session that
-// recorded it, a session holding the Dispatch claim of the issue the result was recorded on,
-// and a person. Every retraction goes on the check's issue, as the record does, and leaves the
-// result itself exactly as it was — the results read still lists all three with their verdicts,
-// which is what makes both records readable.
 func TestResultIsRetractedByItsRecorderByTheClaimantAndByAPerson(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -151,10 +146,6 @@ func TestResultIsRetractedByItsRecorderByTheClaimantAndByAPerson(t *testing.T) {
 	}
 }
 
-// Every other caller is refused, and the claim that admits one is the recording issue's, not
-// the check's issue's: a session holding the parent's claim is no more admitted than a stranger
-// is. A refusal writes nothing at all. A result a retraction already stands against is refused
-// too, so one result carries one retraction.
 func TestResultRetractionRefusesEveryOtherCallerAndASecondRetraction(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -207,10 +198,6 @@ func TestResultRetractionRefusesEveryOtherCallerAndASecondRetraction(t *testing.
 	}
 }
 
-// A retraction is taken on a closed issue and for a check of any `when`. A closed issue's
-// results are the production record, and a false one there is the one that must be correctable,
-// so neither the ISSUE_CLOSED refusal the record route makes nor any test of `when` stands in
-// this route.
 func TestResultRetractionIsTakenOnAClosedIssueAndForAnAfterMergeCheck(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -243,16 +230,6 @@ func TestResultRetractionIsTakenOnAClosedIssueAndForAnAfterMergeCheck(t *testing
 	}
 }
 
-// Two retractions of one result sent at once are taken one after the other: the route takes the
-// check issue's owner lock before it reads whether a retraction stands (retractCheckResult), so
-// the second reads the first's row and answers 409 RESULT_RETRACTED. Without that lock both read
-// no retraction while another writer holds the owner, both meet the lock only in the batch that
-// appends their event, and the second's insert then hits check_result_retractions' primary key,
-// which its caller reads as a 500.
-//
-// The window test's result-retracted step (xidWindowResultRetracted) cannot tell the two apart:
-// the append's batch takes the same lock as its first statement, so the window holds the same
-// three statements either way. Holding the lock until both retractions wait on it does.
 func TestTwoRetractionsOfOneResultSentAtOnceAnswerOneRetractionAndOneConflict(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})

@@ -1,8 +1,3 @@
-// packages/envoy/cmd/cipher/config_test.go
-//
-// ~/.config/agent-secrets/config: the settings a process started with no environment of its own
-// (a systemd unit, a cron job) reads in place of the variables it was not given, as the AWS CLI
-// reads ~/.aws/config. A variable that is set wins over the file, and an empty one counts as unset.
 package main
 
 import (

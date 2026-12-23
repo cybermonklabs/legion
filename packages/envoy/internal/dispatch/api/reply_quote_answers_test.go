@@ -14,18 +14,6 @@ import (
 
 const deliveryFrameKind = "message.created, the delivery frame"
 
-// R8 over the answers that can hold a reply_block, each read through its route. The fixture's
-// replies quote a word of a comment, a document's comment, an ask's part, an issue message, a
-// direct message and a broadcast's copy (quotedPosts), and each row finds the quote and the
-// occurrence of the replies it carries. Then the comment, the document's comment and the message
-// are deleted, and each row, read again, gives neither member and the deleted_at of a reply to
-// them, and both of a reply to the ask and to the direct posts, which no route deletes.
-//
-// The event part holds the event kinds a quoting reply's write appends and the delivery frame's
-// message.created the same way. Each event of a reply written before the delete carries both
-// members and still carries them in the feed after it; each written after the delete carries
-// neither; and a reply's own comment.deleted or message.deleted carries neither whenever it is
-// written.
 func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 	t.Parallel()
 	f := newQuotedPosts(t)

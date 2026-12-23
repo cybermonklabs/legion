@@ -11,24 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// ClearGeneration empties the facts one generation of issue owns (record.Store.ClearGeneration):
-// a merged or closed pull request, the last generation's reading of a still-open one, its design
-// gates, and each role's handoff, review rounds, verdict and summary. If the clear deletes gate
-// rows of issue, the empty set of design-gate documents is queued for it, due at now
-// (publishEmptied). issue is the record as tx holds it.
-//
-// It and ClearTreeGeneration are the only callers that clear a generation: one issue's, for an
-// adopted member and a re-entered child, or a whole tree's, for a re-admitted root. The record
-// owns the statements, and each takes the one forget as an input it requires (forgetSuperseded),
-// which it runs over every decision kept on a cleared issue and every changes request the outbox
-// holds on one while the issue's gates still stand, so each one that is no longer the person's
-// word is deleted before the clear deletes the gate that records what took its place. Asked after
-// the clear, a gate that is gone or new would make the decision read as the person's word again: a
-// person who requested changes and then approved the latest version as their hand-over would send
-// the new architect, or the controller, to revise the spec they approved. That holds as much for a
-// request still queued, for the tree's architect while its pod is released or relaunching or for
-// the controller while no session holds its claim, as for a kept one: its delivery asks the gates
-// as they stand when it runs (the daemon's readNoticeTree and controllerNotice).
 func (e *Engine) ClearGeneration(ctx context.Context, tx pgx.Tx, issue record.Issue, now time.Time) error {
 	emptied, err := e.store.ClearGeneration(ctx, tx, issue, e.forgetSuperseded)
 	if err != nil {
@@ -43,11 +25,6 @@ func (e *Engine) ClearGeneration(ctx context.Context, tx pgx.Tx, issue record.Is
 	return nil
 }
 
-// ClearTreeGeneration empties them for every issue of tree, and forgets first as ClearGeneration
-// says. A root set back to todo starts a new generation of the whole tree, and its children
-// carried the old one's pull request, gate and handoffs into it — a child re-entered at the new
-// generation read a handoff of the last. generation is the generation the root, tree, leaves
-// (record.Store.ClearTreeGeneration).
 func (e *Engine) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, generation uint64, now time.Time) error {
 	emptied, err := e.store.ClearTreeGeneration(ctx, tx, tree, generation, e.forgetSuperseded)
 	if err != nil {

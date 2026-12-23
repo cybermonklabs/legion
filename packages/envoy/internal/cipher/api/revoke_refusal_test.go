@@ -1,6 +1,3 @@
-// revoke_refusal_test.go reads writeRevokeRefusal directly: a revoke that keeps losing its grant
-// to adoptions cannot be driven through the route without the requests package's own test hook,
-// so the row holds the answer each of RevokeByApprover's refusals gets.
 package api
 
 import (

@@ -1,6 +1,3 @@
-// issuers_test.go drives the token exchange over several named cluster issuers: each pod token is
-// checked against the keys of the issuer its iss names, taken only from an issuer its entry names,
-// and answered temporarily_unavailable while that issuer cannot be read.
 package oauth_test
 
 import (

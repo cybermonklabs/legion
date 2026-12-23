@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// seedThreadComment inserts a comment author wrote on issueKey's issue and returns its id. The
-// comment is anchored on the document anchoredOn names when that is not empty, and replies to
-// replyTo when replyTo is set.
 func seedThreadComment(t *testing.T, database *store.Store, issueKey, anchoredOn string, author model.Actor, replyTo *string) string {
 	t.Helper()
 	authorJSON, err := json.Marshal(author)
@@ -41,15 +38,11 @@ func seedThreadComment(t *testing.T, database *store.Store, issueKey, anchoredOn
 	return id
 }
 
-// appendCommentEvent appends a comment event on T-1 with the payload the API writes for it.
 func appendCommentEvent(t *testing.T, database *store.Store, broker *events.Broker, eventType string, actor model.Actor, comment model.Comment, mentioned ...string) model.Event {
 	t.Helper()
 	return appendIssueCommentEvent(t, database, broker, "T-1", eventType, actor, comment, mentioned...)
 }
 
-// appendIssueCommentEvent appends a comment event on issueKey's issue with the payload the API
-// writes for it: the comment's mentions resolved to each session of mentioned, whose attempt
-// rows the outbox's session routes read (destinations.leftToMention).
 func appendIssueCommentEvent(t *testing.T, database *store.Store, broker *events.Broker, issueKey, eventType string, actor model.Actor, comment model.Comment, mentioned ...string) model.Event {
 	t.Helper()
 	comment.IssueKey = new(issueKey)
@@ -65,7 +58,6 @@ func appendIssueCommentEvent(t *testing.T, database *store.Store, broker *events
 	})
 }
 
-// makePrimary makes the document the issue's primary document, as its spec is.
 func makePrimary(t *testing.T, database *store.Store, artifactID string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `update artifacts set is_primary = true where id = $1`, artifactID); err != nil {
@@ -73,7 +65,6 @@ func makePrimary(t *testing.T, database *store.Store, artifactID string) {
 	}
 }
 
-// seedSecondIssue inserts a second issue, with no route, in the project seedIssue made.
 func seedSecondIssue(t *testing.T, database *store.Store, key string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -84,16 +75,11 @@ func seedSecondIssue(t *testing.T, database *store.Store, key string) {
 	}
 }
 
-// recipientCheck is one event of a case and the sessions whose own topics it must reach, in order.
 type recipientCheck struct {
 	event model.Event
 	want  []string
 }
 
-// TestAPersonsCommentReachesTheClaimantAndTheThreadsSessions appends comment events as the API
-// writes them, runs one batch of the outbox over them, and reads which sessions' own topics each
-// event reached. The claim and the route come from the issue's row, as the outbox reads them. The
-// claimant's copy is #2225's (addClaimantRoute); the thread's sessions are #2366's.
 func TestAPersonsCommentReachesTheClaimantAndTheThreadsSessions(t *testing.T) {
 	t.Parallel()
 	sami := model.Actor{Kind: "user", ID: "sami"}
@@ -108,11 +94,6 @@ func TestAPersonsCommentReachesTheClaimantAndTheThreadsSessions(t *testing.T) {
 		arrange func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck
 	}{
 		{
-			// The reported case: a person comments on a passage of the issue's spec, which another session
-			// wrote; the claimant replies and resolves; the person replies, which reopens the thread.
-			// The spec's writer hears none of it: on an issue a session claims, the credits of a
-			// document are no second reason to deliver what that claimant already hears on its own
-			// topic (addAuthorRoutes), and the writer wrote no comment in this thread.
 			name: "a person's reply on a claimed unrouted issue reaches the claimant alone, not the document's writer",
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck {
 				claimIssue(t, database, "T-1", claimant)
@@ -164,8 +145,6 @@ func TestAPersonsCommentReachesTheClaimantAndTheThreadsSessions(t *testing.T) {
 			},
 		},
 		{
-			// An issue no session claims keeps the credits of the thread's document: the holder of
-			// its route is no claimant, and nothing else tells the document's writer of the reply.
 			name:  "a reply on a routed unclaimed issue reaches the route's holder, the thread's sessions and the document's writer",
 			route: new("session:session-holder"),
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck {
@@ -205,10 +184,6 @@ func TestAPersonsCommentReachesTheClaimantAndTheThreadsSessions(t *testing.T) {
 			},
 		},
 		{
-			// A person's claim leaves routing.claimant empty (readBatch), so the rule that leaves a
-			// document's credits out on an issue a session claims is inert here: the writer of the
-			// document this thread hangs on still gets the person's reply. A rule keyed on the
-			// issue having a claim at all, rather than on the claimant being a session, would drop it.
 			name: "a person's claim leaves the credits of the thread's document in",
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck {
 				claimIssue(t, database, "T-1", model.Actor{Kind: "user", ID: "bob"})
@@ -220,8 +195,6 @@ func TestAPersonsCommentReachesTheClaimantAndTheThreadsSessions(t *testing.T) {
 			},
 		},
 		{
-			// The reply reaches the thread's sessions and the claimant; the writer of the document
-			// the thread hangs on is a credit of it alone, which a session's claim leaves out.
 			name: "the reopening a reply makes reaches the claimant and the thread's root author, and the reply the thread's sessions",
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck {
 				claimIssue(t, database, "T-1", claimant)
@@ -248,17 +221,6 @@ func TestAPersonsCommentReachesTheClaimantAndTheThreadsSessions(t *testing.T) {
 	}
 }
 
-// checkSessionRecipients runs one batch of the outbox and fails unless each check's event was
-// published to the own topics of its sessions, in that order, and of no other session. The batch
-// sends each destination's chain beside the others (planChains), so an event's destinations reach
-// the publisher in no order of the event's: the order is the one the batch records them in
-// (published_destinations), and the publisher must have been sent exactly those.
-//
-// The batch runs with an event broker, as every outbox does: the mention rule appends a
-// comment.delivery receipt through it where it settles an abandoned attempt before it publishes
-// that session's copy (mentionComment.settleAbandoned,
-// TestTheCreditsFilterKeepsACreditExactlyWhereAMentionDecidesItsCopy), and a batch without one
-// fails that event rather than publishing it.
 func checkSessionRecipients(t *testing.T, database *store.Store, checks []recipientCheck) {
 	t.Helper()
 	publisher := &recordingPublisher{}
@@ -289,8 +251,6 @@ func checkSessionRecipients(t *testing.T, database *store.Store, checks []recipi
 	}
 }
 
-// seedSpec inserts issueKey's primary document, which creator made, with one version per entry of
-// versions crediting that entry's authors, and returns its id.
 func seedSpec(t *testing.T, database *store.Store, issueKey string, creator model.Actor, versions ...[]model.Actor) string {
 	t.Helper()
 	spec := seedDocument(t, database, new(issueKey), "spec", creator, versions...)
@@ -298,11 +258,6 @@ func seedSpec(t *testing.T, database *store.Store, issueKey string, creator mode
 	return spec
 }
 
-// TestAPersonsCommentOnAnIssueNobodyRoutesOrClaimsReachesItsSpecsSessions covers #2366: a
-// person's comment on an issue with no route and no session claim reaches the sessions the issue's
-// primary document credits, where a session claimant would get #2225's copy. The spec of each case
-// credits session-spec (its creator) and session-editor, and also a person and a session credit
-// with no id, which have no topic.
 func TestAPersonsCommentOnAnIssueNobodyRoutesOrClaimsReachesItsSpecsSessions(t *testing.T) {
 	t.Parallel()
 	sami := model.Actor{Kind: "user", ID: "sami"}
@@ -318,8 +273,6 @@ func TestAPersonsCommentOnAnIssueNobodyRoutesOrClaimsReachesItsSpecsSessions(t *
 		arrange func(t *testing.T, database *store.Store, broker *events.Broker, spec string) []recipientCheck
 	}{
 		{
-			// A spec written without a claim: the session that wrote every version of the spec held
-			// no claim.
 			name: "a person's conversation comment, its edit and its delete reach the spec's sessions, and a reopening does not",
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker, spec string) []recipientCheck {
 				root := seedThreadComment(t, database, "T-1", "", alice, nil)
@@ -431,7 +384,6 @@ func TestAPersonsCommentOnAnIssueNobodyRoutesOrClaimsReachesItsSpecsSessions(t *
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// Each row has its own database and broker, and reads the test's actors only.
 			t.Parallel()
 			database := storetest.Open(t)
 			broker := events.NewBroker()
@@ -443,15 +395,6 @@ func TestAPersonsCommentOnAnIssueNobodyRoutesOrClaimsReachesItsSpecsSessions(t *
 	}
 }
 
-// breakDocumentCredits makes every version of the document artifactID names list its authors as a
-// JSON string, which recipients.DocumentCreditsSQL's jsonb_array_elements refuses: every
-// recipient query that reads the document's credits then fails, as a query failing in the store
-// does. The shape guard of artifact_versions.authors refuses that value, so it is dropped first,
-// in this test's own database alone. An append through the broker reads the credits too, in the
-// statement that records its event's static recipients, so a test breaks them after the appends
-// whose recipients read them. A marked event's recipients are its rows, which no broken credit list
-// reaches, so a test that holds the lookup path's refusal unmarks its events first (unmark): they
-// are an older build's, whose recipient reads the batch runs.
 func breakDocumentCredits(t *testing.T, database *store.Store, artifactID string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(),
@@ -464,7 +407,6 @@ func breakDocumentCredits(t *testing.T, database *store.Store, artifactID string
 	}
 }
 
-// eventRow is what a batch left on an event's row.
 type eventRow struct {
 	destinations []string
 	attempts     int
@@ -483,7 +425,6 @@ func readEventRow(t *testing.T, database *store.Store, eventID int64) eventRow {
 	return row
 }
 
-// appendIssueMessage appends a person's message on T-1, an event that takes no comment recipient.
 func appendIssueMessage(t *testing.T, database *store.Store, broker *events.Broker) model.Event {
 	t.Helper()
 	return appendEvent(t, database, broker, model.Event{
@@ -492,10 +433,6 @@ func appendIssueMessage(t *testing.T, database *store.Store, broker *events.Brok
 	})
 }
 
-// A recipient query that fails fails the comment event that needed it at the step that needed it,
-// as the lookup did when it ran per event: the event's owner topic, its route and its claimant are
-// published and recorded first, so the issue's subject still gets the event in id order and the
-// retry sends only the rest. The batch's other events publish as they would have.
 func TestAFailedRecipientQueryBacksOffOnlyTheEventsThatNeededItAfterTheirOwnerTopic(t *testing.T) {
 	t.Parallel()
 	sami := model.Actor{Kind: "user", ID: "sami"}
@@ -506,10 +443,8 @@ func TestAFailedRecipientQueryBacksOffOnlyTheEventsThatNeededItAfterTheirOwnerTo
 	projectCommentTopic := contracts.DispatchIssueSubject("TT", "T-1", "comment.created")
 	projectMessageTopic := contracts.DispatchIssueSubject("TT", "T-1", "message.created")
 	for _, tc := range []struct {
-		name  string
-		route *string
-		// arrange appends the comment event whose recipient query fails, and answers it with the
-		// document whose credits the test breaks once its last event is appended.
+		name         string
+		route        *string
 		arrange      func(t *testing.T, database *store.Store, broker *events.Broker) (model.Event, string)
 		wantComment  []string
 		wantMessages []string
@@ -538,10 +473,6 @@ func TestAFailedRecipientQueryBacksOffOnlyTheEventsThatNeededItAfterTheirOwnerTo
 			wantMessages: []string{messageTopic, projectMessageTopic, roleTopic, contracts.LegacyAgentSubject("session-claimant")},
 		},
 		{
-			// The spec's writers are read apart from the thread's sessions, and who left the
-			// thread is read with no document credit (loadThreadLeaves), so a thread whose
-			// document's credits no read can take still lets the spec's writer get the reply
-			// before the thread's read ends the list.
 			name: "a reply's thread sessions, on an issue nobody routes or claims, after its spec's writers",
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) (model.Event, string) {
 				seedSpec(t, database, "T-1", model.Actor{Kind: "session", ID: "session-primary"}, []model.Actor{{Kind: "session", ID: "session-primary"}})
@@ -586,9 +517,6 @@ func TestAFailedRecipientQueryBacksOffOnlyTheEventsThatNeededItAfterTheirOwnerTo
 	}
 }
 
-// A reply whose reply_to is not a uuid replies under no comment, so its thread reaches no session:
-// the reply is published to its owner topic, its route and its claimant, with no attempt counted,
-// and holds nothing back.
 func TestAReplyToAnIDThatIsNoUUIDReachesNoThreadSessionAndPublishes(t *testing.T) {
 	t.Parallel()
 	sami := model.Actor{Kind: "user", ID: "sami"}
@@ -616,8 +544,6 @@ func TestAReplyToAnIDThatIsNoUUIDReachesNoThreadSessionAndPublishes(t *testing.T
 	}
 }
 
-// repairDocumentCredits gives every version of the document artifactID names an empty credit list,
-// which every recipient query reads again: the document then credits its creator alone.
 func repairDocumentCredits(t *testing.T, database *store.Store, artifactID string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(),
@@ -626,7 +552,6 @@ func repairDocumentCredits(t *testing.T, database *store.Store, artifactID strin
 	}
 }
 
-// makeDue makes each event's back-off fall due now, as the passing of time would.
 func makeDue(t *testing.T, database *store.Store, events ...model.Event) {
 	t.Helper()
 	ids := make([]int64, 0, len(events))
@@ -639,17 +564,6 @@ func makeDue(t *testing.T, database *store.Store, events ...model.Event) {
 	}
 }
 
-// An event whose recipient read failed lists its owner topic, route and claimant and nothing
-// after, so the sessions it is still bound for are unknown. A later event of its owner that is
-// bound for such a session - the thread root's author, told of the thread's resolution - is held
-// back from it until the failed event is tried again, and reaches it after the failed event does;
-// the destinations the failed event did list, the claimant here, chain as usual. The cases are
-// the three recipient reads: a reply's thread sessions, the sessions of the primary document of an
-// issue nobody routes or claims, and the sessions of the document a comment is anchored on. That
-// last read still runs, and a failure of it still backs its event off, where the credits it
-// answers reach nobody: on an issue a session claims they are no second reason to deliver
-// (addAuthorRoutes, creditOnly), and the hold is the same - a read that failed names no session,
-// so the later event waits for the retry whatever the repaired read would have said.
 func TestALaterEventReachesNoSessionTheFailedRecipientReadOfAnEarlierOneMissedBeforeIt(t *testing.T) {
 	t.Parallel()
 	sami := model.Actor{Kind: "user", ID: "sami"}
@@ -657,16 +571,9 @@ func TestALaterEventReachesNoSessionTheFailedRecipientReadOfAnEarlierOneMissedBe
 	claimant := model.Actor{Kind: "session", ID: "session-claimant"}
 	writer := model.Actor{Kind: "session", ID: "session-writer"}
 	for _, tc := range []struct {
-		name string
-		// arrange returns the event whose recipient read fails, the later event that reaches
-		// rooter, and the document whose credits break and are then repaired.
-		arrange func(t *testing.T, database *store.Store, broker *events.Broker) (failed, later model.Event, document string)
-		// wantFirst is the later event's sessions in the first batch: those the failed event
-		// listed.
-		wantFirst []string
-		// creditOnly is that the failed event's read names rooter as a credit of its document
-		// alone, no comment of the thread being rooter's: the issue's session claim leaves such a
-		// credit out, so the repaired read sends rooter the later event alone.
+		name       string
+		arrange    func(t *testing.T, database *store.Store, broker *events.Broker) (failed, later model.Event, document string)
+		wantFirst  []string
 		creditOnly bool
 	}{
 		{
@@ -770,13 +677,6 @@ func TestALaterEventReachesNoSessionTheFailedRecipientReadOfAnEarlierOneMissedBe
 	}
 }
 
-// A document whose credit list no read can take backs off the comment anchored on it, and holds
-// back nothing but the later session copies of that comment's issue: the batch is recorded, the
-// issue's later event reaches the claimant its failed event listed and waits for the failed
-// event's retry for the thread root's author, and another issue's events in the same batch
-// publish - among them a comment anchored on a healthy document, whose credits the batch reads in
-// the same statement as the broken document's (loadRecipients runs that statement again in halves,
-// here each id alone, once Postgres refuses it).
 func TestABrokenCreditListBacksOffItsEventAndHoldsOnlyItsOwnersLaterSessionCopies(t *testing.T) {
 	t.Parallel()
 	sami := model.Actor{Kind: "user", ID: "sami"}
@@ -847,12 +747,6 @@ func TestABrokenCreditListBacksOffItsEventAndHoldsOnlyItsOwnersLaterSessionCopie
 	}
 }
 
-// An event that is not due still reads its recipients, since they are what it holds its owner's
-// later events back from (resolveDestinations). One backed off on a thread whose document's credit
-// list no read can take puts that row in every batch's statement beside another issue's reply, and
-// the batch runs the refused statement again in halves (loadRecipients): the other issue's reply
-// publishes, and so does the broken reply's issue's message, bound for the claimant the broken
-// reply names.
 func TestABrokenRowOfAnEventThatIsNotDueFailsNoOtherOwnersRecipientRead(t *testing.T) {
 	t.Parallel()
 	sami := model.Actor{Kind: "user", ID: "sami"}
@@ -905,8 +799,6 @@ func TestABrokenRowOfAnEventThatIsNotDueFailsNoOtherOwnersRecipientRead(t *testi
 	}
 }
 
-// waitOut makes event an earlier attempt's: not due for the next hour, one attempt counted, and
-// reached already on each of reached.
 func waitOut(t *testing.T, database *store.Store, event model.Event, reached ...string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -917,13 +809,6 @@ func waitOut(t *testing.T, database *store.Store, event model.Event, reached ...
 	}
 }
 
-// A due event behind an earlier event of its issue that is waiting out a back-off is held back
-// only on the keys the earlier event could still owe. A session the earlier event already reached
-// is no such key, even when the earlier event's recipient read fails now; a session its failed
-// read may still name is, until the earlier event's retry; and an earlier event whose reads answer
-// holds back only the key it stalled on - a session whose send failed, or its role route - so the
-// later event reaches every other session at once. Each later event replies in a thread of its
-// own, so no due event asks the earlier event's recipient read.
 func TestAnEventBehindAnotherThatIsNotDueIsHeldOnlyOnTheKeysTheOtherCouldStillOwe(t *testing.T) {
 	t.Parallel()
 	sami := model.Actor{Kind: "user", ID: "sami"}
@@ -931,8 +816,6 @@ func TestAnEventBehindAnotherThatIsNotDueIsHeldOnlyOnTheKeysTheOtherCouldStillOw
 	unreached := model.Actor{Kind: "session", ID: "session-unreached"}
 	stalled := model.Actor{Kind: "session", ID: "session-stalled"}
 	topic := "notifications.dispatch.issue.T-1.comment.created"
-	// reply appends sami's reply in a new thread on the document on names, or on none, whose root
-	// author writes and each of members then replies in, and returns its event.
 	reply := func(t *testing.T, database *store.Store, broker *events.Broker, on string, author model.Actor, members ...model.Actor) model.Event {
 		t.Helper()
 		root := seedThreadComment(t, database, "T-1", on, author, nil)
@@ -945,18 +828,12 @@ func TestAnEventBehindAnotherThatIsNotDueIsHeldOnlyOnTheKeysTheOtherCouldStillOw
 		return replied
 	}
 	for _, tc := range []struct {
-		name  string
-		route *string
-		// arrange appends the earlier event, backed off, and the later one.
+		name    string
+		route   *string
 		arrange func(t *testing.T, database *store.Store, broker *events.Broker) (earlier, later model.Event)
-		// want is every subject the later event reaches in the batch, in order; the rest of its
-		// destinations wait for the earlier event's retry.
-		want []string
+		want    []string
 	}{
 		{
-			// The earlier event reached the session in an attempt before its document's credit
-			// list broke; the later one is bound for it and for a session the earlier one never
-			// reached.
 			name: "the earlier event's recipient read fails",
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) (model.Event, model.Event) {
 				spec := seedDocument(t, database, new("T-1"), "spec", reached, []model.Actor{reached})
@@ -1007,8 +884,6 @@ func TestAnEventBehindAnotherThatIsNotDueIsHeldOnlyOnTheKeysTheOtherCouldStillOw
 					sent = append(sent, item.Topic)
 				}
 			}
-			// The legacy subject and the session sends are chain heads. The project subject
-			// follows the legacy subject's answer, although the outbox records both first.
 			wantSent := append(slices.Delete(slices.Clone(tc.want), 1, 2), tc.want[1])
 			if !slices.Equal(sent, wantSent) {
 				t.Fatalf("the later event was sent to %v, want %v", sent, wantSent)
@@ -1028,12 +903,6 @@ func TestAnEventBehindAnotherThatIsNotDueIsHeldOnlyOnTheKeysTheOtherCouldStillOw
 	}
 }
 
-// An event whose role route reached the role's holder of an attempt before is held back no more
-// on that route: the role topic it recorded names the route reached for good, whoever holds the
-// role now. When its recipient read fails now, the role's current holder is a session its failed
-// read may still name - here the thread's document credits it - so a later event of its issue is
-// held back from the current holder until the earlier event's retry, its role forward included,
-// even though the earlier event's role route is resolved to that same holder in the batch.
 func TestAnEarlierEventsReachedRoleRouteDoesNotNameTheRolesCurrentHolder(t *testing.T) {
 	t.Parallel()
 	sami := model.Actor{Kind: "user", ID: "sami"}
@@ -1045,8 +914,6 @@ func TestAnEarlierEventsReachedRoleRouteDoesNotNameTheRolesCurrentHolder(t *test
 	root := seedThreadComment(t, database, "T-1", spec, sami, nil)
 	reply := seedThreadComment(t, database, "T-1", "", sami, &root)
 	earlier := appendCommentEvent(t, database, broker, "comment.created", sami, model.Comment{ID: reply, ReplyTo: &root})
-	// The earlier event's role route reached the role's holder then, another session than
-	// roleHolder, which holds the role now (withHeldRoles).
 	waitOut(t, database, earlier, "notifications.dispatch.issue.T-1.comment.created", "notifications.dispatch.issue.TT.T-1.comment.created", roleTopic)
 	later := appendIssueMessage(t, database, broker)
 	unmark(t, database, earlier.ID)
@@ -1082,10 +949,6 @@ func TestAnEarlierEventsReachedRoleRouteDoesNotNameTheRolesCurrentHolder(t *test
 	}
 }
 
-// A process that stops mid-batch releases the batch's events (settle), and an event whose recipient
-// query failed is no exception: it is neither backed off nor left claimed, whether the stop is what
-// failed the query or the query failed in the store and the stop came while the batch's answers
-// were still due.
 func TestAStoppingBatchReleasesTheEventsWhoseRecipientQueryFailed(t *testing.T) {
 	t.Parallel()
 	sami := model.Actor{Kind: "user", ID: "sami"}
@@ -1129,9 +992,6 @@ func TestAStoppingBatchReleasesTheEventsWhoseRecipientQueryFailed(t *testing.T) 
 		assertReleased(t, database, replied, commented, message)
 	})
 
-	// Every destination the event lists before its recipient read is reached already, so the
-	// batch has no send of it to lose: the read the stop cancelled is what releases it
-	// (batchEvent.resolveLost), rather than backing it off.
 	t.Run("the stop cancels the recipient query of an event with nothing else to send", func(t *testing.T) {
 		database := storetest.Open(t)
 		broker := events.NewBroker()
@@ -1174,8 +1034,6 @@ func TestAStoppingBatchReleasesTheEventsWhoseRecipientQueryFailed(t *testing.T) 
 
 		publisher := &heldPublisher{}
 		stop := run(t, database, publisher, broker)
-		// The batch's sends to the issue topic go one at a time (planChains), so the comment's,
-		// which is held unanswered, is the one sent.
 		publisher.waitFor(t, "the comment sent", func() bool {
 			return slices.Contains(publisher.sent(), "notifications.dispatch.issue.T-1.comment.created")
 		})

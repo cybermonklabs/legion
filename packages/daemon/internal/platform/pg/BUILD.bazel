@@ -101,10 +101,7 @@ go_test_part(
         "-test.run",
         anchored(_SOURCE_WALK),
     ],
-    data = [
-        "//packages/daemon:tree",
-        "//packages/envoy/internal/dispatch/store:go_files",
-    ],
+    data = ["//packages/envoy/internal/dispatch/store:go_files"],
     tags = [],
     tools = ["source_tree_git"],
 )

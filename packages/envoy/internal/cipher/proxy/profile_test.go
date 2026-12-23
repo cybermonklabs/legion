@@ -1,18 +1,3 @@
-// packages/envoy/internal/cipher/proxy/profile_test.go
-// The proxy in front of the broker's own release of a GitHub profile: a real requests.Machine on
-// a database of its own, whose github-app minter mints against proxyrulestest's GitHub stand-in, read
-// by the rig's proxy where every other row of this package reads fakeGrants. The stand-in answers
-// twice: on a plain service of its own, which the minter reaches, and as the service behind the
-// bound host, which the command's calls reach through the proxy. Both are one GitHubStand, so a
-// token the minter was answered is a token the repository route knows, with what it reaches: the
-// stand-in's 200, its 404 and its 401 are what say which token the proxy swapped in and how far
-// that token reaches.
-//
-// The proxy reads its rules from that broker (requests.Machine.AirlockRules): the profiles file's
-// github kind on the rig's bound host, which the profile's source is behind by its proxy tag, and
-// the profile's own allow, which narrows it. So what these rows read is the profile a person
-// wrote, carried through every layer a release crosses: the policy, the target in the signed
-// request, the minter, the split into slots and the swap.
 package proxy
 
 import (

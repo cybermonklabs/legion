@@ -8,17 +8,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 )
 
-// embeddingsPendingSinceVersion adds embeddings.pending_since and dead_model, and teaches
-// embeddings_enqueue to set them on a text change (INFRA-393).
 const embeddingsPendingSinceVersion = 118
 
-// TestMigrationAddsPendingSince runs the shipped files: a row pending at the migration takes its
-// own created_at as pending_since and an embedded row the migration's time; a row dead at the
-// migration records embed.BedrockModel, the identity every release before it embedded with, as
-// its dead_model, and the pending and embedded rows record none; an insert naming neither new
-// column, as the release before this one makes, gets pending_since from the default;
-// embeddings_enqueue on a text change starts the row's wait again and clears dead_model, and on an
-// unchanged text leaves both.
 func TestMigrationAddsPendingSince(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -90,7 +81,6 @@ func TestMigrationAddsPendingSince(t *testing.T) {
 	}
 }
 
-// readPendingSince reads one embeddings row's pending_since and dead_model.
 func readPendingSince(t *testing.T, store *Store, kind, id string) (time.Time, *string) {
 	t.Helper()
 	var pendingSince time.Time

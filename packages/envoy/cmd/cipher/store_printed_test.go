@@ -1,12 +1,3 @@
-// packages/envoy/cmd/cipher/store_printed_test.go
-//
-// What the secret forms print of the store's own answer and of the broker's settings. A store's
-// refusal carries a message the store writes what it likes in, an echo of what the call sent among
-// it: AWS's ValidationException quotes the field it refused, and Secret Manager's status message
-// is the server's text. The broker's settings are text whoever answered AGENT_SECRETS_URL wrote,
-// and beside an address that carries a credential that text can repeat it. So a refusal names the
-// call and the code the store answered, and a settings field prints as the broker's address lets
-// its answer print (cipheraddr.Address.Words).
 package main
 
 import (

@@ -18,23 +18,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The sessions of the answers fixture. answersReader is the session whose read the tests hold:
-// Dispatch delivered to it items of each kind and of each relation the list holds. answersAsker
-// wrote asks that the reader does not own, and its own list holds their answers and declines.
 const (
 	answersReader = "session-reader"
 	answersAsker  = "session-asker"
 )
 
-// noiseSession is the nth of the 20 sessions that hold the deliveries of the other sessions'
-// topics.
 func noiseSession(n int) string { return fmt.Sprintf("session-noise-%02d", n) }
 
-// personWordTypes are the event types that carry a person's words to a session: the types the
-// read's events arm reads, which the predicate of its index holds.
 var personWordTypes = []string{"ask.answered", "comment.created", "message.created", "message.answered", "ask.resolved"}
 
-// The people and the agents that write the fixture's items.
 var (
 	alice  = model.Actor{Kind: "user", ID: "alice"}
 	bob    = model.Actor{Kind: "user", ID: "bob"}
@@ -42,44 +34,26 @@ var (
 	asker  = model.Actor{Kind: "session", ID: answersAsker}
 )
 
-// roleTopic is the topic of the role that the issues routed to a role publish to. It names no
-// session, so a delivery to it is in no session's list.
 const roleTopic = contracts.RoleTopicPrefix + "reviewer"
 
-// agentTopic is a session's own topic, whose deliveries the read lists for the session.
 func agentTopic(session string) string { return contracts.LegacyAgentSubject(session) }
 
-// answersFixture is the database the answers read is held to: what people and agents wrote, and
-// what Dispatch delivered of it, each row timed back from now, the database's clock when the
-// fixture began. Each item and each event is an insert of its own, as the route that writes it
-// makes it, and the inserts go to the server in one batch (send).
 type answersFixture struct {
-	// t is what the fixture's writes fail through (failer).
 	t        failer
 	database *store.Store
 	batch    *pgx.Batch
-	// rowless makes event write each event as a build before event_recipients wrote it, with
-	// no row of that table: the shapes a test holds the catch-up pass to (writeBaseShapes), or
-	// whose rows a test writes itself (recipient).
+	// Backfill tests need events with no recipient rows, or write those rows themselves.
 	rowless bool
 	answersValues
 }
 
-// answersValues is what the fixture wrote that its tests read, and that the edit steps change as
-// they write: the database's now when the fixture began, each owner's last sequence, each event,
-// and the items the edit steps change.
 type answersValues struct {
-	now time.Time
-	// seqs is the last sequence each owner's events took, by the owner's key.
-	seqs map[string]int
-	// events is each event the fixture wrote, with the topics its published_destinations hold.
+	now    time.Time
+	seqs   map[string]int
 	events []fixtureEvent
-	// items are the items the edit steps change.
-	items answersItems
+	items  answersItems
 }
 
-// fixtureEvent is what the fixture wrote of one event: its type, who wrote it, its time and the
-// topics the outbox recorded that it published it to.
 type fixtureEvent struct {
 	eventType string
 	actor     model.Actor
@@ -87,9 +61,6 @@ type fixtureEvent struct {
 	topics    []string
 }
 
-// eventOwner is the issue or the document an event belongs to, or neither (a direct message),
-// with the stem of the topic that the outbox publishes the owner's events under
-// (outbox.envelope).
 type eventOwner struct {
 	issueKey, artifactID *string
 	key, topicStem       string
@@ -99,7 +70,6 @@ func issueOwner(key string) eventOwner {
 	return eventOwner{issueKey: &key, key: key, topicStem: contracts.DispatchIssueTopicPrefix + key + "."}
 }
 
-// fixtureDocument is a document of project AN, which owns the comments and asks written on it.
 type fixtureDocument struct {
 	id, slug, name string
 }
@@ -108,38 +78,16 @@ func (d fixtureDocument) owner() eventOwner {
 	return eventOwner{artifactID: &d.id, key: d.id, topicStem: "notifications.dispatch.document.AN." + d.slug + "."}
 }
 
-// answersTemplate is the template the tests of the answers fixture clone (newAnswersFixture). Its
-// Fill (writeAnswersFixture) writes the fixture once per test binary, and TestMain names it
-// (storetest.MainEager), so the binary writes it before the tests, and each test clones it instead
-// of writing about 13,000 statements and vacuuming them itself.
 var answersTemplate = storetest.Filled{Key: "the answers fixture", Fill: writeAnswersFixture}
 
-// answersWritten is what answersTemplate's Fill wrote. The Fill sets it, once: storetest runs a
-// Filled's Fill once per test binary, before m.Run under MainEager, and otherwise inside the
-// sync.Once that each OpenFilled of the template waits on, so each test reads it after the Fill
-// set it. No test changes it: each takes a copy of its own (newAnswersFixture).
 var answersWritten answersValues
 
-// newAnswersFixture answers the answers fixture on a clone of answersTemplate, with a copy of what
-// the template's Fill wrote (answersWritten) that is t's alone: the edit steps change the copy as
-// they write the clone, and a test that runs beside t sees neither.
-//
-// A test copies what the Fill wrote rather than building it again without writing it: such a build
-// would still encode the arguments of the fixture's 13,000 statements in each test, and would need
-// ids that come out the same in each build, where the fixture's are random (uuid.NewString).
 func newAnswersFixture(t *testing.T) *answersFixture {
 	t.Helper()
-	// OpenFilled first: where TestMain made no template, it runs the Fill, which sets
-	// answersWritten.
 	database := storetest.OpenFilled(t, answersTemplate)
 	return &answersFixture{t: t, database: database, batch: &pgx.Batch{}, answersValues: answersWritten.copy()}
 }
 
-// copy is a copy of v that shares nothing the edit steps change: each item, with the ask whose
-// thread a comment is in pointing at the copy of that ask; the sequences, which each event takes
-// the next of; and the events, which each event appends to. What an item points to (an ask's
-// answer, a comment's anchor) is shared, since the fixture's writes replace those pointers and
-// never write through them.
 func (v answersValues) copy() answersValues {
 	asks := map[*fixtureAsk]*fixtureAsk{}
 	ask := func(original *fixtureAsk) *fixtureAsk {
@@ -180,20 +128,7 @@ func (v answersValues) copy() answersValues {
 	}
 }
 
-// writeAnswersFixture is answersTemplate's Fill: it writes the fixture through database, runs the
-// catch-up pass over what it published, which finds every row already written (event) and sets its
-// cursor past each published event, as a boot of this build leaves it, then vacuums and analyzes
-// it, so the planner costs each read of a clone over the fixture's statistics, which the clone
-// copies with the template's files. It keeps what it wrote in answersWritten.
-//
-// Besides the items each session's list holds (writeItems), it writes four sets of events that
-// the read must not read (writeNoise): events delivered to the reader in the window that are an
-// agent's or of another type (issue.updated); 4,000 person events of the five types in the
-// window, delivered to 20 other sessions and never to the reader; 300 person events of the five
-// types, 4 to 6 days old, delivered to the reader; and earlierNoiseEvents person events of the
-// five types, 8 to 50 days old, delivered to earlierNoiseSessions sessions (writeEarlierNoise).
 func writeAnswersFixture(ctx context.Context, database *store.Store) (err error) {
-	// The fixture's writes fail through fillFailer, whose panic is the Fill's error.
 	defer func() {
 		recovered := recover()
 		if recovered == nil {
@@ -210,9 +145,6 @@ func writeAnswersFixture(ctx context.Context, database *store.Store) (err error)
 		f.t.Fatalf("read the fixture's now: %v", err)
 	}
 	f.exec(`insert into projects (key, name, default_assignee) values ('AN', 'Answers', 'alice')`)
-	// AN-1 is routed to the reader; AN-2 is routed to a role and claimed by the reader. AN-3
-	// holds the other sessions' deliveries in the window, AN-4 the reader's deliveries before the
-	// window, and AN-5 the earlier deliveries of writeEarlierNoise.
 	f.issue("AN-1", 1, "The queue's database", new("session:"+answersReader), nil)
 	f.issue("AN-2", 2, "The queue's pool", new("role:reviewer"), &reader)
 	f.issue("AN-3", 3, "The other sessions' work", new("role:reviewer"), nil)
@@ -237,16 +169,11 @@ func writeAnswersFixture(ctx context.Context, database *store.Store) (err error)
 	return nil
 }
 
-// failer is what the fixture's writes fail through, and stop at: the test's t where a test writes
-// (the edit steps), and fillFailer where the template's Fill writes, which has no test.
 type failer interface {
 	Helper()
 	Fatalf(format string, args ...any)
 }
 
-// fillFailer is the failer of the template's Fill (writeAnswersFixture). Its Fatalf panics with a
-// fillFailure, which the Fill recovers and answers as its error, so the write stops at its first
-// failure as a test's Fatalf stops it.
 type fillFailer struct{}
 
 func (fillFailer) Helper() {}
@@ -255,36 +182,18 @@ func (fillFailer) Fatalf(format string, args ...any) {
 	panic(fillFailure{err: fmt.Errorf(format, args...)})
 }
 
-// fillFailure is the panic of fillFailer's Fatalf.
 type fillFailure struct{ err error }
 
-// answersItems are items the fixture delivered to the reader that the edit steps change. A test
-// takes a copy of each (answersValues.copy).
 type answersItems struct {
-	// answered is the reader's ask that a person answered, and inAnswersThread a person's reply
-	// in its thread.
-	answered        *fixtureAsk
-	inAnswersThread *writtenComment
-	// declined is the asker's ask, which the reader follows, that a person declined.
-	declined *fixtureAsk
-	// open is the reader's open ask, and inOpenThread a person's reply in its thread.
-	open         *fixtureAsk
-	inOpenThread *writtenComment
-	// onIssue is a person's comment on an issue, and mention a person's comment that names the
-	// reader.
-	onIssue, mention *writtenComment
-	// onIssueMessage is a person's message on the issue routed to the reader, and aimed a
-	// person's message on an issue aimed at the reader.
+	answered              *fixtureAsk
+	inAnswersThread       *writtenComment
+	declined              *fixtureAsk
+	open                  *fixtureAsk
+	inOpenThread          *writtenComment
+	onIssue, mention      *writtenComment
 	onIssueMessage, aimed *writtenMessage
 }
 
-// writeItems writes the items Dispatch delivered to the reader in the window: of each kind of
-// item, and of each relation an item has to the session it reached. Each event's
-// published_destinations are the topics the outbox would publish it to (outbox.eventDestinations):
-// the owner's topic, the owner's route (AN-1's is the reader, AN-2's a role), the claimant (AN-2's
-// is the reader), the authors the thread or the document names, then the ask's followers. A
-// session that a mention delivered a comment to is no destination of it, and a message aimed at
-// a session goes to its owner's topic alone, since the listener delivers it (message_deliveries).
 func (f *answersFixture) writeItems() answersItems {
 	minutes := func(n int) time.Time { return f.now.Add(-time.Duration(n) * time.Minute) }
 	toReader, toAsker := agentTopic(answersReader), agentTopic(answersAsker)
@@ -292,50 +201,33 @@ func (f *answersFixture) writeItems() answersItems {
 	notes := f.document(nil, "queue-notes", "Queue notes", answersReader)
 	var items answersItems
 
-	// An answer of an ask the reader wrote (answered_your_ask), and one of an ask the asker wrote
-	// on the issue the reader claims (answered_an_ask).
 	items.answered = f.ask(issueOwner("AN-1"), reader, "Which database backs the queue?", minutes(120))
 	f.answer(items.answered, alice, "Postgres.", minutes(50), toReader)
 	f.answer(f.ask(issueOwner("AN-2"), asker, "How large is the pool?", minutes(118)), alice, "Eight connections.", minutes(48),
 		roleTopic, toReader, toAsker)
-	// A decline of an ask the reader follows (declined_your_ask), and one of an ask on the document
-	// the reader wrote, which the reader does not own (declined_an_ask).
 	items.declined = f.ask(issueOwner("AN-1"), asker, "May the queue drop old jobs?", minutes(116))
 	f.follow(items.declined, answersReader)
 	f.decline(items.declined, alice, "Ask the owner of the jobs.", minutes(46), toReader, toAsker)
 	f.decline(f.ask(notes.owner(), asker, "Should the notes list each queue?", minutes(114)), alice, "", minutes(44), toReader, toAsker)
-	// A person's replies in the threads of two of the reader's asks, answered and open
-	// (replied_on_your_ask).
 	items.inAnswersThread = f.comment(fixtureComment{issue: "AN-1", author: alice, body: "Postgres 18, to be exact.", ask: items.answered, at: minutes(42)})
 	f.commentCreated(items.inAnswersThread, toReader)
 	items.open = f.ask(issueOwner("AN-1"), reader, "Which jobs may wait?", minutes(41))
 	items.inOpenThread = f.comment(fixtureComment{issue: "AN-1", author: alice, body: "Which queue do you mean?", ask: items.open, at: minutes(40)})
 	f.commentCreated(items.inOpenThread, toReader)
 
-	// A person's comment on the issue routed to the reader (commented_on_an_issue).
 	items.onIssue = f.comment(fixtureComment{issue: "AN-1", author: alice, body: "The queue needs an index.", at: minutes(38)})
 	f.commentCreated(items.onIssue, toReader)
-	// A person's reply to a thread the reader began, on the issue it claims
-	// (replied_in_a_comment_thread). The reader's own comment is an agent's and reaches no route.
 	root := f.comment(fixtureComment{issue: "AN-2", author: reader, body: "I sized the pool at 4.", at: minutes(37)})
 	f.commentCreated(root)
 	f.commentCreated(f.comment(fixtureComment{issue: "AN-2", author: alice, body: "Make it 8.", replyTo: root, at: minutes(36)}),
 		roleTopic, toReader)
-	// A person's comment on the reader's document, and one on the issue anchored on the issue's
-	// document (commented_on_a_document).
 	f.commentCreated(f.comment(fixtureComment{document: &notes, author: alice, body: "Add the retry queue.", at: minutes(35)}), toReader)
 	f.commentCreated(f.comment(fixtureComment{issue: "AN-1", author: alice, body: "This paragraph is out of date.", at: minutes(34),
 		anchor: &model.Anchor{ArtifactID: issueDocument.id, MarkID: "mark-1", Version: 1, Quote: "The queue"}}), toReader)
-	// A person's comment that names the reader, on the issue the reader claims (mentioned_you):
-	// the mention delivered it, so its event goes to the role alone.
 	items.mention = f.comment(fixtureComment{issue: "AN-2", author: alice, body: "@session-reader, look at the pool.", at: minutes(32)})
 	f.commentCreated(items.mention, roleTopic)
 	f.commentDelivery(items.mention, answersReader, "sent", minutes(32))
 
-	// A person's messages (sent_you_a_message): one on the issue routed to the reader, one on an
-	// issue aimed at the reader, which the listener sent it, and a direct message, which the
-	// listener stored for the reader while it did not run. A direct message's event has no owner,
-	// and so no topic.
 	items.onIssueMessage = f.message(fixtureMessage{issue: "AN-1", author: alice, body: "Ship it today.", at: minutes(30)})
 	f.messageCreated(items.onIssueMessage, toReader)
 	items.aimed = f.message(fixtureMessage{issue: "AN-2", author: alice, body: "Please resize the pool.", target: new("session:" + answersReader), at: minutes(28)})
@@ -344,18 +236,13 @@ func (f *answersFixture) writeItems() answersItems {
 	direct := f.message(fixtureMessage{author: alice, body: "Are you free?", target: new("session:" + answersReader), at: minutes(26)})
 	f.messageCreated(direct)
 	f.messageDelivery(direct, answersReader, "btw", "queued", minutes(26))
-	// A person's reply to a message the reader wrote (replied_to_your_message).
 	asked := f.message(fixtureMessage{issue: "AN-1", author: reader, body: "Shall I ship it?", at: minutes(25)})
 	f.messageCreated(asked)
 	f.messageCreated(f.message(fixtureMessage{issue: "AN-1", author: alice, body: "Yes.", inReplyTo: asked, at: minutes(24)}), toReader)
 	return items
 }
 
-// writeNoise writes the events the read must not read, with the items they name.
 func (f *answersFixture) writeNoise() {
-	// Events delivered to the reader in the window that the read leaves out: an agent's replies
-	// in the thread of an ask the reader follows, which a follower route delivers whoever wrote
-	// them, and a person's issue.updated events, which carry no words to a session.
 	followed := f.ask(issueOwner("AN-1"), asker, "Should the queue retry?", f.now.Add(-61*time.Hour))
 	f.follow(followed, answersReader)
 	for i := range 40 {
@@ -366,8 +253,6 @@ func (f *answersFixture) writeNoise() {
 			at.Add(time.Minute), agentTopic(answersReader))
 	}
 
-	// 800 person events of each of the five types in the window, on AN-3, each delivered to one
-	// of the 20 other sessions: 4,000 events.
 	for i := range 800 {
 		session := model.Actor{Kind: "session", ID: noiseSession(i % 20)}
 		at := f.now.Add(-time.Duration(i+1) * 5 * time.Minute)
@@ -380,8 +265,6 @@ func (f *answersFixture) writeNoise() {
 		f.messageCreated(f.message(fixtureMessage{issue: "AN-3", author: bob, body: "Thanks.", inReplyTo: moved, at: at}), topics...)
 	}
 
-	// 60 person events of each of the five types delivered to the reader 4 to 6 days ago, on
-	// AN-4: 300 events. A window of 7 days holds them, so the oracle reads them there.
 	topics := []string{agentTopic(answersReader)}
 	moved := f.message(fixtureMessage{issue: "AN-4", author: reader, body: "The old shard moved.", at: f.now.Add(-150 * time.Hour)})
 	for i := range 60 {
@@ -396,24 +279,13 @@ func (f *answersFixture) writeNoise() {
 	f.writeEarlierNoise()
 }
 
-// earlierNoiseEvents is how many events writeEarlierNoise writes, and earlierNoiseSessions how
-// many sessions they reach.
 const (
 	earlierNoiseEvents   = 20_000
 	earlierNoiseSessions = 2_000
 )
 
-// writeEarlierNoise writes earlierNoiseEvents person events of the five types, 8 to 50 days old,
-// on AN-5, each delivered to one of earlierNoiseSessions sessions that hold no other row, with the
-// row of event_recipients that the catch-up pass writes for each. They give the rows the shape of
-// production's, which reach back months and name thousands of sessions. The planner prices a
-// session's rows in the window as the session's share of all rows times the window's share of
-// all rows, the two taken as independent, and a generic plan prices them as the rows over the
-// number of sessions they name. Without these the window holds nearly every row and the rows name
-// 22 sessions, so the planner prices the reader's rows in the window at nearly all of its 300 and
-// more, where the window holds a dozen, and plans the read to scan every event rather than look
-// up the reader's. They are one statement, since as many writes of their own would double the
-// fixture's time, and are no events of f.events: no test counts a delivery older than a week.
+// Older deliveries to many sessions prevent this small fixture from favoring a scan of every event.
+// Tests count no delivery older than a week, so these rows need not be retained in f.events.
 func (f *answersFixture) writeEarlierNoise() {
 	owner := issueOwner("AN-5")
 	f.seqs[owner.key] = earlierNoiseEvents
@@ -437,9 +309,6 @@ func (f *answersFixture) writeEarlierNoise() {
 		model.RecipientKindSession, model.RecipientReasonPublished, earlierNoiseSessions)
 }
 
-// delivered counts the events the fixture delivered to session from since to until that a read of
-// that window must read: a person's, of the five types, whose published_destinations hold the
-// session's topic.
 func (f *answersFixture) delivered(session string, since, until time.Time) int {
 	count := 0
 	for _, event := range f.events {
@@ -451,13 +320,10 @@ func (f *answersFixture) delivered(session string, since, until time.Time) int {
 	return count
 }
 
-// exec queues one statement on the fixture's batch.
 func (f *answersFixture) exec(statement string, arguments ...any) {
 	f.batch.Queue(statement, arguments...)
 }
 
-// send sends the fixture's batch, every statement in the one transaction that a pipeline runs
-// in, and fails the test, or the template's Fill (failer), at the first statement that fails.
 func (f *answersFixture) send() {
 	f.t.Helper()
 	queued := f.batch.QueuedQueries
@@ -474,7 +340,6 @@ func (f *answersFixture) send() {
 	f.batch = &pgx.Batch{}
 }
 
-// encode is value as the JSON that a jsonb column stores.
 func (f *answersFixture) encode(value any) []byte {
 	f.t.Helper()
 	encoded, err := json.Marshal(value)
@@ -484,7 +349,6 @@ func (f *answersFixture) encode(value any) []byte {
 	return encoded
 }
 
-// issue writes an issue of project AN, routed to route, and claimed by claimant where it is set.
 func (f *answersFixture) issue(key string, number int, title string, route *string, claimant *model.Actor) {
 	var claim []byte
 	var claimedAt *time.Time
@@ -498,8 +362,6 @@ func (f *answersFixture) issue(key string, number int, title string, route *stri
 	`, key, number, title, route, f.encode(alice), fmt.Sprintf("U%d", number), claim, claimedAt)
 }
 
-// document writes a document of project AN that session created: the primary document of the
-// issue issueKey names, or a document of the project where issueKey is nil.
 func (f *answersFixture) document(issueKey *string, slug, name, session string) fixtureDocument {
 	document := fixtureDocument{id: uuid.NewString(), slug: slug, name: name}
 	f.exec(`
@@ -509,16 +371,6 @@ func (f *answersFixture) document(issueKey *string, slug, name, session string) 
 	return document
 }
 
-// event writes an event of owner as the broker appends it, with the next sequence of its owner
-// (0 for an event with no owner), at time at, and as the outbox leaves it once it published it:
-// published_at at its time, and published_destinations the owner's topic and then topics, in the
-// order eventDestinations (outbox/publisher.go) sends them. notify is set for a person's event,
-// since an agent's own write wakes no route. An event with no owner has no topic of its own, so
-// its published_destinations hold topics alone. Beside a person's event of the five types it
-// writes the rows of event_recipients that the catch-up pass writes from those destinations
-// (store.CatchUpRecipients), one for each session's own topic among them (publishedSessions), so
-// the read, which lists a session's items from those rows, holds the same items as main's read
-// over published_destinations; a rowless fixture writes none.
 func (f *answersFixture) event(owner eventOwner, eventType string, actor model.Actor, payload any, at time.Time, topics ...string) {
 	seq := 0
 	destinations := []string{}
@@ -544,9 +396,6 @@ func (f *answersFixture) event(owner eventOwner, eventType string, actor model.A
 	f.events = append(f.events, fixtureEvent{eventType: eventType, actor: actor, at: at, topics: destinations})
 }
 
-// publishedSessions is each session whose own topic destinations hold, in their order and each
-// once, as the catch-up pass reads a published event's subjects (contracts.SessionOfSubject). An
-// owner's, a role's or an intent's topic names no session.
 func publishedSessions(destinations []string) []string {
 	var sessions []string
 	for _, topic := range destinations {
@@ -557,14 +406,11 @@ func publishedSessions(destinations []string) []string {
 	return sessions
 }
 
-// fixtureAsk is an ask the fixture wrote, with the owner of its events.
 type fixtureAsk struct {
 	model.Ask
 	owner eventOwner
 }
 
-// ask writes an open ask of owner, and its author as its follower where the author is a session,
-// as every route that opens an ask does.
 func (f *answersFixture) ask(owner eventOwner, author model.Actor, question string, at time.Time) *fixtureAsk {
 	ask := &fixtureAsk{owner: owner, Ask: model.Ask{
 		ID: uuid.NewString(), IssueKey: owner.issueKey, ArtifactID: owner.artifactID, Author: author,
@@ -579,14 +425,10 @@ func (f *answersFixture) ask(owner eventOwner, author model.Actor, question stri
 	return ask
 }
 
-// follow makes session a follower of ask.
 func (f *answersFixture) follow(ask *fixtureAsk, session string) {
 	f.exec(`insert into ask_followers (ask_id, session_id, since) values ($1, $2, $3)`, ask.ID, session, ask.CreatedAt)
 }
 
-// answer writes person's answer to ask at time at, and its ask.answered event, delivered to
-// topics. Its payload is the one the answer route writes (answerTransition): the ask as the answer
-// leaves it, and the answer it replaced where it replaced one.
 func (f *answersFixture) answer(ask *fixtureAsk, person model.Actor, text string, at time.Time, topics ...string) {
 	previous := ask.Answer
 	ask.State = "answered"
@@ -598,9 +440,6 @@ func (f *answersFixture) answer(ask *fixtureAsk, person model.Actor, text string
 	}, at, topics...)
 }
 
-// decline writes person's decline of ask at time at, with note, and its ask.resolved event,
-// delivered to topics. The resolution is the one the decline route writes
-// (docs.WriteAskResolution), which the event carries in the ask.
 func (f *answersFixture) decline(ask *fixtureAsk, person model.Actor, note string, at time.Time, topics ...string) {
 	ask.State = "resolved"
 	ask.Resolution = &model.AskResolution{
@@ -610,8 +449,6 @@ func (f *answersFixture) decline(ask *fixtureAsk, person model.Actor, note strin
 	f.event(ask.owner, "ask.resolved", person, model.NewAskEventPayload(ask.Ask, model.ReferenceChanges{}, ""), at, topics...)
 }
 
-// fixtureComment is a comment the fixture writes: on the issue it names, or on document; in the
-// thread of replyTo or of ask; anchored where anchor is set.
 type fixtureComment struct {
 	issue    string
 	document *fixtureDocument
@@ -623,8 +460,6 @@ type fixtureComment struct {
 	at       time.Time
 }
 
-// writtenComment is a comment the fixture wrote, with the owner of its events, and the ask and
-// the document its event's payload names.
 type writtenComment struct {
 	model.Comment
 	owner    eventOwner
@@ -632,7 +467,6 @@ type writtenComment struct {
 	document *fixtureDocument
 }
 
-// comment writes the comment c describes.
 func (f *answersFixture) comment(c fixtureComment) *writtenComment {
 	written := &writtenComment{ask: c.ask, document: c.document, Comment: model.Comment{
 		ID: uuid.NewString(), Author: c.author, Body: c.body, Anchor: c.anchor, CreatedAt: c.at,
@@ -664,14 +498,10 @@ func (f *answersFixture) comment(c fixtureComment) *writtenComment {
 	return written
 }
 
-// commentCreated writes c's comment.created event, delivered to topics, with the payload the
-// comment route writes (model.CommentEventPayload): the comment, the document it is on, and the
-// question and state of the ask whose thread it is in.
 func (f *answersFixture) commentCreated(c *writtenComment, topics ...string) {
 	f.event(c.owner, "comment.created", c.Author, f.commentPayload(c), c.CreatedAt, topics...)
 }
 
-// commentPayload is the payload of c's events.
 func (f *answersFixture) commentPayload(c *writtenComment) model.CommentEventPayload {
 	payload := model.CommentEventPayload{Comment: c.Comment}
 	if c.document != nil {
@@ -683,8 +513,6 @@ func (f *answersFixture) commentPayload(c *writtenComment) model.CommentEventPay
 	return payload
 }
 
-// fixtureMessage is a message the fixture writes: on the issue it names, or on none (a direct
-// message); aimed at target where it is set; a reply to inReplyTo where that is set.
 type fixtureMessage struct {
 	issue     string
 	author    model.Actor
@@ -694,15 +522,12 @@ type fixtureMessage struct {
 	at        time.Time
 }
 
-// writtenMessage is a message the fixture wrote, with the owner of its event and the body of
-// the message it replies to.
 type writtenMessage struct {
 	model.Message
 	owner     eventOwner
 	replyBody string
 }
 
-// message writes the message m describes.
 func (f *answersFixture) message(m fixtureMessage) *writtenMessage {
 	written := &writtenMessage{Message: model.Message{
 		ID: uuid.NewString(), Author: m.author, Body: m.body, Target: m.target, CreatedAt: m.at,
@@ -722,9 +547,6 @@ func (f *answersFixture) message(m fixtureMessage) *writtenMessage {
 	return written
 }
 
-// messageCreated writes m's event, delivered to topics: message.answered for a reply and
-// message.created otherwise, as the message route chooses, with the payload it writes
-// (model.MessageEventPayload).
 func (f *answersFixture) messageCreated(m *writtenMessage, topics ...string) {
 	eventType := "message.created"
 	if m.InReplyTo != nil {
@@ -733,8 +555,6 @@ func (f *answersFixture) messageCreated(m *writtenMessage, topics ...string) {
 	f.event(m.owner, eventType, m.Author, model.MessageEventPayload{Message: m.Message, ReplyBody: m.replyBody}, m.CreatedAt, topics...)
 }
 
-// commentDelivery writes the listener's delivery of c to session, in state, as a mention's send
-// records it (comment_deliveries).
 func (f *answersFixture) commentDelivery(c *writtenComment, session, state string, at time.Time) {
 	f.exec(`
 		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at)
@@ -742,8 +562,6 @@ func (f *answersFixture) commentDelivery(c *writtenComment, session, state strin
 	`, c.ID, "session:"+session, session, state, at)
 }
 
-// messageDelivery writes the listener's delivery of m to session, in state, as the send of a
-// message aimed at a session records it (message_deliveries).
 func (f *answersFixture) messageDelivery(m *writtenMessage, session, delivery, state string, at time.Time) {
 	f.exec(`
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state, created_at)
@@ -764,8 +582,6 @@ type commandAttempt struct {
 	receiptAt            time.Time
 }
 
-// commandDelivery records the row after settlement and the dated receipt the cut must use.
-// An error callback's receipt is written by the session, not by the person who sent the message.
 func (f *answersFixture) commandDelivery(m *writtenMessage, attempt int, a commandAttempt) {
 	var replyID *string
 	if a.reply != nil {
@@ -787,8 +603,6 @@ func (f *answersFixture) commandDelivery(m *writtenMessage, attempt int, a comma
 	}, a.receiptAt)
 }
 
-// editComment writes its author's edit of c to body at time at, as the comment edit route writes
-// it: the row's body and edited_at, and a comment.edited event, delivered to topics.
 func (f *answersFixture) editComment(c *writtenComment, body string, at time.Time, topics ...string) {
 	c.Body = body
 	c.EditedAt = new(at.Format(time.RFC3339Nano))
@@ -796,34 +610,24 @@ func (f *answersFixture) editComment(c *writtenComment, body string, at time.Tim
 	f.event(c.owner, "comment.edited", c.Author, f.commentPayload(c), at, topics...)
 }
 
-// deleteComment writes its author's delete of c at time at, as the comment delete route writes
-// it: the row's body cleared, its deleted_at and deleted_by, and a comment.deleted event,
-// delivered to topics.
 func (f *answersFixture) deleteComment(c *writtenComment, at time.Time, topics ...string) {
 	c.Body, c.DeletedAt, c.DeletedBy = "", &at, &c.Author
 	f.exec(`update comments set body = '', deleted_at = $2, deleted_by = $3 where id = $1`, c.ID, at, f.encode(c.Author))
 	f.event(c.owner, "comment.deleted", c.Author, f.commentPayload(c), at, topics...)
 }
 
-// editMessage writes its author's edit of m to body at time at, as the message edit route writes
-// it: the row's body and edited_at, and a message.edited event, delivered to topics.
 func (f *answersFixture) editMessage(m *writtenMessage, body string, at time.Time, topics ...string) {
 	m.Body, m.EditedAt = body, &at
 	f.exec(`update messages set body = $2, edited_at = $3 where id = $1`, m.ID, body, at)
 	f.event(m.owner, "message.edited", m.Author, model.MessageEventPayload{Message: m.Message, ReplyBody: m.replyBody}, at, topics...)
 }
 
-// deleteMessage writes its author's delete of m at time at, as the message delete route writes
-// it: the row's body cleared, its deleted_at and deleted_by, and a message.deleted event,
-// delivered to topics.
 func (f *answersFixture) deleteMessage(m *writtenMessage, at time.Time, topics ...string) {
 	m.Body, m.DeletedAt, m.DeletedBy = "", &at, &m.Author
 	f.exec(`update messages set body = '', deleted_at = $2, deleted_by = $3 where id = $1`, m.ID, at, f.encode(m.Author))
 	f.event(m.owner, "message.deleted", m.Author, model.MessageEventPayload{Message: m.Message}, at, topics...)
 }
 
-// rewordAsk writes its author's new wording of ask, question, at time at: the row's question and
-// edited_at, and an ask.edited event, delivered to topics.
 func (f *answersFixture) rewordAsk(ask *fixtureAsk, question string, at time.Time, topics ...string) {
 	ask.Question = question
 	ask.EditedAt = new(at.Format(time.RFC3339Nano))

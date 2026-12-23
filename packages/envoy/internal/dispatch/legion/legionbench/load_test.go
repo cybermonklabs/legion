@@ -19,13 +19,8 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 
-// firstIssueSessionsMigration is the first migration of the issue_sessions table and its fill,
-// 20261204124950_issue_sessions.up.sql: a database migrated through the version before it is one
-// `main`'s tip migrated, with no issue_sessions.
 const firstIssueSessionsMigration = 20261204124950
 
-// versionBeforeIssueSessions is the version of the migration that sorts immediately before
-// firstIssueSessionsMigration.
 func versionBeforeIssueSessions(t *testing.T) int {
 	t.Helper()
 	entries, err := os.ReadDir(filepath.Join("..", "..", "store", "migrations"))
@@ -49,16 +44,8 @@ func versionBeforeIssueSessions(t *testing.T) int {
 	return before
 }
 
-// eventRecipientsMigration adds event_recipients_written, in which this tree's broker marks each
-// event it appends, in the event's own insert (events.Broker.QueueAppend), and event_recipients.
 const eventRecipientsMigration = "20261223090100_event_recipients"
 
-// openBeforeIssueSessions opens a test store this tree's runner migrated through the version before
-// firstIssueSessionsMigration and no further: `main`'s schema, which Load must load as it loads
-// this head's. Load appends with this tree's broker, which writes tables a later migration adds, so
-// the store then takes that migration's text from the embedded set (eventRecipientsMigration); its
-// tables hold no trigger and change no table of that schema, and the statement that writes an
-// event's static recipients (recipients.Statement) reads only tables that schema holds.
 func openBeforeIssueSessions(t *testing.T) *store.Store {
 	t.Helper()
 	before := versionBeforeIssueSessions(t)
@@ -72,6 +59,7 @@ func openBeforeIssueSessions(t *testing.T) *store.Store {
 		if err := database.MigrateThrough(ctx, before); err != nil {
 			return err
 		}
+		// The broker needs the recipient tables even when this fixture predates issue_sessions.
 		recipientTables, err := fs.ReadFile(store.Migrations(), "migrations/"+eventRecipientsMigration+".up.sql")
 		if err != nil {
 			return fmt.Errorf("read %s: %w", eventRecipientsMigration, err)
@@ -83,9 +71,6 @@ func openBeforeIssueSessions(t *testing.T) *store.Store {
 	})
 }
 
-// smallLoad is Load of a history a pod writes in seconds: a thousandth of INFRA's, 13 issues and
-// their events, and the runs of each day at their floor of one. The stand-in's URL is only written
-// into INFRA's legion_settings row; nothing reads it here.
 func smallLoad(t *testing.T, database *store.Store) Counts {
 	t.Helper()
 	counts, err := Load(t.Context(), database, Spec{
@@ -100,10 +85,6 @@ func smallLoad(t *testing.T, database *store.Store) Counts {
 	return counts
 }
 
-// loadedPairs reads a loaded database: how many (issue, session) pairs main's group by answers over
-// its events (legion's sessionWrote), how many rows issue_sessions holds that the group by does not
-// and how many of the group by's it lacks, first times compared, and how many rows
-// issue_sessions_fill holds.
 const loadedPairs = `
 	with stored as (select issue_key, session_id, first_at from issue_sessions),
 	     logged as (select issue_key, actor->>'id' as session_id, min(created_at) as first_at
@@ -115,10 +96,6 @@ const loadedPairs = `
 	       (select count(*) from (select * from logged except all select * from stored) missing),
 	       (select count(*) from issue_sessions_fill)`
 
-// checkLoadedPairs fails t where issue_sessions differs from main's group by over the events the
-// load wrote, or holds no pair, where issue_sessions_fill holds a row, or where counts, the Counts
-// Load answered, does not hold issue_sessions with the group by's number of pairs. Each failure is
-// an Errorf, so a control's run of it can be held to failing it (explaintest.RequireControlFails).
 func checkLoadedPairs(t testing.TB, database *store.Store, counts Counts) {
 	t.Helper()
 	var logged, extra, missing, owed int64
@@ -142,19 +119,6 @@ func checkLoadedPairs(t testing.TB, database *store.Store, counts Counts) {
 	}
 }
 
-// TestLoadWritesThePairsTheEventsHold loads a small history (smallLoad) twice: (i) into a database
-// migrated to this head on an empty log, as an arm's server leaves it (r8.sh migrates each arm's
-// database by booting its server on it), so issue_sessions_fill holds no row and the load's COPY
-// of events writes every (issue, session) pair through 20261204124951's insert trigger; and (ii)
-// into a database `main`'s tip migrated, through the version before firstIssueSessionsMigration,
-// which Load must load as before (count reads only the tables the database holds).
-//
-// (i) holds issue_sessions to main's group by over the loaded events, with more than 0 pairs,
-// issue_sessions_fill to no row, and the Counts Load answered to issue_sessions with that number
-// of pairs. Two controls must fail that check: a load into a database whose
-// events_issue_sessions_inserted is disabled, which writes no pair, and the Counts Load answered
-// with issue_sessions deleted, which name no issue_sessions.
-// (ii) requires Load to return with no error and its Counts to hold no issue_sessions.
 func TestLoadWritesThePairsTheEventsHold(t *testing.T) {
 	t.Parallel()
 	t.Run("(i) a database migrated to this head on an empty log", func(t *testing.T) {

@@ -96,14 +96,6 @@ func (r reasoningRig) lensesV2(query url.Values, login string) nodeLenses {
 	return decodeBody[nodeLenses](r.t, response)
 }
 
-// TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule holds the lens write to
-// the issue each node stands under, one row for each kind a lens stands on, through the real
-// routes. Each node takes a lens through POST /api/v1/issues/{key}/lenses under its canonical
-// owning key, reads it back through the lens read and the backlink counter (for a result through
-// refs.WithResultNodes), and refuses the same invocation under another issue. Default graph reads
-// without refs.WithResultNodes continue to omit result nodes so deployed clients see unchanged
-// answers. A result's recorded row is immutable: state and settle routes refuse every write and
-// the stored check_results record stays unchanged with no graph_nodes row written for it.
 func TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -203,10 +195,6 @@ func TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule(t *tes
 	}
 }
 
-// TestEachV2LensRouteAnswersAsItsV1RouteForEveryAdmittedKind holds the v2 lens routes to their v1
-// rows: for every kind a lens stands on, POST /api/v2/issues/{key}/lenses and GET
-// /api/v2/lenses?on= answer the same records as their /api/v1 counterparts, refused kinds answer
-// the same 404 NOT_FOUND, and v1 answers link their /api/v2 successor.
 func TestEachV2LensRouteAnswersAsItsV1RouteForEveryAdmittedKind(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -260,8 +248,6 @@ func TestEachV2LensRouteAnswersAsItsV1RouteForEveryAdmittedKind(t *testing.T) {
 	requireRefusedNaming(t, "v2 unknown kind names v2 kinds read", badKind, http.StatusBadRequest, "INVALID_POINTER", "/api/v2/lens-kinds")
 }
 
-// TestAV2LensWriteAppendsNoEvent holds that invoking a lens through POST
-// /api/v2/issues/{key}/lenses appends no event on the issue or in the global event log.
 func TestAV2LensWriteAppendsNoEvent(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -331,10 +317,6 @@ func (q *lensReadQueryer) QueryRow(ctx context.Context, sql string, args ...any)
 	return q.inner.QueryRow(ctx, sql, args...)
 }
 
-// TestTheV2ChainReadAnswersAWholeChainOfSixtyInOneRequest holds that GET
-// /api/v2/lenses?chain=<lens> returns all 60 lenses of a 60-lens chain in invocation order with
-// trigger links kept and stopped_at null, with every statement's batch bounded to lensReadBatch,
-// while GET /api/v2/lenses?on= and GET /api/v1/lenses?on= keep the 50-lens cut and stopped_at.
 func TestTheV2ChainReadAnswersAWholeChainOfSixtyInOneRequest(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -415,15 +397,6 @@ func TestTheV2ChainReadAnswersAWholeChainOfSixtyInOneRequest(t *testing.T) {
 		http.StatusBadRequest, "INVALID_QUERY", "on", "chain")
 }
 
-// TestTheWholeChainReadSendsAFixedNumberOfStatements holds the whole-chain read of a straight
-// chain of 60 lenses to a fixed count of statements, whatever the chain's depth: one recursive
-// read of the chain's ids (lensChainQuery), and for each batch of lensReadBatch lenses one read of
-// their rows, one of their findings and one of their risks, two of each for 60. Beside those it
-// sends only the named lens's own read with its parent's, and for each batch the registry read of
-// the lenses' places with their parents': at most 3 + 5 a batch, 13 for 60 lenses. The control
-// walks the same chain one depth at a time, as a walk that loads each lens when it reaches it
-// does: it sends a read of the lens rows for each of the 60 depths, and finds the same chain in
-// the same order.
 // If this test fails because it is brittle, delete it.
 func TestTheWholeChainReadSendsAFixedNumberOfStatements(t *testing.T) {
 	t.Parallel()
@@ -479,10 +452,6 @@ func TestTheWholeChainReadSendsAFixedNumberOfStatements(t *testing.T) {
 	}
 }
 
-// TestAReferenceToARecordedResultResolvesItLive reads a recorded result by its own address through
-// the two reads where a caller names it itself: GET /api/v1/reference-targets answers it with kind
-// result and not gone, and GET /api/v1/references?to= answers 200 with the result as its live node.
-// A result address nobody recorded is the control: gone on the first, 404 NOT_FOUND on the second.
 func TestAReferenceToARecordedResultResolvesItLive(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -521,9 +490,6 @@ func TestAReferenceToARecordedResultResolvesItLive(t *testing.T) {
 		http.StatusNotFound, "NOT_FOUND", nobodysID)
 }
 
-// TestTheV2ChainReadKeepsTheReadersVisibility proves that GET /api/v2/lenses?chain= omits every
-// lens the reader may not see, never walks through a hidden lens, and answers a hidden lens byte
-// for byte as a lens nobody wrote.
 func TestTheV2ChainReadKeepsTheReadersVisibility(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -560,10 +526,6 @@ func TestTheV2ChainReadKeepsTheReadersVisibility(t *testing.T) {
 	}
 }
 
-// TestTheV2LensKindsReadAnswersTheCatalogueAsTheV1SchemaDoes holds that GET /api/v2/lens-kinds
-// answers the same lens kinds, addresses, words and sources as GET /api/v1/schema/blocks'
-// lens_kinds (with and without Dispatch-Trees: 1), picks up a kind added after start on the next
-// request without moving the block schema version, and leaves the v1 schema answer unchanged.
 func TestTheV2LensKindsReadAnswersTheCatalogueAsTheV1SchemaDoes(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

@@ -1,14 +1,3 @@
-// Package oauth is the broker's OAuth 2.0 provider (authelia.com/provider/oauth2) for a machine
-// login: a device authorization grant (RFC 8628) whose tokens are DPoP-bound (RFC 9449) to the
-// machine's key, with rotating refresh tokens. A machine asks for a device code and the user code
-// a person types into Dispatch, Dispatch's approval calls ApproveDevice, and the machine polls the
-// token endpoint for its token pair, then refreshes it. Its storage is oauthstore.
-//
-// The same token endpoint runs the RFC 8693 token exchange: a pod, a continuous-integration
-// workflow run or a dev box session presents the identity its platform already gave it and is
-// answered a short-lived Dispatch access token, bound to its own key, saying which session is
-// writing, which person it acts for and which project it names. Those tokens stay opaque, so
-// Dispatch reads one back through IntrospectAs, the RFC 7662 answer.
 package oauth
 
 import (

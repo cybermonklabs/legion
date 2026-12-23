@@ -218,10 +218,6 @@ func createChildIssue(t *testing.T, handler http.Handler, project, parent, spec 
 	return child
 }
 
-// R12, A11: every node kind the graph holds carries who made it and when, who last changed it and
-// when, its parent and the version of that parent it belongs to, exactly as each kind records
-// them; a fact Dispatch never recorded is empty. The facts are on the wire for every node, made_by
-// and changed_by as arrays even when empty.
 // If this test fails because it is brittle, delete it.
 func TestEveryNodeKindCarriesItsFacts(t *testing.T) {
 	t.Parallel()
@@ -374,8 +370,6 @@ func TestEveryNodeKindCarriesItsFacts(t *testing.T) {
 		unchanged(session, ask.CreatedAt, nil, nil))
 }
 
-// A11: the other end of an edge, a document read's block at an edge, and every node of a
-// block-links read carry the same facts as the node read by its own reference.
 func TestTheFactsOfAnEdgesOtherEndAreTheNodesOwn(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockIndexHandler(t)
@@ -452,13 +446,6 @@ func TestTheFactsOfAnEdgesOtherEndAreTheNodesOwn(t *testing.T) {
 	}
 }
 
-// R12: a node's last change is a change of its own text or fields. An ask's edit by a person who
-// did not write it names that person; its answer and its resolution change nothing of it. A
-// comment's edit by its author moves its last change; another person resolving it does not. A
-// message's edit by its author moves its last change as a comment's does
-// (PATCH /api/v1/messages/{id}), and the blocks that edit wrote move with it, as an edited
-// comment's blocks do. A claim is no change of the issue. A spec edit is the spec's
-// last change and the edited block's, and leaves the other blocks' and every block's maker.
 // If this test fails because it is brittle, delete it.
 func TestAChangeMovesOnlyTheChangedNode(t *testing.T) {
 	t.Parallel()
@@ -577,11 +564,6 @@ func TestAChangeMovesOnlyTheChangedNode(t *testing.T) {
 	requireSameNode(t, "the block bob did not edit", readNode(t, handler, otherRef), other)
 }
 
-// A comment's and an issue message's node carry the time their author last edited them
-// (edited_at), and so does each node of their current blocks, so a reference to a corrected post
-// or to a block of one says it was edited, and so does the edge that names it where it cites
-// something: the citing node of a Referenced by list. A post never edited, and its blocks, carry
-// none.
 func TestAnEditedPostsNodeAndItsBlocksCarryTheEditTime(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)
@@ -640,13 +622,6 @@ func TestAnEditedPostsNodeAndItsBlocksCarryTheEditTime(t *testing.T) {
 	}
 }
 
-// R12: a block Dispatch first saw when it indexed its document, as the owed pass indexes a
-// document written before blocks shipped, has no maker on record: the version its text first
-// appears in need not be where it was made. Its last change is the version its text last changed
-// in (R5's text-change time, refs.textSince), read off the versions no pass indexed: version 2
-// rewrote the first paragraph and version 3 the second, so one pass indexing version 3 dates the
-// first to version 2, by alice, and the second to version 3, by bob. A block a later version adds
-// names that version's author as its maker.
 func TestABlockSeenFirstAtItsDocumentsFirstIndexingHasNoMaker(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now())})
@@ -704,9 +679,6 @@ func TestABlockSeenFirstAtItsDocumentsFirstIndexingHasNoMaker(t *testing.T) {
 	})
 }
 
-// R12 for a pinned block reference: a pin to a current block carries that block's facts; a pin to
-// a block no current version holds is made as the block was, last changed by the version that
-// removed it, and part of the latest version indexed before that, the last known to hold it.
 func TestAPinnedBlockCarriesItsFacts(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)
@@ -748,14 +720,6 @@ func TestAPinnedBlockCarriesItsFacts(t *testing.T) {
 	})
 }
 
-// R12: a block ask belongs to its document at the version that added its block, the version
-// current when it was written. A later edit of the document leaves it there, and so does the
-// ask's answer, which is held on the ask's node and writes one version, its block's kept state
-// alone (R3): that version is the block's changed version, and the ask still belongs to the
-// version that added the block. The ask is opened, and the answer's version written, by the
-// document's settlements, which run on a fake clock the test moves through them
-// (awaitSettledOn); a clocktest.New one, since no moment the service reads off its clock reaches
-// the database in this test.
 func TestABlockAskBelongsToTheVersionThatAddedIt(t *testing.T) {
 	t.Parallel()
 	documentClock := clocktest.New(time.Now())
@@ -824,9 +788,6 @@ func TestABlockAskBelongsToTheVersionThatAddedIt(t *testing.T) {
 	want("after its answer")
 }
 
-// R12: an actor column holding JSON null is nobody recorded, and one holding any other value that
-// does not decode as its column's shape (one actor, or a list of them) fails the read with a 500,
-// never a node made by nobody recorded.
 func TestAnActorThatDoesNotDecodeFailsTheRead(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

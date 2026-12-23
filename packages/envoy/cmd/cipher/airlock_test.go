@@ -1,9 +1,3 @@
-// packages/envoy/cmd/cipher/airlock_test.go
-//
-// What a command gets when the broker holds its secret back: the placeholder, the proxy, the
-// NO_PROXY that keeps the bound hosts on it, the trust bundle and the wgetrc beside it, and the
-// tidying each run does first. Nothing here holds a credential — a placeholder stands for one,
-// and the certificate is a public one — so these tests print what they compare.
 package main
 
 import (

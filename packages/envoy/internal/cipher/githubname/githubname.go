@@ -1,9 +1,3 @@
-// Package githubname is the shape of GitHub's own words, written once for the broker: a login, a
-// repository's name, a permission's name and level, the three forms a GitHub profile's value
-// takes, and the most repositories one token names. It imports nothing but the standard library,
-// so every holder of these rules can import it without what it holds: the profiles file's parser
-// (policy), the request object's locations (record), and the minter (secrets), and record does not
-// link the minters through it. Each caller keeps its own refusal's words; only the rule is here.
 package githubname
 
 import (

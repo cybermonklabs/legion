@@ -12,11 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// SelectWriteDestinations answers each stored event's destinations as the publisher selects them,
-// but settles no mention attempt, keeps no fallback copy and publishes nothing. It reads the mark
-// and the rows as the batch reads them (eventRecipientsSQL), so a marked event's answer comes from
-// the rows its write wrote, as its delivery does, and one decision gives both; an event with no
-// mark is answered by the lookups, against the routing as it stands now.
 func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]model.WriteEventDestinations, error) {
 	rows, err := deps.Store.Pool.Query(ctx, `
 		select e.id, e.issue_key, e.artifact_id::text, e.project_key,

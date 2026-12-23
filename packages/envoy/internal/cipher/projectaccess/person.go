@@ -1,6 +1,3 @@
-// person.go is the Client's reader of Dispatch's person route: what kind of member a person is
-// (MemberKind) and whether Dispatch holds them (Person), both read from one cached answer per
-// person, one call in flight per person, and one memory per person of a call that failed.
 package projectaccess
 
 import (

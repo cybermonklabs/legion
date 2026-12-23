@@ -214,12 +214,6 @@ func TestPatchIssueRankSerializesConcurrentMovesIntoSameGap(t *testing.T) {
 	}
 }
 
-// TestNewChildRanksBelowItsParent: a new issue under a same-project parent takes the rank right
-// after that parent's lowest-ranked open descendant in the project, or right below the parent
-// when none is open. The subtree walk includes open descendants below done issues.
-// Creation leaves existing ranks unchanged, including manual board moves.
-// A parent at the end of the board takes its child at the end. A child under another project's
-// parent goes after its own project's last issue, as an issue with no parent does.
 // If this test fails because it is brittle, delete it.
 func TestNewChildRanksBelowItsParent(t *testing.T) {
 	t.Parallel()
@@ -305,9 +299,6 @@ func TestNewChildRanksBelowItsParent(t *testing.T) {
 	}
 }
 
-// TestNewChildPlaceSkipsDoneIssues checks placement around done descendants, traversal through
-// them, parent fallback, and preservation of existing ranks after manual board moves.
-// It compares stored rank strings because the list orders issues by status before rank.
 func TestNewChildPlaceSkipsDoneIssues(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -408,14 +399,6 @@ func TestNewChildPlaceSkipsDoneIssues(t *testing.T) {
 	placed(afterMoved, moved, doneBelow)
 }
 
-// TestIssueRanksStayOrderedPastLowercaseDigitsAndProductionShapedMoves creates enough issues by
-// plain append (no rank input) that a rank must carry a lowercase digit, and checks that
-// Postgres's own "order by rank" agrees with the byte-order comparison the rank field assumes
-// everywhere it sorts issues. It then exercises every shape a PATCH .../issues/{key}
-// {"rank": ...} body can take -- {} (move to the project's end), {after} alone, {before}
-// alone, both neighbors, and neighbors that are themselves byte-wise prefixes of each other
-// (the shape the pre-existing append rule always produced) -- against ranks that already carry
-// a lowercase digit, asserting the project's list order after each move.
 func TestIssueRanksStayOrderedPastLowercaseDigitsAndProductionShapedMoves(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

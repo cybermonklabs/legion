@@ -1,9 +1,5 @@
 package sessionanswers
 
-// mainQuery is the oracle of the tests that hold the read to main's rows, bound as mainsArguments
-// binds it. It is a text of its own, with no constant of the package in it: a text built from the
-// package's own constants would move with them, and the two sides would then agree however the
-// read changed.
 const mainQuery = `
 	with reached_by_destination as (
 		select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution
@@ -263,8 +259,6 @@ const mainQuery = `
 	  and (case when coalesce(i.project_key, ar.project_key) is null then ar.session_id is not null
 		else /* project access: ProjectClause */ coalesce((coalesce(($4::jsonb->>'all')::boolean, false) or ($4::jsonb->'sees') ? (coalesce(i.project_key, ar.project_key))), false) end) order by at desc, id desc`
 
-// mainCutQuery is mainQuery at a cut, $4 the cut and $5 the viewer: the oracle at a cut of
-// TestTheAnswersReadIsTheSameBeforeAndAfterTheBackfill, a text of its own for the same reason.
 const mainCutQuery = `
 	with reached_by_destination as (
 		select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution

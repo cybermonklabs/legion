@@ -614,12 +614,6 @@ func requireScopeID(t *testing.T, members map[string]json.RawMessage, want, what
 	}
 }
 
-// TestEveryAskEventNamesItsQuestionMapDocument checks every ask.* type of the text-version rules
-// across the five ask shapes: each row of askScopeTable covers shapes (a) to (e), each "yes" cell
-// is driven through the producer the table names and its stored payload read as raw JSON, and each
-// "no" cell names the line that keeps every producer from writing it and is held to no event of
-// the test's asks of that shape. The ask's /api/v2 reads and writes carry
-// the same id, and a keyed repeat answers the bytes it kept.
 func TestEveryAskEventNamesItsQuestionMapDocument(t *testing.T) {
 	t.Parallel()
 	f := newAskScopeFixture(t)
@@ -850,11 +844,6 @@ func v2ID(t *testing.T, row map[string]json.RawMessage) string {
 	return id
 }
 
-// TestAnAskOnNoDocumentCarriesNoScope is the other side of R3: an ask that names no document of an
-// issue whose primary spec raw SQL took away is on no document, so its events and its /api/v2 rows
-// carry no scope_artifact_id and its question map answers 404; and no route makes such an ask,
-// since an issue the issue route makes holds its spec from its own transaction and the removal
-// route refuses that spec.
 func TestAnAskOnNoDocumentCarriesNoScope(t *testing.T) {
 	t.Parallel()
 	t.Run("an issue whose spec raw SQL took away", func(t *testing.T) {

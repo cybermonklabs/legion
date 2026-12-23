@@ -15,17 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// A change that another issue's pull request merges into a task's join branch after the
-// task_branch row folded that join into the task's branch stays on the join. The row makes the join
-// and folds it in one run (joinBranchAt), and the row is queued only where a step of the task waits
-// for its join (workflow's waitForJoin): neither the push onto the join nor the merge of the pull
-// request queues another, so the task's branch, the task's own work built on it, and the branch of
-// task e, the task that merges, which starts from it, lack the change. The control is a start again
-// of the task, which joins again: the row folds the join once more (ghbranch.CreateAt leaves the
-// join as it stands) and carries the change.
-//
-// The fault it catches is a reading of a merge into a join branch as one that the task's branch
-// carries to the default branch, which opens a production check on a merge without the change.
 func TestAMergeIntoAJoinBranchAfterItsFoldStaysOnTheJoin(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -42,8 +31,6 @@ func TestAMergeIntoAJoinBranchAfterItsFoldStaysOnTheJoin(t *testing.T) {
 		t.Fatalf("premise: after d's join the outbox holds %d task_branch rows of task d, want none", n)
 	}
 
-	// LEGION-300's pull request #70, based on d's join branch, merges there: its merge commit lands
-	// on the join, and GitHub sends the push onto the join and the merge.
 	other := record.Issue{Key: "LEGION-300", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: "LEGION-300", Title: "other", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "B"}
 	putOutboxIssue(t, rig.pool, rig.records, other)
@@ -98,7 +85,6 @@ func TestAMergeIntoAJoinBranchAfterItsFoldStaysOnTheJoin(t *testing.T) {
 		t.Errorf("task e's branch %s at %s, want it to hold task d's work %s and not #70's merge commit %s", merging, head, own, stacked)
 	}
 
-	// The control: a start again of task d joins again, and the fold carries #70's change.
 	rig.joinsAgain(t, "d")
 	rig.run(t, "d")
 	if head := rig.github.Head(t, branch); !holdsCommit(t, rig, head, stacked) {
@@ -106,7 +92,6 @@ func TestAMergeIntoAJoinBranchAfterItsFoldStaysOnTheJoin(t *testing.T) {
 	}
 }
 
-// joinRowsOf is the number of task_branch rows the outbox holds for task of the rig's issue.
 func joinRowsOf(t *testing.T, rig *taskBranchRig, task string) int {
 	t.Helper()
 	var n int
@@ -117,16 +102,12 @@ func joinRowsOf(t *testing.T, rig *taskBranchRig, task string) int {
 	return n
 }
 
-// holdsCommit says whether commit is head or one of its ancestors in the fake's repository.
 func holdsCommit(t *testing.T, rig *taskBranchRig, head, commit string) bool {
 	t.Helper()
 	listed := fixturegit.Isolated(t, t.TempDir()).Run(rig.github.Dir(), "git", "rev-list", head)
 	return strings.Contains(listed, commit)
 }
 
-// logStackedMergeOf logs what the record holds of issue's pull request number after its merge: the
-// stored decision, the issue's phase, its stacked check wait and the kinds and reasons of its
-// notices, so a run at each commit says what that commit's engine made of the merge.
 func logStackedMergeOf(t *testing.T, rig *taskBranchRig, issue string, number int) {
 	t.Helper()
 	ctx := context.Background()

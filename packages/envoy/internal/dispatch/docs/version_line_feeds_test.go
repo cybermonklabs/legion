@@ -77,12 +77,6 @@ func requireLineFedBlocks(t *testing.T, what, gotMarkdown string, got []model.Ar
 	}
 }
 
-// A version stored with CR LF line endings, or with lone carriage returns, reads its blocks as the
-// same version with line feeds alone reads them (VersionRenderingBlocks), where the parser alone
-// would refuse its typed block's opening line for the carriage return it keeps: the same blocks in
-// the same order, with the same types, ranges and attributes and the same id for each block whose
-// text names one, and the same rendering but for the ids minted for the blocks that name none.
-// Read again, it answers the same rendering and the same blocks under the same ids.
 func TestAVersionWithCarriageReturnsReadsItsBlocksAsItsLineFeedCopy(t *testing.T) {
 	t.Parallel()
 	for _, test := range lineEndingsCases() {
@@ -109,11 +103,6 @@ func TestAVersionWithCarriageReturnsReadsItsBlocksAsItsLineFeedCopy(t *testing.T
 	}
 }
 
-// The ids a version mints for its blocks that name none are named from its stored bytes, line
-// endings and all (VersionRenderingBlocks): the first is the name-based UUID, under
-// versionBlockIDNamespace, of the stored text's hex SHA-256, a line feed and 0. So a version
-// stored with CR LF line endings gives its first block that names no id another id than its copy
-// with line feeds alone gives the same block, and no id it mints is one that copy answers.
 // If this test fails because it is brittle, delete it.
 func TestTheBlockIDsAVersionMintsAreNamedFromItsStoredBytes(t *testing.T) {
 	t.Parallel()
@@ -150,13 +139,6 @@ func TestTheBlockIDsAVersionMintsAreNamedFromItsStoredBytes(t *testing.T) {
 	}
 }
 
-// A version stored with CR LF line endings, or with lone carriage returns, reads as the text routes
-// serve it (VersionAskedText) as the same version with line feeds alone reads. With its blocks it
-// answers the same blocks, the same rendering but for the ids minted for the blocks that name
-// none, and the same asks, and so does the CR LF version in the kept form. Without them, a version
-// whose ask block holds no attribute the read takes off is served as it is stored, and the CR LF
-// version whose ask block holds one is rendered again, as its copy with line feeds alone is but
-// for the minted ids. Each read keeps the stored bytes, line endings and all, as its kept text.
 func TestAVersionWithCarriageReturnsReadsItsTextAsItsLineFeedCopy(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
