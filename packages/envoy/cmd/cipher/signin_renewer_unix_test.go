@@ -827,6 +827,7 @@ func TestARequestTheBrokerNoLongerHoldsIsForgotten(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestRenewerEnvironmentKeepsOnlyWhatItReads: the renewer keeps each AGENT_SECRETS_ variable and
 // the listed ones, the two that say where this machine's own identity is found for the trade
 // among them, names the person it renews for, and drops the rest, the stage marker and any other
@@ -901,6 +902,7 @@ func TestARenewersPathsAreTheCommandsPaths(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestTheProcessThatMovesTheRenewerToRootMakesItsPathsAbsolute: a command starts the first stage
 // in its own directory, with the paths as the command has them and the stage marker; the first
 // stage, run here from a directory of the test's own with that environment, starts the renewer in

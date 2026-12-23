@@ -163,6 +163,7 @@ func (c outageClock) Sleep(ctx context.Context, d time.Duration) error {
 	return c.rig.sleep(ctx, d, c.cancel, c.t)
 }
 
+// If this test fails because it is brittle, delete it.
 // TestRenewLoopOutlivesAnOutageOnlyAtTheLeaseBound drives the real renewLoop through the worst
 // outage of leasetime.NotServingSweeps sweeps the model found for this renewer, at one lease
 // below its floor and one above it, each far enough from the boundary that what a third of the

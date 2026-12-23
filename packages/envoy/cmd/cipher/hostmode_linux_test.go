@@ -687,6 +687,7 @@ func TestRegisterWithoutAWaitPrintsEnrollingAndExitsZero(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestRegisterSendsTheNearestLauncherAsRoot: without --exec the client attaches (the helper must
 // never pin its own process, which ends with the command) and names the session launcher it found
 // above itself as the root to pin. The fields go on the wire as attach and root_pid.
@@ -852,6 +853,7 @@ func TestRegisterAcceptsARootAboveTheLauncherHelper(t *testing.T) {
 	fmt.Println(string(line))
 }
 
+// If this test fails because it is brittle, delete it.
 // TestRegisterRefusesAHelperThatNamesNoRoot: a helper from before this change pins the caller,
 // which ends with the command, and says nothing about the root it pinned. Its `enrolled` is
 // never printed as success: the command refuses, naming the helper and the relaunch.

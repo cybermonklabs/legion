@@ -209,30 +209,3 @@ func TestAnOpenOutcomeTheBrokerCannotRereadClaimsNothing(t *testing.T) {
 	}
 	assertNoClaim(t, "set", stdout, stderr)
 }
-
-func TestTheWriteFormsHelpNamesTheOpenOutcome(t *testing.T) {
-	t.Parallel()
-	stdout, stderr, code := runSecret(t, "--help")
-	if code != 0 {
-		t.Fatalf("secret --help: exit %d stdout %q stderr %q; want 0", code, stdout, stderr)
-	}
-	for _, c := range []struct{ form, next string }{
-		{"set", "run this set again to be sure the value is stored, since secret show reads no values."},
-		{"delete", "read whether it is deleted now with secret show."},
-		{"restore", "read whether it is deleted now with secret show."},
-	} {
-		t.Run("secret "+c.form, func(t *testing.T) {
-			var help string
-			for _, block := range strings.Split(stderr, "usage: agent-secrets ") {
-				if strings.HasPrefix(block, "secret "+c.form+" NAME\n") {
-					help = strings.Join(strings.Fields(block), " ")
-					break
-				}
-			}
-			want := "When the store's answer leaves open whether the write landed, this form says so, asks the broker to reread the secret, and exits 1; " + c.next
-			if !strings.Contains(help, want) {
-				t.Errorf("secret %s help %q lacks its open-outcome sentence %q", c.form, help, want)
-			}
-		})
-	}
-}

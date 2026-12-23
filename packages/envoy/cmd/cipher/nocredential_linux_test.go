@@ -49,6 +49,7 @@ func TestIdentityOnAHelperWithoutALauncherCredential(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestRegisterWaitReturnsAtOnceWithoutALauncherCredential runs `register --wait N --exec` against
 // the real helper while it holds no launcher credential: its enroll loop cannot succeed, so the
 // helper answers without holding the launch for the full wait. The launch still execs, warning
@@ -192,6 +193,7 @@ func TestLoginStatusSaysWhyTheHelperDroppedItsCredential(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestAHelperInIdentityModeIsQuotedAndNamesNoMachineLogin: a helper in identity mode answers
 // NO_CREDENTIAL with the cure of its own mode, its trade loop, and every command that meets the
 // answer passes it on whole: identity, a machine or grant command, and register --exec's launch

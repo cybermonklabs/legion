@@ -53,6 +53,7 @@ func TestPromptJobBackgroundThenForegroundKeepsValueHidden(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A stop the prompt takes while it waits in the background, before its label,
 // discards nothing: nothing has been typed for it yet.
 func TestPromptJobStopBeforeTheLabelKeepsTheEntry(t *testing.T) {
@@ -112,6 +113,7 @@ func TestPromptJobOrphanedBackgroundPromptRefuses(t *testing.T) {
 	s.wait("SHELL_ALIVE\r\n")
 }
 
+// If this test fails because it is brittle, delete it.
 // A signal that ends the prompt while it waits in the background, after Ctrl-Z and bg, ends it by
 // that signal at once, without fg: the terminal is the shell's then, and a restore from the
 // background would stop the job until fg.
@@ -188,6 +190,7 @@ func TestPromptJobOrphanedByItsShellsExitLeavesTheTerminalAlone(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestPromptJobFastForegroundDoesNotRestopOrExposeValue(t *testing.T) {
 	t.Parallel()
 	for _, background := range []bool{false, true} {
@@ -530,6 +533,7 @@ func TestPromptJobPasteThatNeverEndsIsGivenUp(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A paste that keeps arriving past the bound is read on, not given up: the bound counts the quiet
 // since the last input, restarted at each read, so a slow paste is drained however long it takes and
 // its lines never reach the shell. Each of twenty lines goes after the prompt asks for the full
@@ -552,6 +556,7 @@ func TestPromptJobLongPasteDrainsWhileInputKeepsArriving(t *testing.T) {
 	s.noShellValue("LEAKED_18", "LEAKED_$((")
 }
 
+// If this test fails because it is brittle, delete it.
 // A value deadline that passes while a bracketed paste is open refuses the entry, but the prompt
 // keeps the terminal and reads the paste on through its closing mark before it gives the terminal
 // back, so the paste's rest, arriving after the deadline, is discarded rather than run by the

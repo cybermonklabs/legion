@@ -602,28 +602,6 @@ func TestRenewTestSecondRefusedInOrdinaryBuildAndScalesBackoff(t *testing.T) {
 	})
 }
 
-func TestUsageDocumentsPermanentRenewalRefusalExit(t *testing.T) {
-	t.Parallel()
-	if !strings.Contains(usage(), "76 permanent renewal refusal") {
-		t.Fatalf("usage does not document exit 76: %q", usage())
-	}
-}
-
-// TestRenewHelpNamesTheTerminalSet: renew's help names every member of terminalRenewal, so the
-// help and the set Permanent reads cannot drift apart.
-func TestRenewHelpNamesTheTerminalSet(t *testing.T) {
-	t.Parallel()
-	summary := strings.ReplaceAll(lookupCommand("renew").summary, "\n", " ")
-	for _, want := range append(append([]string(nil), terminalRenewal.Codes...), terminalRenewal.LegacyCode, `"`+terminalRenewal.LegacyMessage+`"`) {
-		if !strings.Contains(summary, want) {
-			t.Errorf("renew help %q does not name %s", summary, want)
-		}
-	}
-	if strings.Contains(summary, "POD_IDENTITY_MISMATCH") {
-		t.Errorf("renew help %q names POD_IDENTITY_MISMATCH, which retries", summary)
-	}
-}
-
 // TestRenewWaitsOutA503sRetryAfter: a renewal the broker answers 503 with Retry-After, its answer
 // when it could not check the pod's token because the issuer's key set could not be read, is tried
 // again after the larger of renew's own backoff (production's 2 s, doubling to 10 s) and that

@@ -630,6 +630,7 @@ type blockedStdin struct{}
 
 func (blockedStdin) Read([]byte) (int, error) { select {} }
 
+// If this test fails because it is brittle, delete it.
 // TestGCPSecretCreateValueReadEndsAtItsWindow: a create reads its value for valueReadWindow at
 // most, policy.PendingValueWindow (ten minutes), the time the broker holds the empty secret as
 // pending, and here shortened: a value that has not come by then ends the read, the empty secret

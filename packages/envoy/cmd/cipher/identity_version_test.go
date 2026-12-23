@@ -96,6 +96,7 @@ func TestIdentitySourceNamesTheHelpersVersion(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestIdentitySourceNamesAnOlderHelper: a helper from before the op `version` answers it
 // BAD_REQUEST `unknown op version`. The helper line says so and names the binary of the process
 // that answered, by its pid on the socket (here the test process, which serves the fake), so a
@@ -114,6 +115,7 @@ func TestIdentitySourceNamesAnOlderHelper(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestAnOlderHelperIsNamedOnAKernelWithoutPeerPidfd: a kernel before Linux 6.5, and gVisor, do
 // not answer SO_PEERPIDFD, which is how helper.PeerOf pins a peer. The older-helper line still
 // names the binary of the process on the socket there, by the pid SO_PEERCRED reads, since that

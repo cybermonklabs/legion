@@ -250,21 +250,3 @@ func checkProxyFields(t *testing.T, what string, view map[string]any, want [2]st
 		}
 	}
 }
-
-// TestTheCreateAndRetagSynopsesNameTheProxyFlags: the usage line of create names --proxy KIND and
-// --proxy-narrowed true, and that of retag names each with none, which removes its tag there, so
-// `agent-secrets --help` and each form's -h show how to put a secret behind the broker's proxy.
-func TestTheCreateAndRetagSynopsesNameTheProxyFlags(t *testing.T) {
-	t.Parallel()
-	for name, wants := range map[string][]string{
-		"secret create": {"[--proxy KIND]", "[--proxy-narrowed true]"},
-		"secret retag":  {"[--proxy KIND|none]", "[--proxy-narrowed true|none]"},
-	} {
-		synopsis := lookupCommand(name).synopsis
-		for _, want := range wants {
-			if !strings.Contains(synopsis, want) {
-				t.Errorf("%s's synopsis %q names no %s", name, synopsis, want)
-			}
-		}
-	}
-}

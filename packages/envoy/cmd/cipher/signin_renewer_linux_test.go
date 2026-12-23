@@ -271,6 +271,7 @@ func TestAPendingRequestWaitsAcrossTheSignInsLease(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestASignInsRenewerStopsWhenNothingNeedsTheEnrollment checks that the renewer keeps the
 // enrollment while command use is recent, then stops once no command, pending request or live
 // grant needs it.

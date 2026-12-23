@@ -333,6 +333,7 @@ func (p *createProcess) endsAtOnceBy(sig syscall.Signal) string {
 	return p.endedBy(sig)
 }
 
+// If this test fails because it is brittle, delete it.
 // A signal after the store has created the container but before its answer arrives must wait
 // for that answer and delete the container, just as a signal while reading the value does. The
 // store holds its answer until the process has received the signal.
@@ -362,6 +363,7 @@ func TestCreateSecondSignalBeforeTheCreateAnswerNamesWhatMayStay(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A signal while the create settles a CreateSecret whose answer was lost waits for that settling,
 // which deletes the empty secret it made and rereads once. The read back is held until the process
 // has received the signal.
@@ -376,6 +378,7 @@ func TestCreateSignalDuringInitialRecoveryDeletesTheEmptySecret(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestCreateSignalWhileReadingDeletesTheEmptySecret: a hang-up, an interrupt, a quit or a
 // termination while the create reads a value piped in ends the process by that signal, the value
 // never stored: on GCP, whose create made the empty secret first, after deleting it and asking
@@ -507,6 +510,7 @@ func TestCreateFirstSignalDuringAnAWSCreateSaysWhatTheStoreMayHold(t *testing.T)
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestCreateSignalWaitsOnAnAddUntilItsTimeRunsOut: a signal that comes while the add of the value is
 // in flight waits for that add, which carries the deadline on each store call, and the add then ends
 // as one that ran out of time (DEADLINE_EXCEEDED), which may have stored the value or may still: the

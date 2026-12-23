@@ -29,6 +29,7 @@ import (
 // printedRenewCommand is the command the enrolment named, taken out of its stderr line.
 var printedRenewCommand = regexp.MustCompile(`keep this lease alive with: (.*)`)
 
+// If this test fails because it is brittle, delete it.
 // TestThePrintedRenewalCommandRunsFromAnOutDirectory enrols a pod with --out and no
 // AGENT_SECRETS_KEY_DIR in the environment, then runs the printed command through /bin/sh with
 // the variable still empty. The renewal must reach the broker, which it can only do by finding

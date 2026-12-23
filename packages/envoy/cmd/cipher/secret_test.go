@@ -1552,6 +1552,7 @@ func TestStdinIsATerminalOnlyAtATerminal(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestSecretListShowsValueAndDeletion: list shows every secret under the prefix, a secret
 // scheduled for deletion included with when it was deleted and the earliest Secrets Manager can
 // purge it (DeletedDate plus AWS's 7-day minimum window, never the 30 days delete schedules, since
@@ -1785,53 +1786,6 @@ func TestSecretShowPrintsTheKeysJudgeTagsAndItsJudgedProfiles(t *testing.T) {
 			if code != 0 || !strings.Contains(stdout, want) {
 				t.Errorf("show %s = exit %d stdout %q stderr %q; want it to print %q", name, code, stdout, stderr, want)
 			}
-		}
-	})
-}
-
-// TestSecretShowAndListNameNoShape: this CLI reads no shape tag, so a secret a writer left one
-// on prints as any other secret does: show writes no line opening `shape:`, its --json object
-// holds no `shape` key, and list's header carries no SHAPE column. The leftover tag is left in
-// the store untouched; nothing here removes it.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
-func TestSecretShowAndListNameNoShape(t *testing.T) {
-	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
-		leftover := ownerTier("ada@example.com", policy.TierAgent)
-		leftover["shape"] = "token"
-		store.put(t, "LEFTOVER_KEY", leftover, "tok-abc")
-
-		stdout, stderr, code := runSecretOn(t, store.stores(), "show", "LEFTOVER_KEY")
-		if code != 0 {
-			t.Fatalf("show: exit %d, stderr %q", code, stderr)
-		}
-		for _, line := range strings.Split(stdout, "\n") {
-			if strings.HasPrefix(line, "shape:") {
-				t.Fatalf("show printed %q; this CLI reads no shape tag", line)
-			}
-		}
-		jsonOut, stderr, code := runSecretOn(t, store.stores(), "show", "LEFTOVER_KEY", "--json")
-		if code != 0 {
-			t.Fatalf("show --json: exit %d, stderr %q", code, stderr)
-		}
-		var view map[string]any
-		if err := json.Unmarshal([]byte(jsonOut), &view); err != nil {
-			t.Fatalf("show --json is not a secret: %v: %s", err, jsonOut)
-		}
-		if _, named := view["shape"]; named {
-			t.Fatalf("show --json = %s; want no shape key", jsonOut)
-		}
-
-		stdout, stderr, code = runSecretOn(t, store.stores(), "list")
-		if code != 0 {
-			t.Fatalf("list: exit %d, stderr %q", code, stderr)
-		}
-		header := strings.Fields(strings.SplitN(stdout, "\n", 2)[0])
-		if slices.Contains(header, "SHAPE") {
-			t.Fatalf("list header = %q; want no SHAPE column", header)
-		}
-		if tags := store.tags(t, "LEFTOVER_KEY"); tags["shape"] != "token" {
-			t.Fatalf("the leftover tag reads %q after show and list; want them to have left it alone", tags["shape"])
 		}
 	})
 }

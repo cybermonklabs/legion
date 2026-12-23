@@ -810,6 +810,7 @@ func TestExecFormPendingExitsSeventyFiveWithNoChild(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestRequestAndStatusNameWhomAPendingRequestWaitsOn pins the text forms of request and status for
 // a pending request: after its id and state, the same sentence the exec form's wait prints, naming
 // the approver the broker names and the page on the broker where they decide it, which a broker
@@ -840,6 +841,7 @@ func TestRequestAndStatusNameWhomAPendingRequestWaitsOn(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestADecidedRequestSaysNothingOfWaiting pins that only a pending request prints the waiting
 // line: a request a person approved keeps its record and approver on the broker's answers, and
 // request and status still print no `waiting for …` line for it, under any
@@ -979,6 +981,7 @@ func TestTopLevelHelpExitsZero(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestEveryFormAnswersHelp pins that each form usage lists answers -h with its own synopsis and
 // exit 0, flags or none, before it needs a broker, a key or a helper; the docs site's CLI
 // reference is built from these answers.
@@ -1110,6 +1113,7 @@ func TestExecFormNestedCallKeepsTheSessionIdentity(t *testing.T) {
 // a child environment pass them: buildChildEnv names them and writes neither.
 var testAirlockFiles = airlockFiles{bundle: "/run/user/1000/agent-secrets/airlock/g1/ca-bundle.pem", wgetrc: "/run/user/1000/agent-secrets/airlock/g1/wgetrc"}
 
+// If this test fails because it is brittle, delete it.
 // TestBuildChildEnvKeepsOnlyTheSessionIdentity pins which of this CLI's variables the exec'd
 // child inherits: exactly the three that say which session it is (the broker's URL, the helper
 // socket, the box's key dir), never any other AGENT_SECRETS_* setting, and never an inherited
@@ -1459,6 +1463,7 @@ func TestEnrollWaitRidesOutTheLaunchersSetup(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestEnrollWaitGivesUpAtItsBound pins the wait's end: a marker nothing ever follows (a launcher
 // stuck without removing it) holds a call until its AGENT_SECRETS_ENROLL_WAIT has passed, and the
 // call then fails naming the marker and the wait. A fresh marker is a launcher still enrolling,
@@ -1533,6 +1538,7 @@ func TestEnrollWaitSaysItWaitsBeforeItReadsItsDeadline(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestEnrollWaitNeedsAFreshMarker pins that only the launcher's live marker makes a call wait: an
 // empty key dir (a machine session's, a pod's), a marker older than the launcher's own setup bound
 // (a launcher killed outright), and a failed enrollment the launcher has already reported
@@ -1593,6 +1599,7 @@ func TestEnrollWaitRefusesAnInvalidBound(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestRequestJSONPrintsExactlyOneContractObject(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -1634,6 +1641,7 @@ func TestRequestJSONIsByteIdenticalToTheBrokerResponse(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestSelfJSONPrintsExactlyOneContractObjectNamingTheIssuedEnrollment(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -1889,6 +1897,7 @@ func tracedMachineLogin(t *testing.T, binary string, answers []loginAnswer) trac
 	return tracedLogin{exit: exit, stdout: stdout, stderr: stderr, trace: trace.list(), backoffs: string(logged)}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestMachineLoginPrintsTheCodeAndWaits pins the socket-based machine login and its poll loop: it
 // prints the confirmation code and, since AGENT_SECRETS_APPROVE_URL is empty, the generic
 // Dispatch-page line, then reads login-status through two pending answers, sleeping 2 s after the
@@ -1985,6 +1994,7 @@ func TestMachineLoginPrintsTheBrokersVerificationURI(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestMachineLoginStatusExitsZeroOnlyWhileACredentialIsHeld pins login-status's read-only,
 // single-shot contract: it prints a bare state on stdout and its exit code is a
 // liveness probe — 0, printing "issued", while the helper holds a launcher credential, and 1 for

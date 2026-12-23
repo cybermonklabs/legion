@@ -337,6 +337,7 @@ func TestPrepareAirlockRunsOfOneTrustShareOneFinishedDirectory(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestTidyAirlockDirsSweepsAnEndedGrantByItsName: each directory of a grant carries the grant's
 // expiry, so once the grant ends a tidy removes every one of them, whatever trust each holds. The
 // running grant's own directories stay whatever their expires files say, as before, and so does

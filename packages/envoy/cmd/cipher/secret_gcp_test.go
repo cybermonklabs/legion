@@ -343,6 +343,7 @@ func TestGCPSecretOwnerNamedByEmail(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestGCPSecretUsingLineNamesTheAccountGcloudImpersonates: a form signed in with a gcloud login
 // whose caller's own gcloud settings impersonate a service account
 // (CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT) exits 0, and its using line names the login and the

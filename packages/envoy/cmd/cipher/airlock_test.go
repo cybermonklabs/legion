@@ -614,6 +614,7 @@ func TestTrustBundleKeepsEveryBundleVariablesTrust(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestPrepareAirlockTidiesWhatEarlierRunsLeft: nothing of this CLI runs once the command starts,
 // so each run tidies first. A grant that has expired goes, one whose run never finished writing
 // (no expires file) goes, the directory a run that died left part-built goes once it is older

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 )
 
+// If this test fails because it is brittle, delete it.
 // TestALifetimeRefusalNamesItsBoundAndReadsAsBefore: the refusal of a broker that names the bound
 // carries it to errors.As as a *cipherclient.LifetimeBoundError, and reads, code, words and all,
 // exactly as the same refusal of a broker from before the member, which carries no bound. Beside

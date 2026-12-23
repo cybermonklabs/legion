@@ -195,6 +195,7 @@ func (b *commandBroker) takeRequests() (calls int, bodies []map[string]any, obje
 	return calls, bodies, objects
 }
 
+// If this test fails because it is brittle, delete it.
 // TestExecSendsItsCommandWithTheRelease: the exec form names the command it runs, the arguments
 // after --, in the release's body, beside the --reason its own call gave, so the broker can log
 // what the grant was spent on and why this call spent it; the command then runs with the value.
@@ -224,6 +225,7 @@ func TestExecSendsItsCommandWithTheRelease(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestExecReleasesFromAnOlderBrokerWithoutTheCommand: a broker from before the command field, or
 // from before the reason field, refuses the whole body as INVALID_NARROWING naming the unknown
 // field and releases nothing, so the exec form sends the same release once more without the

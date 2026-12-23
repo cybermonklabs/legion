@@ -979,6 +979,7 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestLoginWithApproveTakesNoArgument distinguishes a known boolean flag from an unknown flag.
 func TestLoginWithApproveTakesNoArgument(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())

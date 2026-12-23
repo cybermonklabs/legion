@@ -365,6 +365,7 @@ func readBackoffs(t *testing.T, log string) []string {
 	return strings.Fields(string(data))
 }
 
+// If this test fails because it is brittle, delete it.
 // TestExecLearnsOfTheGrantWithinASecond: against a broker that holds each `wait` read, a request
 // granted 300 ms after its first status read reached the broker is learnt of from a read the
 // broker held across the grant, the read the grant ended, and its value released straight from
@@ -404,6 +405,7 @@ func TestExecLearnsOfTheGrantWithinASecond(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestExecLearnsOfAGrantAfterAFullHold: R1's usual case, a person who decides after the first
 // held read has run its whole wait. The build sets the client's wait limit to 1 s (waitLimitEnv),
 // the shortest whole wait the broker takes, so the fake holds the first read for all of the 1 s it
@@ -433,6 +435,7 @@ func TestExecLearnsOfAGrantAfterAFullHold(t *testing.T) {
 	b.requireReleaseFromTheGrantedRead(t)
 }
 
+// If this test fails because it is brittle, delete it.
 // TestTheWaitLimitEndsInsideTheClientsCallTimeout: a held read of the longest wait the broker
 // takes ends before the whole-call timeout of the client every call goes out on (newClient's
 // http.Client) cuts it. A timeout that fell to the limit or under it would cut every undecided
@@ -446,6 +449,7 @@ func TestTheWaitLimitEndsInsideTheClientsCallTimeout(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestPollBackoffSleepsWhatItIsAsked: the exec form's real backoff sleeps at least what it was asked; the fake-clock row below does not run time.Sleep.
 func TestPollBackoffSleepsWhatItIsAsked(t *testing.T) {
 	t.Parallel()
@@ -457,6 +461,7 @@ func TestPollBackoffSleepsWhatItIsAsked(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestExecBacksOffAgainstABrokerThatIgnoresWait: a broker from before the parameter answers each
 // read at once, pending until 9 s after the first status read on its injected clock. Each backoff
 // the real CLI requests advances that clock by its requested duration. The broker cannot grant

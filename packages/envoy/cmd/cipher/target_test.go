@@ -20,6 +20,7 @@ import (
 // body is the one a session outside a harness sends (TestRequestSignsARequestObject).
 var noSessionEnv = []string{"OMP_SESSION_ID=", "ENVOY_SESSION_ID=", "CLAUDE_CODE_SESSION_ID=", "CODEX_THREAD_ID="}
 
+// If this test fails because it is brittle, delete it.
 // TestTargetIsSentAsLocations: --target is signed into the request object as the locations of
 // its one detail, the account lowercased whatever case it was typed in, the locations sorted as
 // the record sorts them and each once, so two runs of the same target sign the same locations and

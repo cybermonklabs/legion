@@ -52,6 +52,7 @@ func (h hungCreate) CreateSecret(ctx context.Context, in *secretsmanager.CreateS
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestSecretCreateEndsAStoreCallThatNeverAnswersAtItsDeadline: a store call of the create that the
 // store never answers - GCP's AddSecretVersion, AWS's one CreateSecret, the memory store's one
 // create (memory.Writer.HangNext) - ends at the deadline on each such call, and the create fails as

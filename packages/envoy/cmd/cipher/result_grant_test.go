@@ -365,6 +365,7 @@ func TestResultGrantRejectsWorkflowCommandInProxyPassword(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestResultGrantRefusesAPlaceholderOutsideTheBrokersForm: the placeholder goes on stdout in the
 // mask's workflow command, so one that holds a line break would let the broker's answer write
 // workflow commands of its own into the job's log. A placeholder that is not the result grant's

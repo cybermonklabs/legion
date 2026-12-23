@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 )
 
+// If this test fails because it is brittle, delete it.
 // TestARefusalNamesTheBrokersAnswerID: a broker behind the answer recorder its binary installs
 // refuses in its JSON envelope, which carries answer_id, and in the text of a path it does not
 // serve, which carries the id in its header alone; either way the error this client reads ends

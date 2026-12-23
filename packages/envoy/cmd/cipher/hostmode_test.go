@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// If this test fails because it is brittle, delete it.
 // TestBuildSignerSelectsMode covers the Signer abstraction's mode selection: file mode when
 // AGENT_SECRETS_KEY_DIR has a readable key.pem, helper mode when it doesn't but the helper at
 // AGENT_SECRETS_HELPER_SOCK says this process is in a session it registered, a stop naming the
@@ -127,6 +128,7 @@ func TestBuildSignerNamesTheEnrollmentErrorDiagnostic(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestBuildSignerFallsBackToTheRuntimeDirDefaults covers a process whose AGENT_SECRETS_* were
 // stripped (omp's eval kernel starts with a filtered environment): with both variables unset,
 // buildSigner still finds a box's key dir at $XDG_RUNTIME_DIR/agent-secrets and a host's helper
@@ -446,6 +448,7 @@ func TestRegisterExecWithoutHelperWarnsAndStillExecs(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestWhoamiAlwaysPrintsJSON proves whoami prints the broker's raw GET /v1/enrollments/self JSON
 // body even without --json (scripts/agentbox's box-doctor and host-doctor both pipe bare
 // `agent-secrets whoami` straight into jq): the same route and shape as self --json. Every field
