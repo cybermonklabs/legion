@@ -13,6 +13,12 @@ MEASUREMENTS = [
     "TestSessionTitlesBootScale",
 ]
 
+# keep
+ISOLATED = {
+    "store_down_files_test": "TestEveryDownFileRestoresTheSchemaBeforeItsUp",
+    "store_drop_index_wait_test": "TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts",
+}
+
 go_library(
     name = "store",
     srcs = [
@@ -343,7 +349,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(MEASUREMENTS),
+        anchored(MEASUREMENTS + ISOLATED.values()),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "migrations/20261203183106_issue_role_holders_by_session.up.sql",  # keep
@@ -366,9 +372,8 @@ go_test(
     env = {"DISPATCH_MIGRATION_BASE_STATE": "$(rlocationpath @dispatch_migrations_base//:base)"},
     race = "on",  # keep
     services = ["postgres"],
-    shards = 6,  # keep
-    # The apply-order and down-file tests dump each schema with the postgresql tool's pg_dump, of
-    # the test server's major version.
+    shards = 30,  # keep
+    tags = ["cpu:3"],  # keep
     tools = ["postgresql"],  # keep
     deps = [
         "//packages/envoy/commitid",
@@ -445,6 +450,24 @@ go_test(
 )
 
 # MEASUREMENTS, by hand only: tagged manual and ci-excluded, so no CI selection names it.
+# keep
+[
+    go_test_part(
+        name = name,
+        timeout = "moderate",
+        of = "store_test",
+        args = [
+            "-test.run",
+            anchored([test]),
+        ],
+        deadline = 120,
+        shared = True,
+        tags = ["cpu:3"],
+        tools = ["postgresql"],
+    )
+    for name, test in ISOLATED.items()
+]
+
 # keep
 go_test_part(
     name = "store_measurements_test",
