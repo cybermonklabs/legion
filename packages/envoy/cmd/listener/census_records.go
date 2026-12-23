@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -48,6 +49,12 @@ const (
 	censusBodyDecoded   = "decoded"
 	censusBodyUndecoded = "undecoded"
 )
+
+// censusSuppliedBytes bounds each string a client supplies that a registration record keeps: the
+// session id, the plugin and its version. A record waits in the eventline Log's queue while standard
+// error takes nothing, and a body can hold megabytes, so a longer string is cut to it. A Legion
+// agent's session id, at most 128 bytes (internal/legionagents), is kept whole.
+const censusSuppliedBytes = 256
 
 // censusProcessRecordInterval is how often a process record is written while the process runs.
 const censusProcessRecordInterval = 60 * time.Second
@@ -97,7 +104,7 @@ func (c *censusRecords) write(kind string, attrs ...slog.Attr) {
 	now := time.Now()
 	record := slog.NewRecord(now, slog.LevelInfo, censusRecordMessage, 0)
 	record.AddAttrs(
-		slog.String("ts", now.UTC().Format(time.RFC3339Nano)),
+		logging.TS(now),
 		slog.String("kind", kind),
 		slog.Uint64("record_seq", stamp.Sequence()),
 		slog.String("replica", c.replica),
@@ -276,8 +283,9 @@ func nativeWriter(w http.ResponseWriter) http.ResponseWriter {
 }
 
 // noteRegistrationBody gives the record wrapper behind w the decoded body's fields: the session
-// id, the plugin and its version, the number of its topics, whether it carries a resume point and
-// whether the trimmed client_instance_id is empty.
+// id, the plugin and its version, each cut to censusSuppliedBytes (censusSupplied), the number of
+// its topics, whether it carries a resume point and whether the trimmed client_instance_id is
+// empty.
 func noteRegistrationBody(w http.ResponseWriter, body listenerwire.SubscribeRequest) {
 	wrapped, ok := w.(*registrationWriter)
 	if !ok {
@@ -285,10 +293,24 @@ func noteRegistrationBody(w http.ResponseWriter, body listenerwire.SubscribeRequ
 	}
 	note := wrapped.note
 	note.decoded = true
-	note.sessionID, note.plugin, note.pluginVersion = body.SessionID, body.Plugin, body.PluginVersion
+	note.sessionID, note.plugin, note.pluginVersion = censusSupplied(body.SessionID), censusSupplied(body.Plugin), censusSupplied(body.PluginVersion)
 	note.topics = len(body.Topics)
 	note.resume = body.Delivery != nil && body.Delivery.Resume != nil
 	note.instanceEmpty = strings.TrimSpace(body.ClientInstanceID) == ""
+}
+
+// censusSupplied is s cut to at most censusSuppliedBytes, at a character boundary, in memory of its
+// own: a trimmed session id shares the memory of the whole string the body decoded, which a record
+// that kept it would hold while it waits in the queue.
+func censusSupplied(s string) string {
+	cut := len(s)
+	if cut > censusSuppliedBytes {
+		cut = censusSuppliedBytes
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+	}
+	return strings.Clone(s[:cut])
 }
 
 // noteRegistrationAnswer gives the record wrapper behind w the code and named fields of the

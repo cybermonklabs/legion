@@ -170,7 +170,7 @@ func (r *listenerStartRun) begin(cfg config.Service, edge *edgeGrant, start *nat
 
 // beginStep starts the run as main's Phase 5 step (openListenerBus), which takes the exit of a
 // start that failed as its argument: here a stepExit, which records each code it is called with and
-// the step's log as it stood then, and returns, where main's os.Exit ends the process. The step
+// the step's log as it stood then, and returns, where main's exitListener ends the process. The step
 // writes its log, main's log package logger, to a logger of the run's own, naming the credential
 // environment names, the held start's (heldStart's seed).
 func (r *listenerStartRun) beginStep(cfg config.Service, edge *edgeGrant, start *natsStart, held *heldWaits, environment func(string) (string, bool)) {
@@ -182,9 +182,9 @@ func (r *listenerStartRun) beginStep(cfg config.Service, edge *edgeGrant, start 
 	})
 }
 
-// stepExit is the exit a test hands main's step (openListenerBus) in place of os.Exit: codes are
-// the codes the step called it with, and atExit what the step had written to its log (written) when
-// it first did. Only the start's goroutine writes them, before it reports its outcome.
+// stepExit is the exit a test hands main's step (openListenerBus) in place of exitListener: codes
+// are the codes the step called it with, and atExit what the step had written to its log (written)
+// when it first did. Only the start's goroutine writes them, before it reports its outcome.
 type stepExit struct {
 	written logtest.Buffer
 	codes   []int
@@ -214,7 +214,7 @@ func requireStepExited(t *testing.T, got startOutcome, server *testnats.Server, 
 	awaitClosedTries(t, server, tries)
 	line := got.exited.atExit
 	if strings.Count(line, "\n") != 1 || !strings.HasSuffix(line, "\n") {
-		t.Fatalf("main's step had written %q when it called its exit, want one line, the process's last", line)
+		t.Fatalf("main's step had written %q when it called its exit, want one line, the last the start writes", line)
 	}
 	for _, want := range wants {
 		if !strings.Contains(line, want) {
@@ -1367,10 +1367,11 @@ func TestTheListenerStartEndsAtTheCredentialBound(t *testing.T) {
 // startSessionDelivery hand to the role lane's and the session consumers' connects:
 // bus.WithCredentialWait has one call outside tests, natsStart.options in cmd/listener, and
 // bus.WithStartClock none, so every start outside a test waits on the process's clock. main hands
-// its step the log package's logger and os.Exit, so the line the first row of
-// TestTheListenerStartEndsAtTheCredentialBound reads where its own exit is called is the process's
-// last, and the process exits 1 at it. It walks every Go file of packages/envoy, so it runs in a
-// target of its own (listener_walk_test), the one that holds them.
+// its step the log package's logger and exitListener, so the line the first row of
+// TestTheListenerStartEndsAtTheCredentialBound reads where its own exit is called is the last the
+// start writes, and the process writes what its event Log still queues and exits 1 after it, where
+// os.Exit would lose those lines. It walks every Go file of packages/envoy, so it runs in a target
+// of its own (listener_walk_test), the one that holds them.
 func TestTheProductionStartWaitsTheBoundAndNoOtherCallerWaits(t *testing.T) {
 	t.Parallel()
 	if listenerCredentialWait != 180*time.Second {
@@ -1383,12 +1384,12 @@ func TestTheProductionStartWaitsTheBoundAndNoOtherCallerWaits(t *testing.T) {
 		t.Fatalf("calls of newNATSStart outside tests: %s; want main's one, passing listenerCredentialWait", describeCalls(starts))
 	}
 	// main's one Phase 5 step hands a start that fails to the log package's logger and
-	// os.Exit (openListenerBus): the line the first row of
-	// TestTheListenerStartEndsAtTheCredentialBound reads is the process's last, and the process
-	// exits 1 at it.
+	// exitListener (openListenerBus): the line the first row of
+	// TestTheListenerStartEndsAtTheCredentialBound reads is the last the start writes, and the
+	// process writes its event Log's queue and exits 1 after it.
 	steps := callsTo(sources, "openListenerBus")
-	if len(steps) != 1 || steps[0].in.Name.Name != "main" || !packageCallArgument(steps[0].call, 4, "log", "Default") || !packageArgument(steps[0].call, 6, "os", "Exit") {
-		t.Fatalf("calls of openListenerBus outside tests: %s; want main's one, passing log.Default() and os.Exit", describeCalls(steps))
+	if len(steps) != 1 || steps[0].in.Name.Name != "main" || !packageCallArgument(steps[0].call, 4, "log", "Default") || !identArgument(steps[0].call, 6, "exitListener") {
+		t.Fatalf("calls of openListenerBus outside tests: %s; want main's one, passing log.Default() and exitListener", describeCalls(steps))
 	}
 	// The one wait any program of the module passes to a connect is the listener's own, and no
 	// program gives a start a clock of its own (bus.WithStartClock, which only tests pass), so
@@ -1475,11 +1476,6 @@ func identArgument(call *ast.CallExpr, i int, name string) bool {
 	}
 	ident, ok := call.Args[i].(*ast.Ident)
 	return ok && ident.Name == name
-}
-
-// packageArgument reports whether argument i of call is pkg.name, a package's function as a value.
-func packageArgument(call *ast.CallExpr, i int, pkg, name string) bool {
-	return len(call.Args) > i && packageSelector(call.Args[i], pkg, name)
 }
 
 // packageCallArgument reports whether argument i of call is a call of pkg.name with no arguments.

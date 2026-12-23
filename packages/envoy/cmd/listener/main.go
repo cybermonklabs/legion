@@ -1585,17 +1585,20 @@ var processStart = time.Now()
 // listenerCredentialWait (newNATSStart, Phase 5;
 // TestTheProductionStartWaitsTheBoundAndNoOtherCallerWaits reads its start in the source).
 func main() {
-	// The binary's one command besides serving, read off its first argument before anything of
-	// the listener's own start, config.Load included: envoy-listener raise-holder-epochs
-	// (runRaiseHolderEpochs).
-	if len(os.Args) > 1 && os.Args[1] == raiseHolderEpochsCommand {
-		os.Exit(runRaiseHolderEpochs(os.Args[2:], os.Stdout, os.Stderr))
-	}
 	instance, err := listenerInstance()
 	if err != nil {
 		log.Fatal(err)
 	}
 	lines := eventline.Start(eventline.Listener, instance, listenerEventLineOptions()...)
+	// The binary's one command besides serving, read off its first argument before anything of
+	// the listener's own start but its Log, config.Load included: envoy-listener
+	// raise-holder-epochs (runRaiseHolderEpochs). It connects to NATS, so its JetStream answers
+	// write their lines through this Log. The Log awaits a count of roles held the raise never
+	// registers, so it writes no mark: a listener's mark carries the roles its copy of the claims
+	// holds, and the raise keeps no copy.
+	if len(os.Args) > 1 && os.Args[1] == raiseHolderEpochsCommand {
+		exitListener(runRaiseHolderEpochs(os.Args[2:], os.Stdout, os.Stderr))
+	}
 	// Go's default logger, which carries internal/bus's lines and the webhooks' plain ones, gets no
 	// instance prefix: the deployed CloudWatch text filters (infra/aws/rendering/metricfilters.go)
 	// match fields by position after the date and time, and a word there would stop three alarms.
@@ -1610,13 +1613,13 @@ func main() {
 	// serves; Phase 2 adopts it.
 	cfg, err := config.Load(9020)
 	if err != nil {
-		log.Fatal(err)
+		fatalListener(err)
 	}
 	// An edge listener admits a broker token alone, so it refuses to start beside any other
 	// credential, beside Dispatch's principal, beside webhooks, and without the broker-token
 	// settings (validateEdgeMode), before any of them is read below.
 	if err := validateEdgeMode(cfg.EdgeProjects, os.Environ()); err != nil {
-		log.Fatal(err)
+		fatalListener(err)
 	}
 	logger := logging.New(cfg.MachineID, logging.WithInstance(instance))
 	// The process's one lifetime is its Log's: the census records take their lifetime id and start
@@ -1643,28 +1646,28 @@ func main() {
 	// server here, before the start reaches any of its barriers; every other build refuses those
 	// settings, naming each (observation_hooks.go).
 	if err := startObservation(os.LookupEnv, logger); err != nil {
-		log.Fatal(err)
+		fatalListener(err)
 	}
 	keepRoleWithoutSourceSession := os.Getenv("ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION") == "1"
 	logger.Info("listener role publish compatibility", slog.Bool("keep_role_without_source_session", keepRoleWithoutSourceSession))
 	apiToken := os.Getenv("ENVOY_API_TOKEN")
 	oidcIssuer, oidcAudience, err := resolveListenerOIDCConfig(os.Getenv)
 	if err != nil {
-		log.Fatal(err)
+		fatalListener(err)
 	}
 	oidcAccounts, err := resolveListenerOIDCAccounts(os.Getenv, oidcIssuer)
 	if err != nil {
-		log.Fatal(err)
+		fatalListener(err)
 	}
 	googleAudience, googleAccounts, err := resolveListenerGoogleConfig(os.Getenv)
 	if err != nil {
-		log.Fatal(err)
+		fatalListener(err)
 	}
 	// Dispatch's own principal is read beside the bearers it is proved by, so a value no
 	// credential this listener takes could prove refuses the start.
 	dispatchPrincipal, err := resolveListenerDispatchPrincipal(os.Getenv, oidcIssuer, oidcAccounts, googleAccounts)
 	if err != nil {
-		log.Fatal(err)
+		fatalListener(err)
 	}
 	// Neither issuer is read here. Each verifier reads its issuer's discovery document in the
 	// background from now on (oidc.LazyVerifier.Run: at once, then again 5 to 30 s after each
@@ -1697,7 +1700,7 @@ func main() {
 	// (brokerTokens.open).
 	brokerConfig, err := resolveListenerBrokerConfig(os.Getenv)
 	if err != nil {
-		log.Fatal(err)
+		fatalListener(err)
 	}
 	brokerTokenAuth := newBrokerTokens(brokerConfig)
 	if brokerTokenAuth != nil {
@@ -1705,7 +1708,7 @@ func main() {
 	}
 	trustedProxies, err := parseTrustedProxyRanges(os.Getenv(trustedProxyRangesEnvVar))
 	if err != nil {
-		log.Fatal(err)
+		fatalListener(err)
 	}
 	allowUnauthenticated := os.Getenv("ENVOY_API_ALLOW_UNAUTHENTICATED")
 	apiAuthConfig := listenerAPIAuth{
@@ -1721,7 +1724,7 @@ func main() {
 	}
 	apiAuthConfig.brokerRequired = listenerRequiresBrokerToken(cfg, apiAuthConfig, allowUnauthenticated)
 	if err := validateListenerAPIAuth(cfg, apiAuthConfig, allowUnauthenticated); err != nil {
-		log.Fatal(err)
+		fatalListener(err)
 	}
 	logger.Info("listener API auth: " + describeListenerAPIAuth(apiAuthConfig, oidcIssuer))
 	logger.Info("listener API hosts: " + describeListenerAPIHosts(apiAuthConfig))
@@ -1732,14 +1735,14 @@ func main() {
 	// stated in one line either way (sender_limit.go).
 	senderMessageLimit, err := parseSenderLimit(os.Getenv)
 	if err != nil {
-		log.Fatal(err)
+		fatalListener(err)
 	}
 	logger.Info(describeSenderLimit(senderMessageLimit))
 
 	// Load webhook config (fast — env var reads only).
 	webhookCfg, err := webhook.LoadWebhookConfig()
 	if err != nil {
-		log.Fatal(err)
+		fatalListener(err)
 	}
 	logger.Info(webhook.DescribeBodyBudget(webhookCfg.BodyBudget))
 	// The renames a deployment configures belong beside the other settings lines: an operator who
@@ -1764,20 +1767,20 @@ func main() {
 		ln, err = net.Listen("tcp", cfg.ListenAddress())
 	}
 	if err != nil {
-		log.Fatal(err)
+		fatalListener(err)
 	}
 	var proxyListener net.Listener
 	if port, set := os.LookupEnv("ENVOY_PROXY_PORT"); set {
 		proxyListener, err = listenProxyHTTP(ln.(*net.TCPListener), port, logger)
 		if err != nil {
-			log.Fatal(err)
+			fatalListener(err)
 		}
 	}
 	// The profile server binds beside the API port, on its host, before either port is said to
 	// listen, so a port another program holds refuses the start (profile_server.go).
 	profileServer, err := startProfileServer(cfg.ProfileAddress, logger)
 	if err != nil {
-		log.Fatal(err)
+		fatalListener(err)
 	}
 
 	// Shared state: deps stays nil until the durable consumer binds (/healthz reads it), v1Deps
@@ -1796,7 +1799,7 @@ func main() {
 		grant, err := newEdgeGrant(cfg.MachineID, cfg.EdgeProjects, met)
 		if err != nil {
 			logger.Error("edge listener grant refused", slog.String("error", err.Error()))
-			os.Exit(1)
+			exitListener(1)
 		}
 		edge = grant
 	}
@@ -1925,7 +1928,7 @@ func main() {
 		logger.Info("envoy-listener PROXY listening", slog.String("addr", proxyListener.Addr().String()))
 	}
 
-	// Phase 5: Connect to NATS (main goroutine — log.Fatal is safe here). The shared listener
+	// Phase 5: Connect to NATS (main goroutine — fatalListener is safe here). The shared listener
 	// owns ENVOY_NOTIFICATIONS: its client ensures the stream on this
 	// connect and after every reconnect, at the deployment's replica count and byte limit
 	// (listenerStreamOptions), and leaves as it is a stream that a newer build stamped with a
@@ -1943,9 +1946,10 @@ func main() {
 	// words it had before it named the credential, which a reader matches (the natslive edge test
 	// reads "connect to NATS and reconcile the ... stream: "), and names the credential the hub
 	// refused, an nkey user by its public key, which is what an operator looks for in the hub's
-	// authorization (startFailureLine). main hands the step the log package's logger and os.Exit,
-	// so the line is the process's last and the process exits 1 at it.
-	client, _ := openListenerBus(cfg, edge, instance, start, log.Default(), os.LookupEnv, os.Exit)
+	// authorization (startFailureLine). main hands the step the log package's logger and
+	// exitListener, so the line is the last the start writes, and the process writes what its Log
+	// still queues and exits 1 after it.
+	client, _ := openListenerBus(cfg, edge, instance, start, log.Default(), os.LookupEnv, exitListener)
 	startingClient.Store(client)
 	// starting is the context the bucket opens below run under, and it is context.Background() on
 	// purpose: do not replace it with a context a signal ends. The opens wait on the cluster until
@@ -1967,7 +1971,7 @@ func main() {
 	// access tokens on a bus that cannot open it refuses to start, naming the setting, rather than
 	// recording spent proofs where its own replicas cannot see them (brokerTokens.open).
 	if err := brokerTokenAuth.open(starting, client.Conn, cfg.NATSReplicas, withSpentProofRequestWait(storeRequestWait()), withProofsGivenBack(len(trustedProxies) > 0)); err != nil {
-		log.Fatalf("open the spent-proof bucket: %v", err)
+		fatalListener(fmt.Sprintf("open the spent-proof bucket: %v", err))
 	}
 	consumer := bus.ListenerDurable(cfg.MachineID)
 	// The durable is checked here, before the cache warm-ups below (up to 30 s each), so a refused
@@ -1980,7 +1984,7 @@ func main() {
 	if _, err := listenerDurable(starting, client, consumer, nil); durableRefused(err) {
 		logger.Error(durableRefusedLine, slog.String("error", err.Error()))
 		client.Conn.Close()
-		os.Exit(1)
+		exitListener(1)
 	} else if err != nil {
 		logger.Warn("durable consumer check failed; the subscribe retries it", slog.String("consumer", consumer), slog.String("error", err.Error()))
 	}
@@ -1994,13 +1998,13 @@ func main() {
 	// server before it starts the listener (internal/bus/bustest, the fixturebuckets command).
 	// The copied buckets this listener opens, which the start's wait and every self-health tick
 	// read: the CI state bucket only beside the GitHub webhook route, whose CI store a start that
-	// cannot open it ends (log.Fatalf below), so ciStore is set exactly when this names it.
+	// cannot open it ends (fatalListener below), so ciStore is set exactly when this names it.
 	copied := listenerCopiedBuckets(webhookCfg.GitHub != nil)
 	awaitBuckets := func() error {
 		return awaitCopiedBuckets(starting, logger, client.JS(), copied, missing)
 	}
 	if err := awaitBuckets(); err != nil {
-		log.Fatalf("await the copied KV buckets: %v", err)
+		fatalListener(fmt.Sprintf("await the copied KV buckets: %v", err))
 	}
 	// The process's start, by the server's clock: the time the server wrote on a stream info
 	// answer, read after the initial copied-bucket wait and before /v1 opens, so a session
@@ -2013,7 +2017,7 @@ func main() {
 	relayLog := newRelayLog(cfg.RelayLog, logger, process)
 	bindings := &bindEvidenceHolder{log: relayLog}
 	if at, err := client.StreamInfoTime(bus.Stream); err != nil {
-		log.Fatalf("read the server's time at the listener's start: %v", err)
+		fatalListener(fmt.Sprintf("read the server's time at the listener's start: %v", err))
 	} else {
 		bindings.started(at)
 	}
@@ -2033,7 +2037,7 @@ func main() {
 		renames = webhookCfg.GitHub.RepositoryRenames
 		verify, err := ciVerifySetting(os.Getenv(ciVerifyEnv))
 		if err != nil {
-			log.Fatal(err)
+			fatalListener(err)
 		}
 		if verify {
 			logger.Info(ciVerifyEnv + "=on: a CI settlement is published only after Dispatch's CI reconcile has read the head from GitHub after the listener asked")
@@ -2056,7 +2060,7 @@ func main() {
 			return cistore.Open(starting, client.Conn, logger, cistore.WithReplicas(cfg.NATSReplicas), cistore.WithTTL(bus.CIStateBucketMaxAge), cistore.WithVerify(verify), cistore.WithMergeWindowApp(mergeWindowApp), cistore.WithMergeBotApp(mergeBotApp))
 		})
 		if err != nil {
-			log.Fatalf("open the CI store: %v", err)
+			fatalListener(fmt.Sprintf("open the CI store: %v", err))
 		}
 		// The CI lane's stream, before the webhooks open: a start that cannot read or make it ends
 		// here, naming what the hub refused, rather than answering every CI-lane delivery 503.
@@ -2064,7 +2068,7 @@ func main() {
 			if err := ensureCIEventsStream(starting, client.APIRequester(), client.StartHangGuard(), logger); err != nil {
 				logger.Error(webhook.CILaneEnvVar+"=on: the CI events stream cannot be read or made: "+err.Error(), slog.String("error", err.Error()))
 				client.Conn.Close()
-				os.Exit(1)
+				exitListener(1)
 			}
 			ciLane = client
 			logger.Info(webhook.CILaneEnvVar+"=on: each workflow_job and workflow_run delivery is stored on "+topology.CIEventsStream, slog.String("stream", topology.CIEventsStream))
@@ -2116,7 +2120,7 @@ func main() {
 			store.WithReaperCounters(checkCounters.reaper()))
 	})
 	if err != nil {
-		log.Fatal(err)
+		fatalListener(err)
 	}
 	mergeStateSubs.set(registry)
 
@@ -2172,7 +2176,7 @@ func main() {
 	// roleHolderWindows).
 	sessionLiveWindow, sessionGoneHorizon, err := envconf.SessionWindows(logger.Slog(), os.LookupEnv)
 	if err != nil {
-		log.Fatal(err)
+		fatalListener(err)
 	}
 	// The two reaper loops below run on periods of their own: what the session reaper decides is
 	// what the role claim reaper waits for, but each pass costs something different and a gone
@@ -2180,11 +2184,11 @@ func main() {
 	// why).
 	sessionReapInterval, err := envconf.PositiveDuration(logger.Slog(), os.LookupEnv, "ENVOY_SESSION_REAP_INTERVAL", defaultSessionReapInterval)
 	if err != nil {
-		log.Fatal(err)
+		fatalListener(err)
 	}
 	roleClaimReapInterval, err := envconf.PositiveDuration(logger.Slog(), os.LookupEnv, "ENVOY_ROLE_CLAIM_REAP_INTERVAL", defaultRoleClaimReapInterval)
 	if err != nil {
-		log.Fatal(err)
+		fatalListener(err)
 	}
 	// The session consumer sweep's period, the bound on how long a session that ended without
 	// deregistering keeps its consumer (startSessionConsumerSweep, session_consumer_sweep.go).
@@ -2193,7 +2197,7 @@ func main() {
 	// a session.
 	sessionConsumerSweepInterval, err := envconf.PositiveDuration(logger.Slog(), os.LookupEnv, "ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL", defaultSessionConsumerSweepInterval)
 	if err != nil {
-		log.Fatal(err)
+		fatalListener(err)
 	}
 	sessions, err := openExisting(awaitBuckets, func() (*session.SessionRegistry, error) {
 		return session.OpenSessionRegistry(
@@ -2210,7 +2214,7 @@ func main() {
 		)
 	})
 	if err != nil {
-		log.Fatal(err)
+		fatalListener(err)
 	}
 
 	// The margin between a client's registration refresh and this lifetime can only be checked
@@ -2466,7 +2470,7 @@ func main() {
 	if err != nil {
 		start.stepFailed(logger, "core role subscription failed", err, os.LookupEnv)
 		client.Conn.Close()
-		os.Exit(1)
+		exitListener(1)
 	}
 	met.NewGaugeFunc("envoy_role_forwards_outstanding", "Role forwards queued behind their holder or waiting for their outcome", func() int64 {
 		return int64(roleForwards.outstanding())
@@ -2486,7 +2490,7 @@ func main() {
 	// consumer the listener's own delete had not reached, and with it the only record of where
 	// that session's delivery stopped (inactiveThresholdFor, bus.ConnectSessionConsumers).
 	inactiveThreshold := inactiveThresholdFor(sessions, sessionReapInterval, sessionConsumerSweepInterval)
-	delivery, _ := openSessionDelivery(cfg, inactiveThreshold, client, logger, edge, start, os.LookupEnv, os.Exit)
+	delivery, _ := openSessionDelivery(cfg, inactiveThreshold, client, logger, edge, start, os.LookupEnv, exitListener)
 	observeSessionConsumers(delivery.consumers)
 	delivery.checkCounters = checkCounters
 	// The rewrites of a session's entry that a cause this listener meets, for a session another
@@ -2510,13 +2514,13 @@ func main() {
 	deliveryConfig.consumerGrant.setRefused(delivery.grantRefused)
 	converted := func(err error) {
 		logger.Error("session consumer naming stops the listener: "+err.Error(), slog.String("error", err.Error()))
-		os.Exit(1)
+		exitListener(1)
 	}
 	if err := startConsumerNaming(cfg.HostListener, delivery.consumers, client, met, logger, converted); err != nil {
 		logger.Error("session consumer naming refuses the start: "+err.Error(), slog.String("error", err.Error()))
 		delivery.close()
 		client.Conn.Close()
-		os.Exit(1)
+		exitListener(1)
 	}
 	// ClickHouse's durable is created once here, by a listener whose user holds the session
 	// consumers' calls, as its consumer-grant answer reads (ensureClickHouseDurable): not by the
@@ -2541,7 +2545,7 @@ func main() {
 		logger.Error("session relay reply subscription failed: no relayed frame could be answered", slog.String("error", err.Error()))
 		delivery.close()
 		client.Conn.Close()
-		os.Exit(1)
+		exitListener(1)
 	}
 	// The relays write their log records through this writer, set before the first setOwned(true).
 	relays.setLog(relayLog)
@@ -2557,7 +2561,7 @@ func main() {
 			relays.stop(context.Background())
 			delivery.close()
 			client.Conn.Close()
-			os.Exit(1)
+			exitListener(1)
 		}
 		sockets = newRelaySockets(socketsClient, brokerTokenAuth, logger)
 		sockets.records = records
@@ -3152,7 +3156,8 @@ const (
 	// as before the drain hooks, and the hooks' 3 s on top (bus's drainHookReserve).
 	stopClientDrain = 13 * time.Second
 	// stopBudget is the whole stop, the three deadlines added, and is inside every runtime's
-	// 30 s after the pre-stop wait.
+	// 30 s after the pre-stop wait. The event Log's drain at the exit takes what the three leave of
+	// it and no more (shutdownListener).
 	stopBudget = stopHTTPGrace + stopLaneGrace + stopClientDrain
 	// listenerGraceMargin is what a pod of this listener grants above its pre-stop wait and
 	// stopBudget: it covers the kubelet's own latency between the pre-stop hook's return and
@@ -3177,15 +3182,41 @@ func listenerStopHTTPGrace() time.Duration {
 	return listenerBuildDuration("stopHTTPGraceBuild", stopHTTPGraceBuild, stopHTTPGrace)
 }
 
+// listenerStopBudget is the stop budget this binary runs with: stopBudget in every deployed build,
+// and in a test build the first part of the stop (listenerStopHTTPGrace) and the role lane's
+// forward window (listenerLaneForwardTimeout) that build waits in place of the deployed ones.
+func listenerStopBudget() time.Duration {
+	return listenerStopHTTPGrace() + stopLaneDrain + listenerLaneForwardTimeout + stopClientDrain
+}
+
 // shutdownListener is the ordered shutdown every end of a start that serves /v1 comes to, a
-// signal, a fatal error or a bind that did not complete. It stops the listener, writes the lines
-// and census records still queued (eventline.Stop), the records that follow the stopping record
-// among them, and exits non-zero so the runtime's restart policy restores the listener.
+// signal, a fatal error or a bind that did not complete. It stops the listener, then writes the
+// lines and census records still queued, the records that follow the stopping record among them,
+// until listenerStopBudget after the stop began, and loses what is left then (eventline.StopBy):
+// the exit stays within the budget every pod's grace covers, which a standard error that takes
+// nothing would otherwise stretch. It exits non-zero so the runtime's restart policy restores the
+// listener.
 func shutdownListener(logger *logging.Logger, parts listenerParts, loops listenerLoops) {
+	deadline := time.Now().Add(listenerStopBudget())
 	stopListener(logger, parts, loops)
 	parts.records.testHooks().exiting()
-	eventline.Stop()
+	eventline.StopBy(deadline)
 	os.Exit(1)
+}
+
+// exitListener ends the process with code on every exit after eventline.Start but the ordered
+// shutdown's (shutdownListener): it first stops the event Log, which writes the lines and census
+// records still queued, waiting at most eventline.Stop's bound, since os.Exit alone loses them.
+func exitListener(code int) {
+	eventline.Stop()
+	os.Exit(code)
+}
+
+// fatalListener writes v to Go's default logger as log.Fatal does, then exits 1 through
+// exitListener.
+func fatalListener(v ...any) {
+	_ = log.Output(2, fmt.Sprint(v...))
+	exitListener(1)
 }
 
 // stopListener is the listener's ordered stop, which returns once every part has stopped or its

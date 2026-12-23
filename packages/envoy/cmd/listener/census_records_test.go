@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -11,15 +12,22 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
+	"os"
+	"os/exec"
 	"regexp"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -481,34 +489,171 @@ func TestARelaySocketsClosedRecordNamesWhoEndedIt(t *testing.T) {
 	}
 }
 
-// The stopping record comes after the process-record ticker: while a process record's write is
-// held in the log sink, the stopping record waits for it and takes no number, and then it is the
-// last record written and carries the latest number.
+// The stopping record comes after the process-record ticker and waits for no output: with the
+// process's Log installed and its writer held in process record 1's write, the stop ends the
+// ticker, queues the stopping record behind the records the ticker queued, on the latest number,
+// and returns with nothing written. The exit's drain (eventline.StopBy, with the deadline the
+// stop's budget sets, as shutdownListener takes it) then writes every record once the output takes
+// them again, the stopping record last, and returns before that deadline.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestTheStoppingRecordFollowsAProcessRecordInProgress(t *testing.T) {
-	t.Parallel()
+	eventlinetest.Install(t, eventline.Listener, "census-stopping", time.Hour)
 	sink := &heldSink{}
 	blocked, release := sink.holdNext()
 	c := newCensusRecords(logging.NewWithWriter("census-records", sink), metrics.NewProcessIdentity(), "census-records-replica", 10*time.Millisecond)
 	testwait.Receive(t, "a process record's write to wait in the sink", blocked)
+	deadline := time.Now().Add(listenerStopBudget())
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
 		c.stopping(nil, nil)
 	}()
-	// A stopping record that did not wait for the ticker would have taken its number by now.
-	time.Sleep(100 * time.Millisecond)
-	if issued := c.process.Snapshot().Sequence(); issued != 1 {
-		t.Fatalf("while process record 1's write is held, %d record numbers are issued, want that one alone", issued)
+	testwait.Receive(t, "the stop, while the sink holds process record 1's write", stopped)
+	issued := c.process.Snapshot().Sequence()
+	if written := censusRecordsOf(t, sink.String()); len(written) != 0 {
+		t.Fatalf("the stop returned while the sink held process record 1's write, with %v written, want none", written)
 	}
 	release()
-	testwait.Receive(t, "the stopping record", stopped)
+	eventline.StopBy(deadline)
+	returned := time.Now()
 	records := censusRecordsOf(t, sink.String())
-	if len(records) < 2 || records[0]["kind"] != censusRecordProcess || recordSeq(records[0]) != 1 {
-		t.Fatalf("the records written are %v, want the held process record 1 first", records)
+	if uint64(len(records)) != issued || len(records) < 2 {
+		t.Fatalf("the drain wrote the records %v, want the %d the stop had issued, process record 1 and the stopping record among them", records, issued)
 	}
-	last := records[len(records)-1]
-	if last["kind"] != censusRecordStopping || recordSeq(last) != uint64(len(records)) {
-		t.Fatalf("the records written are %v, want the stopping record last, numbered %d", records, len(records))
+	for i, record := range records {
+		want := censusRecordProcess
+		if i == len(records)-1 {
+			want = censusRecordStopping
+		}
+		if record["kind"] != want || recordSeq(record) != uint64(i+1) {
+			t.Fatalf("record %d written is %v, want the %s record numbered %d: the process records in their order, then the stopping record: %v", i+1, record, want, i+1, records)
+		}
+	}
+	if !returned.Before(deadline) {
+		t.Fatalf("the exit's drain returned %s past the stop's deadline", returned.Sub(deadline))
+	}
+}
+
+// A registration record keeps at most censusSuppliedBytes of each string its client supplies,
+// cut at a character boundary, and none of the memory the body was decoded into: with the
+// process's Log installed and its output held, so the records wait in its queue, registrations
+// whose session id, plugin and version run to a megabyte each, and registrations whose short
+// session id is trimmed out of a megabyte of spaces, grow the heap by a few records' worth while
+// they wait, where keeping what they supplied would hold megabytes. Once the output takes them
+// again each record names the cut strings. The route refuses each for its reserved session id,
+// after it noted the body.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log, and the test reads the heap, which tests beside it would grow.
+func TestARegistrationRecordKeepsABoundOfEachSuppliedString(t *testing.T) {
+	lines := eventlinetest.Install(t, eventline.Listener, "census-supplied", time.Hour)
+	sink := &heldSink{}
+	c := newTestCensusRecords(t, sink)
+	route := c.registrationRoute(subscribeHandler(&listenerDeps{records: c}, "census-supplied", logging.NewWithWriter("census-supplied", io.Discard)))
+	const megabyte = 1 << 20
+	// The cut at censusSuppliedBytes falls inside the session id's two-byte é, so the record
+	// keeps the bytes before it.
+	longKept := contracts.TaskSubagentPrefix + strings.Repeat("s", censusSuppliedBytes-len(contracts.TaskSubagentPrefix)-1)
+	long := marshalled(t, map[string]string{
+		"session_id": longKept + "é" + strings.Repeat("s", megabyte), "plugin": strings.Repeat("p", megabyte), "plugin_version": strings.Repeat("v", megabyte),
+	})
+	paddedKept := contracts.TaskSubagentPrefix + "padded"
+	padded := marshalled(t, map[string]string{"session_id": paddedKept + strings.Repeat(" ", megabyte), "plugin": "pi-envoy", "plugin_version": "1.2.3"})
+	register := func(body string) {
+		request := httptest.NewRequest(http.MethodPost, subscribeRoute, strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		answer := httptest.NewRecorder()
+		route.ServeHTTP(answer, request)
+		if answer.Code != http.StatusBadRequest {
+			t.Fatalf("the registration answered %d %s, want the 400 of its reserved session id", answer.Code, answer.Body)
+		}
+	}
+	heap := func() int64 {
+		runtime.GC()
+		var stats runtime.MemStats
+		runtime.ReadMemStats(&stats)
+		return int64(stats.HeapAlloc)
+	}
+	blocked, release := sink.holdNext()
+	register(padded)
+	testwait.Receive(t, "the first registration record's write to wait in the sink", blocked)
+	before := heap()
+	const each = 8
+	for range each {
+		register(long)
+		register(padded)
+	}
+	// Kept whole, what the registrations supplied would hold at least a megabyte for each of them:
+	// the megabyte of spaces each trimmed session id was cut out of.
+	if grown := heap() - before; grown > 4*megabyte {
+		t.Fatalf("while %d registration records wait in the queue the heap grew %d bytes, want a few records' worth, under %d", 2*each, grown, 4*megabyte)
+	}
+	release()
+	// Bytes returns once the Log's writer has written its queue, the records among it.
+	lines.Bytes()
+	records := censusRecordsOf(t, sink.String())
+	if len(records) != 1+2*each {
+		t.Fatalf("the registrations wrote %d census records, want %d", len(records), 1+2*each)
+	}
+	for i, record := range records {
+		want := map[string]any{"session_id": paddedKept, "plugin": "pi-envoy", "plugin_version": "1.2.3"}
+		if i%2 == 1 {
+			want = map[string]any{"session_id": longKept, "plugin": strings.Repeat("p", censusSuppliedBytes), "plugin_version": strings.Repeat("v", censusSuppliedBytes)}
+		}
+		for key, value := range want {
+			if record[key] != value {
+				t.Fatalf("record %d's %s is %.80q (%d bytes), want %.80q (%d bytes)", i+1, key, record[key], len(fmt.Sprint(record[key])), value, len(fmt.Sprint(value)))
+			}
+		}
+	}
+}
+
+// exitCopyEnv marks the copy of this test binary that TestAnExitAfterTheLogsStartWritesWhatWasQueued
+// starts, which queues census records and exits through exitListener with exitCopyCode.
+const (
+	exitCopyEnv  = "ENVOY_LISTENER_EXIT_COPY"
+	exitCopyCode = 3
+)
+
+// slowSink writes each write to w after pause, as a standard error that takes its lines slowly.
+type slowSink struct {
+	w     io.Writer
+	pause time.Duration
+}
+
+func (s slowSink) Write(p []byte) (int, error) {
+	time.Sleep(s.pause)
+	return s.w.Write(p)
+}
+
+// An exit after the Log's start writes what was queued before it (exitListener): a copy of this
+// test binary installs a Log, queues three process records and the stopping record for a standard
+// error that takes each write 100 ms after it is given, and exits through exitListener. The copy
+// ends with exitListener's code, and its standard error holds all four records, numbered from 1,
+// the stopping record last, where os.Exit alone would end it with them still queued.
+func TestAnExitAfterTheLogsStartWritesWhatWasQueued(t *testing.T) {
+	t.Parallel()
+	if os.Getenv(exitCopyEnv) != "" {
+		// The copy runs this test alone, so the Log it installs is no other test's.
+		eventlinetest.Install(t, eventline.Listener, "exit-copy", time.Hour)
+		c := newCensusRecords(logging.NewWithWriter("exit-copy", slowSink{w: os.Stderr, pause: 100 * time.Millisecond}), metrics.NewProcessIdentity(), "exit-copy", time.Hour)
+		for range 3 {
+			c.write(censusRecordProcess)
+		}
+		c.stopping(nil, nil)
+		exitListener(exitCopyCode)
+		t.Fatal("exitListener returned")
+	}
+	// The copy runs for about half a second, its four slow writes, so a minute only guards
+	// against a hang.
+	stdout, stderr, err := testwait.RunChild(t, os.Args[0], time.Minute, "^TestAnExitAfterTheLogsStartWritesWhatWasQueued$", exitCopyEnv+"=1")
+	var exited *exec.ExitError
+	if !errors.As(err, &exited) || exited.ExitCode() != exitCopyCode {
+		t.Fatalf("the copy ended %v, want exit status %d from exitListener\nstdout:\n%s\nstderr:\n%s", err, exitCopyCode, stdout, stderr)
+	}
+	records := censusRecordsOf(t, stderr)
+	if seqs := censusRecordSeqs(records); !slices.Equal(seqs, []uint64{1, 2, 3, 4}) || records[3]["kind"] != censusRecordStopping {
+		t.Fatalf("the copy's standard error holds the records %v, want 1 to 4, the stopping record last:\n%s", seqs, stderr)
 	}
 }
 
