@@ -47,6 +47,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -1281,7 +1282,7 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 	g.countWatches(&g.dyn.Fake, &g.kube.Fake)
 	opened := g.openedWatches()
 	if g.prober {
-		p, err := newProber(ctx, g.clients, opts)
+		p, err := newProber(ctx, g.clients, opts, clock.Real())
 		if err != nil {
 			t.Fatal(err)
 		}
