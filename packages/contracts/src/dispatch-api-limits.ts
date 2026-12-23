@@ -424,9 +424,11 @@ export const DOCUMENT_DELETED_CLOSE_REASON = "DOC_DELETED_SINCE_OPENED";
  * The close code the document websocket (`/ws/doc/{room}`) uses to refuse one page's update.
  * The server sends it with `DOCUMENT_UPDATE_REFUSED_CLOSE_REASON` when the update's own apply
  * inserts a node, mark or attribute the Proof schema never admits at its place, including the
- * node-depth and decoded attribute-value nesting bounds. It does not send that refusal for a
- * deletion, a child count or order rule, an update that only waits for a predecessor, or a value
- * the decoder could not decode. A later refusal of a parked part closes no page.
+ * node-depth and decoded attribute-value nesting bounds, and when it introduces a content shape (a
+ * typed block's children that keep a wider rule its `content_versions` entry declares) that this
+ * build reads but does not create into a document that holds none. It does not send that refusal
+ * for a deletion, a child count or order rule, an update that only waits for a predecessor, or a
+ * value the decoder could not decode. A later refusal of a parked part closes no page.
  *
  * No server sends the other reasons for this code yet. Those reasons are reserved for bounds of
  * the document: the size bound every server write obeys (`pmdoc.MaxDocumentBytes`, with a small
@@ -471,7 +473,8 @@ export const DOCUMENT_NEEDS_REBUILD_CLOSE_REASON = "DOC_NEEDS_REBUILD";
 
 /** The reason the document websocket closes with `DOCUMENT_TOO_LARGE_CLOSE_CODE` when a page
  *  update's own apply inserts a node, mark or attribute the Proof schema never admits at its
- *  place. This includes the node-depth and decoded attribute-value nesting bounds. The server
+ *  place, or introduces a content shape this build reads but does not create into a document that
+ *  holds none. This includes the node-depth and decoded attribute-value nesting bounds. The server
  *  stores and relays nothing of the refused update. It does not send this refusal for a deletion,
  *  a child count or order rule, an update that only waits for a predecessor, or a value the
  *  decoder could not decode. A later refusal of a parked part closes no page.

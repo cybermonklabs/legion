@@ -1,8 +1,18 @@
 import { describe, expect, test } from "bun:test";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 const output = resolve(import.meta.dir, "../../envoy/internal/contracts/generated.go");
 const envelopeOutput = resolve(import.meta.dir, "../../envoy/listenerwire/envelope_generated.go");
@@ -56,10 +66,12 @@ const repoRoot = resolve(import.meta.dir, "../../..");
 // compare without it, so a host with no gofmt is one where these cases say nothing.
 const skip = skipWithout("gofmt");
 
-// The image's web stage copies contracts and the document schema, not Go outputs.
-// Its Bun dependencies are already installed, and its Bun-only base has no gofmt.
-test("gen-go creates missing outputs from the web stage's copied inputs", async () => {
-  const root = mkdtempSync(join(tmpdir(), "gen-go-web-stage-"));
+const scratch = temporaryDirectories("gen-go-contracts");
+
+// stageContracts lays out under root this package as the image's web stage copies it, beside the
+// document schema the generator reads and the workspace's installed packages, and answers the
+// package's directory there.
+function stageContracts(root: string): string {
   const packageDir = join(root, "packages/contracts");
   const omitted: Record<string, true> = {
     node_modules: true,
@@ -69,23 +81,31 @@ test("gen-go creates missing outputs from the web stage's copied inputs", async 
     testdata: true,
     ".changes": true,
   };
+  mkdirSync(dirname(packageDir), { recursive: true });
+  cpSync(resolve(import.meta.dir, ".."), packageDir, {
+    recursive: true,
+    filter: (source) => omitted[basename(source)] !== true,
+  });
+  const blocks = "packages/envoy/internal/dispatch/pmdoc/schema/blocks.json";
+  mkdirSync(dirname(join(root, blocks)), { recursive: true });
+  cpSync(join(repoRoot, blocks), join(root, blocks));
+  // The web stage's install: the root's node_modules and contracts' own (zod and the rest of its
+  // dependencies, which Bun's isolated install links into packages/contracts/node_modules alone).
+  symlinkSync(join(repoRoot, "node_modules"), join(root, "node_modules"), "dir");
+  symlinkSync(
+    join(repoRoot, "packages/contracts/node_modules"),
+    join(packageDir, "node_modules"),
+    "dir"
+  );
+  return packageDir;
+}
+
+// The image's web stage copies contracts and the document schema, not Go outputs.
+// Its Bun dependencies are already installed, and its Bun-only base has no gofmt.
+test("gen-go creates missing outputs from the web stage's copied inputs", async () => {
+  const root = mkdtempSync(join(tmpdir(), "gen-go-web-stage-"));
   try {
-    mkdirSync(dirname(packageDir), { recursive: true });
-    cpSync(resolve(import.meta.dir, ".."), packageDir, {
-      recursive: true,
-      filter: (source) => omitted[basename(source)] !== true,
-    });
-    const blocks = "packages/envoy/internal/dispatch/pmdoc/schema/blocks.json";
-    mkdirSync(dirname(join(root, blocks)), { recursive: true });
-    cpSync(join(repoRoot, blocks), join(root, blocks));
-    // The web stage's install: the root's node_modules and contracts' own (zod and the rest of its
-    // dependencies, which Bun's isolated install links into packages/contracts/node_modules alone).
-    symlinkSync(join(repoRoot, "node_modules"), join(root, "node_modules"), "dir");
-    symlinkSync(
-      join(repoRoot, "packages/contracts/node_modules"),
-      join(packageDir, "node_modules"),
-      "dir"
-    );
+    const packageDir = stageContracts(root);
     const bin = join(root, "bin");
     mkdirSync(bin);
     symlinkSync(process.execPath, join(bin, "bun"));
@@ -116,6 +136,36 @@ test("gen-go creates missing outputs from the web stage's copied inputs", async 
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+}, 120_000);
+
+// A field that is not required is omitted while it holds its zero value, and a nullable one's
+// zero value is the null it read, so the generator refuses one rather than render a pointer that
+// loses its null on the way back out.
+test("a nullable field that is not required stops the generator, naming it", () => {
+  const packageDir = stageContracts(scratch());
+  const schemaFile = join(packageDir, "schemas/block-schema.schema.json");
+  const schema = JSON.parse(readFileSync(schemaFile, "utf8"));
+  expect(schema.$defs.BlockContentVersions.properties.creatable_since.type).toEqual([
+    "integer",
+    "null",
+  ]);
+  schema.$defs.BlockContentVersions.required = ["since"];
+  writeFileSync(schemaFile, JSON.stringify(schema));
+
+  const generated = Bun.spawnSync(
+    [process.execPath, join(packageDir, "scripts/gen-go.ts"), "--check"],
+    {
+      cwd: packageDir,
+      env: { ...process.env, GEN_GO_CHECK_ROOT: "" },
+      stdout: "pipe",
+      stderr: "pipe",
+    }
+  );
+
+  expect(generated.exitCode).not.toBe(0);
+  expect(generated.stderr.toString()).toContain(
+    "block schema BlockContentVersions.creatable_since is nullable, so it must be required"
+  );
 }, 120_000);
 
 describe.skipIf(skip)("gen-go", () => {
