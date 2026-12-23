@@ -1584,41 +1584,44 @@ func TestASearchAtACutWhoseMeaningStatementEndsAnswersItsKeywordHitsAtTheCutWith
 	}
 }
 
-// keywordStatementAtACutHeld is how long
+// keywordFallbackAtACutHeld is how long
 // TestASearchAtACutGivesItsKeywordFallbackTheSecondsOneSecondCutsOff holds the keyword fallback at
-// a cut before its BEGIN, on the server's clock: 3 s, about what the keyword statement at the cut
-// took on production (2.9 s, searchKeywordBudgetAtACut), past the 1 s a search of the present gives
-// its fallback and inside the 6 s a search at a cut gives it.
-const keywordStatementAtACutHeld = 3 * time.Second
+// a cut before its BEGIN, on the server's clock, in the row whose fallback answers: 3 s, about what
+// the keyword statement at a cut took on production (2.9 s, searchKeywordBudgetAtACut), past the
+// 1 s a search of the present gives its fallback (searchTimeoutFallbackBudget).
+const keywordFallbackAtACutHeld = 3 * time.Second
 
 // searchBeginAtACut is the BEGIN of every search transaction at a cut: store.Pool opens each
 // transaction under a cut read-only, and pgx writes its begin from those options.
 const searchBeginAtACut = "begin read only"
 
 // A search at a cut gives the keyword statement its meaning timeout falls back to the server's
-// keyword budget at a cut, and the time the fallback waits before its transaction's BEGIN counts
-// against neither that budget nor the search's deadline. The verdict does not depend on how long
-// the machine takes: the server's clock is a fake that stands still until the test moves it, and
-// the search's Go deadline, the fallback's and the budget taken from what is left of the deadline
-// all run on it (searchDeadline). The meaning statement runs under the less of its share and what
+// keyword budget at a cut, on both of the fallback's deadlines: the Go deadline the server arms on
+// its own clock before the pool's acquire (searchDeadline), and the deadline its transaction
+// records for Postgres (searchDeadlineSetting), which counts from that transaction's BEGIN. The
+// verdict does not depend on how long the machine takes: the server's clock is a fake that stands
+// still until the test moves it. The meaning statement runs under the less of its share and what
 // is left of the deadline on Postgres's clock, which the fake does not reach, so the server's
 // whole bound at a cut and its keyword budget are both past any run: the share, the whole bound
 // less the budget, stays in force however long the setup took. With embeddings held
 // (holdMeaningStatements) the test cancels the meaning statement once Postgres shows it waiting,
 // which starts the fallback; a search that answers with no fallback fails the test at once with
 // its answer. The test holds the fallback before its BEGIN (statementTrace.holdStart), moves the
-// clock keywordStatementAtACutHeld on, and lets it go: no real lock holds the keyword statement,
-// and its own limit stays Postgres's. Where the fallback sent its statement, the limit its
-// transaction set is at least the hold (searchTimeoutBefore), and the search answers 200 marked
-// meaning_timeout with its hit. searchFallbackBound's own rows
-// (TestTheFallbackTakesWhatIsLeftOfTheDeadline) hold the bound a budget gives the fallback.
+// clock on, and lets it go: that wait counts against the fallback's Go deadline, armed before it,
+// and not against Postgres's, which starts at the BEGIN after it.
+//
+// In the first row the test moves the clock keywordFallbackAtACutHeld on, and the search answers
+// 200 marked meaning_timeout with its hit. No lock holds the keyword statement, so the row reads
+// the limit the statement ran under rather than waiting it out: its run, past the store's prepare
+// of it (statementRunAt), comes right after searchStatementLeft in its pipeline, whose limit is
+// what is left of the deadline its transaction recorded, and that record must be at least the
+// hold (searchTimeoutBefore). In the second the test moves the clock to the fallback's Go deadline,
+// which ends the fallback before pgx sends its BEGIN, and the search answers the 503
+// SEARCH_TIMEOUT that names the meaning statement's limit, its share, as the route's description
+// says. searchFallbackBound's own rows (TestTheFallbackTakesWhatIsLeftOfTheDeadline) hold the
+// bound a budget gives the fallback.
 func TestASearchAtACutGivesItsKeywordFallbackTheSecondsOneSecondCutsOff(t *testing.T) {
 	t.Parallel()
-	production := searchKeywordBudgetAtACut
-	if keywordStatementAtACutHeld <= searchTimeoutFallbackBudget || keywordStatementAtACutHeld >= production {
-		t.Fatalf("the keyword fallback is held %s, want longer than the present's %s budget and shorter than a cut's %s",
-			keywordStatementAtACutHeld, searchTimeoutFallbackBudget, production)
-	}
 	trace := &statementTrace{}
 	fake := clocktest.New(time.Now())
 	w := newSearchAtCutWorldWith(t, testServerOptions{
@@ -1641,64 +1644,80 @@ func TestASearchAtACutGivesItsKeywordFallbackTheSecondsOneSecondCutsOff(t *testi
 	if keywordsOnly := w.searchAt(t, keywords("marigold"), cut); keywordsOnly.hit("comment", comment) == nil {
 		t.Fatalf("the keywords-only search at the cut misses the comment %s: %+v", comment, keywordsOnly.Results)
 	}
-	if statementTraceAt(trace.recorded()[mark:], keywordAtTheCut, false) < 0 {
+	if statementRunAt(trace.recorded()[mark:], keywordAtTheCut) < 0 {
 		t.Fatalf("the keywords-only search at the cut ran no statement of the text the fallback runs")
 	}
 	if healthy := w.searchAt(t, meaning("marigold"), cut); healthy.Degraded != "" || healthy.hit("comment", comment) == nil {
 		t.Fatalf("the search at the cut while nothing is held = %+v (degraded %q), want the comment %s unmarked",
 			healthy.Results, healthy.Degraded, comment)
 	}
+	share, budget := w.served.searchBoundsAtACut()
 
-	releaseMeaning := holdMeaningStatements(t, w.database)
-	mark = len(trace.recorded())
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		recorder := httptest.NewRecorder()
-		w.handler.ServeHTTP(recorder, aliceSearch(context.Background(), "/api/v1/search/results", "q=marigold&"+url.Values{asOfParameter: {cut.String()}}.Encode()))
-		answered <- recorder
-	}()
-	pid, early := statementWaitsOrSearchAnswers(t, w.database, trace, mark, meaningAtTheCut, answered)
-	if early != nil {
-		t.Fatalf("the search at the cut answered before its meaning statement waited on embeddings: status=%d body=%s", early.Code, early.Body.String())
-	}
-	begin := trace.holdStart(t, searchBeginAtACut)
-	if _, err := w.database.Pool.Exec(context.Background(), "select pg_cancel_backend($1)", int64(pid)); err != nil {
-		t.Fatalf("cancel the meaning statement's backend %d: %v", pid, err)
-	}
-	testwait.Until(t, "the keyword fallback to reach its BEGIN, or the search to answer", func() (string, bool) {
-		select {
-		case <-begin.reached():
-			return "the fallback reached its BEGIN", true
-		case early := <-answered:
-			t.Fatalf("the search at the cut answered with no keyword fallback: status=%d body=%s", early.Code, early.Body.String())
-		default:
-		}
-		return "the fallback has not reached its BEGIN", false
-	})
-	fake.Advance(keywordStatementAtACutHeld)
-	begin.release()
-	answer := testwait.Receive(t, "the search at the cut to answer", answered)
-	releaseMeaning()
+	for _, row := range []struct {
+		name    string
+		held    time.Duration
+		answers bool
+	}{
+		{"a hold inside the fallback's deadline", keywordFallbackAtACutHeld, true},
+		{"a hold to the fallback's deadline", budget + 2*searchTransactionMargin, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			releaseMeaning := holdMeaningStatements(t, w.database)
+			mark := len(trace.recorded())
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				recorder := httptest.NewRecorder()
+				w.handler.ServeHTTP(recorder, aliceSearch(context.Background(), "/api/v1/search/results", "q=marigold&"+url.Values{asOfParameter: {cut.String()}}.Encode()))
+				answered <- recorder
+			}()
+			pid, early := statementWaitsOrSearchAnswers(t, w.database, trace, mark, meaningAtTheCut, answered)
+			if early != nil {
+				t.Fatalf("the search at the cut answered before its meaning statement waited on embeddings: status=%d body=%s", early.Code, early.Body.String())
+			}
+			begin := trace.holdStart(t, searchBeginAtACut)
+			if _, err := w.database.Pool.Exec(context.Background(), "select pg_cancel_backend($1)", int64(pid)); err != nil {
+				t.Fatalf("cancel the meaning statement's backend %d: %v", pid, err)
+			}
+			testwait.Until(t, "the keyword fallback to reach its BEGIN, or the search to answer", func() (string, bool) {
+				select {
+				case <-begin.reached():
+					return "the fallback reached its BEGIN", true
+				case early := <-answered:
+					t.Fatalf("the search at the cut answered with no keyword fallback: status=%d body=%s", early.Code, early.Body.String())
+				default:
+				}
+				return "the fallback has not reached its BEGIN", false
+			})
+			fake.Advance(row.held)
+			begin.release()
+			answer := testwait.Receive(t, "the search at the cut to answer", answered)
+			releaseMeaning()
+			if !row.answers {
+				requireSearchTimedOut(t, answer, share, comment)
+				return
+			}
 
-	events := trace.recorded()[mark:]
-	keywordStarted := statementTraceAt(events, keywordAtTheCut, false)
-	if keywordStarted >= 0 {
-		if limit, set := searchTimeoutBefore(events, keywordStarted); !set || limit < keywordStatementAtACutHeld {
-			t.Fatalf("the keyword fallback's statement ran under statement_timeout %s (set %t), want at least the %s it was held",
-				limit, set, keywordStatementAtACutHeld)
-		}
-	}
-	if answer.Code != http.StatusOK {
-		t.Fatalf("the search at the cut whose keyword fallback was held %s: status=%d body=%s, want 200",
-			keywordStatementAtACutHeld, answer.Code, answer.Body.String())
-	}
-	at := searchAnswer{SearchResponse: decodeBody[displaymodel.SearchResponse](t, answer)}
-	if at.Degraded != contracts.SearchDegradedMeaningTimeout || at.hit("comment", comment) == nil {
-		t.Fatalf("the search at the cut whose keyword fallback was held %s = %+v (degraded %q), want the comment %s marked %q",
-			keywordStatementAtACutHeld, at.Results, at.Degraded, comment, contracts.SearchDegradedMeaningTimeout)
-	}
-	if keywordStarted < 0 {
-		t.Fatalf("the search at the cut answered 200 but its keyword fallback sent no statement whose limit this test read")
+			events := trace.recorded()[mark:]
+			keywordRan := statementRunAt(events, keywordAtTheCut)
+			if keywordRan >= 0 {
+				if limit, set := searchTimeoutBefore(events, keywordRan); !set || limit < row.held {
+					t.Fatalf("the keyword fallback's statement ran under a statement_timeout read as %s (read %t), want at least the %s it was held",
+						limit, set, row.held)
+				}
+			}
+			if answer.Code != http.StatusOK {
+				t.Fatalf("the search at the cut whose keyword fallback was held %s: status=%d body=%s, want 200",
+					row.held, answer.Code, answer.Body.String())
+			}
+			at := searchAnswer{SearchResponse: decodeBody[displaymodel.SearchResponse](t, answer)}
+			if at.Degraded != contracts.SearchDegradedMeaningTimeout || at.hit("comment", comment) == nil {
+				t.Fatalf("the search at the cut whose keyword fallback was held %s = %+v (degraded %q), want the comment %s marked %q",
+					row.held, at.Results, at.Degraded, comment, contracts.SearchDegradedMeaningTimeout)
+			}
+			if keywordRan < 0 {
+				t.Fatalf("the search at the cut answered 200 but its keyword fallback ran no statement whose limit this test read")
+			}
+		})
 	}
 }
 
@@ -1961,12 +1980,14 @@ func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T)
 }
 
 // statementTraceEvent is one statement a traced pool started or ended (statementTrace): the backend it
-// ran on (conn.PgConn().PID()), its text, and at its end the error it ended with.
+// ran on (conn.PgConn().PID()), its text, whether it was the store's prepare of that text by name
+// rather than a run of it, and at its end the error it ended with.
 type statementTraceEvent struct {
-	ended bool
-	pid   uint32
-	sql   string
-	err   error
+	ended   bool
+	prepare bool
+	pid     uint32
+	sql     string
+	err     error
 }
 
 // String is the event as a failure prints it: its text cut to its first 60 characters, since a
@@ -1975,6 +1996,9 @@ func (e statementTraceEvent) String() string {
 	what, text := "start", strings.Join(strings.Fields(e.sql), " ")
 	if e.ended {
 		what = "end"
+	}
+	if e.prepare {
+		what += " of the prepare"
 	}
 	if len(text) > 60 {
 		text = text[:60] + "…"
@@ -2017,16 +2041,16 @@ func (h *statementTraceHold) release() { h.open.Do(func() { close(h.gate) }) }
 
 // statementTrace records, in the order the pool's connections ran them, every statement started and
 // ended on the pool it traces (testServerOptions.tracer): a query, a batch's statement, and a
-// statement the store prepares by name before a pipeline at a cut (store.Pipeline), where the
-// statement's description waits on any lock a table of it is held in. It can hold, on the
-// goroutine that runs it, each query or prepared statement of a text the test names at its start,
-// before pgx sends it (holdStart), and the rollback that ends the transaction a statement of a
-// named text ran in, once Postgres has rolled that transaction back and before its caller hears so
-// (holdRollbackAfter): the caller then waits for its statement's answer as it would for a slow
-// statement, while Postgres holds no lock or backend of it. A held start is recorded once it goes
-// on, so the starts are recorded in the order Postgres received them. pgx traces a batch's
-// statement only once its result has come back, so each is recorded then, its start and its end
-// together, in the order the batch sent them.
+// statement the store prepares by name before a pipeline at a cut (store.Pipeline), marked as a
+// prepare (statementTraceEvent.prepare), where the statement's description waits on any lock a
+// table of it is held in. It can hold, on the goroutine that runs it, each query or prepared
+// statement of a text the test names at its start, before pgx sends it (holdStart), and the
+// rollback that ends the transaction a statement of a named text ran in, once Postgres has rolled
+// that transaction back and before its caller hears so (holdRollbackAfter): the caller then waits
+// for its statement's answer as it would for a slow statement, while Postgres holds no lock or
+// backend of it. A held start is recorded once it goes on, so the starts are recorded in the order
+// Postgres received them. pgx traces a batch's statement only once its result has come back, so
+// each is recorded then, its start and its end together, in the order the batch sent them.
 type statementTrace struct {
 	mu         sync.Mutex
 	events     []statementTraceEvent
@@ -2036,7 +2060,8 @@ type statementTrace struct {
 }
 
 func (s *statementTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	started := statementTraceEvent{pid: conn.PgConn().PID(), sql: data.SQL}
+	prepare, _ := ctx.Value(statementTracePrepareKey{}).(bool)
+	started := statementTraceEvent{prepare: prepare, pid: conn.PgConn().PID(), sql: data.SQL}
 	s.mu.Lock()
 	hold := s.starts[data.SQL]
 	if rollback := s.rollbacks[data.SQL]; rollback != nil {
@@ -2065,7 +2090,7 @@ func (s *statementTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pg
 		hold.wait()
 	}
 	s.mu.Lock()
-	s.events = append(s.events, statementTraceEvent{ended: true, pid: started.pid, sql: started.sql, err: data.Err})
+	s.events = append(s.events, statementTraceEvent{ended: true, prepare: started.prepare, pid: started.pid, sql: started.sql, err: data.Err})
 	s.mu.Unlock()
 }
 
@@ -2083,7 +2108,8 @@ func (s *statementTrace) TraceBatchQuery(_ context.Context, conn *pgx.Conn, data
 func (s *statementTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // statementTracePrepareKey marks the context of a prepare statementTrace records, from its
-// TracePrepareStart to its TracePrepareEnd.
+// TracePrepareStart, through the TraceQueryStart that records its start as a prepare's, to its
+// TracePrepareEnd.
 type statementTracePrepareKey struct{}
 
 // TracePrepareStart records a statement prepared by name as a statement of its own. A prepare pgx
@@ -2092,7 +2118,7 @@ func (s *statementTrace) TracePrepareStart(ctx context.Context, conn *pgx.Conn, 
 	if _, inQuery := ctx.Value(statementTraceKey{}).(statementTraceEvent); inQuery {
 		return ctx
 	}
-	return context.WithValue(s.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: data.SQL}), statementTracePrepareKey{}, true)
+	return s.TraceQueryStart(context.WithValue(ctx, statementTracePrepareKey{}, true), conn, pgx.TraceQueryStartData{SQL: data.SQL})
 }
 
 func (s *statementTrace) TracePrepareEnd(ctx context.Context, conn *pgx.Conn, data pgx.TracePrepareEndData) {
@@ -2141,15 +2167,33 @@ func statementTraceAt(events []statementTraceEvent, sql string, ended bool) int 
 	return slices.IndexFunc(events, func(event statementTraceEvent) bool { return event.sql == sql && event.ended == ended })
 }
 
-// searchTimeoutBefore is the statement_timeout the transaction of the statement whose start is at
-// position at of events ran under: the newest setting its own backend started before it and after
-// that transaction's begin, store.StatementTimeoutSetting's, first of the list beginSearchScan
-// sends after each begin at the present and first of the settings at a cut, or the share a
-// meaning statement's own setting holds it to at a cut (searchShareLeft). False where that
-// transaction set none: the walk stops at the begin, as unboundedBecause's does, so a transaction
-// that set no bound does not read the bound an earlier transaction on the same backend set.
+// statementRunAt is the position in events of the first start of a run of a statement of text sql,
+// past the store's prepare of that text (statementTraceEvent.prepare), and -1 where there is none.
+// A statement at a cut runs in a pipeline after that prepare, right after its own setting of what
+// is left of its deadline (queryWithin); the prepare runs under the lone setting before it.
+func statementRunAt(events []statementTraceEvent, sql string) int {
+	return slices.IndexFunc(events, func(event statementTraceEvent) bool {
+		return event.sql == sql && !event.ended && !event.prepare
+	})
+}
+
+// searchTimeoutBefore is the statement_timeout the statement whose start is at position at of
+// events ran under, as the settings its own backend started before it, back to its transaction's
+// begin, set it; the newest setting of statement_timeout decides. store.StatementTimeoutSetting
+// sets its milliseconds: first of the list beginSearchScan sends after each begin at the present,
+// and first of the settings at a cut. At a cut searchStatementLeft sets what is left of the
+// deadline the transaction recorded (searchDeadlineSetting), and searchShareLeft the less of its
+// share and that: such a setting reads as the bound of the newest record before it, held to its
+// share, which is the statement's limit plus what Postgres's clock ran from the begin to the
+// setting. False where the transaction set none, where its newest setting is of a text this read
+// does not know, which it does not pass over for an older one, or where no record comes before a
+// setting of what is left: the walk stops at the begin, as unboundedBecause's does, so a
+// transaction that set no bound does not read the bound an earlier transaction on the same backend
+// set.
 func searchTimeoutBefore(events []statementTraceEvent, at int) (time.Duration, bool) {
 	const setting = "set local statement_timeout = "
+	var left bool
+	var share time.Duration
 	for earlier := at - 1; earlier >= 0; earlier-- {
 		event := events[earlier]
 		if event.ended || event.pid != events[at].pid {
@@ -2158,12 +2202,30 @@ func searchTimeoutBefore(events []statementTraceEvent, at int) (time.Duration, b
 		if searchTransactionBegins(event.sql) {
 			return 0, false
 		}
-		if share, set := renderedValue(searchShareLeft, event.sql); set {
-			return share, true
+		if left {
+			recorded, isRecord := renderedValue(searchDeadlineSetting, event.sql)
+			if !isRecord {
+				continue
+			}
+			if share > 0 {
+				recorded = min(recorded, share)
+			}
+			return recorded, true
+		}
+		if held, isShare := renderedValue(searchShareLeft, event.sql); isShare {
+			left, share = true, held
+			continue
+		}
+		if event.sql == searchStatementLeft {
+			left = true
+			continue
+		}
+		if !strings.Contains(event.sql, "statement_timeout") {
+			continue
 		}
 		milliseconds, set := strings.CutPrefix(event.sql, setting)
 		if !set {
-			continue
+			return 0, false
 		}
 		milliseconds, _, _ = strings.Cut(milliseconds, ";")
 		value, err := strconv.ParseInt(milliseconds, 10, 64)
@@ -2566,8 +2628,10 @@ func TestAHedgedSearchWhoseMeaningStatementAnswersFirstRunsNoSecondStatement(t *
 // that share has ended it, its keyword statement at the cut runs after it, under the keyword
 // budget, and answers its hits marked meaning_timeout. The hedge is 1 ms and the meaning share
 // 100 ms, so a search at a cut that hedged would start its keyword statement while its meaning
-// statement still ran, which the order of the statements read here fails. The keyword budget is
-// past any run, so the share is in force however long the search's setup took.
+// statement still ran, which the order of the statements read here fails. The limit read is the
+// one the keyword statement's run went under, past the store's prepare of it (statementRunAt,
+// searchTimeoutBefore). The keyword budget is past any run, so the share is in force however long
+// the search's setup took.
 func TestASearchAtACutKeepsItsSplitOnAServerThatHedges(t *testing.T) {
 	t.Parallel()
 	trace := &statementTrace{}
@@ -2608,7 +2672,7 @@ func TestASearchAtACutKeepsItsSplitOnAServerThatHedges(t *testing.T) {
 		t.Fatalf("the meaning statement at the cut ended at %d of the search's statements and the keyword statement at the cut "+
 			"started at %d, want the keyword statement started only after the meaning statement ended", meaningEnded, keywordStarted)
 	}
-	if timeout, set := searchTimeoutBefore(events, keywordStarted); !set || timeout <= meaningShare || timeout > pastTheRun {
+	if timeout, set := searchTimeoutBefore(events, statementRunAt(events, keywordAtTheCut)); !set || timeout <= meaningShare || timeout > pastTheRun {
 		t.Errorf("the keyword statement at the cut ran under statement_timeout %s (set %t), want more than the %s share and at most the keyword budget, %s",
 			timeout, set, meaningShare, pastTheRun)
 	}

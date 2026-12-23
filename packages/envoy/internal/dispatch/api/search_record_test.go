@@ -27,6 +27,7 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -1432,33 +1433,41 @@ func requireTheKeywordFallbackRecorded(t *testing.T, hedgeAfter time.Duration) {
 // In the second the search's own deadline ends the pipeline that records the transaction's
 // deadline, and in the third the lone setting of the meaning statement's share that queryWithin
 // runs before its pipeline: the tracer holds that statement until the search's context has ended
-// (searchDeadline), so pgx sends none of it. The third's deadline of 2 s leaves the setup before
-// that setting time to finish on any machine, so the deadline ends the setting and not an earlier
-// statement.
+// (searchDeadline), so pgx sends none of it. Those two rows run on a fake clock that stands still,
+// under a whole bound past the run, so no setup, however slow, ends the search before the tracer
+// holds its statement: the test waits until it does, and fails at once on a search that answers
+// first, then moves the clock to the search's deadline.
 func TestASearchAtACutEndedBeforeItsMeaningStatementRecordsNoVectorSet(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name    string
 		whole   time.Duration
-		tracer  pgx.QueryTracer
 		project bool
 		// hold is a lock the row holds while the search runs, empty for none.
 		hold string
+		// held is the tracer that holds a statement of the search until its deadline, nil for none.
+		held *heldUntilTheDeadline
 	}{
 		{name: "the progress read", whole: 150 * time.Millisecond, project: true,
 			hold: "lock table embeddings_project_key_backfill in access exclusive mode"},
-		{name: "the record of the transaction's deadline", whole: 100 * time.Millisecond,
-			tracer: &heldUntilTheDeadline{holds: func(sql string) bool { return sql == searchDeadlineSetting(100*time.Millisecond) }}},
-		{name: "the lone setting of the meaning statement's share", whole: 2 * time.Second,
-			tracer: &heldUntilTheDeadline{holds: func(sql string) bool {
+		{name: "the record of the transaction's deadline", whole: pastTheRun,
+			held: newHeldUntilTheDeadline(func(sql string) bool { return sql == searchDeadlineSetting(pastTheRun) })},
+		{name: "the lone setting of the meaning statement's share", whole: pastTheRun,
+			held: newHeldUntilTheDeadline(func(sql string) bool {
 				_, share := renderedValue(searchShareLeft, sql)
 				return share
-			}}},
+			})},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			const project = "NOVEC"
-			w := newSearchAtCutWorldWith(t, testServerOptions{tracer: row.tracer, cutStatementBound: row.whole}, project, "Tend the herb garden", "The gardener's notes.")
+			options := testServerOptions{cutStatementBound: row.whole}
+			var fake *clocktest.Fake
+			if row.held != nil {
+				fake = clocktest.New(time.Now())
+				options.tracer, options.clock = row.held, fake
+			}
+			w := newSearchAtCutWorldWith(t, options, project, "Tend the herb garden", "The gardener's notes.")
 			cut := w.cut(t)
 			w.fill(t, cut)
 			query := url.Values{"q": {searchAtCutQuery}}
@@ -1468,7 +1477,28 @@ func TestASearchAtACutEndedBeforeItsMeaningStatementRecordsNoVectorSet(t *testin
 			if row.hold != "" {
 				defer holdLock(t, w.database, row.hold)()
 			}
-			answer := dispatchRequest(t, w.handler, http.MethodGet, withAsOf(t, "/api/v1/search/results?"+query.Encode(), cut), nil, "alice")
+			request := newDispatchRequest(t, http.MethodGet, withAsOf(t, "/api/v1/search/results?"+query.Encode(), cut), nil, "alice")
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				recorder := httptest.NewRecorder()
+				w.handler.ServeHTTP(recorder, request)
+				answered <- recorder
+			}()
+			if row.held != nil {
+				testwait.Until(t, "the tracer to hold the row's statement, or the search to answer", func() (string, bool) {
+					select {
+					case <-row.held.reached:
+						return "the tracer holds it", true
+					case early := <-answered:
+						t.Fatalf("the search at the cut answered before the tracer held the row's statement: status=%d body=%s",
+							early.Code, early.Body.String())
+					default:
+					}
+					return "the tracer holds no statement yet", false
+				})
+				fake.Advance(row.whole + 2*searchTransactionMargin)
+			}
+			answer := testwait.Receive(t, "the search at the cut to answer", answered)
 			requireSearchTimedOut(t, answer, row.whole, w.issue)
 			w.served.detached.Wait()
 			record := oneSearchRecord(t, w.database, "words = $1", searchAtCutQuery)
@@ -1483,14 +1513,20 @@ func TestASearchAtACutEndedBeforeItsMeaningStatementRecordsNoVectorSet(t *testin
 
 // heldUntilTheDeadline is a tracer that holds, once, the first statement holds names, at its start
 // or at the start of the batch that holds it, until the search's own deadline has ended its
-// context (searchDeadline), so pgx sends none of it.
+// context (searchDeadline), so pgx sends none of it. reached is closed once it holds one.
 type heldUntilTheDeadline struct {
-	holds func(sql string) bool
-	held  atomic.Bool
+	holds   func(sql string) bool
+	reached chan struct{}
+	held    atomic.Bool
+}
+
+func newHeldUntilTheDeadline(holds func(sql string) bool) *heldUntilTheDeadline {
+	return &heldUntilTheDeadline{holds: holds, reached: make(chan struct{})}
 }
 
 func (h *heldUntilTheDeadline) hold(ctx context.Context) {
 	if h.held.CompareAndSwap(false, true) {
+		close(h.reached)
 		<-ctx.Done()
 	}
 }
