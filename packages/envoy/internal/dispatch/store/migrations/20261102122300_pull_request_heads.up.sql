@@ -16,7 +16,10 @@
 --   attribution_source the persisted source category of the deciding rank, or 'none'.
 --   title, url         what the event or the App read said, for a reader.
 --   event_at           the pull request's updated_at as the event reported it; an older event
---                      arriving after a newer one leaves the row as it is.
+--                      arriving after a newer one leaves the row as it is but for closed_at and
+--                      opened_at (20261206090014): an older close still advances closed_at, and
+--                      an older reopen opened_at, to its event time where that is later than the
+--                      stored one (writeHeadLifetime).
 --   checked_at         when Dispatch last read the pull request from GitHub: the reconcile or a
 --                      read-through reading it through the App, or a `pull_request` event whose
 --                      own read was complete. On an open or merged row, null asks the reconcile
@@ -69,11 +72,12 @@
 -- and keys in a subject are mentions.
 --
 -- A pull request with no trailer and a title naming another repository's issue before its own
--- can still take its own when no higher rank names an issue, since both title keys are in one
--- rank. If the first naming rank names no issue of the pull request's repository, the pull
--- request is attributed to nobody (`none`), not to an issue a later rank mentions. The App fetches
--- commit messages when no rank above commit trailers names an issue, even when title/body
--- mentions already do (`attributeHead`); `fetchCommitMessagesWithToken` owns the paging bounds.
+-- can still take its own when no higher rank names an issue, since a mention of another
+-- repository's issue is no candidate (`attributionKeysHeld`). If the first naming rank names no
+-- issue of the pull request's repository, the pull request is attributed to nobody (`none`), not
+-- to an issue a later rank mentions. The App fetches commit messages when no rank above commit
+-- trailers names an issue, even when title/body mentions already do (`attributeHead`);
+-- `fetchCommitMessagesWithToken` owns the paging bounds.
 -- A body citation of a GitHub issue is not a candidate if its linking issue resolves to another
 -- repository or to none (`attributionCitedHeld`): a bare `#N` names whoever links that number.
 -- The walk goes on to the branch and trailers instead of clearing the attribution:

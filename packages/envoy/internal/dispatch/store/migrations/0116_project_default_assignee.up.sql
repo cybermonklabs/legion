@@ -15,9 +15,9 @@
 --
 -- replaces: 0116_project_default_assignee.up.sql sha256:1ec5798a41dff7c11180e1bfa88c827f80863851c5594a396cde004d9f315c7d
 -- replaces: 0116_project_default_assignee.up.sql sha256:358b68adc9d2f9620f0e0ec74e503824e8301e902a5268a5aead884835d6b9c3
--- A plain nullable add: it rewrites no row and refuses nothing. The ALTER
--- takes ACCESS EXCLUSIVE on `projects` only for the catalog write, so no lock block and no
--- refusal is needed. The rolling-deploy rule
+-- A plain nullable add: it rewrites no row and refuses nothing, so no lock block and no refusal
+-- is needed. The ALTER takes ACCESS EXCLUSIVE on `projects` and holds it until the migration's
+-- transaction commits with its version record. The rolling-deploy rule
 -- (`internal/dispatch/store/README.md`) was satisfied by the column being
 -- invisible to the release then running: an older server selected its own columns and wrote rows
 -- whose default_assignee was null, which the chain read as no default, until 20261111210103

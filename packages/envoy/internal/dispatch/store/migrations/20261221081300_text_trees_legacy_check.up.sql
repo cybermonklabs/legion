@@ -15,7 +15,8 @@
 -- validates it, and the one after attaches the table under that bound, which the validated
 -- constraint lets ATTACH prove without a scan.
 --
--- Locks: ACCESS EXCLUSIVE on text_trees, for the catalog write alone. The file's lock_timeout is
+-- Locks: ACCESS EXCLUSIVE on text_trees, taken by the explicit `lock table` below and held until
+-- the migration's transaction commits with its version record. The file's lock_timeout is
 -- 1 s, so a read or store that queues behind the lock request waits at most that long per attempt;
 -- the runner tries again within its three-minute budget. max(version) reads one entry of
 -- text_trees_version, and text_tree_builds holds one row per build.
@@ -29,6 +30,7 @@
 -- at its own version, below H. Rollback: an image rollback alone; the constraint costs a build
 -- below H nothing, and this file's .down.sql drops it, last of the three partitioning migrations'
 -- down files (20261221081302_text_trees_partitioned.down.sql gives their order).
+-- replaces: 20261221081300_text_trees_legacy_check.up.sql sha256:5556645387051469f6e7b59ba7133920343fcbb8d7463723bdb4f778c5e7f88f
 set local lock_timeout = '1s';
 lock table public.text_trees in access exclusive mode;
 do $$

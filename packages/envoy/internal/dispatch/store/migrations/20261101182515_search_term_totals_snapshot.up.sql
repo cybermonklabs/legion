@@ -25,7 +25,8 @@
 -- after the deploy a full build.
 --
 -- The two columns added to `search_term_totals` are `snapshot pg_snapshot` and `snapshot_at
--- timestamptz`. The migration holds `ACCESS EXCLUSIVE` on the table for the catalog write alone.
+-- timestamptz`. The ALTER takes `ACCESS EXCLUSIVE` on the table and holds it until the migration's
+-- transaction commits with its version record.
 -- It reads, rewrites and refuses no stored row. A step with no visible changes for the project
 -- writes no totals. No operator follow-up.
 -- replaces: 20261101182515_search_term_totals_snapshot.up.sql sha256:27ba5dc89ef3be8bf591f25ef1f45ff802e236ee4497a1af81a8c793d37e03b0

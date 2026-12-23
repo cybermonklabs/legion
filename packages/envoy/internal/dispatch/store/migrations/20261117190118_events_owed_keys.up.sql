@@ -47,19 +47,20 @@
 -- writes the columns.
 --
 -- Adding nullable columns with no default is a catalog change that rewrites no row; one ALTER
--- adds both. It takes ACCESS EXCLUSIVE on events, which every write appends to and the outbox
--- reads, and holds it only for the catalog write. It must first wait for every transaction that
--- holds the table: the runner bounds the wait at pgmigrate.LockTimeout and retries within the
--- run's shared budget (pgmigrate/doc.go). Exhaustion fails the migration run; queued appends wait
--- through the ALTER's lock waits and work until the transaction ends.
+-- adds both. It takes ACCESS EXCLUSIVE on events, which the outbox reads and a write appends its
+-- event to (a Define appends none), and holds it from the ALTER until the migration's transaction
+-- commits with its version record. It must first wait for every transaction that holds the table:
+-- the runner bounds the wait at pgmigrate.LockTimeout and retries within the run's shared budget
+-- (pgmigrate/doc.go). Exhaustion fails the migration run; queued appends wait through the ALTER's
+-- lock waits and work until the transaction ends.
 --
 -- The release before this one neither reads nor writes the columns, so the two roll side by side
--- (`internal/dispatch/store/README.md`). An event a process of that
--- release records keeps the values this release last wrote, or null, and a write that process's
--- API makes moves the owner's last_seq past them as any write does, so a copy this release sends
--- waits until this release records the event again: a copy waits longer while that release holds
--- the publisher hold, and passes no earlier event for it. Rolling back past this migration is an
--- image rollback alone; the columns left behind are read by nothing.
+-- (`internal/dispatch/store/README.md`). An event a process of that release records keeps the
+-- values this release last wrote, or null, and an event that process's API writes moves the
+-- owner's last_seq past them as every event write does, so a copy this release sends waits until
+-- this release records the event again: a copy waits longer while that release holds the
+-- publisher hold, and passes no earlier event for it. Rolling back past this migration is an image
+-- rollback alone; the columns left behind are read by nothing.
 --
 -- `events.owed_keys` is `text[]` and `events.owed_seq` is `integer`. The literal destination names
 -- for the owner topic family and a failed session lookup are `topic-family` and `any-session`.

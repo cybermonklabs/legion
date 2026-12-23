@@ -35,10 +35,11 @@
 -- rollback to it leaves them, and its writes still fire the triggers, which keep them.
 --
 -- Locks: the `alter table` adds nullable columns with no default, which writes the catalog alone
--- and reads and rewrites no row; the rest are a `set` and `create or replace function`. It holds
--- `priority_members` ACCESS EXCLUSIVE for the catalog write alone, under this migration's
--- `lock_timeout`, shorter than `deadlock_timeout`, and locks no other existing table, for the
--- reason 20261206010100 gives: the trigger is therefore 20261206095643's, a migration of its own.
+-- and reads and rewrites no row; the rest are a `set` and `create or replace function`. It takes
+-- `priority_members` ACCESS EXCLUSIVE under this migration's `lock_timeout`, shorter than
+-- `deadlock_timeout`, holds it until the migration's transaction commits with its version record,
+-- and locks no other existing table, for the reason 20261206010100 gives: the trigger is therefore
+-- 20261206095643's, a migration of its own.
 set local lock_timeout = '500ms';
 
 alter table priority_members

@@ -15,11 +15,12 @@
 -- The column is a plain nullable add with no default, a catalog change that rewrites no row. The
 -- check is added `not valid`, the rule for a constraint a migration adds to a table that may
 -- already hold rows (packages/envoy/internal/dispatch/store/README.md): the statement
--- takes ACCESS EXCLUSIVE on writing_check_events for the catalog write alone and scans no stored
--- row. Every stored row satisfies it, since the check it replaces is narrower, and every row
--- written after it is checked. No row is backfilled: a row written before this migration recorded
--- no reader, and its null says so. Its identifier is a UTC timestamp; `migrationid` requires such
--- a timestamp, not an order:
+-- takes ACCESS EXCLUSIVE on writing_check_events, which it holds until the migration's
+-- transaction commits with its version record, writes the catalog alone and scans no stored row.
+-- Every stored row satisfies it, since the check it replaces is narrower, and every row written
+-- after it is checked. No row is backfilled: a row written before this migration recorded no
+-- reader, and its null says so. Its identifier is a UTC timestamp; `migrationid` requires such a
+-- timestamp, not an order:
 -- migrations main took since sort after it, and the runner applies every version
 -- schema_migrations does not record, so a database that ran those first applies this one at its
 -- next boot with DISPATCH_MIGRATE_STEP off, or its next `envoy-dispatch migrate` with it on
