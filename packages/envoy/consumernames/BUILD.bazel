@@ -25,6 +25,7 @@ go_library(
 
 go_test(
     name = "consumernames_test",
+    size = "small",
     srcs = [
         "export_test.go",
         "family_keys_test.go",
@@ -53,8 +54,7 @@ go_test(
         "store_write_check_test.go",
     ],
     embed = [":consumernames"],
-    # forced-order.sh's runs of this package compile its tests (go_srcs of
-    # //packages/envoy/scripts:forced_order_go_srcs).
+    shards = 6,
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/consumernames/consumernamestest",

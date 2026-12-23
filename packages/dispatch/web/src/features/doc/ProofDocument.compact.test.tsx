@@ -18,8 +18,6 @@ import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { ProofDocument } from "./ProofDocument";
 import { DocumentRuntime } from "./runtime";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -78,9 +76,6 @@ test("ProofDocument keeps transport active without cursor decorations in the com
   }
 });
 
-/** A browser window `widthPx` wide whose reader set a default font of `fontPx`: every media
- *  query is answered as that window and that font answer it (`stubViewport`), and the page's
- *  `clientWidth` is the window's width. */
 function stubReader(widthPx: number, fontPx: number): () => void {
   const clientWidth = Object.getOwnPropertyDescriptor(document.documentElement, "clientWidth");
   Object.defineProperty(document.documentElement, "clientWidth", {
@@ -98,12 +93,6 @@ function stubReader(widthPx: number, fontPx: number): () => void {
   };
 }
 
-// The presence rule pairs with the compact layout (the comment over `awareness` in
-// `ProofDocument.tsx`), and the compact layout is `COMPACT_VIEWPORT_QUERY`, which is in rem: a
-// reader whose default font is not 16 px meets the compact layout at another window width than
-// 1280 px. So the rule follows that query, not the window's pixels. A 20 px reader in a 1440 px
-// window has the compact layout (80rem is 1600 px), and a 12 px reader in a 1100 px window the
-// desktop one (80rem is 960 px); each row first holds the stub to the layout it says it reads.
 for (const { awareness, fontPx, layout, widthPx } of [
   { awareness: "none", fontPx: 20, layout: "compact", widthPx: 1440 },
   { awareness: "the connection's", fontPx: 12, layout: "desktop", widthPx: 1100 },
