@@ -422,12 +422,21 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// livePod do not read this rule: they know no launch's repository, so for such a pod they answer
 	// as for a live one until a launch replaces it.
 	notLive := "the pod was not live"
-	if live && (l.checkout.Ref != "" || beforeLaunchers(pod)) && !l.spec.Repository.IsZero() {
+	beforeRoleLaunch := live && beforeLaunchers(pod)
+	if live && (l.checkout.Ref != "" || beforeRoleLaunch) && !l.spec.Repository.IsZero() {
 		if from, named := fetchRepository(pod); named && !r.renames.Same(from.String(), l.spec.Repository.String()) {
-			r.log.Warn("sandbox runtime: the pod has a different repository from the launch",
+			warning := "sandbox runtime: the pod has a different repository from the launch"
+			if beforeRoleLaunch {
+				warning = "sandbox runtime: replacing a pod still in workspace-init that fills a clone of another repository than its issue's"
+			}
+			r.log.Warn(warning,
 				"pod", pod.Name, "uid", pod.UID, "podRepository", from.String(), "repository", l.spec.Repository.String(), "claim", spec.Claim)
 			live = false
-			notLive = "the pod has a clone of " + from.String() + ", but the launch requests " + l.spec.Repository.String()
+			if beforeRoleLaunch {
+				notLive = "the pod has not started its launchers and fills a clone of " + from.String() + ", where the issue's repository is now " + l.spec.Repository.String()
+			} else {
+				notLive = "the pod has a clone of " + from.String() + ", but the launch requests " + l.spec.Repository.String()
+			}
 		}
 	}
 	_, accountDrifted := accountDrift(pod, l.kind.serviceAccount(r))
