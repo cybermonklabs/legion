@@ -67,7 +67,10 @@ theorem repeatedAbortRetiresWithinLastRestoredGeneration (r : Runner Original) (
     ∃ abort ≥ first, ∃ k > abort, ∃ epoch target,
       CutoverConclusion r abort key.issue epoch .a2 target true ∧ r.event k = .retireOlder reader ∧
       (world (r.state k)).currentArchitect key reader ∧
+      RuleRunner.nativeDeciderOwns (r.state k).native.drain (timed (r.state k)) key ∧
       ∀ j, abort < j → j ≤ k →
+        (timed (r.state j)).current key ∧
+        RuleRunner.nativeDeciderOwns (r.state j).native.drain (timed (r.state j)) key ∧
         ((r.state j).native.drain.ledger (timed (r.state j)) key.issue).epoch = epoch+1 := by
   classical
   let Exit (m : Nat) := Outbox.DrainExitLabel (r.state m) (r.event m) key.issue
@@ -92,7 +95,7 @@ theorem repeatedAbortRetiresWithinLastRestoredGeneration (r : Runner Original) (
     · exact (persists abort (by omega) (fun h lo hi => noEarlier h lo (by omega))).1
   have firstSample := actualAbortRestoresNativeOwnership r abort epoch key target limits (config abort) atAbort conclusion
   have firstEpoch := conclusion.2.2.2.2.2.2.1
-  refine ⟨abort, after, k, abBefore, epoch, target, conclusion, retired, reading, ?_⟩
+  refine ⟨abort, after, k, abBefore, epoch, target, conclusion, retired, reading, owns, ?_⟩
   intro j afterAbort through
   have noFence : ∀ m, abort+1 ≤ m → m < j → ∀ next,
       ¬ IssueFenceAt r key.issue ((r.state (abort+1)).native.drain.ledger (timed (r.state (abort+1))) key.issue).epoch m .a2 next := by
@@ -103,8 +106,8 @@ theorem repeatedAbortRetiresWithinLastRestoredGeneration (r : Runner Original) (
     obtain ⟨_, _, _, _, active, _⟩ := owns
     exact OpaqueModeDrain.Phase.noConfusion (kept.1.symm.trans active)
   have sameEra := (R9ADelivery.nativeOwnerThroughFenceFreeInterval r (config 0) (abort+1) j key (by omega) firstSample
-    (fun m lo hi => (sample m (by omega) (Nat.le_trans hi through)).1) noFence).2
-  exact sameEra.trans firstEpoch
+    (fun m lo hi => (sample m (by omega) (Nat.le_trans hi through)).1) noFence)
+  exact ⟨(sample j afterAbort through).1, sameEra.1, sameEra.2.trans firstEpoch⟩
 
 #print axioms repeatedAbortRetiresWithinLastRestoredGeneration
 

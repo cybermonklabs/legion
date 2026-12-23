@@ -125,7 +125,7 @@ private theorem originalStepClassifies {s t : RuleRunner.State} {p e key}
     | contradiction
   case gap =>
     cases ‹GapControls.Step _ _ _ _ _› <;> try exact Or.inl (currentFromSameRows rfl live) <;> try contradiction
-    case endObsolete =>
+    case retire =>
       have actual := ‹TimedFleet.Step _ _ _ _›
       cases actual
       cases ‹Fleet.Step _ _ _ _›
