@@ -126,8 +126,8 @@ interface FakePull {
   /** The messages of the pull request's commits, oldest first: what
    *  `GET /repos/{o}/{r}/pulls/{n}/commits` answers, a page of `per_page` at a time (`pageOf`),
    *  each of them, or the newest 250 of a pull request with a `history`. The last message's commit
-   *  is `head_sha`, as GitHub's list ends at the head (`commitsOf`). Unset, that read answers an
-   *  empty list. */
+   *  is `head_sha`, as GitHub's list ends at the head (`commitsOf`). Unset, that read answers one
+   *  commit at `head_sha` whose message names no issue. */
   readonly messages?: readonly string[];
   /** How GitHub answers past the 250 commits it lists. Unset, the list holds every message and
    *  names no next page, the read of the pull request names neither its count of commits nor its
@@ -315,9 +315,10 @@ interface FakeCommit {
 
 /** The commits of pull request `number`'s `messages`, oldest first, each dated at the pull
  *  request's creation, with a sha its number and place derive, but for the last, which is the pull
- *  request's head, as GitHub's list of a pull request's commits ends at its head. */
+ *  request's head, as GitHub's list of a pull request's commits ends at its head. A pull request
+ *  with no `messages` has one commit, at its head, whose message names no issue. */
 function commitsOf(number: number, pull: FakePull): FakeCommit[] {
-  const messages = pull.messages ?? [];
+  const messages = pull.messages ?? ["Go on with the work"];
   return messages.map((message, index) => ({
     commit: { author: { date: pull.created_at ?? "2026-01-01T00:00:00Z" }, message },
     sha:

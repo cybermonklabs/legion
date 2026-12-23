@@ -359,7 +359,9 @@ type PullRead struct{ Path, Token string }
 // commits, as GitHub does, where it answers 404 otherwise: the one read of a pull request
 // Dispatch's attribution makes (delivery.Attributor.RefreshPullRequestHead). The pull request is
 // open at the head it holds, its head repository Repo unless it is a fork's, its title Title, its
-// body Body and its commits' messages Commits. A number the fake does not hold is 404.
+// body Body and its commits' messages Commits, the last of them at its head, as GitHub's list ends
+// there; with no Commits, its one commit is at its head and its message names no issue. A number
+// the fake does not hold is 404.
 func (g *GitHub) ServePullReads() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -424,9 +426,17 @@ func (g *GitHub) pullAnswer(w http.ResponseWriter, path string) {
 	case !g.servePulls || err != nil || !held || (tail != "" && tail != "commits" && tail != "files"):
 		g.encode(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
 	case tail == "commits":
-		commits := make([]any, len(p.Commits))
-		for i, message := range p.Commits {
-			commits[i] = map[string]any{"commit": map[string]any{"message": message, "author": map[string]any{"date": "2026-01-01T00:00:00Z"}}}
+		messages := p.Commits
+		if len(messages) == 0 {
+			messages = []string{"Go on with the work"}
+		}
+		commits := make([]any, len(messages))
+		for i, message := range messages {
+			sha := fmt.Sprintf("%040x", i+1)
+			if i == len(messages)-1 {
+				sha = p.Head
+			}
+			commits[i] = map[string]any{"sha": sha, "commit": map[string]any{"message": message, "author": map[string]any{"date": "2026-01-01T00:00:00Z"}}}
 		}
 		g.encode(w, http.StatusOK, commits)
 	case tail == "files" && g.changedFiles == nil:

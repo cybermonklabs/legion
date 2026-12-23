@@ -75,7 +75,8 @@ assert.equal(first[0].commit.author.date, date);
 assert.match(first[0].sha, /^[a-f0-9]{40}$/);
 assert.notEqual(first[0].sha, last[0].sha);
 assert.deepEqual(await get("/repos/acme/widgets/pulls/7/commits?per_page=1"), [first[0]]);
-assert.deepEqual(await get("/repos/acme/widgets/pulls/8/commits"), []);
+assert.deepEqual((await get("/repos/acme/widgets/pulls/8/commits")).map((c) => [c.sha, c.commit.message]),
+  [[sha, "Go on with the work"]]);
 assert.equal((await fetch(origin + "/repos/acme/widgets/pulls/999/commits")).status, 404);
 assert.equal((await fetch(origin + "/repos/acme/widgets/pulls/999")).status, 500);
 const counters = await get("/__fixture/requests");
@@ -120,7 +121,7 @@ assert.deepEqual((await get("/__fixture/requests")).paths, {});
 const checkRuns = (await get("/repos/acme/widgets/commits/" + sha + "/check-runs")).check_runs;
 assert.deepEqual(checkRuns.map((run) => [run.name, run.app]),
   [["no-app", null], ["actions", {id: 15368, slug: "github-actions"}]]);
-console.log("PASS complete pull, commit-pulls, paginated messages, first-commit date, empty known PR, unseeded errors and counters, check-run Apps");
+console.log("PASS complete pull, commit-pulls, paginated messages, first-commit date, a known PR with no messages, unseeded errors and counters, check-run Apps");
 process.exit(0);`),
       ],
       bound: "short",

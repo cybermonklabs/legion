@@ -174,7 +174,7 @@ It holds each chunk for one hold before it forwards it, in each direction and in
 The server's connection string is the cell's with the proxy's `host` and `port` after it, the values libpq and pgx read of a keyword given twice.
 The hold is half of 3.5 ms less this runner's own cost of a statement, which the head's cold read on the cold-read seed measures with no proxy (its request line's `db_ms` over `db_calls`), its statements overlapping its GitHub calls as a cell's do: on a runner whose statements cost 0.86 ms the hold is 1.32 ms each way.
 A timer fires on whole milliseconds, so a hold with a fraction of one waits up to that millisecond more; the cells judge the cost a statement then has, never the hold.
-`calibration.json` keeps the measured cost and the hold, and `bun test scripts/e2e/lib/pg-delay-proxy.test.ts` shows the hold on one round trip.
+`calibration.json` keeps the measured cost and the hold.
 
 ## The represented case
 
