@@ -3,16 +3,12 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"net/http"
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
+<<<<<<< ccf5f0976d1d45324f25bb4e2a9da924849607f8
 func TestTheProbesMountedAreTheDeclaredRows(t *testing.T) {
 	t.Parallel()
 	mux := &routing.RecordingMux{}
@@ -22,6 +18,8 @@ func TestTheProbesMountedAreTheDeclaredRows(t *testing.T) {
 	}
 }
 
+=======
+>>>>>>> 3c0c4436f4f2e77cddf51e81b18c2c795448bb36
 func TestMountedPathsPrintsEveryDeclaredPath(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer

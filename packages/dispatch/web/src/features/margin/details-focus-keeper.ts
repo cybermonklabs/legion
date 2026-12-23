@@ -1,5 +1,8 @@
 import { type RefObject, useEffect } from "react";
 
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
+import { pressStillReaders } from "../writes/write-store";
+
 const CONTROLS = "a[href], button, input, select, textarea, [tabindex]";
 
 const CLIPPING: Readonly<Record<string, true>> = {
@@ -78,11 +81,43 @@ export interface PressWatch<C extends Element = Element> {
   stop(): void;
 }
 
+/**
+ * Watches the reader's presses on `control`, the control that holds the focus, by the one rule
+ * every hand-on of Details follows. A loss of the focus the reader caused - a loss of the control
+ * while a press of theirs on it stands - is handed on inside its region. A loss they did not
+ * cause leaves the focus on the page's body, and nothing scrolls.
+ *
+ * Only an act on the control is a press: a click, which is a pointer's click, or Enter or Space
+ * on a button, or Enter on a link, which the browser turns into a click; or a key the control
+ * handles as its act. A handler takes such a key, so its default is prevented once the page's
+ * handlers have run. React runs them at the app's root, so the watch reads that only once the
+ * key's dispatch is over. A key that acts on nothing - ArrowDown, PageDown and every other key the
+ * reader reads by, which scroll Details - is no press. Nor is a pointer going down by itself: a
+ * click follows one that acts.
+ *
+ * A press stands until it is answered while the control still stands, on the page and not hidden.
+ * Where the control was busy as it was pressed, or turned busy since - `aria-busy` while a read it
+ * sent is out, `aria-disabled` or `disabled` while a write is - the press is answered as soon as
+ * the control is neither busy nor disabled again, unless the press its write began is still the
+ * reader's (`pressStillReaders`): a write that ended leaving open whether it was made is theirs
+ * through the read that would draw it, up to that press's bound, and the press is answered once
+ * the press says no more. Where the act made it busy in none of those ways, the press is answered
+ * once the commit that answers the act has drawn, two frames after the press. So a loss while the
+ * act is out - in the commit the press made, while the control is busy, or as the act lands - is
+ * the reader's, and a loss after the press was answered is not: a Retry whose read failed again
+ * stands answered, and a read that answers on its own later and takes it away leaves the focus on
+ * the page's body. A press belongs to the control it was made on, and the holder of the watch
+ * stops it, forgetting the press, once the focus moves to another control.
+ */
 export function watchPresses<C extends Element>(control: C): PressWatch<C> {
   let watched = control;
   let acted = false;
   let key: Event | null = null;
   let tookBusy = false;
+  // The press the act's write began under (`pressOfWrite`), read as the control turned busy for
+  // it, and whether the control stands idle again while that press is still the reader's.
+  let written: WritePress = null;
+  let idleWhileReaders = false;
   let frame: number | null = null;
   const observer = new MutationObserver(() => {
     if (stands() && (tookBusy || busy(watched))) answerIfIdle();
@@ -90,6 +125,7 @@ export function watchPresses<C extends Element>(control: C): PressWatch<C> {
   observer.observe(control, BUSY);
 
   function stands(): boolean {
+    if (idleWhileReaders && !pressStillReaders(written)) answer();
     return acted || key?.defaultPrevented === true;
   }
 
@@ -102,13 +138,23 @@ export function watchPresses<C extends Element>(control: C): PressWatch<C> {
     acted = false;
     key = null;
     tookBusy = false;
+    written = null;
+    idleWhileReaders = false;
     if (frame !== null) window.cancelAnimationFrame(frame);
     frame = null;
   }
 
+  // Answers the press where the control stands idle where the reader pressed it, on the page and
+  // not hidden, and the press its write began is no longer the reader's; a control still busy is
+  // noted, and its going idle answers the press (`observer`).
   function answerIfIdle(): void {
-    if (busy(watched)) tookBusy = true;
-    else if (watched.isConnected && watched.closest("[hidden]") === null) answer();
+    if (busy(watched)) {
+      if (!tookBusy) written = pressOfWrite();
+      tookBusy = true;
+    } else if (watched.isConnected && watched.closest("[hidden]") === null) {
+      idleWhileReaders = pressStillReaders(written);
+      if (!idleWhileReaders) answer();
+    }
   }
 
   function framesDrawn(): void {

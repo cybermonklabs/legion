@@ -2,6 +2,7 @@ import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { type FormEvent, type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 import type { Actor, DisplayTree } from "../../api/types";
+import { heldOrDisabled, heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { PAGE_LOOKS } from "../../components/RefusableButton";
 import { Dot, KindBullet } from "../../components/RowMarks";
@@ -409,12 +410,11 @@ function DecisionActs({
         {keep === undefined ? null : (
           <button
             className={tones.secondary}
-            disabled={keep.pending}
-            onClick={keep.keep}
+            {...heldPress(keep.pending, keep.keep)}
             type="button"
             {...marks?.pageChrome}
           >
-            {DECISION_ACT_WORDS.keep}
+            {keep.pending ? DECISION_ACT_WORDS.keeping : DECISION_ACT_WORDS.keep}
           </button>
         )}
         {change === undefined ? null : (
@@ -441,7 +441,13 @@ function DecisionActs({
             : keep.error.message}
         </p>
       )}
-      {}
+      {/* A Change a reload kept is the decision's, whether or not its form is open. One that
+          was not sent offers Retry under its own key, since nothing of it went out, held while
+          any write of the decision is out; where Dispatch refused that Retry, the line says
+          Dispatch's words of why (`keptNote`), and its Retry goes under a new key. One Dispatch
+          has not confirmed may have been posted, so its Send is a new comment, as the form's is
+          (`useChangeSend`), and the form opens to show how that send goes. Its Send is held while
+          any write of the decision is out, and its Discard is disabled then. */}
       {change?.kept === undefined ? null : (
         <div className="flex flex-wrap items-center gap-3">
           {change.kept.refusal instanceof SendInterruptedError ? (
@@ -463,8 +469,7 @@ function DecisionActs({
               {change.kept.body === undefined ? null : (
                 <button
                   className={tones.filled}
-                  disabled={change.pending}
-                  onClick={() => {
+                  {...heldPress(change.pending, () => {
                     const kept = change.kept;
                     if (kept?.body === undefined) return;
                     const opened = !changing;
@@ -483,11 +488,13 @@ function DecisionActs({
                         replacing: kept,
                       }
                     );
-                  }}
+                  })}
                   type="button"
                   {...marks?.pageChrome}
                 >
-                  {DECISION_ACT_WORDS.send_change}
+                  {change.pending
+                    ? DECISION_ACT_WORDS.sending_change
+                    : DECISION_ACT_WORDS.send_change}
                 </button>
               )}
             </>
@@ -495,7 +502,7 @@ function DecisionActs({
           <button
             className={tones.secondary}
             disabled={change.pending}
-            onClick={change.kept.discard}
+            {...heldPress(false, () => change.kept?.discard())}
             type="button"
             {...marks?.pageChrome}
           >
@@ -562,6 +569,7 @@ function ChangeForm({
       <MentionField
         body={body}
         fieldClassName={tones.field}
+        held={change.pending}
         issueKey={issueKey}
         label={DECISION_ACT_WORDS.your_change}
         labelClassName={`block text-sm ${tones.ink}`}
@@ -584,11 +592,11 @@ function ChangeForm({
       <div className="flex gap-2">
         <button
           className={tones.filled}
-          disabled={change.pending || body.trim() === ""}
+          {...heldOrDisabled(change.pending, body.trim() === "")}
           type="submit"
           {...marks?.pageChrome}
         >
-          {DECISION_ACT_WORDS.send_change}
+          {change.pending ? DECISION_ACT_WORDS.sending_change : DECISION_ACT_WORDS.send_change}
         </button>
         <button className={tones.secondary} onClick={onDone} type="button" {...marks?.pageChrome}>
           {DECISION_ACT_WORDS.cancel}

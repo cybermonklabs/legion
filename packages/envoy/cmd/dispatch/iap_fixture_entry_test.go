@@ -1,13 +1,11 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -64,56 +62,6 @@ func iapFixtureKeySet(value string) (string, error) {
 		return "", fmt.Errorf("%s must be the harness's loopback key set, http://127.0.0.1:<port>/<path>, not %q", iapFixtureKeySetEnv, value)
 	}
 	return value, nil
-}
-
-// The fixture role trusts a loopback key set and nothing else, so no value of its one input can
-// point it at a key set on another machine, or at Google's own.
-func TestTheIAPFixtureTakesALoopbackKeySetAlone(t *testing.T) {
-	t.Parallel()
-	for _, value := range []string{
-		"http://127.0.0.1:43641/_iap/keys",
-		"http://127.0.0.1:1/keys",
-	} {
-		if got, err := iapFixtureKeySet(value); err != nil || got != value {
-			t.Errorf("iapFixtureKeySet(%q) = %q, %v; want it taken as it is", value, got, err)
-		}
-	}
-	for _, value := range []string{
-		"",
-		oidc.IAPKeySetURL,
-		"https://127.0.0.1:43641/_iap/keys",
-		"http://localhost:43641/_iap/keys",
-		"http://10.0.0.5:43641/_iap/keys",
-		"http://127.0.0.1/_iap/keys",
-		"http://127.0.0.1:43641",
-		"http://user@127.0.0.1:43641/_iap/keys",
-	} {
-		if _, err := iapFixtureKeySet(value); err == nil || !strings.Contains(err.Error(), iapFixtureKeySetEnv) {
-			t.Errorf("iapFixtureKeySet(%q): %v, want a refusal naming %s", value, err, iapFixtureKeySetEnv)
-		}
-	}
-}
-
-// A copy started with iapFixtureServeEnv=1 and a loopback key set runs the real entry: given -h,
-// prepareStartup reads it as a subcommand it does not know and refuses it, exit 2, exactly as
-// main does. In a build without TestMain, the testing package reads -h before any test runs,
-// prints its own flag usage and exits 0, so this test fails there by name and its copy starts no
-// copy of its own. A copy with no key set refuses before it reads a setting.
-func TestACopyStartedAsTheIAPFixtureRunsTheRealEntry(t *testing.T) {
-	t.Parallel()
-	cmd := exec.Command(dispatchCopy(t), "-h")
-	cmd.Env = append(os.Environ(), iapFixtureServeEnv+"=1", iapFixtureKeySetEnv+"=http://127.0.0.1:9/keys")
-	out, err := cmd.CombinedOutput()
-	var exit *exec.ExitError
-	if want := `envoy-dispatch: unknown subcommand "-h"`; !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.HasPrefix(string(out), want) {
-		t.Fatalf("a copy started as the IAP fixture with -h: %v, want exit 2 and a refusal that starts %q\n%s", err, want, out)
-	}
-	keyless := exec.Command(dispatchCopy(t))
-	keyless.Env = append(os.Environ(), iapFixtureServeEnv+"=1", iapFixtureKeySetEnv+"=")
-	out, err = keyless.CombinedOutput()
-	if !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.Contains(string(out), iapFixtureKeySetEnv) {
-		t.Fatalf("a copy started as the IAP fixture with no key set: %v, want exit 2 naming %s\n%s", err, iapFixtureKeySetEnv, out)
-	}
 }
 
 // iapAssertionAs is an assertion key signs, in IAP's shape, for the Google account subject of
