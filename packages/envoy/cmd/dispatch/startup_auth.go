@@ -71,11 +71,6 @@ func oidcDiscoveryRetry(boot bootConfig) []oidc.LazyOption {
 	}, oidcGiveUp(boot)...)
 }
 
-// oidcGiveUp is the wait arm that ends each read of an issuer Dispatch builds at boot's
-// OIDCGiveUp, in place of the read's own bound: the sign-in code flow and the service-account
-// tokens take it through oidcDiscoveryRetry, and IAP's key set (requestIdentityFor) directly. It
-// is no option at all where OIDCGiveUp is unset, as in every deployment, so each read keeps its
-// own bound there.
 func oidcGiveUp(boot bootConfig) []oidc.LazyOption {
 	giveUp := oidcGiveUpClock(boot)
 	if giveUp == nil {
@@ -84,10 +79,6 @@ func oidcGiveUp(boot bootConfig) []oidc.LazyOption {
 	return []oidc.LazyOption{oidc.WithWaitArm(giveUp.WithTimeout)}
 }
 
-// oidcGiveUpClock is the clock that ends each wait it bounds at boot's OIDCGiveUp, in place of the
-// wait's own bound: oidcGiveUp's arm, and the clock a lapsed confirmation's refresh is bounded on
-// (identity.Membership.Clock, in requestIdentityFor), whose own 15 s would otherwise end a refresh
-// the armed code flow still waits on. It is nil where OIDCGiveUp is unset, as in every deployment.
 func oidcGiveUpClock(boot bootConfig) clock.Timeouts {
 	if boot.OIDCGiveUp.IsZero() {
 		return nil
