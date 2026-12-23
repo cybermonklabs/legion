@@ -217,3 +217,10 @@ It exits 3 unless the Job meets the cache-miss replay conditions above.
 The client checks the artifact archive's stored size before download and its local size before extraction.
 It refuses an archive larger than 1 GiB.
 The client exits 0 for a passing verdict, 1 for a failed verdict, 2 for invalid input or an input it refuses before it creates the first Job, 3 when it cannot obtain evidence, which includes a failed upload of the run's own pack, patch, tools or configuration and a failed render or server check of the first Job, and 4 for a skip verdict.
+
+## Known Job environment failures
+
+- `packages/daemon/internal/workspace:TestVirtualWorkspaceOf` reports `FAIL` in this Job because the worker does not supply the Bazel Bubblewrap runfile (`daemon-go-p2bnw`).
+  When the probe supplied the pinned Bubblewrap executable, gVisor still could not set up the mount namespace the test needs: `bwrap: Can't mkdir parents for /: Function not implemented` (`daemon-go-s9vnm`).
+  This failure does not establish a regression in the workspace code.
+  Run the test through `//packages/daemon/internal/workspace:workspace_test` on a Linux Bazel runner that supports the required namespaces; the CI target supplies the pinned runfile.
