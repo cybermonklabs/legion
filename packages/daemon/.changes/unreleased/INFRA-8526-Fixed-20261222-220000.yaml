@@ -17,11 +17,13 @@ body: |-
   A merge-queue removal, merge forward or conflict notice for a launch's session goes out only
   while the listener names no other session the role's holder, so an earlier launch's session whose
   stop has not landed no longer takes it. Where the holder changes between that read and the
-  publish and another session takes it, the take is counted once and the row waits until that
-  session no longer holds the role, then goes out under the counted key. Every other retry sends
-  the key its last attempt sent: no answer at all, an answer whose body cannot be read, a 401, a
-  421, a 5xx, a 504 and a retry of a settlement after the listener took the send. A notice copy
-  queued again after a failed forward goes out under the key of the attempt whose forward failed.
+  publish and another session takes it, the take is counted once and the row waits while the
+  listener names a session other than the launch's, then goes out under the counted key. Every
+  other retry sends the key its last attempt sent: no answer at all, an answer whose body cannot be
+  read, a 401, a 421, a 5xx, a 504 and a retry of a settlement after the listener took the send. A
+  notice copy queued again after a failed forward goes out under the key of the attempt whose
+  forward failed: the re-hold reads that key's row, created_at and count itself, whoever queues the
+  copy, and refuses a key it cannot read with an error naming it, writing nothing.
   The readers of the daemon's keys take the new form: the listener's exception reports of a failed
   forward, the controller's notice read-back, which reads a row's notice under any count of
   refusals (daemon API entry 20261222215651, controller-notice-refusal-key), the wait route's

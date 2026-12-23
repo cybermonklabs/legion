@@ -306,11 +306,7 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 		return published{}, unreadAnswer("publish notice to "+topic, response.Status, readErr)
 	}
 	refusal := fmt.Errorf("publish notice to %s: listener returned %s: %s", topic, response.Status, excerpt(answered, cut))
-	err = publishRefusal(op, response.StatusCode, answered, refusal)
-	if refusalStatus(response.StatusCode) {
-		err = refusedPublish{err}
-	}
-	return published{}, err
+	return published{}, publishRefusal(op, response.StatusCode, answered, refusal)
 }
 
 // storedFor is the session a publish's 200 names as the holder the listener stored the message
@@ -331,9 +327,20 @@ func storedFor(body io.Reader) string {
 	return answer.Holder
 }
 
-// publishRefusal keeps the publisher's typed errors and the original message.
+// publishRefusal keeps the publisher's typed errors and the original message, and marks the
+// listener's refusal of the publish (fault.EnvoyDelivery.Refused, refusedPublish) only for an
+// answer whose body was read: a part of a body is read as an unread answer before it gets here.
 func publishRefusal(op fault.Op, status int, body []byte, refusal error) error {
 	failure := fault.EnvoyPublishFailure(op, status, body, refusal)
+	err := typedPublishError(failure, status, refusal)
+	if failure.Refused {
+		return refusedPublish{err}
+	}
+	return err
+}
+
+// typedPublishError is refusal with the publisher's typed error for failure where it has one.
+func typedPublishError(failure fault.EnvoyDelivery, status int, refusal error) error {
 	switch failure.Class {
 	case fault.Gone:
 		return fmt.Errorf("%w: %w", refusal, ErrNoHolder)
@@ -355,29 +362,14 @@ func publishRefusal(op fault.Op, status int, body []byte, refusal error) error {
 	return refusal
 }
 
-// refusedPublish is a publish the listener refused (refusalStatus): its error is the refusal as
-// publishRefusal reads it, typed where the daemon knows the refusal, and it is ErrPublishRefused
-// too.
+// refusedPublish is a publish the listener refused (fault.EnvoyDelivery.Refused): its error is the
+// refusal as typedPublishError reads it, typed where the daemon knows the refusal, and it is
+// ErrPublishRefused too.
 type refusedPublish struct{ error }
 
 func (r refusedPublish) Unwrap() error { return r.error }
 
 func (refusedPublish) Is(target error) bool { return target == ErrPublishRefused }
-
-// refusalStatus is whether a publish answered status is the listener's refusal of it: a 400, 403,
-// 404, 409 or 413 whose body the daemon read, whatever that body says. A proxy in front of the
-// listener can write the same status and the same JSON error, so the daemon cannot tell its answer
-// from the listener's; it forwarded nothing, so a new key costs nothing there. Every other answer
-// keeps the key: a 5xx or a 504 may follow a message the listener stored, a 401 or a 421 is no
-// answer of the role service, and an answer whose body the daemon could not read is an outcome it
-// did not read, which the role service answers in full under the same key.
-func refusalStatus(status int) bool {
-	switch status {
-	case http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusRequestEntityTooLarge:
-		return true
-	}
-	return false
-}
 
 // SessionDeleted is what the listener did with a conditional clean stop: Deleted is false only
 // for a registration the listener kept because the condition the stop carried refused it, and

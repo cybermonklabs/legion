@@ -98,16 +98,20 @@ const (
 )
 
 // EnvoyDelivery carries the fields the listener returned about a failed role
-// delivery. Class and Code distinguish the cases the caller acts on.
+// delivery. Class and Code distinguish the cases the caller acts on. Refused is
+// whether the status is the listener's refusal of the publish (envoyRefusalStatus),
+// whatever the body says, which Class and Code do not tell: the role service a
+// listener hands the daemon's sends to answers that refusal again under the same key.
 type EnvoyDelivery struct {
 	Error
 	Holder, EventID, Message string
+	Refused                  bool
 }
 
 // EnvoyPublishFailure sorts the listener's own refusals. A proxy's 404, 403,
 // 400, 413 or 504 without the listener's expected body is a plain failure.
 // Capability takes precedence over a grant denial on the same 403. An op with
-// no row of envoyPublishRows is Unknown.
+// no row of envoyPublishRows is Unknown, and refused by no status.
 func EnvoyPublishFailure(op Op, status int, body []byte, err error) EnvoyDelivery {
 	input := parseEnvoyPublishInput(status, body)
 	r := matchRule(op, envoyPublishRows[:], input)
@@ -120,7 +124,23 @@ func EnvoyPublishFailure(op Op, status int, body []byte, err error) EnvoyDeliver
 	case EnvoyPublishDeniedCode, EnvoyMessageRefusedCode:
 		result.Message = input.apiError.Error
 	}
+	result.Refused = slices.ContainsFunc(envoyPublishRows[:], func(row ruleRow[envoyPublishInput]) bool { return row.op == op }) &&
+		envoyRefusalStatus(status)
 	return result
+}
+
+// envoyRefusalStatus is whether a publish answered status is the listener's refusal of it: a 400,
+// 403, 404, 409 or 413, whatever its body says. A proxy in front of the listener can write the same
+// status and the same JSON error, so the daemon cannot tell its answer from the listener's; it
+// forwarded nothing, so a new key costs nothing there. Every other answer keeps the key: a 5xx or a
+// 504 may follow a message the listener stored, and a 401, a 421 or a 422 is no answer of the role
+// service.
+func envoyRefusalStatus(status int) bool {
+	switch status {
+	case http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusRequestEntityTooLarge:
+		return true
+	}
+	return false
 }
 
 type envoyPublishInput struct {

@@ -433,22 +433,23 @@ func refusalsOf(t *testing.T, pool *store.Pool, id int64) int {
 // the recorded 404 in full, and the attempt after it goes out under a new key.
 //
 // A send for a launch's session (deliverHeld's senders) goes out only while the listener names no
-// other session the role's holder: while an earlier launch's session holds it, across several
-// backoff periods and across a stop of the daemon, nothing is sent, and once the launch's own
-// session does, the send goes out under its key and reaches it once. Where the holder changes
-// between that read and the publish, and the listener stores the send for another session, the take
-// is counted once and the row waits, sending nothing, while that session holds the role: the role
-// service answers the same key with that delivery again. Once the launch's session holds the role,
-// the send goes out under the counted key and reaches it once. The wait is on the target alone, so
-// where the claim's next launch resumes the taking session's id, that launch is the target and gets
-// the send.
+// other session the role's holder, at its first attempt and after a refusal alike: while an earlier
+// launch's session holds it, across several backoff periods and across a stop of the daemon, or
+// another session holds it after a refusal, nothing is sent, and once the launch's own session
+// does, the send goes out under the key its count names and reaches it once. Where the holder
+// changes between that read and the publish, and the listener stores the send for another session,
+// the take is counted once and the row waits, sending nothing, while that session holds the role,
+// across a stop of the daemon too: the role service answers the same key with that delivery again.
+// Once the launch's session holds the role, the send goes out under the counted key and reaches it
+// once. The wait is on the target alone, so where the claim's next launch resumes the taking
+// session's id, that launch is the target and gets the send.
 //
 // The control is each other retry a row makes: after a 503, a 503 maybe_stored, a 500, a 421, a
 // 401, a 504 delivery_failed for a holder that did not store the forward, a 502 whose body is cut
 // off and no answer at all, the next attempt sends the key the first attempt sent, and its target
 // takes the send once; and so does the run of a row whose settlement did not commit after the
-// listener took its message, and a publish the outbox's own gate held back, which no listener
-// refused.
+// listener took its message, and a publish and a kept role message's publish the outbox's own gate
+// held back, which no listener refused.
 func TestEachSendAfterARefusalTakesANewKey(t *testing.T) {
 	t.Parallel()
 	for _, row := range refusalRows {
@@ -576,12 +577,34 @@ func TestEachSendAfterARefusalTakesANewKey(t *testing.T) {
 				}
 			})
 		}
-		for _, relaunch := range []bool{false, true} {
-			name := row.name + ", taken by another session"
-			if relaunch {
-				name += " whose own id the next launch resumes"
+		t.Run(row.name+", refused and then another session holding the role", func(t *testing.T) {
+			t.Parallel()
+			listener := newListenerStandIn(t, 0, "")
+			service := listener.answersAsRoleService(refusedUnclaimed)
+			runner, id, topic := row.queue(t, listener)
+			role := strings.TrimPrefix(topic, notify.RoleTopicPrefix)
+			first := publishKey(t, runner.pool, id)
+			runRowAt(t, runner, id, 0)
+			service.otherHolds(role, "ses_other")
+			for range 3 {
+				runRowAt(t, runner, id, 5*time.Minute)
 			}
-			t.Run(name, func(t *testing.T) {
+			if keys := publishedKeys(listener); !slices.Equal(keys, []string{first}) || refusalsOf(t, runner.pool, id) != 1 {
+				t.Fatalf("publishes under %v and %d refusals counted while ses_other holds the role; want the one refused publish, counted once",
+					keys, refusalsOf(t, runner.pool, id))
+			}
+			targetTakes(t, listener, service, runner, row, topic)
+			runRowAt(t, runner, id, 5*time.Minute)
+			second := record.AfterRefusals(first, 1)
+			if keys := publishedKeys(listener); !slices.Equal(keys, []string{first, second}) {
+				t.Fatalf("publishes under %v; want %s, which the listener refused, then %s once the launch's session holds the role", keys, first, second)
+			}
+			if _, kept := outboxRowOf(t, runner.pool, id); kept || !slices.Equal(service.takenKeys(), []string{second}) {
+				t.Fatalf("the row is kept: %t, and the target took %v; want the row finished and the message taken once, under %s", kept, service.takenKeys(), second)
+			}
+		})
+		for _, then := range []string{"", " before the daemon stops", " whose own id the next launch resumes"} {
+			t.Run(row.name+", taken by another session"+then, func(t *testing.T) {
 				t.Parallel()
 				listener := newListenerStandIn(t, 0, "")
 				service := listener.answersAsRoleService(answeredElsewhere)
@@ -592,6 +615,9 @@ func TestEachSendAfterARefusalTakesANewKey(t *testing.T) {
 				first := publishKey(t, runner.pool, id)
 				runRowAt(t, runner, id, 0)
 				service.otherHolds(role, "ses_other")
+				if then == " before the daemon stops" {
+					runner = restarted(runner)
+				}
 				for range 3 {
 					runRowAt(t, runner, id, 5*time.Minute)
 				}
@@ -599,7 +625,7 @@ func TestEachSendAfterARefusalTakesANewKey(t *testing.T) {
 					t.Fatalf("publishes under %v and %d refusals counted while ses_other holds the role; want the one publish ses_other took, counted once",
 						keys, refusalsOf(t, runner.pool, id))
 				}
-				if relaunch {
+				if then == " whose own id the next launch resumes" {
 					relaunchedOn(t, runner, role, "ses_other")
 				}
 				targetTakes(t, listener, service, runner, row, topic)
@@ -652,7 +678,7 @@ func TestEachSendAfterARefusalTakesANewKey(t *testing.T) {
 			t.Fatalf("publishes under %v; want the run after the lost settlement under %s again", keys, first)
 		}
 	})
-	t.Run("control: a publish the outbox's own gate held back", func(t *testing.T) {
+	t.Run("control: a publish and a kept publish the outbox's own gate held back", func(t *testing.T) {
 		t.Parallel()
 		ctx := context.Background()
 		pool := isolatedOutboxPool(t)
@@ -687,6 +713,17 @@ func TestEachSendAfterARefusalTakesANewKey(t *testing.T) {
 			t.Fatalf("the gated publish answered %v after %d publishes, and the row counts %d refusals; want the gate's no holder, no publish and no refusal",
 				err, attempts, refusalsOf(t, pool, id))
 		}
+		enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-209", record.CapPrompt{Role: claim.RoleTester, Claim: token, Body: "prompt"}, time.Now()))
+		var keptID int64
+		if err := pool.QueryRow(ctx, `select id from outbox where kind = $1`, string((record.CapPrompt{}).OutboxKind())).Scan(&keptID); err != nil {
+			t.Fatalf("read the cap prompt's row: %v", err)
+		}
+		kept := claimedRow(t, runner, keptID)
+		_, err = runner.publishKept(ctx, kept, gated, "prompt", "prompt")
+		if attempts := len(listener.publishes()); !errors.Is(err, notify.ErrNoHolder) || errors.Is(err, notify.ErrPublishRefused) || attempts != 0 || refusalsOf(t, pool, keptID) != 0 {
+			t.Fatalf("the gated kept publish answered %v after %d publishes, and its row counts %d refusals; want the gate's no holder, no publish and no refusal",
+				err, attempts, refusalsOf(t, pool, keptID))
+		}
 		_, err = runner.publishTo(ctx, row, unsupervised, "message", "message")
 		if attempts := len(listener.publishes()); !errors.Is(err, notify.ErrPublishRefused) || attempts != 1 || refusalsOf(t, pool, id) != 1 {
 			t.Fatalf("the publish the listener refused answered %v after %d publishes, and the row counts %d refusals; want the listener's refusal counted once",
@@ -709,9 +746,11 @@ func TestEachSendAfterARefusalTakesANewKey(t *testing.T) {
 // it, and goes out under the next count, which the holder already took, so the holder takes the
 // message once. A notice whose first attempt the holder took, its answer lost before the daemon
 // read it, goes out again under that same key, which the role service answers delivered, so the
-// holder takes the message once. The control is a copy whose count starts at 0: its first attempt
-// goes out under the notice's first key, which the listener refused, and it is refused again while
-// a holder holds the role.
+// holder takes the message once. The re-hold reads the copy's row, created_at and count from the
+// key of the attempt it is handed alone, so a re-hold handed a key that names no outbox row answers
+// an error naming that key and writes nothing: no copy and no mark. The control is a copy whose
+// count starts at 0: its first attempt goes out under the notice's first key, which the listener
+// refused, and it is refused again while a holder holds the role.
 func TestARecopiedNoticeStartsAtItsAttemptsKey(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -850,6 +889,22 @@ func TestARecopiedNoticeStartsAtItsAttemptsKey(t *testing.T) {
 		}
 		if _, kept := outboxRowOf(t, runner.pool, id); kept || !slices.Equal(service.takenKeys(), []string{first}) {
 			t.Fatalf("the row is kept: %t, and the holder took %v; want the row finished and the message taken once, under %s", kept, service.takenKeys(), first)
+		}
+	})
+	t.Run("a re-hold handed a key that names no outbox row", func(t *testing.T) {
+		t.Parallel()
+		runner, id, _ := queueWorkingArchitectsNotice(t, newListenerStandIn(t, 0, ""))
+		const unread = "legion-outbox:x"
+		reported := reportedNotice{issue: "LEGION-2", notice: record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"},
+			key: unread, architect: mustClaimToken(t, "LEGION-1", claim.RoleArchitect)}
+		err := runner.reholdNotice(ctx, reported, notify.ReasonReceiptTimeout, "ses_live")
+		var copies, marks int
+		if scan := runner.pool.QueryRow(ctx, `select (select count(*) from outbox where kind = 'notice' and id <> $1),
+			(select count(*) from processed_events where source = $2)`, id, reholdMarks).Scan(&copies, &marks); scan != nil {
+			t.Fatalf("read what the re-hold wrote: %v", scan)
+		}
+		if err == nil || !strings.Contains(err.Error(), unread) || copies != 0 || marks != 0 {
+			t.Fatalf("the re-hold under %s answered %v and wrote %d copies and %d marks; want an error naming the key, and nothing written", unread, err, copies, marks)
 		}
 	})
 }
