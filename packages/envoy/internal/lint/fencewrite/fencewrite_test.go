@@ -220,6 +220,7 @@ func TestAStaleEntryOfACensusIsReported(t *testing.T) {
 		gone("api.server.sendCommentMention"),
 		gone("api.server.settleRequestKey"),
 		gone("api.server.storeArtifact"),
+		gone("api.server.takeOverRequestKey"),
 		gone("api.server.versionAtTheCut"),
 		api(3, "the rule reads no layer inside the fence's check off api.server.routeLayers"),
 		api(3, "the rule sees no bare pool statement behind the daemon's routes"),

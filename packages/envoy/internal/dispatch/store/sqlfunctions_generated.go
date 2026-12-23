@@ -79,6 +79,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"issue_facts_changed":                                  {},
 	"issue_filings_changed":                                {},
 	"issue_resolved_recompute":                             {},
+	"issue_role_holders_revise":                            {},
 	"issues_issue_resolved":                                {},
 	"issues_priority_members_delete":                       {},
 	"issues_priority_members_fields":                       {},
@@ -164,6 +165,7 @@ var writingSQLFunctions = map[string]struct{}{
 }
 
 var lockingSQLFunctions = map[string]struct{}{
+	"legion_fence_activation":       {},
 	"owner_lock":                    {},
 	"owner_lock_fleet":              {},
 	"priority_members_lock":         {},

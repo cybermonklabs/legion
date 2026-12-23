@@ -201,10 +201,12 @@ var Allowed = []Exception{
 	{Function: Function{File: "internal/dispatch/api/comment_mention_sender.go", Name: "mentionSender.serve"}, Reason: "the lane's context, delivering mention attempts a fenced write committed"},
 	{Function: Function{File: "internal/dispatch/api/comment_mention_claims.go", Name: "server.releaseMentionClaims"}, Reason: "delivery bookkeeping: the give-back of a refused send's claim on a committed attempt"},
 	// The keyed layer's own record of a request's key, a layer inside the fence's check: claimed
-	// before the handler, renewed while it runs, settled or released once it has answered. The
-	// write's own change and the key's commit mark commit in the handler's fenced transaction; a
-	// write refused there must still settle or release its key, or the key would stay leased.
+	// before the handler, or taken over from a holder whose lease lapsed, renewed while it runs,
+	// settled or released once it has answered. The write's own change and the key's commit mark
+	// commit in the handler's fenced transaction; a write refused there must still settle or release
+	// its key, or the key would stay leased.
 	{Function: Function{File: "internal/dispatch/api/request_keys.go", Name: "server.claimRequestKey"}, Reason: "the keyed layer's claim of the request's key, before the handler's fenced transaction"},
+	{Function: Function{File: "internal/dispatch/api/recovery_handle.go", Name: "server.takeOverRequestKey"}, Reason: "the keyed layer's take-over of the request's key from a holder whose lease lapsed, before the handler's fenced transaction"},
 	{Function: Function{File: "internal/dispatch/api/request_keys.go", Name: "server.renewRequestKey"}, Reason: "the keyed layer's renewal of the request's key's lease while the handler runs"},
 	{Function: Function{File: "internal/dispatch/api/request_keys.go", Name: "server.settleRequestKey"}, Reason: "the keyed layer's stored answer of the request's key, after the handler answered"},
 	{Function: Function{File: "internal/dispatch/api/request_keys.go", Name: "server.releaseRequestKey"}, Reason: "the keyed layer's release of the request's key, which a refused write must still make"},

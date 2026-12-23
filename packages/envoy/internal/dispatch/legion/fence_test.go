@@ -61,7 +61,9 @@ func sameFence(a, b Fence) bool {
 }
 
 // gateHeld reports whether a backend holds project's fence gate in mode (pg_locks' ShareLock for
-// shared, ExclusiveLock for exclusive), read on a connection of its own.
+// shared, ExclusiveLock for exclusive) in database's own database, read on a connection of its
+// own. pg_locks lists the advisory locks of every database on the server, and other tests, of this
+// package and of others, take the gates of the same projects in databases of their own.
 func gateHeld(t *testing.T, database *store.Store, project, mode string) bool {
 	t.Helper()
 	var held bool
@@ -69,6 +71,7 @@ func gateHeld(t *testing.T, database *store.Store, project, mode string) bool {
 		select exists (
 			select from pg_locks
 			where locktype = 'advisory' and objsubid = 2 and granted and mode = $3
+				and database = (select oid from pg_database where datname = current_database())
 				and classid::bigint = $1 and objid::bigint = (hashtext($2)::bigint & 4294967295))`,
 		FenceGateNamespace, project, mode).Scan(&held); err != nil {
 		t.Fatalf("read whether the fence gate of %s is held: %v", project, err)
