@@ -83,7 +83,11 @@ private theorem quietTail (merge : OpaqueMerge.State) (n : Nat) : QuietFleet (ti
   let f := timed ((alternatingSettledTail merge).state n)
   have facts := alternatingCutFacts merge n
   let f' : TimedFleet.State := { f with fleet := alternatingFleet merge }
-  have quiet : QuietFleet f' := ⟨facts.noStart, rfl, rfl, rfl, rfl, rfl, rfl, fun _ => rfl, fun _ => rfl,
+  have noParents : ∀ i, f'.fleet.engine.world.dispatch.parents i = none := by
+    intro i
+    change put (fun _ => none) 0 none i = none
+    simp [put]
+  have quiet : QuietFleet f' := ⟨facts.noStart, rfl, rfl, rfl, rfl, rfl, rfl, noParents, fun _ => rfl,
     fun _ _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl,
     fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl⟩
   have same : f' = f := by
@@ -91,17 +95,24 @@ private theorem quietTail (merge : OpaqueMerge.State) (n : Nat) : QuietFleet (ti
     rw [← facts.sameFleet]
   exact same ▸ quiet
 
+private theorem vacant {α : Type} {o : Option α} {a : α} (noneAt : o = none) (found : o = some a) : False := by
+  rw [noneAt] at found
+  cases found
+
 private theorem noAdmission {f : TimedFleet.State} {part : Part} {e : Admission.Action} {t : Admission.State}
     (quiet : QuietFleet f) (service : ServiceTag (.base (.admission e)))
     (move : Admission.Step f.fleet.admission part e t) : False := by
   cases move <;> simp [ServiceTag, DaemonHandler, DispatchHandler, CommitAskTag, EnqueueTag] at service
   case reserve =>
     have full := quiet.capacityFull
-    exact (Nat.not_lt_of_ge full.symm.le) (by assumption)
+    have room : f.fleet.occupied.length < f.fleet.engine.capacity := by assumption
+    rw [full] at room
+    exact (Nat.lt_irrefl _) room
   case answer =>
     expose_names
     have same : id = 3 := by
-      by_contra different
+      apply Classical.byContradiction
+      intro different
       change f.fleet.grants id = some r at sent
       rw [quiet.grants] at sent
       simp [put, different] at sent
@@ -124,26 +135,26 @@ private theorem noTimedEngine {f : TimedFleet.State} {part : Part} {e : Engine.V
     (move : Engine.V7.Step f.fleet.engine part e t) : False := by
   cases move <;> simp [ServiceTag, DaemonHandler, DispatchHandler, CommitAskTag, EnqueueTag] at service
   case engine =>
-    cases ‹Move _ _ _ _› <;> simp [ServiceTag, DaemonHandler, DispatchHandler, CommitAskTag, EnqueueTag] at service
-    case wakePersonWait => exact (Option.noConfusion ((quiet.noWait _).symm.trans (by assumption)) : False)
-    case nudgeArchitect => exact (Option.noConfusion ((quiet.noObligation _).symm.trans (by assumption)) : False)
-    case commitAsk => exact (Option.noConfusion ((quiet.noAsk _).symm.trans (by assumption)) : False)
+    cases ‹Move _ _ _ _› <;> try solve | simp at service
+    case wakePersonWait => exact vacant (quiet.noWait _) (by assumption)
+    case nudgeArchitect => exact vacant (quiet.noObligation _) (by assumption)
+    case commitAsk => exact vacant (quiet.noAsk _) (by assumption)
   case overdueChild =>
     have parent := ‹ParentDutyKey.current _ _›.1
     cases (quiet.noParent _).symm.trans parent
   case reportRepeatedFailure =>
     have parent := ‹ParentDutyKey.current _ _›.1
     cases (quiet.noParent _).symm.trans parent
-  case commitDuty => exact (Option.noConfusion ((quiet.noPending _).symm.trans (by assumption)) : False)
-  case refuseStaleDuty => exact (Option.noConfusion ((quiet.noPending _).symm.trans (by assumption)) : False)
-  case rearmDuty => exact (Option.noConfusion ((quiet.noPending _).symm.trans (by assumption)) : False)
-  case commitParentChoice => exact (Option.noConfusion ((quiet.noChoice _).symm.trans (by assumption)) : False)
+  case commitDuty => exact vacant (quiet.noPending _) (by assumption)
+  case refuseStaleDuty => exact vacant (quiet.noPending _) (by assumption)
+  case rearmDuty => exact vacant (quiet.noPending _) (by assumption)
+  case commitParentChoice => exact vacant (quiet.noChoice _) (by assumption)
   case cancelParentChoice =>
     have no : ∀ k, (f.fleet.engine.owed k).isSome = false := by intro k; rw [quiet.noOwed]; rfl
     have impossible := (no _).symm.trans ‹(f.fleet.engine.owed _).isSome = true›
     cases impossible
-  case commitParentEffect => exact (Option.noConfusion ((quiet.noParentDecision _).symm.trans (by assumption)) : False)
-  case stopForChild => exact (Option.noConfusion ((quiet.noChoice _).symm.trans (by assumption)) : False)
+  case commitParentEffect => exact vacant (quiet.noParentDecision _) (by assumption)
+  case stopForChild => exact vacant (quiet.noChoice _) (by assumption)
 
 private theorem noWorkExchange {f : TimedFleet.State} {part : Part} {e : WorkAction} {t : WorkState}
     (quiet : QuietFleet f) (service : ServiceTag (.base (.work e))) (move : WorkStep f.fleet.work part e t) : False := by
@@ -157,23 +168,23 @@ private theorem noWorkExchange {f : TimedFleet.State} {part : Part} {e : WorkAct
     | commit issue key =>
       obtain ⟨d, obligation, x, authored, record, present, _⟩ := ‹(DispatchDuty.commit issue key).effect.ready _›
       cases (quiet.noObligation d).symm.trans present
-  all_goals exact (Option.noConfusion ((quiet.noWorkRequest _).symm.trans (by assumption)) : False)
+  all_goals exact vacant (quiet.noWorkRequest _) (by assumption)
 
 private theorem noTimedMove {s t : TimedFleet.State} {part : Part} {e : TimedFleet.Event}
     (quiet : QuietFleet s) (service : ServiceTag e) (step : TimedFleet.Step s part e t) : False := by
-  cases step <;> try (simp [ServiceTag, DaemonHandler, DispatchHandler, CommitAskTag, EnqueueTag] at service)
+  cases step <;> try solve | simp [ServiceTag, DaemonHandler, DispatchHandler, CommitAskTag, EnqueueTag] at service
   case base =>
-    cases ‹Fleet.Step _ _ _ _› <;> try (simp [ServiceTag, DaemonHandler, DispatchHandler, CommitAskTag, EnqueueTag] at service)
+    cases ‹Fleet.Step _ _ _ _› <;> try solve | simp [ServiceTag, DaemonHandler, DispatchHandler, CommitAskTag, EnqueueTag] at service
     case admission => exact noAdmission quiet service (by assumption)
     case engine => exact noTimedEngine quiet service (by assumption)
     case work => exact noWorkExchange quiet service (by assumption)
     case terminal =>
-      cases ‹TerminalStep _ _ _ _› <;> simp [ServiceTag, DaemonHandler, DispatchHandler, CommitAskTag, EnqueueTag] at service
-      all_goals exact (Option.noConfusion ((quiet.noTerminalRequest _).symm.trans (by assumption)) : False)
+      cases ‹TerminalStep _ _ _ _› <;> try solve | simp [ServiceTag, DaemonHandler, DispatchHandler, CommitAskTag, EnqueueTag] at service
+      all_goals exact vacant (quiet.noTerminalRequest _) (by assumption)
   case worker =>
     cases ‹Fleet.Step _ _ _ _›
     cases ‹Engine.V7.Step _ _ (.workerIntent _ _) _›
-    exact (Option.noConfusion ((quiet.noWork _ _).symm.trans (by assumption)) : False)
+    exact vacant (quiet.noWork _ _) (by assumption)
   case send => have missing := quiet.noTicket _; cases missing.symm.trans (‹TimedFleet.State.pending s _ _›).1
   case timeout => have missing := quiet.noTicket _; cases missing.symm.trans (‹TimedFleet.State.pending s _ _›).1
   case retire => have missing := quiet.noTicket _; cases missing.symm.trans (‹TimedFleet.State.pending s _ _›).1

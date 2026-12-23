@@ -96,6 +96,29 @@ theorem recoveredReadySettlesSent (r : Runner Original) (input : InputTrace) (n 
   have seen : Seen r n (.connected id) := by change timedEvent (r.event n) = _; rw [taken]; rfl
   exact ⟨ticket, pending, Or.inl ⟨seen, sent, pending.2.1, running⟩⟩
 
+/-- An actual older-epoch retirement settles the exact pending ticket,
+whether it was sent or was still in the local queue. -/
+theorem olderRetirementSettlesExactTicket (r : Runner Original) (input : InputTrace) (n id : Nat)
+    (ticket : StartClock) (pending : (timed (r.state n)).pending id ticket)
+    (taken : r.event n = .retireOlder id) : StartSettled r (project r input) n id ticket := by
+  have move := r.nativeStepAt n _ taken (by intro a impossible; cases impossible)
+  obtain ⟨_, attempt, row, read, rowAt, older, _, after⟩ := move.retireOlderEffect
+  have same : attempt = ⟨ticket.key, ticket.role, .pending⟩ := Option.some.inj (read.symm.trans pending.2.2)
+  subst attempt
+  have noLonger : StartNoLongerOwed r (project r input) n id ticket.key := by
+    apply Or.inl
+    rintro ⟨x, found, key, _⟩
+    have sameRow := Option.some.inj (found.symm.trans rowAt)
+    subst x
+    have sameEpoch : ticket.key.epoch = row.row.basis.epoch := congrArg EscalationKey.epoch key
+    exact (Nat.ne_of_lt older) sameEpoch
+  have obsolete : (timed (r.state (n + 1))).results id = some (.obsolete (timed (r.state n)).now) := by
+    rw [after]
+    exact (NativeTiming.retireOlderExactly _ _ ⟨ticket.key, ticket.role, .pending⟩).2.1
+  have noSend : ¬ StartSent r n id ticket.key := notSentFromLabel (by rw [taken]; rfl)
+  exact Or.inr (Or.inl ⟨Or.inr (Or.inl ⟨noLonger, obsolete⟩), noSend⟩)
+
+#print axioms olderRetirementSettlesExactTicket
 #print axioms recoveredReadySettlesSent
 #print axioms readyReceiptSettlesSent
 

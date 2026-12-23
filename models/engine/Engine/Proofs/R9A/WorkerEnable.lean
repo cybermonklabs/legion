@@ -26,7 +26,8 @@ private theorem workerQueue {s : RuleRunner.State} {row : Issue} {key : Escalati
       ((workerWritten s.fleet key id row req work).starts id).any (fun ticket => decide (ticket.key = key)) then
     ((NativeDrain.world s.fleet).dispatch.issues key.issue).map (fun issue =>
       (⟨id, .start, NativeDrain.issueMode issue, issue.modeEpoch⟩ : OpaqueModeDrain.Effect)) else none) = _
-  simp [workerWritten, workerClock, put, found, fresh, NativeDrain.issueMode, stepless]
+  simp [workerWritten, workerClock, put, fresh, NativeDrain.issueMode]
+  exact ⟨row, found, stepless, rfl⟩
 
 private theorem workerDrainPermit (s : RuleRunner.State) (key : EscalationKey) (id : SessionId)
     (row : Issue) (req : V3.RequestKey) (work : V3.WorkRequest)
@@ -106,7 +107,7 @@ theorem owedWorkerCanAuthor (s : RuleRunner.State) (key : EscalationKey) (id : S
     change after.fleet.starts id = _ ∧ after.fleet.sent id = _ ∧ after.fleet.results id = _ ∧
       after.fleet.fleet.engine.world.daemon.attempts id = _
     rw [nextFleet]
-    exact ⟨by simp [t, workerWritten, put], unsent, noResult, by simp [t, workerWritten, put]⟩
+    exact ⟨by simp [t, workerWritten, put], unsent, noResult, by simp [t, workerWritten, workerClock, put]⟩
   cases route : s.gap with
   | none =>
     exact ⟨.fleet _, _, rfl, .fleet s (.native edge) (RuleRunner.State.keepsModeAtOfKeepsMode keeps)

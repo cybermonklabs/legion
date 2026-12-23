@@ -129,7 +129,7 @@ theorem pendingTicketCanSend (s : RuleRunner.State) (id : SessionId) (ticket : S
     simp [t, outgoing, NativeDrain.world, put]
   cases attached : s.gap with
   | none => exact ⟨.fleet _, _, rfl, .fleet s (.native edge) (RuleRunner.State.keepsModeAtOfKeepsMode sameMode)
-      attached trivial (Or.inl rfl) admits capture, ordinary _, sent, outbox⟩
+      attached (Or.inl rfl) (Or.inl rfl) admits capture, ordinary _, sent, outbox⟩
   | some cursor =>
     let g := cursor.withFleet s.fleet
     have read := online cursor attached

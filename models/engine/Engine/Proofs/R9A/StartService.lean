@@ -100,22 +100,37 @@ private theorem gapFailureRoute {s t : RuleRunner.State} {p event id why}
   cases ‹GapControls.Step _ _ _ _ _› with
   | native => exact timedFailure label (by assumption)
 
-private theorem timeoutLabel (e : RuleRunner.Event) (id : SessionId)
-    (seen : timedEvent e = some (.timeout id)) :
-    e = .fleet (.timeout id) ∨ e = .gap (.fleet (.timeout id)) := by
+private theorem failureLabelRoute (e : RuleRunner.Event) {event : TimedFleet.Event} {id why}
+    (failure : FailureLabel event id why) (seen : timedEvent e = some event) :
+    e = .fleet event ∨ e = .gap (.fleet event) := by
   cases e <;> try contradiction
   case fleet event => exact Or.inl (congrArg RuleRunner.Event.fleet (Option.some.inj seen))
   case gap event =>
     cases event <;> try contradiction
     exact Or.inr (congrArg (fun t => RuleRunner.Event.gap (.fleet t)) (Option.some.inj seen))
-  case acceptReady => cases seen
-  case recoverReady => cases seen
-  case dutyInput duty attempt => cases duty <;> cases seen
-  case duties event =>
-    cases event with
-    | delivery duty attempt => cases duty <;> cases seen
-    | _ => cases seen
-  case eligibility => simp [timedEvent, RuleRunner.Event.capturedFleet, RuleRunner.EligibilityVerdict.event] at seen
+  case acceptReady => cases failure <;> cases seen
+  case recoverReady => cases failure <;> cases seen
+  case dutyInput duty attempt => cases duty <;> cases failure <;> cases seen
+  case duties e =>
+    cases e with
+    | delivery duty attempt => cases duty <;> cases failure <;> cases seen
+    | _ => cases failure <;> cases seen
+  case eligibility =>
+    cases failure <;> simp [timedEvent, RuleRunner.Event.capturedFleet, RuleRunner.EligibilityVerdict.event] at seen
+
+private theorem failureAt (r : Runner Original) (n : Nat) {event id why}
+    (failure : FailureLabel event id why) (seen : Seen r n event) :
+    ∃ actual, (timed (r.state n)).pending id actual ∧
+      (fleet (r.state (n + 1))).engine.failures id = some why ∧
+      (world (r.state (n + 1))).daemon.attempts id = some ⟨actual.key, actual.role, .ended⟩ := by
+  have policy : r.policy n = Original := by simp [Runner.policy]
+  rcases failureLabelRoute (r.event n) failure seen with plain | gap
+  · have step := r.nativeStepAt n _ plain (by intro a bad; cases bad)
+    rw [policy] at step
+    exact failureRoute failure step
+  · have step := r.nativeStepAt n _ gap (by intro a bad; cases bad)
+    rw [policy] at step
+    exact gapFailureRoute failure step
 
 /-- A local timeout records the exact sent ticket's conclusive failure,
 without inventing a successful runtime receipt. -/
@@ -124,23 +139,23 @@ theorem timeoutSettlesExactTicket (r : Runner Original) (input : InputTrace) (n 
     (sent : (timed (r.state n)).sent id = some ())
     (noPriorFailure : (fleet (r.state n)).engine.failures id = none)
     (seen : Seen r n (.timeout id)) : StartSettled r (project r input) n id ticket := by
-  have extract : ∃ actual, (timed (r.state n)).pending id actual ∧
-      (fleet (r.state (n + 1))).engine.failures id = some .firstTurnTimedOut ∧
-      (world (r.state (n + 1))).daemon.attempts id = some ⟨actual.key, actual.role, .ended⟩ := by
-    rcases timeoutLabel (r.event n) id seen with plain | gap
-    · have step := r.nativeStepAt n _ plain (by intro a bad; cases bad)
-      have policy : r.policy n = Original := by simp [Runner.policy]
-      rw [policy] at step
-      exact failureRoute (.timeout id) step
-    · have step := r.nativeStepAt n _ gap (by intro a bad; cases bad)
-      have policy : r.policy n = Original := by simp [Runner.policy]
-      rw [policy] at step
-      exact gapFailureRoute (.timeout id) step
-  obtain ⟨actual, pending, recorded, ended⟩ := extract
+  obtain ⟨actual, pending, recorded, ended⟩ := failureAt r n (.timeout id) seen
   have same := Option.some.inj (pending.1.symm.trans stored)
   subst actual
   exact Or.inr (Or.inr ⟨noPriorFailure, ended, Or.inl ⟨seen, sent, recorded⟩⟩)
 
+/-- Runtime refusal is a separate exact outcome, not a first-turn timeout. -/
+theorem refusalSettlesExactTicket (r : Runner Original) (input : InputTrace) (n id : Nat)
+    (ticket : StartClock) (stored : (timed (r.state n)).starts id = some ticket)
+    (sent : (timed (r.state n)).sent id = some ())
+    (noPriorFailure : (fleet (r.state n)).engine.failures id = none)
+    (seen : Seen r n (.runtimeRefused id)) : StartSettled r (project r input) n id ticket := by
+  obtain ⟨actual, pending, recorded, ended⟩ := failureAt r n (.refused id) seen
+  have same := Option.some.inj (pending.1.symm.trans stored)
+  subst actual
+  exact Or.inr (Or.inr ⟨noPriorFailure, ended, Or.inr ⟨seen, sent, recorded⟩⟩)
+
+#print axioms refusalSettlesExactTicket
 #print axioms timeoutSettlesExactTicket
 #print axioms TimerOpportunity
 #print axioms recurringSentTimerFires
