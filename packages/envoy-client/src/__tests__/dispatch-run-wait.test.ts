@@ -18,10 +18,6 @@ import {
   stillRunningText,
 } from "../dispatch-http";
 
-// Dispatch runs a keyed write to its end whatever the client does, for up to its run limit, and
-// renews the run's lease until that limit and no further: by the run limit and one lease after the
-// attempt that could have started the run (`DISPATCH_WRITE_RETRY.runWithinMs`), the key holds the
-// run's answer or has been released.
 const { runWithinMs } = DISPATCH_WRITE_RETRY;
 
 afterEach(() => jest.useRealTimers());
@@ -38,11 +34,6 @@ function replayed(): Response {
   return Response.json(posted, { status: 201, headers: { "Idempotency-Replayed": "?1" } });
 }
 
-/**
- * The production pacing on Bun's fake clock, which holds the client's deadlines as well as its
- * pauses: each pause, and each attempt Dispatch never answers (`stall`), moves the clock a second
- * at a time until it ends or its signal does, as a real wait would.
- */
 function fakePacing() {
   jest.useFakeTimers();
   const started = performance.now();
@@ -65,10 +56,6 @@ function fakePacing() {
   return { retry, advance, stall, elapsed: () => performance.now() - started };
 }
 
-// A write Dispatch answers 409 KEY_IN_FLIGHT for longer than the client's own minute is asked
-// under its one key until the run's stored answer comes back, and its maker is told once that it
-// waits, for how long at most. Stopping at the minute would report a write that lands as one that
-// may or may not have taken effect.
 test("collect a still-running write's stored answer after 70 s, past the default deadline", async () => {
   const { retry, elapsed } = fakePacing();
   const keys: string[] = [];
@@ -101,8 +88,6 @@ test("collect a still-running write's stored answer after 70 s, past the default
   expect(waits[0]?.withinMs).toBeLessThanOrEqual(runWithinMs + DISPATCH_WRITE_RETRY.silenceMs);
 });
 
-// An attempt cut off for silence may have started a run Dispatch never said it holds: the write
-// waits for it as well, and its maker is told the write may be running, not that it is.
 test("collect a stored answer past the default deadline after a silent first attempt", async () => {
   const { retry, stall, elapsed } = fakePacing();
   const keys: string[] = [];
@@ -130,8 +115,6 @@ test("collect a stored answer past the default deadline after a silent first att
   expect(waits[0]).toMatchObject({ key: keys[0], toldRunning: false });
 });
 
-// A multi-step command shares the first write's finite extension. Neither a later read nor
-// another running write can renew the client, and an expired client sends nothing else.
 test.each(["read", "write"] as const)(
   "a later %s shares the first run wait's deadline without renewing it",
   async (following) => {
@@ -183,8 +166,6 @@ test.each(["read", "write"] as const)(
   }
 );
 
-// Sharing the default extension must not bypass the caller's cancellation, either during the
-// run wait or on a later request. Named deadlines likewise remain absolute for later requests.
 test.each(["caller signal", "named deadline"] as const)(
   "the shared run wait never extends a %s",
   async (stop) => {
@@ -229,11 +210,6 @@ test.each(["caller signal", "named deadline"] as const)(
   }
 );
 
-// Past the window no run can hold the key, so a write still answered 409 KEY_IN_FLIGHT ends
-// unsettled there, with no deadline of the client's ending it first. The window counts from the
-// latest attempt Dispatch did not answer KEY_IN_FLIGHT when the write entered the wait, the one
-// that can have started the run; the first attempt stands in where Dispatch answered every one so,
-// since an earlier call under the key started the run then.
 test.each([
   { from: "the first ask", before: 0, first: [] as string[] },
   { from: "a silent ask 30 s into the client's life", before: 30_000, first: ["silent"] },
@@ -271,7 +247,6 @@ test.each([
 
     const bound = (asked[Math.max(0, row.first.indexOf("silent"))] ?? Number.NaN) + runWithinMs;
     expect(keys.size).toBe(1);
-    // Asked to within one pause of the window's end, past the client's minute, and never after it.
     expect(asked.at(-1)).toBeGreaterThan(bound - retry.runPauseMs);
     expect(Math.max(...asked)).toBeLessThanOrEqual(bound);
     expect(elapsed()).toBeLessThanOrEqual(bound);
@@ -283,11 +258,6 @@ test.each([
   }
 );
 
-// A caller inside an agent's process names a deadline of its own, since an agent's turn or a
-// queue of the session's writes waits on its write. That deadline ends a write Dispatch may still
-// be running at the minute, as still running rather than failed, naming its key, and the same
-// request under that key collects the outcome once Dispatch's run ends. It is told running only
-// where Dispatch said so with a 409 KEY_IN_FLIGHT; silence alone says the write may be running.
 test.each([
   { how: "KEY_IN_FLIGHT", silent: (_ask: number) => false, told: true },
   { how: "silence", silent: (_ask: number) => true, told: false },
@@ -326,7 +296,6 @@ test.each([
     expect((error as Error).message).toContain(`${stillRunningText(row.told)} on Dispatch`);
     expect((error as Error).message).toContain(key);
 
-    // Dispatch's run ends, and the same request under the same key is answered its outcome.
     ended = true;
     await expect(
       new DispatchClient(
@@ -340,11 +309,6 @@ test.each([
   }
 );
 
-// A call that writes nothing (a conversion, a related-item check, a dry run), with a body under a
-// megabyte, keeps only the in-flight asking while Dispatch may still be working on an attempt it
-// got. Answered 409 KEY_IN_FLIGHT, the call asks under its key every 3 s at most until 55 s and
-// collects an answer that comes inside that time. It never extends the client's deadline and
-// tells its maker of no run wait.
 const writingNothing = [
   {
     name: "a round trip",
@@ -390,7 +354,6 @@ test.each(writingNothing)(
     const gaps = asked.slice(1).map((at, index) => at - (asked[index] ?? at));
     expect(Math.max(...gaps)).toBeLessThanOrEqual(retry.inFlightPauseMs);
     expect(waits).toEqual([]);
-    // The client's deadline is still its own 60 s: a read past it sends nothing.
     const sent = asked.length;
     advance(DISPATCH_TOOL_DEADLINE_MS - elapsed() + 1_000);
     await expect(dispatch.getArtifact("doc-1")).rejects.toMatchObject({ name: "TimeoutError" });

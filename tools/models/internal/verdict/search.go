@@ -81,8 +81,6 @@ func (r searchOutput) property(prop manifest.Property, module string, deferAbsen
 	}
 	name := prop.Name
 	if prop.Kind == "witness" {
-		// One TLC run checks one negated observation, so its violation is the observation.
-		// A simulation says so in its own words, because it searches every witness at once.
 		reached := namesProperty(observed, r.text, name)
 		absent := namesProperty(notObserved, r.text, name)
 		if r.tlc {

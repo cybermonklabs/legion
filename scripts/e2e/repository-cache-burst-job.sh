@@ -1,156 +1,17 @@
 #!/usr/bin/env bash
-# The burst Job of check o2 of INFRA-5789 (verification of the repository cache's bucket): with the
-# cache's bucket on, 20 `workspace-init provision` runs at once leave the cache pod's CPU below 0.2
-# CPU, each logging the bucket as its source; with it off, the same 20 read /tar, each logging that
-# /packs is not served, and the cache's CPU rises above 0.5 CPU. One Kubernetes Job, on the worker
-# image the caller names by digest, under gVisor, runs the image's own `legion workspace-init cache`
-# and `workspace-init provision` against a double of Cloud Storage, IAM signBlob and the metadata
-# server (packages/daemon/internal/repocache/fakegcs), because no identity a Job may use can sign an
-# address (iam.serviceAccounts.signBlob). What this proves is the cache's CPU and each provision's
-# source; that Cloud Storage accepts a real signature is the production check's to prove, and is no
-# claim of this run.
-#
-# It is three files: this harness, which renders the Job, creates it and reads its verdict;
-# `repository-cache-burst-probe.sh` beside it, the text the Job's containers run, whose header says
-# what each container does and how the run is judged; and the sources of the double, which this
-# harness takes from its own checkout. A Job holds no checkout, so this harness writes the probe and
-# the double's sources into the Job's command itself, and the Job compiles the double with the
-# worker image's Go. None is run or changed without the others, and the head the checkout holds is
-# the head measured: run this from a checkout of the commit whose worker image `--image` names.
-#
-# The Job is one pod of three containers and two init containers, on one disk volume mounted at
-# /scratch in each:
-#
-#   double    compiles and serves the double on loopback. Its CPU is not measured.
-#   cache     the conductor and the measured container: the image's `workspace-init cache`, with a
-#             CPU request and limit of exactly the production cache's default, 1 CPU and 4Gi, which
-#             nothing here changes, and the sampler of its own cgroup's cumulative CPU counter.
-#   fetchers  20 `workspace-init provision` runs at once, each on an issue root and a TMPDIR of its
-#             own, as an issue pod's one init container runs it, released together by a file on the
-#             volume.
-#   init      two init containers write the probe and the double's sources onto the volume first.
-#
-# Inputs. Every value private to a deployment is an input and never a literal here: this repository
-# is public, and its deployment's namespace, compute class, storage class and the labels and
-# annotations its admission requires are in that deployment's own declaration.
-#
-#   --image <ref>@sha256:<64 hex>   required: the worker image to test, by digest, never by tag. The
-#                                   digest is in the `Record digest` step of the `Worker Image` run
-#                                   of the commit measured (docs/kubernetes/pin-by-digest-never-by-tag.md, "Pin by digest,
-#                                   never by tag").
-#   --node-selector <key=value>[,…] required: the compute class the pod selects, one that admits
-#                                   `runtimeClassName: gvisor`, which this Job always sets.
-#   --storage-class <name>          required: the storage class of the disk volume at /scratch.
-#   --namespace <namespace>         the namespace to run in. The default is the one the pod's own
-#                                   credential names (/var/run/secrets/kubernetes.io/
-#                                   serviceaccount/namespace).
-#   --label <key=value>             repeatable: a label on the Job and on its pod template, as the
-#                                   namespace's admission requires. A deployment whose admission
-#                                   lowers a CPU request that equals its limit opts a timed run out
-#                                   with a pod-template label of its own, which goes here; the cache
-#                                   container's request is read back after admission and the run
-#                                   refused if it is not its limit.
-#   --annotation <key=value>        repeatable: an annotation on both, the same way (the cost
-#                                   annotations go here).
-#   --job-settings <file>           the deployment's selector, storage class, namespace, labels and
-#                                   annotations in one file, one `<name>=<value>` line each, where the
-#                                   name is node-selector, storage-class, namespace, service-account,
-#                                   label or annotation (the last two repeat); a blank line and a line
-#                                   starting with # are skipped. A flag on the command line wins over
-#                                   the file for a name that takes one value, and a label or an
-#                                   annotation of the file is added to those given as flags.
-#   --service-account <name>        the pod's ServiceAccount, a deployment's own account that holds
-#                                   no grant where its namespace has one (default none: the
-#                                   namespace's default account). The pod mounts no token either way.
-#   --disk <quantity>               the disk volume's size (default 120Gi). The default repository's
-#                                   one pack and index are 1,777,396,269 bytes (measured 2026-11-26
-#                                   in Job infra-5789-cache-burst-fbmgg); the volume holds the
-#                                   cache's clone, the double's copy of both and 20 fresh issue roots
-#                                   at once, each the clone's packs, jj's import of them and a
-#                                   checkout of the default branch's files. The probe reads the
-#                                   clone's real size and the bytes of its default branch's files,
-#                                   and refuses (void) when the volume cannot hold 20 roots beside it.
-#   --fetch-cpu <quantity>          the fetchers container's CPU, request and limit (default 16),
-#                                   sized for 20 `git fsck --connectivity-only` runs at once: on
-#                                   firefox's history, 20 of them on 8 CPU ran out of both the
-#                                   bucket attempt's 15-minute bound and /tar's 30-minute bound;
-#                                   on the default repository, 16 CPU ran each of the 20 fills in 91
-#                                   to 208 s (Job infra-5789-cache-burst-fbmgg, before the provision
-#                                   took the fill over). A provision runs its jj steps and its
-#                                   checkout after its fill.
-#   --fetch-memory <quantity>       its memory, request and limit (default 32Gi), which is no
-#                                   measurement: 20 `git fsck --connectivity-only` and 20 SHA-256
-#                                   passes over one pack run in this container at once.
-#   --double-cpu <quantity>         the double's CPU (default 4) and memory (--double-memory, default
-#                                   4Gi), request and limit: it serves the 20 downloads.
-#   --deadline <seconds>            activeDeadlineSeconds on the Job and on its pod template
-#                                   (default 21600; at most 43200, which docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md allows).
-#   --prefix <generateName prefix>  the Job's metadata.generateName, ending in a hyphen (default
-#                                   infra-5789-cache-burst-).
-#   --repo <owner>/<name>           the public repository the cache clones (default nodejs/node:
-#                                   one pack and index of 1,777,396,269 bytes).
-#   --dry-run                       render the manifest, validate it with kubectl (the namespace's
-#                                   admission where this pod may create a Job, else kubectl's own
-#                                   schema), read back the cache container's CPU request after
-#                                   admission, create nothing, and exit.
-#
-# Fixed here: gVisor; both deadlines; ttlSecondsAfterFinished; backoffLimit 2 with
-# podReplacementPolicy Failed, so a pod lost with its machine is followed by one whole new attempt
-# and never by a second beside it, and a kill that repeats does not burn hours; no service account
-# token; every container's security context (uid, gid and fsGroup 1000, no privilege escalation,
-# every capability dropped, the RuntimeDefault seccomp profile); requests equal to limits on every
-# container, and the same for both arms, since the arms run in the one pod; and the image reference,
-# the repository, the checkout's commit and the image's org.opencontainers.image.revision label on
-# the containers' environment, for the probe to print. That label is read with `crane config` where
-# this pod has crane, and printed as unread where it has not. Where it is read and is not the
-# checkout's commit, a real run is refused: the double's sources and the image's cache would be two
-# heads.
-#
-# fsGroup: the disk volume is an ephemeral claim, whose root is root:root 0755 unless the pod's
-# securityContext sets fsGroup. The namespace's admission refuses an fsGroup only for a pod that
-# mounts a persistentVolumeClaim volume, which an ephemeral volume is not, so the pod sets fsGroup
-# 1000 as the fsGroup of the other Jobs here does (the server dry run is what says it holds).
-#
-# Exit statuses:
-#
-#   0  the probe's every check held: its log ends `JOB-RESULT pass`.
-#   1  the Job ran and a check did not hold: its log ends `JOB-RESULT fail`, and its `CHECK` lines
-#      say which.
-#   2  the harness could not run, or the run proved nothing: a usage error, a missing input, a
-#      source the double needs that changed shape, no Kubernetes credential or a namespace that
-#      refuses the Job, a Job that started no pod, a log that could not be read, an image the pod did
-#      not run, a log with no `JOB-RESULT` line, or `JOB-RESULT void` (the attribution check failed,
-#      the control arm did not discriminate, the double or a clone did not come up).
-#   3  the Job reached no verdict inside its deadline. Nothing is proved either way.
-#
-# Read the verdict from the probe's own `JOB-RESULT` line and never from the Job's phase: the probe
-# exits 0 on a failed verdict as well, so the Job does not start a whole attempt again to reach the
-# same one, and a Job reports `Succeeded` when its containers exited 0 and nothing more.
-# With a retry, the log read is the newest pod's whole log, read once its container has terminated.
-#
-# This script is synchronous, runs for as long as the Job does (about twenty minutes on the default
-# repository, which is its first clone, two uploads and two bursts: its pod ran 19m17s and 20m31s
-# in the two runs of 2026-11-26 and 2026-11-27, after the issue pod's fill took on the jj import
-# and the checkout), and its clean-up is a trap, so
-# a role that runs it from its own bash tool runs it detached, the way docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md, "Running
-# a workload in the cluster from a role", sets out: the tool kills a call that runs past its timeout
-# faster than any trap runs. Run it with `--dry-run` first:
-#
-#   log=$(mktemp "${TMPDIR:-/tmp}/repository-cache-burst.XXXXXX")
-#   flock "$log" setsid -f bash scripts/e2e/repository-cache-burst-job.sh \
-#     --image <digest> --namespace <namespace> --job-settings <file> \
-#     > "$log" 2>&1 < /dev/null
-#   flock "$log" cat "$log"     # waits for the run to end, then prints everything it printed
+
+
+
 set -euo pipefail
 
-job_ttl=3600             # after it finishes; docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md allows 86400
-pod_wait=900             # for the pod to exist: the compute class makes a machine first
-terminated_wait=300      # for the newest pod's cache container to have terminated once the Job ended
-poll=10                  # how often the wait reads the Job and its pods
-script_limit=120000      # bytes of one container's script: one argument is at most 128 KiB (131072)
-ephemeral_storage=2Gi    # each container's own disk; every tree goes on the volume
-cache_cpu=1              # the cache container's CPU and memory, each request equal to its limit: the
-cache_memory=4Gi         # production default (runtime.kubernetes.repository_cache.resources)
+job_ttl=3600
+pod_wait=900
+terminated_wait=300
+poll=10
+script_limit=120000
+ephemeral_storage=2Gi
+cache_cpu=1
+cache_memory=4Gi
 
 namespace_file=/var/run/secrets/kubernetes.io/serviceaccount/namespace
 run_label_key=repository-cache-burst-run
@@ -250,8 +111,6 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-# The settings file: what a flag of the command line did not give. A name that takes one value is
-# the flag's when both name it; labels and annotations are added to the flags'.
 if [ -n "$settings_file" ]; then
   [ -r "$settings_file" ] || refuse "--job-settings $settings_file is not a readable file"
   line_number=0
@@ -276,8 +135,6 @@ if [ -n "$settings_file" ]; then
   done < "$settings_file"
 fi
 
-# yaml_quote <text>: the text as one YAML double-quoted scalar. A control character could change
-# what the manifest says, so it is refused rather than escaped.
 yaml_quote() {
   local text=$1
   [[ ! $text =~ [[:cntrl:]] ]] || return 1
@@ -286,8 +143,6 @@ yaml_quote() {
   printf '"%s"' "$text"
 }
 
-# A digest and nothing else. A tag is mutable, and a measurement of an image nobody can name again
-# is no measurement (docs/kubernetes/pin-by-digest-never-by-tag.md, "Pin by digest").
 digest_shape='^[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}$'
 [ -n "$image" ] || refuse "no --image: name the worker image to test, by digest"
 [[ $image =~ $digest_shape ]] || refuse "the image $image is not a digest reference <ref>@sha256:<64 hex>"
@@ -295,7 +150,6 @@ digest_shape='^[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}$'
 [ -n "$storage_class" ] || refuse "no --storage-class: the clone goes on a disk volume of the deployment's storage class"
 [[ $storage_class =~ ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$ ]] || refuse "the storage class $storage_class is no Kubernetes name"
 [ -z "$service_account" ] || [[ $service_account =~ ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$ ]] || refuse "the service account $service_account is no Kubernetes name"
-# The pod template's ServiceAccount line, none where no account was given: the namespace's default.
 service_account_yaml=""
 [ -z "$service_account" ] || service_account_yaml="      serviceAccountName: ${service_account}  # the deployment's account that holds no grant: the cache signs with the double"$'\n'
 cpu_shape='^([0-9]+(\.[0-9]+)?|[0-9]+m)$'
@@ -318,8 +172,6 @@ if [ -z "$namespace" ]; then
 fi
 [[ $namespace =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]] || refuse "the namespace $namespace is no Kubernetes name"
 
-# The compute class, as the YAML lines a nodeSelector takes. Each pair is checked rather than
-# pasted, so a mistyped input is a refusal here and not a Job the scheduler never places.
 qualified='^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$'
 label_value='^([A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?)?$'
 selector_yaml=""
@@ -332,9 +184,7 @@ for pair in "${selector_pairs[@]}"; do
 done
 [ -n "$selector_yaml" ] || refuse "the node selector named no pair"
 
-# The labels and annotations, each on the Job and on its pod template. A key given twice is
-# refused: which of the two the manifest kept would be a guess.
-map_yaml() { # map_yaml <indent> <field> [<key=value>…]: one map field's YAML, `{}` when it is empty
+map_yaml() {
   local indent=$1 field=$2 pair
   shift 2
   if [ $# -eq 0 ]; then
@@ -375,14 +225,8 @@ repo_root=$(cd -- "$here/../.." && pwd)
 probe=$here/repository-cache-burst-probe.sh
 probe_name=repository-cache-burst-probe.sh
 [ -r "$probe" ] || refuse "the probe is not beside this script at $probe; it is part of this recipe"
-# Checked before anything is created, so a probe that is no valid bash is a refusal of this harness
-# and not a Job that starts and reaches no verdict.
 bash -n "$probe" || refuse "the probe $probe is not valid bash"
 
-# The double: every non-test Go file of package fakegcs and of its command, as the module path of
-# the daemon holds them, which the Job compiles in a scratch module with the worker image's Go. The
-# files import the standard library alone, bar the command's import of the package, which is checked
-# here so a later import of another module is a refusal and not a build that cannot fetch it.
 double_pkg=packages/daemon/internal/repocache/fakegcs
 double_files=()
 for f in "$repo_root/$double_pkg"/*.go "$repo_root/$double_pkg"/cmd/fakegcs/*.go; do
@@ -403,7 +247,6 @@ done
 go_directive=$(grep -m 1 -E '^go [0-9]' "$repo_root/packages/daemon/go.mod" || true)
 [[ $go_directive =~ ^go\ [0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || refuse "packages/daemon/go.mod holds no go line the scratch module can repeat"
 
-# The tested revision: the checkout's commit, and whether the files the Job carries are that commit's.
 checkout_head=$(git -C "$repo_root" rev-parse HEAD 2> /dev/null || echo unread)
 checkout_state=$(git -C "$repo_root" status --porcelain -- "$double_pkg" "scripts/e2e/$probe_name" 2> /dev/null | wc -l || true)
 if [ "$checkout_head" = unread ]; then
@@ -414,7 +257,6 @@ else
   tested_revision=$checkout_head
 fi
 
-# The image's revision label, which ties the run to a commit, where this pod can read it.
 image_revision="unread: no crane on this pod's PATH"
 if command -v crane > /dev/null 2>&1; then
   if config=$(crane config "$image" 2>&1); then
@@ -425,8 +267,6 @@ if command -v crane > /dev/null 2>&1; then
   fi
 fi
 
-# The clean-up is installed before anything it removes is made, so a refusal from here on leaves
-# nothing behind.
 work=""
 workload=""
 run_label=""
@@ -435,10 +275,8 @@ run_label=""
 cleanup() {
   status=$?
   trap - EXIT INT TERM HUP
-  trap '' INT TERM HUP                        # this shell ignores any further stop
+  trap '' INT TERM HUP
   set +e
-  # Each kubectl runs under `setsid -w`, in a session of its own, out of this group: kubectl dies
-  # of a SIGTERM it inherited ignored, and its waits catch SIGINT and SIGHUP too.
   if [ -n "$workload" ]; then
     echo "== cleanup: deleting Job $workload"
     setsid -w kubectl -n "$namespace" delete job "$workload" --cascade=foreground --ignore-not-found ||
@@ -448,10 +286,6 @@ cleanup() {
     echo "== cleanup: no Job name was read; deleting by label $run_label_key=$run_label"
     setsid -w kubectl -n "$namespace" delete job -l "$run_label_key=$run_label" --cascade=foreground --ignore-not-found ||
       { echo "cleanup: the Job's delete failed"; [ "$status" -ne 0 ] || status=2; }
-    # An empty listing is no proof that none is left: a create the API server stored after this
-    # listing leaves a Job this never saw. List it again once this script has ended, and delete it
-    # with `kubectl -n <namespace> delete job -l repository-cache-burst-run=<the printed value>
-    # --cascade=foreground`.
     setsid -w kubectl -n "$namespace" get jobs -l "$run_label_key=$run_label"
   fi
   [ -z "$work" ] || rm -rf "$work"
@@ -463,19 +297,13 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
-# Outside the checkout on purpose: a workspace is a jj working copy of this public repository, so
-# a manifest written there would be snapshotted into the role's own commit.
 work=$(mktemp -d "${TMPDIR:-/tmp}/repository-cache-burst-job.XXXXXX")
 
-# The two scripts written into the Job's init containers, each file by a heredoc whose terminator is
-# no line of it. The first stages the double's module, the second the probe and the run's tokens.
 for index in "${!double_files[@]}"; do
   ! grep -qx "BURST_SRC_$index" "${double_files[$index]}" || refuse "a line of ${double_files[$index]#"$repo_root"/} is BURST_SRC_$index, the heredoc terminator the manifest writes it with"
 done
 ! grep -qx BURST_PROBE_SH "$probe" || refuse "a line of the probe is BURST_PROBE_SH, the heredoc terminator the manifest writes it with"
 
-# write_file <path> <terminator> <source>: one file as a heredoc of the script, with its final line
-# feed made sure of, so the terminator is a line of its own.
 write_file() {
   printf "cat > %s << '%s'\n" "$1" "$2"
   cat "$3"
@@ -515,13 +343,10 @@ for script in "$work/stage-double.sh" "$work/stage-probe.sh"; do
   [ "$size" -lt "$script_limit" ] || refuse "$(basename "$script") is $size bytes, over $script_limit: a container argument over 131072 bytes is not executed"
 done
 
-# indent_script <file>: the script as the lines of a YAML block scalar 14 spaces in, blank lines
-# kept blank.
 indent_script() {
   awk '{ if (length($0) > 0) printf "              %s\n", $0; else print "" }' "$1"
 }
 
-# container_env: the environment every container carries, for the probe to print and judge by.
 container_env() {
   cat << YAML
           env:
@@ -538,7 +363,6 @@ container_env() {
 YAML
 }
 
-# container <name> <cpu> <memory> <role>: one regular container, running the probe's role of that name.
 container() {
   cat << YAML
         - name: $1
@@ -571,7 +395,6 @@ YAML
 YAML
 }
 
-# init_container <name> <script file>: an init container that runs the script.
 init_container() {
   cat << YAML
         - name: $1
@@ -602,11 +425,7 @@ YAML
   indent_script "$2"
 }
 
-# ---------------------------------------------------------------------------------------------
-# The manifest. Every field below is one of the rules of docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md, "Running a workload
-# in the cluster from a role", or one the namespace's admission requires; the comments say which.
-# ---------------------------------------------------------------------------------------------
-render_manifest() { # render_manifest <run label> <file>
+render_manifest() {
   {
     cat << YAML
 apiVersion: batch/v1
@@ -644,8 +463,6 @@ YAML
     init_container stage-double "$work/stage-double.sh"
     init_container stage-probe "$work/stage-probe.sh"
     echo "      containers:"
-    # The cache's reservation is the production default (cache_cpu and cache_memory), request equal
-    # to limit, the same in both arms because both run in this pod.
     container double "$double_cpu" "$double_memory" double
     container cache "$cache_cpu" "$cache_memory" cache
     container fetchers "$fetch_cpu" "$fetch_memory" fetchers
@@ -666,9 +483,6 @@ YAML
 
 run_id() { od -An -N4 -tx1 /dev/urandom | tr -d ' \n'; }
 
-# print_manifest <file>: the manifest with each embedded file's lines left out, since the server is
-# sent the whole of them and a reader of this log has the probe and the double's sources in the
-# checkout: the heredoc's first and last line stay, and the count of lines between them is said.
 print_manifest() {
   awk '
     skipping {
@@ -682,7 +496,6 @@ print_manifest() {
     { print }' "$1"
 }
 
-# cpu_milli <quantity> and mem_mib <quantity>: a quantity as whole milli-CPUs and whole MiB.
 cpu_milli() {
   if [[ $1 == *m ]]; then echo "${1%m}"; else awk -v q="$1" 'BEGIN { printf "%d", q * 1000 + 0.5 }'; fi
 }
@@ -694,13 +507,10 @@ mem_mib() {
     printf "%d", n * ((u == "") ? 1 / 1048576 : f[u]) + 0.5 }'
 }
 
-# cache_cpu_read <json file>: the cache container's CPU request and limit in the Job's manifest as
-# the namespace admitted it, so a mutation that lowered the request is read here and not guessed.
 cache_cpu_read() {
   jq -r '.spec.template.spec.containers[] | select(.name == "cache") | "\(.resources.requests.cpu // "none") \(.resources.limits.cpu // "none")"' "$1"
 }
 
-# cache_cpu_holds <request> <limit>: both are cache_cpu, whatever their spelling.
 cache_cpu_holds() {
   [ "$(cpu_milli "$1")" = "$(cpu_milli "$cache_cpu")" ] && [ "$(cpu_milli "$2")" = "$(cpu_milli "$cache_cpu")" ]
 }
@@ -739,12 +549,8 @@ if [ "$dry_run" -eq 1 ]; then
   echo "== the manifest, rendered and not created ($(wc -l < "$manifest") lines, $(wc -c < "$manifest") bytes; the embedded files' lines left out below)"
   print_manifest "$manifest"
   echo
-  # A server dry run runs the namespace's own admission and creates nothing, which is what says
-  # whether this manifest would be admitted. Where this pod may not create a Job, the client dry
-  # run is what is left: it validates the manifest against kubectl's own schema and asks nothing.
   if [ "$(kubectl -n "$namespace" auth can-i create jobs 2> /dev/null || true)" = yes ]; then
     echo "== kubectl -n $namespace create --dry-run=server -o json -f <the manifest above>"
-    # One dry run, read back: the manifest as admission leaves it, mutations included.
     kubectl -n "$namespace" create --dry-run=server -o json -f "$manifest" > "$work/admitted.json" || {
       echo "repository-cache-burst-job: the namespace's admission refused the manifest" >&2
       exit 2
@@ -770,7 +576,6 @@ if [ "$dry_run" -eq 1 ]; then
   exit 0
 fi
 
-# A real run on an image that is not the checkout's commit tests two heads at once.
 case "$revision_note" in
   *"are two heads"*)
     echo "repository-cache-burst-job: $revision_note" >&2
@@ -778,9 +583,6 @@ case "$revision_note" in
     ;;
 esac
 
-# The gate. Only `create jobs` is asked for as a condition: this workload carries no Service,
-# because nothing reaches it over the network; it is read by its log. The other three answers are
-# printed because a run that cannot read a pod or its log proves nothing either.
 echo
 echo "== what this pod may do in $namespace"
 can_create=$(kubectl -n "$namespace" auth can-i create jobs 2>&1 || true)
@@ -818,13 +620,10 @@ if ! kubectl -n "$namespace" wait --for=create pod -l "job-name=$workload" --tim
   exit 2
 fi
 
-# The labels first: they are what a role compares when a workload answers nothing, and they are
-# gone with the pod once the trap has run.
 echo
 echo "== the pod's labels"
 kubectl -n "$namespace" get pods -l "job-name=$workload" --show-labels || true
 
-# pods_line: every attempt, oldest first, with its phase and its cache container's state.
 pods_line() {
   kubectl -n "$namespace" get pods -l "job-name=$workload" --sort-by=.metadata.creationTimestamp \
     -o jsonpath='{range .items[*]}{.metadata.name}={.status.phase}/{.status.containerStatuses[?(@.name=="cache")].state.terminated.reason}{" "}{end}' 2> /dev/null || true
@@ -832,8 +631,6 @@ pods_line() {
 
 echo
 echo "== waiting for the Job to end (at most $deadline s, its deadline, and $pod_wait s more)"
-# The Job's phase is a request, not a result: a Job can report Running with no pod at all when the
-# namespace's quota is full. So the pods are read at every poll beside the Job's conditions.
 wait_until=$((SECONDS + deadline + pod_wait))
 seen_pods=""
 conditions=""
@@ -856,8 +653,6 @@ while :; do
 done
 echo "  job conditions: [$conditions]"
 
-# The newest attempt is the one whose log holds the verdict. It is read once its cache container has
-# terminated: a read of a running container can end early and look like a run that stopped.
 pod=$(kubectl -n "$namespace" get pods -l "job-name=$workload" --sort-by=.metadata.creationTimestamp \
   -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2> /dev/null | tail -n 1)
 [ -n "$pod" ] || {
@@ -874,8 +669,6 @@ while [ "$SECONDS" -lt "$terminated_until" ]; do
 done
 echo "  its cache container: ${terminated:-not terminated after $terminated_wait s}"
 
-# The image each container actually ran, which is what ties everything below to the digest named
-# above: the two init containers and the three regular ones.
 digest=${image#*@}
 ran=$(kubectl -n "$namespace" get pod "$pod" -o jsonpath='{range .status.initContainerStatuses[*]}{.name}={.imageID}{"\n"}{end}{range .status.containerStatuses[*]}{.name}={.imageID}{"\n"}{end}' 2> /dev/null || true)
 echo "  imageIDs:"
@@ -891,8 +684,6 @@ for container in double fetchers cache; do
     [ "$container" != cache ] || exit 2
     continue
   fi
-  # The double's and the fetchers' own lines are progress and the double's build; the cache's is the
-  # whole record, read in full below. A long one of the first two is cut to its ends.
   if [ "$container" = cache ]; then
     cat "$log"
   elif [ "$(wc -l < "$log")" -gt 120 ]; then

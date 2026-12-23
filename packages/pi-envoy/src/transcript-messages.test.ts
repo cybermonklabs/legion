@@ -15,8 +15,6 @@ type Projected = { readonly origin?: unknown; readonly content?: unknown } | und
 
 const GENERIC = "Oh My Pi plug-in or hook context";
 
-// Oh My Pi 18.18.6 writes this shape for a message from another agent over IRC.
-// The host writer is `irc-bridge.ts` (`customType: "irc:incoming"`).
 test("a message another agent sends over IRC names that agent and carries its words", () => {
   const words = "Use a dedicated Chromium context and report the timings.";
   const projected = transcriptMessage({
@@ -32,15 +30,11 @@ test("a message another agent sends over IRC names that agent and carries its wo
   }) as Projected;
 
   expect(projected).toBeDefined();
-  // Another agent sent it: the view must not say a plug-in or hook did.
   expect(projected?.origin).not.toBe(GENERIC);
   expect(String(projected?.origin)).toContain("MeasureBrowser");
-  // The live view shows what the agent was told, as it shows a visible Envoy card's words.
   expect(JSON.stringify(projected?.content ?? null)).toContain(words);
 });
 
-// Oh My Pi itself writes this reminder after a compaction; no plug-in or hook sends it, so the row
-// names the runtime's feature.
 test("a reminder the Oh My Pi runtime writes is not attributed to a plug-in or hook", () => {
   const projected = transcriptMessage({
     id: "4eda77eb",
@@ -62,11 +56,6 @@ test("a reminder the Oh My Pi runtime writes is not attributed to a plug-in or h
   expect(projected?.origin).toBe("Oh My Pi eval state context");
 });
 
-// These kinds have named writers, and the row names the sender as the code names it today: Oh My
-// Pi's `turn-recovery.ts` (`MODEL_FALLBACK_NOTICE_TYPE`), `memory-backend/recall-entry.ts`
-// (`MEMORY_RECALL_MESSAGE_TYPE`) and `agent-session.ts` (`todo-error-reminder`). Nothing in this
-// tree or in Oh My Pi 18.18.6 writes `legion-cyber-policy-retry` now: the kind is kept for the
-// journals an older pi-legion wrote, whose cyber-policy retry ladder sent it.
 for (const [customType, origin] of [
   ["model-fallback-notice", "Oh My Pi turn recovery"],
   ["memory-recall", "Oh My Pi memory"],
@@ -92,9 +81,6 @@ for (const [customType, origin] of [
   });
 }
 
-// Oh My Pi stamps each message it writes. A user turn a transcript holds without a time is still
-// part of the conversation: the live view stands it a millisecond after the row before it, under
-// its Legion sender when it has one.
 test("a user turn the transcript holds with no time reaches the live view a millisecond after the row before it", () => {
   const daemonTurn = { content: "Go on.", role: "user" };
   const branch = [
@@ -130,8 +116,6 @@ test("a user turn the transcript holds with no time reaches the live view a mill
   expect(JSON.stringify(shown[1]?.parts)).toContain("Legion daemon");
 });
 
-// The first watch's walk of a long session's whole transcript reads this projection in slices of
-// the event loop, so the projection of an entry must wait until the walk reaches it.
 test("a branch projected a message at a time reads an entry's message only once its reader reaches it, and gives what the one-call projection gives", () => {
   let reads = 0;
   const branch = Array.from({ length: 50 }, (_, index) => {
@@ -165,7 +149,6 @@ test("a branch projected a message at a time reads an entry's message only once 
   expect(shown).toEqual(transcriptMessages(branch, branch).messages);
 });
 
-/** A stored assistant reply at `at`, which counts each read of its message under `at`. */
 function reply(at: number, reads = new Map<number, number>()): Record<string, unknown> {
   const message = {
     content: [{ text: `Reply ${at}.`, type: "text" }],
@@ -185,7 +168,6 @@ function reply(at: number, reads = new Map<number, number>()): Record<string, un
   });
 }
 
-/** Each projected message by what names it: an event's id, else the host message's time. */
 const shown = (messages: Iterable<unknown>) =>
   [...messages].map((message) => {
     const { id, timestamp } = message as { readonly id?: string; readonly timestamp?: number };
@@ -194,8 +176,6 @@ const shown = (messages: Iterable<unknown>) =>
 
 const noOrigin = () => undefined;
 
-// The agent stream's page index walks only the rows the array it indexed gained, while the history
-// source hands that same array.
 test("while a branch grows at its tip, each read of its kept projection hands the same array, grown by the projection of the entries it gained alone", () => {
   const reads = new Map<number, number>();
   const projection = keptBranchProjection(() => undefined);
@@ -217,15 +197,12 @@ test("while a branch grows at its tip, each read of its kept projection hands th
   expect(reads.get(100)).toBe(readsOfTheFirst);
 });
 
-// The whole branch places such a note after the message it names, which can come in a later
-// growth: a projection that holds one is made again at each read.
 test("entries a branch gains that hold a runtime note placed by the whole branch make its projection again, and that projection is not kept", () => {
   const projection = keptBranchProjection(() => undefined);
   const branch = [reply(100), reply(101)];
   const first = projection.messages(branch, 0, noOrigin);
 
   const late = reply(103);
-  // The session wrote this note before the reply it goes after committed.
   const note = {
     customType: RUNTIME_CONTEXT_ENTRY,
     data: { after: journalMessageFingerprint(late), kind: "prewalk-plan", text: "The plan." },
@@ -243,8 +220,6 @@ test("entries a branch gains that hold a runtime note placed by the whole branch
   expect(shown(third)).toEqual([100, 101, 102, 103, "omp:n1"]);
 });
 
-// The first watch's walk of the whole transcript reads a projection made again in slices of the
-// event loop, and may stop part way.
 test("a projection made again is handed to its reader a message at a time, and kept only once read to its end", () => {
   const reads = new Map<number, number>();
   const projection = keptBranchProjection(() => undefined);
