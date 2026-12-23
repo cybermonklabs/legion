@@ -402,11 +402,7 @@ func TestAResultFromABucketSinceRecreatedIsDropped(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			client := givenUpClient(t)
-			r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionRequestWait(untilGiveUp(t)), WithSessionTTL(0), withSessionTimerClock(clocktest.New(time.Now())))
-			if err != nil {
-				t.Fatalf("open session registry: %v", err)
-			}
-			t.Cleanup(r.StopWatch)
+			r := givenUpRegistry(t, client)
 			delayed := &delayingKV{KeyValue: r.watcher.KV().Legacy()}
 			rebuildWatcher(t, r, wrappedHandle(r, delayed), sessionCache{r})
 			// The old bucket's revisions run well past the new bucket's.
