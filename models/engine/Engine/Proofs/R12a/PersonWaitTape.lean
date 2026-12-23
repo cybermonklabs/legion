@@ -367,4 +367,75 @@ theorem waitOriginalCut (merge : OpaqueMerge.State) :
 #print axioms waitOriginalPrefix
 #print axioms waitOriginalCut
 
+private inductive WaitPrefixLabel : TimedFleet.Event → Prop where
+  | author : WaitPrefixLabel (e (.authorAsk 3 3))
+  | commit : WaitPrefixLabel (e (.commitAsk 3))
+  | declare : WaitPrefixLabel (e (.declarePersonWait 0 3 3))
+  | register : WaitPrefixLabel (e (.acceptPersonWait 0))
+  | departed : WaitPrefixLabel (e (.attemptEnded 3))
+
+private theorem waitPrefixGate (profile : LaunchProfile) {s : RuleRunner.State} {next label}
+    (typed : WaitPrefixLabel label) (empty : s.native.pendingInput = none)
+    (allowed : Original.permitsNativeFleet s label next) : profile.rules.permitsNativeFleet s label next := by
+  cases cfg : s.native.limits with
+  | none =>
+    cases profile <;> simp [Rules.permitsNativeFleet, cfg, LaunchProfile.rules, LaunchProfile.fleet]
+  | some _ =>
+    simp only [Rules.permitsNativeFleet, cfg] at allowed ⊢
+    refine ⟨by simp [Rules.allowsNormal, empty], ?_⟩
+    cases typed <;> exact allowed.2
+
+private theorem waitPrefixRetag (profile : LaunchProfile) {s t : RuleRunner.State} {p label}
+    (typed : WaitPrefixLabel label) (empty : s.native.pendingInput = none)
+    (move : RuleRunner.Step Original s p (.fleet label) t) :
+    RuleRunner.Step profile.rules s p (.fleet label) t := by
+  cases move
+  case fleet =>
+    exact .fleet _ (.native (Audit.originalStep (by assumption))) (by assumption) (by assumption)
+      (by cases typed <;> trivial) (by assumption)
+      (waitPrefixGate profile typed empty (by assumption)) (by assumption)
+  case admission =>
+    exact .admission _ (by assumption) (by assumption) (by assumption) (by cases typed <;> trivial)
+      (by assumption) (waitPrefixGate profile typed empty (by assumption)) (by assumption)
+  case parent =>
+    exact .parent _ (by assumption) (by assumption) (by assumption) (by cases typed <;> trivial)
+      (waitPrefixGate profile typed empty (by assumption)) (by assumption)
+  case dropChildFailureDuty =>
+    cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
+
+private theorem waitPrefixUrgency (profile : LaunchProfile) {s : RuleRunner.State} {event : RuleRunner.Event}
+    (empty : s.native.pendingInput = none) : RuleRunner.NativeUrgency.permits profile.rules s event := by
+  have ordinary : profile.rules.allowsNormal s.native := by simp [Rules.allowsNormal, empty]
+  unfold RuleRunner.NativeUrgency.permits
+  cases profile <;> exact Or.inr (Or.inl ordinary)
+
+/-- Both wait controls take the same real author, commit, registration,
+and architect departure before any waiting fault can be selected. -/
+theorem waitSharedStep (merge : OpaqueMerge.State) (profile : LaunchProfile) (n : Nat) (early : n < 14) :
+    ComposedStep profile.rules (waitState merge n) {} (waitOwner n) (waitEvent n) none
+      (waitState merge (n + 1)) {} := by
+  by_cases launch : n < 8
+  · simpa only [waitState, waitOwner, waitEvent, launch, show n ≤ 8 by omega,
+      show n + 1 ≤ 8 by omega, ite_true] using architectTapeStep merge profile n launch
+  · have sample : n = 8 ∨ n = 9 ∨ n = 10 ∨ n = 11 ∨ n = 12 ∨ n = 13 := by omega
+    rcases sample with k | k | k | k | k | k <;> subst n
+    · exact ⟨waitPrefixRetag profile .author rfl (authoredEdge merge), rfl, waitPrefixUrgency profile rfl⟩
+    · exact ⟨waitPrefixRetag profile .commit rfl (committedEdge merge), rfl, waitPrefixUrgency profile rfl⟩
+    · exact ⟨waitPrefixRetag profile .declare rfl (declaredEdge merge), rfl, waitPrefixUrgency profile rfl⟩
+    · exact ⟨waitPrefixRetag profile .register rfl (registeredEdge merge), rfl, waitPrefixUrgency profile rfl⟩
+    · exact ⟨waitPrefixRetag profile .departed rfl (unattendedEdge merge), rfl, waitPrefixUrgency profile rfl⟩
+    · exact ⟨personAnswerEdge _ merge, rfl, waitPrefixUrgency profile rfl⟩
+
+def waitSharedPrefix (merge : OpaqueMerge.State) (profile : LaunchProfile) :
+    FairContinuation.Prefix profile.rules 14 where
+  state := waitState merge
+  sender _ := {}
+  owner := waitOwner
+  event := waitEvent
+  senderEvent _ := none
+  valid := waitSharedStep merge profile
+
+#print axioms waitSharedStep
+#print axioms waitSharedPrefix
+
 end Engine.V7.Contracts.Proofs.R12a.PersonWaitTape

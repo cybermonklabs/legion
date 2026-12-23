@@ -209,13 +209,18 @@ private theorem noChoice {m : OpaqueMerge.State} {bad : Bool} {clock since : Nat
       · exact ready.1
     have impossible : false = true := (slotKey (m := m) (bad := false) (clock := clock) idle.2.1).1
     cases impossible
-  · exact candidate.elim
+  · repeat first
+    | exact candidate
+    | (rcases candidate with ⟨candidate, _⟩ | ⟨⟨_, _, _, absent⟩, _, _, _⟩ <;> try cases absent)
 
 private theorem noNativeEdge {m : OpaqueMerge.State} {bad : Bool} {clock : Nat} {p e t}
     (move : RuleRunner.Step (policy bad) (frame m bad clock) p e t) (needed : CloseNativeNeed e) : False := by
   cases move <;> try exact needed
   case openChoice => exact noChoice (by assumption)
   case retireOlder => exact ‹_ ≠ AttemptPhase.ended› (ended (by assumption))
+  case replaceSilent =>
+    have live := ‹World.currentArchitect _ _ _›
+    cases ended (m := m) (bad := bad) (clock := clock) live.2
   case expireQueue => exact noPending (by assumption)
   case workerClock =>
     cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> first | exact needed | exact noWorker (by assumption)
@@ -364,13 +369,22 @@ private theorem endingTemporal (merge : OpaqueMerge.State) (bad : Bool) : Tempor
   · intro n episode active _
     cases bad <;> cases active
 
+theorem recoveringTailTemporal (merge : OpaqueMerge.State) : Temporal (recoveringTail merge) :=
+  endingTemporal merge false
+
+theorem missedTailTemporal (merge : OpaqueMerge.State) : Temporal (missedTail merge) :=
+  endingTemporal merge true
+
+#print axioms recoveringTailTemporal
+#print axioms missedTailTemporal
+
 theorem recoveringTemporal (merge : OpaqueMerge.State) : Temporal (recoveringRun merge) :=
   (recoveringPrefix merge).temporalJoin (recoveringTail merge) rfl rfl rfl
-    (recoveringCarry merge) (endingTemporal merge false)
+    (recoveringCarry merge) (recoveringTailTemporal merge)
 
 theorem missedTemporal (merge : OpaqueMerge.State) : Temporal (missedRun merge) :=
   (missedPrefix merge).temporalJoin (missedTail merge) rfl rfl rfl
-    (missedCarry merge) (endingTemporal merge true)
+    (missedCarry merge) (missedTailTemporal merge)
 
 private theorem recoveringBoots (merge : OpaqueMerge.State) : Boots (recoveringRun merge) := by
   refine ⟨⟨1, 1, _, rfl⟩, ⟨.a2, rfl⟩, ?_, ?_, rfl, rfl⟩
