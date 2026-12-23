@@ -404,7 +404,8 @@ func TestAnUnreadServerOnAnyConnectionStopsServing(t *testing.T) {
 	}
 	// The rows after a reconnect or a new dial run first: a build that checks only at its start
 	// answers a registration there, which fails the row at once, where a row at the start would wait
-	// out its bound for a run of the check that never comes.
+	// out its bound for a run of the check that never comes. So the rows at the start run only once
+	// those pass.
 	for _, row := range []struct{ name, kind string }{
 		{"storage_after_reconnect", "storage"},
 		{"answering_after_reconnect", "answering"},
@@ -445,6 +446,9 @@ func TestAnUnreadServerOnAnyConnectionStopsServing(t *testing.T) {
 			}
 			h.requireServes(t, r)
 		})
+	}
+	if t.Failed() {
+		return
 	}
 	for _, kind := range []string{"pinned", "storage", "answering"} {
 		t.Run(kind+"_at_start", func(t *testing.T) {
