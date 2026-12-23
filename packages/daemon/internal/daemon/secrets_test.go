@@ -171,6 +171,52 @@ func TestBootsPruneTakesTheGhDirectoriesOfClaimsWithNoProcess(t *testing.T) {
 	}
 }
 
+// A tmux pane's agent-secrets directory under dispatch_token_broker,
+// `<state_dir>/secrets/<claim>-agent_secrets` (runtime.AgentSecretsDir: the pane's key and the
+// record of its registration at the secrets broker), is one of its claim's secret files, as the gh
+// directory is: the claim's write with no process takes it whole, boot's prune takes a claim's with
+// no process, and both keep a live claim's, whose pane's `dispatch` proves every trade with that
+// key and whose registration a restarted daemon reads back from that record.
+func TestTheClaimPrunesTakeAPanesAgentSecretsDirectoryWithItsClaim(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	project, _ := claim.ProjectToken("omp")
+	ended, _ := claim.NewToken(project, "LEGION-1", claim.RoleTester)
+	crashed, _ := claim.NewToken(project, "LEGION-3", claim.RoleArchitect)
+	live, _ := claim.NewToken(project, "LEGION-2", claim.RoleImplementer)
+	keyDir := func(token claim.Token) string {
+		return runtime.SecretFilePath(stateDir, string(token)+"-agent_secrets")
+	}
+	for _, token := range []claim.Token{ended, crashed, live} {
+		writeFile(t, runtime.SecretFilePath(stateDir, string(token)))
+		for _, name := range []string{"key.pem", "registration.json"} {
+			writeFile(t, filepath.Join(keyDir(token), name))
+		}
+	}
+	liveLocator := &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: live, Incarnation: "4242:1", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}
+
+	store := pruningStore{dir: runtime.SecretsDir(stateDir), log: quietLogger()}
+	store.written(supervise.Claim{Token: ended})
+	store.written(supervise.Claim{Token: live, Locator: liveLocator})
+
+	want := []string{string(live), string(live) + "-agent_secrets", string(crashed), string(crashed) + "-agent_secrets"}
+	if got := secretEntries(t, stateDir); !slices.Equal(got, want) {
+		t.Fatalf("after the claims' writes the secrets directory holds %v, want %v", got, want)
+	}
+
+	pruneAllBut(runtime.SecretsDir(stateDir), []supervise.Claim{{Token: crashed}, {Token: live, Locator: liveLocator}}, quietLogger())
+
+	want = []string{string(live), string(live) + "-agent_secrets"}
+	if got := secretEntries(t, stateDir); !slices.Equal(got, want) {
+		t.Fatalf("after boot's prune the secrets directory holds %v, want %v", got, want)
+	}
+	for _, name := range []string{"key.pem", "registration.json"} {
+		if _, err := os.Stat(filepath.Join(keyDir(live), name)); err != nil {
+			t.Errorf("the live claim's %s: %v", name, err)
+		}
+	}
+}
+
 // Under the tmux runtime a claim's gh directory is one its pane's own user can write, so the prune
 // removes it without following a link the pane planted in it, wherever the secrets directory is
 // reached through a link: under a state directory that is a link, or as a link itself. A link at

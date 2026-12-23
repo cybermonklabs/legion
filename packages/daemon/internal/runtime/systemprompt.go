@@ -83,6 +83,9 @@ func composePrompt(parts *PromptParts, separateTrial bool) (string, []promptArm,
 	if strings.TrimSpace(parts.RepositoryRole) != "" {
 		fragments = append(fragments, RepositoryRolePreamble+"\n\n"+strings.TrimRight(parts.RepositoryRole, "\n"))
 	}
+	if parts.Work != "" {
+		fragments = append(fragments, parts.Work)
+	}
 	if parts.Addressing != "" {
 		fragments = append(fragments, parts.Addressing)
 	}

@@ -517,6 +517,7 @@ func TestRuntimeOwnedIsWhatEveryPaneIsToldByTheRuntime(t *testing.T) {
 	spec := testSpec()
 	spec.Env, spec.Secrets = nil, nil
 	spec.IssueTrailer = spec.Issue
+	spec.Session = runtime.SessionStart{Mode: "a2", RequestID: "request", AttemptID: "attempt", RunEpoch: 1, ModeEpoch: 1}
 	in := PaneInputs{
 		StateDir: "/state", Workspace: "/state/workspaces/LEGION-43", DaemonURL: "http://127.0.0.1:13370",
 		EnvoyURL: "http://127.0.0.1:9020", NATSURLs: []string{"nats://a:4222"},

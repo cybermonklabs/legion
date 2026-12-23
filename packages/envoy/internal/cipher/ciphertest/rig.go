@@ -950,7 +950,9 @@ const DeviceLifetime = 15 * time.Minute
 // MachineLoginURL. Its token exchange reads issuer for both kinds of subject token — a pod's, for
 // ExchangeAudience, and a workflow run's, for githubAudience — and lists the four accounts and the
 // one workflow the Rig's constants name, so an exchange test has an identity to be, a registered
-// one, a daemon's fixed session, a second project's, and an unlisted one to be refused as. Given
+// one, a daemon's fixed session, a second project's, and an unlisted one to be refused as. Its
+// BROKER_PANE_REGISTRARS lists DaemonExchangeAccount and ExchangeAccount, so the daemon's machine
+// identity registers its tmux panes' sessions at POST /v1/oauth/exchange/pane-sessions. Given
 // WithGoogleIssuer, it takes a machine's and a person's Google identity tokens too.
 func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, opts ...ProviderOption) *oauth.Provider {
 	t.Helper()
@@ -982,10 +984,17 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	if err != nil {
 		t.Fatalf("OAuth secret: %v", err)
 	}
+	// BROKER_PANE_REGISTRARS: DaemonExchangeAccount, the Legion daemon's own machine identity, so
+	// a daemon of a test registers its panes' sessions as a box's daemon does, and ExchangeAccount,
+	// a second machine, so a test reaches a session name another machine holds.
+	pods := identities.Pods().Kind()
 	exchangeConfig := oauth.ExchangeConfig{
 		Registry: identities,
 		Projects: config.projectAccess,
 		Hold:     config.hold,
+		PaneRegistrars: []identity.Account{
+			{Kind: pods, Address: DaemonExchangeAccount}, {Kind: pods, Address: ExchangeAccount},
+		},
 	}
 	if config.google != nil {
 		exchangeConfig.MachineCredentials = enrollments.MachineCredentials()

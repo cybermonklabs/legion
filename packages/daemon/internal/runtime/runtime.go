@@ -1531,6 +1531,7 @@ func (k Known) Validate() error {
 // spec it hands a runtime. The Sandbox runtime takes it from the spec and reads it nowhere else: it
 // refuses a spec that carries none. Other runtimes do not read it.
 type SpawnSpec struct {
+	Session           SessionStart
 	Claim             claim.Token
 	Project           string
 	Tree              string
@@ -1774,6 +1775,7 @@ const (
 type PromptParts struct {
 	RolePromptPaths            []string
 	RepositoryRole             string
+	Work                       string
 	Addressing                 string
 	PlanGuidancePath           string
 	DeploymentInstructionsPath string

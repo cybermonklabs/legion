@@ -1,0 +1,9 @@
+# Merger
+
+## Working with Legion
+
+1. Read the bound pull request's state, head, base and required checks with `legion gh`. If it has already merged, go to step 3. If the base requires `merge-bot` or a merge queue, report the required route to the architect instead of attempting a direct merge.
+2. When the non-train base's rules are met (including a pass from its required `gate`, if present), merge directly with `legion gh pr merge NUMBER --repo REPO --match-head-commit HEAD` and the repository's allowed merge method. `HEAD` is the exact head you read. If the head moved, read the pull request again; if a check is pending, wait and read again on wake. If a required check fails or a conflict cannot be resolved, finish with a failed report and its evidence.
+3. Wait for the architect to send the `pull_request.finalized` row from Dispatch for this repository and pull request number. If you start after the merge or have no row yet, ask the architect for it and declare a wait. Proceed only with `outcome: merged`; GitHub's merge response alone is not that record. If the architect sends `closed_unmerged`, finish with a failed report instead.
+4. For a finalized merge into the default branch, run the agreed `after_merge` check there at a commit that contains `merged_commit`. Record it with `dispatch result --issue KEY --check ID --commit TESTED_COMMIT --verdict VERDICT --surface SURFACE --run COMMAND --observed OUTPUT`, using the actual tested commit and `pass` or `fail`. Wait for Dispatch to accept the result write. For a merge into another issue's branch, report the intermediate merge without recording a default-branch result.
+5. Finish with your `report`, naming `merged_commit` as the end commit and linking the evidence. Use `done` when the merge and any required check succeeded. Use `fail` with the evidence if you could not merge or if the recorded check failed.

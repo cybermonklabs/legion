@@ -230,6 +230,11 @@ type ExchangeConfig struct {
 	// the entry whose principal the account's provider spells (ClaimIntrospectors). Nil binds no
 	// entry, and every reader reads every token back.
 	Introspectors map[identity.Account][]identity.Account
+	// PaneRegistrars is BROKER_PANE_REGISTRARS: the machine identities whose daemons may register
+	// pane sessions at POST /v1/oauth/exchange/pane-sessions (PaneRegistrar), each spelled as the
+	// setting names it and compared by its own kind's provider's principal. Nil lists none, so
+	// every registration is refused.
+	PaneRegistrars []identity.Account
 }
 
 // lifetimeClock is Clock, or the real clock where Clock is nil.
@@ -423,6 +428,10 @@ func (c ExchangeConfig) tokenTypes(ctx context.Context) map[string]oauth2.RFC869
 	types := map[string]oauth2.RFC8693TokenType{
 		tokenTypeAccessToken:                        &rfc8693.DefaultTokenType{Name: tokenTypeAccessToken},
 		oauthwire.SubjectTokenTypeRegisteredSession: &rfc8693.DefaultTokenType{Name: oauthwire.SubjectTokenTypeRegisteredSession},
+		// A pane's trade, whose subject token names its registrar's machine and is no token the
+		// library could check: exchangeGrant decides it once the library has validated the
+		// request and its DPoP proof (paneDecision).
+		oauthwire.SubjectTokenTypePaneSession: &rfc8693.DefaultTokenType{Name: oauthwire.SubjectTokenTypePaneSession},
 		// The proxy placeholder, the one other type a caller may ask for: a result entry's run
 		// (grantResult) and a person's sign-in traded for the approve capability (grantApprove)
 		// ask for it, and exchangeGrant answers it. It is no subject type.
@@ -735,7 +744,10 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		// login's token as the subject is that token's own, read back from its row.
 		p.subjectBound(ctx, request, session, subjectTokenType)
 	}
-	if subjectTokenType == tokenTypeAccessToken {
+	// The broker's own access token and a pane's trade carry no subject token the library checks,
+	// so the exchange decides them here, once the library has validated the request and its DPoP
+	// proof, which a pane's trade is judged on (paneDecision).
+	if subjectTokenType == tokenTypeAccessToken || subjectTokenType == oauthwire.SubjectTokenTypePaneSession {
 		if _, err := p.decide(ctx, request, session.GetSubjectToken()); err != nil {
 			p.writeError(ctx, w, request, err)
 			return
@@ -1107,8 +1119,8 @@ func (p *Provider) reserveSessions(ctx context.Context) error {
 // decide is the exchange's own decision, and the only one: what the minted token says, and who
 // the session name it says it is writing under belongs to. Both paths into the exchange reach it
 // — the four JWT subject types through Store.ExchangeSubject while the library validates the
-// request, the machine access-token type from exchangeGrant once it has — so one function decides
-// for all five. The one thing it asks outside the request is the machine access-token type's:
+// request, the machine access-token type and a pane's trade (paneDecision) from exchangeGrant once
+// it has — so one function decides for all six. The one thing it asks outside the request is the machine access-token type's:
 // what kind of member Dispatch calls the login's approver (approverKind), which decides that
 // token's scope, and which it asks before any transaction opens, as exchangeGrant calls it for
 // that type alone. What Dispatch says about the projects it decided is projectAccess's question,
@@ -1160,7 +1172,16 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 	subjectTokenType := form.Get(FormSubjectTokenType)
 	name := form.Get(oauthwire.FormSession)
 	var claims exchange.Claims
-	if subjectTokenType == tokenTypeAccessToken {
+	switch subjectTokenType {
+	case oauthwire.SubjectTokenTypePaneSession:
+		// A pane's trade names its registrar's machine and carries no token: the registration
+		// the daemon wrote with that machine's token, read against the DPoP proof's key, is what
+		// admits it, and a refusal is final.
+		var refused error
+		if claims, refused = p.paneDecision(ctx, request, session.GetDPoPJWKThumbprint(), projects); refused != nil {
+			return "", refused
+		}
+	case tokenTypeAccessToken:
 		// A machine access token is the broker's own, so there is no issuer to check it against:
 		// the login that was issued it recorded the approver it acts for and the launcher
 		// credential it holds, and those are the identity. What Dispatch calls that approver
@@ -1179,7 +1200,7 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 			return "", refused
 		}
 		claims, err = p.exchange.Registry.Policy().Machine(credential, approver, name, projects, kind, consented)
-	} else {
+	default:
 		tt, provider, ok := p.exchange.Registry.TokenType(subjectTokenType)
 		if !ok || tt.ActorOnly || !tt.Configured() {
 			return "", oauth2.ErrInvalidRequest.WithHintf("The '%s' token type is not one this broker exchanges.", subjectTokenType)

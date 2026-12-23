@@ -65,7 +65,8 @@ type Options struct {
 	Project string
 	// StateDir is the daemon's state directory: the secrets, the claims' gh bundles and the
 	// workspaces live under it.
-	StateDir string
+	StateDir    string
+	SessionWork runtime.SessionWork
 	// StreamAddress is the worker stream listener's address, `unix://<path>` or `tcp://host:port`,
 	// passed to every pane's shim as `--connect`.
 	StreamAddress string
@@ -75,13 +76,19 @@ type Options struct {
 	EnvoyURL  string
 	NatsURLs  []string
 	// DispatchURL and DispatchTokenFile are the configured Dispatch service and the daemon-held
-	// 0600 bearer file every pane is told as DISPATCH_URL and DISPATCH_TOKEN_FILE. Both or neither:
+	// 0600 bearer file every pane is told as DISPATCH_URL and DISPATCH_TOKEN_FILE, but for an Oh My
+	// Pi pane under DispatchTokenBroker, which is told the broker in the file's place. Both or neither:
 	// without them, a pane's Dispatch is the one in the envoy.json of the omp profile it runs under
 	// (OMP_PROFILE, set in omp_launch_prefix). A pane in the default profile reads the
 	// envoy.json under the XDG_CONFIG_HOME it inherits from the daemon, which is the operator's
 	// own (PaneEnvironment), so what Dispatch it reaches there is the operator's to provision.
 	DispatchURL       string
 	DispatchTokenFile string
+	// DispatchTokenBroker is `dispatch_token_broker`: each Oh My Pi pane's Dispatch credential is a
+	// token its own `dispatch` trades at the secrets broker as the pane identity kind, for the Oh My
+	// Pi session the daemon registered there under the box's machine identity, proved with a key of
+	// the pane's own, and never the bearer DispatchTokenFile names (paneBroker). It needs DispatchURL.
+	DispatchTokenBroker bool
 	// GitHubBundles is the daemon's source of a role's gh bundle (appauth.GitHubBundles): each call
 	// is a fresh memo (appauth.Bundles) over the mint appauth.GitHubCredential wraps, whose doc
 	// says what a bundle holds. A launch takes one and asks it for the pane's role and repository on
@@ -223,6 +230,7 @@ type Options struct {
 type Runtime struct {
 	socket           string
 	stateDir         string
+	sessionWork      runtime.SessionWork
 	streamAddress    string
 	daemonURL        string
 	envoyURL         string
@@ -280,6 +288,13 @@ type Runtime struct {
 	takeOver string
 	// leakCheckManifestSHA256 is Options.LeakCheckManifestSHA256, the digest every pane is told.
 	leakCheckManifestSHA256 string
+	// paneBroker is the secrets broker every Oh My Pi pane is registered at under
+	// dispatch_token_broker (Options.DispatchTokenBroker), nil without it; paneSessions is each
+	// broker pane's registration the runtime keeps written, by claim (keepPaneSession), guarded by
+	// paneMu.
+	paneBroker   *paneBroker
+	paneMu       sync.Mutex
+	paneSessions map[claim.Token]*paneSession
 
 	// run executes one tmux argv. A field so an in-package test can record every argv the
 	// runtime hands tmux; New sets it to runTmux.
@@ -358,6 +373,8 @@ func New(opts Options) (*Runtime, error) {
 		return nil, errors.New("tmux runtime: no connection directory")
 	case (opts.DispatchURL == "") != (opts.DispatchTokenFile == ""):
 		return nil, errors.New("tmux runtime: the Dispatch URL and token file must be configured together")
+	case opts.DispatchTokenBroker && opts.DispatchURL == "":
+		return nil, errors.New("tmux runtime: dispatch_token_broker gives each Oh My Pi pane a Dispatch identity of its own, and no dispatch_url names the Dispatch it trades for")
 	case opts.DispatchTokenFile != "" && !filepath.IsAbs(opts.DispatchTokenFile):
 		// The path is not quoted: a token pasted where dispatch_token_file's path goes would print.
 		return nil, errors.New("tmux runtime: the Dispatch token file's path is not absolute")
@@ -406,6 +423,15 @@ func New(opts Options) (*Runtime, error) {
 	if err := CheckOperatorNames(environ, opts.PaneUser.Account(), opts.PaneEnv, providerKeys, opts.DispatchTokenFile != ""); err != nil {
 		return nil, err
 	}
+	var broker *paneBroker
+	if opts.DispatchTokenBroker {
+		if err := CheckBrokerPaneEnv(opts.PaneEnv); err != nil {
+			return nil, err
+		}
+		if broker, err = newPaneBroker(environ, opts.Log); err != nil {
+			return nil, err
+		}
+	}
 	overlays := slices.Clone(opts.PiConfigFiles)
 	for _, files := range opts.RoleConfigFiles {
 		overlays = append(overlays, files...)
@@ -431,6 +457,7 @@ func New(opts Options) (*Runtime, error) {
 	r := &Runtime{
 		socket:                  "legion-" + opts.Project,
 		stateDir:                opts.StateDir,
+		sessionWork:             opts.SessionWork,
 		streamAddress:           opts.StreamAddress,
 		daemonURL:               opts.DaemonURL,
 		envoyURL:                opts.EnvoyURL,
@@ -471,6 +498,8 @@ func New(opts Options) (*Runtime, error) {
 		tracked:                 map[string]*trackedProcess{},
 		displaced:               map[claim.Token]runtime.Locator{},
 		paneReplaced:            map[string]paneReplacement{},
+		paneBroker:              broker,
+		paneSessions:            map[claim.Token]*paneSession{},
 	}
 	if r.commandTimeout == 0 {
 		r.commandTimeout = defaultCommandTimeout
