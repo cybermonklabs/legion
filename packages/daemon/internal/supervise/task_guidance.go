@@ -2,27 +2,24 @@ package supervise
 
 import "github.com/sjawhar/legion/daemon/internal/phase"
 
-const workerTaskGuidance = "\n\nBefore acting, read your plan task thread and any issue comments addressed to your role. See `skill://using-dispatch`. " +
-	"Follow the latest recorded architect decision. On a wake or relaunch, refresh the issue with `read_record`. " +
-	"Use the task's working copy. If no directory is named, use `LEGION_WORKSPACE`. Use the pod's wrappers and grants. Report refusals. " +
-	"If the step asks for a handoff, give the head and at most one paragraph of 1,000 characters of unrecorded facts. " +
-	"Keep evidence, reviews and plans in their own records. Tell the architect if a recorded answer still produces reminders."
+const workerTaskGuidance = "\n\n**Task decisions.** Before acting, read your plan task thread and each issue comment addressed to your role. Use `skill://using-dispatch` for Dispatch procedures. " +
+	"Follow the latest recorded architect decision. On a wake or relaunch, refresh the issue with `read_record`.\n\n" +
+	"**Working copy.** Use the task's directory, or `LEGION_WORKSPACE` if it names none. Use the pod's wrappers and grants. Report refusals.\n\n" +
+	"**Handoff.** If the step asks for one, give the head and at most one paragraph of 1,000 characters of unrecorded facts. " +
+	"Keep evidence, reviews and plans in their own records. Tell the architect if reminders continue after a recorded answer."
 
-const phaseWaitGuidance = " When blocked, call `declare_wait` once and end the turn. Renew only if a wake leaves you blocked. Do not poll."
+const phaseWaitGuidance = "\n\n**Wait.** If blocked, call `declare_wait` once and end the turn. Wait for a wake instead of polling. Renew the wait only if still blocked then."
 
-const firstCommitGuidance = "\n\nFetch the task branch before your first commit. " +
-	"Start from the newest comparable local head, remote head or working-copy parent. Set aside edits you cannot attribute. " +
-	"If fetch fails or the heads diverge, stop and tell the architect."
+const firstCommitGuidance = "\n\n**First commit.** Fetch the task branch. If the fetch fails or the heads diverge, stop and tell the architect. " +
+	"Start from the newest comparable commit among the local head, remote head and working-copy parent. Set aside edits you cannot attribute."
 
-const outsideJobGuidance = "\n\nRetry a job only if evidence shows a failure outside the repository. " +
-	"Allow one retry per job and head across all roles. Record the job link and failure line on the pull request. " +
-	"The implementer fixes failures the change causes. The merger fixes required failures reproduced on the base."
+const outsideJobGuidance = "\n\n**CI retry.** Retry only if evidence shows a failure outside the repository. Allow one retry per job and head across all roles. " +
+	"Record the job link and failure line on the pull request. The implementer fixes failures the change causes. The merger fixes required failures reproduced on the base."
 
-const neutralCleanupGuidance = "\n\nFor neutral cleanup, check the original head first. " +
-	"Keep the cleanup in one commit and reviewer prose deletions in a separate commit. " +
-	"Give a fresh reader each diff and the applicable non-CI checks. Omit uncertain hunks and any that can affect behavior, safety, authorization or a check. " +
+const neutralCleanupGuidance = "\n\n**Verify neutral cleanup.** Check the original head first. Keep cleanup in one commit and reviewer prose deletions in a separate commit. " +
+	"Give a fresh reader each diff and the applicable non-CI checks. Keep only hunks you know cannot affect behavior, safety, authorization or a check. " +
 	"Record the earlier pass, cleanup commit, report and negative control. Read CI at the new head. " +
-	"Let the next deciding role that did not make the new head decide which results still apply."
+	"The next deciding role that did not make the new head decides which results still apply."
 
 // stepGuidance applies to an assigned phase task, so a saved task gets the same instructions as
 // a new one. A parallel or post-close retro has its own run, not a phase assignment.

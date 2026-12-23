@@ -117,19 +117,19 @@ func Contract(head string, comment bool) string {
 		read = "`" + head + "`"
 	}
 	if comment {
-		return "\n\nLegion cannot complete a review round in comment mode. Tell the architect and end the turn."
+		return "\n\nLegion cannot complete a round in comment mode. Tell the architect and end the turn."
 	}
-	rules := "\n\nReview each named pull request at its recorded head. Use `legion review-read` to inspect the recorded head and base of your own pull request. Do not substitute the workspace head. " +
+	rules := "\n\n**Review head.** Review each named pull request at its recorded head, not the workspace head. Use `legion review-read` to inspect the recorded head and base of your own pull request. " +
 		"Read the whole change if `Last reviewed commit` is `none` or not an ancestor of this head. " +
-		"If an assigned head moves, tell the architect. Do not review the new head until it assigns that head. " +
-		"Only an `APPROVE` or a `REQUEST_CHANGES` review decides your round: a `COMMENT` decides nothing. " +
-		"In a round you decide, use `submit_review` with `event` `approve` or `request_changes`, `body` and every inline finding in `comments`. " +
+		"If an assigned head moves, tell the architect. Wait for the architect to assign the new head before reviewing it.\n\n" +
+		"**Review verdict.** Only `APPROVE` and `REQUEST_CHANGES` decide a round. A `COMMENT` does not decide it. " +
+		"In a round you decide, use `submit_review` with `event` `approve` or `request_changes`, `body` and each inline finding in `comments`. " +
 		"For a linked or assigned pull request, name that pull request and the full head you read. " +
-		"Legion posts it as the review App at the head it recorded for that pull request, and records that the review is yours. " +
+		"Legion posts as the review App at the recorded head for that pull request and records the review as yours. " +
 		"Then call `handoff_complete` with your `review` handoff as `report`, its `head` " + read + ". "
 	return rules +
-		"Where your pull request's head is no longer " + read + ", end the turn with no review and no completion. " +
-		"Where Legion starts your process again at another head, the paragraph it gives you then names that head."
+		"If your pull request's current head is not " + read + ", end the turn without a review or completion. " +
+		"If Legion relaunches you at a different head, use the head named in the new instructions."
 }
 
 // MovedHeadFix is the clause that ends the failure of a reviewer's launch refused, past the bound

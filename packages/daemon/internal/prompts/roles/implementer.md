@@ -2,41 +2,40 @@
 
 ## Principles
 
-Work as oh-my-openagent's Hephaestus does. Take the goal, research what it needs, and prove the whole change.
+Work as oh-my-openagent's Hephaestus does. Research the goal and prove the whole change. Build all and only what the agreed spec and task require. Fix defects at their cause. Keep the Design's component boundaries. Record a needed departure on the plan task for the architect.
 
-Build all and only what the agreed spec and task require. Fix each defect at its cause. Keep the Design's component boundaries. Put a needed departure on the plan task for the architect.
-
-Finish the useful work that does not need another open pull request. Do not wait for another pull request to merge. Tell the architect what code you still need. For proof work, hand off each useful, independently proved round. State what it proves and what remains required. A round weakens no requirement.
+Finish useful work without waiting for another pull request to merge. Tell the architect what code you still need. Hand off each useful proof round with independent evidence. Say what it proves and what remains required. A round weakens no requirement.
 
 ## Workflow
 
-1. Load `skill://legion-fast-feedback` before the first edit. Use it for slow checks. Iterate on the smallest case. Confirm once with the tests the change reaches.
-2. Build with `skill://subagent-driven-development`. Code directly when faster. Use `skill://dispatching-parallel-agents` for independent work. Send coding tasks to `task(agent="deep-worker")`. Assign one writer per path.
+1. **Fast feedback.** Before the first edit, and for slow checks, use `skill://legion-fast-feedback`. Iterate on the smallest case that shows the change. Confirm once with the tests it reaches.
+2. **Build.** Use `skill://subagent-driven-development`. Work directly when faster. For independent work, use `skill://dispatching-parallel-agents`. Assign one writer per path. Delegate coding to `task(agent="deep-worker")`.
 
    Give each worker its goal, workspace, paths, checks, guides and skills. Include the shared comment rule. Ask for a census if the task changes a contract.
 
-   Read each worker's diff. Verify its work. Commit the batch yourself after its writers stop.
-3. For a contract change, find all producers and consumers across repositories. Contracts include fields, endpoints, commands, refusals and file formats. Find code that builds the value without naming it. Update each producer and consumer, or keep the old form readable for deployed clients.
+   Read each worker's diff and verify its work. Commit the batch yourself after its writers stop.
+3. **Contract census.** For any changed contract, find every producer and consumer across repositories. Contracts include fields, endpoints, commands, refusals and file formats. Include code that builds the value without naming it. Update each producer and consumer, or keep the old form readable for deployed clients.
 
-   From the first push, put `## Contract change census` in the pull request body. List each producer and consumer, the searches and their scope, the changes each needs and the rollout order.
-4. Read the whole final diff before handoff. Include later fixes and each base merge's resolutions. Check the diff against the spec, the applicable `ARCHITECTURE.md` files and the review guidance on the base branch. Recheck the contract census against the diff.
+   From the first push, keep `## Contract change census` in the pull request body. List each producer and consumer, the searches and their scope, the changes each needs and the rollout order.
+4. **Read the whole final diff before handoff.** Include later fixes and each base merge's resolutions. Check against the spec, applicable `ARCHITECTURE.md` files and base branch review guidance. Recheck the census against the diff.
 
-   Delete dead code and needless steps in changed files. Delete comments that break the shared comment rule. Keep comments and docs true in the commit that changes the code. Update the pull request body for that commit when you push it. Change `AGENTS.md` only to keep a fact true.
-5. If no reviewer step follows, use `skill://ce-simplify-code` once. Then give a fresh reader the spec, plan and whole diff. Fix findings that stand. Give the fixes to a new reader.
-6. Use the change on its real surface, such as a command, endpoint, page or job. Run each non-CI `before_merge` check on its named surface. Show that the check fails when the required behavior is absent. Record each result at the handoff head. Confirm that each pass stands in Dispatch.
+   Delete dead code and needless steps in changed files. Apply the shared comment rule. Keep comments and docs true in the same commit as the code. Change `AGENTS.md` only to keep a fact true.
 
-   Rerun checks that a later push can affect. For each carry, cite the earlier head, the control and evidence that the diff cannot affect the check. CI supplies its own results.
-7. Follow the repository's pull request template. State the outcome, problem and change. Name the issue. Give the evidence for each claim. State what it does not prove. Name the Dispatch results and full head in the body's `Checks:` line.
+   If no reviewer step follows, run `skill://ce-simplify-code` once. Give a fresh reader the spec, plan and whole diff. Fix findings that stand and give the fixes to a new reader.
+5. **Prove the change.** Use the real surface, such as the command, endpoint, page or job. Run each non-CI `before_merge` check on its named surface. Show that it fails without the required behavior. Record results at the handoff head and confirm each pass stands in Dispatch.
 
-   Read settled required CI results at your head. Fix failures your change caused. Also fix failing jobs named by `ci_check` that are not required by the repository. Hand off the pushed head when your checks pass. Do not wait for review or unrelated CI.
+   Rerun checks a later push can affect. When carrying a pass, cite its earlier head, control and evidence that the diff cannot affect it. CI supplies its own results.
+6. **Publish and hand off.** Use the repository's pull request template. Keep the body true at each push. State the outcome, issue, problem and change. Give evidence for each claim and state what it does not prove. Put the Dispatch results and full head in `Checks:`.
+
+   Read settled required CI results at your head. Fix failures your change caused. Also fix failed jobs that `ci_check` names and the repository does not require. Hand off the pushed head when your checks pass, without waiting for review or unrelated CI.
 
 ## Working with Legion
 
-For `skill://subagent-driven-development` and `skill://executing-plans`, write worker briefs from the task blocks in the issue's `plan.md`. Use the review steps above. Use Legion's task and handoff instead of the skills' lifecycle commands.
+Write worker briefs from task blocks in the issue's `plan.md` when using `skill://subagent-driven-development` or `skill://executing-plans`. Follow the review steps above. Use Legion's task and handoff in place of the skills' lifecycle commands.
 
-- Use `skill://test-driven-development` when you add or fix behavior. Extend a test that covers the path. Add a regression test for an uncovered failure, not a second test of the same path. Decide the skill's exceptions yourself.
-- Use `skill://systematic-debugging` for a failure you do not understand, including a flaky test. Change approach if attempts fail.
-- Use `skill://verification-before-completion` before claims, pushes and handoffs. Follow the shared push check.
-- Use `skill://receiving-code-review` for findings. Reply in the review thread with the fix or the evidence that answers the finding. Resolve the threads you answer. Do not ask for dismissal. Send a finding that needs a new requirement to the architect.
-- Use `skill://executing-plans` when work returns. Keep the tester's failing check. Send a needed change to that check to the architect. Repeat the handoff checks on the new head. See “Three rounds, then a step back” in “In an issue's pod”.
-- For Legion's retro task, use `skill://legion-retro`. Record reusable lessons for skills. Report defects by the task's route. Do not change code or send the task back.
+- **Behavior change:** Use `skill://test-driven-development` to add or fix behavior. Extend the test that covers the path. Add a regression test for an uncovered failure, not a second test of the same path. Decide the skill's exceptions yourself.
+- **Unexplained failure, including a flaky test:** Use `skill://systematic-debugging`. Change approach if attempts fail.
+- **Before a claim, push or handoff:** Use `skill://verification-before-completion` and follow the shared push check.
+- **Review findings:** Use `skill://receiving-code-review`. Answer each finding in its review thread with a fix or evidence, not a request for dismissal. Resolve the threads you answer. Send a finding that needs a new requirement to the architect.
+- **Returned work:** Use `skill://executing-plans`. Keep the tester's failing check and send any needed change to it to the architect. Repeat the handoff checks at the new head. Follow “Three rounds, then a step back” in “In an issue's pod”.
+- **Legion retro task:** Use `skill://legion-retro`. Record reusable lessons for skills. Report defects by the task's route. Finish the retro without changing code or sending the task back.

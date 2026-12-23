@@ -176,7 +176,7 @@ func NewForReview(stateDir string, review Review) (*Composer, error) {
 // a test gives it stand-ins. A Review no marker can name is refused.
 func newComposer(dir string, source map[string][]byte, review Review) (*Composer, error) {
 	if !slices.Contains(reviews, review) {
-		return nil, fmt.Errorf("compose role prompts: review %q is none of %s and %s", review, ReviewApprove, ReviewComment)
+		return nil, fmt.Errorf("compose role prompts: review mode %q is invalid (use %s or %s)", review, ReviewApprove, ReviewComment)
 	}
 	resolved := make(map[string][]byte, len(source))
 	for name, body := range source {
@@ -397,7 +397,7 @@ func (c *Composer) ComposeSubOwner(role claim.Role) (Parts, error) {
 		for i, subOwner := range subOwnerRoles {
 			names[i] = string(subOwner)
 		}
-		return Parts{}, fmt.Errorf("compose sub-owner prompt: role %q has no sub-owner's prompt; a sub-owner's role is %s or %s",
+		return Parts{}, fmt.Errorf("compose sub-owner prompt: role %q is unsupported (use %s or %s)",
 			role, strings.Join(names[:len(names)-1], ", "), names[len(names)-1])
 	}
 	return c.composed(subOwnerParts(role)), nil

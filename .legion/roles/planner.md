@@ -2,27 +2,23 @@
 
 | Kind of issue | Invoke |
 | --- | --- |
-| Any change | `skill://legion-fast-feedback` for each task's loop, then `skill://writing-plans`, and `skill://legion-plan-review` for the finished plan and for each later version that changes a task's steps or scope, which its reviewers read only as that change |
-| A change to a role prompt, a skill or a task agent | name `skill://writing-skills` on each task that writes the text |
+| Any change | Use `skill://legion-fast-feedback` for each task's fast loop, then `skill://writing-plans`. Use `skill://legion-plan-review` on the finished plan and each later version that changes a task's steps or scope. Have reviewers read only the change in each later version. |
+| Role prompt, skill or task agent change | Name `skill://writing-skills` on each task that writes the text. |
 
-- **The component map** is the root `ARCHITECTURE.md`, the `ARCHITECTURE.md` of each package that the plan touches, and their `.dispatch/architecture/<id>.md` notes.
-  Name the owning component of each new responsibility from them.
+- **Component map:** Use the root `ARCHITECTURE.md`, each affected package's `ARCHITECTURE.md` and their `.dispatch/architecture/<id>.md` notes to name the component that owns each new responsibility.
 
-- **The architecture records.**
-  An `ARCHITECTURE.md` records what the code cannot show: a component's purpose, its boundaries and what crosses them, its invariants and the decisions behind them, and how it is built and run.
-  When a task alters one of those, the same task updates its package's `ARCHITECTURE.md`; a task that only adds a file or function updates none.
-  When it changes the component's code layout or dependencies, the same task updates the front matter (`paths`, `parent`, `depends_on`) of its `.dispatch/architecture/<id>.md` note.
+- **Architecture records:** An `ARCHITECTURE.md` documents what code cannot show: purpose, boundaries and what crosses them, invariants and the decisions behind them, and how to build and run the component.
+  - When a task changes any of these, use that task to update the package's `ARCHITECTURE.md`. A task that only adds a file or function needs no update.
+  - When a task changes code layout or dependencies, use that task to update the `.dispatch/architecture/<id>.md` note's front matter (`paths`, `parent`, `depends_on`).
 
-- **A change to the daemon API** has a task that adds a contract entry: `bash scripts/daemon-contract-entry.sh <slug>`, then `go test ./internal/api -update` in `packages/daemon`.
-  It edits no contract number.
+- **Daemon API change:** Plan a task to add the contract entry. Give it `bash scripts/daemon-contract-entry.sh <slug>`, then `go test ./internal/api -update` in `packages/daemon`. Leave contract numbers unchanged.
 
-- **Each task's fast loop** is a targeted command, such as `go -C packages/daemon test ./internal/<package> -run '^TestName$'` or `(cd packages/<package> && bun test <file> -t '<test name>')`.
+- **Fast loop:** Give each task a targeted command, such as `go -C packages/daemon test ./internal/<package> -run '^TestName$'` or `(cd packages/<package> && bun test <file> -t '<test name>')`.
 
-- **A change to a launch, a pod or the daemon's run** names the live proof of `scripts/e2e/` as the task's full check.
+- **Live proof:** For a change to a launch, a pod or the daemon's run, name the live proof from `scripts/e2e/` as the task's full check.
 
-- **CI lanes.**
-  A pull request's run builds the targets the change reaches and runs the reached tests whose timeout is short or moderate and that are not tagged `external`; the merge group or the merge bot's train runs every required test before the merge, the others among them, and no label changes that.
-  A step that needs a test's result runs `bazel test` on its label with its configuration, as `CONTRIBUTING.md` says, at the head.
-  Use the [pod bounds](../../docs/testing/running-tests-with-bazel.md#bazel-in-a-legion-pod), or use the deployment's `legion/remote-test/legion-remote-test.sh` if the pod cannot run it.
+- **CI lanes:** Pull request CI builds the targets the change reaches. It runs reached tests with short or moderate timeouts that lack the `external` tag. The merge group or merge bot's train runs every required test before merging. No label changes this split.
+  For a step that needs a test result, run `bazel test` on its label at the head. Use its configuration from `CONTRIBUTING.md`.
+  Use the [pod bounds](../../docs/testing/running-tests-with-bazel.md#bazel-in-a-legion-pod). If the pod cannot run the test, use the deployment's `legion/remote-test/legion-remote-test.sh`.
 
-- **A changelog fragment** goes to each changed package that `.github/changelog-packages` lists.
+- **Changelog fragment:** Plan one for each changed package that `.github/changelog-packages` lists.
