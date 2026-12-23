@@ -3,12 +3,17 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestStateFlowRunsFromOneSnapshot(t *testing.T) {
@@ -80,4 +85,67 @@ func TestStateFlowRunsFromOneSnapshot(t *testing.T) {
 	}
 	assert(tx, before)
 	r.readOnly(t, func(_ context.Context, fresh pgx.Tx) { assert(fresh, after) })
+}
+
+func TestStateFlowSnapshotRetriesAcrossFollowCommit(t *testing.T) {
+	t.Parallel()
+	r := newObservedRig(t)
+	const key, project, before, after = "LEGION-301", "LEGION", "acme/widgets", "acme/corrected"
+	r.commit(t, r.scoped, func(ctx context.Context, tx pgx.Tx, _ record.Store) error {
+		_, err := tx.Exec(ctx, `insert into flow_runs (project, issue, began_at, began_by) values ($1, $2, $3, 'admission')`,
+			project, key, observedAt.Add(-time.Hour))
+		return err
+	})
+	d := flowBlockedListing{
+		started: make(chan struct{}), release: make(chan struct{}),
+		finish: func() {
+			r.commit(t, r.scoped, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+				_, err := records.CorrectIssueRepository(ctx, tx, key, after, "main", after, observedAt)
+				return err
+			})
+		},
+	}
+	w := &workflowRuntime{pool: r.claims.Pool(), records: r.scoped, dispatchProject: project, dispatch: d, log: quietLogger()}
+	w.requestFollowOf(key)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		w.followRecorded(ctx)
+	}()
+	testwait.Receive(t, "the follow entered its listing", d.started)
+	r.src.flowReasons = w.flowReadingReasons
+	var boundary sync.Once
+	r.src.now = func() time.Time {
+		boundary.Do(func() {
+			close(d.release)
+			testwait.Receive(t, "the follow committed the correction and cleared its marker", done)
+		})
+		return observedAt
+	}
+	server := api.NewServer("127.0.0.1", 0, api.Options{
+		State: r.src, StateTransactions: r.claims.Pool(), OperatorToken: testOperatorToken, Log: quietLogger(),
+	}).Handler
+	req := httptest.NewRequest(http.MethodGet, "/legion/v1/state", nil).WithContext(ctx)
+	req.Header.Set("Authorization", "Bearer "+testOperatorToken)
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, req)
+	if response.Code != http.StatusOK {
+		t.Fatalf("flow state: got HTTP %d, want 200: %s", response.Code, response.Body)
+	}
+	var state api.State
+	if err := json.Unmarshal(response.Body.Bytes(), &state); err != nil {
+		t.Fatal(err)
+	}
+	flow := state.Admission.Flow
+	if flow == nil || len(flow.Runs) != 1 || flow.Runs[0].Repo != after {
+		t.Fatalf("run after the follow committed %s → %s: got %+v, want a fresh snapshot in %s", before, after, flow, after)
+	}
+	for _, reading := range flow.Repositories {
+		if reading.Repo == after && reading.InFlight == 1 && len(reading.Reasons) == 0 {
+			return
+		}
+	}
+	t.Fatalf("reading after the follow commit: got %+v, want one known in-flight run in %s", flow.Repositories, after)
 }
