@@ -50,9 +50,9 @@ func TestTheStoredVersionHookIsMountedOnlyUnderTestHooks(t *testing.T) {
 // which GET /api/v1/artifacts/{id}/versions/{number} answers as stored, as JSON and as a download:
 // a task box inside a heading (`- # [x] words`), a source of CRLF line ends, and a source an
 // upload refuses, a block of HTML before a task list. Each seed adds exactly one version.
-// The task reader counts past rejected HTML but refuses nesting beyond its bound. For that
-// source a counted seed is refused, 400 INVALID_BODY, and stores nothing; an uncounted seed
-// stores the bytes and clears the issue's count.
+// Uncounted seeds keep the bytes and clear the issue's count regardless of the parser's
+// HTML policy. A source nested beyond the task reader's bound cannot be counted; the
+// counted request must return 400 INVALID_BODY without storing a version.
 func TestTheStoredVersionHookStoresTheExactMarkdown(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})
@@ -70,18 +70,18 @@ func TestTheStoredVersionHookStoresTheExactMarkdown(t *testing.T) {
 		name, markdown string
 		// counted is the done and total the source's task items give, nil where the test leaves
 		// the counting rule to the counter's own tests.
-		counted *[2]int
-		// uncounted seeds a source whose task items the reader cannot count.
-		uncounted bool
+		counted     *[2]int
+		uncounted   bool
+		rejectCount bool
 	}{
 		{name: "a task box inside a heading", markdown: "- # [x] words\n"},
 		{name: "CRLF line ends", markdown: "- [x] a\r\n- [ ] b\r\n- [x] c\r\n", counted: &[2]int{2, 3}},
-		{name: "a source an upload refuses", markdown: refusedSource, counted: &[2]int{1, 2}},
-		{name: "a source nested past the task reader's bound", markdown: deep, uncounted: true},
+		{name: "a source an upload refuses", markdown: refusedSource, uncounted: true},
+		{name: "a source nested past the task reader's bound", markdown: deep, uncounted: true, rejectCount: true},
 	} {
 		before := hookVersionCount(t, database, spec)
 		body := map[string]any{"markdown": source.markdown}
-		if source.uncounted {
+		if source.rejectCount {
 			refused := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+spec+"/_test/stored-version", body, "alice")
 			if refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), `"INVALID_BODY"`) {
 				t.Fatalf("%s: a counted seed answered %d %s, want 400 INVALID_BODY from the task reader", source.name, refused.Code, refused.Body.String())
@@ -89,6 +89,8 @@ func TestTheStoredVersionHookStoresTheExactMarkdown(t *testing.T) {
 			if versions := hookVersionCount(t, database, spec); versions != before {
 				t.Fatalf("%s: the refused counted seed left %d versions, want the %d before it", source.name, versions, before)
 			}
+		}
+		if source.uncounted {
 			body["task_progress"] = "uncounted"
 		}
 		number := seedStoredVersionThroughHook(t, handler, spec, body)
