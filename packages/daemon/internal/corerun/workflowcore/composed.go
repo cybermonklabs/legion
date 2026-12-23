@@ -348,9 +348,6 @@ func (c composedCore) startErrorOf(ctx context.Context, tx pgx.Tx, project, issu
 	return reader.StartFailure(ctx, tx, project, issue, generation, ref.Episode)
 }
 
-// readProject is project's saved composed state (decodeProjectState). A project no apply has yet
-// locked holds no row (LockComposition creates it, '{}'), and reads as that empty table, as a read of
-// the state before any apply (corerun.Runner.StateIn) finds it.
 func (c composedCore) readProject(ctx context.Context, tx pgx.Tx, project string) (composed.WorkflowState, error) {
 	body := []byte("{}")
 	err := tx.QueryRow(ctx, `select state from core_obligation_tables where core = $1 and project = $2`, Name, project).Scan(&body)

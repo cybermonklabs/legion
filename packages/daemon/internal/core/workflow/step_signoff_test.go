@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
-// signOffRefusal is the code and words of the first refusal among effects, "" where none.
 func signOffRefusal(effects []Effect) string {
 	for _, e := range effects {
 		if e.Kind == EffectRefuse {
@@ -42,8 +41,6 @@ func TestStepSignOff(t *testing.T) {
 	}
 }
 
-// signOffLine is the default steps' line: the implementer, the reviewer, the owner's acceptance,
-// the retro and the merge.
 func signOffLine() []LineStep {
 	return []LineStep{
 		{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true},
@@ -54,15 +51,10 @@ func signOffLine() []LineStep {
 	}
 }
 
-// signOffRow is the owner's sign-off of task a's acceptance at place, as the loader presents it:
-// the acceptance's row completed at the moment of the sign-off, holding nothing else.
 func signOffRow(place int64) Row {
 	return Row{Task: "a", Place: place, Role: Architect, Completed: 200}
 }
 
-// atSignOff is task a of LEG-7, a plan that does not attest, standing at its owner's acceptance
-// (place 3) of the default steps' line, signed off: the reviewer's completed row at place 2 is the
-// report the acceptance accepts, and the acceptance's run, of no entry, is kept.
 func atSignOff() State {
 	reviewed := reviewedRow(DecisionApproved, "h2")
 	reviewed.Place = 2
@@ -85,16 +77,12 @@ func signOffSequences() []sequence {
 		return stepEnd(id, StepRecord{Task: "a", Place: 3, Role: Architect, Result: ResultPassed})
 	}
 
-	// last is task a of a line whose last place is the owner's acceptance, with no retro and no merge.
 	last := with(signed, func(s *State) { s.Tasks[0].Line = signOffLine()[:3] })
 	lastDone := with(last, func(s *State) {
 		s.Tasks[0].State = TaskDone
 		s.LastEffect = 5
 	})
 
-	// attestingSigned is an attesting plan whose task a waits for attestation at its acceptance,
-	// signed off, on a line with no merge (implementer, reviewer, acceptance, retro), so no merge gate
-	// holds its move.
 	attestingSigned := with(signed, func(s *State) {
 		s.Attests = true
 		s.Tasks[0].Line, s.Tasks[0].Wait = signOffLine()[:4], WaitAttestation

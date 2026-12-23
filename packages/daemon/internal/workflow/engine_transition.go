@@ -85,7 +85,6 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 		if implemented || lastPassed {
 			task, _ := s.plan.TaskOf(w.Task)
 			head := handoff.HandoffCommit
-			// A review's approval passes the head it approved.
 			if handoff.Decision != nil && trigger == TriggerReviewApproved {
 				head = handoff.Decision.Head
 			}

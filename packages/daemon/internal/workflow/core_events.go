@@ -21,13 +21,7 @@ type CoreEvents interface {
 	Start(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace, movedBack bool, reason string,
 		begun record.WaitedStart) (record.StartAnswer, error)
 	Delivered(ctx context.Context, tx pgx.Tx, issue string, id core.EffectID) error
-	// SignOff applies the owner's sign-off of task of issue, "" where the call names none, under key
-	// (the core's sign_off event): its refusal, or else the acceptance's sign-off written and the
-	// task moved where the core's sign-off pass moves it, in the fact's transaction.
 	SignOff(ctx context.Context, tx pgx.Tx, issue, key, task string) (*intake.Refusal, error)
-	// JudgeSignOff is the core's judgement of that sign-off on the record as tx holds it, read and
-	// never written: its refusal, nil where none refuses it, and the task it judged: the task it
-	// accepts, or the task of a SIGNOFF_JOIN_WAITING refusal ("" for any other refusal).
 	JudgeSignOff(ctx context.Context, tx pgx.Tx, issue, task string) (*intake.Refusal, string, error)
 	Request(ctx context.Context, tx pgx.Tx, issue, key string, r coreworkflow.Event) (intake.Result, error)
 	HandBack(ctx context.Context, tx pgx.Tx, issue string) error

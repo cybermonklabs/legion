@@ -346,8 +346,6 @@ func TestTheChildrenWaitNoticesSayAChildOfAnotherProjectIsNotTheirs(t *testing.T
 	})
 }
 
-// signOffOpenChildRefusal is the words of the workflow core's refusal of a sign-off of parent at
-// its acceptance while open, its open Dispatch children, are open (SIGNOFF_CHILD_OPEN).
 func signOffOpenChildRefusal(t *testing.T, parent string, open []record.OpenChild) string {
 	t.Helper()
 	children := make([]coreflow.OpenChild, len(open))

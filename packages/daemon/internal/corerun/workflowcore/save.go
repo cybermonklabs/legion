@@ -142,10 +142,6 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 	return nil
 }
 
-// recordRowOf is the record row the core's row of role at place of l is, as record.RoleRowAt finds
-// it among phases: the step's own row where one stands, else the role's row of no step, which
-// stands for it until the step's entry moves it there; a new row of the step only where neither
-// stands.
 func recordRowOf(phases []record.PhaseRow, issue string, l line, at int64, role claim.Role) record.PhaseRow {
 	task, place := l.rowKey(at)
 	own, noStep := -1, -1

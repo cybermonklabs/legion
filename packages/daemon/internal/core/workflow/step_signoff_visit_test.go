@@ -5,14 +5,6 @@ import (
 	"testing"
 )
 
-// The owner's sign-off of an acceptance is of one visit of the task to it. The store keeps a
-// sign-off until the place's next run starts or the move into merging takes it, and the loader
-// presents it as the acceptance's row completed (corerun/workflowcore's signOffRows). A task that
-// comes back into an acceptance the owner signed off on an earlier visit stands there unsigned: the
-// earlier visit's completion moves it nowhere, and a sign-off of this visit moves it on.
-
-// acceptTesterLine is a line with a step after the owner's acceptance: the implementer, the
-// acceptance, the tester.
 func acceptTesterLine() []LineStep {
 	return []LineStep{
 		{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true},
@@ -21,10 +13,6 @@ func acceptTesterLine() []LineStep {
 	}
 }
 
-// testedPastAcceptance is task a of LEG-7, a plan that does not attest, on acceptTesterLine at its
-// tester's place 3, running, the tester's first entry given. The owner signed the acceptance at
-// place 2 off at 150 on the earlier visit, and that sign-off still stands in the store, so the
-// acceptance's row is completed.
 func testedPastAcceptance() State {
 	implemented := implementedRow()
 	implemented.Place = 1
@@ -36,8 +24,6 @@ func testedPastAcceptance() State {
 	}
 }
 
-// returnedToAcceptance is testedPastAcceptance once its tester failed at 200, naming the acceptance,
-// place 2, to return to, with the effects of that step.
 func returnedToAcceptance(t *testing.T) (State, []Effect) {
 	t.Helper()
 	start := testedPastAcceptance()
@@ -51,7 +37,6 @@ func returnedToAcceptance(t *testing.T) (State, []Effect) {
 	return Step(start, NewReport(200, fail))
 }
 
-// endsAcceptance says whether effects end a run of task's acceptance at place.
 func endsAcceptance(effects []Effect, task string, place int64) bool {
 	return slices.ContainsFunc(effects, func(e Effect) bool {
 		return e.Kind == EffectEndStep && e.Step.Task == task && e.Step.Place == place && e.Step.Role == Architect
@@ -117,7 +102,6 @@ func TestARejoinedAcceptanceWaitsForAFreshSignOff(t *testing.T) {
 		t.Fatalf("the settle left c at %d (%s, wait %q, attempt %d) with %v, want it joined again at its acceptance at attempt 2: this case proves nothing",
 			c.At, c.State, c.Wait, c.JoinAttempt, kindsOf(effects))
 	}
-	// The join ends as the engine's join writes it: the wait gone, the join holding a at a2.
 	joined := with(rejoined, func(s *State) {
 		s.Tasks[1].Wait, s.Tasks[1].JoinedHead, s.Tasks[1].JoinedInputs = "", "a2", []Input{{Key: "a", Head: "a2"}}
 	})

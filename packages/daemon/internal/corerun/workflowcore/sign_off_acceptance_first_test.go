@@ -16,11 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// putAcceptanceFirstPlan writes version 1 of the plan of the issue's generation 7: the one task
-// default, waiting at no act, whose one step is the owner's acceptance (the role acceptance under
-// the key owner, as plan.Supported takes it), with no attestation. The loader ends the line of the
-// task that merges with the retro and the merge (linesOf), so the task's first step is the owner's
-// acceptance and its last place is the merge.
 func putAcceptanceFirstPlan(ctx context.Context, tx pgx.Tx) error {
 	records, roles := record.NewStore(), plan.BuiltinRoles()
 	version := record.PlanVersion{Issue: issueKey, Generation: 7, Version: 1, Source: record.PlanSourceDefault, GivenAt: epoch.Add(-time.Hour)}
@@ -31,9 +26,6 @@ func putAcceptanceFirstPlan(ctx context.Context, tx pgx.Tx) error {
 	return records.PutPlan(ctx, tx, version, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, []record.PlanStep{step}))
 }
 
-// seedAcceptanceFirst is a rig whose issue holds putAcceptanceFirstPlan's plan, seeded at at
-// (recordtest.SeedAt): the plan's one task running at the place of at on its line, each run of a
-// place the seed opens holding no entry.
 func seedAcceptanceFirst(t *testing.T, at phase.Phase) *rig {
 	t.Helper()
 	r := newRig(t, phase.Admitted, nil)
@@ -52,8 +44,6 @@ func seedAcceptanceFirst(t *testing.T, at phase.Phase) *rig {
 	return r
 }
 
-// owedStartOf is the start of the task default that effects, what's, owe: its owe_task, or the
-// await_agent that holds it where its agent is busy. It fails t where effects refuse or owe none.
 func owedStartOf(t *testing.T, what string, effects []workflow.Effect) workflow.Effect {
 	t.Helper()
 	var owe *workflow.Effect
@@ -71,8 +61,6 @@ func owedStartOf(t *testing.T, what string, effects []workflow.Effect) workflow.
 	return *owe
 }
 
-// startReportOf is the report row and the phase the carrier's start of f carries, read on r's store
-// as the carrier composes that start (StartReportOf).
 func startReportOf(r *rig, f workflow.Effect) (record.PhaseRow, phase.Phase) {
 	r.t.Helper()
 	var row record.PhaseRow
@@ -85,29 +73,15 @@ func startReportOf(r *rig, f workflow.Effect) (record.PhaseRow, phase.Phase) {
 	return row, from
 }
 
-// operatorRetryReason is the reason the engine's retry of a step's worker always names
-// (internal/workflow's operatorRetryReason, engine_retry.go), the one retry the daemon asks the core.
 const operatorRetryReason = "the operator retried this phase's worker"
 
-// acceptanceFirstForm is a form the start after the owner's sign-off of an acceptance-first task
-// can carry to the engine: the report row and the phase the move left.
 type acceptanceFirstForm int
 
 const (
-	// architectAtAccepting is the acceptance's empty row at accepting, the architect's: the report of
-	// the owner's acceptance (carry.go's acceptanceHandoff), as the move out of any other acceptance
-	// carries it. The engine never wrote this row for the start after an acceptance-first task.
 	architectAtAccepting acceptanceFirstForm = iota
-	// noRowNoPhase is an empty row of no role and the phase "", the start of a step no step reported
-	// (carry.go's unreported), as the engine wrote this start before the core took the sign-off
-	// (engine_acceptance.go:311-313 at 57ca8770, record.PhaseRow{Issue: issue.Key}).
 	noRowNoPhase
 )
 
-// decidedForm is the one form the start carries: reportOf reads S6's unreported before any report,
-// so the start keeps the empty row of no phase, as the engine wrote it before the core took the
-// sign-off. It is the one place to change should that rule change; every other form is a case the
-// start must not carry.
 const decidedForm = noRowNoPhase
 
 // The owner's sign-off of a task whose first step is the owner's acceptance accepts no step's

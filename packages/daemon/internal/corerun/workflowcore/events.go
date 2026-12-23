@@ -188,7 +188,6 @@ func (e Events) JudgeSignOff(ctx context.Context, tx pgx.Tx, issue, task string)
 	return nil, judged, nil
 }
 
-// refusalOf is the core's refusal r as the fact answers it.
 func refusalOf(r workflow.Refusal) *intake.Refusal {
 	return &intake.Refusal{Status: int(r.Status), Code: r.Code, Message: r.Words}
 }

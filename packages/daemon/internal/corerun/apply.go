@@ -259,8 +259,6 @@ func (r *Runner[S, E, F]) StateIn(ctx context.Context, tx pgx.Tx, subject string
 	return r.load(ctx, tx, subject, e, h)
 }
 
-// load is the state of subject for e that the core loads from tx, holding h, with the effects the
-// runner keeps for it: the one load an apply (apply) and a read of the state (StateIn) share.
 func (r *Runner[S, E, F]) load(ctx context.Context, tx pgx.Tx, subject string, e E, h held) (S, error) {
 	kept, err := r.kept(ctx, tx, subject)
 	if err != nil {

@@ -6,20 +6,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
-// The owner's sign-off as an event of the core (EventSignOff): the sign_off route judges a sign-off
-// by this judgement on a state it loads read-only before it writes in Dispatch (SignOffJudgement),
-// and the fact applies the same Step, so one rule decides the sign-off.
-
-// signOff is the owner's sign-off of task, "" where the call names none, at time at (the engine's
-// signOff): refused, 409, by its judgement (signOffJudged), changing nothing but the effect
-// counter; otherwise the acceptance's row completes at at, keeping a completion it holds (the
-// store's MarkSignedOff keeps the first moment), and the attestation settle runs, each of its rounds
-// beginning with the settle's sign-off pass (settleAttestations): one rule, with one guard, for the event
-// and the settle. An acceptance that is the task's first step accepts no step's report and hands on
-// none (acceptedReport).
-//
-// Obligations (C5): those of the move the sign-off pass makes; a refusal opens, closes and
-// withdraws none.
 func signOff(s State, at core.Time, task string) (State, []Effect) {
 	st := &stepping{s: s, at: at}
 	code, words, ti := signOffJudged(s, task)
@@ -49,8 +35,6 @@ func SignOffJudgement(s State, task string) (*Refusal, string) {
 	return &Refusal{Status: 409, Code: code, Words: words}, ""
 }
 
-// signedOffRow is the acceptance's row of t signed off at at: the row as s holds it, completed at
-// at where it holds no completion.
 func signedOffRow(s State, t Task, at core.Time) Row {
 	step, _ := stepAt(t, t.At)
 	row := rowAt(s.Rows, t.ID, t.At, step.Role)
@@ -60,13 +44,6 @@ func signedOffRow(s State, t Task, at core.Time) Row {
 	return row
 }
 
-// signOffJudged is the judgement of the owner's sign-off of task, "" where the call names none, in
-// the engine's order: a refusal's code and words, or "" and the index of the task the sign-off
-// accepts. First the issue's wait on its open children (WAITING_ON_CHILDREN, where the issue
-// stands in awaiting_children); then the task (signOffTaskOf); then a task whose step waits for the
-// join of its needs (SIGNOFF_JOIN_WAITING: the move would clear the wait, so the merge and the retro
-// would start on a branch that never took the needs' work; LEGION, 2026-12-19 11:10:53Z); then the
-// first hold on the acceptance (acceptanceHoldOf).
 func signOffJudged(s State, task string) (code, words string, ti int) {
 	if issueStanding(s) == AwaitingChildren {
 		return waitingOnChildren, signOffWaitingWords(s.Issue, waitOwner(s), s.OpenChildren), 0
@@ -84,12 +61,6 @@ func signOffJudged(s State, task string) (code, words string, ti int) {
 	return "", "", ti
 }
 
-// signOffTaskOf is the task a sign-off of task acts on, "" where the call names none, as the
-// engine's actScope finds it: its index, or the refusal's code and words. A named task of a run
-// with no plan rows (the loader's one task with no id), a named task the plan does not hold, or one
-// that stands elsewhere: TASK_NOT_AT_PHASE; no named task and none at the acceptance:
-// SIGNOFF_OUTSIDE_ACCEPTING, naming the issue's standing; no named task and two or more there:
-// TASK_REQUIRED.
 func signOffTaskOf(s State, task string) (ti int, code, words string) {
 	if task != "" {
 		if len(s.Tasks) == 1 && s.Tasks[0].ID == "" {
@@ -118,8 +89,6 @@ func signOffTaskOf(s State, task string) (ti int, code, words string) {
 	return 0, taskRequired, taskRequiredWords(s.Issue, ids, Accepting)
 }
 
-// acceptingTasks is the index of each task that stands at its owner's acceptance (taskStandingOf),
-// in task order.
 func acceptingTasks(s State) []int {
 	var accepting []int
 	for i, t := range s.Tasks {
@@ -130,9 +99,6 @@ func acceptingTasks(s State) []int {
 	return accepting
 }
 
-// waitOwner is the task whose start the issue's wait on its open children holds: the first task
-// awaiting its children. The judgement reads it only where the issue stands in awaiting_children,
-// which a task awaiting its children puts it in.
 func waitOwner(s State) Task {
 	return s.Tasks[slices.IndexFunc(s.Tasks, func(t Task) bool { return t.State == TaskAwaitingChildren })]
 }
@@ -141,17 +107,11 @@ func waitOwner(s State) Task {
 // (State.AwaitingPerson), an own state no task row holds.
 const AwaitingPerson Phase = "awaiting_person"
 
-// The issue's own states (State.OwnState) its standing reads.
 const (
 	ownStateVerifying = "verifying"
 	ownStateDone      = "done"
 )
 
-// taskStandingOf is where t stands as the engine reads a task of the plan (record.StandingOfTask):
-// done when passed or done, verifying for the task that merges while the issue's close waits, held
-// when held for any cause, awaiting_children for the task whose start the issue's wait holds, else
-// the phase of its place (admitted at no place); and an admitted task stands in awaiting_person
-// where the issue's root waits on a person, in done where the issue's own state is done.
 func taskStandingOf(s State, t Task) Phase {
 	base := Admitted
 	switch t.State {
@@ -177,8 +137,6 @@ func taskStandingOf(s State, t Task) Phase {
 	return base
 }
 
-// orderRank is where p stands in today's order (phase.Order), from 1, a deployment's step at the
-// implementer's place, and 0 for any other phase (the engine's orderRank).
 func orderRank(p Phase) int {
 	if p == StepPhase {
 		p = Implementing
@@ -186,11 +144,6 @@ func orderRank(p Phase) int {
 	return slices.Index([]Phase{Planning, Implementing, Testing, Reviewing, Accepting, Retro, Merging}, p) + 1
 }
 
-// tasksPhaseBesides is the engine's tasksPhaseBesides over the core's tasks, the task at index
-// besides left out (-1 for none): the phase of the running task whose phase comes first in today's
-// order, the first in task order of two; else held where a task is held; else admitted where a task
-// waits (a running task at no place of its line, as the loader presents a task that waits for its
-// needs); else done; and whether a task it reads runs.
 func tasksPhaseBesides(tasks []Task, besides int) (Phase, bool) {
 	var running Phase
 	rank, runs, holding, waits := 0, false, false, false
@@ -222,12 +175,6 @@ func tasksPhaseBesides(tasks []Task, besides int) (Phase, bool) {
 	return Done, false
 }
 
-// issueStanding is where the issue stands, the one function the engine writes the issue's phase by
-// (derivedStanding), over the core's tasks and the issue's own states: where the issue's wait on
-// its open children holds a task's start, where its other tasks' work puts it while one of them
-// runs, else awaiting_children; otherwise where its tasks put it, awaiting_person over admitted
-// where its root waits on a person, verifying over admitted or done where its own state is
-// verifying, done over admitted where its own state is done.
 func issueStanding(s State) Phase {
 	if owner := slices.IndexFunc(s.Tasks, func(t Task) bool { return t.State == TaskAwaitingChildren }); owner >= 0 {
 		if p, runs := tasksPhaseBesides(s.Tasks, owner); runs {

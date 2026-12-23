@@ -17,15 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// reentryAcceptance is the owner's acceptance of the task default on the plan putAcceptTesterPlan
-// writes: its step place 2.
 var reentryAcceptance = record.TaskPlace{Kind: record.PlaceStep, Position: 2}
 
-// putAcceptTesterPlan writes version 1 of the plan of the issue's generation 7: the one task
-// default, waiting at no act, whose steps are the implementer, the owner's acceptance (the role
-// acceptance under the key owner, as plan.Supported takes it) and the tester, each of its role's
-// type (plan.BuiltinRoles), with no attestation. Its line puts a step after the acceptance, so a
-// fail of that step can send the work back into the acceptance; today's steps put none there.
 func putAcceptTesterPlan(ctx context.Context, tx pgx.Tx) error {
 	records, roles := record.NewStore(), plan.BuiltinRoles()
 	version := record.PlanVersion{Issue: issueKey, Generation: 7, Version: 1, Source: record.PlanSourceDefault, GivenAt: epoch.Add(-time.Hour)}
@@ -73,8 +66,6 @@ func TestASignOffOfAnEarlierVisitDoesNotMoveATaskThatReentersTheAcceptance(t *te
 	})
 	report := testerFail(t, r)
 	report.ReturnTo = 2
-	// The sign-off is written after the seed and the tester's entry: each start of a run at place 2
-	// clears the place's sign-off, as the next start of the acceptance would.
 	earlier := epoch.Add(-2 * time.Hour)
 	signOff := func(at time.Time) {
 		t.Helper()

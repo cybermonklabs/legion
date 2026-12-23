@@ -197,9 +197,6 @@ func mergeContract(tasks []workflow.Task) error {
 	return nil
 }
 
-// takes a merge already made and owes no merger start; else a task held for its children; else a
-// task signed off at its owner's acceptance (workflow.SignedOff, the core's own reading), whose move
-// enters the step after the acceptance.
 func settleSubject(s workflow.State) (string, bool) {
 	if i := slices.IndexFunc(s.Tasks, workflow.WaitsAtMergeGate); i >= 0 {
 		return s.Tasks[i].ID, true

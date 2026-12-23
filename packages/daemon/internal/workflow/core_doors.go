@@ -202,13 +202,6 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	return true, e.startMove(ctx, tx, s, pr, move)
 }
 
-// coreTrigger is the trigger of the engine's table a move the core chose names in the engine's
-// journal, from the phase from the move left ("" where the caller names none) and the report
-// handoff it carried: the architect's sign-off for a move out of the owner's acceptance that does
-// not go back (the core's settle of sign-offs, which carries the report of the step the owner
-// accepted, and its settle of attestations); else the planner's, the implementer's, the tester's
-// and the reviewer's own, the architect's sign-off for the architect's report, and a step's pass or
-// fail for any other role.
 func coreTrigger(from phase.Phase, handoff record.PhaseRow, movedBack bool) TriggerKind {
 	if from == phase.Accepting && !movedBack {
 		return TriggerSignOff

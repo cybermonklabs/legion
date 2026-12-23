@@ -218,8 +218,6 @@ func (c Core) owedStart(ctx context.Context, tx pgx.Tx, subject string, f workfl
 			return start{}, err
 		}
 	}
-	// A move out of an owner's acceptance carries the accepted step's report: the core names the
-	// place of the step the sign-off accepted on the start it emits (Owe.Accepted).
 	if s.handoff, s.from, err = c.reportOf(ctx, tx, reported, o); err != nil {
 		return start{}, err
 	}
@@ -401,15 +399,6 @@ func (c Core) reheldStart(ctx context.Context, tx pgx.Tx, subject string, o work
 	return kept, true, nil
 }
 
-// An acceptance that is its task's first step does not reach here at all: its sign-off hands on an
-// empty report of no role, which reportOf answers as a start no step reported (unreported).
-// completes, as the engine's settle did (its transition on the reviewer's row). The report an
-// owner's sign-off carries on, of the step it accepted at accepted (Owe.Accepted, 0 for a start that
-// is no sign-off's), is that step's row as the record held it before Save wrote the step that made
-// the move (keepAcceptedRows), whether or not its work stands, as the engine's own sign-off read it
-// before its move (phaseRowOn): the start after the sign-off, the retro among them, shares a role
-// with that step on the default line, so the entry's row Save writes may stand where that row stood.
-// A report neither the record holds nor this step applied is an error.
 func (c Core) handoffOf(ctx context.Context, tx pgx.Tx, on owed, h workflow.Handoff, accepted int64) (record.PhaseRow, phase.Phase, error) {
 	if acceptanceHandoff(h) {
 		return record.PhaseRow{Issue: on.issue.Key, Role: claim.RoleArchitect}, phase.Accepting, nil
@@ -453,15 +442,11 @@ func acceptanceHandoff(h workflow.Handoff) bool {
 		h.Head == "" && h.Verdict == "" && h.Summary == ""
 }
 
-// carries says whether row, a phases row, holds h, the report a move carries: its role, record
-// version, session, body, head, verdict and summary.
 func carries(row record.PhaseRow, h workflow.Handoff) bool {
 	return string(row.Role) == h.Role && row.HandoffVersion == int(h.Version) && row.HandoffSession == h.Session &&
 		row.HandoffReport == h.Body && row.HandoffCommit == h.Head && row.Verdict == h.Verdict && row.Summary == h.Summary
 }
 
-// acceptedRowOf is the row of the step an owner's sign-off of task accepted, as Save found it
-// before its writes (keepAcceptedRows), false where it kept none.
 func acceptedRowOf(ctx context.Context, task string) (record.PhaseRow, bool) {
 	q, ok := ctx.Value(startsKey{}).(*starts)
 	if !ok {

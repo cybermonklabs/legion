@@ -92,20 +92,6 @@ func (st *stepping) returnLacking() {
 	}
 }
 
-// settleSignOffs moves on each task the owner signed off at its acceptance (signedOff), in task
-// order, where the tree does not linger and none of the three holds on the acceptance holds it
-// (signOffHeld): the task moves as a pass of its acceptance moves it, carrying the report of the
-// step the owner accepted (acceptedReport), the acceptance's run ended passed, and tells the owner
-// nothing, since the owner signed off. On a plan that attests the move is moveOn's too: passAttested
-// writes the task's passed and joined heads and holds a task that merges at the merge's gate, where
-// it waits for its attestation at the acceptance (the review of cybermonklabs/legion#11047, M1: the
-// core takes the sign-off's move on every plan). A hold refuses every sign-off, and a task that
-// stands anywhere else is left. Each round of the attestation settle begins with this pass
-// (settleAttestations).
-// Obligations (C5): those of the moves it makes: a move opens what the entry of the task's next
-// place opens (the step obligation of the task it owes there, or the start obligation of a busy
-// agent's held start) and withdraws what that entry supersedes; a move past the task's last place
-// opens, closes and withdraws none.
 func (st *stepping) settleSignOffs() {
 	if st.s.Lingers || signOffHeld(st.s) {
 		return
@@ -125,8 +111,6 @@ func (st *stepping) settleSignOffs() {
 	}
 }
 
-// signOffHeld says whether one of the three holds on the issue's acceptance holds it
-// (acceptanceHoldOf, the one reader of the holds).
 func signOffHeld(s State) bool {
 	_, _, holds := acceptanceHoldOf(s)
 	return holds
@@ -145,10 +129,6 @@ func SignedOff(s State, t Task) bool {
 		rowAt(s.Rows, t.ID, t.At, step.Role).Completed != 0
 }
 
-// acceptedReport is the report the sign-off of t's acceptance hands on: the report of the step
-// before it, the step the owner accepted, read as lastReport reads a step's report; none where the
-// acceptance is t's first step, as on the line of a task that implements nothing whose one step is
-// the owner's acceptance (the engine's acceptedReport).
 func acceptedReport(s State, t Task) Handoff {
 	return reportAt(s, t, t.At-1)
 }
@@ -248,9 +228,6 @@ func lastReport(s State, t Task) Handoff {
 	return reportAt(s, t, stepCount(t))
 }
 
-// reportAt is the report of the step at place on t's line: its row's handoff, every field of it,
-// named by its phase's word where the step's role writes that record; none where place is no step
-// of the line (stepAt). acceptedReport and lastReport read a step's report through it alone.
 func reportAt(s State, t Task, place int64) Handoff {
 	step, ok := stepAt(t, place)
 	if !ok {

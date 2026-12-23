@@ -82,11 +82,6 @@ func retroHoldOf(s State, t Task) (retroHold, bool) {
 	return retroHold{}, false
 }
 
-// acceptanceHoldOf is the first of the three holds on the issue's acceptance, in R8's order, with
-// the issues it names (the engine's acceptanceHeld): an issue beneath it still in the workflow
-// (Beneath), a root that rests on its approval (Resting), an open Dispatch child (OpenChildren). It
-// is the one reader of the holds: the retro's hold, the settle's sign-off pass and the sign-off
-// event read them through it.
 func acceptanceHoldOf(s State) (code, names string, holds bool) {
 	switch {
 	case len(s.Beneath) > 0:

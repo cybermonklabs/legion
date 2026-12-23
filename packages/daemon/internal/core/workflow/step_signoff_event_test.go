@@ -9,16 +9,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
-// The owner's sign-off as an event of the core (EventSignOff), each case matched to the engine's
-// test of the same case.
-
-// accepting is atSignOff before the sign-off: the acceptance's row holds no completion.
 func accepting() State {
 	return with(atSignOff(), func(s *State) { s.Rows = s.Rows[:1] })
 }
 
-// signedMoved is accepting once a sign-off at 300 moved task a to its retro: the acceptance's row
-// completed at 300, the retro owed to the implementer at entry 1.
 func signedMoved() State {
 	return with(accepting(), func(s *State) {
 		s.Rows = append(s.Rows, Row{Task: "a", Place: 3, Role: Architect, Completed: 300})
@@ -31,7 +25,6 @@ func signedMoved() State {
 
 func signedMovedEffects() []Effect {
 	return []Effect{
-		// The sign-off's start names the place of the step it accepted, the reviewer's at 2 (Owe.Accepted, S4).
 		{ID: 5, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 4, Phase: Retro, Entry: 1,
 			Report: reviewHandoff(), Accepted: 2}},
 		openStep(6, "LEG-7/a/4/implementer/1", 5),
@@ -39,8 +32,6 @@ func signedMovedEffects() []Effect {
 	}
 }
 
-// signOffRefused is s once a sign-off was refused with code and words: the effect counter raised and
-// the one 409 refusal.
 func signOffRefused(s State, code, words string) (State, []Effect) {
 	s.LastEffect++
 	return s, []Effect{{ID: s.LastEffect, Kind: EffectRefuse, Refuse: Refusal{Status: 409, Code: code, Words: words}}}
@@ -362,8 +353,6 @@ func TestAWorkerReportCompletesAnotherTasksAcceptance(t *testing.T) {
 	for _, recordedPhase := range []Phase{Accepting, Reviewing} {
 		t.Run(string(recordedPhase), func(t *testing.T) {
 			s, report := workerAcceptanceReport()
-			// The prior run's phase can differ from the phase on the current line. Its role
-			// has no place on the reporting task, so the destination uses the other task.
 			s.Runs[1].Phase = recordedPhase
 			s.Tasks = append(s.Tasks, Task{ID: "b", At: 1, State: TaskRunning, Line: implementing(cImplB)})
 			report.Task = "b"
@@ -382,19 +371,12 @@ func TestAWorkerReportCompletesAnotherTasksAcceptance(t *testing.T) {
 func workerAcceptanceReport() (State, Report) {
 	const role, worker = "acceptance", "acceptance-worker"
 	s := accepting()
-	// Public plan admission refuses an acceptance without the owner key. A stored line can
-	// still present this shape.
 	s.Tasks[0].Line[2] = LineStep{Phase: Accepting, Role: role, Claim: worker}
 	s.Runs[1] = Run{Task: "a", Place: 3, Phase: Accepting, Role: role, Claim: worker, Entry: 1, Given: true}
 	return s, Report{Key: "worker-acceptance", Task: "a", Role: role, Claim: worker, Generation: 3, Serving: 3,
 		Entry: 1, Verdict: VerdictPass}
 }
 
-// checkAcceptanceReportTaken steps the worker's report at 300: the report is spent and completes the
-// acceptance's row of task a, and the settle's sign-off pass of the same step reads that completed
-// row as it reads the owner's sign-off (SignedOff): task a moves to its retro, owed to the
-// implementer with the reviewer's report, as signedMoved, and the worker's run of the acceptance ends
-// passed.
 func checkAcceptanceReportTaken(t *testing.T, s State, report Report) {
 	t.Helper()
 	got, effects := Step(s, NewReport(300, report))

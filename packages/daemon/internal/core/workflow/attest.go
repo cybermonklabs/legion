@@ -965,8 +965,6 @@ func tasksWaitingOn(tasks []Task, task string) []string {
 
 func (st *stepping) settleAttestations() {
 	for range len(st.s.Tasks) + 1 {
-		// putTask clones the task list (step.go), so before keeps the round's input tasks, and the
-		// done and verifying counts are read only for a round that added no effect.
 		before, effects := st.s.Tasks, len(st.effects)
 		st.settleSignOffs()
 		st.settlePass()
@@ -1019,8 +1017,6 @@ func (st *stepping) settlePass() {
 		entry, _ := entryRun(st.s.Runs, t.ID, t.At, step.Role)
 		ended, worked := endingOf(st.s, t, step.Phase, row, entry)
 		if step.Phase == Accepting {
-			// A move out of the owner's acceptance is the owner's sign-off, which tells no
-			// phase-finished notice (the engine's noticeFor), as the sign-off pass does.
 			ended = Notice{}
 		}
 		owed := len(st.effects)
@@ -1030,11 +1026,6 @@ func (st *stepping) settlePass() {
 	}
 }
 
-// acceptedMove marks the move of task t out of its step of phase p, whose effects began at owed: a
-// move out of the owner's acceptance is a sign-off, whose start of the step it enters (its owe_task,
-// or the await_agent that holds it where the agent is busy) names the place of the step it accepted,
-// the place before the acceptance (Owe.Accepted; INFRA-6532 S4, LEGION 2026-12-18 00:59Z and
-// 01:16Z). Any other move is left, and the held start the state keeps for a busy agent keeps 0.
 func (st *stepping) acceptedMove(p Phase, t Task, owed int) {
 	if p != Accepting {
 		return

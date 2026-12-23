@@ -96,10 +96,6 @@ type holdTexts struct {
 	childRules bool
 }
 
-// refusal is close_root's refusal of the issue key that h makes, and false where h holds nothing:
-// the hold's own code with its close text (acceptanceHolds). A hold the table names no close text
-// of refuses the close all the same, with its code and the issues it names, so no hold lets a close
-// through for want of its words.
 func (h acceptanceHold) refusal(key string) (intake.Result, bool) {
 	if h.code == "" {
 		return intake.Result{}, false
@@ -173,20 +169,10 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 			return intake.Result{}, err
 		}
 	}
-	// The core's sign_off event writes the acceptance's sign-off (the adapter's Save, through
-	// MarkSignedOff, keeping a generation's first moment), which the move into merging this sign-off
-	// owes takes (followsSignOff), wherever it comes: the next move, one past later steps, or a held
-	// parent's release. The core moves the task on with its sign-off pass, on every plan.
 	refusal, err = e.coreEvents.SignOff(ctx, tx, s.issue.Key, "sign_off:"+s.issue.Key, fact.Task)
 	return intake.Result{Refusal: refusal}, err
 }
 
-// signOffScope is the workflow core's judgement of the owner's sign-off of task, "" where the call
-// names none, on issue as the record holds it in tx (CoreEvents.JudgeSignOff, read and never
-// written), and where nothing refuses it the scope of the task the sign-off accepts. Each refusal
-// of a task whose step waits for the join of its needs (SIGNOFF_JOIN_WAITING) writes one log line
-// naming the issue and the task once its transaction commits, the route's read-only judgement or
-// the fact's, so the refused calls can be counted.
 func (e *Engine) signOffScope(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (TaskScope, *intake.Refusal, error) {
 	refusal, judged, err := e.coreEvents.JudgeSignOff(ctx, tx, issue.Key, task)
 	if err != nil {
@@ -203,12 +189,6 @@ func (e *Engine) signOffScope(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return s, nil, err
 }
 
-// acceptedReport is the report the owner's acceptance on w, the walk of issue's run, accepts, and
-// whether a step stands before the acceptance (acceptedRoleOn): the phases row of the accepted
-// step's role, or, where the acceptance is the task's first step, a row of no role stamped with the
-// issue alone. StopForChildren names that report in the hold of a task that waits in accepting for
-// its children, and says which of the two it is. A line that holds no acceptance is an error, never
-// a first step: the caller's task stands at accepting, so such a line is a broken record.
 func (e *Engine) acceptedReport(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (record.PhaseRow, bool, error) {
 	place, ok := w.PlaceOf(phase.Accepting)
 	if !ok {
