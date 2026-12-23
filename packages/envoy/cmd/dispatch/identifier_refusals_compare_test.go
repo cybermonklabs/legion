@@ -22271,8 +22271,8 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		if res := within(t, sweep(lWin, false, lReads...), sweep(rWin, false, rReads...), identifierComparisonConfig{}); !res.Equal {
 			t.Fatalf("one sweep's reads, finished in another order on each side, must pair by project: %v", res.Differences)
 		}
-		if res := within(t, sweep(lWin, true, lReads...), sweep(rWin, true, rReads...), identifierComparisonConfig{}); res.Equal || !located(res, "table:legion_reads[id=7].after.project") {
-			t.Fatalf("reads keyed by their ids must pair by equal ids across other projects: %v", res.Differences)
+		if res := within(t, sweep(lWin, true, lReads...), sweep(rWin, true, rReads...), identifierComparisonConfig{}); !res.Equal {
+			t.Fatalf("reads keyed by ids each side drew must pair by their columns, not by equal ids: %v", res.Differences)
 		}
 		for name, right := range map[string][][2]string{
 			"a-project-only-one-side-read":   {{"P2", "retry"}, {"P4", "start"}, {"P1", "retry"}},
