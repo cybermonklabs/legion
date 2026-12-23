@@ -6467,7 +6467,7 @@ test.each([["before the Stop's outcome"], ["after its cover, before its save lan
       return save
     }
     let stop: StopQueueMark | undefined
-    let finishing: Promise<readonly unknown[]> | undefined
+    let finishing: Promise<unknown> | undefined
     try {
       const sending = live.send(MESSAGE).catch(() => "rejected")
       await waitFor(async () => live.mod.madeOf("session.message").length === 1, "the write")
