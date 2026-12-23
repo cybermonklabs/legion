@@ -530,28 +530,43 @@ func (s *PgPeopleStore) ReleaseOverdueConfirmation(ctx context.Context, claim au
 
 // ClaimSignedOutHolder claims a signed-out row with a stored refresh token whose last check of
 // access that outlives the browser (outliving_checked_at) is missing or older than age, the
-// missing first, then the oldest, dates its check at the database's now(), and answers its
-// address with the sign-out and the sign-in ForgetSignedOut compares. It skips a row another
-// transaction holds, and ok is false when no row is due.
-func (s *PgPeopleStore) ClaimSignedOutHolder(ctx context.Context, age time.Duration) (email string, signedOutAt, signedInAt time.Time, ok bool, err error) {
-	err = s.pool.QueryRow(ctx, `
-		update people set outliving_checked_at = now()
-		where email = (
-			select email from people
+// missing first, then the oldest. It dates its check at the database's now() and returns both
+// check stamps and the sign-out and sign-in ForgetSignedOut compares. It skips locked rows.
+func (s *PgPeopleStore) ClaimSignedOutHolder(ctx context.Context, age time.Duration) (auth.SignedOutClaim, bool, error) {
+	var claim auth.SignedOutClaim
+	err := s.pool.QueryRow(ctx, `
+		with due as (
+			select email, outliving_checked_at from people
 			where refresh_token is not null and signed_out_at > signed_in_at
 			  and (outliving_checked_at is null or outliving_checked_at < now() - $1::bigint * interval '1 microsecond')
 			order by outliving_checked_at nulls first, email
 			limit 1
-			for update skip locked)
-		returning email, signed_out_at, signed_in_at
-	`, age.Microseconds()).Scan(&email, &signedOutAt, &signedInAt)
+			for update skip locked
+		)
+		update people set outliving_checked_at = now()
+		from due where people.email = due.email
+		returning people.email, people.signed_out_at, people.signed_in_at, people.outliving_checked_at, due.outliving_checked_at
+	`, age.Microseconds()).Scan(&claim.Email, &claim.SignedOutAt, &claim.SignedInAt, &claim.CheckedAt, &claim.PriorCheckedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", time.Time{}, time.Time{}, false, nil
+		return auth.SignedOutClaim{}, false, nil
 	}
 	if err != nil {
-		return "", time.Time{}, time.Time{}, false, fmt.Errorf("claim a signed-out person to check: %w", err)
+		return auth.SignedOutClaim{}, false, fmt.Errorf("claim a signed-out person to check: %w", err)
 	}
-	return email, signedOutAt, signedInAt, true, nil
+	return claim, true, nil
+}
+
+// ReleaseSignedOutHolder restores the previous check date only while this
+// unused claim owns the current stamp.
+func (s *PgPeopleStore) ReleaseSignedOutHolder(ctx context.Context, claim auth.SignedOutClaim) error {
+	_, err := s.pool.Exec(ctx, `
+		update people set outliving_checked_at = $3
+		where email = $1 and outliving_checked_at = $2
+	`, claim.Email, claim.CheckedAt, claim.PriorCheckedAt)
+	if err != nil {
+		return fmt.Errorf("release an unused signed-out claim: %w", err)
+	}
+	return nil
 }
 
 // ForgetSignedOut forgets email's refresh token and confirmation while the row still holds the

@@ -32,12 +32,14 @@ const (
 
 // PassPeople is the people store a membership pass takes its rows through
 // (peoplestore.PgPeopleStore). Each claim dates the row it takes in the same statement, so two passes
-// never take one row, and a row taken is due again only an hour later.
+// never take one row. A check that does not start gives the row back.
 type PassPeople interface {
 	// ClaimSignedOutHolder takes the signed-out row with a stored refresh token whose last check
 	// is missing or older than age, the missing first, then the oldest, and answers the sign-out
 	// and the sign-in ForgetSignedOut compares; ok is false when no row is due.
-	ClaimSignedOutHolder(ctx context.Context, age time.Duration) (email string, signedOutAt, signedInAt time.Time, ok bool, err error)
+	ClaimSignedOutHolder(ctx context.Context, age time.Duration) (claim auth.SignedOutClaim, ok bool, err error)
+	// ReleaseSignedOutHolder restores the prior check date if this claim is still current.
+	ReleaseSignedOutHolder(ctx context.Context, claim auth.SignedOutClaim) error
 	// ForgetSignedOut forgets email's refresh token while the row still holds the sign-out and the
 	// sign-in its claim read.
 	ForgetSignedOut(ctx context.Context, email string, signedOutAt, signedInAt time.Time) (bool, error)
@@ -116,7 +118,7 @@ func (p MembershipPass) checkSignedOut(ctx context.Context, c clock.Clock, began
 	defer stop()
 	mayStart := func() bool { return beforeStart.Err() == nil && c.Now().Before(cutoff) }
 	for claimed < passRows && mayStart() {
-		email, signedOutAt, signedInAt, ok, err := p.People.ClaimSignedOutHolder(beforeStart, signedOutCheckAge)
+		claim, ok, err := p.People.ClaimSignedOutHolder(beforeStart, signedOutCheckAge)
 		if err != nil {
 			slog.Warn("dispatch: the membership pass could not take a signed-out person to check", "error", err)
 			return claimed
@@ -126,21 +128,26 @@ func (p MembershipPass) checkSignedOut(ctx context.Context, c clock.Clock, began
 		}
 		claimed++
 		if !mayStart() {
+			p.releaseSignedOutClaim(ctx, claim)
 			return claimed
 		}
 		if p.Outliving != nil {
-			outlives, err := p.Outliving(ctx, beforeStart, email, mayStart)
+			outlives, err := p.Outliving(ctx, beforeStart, claim.Email, mayStart)
+			if errors.Is(err, auth.ErrOutlivingStartWindow) {
+				p.releaseSignedOutClaim(ctx, claim)
+				return claimed
+			}
 			if err != nil {
-				slog.Warn("dispatch: the membership pass could not ask whether a signed-out person has access that outlives the browser, so their refresh token is kept", "email", email, "error", err)
+				slog.Warn("dispatch: the membership pass could not ask whether a signed-out person has access that outlives the browser, so their refresh token is kept", "email", claim.Email, "error", err)
 				continue
 			}
 			if outlives {
 				continue
 			}
 		}
-		forgot, err := p.People.ForgetSignedOut(ctx, email, signedOutAt, signedInAt)
+		forgot, err := p.People.ForgetSignedOut(ctx, claim.Email, claim.SignedOutAt, claim.SignedInAt)
 		if err != nil {
-			slog.Warn("dispatch: the membership pass could not forget a signed-out person's refresh token", "email", email, "error", err)
+			slog.Warn("dispatch: the membership pass could not forget a signed-out person's refresh token", "email", claim.Email, "error", err)
 			continue
 		}
 		if forgot {
@@ -148,6 +155,12 @@ func (p MembershipPass) checkSignedOut(ctx context.Context, c clock.Clock, began
 		}
 	}
 	return claimed
+}
+
+func (p MembershipPass) releaseSignedOutClaim(ctx context.Context, claim auth.SignedOutClaim) {
+	if err := p.People.ReleaseSignedOutHolder(ctx, claim); err != nil {
+		slog.Warn("dispatch: the membership pass could not release an unused signed-out claim", "email", claim.Email, "error", err)
+	}
 }
 
 // confirmDue is Run's second step, answering how many rows it took.

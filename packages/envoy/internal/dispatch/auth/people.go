@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -53,6 +54,16 @@ type ConfirmationClaim struct {
 	PriorTriedAt *time.Time
 }
 
+// SignedOutClaim records which sign-out the membership pass is checking and
+// both check stamps, so it can release a claim it could not use.
+type SignedOutClaim struct {
+	Email          string
+	SignedOutAt    time.Time
+	SignedInAt     time.Time
+	CheckedAt      time.Time
+	PriorCheckedAt *time.Time
+}
+
 // EndMode is what EndSubject does besides ending the address's browser sessions.
 type EndMode int
 
@@ -79,6 +90,11 @@ type OutlivingAsk func(ctx context.Context, email string) (bool, error)
 // starts the broker call only while mayStart is true. Once started, the call
 // has its own budget under ctx, not the earlier start window.
 type PassOutlivingAsk func(ctx, beforeStart context.Context, email string, mayStart func() bool) (bool, error)
+
+// ErrOutlivingStartWindow means the pass ran out of time before it could get
+// a local answer or start the broker's check. An ask already started does not
+// return this error.
+var ErrOutlivingStartWindow = errors.New("the membership pass's signed-out check start window ended")
 
 // SignInOutlivingAsk uses the transaction that holds the person's row; acquiring
 // another connection here can stall all sign-ins on a busy pool.

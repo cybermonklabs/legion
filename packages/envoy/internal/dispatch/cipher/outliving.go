@@ -34,13 +34,16 @@ func outliving(ctx, beforeStart context.Context, q store.Queryer, client *Client
 	person = fold.Login(person)
 	var tokens bool
 	if err := q.QueryRow(beforeStart, unrevokedTokenSQL, person).Scan(&tokens); err != nil {
+		if mayStart != nil && !mayStart() {
+			return false, auth.ErrOutlivingStartWindow
+		}
 		return false, fmt.Errorf("read whether %s holds an unrevoked personal token: %w", person, err)
 	}
 	if tokens || client == nil {
 		return tokens, nil
 	}
 	if mayStart != nil && !mayStart() {
-		return false, context.DeadlineExceeded
+		return false, auth.ErrOutlivingStartWindow
 	}
 	access, err := client.PersonAccess(ctx, person)
 	if err != nil {

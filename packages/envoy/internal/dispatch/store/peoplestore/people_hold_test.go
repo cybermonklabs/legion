@@ -638,17 +638,17 @@ func TestClaimSignedOutHolderTakesTheLongestUncheckedSignedOutRowFirst(t *testin
 	var claimed []string
 	before := databaseNow(t, database.Pool)
 	for {
-		email, signedOutAt, signedInAt, ok, err := people.ClaimSignedOutHolder(ctx, time.Hour)
+		claim, ok, err := people.ClaimSignedOutHolder(ctx, time.Hour)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !ok {
 			break
 		}
-		if email == "never-checked@example.com" && (!signedOutAt.Equal(*want.SignedOutAt) || !signedInAt.Equal(want.SignedInAt)) {
-			t.Fatalf("the claim of never-checked answered signed out %s, signed in %s; want %s and %s", signedOutAt, signedInAt, want.SignedOutAt, want.SignedInAt)
+		if claim.Email == "never-checked@example.com" && (!claim.SignedOutAt.Equal(*want.SignedOutAt) || !claim.SignedInAt.Equal(want.SignedInAt)) {
+			t.Fatalf("the claim of never-checked answered signed out %s, signed in %s; want %s and %s", claim.SignedOutAt, claim.SignedInAt, want.SignedOutAt, want.SignedInAt)
 		}
-		claimed = append(claimed, email)
+		claimed = append(claimed, claim.Email)
 		if len(claimed) > 10 {
 			t.Fatalf("the claims never ran out: %v", claimed)
 		}
@@ -675,8 +675,8 @@ func TestClaimSignedOutHolderTakesTheLongestUncheckedSignedOutRowFirst(t *testin
 		t.Fatal(err)
 	}
 	beside := answersBesideTheHolder(t, database, func() overdueClaim {
-		email, _, _, ok, err := people.ClaimSignedOutHolder(ctx, time.Hour)
-		return overdueClaim{email, ok, err}
+		claim, ok, err := people.ClaimSignedOutHolder(ctx, time.Hour)
+		return overdueClaim{claim.Email, ok, err}
 	})
 	if beside.err != nil || !beside.ok || beside.email != "never-checked@example.com" {
 		t.Fatalf("a claim while another holds the first row by address, checked-three-hours = %+v; want never-checked@example.com, the row it does not hold", beside)

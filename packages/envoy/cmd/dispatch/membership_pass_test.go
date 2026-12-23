@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
@@ -357,6 +358,114 @@ func checkPassTokenReadAtCutoff(t *testing.T, returnsAnswer bool) {
 	}
 	if took := fake.Now().Sub(start); took != 10*time.Second {
 		t.Errorf("the pass took %s, want 10s", took)
+	}
+}
+
+type signedOutClaimAtCutoff struct {
+	*peoplestore.PgPeopleStore
+	after func()
+}
+
+func (p *signedOutClaimAtCutoff) ClaimSignedOutHolder(ctx context.Context, age time.Duration) (auth.SignedOutClaim, bool, error) {
+	claim, ok, err := p.PgPeopleStore.ClaimSignedOutHolder(ctx, age)
+	if ok && p.after != nil {
+		p.after()
+		p.after = nil
+	}
+	return claim, ok, err
+}
+
+type signedOutReadAtCutoff struct {
+	store.Queryer
+	after func(context.Context) error
+}
+
+func (p *signedOutReadAtCutoff) QueryRow(ctx context.Context, q string, args ...any) pgx.Row {
+	row := p.Queryer.QueryRow(ctx, q, args...)
+	return passTokenReadRow(func(dest ...any) error {
+		if err := row.Scan(dest...); err != nil {
+			return err
+		}
+		if p.after != nil {
+			after := p.after
+			p.after = nil
+			return after(ctx)
+		}
+		return nil
+	})
+}
+
+func TestMembershipPassRetriesAnUnstartedSignedOutCheck(t *testing.T) {
+	if os.Getenv(storetest.DatabaseURLEnv) == "" {
+		t.Fatal("DISPATCH_TEST_DATABASE_URL is unset")
+	}
+	for _, row := range []string{"claim returns at the cutoff", "token answer returns at the cutoff", "token read deadline ends"} {
+		t.Run(row, func(t *testing.T) {
+			database := storetest.Open(t)
+			pool := database.Pool
+			ctx := t.Context()
+			const person = "late-signed-out@example.com"
+			people := peoplestore.NewPgPeopleStore(pool, auth.SingleSigningKey(membershipPassSigningKey), nil)
+			if _, err := people.SignInSubject(ctx, person, googleSubject(person), passRefreshToken(person), "", "example.com", nil); err != nil {
+				t.Fatal(err)
+			}
+			passExec(t, pool, "sign out while keeping the token, with a previous check", `update people
+				set signed_out_at = clock_timestamp(), outliving_checked_at = clock_timestamp() - interval '2 hours'
+				where email = $1`, person)
+			previous := readPassRow(t, pool, person).OutlivingCheckedAt
+			start := time.Now()
+			clock := clocktest.New(start)
+			crossCutoff := func() {
+				attempt := readPassRow(t, pool, person).OutlivingCheckedAt
+				if attempt == nil || previous == nil || !attempt.After(*previous) {
+					t.Errorf("the first pass did not claim the signed-out row: previous %v, now %v", previous, attempt)
+				}
+				clock.Advance(10 * time.Second)
+			}
+			var calls atomic.Int32
+			broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/person-access" || r.URL.Query().Get("person") != person {
+					t.Errorf("broker got %s for %q, want the person-access check for %s", r.URL.Path, r.URL.Query().Get("person"), person)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				calls.Add(1)
+				if err := json.NewEncoder(w).Encode(wire.PersonAccessResponse{Person: person}); err != nil {
+					t.Errorf("write broker person-access answer: %v", err)
+				}
+			}))
+			defer broker.Close()
+			client := dispatchcipher.New(broker.URL, writeFile(t, "pass-account-token", "account-token\n"))
+			claims := &signedOutClaimAtCutoff{PgPeopleStore: people}
+			read := &signedOutReadAtCutoff{Queryer: pool}
+			if row == "claim returns at the cutoff" {
+				claims.after = crossCutoff
+			} else {
+				read.after = func(ctx context.Context) error {
+					crossCutoff()
+					if row == "token read deadline ends" {
+						return ctx.Err()
+					}
+					return nil
+				}
+			}
+			pass := identity.MembershipPass{People: claims, Clock: clock, Membership: &identity.Membership{People: people},
+				Outliving: dispatchcipher.PassOutlivingAsk(read, client)}
+			if first := pass.Run(ctx); first.Forgot != 0 || calls.Load() != 0 || clock.Now().Sub(start) != 10*time.Second {
+				t.Fatalf("the first pass ended at +%s with %+v, %d broker asks; want +10s, no ask and no forget", clock.Now().Sub(start), first, calls.Load())
+			}
+			firstRow := readPassRow(t, pool, person)
+			clock.Set(start.Add(time.Minute))
+			if next := pass.Run(ctx); next.Forgot != 1 || calls.Load() != 1 || readPassRow(t, pool, person).RefreshToken != nil {
+				t.Fatalf("the next pass at +%s made %d broker asks and forgot %d tokens, want one ask and the token forgotten",
+					clock.Now().Sub(start), calls.Load(), next.Forgot)
+			}
+			if !reflect.DeepEqual(firstRow.OutlivingCheckedAt, previous) || firstRow.RefreshToken == nil {
+				t.Fatalf("the first pass kept the token with check date %v; want the token kept and the previous date %v restored",
+					firstRow.OutlivingCheckedAt, previous)
+			}
+			t.Logf("the next pass asked and forgot the token at +%s", clock.Now().Sub(start))
+		})
 	}
 }
 

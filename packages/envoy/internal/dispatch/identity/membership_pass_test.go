@@ -64,8 +64,12 @@ type delayedPassClaims struct {
 	due       func(context.Context) bool
 }
 
-func (p delayedPassClaims) ClaimSignedOutHolder(ctx context.Context, _ time.Duration) (string, time.Time, time.Time, bool, error) {
-	return "ada@example.com", time.Time{}, time.Time{}, p.signedOut != nil && p.signedOut(ctx), nil
+func (p delayedPassClaims) ClaimSignedOutHolder(ctx context.Context, _ time.Duration) (auth.SignedOutClaim, bool, error) {
+	return auth.SignedOutClaim{Email: "ada@example.com"}, p.signedOut != nil && p.signedOut(ctx), nil
+}
+
+func (delayedPassClaims) ReleaseSignedOutHolder(context.Context, auth.SignedOutClaim) error {
+	return nil
 }
 
 func (delayedPassClaims) ForgetSignedOut(context.Context, string, time.Time, time.Time) (bool, error) {
