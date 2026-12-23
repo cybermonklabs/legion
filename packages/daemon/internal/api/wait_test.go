@@ -658,8 +658,8 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 			t.Fatalf("could not resolve the deadline-only wait: %t, %v", woke, err)
 		}
 		wakes, err := record.PendingEngineWakes(ctx, tx)
-		if err != nil || len(wakes) != 1 {
-			t.Fatalf("deadline-only wake was not owed: %d, %v", len(wakes), err)
+		if err != nil || len(wakes) != 1 || wakes[0].AttemptID != key.AttemptID || wakes[0].ID != key.WaitID {
+			t.Fatalf("deadline-only wake was not owed: %+v, %v", wakes, err)
 		}
 		if started, err := record.BeginEngineWake(ctx, tx, wakes[0]); err != nil || !started {
 			t.Fatalf("could not start the deadline-only wake: %t, %v", started, err)
