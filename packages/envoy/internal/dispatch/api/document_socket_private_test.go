@@ -15,11 +15,13 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -550,15 +552,28 @@ func TestADocumentSocketsProjectRefusalClosesItWhileItsCheckIsHeld(t *testing.T)
 		return err
 	})
 	release := lockArtifacts(t, rig.database)
-	started, checked := rig.served.roomReadsStarted.Load(), rig.served.heartbeatChecks.Load()
+	started := rig.served.roomReadsStarted.Load()
+	moved := make(chan struct{})
+	letGo := sync.OnceFunc(func() { close(moved) })
+	testcleanup.Add(t, letGo)
+	asked := rig.broker.Count()
+	rig.broker.Answers("listed-lists-the-private-project", func(w http.ResponseWriter) {
+		<-moved
+		answer := liveNamedToken(rig.caller.jkt)
+		answer.Projects = []string{privateTestProject}
+		answer.Session, answer.Person = "ses_listedliststheprivateproject", listedPerson
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(answer)
+	})
 	awaitArmedAt(t, fake, "the project read and the check at its time", read)
 	fake.Set(read)
-	waitUntil(t, "the check at the project read's time to return, and the project read to wait on the lock of the artifacts", func() bool {
-		return rig.served.heartbeatChecks.Load() > checked && rig.served.roomReadsStarted.Load() > started && lockWaiters(t, rig.database) > 0
+	waitUntil(t, "the project read to wait on the lock of the artifacts, and the check at its time to ask the broker", func() bool {
+		return rig.broker.Count() > asked && rig.served.roomReadsStarted.Load() > started && lockWaiters(t, rig.database) > 0
 	})
 	held.armed.Store(true)
 	awaitArmedAt(t, fake, "the check after the project read's", read.Add(check))
 	fake.Set(read.Add(check))
+	letGo()
 	testwait.Receive(t, "the check after the project read's to enter the held check", held.entered)
 	fake.Set(read.Add(2 * check))
 	release()
