@@ -1074,6 +1074,7 @@
       "api.claimCommentDeliveryAttemptOnce",
       "api.claimWrite",
       "api.completeSubscriptionRemovalOnce",
+      "api.createGoingRun",
       "api.createIssueFrom",
       "api.createPriorityFrom",
       "api.deleteAskSnooze",

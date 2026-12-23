@@ -23,14 +23,29 @@ const (
 
 	kept            = 7 * 24 * time.Hour
 	queuedPerPerson = 20
-	personLock      = `select pg_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
-	tryPersonLock   = `select pg_try_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
+	personKeyOf     = `hashtextextended('going_runs:' || $1, 0)`
+	personLock      = `select pg_advisory_xact_lock(` + personKeyOf + `)`
+	tryPersonLock   = `select pg_try_advisory_xact_lock(` + personKeyOf + `)`
 
 	// Read paths use the same window as the sweep, based on the newest run of the conversation.
 	visibleRun = `r.id = $1::uuid and r.author_login = $2 and r.state is not null and
 		greatest(r.created_at, (select max(c.created_at) from going_runs c where c.conversation_id = r.conversation_id))
 		> now() - make_interval(secs => $3)`
 )
+
+// PersonKey is the lock of the person login's runs as a hold takes it, waited for in tries before
+// a transaction begins (store.Pool.BeginHolding) and taken at once inside it: a create holds it,
+// so two creates of one person count that person's queue one after the other, and the sweep's and
+// a renewal's locks of the same key meet it. It names no person in an error.
+func PersonKey(login string) store.AdvisoryKey {
+	return store.AdvisoryKey{
+		What:    "the runs of a person",
+		Session: `select pg_advisory_lock(` + personKeyOf + `)`,
+		Xact:    personLock,
+		Unlock:  `select pg_advisory_unlock(` + personKeyOf + `)`,
+		Args:    []any{login},
+	}
+}
 
 var (
 	ErrQueueFull = errors.New("this person's queue of runs is full")
@@ -94,13 +109,11 @@ type Grant struct {
 }
 
 // Create admits a queued run, records its interaction and grant, and announces it on commit.
-// The caller owns tx and has already resolved the grant and validated the request vocabulary.
+// The caller owns tx, began it holding the person's PersonKey, and has already resolved the grant
+// and validated the request vocabulary.
 func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error) {
 	if grant.Login != run.Login {
 		return Run{}, errors.New("run and grant name different people")
-	}
-	if _, err := tx.Exec(ctx, personLock, run.Login); err != nil {
-		return Run{}, fmt.Errorf("lock the person's runs: %w", err)
 	}
 	var queued int
 	if err := tx.QueryRow(ctx, `select count(*) from going_runs where author_login = $1 and state = 'queued'`, run.Login).Scan(&queued); err != nil {

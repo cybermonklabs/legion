@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -232,7 +233,7 @@ func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 		run.Continues = &follow
 	}
 	ctx := r.Context()
-	tx, err := s.begin(ctx)
+	tx, err := s.beginHolding(ctx, store.HoldKeys(goingrun.PersonKey(grant.login)))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
