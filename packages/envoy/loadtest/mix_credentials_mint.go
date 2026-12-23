@@ -41,7 +41,7 @@ const (
 	brokerScopeLegionStatus         = "legion-status"
 )
 
-var mixPersonalTokenScopes = []string{"person", "approve", "p0", "issue-create"}
+var mixPersonalTokenScopes = []string{"person", "approve", "p0", "settings", "issue-create"}
 
 func runMixCredentialsCommand(args []string) error {
 	fs := newCommandFlagSet("mix-credentials", "-pg-file <file> -copy <copy.json> -out <directory> -target cloudsql|incluster [flags]", "Creates throwaway replay credentials only after the copy target guard passes. The output directory must be private. Start the broker stand-in with introspections.json before replaying requests.")
@@ -165,10 +165,8 @@ func mintMixCredentials(ctx context.Context, target copyTarget, rec copyRecord, 
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	hash := sha256.Sum256([]byte(personal))
-	if _, err := tx.Exec(ctx, `insert into agent_tokens (owner, name, token_hash, prefix, scopes) values ($1, 'loadgen replay', $2, $3, $4)`,
-		owner, hash[:], personal[:12], mixPersonalTokenScopes); err != nil {
-		return fmt.Errorf("store the copy's personal replay token: %w", err)
+	if err := storeMixPersonalToken(ctx, tx, owner, personal); err != nil {
+		return err
 	}
 	for _, name := range sortedKeys(files) {
 		if err := writeTokenFile(filepath.Join(out, name), files[name]); err != nil {
@@ -176,6 +174,15 @@ func mintMixCredentials(ctx context.Context, target copyTarget, rec copyRecord, 
 		}
 	}
 	return tx.Commit(ctx)
+}
+
+func storeMixPersonalToken(ctx context.Context, db copyExecer, owner, personal string) error {
+	hash := sha256.Sum256([]byte(personal))
+	if _, err := db.Exec(ctx, `insert into agent_tokens (owner, name, token_hash, prefix, scopes) values ($1, 'loadgen replay', $2, $3, $4)`,
+		owner, hash[:], personal[:12], mixPersonalTokenScopes); err != nil {
+		return fmt.Errorf("store the copy's personal replay token: %w", err)
+	}
+	return nil
 }
 
 func newMixOpaqueToken(prefix string) (string, error) {
