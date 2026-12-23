@@ -18,13 +18,20 @@ fi
 : "${TEST_TMPDIR:?Bazel must supply a scratch directory}"
 : "${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel must supply a test output directory}"
 output=$TEST_UNDECLARED_OUTPUTS_DIR/test-results
+shard_pattern='^--shard=[1-9][0-9]*/[1-9][0-9]*$'
 
 case "${1:-}" in
   dashboard)
-    [[ $# == 2 && $2 =~ ^--shard=[1-4]/4$ ]] || exit 2
+    [[ $# == 2 && $2 =~ $shard_pattern ]] || exit 2
     export DISPATCH_E2E_PG_STALL_DIR="$TEST_TMPDIR/pg-stall"
+    export DISPATCH_E2E_DASHBOARD_SHARD=1
     exec bun run e2e:multiprocess:run -- \
       --project=chromium --output "$output" "$2"
+    ;;
+  define-recovery)
+    [[ $# == 1 ]] || exit 2
+    exec bun run e2e:multiprocess:run -- \
+      --project=chromium --output "$output" e2e/define-lost-answer.multiprocess.e2e.ts
     ;;
   sign-in)
     [[ $# == 1 ]] || exit 2
@@ -34,7 +41,7 @@ case "${1:-}" in
       --project=chromium --output "$output" e2e/signin.multiprocess.e2e.ts
     ;;
   two-builds)
-    [[ $# == 1 ]] || exit 2
+    [[ $# == 2 && $2 =~ $shard_pattern ]] || exit 2
     : "${TEST_SRCDIR:?}" "${BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE:?the target must declare the earlier Dispatch release}"
     previous="$TEST_SRCDIR/$BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE"
     [[ -d "$previous/web" && -f "$previous/COMMIT" ]] ||
@@ -43,10 +50,10 @@ case "${1:-}" in
       --out "$TEST_TMPDIR/dispatch-retention" --declared-only
     export DISPATCH_E2E_WEB_DIST_B="$previous/web"
     exec bun run e2e:multiprocess:run -- \
-      --project=chromium --output "$output" e2e/two-builds.multiprocess.e2e.ts
+      --project=chromium --output "$output" "$2" e2e/two-builds.multiprocess.e2e.ts
     ;;
   *)
-    echo 'usage: multiprocess-run.sh <dashboard --shard=N/4|sign-in|two-builds>' >&2
+    echo 'usage: multiprocess-run.sh <dashboard --shard=N/M|define-recovery|sign-in|two-builds --shard=N/M>' >&2
     exit 2
     ;;
 esac
