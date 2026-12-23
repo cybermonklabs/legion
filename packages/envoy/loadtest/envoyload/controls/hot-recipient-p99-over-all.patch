@@ -1,0 +1,17 @@
+Control hot-recipient-p99-over-all of a window's hot recipient: its receipt latency is read over
+every recipient's deliveries, not the hot recipient's alone.
+It must fail TestAWindowsHotRecipientIsTheSessionOfferedTheMostCopies:
+  go -C packages/envoy test -count=1 -run '^TestAWindowsHotRecipientIsTheSessionOfferedTheMostCopies$' ./loadtest/envoyload/
+
+diff --git a/packages/envoy/loadtest/envoyload/native_kinds.go b/packages/envoy/loadtest/envoyload/native_kinds.go
+--- a/packages/envoy/loadtest/envoyload/native_kinds.go
++++ b/packages/envoy/loadtest/envoyload/native_kinds.go
+@@ -434,7 +434,7 @@ func readHotRecipient(messages []StoredMessage, ledger eligibility, secs float64
+ 	if most == 0 {
+ 		return nil
+ 	}
+-	receipts := DeliveryAccounting{}.CountStorageToReceipt(messages, sessionRecipients{ledger, hot}, frames, absent)
++	receipts := DeliveryAccounting{}.CountStorageToReceipt(messages, ledger, frames, absent)
+ 	return &HotRecipient{SessionID: hot, OfferedCopiesPerS: float64(most) / secs,
+ 		CopyLag: latencySummary(slices.Clone(lags[hot])), ReceiptLatency: receipts.StorageToReceipt}
+ }

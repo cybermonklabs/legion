@@ -1,0 +1,23 @@
+Control hot-recipient-by-receipts of a window's hot recipient: the session with the most receipts
+in the transcripts, not the one the window's publication log offered the most copies.
+It must fail TestAWindowsHotRecipientIsTheSessionOfferedTheMostCopies:
+  go -C packages/envoy test -count=1 -run '^TestAWindowsHotRecipientIsTheSessionOfferedTheMostCopies$' ./loadtest/envoyload/
+
+diff --git a/packages/envoy/loadtest/envoyload/native_kinds.go b/packages/envoy/loadtest/envoyload/native_kinds.go
+--- a/packages/envoy/loadtest/envoyload/native_kinds.go
++++ b/packages/envoy/loadtest/envoyload/native_kinds.go
+@@ -418,12 +418,8 @@ func readHotRecipient(messages []StoredMessage, ledger eligibility, secs float64
+ 		return nil
+ 	}
+ 	offered := map[string]int{}
+-	for _, m := range messages {
+-		for _, r := range ledger.EligibleRecipients(m).Recipients {
+-			if sid, ok := recipientSession(r); ok {
+-				offered[sid]++
+-			}
+-		}
++	for _, f := range frames {
++		offered[f.SessionID]++
+ 	}
+ 	hot, most := "", 0
+ 	for sid, n := range offered {
