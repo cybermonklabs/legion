@@ -49,9 +49,10 @@ import (
 // atomic.Pointer that stays nil until the durable consumer binds; the list gauges read it through
 // another that openV1Routes publishes when /v1 opens (registerListGauges).
 type listenerDeps struct {
-	client   *bus.Client
-	registry *store.Registry
-	sessions *session.SessionRegistry
+	client          *bus.Client
+	registry        *store.Registry
+	sessions        *session.SessionRegistry
+	suspendedRoster bool
 	// checkCounters holds the caller-scoped series of each registration and record-writing path.
 	checkCounters productionCheckCounters
 	// clock is what the bounds this listener holds in its own process are measured on: the
@@ -2570,22 +2571,23 @@ func main() {
 	// (roleSetHandler, through session.SessionRegistry.Windows).
 	sessionLive, _ := sessions.Windows()
 	ready := &listenerDeps{
-		client:        client,
-		roleLane:      lane.client,
-		consumers:     delivery,
-		registry:      registry,
-		sessions:      sessions,
-		known:         known,
-		checkCounters: checkCounters,
-		legionAgents:  legionAgents,
-		handoff:       handoff,
-		ciStore:       ciStore,
-		caches:        caches,
-		consumer:      consumer,
-		streamName:    bus.Stream,
-		wakes:         wakes,
-		delivery:      &deliveryConfig,
-		confirmed:     dedupe.New(10 * time.Minute),
+		client:          client,
+		roleLane:        lane.client,
+		consumers:       delivery,
+		registry:        registry,
+		sessions:        sessions,
+		suspendedRoster: os.Getenv("ENVOY_SUSPENDED_ROSTER") == "1",
+		known:           known,
+		checkCounters:   checkCounters,
+		legionAgents:    legionAgents,
+		handoff:         handoff,
+		ciStore:         ciStore,
+		caches:          caches,
+		consumer:        consumer,
+		streamName:      bus.Stream,
+		wakes:           wakes,
+		delivery:        &deliveryConfig,
+		confirmed:       dedupe.New(10 * time.Minute),
 
 		sendsToUnresponsive: sendsToUnresponsive,
 		wakesWithoutProject: wakesWithoutProject,

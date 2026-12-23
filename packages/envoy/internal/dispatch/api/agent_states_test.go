@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -89,6 +90,55 @@ func TestTheAgentsListStillAnswersAsBefore(t *testing.T) {
 	}
 	if page := decodeBody[statesAnswer](t, paged); page.Total != len(rows) || !reflect.DeepEqual(page.Items, rows) {
 		t.Errorf("GET /api/v2/agents answers %+v, want the %d rows GET /api/v1/agents answers", page, len(rows))
+	}
+}
+
+func TestAgentsRosterHidesPrivateLiveAndSuspendedTitles(t *testing.T) {
+	t.Parallel()
+	const stamp = "2026-12-22T08:09:10.123456789Z"
+	rig := newStatesRig(t,
+		map[string]any{"session_id": "private-live", "title": "private running title", "projects": []string{"PRIV"}, "state": "live"},
+		map[string]any{"session_id": "private-sleep", "title": "private suspended title", "host": "private host", "projects": []string{"PRIV"}, "state": "suspended", "marked_at": stamp},
+		map[string]any{"session_id": "public-live", "title": "public title", "projects": []string{"OPEN"}, "state": "live"},
+	)
+	createTestProject(t, rig.handler, "PRIV", "OPEN")
+	seedExec(t, rig.served.deps.Store, "only Alice can see the private project", `update projects set owner = 'alice', visibility = 'private' where key = 'PRIV'`)
+	reads := 0
+	active := stamp
+	rig.served.deps.SessionSuspendedSince = func(_ context.Context, id string) (string, error) {
+		reads++
+		if id != "private-sleep" {
+			return "", fmt.Errorf("unexpected mark lookup of %s", id)
+		}
+		return active, nil
+	}
+	path := "/api/v1/agents"
+	outside := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "bob")
+	if outside.Code != http.StatusOK || strings.Contains(outside.Body.String(), "private") || !strings.Contains(outside.Body.String(), "public title") || reads != 0 {
+		t.Fatalf("outside viewer got %d %s, mark reads %d; want the public row alone and no mark lookup", outside.Code, outside.Body.String(), reads)
+	}
+	inside := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "alice")
+	if inside.Code != http.StatusOK {
+		t.Fatalf("project owner: %d %s", inside.Code, inside.Body.String())
+	}
+	rows := decodeBody[[]agentResponse](t, inside)
+	if len(rows) != 3 || rows[1].SessionID != "private-sleep" || rows[1].SuspendedSince != stamp || rows[1].Title != "private suspended title" || reads != 1 {
+		t.Fatalf("project owner's rows = %+v, mark reads %d", rows, reads)
+	}
+	active = ""
+	ended := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "alice")
+	if ended.Code != http.StatusOK || strings.Contains(ended.Body.String(), "private suspended title") || !strings.Contains(ended.Body.String(), "private running title") {
+		t.Fatalf("after the mark ends: %d %s", ended.Code, ended.Body.String())
+	}
+	for _, query := range []string{
+		"/api/v1/agents/known?id=private-live&id=private-sleep&id=public-live",
+		"/api/v2/known-sessions?id=private-live&id=private-sleep&id=public-live",
+	} {
+		answer := dispatchRequest(t, rig.handler, http.MethodGet, query, nil, "bob")
+		if answer.Code != http.StatusOK || strings.Contains(answer.Body.String(), "private") ||
+			!strings.Contains(answer.Body.String(), "public title") {
+			t.Errorf("outside viewer at %s got %d %s; want the public title alone", query, answer.Code, answer.Body.String())
+		}
 	}
 }
 

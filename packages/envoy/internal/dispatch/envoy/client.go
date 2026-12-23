@@ -187,6 +187,7 @@ func (e *RefillingError) Is(target error) bool { return target == ErrRefilling }
 const (
 	StateLive         = "live"
 	StateUnresponsive = "unresponsive"
+	StateSuspended    = string(listenerwire.SessionSuspended)
 	StateGone         = "gone"
 	StateStopped      = "stopped"
 )
@@ -250,7 +251,9 @@ type Session struct {
 	// that predates the field names none, and normalize reads that as StateLive: every session
 	// such a listener answers with is one it holds live, so reading it as anything else would
 	// retire working sessions during a rollout.
-	State string `json:"state"`
+	State    string    `json:"state"`
+	Projects *[]string `json:"projects,omitempty"`
+	MarkedAt string    `json:"marked_at,omitempty"`
 }
 
 // normalize fills in what a listener may leave out: the id of the one session that was asked
@@ -287,6 +290,8 @@ func sessionOf(info listenerwire.SessionInfo, sessionID string) Session {
 		Capabilities: info.Capabilities,
 		LastSeen:     info.LastSeen,
 		State:        string(info.State),
+		Projects:     info.Projects,
+		MarkedAt:     info.MarkedAt,
 	}
 	session.normalize(sessionID)
 	return session
@@ -768,7 +773,7 @@ func closeBody(response *http.Response) {
 // ended, which is the whole of dispatch://INFRA-392.
 func (c *Client) Sessions(ctx context.Context) ([]Session, error) {
 	const route = "/v1/sessions"
-	response, err := c.get(ctx, route, includeUnresponsive)
+	response, err := c.get(ctx, route, includeUnresponsive+","+StateSuspended)
 	if err != nil {
 		return nil, err
 	}

@@ -27,6 +27,7 @@ import { useSessionAskCounts } from "../inbox/useInboxCount";
 import { AgentName, AgentUnresponsiveNote } from "../refs/AgentName";
 import { useAgentRows } from "../refs/agent-registry";
 import { relativeTimeLabel } from "../refs/relative-time";
+import { Timestamp } from "../refs/Timestamp";
 import { parseMachinePath } from "../refs/routes";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -228,15 +229,23 @@ function OutsideTmuxPart({
               <AgentName sessionId={agent.session_id} storedTitle={agent.title} />
               <span
                 className={`text-xs ${textMutedOnCanvas}`}
-                data-state={group}
+                data-state={agent.suspended_since ? "suspended" : group}
                 data-testid="machine-outside-session-state"
               >
-                {AGENT_GROUP_LABELS[group]}
+                {agent.suspended_since ? (
+                  <>
+                    Suspended since <Timestamp at={agent.suspended_since} />
+                  </>
+                ) : (
+                  AGENT_GROUP_LABELS[group]
+                )}
               </span>
-              <AgentUnresponsiveNote
-                lastSeen={agent.last_seen}
-                state={agent.state === "unresponsive" ? "unresponsive" : "running"}
-              />
+              {agent.suspended_since ? null : (
+                <AgentUnresponsiveNote
+                  lastSeen={agent.last_seen}
+                  state={agent.state === "unresponsive" ? "unresponsive" : "running"}
+                />
+              )}
             </li>
           ))
         )}

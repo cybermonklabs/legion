@@ -162,6 +162,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	} else {
 		boot.EnvoyURL = value
 	}
+	boot.SuspendedRoster = env.get("ENVOY_SUSPENDED_ROSTER") == "1"
 
 	// The pair's both-or-neither rule lives in internal/oidc so the listener applies the same one,
 	// and the list's form is the broker's BROKER_K8S_OIDC_ISSUER's (oidc.ParseNamedIssuers); no

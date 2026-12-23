@@ -23,6 +23,11 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"ENVOY_URL": "listener.example:9020"}, "ENVOY_URL")
 	},
+	"ENVOY_SUSPENDED_ROSTER": func(t *testing.T) {
+		if resolveWith(t, nil).SuspendedRoster || !resolveWith(t, map[string]string{"ENVOY_SUSPENDED_ROSTER": "1"}).SuspendedRoster {
+			t.Fatal("the suspended roster must be off unless ENVOY_SUSPENDED_ROSTER=1")
+		}
+	},
 	"ENVOY_SESSION_LIVE_WINDOW": func(t *testing.T) {
 		// The window the outbox judges a role route's holder by (roleHolderWindows,
 		// roles.NewBuckets): a holder that registered 10 minutes ago is live under a window

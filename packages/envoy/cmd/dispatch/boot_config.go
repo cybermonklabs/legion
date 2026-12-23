@@ -60,6 +60,7 @@ type bootConfig struct {
 	// Empty names no root.
 	SpecRoots                string
 	EnvoyURL                 string
+	SuspendedRoster          bool
 	GitHubAPIBase            string
 	ResultsGitHubTokenSource githubapp.RepositoryTokenSource
 	// GitHubLink is the GitHub account link's settings (readGitHubLink): the App's client id

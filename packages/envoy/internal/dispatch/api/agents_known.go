@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"net/http"
 	"slices"
 
@@ -16,6 +15,7 @@ import (
 type knownSession struct {
 	SessionID string  `json:"session_id"`
 	Title     *string `json:"title"`
+	projects  []string
 }
 
 // knownSessions is GET /api/v1/agents/known's answer: the asked sessions Dispatch has any record
@@ -62,11 +62,12 @@ type knownSessions struct {
 const knownSessionsStatement = `
 	with listed as (
 		select distinct on (entry->>'session_id')
-		       entry->>'session_id' as id, nullif(entry->>'title', '') as title
+		       entry->>'session_id' as id, nullif(entry->>'title', '') as title, entry->'projects' as projects
 		from route_roster roster, jsonb_array_elements(roster.sessions) entry
+		where entry->>'state' is distinct from 'suspended' or jsonb_typeof(entry->'projects') = 'array'
 		order by entry->>'session_id'
 	)
-	select asked.id, listed.title
+	select asked.id, listed.title, listed.projects
 	from unnest($1::text[]) with ordinality as asked (id, position)
 	left join listed on listed.id = asked.id
 	where listed.id is not null
@@ -93,9 +94,7 @@ const knownSessionIDMax = text.MaxTargetBytes
 // the id. A page asks once for every such reference it holds (knownSessionsStatement reads them
 // in one statement), naming each in `id`, 1 to contracts.KnownSessionsMax times.
 //
-// The record of a session belongs to no project, so every authenticated caller reads it, as every
-// caller reads the people list (listUsers). The route takes no `session` parameter, so one a
-// request sends is read by nothing.
+// For scoped rows, the same viewer check as the agents list decides whether the title is visible.
 //
 // `id` is held to its rule before anything is read, each refusal 400 INVALID_QUERY naming it: no
 // `id` at all, more than contracts.KnownSessionsMax of them (counted as sent, duplicates
@@ -107,7 +106,7 @@ func (s *server) listKnownSessions(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	sessions, err := s.knownSessionsOf(r.Context(), r.URL.Query()["id"])
+	sessions, err := s.knownSessionsOf(r, r.URL.Query()["id"])
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -119,7 +118,7 @@ func (s *server) listKnownSessions(w http.ResponseWriter, r *http.Request) {
 // (listKnownSessionsV2) both do once each has authenticated its caller: asked held to
 // the rule listKnownSessions describes, a refusal 400 INVALID_QUERY naming id, and then the
 // sessions of asked Dispatch holds any record of, in the order asked, each once, [] for none.
-func (s *server) knownSessionsOf(ctx context.Context, asked []string) ([]knownSession, error) {
+func (s *server) knownSessionsOf(r *http.Request, asked []string) ([]knownSession, error) {
 	switch {
 	case len(asked) == 0:
 		return nil, errorf(apicode.InvalidQuery,
@@ -146,7 +145,7 @@ func (s *server) knownSessionsOf(ctx context.Context, asked []string) ([]knownSe
 		}
 	}
 
-	rows, err := s.deps.Store.Pool.Query(ctx, knownSessionsStatement, ids)
+	rows, err := s.deps.Store.Pool.Query(r.Context(), knownSessionsStatement, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -154,12 +153,25 @@ func (s *server) knownSessionsOf(ctx context.Context, asked []string) ([]knownSe
 	sessions := []knownSession{}
 	for rows.Next() {
 		var session knownSession
-		if err := rows.Scan(&session.SessionID, &session.Title); err != nil {
+		if err := rows.Scan(&session.SessionID, &session.Title, &session.projects); err != nil {
 			return nil, err
 		}
 		sessions = append(sessions, session)
 	}
-	return sessions, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if !slices.ContainsFunc(sessions, func(session knownSession) bool { return len(session.projects) > 0 }) {
+		return sessions, nil
+	}
+	request, _, _, err := s.requestViewerOf(r)
+	if err != nil {
+		return nil, err
+	}
+	seen := projectSeen(request.Context())
+	return slices.DeleteFunc(sessions, func(session knownSession) bool {
+		return hiddenRosterProjects(session.projects, seen)
+	}), nil
 }
 
 // knownSessionsV2Query is GET /api/v2/known-sessions's query: the session ids asked about, as GET
@@ -178,7 +190,7 @@ func (s *server) listKnownSessionsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := v2Query[knownSessionsV2Query](r)
-	sessions, err := s.knownSessionsOf(r.Context(), query.ID)
+	sessions, err := s.knownSessionsOf(r, query.ID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

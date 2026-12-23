@@ -506,6 +506,7 @@ GROUPS = [
         "TestSessionEntryRouteNamesTheClientInstanceThatRegistered",
         "TestSessionEntryRouteRefusesANonGETMethod",
         "TestSessionEntryRouteRefusesAViewValueItDoesNotKnow",
+        "TestSessionListShowsStandingMarksAfterPresenceExpires",
         "TestSessionRoutesReportEachSessionsDeliveryMode",
         "TestSessionsHandlerReportsHostWithFallbackToMachineID",
         "TestSessionsHandler_IncludesTitle",

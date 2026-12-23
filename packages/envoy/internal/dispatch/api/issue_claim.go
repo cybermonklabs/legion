@@ -123,6 +123,9 @@ func (c *claimConflict) Error() string {
 			claimHolder(c.claim.Actor, ""), at, c.claim.Actor.ID, alternative)
 	}
 	switch {
+	case c.state == envoy.StateSuspended:
+		return fmt.Sprintf("%s claimed this issue at %s and is suspended; ask that session to release it, %s",
+			claimHolder(c.claim.Actor, ""), at, alternative)
 	case c.state == envoy.StateUnresponsive && c.lastSeen.IsZero():
 		// The listener named the state but no heartbeat behind it, so nothing dates the
 		// silence and the refusal names no instant it cannot stand behind.
@@ -184,12 +187,9 @@ type holderLiveness struct {
 // cycle rather than deciding from a snapshot that does not describe the holder.
 var errHolderUnjudged = errors.New("claim holder was not covered by the liveness snapshot")
 
-// fetchHolderLiveness asks the listener about the holder's own session, by id
-// (GET /v1/registry/<id>, include=unresponsive), and answers with that one session's record -
-// its state and last_seen - or with none when the registry holds no record of it. This is the
-// write side's source, and the authoritative one: an issue read judges the same holder against
-// the route roster instead, the server's copy of the listener's list from up to five seconds
-// ago, so the two can disagree by that much and only this one decides a write.
+// fetchHolderLiveness reads the holder's own registration, and looks for a standing mark when
+// the registration is no longer live. Only this lookup decides a claim write; the issue page
+// uses the shared roster, whose listener answer can be up to five seconds older.
 //
 // It must be called with nothing held: it is a cross-service HTTP call of up to five seconds,
 // and each process's pool is bounded (store.sharedPoolSize), so a connection held across it is
@@ -205,14 +205,25 @@ func (s *server) fetchHolderLiveness(ctx context.Context, holder model.IssueClai
 			"ENVOY_URL is not configured, so Dispatch cannot tell whether %s is still working", claimHolder(holder.Actor, ""))
 	}
 	session, err := s.deps.Envoy.Session(ctx, holder.Actor.ID)
-	if errors.Is(err, envoy.ErrNotFound) {
-		return holderLiveness{fetched: true}, nil
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, envoy.ErrNotFound) {
 		if errors.Is(err, envoy.ErrUnavailable) {
 			return holderLiveness{}, errorf(apicode.EnvoyUnavailable, "%s", err.Error())
 		}
 		return holderLiveness{}, err
+	}
+	if s.deps.SessionSuspendedSince != nil && session.State != envoy.StateLive {
+		markCtx, cancel := s.clock().WithTimeout(ctx, routeRosterTimeout)
+		defer cancel()
+		stamp, markErr := s.deps.SessionSuspendedSince(markCtx, holder.Actor.ID)
+		if markErr != nil {
+			return holderLiveness{}, errorf(apicode.EnvoyUnavailable, "Dispatch could not read whether the claim holder is suspended")
+		}
+		if stamp != "" {
+			return holderLiveness{fetched: true, holder: &envoy.Session{SessionID: holder.Actor.ID, State: envoy.StateSuspended}}, nil
+		}
+	}
+	if errors.Is(err, envoy.ErrNotFound) {
+		return holderLiveness{fetched: true}, nil
 	}
 	return holderLiveness{fetched: true, holder: &session}, nil
 }
