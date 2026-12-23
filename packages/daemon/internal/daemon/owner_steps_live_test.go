@@ -465,7 +465,7 @@ func (l *ownerStepsLive) planWritten(steps []string) string {
 	if id == "" {
 		t.Fatalf("the documents of %s are %+v, want one of the slug plan-md", l.key, summary.Documents)
 	}
-	read, err := dispatch.New(l.dispatch.base, dispatch.BearerTransport(l.dispatch.token, nil)).PlanDocument(context.Background(), id, 1)
+	read, err := dispatch.New(l.dispatch.base, api.DaemonAPIVersion(), dispatch.BearerTransport(l.dispatch.token, nil)).PlanDocument(context.Background(), id, 1)
 	if err != nil {
 		t.Fatalf("read %s at version 1 as the daemon: %v", id, err)
 	}
@@ -661,7 +661,7 @@ func (l *ownerStepsLive) refused() {
 	if status == http.StatusConflict {
 		decodeInto(t, "the refusal of register_plan", body, &refusal)
 	}
-	want := api.PlanReason{Task: "a", Reason: "step 2 of task a names the role checker, which neither the deployment nor the plan defines."}
+	want := api.PlanReason{Task: "a", Reason: "step 2 of task a names the role checker, which neither Legion, the plan nor the repository's .legion/roles defines."}
 	if status != http.StatusConflict || refusal.Code != "PLAN_REFUSED" || !slices.Contains(refusal.Reasons, want) {
 		t.Fatalf("register_plan of the plan `implementer checker` = %d %s, want 409 PLAN_REFUSED with the reason %+v", status, body, want)
 	}

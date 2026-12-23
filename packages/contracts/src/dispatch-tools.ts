@@ -472,23 +472,26 @@ const COMMENT_TURN_RULE =
 
 const COMMENT_MENTION_LIMIT_RULE = `mentions allow at most ${MAX_COMMENT_MENTIONS} targets`;
 
-/** The two forms of a mention's target and the refusal of any other, as Dispatch reads them
- *  (`model.ParseRoute`'s roleRoutePattern and sessionRoutePattern in
- *  packages/envoy/internal/dispatch/model/model.go, and `validateCommentMentions`). */
-const MENTION_TARGET_PATTERNS = [/^role:[a-z0-9-]+$/, /^session:[A-Za-z0-9_-]+$/] as const;
-const COMMENT_MENTION_TARGET_RULE = "mention target must be role:<name> or session:<id>";
+/** Match the role and session routes in model.ParseRoute and the canonical person login in
+ *  packages/envoy/internal/dispatch/text/refs.go (personLoginPattern). */
+const MENTION_TARGET_PATTERNS = [
+  /^role:[a-z0-9-]+$/,
+  /^session:[A-Za-z0-9_-]+$/,
+  /^person:[a-z0-9._%+'-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/,
+] as const;
+const COMMENT_MENTION_TARGET_RULE =
+  "mention target must be role:<name>, session:<id>, or person:<login>";
 
 /** The refusal of a target named twice in one comment's mentions, as Dispatch states it
  *  (`validateCommentMentions`). */
 const COMMENT_MENTION_REPEAT_RULE = "mentions must not repeat a target";
 
-/** The mention rule a comment's mentions break, in Dispatch's words and in its order: the count
- *  first, then each target in turn, its form before whether an earlier one named it. Undefined
- *  when they keep all three, or name none. */
+/** As in commentPartiesOf and validateCommentMentions, check each target's form before checking
+ *  for duplicates. The whole array must be unique, but only roles and sessions count as deliveries. */
 function mentionProblem(mentions: unknown): string | undefined {
   if (!Array.isArray(mentions)) return undefined;
-  if (mentions.length > MAX_COMMENT_MENTIONS) return COMMENT_MENTION_LIMIT_RULE;
   const seen = new Set<string>();
+  let deliveryCount = 0;
   for (const target of mentions) {
     if (
       typeof target !== "string" ||
@@ -498,8 +501,9 @@ function mentionProblem(mentions: unknown): string | undefined {
     }
     if (seen.has(target)) return COMMENT_MENTION_REPEAT_RULE;
     seen.add(target);
+    if (!target.startsWith("person:")) deliveryCount++;
   }
-  return undefined;
+  return deliveryCount > MAX_COMMENT_MENTIONS ? COMMENT_MENTION_LIMIT_RULE : undefined;
 }
 
 function commentProblem(value: unknown): string | undefined {
@@ -516,7 +520,7 @@ function commentProblem(value: unknown): string | undefined {
   ]);
 }
 
-const COMMENT_RULE = `${commentOwner.message} ${COMMENT_TURN_RULE} ${COMMENT_MENTION_LIMIT_RULE}, each ${COMMENT_MENTION_TARGET_RULE}, and ${COMMENT_MENTION_REPEAT_RULE}.`;
+const COMMENT_RULE = `${commentOwner.message} ${COMMENT_TURN_RULE} ${COMMENT_MENTION_LIMIT_RULE} for agent delivery. Each ${COMMENT_MENTION_TARGET_RULE}, and ${COMMENT_MENTION_REPEAT_RULE}.`;
 
 const commentValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => commentProblem(value) === undefined,
@@ -859,6 +863,9 @@ const PLAN_TASK_WRITE_RULES =
   "A plan_task's size is the task's estimate, a whole number of minutes from 1 to 10000, written as the count (size=\"90\"); " +
   "a write refuses any other form, such as a unit (90m, 1h30m), a fraction, a sign or a zero. " +
   "A plan_task's issue names one issue, written as dispatch://<KEY>. " +
+  "A plan_task's attests names plan_task blocks in the same document. " +
+  "A plan_task's workspace says where the task works: issue, its issue's working copy, which an absent workspace also means; worktree, a working copy of its own; or pod, a pod of its own. " +
+  "Dispatch reads attests and pull_request from block schema 20 and workspace from 22; it refuses to introduce pull_request before schema 23, and attests and workspace before schema 24. " +
   PLAN_ROLE_WRITE_RULE;
 
 /** Which check CI proves, written once for the two tools that record and read results, each
@@ -2256,7 +2263,14 @@ export const dispatchToolSpecs = [
     description:
       "Add review feedback to an issue or project document quote, or reply to a question asked with dispatch ask. " +
       "Do not use it for an exact replacement; use " +
-      `dispatch suggest instead. A quote anchor is pinned to its block. A reply under an open ask asks for clarification, not an answer: answer it with reply_to_ask, or reword the ask with dispatch edit-ask, rather than opening a second ask. A party reference in the body delivers this comment to that party: dispatch://agent/<session id> for an agent session, dispatch://role/<token> for a role. This tool sends no delivery mode, so Dispatch steers that party. A session ID that cannot be used as a delivery target, such as one with a dot or a colon, is refused with 400 MENTION_INPUT. Write that reference in backticks or in a code block to name nobody. dispatch://person/<login> names a person, and Dispatch delivers nothing to a person. ${BODY_BLOCK_RULE} The lines images appends count toward it. ${WRITE_REFUSAL_RETRY} ${OWNER_REFERENCE}`,
+      "dispatch suggest instead. A quote anchor is pinned to its block. " +
+      "A reply under an open ask asks for clarification, not an answer: answer it with reply_to_ask, or reword the ask with dispatch edit-ask, rather than opening a second ask. " +
+      "A party reference in the body delivers this comment to an agent session (dispatch://agent/<session id>) or a role (dispatch://role/<token>). " +
+      "This tool sends no delivery mode, so Dispatch steers that party. " +
+      "A session ID that cannot be used as a delivery target, such as one with a dot or a colon, is refused with 400 MENTION_INPUT. " +
+      "A person-picker link such as [@Bob](dispatch://person/bob@example.com) puts the thread in that person's Inbox if they can read the project and did not write the comment. " +
+      "A plain reference to a person does not mention them. References in backticks or in a code block reach nobody. " +
+      `${BODY_BLOCK_RULE} The lines images appends count toward it. ${WRITE_REFUSAL_RETRY} ${OWNER_REFERENCE}`,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
       project: z.string().describe("Project key owning the document.").optional(),
@@ -2311,14 +2325,14 @@ export const dispatchToolSpecs = [
       mentions: z
         .array(z.string())
         .describe(
-          "Optional targets the comment mentions beside the ones its body names: role:<name> " +
-            "(lowercase letters, digits and -), which reaches the session holding that role, or " +
-            "session:<id> (letters, digits, _ and -); none named twice here. The agents and roles " +
-            "the body names as references (dispatch://agent/<id>, dispatch://role/<token>) are " +
-            "delivered to as well and count toward the same limit of 10, each party once however " +
-            "often it is named; a person the body names is told nothing and counts for nothing. " +
-            "Dispatch delivers the comment to each target, retries a send that does not go " +
-            `through, and records every attempt on the comment. The result reports each attempt's recorded state, holder and kept copy. ${WRITE_RECIPIENTS_RULE}`
+          "Targets the comment mentions in addition to the ones in its body: role:<name> " +
+            "(lowercase letters, digits and -), session:<id> (letters, digits, _ and -), or " +
+            "person:<login> (a lowercase email with a dotted domain, such as bob@example.com). " +
+            "Do not repeat a target in this list. A person must have signed in before. " +
+            "A person mention puts the thread in their Inbox. It does not count toward the limit of 10 agent deliveries. " +
+            "Role and session targets from this list and the body count toward that limit, each target once. " +
+            "Dispatch retries failed agent deliveries and records every attempt on the comment. " +
+            `The result reports each attempt's recorded state, holder and kept copy. ${WRITE_RECIPIENTS_RULE}`
         )
         .optional(),
       images: imagesArgument(z, "the issue (or the project document's project)"),
@@ -2710,7 +2724,7 @@ export const dispatchToolSpecs = [
       "Read a live document or a named document version, or the text of an uploaded file at its latest or named version. " +
       "Do not use it for issue status, asks, or events; " +
       "use dispatch read instead. Supply ref, issue, or project plus artifact; issue plus an omitted artifact reads the primary document. " +
-      "A live read returns its document token for an optional dispatch doc-edit precondition. With blocks it lists the live document's blocks instead of its markdown, in document order: each block's id, type, token, anchored comments and asks, and opening words, a typed block's serves and needs under it, and under a table each row by the index delete_row takes and each cell by its row and the column delete_column takes; block ids, block tokens and those indexes are what dispatch doc-edit takes. " +
+      "A live read returns its document token for an optional dispatch doc-edit precondition. With blocks it lists the live document's blocks instead of its markdown, in document order: each block's id, type, token, anchored comments and asks, and opening words, then its typed-block attributes, where each non-empty attribute prints on one line; a string list prints as one-line JSON, and any other string holding a quote, a backslash, \"##[\", or a control, format or line-separator character prints as one JSON string. It lists each table row by the index delete_row takes and each cell by its row and the column delete_column takes. Block ids, block tokens and those indexes are what dispatch doc-edit takes. " +
       "A live read's markdown holds no ask block's state or answer, so it uploads back unchanged; beside its document token it prints one `Answered <block id> by <answerer> at <time>: <answer>` line per answered ask block (with the options chosen) and one `Resolved <block id>` line per resolved ask block, each block id JSON-quoted, read from the server's asks. The approval line's content sha256 names the approved version's stored bytes, which differ from a live read's text where they still hold ask attributes; a version read prints those stored bytes and no Answered or Resolved line. " +
       "After the markdown it prints every open thread anchored on the document in full: an open ask with its id and question and each reply's author, time and text, and a comment thread with its root's id, author, time, quote and text and each reply's author, time and text, in order; a resolved thread, and an ask that is answered or resolved, is not printed. " +
       "A picture (an uploaded PNG, JPEG, GIF or WebP of at most 3,750,000 bytes, 5 MB once base64-encoded) comes back as an image you see, with its name, type, size and version, every time you ask, including one a read already showed this session; " +
@@ -2730,7 +2744,7 @@ export const dispatchToolSpecs = [
       blocks: z
         .boolean()
         .describe(
-          "List the live document's blocks, with a typed block's serves and needs and each table's rows and cells, instead of its markdown; refused with a version, or for an uploaded file."
+          'List the live document\'s blocks instead of its markdown, with typed-block attributes and table rows and cells: each non-empty attribute prints on one line; a string list prints as one-line JSON, and any other string holding a quote, a backslash, "##[", or a control, format or line-separator character prints as one JSON string. Refused with a version or for an uploaded file.'
         )
         .optional(),
       ref: z
@@ -3035,11 +3049,12 @@ export const dispatchToolSpecs = [
       "asked again under the same key and, if no answer settles it, prints " +
       '{"write_outcome_unknown":"<code>"} and exits 1. A call that Dispatch\'s check of the ' +
       "run's token (429 " +
-      "BROKER_TOKEN_RATE_LIMITED, 503 BROKER_UNAVAILABLE) turns away before anything " +
+      "BROKER_TOKEN_RATE_LIMITED, 503 BROKER_UNAVAILABLE, 503 PROOF_STORE_UNAVAILABLE) turns " +
+      "away before anything " +
       "is stored is asked again after the answer's Retry-After, or a second. The whole call has " +
       `one bound, ${SPEC_CHECK_RESULT_BOUND_MS / 1000} s from its start, which every write runs ` +
       "under, and no round starts in its " +
-      "last 7 s; a call turned away until then ends with the last answer, its code named, and " +
+      "last 9 s; a call turned away until then ends with the last answer, its code named, and " +
       "exits 1. It reads DISPATCH_URL and DISPATCH_RESULTS_TOKEN, and no broker variable. " +
       ISSUE_REFERENCE,
     arguments: (z) => ({
@@ -3512,7 +3527,7 @@ export const dispatchToolSpecs = [
       "an excerpt, and when) and `Links:` (what it cites), so tracing provenance is one call. " +
       "A block read prints `Block:`, `Type:` for a block of a document, `Document:`, every attribute a typed block carries " +
       "(a `check`'s serves, surface, run, when, negative_control, ci_check, subject, program, ci_repo and branches; " +
-      "a `plan_task`'s serves, needs, steps, parent, owner, merges, size, skills, docs and issue), `Changed in version:` " +
+      'a `plan_task`\'s serves, needs, attests, steps, parent, owner, merges, size, skills, docs, issue, pull_request and workspace; an empty one prints `(empty)`; each non-empty attribute prints on one line; a string list prints as one-line JSON, and any other string holding a quote, a backslash, "##[", or a control, format or line-separator character prints as one JSON string), `Changed in version:` ' +
       "and `Text:`, then those two sections; a pinned one adds " +
       "the block's text at that version and whether it is unchanged, changed or removed since; on the 404 path, an absent block, unpinned, " +
       "reads `No block <id> in <document>.` Unpinned document-block references follow this rule: " +
