@@ -69,8 +69,6 @@ func TestJoinWaitMoveAHeldApprovalAfterTheRejoinedReviewersRequestForChanges(t *
 	if z := later["z"]; z.State != record.TaskWaiting {
 		t.Errorf("Z, which needs C, after A passed again = state %s; want it waiting", z.State)
 	}
-	// C's join ends, its reviewer starts on the new join and reports at head-c: the held approval decides the
-	// round on that report.
 	joinEnds(t, f.pool, f.engine, key, "c")
 	joined := tasksOf(t, f.pool, f.engine, key)
 	row = reviewerRowOf(t, f.pool, key, "c")
@@ -123,8 +121,6 @@ func TestADismissalLeavesTheReviewDecisionWhileReturningInputs(t *testing.T) {
 			cue.State = "dismissed"
 			r.apply("dismiss", cue)
 			if late {
-				// GitHub's newest review of the maintainer is the dismissed review 3, so request 2 no
-				// longer counts, as when review 3 is delivered before its dismissal.
 				r.apply("late-submission", dismissed)
 				if d := reviewerRowOf(t, f.pool, key, "c").Decision; d != nil {
 					t.Fatalf("decision while the inputs are away = %+v; want none", d)
@@ -323,8 +319,6 @@ func TestJoinWaitMoveADismissedHeldApprovalPassesNothing(t *testing.T) {
 	}
 }
 
-// gateWait is M (implementer, then reviewer; merges; needs A, done) with a maintainer's approval of
-// M's head (review 3) applied: the fixture, its apply, M's pull request and the approval.
 func gateWait(t *testing.T) (*attestationFixture, func(string, intake.Fact) intake.Result, record.PullRequest, intake.PullRequestReview) {
 	t.Helper()
 	f := newAttestationFixture(t,
@@ -342,8 +336,6 @@ func gateWait(t *testing.T) (*attestationFixture, func(string, intake.Fact) inta
 	return f, apply, pr, approval
 }
 
-// reportAtTheGate delivers M's reviewer's report at M's head, after which M waits for attestation
-// at its merge's gate until the read of its head answers.
 func reportAtTheGate(t *testing.T, f *attestationFixture, apply func(string, intake.Fact) intake.Result, pr record.PullRequest) {
 	t.Helper()
 	report := completedBy(t, f.issue.Key, claim.RoleReviewer, "rev-m", "m", "")
@@ -352,7 +344,6 @@ func reportAtTheGate(t *testing.T, f *attestationFixture, apply func(string, int
 	apply("m-review", report)
 }
 
-// answerTheGate answers the queued read of M's head, where M still waits for attestation.
 func answerTheGate(t *testing.T, f *attestationFixture, pr record.PullRequest) record.PlanTask {
 	t.Helper()
 	if read, queued := f.queuedRead("m"); queued && tasksOf(t, f.pool, f.engine, f.issue.Key)["m"].StepWait == record.StepWaitAttestation {

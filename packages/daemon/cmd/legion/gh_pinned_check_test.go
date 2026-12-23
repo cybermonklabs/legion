@@ -10,20 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
-// ghCheckReadingLikeThePinnedCheck is a stand-in shared check for the call args, which does with
-// it what the pinned check does, by ghroutetest.PinnedCheckReads, decided here for the call the
-// test runs: for a call that check reads as a read, nothing; for any other, what that check does
-// for one whose text matched a rule other than a credential's on a repository it must look up (a
-// call that begins with an option it refuses instead, and no test gives this one such a call). It
-// reads the target's visibility, through gh, in the argv and under the variable that check's
-// vis_of uses, and records `lookup <slug>` in its own record before the read and what the read
-// did after it: its exit status, when it started and ended, and what it printed (ghCheckReadOf).
-// The target is LEAK_CHECK_STANDIN_TARGET, which stands for the slug the check's own targets
-// would find. Either way it then clears the call, as that check clears such a call to a private
-// repository, and it records each run, as leakguardtest.Recording does, so a test reads that it
-// was handed args. `legion gh` answers its visibility read itself (answerVisibilityRead), by the
-// guard's REST read, so it reaches the stand-in gh as ghGuardLookup, as the guard's own read does:
-// the record is what tells the two apart.
 func ghCheckReadingLikeThePinnedCheck(args []string) string {
 	script := "cat >/dev/null 2>&1\n"
 	if !ghroutetest.PinnedCheckReads(args) {
@@ -40,17 +26,12 @@ fi
 	return leakguardtest.Recording(script + "exit 0\n")
 }
 
-// ghCheckRead is what ghCheckReadingLikeThePinnedCheck recorded of its visibility read: the exit
-// status of its gh, how long that gh ran, and what it printed, standard output and error together
-// on one line.
 type ghCheckRead struct {
 	status  int
 	ran     time.Duration
 	printed string
 }
 
-// ghCheckReadOf is the visibility read the stand-in recorded in checked, its record, and whether
-// it recorded one.
 func ghCheckReadOf(t *testing.T, checked string) (ghCheckRead, bool) {
 	t.Helper()
 	for line := range strings.Lines(checked) {
@@ -70,14 +51,8 @@ func ghCheckReadOf(t *testing.T, checked string) (ghCheckRead, bool) {
 	return ghCheckRead{}, false
 }
 
-// ghBoundStop is the words internal/leakguard says of a child its context's deadline stopped
-// (stoppedError.said), which `legion gh` prints when visibilityAnswerBound stops the read it
-// answers the shared check's own visibility read with. Were the wording to change, such a read
-// would still fail ghCheckRead.failure, by its status and what it printed.
 const ghBoundStop = "was stopped by its bound"
 
-// failure is how the read failed, and "" where it answered public: the stand-in gh's answer,
-// which `legion gh` hands back from the guard's REST read.
 func (r ghCheckRead) failure() string {
 	switch {
 	case strings.Contains(r.printed, ghBoundStop):
@@ -88,9 +63,6 @@ func (r ghCheckRead) failure() string {
 	return ""
 }
 
-// ghGuardLookup is what the stand-in gh records of a REST visibility read of acme/widgets: the
-// guard's own, which asks for the response's headers, and the shared check's, which `legion gh`
-// answers by that same read (answerVisibilityRead).
 const ghGuardLookup = "visibility api --hostname github.com repos/acme/widgets --include --jq .visibility\n"
 
 // A call counts as a read only where the shared check counts it as one, so no read spends a
@@ -115,8 +87,6 @@ const ghGuardLookup = "visibility api --hostname github.com repos/acme/widgets -
 // seconds or ending with its own status and words, and not as a read missing from gh's count.
 func TestLegionGhReadsOnlyWhatTheSharedCheckReadsAsARead(t *testing.T) {
 	t.Parallel()
-	// The guard's own lookup is a whole guard's, which reads the visibility only where the
-	// deployment names its rule file.
 	run := ghGuardRig(t, leakguardtest.WriteRules(t, t.TempDir()))
 	for _, tc := range []struct {
 		args                   []string
@@ -170,8 +140,6 @@ func TestLegionGhReadsOnlyWhatTheSharedCheckReadsAsARead(t *testing.T) {
 				}
 			}
 			if recorded && read.failure() != "" {
-				// gh's count would then miss a read the record already explains: one the bound
-				// stopped before it reached gh, or one that reached gh and failed after.
 				t.Error(read.failure())
 			} else if reads := strings.Count(got.gh, ghGuardLookup); reads != wantReads {
 				t.Errorf("gh was asked the visibility %d times, want %d (the check's read %v, the guard's %v): %q", reads, wantReads, tc.checkLooks, tc.guardLooks, got.gh)

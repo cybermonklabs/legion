@@ -32,7 +32,6 @@ CODE_RULES = [
     "itemwriters",
     "keyedwrite",
     "livecommits",
-    "newestreview",
     "ownerlocks",
     "projectionwrites",
     "querykeys",

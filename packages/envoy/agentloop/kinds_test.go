@@ -52,8 +52,6 @@ func TestOpenAIChatSendsTheEndpointsQueryAndTheBearerToken(t *testing.T) {
 	if auth := got[0].header.Get("Authorization"); auth != "Bearer the-chat-token" {
 		t.Errorf("Authorization %q, want the request's token as a bearer token", auth)
 	}
-	// The stream's usage chunk, priced at the fixture's model: 120 prompt tokens of which 20
-	// were served from the cache, 30 reply tokens of which 5 were reasoning.
 	want := Usage{
 		Input: 100, Output: 30, CacheRead: 20, Reasoning: 5,
 		CostUSD: (100*anthropicPrice.Input + 30*anthropicPrice.Output + 20*anthropicPrice.CacheRead) / 1e6,
@@ -383,7 +381,6 @@ func TestOpenAIChatSendsTheFinalSchemaAsAJSONSchemaResponseFormat(t *testing.T) 
 			responseFormatOf(t, got[0]))
 	}
 
-	// A run that asks for no object leaves the reply free text.
 	plain := newStandIn(t, chatStream("stop", chatUsage{Prompt: 2, Completion: 3}, "The note says plum."))
 	g := newFixture(t, plain, OpenAIChat, 1)
 	if result, err := Run(context.Background(), g.req); err != nil || result.Fault != "" {
@@ -398,8 +395,6 @@ func TestOpenAIChatSendsTheFinalSchemaAsAJSONSchemaResponseFormat(t *testing.T) 
 	}
 }
 
-// responseFormatOf is a recorded request's response_format as it was sent, for a failure to
-// quote.
 func responseFormatOf(t *testing.T, r recorded) []byte {
 	t.Helper()
 	format, err := json.Marshal(r.decoded(t)["response_format"])
@@ -474,8 +469,6 @@ func TestAzureAnthropicMarksTheCacheLikeAnthropic(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("%d model calls, want 2", len(got))
 	}
-	// The wire's messages: the history's request and model turn (0, 1), the new question (2),
-	// then the first call's turn and the tool result answering it.
 	wantMarks := [][]int{{1, 2}, {1, 4}}
 	for i, r := range got {
 		if n := countKey(r.decoded(t), "cache_control"); n != 2 {
@@ -487,13 +480,10 @@ func TestAzureAnthropicMarksTheCacheLikeAnthropic(t *testing.T) {
 	}
 }
 
-// proseSchema is the form of a reply that is one prose field, and proseDeltas the pieces one such
-// reply arrives in.
 const proseSchema = `{"type":"object","properties":{"prose":{"type":"string"}},"required":["prose"],"additionalProperties":false}`
 
 var proseDeltas = []string{`{"prose":"The note `, `says plum`, ` and pear."}`}
 
-// sameJSON is whether two JSON documents hold the same value, whatever they are written as.
 func sameJSON(t *testing.T, a, b []byte) bool {
 	t.Helper()
 	var x, y any
@@ -595,8 +585,6 @@ func TestOnTextOnPartialAndOnStepSeeTheRunAsItHappens(t *testing.T) {
 func TestACallbacksErrorEndsTheRunAndIsReturnedWithTheResultSoFar(t *testing.T) {
 	t.Parallel()
 	stopped := errors.New("the caller stopped the run")
-	// Three replies for a three-call run: a tool call, then the prose and a second tool call,
-	// then the answer.
 	replies := func() []reply {
 		return []reply{
 			anthropicStream("tool_use", anthropicUsage{Input: 10, Output: 5}, anthropicToolUse("toolu_1", toolName, map[string]any{"path": "note.txt"})),
@@ -604,8 +592,6 @@ func TestACallbacksErrorEndsTheRunAndIsReturnedWithTheResultSoFar(t *testing.T) 
 			anthropicStream("end_turn", anthropicUsage{Input: 30, Output: 7}, anthropicText(`{"prose":"The note says plum."}`)),
 		}
 	}
-	// With no callback to stop it the run makes all three calls, which is the run each case
-	// below cuts short.
 	whole := newStandIn(t, replies()...)
 	f := newFixture(t, whole, AnthropicMessages, 3)
 	f.req.Final = json.RawMessage(proseSchema)
@@ -616,15 +602,7 @@ func TestACallbacksErrorEndsTheRunAndIsReturnedWithTheResultSoFar(t *testing.T) 
 		t.Fatalf("the run no callback stops made %d model calls, want 3", n)
 	}
 	for _, c := range []struct {
-		name string
-		// set puts the failing callback on the request, and bound is the most model calls
-		// the run may make. OnText and OnPartial are first called on the prose of the
-		// second call, OnStep when the first call finishes, but only OnStep's error is
-		// raised in the goroutine that makes the calls: there the run is cancelled before
-		// the next one, so exact marks that case, which makes its one call and no more.
-		// The run's consumer calls OnText and OnPartial while that goroutine streams
-		// ahead of it into a buffered channel, so by the time the error lands the run may
-		// have made every call the request allows, and their bound is Bounds.Calls.
+		name  string
 		set   func(*Request)
 		bound int
 		exact bool
@@ -643,10 +621,6 @@ func TestACallbacksErrorEndsTheRunAndIsReturnedWithTheResultSoFar(t *testing.T) 
 			if !errors.Is(err, stopped) {
 				t.Fatalf("Run returned %v, want the callback's own error", err)
 			}
-			// The steps the result carries are the calls that finished: at least the
-			// one the callback was given something from, never more than the requests
-			// the stand-in served, since a call cancelled in flight leaves a request
-			// with no step, and never more requests than the run is allowed calls.
 			n := len(s.requests())
 			if c.exact {
 				if len(result.Steps) != 1 || n != 1 {
@@ -694,7 +668,6 @@ func TestOnPartialIsToldTheCallEachSnapshotIsOf(t *testing.T) {
 		asked = true
 		return errors.New(askAgainSentence)
 	}
-	// OnPartial is given the snapshots one at a time, and Run returns once every one was given.
 	var calls []int
 	var partials []json.RawMessage
 	f.req.OnPartial = func(call int, snapshot json.RawMessage) error {
@@ -748,8 +721,6 @@ func TestToolCallsAreNumberedInTheModelsOrderFromFirstToolIndex(t *testing.T) {
 	}
 }
 
-// takeTurn makes one call through o on a goroutine of its own: it takes its turn under ctx, sends
-// its id on ran, holds the turn until release is closed and gives it back.
 func takeTurn(ctx context.Context, o *callOrder, id string, ran chan<- string, release <-chan struct{}) {
 	go func() {
 		o.take(ctx, id)
@@ -759,8 +730,6 @@ func takeTurn(ctx context.Context, o *callOrder, id string, ran chan<- string, r
 	}()
 }
 
-// requireWaiting waits until the calls that wait for their turn in o are want, in the order they
-// came, and fails t if a call takes a turn and says so on ran first: none of them may run yet.
 func requireWaiting(t *testing.T, o *callOrder, ran chan string, want ...string) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the calls %v to wait for their turns", want), func() ([]string, bool) {
@@ -850,7 +819,6 @@ func TestCallOrderRunsACallWhoseContextEndedOnceNoCallRuns(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	// c2 never comes, so c3 waits for it.
 	takeTurn(ctx, &o, "c3", ran, release)
 	requireWaiting(t, &o, ran, "c3")
 	cancel()
@@ -939,8 +907,6 @@ func TestAToolErrorAndAnUnknownToolGoBackToTheModel(t *testing.T) {
 	}
 }
 
-// toolResultText is the text of one Messages API tool_result block, whichever shape its content
-// takes.
 func toolResultText(block map[string]any) string {
 	switch content := block["content"].(type) {
 	case string:

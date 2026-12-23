@@ -1,3 +1,4 @@
+load("@owner_order//:order.bzl", "OWNER_ORDER")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
@@ -395,6 +396,16 @@ go_tagged_inner(
         "//packages/daemon:__pkg__",
         "//scripts:__pkg__",
     ],
+)
+
+# keep
+go_tagged_inner(
+    name = "owner_client_binary",
+    of = "daemon_test",
+    data = [],
+    tag = "e2e",
+    visibility = ["//scripts:__pkg__"],
+    x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": OWNER_ORDER},
 )
 
 # The cross-cluster move is serial. Run it separately from the sharded remainder

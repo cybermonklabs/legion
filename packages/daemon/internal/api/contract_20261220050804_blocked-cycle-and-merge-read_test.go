@@ -10,17 +10,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// cycleRow is a row of `admission.blocked` naming a blocked_by cycle: LEGION-311 is blocked_by
-// LEGION-310, which stands above it on its own Dispatch parent chain and waits for it.
 func cycleRow() BlockedIssue {
 	return BlockedIssue{Issue: "LEGION-311", BlockedBy: []string{"LEGION-310"}, Cycle: "LEGION-310"}
 }
 
-// cycleAndMergeReadState is a state that carries both of the entry's surfaces: a blocked row that
-// names a cycle beside one a plain Dispatch link holds, and a held row of root_merge_read, held by
-// its root, beside one of a word every reader of `admission.held` knows. LEGION-312 stands for an
-// owed member read after its root's linger deadline;
-// LEGION-314 is a member truly held at its root's shut design gate.
 func cycleAndMergeReadState() State {
 	return State{
 		Issues: map[string]Issue{
@@ -55,8 +48,6 @@ func init() {
 	})
 }
 
-// servedCyclesAndHeld is what a served state body says of the entry's two surfaces: the `cycle`
-// of each blocked row, by issue, absent where the row carries no key, and each held row, by issue.
 func servedCyclesAndHeld(t *testing.T, body []byte) (map[string]*string, map[string]HeldIssue) {
 	t.Helper()
 	var served struct {

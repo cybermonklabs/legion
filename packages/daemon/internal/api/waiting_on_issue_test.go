@@ -9,16 +9,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// waitingOnIssueKind is the word record.LineWaitingOnIssue writes on the wire, named once for the
-// tests of this package that stand a member of that kind (waitingOnIssueMember, and the cases of
-// shaped_answers_test.go's value strips).
 var waitingOnIssueKind = record.LineWaitingOnIssue.String()
 
-// waitingOnIssueMember is an issue standing in the waiting line as a started issue that gave its
-// admission slot back to wait on another issue: the returned part, `waiting_on_issue`, holding no
-// slot, placed by the moment its row was taken. Every field of its member beside `kind` is a
-// field whyAndLineFieldsContract added, so a strip of waitingOnIssueContract that took more than
-// the one word shows here.
 func waitingOnIssueMember() Issue {
 	holds := false
 	since := time.Date(2026, 11, 10, 15, 11, 32, 0, time.UTC)

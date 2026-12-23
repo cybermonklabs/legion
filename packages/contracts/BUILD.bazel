@@ -1,7 +1,6 @@
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_output", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED", "all_files")  # keep
 
-# Go output and fixture files for the generator freshness check.
 _GO_READS = [
     "//packages/daemon/internal/dispatch:reads_contracts",
     "//packages/daemon/internal/intake:reads_contracts",
@@ -16,7 +15,6 @@ _GO_READS = [
     "//packages/envoy/listenerwire/native:reads_contracts",
 ]
 
-# These outputs are regenerated from declared sources, not read from the checkout.
 _GENERATED = [
     "dist/**",
     "schemas/dispatch-openapi.json",
@@ -25,7 +23,6 @@ _GENERATED = [
     "src/dispatch-api-v2.generated.ts",
 ]
 
-# Job test-arm64: run the package's Bun tests with the generated OpenAPI documents and types.
 bun_test(
     name = "bun_test",
     size = "small",
@@ -44,9 +41,6 @@ bun_test(
     overlay = API_GENERATED,
 )
 
-# What the typecheck reads: every file but the generated ones, which gen-api.ts writes again, and
-# @legion/test-fixtures, which src/'s tests import. The control test of issue-create-clients.sh's
-# signin-scopes reads them too (//scripts:control_issue_create_clients_signin_scopes).
 filegroup(
     name = "typecheck_files",
     srcs = glob(
@@ -56,7 +50,6 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
-# Job test-arm64: the typecheck (`bun run typecheck`: gen-api.ts, then tsc over src/).
 bun_script_test(
     name = "typecheck",
     size = "small",
@@ -70,15 +63,12 @@ bun_script_test(
     ],
 )
 
-# Job test-arm64: exercise the developer's `bun run build` command.
 bun_script_test(
     name = "build",
     size = "small",
     data = [":srcs"],
 )
 
-# Node consumes the default exports from this directory. Naming the output dist
-# puts it at the exact path the Bun runner's workspace symlinks resolve.
 bun_build(
     name = "dist",
     srcs = [":srcs"],
@@ -87,8 +77,6 @@ bun_build(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# Job test-x86_64: the Go contracts' check (`bun run check:go`): gen-go.ts renders every Go output,
-# pipes each through the host's gofmt (on PATH) and compares it with the committed file.
 bun_script_test(
     name = "check_go",
     size = "small",
@@ -105,9 +93,6 @@ bun_script_test(
     tags = ["x86_64"],
 )
 
-# The entries and the scripts every typecheck that runs gen-api.ts reads: it assembles the
-# Dispatch API's documents (schemas/dispatch-openapi*.json) from the committed entries and renders
-# their types (src/dispatch-api*.generated.ts), all of which git ignores, in the copy.
 filegroup(
     name = "api_documents",
     srcs = glob([
@@ -120,12 +105,6 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The Dispatch API's documents (schemas/dispatch-openapi*.json) and their rendered types
-# (src/dispatch-api*.generated.ts), which git ignores, built once from the committed entries by
-# gen-api.ts under the output directory at their paths from the root. A target that reads them
-# takes this directory as its overlay (bazel/bun/defs.bzl's API_GENERATED), copied onto its copy,
-# in place of running gen-api.ts there. Bun reads the package's tsconfig.json when it loads the
-# generator (its paths would change what an import resolves to); the manifest is the install's.
 bun_output(
     name = "api_generated",
     srcs = [
@@ -139,10 +118,6 @@ bun_output(
     visibility = ["//visibility:public"],
 )
 
-# The Dispatch API's document (schemas/dispatch-openapi.json) alone, out of :api_generated, at its
-# path from the root. A target whose overlay is another directory takes it as data: the full browser
-# shards of //packages/dispatch, whose overlay is their group's import closure, and whose
-# e2e/visual-guard.ts reads it by path.
 genrule(
     name = "dispatch_openapi_document",
     srcs = [":api_generated"],
@@ -151,17 +126,12 @@ genrule(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# The daemon API's fixtures: the responses the plugins' tests read, and released-contracts.json
-# and contracts/*.json, which src/daemon-contract.ts and scripts/daemon-contract.sh read for this
-# tree's daemon API contract.
 filegroup(
     name = "daemon_api_fixtures",
     srcs = glob(["fixtures/daemon-api/**"]),
     visibility = ["//visibility:public"],
 )
 
-# The fixtures of this package the Bun targets of other packages read, one filegroup for each
-# package whose targets read them, named in those targets' data.
 filegroup(
     name = "reads_claude_envoy",
     srcs = [
@@ -175,10 +145,7 @@ filegroup(
 filegroup(
     name = "reads_dispatch_harness",
     srcs = glob(["fixtures/live/**"]) + [
-        # e2e/priorities.e2e.ts reads it when the harness lane's Playwright listing loads it.
         "fixtures/priority-ids.json",
-        # The entries gen-api.ts assembles schemas/dispatch-openapi.json from, which
-        # e2e/stub/recordings-contract.test.ts and e2e/visual-guard.ts read.
         ":api_documents",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
@@ -227,8 +194,6 @@ filegroup(
         "fixtures/relay-too-large-notice.json",
         "fixtures/session-grant.json",
         "testdata/approval-readers.json",
-        # The entries gen-api.ts assembles both schemas/dispatch-openapi*.json documents from,
-        # which test/route-answers.ts reads.
         ":api_documents",
     ],
     visibility = ["//packages/envoy-client:__pkg__"],
@@ -243,8 +208,6 @@ filegroup(
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envelope-without-role.json",
         "fixtures/session-grant.json",
-        # The entries gen-api.ts assembles schemas/dispatch-openapi.json from, which
-        # @legion/envoy-client/test/route-answers reads.
         ":api_documents",
     ],
     visibility = ["//packages/pi-envoy:__pkg__"],
@@ -260,8 +223,6 @@ filegroup(
     visibility = ["//packages/pi-legion:__pkg__"],
 )
 
-# The sources a package that imports @legion/contracts reads: its modules, its manifest, whose
-# exports map names them, and its bunfig.toml and tsconfig.json.
 filegroup(
     name = "srcs",
     srcs = glob(
@@ -275,8 +236,6 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package, and a Bun test that runs in
-# this directory holds this one (bazel/bun/defs.bzl).
 exports_files(
     [
         "ARCHITECTURE.md",
@@ -285,8 +244,6 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# The package's changelog configuration and the fragments it has not released, for the check that
-# renders each fragment (//.github/scripts:release_push_fold_check).
 filegroup(
     name = "changelog",
     srcs = [".changie.yaml"] + glob(
@@ -296,7 +253,6 @@ filegroup(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",
     srcs = glob(
@@ -306,7 +262,6 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# This package's files an image build's context keeps (bazel/go/defs.bzl, context_files).
 filegroup(
     name = "context_files",
     srcs = glob(
@@ -316,11 +271,8 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# This package's go_files and its aggregates (bazel/go/defs.bzl, all_files).
 all_files()
 
-# The inventory the consumer packages' own scans read through envoy-client:test_support, and the
-# envoy api tests read beside their scan of //packages/envoy.
 # keep
 exports_files(
     ["testdata/approval-readers.json"],
@@ -330,7 +282,6 @@ exports_files(
     ],
 )
 
-# The default artifact and review answers replayed by the daemon and compared with real routes.
 # keep
 exports_files(
     [
@@ -343,14 +294,12 @@ exports_files(
     ],
 )
 
-# The daemon's request/decode golden is not an output of the route capture.
 # keep
 exports_files(
     ["fixtures/approval-readers/daemon-approval-reads.json"],
     visibility = ["//packages/daemon/internal/dispatch:__pkg__"],
 )
 
-# The captured events replayed by the daemon and edge frame reader and compared with real routes.
 # keep
 exports_files(
     ["fixtures/approval-readers/events.json"],
@@ -361,9 +310,6 @@ exports_files(
     ],
 )
 
-# A run's step.recorded and plan.recorded events as the bus carries them on the record family,
-# which outbox_test captures under -update and holds the committed copies to otherwise, and which
-# telemetry_test holds the event store's dispatch-record case to.
 # keep
 exports_files(
     [
@@ -376,7 +322,6 @@ exports_files(
     ],
 )
 
-# The other route captures, compared byte-for-byte by api_test without -update.
 # keep
 exports_files(
     [
@@ -389,7 +334,6 @@ exports_files(
     visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -402,7 +346,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -413,7 +356,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -425,7 +367,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -442,7 +383,6 @@ exports_files(
     visibility = ["//packages/envoy/going/eval:__pkg__"],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -453,7 +393,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -465,9 +404,6 @@ exports_files(
     ],
 )
 
-# The check.state_changed contract: its payload's schema and lists of CI cases, and the golden
-# payload both builds write and read. Each check-state test holds it in its data, so a change to the
-# contract selects every one of them.
 # keep
 filegroup(
     name = "check_state_contract",
@@ -484,15 +420,12 @@ filegroup(
     ],
 )
 
-# The cut of a stored body the Dispatch server's model package writes (event_body_test.go) and
-# src/agent-stream.test.ts reads.
 # keep
 exports_files(
     ["fixtures/dispatch-event-body.json"],
     visibility = ["//packages/envoy/internal/dispatch/model:__pkg__"],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -505,7 +438,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -532,7 +464,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -543,7 +474,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -554,7 +484,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -565,7 +494,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -576,7 +504,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -588,7 +515,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -602,7 +528,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -614,9 +539,6 @@ exports_files(
     ],
 )
 
-# The dedupe-key fixture's outbox_keys rows are read by both the listener's and the daemon's test
-# of the Legion daemon outbox key, and by the event store's test that its worker-events case
-# publishes under a key of the daemon's form.
 # keep
 exports_files(
     [
@@ -629,16 +551,12 @@ exports_files(
     ],
 )
 
-# The daemon's worker-events golden, which the event store's worker-events case is held to.
 # keep
 exports_files(
     ["fixtures/daemon-api/worker-events.json"],
     visibility = ["//packages/envoy/internal/dispatch/telemetry:__pkg__"],
 )
 
-# Files the tests of other packages read, each named in the data of that test: the stop
-# shapes agentstreamtest.StopCases reads, and the Stop no-answer causes the api package's
-# stopNoAnswerCause reads.
 # keep
 exports_files(
     [
@@ -651,7 +569,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -665,7 +582,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -679,7 +595,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -690,7 +605,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -702,7 +616,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -713,7 +626,6 @@ exports_files(
     ],
 )
 
-# The test-only minute grammar corpus, read directly by Go and editor behavior tests.
 # keep
 exports_files(
     ["fixtures/minutes-attribute-values.json"],
@@ -723,7 +635,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -740,7 +651,6 @@ exports_files(
     visibility = ["//packages/daemon/internal/answerloop:__pkg__"],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_all",
@@ -753,7 +663,6 @@ filegroup(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_fixtures_checks_settlement_any",
@@ -764,7 +673,6 @@ filegroup(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_fixtures_classification_all",
@@ -774,7 +682,6 @@ filegroup(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_fixtures_daemon_api_all",
@@ -784,7 +691,6 @@ filegroup(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_fixtures_daemon_api_any",
@@ -796,7 +702,6 @@ filegroup(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_fixtures_decision_blocks_any",
@@ -806,8 +711,6 @@ filegroup(
     ],
 )
 
-# The answers-read fixtures are shared by the API recorder and the deployed-client
-# compatibility tests in the web app.
 # keep
 filegroup(
     name = "files_fixtures_dispatch_api_all",
@@ -818,7 +721,6 @@ filegroup(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_fixtures_dispatch_results_any",
@@ -830,7 +732,6 @@ filegroup(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_fixtures_dispatch_version_blocks_any",
@@ -842,7 +743,6 @@ filegroup(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_fixtures_github_envelopes_all",
@@ -852,7 +752,6 @@ filegroup(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_fixtures_github_envelopes_any",
@@ -863,7 +762,6 @@ filegroup(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_fixtures_hash_gate_all",
@@ -878,7 +776,6 @@ filegroup(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_fixtures_historical_tree_any",
@@ -888,7 +785,6 @@ filegroup(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_fixtures_live_any",
@@ -898,9 +794,6 @@ filegroup(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test, among them the
-# OpenAPI check's (//packages/envoy/cmd/dispatch:openapi_check), which reads the committed entries
-# of both documents.
 # keep
 filegroup(
     name = "files_schemas_dispatch_openapiany_all",
@@ -911,7 +804,6 @@ filegroup(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_src_dispatch_apiany_ts",
@@ -925,7 +817,6 @@ filegroup(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_testdata_entry_fixture_examples_any",
@@ -935,14 +826,12 @@ filegroup(
     ],
 )
 
-# Files the check-states tests read at run time, each named in that test target's data.
 # keep
 exports_files(
     ["fixtures/checks-settlement/listener-rules.json"],
     visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
 )
 
-# The captured pull-request envelopes the delivery tests pass through the intake.
 # keep
 exports_files(
     [
@@ -953,7 +842,6 @@ exports_files(
     visibility = ["//packages/envoy/internal/dispatch/delivery:__pkg__"],
 )
 
-# The server's command-reply classifier is held to the same outcomes as the agent hosts.
 # keep
 exports_files(
     ["fixtures/command-reply-outcomes.json"],
