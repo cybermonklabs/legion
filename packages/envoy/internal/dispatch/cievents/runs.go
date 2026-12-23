@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // checkRunEffect is the check_run handler's claim of a message in applied_deliveries.
@@ -70,11 +71,18 @@ func lockCheckRuns(ctx context.Context, tx pgx.Tx, msgs []Message) error {
 		return nil
 	}
 	slices.Sort(ids)
-	if _, err := tx.Exec(ctx, `select check_run_id from ci_check_runs where check_run_id = any($1)
-		order by check_run_id for update`, slices.Compact(ids)); err != nil {
+	if err := lockCheckRunRows(ctx, tx, slices.Compact(ids)); err != nil {
 		return fmt.Errorf("cievents: lock %d check runs: %w", len(ids), err)
 	}
 	return nil
+}
+
+// lockCheckRunRows takes lockCheckRuns' row locks of ids, sorted and distinct. A batch ahead that
+// shares a run holds its row to its commit, so the wait lifts the session's default
+// statement_timeout while keeping any bound the transaction set of its own (store.ExecLockWait).
+func lockCheckRunRows(ctx context.Context, tx pgx.Tx, ids []int64) error {
+	return store.ExecLockWait(ctx, tx, `select check_run_id from ci_check_runs where check_run_id = any($1)
+		order by check_run_id for update`, ids)
 }
 
 // applyCheckRun applies msg to the run it names in tx. A message it cannot read is ErrPoison.

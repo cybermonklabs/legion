@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -232,6 +233,12 @@ func (startup *startupState) configureRuntime() {
 	})
 	// The same registry serves /metrics on the starting and full handlers.
 	built.Metrics = met
+	// The process's one ledger of each caller's database time: every access line the router and
+	// the API write charges its db_ms to the request's caller, counted by caller kind on met, and
+	// its share loop (accesslog.Shares.Run, which prepareServer starts) logs each caller above a
+	// tenth of each minute.
+	shares := accesslog.NewShares(met, clock.Real())
+	built.Shares = shares
 	// The series of the calls gitHubCalls counts, whose recorder is set here, once, before the
 	// first GitHub client is built and the first loop that calls GitHub starts: a call the
 	// counter sees before its recorder is set is in no series.
@@ -248,6 +255,7 @@ func (startup *startupState) configureRuntime() {
 	// prepareServer starts it.
 	startup.serving = make(chan struct{})
 	startup.built = built
+	startup.shares = shares
 }
 
 // newDocumentService is the document service main serves the document websocket and the API's

@@ -467,6 +467,7 @@ go_test(
         "//packages/envoy/internal/lint/cirecordwriters",
         "//packages/envoy/internal/lint/itemwriters",
         "//packages/envoy/internal/lint/keyedwrite",
+        "//packages/envoy/internal/lint/lockwaits",
         "//packages/envoy/internal/lint/projectionwrites",
         "//packages/envoy/internal/lint/searchlabel",
         "//packages/envoy/internal/lint/threadwrites",
@@ -498,6 +499,7 @@ go_test(
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//multitracer",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -789,6 +791,7 @@ go_test_part(
         anchored([
             "TestNoMigrationOrScriptMovesASearchItemToAnotherProject",
             "TestNoMigrationOrScriptWritesTheCIRecord",
+            "TestTheLockFunctionsAreTheLockWaitsAnalyzersList",
             "TestTheWritingSQLFunctionsAreTheKeyedWriteAnalyzersList",
         ]),
     ],

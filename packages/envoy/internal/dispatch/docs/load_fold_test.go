@@ -134,10 +134,13 @@ func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) 
 //
 // While the slot is held, each later load waits at foldRead's select for it and has not answered,
 // and nothing it read under could end that wait before the slot comes back: no deadline on its
-// context, and no lock_timeout or statement_timeout on its session (waitBounds). A wait with nothing
-// to end it early cannot give up early, so that rules out a load that stops waiting and folds
-// without the slot, where a span of the clock would only have watched for an early answer. A timer
-// inside foldRead's own select, which no statement carries, is the give-up only a span would catch.
+// context, no lock_timeout on its session, and no statement_timeout but the role's default
+// (store.RoleStatementTimeout), which ends a statement that runs past it and not a session idle in
+// its transaction between two statements, as each waiter's is (waitBounds, idleInTransaction). A
+// wait with nothing to end it early cannot give up early, so that rules out a load that stops
+// waiting and folds without the slot, where a span of the clock would only have watched for an
+// early answer. A timer inside foldRead's own select, which no statement carries, is the give-up
+// only a span would catch.
 func TestABufferedFoldWaitsForASlotWithinItsContext(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -149,7 +152,7 @@ func TestABufferedFoldWaitsForASlotWithinItsContext(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the rooms pool: %v", err)
 	}
-	requireNoSessionTimeouts(t, rooms, "a session of the rooms pool")
+	requireSessionTimeouts(t, rooms, "a session of the rooms pool", store.RoleStatementTimeout)
 	writer := newProofHistory(t, 101)
 	rows := [][]byte{writer.write("First.\n"), writer.write("First.\n\nSecond.\n")}
 	holding, waiting := createDocument(t, database, "holding"), createDocument(t, database, "waiting")
@@ -282,7 +285,12 @@ func waitingForAFoldSlot(id uint64) (string, bool) {
 // pipelines included, with the deadline of the context it was sent under: a test reads from it
 // whether a call it waits on could stop waiting before the test's own bound for anything but what
 // it waits for. A statement that sets a lock_timeout or a statement_timeout bounds what the session
-// waits on from then on, and a deadline on the call's context ends whatever waits within it.
+// waits on from then on, and a deadline on the call's context ends whatever waits within it. A
+// bound set for its transaction alone (set_config(…, true), set local) ends with that transaction,
+// so once its connection answers outside a transaction after it, as it does when a pipeline's
+// implicit transaction ends, it bounds nothing the session waits on later. The lift of the role's
+// default statement_timeout (store.LiftDefaultStatementTimeout) sets no bound: it takes that
+// default off the rest of its transaction.
 type waitBounds struct {
 	mu         sync.Mutex
 	statements []boundedStatement
@@ -292,9 +300,13 @@ type boundedStatement struct {
 	sql      string
 	deadline time.Time
 	left     time.Duration
+	conn     *pgx.Conn
+	// settled is whether conn answered outside a transaction after the statement ran, which ends a
+	// bound the statement set for its transaction alone.
+	settled bool
 }
 
-func (w *waitBounds) record(ctx context.Context, statements ...string) {
+func (w *waitBounds) record(ctx context.Context, conn *pgx.Conn, statements ...string) {
 	deadline, bounded := ctx.Deadline()
 	var left time.Duration
 	if bounded {
@@ -303,29 +315,47 @@ func (w *waitBounds) record(ctx context.Context, statements ...string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for _, sql := range statements {
-		w.statements = append(w.statements, boundedStatement{sql: sql, deadline: deadline, left: left})
+		w.statements = append(w.statements, boundedStatement{sql: sql, deadline: deadline, left: left, conn: conn})
 	}
 }
 
-func (w *waitBounds) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	w.record(ctx, data.SQL)
+// settle marks each statement conn sent as settled where conn now answers outside a transaction.
+func (w *waitBounds) settle(conn *pgx.Conn) {
+	if conn.PgConn().TxStatus() != 'I' {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for i := range w.statements {
+		if w.statements[i].conn == conn {
+			w.statements[i].settled = true
+		}
+	}
+}
+
+func (w *waitBounds) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	w.record(ctx, conn, data.SQL)
 	return ctx
 }
 
-func (*waitBounds) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (w *waitBounds) TraceQueryEnd(_ context.Context, conn *pgx.Conn, _ pgx.TraceQueryEndData) {
+	w.settle(conn)
+}
 
-func (w *waitBounds) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+func (w *waitBounds) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	statements := make([]string, 0, len(data.Batch.QueuedQueries))
 	for _, queued := range data.Batch.QueuedQueries {
 		statements = append(statements, queued.SQL)
 	}
-	w.record(ctx, statements...)
+	w.record(ctx, conn, statements...)
 	return ctx
 }
 
 func (*waitBounds) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
 
-func (*waitBounds) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+func (w *waitBounds) TraceBatchEnd(_ context.Context, conn *pgx.Conn, _ pgx.TraceBatchEndData) {
+	w.settle(conn)
+}
 
 // mark is where the statements recorded from now on start, for a later earlyEnd since it.
 func (w *waitBounds) mark() int {
@@ -335,14 +365,21 @@ func (w *waitBounds) mark() int {
 }
 
 // earlyEnd describes the first statement recorded since mark that sets a lock_timeout or a
-// statement_timeout, or that was sent under a deadline earlier than notBefore (under any deadline
-// where notBefore is zero), as what the caller did, and answers "" when none was.
+// statement_timeout still in force - for the session, or for a transaction its connection has not
+// ended since (settled) - other than the lift of the role's default
+// (store.LiftDefaultStatementTimeout), or that was sent under a deadline earlier than notBefore
+// (under any deadline where notBefore is zero), as what the caller did, and answers "" when none
+// was.
 func (w *waitBounds) earlyEnd(since int, notBefore time.Time) string {
+	lift := strings.Join(strings.Fields(store.LiftDefaultStatementTimeout), " ")
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for _, statement := range w.statements[since:] {
 		sql := strings.Join(strings.Fields(statement.sql), " ")
-		if lower := strings.ToLower(sql); strings.Contains(lower, "lock_timeout") || strings.Contains(lower, "statement_timeout") {
+		lower := strings.ToLower(sql)
+		bounds := strings.Contains(lower, "lock_timeout") || strings.Contains(lower, "statement_timeout")
+		ended := statement.settled && (strings.HasPrefix(lower, "set local ") || (strings.Contains(lower, "set_config(") && strings.HasSuffix(lower, ", true)")))
+		if bounds && sql != lift && !ended {
 			return fmt.Sprintf("set a session timeout (%q)", sql)
 		}
 		if !statement.deadline.IsZero() && (notBefore.IsZero() || statement.deadline.Before(notBefore)) {
@@ -352,19 +389,21 @@ func (w *waitBounds) earlyEnd(since int, notBefore time.Time) string {
 	return ""
 }
 
-// requireNoSessionTimeouts fails the test unless a session of pool runs with lock_timeout and
-// statement_timeout off: what the server's, the database's and the role's settings and the pool's
-// startup parameters give each of its sessions before a statement of its own sets one (waitBounds).
-func requireNoSessionTimeouts(t *testing.T, pool interface {
+// requireSessionTimeouts fails the test unless a session of pool runs with lock_timeout off and
+// statement_timeout at statement: what the server's, the database's and the role's settings and
+// the pool's startup parameters give each of its sessions before a statement of its own sets one
+// (waitBounds).
+func requireSessionTimeouts(t *testing.T, pool interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
-}, what string) {
+}, what string, statement time.Duration) {
 	t.Helper()
-	var lock, statement string
-	if err := pool.QueryRow(context.Background(), `select current_setting('lock_timeout'), current_setting('statement_timeout')`).Scan(&lock, &statement); err != nil {
+	var lock string
+	var milliseconds int64
+	if err := pool.QueryRow(context.Background(), `select current_setting('lock_timeout'), (select setting::bigint from pg_settings where name = 'statement_timeout')`).Scan(&lock, &milliseconds); err != nil {
 		t.Fatalf("read the lock_timeout and statement_timeout of %s: %v", what, err)
 	}
-	if lock != "0" || statement != "0" {
-		t.Fatalf("%s starts with lock_timeout %s and statement_timeout %s, want both off", what, lock, statement)
+	if started := time.Duration(milliseconds) * time.Millisecond; lock != "0" || started != statement {
+		t.Fatalf("%s starts with lock_timeout %s and statement_timeout %s, want lock_timeout off and statement_timeout %s", what, lock, started, statement)
 	}
 }
 

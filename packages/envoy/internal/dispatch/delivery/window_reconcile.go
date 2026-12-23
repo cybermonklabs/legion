@@ -2137,6 +2137,14 @@ const parkableLinkReads = `
 		and not exists (select from pull_request_heads h
 			where lower(h.repo) = l.repo and h.number = l.number and ` + linkReadHeadState + `)`
 
+// lockParkableLinkReadsOf takes, for the rest of tx, the link read's lock of each pull request of
+// repo that numbers names, in lock-key order (refs.PullRequestHeadsLock). A head write of any of
+// them (UpsertPullRequestHead) holds its lock to its commit. The wait lifts the session's default
+// statement_timeout while keeping any bound the transaction set of its own (store.ExecLockWait).
+func lockParkableLinkReadsOf(ctx context.Context, tx pgx.Tx, repo string, numbers []int64) error {
+	return store.ExecLockWait(ctx, tx, refs.PullRequestHeadsLock, repo, numbers)
+}
+
 // The park takes the same transaction advisory lock as the head writer, in lock-key order
 // for all candidates before locking any owed row. A fresh snapshot then sees any head writes
 // that committed first. If the park commits first, the head writer can see the parked entry.
@@ -2157,7 +2165,7 @@ func (r *WindowReconcile) parkLinkReads(ctx context.Context, repo windowRepo) er
 		return err
 	}
 	if len(numbers) > 0 {
-		if _, err := tx.Exec(ctx, refs.PullRequestHeadsLock, repo.full, numbers); err != nil {
+		if err := lockParkableLinkReadsOf(ctx, tx, repo.full, numbers); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `
@@ -2375,6 +2383,13 @@ const windowChecksVersionLock = `select version is not distinct from $4::bigint 
 // windowFactsLock locks a pull request's facts row.
 const windowFactsLock = `select from pull_request_window_facts where repo = $1 and number = $2 for update`
 
+// lockWindowFacts takes #number's facts row lock (windowFactsLock) and waits for a settlement
+// whose approval check ask holds it. The wait lifts the session's default statement_timeout while
+// keeping any bound the transaction set of its own (store.ExecLockWait).
+func lockWindowFacts(ctx context.Context, tx pgx.Tx, repo string, number int) error {
+	return store.ExecLockWait(ctx, tx, windowFactsLock, repo, number)
+}
+
 // windowChecksCauses is #$2's checks reasons (keys with prefix $4) replaced by $3's reason $5.
 const windowChecksCauses = `(coalesce(unread_causes, '{}'::jsonb)
 	- array(select k from jsonb_object_keys(coalesce(unread_causes, '{}'::jsonb)) k where starts_with(k, $4)))
@@ -2416,7 +2431,7 @@ func (r *WindowReconcile) keepChecksFailure(ctx context.Context, repo windowRepo
 			return err
 		}
 	} else {
-		if _, err := tx.Exec(ctx, windowFactsLock, repo.full, number); err != nil {
+		if err := lockWindowFacts(ctx, tx, repo.full, number); err != nil {
 			return err
 		}
 		var inserted bool

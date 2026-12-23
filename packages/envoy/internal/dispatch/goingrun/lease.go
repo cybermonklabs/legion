@@ -27,6 +27,13 @@ const (
 		greatest(` + workingBudgetMS + ` - coalesce((r.budget_used->>'working_ms')::bigint, 0), 0) / 1000.0)`
 )
 
+// lockInstanceRuns takes, for the rest of tx, the lock of instance's working runs: another claim or
+// renewal by that instance holds it to its commit. The wait lifts the session's default
+// statement_timeout while keeping any bound the transaction set of its own (store.ExecLockWait).
+func lockInstanceRuns(ctx context.Context, tx pgx.Tx, instance string) error {
+	return store.ExecLockWait(ctx, tx, instanceLock, instance)
+}
+
 // Claimed holds the run and the lease that permits its worker to write.
 type Claimed struct {
 	Run
@@ -56,7 +63,7 @@ func Claim(ctx context.Context, pool *store.Pool, instance string, limit int64) 
 	}
 	defer tx.Rollback(ctx)
 	if limit > 0 {
-		if _, err := tx.Exec(ctx, instanceLock, instance); err != nil {
+		if err := lockInstanceRuns(ctx, tx, instance); err != nil {
 			return nil, fmt.Errorf("lock the instance's runs: %w", err)
 		}
 		var held int64
@@ -194,7 +201,7 @@ func Renew(ctx context.Context, pool *store.Pool, id, instance, token string) (t
 		return time.Time{}, err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, instanceLock, instance); err != nil {
+	if err := lockInstanceRuns(ctx, tx, instance); err != nil {
 		return time.Time{}, err
 	}
 	var login string
@@ -203,7 +210,7 @@ func Renew(ctx context.Context, pool *store.Pool, id, instance, token string) (t
 	}
 	// Serialize renewals with both claimant counts: at the old deadline neither count should
 	// miss a renewal that has extended the lease but not yet committed.
-	if _, err := tx.Exec(ctx, personLock, login); err != nil {
+	if err := lockPersonRuns(ctx, tx, login); err != nil {
 		return time.Time{}, err
 	}
 	if err := lockLease(ctx, tx, id, token); err != nil {

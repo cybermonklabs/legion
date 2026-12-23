@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // The retirement probe (retiredDecisionsOwed) runs on each tick that keeps a count of zero, every
@@ -105,11 +106,13 @@ func seedRetiredDecisionsHistory(t *testing.T, database *store.Store, project st
 			insert into artifact_retirements (artifact_id, retired_at, last_retired_at, versions_through)
 			select a.id, a.created_at + make_interval(mins => $2::int), a.created_at + make_interval(mins => $2::int), $2::int
 			from artifacts a where a.project_key = $1`, []any{project, versions}},
-		{"the statistics", `analyze artifacts, artifact_versions, artifact_retirements`, nil},
 	} {
 		if _, err := database.Pool.Exec(ctx, statement.sql, statement.args...); err != nil {
 			t.Fatalf("seed %s of %s: %v", statement.what, project, err)
 		}
+	}
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze artifacts, artifact_versions, artifact_retirements`); err != nil {
+		t.Fatalf("seed the statistics of %s: %v", project, err)
 	}
 }
 

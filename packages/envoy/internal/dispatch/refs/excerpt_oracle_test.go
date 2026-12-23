@@ -36,7 +36,7 @@ import (
 // mainRecordExcerpts is main's RecordExcerpts: it writes every mention of fromID whose excerpt is
 // owed (excerpt_version null) or older than version, the reconciliation's guard, and returns the
 // targets whose served answer it moved.
-func mainRecordExcerpts(ctx context.Context, q store.Queryer, fromID string, version int, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
+func mainRecordExcerpts(ctx context.Context, q BatchQueryer, fromID string, version int, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
 	kinds, ids, blockIDs, texts := mainExcerptColumns(excerpts)
 	// The target's excerpt is one row-valued subquery, so a mention whose target excerpts lacks
 	// (no block holds it) is still updated, with no excerpt, and leaves the drift index. Every
@@ -275,7 +275,7 @@ func mainMarkStaleExcerpts(ctx context.Context, q Execer) (int64, error) {
 // pool, with no owner lock and no read of the document's latest version.
 type excerptBuild struct {
 	previous    bool
-	record      func(context.Context, store.Queryer, string, int, map[Target]model.GraphExcerpt) ([]Target, error)
+	record      func(context.Context, BatchQueryer, string, int, map[Target]model.GraphExcerpt) ([]Target, error)
 	queueRecord func(*store.WriteBatch, string, int, map[Target]model.GraphExcerpt)
 	moved       func(context.Context, store.Queryer, string, int, []Target, map[Target]model.GraphExcerpt) ([]Target, error)
 	clear       func(*store.WriteBatch, string)

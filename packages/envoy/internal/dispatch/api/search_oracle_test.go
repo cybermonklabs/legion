@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -2654,7 +2655,14 @@ func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *fak
 			       case when n = 1 then 'Tapir tapir tapir.' else 'A tapir sighting, ' || n || '.' end, item.at` +
 			searchResultsItem, items, searchResultsItems},
 	}, func(statement string, arguments ...any) (int64, error) {
-		written, err := database.Pool.Exec(ctx, statement, arguments...)
+		// Each step writes thousands of rows at once, in a transaction of its own with the
+		// statement_timeout off; every measured statement keeps its own bound.
+		var written pgconn.CommandTag
+		err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
+			var err error
+			written, err = tx.Exec(ctx, statement, arguments...)
+			return err
+		})
 		return written.RowsAffected(), err
 	})
 	tx, err := database.Pool.Begin(ctx)
@@ -2662,6 +2670,11 @@ func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *fak
 		t.Fatalf("begin the windows' write: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	// The windows' write sets 7,500 synthetic vectors at once, before any search is measured.
+	// Lift only its transaction's bound; every measured statement keeps its own bound.
+	if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '0', true)`); err != nil {
+		t.Fatalf("turn the windows' write's statement_timeout off: %v", err)
+	}
 	write([]corpusStep{
 		{"the per-row copies off", `alter table embeddings disable trigger meaning_vectors_insert, disable trigger meaning_vectors_update`, nil, 0},
 		{"the issues' windows", `

@@ -274,17 +274,26 @@ func countCIGaps(ctx context.Context, tx pgx.Tx, now time.Time, inserted map[int
 	return gaps, nil
 }
 
-// readCIPosition reads durable's stored position, for update where forUpdate.
-func readCIPosition(ctx context.Context, q store.Queryer, durable string, forUpdate bool) (ciPosition, error) {
-	query := `select coalesce(stream_epoch, 0), coalesce(fetched_seq, last_applied_seq), last_applied_seq,
+const (
+	// ciPositionRead reads durable's stored position.
+	ciPositionRead = `select coalesce(stream_epoch, 0), coalesce(fetched_seq, last_applied_seq), last_applied_seq,
 		last_applied_published_at, coalesce(consumer_created, 0), coalesce(behind_since, last_applied_published_at)
 		from ci_event_positions where durable = $1 and worker = 0`
+	// ciPositionReadForUpdate is ciPositionRead holding the position's row.
+	ciPositionReadForUpdate = ciPositionRead + ` for update`
+)
+
+// readCIPosition reads durable's stored position, for update where forUpdate.
+func readCIPosition(ctx context.Context, q store.Queryer, durable string, forUpdate bool) (ciPosition, error) {
+	var row pgx.Row
 	if forUpdate {
-		query += ` for update`
+		row = q.QueryRow(ctx, ciPositionReadForUpdate, durable)
+	} else {
+		row = q.QueryRow(ctx, ciPositionRead, durable)
 	}
 	var position ciPosition
 	var fetched, applied int64
-	err := q.QueryRow(ctx, query, durable).Scan(&position.epoch, &fetched, &applied, &position.lastAppliedPublishedAt,
+	err := row.Scan(&position.epoch, &fetched, &applied, &position.lastAppliedPublishedAt,
 		&position.consumerCreated, &position.behindSince)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ciPosition{}, nil

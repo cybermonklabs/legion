@@ -52,14 +52,17 @@ type SentStatements struct {
 // that failed while it ran. ResultBytes is the bytes of the data rows the server answered for it:
 // the whole DataRow messages, each with its type byte and length, as they crossed the wire, of
 // every row it sent before the statement completed or failed. A statement that answers no row,
-// as a write without returning does, has none.
+// as a write without returning does, has none. ConnectionFirst is whether it is the first statement
+// its connection ran: a pool's connect hook runs its statement first on each connection it opens
+// (store.RecordDefaultStatementTimeoutQuery), before the pool hands the connection out.
 type SentStatement struct {
-	SQL         string
-	Failed      bool
-	Code        string
-	ResultBytes int
-	formats     []int16
-	values      [][]byte
+	SQL             string
+	Failed          bool
+	Code            string
+	ResultBytes     int
+	ConnectionFirst bool
+	formats         []int16
+	values          [][]byte
 }
 
 // Text is the index'th value bound to s, as text: a text value's bytes are the same in either
@@ -212,7 +215,8 @@ type sent struct {
 // client's CopyDone or CopyFail, since the server ignores a Sync or a Flush sent then. prepared
 // holds the connection's prepared statements and portals its portals, by name, each as the server
 // last acknowledged it. lost is set once the recorder reads no more of the connection: one it
-// could not read (lose), or one the server ended with a FATAL error (refused).
+// could not read (lose), or one the server ended with a FATAL error (refused). ran is set once the
+// connection has run a statement (record).
 type sendingConn struct {
 	net.Conn
 	recorder   *SentStatements
@@ -222,6 +226,7 @@ type sendingConn struct {
 	started    bool
 	greeted    bool
 	lost       bool
+	ran        bool
 	waiting    []sent
 	discarding bool
 	copying    bool
@@ -231,6 +236,14 @@ type sendingConn struct {
 
 func newSendingConn(conn net.Conn, recorder *SentStatements) *sendingConn {
 	return &sendingConn{Conn: conn, recorder: recorder, prepared: map[string]string{}, portals: map[string]SentStatement{}}
+}
+
+// record records statement, which the connection ran or the server refused, as its first where it
+// is (SentStatement.ConnectionFirst).
+func (c *sendingConn) record(statement SentStatement) {
+	statement.ConnectionFirst = !c.ran
+	c.ran = true
+	c.recorder.record(statement)
 }
 
 func (c *sendingConn) Write(p []byte) (int, error) {
@@ -497,15 +510,15 @@ func (c *sendingConn) answer(kind byte, body []byte) {
 			return
 		}
 		portal.ResultBytes = head.resultBytes
-		c.recorder.record(portal)
+		c.record(portal)
 		c.done()
 	case (kind == 'C' || kind == 'I') && head.kind == 'Q':
 		// A simple query may hold several statements, each ended by its own CommandComplete: the
 		// rows read so far are this one's, and the next statement's start from none.
-		c.recorder.record(SentStatement{SQL: head.query, ResultBytes: head.resultBytes})
+		c.record(SentStatement{SQL: head.query, ResultBytes: head.resultBytes})
 		head.resultBytes = 0
 	case kind == 'V' && head.kind == 'F':
-		c.recorder.record(SentStatement{SQL: fmt.Sprintf("a call of the function with object id %d", head.function)})
+		c.record(SentStatement{SQL: fmt.Sprintf("a call of the function with object id %d", head.function)})
 	case kind == 'G' && (head.kind == 'E' || head.kind == 'Q'):
 		c.copyIn()
 	case kind == 'D' && (head.kind == 'E' || head.kind == 'Q'):
@@ -603,10 +616,10 @@ func (c *sendingConn) refused(body []byte) {
 		head := &c.waiting[0]
 		switch head.kind {
 		case 'Q':
-			c.recorder.record(SentStatement{SQL: head.query, Failed: true, Code: refusal.Code, ResultBytes: head.resultBytes})
+			c.record(SentStatement{SQL: head.query, Failed: true, Code: refusal.Code, ResultBytes: head.resultBytes})
 			head.refused = true
 		case 'F':
-			c.recorder.record(SentStatement{SQL: fmt.Sprintf("a call of the function with object id %d", head.function), Failed: true, Code: refusal.Code})
+			c.record(SentStatement{SQL: fmt.Sprintf("a call of the function with object id %d", head.function), Failed: true, Code: refusal.Code})
 			head.refused = true
 		case 'E':
 			statement, bound := c.portals[head.name]
@@ -614,7 +627,7 @@ func (c *sendingConn) refused(body []byte) {
 				statement = SentStatement{SQL: fmt.Sprintf("the portal %q, which the server never acknowledged binding", head.name)}
 			}
 			statement.Failed, statement.Code, statement.ResultBytes = true, refusal.Code, head.resultBytes
-			c.recorder.record(statement)
+			c.record(statement)
 		}
 	}
 	if ends {

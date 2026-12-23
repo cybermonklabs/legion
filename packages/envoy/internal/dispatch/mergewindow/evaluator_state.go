@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // passRetry is the schedule of a repository's wait after a pass that did not complete, or after a
@@ -238,6 +239,14 @@ func storeStackLending(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 	}
 	return broker.AppendOnProjects(ctx, tx, projects, model.Event{Type: StackLendingChangedEventType,
 		Actor: model.Actor{Kind: "system", ID: "merge-window"}, Payload: StackLendingChangedPayload{Repo: repo, Pass: pass, PassAt: passAt, Lending: edges}})
+}
+
+// lockPostBudget takes, for the rest of tx, the lock of installation's rolling post budget
+// (publicationJournal.reserveCheckWrite). Another reservation for that installation, by this
+// process or another replica, holds it to its commit. The wait lifts the session's default
+// statement_timeout while keeping any bound the transaction set of its own (store.ExecLockWait).
+func lockPostBudget(ctx context.Context, tx pgx.Tx, installation string) error {
+	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock($1,hashtext($2))`, int32(0x4d575254), installation)
 }
 
 type repositoryToken struct {

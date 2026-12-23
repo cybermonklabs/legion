@@ -252,15 +252,26 @@ func (state *startupState) prepareServer() {
 		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
 	}()
 	waitCounts := func() { <-countsStopped }
-	// exitAfterIntakes ends a process that started its intakes, its keyword fill, its counts loop
-	// and its merge-group cancel worker and will not serve: it cancels ctx and waits for all four
-	// to stop, which releases the intakes' holds and the events the cancel worker left waiting.
-	// The deferred stop (stopIntakesOnExit) does not run on os.Exit.
+	// The share loop logs, at each UTC minute boundary, a line for each caller that held more than
+	// a tenth of the database time this process charged in the minute that ended
+	// (accesslog.Shares.Run). It sends no statement and holds nothing; once ctx is cancelled it
+	// returns at once and logs nothing more. Every way out from here waits for it (waitShares).
+	sharesStopped := make(chan struct{})
+	go func() {
+		defer close(sharesStopped)
+		state.shares.Run(ctx)
+	}()
+	waitShares := func() { <-sharesStopped }
+	// exitAfterIntakes ends a process that started its intakes, its keyword fill, its counts loop,
+	// its share loop and its merge-group cancel worker and will not serve: it cancels ctx and waits
+	// for all five to stop, which releases the intakes' holds and the events the cancel worker left
+	// waiting. The deferred stop (stopIntakesOnExit) does not run on os.Exit.
 	exitAfterIntakes := func() {
 		cancel()
 		waitIntakes()
 		waitFill()
 		waitCounts()
+		waitShares()
 		waitCancel()
 		state.exitBoot()
 	}
@@ -269,6 +280,7 @@ func (state *startupState) prepareServer() {
 	state.routesHandler = routesHandler
 	state.waitFill = waitFill
 	state.waitCounts = waitCounts
+	state.waitShares = waitShares
 	state.exitAfterIntakes = exitAfterIntakes
 }
 
@@ -281,7 +293,8 @@ func (state *startupState) serve() {
 	documentService, appCtx := state.documentService, state.appCtx
 	registered, ciInstance := &state.registered, state.ciInstance
 	serving, background := state.serving, state.background
-	waitIntakes, waitFill, waitCounts, waitCancel := state.waitIntakes, state.waitFill, state.waitCounts, state.waitCancel
+	waitIntakes, waitFill, waitCounts := state.waitIntakes, state.waitFill, state.waitCounts
+	waitShares, waitCancel := state.waitShares, state.waitCancel
 	outboxStopped := state.outboxStopped
 	appCfg, sweeper, reconciler := state.appCfg, state.sweeper, state.reconciler
 	gitHubReadCopy, reconcile := state.gitHubReadCopy, state.reconcile
@@ -324,6 +337,7 @@ func (state *startupState) serve() {
 				waitIntakes()
 				waitFill()
 				waitCounts()
+				waitShares()
 				waitCancel()
 				slog.Info("dispatch: stopped while waiting for admission to the registry of live server processes")
 				return
@@ -338,6 +352,7 @@ func (state *startupState) serve() {
 	// read the numbers and before the installer could reach the registration.
 	registered.Store(registration)
 	refreshRegistrySchema(ctx, registration)
+	registerPoolMetrics(met, database.Pool, registration)
 	// Each CI reconcile pass from here records its counts under this process's row.
 	ciInstance.set(registration.ID)
 	// The embedding queue starts only now, with this process's row live, and never before: it
@@ -410,14 +425,15 @@ func (state *startupState) serve() {
 	// background wait: shutdown runs it before waitUntilIdle and pool.Close, and a sync still
 	// fetching then would write into a closing pool. The keyword fill is waited for here too, so
 	// its hold is released before the pool closes, and so is the coverage counts loop, whose
-	// statement in flight rolls back through the pool, and the merge-group cancel's worker, which
-	// releases through the pool the events it left waiting.
+	// statement in flight rolls back through the pool, and the share loop. The merge-group cancel
+	// worker releases through the pool the events it left waiting before the pool closes.
 	waitBackground := func() {
 		background.Wait()
 		repairWorkers.Wait()
 		appCtx.Architecture().Close()
 		waitFill()
 		waitCounts()
+		waitShares()
 		waitCancel()
 		<-deferredIndexesDone
 	}

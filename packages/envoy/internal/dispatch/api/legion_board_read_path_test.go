@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // What checks k2 of dispatch://INFRA-2915 and k23 of dispatch://INFRA-2916 hold the board's read
@@ -126,7 +127,7 @@ func TestTheBoardsFactsReadIsAnIndexReadOfIssueFacts(t *testing.T) {
 	handler, database, fixture := boardAtInfraSize(t, testServerOptions{store: storetest.TracedStore(t, storetest.Open(t), log)})
 	target := "/api/v1/projects/" + fixture.Project + "/legion/board"
 	analyzeFacts := func() {
-		if _, err := database.Pool.Exec(t.Context(), `analyze issue_facts`); err != nil {
+		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `analyze issue_facts`); err != nil {
 			t.Fatalf("analyze issue_facts: %v", err)
 		}
 	}
@@ -298,7 +299,7 @@ func TestTheBoardsFactsReadUnderAGenericPlanStaysWithinItsBudget(t *testing.T) {
 	log := &statementLog{}
 	handler, database, fixture := boardAtInfraSize(t, testServerOptions{store: storetest.TracedStore(t, storetest.Open(t), log)})
 	ctx := t.Context()
-	if _, err := database.Pool.Exec(ctx, `analyze issue_facts`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze issue_facts`); err != nil {
 		t.Fatalf("analyze issue_facts: %v", err)
 	}
 	log.reset()

@@ -3739,6 +3739,11 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 // markdown, pmdoc.DocumentSince of the tree it is the rendering of, which the row records; one
 // below 1, a caller's that holds no tree, is refused (versions.ErrInvalidSchemaVersion), so no
 // row records 0.
+//
+// The insert runs under versionInsertStatementTimeout, set by a statement the step queues before
+// it and given back by one it queues after it (store.WriteBatch.QueueStatementTimeout), so the
+// transaction's other statements keep the bound they had. Every version write passes here
+// (queueVersionInsert).
 func versionInsert(artifactID, markdown string, authors []model.Actor, number int, createdAt time.Time, named bool, summary *string, docUpdateVersion int64, stamp RenderStamp, schemaVersion int) (model.Version, WriteStep, error) {
 	encodedAuthors, err := json.Marshal(authors)
 	if err != nil {
@@ -3760,8 +3765,17 @@ func versionInsert(artifactID, markdown string, authors []model.Actor, number in
 	if err != nil {
 		return model.Version{}, nil, fmt.Errorf("write document version %d of %s: %w", number, artifactID, err)
 	}
-	return version, execStep("write document version", statement, args...), nil
+	return version, func(b *store.WriteBatch) error {
+		restore := b.QueueStatementTimeout(versionInsertStatementTimeout)
+		b.Queue("write document version", statement, args...)
+		restore()
+		return nil
+	}, nil
 }
+
+// versionInsertStatementTimeout is the statement_timeout of a document version's insert
+// (versionInsert), past the role's default.
+const versionInsertStatementTimeout = 150 * time.Second // twice 73.3 s, production's longest, rounded up to 10 s (Query Insights and pg_stat_statements)
 
 // versionSlot numbers and dates the next version of artifactID tx writes: through the ledger tx's
 // writes are queued on (Ledger.NextVersion), which counts the versions it has queued and not yet
