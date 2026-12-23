@@ -1,21 +1,20 @@
-package fencewrite_test
+package daemonclient_test
 
 import (
-	"path/filepath"
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/lint/fencewrite"
+	"github.com/sjawhar/envoy/internal/lint/daemonclient"
 )
 
-// clientRoot stands in for the repository root: its fencewrite.ClientDir holds the stand-in of the
+// clientRoot stands in for the repository root: its daemonclient.Dir holds the stand-in of the
 // Legion daemon's client.
-var clientRoot = filepath.Join("testdata", "client")
+const clientRoot = "testdata"
 
-// readClient is what fencewrite.ReadClient reads of the stand-in client.
-func readClient(t *testing.T) ([]fencewrite.ClientCall, []string) {
+// readClient is what daemonclient.Read reads of the stand-in client.
+func readClient(t *testing.T) ([]daemonclient.Call, []string) {
 	t.Helper()
-	calls, problems, err := fencewrite.ReadClient(clientRoot)
+	calls, problems, err := daemonclient.Read(clientRoot)
 	if err != nil {
 		t.Fatalf("read the stand-in client under %s: %v", clientRoot, err)
 	}
@@ -38,7 +37,7 @@ func TestTheClientReaderReadsEachWriteCallOfTheClient(t *testing.T) {
 		fence   = "/api/v2/projects/{}/legion/fence"
 		tokens  = "/api/v1/tokens"
 	)
-	want := []fencewrite.ClientCall{
+	want := []daemonclient.Call{
 		{File: client, Line: 23, Transport: "request", Method: "POST", Pattern: "/api/v1/comments"},
 		{File: client, Line: 31, Transport: "requestKeyed", Method: "PUT", Pattern: fence},
 		{File: client, Line: 36, Transport: "request", Method: "POST", Pattern: tokens},
@@ -54,7 +53,7 @@ func TestTheClientReaderReadsEachWriteCallOfTheClient(t *testing.T) {
 	if !slices.Equal(calls, want) {
 		t.Errorf("the reader reads the write calls\n%v\nwant\n%v", calls, want)
 	}
-	if shape := fencewrite.Shape("PUT", "/api/v2/projects/{key}/legion/fence"); shape != "PUT "+fence {
+	if shape := daemonclient.Shape("PUT", "/api/v2/projects/{key}/legion/fence"); shape != "PUT "+fence {
 		t.Errorf("the raise's Shape is %q, want %q, the method and pattern of each call of it", shape, "PUT "+fence)
 	}
 }

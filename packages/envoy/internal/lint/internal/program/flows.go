@@ -135,7 +135,7 @@ func (b *builder) indexFlows() {
 			return true
 		})
 		for _, c := range n.calls {
-			for at, argument := range c.expr.Args {
+			for at, argument := range c.args {
 				inner, ok := ast.Unparen(argument).(*ast.CallExpr)
 				if !ok || !isFunction(info.TypeOf(argument)) {
 					continue
@@ -283,17 +283,15 @@ func (b *builder) returnedParam(n *node, result ast.Expr) (int, bool) {
 // Begin or BeginTx, called on the pool or as a method expression handed the pool first, or pgx's
 // BeginFunc or BeginTxFunc handed it.
 func (b *builder) beginsOnSharedPool(c *ast.CallExpr) (ast.Expr, bool) {
-	if len(c.Args) == 0 {
+	args := b.arguments(c)
+	if len(args) == 0 {
 		return nil, false
 	}
 	if selector, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr); ok {
 		if selection, ok := b.pass.TypesInfo.Selections[selector]; ok && (selection.Kind() == types.MethodVal || selection.Kind() == types.MethodExpr) {
 			if method, ok := selection.Obj().(*types.Func); ok && (method.Name() == "Begin" || method.Name() == "BeginTx") &&
 				namedPath(method.Signature().Recv().Type()) == SharedPool {
-				if selection.Kind() == types.MethodExpr {
-					return c.Args[1], true
-				}
-				return c.Args[0], true
+				return args[0], true
 			}
 		}
 	}
@@ -301,8 +299,8 @@ func (b *builder) beginsOnSharedPool(c *ast.CallExpr) (ast.Expr, bool) {
 	if called == nil || called.Pkg() == nil || called.Pkg().Path() != pgxPackage || (called.Name() != "BeginFunc" && called.Name() != "BeginTxFunc") {
 		return nil, false
 	}
-	if len(c.Args) > 1 && namedPath(b.pass.TypesInfo.TypeOf(c.Args[1])) == SharedPool {
-		return c.Args[0], true
+	if len(args) > 1 && namedPath(b.pass.TypesInfo.TypeOf(args[1])) == SharedPool {
+		return args[0], true
 	}
 	return nil, false
 }
@@ -331,7 +329,7 @@ func (b *builder) readCallContexts() {
 			if !c.live {
 				continue
 			}
-			for at, argument := range c.expr.Args {
+			for at, argument := range c.args {
 				if isContext(b.pass.TypesInfo.TypeOf(argument)) {
 					c.contexts = append(c.contexts, contextArg{index: at, origins: b.contextOrigins(n, argument, map[*types.Var]bool{})})
 				}
@@ -490,7 +488,7 @@ func (b *builder) callOrigins(n *node, c *ast.CallExpr, visiting map[*types.Var]
 		return []*origin{b.stepOrigin(n, c, visiting)}
 	}
 	var contexts []contextArg
-	for index, argument := range c.Args {
+	for index, argument := range b.arguments(c) {
 		if isContext(b.pass.TypesInfo.TypeOf(argument)) {
 			contexts = append(contexts, contextArg{index: index, origins: b.contextOrigins(n, argument, visiting)})
 		}

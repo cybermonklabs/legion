@@ -121,3 +121,12 @@ var _ = declareRow(func(s *server) routeRow {
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodPost, Pattern: "/later", Handler: s.postLater, Scope: scopeProject, Versions: onlyV2}
 })
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/uploads", Handler: s.postUpload, Scope: scopeProject, Versions: onlyV2,
+		Replay: replayRecovered(s, s.replayUpload(s.replayedUpload))}
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/expressed", Handler: s.postExpressed, Scope: scopeProject, Versions: onlyV2}
+})

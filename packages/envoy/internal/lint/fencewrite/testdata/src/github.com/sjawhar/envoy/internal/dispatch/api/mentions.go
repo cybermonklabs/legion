@@ -169,3 +169,20 @@ func (s *server) logMention(ctx context.Context, item mentionSend) bool {
 	_ = s.pool.Exec(ctx, "insert into mention_log (id) values ($1)")
 	return true
 }
+
+// startExpressedMentionSender hands the constructor that hands its parameter on a callback passed
+// through a method that returns its parameter, called as a method expression.
+func (s *server) startExpressedMentionSender() *mentionSender {
+	expressed := (*server).passMentionSend(s, s.sendExpressedMention)
+	return newMentionSender(s.lifetime, expressed, s.releaseMentionClaims)
+}
+
+func (s *server) passMentionSend(send func(ctx context.Context, item mentionSend) bool) func(ctx context.Context, item mentionSend) bool {
+	return send
+}
+
+// sendExpressedMention is reached only through the field the expressed parameter fills.
+func (s *server) sendExpressedMention(ctx context.Context, item mentionSend) bool {
+	_ = s.pool.Exec(ctx, "update mention_attempts set expressed = true")
+	return true
+}

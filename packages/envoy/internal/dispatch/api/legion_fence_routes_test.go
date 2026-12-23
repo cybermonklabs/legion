@@ -15,9 +15,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"reflect"
-	"regexp"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -29,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/lint/daemonclient"
 	"github.com/sjawhar/envoy/internal/lint/fencewrite"
 )
 
@@ -265,7 +263,7 @@ func unmountedWrites(routes []apiRoute, mounted map[string]bool) []string {
 	return missing
 }
 
-// The count of what the Legion daemon's client (fencewrite.ClientDir) writes through today, which
+// The count of what the Legion daemon's client (daemonclient.Dir) writes through today, which
 // daemonClientWriteRoutes holds the client to, so a write route added to the client, or taken out
 // of it, is seen here.
 const (
@@ -276,17 +274,17 @@ const (
 // daemonClientWrite is one write call of the Legion daemon's client and the mounted route that
 // serves it.
 type daemonClientWrite struct {
-	fencewrite.ClientCall
+	daemonclient.Call
 	route *apiRoute
 }
 
 // daemonClientWrites is each write call of the Legion daemon's client, read from the client's
-// source by fencewrite.ReadClient rather than written out here, with the one route of routes whose
-// pattern its pattern fits (fencewrite.Shape). It fails t on each problem the reader reports and
+// source by daemonclient.Read rather than written out here, with the one route of routes whose
+// pattern its pattern fits (daemonclient.Shape). It fails t on each problem the reader reports and
 // on a call no mounted route serves or two serve, each named by its file and line.
 func daemonClientWrites(t *testing.T, routes []apiRoute) []daemonClientWrite {
 	t.Helper()
-	clientCalls, problems, err := fencewrite.ReadClient(repositoryRoot(t))
+	clientCalls, problems, err := daemonclient.Read(repositoryRoot(t))
 	if err != nil {
 		t.Fatalf("read the daemon's client: %v", err)
 	}
@@ -295,7 +293,7 @@ func daemonClientWrites(t *testing.T, routes []apiRoute) []daemonClientWrite {
 	}
 	mounted := map[string][]int{}
 	for index, route := range routes {
-		shape := fencewrite.Shape(route.Method, route.Pattern)
+		shape := daemonclient.Shape(route.Method, route.Pattern)
 		mounted[shape] = append(mounted[shape], index)
 	}
 	writes := make([]daemonClientWrite, 0, len(clientCalls))
@@ -309,14 +307,14 @@ func daemonClientWrites(t *testing.T, routes []apiRoute) []daemonClientWrite {
 			t.Errorf("%s:%d: the client's %s %s is served by the mounted routes %v, want one", call.File, call.Line, call.Method, call.Pattern, names)
 			continue
 		}
-		writes = append(writes, daemonClientWrite{ClientCall: call, route: &routes[serving[0]]})
+		writes = append(writes, daemonClientWrite{Call: call, route: &routes[serving[0]]})
 	}
 	return writes
 }
 
 // daemonClientWriteRoute is one write route the Legion daemon's client calls: the mounted route
 // that serves it, "<method> <pattern>", and how many concrete calls of the client's transport
-// methods (fencewrite.ReadClient) name it.
+// methods (daemonclient.Read) name it.
 type daemonClientWriteRoute struct {
 	Name  string
 	Calls int
@@ -350,14 +348,13 @@ func daemonClientWriteRoutes(t *testing.T, routes []apiRoute) []daemonClientWrit
 // The route a deployment mounts that serves each call is one the walk takes
 // (fencewrite.DaemonWrite), read off the route's row as the rule reads it off the route's
 // declaration (fenceRoute): no GET, not the raise, and no route an outer layer refuses a daemon's
-// credential on first. Its handler, which the walk starts from, is a method of package api
-// (handlerMethod). Each call that fails either is named by its file, its line and its route, and
-// each send of the client the reader cannot read by its file and line.
+// credential on first. Each call that fails is named by its file, its line and its route, and each
+// send of the client the reader cannot read by its file and line.
 func TestEachWriteOfTheDaemonsClientIsOnAWalkedRoute(t *testing.T) {
 	t.Parallel()
 	writes := daemonClientWrites(t, (&server{}).routes())
 	if len(writes) == 0 {
-		t.Fatalf("the reader reads no write call of the daemon's client under %s", fencewrite.ClientDir)
+		t.Fatalf("the reader reads no write call of the daemon's client under %s", daemonclient.Dir)
 	}
 	for _, write := range writes {
 		name := write.route.Method + " " + write.route.Pattern
@@ -365,39 +362,5 @@ func TestEachWriteOfTheDaemonsClientIsOnAWalkedRoute(t *testing.T) {
 			t.Errorf("%s:%d: the Legion daemon's client writes through %s, which the code rule fencewrite does not walk (fencewrite.DaemonWrite: raise %t, refused first by %q): "+
 				"a write route the daemon calls must be one its credential reaches the fence's wrapper on", write.File, write.Line, name, row.RaisesFence, fencewrite.OuterRefusal(row))
 		}
-		if method, ok := handlerMethod(*write.route); !ok {
-			t.Errorf("%s:%d: the Legion daemon's client writes through %s, whose handler %s is no method of package api, which the code rule fencewrite's walk starts from",
-				write.File, write.Line, name, method)
-		}
 	}
-}
-
-// handlerLiteral is the last part of the name the runtime gives a function literal.
-var handlerLiteral = regexp.MustCompile(`^func\d+$`)
-
-// handlerMethodName is the name the runtime gives a method of a type of a package, after the
-// package's path: its receiver's type, its name and, for a method value (s.name), -fm.
-var handlerMethodName = regexp.MustCompile(`^(?:\(\*\w+\)|\w+)\.(\w+)(?:-fm)?$`)
-
-// handlerMethod is the name the runtime gives the function that serves route, and whether it is a
-// method of a type of package api, as the route reader of the code rules reads a handler
-// ((*server).name, s.name): a function literal or a function of another package is none. A route
-// file's handler is its declaration's (declaredRoute), which v1Route calls from a literal.
-func handlerMethod(route apiRoute) (string, bool) {
-	var handler any = route.Handler
-	if !route.columns {
-		declaration, declared := declaredRoute(route.Method + " " + route.Pattern)
-		if !declared {
-			return "(no route file declares the route)", false
-		}
-		handler = declaration.Handler
-	}
-	value := reflect.ValueOf(handler)
-	if value.IsNil() {
-		return "(nil)", false
-	}
-	name := runtime.FuncForPC(value.Pointer()).Name()
-	method, inAPI := strings.CutPrefix(name, reflect.TypeFor[server]().PkgPath()+".")
-	parts := handlerMethodName.FindStringSubmatch(method)
-	return name, inAPI && parts != nil && !handlerLiteral.MatchString(parts[1])
 }

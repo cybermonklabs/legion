@@ -121,6 +121,7 @@ type node struct {
 
 type call struct {
 	expr      *ast.CallExpr
+	args      []ast.Expr
 	node      *node
 	flags     Flags
 	first     int
@@ -338,7 +339,8 @@ func (b *builder) resolveCall(c *call) {
 	case *types.Var:
 		c.variable = object.Origin()
 	}
-	for at, argument := range c.expr.Args {
+	c.args = b.arguments(c.expr)
+	for at, argument := range c.args {
 		for _, passed := range b.functionValue(argument) {
 			c.passed = append(c.passed, passed)
 			c.passedAt = append(c.passedAt, at)
@@ -348,6 +350,19 @@ func (b *builder) resolveCall(c *call) {
 			c.handedAt = append(c.handedAt, at)
 		}
 	}
+}
+
+// arguments is c's arguments as the callee's parameters take them: a method expression
+// ((*T).m(t, x)) hands its receiver first, which is no parameter.
+func (b *builder) arguments(c *ast.CallExpr) []ast.Expr {
+	selector, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr)
+	if !ok || len(c.Args) == 0 {
+		return c.Args
+	}
+	if selection, ok := b.pass.TypesInfo.Selections[selector]; ok && selection.Kind() == types.MethodExpr {
+		return c.Args[1:]
+	}
+	return c.Args
 }
 
 func withoutInstance(expression ast.Expr) ast.Expr {
@@ -765,7 +780,7 @@ func (b *builder) recordCalls(n *node) []Call {
 	}
 	calls := make([]Call, len(kept))
 	for index, c := range kept {
-		record := Call{At: b.pos(c.expr.Pos()), Flags: c.flags, Arity: len(c.expr.Args)}
+		record := Call{At: b.pos(c.expr.Pos()), Flags: c.flags, Arity: len(c.args)}
 		if c.first < 0 {
 			record.Flags |= Unordered
 		}
@@ -801,7 +816,7 @@ func (b *builder) recordCalls(n *node) []Call {
 		record.After = runs(before)
 		if b.readsArguments(c) {
 			record.Flags |= ReadArgs
-			for at, argument := range c.expr.Args {
+			for at, argument := range c.args {
 				if !isString(b.pass.TypesInfo.TypeOf(argument)) {
 					continue
 				}
@@ -813,7 +828,7 @@ func (b *builder) recordCalls(n *node) []Call {
 				record.Args = append(record.Args, Arg{Index: at, Text: sqltext.Collapse(text), Known: known, Param: param})
 			}
 		}
-		for at, argument := range c.expr.Args {
+		for at, argument := range c.args {
 			typ := b.staticType(argument)
 			switch {
 			case typ == nil:

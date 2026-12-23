@@ -278,7 +278,7 @@ go_test(
         "//packages/contracts:srcs",  # keep
         # The raise test (TestARaiseRefusesEachDaemonRouteBeforeItCommits) and
         # TestEachWriteOfTheDaemonsClientIsOnAWalkedRoute read the files of the daemon's client that
-        # fencewrite.ReadClient reads, for the write calls it makes (daemonClientWrites).
+        # daemonclient.Read reads, for the write calls it makes (daemonClientWrites).
         "//packages/daemon/internal/dispatch:client_go_files",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
         "//packages/dispatch:web/src/features/refs/ReferencedBy.tsx",  # keep
@@ -485,6 +485,7 @@ go_test(
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/lint/cirecordwriters",
+        "//packages/envoy/internal/lint/daemonclient",
         "//packages/envoy/internal/lint/fencewrite",
         "//packages/envoy/internal/lint/itemwriters",
         "//packages/envoy/internal/lint/keyedwrite",

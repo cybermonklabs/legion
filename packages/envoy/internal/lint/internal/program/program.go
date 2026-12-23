@@ -212,7 +212,9 @@ type Value struct {
 	Method    int
 }
 
-// Call is one call of a function's body.
+// Call is one call of a function's body. Its Arity and the index of each argument it holds count
+// the arguments the callee's parameters take: a method expression's receiver ((*T).m(t, x)) is
+// none of them.
 type Call struct {
 	At        Pos
 	Names     Value
@@ -259,8 +261,8 @@ type CallRef struct {
 	Func, Call int
 }
 
-// ContextArg is an argument of a call of type context.Context, by its index, and where it comes
-// from.
+// ContextArg is an argument of a call of type context.Context, by its index as Call counts it, and
+// where it comes from.
 type ContextArg struct {
 	Index   int
 	Origins []Origin
@@ -335,8 +337,8 @@ type ParameterUse struct {
 	Followed bool
 }
 
-// Hand is a call of a function's Calls, by its index, and the argument, by its index, that hands
-// it the parameter.
+// Hand is a call of a function's Calls, by its index, and the argument, by its index as Call counts
+// it, that hands it the parameter.
 type Hand struct {
 	Call, Arg int
 }

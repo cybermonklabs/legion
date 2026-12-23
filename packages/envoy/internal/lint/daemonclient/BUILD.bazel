@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+
+go_library(
+    name = "daemonclient",
+    srcs = ["client.go"],
+    importpath = "github.com/sjawhar/envoy/internal/lint/daemonclient",
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
+)
+
+go_analysis_test(
+    name = "daemonclient_test",
+    srcs = ["client_test.go"],
+    data = glob(["testdata/**"]),
+    deps = [":daemonclient"],
+)

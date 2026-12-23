@@ -126,7 +126,7 @@ filegroup(
 )
 
 # Every non-test Go file of this package and of each below it, which holds the files of the client
-# that fencewrite.ReadClient reads from disk: the data of api's tests that hold the client's write
+# that daemonclient.Read reads from disk: the data of api's tests that hold the client's write
 # routes to the Legion fence (daemonClientWrites), so an edit to another file of this tree, or to a
 # package of packages/daemon that the client imports, reruns none of them.
 # keep

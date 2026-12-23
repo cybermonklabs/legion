@@ -1,4 +1,10 @@
-package fencewrite
+// Package daemonclient reads the write calls of the Legion daemon's Dispatch client from its
+// source, for api's tests: TestEachWriteOfTheDaemonsClientIsOnAWalkedRoute holds the route each
+// calls to the walk of the code rule fencewrite, and TestARaiseRefusesEachDaemonRouteBeforeItCommits
+// sends a write to each route they call. The client is the source of another module, which no
+// compile of this module takes as input, so no code rule can read it, and the tests read it from
+// disk.
+package daemonclient
 
 import (
 	"fmt"
@@ -14,10 +20,10 @@ import (
 	"strings"
 )
 
-// ClientDir is the Legion daemon's Dispatch client package, relative to the repository root, whose
+// Dir is the Legion daemon's Dispatch client package, relative to the repository root, whose
 // directory packages/envoy is the module's: each write the daemon sends Dispatch is a call in one
 // of its non-test files.
-const ClientDir = "packages/daemon/internal/dispatch"
+const Dir = "packages/daemon/internal/dispatch"
 
 // clientTransports are the *HTTPClient methods through which the daemon's client sends a request,
 // whose bodies forward their callers' method and path, each with the index of its method argument,
@@ -29,11 +35,11 @@ var clientTransports = map[string]int{"request": 1, "requestKeyed": 1, "call": 1
 // written `{}`.
 var wildcard = regexp.MustCompile(`\{[^}]*\}`)
 
-// ClientCall is one write call of the Legion daemon's client: the file of ClientDir that makes it,
+// Call is one write call of the Legion daemon's client: the file of Dir that makes it,
 // relative to the repository root, and its line there; the transport method it calls, one of
 // clientTransports; its HTTP method as net/http spells it, never GET; and the pattern its path
 // builds, each wildcard written {} as Shape writes a route's.
-type ClientCall struct {
+type Call struct {
 	File      string
 	Line      int
 	Transport string
@@ -41,15 +47,15 @@ type ClientCall struct {
 	Pattern   string
 }
 
-// Shape is a route's method and pattern as a ClientCall spells the route it calls,
+// Shape is a route's method and pattern as a Call spells the route it calls,
 // "<method> <pattern>" with each wildcard of the pattern written {}: a call serves the routes whose
 // Shape is its Method, a space and its Pattern.
 func Shape(method, pattern string) string {
 	return method + " " + wildcard.ReplaceAllString(pattern, "{}")
 }
 
-// ReadClient is every write call the daemon's client makes, read from the source of each non-test
-// Go file under ClientDir, the directory of its package under root, the repository root, its
+// Read is every write call the daemon's client makes, read from the source of each non-test
+// Go file under Dir, the directory of its package under root, the repository root, its
 // subdirectories included but testdata and those whose name starts with . or _, which the go
 // command ignores, in the order filepath.WalkDir visits them: each call of a transport method of
 // clientTransports, on any receiver, whose method argument, at the transport's index, is
@@ -57,19 +63,21 @@ func Shape(method, pattern string) string {
 // callers' method and path; its pattern built from its path, the argument after the method
 // (pathPattern: a + chain of string literals and operands, or a fmt.Sprintf of a literal format),
 // each operand or verb standing for one wildcard, a query dropped. A path may be a call of a
-// function of the same directory's package (pathHelpers) that returns one such expression. A
-// transport call whose method is no http.Method* name or whose path it cannot read is a problem,
-// named by its file and line, and so is each of these shapes of a send that no transport call
+// function of the same directory's package (pathHelpers) that returns one such expression; a call
+// of any identifier of a helper's name, a local or a parameter that shadows it included, is read
+// as a call of that helper. A transport call whose method is no http.Method* name or whose path
+// it cannot read is a problem, named by its file and line, and so is each of these shapes of a
+// send that no transport call
 // shows: a request built or sent outside the bodies of the client's transports (sends, called or
 // used as a value, and an http.Request literal), but a RoundTrip in a method named RoundTrip,
 // through which a RoundTripper hands on a request; a method named like a transport on another type
-// than clientType or outside ClientDir's own package; a transport used other than as the function
+// than clientType or outside Dir's own package; a transport used other than as the function
 // of a call; and a dot import of net/http. It reads no route: a caller matches each call to the
 // route whose Shape is the call's method and pattern. It reads no data flow either, so it trusts a
 // send in a transport's body to go to the method and path the transport's callers give, and a
 // RoundTrip method to hand on the request it is handed unchanged.
-func ReadClient(root string) ([]ClientCall, []string, error) {
-	dir := filepath.Join(root, filepath.FromSlash(ClientDir))
+func Read(root string) ([]Call, []string, error) {
+	dir := filepath.Join(root, filepath.FromSlash(Dir))
 	// WalkDir takes a directory given through a symbolic link for a file, so the walk starts where
 	// the link leads.
 	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
@@ -102,7 +110,7 @@ func ReadClient(root string) ([]ClientCall, []string, error) {
 			return err
 		}
 		relative = filepath.ToSlash(relative)
-		read = append(read, clientFile{source: ClientDir + "/" + relative, pkg: filepath.ToSlash(filepath.Dir(relative)), file: file})
+		read = append(read, clientFile{source: Dir + "/" + relative, pkg: filepath.ToSlash(filepath.Dir(relative)), file: file})
 		return nil
 	})
 	if err != nil {
@@ -116,7 +124,7 @@ func ReadClient(root string) ([]ClientCall, []string, error) {
 	for pkg, files := range packages {
 		helpers[pkg] = pathHelpers(files)
 	}
-	var calls []ClientCall
+	var calls []Call
 	var problems []string
 	for _, each := range read {
 		calls, problems = readClientFile(fset, each, helpers[each.pkg], calls, problems)
@@ -124,15 +132,15 @@ func ReadClient(root string) ([]ClientCall, []string, error) {
 	return calls, problems, nil
 }
 
-// clientFile is one parsed file of ReadClient: source names it relative to the repository root,
-// and pkg is its directory relative to ClientDir, "." for the client's own package.
+// clientFile is one parsed file of Read: source names it relative to the repository root,
+// and pkg is its directory relative to Dir, "." for the client's own package.
 type clientFile struct {
 	source string
 	pkg    string
 	file   *ast.File
 }
 
-// clientType is the type whose methods clientTransports names, in ClientDir's own package.
+// clientType is the type whose methods clientTransports names, in Dir's own package.
 const clientType = "HTTPClient"
 
 // pathHelpers is each function of one package of the client's directory, by name, whose body is
@@ -154,8 +162,8 @@ func pathHelpers(files []*ast.File) map[string]ast.Expr {
 	return helpers
 }
 
-// readClientFile is ReadClient's reading of one parsed file, whose calls and problems it appends.
-func readClientFile(fset *token.FileSet, read clientFile, helpers map[string]ast.Expr, calls []ClientCall, problems []string) ([]ClientCall, []string) {
+// readClientFile is Read's reading of one parsed file, whose calls and problems it appends.
+func readClientFile(fset *token.FileSet, read clientFile, helpers map[string]ast.Expr, calls []Call, problems []string) ([]Call, []string) {
 	file, source := read.file, read.source
 	at := func(node ast.Node) string {
 		return fmt.Sprintf("%s:%d", source, fset.Position(node.Pos()).Line)
@@ -198,7 +206,7 @@ func readClientFile(fset *token.FileSet, read clientFile, helpers map[string]ast
 			case named && receiver == clientType && read.pkg == ".":
 				transport = true
 			case named:
-				problems = append(problems, fmt.Sprintf("%s: the method %s of %s is named like a transport of the client, which only %s of %s declares: the reader reads a call of that name as a call of the client's transport, and this method's body as no transport's", at(function), function.Name.Name, receiver, clientType, ClientDir))
+				problems = append(problems, fmt.Sprintf("%s: the method %s of %s is named like a transport of the client, which only %s of %s declares: the reader reads a call of that name as a call of the client's transport, and this method's body as no transport's", at(function), function.Name.Name, receiver, clientType, Dir))
 			}
 			roundTrip = function.Name.Name == "RoundTrip"
 		}
@@ -287,7 +295,7 @@ func sends(function ast.Expr, httpNames map[string]bool) (string, bool) {
 // readTransportCall reads call where it is a call of a transport of the client, appending the write
 // it makes or the problem that keeps it from being read; httpNames are the names file imports
 // net/http under.
-func readTransportCall(fset *token.FileSet, file *ast.File, source string, helpers map[string]ast.Expr, httpNames map[string]bool, call *ast.CallExpr, calls []ClientCall, problems []string) ([]ClientCall, []string) {
+func readTransportCall(fset *token.FileSet, file *ast.File, source string, helpers map[string]ast.Expr, httpNames map[string]bool, call *ast.CallExpr, calls []Call, problems []string) ([]Call, []string) {
 	selector, ok := call.Fun.(*ast.SelectorExpr)
 	if !ok {
 		return calls, problems
@@ -321,7 +329,7 @@ func readTransportCall(fset *token.FileSet, file *ast.File, source string, helpe
 	if !ok {
 		return calls, append(problems, fmt.Sprintf("%s's %s path is no concatenation of string literals and operands, starting with a literal, nor a fmt.Sprintf of a literal format whose every %% starts a verb the reader reads, one for each argument, that builds a path starting with /", where, method))
 	}
-	return append(calls, ClientCall{File: source, Line: line, Transport: selector.Sel.Name, Method: method, Pattern: pattern}), problems
+	return append(calls, Call{File: source, Line: line, Transport: selector.Sel.Name, Method: method, Pattern: pattern}), problems
 }
 
 // methodName is the method an http.Method<X> selector names, net/http imported under one of

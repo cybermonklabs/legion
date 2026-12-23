@@ -3,7 +3,6 @@ load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
 go_library(
     name = "fencewrite",
     srcs = [
-        "client.go",
         "contexts.go",
         "fencewrite.go",
     ],
@@ -24,10 +23,7 @@ go_library(
 go_analysis_test(
     name = "fencewrite_test",
     size = "small",
-    srcs = [
-        "client_test.go",
-        "fencewrite_test.go",
-    ],
+    srcs = ["fencewrite_test.go"],
     data = glob(["testdata/**"]),
     deps = [
         ":fencewrite",

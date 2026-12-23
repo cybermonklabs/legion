@@ -160,7 +160,7 @@ func (b *builder) parameterUses(n *node) []parameterUse {
 				use.calls = append(use.calls, c)
 				followed++
 			}
-			for at, argument := range c.expr.Args {
+			for at, argument := range c.args {
 				if names(argument) {
 					use.hands = append(use.hands, handOn{call: c, arg: at})
 					followed++
@@ -197,7 +197,7 @@ func (b *builder) markCarriers() {
 				continue
 			}
 			for _, c := range n.calls {
-				for at, argument := range c.expr.Args {
+				for at, argument := range c.args {
 					index, ok := b.parameter(n, argument)
 					if !ok || n.carries[index] || n.assigned[index] || !b.carriesArgument(c, at) {
 						continue

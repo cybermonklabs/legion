@@ -39,7 +39,9 @@ func at(file string, line int, function, what string) string {
 // route file, one that needs the legion-status scope the daemon holds, a row of the settings scope
 // that names the controller rule, and the rows of /api/v1 and /api/v2), each bare write is
 // reported where it is made: in a handler; in the work a handler hands
-// the server's background tracker; in the Replay a call in a row's declaration builds; in a layer
+// the server's background tracker; in the Replay a call in a row's declaration builds, and in the
+// callback a call that call is handed returns (replayUpload's), and so in each replay keyedReplays
+// builds (replayKeptUpload's), which no route's declaration names; in a layer
 // routeLayers puts inside fenceDaemonWrites, in one whose call's result is only handed to such a
 // layer (reportsContextEnd), and in one handed in turn to that one (routeOwnHandler's
 // timesHandler); in a function a call returns that a struct field of another package holds
@@ -48,7 +50,9 @@ func at(file string, line int, function, what string) string {
 // newMentionSenderOn); in one a helper returns into a variable that is handed to that constructor
 // (startStoredMentionSender) or to the one that hands it on (startForwardedMentionSender), the
 // variable passed first through a function that returns its parameter (startWrappedMentionSender),
-// or a call through a variable that holds what a helper returns (startCalledMentionSender); and in
+// one passed through a method that returns its parameter, called as a method expression, whose
+// receiver is its first argument (startExpressedMentionSender), or a call through a variable that
+// holds what a helper returns (startCalledMentionSender); and in
 // one handed on from one package's first function to another's (relay.Forward to lane.New). What
 // the rule leaves is not: a read; a GET; the raise; a route whose OAuth scopes the daemon lacks or
 // that belongs to the deployment; a layer outside the fence's check, also where a layer inside it
@@ -76,6 +80,9 @@ func TestEachBareWriteADaemonRouteReachesIsReported(t *testing.T) {
 		at("api/mentions.go", 95, "api.server.sendForwardedMention", "a bare write: update mention_attempts set forwarded = true"),
 		at("api/mentions.go", 122, "api.server.sendWrappedMention", "a bare write: update mention_attempts set wrapped = true"),
 		at("api/mentions.go", 144, "api.server.sendCalledMention", "a bare write: update mention_attempts set called = true"),
+		at("api/mentions.go", 186, "api.server.sendExpressedMention", "a bare write: update mention_attempts set expressed = true"),
+		at("api/uploads.go", 18, "the function literal at internal/dispatch/api/uploads.go:14 in api.server.replayUpload", "a bare write: update uploads set replayed = true"),
+		at("api/keyed.go", 28, "the function literal at internal/dispatch/api/keyed.go:24 in api.server.replayKeptUpload", "a bare write: update uploads set kept = true"),
 		at("api/server.go", 47, "the function literal at internal/dispatch/api/server.go:45 in api.server.nameWriteRecipients", "a bare write: insert into write_recipients (id) values ($1)"),
 		at("api/server.go", 104, "the function literal at internal/dispatch/api/server.go:102 in api.server.timesHandler", "a bare write: update handler_times set seen = true"),
 		at("api/server.go", 111, "the function literal at internal/dispatch/api/server.go:109 in api.server.reportsContextEnd", "a bare write: update context_ends set seen = true"),
@@ -93,9 +100,11 @@ func TestEachBareWriteADaemonRouteReachesIsReported(t *testing.T) {
 // (docs.Service.Apply); a retry whose write, held in a variable, runs on the server's lifetime, a
 // field no reached function fills (retryRecord); the mention sender's lane, whose context is such
 // a field (mentionSender.serve's), in each callback a constructor's parameter fills its field
-// with; a struct literal whose embedded context is made from nothing; and a function handed a
+// with; a struct literal whose embedded context is made from nothing; a function handed a
 // context made in a function fencewrite.Allowed names and one made in another, which is judged by
-// the other (refreshStats).
+// the other (refreshStats); and context.Background() handed through a method expression, whose
+// receiver is its first argument, to a method that begins a transaction on it (server.begin) and
+// to a function of another package that derives the context it returns (docs.Service.Derive).
 // Not reported: the request's context, through a method value or a method expression, one derived
 // from it in another package (docs.Service.Derive), through store.WithoutBeforeCommit or by a
 // struct literal that embeds it, store.WithFenceStep with legion.TransactionStep's step or with the
@@ -112,6 +121,8 @@ func TestEachTransactionOnAContextThatIsNotTheRequestsIsReported(t *testing.T) {
 	}
 	want := []string{
 		tx("api/derived.go", 17, "api.server.postDerived", background("api/derived.go", 17)),
+		tx("api/expressed.go", 17, "api.server.postExpressed", background("api/expressed.go", 17)),
+		tx("api/expressed.go", 23, "api.server.begin", "the parameter ctx, which api.server.postExpressed's call at internal/dispatch/api/expressed.go:15, which hands it "+background("api/expressed.go", 15)),
 		tx("api/mentions.go", 48, "api.server.sendCommentMention", "the parameter ctx, which api.mentionSender.serve's call at internal/dispatch/api/mentions.go:42, "+
 			"which hands it the field ctx, which no reached function fills at internal/dispatch/api/mentions.go:42"),
 		tx("api/mentions.go", 85, "api.server.sendStoredMention", "the parameter ctx, which api.mentionSender.serve's call at internal/dispatch/api/mentions.go:42, "+
