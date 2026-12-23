@@ -56,6 +56,9 @@ const liveRepo = "acme/widgets"
 // It also stores the Dispatch events a test gives it, by issue and id, and answers the daemon's
 // read-back of one (GET /api/v1/issues/{key}/events?ids=<id>, readEvent) as Dispatch's feed does.
 // Its global log (readLog) includes project events and ends at the test's safe horizon. It serves
+// the event log of an issue a test feeds (logAfter), can hold document reads, status writes
+// and delivery-rank reads, and can refuse an issue's next unmarked status write once with
+// 409 ISSUE_CHANGED, moving and recording nothing of it. Anything else
 // is a call a live proof does not expect, and fails the test as workflowConfig's stand-in does.
 type liveDispatch struct {
 	t       *testing.T
@@ -704,6 +707,7 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 
 // listIssues answers Dispatch's project listing: every issue the board holds when it lists, each
 // as its reads answer it (issueBody), at the sequence of its newest event (lastSeq), and an empty
+// list otherwise.
 func (b *liveDispatch) listIssues(req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
 	defer b.mu.Unlock()

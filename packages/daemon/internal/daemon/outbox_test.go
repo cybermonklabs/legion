@@ -352,6 +352,7 @@ func (d *outboxDispatch) PutDesignGates(context.Context, string, []dispatch.Desi
 // the outbox reads one, and a read of an ask by its id Dispatch's 404, since it keeps no ask
 // either. The results read answers an issue with no Verification document, so no check, and the
 // read of an issue's children no child. It also takes every role-holder publication, every write
+// of a step record's commits and every attestation, and keeps none. It refuses outage writes.
 type noArtifacts struct{}
 
 func (noArtifacts) DeliveryRank(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {

@@ -1210,6 +1210,7 @@ func (r *personHandoverRig) triageNotices(key string) int {
 }
 
 // personHandoverLogLines counts the lines of the daemon's log that say admission queued a person's
+// handover of key from source (`event` or `listing`) after the queue commits.
 func (r *personHandoverRig) personHandoverLogLines(key, source string) int {
 	r.t.Helper()
 	lines := 0

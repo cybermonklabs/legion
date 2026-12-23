@@ -32,6 +32,8 @@ import (
 )
 
 // chainDispatch answers ListIssues with listed, IssueRow with each issue's row as Dispatch
+// shows it in issues, and refuses a key it shows none of or one named by failing. reads counts
+// each key's IssueRow calls.
 type chainDispatch struct {
 	outboxDispatch
 	listed  []dispatch.IssueSummary

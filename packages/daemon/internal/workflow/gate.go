@@ -933,13 +933,15 @@ func (e *Engine) gateRequestFound(ctx context.Context, tx pgx.Tx, fact intake.Ga
 //
 // The steps of other roots that name the document as their basis, an ancestor's approval
 // (dispatch://INFRA-3320), take the event first, apart from everything below (basisArtifact):
-// whichever it is.
+// the ancestor may be in a live tree, on the backlog, or recorded nowhere, and a step of a root
+// waiting on that ancestor's request opens or ends on it whichever it is.
 //
 // Only an approval Dispatch records as a person's opens anything: a person's own or Dispatch's
 // carry of it (intake.DispatchArtifact.OpensGate). An approval that is no
 // person's — a session's, an App's, Dispatch's own, one naming nobody or a `user` with no id, a
-// plan review, or a carry of any of these — changes nothing at all: it is no cue of a basis read,
-// and no news. The engine logs it once the fact commits (intake.NotAPersonsApprovalLine), naming
+// plan review, or a carry of any of these — changes nothing at all: no cue of a basis read, no
+// change of any gate, no answer of a root's wait, and no news. The engine logs it once the fact
+// commits (intake.NotAPersonsApprovalLine), naming
 // the review as Dispatch records it. A changes request and a version apply as they always have.
 func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact) (intake.Result, error) {
 	if fact.Kind == intake.DispatchArtifactApproved && !fact.OpensGate() {
@@ -976,6 +978,7 @@ func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.Di
 // the row holds. The approval a read of Dispatch shows beside its verdict (readsVerdict) is not
 // stale either, whatever its version (dispatch://INFRA-6065, A5): it is the approval Dispatch
 // reports standing, or not, for the read's latest version, and classify.ApplyGateFact applies the
+// review only where the row holds none newer.
 //
 // Under a deployment that gates no step, every row is ungated, which is what `gates.design: off`
 // has always done: the registration approves the gate, and no review or version of its document
@@ -1819,7 +1822,7 @@ func gateClosedSentence(tree string, step record.DesignStep, document string, ve
 // merging under a document nobody had approved, or waiting for an opening it was never told of
 // (dispatch://INFRA-714/spec R5).
 //
-// version and the row's own document are what the message names, so a reader is sent to the
+// The row's version and document are what the message names, so a reader is sent to the
 // document that moved rather than to the spec. An opening names the person's approval the row
 // holds (approvedNamed), which in hash mode can be of a version below version.
 //

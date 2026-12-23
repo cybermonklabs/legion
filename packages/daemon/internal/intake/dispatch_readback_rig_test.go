@@ -72,6 +72,8 @@ func (s feedStep) String() string {
 }
 
 // dispatchFeed is a fake Dispatch's event feed, keyed by issue key and id as Dispatch's GET
+// /api/v1/issues/{key}/events?ids={id} reads it. Its repository preparer can hand the issue on
+// with PreparedAgainst set to marker.
 type dispatchFeed struct {
 	mu      sync.Mutex
 	events  map[feedRead]json.RawMessage

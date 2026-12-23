@@ -59,6 +59,9 @@ const (
 // and its author's repository permission (resolveReviewPermission) — and handleMessage makes them
 // one after another, so they add up rather than overlap. A Dispatch fact makes at most two
 // windows too: its read-back from Dispatch (readDispatchFact, ConsumerSpec.ReadDispatchEvent or
+// ReadDispatchProjectEvent), then its preparation (prepareRepository), if needed. Rank cues
+// need no preparation. Every other fact makes one read or none. The operator's sentence for the
+// limit (daemon.IntakeHandlerLimitLine) must name any additional bounded read.
 const boundedReadsPerFact = 2
 
 // HandlerLimitCeiling is the derived limit above which a wedged handler's message no longer
@@ -265,6 +268,9 @@ type ConsumerSpec struct {
 	// Dispatch stores no event of that id on the issue, and an error for a read that failed. It is
 	// for a delivered Dispatch fact to apply only as Dispatch stores it: the stored event's fact
 	// takes the place of the delivered one, and a fact of an event Dispatch does not store applies
+	// nothing. The read is bounded by AckWait and precedes repository preparation, if any.
+	// A failed read retries after the negative-acknowledgement delay and gives up at the bound.
+	// OpenConsumers refuses a spec without this reader: a
 	// consumer that applied the envelope unread would apply what no Dispatch stores, and one that
 	// dropped every Dispatch fact would lose the events Dispatch does store.
 	ReadDispatchEvent func(ctx context.Context, key string, id int64) (json.RawMessage, bool, error)
