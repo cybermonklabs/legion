@@ -308,6 +308,8 @@ private theorem auditIsTimed (closed : Settled s mail) {profile : Profile} {n p 
     change (fleet s).release = .active current at release
     rw [ready] at release
     cases release
+  | oversubscribes =>
+    exact (closed.noCandidates _ _ _ (by assumption)).elim
   | _ => cases profile <;> contradiction
 
 private theorem nativeFleetTrace (closed : Settled s mail) {profile : Profile} {n p e t}
