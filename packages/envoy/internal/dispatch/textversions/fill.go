@@ -599,7 +599,7 @@ func insertVersionsQuery(form versions.Form) string {
 	         when 'issue' then issue_search_vector(r.id, r.body,
 	           (select ` + form.TextOf("a") + ` from public.artifact_versions a
 	             where a.artifact_id = r.spec_artifact_id::uuid and a.number = r.spec_version))
-	         else search_vector('', search_text(r.body))
+	         else ` + itemVectorSQL("r.body") + `
 	       end
 	  from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::bigint[], $6::integer[],
 	              $7::timestamptz[], $8::text[], $9::text[], $10::text[], $11::integer[])

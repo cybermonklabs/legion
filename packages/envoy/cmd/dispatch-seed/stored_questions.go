@@ -10,6 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 )
 
 // storedQuestion is one line of --stored-questions: an ask a create took with its question cut to
@@ -21,11 +24,15 @@ type storedQuestion struct {
 
 // StoreQuestions stores each question r names, one storedQuestion a line, as an ask written before
 // Dispatch capped a create's question holds it: in the ask's row, its ask.opened event, the keyword
-// version the fill made of that event, and revision 1 of its parts, the revision the create
-// indexed, with the question's references reconciled and its windows written, so a reference
-// pinned to that revision and a search at a cut read the whole question, and nothing of the ask is
-// owed. Production still serves such questions. Each ask is one transaction under the ask's owner
-// lock, as every writer of an ask takes it, and it answers how many it stored.
+// version of that event (textversions.RewriteAskOpenedVersion) and revision 1 of its parts, the
+// revision the create indexed, with its windows written, so a reference pinned to that revision and
+// a search at a cut read the whole question, and nothing of the ask is owed. Production still
+// serves such questions. Each ask is one transaction under the ask's owner lock, as every writer of
+// an ask takes it, and it answers how many it stored.
+//
+// It refuses a question whose cut or whole text writes a mention (writesMention): revision 1 is
+// written as a first index, which deletes no block mention the cut text left and gives a new one no
+// source event, so only a question that writes none keeps the ask's edges what they would be.
 func StoreQuestions(ctx context.Context, databaseURL string, r io.Reader) (int, error) {
 	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
@@ -57,11 +64,12 @@ func storeQuestion(ctx context.Context, database *store.Store, line storedQuesti
 	} else if !found {
 		return errors.New("no such ask")
 	}
-	// The keyword fill holds its cursor row through each batch's read and write, so with it held
-	// here the fill either has stored the ask.opened event's version, which the update below
-	// rewrites, or reads the event after this commit, with the whole question.
-	if _, err := tx.Exec(ctx, `select from search_text_versions_fill where id = 1 for update`); err != nil {
+	var cut string
+	if err := tx.QueryRow(ctx, `select question from asks where id = $1::uuid`, line.ID).Scan(&cut); err != nil {
 		return err
+	}
+	if writesMention(cut) || writesMention(line.Question) {
+		return errors.New("its cut or whole text writes a reference, a bare issue key or a #id")
 	}
 	ask := model.Ask{ID: line.ID, Question: line.Question}
 	var author, options []byte
@@ -85,20 +93,14 @@ func storeQuestion(ctx context.Context, database *store.Store, line storedQuesti
 	if tag.RowsAffected() != 1 {
 		return fmt.Errorf("%d ask.opened events took it, want 1", tag.RowsAffected())
 	}
-	// The body and its vector as the keyword fill makes them of an ask's event (textversions'
-	// askBodySQL and insertVersionsQuery).
-	if _, err := tx.Exec(ctx, `
-		with opened as (
-			select e.id, (e.payload->>'question') || ' ' || ask_search_suffix(e.payload->'options', e.payload->'answer') as body
-			from events e where e.type = 'ask.opened' and e.payload->>'id' = $1::text)
-		update search_text_versions v set body = opened.body, search = search_vector('', search_text(opened.body))
-		from opened where v.kind = 'ask' and v.id = $1::text and v.event_id = opened.id`, ask.ID); err != nil {
+	if err := textversions.RewriteAskOpenedVersion(ctx, tx, ask.ID); err != nil {
 		return err
 	}
-	held, err := refs.ReadItemIndex(ctx, tx, refs.ItemAsk, ask.ID)
+	index, err := refs.ReadItemIndex(ctx, tx, refs.ItemAsk, ask.ID)
 	if err != nil {
 		return err
 	}
+	held, _ := index.HeldRefs()
 	windowed, err := writeAskParts(ctx, tx, ask, refs.NeverIndexed(), held, ask.CreatedAt)
 	if err != nil {
 		return err
@@ -107,4 +109,31 @@ func storeQuestion(ctx context.Context, database *store.Store, line storedQuesti
 		return errors.New("its parts do not split into the blocks its index holds, so no window was written")
 	}
 	return tx.Commit(ctx)
+}
+
+// writesMention says whether question writes anything the reference grammar reads as a mention
+// once resolved: a reference, an issue key written bare or a `#id`, whatever it would resolve to.
+func writesMention(question string) bool {
+	var asked candidateRecorder
+	located, err := mentions.Mentions(question, seedOrigins, &asked)
+	return err != nil || len(located) > 0 || asked.any
+}
+
+// candidateRecorder is a mentions.Resolver that resolves nothing and records whether the grammar
+// asked it anything, which it does only for a candidate the text writes (mentions.Mentions).
+type candidateRecorder struct{ any bool }
+
+func (c *candidateRecorder) Issues([]string) (map[string]bool, error) {
+	c.any = true
+	return nil, nil
+}
+
+func (c *candidateRecorder) Questions() (map[string]text.Ref, error) {
+	c.any = true
+	return nil, nil
+}
+
+func (c *candidateRecorder) Items([]mentions.Prefix) (map[int]string, error) {
+	c.any = true
+	return nil, nil
 }

@@ -42,9 +42,9 @@
 //	go run ./cmd/dispatch-seed --database-url-file <file> --stored-questions < asks.jsonl
 //
 // --plan prints the counts of searchable items as JSON without reading or writing a database.
-// --stored-questions reads asks from stdin and writes each one's question, with its event, its
-// parts, their references and windows, and nothing else (StoreQuestions), for loadgen seed-asks,
-// which seeds through Dispatch's routes questions the create's cap would refuse.
+// --stored-questions reads asks from stdin and writes each one's question, with its event, the
+// event's keyword version, its parts and their windows, and nothing else (StoreQuestions), for
+// loadgen seed-asks, which seeds through Dispatch's routes questions the create's cap would refuse.
 // --database-url-file names a file that holds the database's URL, in place of --database-url.
 package main
 
@@ -84,7 +84,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(io.Discard)
 	databaseURL := flags.String("database-url", "", "the Postgres URL of the database to fill (required)")
 	databaseURLFile := flags.String("database-url-file", "", "a file holding the --database-url value, so no password reaches the command line")
-	storedQuestions := flags.Bool("stored-questions", false, "read asks from stdin, one {\"id\", \"question\"} JSON object a line, and store each question over the one a create cut to the question cap, with its event, its parts, their references and windows, as an ask written before the cap holds it; nothing else is written")
+	storedQuestions := flags.Bool("stored-questions", false, "read asks from stdin, one {\"id\", \"question\"} JSON object a line, and store each question over the one a create cut to the question cap, with its event, the event's keyword version, its parts and their windows, as an ask written before the cap holds it; nothing else is written")
 	profile := flags.String("profile", "", "use expert-press instead of the default measurement corpus")
 	scale := flags.Float64("scale", 1, fmt.Sprintf("multiplier on the selected corpus, from %g to %g; 0.01 seeds about 200 issues in the default corpus", minScale, maxScale))
 	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database or build its search indexes; use it as somebody else migrated it")
@@ -105,12 +105,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	urlFlag := "--database-url"
 	if *databaseURLFile != "" {
 		if *databaseURL != "" {
-			fmt.Fprintln(stderr, "dispatch-seed: give the database as --database-url or --database-url-file, not both")
+			_, _ = fmt.Fprintln(stderr, "dispatch-seed: give the database as --database-url or --database-url-file, not both")
 			return 2
 		}
 		read, err := os.ReadFile(*databaseURLFile)
 		if err != nil {
-			fmt.Fprintln(stderr, "dispatch-seed: --database-url-file names no file this command can read; the value is not printed, since it can be a database URL and its password")
+			_, _ = fmt.Fprintln(stderr, "dispatch-seed: --database-url-file names no file this command can read; the value is not printed, since it can be a database URL and its password")
 			return 2
 		}
 		*databaseURL, urlFlag = strings.TrimSpace(string(read)), "--database-url-file"
@@ -175,7 +175,7 @@ func runStoredQuestions(ctx context.Context, flags *flag.FlagSet, urlFlag, datab
 		switch f.Name {
 		case "database-url", "database-url-file", "stored-questions":
 		default:
-			fmt.Fprintf(stderr, "dispatch-seed: --%s cannot be used with --stored-questions\n", f.Name)
+			_, _ = fmt.Fprintf(stderr, "dispatch-seed: --%s cannot be used with --stored-questions\n", f.Name)
 			refused = true
 		}
 	})
@@ -183,13 +183,13 @@ func runStoredQuestions(ctx context.Context, flags *flag.FlagSet, urlFlag, datab
 		return 2
 	}
 	if err := pgdsnflag.CheckFlag(urlFlag, databaseURL); err != nil {
-		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
 		return 2
 	}
 	stored, err := StoreQuestions(ctx, databaseURL, os.Stdin)
-	fmt.Fprintf(stdout, "stored %d questions over the create's cap\n", stored)
+	_, _ = fmt.Fprintf(stdout, "stored %d questions over the create's cap\n", stored)
 	if err != nil {
-		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
 		return 1
 	}
 	return 0

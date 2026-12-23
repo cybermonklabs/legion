@@ -168,6 +168,7 @@ func TestRunPlanRefusesNoMigrate(t *testing.T) {
 // seed's data set; the database comes from one flag, and a --database-url-file it cannot read is
 // refused without its value, which can be a database URL given in the file's place.
 func TestRunStoredQuestionsRefusesTheSeedsFlags(t *testing.T) {
+	t.Parallel()
 	urlFile := filepath.Join(t.TempDir(), "database-url")
 	if err := os.WriteFile(urlFile, []byte("postgres://seed@db.invalid/dispatch\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -216,5 +217,22 @@ func TestRunPlanPrintsEveryKindAndTheirSum(t *testing.T) {
 	}
 	if got.Total != 1097 {
 		t.Errorf("total = %d, want 1097", got.Total)
+	}
+}
+
+// The stored-questions step writes revision 1 as a first index, which keeps every block mention the
+// cut text left, so it refuses a question whose cut or whole text writes one, resolved or not.
+func TestAStoredQuestionThatWritesAMentionIsRefused(t *testing.T) {
+	t.Parallel()
+	for question, refused := range map[string]bool{
+		"A reviewer reads the dispatch thread and checks the decision": false,
+		"Read dispatch://AB-12 first":                                  true,
+		"Read dispatch://AB-1":                                         true,
+		"AB-12 waits on this":                                          true,
+		"See #b-q1 above":                                              true,
+	} {
+		if got := writesMention(question); got != refused {
+			t.Errorf("writesMention(%q) = %v, want %v", question, got, refused)
+		}
 	}
 }

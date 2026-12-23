@@ -22,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/loadtest/listenerclient"
@@ -71,6 +73,7 @@ func TestTheReadLimitsPreflightPassesOnARealDispatch(t *testing.T) {
 	})
 	var preflightReads atomic.Int32
 	var dismissWrites atomic.Int32
+	horizon := events.NewHorizon(database.Pool)
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.UserAgent() == "loadgen-preflight/1" {
 			preflightReads.Add(1)
@@ -79,6 +82,14 @@ func TestTheReadLimitsPreflightPassesOnARealDispatch(t *testing.T) {
 			dismissWrites.Add(1)
 		}
 		mux.ServeHTTP(w, r)
+		// A served Dispatch's keyword fill reads an ask's opening once its create commits. Running
+		// the fill before the create answers stores the cut question's version before seed-asks'
+		// dispatch-seed step writes the whole question over it, as production's fill does.
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/asks") {
+			if err := textversions.FillToHorizonUnpaced(r.Context(), database, horizon, versions.HeadForm); err != nil {
+				t.Errorf("keyword fill after %s: %v", r.URL.Path, err)
+			}
+		}
 	}))
 	if err := server.Listener.Close(); err != nil {
 		t.Fatal(err)
@@ -162,6 +173,14 @@ func TestTheReadLimitsPreflightPassesOnARealDispatch(t *testing.T) {
 	for _, ask := range seeded {
 		if ask.owed {
 			t.Errorf("ask %s still owes its block index, references' forms or grammar after the seed", ask.id)
+		}
+		var keyword string
+		if err := database.Pool.QueryRow(t.Context(), `
+			select v.body from search_text_versions v join events e on e.id = v.event_id
+			where v.kind = 'ask' and v.id = $1 and e.type = 'ask.opened'`, ask.id).Scan(&keyword); err != nil {
+			t.Errorf("the keyword version of ask %s's opening: %v", ask.id, err)
+		} else if !strings.HasPrefix(keyword, ask.question+" ") {
+			t.Errorf("the keyword version of ask %s's opening reads %d bytes, want it to start with the %d-byte whole question", ask.id, len(keyword), len(ask.question))
 		}
 		// The create numbers the question b1 and the one option b2 at revision 1.
 		if !slices.Equal(ask.blocks, []string{"b1", "b2"}) {

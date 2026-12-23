@@ -1333,8 +1333,8 @@ comment the API can no longer create.
 The seed dismisses zero-reply threads after creating their roots, in batches of up to 500
 per reader.
 A question longer than the 1,000 UTF-16 units a create takes is created cut to that cap, then
-stored whole, as an ask written before the cap holds it: in its row, its `ask.opened` event and
-revision 1 of its parts. Production still serves such questions. `--dispatch-seed` names the
+stored whole, as an ask written before the cap holds it: in its row, its `ask.opened` event, that
+event's keyword version and revision 1 of its parts. Production still serves such questions. `--dispatch-seed` names the
 `dispatch-seed` binary whose `--stored-questions` writes them; `stack.sh setup` builds it from the
 harness's tree into `bin/dispatch-seed-harness`, so a base run seeds as the head's does. The plan
 refuses a census whose longest question and its option exceed the 32,000 units Dispatch ever took

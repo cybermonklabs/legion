@@ -34,8 +34,8 @@ var itemRowLockNoRow = map[string]map[string]string{
 	"cmd/dispatch-seed/stored_questions.go": {
 		"storeQuestion": "loadgen seed-asks runs it, through dispatch-seed --stored-questions, against the load " +
 			"stack's database while Dispatch serves it; it takes the ask's owner (refs.LockItemOwner) " +
-			"before the update. A row would drive the dispatch-seed command from this package's tests, " +
-			"which build no command",
+			"before the update, and no test proves that lock. A row would drive the dispatch-seed " +
+			"command from this package's tests, which build no command",
 	},
 	// Writers whose statements run in a transaction some other writer opened and locked.
 	"internal/dispatch/api/comment_actions.go": {"recordOrphanedCommentAnchor": itemRowCallersTransaction},

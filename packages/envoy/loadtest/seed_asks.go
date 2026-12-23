@@ -121,7 +121,7 @@ func runSeedAsks(args []string) error {
 		if s.databaseURLFile, err = writeDatabaseURLFile(dir, ep.pg); err != nil {
 			return err
 		}
-		defer os.Remove(s.databaseURLFile)
+		defer func() { _ = os.Remove(s.databaseURLFile) }()
 	}
 	ids, err := writeAskSeed(ctx, s, sf, c, plan)
 	if err != nil {
