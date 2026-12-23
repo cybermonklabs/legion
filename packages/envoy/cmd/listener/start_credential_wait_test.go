@@ -63,7 +63,7 @@ func serveStartRoutes(t *testing.T, start *natsStart) string {
 	if err != nil {
 		t.Fatalf("listen for the probe routes: %v", err)
 	}
-	server := &http.Server{Handler: mux, ReadHeaderTimeout: untilGiveUp(t)}
+	server := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(func() { _ = server.Close() })
 	return "http://" + listener.Addr().String()
