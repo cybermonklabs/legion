@@ -773,11 +773,11 @@ const (
 const coreAgentWaitVersion = 20261217084907
 
 const (
-	endedUnmergedVersion = 20261222205043
-	verifyingOverVersion = 20261222205052
+	endedUnmergedVersion = 20261223234939
+	verifyingOverVersion = 20261223234940
 )
 
-const carriedTaskAttestationsVersion = 20261222205125
+const carriedTaskAttestationsVersion = 20261223234941
 
 var answerRecordVersions = []int{
 	20261202073000, 20261202073001, 20261202073002, 20261202073003,

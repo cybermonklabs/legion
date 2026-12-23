@@ -1,4 +1,4 @@
-20261222205125_carried_task_attestations keeps, in `issue_plans.carried_task_attestations`, the attestation rules a plan brings when a next change carries it with its run state.
+20261223234941_carried_task_attestations keeps, in `issue_plans.carried_task_attestations`, the attestation rules a plan brings when a next change carries it with its run state.
 
 ## Rolling back the carried attestation rules
 
@@ -9,7 +9,7 @@ The run's row, written at its start, takes the same rules.
 The column is nullable with no default: rows before the migration read null, and a daemon one release older names its columns of `issue_plans` in each read and write, so it runs on this database as it is.
 
 Stop every daemon that uses the database.
-Run the way back in the header of `20261222205125_carried_task_attestations.up.sql`, in its place among [the ways back of the rollback](../kubernetes/the-ways-back-a-rollback-runs.md).
+Run the way back in the header of `20261223234941_carried_task_attestations.up.sql`, in its place among [the ways back of the rollback](../kubernetes/the-ways-back-a-rollback-runs.md).
 It drops `issue_plans.carried_task_attestations` and the migration's version row, and changes no other row.
 A release before this one reads a run with no row as one that does not attest.
 So after the rollback, a next change whose gate has not opened yet, and whose carried plan holds a task waiting on a need that passed and is not done, starts nothing at its gate.

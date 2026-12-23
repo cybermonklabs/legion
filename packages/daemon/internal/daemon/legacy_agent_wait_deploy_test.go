@@ -69,7 +69,7 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	return st
 }
 
-var planColumnMigrations = map[int]bool{20261222205043: true, 20261222205052: true, 20261222205125: true}
+var planColumnMigrations = map[int]bool{20261223234939: true, 20261223234940: true, 20261223234941: true}
 
 func TestALegacyWaitForAnAgentIsHeldOverTheDeployAndStartsOnceItsAgentIsFree(t *testing.T) {
 	t.Parallel()

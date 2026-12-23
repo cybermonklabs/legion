@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// 20261222205125 adds issue_plans.carried_task_attestations, the attestation rules a plan a next
+// 20261223234941 adds issue_plans.carried_task_attestations, the attestation rules a plan a next
 // change carried brings from the run it came from. It is additive: every row the release before
 // wrote reads null, no row is rewritten, and a row inserted as the release before inserts one,
 // naming none of the column, reads null, so a daemon one release older still reads and writes the
@@ -19,7 +19,7 @@ import (
 // fails or skips the column, and one that fails run a second time.
 func TestTheCarriedAttestationsMigrationLeavesEveryRowBeforeItNull(t *testing.T) {
 	t.Parallel()
-	const version = 20261222205125
+	const version = 20261223234941
 	ctx := t.Context()
 	st := emptyStore(t)
 	migrateThrough(t, st, version-1)
@@ -32,7 +32,7 @@ func TestTheCarriedAttestationsMigrationLeavesEveryRowBeforeItNull(t *testing.T)
 	const rules = `select generation::text || ' ' || coalesce(carried_task_attestations::text, 'null') from issue_plans
 		where issue = 'LEGION-2' order by generation`
 	const column = `select count(*)::text from information_schema.columns where table_name = 'issue_plans' and column_name = 'carried_task_attestations'`
-	const recorded = `select count(*)::text from schema_version where version = 20261222205125`
+	const recorded = `select count(*)::text from schema_version where version = 20261223234941`
 	plan := func(generation int) {
 		t.Helper()
 		exec(`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
